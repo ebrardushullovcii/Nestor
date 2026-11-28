@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
+  shareDescriptionBlocks,
   shareDescriptionEndings,
   sharePageText,
   splitLinksOnEveryPage,
@@ -9,6 +10,37 @@ import {
 
 const paragraph = (label: string) =>
   `${label}: the synthetic team builds and runs the order service that venues use during every shift of the day.`;
+
+test("shared fit paragraphs keep exact per-listing text and order", () => {
+  const repeated = `${paragraph("Shared café 🍋")}\n\n`;
+  const single = paragraph("Unique");
+  const bodies = [
+    `${repeated}Own duties A\n\n${repeated}Schedule A`,
+    `Own duties B\n\n${repeated}Schedule B`,
+    single,
+  ];
+  const { descriptionBlocks, listings } = shareDescriptionBlocks(
+    bodies.map((description, id) => ({ id, description })),
+  );
+  expect(descriptionBlocks).toEqual([repeated]);
+  expect(listings).toEqual([
+    { id: 0, description: [0, "Own duties A\n\n", 0, "Schedule A"] },
+    { id: 1, description: ["Own duties B\n\n", 0, "Schedule B"] },
+    { id: 2, description: single },
+  ]);
+  for (const { id, description } of listings) {
+    const expanded = Array.isArray(description)
+      ? description
+          .map((part) =>
+            typeof part === "number" ? descriptionBlocks?.[part] : part,
+          )
+          .join("")
+      : description;
+    expect(Buffer.from(expanded)).toEqual(Buffer.from(bodies[id]));
+  }
+  const tiny = ["Hi", "Hi"].map((description, id) => ({ id, description }));
+  expect(shareDescriptionBlocks(tiny)).toEqual({ listings: tiny });
+});
 
 test("shared description endings preserve the exact text and its own listing ids", () => {
   const footer = `\n\n${paragraph("Footer")}\nHours: 08:00–16:00\n`;

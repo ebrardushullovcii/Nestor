@@ -1,9 +1,69 @@
 import { describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 
-import { runAgentTask } from "./runtime";
+import { readAgentTaskState, runAgentTask } from "./runtime";
 
 describe("agent task runtime", () => {
+  test("each state update extends the wire history, including a return to opening state", async () => {
+    const values: number[] = [];
+    const requests: string[][] = [];
+    await runAgentTask({
+      taskId: "cache-state-versions",
+      capability: "resume_generation",
+      systemPrompt: "Use the tools.",
+      state: {},
+      initialDraft: { count: 0 },
+      model: {
+        chat({ messages }) {
+          values.push(Number(readAgentTaskState(messages).count));
+          requests.push(messages.map((message) => JSON.stringify(message)));
+          const step = requests.length;
+          return Promise.resolve({
+            toolCalls: [
+              {
+                id: `step_${step}`,
+                type: "function" as const,
+                function: {
+                  name: step === 4 ? "finish_task" : "edit",
+                  arguments: "{}",
+                },
+              },
+            ],
+          });
+        },
+      },
+      buildContext: ({ draft }) => draft,
+      validate: () => [],
+      tools: [
+        {
+          name: "edit",
+          description: "Edit the count",
+          inputSchema: z.object({}),
+          parameters: { type: "object", properties: {} },
+          permission: "draft_write",
+          execute: () => ({
+            summary: "Edited",
+            draft: { count: requests.length === 1 ? 1 : 0 },
+            progressMade: true,
+          }),
+        },
+        {
+          name: "finish_task",
+          description: "Finish",
+          inputSchema: z.object({}),
+          parameters: { type: "object", properties: {} },
+          permission: "read",
+          execute: () => ({ summary: "Finished", finish: true }),
+        },
+      ],
+    });
+    expect(values).toEqual([0, 1, 0, 0]);
+    for (const [index, prior] of requests.slice(0, -1).entries())
+      expect(
+        Buffer.from(requests[index + 1]!.slice(0, prior.length).join("\n")),
+      ).toEqual(Buffer.from(prior.join("\n")));
+  });
+
   test("preserves private provider continuation across tool turns without putting it in receipts", async () => {
     const continuation = {
       kind: "reasoning_content" as const,
@@ -201,14 +261,11 @@ describe("agent task runtime", () => {
       "size",
       1,
     );
-    // Every message before the newest of the previous request is repeated
-    // byte for byte, so the provider can serve it from its cache.
+    // Every message from the previous request is repeated byte for byte.
     for (const [index, request] of requests.entries()) {
       const previous = requests[index - 1];
       if (!previous) continue;
-      expect(request.slice(0, previous.length - 1)).toEqual(
-        previous.slice(0, -1),
-      );
+      expect(request.slice(0, previous.length)).toEqual(previous);
     }
     const last = requests[2]!.at(-1)!;
     expect(last).toContain("taskStateUpdate");
@@ -217,7 +274,7 @@ describe("agent task runtime", () => {
       requests[2]!.filter((message) =>
         message.includes("Current task state, replacing"),
       ),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
     expect(requests[1]).toEqual(
       expect.arrayContaining([expect.stringContaining("SYNTHETIC_EVIDENCE")]),
     );

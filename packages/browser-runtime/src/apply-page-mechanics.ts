@@ -7,6 +7,7 @@ import { rememberVerificationSecret } from "@nestor/core/run-trace";
 import { screenshotPage, pointerPage } from "./page-image-input";
 import { readPressability } from "./element-state";
 import { watchPagePress } from "./page-press-facts";
+import { waitForPageSettle } from "./wait-for-page-settle";
 import { withBrowserReadLiveness } from "./browser-read-liveness";
 import {
   withNavigationLiveness,
@@ -3125,9 +3126,7 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
         };
       }
     },
-    wait: async (milliseconds) => {
-      await page.waitForTimeout(Math.max(0, milliseconds));
-    },
+    wait: (milliseconds) => waitForPageSettle(page, milliseconds),
     goBack: async (): Promise<ApplyNavigationResult> => {
       try {
         await withNavigationLiveness(page, () =>

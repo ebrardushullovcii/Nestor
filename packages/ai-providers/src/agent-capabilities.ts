@@ -325,6 +325,7 @@ function createModelAdapter(
     preventRuntimeRetries?: boolean;
     reasoningTask?: ModelReasoningTask;
     stableLead?: string;
+    stableLeadEnd?: string;
   },
 ): AgentTaskModel {
   const status = client.getStatus();
@@ -362,6 +363,9 @@ function createModelAdapter(
               : {}),
             ...(conversationKey ? { conversationKey } : {}),
             ...(options?.stableLead ? { stableLead: options.stableLead } : {}),
+            ...(options?.stableLeadEnd
+              ? { stableLeadEnd: options.stableLeadEnd }
+              : {}),
             ...(options?.reasoningTask
               ? { reasoningTask: options.reasoningTask }
               : {}),
@@ -579,11 +583,21 @@ function referenceLanguageFields(
   for (const item of evidence)
     if (!evidenceIdByText.has(item.text))
       evidenceIdByText.set(item.text, item.id);
-  return fields.map((field) => {
+  const referenced: Array<{ id: string; evidenceRef: string }> = [];
+  const literal: Array<{ id: string; text: string }> = [];
+  for (const field of fields) {
     const evidenceRef =
       field.text.length >= 40 ? evidenceIdByText.get(field.text) : undefined;
-    return evidenceRef ? { id: field.id, evidenceRef } : field;
+    if (evidenceRef) referenced.push({ id: field.id, evidenceRef });
+    else literal.push(field);
+  }
+  // The base render can rank bullets differently per job. Translations use
+  // field IDs, so the saved evidence references can keep a stable order.
+  referenced.sort((a, b) => {
+    if (a.id === b.id) return 0;
+    return a.id < b.id ? -1 : 1;
   });
+  return { referenced, literal };
 }
 
 /**
@@ -856,6 +870,8 @@ export async function runResumeGenerationAgentTask(input: {
   const {
     groundingEvidence: groundedEvidence,
     targetJob: groundedTargetJob,
+    targetLanguage,
+    languageFields,
     ...jobSpecificPayload
   } = groundedResumePayload;
   // What is the same for every job comes first: the candidate's evidence,
@@ -880,14 +896,12 @@ export async function runResumeGenerationAgentTask(input: {
       fontPreset: input.request.settings.fontPreset,
     },
   };
-  const resumeGenerationContext = {
-    ...sharedResumeContext,
+  const jobResumeContext = {
     resumeHeadline:
       input.request.resumeHeadline ?? input.request.profile.headline,
     ...jobSpecificPayload,
     targetJob: {
       ...groundedTargetJob,
-      ...groundedResumePayload.targetJob,
       source: job.source,
       sourceJobId: job.sourceJobId,
       canonicalUrl: job.canonicalUrl,
@@ -914,6 +928,31 @@ export async function runResumeGenerationAgentTask(input: {
   const templateOptions = (input.request.availableTemplates ?? [])
     .filter((template) => template.applyEligible !== false)
     .map((template) => ({ id: template.id, label: template.label }));
+  const resumePresentation = () => ({
+    ...(targetLanguage === undefined ? {} : { targetLanguage }),
+    targetPageCount: input.request.targetPageCount ?? 2,
+    lengthBudget: resumeLengthBudget({
+      targetPageCount: input.request.targetPageCount ?? 2,
+      density: input.request.availableTemplates?.find(
+        (template) => template.id === selectedTemplateId,
+      )?.density,
+    }),
+    templateSelection: {
+      personTemplateId,
+      selectedTemplateId,
+      selectionLocked: input.request.templateSelectionLocked === true,
+      availableTemplates: templateOptions,
+    },
+  });
+  const openingReferences = referenceLanguageFields(
+    languageFields,
+    sharedResumeContext.groundingEvidence.items,
+  )?.referenced;
+  const stableLeadEnd =
+    `,${JSON.stringify(resumePresentation()).slice(1, -1)}` +
+    (openingReferences?.length
+      ? `,"languageFields":${JSON.stringify(openingReferences).slice(0, -1)}`
+      : "");
   const result = await runAgentTask({
     taskId: `resume_generation_${Date.now()}`,
     capability: "resume_generation",
@@ -935,6 +974,7 @@ export async function runResumeGenerationAgentTask(input: {
         preventRuntimeRetries: true,
         reasoningTask: "resume_writer",
         stableLead: JSON.stringify(jsonSafe(sharedResumeContext)).slice(0, -1),
+        stableLeadEnd,
         contentToToolCalls(content) {
           try {
             const proposal = JSON.parse(content) as unknown;
@@ -1111,31 +1151,23 @@ export async function runResumeGenerationAgentTask(input: {
           ]
         : []),
     ],
-    buildContext: ({ draft, validationIssues }) =>
-      compactOpenAiCompatibleUserPayload({
+    buildContext: ({ draft, validationIssues }) => {
+      const fields = referenceLanguageFields(
+        currentLanguageFields,
+        sharedResumeContext.groundingEvidence.items,
+      );
+      return compactOpenAiCompatibleUserPayload({
         operation: "createResumeDraft",
         modelContextWindowTokens: 196_000,
         systemPrompt: input.substantivePrompt,
         preserveFullPayload: true,
         userPayload: jsonSafe({
-          ...resumeGenerationContext,
-          languageFields: referenceLanguageFields(
-            currentLanguageFields,
-            resumeGenerationContext.groundingEvidence.items,
-          ),
-          targetPageCount: input.request.targetPageCount ?? 2,
-          lengthBudget: resumeLengthBudget({
-            targetPageCount: input.request.targetPageCount ?? 2,
-            density: input.request.availableTemplates?.find(
-              (template) => template.id === selectedTemplateId,
-            )?.density,
-          }),
-          templateSelection: {
-            personTemplateId,
-            selectedTemplateId,
-            selectionLocked: input.request.templateSelectionLocked === true,
-            availableTemplates: templateOptions,
-          },
+          ...sharedResumeContext,
+          ...resumePresentation(),
+          ...(fields
+            ? { languageFields: [...fields.referenced, ...fields.literal] }
+            : {}),
+          ...jobResumeContext,
           ...(hasComposedProposal ? { workingProposal: draft } : {}),
           ...(hasComposedProposal
             ? {
@@ -1156,7 +1188,8 @@ export async function runResumeGenerationAgentTask(input: {
               }
             : {}),
         }),
-      }),
+      });
+    },
     ...(input.request.signal ? { signal: input.request.signal } : {}),
     // A proposal that fits still finishes immediately. Earlier proposals stay
     // in the history as the writer sent them: replaced by a placeholder note,

@@ -12,6 +12,7 @@ import {
   DEFAULT_VISION_MODEL_REASONING_EFFORT,
   parseModelJsonResponse,
   parseResponsePayload,
+  type CompatibleMessage,
 } from "./openai-compatible-transport";
 
 describe("Responses API transport", () => {
@@ -258,33 +259,32 @@ describe("Responses API transport", () => {
         dataUrl: "data:image/png;base64,AAAA",
         label: "Puzzle at viewport 100,200",
       };
-      const body = buildModelRequestBody({
-        apiMode,
-        model: "vision",
-        messages: [
-          {
-            role: "assistant",
-            content: "",
-            tool_calls: ["a", "b"].map((id) => ({
-              id,
-              type: "function",
-              function: { name: "screenshot", arguments: "{}" },
-            })),
-          },
-          {
-            role: "tool",
-            tool_call_id: "a",
-            content: "Whole page geometry",
-            images: [image],
-          },
-          {
-            role: "tool",
-            tool_call_id: "b",
-            content: "Named frame geometry",
-            images: [image],
-          },
-        ],
-      });
+      const messages: CompatibleMessage[] = [
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: ["a", "b"].map((id) => ({
+            id,
+            type: "function",
+            function: { name: "screenshot", arguments: "{}" },
+          })),
+        },
+        {
+          role: "tool",
+          tool_call_id: "a",
+          content: "Whole page geometry",
+          images: [image],
+        },
+        {
+          role: "tool",
+          tool_call_id: "b",
+          content: "Named frame geometry",
+          images: [image],
+        },
+      ];
+      const request = (messages: CompatibleMessage[]) =>
+        buildModelRequestBody({ apiMode, model: "vision", messages });
+      const body = request(messages);
       const wire = JSON.stringify(body);
       expect(wire).toContain(image.dataUrl);
       expect(wire).toContain(image.label);
@@ -297,6 +297,15 @@ describe("Responses API transport", () => {
       expect(items.at(-1)?.role).toBe("user");
       expect(JSON.stringify(items.slice(0, -1))).not.toContain(image.dataUrl);
       expect(wire).not.toContain('"images":');
+      const following = request([
+        ...messages,
+        { role: "assistant", content: "The résumé upload is visible." },
+      ]);
+      const followingItems = (following.messages ??
+        following.input) as unknown[];
+      expect(
+        Buffer.from(JSON.stringify(followingItems.slice(0, items.length))),
+      ).toEqual(Buffer.from(JSON.stringify(items)));
     },
   );
   test("sends an explicitly requested strict response schema", () => {

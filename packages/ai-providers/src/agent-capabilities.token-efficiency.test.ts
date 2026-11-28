@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { agentToolResultText, readAgentTaskState } from "@nestor/agent-runtime";
 
 import {
@@ -6,6 +6,7 @@ import {
   runResumeGenerationAgentTask,
 } from "./agent-capabilities";
 import { createDeterministicJobFinderAiClient } from "./deterministic";
+import { buildModelRequestBody } from "./openai-compatible-transport";
 import { buildResumeGenerationEvidenceCatalog } from "./resume-generation-grounding";
 import type {
   AgentCapableJobFinderAiClient,
@@ -98,6 +99,107 @@ function requestWithResume(profileText: string, selectedText = profileText) {
     },
   } satisfies CreateResumeDraftInput;
 }
+
+test("writer requests share exact wire breakpoints and keep each job and field", async () => {
+  const resume = "Maintained a synthetic migration ledger for café orders.";
+  const request = requestWithResume(resume);
+  const referenceA = { id: "saved_a", text: resume };
+  const referenceB = { id: "saved_b", text: resume };
+  type Reply = Awaited<
+    ReturnType<AgentCapableJobFinderAiClient["chatWithTools"]>
+  >;
+  const reply = (id: string): Reply => ({
+    toolCalls: [
+      {
+        id,
+        type: "function",
+        function: {
+          name: "compose_resume_proposal",
+          arguments: JSON.stringify({
+            proposal: {
+              summary: { text: resume, evidenceRefs: ["baseResume:text"] },
+            },
+          }),
+        },
+      },
+    ],
+  });
+  const chatWithTools = vi
+    .fn<AgentCapableJobFinderAiClient["chatWithTools"]>()
+    .mockResolvedValueOnce(reply("first"))
+    .mockResolvedValueOnce(reply("second"));
+  const client = { ...createDeterministicJobFinderAiClient(), chatWithTools };
+  const write = (
+    title: string,
+    languageFields: Array<{ id: string; text: string }>,
+  ) =>
+    runResumeGenerationAgentTask({
+      client,
+      request: { ...request, job: { ...request.job, title }, languageFields },
+      substantivePrompt: "Write the synthetic resume.",
+    });
+  await Promise.all([
+    write("First role", [
+      referenceB,
+      { id: "title", text: "First role" },
+      referenceA,
+    ]),
+    write("Second role", [
+      referenceA,
+      referenceB,
+      { id: "title", text: "Second role" },
+    ]),
+  ]);
+  expect(chatWithTools).toHaveBeenCalledTimes(2);
+
+  const openings = chatWithTools.mock.calls.map(
+    ([messages, tools, options]) =>
+      buildModelRequestBody({
+        apiMode: "responses",
+        model: "gpt-6.2-sol",
+        promptCacheKey: options?.conversationKey,
+        stableLead: options?.stableLead,
+        stableLeadEnd: options?.stableLeadEnd,
+        messages,
+        tools,
+      }).input as Array<{
+        content:
+          | string
+          | Array<{ text: string; prompt_cache_breakpoint?: unknown }>;
+      }>,
+  );
+  const blocks = openings.map(
+    (opening) =>
+      opening[1]!.content as Array<{
+        text: string;
+        prompt_cache_breakpoint?: unknown;
+      }>,
+  );
+  const prefix = (index: number) =>
+    Buffer.from(
+      JSON.stringify([
+        openings[index]![0],
+        ...blocks[index]!.filter((block) => block.prompt_cache_breakpoint),
+      ]),
+    );
+  expect(
+    blocks[0]?.filter((block) => block.prompt_cache_breakpoint),
+  ).toHaveLength(2);
+  expect(prefix(0)).toEqual(prefix(1));
+  for (const [index, title] of ["First role", "Second role"].entries()) {
+    const payload = JSON.parse(
+      blocks[index]!.map((block) => block.text).join(""),
+    ) as unknown;
+    expect(payload).toMatchObject({
+      targetJob: { title },
+      languageFields: [
+        { id: "saved_a", evidenceRef: "baseResume:text" },
+        { id: "saved_b", evidenceRef: "baseResume:text" },
+        { id: "title", text: title },
+      ],
+    });
+  }
+});
 
 test("writer facts omit retired review fields that contradict the actual application setting", async () => {
   const request = requestWithResume("Maintained a synthetic migration ledger.");

@@ -58,6 +58,29 @@ test("shared visual tools return schema errors to the model without browser acti
   expect(screenshot).not.toHaveBeenCalled();
 });
 
+test("screenshot transmits coordinate facts once with the labeled image", async () => {
+  const image = {
+    label: "Viewport screenshot",
+    dataUrl: "data:image/png;base64,AAAA",
+    bounds: { x: 0, y: 0, width: 120, height: 100 },
+    viewport: { width: 120, height: 100 },
+    frames: [],
+  };
+  const pack = createPageTools({
+    ...hands({ current: rawPage() }),
+    screenshot: () => Promise.resolve(image),
+  });
+  const result = await pack.tools
+    .find((tool) => tool.definition.function.name === "screenshot")!
+    .execute("{}", { step: 1 });
+  expect(result).toEqual({
+    kind: "ok",
+    content:
+      'Viewport screenshot. Image bounds in top-level viewport CSS pixels: {"x":0,"y":0,"width":120,"height":100}. Viewport: {"width":120,"height":100}. For pointer, add bounds.x/bounds.y to a position within this image. Frames: []',
+    images: [{ dataUrl: image.dataUrl, label: image.label }],
+  });
+});
+
 function hands(pages: { current: RawApplyPage }): ApplyPageHands & {
   adoptOpenedTab: ReturnType<typeof vi.fn>;
 } {
