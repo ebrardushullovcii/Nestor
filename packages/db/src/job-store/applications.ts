@@ -149,7 +149,6 @@ function claimParameters(
   ] as const;
 }
 
-/** An outcome names this row's own job, application, run and attempt. */
 /**
  * A send the app could not confirm waits for proof on its row: as Uncertain,
  * or as a step the model then handed to the person (Lever refused Nestor's
@@ -175,12 +174,13 @@ function isOwnSendLineage(
     SubmissionOutcomeRecord,
     "jobId" | "applicationRecordId" | "runId" | "resultId"
   >,
+  resultId = `application_${row.id}_attempt_${row.attempt}`,
 ): boolean {
   return (
     outcome.jobId === String(row.jobId) &&
     outcome.applicationRecordId === `application_${row.id}` &&
     outcome.runId === `application_run_${row.id}` &&
-    outcome.resultId === `application_${row.id}_attempt_${row.attempt}`
+    outcome.resultId === resultId
   );
 }
 
@@ -1041,10 +1041,17 @@ export function createApplicationStore(store: JobStore) {
       >,
     ): boolean {
       const current = getApplication(id);
+      const receipt = this.getSubmissionReceipt(id);
       return (
         !!current &&
-        settlesUncertainSend(current, this.getSubmissionReceipt(id)) &&
-        isOwnSendLineage(current, outcome)
+        settlesUncertainSend(current, receipt) &&
+        isOwnSendLineage(
+          current,
+          outcome,
+          receipt?.outcome === "outcome_uncertain"
+            ? receipt.resultId
+            : undefined,
+        )
       );
     },
 
@@ -1064,6 +1071,8 @@ export function createApplicationStore(store: JobStore) {
         !settlesUncertainSend(current, this.getSubmissionReceipt(id))
       )
         return false;
+      if (!this.canResolveUncertainSend(id, outcome))
+        throw new Error("The outcome belongs to another application attempt.");
       return this.reportSendByPerson(id, outcome);
     },
 
@@ -1078,7 +1087,10 @@ export function createApplicationStore(store: JobStore) {
           current.submittedAt !== null
         )
           return false;
-        if (!isOwnSendLineage(current, outcome))
+        if (
+          !isOwnSendLineage(current, outcome) &&
+          !this.canResolveUncertainSend(id, outcome)
+        )
           throw new Error(
             "The outcome belongs to another application attempt.",
           );

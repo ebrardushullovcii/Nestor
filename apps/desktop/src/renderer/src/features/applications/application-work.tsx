@@ -237,6 +237,7 @@ function applicationActionLine(
     action: `${taskAction(waiting.task, {
       onApplication: true,
       accessDetail: details.accessDetail ?? null,
+      unconfirmedSend: details.receipt?.outcome === "outcome_uncertain",
     })}${more > 0 ? ` ${more === 1 ? "1 more item waits" : `${more} more items wait`} in Needs you.` : ""}`,
     done,
     sent,

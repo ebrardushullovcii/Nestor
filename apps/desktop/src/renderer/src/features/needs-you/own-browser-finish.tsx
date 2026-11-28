@@ -323,6 +323,7 @@ export function OwnBrowserFinish(props: {
   const letter = record?.reviewCard?.letter ?? null;
   const files = record ? attachedFiles(record) : [];
   const site = record?.application.company ?? "the employer";
+  const unconfirmed = record?.receipt?.outcome === "outcome_uncertain";
   let n = 0;
   return (
     <ol className="grid gap-6" data-own-browser-finish>
@@ -349,6 +350,15 @@ export function OwnBrowserFinish(props: {
         <li className="pl-9 text-sm text-foreground-soft" role="status">
           Loading the answers Apply prepared…
         </li>
+      ) : null}
+
+      {unconfirmed ? (
+        <Step n={++n} title="Check whether the earlier send went through">
+          <p className="text-sm text-foreground-soft">
+            Check {site}’s application history or your email for a confirmation
+            before filling the form or sending again.
+          </p>
+        </Step>
       ) : null}
 
       {answers.length > 0 || letter ? (
@@ -436,8 +446,9 @@ export function OwnBrowserFinish(props: {
       {props.onSettle && record ? (
         <Step n={++n} title="Tell Nestor how it went">
           <p className="text-sm text-foreground-soft">
-            After you submit, look for {site}’s confirmation on the page or in
-            your email.
+            {unconfirmed
+              ? "Report what the employer site or confirmation email shows."
+              : `After you submit, look for ${site}’s confirmation on the page or in your email.`}
           </p>
           <div className="flex flex-wrap gap-2">
             <Button

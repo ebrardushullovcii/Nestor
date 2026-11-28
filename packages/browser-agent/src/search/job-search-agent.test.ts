@@ -266,6 +266,33 @@ test("a source checkpoint keeps unread page parts until a restarted reader finis
   expect(second.jobs).toHaveLength(1);
 });
 
+test("a quit during the first extraction keeps the page pending", async () => {
+  const initial = rawPage();
+  const controller = new AbortController();
+  const onCheckpoint = vi.fn<(checkpoint: BrowserAgentRunCheckpoint) => void>();
+  const run = runJobSearchAgent({
+    hands: hands({ current: initial }),
+    config: config({ inventoryOnly: true, onCheckpoint }),
+    signal: controller.signal,
+    llmClient: scripted([
+      { name: "extract_jobs", args: { pageType: "search_results" } },
+    ]),
+    jobExtractor: {
+      extractJobsFromPage: () => {
+        controller.abort();
+        return Promise.reject(controller.signal.reason as Error);
+      },
+    },
+  });
+  await run.catch((error: unknown) => {
+    if (error !== controller.signal.reason) throw error;
+  });
+  expect(controller.signal.aborted).toBe(true);
+  expect(onCheckpoint.mock.calls.at(-1)?.[0].unreadPages).toEqual([
+    { url: initial.url, parts: 1 },
+  ]);
+});
+
 test("a supplied index can save its postings from data rather than ask for a vacancy URL", async () => {
   const index = "https://jobs.example.test/categories/engineering";
   const postings = [1, 2].map((id) => ({

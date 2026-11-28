@@ -286,6 +286,54 @@ it("opens the page in the person's browser or in Nestor", async () => {
   expect(pane.getByText(APPLY_URL)).toBeTruthy();
 });
 
+it("asks the person to check an earlier press before filling or sending again", async () => {
+  const at = "2026-11-28T10:00:00.000Z";
+  show(
+    need(),
+    record({
+      receipt: {
+        id: "uncertain-send",
+        preflightId: "preflight",
+        idempotencyKey: "send",
+        authorityEnvelopeId: "authority",
+        authorityRevision: 1,
+        runId: "application_run_70",
+        jobId: "700",
+        resultId: "application_70_attempt_1",
+        applicationRecordId: "application_70",
+        outcome: "outcome_uncertain",
+        attemptedAt: at,
+        verifiedAt: null,
+        evidence: [],
+        retry: { eligible: false, blockReason: "outcome_uncertain" },
+      },
+      earlierSendForm: {
+        filledFieldCount: 4,
+        attachedFileNames: ["resume.pdf"],
+      },
+    }),
+  );
+  const check = await screen.findByRole("heading", {
+    name: "Check whether the earlier send went through",
+  });
+  const fill = screen.getByRole("heading", {
+    name: "Fill in the answers Apply prepared",
+  });
+  expect(check.compareDocumentPosition(fill)).toBe(
+    Node.DOCUMENT_POSITION_FOLLOWING,
+  );
+  expect(
+    screen.getByText(/filled 4 fields and attached resume\.pdf/),
+  ).toBeTruthy();
+  expect(
+    screen.getByText(
+      /Check whether the application was received before sending again\./,
+    ),
+  ).toBeTruthy();
+  expect(screen.queryByText(/and apply there\./)).toBeNull();
+  expect(screen.queryByText(/After you submit/)).toBeNull();
+});
+
 it("settles the application from the card once the person sent it", async () => {
   const pane = show(need(), record());
   fireEvent.click(await pane.findByRole("button", { name: "It went through" }));
