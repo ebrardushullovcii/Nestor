@@ -695,6 +695,19 @@ export function buildDeterministicResumeText(
     .join("\n");
 }
 
+export function buildSavedProjectResumeEntry(
+  project: CandidateProfile["projects"][number],
+) {
+  return {
+    name: project.name,
+    role: project.role,
+    summary: project.summary,
+    outcome: project.outcome,
+    bullets: [],
+    profileRecordId: project.id,
+  };
+}
+
 export function buildDeterministicTailoredResume(
   input: TailorResumeInput & {},
 ) {
@@ -848,14 +861,7 @@ export function buildDeterministicTailoredResume(
     }))
     .sort((left, right) => right.score - left.score || left.index - right.index)
     .slice(0, 2)
-    .map(({ project }) => ({
-      name: project.name,
-      role: project.role,
-      summary: project.summary,
-      outcome: project.outcome,
-      bullets: [],
-      profileRecordId: project.id,
-    }));
+    .map(({ project }) => buildSavedProjectResumeEntry(project));
   const educationEntries = input.profile.education.map((entry) => ({
     school: entry.schoolName,
     degree: entry.degree,

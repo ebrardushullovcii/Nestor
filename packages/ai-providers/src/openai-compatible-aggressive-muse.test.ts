@@ -180,7 +180,19 @@ test.each(["conservative", "balanced", "aggressive"] as const)(
     expect(prompt).toContain("without manufacturing a generic duty bullet");
     expect(prompt).toContain("without cover-letter promises");
     expect(prompt).toContain(
-      "Keep the person's most relevant projects visible",
+      "compare them with the achievements and evidence for every saved role and project, including records outside the selected base resume",
+    );
+    expect(prompt).toContain(
+      "When a project is the clearest proof of a core requirement, show what the candidate did in that project",
+    );
+    expect(prompt).toContain(
+      'mark any project you decide to leave out with {"profileRecordId":"...","hidden":true}',
+    );
+    expect(prompt).toContain(
+      "Translate each past job title into a natural title a recruiter would use for the person in that role. Preserve the role's function, scope and seniority.",
+    );
+    expect(prompt).toContain(
+      "'Especialista en calidad' names the person holding the role",
     );
     expect(prompt).toContain(
       "Put a project's launch or availability status in its outcome field",

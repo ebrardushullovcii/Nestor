@@ -138,6 +138,99 @@ describe("tool-using AI capabilities", () => {
     },
   );
 
+  test.each(["conservative", "balanced", "aggressive"] as const)(
+    "%s renders a project chosen from the full saved record",
+    async (tailoringMode) => {
+      const request = baseRequest();
+      const project = {
+        role: null,
+        outcome: null,
+        projectType: null,
+        projectUrl: null,
+        repositoryUrl: null,
+        caseStudyUrl: null,
+      };
+      request.profile.projects = [
+        {
+          ...project,
+          id: "admin-console",
+          name: "Admin Console",
+          summary: "Built a TypeScript dashboard.",
+          skills: ["TypeScript"],
+        },
+        {
+          ...project,
+          id: "report-viewer",
+          name: "Report Viewer",
+          summary: "Built a TypeScript report viewer.",
+          skills: ["TypeScript"],
+        },
+        {
+          ...project,
+          id: "field-notes",
+          name: "Field Notes",
+          summary: "Built an offline mobile notebook in Flutter.",
+          skills: ["Flutter"],
+        },
+      ];
+      request.job = {
+        ...request.job,
+        title: "Software Engineer",
+        description: "Build offline mobile experiences with Flutter.",
+        keySkills: ["TypeScript"],
+        responsibilities: [],
+        minimumQualifications: [],
+      };
+      const renderPreview = vi.fn<
+        NonNullable<CreateResumeDraftInput["renderPreview"]>
+      >(() => cleanPreview());
+      const client = createToolClient([
+        {
+          toolCalls: [
+            composeCall("projects", {
+              proposal: {
+                projectEntries: [
+                  { profileRecordId: "admin-console", hidden: true },
+                  {
+                    profileRecordId: "field-notes",
+                    hidden: false,
+                    bullets: [
+                      {
+                        text: "Built an offline mobile notebook in Flutter.",
+                        evidenceRefs: ["project:field-notes:summary"],
+                      },
+                    ],
+                  },
+                ],
+              },
+            }),
+          ],
+        },
+      ]);
+      const result = await runResumeGenerationAgentTask({
+        client,
+        substantivePrompt: "Write the resume.",
+        request: {
+          ...request,
+          searchPreferences: { ...request.searchPreferences, tailoringMode },
+          renderPreview,
+        },
+      });
+      expect(renderPreview).toHaveBeenCalledOnce();
+      expect(result.projectEntries).toEqual([
+        expect.objectContaining({ profileRecordId: "report-viewer" }),
+        expect.objectContaining({
+          profileRecordId: "field-notes",
+          name: "Field Notes",
+          bullets: ["Built an offline mobile notebook in Flutter."],
+        }),
+      ]);
+      expect(result.projectEntries).toEqual(
+        renderPreview.mock.calls[0]?.[0].draft.projectEntries,
+      );
+    },
+  );
+
   test("empty writer output followed by a provider failure produces no fallback file", async () => {
     const renderPreview = vi.fn(() => cleanPreview());
     await expect(

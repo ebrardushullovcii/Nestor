@@ -10,6 +10,7 @@ import {
   composeDeterministicFullText,
   uniqueStrings,
 } from "./deterministic";
+import { buildSavedProjectResumeEntry } from "./deterministic/tailoring";
 import { parseEvidenceLinkedText } from "./resume-generation-grounding";
 
 // Keep this set in sync with the reference-only identifier fields on the
@@ -866,17 +867,15 @@ export function completeTailoredResumeDraft(
   const hiddenProjectIds = collectWriterHiddenRecordIds(
     normalizedPrimary.projectEntries,
   );
-  const projectEntries = (
-    sanitizedProjectEntries.length > 0
-      ? normalizeProjectEntries(
-          sanitizedProjectEntries,
-          fallback.projectEntries,
-          rewriteContext,
-        )
-      : fallback.projectEntries
-  ).filter(
-    (entry) =>
-      !entry.profileRecordId || !hiddenProjectIds.has(entry.profileRecordId),
+  // Apply the writer's edits to the saved record so it can use any project it
+  // saw in its evidence. Projects it leaves unchanged keep their saved text.
+  const visibleProjects = fallbackInput.profile.projects
+    .filter((project) => !hiddenProjectIds.has(project.id))
+    .map(buildSavedProjectResumeEntry);
+  const projectEntries = normalizeProjectEntries(
+    sanitizedProjectEntries,
+    visibleProjects,
+    rewriteContext,
   );
   // A role the writer left off stays on the draft, hidden, for the person to
   // show again; it is never removed from the record.

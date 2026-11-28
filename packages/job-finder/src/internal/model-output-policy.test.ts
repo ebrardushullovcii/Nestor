@@ -55,6 +55,9 @@ test("whole-resume translation keeps every field without setting a per-call outp
     job: createSeed().savedJobs[0]!,
   });
   expect(result.sections[0]?.text).toBe(draft.sections[0]?.text);
+  expect(chatWithTools.mock.calls[0]?.[0][0]?.content).toContain(
+    "Translate each past job title into a natural title a recruiter would use for the person in that role.",
+  );
   expect(chatWithTools.mock.calls[0]?.[2]).not.toHaveProperty(
     "maxOutputTokens",
   );
