@@ -376,7 +376,7 @@ test.each([
         evidence: "Do not fabricate posted dates",
       },
       {
-        suffix: ',"resumeHeadline"',
+        suffix: ',"languageFields"',
         evidence: JSON.stringify(resumeText).slice(1, -1),
       },
     ];

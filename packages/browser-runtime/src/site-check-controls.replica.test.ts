@@ -14,6 +14,25 @@ let origin: string;
 beforeAll(async () => {
   server = createServer((request, response) => {
     response.setHeader("content-type", "text/html");
+    if (request.url === "/application-pending") {
+      response.end(
+        `<!doctype html><button onclick="setTimeout(() => location.href = '/application?success', 60)">Send application</button>`,
+      );
+      return;
+    }
+    if (request.url === "/application?success") {
+      response.end(`<!doctype html><h1>Sending</h1><script>
+        setTimeout(() => document.querySelector('h1').textContent = 'Application received', 180);
+      </script>`);
+      return;
+    }
+    if (request.url === "/application-changing") {
+      response.end(`<!doctype html><h1>Processing</h1><script>
+        let count = 0;
+        setInterval(() => document.querySelector('h1').textContent = 'Processing ' + ++count, 40);
+      </script>`);
+      return;
+    }
     if (request.url === "/frame") {
       response.end(`<!doctype html><body><div id="challenge"></div><script>
         const root=document.querySelector('#challenge').attachShadow({mode:'closed'});
@@ -39,6 +58,48 @@ afterAll(async () => {
   await browser?.close();
   await new Promise<void>((resolve) => server?.close(() => resolve()));
 });
+
+test("apply wait returns after the success document commits and becomes quiet", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${origin}/application-pending`);
+    const hands = createApplyPageHands(
+      createPlaywrightApplyPageMechanics(page),
+    );
+    const started = performance.now();
+    // Start the wait before sending, as the redirect can arrive immediately.
+    const waited = hands.wait(2_500);
+    await page.getByRole("button", { name: "Send application" }).click();
+    await waited;
+    const elapsed = performance.now() - started;
+    expect(elapsed).toBeLessThan(2_200);
+    expect(page.url()).toBe(`${origin}/application?success`);
+    expect((await hands.observe()).bodyTextExcerpt).toContain(
+      "Application received",
+    );
+  } finally {
+    await page.close();
+  }
+});
+
+test.each(["/application-changing", "/application-pending"])(
+  "apply wait uses the full requested time on %s",
+  async (path) => {
+    const page = await browser.newPage();
+    try {
+      await page.goto(`${origin}${path}`);
+      const hands = createApplyPageHands(
+        createPlaywrightApplyPageMechanics(page),
+      );
+      const started = performance.now();
+      await hands.wait(650);
+      expect(performance.now() - started).toBeGreaterThanOrEqual(649);
+      expect(page.url()).toBe(`${origin}${path}`);
+    } finally {
+      await page.close();
+    }
+  },
+);
 
 test.each(["click", "set_checkbox"] as const)(
   "%s on a closed-root checkbox in a cross-origin iframe is trusted and enables Submit",

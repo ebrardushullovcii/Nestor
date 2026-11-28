@@ -305,7 +305,7 @@ function reportUnadvertisedBounds(
 }
 
 const TASK_STATE_INSTRUCTION =
-  "Use the available tools to update the task draft. Validate it, repair any reported issues, then call finish_task. The typed task state is authoritative; chat history is not. This message holds the task state as the task began; once it changes, a later message ends with a taskStateUpdate whose keys replace the same keys here, and removedTaskStateKeys names keys that no longer apply.";
+  "Use the available tools to update the task draft. Validate it, repair any reported issues, then call finish_task. The typed task state is authoritative; chat history is not. This message holds the task state as the task began. Use the latest taskStateUpdate: its keys replace the same keys here, and removedTaskStateKeys names keys that no longer apply.";
 
 const TASK_STATE_UPDATE_LEAD =
   "Current task state, replacing the same keys in the first message: ";
@@ -387,6 +387,7 @@ export async function runAgentTask<TState, TDraft>(
   const toolReceipts: AgentTaskExecutionReceipt["toolReceipts"][number][] = [];
   const recentMessages: AgentTaskMessage[] = [];
   let openingPayload: Record<string, unknown> | undefined;
+  let lastStateUpdate: string | null = null;
 
   const emitProgress = (phase: string, message: string) => {
     const progress = AgentTaskProgressSchema.parse({
@@ -438,45 +439,43 @@ export async function runAgentTask<TState, TDraft>(
           };
     // The first task message stays byte-identical for the whole task, so
     // every turn's request extends the previous one and the provider serves
-    // it from its prompt cache; the current values of keys that changed
-    // since then ride on the newest message instead.
+    // it from its prompt cache. Each new state update stays at the position
+    // where the model first saw it, including when the state reverts.
     openingPayload ??= taskPayload;
     const stateUpdate = taskStateUpdate(openingPayload, taskPayload);
-    const recentTail = recentMessages;
-    const renderedTail: AgentTaskMessage[] = (
-      options.draftShownInContext
-        ? recentTail.map((message) =>
-            message.role === "assistant" && message.toolCalls?.length
-              ? {
-                  ...message,
-                  toolCalls: message.toolCalls.map((call) =>
-                    toolsByName.get(call.function.name)?.permission ===
-                    "draft_write"
-                      ? {
-                          ...call,
-                          function: {
-                            ...call.function,
-                            arguments: DRAFT_WRITE_REPLAY_NOTE,
-                          },
-                        }
-                      : call,
-                  ),
-                }
-              : message,
-          )
-        : recentTail
-    ).map((message, index, tail) =>
-      stateUpdate && index === tail.length - 1 && message.role !== "assistant"
-        ? { ...message, content: `${message.content}\n\n${stateUpdate}` }
-        : message,
-    );
-    // The model's own words never carry the update.
-    if (
-      stateUpdate &&
-      renderedTail.at(-1)?.role !== "tool" &&
-      renderedTail.at(-1)?.role !== "user"
-    )
-      renderedTail.push({ role: "user", content: stateUpdate });
+    if (stateUpdate !== lastStateUpdate) {
+      const update =
+        stateUpdate ?? `${TASK_STATE_UPDATE_LEAD}{"taskStateUpdate":{}}`;
+      const last = recentMessages.at(-1);
+      if (last?.role === "tool" || last?.role === "user")
+        recentMessages[recentMessages.length - 1] = {
+          ...last,
+          content: `${last.content}\n\n${update}`,
+        };
+      else recentMessages.push({ role: "user", content: update });
+      lastStateUpdate = stateUpdate;
+    }
+    const renderedTail: AgentTaskMessage[] = options.draftShownInContext
+      ? recentMessages.map((message) =>
+          message.role === "assistant" && message.toolCalls?.length
+            ? {
+                ...message,
+                toolCalls: message.toolCalls.map((call) =>
+                  toolsByName.get(call.function.name)?.permission ===
+                  "draft_write"
+                    ? {
+                        ...call,
+                        function: {
+                          ...call.function,
+                          arguments: DRAFT_WRITE_REPLAY_NOTE,
+                        },
+                      }
+                    : call,
+                ),
+              }
+            : message,
+        )
+      : recentMessages;
     const messages: AgentTaskMessage[] = [
       { role: "system", content: options.systemPrompt },
       {

@@ -98,7 +98,7 @@ export function createVisualPageTools(
         return {
           kind: "ok",
           content: label,
-          images: [{ dataUrl: image.dataUrl, label }],
+          images: [{ dataUrl: image.dataUrl, label: image.label }],
         };
       }
       const parsed = BrowserPointerInputSchema.safeParse(args);

@@ -139,6 +139,72 @@ export function shareDescriptionEndings<
   return { descriptionEndings, listings: encoded };
 }
 
+/** Represent repeated paragraphs by their exact text and ordered references. */
+export function shareDescriptionBlocks<T extends { description: string }>(
+  listings: readonly T[],
+): {
+  descriptionBlocks?: string[];
+  listings: ReadonlyArray<
+    Omit<T, "description"> & {
+      description: string | Array<string | number>;
+    }
+  >;
+} {
+  if (listings.length < 2) return { listings };
+  const paragraphs = listings.map(({ description }) =>
+    description.split(/(?<=\n\n)(?=\S)/u),
+  );
+  const counts = new Map<string, number>();
+  for (const page of paragraphs.filter((parts) => parts.length > 1))
+    for (const paragraph of new Set(page))
+      counts.set(paragraph, (counts.get(paragraph) ?? 0) + 1);
+
+  const descriptionBlocks: string[] = [];
+  const references = new Map<string, number>();
+  for (const [paragraph, count] of counts) {
+    if (count < 2) continue;
+    const index = descriptionBlocks.length;
+    const repeatedChars = (count - 1) * JSON.stringify(paragraph).length;
+    const referenceChars = count * (String(index).length + 5);
+    if (repeatedChars <= referenceChars) continue;
+    references.set(paragraph, index);
+    descriptionBlocks.push(paragraph);
+  }
+  if (descriptionBlocks.length === 0) return { listings };
+
+  const encoded = paragraphs.map((page) => {
+    if (page.length === 1) return page[0];
+    const parts: Array<string | number> = [];
+    let literal = "";
+    for (const paragraph of page) {
+      const reference = references.get(paragraph);
+      if (reference === undefined) {
+        literal += paragraph;
+      } else {
+        if (literal) parts.push(literal);
+        parts.push(reference);
+        literal = "";
+      }
+    }
+    if (parts.length === 0) return literal;
+    if (literal) parts.push(literal);
+    return parts;
+  });
+  const original = listings.map(({ description }) => description);
+  if (
+    JSON.stringify({ descriptionBlocks, descriptions: encoded }).length >=
+    JSON.stringify({ descriptions: original }).length
+  )
+    return { listings };
+  return {
+    descriptionBlocks,
+    listings: listings.map((listing, index) => ({
+      ...listing,
+      description: encoded[index],
+    })),
+  };
+}
+
 /**
  * Links present on every page of a batch, in the first page's order, and
  * each page's remaining links. Site navigation then appears once per request
