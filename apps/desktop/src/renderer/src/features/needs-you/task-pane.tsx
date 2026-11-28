@@ -111,6 +111,7 @@ function taskActionLine(
     site: actionSite(details.task, details.applications),
     action: taskAction(details.task, {
       accessDetail: record?.accessDetail ?? null,
+      unconfirmedSend: record?.receipt?.outcome === "outcome_uncertain",
     }),
   };
   if (details.applications.length > 1) {

@@ -74,13 +74,16 @@ export function taskAction(
     /** The line sits on the application, not in Needs you beside the item. */
     onApplication?: boolean;
     accessDetail?: string | null;
+    unconfirmedSend?: boolean;
   } = {},
 ): string {
   const prompt = task.prompt ?? "";
   const here = options.onApplication ? " in Needs you" : " here";
   const accessDetail = options.accessDetail ?? null;
   if (task.blockedUrl)
-    return "The site blocked Nestor’s browser. Open the job in your own browser and apply there.";
+    return options.unconfirmedSend
+      ? "The site blocked Nestor’s browser. Check whether the application was received before sending again."
+      : "The site blocked Nestor’s browser. Open the job in your own browser to continue.";
   if (task.kind === "question") {
     const step = STEP_PROMPT.exec(prompt);
     // Nestor already pressed it once and the page did not confirm the step.

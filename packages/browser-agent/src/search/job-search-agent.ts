@@ -929,6 +929,8 @@ async function runJobSearchAgentPrivate(
       emit("extract_jobs", `Reading the jobs on ${observation.url}.`);
       const retryingPage = pendingPageReads.has(observation.url);
       pendingPageReads.set(observation.url, 1);
+      // Make the in-flight page durable before extraction can refuse or abort.
+      if (config.inventoryOnly && !retryingPage) await checkpoint();
       const pageRead = await (async () =>
         pageType === "job_detail"
           ? {
@@ -1027,11 +1029,7 @@ async function runJobSearchAgentPrivate(
       const updatedWork =
         config.inventoryOnly && Array.isArray(args.remainingWork);
       if (updatedWork) remainingWork = asStringList(args.remainingWork);
-      if (
-        added.length > 0 ||
-        updatedWork ||
-        (config.inventoryOnly && (unread > 0 || retryingPage))
-      )
+      if (added.length > 0 || updatedWork || config.inventoryOnly)
         await checkpoint();
       emit(
         "extract_jobs",
