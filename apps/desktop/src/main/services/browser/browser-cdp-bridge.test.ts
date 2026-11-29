@@ -213,7 +213,7 @@ test("a routed request resumes without waiting on renderer focus", async () => {
 
 test("the first pointer gesture in a new document waits for one shared paint", async () => {
   const activity = vi.fn();
-  const { transport, calls, page, pointerDowns } = await fixture({
+  const { transport, page, pointerDowns } = await fixture({
     onAutomationCommand: activity,
   });
   const client = await connect(transport);
@@ -243,12 +243,11 @@ test("the first pointer gesture in a new document waits for one shared paint", a
   await vi.waitFor(() => expect(activity).toHaveBeenCalledTimes(3));
   expect(native).toHaveBeenCalledTimes(1);
   expect(native.mock.calls[0]?.[0]).toBe("Runtime.evaluate");
-  const paint = calls.at(-1)?.params as {
-    expression: string;
-    awaitPromise: boolean;
-  };
-  expect(paint.expression).toContain("requestAnimationFrame");
-  expect(paint.awaitPromise).toBe(true);
+  const paint = native.mock.calls[0]?.[1] as
+    | { expression: string; awaitPromise: boolean }
+    | undefined;
+  expect(paint?.expression).toContain("requestAnimationFrame");
+  expect(paint?.awaitPromise).toBe(true);
   expect(pointerDowns).toEqual([]);
 
   finishPaint();
@@ -261,7 +260,7 @@ test("the first pointer gesture in a new document waits for one shared paint", a
 
   (page.contents as unknown as EventEmitter).emit("did-navigate");
   await gesture();
-  expect(calls.slice(-4).map((call) => call.method)).toEqual([
+  expect(native.mock.calls.slice(-4).map(([method]) => method)).toEqual([
     "Runtime.evaluate",
     "Input.dispatchMouseEvent",
     "Input.dispatchMouseEvent",
