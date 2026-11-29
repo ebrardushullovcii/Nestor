@@ -2,6 +2,7 @@ import type {
   ListingCard,
   ListingSearchReader,
   SourceInventory,
+  WorkMode,
 } from "@nestor/contracts";
 import { htmlToPlainText } from "./listing-detail-extraction";
 import { collectAtsFeed } from "./ats-public-feed";
@@ -69,6 +70,51 @@ const object = (value: unknown): Record<string, unknown> =>
 const string = (value: unknown): string =>
   typeof value === "string" ? value : "";
 
+function feedWorkModes(job: Record<string, unknown>): WorkMode[] {
+  switch (string(job.workplaceType).toLowerCase()) {
+    case "hybrid":
+      return ["hybrid"];
+    case "remote":
+      return ["remote"];
+    case "onsite":
+    case "on-site":
+      return ["onsite"];
+    default:
+      return job.isRemote === true ? ["remote"] : [];
+  }
+}
+
+function feedSalary(job: Record<string, unknown>): string | null {
+  const range = object(job.salaryRange);
+  const min = typeof range.min === "number" ? String(range.min) : "";
+  const max = typeof range.max === "number" ? String(range.max) : "";
+  const bounds =
+    min && max ? (min === max ? min : min + "–" + max) : min || max;
+  const interval = string(range.interval).replace(
+    /^per-(hour|day|week|month|year)(?:-salary|-wage)?$/u,
+    "per $1",
+  );
+  const amount = bounds
+    ? [
+        min && max ? "" : min ? "From" : "Up to",
+        string(range.currency),
+        bounds,
+        interval,
+      ]
+        .filter(Boolean)
+        .join(" ")
+    : "";
+  const compensation = object(job.compensation);
+  const note = htmlToPlainText(
+    string(job.salaryDescriptionPlain) ||
+      string(job.salaryDescription) ||
+      string(range.description) ||
+      string(compensation.compensationTierSummary) ||
+      string(compensation.scrapeableCompensationSalarySummary),
+  );
+  return [amount, note].filter(Boolean).join("\n") || null;
+}
+
 export async function collectPublicFeed(
   input: ListingSearchReader & {
     source: { id: string; label: string; url: string };
@@ -120,9 +166,12 @@ export async function collectPublicFeed(
         string(job.absolute_url) || string(job.hostedUrl) || string(job.jobUrl);
       const sections = Array.isArray(job.lists)
         ? job.lists
-            .map((value) => {
+            .flatMap((value) => {
               const section = object(value);
-              return `${string(section.text)}\n${htmlToPlainText(string(section.content))}`;
+              const content = htmlToPlainText(string(section.content));
+              return content
+                ? [[string(section.text), content].filter(Boolean).join("\n")]
+                : [];
             })
             .join("\n\n")
         : "";
@@ -132,17 +181,38 @@ export async function collectPublicFeed(
           string(job.descriptionPlain) ||
           string(job.description),
       );
-      const listingText = [
-        title,
+      const additional = htmlToPlainText(
+        string(job.additionalPlain) || string(job.additional),
+      );
+      const primaryLocation =
         string(location.name) ||
-          string(job.location) ||
-          string(categories.location),
-        body,
-        sections,
-        htmlToPlainText(string(job.additionalPlain) || string(job.additional)),
-      ]
-        .filter(Boolean)
-        .join("\n\n");
+        string(job.location) ||
+        string(categories.location);
+      const otherLocations = [
+        ...(Array.isArray(categories.allLocations)
+          ? categories.allLocations.map(string)
+          : []),
+        ...(Array.isArray(job.secondaryLocations)
+          ? job.secondaryLocations.map((entry) =>
+              string(object(entry).location),
+            )
+          : []),
+      ];
+      const locationHint = [
+        ...new Set(
+          [primaryLocation, ...otherLocations]
+            .map((place) => place.trim())
+            .filter(Boolean),
+        ),
+      ].join(" / ");
+      const salaryText = feedSalary(job);
+      // Header and footer text alone are a card. Read the posting itself.
+      const listingText =
+        body || sections
+          ? [title, locationHint, body, sections, additional]
+              .filter(Boolean)
+              .join("\n\n")
+          : undefined;
       if (!title || !url || !/^https?:/u.test(url))
         throw new Error("Provider returned an invalid listing URL or title.");
       const text = JSON.stringify({
@@ -153,37 +223,29 @@ export async function collectPublicFeed(
         workplaceType: job.workplaceType,
         employmentType: job.employmentType,
         compensation: job.compensation,
+        ...(salaryText ? { salaryText } : {}),
         companyEvidence,
+        ...(!listingText && additional ? { additional } : {}),
       });
       return {
         url,
         title,
         text,
-        listingText,
+        ...(listingText ? { listingText } : {}),
         cardFingerprint: fingerprint(title.trim().toLowerCase()),
-        ...(company && !/^(?:greenhouse|lever|ashby)$/iu.test(company)
+        ...(listingText &&
+        company &&
+        !/^(?:greenhouse|lever|ashby)$/iu.test(company)
           ? {
               providerFacts: {
                 company,
-                location:
-                  string(location.name) ||
-                  string(job.location) ||
-                  string(categories.location),
-                workModes:
-                  /remote/iu.test(string(job.workplaceType)) ||
-                  job.isRemote === true
-                    ? ["remote" as const]
-                    : /hybrid/iu.test(string(job.workplaceType))
-                      ? ["hybrid" as const]
-                      : [],
+                location: locationHint,
+                workModes: feedWorkModes(job),
                 employmentType:
                   string(job.employmentType) ||
                   string(categories.commitment) ||
                   null,
-                salaryText:
-                  htmlToPlainText(
-                    string(object(job.salaryRange).description),
-                  ) || null,
+                salaryText,
                 applyUrl: string(job.applyUrl) || null,
                 postedAt:
                   string(job.publishedAt) ||

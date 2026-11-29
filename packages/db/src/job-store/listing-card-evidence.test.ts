@@ -103,6 +103,8 @@ test.each([
   },
   { applyUrl: "https://external.example/forms/101" },
   { description: "" },
+  { description: job.title },
+  { description: [job.title, job.location].join("\n\n") },
   { applyUrl: null },
 ])("legacy suspect evidence gets one repair read: %j", (wrong) => {
   const store = openJobStore(":memory:");
