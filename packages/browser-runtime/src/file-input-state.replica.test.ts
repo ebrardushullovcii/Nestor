@@ -280,6 +280,9 @@ test("a continued application reattaches a missing file and can correct the site
       },
     ]);
     expect(result.outcome).toBe("submitted");
+    expect(
+      result.reviewFilled?.map(({ label, answer }) => [label, answer.value]),
+    ).toEqual([["Portfolio URL", "https://portfolio.example.test/"]]);
   } finally {
     await browser?.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));

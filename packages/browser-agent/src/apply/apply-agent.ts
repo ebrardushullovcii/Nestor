@@ -209,22 +209,22 @@ async function runApplyAgentPrivate(
       if (!c.credentialRole) observedFields.add(reviewFieldKey(next, c));
     }
     for (const control of next.controls) {
-      if (!recordsControl(control)) continue;
       if (
+        !recordsControl(control) ||
         control.credentialRole ||
-        !control.answered ||
-        control.kind === "file" ||
-        ((control.kind === "checkbox" || control.kind === "radio") &&
-          !control.checked)
+        control.kind === "file"
       )
         continue;
-      fieldOwners.set(reviewFieldKey(next, control), {
-        formIndex: control.formIndex,
-        scopeKey: control.scopeKey,
-        frame: JSON.stringify(control.frame),
-      });
-      const fieldKey = reviewFieldKey(next, control),
-        value = observedControlValue(control, next.controls);
+      const fieldKey = reviewFieldKey(next, control);
+      if (control.kind === "checkbox" || control.kind === "radio") {
+        if (!control.checked) continue;
+      } else if (!control.answered) {
+        // A field still on the form may have been cleared by the model, the
+        // person or the site. Fields on other steps have no new observation.
+        if (control.visible) reviewFilled.delete(fieldKey);
+        continue;
+      }
+      const value = observedControlValue(control, next.controls);
       const existing = reviewFilled.get(fieldKey);
       if (existing?.answer.value === value) continue;
       reviewFilled.set(fieldKey, {
@@ -603,7 +603,7 @@ async function runApplyAgentPrivate(
           : outcome.filled.ref;
         const entry = { ...outcome.filled, fieldKey };
         filled.push(entry);
-        reviewFilled.set(fieldKey, entry);
+        if (entry.answer.value.trim()) reviewFilled.set(fieldKey, entry);
         const requested =
           proposal.tool === "type" && proposal.text !== entry.answer.value
             ? ` (requested ${JSON.stringify(proposal.text)})`

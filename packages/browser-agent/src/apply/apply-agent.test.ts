@@ -1962,6 +1962,22 @@ test("What was sent records the sending application page and excludes previous s
   );
 });
 
+test("a text write the site clears does not leave an answer in the review", async () => {
+  const source = page({
+    controls: [{ ...nameControl(), label: "Optional name", required: false }],
+  });
+  const input = config(source);
+  const fill = input.hands.fillText;
+  input.hands.fillText = (ref) => fill(ref, "");
+  const result = await runApplyAgent(
+    input,
+    model([{ name: "type", args: { ref: "c0", text: "Robin" } }, done]),
+  );
+  expect(source.controls[0]?.value).toBe("");
+  expect(result.reviewFilled).toEqual([]);
+  expect(result.reviewObservedFieldKeys).toHaveLength(1);
+});
+
 test("What was sent excludes a search widget in another native form on the same page", async () => {
   const source = page({
     controls: [
