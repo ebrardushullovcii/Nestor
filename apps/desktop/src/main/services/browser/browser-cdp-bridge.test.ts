@@ -210,6 +210,64 @@ test("a routed request resumes without waiting on renderer focus", async () => {
   }
   bridge.close();
 });
+
+test("the first pointer gesture in a new document waits for one shared paint", async () => {
+  const activity = vi.fn();
+  const { transport, page, pointerDowns } = await fixture({
+    onAutomationCommand: activity,
+  });
+  const client = await connect(transport);
+  await client.send("Target.setAutoAttach", { autoAttach: true });
+  const session = String(
+    client.messages.find(
+      (message) => message.method === "Target.attachedToTarget",
+    )?.params?.sessionId,
+  );
+  const native = vi.spyOn(page.contents.debugger, "sendCommand");
+  let finishPaint!: () => void;
+  const painted = new Promise<Record<string, unknown>>((resolve) => {
+    finishPaint = () => resolve({});
+  });
+  native.mockReturnValueOnce(painted);
+  const gesture = () =>
+    Promise.all(
+      ["mouseMoved", "mousePressed", "mouseReleased"].map((type) =>
+        client.send(
+          "Input.dispatchMouseEvent",
+          { type, x: 30, y: 40 },
+          session,
+        ),
+      ),
+    );
+  const first = gesture();
+  await vi.waitFor(() => expect(activity).toHaveBeenCalledTimes(3));
+  expect(native).toHaveBeenCalledTimes(1);
+  expect(native.mock.calls[0]?.[0]).toBe("Runtime.evaluate");
+  const paint = native.mock.calls[0]?.[1] as
+    | { expression: string; awaitPromise: boolean }
+    | undefined;
+  expect(paint?.expression).toContain("requestAnimationFrame");
+  expect(paint?.awaitPromise).toBe(true);
+  expect(pointerDowns).toEqual([]);
+
+  finishPaint();
+  expect((await first).every((reply) => !reply.error)).toBe(true);
+  expect(pointerDowns).toEqual([false, true, false]);
+  await gesture();
+  expect(
+    native.mock.calls.filter(([method]) => method === "Runtime.evaluate"),
+  ).toHaveLength(1);
+
+  (page.contents as unknown as EventEmitter).emit("did-navigate");
+  await gesture();
+  expect(native.mock.calls.slice(-4).map(([method]) => method)).toEqual([
+    "Runtime.evaluate",
+    "Input.dispatchMouseEvent",
+    "Input.dispatchMouseEvent",
+    "Input.dispatchMouseEvent",
+  ]);
+});
+
 test("closing the bridge releases pending page claims immediately", async () => {
   const { bridge } = await fixture();
   const pending = bridge.waitForToken("synthetic-claim", 60_000);

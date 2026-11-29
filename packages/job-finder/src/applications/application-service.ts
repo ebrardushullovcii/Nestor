@@ -229,20 +229,27 @@ export async function recordedSend(
 }
 
 /**
- * Applications a run left Failed after the ledger recorded their send (a
- * result it could not save) follow the ledger: Applied or Uncertain. Runs
- * at start, so a row stored that way heals without anyone pressing anything.
+ * A send may be confirmed before Apply can save its result. Restore the
+ * confirmed outcome at startup. An interrupted run whose send is still
+ * uncertain can resume and check the site with its original ledger entry.
  */
 export async function followRecordedSends(
   applications: Pick<ApplicationStore, "listWorkInState" | "followSendLedger">,
   ledger: SendLedger,
 ): Promise<number[]> {
   const healed: number[] = [];
-  // Every failed row: -1 is SQLite's "no limit".
-  for (const row of applications.listWorkInState("failed", -1)) {
-    const sent = await recordedSend(ledger, row);
-    if (sent && applications.followSendLedger(row.id, row.attempt, sent))
-      healed.push(row.id);
+  for (const state of ["failed", "running", "queued"] as const) {
+    // The send may belong to any row, including one outside the default page.
+    for (const row of applications.listWorkInState(state, -1)) {
+      if (!row.attempt) continue;
+      const sent = await recordedSend(ledger, row);
+      if (
+        sent &&
+        (sent.outcome === "submitted" || state === "failed") &&
+        applications.followSendLedger(row.id, row.attempt, sent)
+      )
+        healed.push(row.id);
+    }
   }
   return healed;
 }
