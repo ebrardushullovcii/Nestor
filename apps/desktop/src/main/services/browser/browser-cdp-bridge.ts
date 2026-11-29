@@ -5,6 +5,8 @@ import type { WebSocket, WebSocketServer } from "ws";
 
 /** `WebSocket.OPEN`, without loading ws before the bridge starts. */
 const SOCKET_OPEN = 1;
+const WAIT_FOR_PAINT =
+  "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))";
 
 type Params = Record<string, unknown>;
 interface Request {
@@ -58,6 +60,7 @@ interface AttachedPage {
   page: BrowserCdpPage;
   info: TargetInfo;
   sessions: Set<string>;
+  pointerFrame?: Promise<unknown>;
   dispose: () => void;
 }
 interface SessionBinding {
@@ -394,6 +397,10 @@ export class BrowserCdpBridge {
       if (this.discover)
         this.emit("Target.targetInfoChanged", { targetInfo: info });
     };
+    const onNavigate = () => {
+      delete target.pointerFrame;
+      onChange();
+    };
     const onClose = () => {
       for (const sessionId of target.sessions) {
         const binding = this.sessions.get(sessionId);
@@ -410,14 +417,14 @@ export class BrowserCdpBridge {
       target.dispose();
     };
     debuggerApi.on("message", onMessage);
-    page.contents.on("did-navigate", onChange);
+    page.contents.on("did-navigate", onNavigate);
     page.contents.on("did-navigate-in-page", onChange);
     page.contents.on("page-title-updated", onChange);
     page.contents.once("destroyed", onClose);
     target.dispose = () => {
       debuggerApi.removeListener("message", onMessage);
       if (!page.contents.isDestroyed()) {
-        page.contents.removeListener("did-navigate", onChange);
+        page.contents.removeListener("did-navigate", onNavigate);
         page.contents.removeListener("did-navigate-in-page", onChange);
         page.contents.removeListener("page-title-updated", onChange);
         page.contents.removeListener("destroyed", onClose);
@@ -688,31 +695,21 @@ export class BrowserCdpBridge {
     method: string,
     params: Params,
   ): Promise<Params> {
-    // The page reports automation input as input too; the host must be
-    // able to tell it from the person's own clicks and keys.
-    if (method.startsWith("Input."))
-      this.host.onAutomationInput?.(binding.target.page.id, {
-        pointerDown:
-          method === "Input.dispatchMouseEvent" &&
-          params.type === "mousePressed",
-        keyDown:
-          method === "Input.dispatchKeyEvent" &&
-          (params.type === "keyDown" || params.type === "rawKeyDown")
-            ? { code: string(params.code), key: string(params.key) }
-            : null,
-      });
     if (this.tokenWaiters.size > 0) {
       const text = JSON.stringify(params);
       for (const [token, resolve] of [...this.tokenWaiters]) {
         if (text.includes(token)) resolve(binding.target.page.id);
       }
     }
-    const pageId = binding.target.page.id;
+    const { target } = binding;
+    const { contents, id: pageId } = target.page;
+    const input = method.startsWith("Input.");
+    const mouse = method === "Input.dispatchMouseEvent";
     // Wake for page work. Network continuation and protocol configuration
     // must pass through while navigation is paused; a focus command may
     // itself wait for that navigation and deadlock interception setup.
     const wakePage =
-      method.startsWith("Input.") ||
+      input ||
       method.startsWith("DOM.") ||
       method.startsWith("DOMSnapshot.") ||
       method.startsWith("Accessibility.") ||
@@ -729,7 +726,7 @@ export class BrowserCdpBridge {
         "Page.createIsolatedWorld",
       ].includes(method);
     const needsFocus =
-      method.startsWith("Input.") ||
+      input ||
       method === "Page.captureScreenshot" ||
       method === "Page.printToPDF";
     let focusTimer: ReturnType<typeof setTimeout> | undefined;
@@ -737,6 +734,23 @@ export class BrowserCdpBridge {
     try {
       if (wakePage)
         await this.host.onAutomationCommand?.(pageId, true, needsFocus);
+      if (mouse) {
+        // A newly loaded hidden tab can acknowledge input before it has a
+        // surface that receives pointer events. Keep it awake through a paint
+        // and share that wait across the move, press and release commands.
+        const frame = (target.pointerFrame ??= contents.debugger.sendCommand(
+          "Runtime.evaluate",
+          { expression: WAIT_FOR_PAINT, awaitPromise: true },
+        ));
+        try {
+          await frame;
+        } catch (error) {
+          if (target.pointerFrame === frame) delete target.pointerFrame;
+          throw error;
+        }
+        if (target.pointerFrame !== frame)
+          throw new Error("The page navigated before the pointer action.");
+      }
       if (wakePage && method.startsWith("Runtime.")) {
         // Most DOM reads return without frames. A pending script may be
         // waiting for requestAnimationFrame (Playwright's stability checks).
@@ -749,12 +763,21 @@ export class BrowserCdpBridge {
         }, 32);
         focusTimer.unref();
       }
-      const result: unknown =
-        await binding.target.page.contents.debugger.sendCommand(
-          method,
-          params,
-          binding.nativeSessionId,
-        );
+      // The host must distinguish these events from the person's input.
+      if (input)
+        this.host.onAutomationInput?.(pageId, {
+          pointerDown: mouse && params.type === "mousePressed",
+          keyDown:
+            method === "Input.dispatchKeyEvent" &&
+            (params.type === "keyDown" || params.type === "rawKeyDown")
+              ? { code: string(params.code), key: string(params.key) }
+              : null,
+        });
+      const result: unknown = await contents.debugger.sendCommand(
+        method,
+        params,
+        binding.nativeSessionId,
+      );
       return record(result) ? result : {};
     } finally {
       clearTimeout(focusTimer);
@@ -845,8 +868,7 @@ export class BrowserCdpBridge {
     // Focus is scoped to this screenshot by captureScreenshot. Wait for a
     // current frame on this page without unthrottling the whole host window.
     await this.forward(binding, "Runtime.evaluate", {
-      expression:
-        "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))",
+      expression: WAIT_FOR_PAINT,
       awaitPromise: true,
     });
     const snapshot = await contents.capturePage(

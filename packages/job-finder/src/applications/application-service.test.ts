@@ -3088,6 +3088,60 @@ it("recovers interrupted preparation, settles an interrupted send from its saved
   expect(f.authorizeSending).not.toHaveBeenCalled();
 });
 
+it.each(["running", "queued"] as const)(
+  "restores a confirmed model send before restarting a %s application",
+  async (state) => {
+    const f = await setup(1, undefined, { onDisk: true });
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    const row = f.applications.claimNext()!;
+    if (state === "queued")
+      f.applications.continuePreparation(row.id, row.attempt);
+    const at = new Date().toISOString();
+    const outcome = SubmissionOutcomeRecordSchema.parse({
+      id: "confirmed-send",
+      preflightId: "preflight",
+      idempotencyKey: "model-send",
+      authorityEnvelopeId: "permission",
+      authorityRevision: 1,
+      jobId: String(row.jobId),
+      applicationRecordId: `application_${row.id}`,
+      runId: `application_run_${row.id}`,
+      resultId: `application_${row.id}_attempt_${row.attempt}`,
+      outcome: "submitted",
+      attemptedAt: at,
+      verifiedAt: at,
+      evidence: [
+        {
+          id: "employer",
+          kind: "employer_site_state",
+          observedAt: at,
+          destination: { origin: "https://replica.test", safePath: "/thanks" },
+          artifactRefId: null,
+          summary: "The employer confirmed the application.",
+        },
+      ],
+      retry: { eligible: false, blockReason: "submission_confirmed" },
+    });
+    Object.assign(f.deps.authorityRepository, {
+      getSubmissionIdempotencyRecord: () =>
+        Promise.resolve({ outcomeId: outcome.id }),
+    });
+    vi.mocked(
+      f.deps.authorityRepository.listSubmissionOutcomeRecords,
+    ).mockResolvedValue([outcome]);
+
+    await f.service.start();
+
+    expect(f.applications.getApplication(row.id)).toMatchObject({
+      state: "submitted",
+      attempt: row.attempt,
+    });
+    expect(f.applications.getSubmissionReceipt(row.id)).toEqual(outcome);
+    expect(f.jobs.getJob(row.jobId)?.stage).toBe("applied");
+    expect(f.execute).not.toHaveBeenCalled();
+  },
+);
+
 it("reads partial form progress from disk after a restart without a completed work record", async () => {
   const f = await setup(1, undefined, { onDisk: true });
   await f.service.start();
