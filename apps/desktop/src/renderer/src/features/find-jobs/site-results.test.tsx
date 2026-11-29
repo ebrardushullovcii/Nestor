@@ -277,6 +277,12 @@ test("a site with no name of its own reads by its address", () => {
   );
 });
 
+test("a source URL with an undecodable path still has a display name", () => {
+  expect(siteDisplayName("", "https://board.example/careers/%FF")).toBe(
+    "board.example",
+  );
+});
+
 test("site counts read in plain words", () => {
   expect(
     describeCounts({ related: 1, unrelated: 3, seen: 3, failedReads: 1 }),

@@ -143,6 +143,16 @@ export function createSearchSourcesStore(store: JobStore) {
     },
     clearProgress,
     copyProgress(from: string, to: string, sourceId: string): void {
+      // Editing a site's address keeps its id. Its previous cards and cursors
+      // only belong to the address the original search used.
+      const sameAddress = sql(
+        `SELECT 1 FROM search_source_queue AS previous
+         JOIN search_source_queue AS next ON next.source_id=previous.source_id
+         WHERE previous.search_id=? AND next.search_id=? AND previous.source_id=?
+           AND json_extract(previous.target_json, '$.startingUrl') =
+               json_extract(next.target_json, '$.startingUrl')`,
+      ).get(from, to, sourceId);
+      if (!sameAddress) return;
       sql(
         `INSERT INTO search_listing_queue (search_id, source_id, url, card_json, completed_as, browser_read)
          SELECT ?, source_id, url, card_json, completed_as, browser_read FROM search_listing_queue

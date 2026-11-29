@@ -130,9 +130,14 @@ export function siteDisplayName(label: string, url: string): string {
   if (!looksLikeAddress) return bare;
   const segment = parsed.pathname.split("/").filter(Boolean).at(-1);
   if (segment) {
-    const words = decodeURIComponent(segment).replace(/[-_]+/gu, " ").trim();
-    if (words && !/^\d+$/u.test(words))
-      return words.charAt(0).toUpperCase() + words.slice(1);
+    try {
+      const words = decodeURIComponent(segment).replace(/[-_]+/gu, " ").trim();
+      if (words && !/^\d+$/u.test(words))
+        return words.charAt(0).toUpperCase() + words.slice(1);
+    } catch {
+      // A URL can contain an encoded path that cannot be decoded as UTF-8.
+      return host;
+    }
   }
   return host;
 }

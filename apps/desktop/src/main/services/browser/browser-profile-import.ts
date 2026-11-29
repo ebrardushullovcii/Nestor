@@ -1085,18 +1085,21 @@ export async function importSignInsFromBrowser(
     else {
       let key: Buffer | null = null;
       try {
-        if (env.platform === "win32") {
+        if (env.platform === "win32" || env.platform === "darwin") {
           ({ cookies, diagnostics } = readChromiumCookieStore(
             snapshot.path,
             null,
             env.platform,
           ));
-          // Plaintext cookies need no key. If Windows cannot unlock legacy
-          // cookies, retain their failure count and any readable plaintext.
+          // Readable plaintext and skipped rows don't need a key. Request
+          // access only if a remaining eligible cookie needs decryption.
           if (diagnostics.decryptFailed)
-            key = await windowsPasswordKey(source.profileDirectory).catch(
-              () => null,
-            );
+            key =
+              env.platform === "win32"
+                ? await windowsPasswordKey(source.profileDirectory).catch(
+                    () => null,
+                  )
+                : await chromiumKey(source.family, env);
         } else key = await chromiumKey(source.family, env);
       } catch {
         return result(
