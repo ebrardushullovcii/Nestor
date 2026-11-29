@@ -630,7 +630,7 @@ it("names each import row by its browser and profile, and offers Google sign-in 
       .map((item) => item.textContent);
     expect(lines).toEqual([
       "380had already expired, so nothing is lost",
-      "12belong to a site shown inside another site, which Nestor leaves out",
+      "12were scoped to an embedded site or a separate browser context",
       "1has a site address Nestor’s browser can’t use",
       "4couldn’t be unlocked",
       "5are Google cookies kept in the other browser",

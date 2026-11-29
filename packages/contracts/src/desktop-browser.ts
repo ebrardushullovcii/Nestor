@@ -126,7 +126,7 @@ export const DesktopBrowserImportCountsSchema = z
     found: ImportCount,
     /** Past their expiry in the other browser: nothing is lost. */
     expired: ImportCount,
-    /** Set for a site embedded in another site; Nestor does not copy these. */
+    /** Limited to a separate context, like an embedded site or Firefox container. */
     partitioned: ImportCount,
     /** A site address or path Nestor's browser cannot use. */
     invalid: ImportCount,

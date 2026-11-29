@@ -958,46 +958,64 @@ describe("browser profile import", () => {
     ).toEqual([expect.objectContaining({ name: "theme" })]);
   });
 
-  test("reads a Firefox cookie store", async () => {
-    const dir = await mkdtemp(path.join(tmpdir(), "nestor-firefox-"));
-    temporary.push(dir);
-    const file = path.join(dir, "cookies.sqlite");
-    const db = new DatabaseSync(file);
-    db.exec(
-      "CREATE TABLE moz_cookies (id INTEGER PRIMARY KEY, originAttributes TEXT DEFAULT '', name TEXT, value TEXT, host TEXT, path TEXT, expiry INTEGER, isSecure INTEGER, isHttpOnly INTEGER, sameSite INTEGER)",
-    );
-    db.prepare(
-      "INSERT INTO moz_cookies (name, value, host, path, expiry, isSecure, isHttpOnly, sameSite) VALUES ('sid', 'abc', '.example.test', '/', ?, 1, 1, 1)",
-    ).run(Math.floor(Date.now() / 1000) + 60);
-    const insert = db.prepare(
-      "INSERT INTO moz_cookies (name, value, host, path, expiry, isSecure, isHttpOnly, sameSite, originAttributes) VALUES (?, 'x', ?, '/', ?, 1, 0, 1, ?)",
-    );
-    const later = Math.floor(Date.now() / 1000) + 60;
-    insert.run("old", ".example.test", 1, "");
-    insert.run(
-      "embedded",
-      ".example.test",
-      later,
-      "^partitionKey=(https,other.test)",
-    );
-    insert.run("bad", "bad host", later, "");
-    insert.run("google", ".google.com", later, "");
-    db.close();
-    expect(readFirefoxCookies(file)).toEqual([
-      expect.objectContaining({ name: "sid", value: "abc", sameSite: "lax" }),
-    ]);
-    // Firefox imports count what they leave out the same way Chromium does.
-    expect(readFirefoxCookieStore(file).diagnostics).toEqual({
-      found: 5,
-      appBound: 0,
-      unsupportedEncryption: 0,
-      decryptFailed: 0,
-      expired: 1,
-      partitioned: 1,
-      invalid: 1,
-      googleCookies: 1,
-    });
-  });
+  test.each([
+    { schemaVersion: 15, unitsPerSecond: 1 },
+    { schemaVersion: 16, unitsPerSecond: 1_000 },
+    { schemaVersion: 17, unitsPerSecond: 1_000 },
+  ])(
+    "reads a Firefox v$schemaVersion cookie store without merging isolated contexts",
+    async ({ schemaVersion, unitsPerSecond }) => {
+      const dir = await mkdtemp(path.join(tmpdir(), "nestor-firefox-"));
+      temporary.push(dir);
+      const file = path.join(dir, "cookies.sqlite");
+      const db = new DatabaseSync(file);
+      db.exec(
+        `PRAGMA user_version = ${schemaVersion};
+      CREATE TABLE moz_cookies (id INTEGER PRIMARY KEY, originAttributes TEXT DEFAULT '', name TEXT, value TEXT, host TEXT, path TEXT, expiry INTEGER, isSecure INTEGER, isHttpOnly INTEGER, sameSite INTEGER)`,
+      );
+      const now = Math.floor(Date.now() / 1000);
+      const expirySeconds = now + 60 + (unitsPerSecond === 1_000 ? 0.125 : 0);
+      const later = expirySeconds * unitsPerSecond;
+      db.prepare(
+        "INSERT INTO moz_cookies (name, value, host, path, expiry, isSecure, isHttpOnly, sameSite) VALUES ('sid', 'abc', '.example.test', '/', ?, 1, 1, 1)",
+      ).run(later);
+      const insert = db.prepare(
+        "INSERT INTO moz_cookies (name, value, host, path, expiry, isSecure, isHttpOnly, sameSite, originAttributes) VALUES (?, 'x', ?, '/', ?, 1, 0, 1, ?)",
+      );
+      insert.run("old", ".example.test", (now - 60) * unitsPerSecond, "");
+      insert.run(
+        "embedded",
+        ".example.test",
+        later,
+        "^partitionKey=(https,other.test)",
+      );
+      // These cookies have the same host, name and path as the default cookie.
+      insert.run("sid", ".example.test", later, "^userContextId=2");
+      insert.run("sid", ".example.test", later, "^firstPartyDomain=other.test");
+      insert.run("bad", "bad host", later, "");
+      insert.run("google", ".google.com", later, "");
+      db.close();
+      expect(readFirefoxCookies(file)).toEqual([
+        expect.objectContaining({
+          name: "sid",
+          value: "abc",
+          sameSite: "lax",
+          expirationDate: expirySeconds,
+        }),
+      ]);
+      // Firefox imports count what they leave out the same way Chromium does.
+      expect(readFirefoxCookieStore(file).diagnostics).toEqual({
+        found: 7,
+        appBound: 0,
+        unsupportedEncryption: 0,
+        decryptFailed: 0,
+        expired: 1,
+        partitioned: 3,
+        invalid: 1,
+        googleCookies: 1,
+      });
+    },
+  );
 
   test("reports an empty device honestly", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "nestor-home-"));
