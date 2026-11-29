@@ -122,7 +122,15 @@ function unfollowedBoardLink(
 }
 
 function legacyNeedsRead(card: ListingCard, row: StoredListing): boolean {
-  if (!row.full_read || !row.description.trim() || !row.apply_url) return true;
+  const description = text(row.description);
+  if (!row.full_read || !description || !row.apply_url) return true;
+  // Older readers could mark a description assembled from only the title
+  // and location as complete. A new sighting should fetch the posting text.
+  if (
+    description === text(row.title) ||
+    description === text([row.title, row.location].join(" "))
+  )
+    return true;
   if (text(card.title) !== text(row.title)) return true;
   if (card.companyHint && text(card.companyHint) !== text(row.company))
     return true;
