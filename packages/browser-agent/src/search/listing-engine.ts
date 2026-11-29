@@ -442,6 +442,7 @@ async function collectSourceObserved(
           });
           if (feed) {
             recognized = true;
+            if (feed.resumed) resumed = true;
             for (const card of feed.cards) cards.set(card.url, card);
             if (!feed.complete) unfinished();
             notes.push(...feed.notes);

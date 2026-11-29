@@ -1,4 +1,5 @@
 import type {
+  IndexPageLog,
   ListingCard,
   ListingSearchReader,
   SourceInventory,
@@ -115,47 +116,31 @@ function feedSalary(job: Record<string, unknown>): string | null {
   return [amount, note].filter(Boolean).join("\n") || null;
 }
 
-export async function collectPublicFeed(
-  input: ListingSearchReader & {
-    source: { id: string; label: string; url: string };
-    onPage?: (cards: ListingCard[]) => Promise<void> | void;
-  },
-): Promise<SourceInventory | null> {
-  const ats = await collectAtsFeed(input);
-  if (ats) return ats;
-  const feed = publicBoardFeed(input.source.url);
-  if (!feed) return null;
-  const rows: unknown[] = [];
-  let pagesRead = 0;
-  let next: string | null = feed.url;
-  while (next) {
-    const page = await input.readPage(next, { signal: input.signal });
-    pagesRead++;
-    const payload: unknown = JSON.parse(page.html),
-      root = object(payload);
-    const items: unknown = feed.items ? root[feed.items] : payload;
-    if (!Array.isArray(items))
-      throw new Error("Provider feed did not return a jobs array.");
-    rows.push(...(items as unknown[]));
-    if (feed.pageSize && items.length === feed.pageSize) {
-      const pageUrl: URL = new URL(next);
-      pageUrl.searchParams.set("skip", String(rows.length));
-      next = pageUrl.href;
-    } else next = null;
-  }
-  const companyEvidence = feed.metadata
-    ? (await input.readPage(feed.metadata, { signal: input.signal })).html
-    : ((
-        await input.readPage(input.source.url, { signal: input.signal })
-      ).html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/iu)?.[1] ?? "");
-  const company = feed.metadata
+async function readFeedEmployer(
+  input: ListingSearchReader,
+  boardUrl: string,
+  metadata: string | null,
+) {
+  const companyEvidence = metadata
+    ? (await input.readPage(metadata, { signal: input.signal })).html
+    : ((await input.readPage(boardUrl, { signal: input.signal })).html.match(
+        /<title\b[^>]*>([\s\S]*?)<\/title>/iu,
+      )?.[1] ?? "");
+  const company = metadata
     ? string(object(JSON.parse(companyEvidence)).name)
     : htmlToPlainText(companyEvidence)
         .split("\n")[0]
         ?.replace(/\s*(?:[|–-]\s*)?(?:Jobs|Careers)\s*$/iu, "")
         .trim();
-  pagesRead++;
-  const cards = rows
+  return { company, companyEvidence };
+}
+
+function feedCards(
+  rows: readonly unknown[],
+  source: { id: string; label: string },
+  { company, companyEvidence }: Awaited<ReturnType<typeof readFeedEmployer>>,
+): ListingCard[] {
+  return rows
     .filter((row) => object(row).isListed !== false)
     .map((row) => {
       const job = object(row),
@@ -255,22 +240,96 @@ export async function collectPublicFeed(
               },
             }
           : {}),
-        sourceId: input.source.id,
-        sourceLabel: input.source.label,
+        sourceId: source.id,
+        sourceLabel: source.label,
         ...(typeof job.id === "string" || typeof job.id === "number"
           ? { sourceJobId: String(job.id) }
           : {}),
       };
     });
-  await input.onPage?.(cards);
+}
+
+export async function collectPublicFeed(
+  input: ListingSearchReader & {
+    source: { id: string; label: string; url: string };
+    onPage?: (cards: ListingCard[]) => Promise<void> | void;
+    pageLog?: IndexPageLog;
+  },
+): Promise<SourceInventory | null> {
+  const ats = await collectAtsFeed(input);
+  if (ats) return ats;
+  const feed = publicBoardFeed(input.source.url);
+  if (!feed) return null;
+  const cards = new Map<string, ListingCard>();
+  let employer: Awaited<ReturnType<typeof readFeedEmployer>> | undefined;
+  let pagesRead = 0;
+  let resumed = false;
+  let next: string | null = feed.url;
+  let incomplete: string | null = null;
+  let cutShort = false;
+  try {
+    while (next) {
+      input.signal?.throwIfAborted();
+      const current: string = next;
+      const earlier = input.pageLog?.links(current);
+      if (earlier) {
+        resumed = true;
+        next = earlier[0] ?? null;
+        continue;
+      }
+      const page = await input.readPage(current, { signal: input.signal });
+      pagesRead++;
+      const payload: unknown = JSON.parse(page.html);
+      const rows = feed.items ? object(payload)[feed.items] : payload;
+      if (!Array.isArray(rows))
+        throw new Error("Provider feed did not return a jobs array.");
+      if (rows.length && !employer) {
+        employer = await readFeedEmployer(
+          input,
+          input.source.url,
+          feed.metadata,
+        );
+        pagesRead++;
+      }
+      const pageCards = employer ? feedCards(rows, input.source, employer) : [];
+      const freshCards = pageCards.filter((card) => !cards.has(card.url));
+      if (pageCards.length && !freshCards.length) {
+        incomplete = "The provider returned a page of listings already read.";
+        break;
+      }
+      if (freshCards.length) await input.onPage?.(freshCards);
+      for (const card of pageCards) cards.set(card.url, card);
+      if (feed.pageSize && rows.length === feed.pageSize) {
+        const pageUrl = new URL(current);
+        const offset = Number(pageUrl.searchParams.get("skip"));
+        pageUrl.searchParams.set("skip", String(offset + rows.length));
+        next = pageUrl.href;
+      } else next = null;
+      // Use the exact API request as the key: redirects can reuse a final
+      // address across requests with different pagination parameters.
+      if (cards.size || resumed)
+        input.pageLog?.record(current, current, next ? [next] : []);
+    }
+  } catch (error) {
+    input.signal?.throwIfAborted();
+    if (!cards.size && !resumed) throw error;
+    incomplete =
+      (error instanceof Error ? error.message : String(error)) ||
+      "The next provider page could not be read.";
+    cutShort = true;
+  }
+  const complete = !incomplete && (cards.size > 0 || resumed);
   return {
-    cards,
+    cards: [...cards.values()],
     lane: "http",
     provider: feed.provider,
     pagesRead,
-    complete: cards.length > 0,
+    complete,
+    ...(resumed ? { resumed: true } : {}),
+    requiresBrowser: !complete,
+    ...(cutShort ? { cutShort: true } : {}),
     notes: [
-      `${cards.length} listings collected from the public provider feed; ${cards.length ? "all reported listings covered" : "coverage incomplete: no listings were read"}.`,
+      `${cards.size} listings collected from the public provider feed; ${complete ? "all reported listings covered" : (incomplete ?? "coverage incomplete: no listings were read")}.`,
     ],
   };
 }

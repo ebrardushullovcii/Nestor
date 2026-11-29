@@ -2477,6 +2477,106 @@ test("a finished public feed is logged after acceptance and skipped on restart",
   expect(readPage).not.toHaveBeenCalled();
 });
 
+test("an interrupted provider inventory resumes from the next unaccepted API page", async () => {
+  const board = { ...source, url: "https://jobs.lever.co/synthetic" };
+  const controller = new AbortController();
+  const pages = new Map<string, readonly string[]>();
+  const pageLog = {
+    links: (url: string) => pages.get(url) ?? null,
+    record: (url: string, _finalUrl: string, links: readonly string[]) => {
+      pages.set(url, links);
+    },
+  };
+  const providerRows = (start: number, length: number) =>
+    Array.from({ length }, (_, index) => ({
+      text: "Platform Engineer",
+      hostedUrl: `${board.url}/${start + index}`,
+      descriptionPlain: "Maintain the release service.",
+    }));
+  const readPage = vi.fn((url: string) => {
+    if (url === board.url)
+      return Promise.resolve({
+        finalUrl: url,
+        html: "<title>Synthetic Careers</title>",
+      });
+    const offset = Number(new URL(url).searchParams.get("skip"));
+    if (offset === 250 && !controller.signal.aborted) {
+      controller.abort();
+      return Promise.reject(new Error("The test interrupted the feed."));
+    }
+    return Promise.resolve({
+      finalUrl: url,
+      html: JSON.stringify(providerRows(offset, offset === 0 ? 250 : 1)),
+    });
+  });
+  const accepted: number[] = [];
+  const input = {
+    source: board,
+    readPage,
+    pageLog,
+    onPage: (cards: ListingCard[]) => {
+      accepted.push(cards.length);
+    },
+  };
+  await expect(
+    collectSource({ ...input, signal: controller.signal }),
+  ).rejects.toMatchObject({
+    name: "AbortError",
+  });
+  expect(accepted).toEqual([250]);
+  expect(pages.has(board.url)).toBe(false);
+  readPage.mockClear();
+
+  const resumed = await collectSource(input);
+  expect(accepted).toEqual([250, 1]);
+  expect(resumed).toMatchObject({ complete: true, resumed: true });
+  expect(resumed.cards.map(({ url }) => url)).toEqual([`${board.url}/250`]);
+  expect(
+    readPage.mock.calls.map(([url]) => url).filter((url) => url !== board.url),
+  ).toEqual([
+    "https://api.lever.co/v0/postings/synthetic?mode=json&limit=250&skip=250",
+  ]);
+});
+
+test("an unchanged provider page keeps its cards and leaves inventory for the browser to finish", async () => {
+  const board = { ...source, url: "https://jobs.lever.co/synthetic" };
+  const items = Array.from({ length: 250 }, (_, index) => ({
+    text: "Platform Engineer",
+    hostedUrl: `${board.url}/${index}`,
+    descriptionPlain: "Maintain the release service.",
+  }));
+  const readPage = vi.fn((url: string) => {
+    if (url === board.url)
+      return Promise.resolve({
+        finalUrl: url,
+        html: "<title>Synthetic Careers</title>",
+      });
+    // The fixture rejects a request past the repeat to catch an unbounded loop.
+    if (Number(new URL(url).searchParams.get("skip")) > 250)
+      return Promise.reject(new Error("The same page was requested again."));
+    return Promise.resolve({ finalUrl: url, html: JSON.stringify(items) });
+  });
+  const result = await collectSource({ source: board, readPage });
+  expect(result).toMatchObject({ complete: false, requiresBrowser: true });
+  expect(result.cards).toHaveLength(250);
+  expect(readPage).toHaveBeenCalledTimes(3);
+});
+
+test("an empty public feed defers confirmation to the board page", async () => {
+  const board = { ...source, url: "https://jobs.ashbyhq.com/synthetic" };
+  const result = await collectSource({
+    source: board,
+    readPage: (url) =>
+      Promise.resolve({ finalUrl: url, html: JSON.stringify({ jobs: [] }) }),
+  });
+  expect(result).toMatchObject({
+    cards: [],
+    complete: false,
+    requiresBrowser: true,
+  });
+  expect(result.emptyConfirmed).toBeUndefined();
+});
+
 test("listing reads hand each finished group over before the other groups end", async () => {
   const cards = [
     { ...card("Data Analyst", "a"), providerFacts: undefined },
