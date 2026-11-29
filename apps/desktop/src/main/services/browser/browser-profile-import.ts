@@ -818,8 +818,9 @@ export function firefoxCookieSkipReason(
   row: FirefoxCookieRow,
   now = Date.now() / 1000,
 ): CookieSkipReason | null {
-  if (row.originAttributes && row.originAttributes.includes("partitionKey"))
-    return "partitioned";
+  // Firefox uses the suffix to keep container and partitioned cookies apart.
+  // The destination has one default context and cannot preserve that scope.
+  if (row.originAttributes) return "partitioned";
   if (!cookieUrl(row.host, row.path || "/", row.isSecure === 1))
     return "invalid";
   return row.expiry > 0 && row.expiry <= now ? "expired" : null;
@@ -989,8 +990,13 @@ export function readFirefoxCookieStore(file: string): {
 } {
   const db = new DatabaseSync(file, { readOnly: true });
   try {
+    // Firefox migrated expiry from Unix seconds to milliseconds in schema 16.
+    const version = Number(
+      db.prepare("PRAGMA user_version").get()?.user_version,
+    );
+    const expiry = version >= 16 ? "expiry / 1000.0 AS expiry" : "expiry";
     const statement = db.prepare(
-      "SELECT host, name, value, path, expiry, isSecure, isHttpOnly, sameSite, originAttributes FROM moz_cookies",
+      `SELECT host, name, value, path, ${expiry}, isSecure, isHttpOnly, sameSite, originAttributes FROM moz_cookies`,
     );
     statement.setReadBigInts(true);
     const rows = statement

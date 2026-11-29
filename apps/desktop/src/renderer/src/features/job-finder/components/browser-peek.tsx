@@ -81,8 +81,8 @@ export function importLeftOutLines(
     ],
     [
       counts.partitioned,
-      "belongs to a site shown inside another site, which Nestor leaves out",
-      "belong to a site shown inside another site, which Nestor leaves out",
+      "was scoped to an embedded site or a separate browser context",
+      "were scoped to an embedded site or a separate browser context",
     ],
     [
       counts.invalid,
