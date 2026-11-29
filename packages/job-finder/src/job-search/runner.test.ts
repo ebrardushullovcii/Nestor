@@ -567,6 +567,53 @@ test("a saved partial posting remains unfinished and Keep reading retries its br
   expect(store.getJob(jobId)?.facts.fullListingRead).toBe(true);
 });
 
+test("Keep reading an edited site leaves the previous address's work out of its coverage", async () => {
+  const { store, runner, engine, context } = setup();
+  const sites = createJobSitesStore(store);
+  sites.add({ text: "https://previous.example/jobs" });
+  const site = sites.enabled()[0]!;
+  context.sources = [jobSiteTarget(site)];
+  engine.collectSource.mockImplementation(({ target }) =>
+    Promise.resolve({
+      cards: [{ ...card(target.id), url: `${target.startingUrl}/first` }],
+      pagesRead: 1,
+      complete: false,
+      notes: ["This source has more listings to read."],
+    }),
+  );
+  engine.readListings.mockImplementation(({ cards }) =>
+    Promise.resolve({
+      jobs: cards.map((listing) => ({
+        ...found(listing),
+        company: new URL(listing.url).hostname,
+        facts: { fullListingRead: false },
+      })),
+      failures: [],
+    }),
+  );
+  const first = await runner.start({ depth: "thorough", postedWithin: "any" });
+  await finished(runner);
+  const results = createSearchSourcesStore(store);
+  expect(results.cardUrls(first.id, String(site.id))).toEqual([
+    "https://previous.example/jobs/first",
+  ]);
+
+  sites.update({ id: site.id, url: "https://replacement.example/jobs" });
+  engine.readListings.mockClear();
+  const continued = await runner.keepReading(site.id);
+  await finished(runner);
+  expect(
+    engine.readListings.mock.calls.flatMap(([input]) =>
+      input.cards.map((listing) => listing.url),
+    ),
+  ).toEqual(["https://replacement.example/jobs/first"]);
+  expect(results.get(continued.id, String(site.id))).toMatchObject({
+    url: "https://replacement.example/jobs",
+    cards: 1,
+  });
+  expect(store.listJobs({ stage: "found" }).rows).toHaveLength(2);
+});
+
 test("collection pages and browser progress survive a restart and reach the engine again", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "nestor-search-pages-"));
   const file = path.join(dir, "jobs.sqlite");

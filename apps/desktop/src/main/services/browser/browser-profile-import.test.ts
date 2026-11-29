@@ -1,4 +1,5 @@
 import { createCipheriv, createHash } from "node:crypto";
+import type * as childProcess from "node:child_process";
 import {
   copyFile,
   mkdtemp,
@@ -35,11 +36,25 @@ import {
 
 const temporary: string[] = [];
 const dpapi = vi.hoisted(() => vi.fn<(blob: Uint8Array) => Promise<Buffer>>());
+const keychain = vi.hoisted(() =>
+  vi.fn<() => Promise<{ stdout: string; stderr: string }>>(),
+);
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof childProcess>();
+  const { promisify } = await import("node:util");
+  return {
+    ...actual,
+    execFile: Object.assign(vi.fn(), {
+      [promisify.custom]: keychain,
+    }),
+  };
+});
 vi.mock("@nestor/os-integration", () => ({
   unprotectWindowsCurrentUserData: dpapi,
 }));
 afterEach(async () => {
   vi.clearAllMocks();
+  keychain.mockReset();
   vi.unstubAllEnvs();
   for (const directory of temporary.splice(0))
     await rm(directory, { recursive: true, force: true });
@@ -373,6 +388,71 @@ async function windowsCookieProfile() {
   db.close();
   return { env, root, file, key };
 }
+
+test("macOS cookie import only asks Keychain for eligible encrypted cookies", async () => {
+  const { env, file } = await windowsCookieProfile();
+  const folder = path.join(
+    env.home,
+    "Library/Application Support/Google/Chrome/Default",
+  );
+  await mkdir(folder, { recursive: true });
+  const cookiePath = path.join(folder, "Cookies");
+  await copyFile(file, cookiePath);
+  const db = new DatabaseSync(cookiePath);
+  try {
+    db.exec(
+      "DELETE FROM cookies WHERE name NOT IN ('plain', 'legacy'); UPDATE cookies SET host_key='.google.com' WHERE name='legacy'",
+    );
+    const set = vi.fn();
+    const host = {
+      getSession: () => ({ cookies: { set, flushStore: vi.fn() } }),
+    } as unknown as EmbeddedBrowser;
+    const mac: ImportEnvironment = { platform: "darwin", home: env.home };
+    const source = (await listBrowserImportSources(mac)).sources[0]!;
+    keychain.mockRejectedValue(new Error("Unexpected Keychain access"));
+    const imported = await importSignInsFromBrowser(
+      host,
+      { sourceId: source.id },
+      mac,
+    );
+    expect(keychain).not.toHaveBeenCalled();
+    expect(imported).toMatchObject({
+      status: "imported",
+      cookieCount: 1,
+      counts: { found: 2, googleCookies: 1, couldNotDecrypt: 0 },
+    });
+    expect(set).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ name: "plain" }),
+    );
+
+    const name = ".example.test";
+    const secret = "synthetic-storage-key";
+    const encrypted = encrypt(
+      Buffer.concat([
+        createHash("sha256").update(name).digest(),
+        Buffer.from("synthetic-session"),
+      ]),
+      deriveChromiumKey(secret, 1003),
+    );
+    db.prepare(
+      "UPDATE cookies SET host_key=?, encrypted_value=? WHERE name='legacy'",
+    ).run(name, encrypted);
+    set.mockClear();
+    keychain.mockResolvedValueOnce({ stdout: secret, stderr: "" });
+    const unlocked = await importSignInsFromBrowser(
+      host,
+      { sourceId: source.id },
+      mac,
+    );
+    expect(keychain).toHaveBeenCalledOnce();
+    expect(unlocked).toMatchObject({ status: "imported", cookieCount: 2 });
+    expect(set).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "legacy", value: "synthetic-session" }),
+    );
+  } finally {
+    db.close();
+  }
+});
 
 describe("Windows cookie import accounting", () => {
   test("authenticates GCM, validates the host digest and counts every skip without leaking cookie material", async () => {
