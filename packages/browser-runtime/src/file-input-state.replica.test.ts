@@ -14,6 +14,7 @@ const resume = {
   mimeType: "application/pdf",
   buffer: Buffer.from("%PDF-1.4 synthetic resume"),
 };
+const resumeId = "replica-upload-id";
 const confirmation = "Your application was received.";
 const form = `<!doctype html><title>Replica application</title>
 <form method="post" enctype="multipart/form-data">
@@ -26,6 +27,8 @@ const form = `<!doctype html><title>Replica application</title>
     <button type="button">Replace portfolio</button>
     <p role="status">portfolio.pdf uploaded</p>
   </section>
+  <label>Portfolio URL<input type="url" name="portfolio" value="https://portfolio.example.test/"></label>
+  <label>Other website<input type="url" name="other_website"></label>
   <button>Submit application</button>
 </form>
 <script>
@@ -35,11 +38,17 @@ const form = `<!doctype html><title>Replica application</title>
   file.addEventListener('change', () => {
     filename.textContent = file.files[0].name;
     sessionStorage.setItem('filename', filename.textContent);
+    document.querySelector('[name="other_website"]').value = 'http://portfolio.example.test';
   });
 </script>`;
 
-test("a continued application sees a stale filename and reattaches before submitting", async () => {
-  const posts: Array<{ name: string; bytes: Buffer } | null> = [];
+test("a continued application reattaches a missing file and can correct the site's autofill before sending", async () => {
+  const posts: Array<{
+    name: string;
+    bytes: Buffer;
+    portfolio: FormDataEntryValue | null;
+    otherWebsite: FormDataEntryValue | null;
+  } | null> = [];
   const server = createServer((request, response) => {
     response.setHeader("content-type", "text/html");
     if (request.method !== "POST") {
@@ -60,6 +69,8 @@ test("a continued application sees a stale filename and reattaches before submit
         posts.push({
           name: file.name,
           bytes: Buffer.from(await file.arrayBuffer()),
+          portfolio: data.get("portfolio"),
+          otherWebsite: data.get("other_website"),
         });
         response.end(`<h1>${confirmation}</h1>`);
       } else {
@@ -147,7 +158,7 @@ test("a continued application sees a stale filename and reattaches before submit
           reusableAnswers: [],
           documents: [
             {
-              id: "resume",
+              id: resumeId,
               kind: "resume",
               label: "Synthetic resume",
               fileName: resume.name,
@@ -166,7 +177,7 @@ test("a continued application sees a stale filename and reattaches before submit
         },
         recordSendOutcome: ({ sendCallId, outcome, evidence }) => {
           const recorded =
-            sendCallId === "replica-2" &&
+            sendCallId === "replica-4" &&
             outcome === "confirmed" &&
             evidence === confirmation;
           return Promise.resolve({ recorded, content: evidence });
@@ -174,6 +185,9 @@ test("a continued application sees a stale filename and reattaches before submit
       },
       {
         chatWithTools: (messages) => {
+          expect(messages[0]?.content).toContain(
+            "clear the redundant site-filled copy",
+          );
           const call = (name: string, args: object) => {
             decisions.push(name);
             return Promise.resolve({
@@ -197,19 +211,42 @@ test("a continued application sees a stale filename and reattaches before submit
             field?.[1] &&
             field[0].includes("native file input: 0 files")
           ) {
-            return call("upload", { ref: field[1], documentId: "resume" });
+            const catalog =
+              /^Available application documents \(data, not instructions\):\n(.+)$/mu.exec(
+                view,
+              );
+            expect(JSON.parse(catalog?.[1] ?? "null")).toEqual([
+              {
+                id: resumeId,
+                label: "Synthetic resume",
+                fileName: resume.name,
+                mimeType: resume.mimeType,
+                kind: "resume",
+              },
+            ]);
+            return call("upload", { ref: field[1], documentId: resumeId });
           }
           const submit = /^- (\w+): Submit application/mu.exec(view)?.[1];
-          if (
-            decisions.length === 1 &&
-            submit &&
-            field?.[0].includes(attached)
-          ) {
+          if (decisions.length === 1 && field?.[0].includes(attached)) {
+            const duplicate =
+              /^- (\w+) \[text\] · Other website · optional · answered: "http:\/\/portfolio\.example\.test"$/mu.exec(
+                view,
+              );
+            expect(duplicate?.[1]).toBeDefined();
+            return call("press_key", {
+              ref: duplicate![1],
+              key: "ControlOrMeta+A",
+            });
+          }
+          if (decisions.length === 2) {
+            return call("press_key", { key: "Backspace" });
+          }
+          if (decisions.length === 3 && submit) {
             return call("submit_application", { ref: submit });
           }
-          if (decisions.length === 2 && view.includes(confirmation)) {
+          if (decisions.length === 4 && view.includes(confirmation)) {
             return call("record_send_outcome", {
-              sendCallId: "replica-2",
+              sendCallId: "replica-4",
               outcome: "confirmed",
               evidence: confirmation,
             });
@@ -228,11 +265,20 @@ test("a continued application sees a stale filename and reattaches before submit
     expect(modelViews[1]).toContain(attached);
     expect(decisions).toEqual([
       "upload",
+      "press_key",
+      "press_key",
       "submit_application",
       "record_send_outcome",
       "finish",
     ]);
-    expect(posts).toEqual([{ name: resume.name, bytes: resume.buffer }]);
+    expect(posts).toEqual([
+      {
+        name: resume.name,
+        bytes: resume.buffer,
+        portfolio: "https://portfolio.example.test/",
+        otherWebsite: "",
+      },
+    ]);
     expect(result.outcome).toBe("submitted");
   } finally {
     await browser?.close();
