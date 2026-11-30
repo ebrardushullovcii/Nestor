@@ -603,7 +603,9 @@ export function createResumeStore(store: JobStore): ResumeStore {
 
     saveListing(jobId, description, facts) {
       sql(
-        "UPDATE job_details SET description = ?, facts_json = ? WHERE job_id = ?",
+        `UPDATE job_details SET description = ?, facts_json = json_patch(
+           ?, json_object('employerPageLocation', json_extract(facts_json, '$.employerPageLocation'))
+         ) WHERE job_id = ?`,
       ).run(description, JSON.stringify(facts), jobId);
     },
 

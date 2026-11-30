@@ -731,13 +731,14 @@ describe("job extraction with openai-compatible client", () => {
       expect(capturedBody).not.toBeNull();
       assertCapturedRequestBody(capturedBody);
       const messages = capturedBody.messages ?? [];
-      expect(messages[0]?.content).toContain("Return at most 60 jobs.");
+      expect(messages[0]?.content).toContain("at most maxJobs entries");
       expect(messages[0]?.content).toContain(
         "card's own role text, including any requirements or restrictions",
       );
       const parsedUserPayload = JSON.parse(
         messages[1]?.content ?? "{}",
       ) as unknown;
+      expect(parsedUserPayload).toMatchObject({ maxJobs: 60 });
       const pageText =
         parsedUserPayload && typeof parsedUserPayload === "object"
           ? (parsedUserPayload as { pageText?: unknown }).pageText
@@ -849,12 +850,14 @@ test("returns model rejection categories and reasons so inspected jobs are accou
   }
 });
 
-test("extractJobsFromPage leads with stable selectionContext ahead of dynamic pageUrl and pageText and sets cache breakpoints", async () => {
+test("OpenCode extraction keeps the system prompt, session and shared selection prefix across hosts", async () => {
   const capturedBodies: Array<Record<string, unknown>> = [];
+  const sessions: Array<string | null> = [];
   const fetchMock = vi
     .spyOn(globalThis, "fetch")
     .mockImplementation((_url, init) => {
       assert(typeof init?.body === "string", "expected JSON request body");
+      sessions.push(new Headers(init.headers).get("x-opencode-session"));
       capturedBodies.push(JSON.parse(init.body) as Record<string, unknown>);
       return Promise.resolve(
         Response.json({
@@ -908,14 +911,14 @@ test("extractJobsFromPage leads with stable selectionContext ahead of dynamic pa
     });
     const jobs = await client.extractJobsFromPage({
       pageType: "job_detail",
-      pageUrl: "https://jobs.example.test/jobs/102",
+      pageUrl: "https://other.example.test/jobs/102",
       pageText: "Platform Engineer at Contoso\nBuild platform systems.",
       maxJobs: 1,
       selectionContext: JSON.stringify({
         purpose: sharedPurpose,
         sourceInstructions: sharedInstructions,
         requestedListing: {
-          url: "https://jobs.example.test/jobs/102",
+          url: "https://other.example.test/jobs/102",
           title: "Platform Engineer",
           text: "Card 102",
         },
@@ -924,27 +927,32 @@ test("extractJobsFromPage leads with stable selectionContext ahead of dynamic pa
     expect(jobs).toHaveLength(1);
     expect(jobs[0]?.title).toBe("Backend Engineer");
     expect(capturedBodies).toHaveLength(2);
-    const [firstUser, secondUser] = capturedBodies.map((body) => {
-      const messages = body.messages as Array<{
-        role: string;
-        content: string;
-      }>;
-      return messages.find((message) => message.role === "user")?.content ?? "";
+    expect(sessions[0]).toMatch(/^ses_[a-z0-9]{26}$/);
+    expect(sessions[1]).toBe(sessions[0]);
+    const [first, second] = capturedBodies.map((body) => {
+      const messages = body.messages as Array<{ content: string }>;
+      return {
+        system: messages[0]?.content ?? "",
+        user: messages[1]?.content ?? "",
+      };
     });
-    expect(firstUser!.indexOf('"selectionContext"')).toBeLessThan(
-      firstUser!.indexOf('"pageUrl"'),
+    assert(first && second);
+    expect(first.system).toBe(second.system);
+    expect(first.system).not.toContain("example.test");
+    expect(first.user.indexOf('"selectionContext"')).toBeLessThan(
+      first.user.indexOf('"pageUrl"'),
     );
-    expect(firstUser!.indexOf('"pageUrl"')).toBeLessThan(
-      firstUser!.indexOf('"pageText"'),
+    expect(first.user.indexOf('"pageUrl"')).toBeLessThan(
+      first.user.indexOf('"pageText"'),
     );
-    expect(firstUser!.indexOf("sourceInstructions")).toBeLessThan(
-      firstUser!.indexOf("requestedListing"),
+    expect(first.user.indexOf("sourceInstructions")).toBeLessThan(
+      first.user.indexOf("requestedListing"),
     );
-    // Both sequential calls share the exact prefix through purpose and sourceInstructions.
+    // Both calls share the exact prefix through purpose and sourceInstructions.
     const dynamicMarker = '\\"requestedListing\\"';
-    expect(firstUser!).toContain(dynamicMarker);
-    const firstPrefix = firstUser!.split(dynamicMarker)[0]!;
-    const secondPrefix = secondUser!.split(dynamicMarker)[0]!;
+    expect(first.user).toContain(dynamicMarker);
+    const firstPrefix = first.user.split(dynamicMarker)[0];
+    const secondPrefix = second.user.split(dynamicMarker)[0];
     expect(firstPrefix).toBe(secondPrefix);
     expect(firstPrefix).toContain(sharedPurpose);
     expect(firstPrefix).toContain("Preserve its complete text in description.");

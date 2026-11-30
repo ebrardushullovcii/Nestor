@@ -320,6 +320,18 @@ describe("batch fit judging", () => {
             : "No",
     });
   });
+
+  test("the fit instructions distinguish an authorization conflict from an old posting", () => {
+    expect(buildFitEvidenceInstructions()).toContain(
+      "no existing authorization in any offered country",
+    );
+    expect(buildFitEvidenceInstructions()).toContain(
+      "unless a confirmed single-country relocation exception permits this person to apply",
+    );
+    expect(buildFitScoringInstructions()).toContain(
+      "posting or repost from many months or years ago with no evidence of a recent refresh",
+    );
+  });
   test("keeps late requirements and labels sparse evidence provisional (R3-018)", () => {
     const posting = createJobPosting();
     posting.description =
@@ -756,6 +768,8 @@ test("batch dates and jobs follow the reusable person and goals prefix", () => {
 
 test("columnar batch inputs keep every job field and all supplied evidence", () => {
   const first = createJobPosting();
+  first.postedAt = "2026-02-21T00:00:00Z";
+  first.postedAtText = "Reposted eight months ago";
   first.minimumQualifications = ["Dutch C1", "Java", "Security clearance"];
   first.description =
     "Read this complete listing, including its last condition.";
@@ -773,6 +787,10 @@ test("columnar batch inputs keep every job field and all supplied evidence", () 
     })),
   };
   const { jobs, ...context } = buildJobFitJudgingPayload(input);
+  expect(jobs[0]).toMatchObject({
+    postedAt: first.postedAt,
+    postedAtText: first.postedAtText,
+  });
   const {
     jobColumns,
     jobs: rows,

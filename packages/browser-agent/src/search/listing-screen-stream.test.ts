@@ -172,7 +172,7 @@ test("completed model batches stream while another batch is still pending", asyn
   expect(onRelated).toHaveBeenCalledTimes(2);
 });
 
-test("cold listing screen starts one request then releases every lane when its answer starts", async () => {
+test("cold listing screen releases its other lanes after the first request completes", async () => {
   const first = deferred<Awaited<ReturnType<LLMClient["chatWithTools"]>>>();
   const cards = Array.from({ length: 241 }, (_, i) =>
     card(`Interface Specialist ${i}`),
@@ -191,6 +191,7 @@ test("cold listing screen starts one request then releases every lane when its a
     cards,
     goals,
     signal: new AbortController().signal,
+    onStreamEvent: vi.fn(),
     client: { chatWithTools },
   });
 
@@ -202,6 +203,9 @@ test("cold listing screen starts one request then releases every lane when its a
     await Promise.resolve();
     expect(chatWithTools).toHaveBeenCalledOnce();
     onStream?.({ type: "reasoning_delta", text: "Reading the cards." });
+    await Promise.resolve();
+    expect(chatWithTools).toHaveBeenCalledOnce();
+    first.resolve(answer(120));
     await vi.waitFor(() => expect(chatWithTools).toHaveBeenCalledTimes(3));
     const lead = JSON.stringify({ goals }).slice(0, -1);
     for (const [messages, , options] of chatWithTools.mock.calls) {

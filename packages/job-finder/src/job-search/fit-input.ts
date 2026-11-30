@@ -4,7 +4,7 @@ import { toJobSearchGoals, type JobDetail } from "@nestor/contracts";
 import type { JobSearchContext } from "./types";
 
 // Retires previous judgments when the listing-fit instructions change.
-export const LISTING_FIT_SCORER_VERSION = 16;
+export const LISTING_FIT_SCORER_VERSION = 17;
 const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -62,6 +62,7 @@ export function fitInputFingerprint(
     seniority: job.seniority,
     postedAt: job.postedAt,
     fullListingRead: job.facts.fullListingRead ?? null,
+    employerPageLocation: job.facts.employerPageLocation,
     description: job.description,
   });
 }

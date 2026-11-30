@@ -500,7 +500,7 @@ test("fit batches send the person's facts as the request's stable lead", async (
   );
 });
 
-test("simultaneous fit calls wait only for the first request's cache write", async () => {
+test("simultaneous fit calls wait for the first response before sending the next", async () => {
   const verdict = (id: number) => ({
     content: JSON.stringify({
       fits: [
@@ -528,16 +528,20 @@ test("simultaneous fit calls wait only for the first request's cache write", asy
     profile,
     client: { chatWithTools },
     signal: new AbortController().signal,
+    onStreamEvent: vi.fn(),
     goals: { targetRoles: [], locations: [] },
   };
   const firstFit = fitJobs({ ...input, jobs: [job] });
   const secondFit = fitJobs({ ...input, jobs: [{ ...job, id: 2 }] });
   expect(chatWithTools).toHaveBeenCalledTimes(1);
   const stream = chatWithTools.mock.calls[0][2]?.onStreamEvent;
+  expect(stream).toBeTypeOf("function");
   stream?.({ type: "text_delta", text: "{" });
-  await expect(secondFit).resolves.toMatchObject([{ id: 2 }]);
+  await Promise.resolve();
+  expect(chatWithTools).toHaveBeenCalledTimes(1);
   finishFirst(verdict(1));
   await expect(firstFit).resolves.toMatchObject([{ id: 1 }]);
+  await expect(secondFit).resolves.toMatchObject([{ id: 2 }]);
 });
 
 test.each(["advertised window", "provider rejection"])(

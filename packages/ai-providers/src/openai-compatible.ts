@@ -789,42 +789,38 @@ export function createOpenAiCompatibleJobFinderAiClient(
           return "the configured job site";
         }
       })();
-      const prompt = buildJobsExtractionPrompt({
-        pageHostLabel,
-        pageType: input.pageType,
-        effectiveMaxJobs,
-      });
+      const systemPrompt = buildJobsExtractionPrompt(input.pageType);
       const timeoutMs = validatedOptions?.requestTimeoutMs;
-      const systemPrompt = prompt.shared + prompt.page;
       const preparedSelection = prepareExtractionSelectionContext(
         input.selectionContext,
       );
+      const selectionEvidence = preparedSelection.selectionContext
+        ? { selectionContext: preparedSelection.selectionContext }
+        : {};
+      const excludedUrls = input.excludedCanonicalUrls?.length
+        ? { excludedCanonicalUrls: input.excludedCanonicalUrls }
+        : {};
+      // Keep the entire system prompt and the shared selection prefix
+      // ahead of the page, requested count and presentation details.
       const pageEvidence = {
-        ...(preparedSelection.selectionContext
-          ? { selectionContext: preparedSelection.selectionContext }
+        ...selectionEvidence,
+        ...(input.pageType === "search_results"
+          ? { maxJobs: effectiveMaxJobs }
           : {}),
         pageUrl: input.pageUrl,
         pageText: input.pageText,
-        ...(input.excludedCanonicalUrls?.length
-          ? { excludedCanonicalUrls: input.excludedCanonicalUrls }
-          : {}),
+        ...excludedUrls,
       };
       const lines =
         input.pageType === "job_detail"
           ? input.pageText.split("\n")
           : undefined;
       const numberedEvidence = lines && {
+        ...pageEvidence,
         pageTextHasLineNumbers: true,
-        ...(preparedSelection.selectionContext
-          ? { selectionContext: preparedSelection.selectionContext }
-          : {}),
-        pageUrl: input.pageUrl,
         pageText: lines
           .map((line, index) => (line.trim() ? `${index + 1}: ${line}` : line))
           .join("\n"),
-        ...(input.excludedCanonicalUrls?.length
-          ? { excludedCanonicalUrls: input.excludedCanonicalUrls }
-          : {}),
       };
       // Line numbers are an optional presentation of the same text. If their
       // overhead would trigger request compaction, send the original evidence.
@@ -840,13 +836,9 @@ export function createOpenAiCompatibleJobFinderAiClient(
         });
       const userPayload = useLineReferences ? numberedEvidence : pageEvidence;
       const candidateStableLead = preparedSelection.wholeContextStable
-        ? JSON.stringify({
-            ...(useLineReferences ? { pageTextHasLineNumbers: true } : {}),
-            selectionContext: preparedSelection.selectionContext,
-          }).slice(0, -1)
+        ? JSON.stringify(selectionEvidence).slice(0, -1)
         : preparedSelection.stablePrefix
           ? JSON.stringify({
-              ...(useLineReferences ? { pageTextHasLineNumbers: true } : {}),
               selectionContext: preparedSelection.stablePrefix,
             }).slice(0, -2)
           : undefined;
@@ -867,7 +859,7 @@ export function createOpenAiCompatibleJobFinderAiClient(
             input.pageType,
           ),
           promptCache: {
-            stableSystem: prompt.shared,
+            stableSystem: systemPrompt,
             ...(stableLead ? { stableLead } : {}),
           },
           ...(input.onStreamEvent

@@ -1,6 +1,7 @@
 import {
   JobFilterSchema,
   JobListQuerySchema,
+  type EmployerPageLocationEvidence,
   type FoundJob,
   type JobChange,
   type JobDetail,
@@ -104,6 +105,10 @@ export interface JobStore {
    */
   mergeSamePostings(): SamePostingMergeReport;
   setFit(updates: readonly JobFitUpdate[]): void;
+  recordEmployerPageLocation(
+    jobId: number,
+    evidence: EmployerPageLocationEvidence,
+  ): void;
   syncFitContext(
     fingerprint: string,
     scoringFingerprint?: string,
@@ -482,6 +487,21 @@ export function openJobStore(
           ids: ids.length > CHANGE_ID_LIMIT ? null : ids,
           searchId: null,
         });
+      });
+    },
+
+    recordEmployerPageLocation(jobId, evidence) {
+      transaction(() => {
+        const fact = JSON.stringify(evidence);
+        const changed = sql(
+          `UPDATE job_details SET facts_json=json_set(facts_json, '$.employerPageLocation', json(?))
+           WHERE job_id=? AND json_extract(facts_json, '$.employerPageLocation') IS NOT json(?)`,
+        ).run(fact, jobId, fact);
+        if (!changed.changes) return;
+        const { stage } = sql(
+          "UPDATE jobs SET fit_stale=1 WHERE id=? RETURNING stage",
+        ).get(jobId) as { stage: JobStage };
+        notify({ cause: "fit", stages: [stage], ids: [jobId], searchId: null });
       });
     },
 
