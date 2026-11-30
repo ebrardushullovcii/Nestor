@@ -150,7 +150,12 @@ const MACOS_TRAFFIC_LIGHT_INSET = "5.5rem";
  * model at every width, never a strip of top tabs.
  */
 export const SIDEBAR_RAIL_MAX_WIDTH_PX = 1199;
-const SIDEBAR_EXPANDED_WIDTH = "13.5rem";
+/**
+ * 240px: the longest label in its selected (medium) weight beside the widest
+ * scoped count, "Shortlisted" with "9,999 to review", fits on one line, so a
+ * destination's name is never cut to "Shortlist…" by its count.
+ */
+export const SIDEBAR_EXPANDED_WIDTH = "15rem";
 const SIDEBAR_RAIL_WIDTH = "3.75rem";
 
 function useIsNarrowWindow(): boolean {
@@ -187,12 +192,22 @@ export const SIDEBAR_COLLAPSED_STORAGE_KEY =
 type ScreenCountKind = "attention" | "inventory";
 
 /**
- * A destination count sits in a fixed-width right column of its row, in
- * tabular figures, so a count changing from 9 to 10 or appearing at all never
- * moves the label. It follows the row's colour (muted at rest).
+ * A destination count sits at the right edge of its row, in tabular figures,
+ * with at least a fixed-width column so a count changing from 9 to 10 or
+ * appearing at all never moves the label; a wider figure ("12,345") takes its
+ * own room instead of running into the label. It follows the row's colour
+ * (muted at rest).
  */
 export const DESTINATION_COUNT_INLINE_LAYOUT_CLASS =
-  "ml-auto w-9 shrink-0 justify-end text-current";
+  "ml-auto min-w-9 shrink-0 justify-end text-current";
+/**
+ * A scoped count in words ("10 to review", "37 sent"): the same 12px tabular
+ * figure as the inventory count beside it. If it ever outgrows the row, the
+ * count's words give way (the row's tooltip and description keep them), never
+ * the destination's name.
+ */
+export const DESTINATION_COUNT_SCOPED_CLASS =
+  "ml-auto min-w-0 truncate text-xs tabular-nums text-current";
 /**
  * The attention state (Needs you): the same slot, in the warning colours, so
  * "work waiting on you" is told apart from inventory before reading.
@@ -210,7 +225,7 @@ export const DESTINATION_COUNT_RAIL_MARKER_LAYOUT_CLASS = "shrink-0";
  * Shell chrome.
  *
  * One navigation model at every width: a 48px header row and a left sidebar
- * that is a 216px list of one-line destinations, or a 60px icon rail below
+ * that is a 240px list of one-line destinations, or a 60px icon rail below
  * 1200px and while the assistant is docked. There is no top-tab strip.
  * ------------------------------------------------------------------------ */
 
@@ -244,6 +259,13 @@ export const SHELL_SIDEBAR_ROW_INACTIVE_CLASS =
 export const SHELL_SIDEBAR_ROW_ACTIVE_CLASS =
   "selected-bar bg-(--nav-active-surface) font-medium text-(--nav-active-foreground) [&>svg]:text-primary [&>span>svg]:text-primary";
 
+/**
+ * A destination's name keeps its whole width: it never shrinks for the count
+ * beside it, so it is never cut short ("Shortlist…"). The sidebar is sized so
+ * every name fits beside its count.
+ */
+export const SIDEBAR_DESTINATION_LABEL_CLASS = "shrink-0 whitespace-nowrap";
+
 export function SidebarDestinationLabel({
   label,
   collapsed,
@@ -252,7 +274,10 @@ export function SidebarDestinationLabel({
   collapsed: boolean;
 }) {
   return (
-    <span className={cn("min-w-0 flex-1 truncate", collapsed && "sr-only")}>
+    <span
+      className={cn(SIDEBAR_DESTINATION_LABEL_CLASS, collapsed && "sr-only")}
+      data-sidebar-destination-label
+    >
       {label}
     </span>
   );
@@ -805,7 +830,7 @@ export function JobFinderShell({
           // The scope in words at rest: "2 to review", "1 sent".
           <span
             aria-hidden="true"
-            className="ml-auto shrink-0 whitespace-nowrap text-(length:--text-small) tabular-nums text-current"
+            className={DESTINATION_COUNT_SCOPED_CLASS}
             data-sidebar-count-scoped
           >
             {screen.count.toLocaleString("en-US")}{" "}
