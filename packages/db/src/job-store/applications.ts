@@ -536,6 +536,19 @@ export function createApplicationStore(store: JobStore) {
       );
     },
 
+    getAttemptProgress(
+      id: number,
+      attempt: number,
+    ): ApplicationAttemptProgress | null {
+      const row = sql(`SELECT progress_json FROM application_attempt_progress
+        WHERE application_id = ? AND attempt = ?`).get(id, attempt) as
+        | { progress_json: string }
+        | undefined;
+      return row
+        ? ApplicationAttemptProgressSchema.parse(JSON.parse(row.progress_json))
+        : null;
+    },
+
     earlierAttemptProgress(id: number, attempt: number) {
       const rows =
         sql(`SELECT attempt, progress_json FROM application_attempt_progress

@@ -360,6 +360,7 @@ export function buildApplyFormObservation(
           .split(" — ")
           .map((part) => part.trim())
           .filter(Boolean),
+      ...(rawControl.pageChrome ? { pageChrome: true } : {}),
       ...(kind === "radio" ||
       (kind === "checkbox" &&
         (rawControl.choiceGroupKey || !rawControl.required))

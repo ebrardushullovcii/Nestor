@@ -752,6 +752,136 @@ test("the model can ask one question for three controls of a single fact", async
   ]);
 });
 
+test("a grouped picker keeps its choices alongside observed action and element refs", async () => {
+  const source = page({
+    controls: [
+      {
+        ...nameControl(),
+        ref: "c10",
+        label: "Choose an application source",
+        inputType: "select",
+        tagName: "button",
+        value: "",
+      },
+    ],
+    actions: [
+      {
+        ref: "a38",
+        index: 38,
+        label: "Open sources",
+        visible: true,
+        disabled: false,
+      },
+    ],
+    clickables: [
+      {
+        ref: "e6",
+        index: 6,
+        label: "Application sources",
+        role: "option",
+        tagName: "div",
+        visible: true,
+        disabled: false,
+        topOffset: 0,
+      },
+    ],
+  });
+  const input = config(source);
+  input.hands.readOptions = vi
+    .fn()
+    .mockResolvedValue(["Job board", "Search engine", "Referral"]);
+  const question = "Which source did you use?";
+  const result = await runApplyAgent(
+    input,
+    model([
+      {
+        name: "finish",
+        args: {
+          reason: "The source is unknown.",
+          forPerson: [{ refs: ["c10", "a38", "e6"], question }],
+        },
+      },
+    ]),
+  );
+  expect(input.hands.readOptions).toHaveBeenCalledWith("c10");
+  expect(result.pauses[0]?.question).toMatchObject({
+    prompt: question,
+    description: "Choose an application source",
+    answerControlType: "single_choice",
+    answerOptions: ["Job board", "Search engine", "Referral"],
+  });
+});
+
+test("a grouped radio question records its displayed choices and one description", async () => {
+  const question = "When can you start?";
+  const source = page({
+    controls: ["Immediately", "In a month", "Later"].map((label, index) => ({
+      ...nameControl(),
+      index,
+      name: "start",
+      inputType: "radio",
+      value: `value-${index}`,
+      groupLabel: question,
+      label,
+      sectionPath: [question],
+    })),
+  });
+  const result = await runApplyAgent(
+    config(source),
+    model([
+      {
+        name: "finish",
+        args: {
+          reason: "The form needs a start date.",
+          forPerson: [{ refs: ["c0", "c1", "c2"], question }],
+        },
+      },
+    ]),
+  );
+  expect(result.pauses[0]?.question).toMatchObject({
+    prompt: question,
+    description: question,
+    answerControlType: "radio",
+    answerOptions: ["Immediately", "In a month", "Later"],
+  });
+});
+
+test("the Ready recap uses displayed radio text and omits navigation selections", async () => {
+  const source = page({
+    controls: [
+      {
+        ...nameControl(),
+        inputType: "radio",
+        label: "Immediately",
+        groupLabel: "When can you start?",
+        value: "aImmediately",
+        checked: true,
+      },
+      {
+        ...nameControl(),
+        index: 1,
+        pageChrome: true,
+        inputType: "select",
+        tagName: "button",
+        label: "Career Site",
+        value: "Settings",
+        selectedOptionLabel: "Settings",
+      },
+    ],
+  });
+  const result = await runApplyAgent(
+    config(source),
+    model([{ name: "select", args: { ref: "c1", option: "Account" } }, done]),
+  );
+  expect(
+    result.reviewFilled?.map(({ label, answer }) => [label, answer.value]),
+  ).toEqual([["When can you start?", "Immediately"]]);
+  expect(result.stepReceipts?.at(-1)?.fields.map(({ value }) => value)).toEqual(
+    ["Immediately"],
+  );
+  expect(result.filled).toEqual([]);
+});
+
 test("needsPerson without forPerson does not invent a question", async () => {
   const result = await runApplyAgent(
     config(page()),
@@ -1081,7 +1211,20 @@ test("upload repeats are model decisions and the selected id determines the exac
   });
 });
 test("submit returns page and ledger facts, then the model records its observed result", async () => {
-  const source = page();
+  const source = page({
+    url: "https://apply.example.test/form?session=transient",
+    headings: [{ level: 1, text: "Application form" }],
+    controls: [
+      nameControl(),
+      {
+        ...nameControl(),
+        index: 1,
+        label: "Country",
+        value: "",
+        invalid: true,
+      },
+    ],
+  });
   const input = config(source);
   input.authority.mode = "autonomous_submit";
   const submit = vi.fn(() =>
@@ -1113,6 +1256,16 @@ test("submit returns page and ledger facts, then the model records its observed 
   expect(submit).toHaveBeenCalledOnce();
   expect(submit).toHaveBeenCalledWith(
     expect.objectContaining({ callId: "call_send" }),
+    expect.objectContaining({
+      observation: {
+        pageUrl: "https://apply.example.test/form",
+        headings: ["Application form"],
+        step: { label: null, index: null, total: null },
+        answeredFields: ["Full name"],
+        missingRequiredFields: ["Country"],
+        invalidFields: ["Country"],
+      },
+    }),
   );
   expect(input.recordSendOutcome).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -1126,6 +1279,59 @@ test("submit returns page and ledger facts, then the model records its observed 
     JSON.stringify(vi.mocked(client.chatWithTools).mock.calls[1]?.[0]),
   ).toContain("POST employer.example.test/api/apply 200");
 });
+
+test.each(["prepare_only", "autonomous_submit"] as const)(
+  "the %s model gets site refusal and uncertain-send facts with the shared prompt guidance",
+  async (mode) => {
+    const input = config(
+      page({ headings: [{ level: 1, text: "Check your application" }] }),
+      {
+        uncertainSendObservations: [
+          {
+            sendCallId: "original-call",
+            observation: {
+              pageUrl: "https://apply.example.test/form",
+              headings: ["Application form"],
+              step: { label: null, index: null, total: null },
+              answeredFields: ["Full name"],
+              missingRequiredFields: [],
+              invalidFields: [],
+            },
+          },
+        ],
+        readPriorSiteSendOutcomes: vi.fn().mockResolvedValue([
+          {
+            outcome: "not_submitted",
+            attemptedAt: "2026-09-13T10:00:00.000Z",
+            evidence: ["Verification was refused after the challenge."],
+          },
+        ]),
+      },
+    );
+    input.authority.mode = mode;
+    const client = model([done]);
+    await runApplyAgent(input, client);
+    expect(input.readPriorSiteSendOutcomes).toHaveBeenCalledWith(
+      "https://apply.example.test",
+    );
+    const [messages] = vi.mocked(client.chatWithTools).mock.calls[0];
+    const system = String(messages[0]?.content);
+    const opening = String(messages.at(-1)?.content);
+    expect(opening).toContain('"sendCallId":"original-call"');
+    expect(opening).toContain('"headings":["Application form"]');
+    expect(opening).toContain('"answeredFields":["Full name"]');
+    expect(opening).toContain("Check your application");
+    expect(opening).toContain("Verification was refused after the challenge.");
+    for (const rule of [
+      "stop repeating it",
+      "onPage: own_browser",
+      "If Other is also absent, pick the nearest general source",
+      "Use this CV as my default for future applications",
+      "new mandatory work-location or residence requirement",
+    ])
+      expect(system).toContain(rule);
+  },
+);
 
 test("finish without a send ID lets the ledger associate a confirmation from a restarted run", async () => {
   const input = config(

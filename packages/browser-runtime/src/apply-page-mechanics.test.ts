@@ -65,6 +65,84 @@ describe("reading the choices of lists the page draws itself", () => {
     browser = await chromium.launch({ headless: true });
   }, 60_000);
 
+  test("headings and alerts only include visible content before and after a send", async () => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(`
+        <h1>Application</h1>
+        <div hidden><h2>All done!</h2><div role="alert">Hidden by HTML</div></div>
+        <div aria-hidden="true"><h2>Already applied</h2><div aria-live="assertive">Hidden from accessibility</div></div>
+        <div style="display:none"><h2>Hidden display</h2><div role="alert">Hidden display alert</div></div>
+        <div style="visibility:hidden"><h2>Hidden visibility</h2><div role="alert">Hidden visibility alert</div></div>
+        <div style="opacity:0"><h2>Hidden opacity</h2><div role="alert">Hidden opacity alert</div></div>
+        <h2 style="width:0;height:0;overflow:hidden">No heading box</h2>
+        <span role="alert">Fill the required field<span aria-hidden="true"> Hidden alert detail</span></span>
+        <iframe srcdoc='<h2>Form inside a frame</h2><div aria-hidden="true"><h2>Hidden frame heading</h2><div role="alert">Hidden frame alert</div></div>'></iframe>
+      `);
+      const before = await readRawApplyPage(page);
+      expect(before.headings.map(({ text }) => text)).toEqual([
+        "Application",
+        "Form inside a frame",
+      ]);
+      expect(before.validationErrors).toEqual(["Fill the required field"]);
+      expect(before.bodyText).toContain("Form inside a frame");
+      expect(before.bodyText).not.toMatch(
+        /All done|Already applied|Hidden|No heading box/u,
+      );
+
+      await page
+        .locator("[hidden]")
+        .evaluate((element) => element.removeAttribute("hidden"));
+      const after = await readRawApplyPage(page);
+      expect(after.headings.map(({ text }) => text)).toContain("All done!");
+      expect(after.validationErrors).toContain("Hidden by HTML");
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("uses displayed radio labels, bounds checkbox wording and marks header controls as page chrome", async () => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(`
+        <header><a href="#apply">Skip to main content</a><button aria-label="Career Site" aria-haspopup="listbox">Settings</button></header>
+        <main id="apply"><form>
+          <fieldset><legend>When can you start?</legend>
+            <input id="start" name="start" type="radio" value="aImmediately" aria-label="aImmediately" checked>
+            <label for="start"><span>Immediately</span></label>
+            <label><input name="start" type="radio" value="bLater">Later</label>
+          </fieldset>
+          <div><div>
+            <label for="default">Use this CV as my default for future applications</label>
+            <input id="default" type="checkbox" checked>
+            <section><h2>Personal information</h2><p>Profile content unrelated to the checkbox</p></section>
+          </div></div>
+        </form></main>
+      `);
+      const raw = await readRawApplyPage(page);
+      expect(raw.controls.find(({ id }) => id === "start")).toMatchObject({
+        label: "Immediately",
+        value: "aImmediately",
+      });
+      expect(raw.controls.find(({ id }) => id === "default")).toMatchObject({
+        label: "Use this CV as my default for future applications",
+        hint: "",
+      });
+      const observation = buildApplyFormObservation(
+        raw,
+        "2026-10-27T10:00:00Z",
+      );
+      expect(
+        observation.controls.find(({ label }) => label === "Career Site"),
+      ).toMatchObject({
+        pageChrome: true,
+        selectedOptionLabel: "Settings",
+      });
+    } finally {
+      await page.close();
+    }
+  });
+
   test("replica Application and nested history markup retains ancestry and distinct row identities", async () => {
     const page = await browser.newPage();
     try {

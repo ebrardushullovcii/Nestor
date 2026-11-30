@@ -33,6 +33,7 @@ import {
   NESTOR_REQUEST_REJECTED_MESSAGE,
   SubmissionOutcomeRecordSchema,
   UPLOAD_ATTACHED_ANSWER,
+  type ApplicationAttemptProgress,
   type ApplicationAuthorityEnvelope,
   type ApplicationAutomationMode,
   type ApplicationResumeArtifact,
@@ -73,6 +74,7 @@ import {
 
 import {
   buildApplyLetterDependencies,
+  buildApplyReviewCard,
   createApplyFormPreparer,
   mergeApplyReviewCards,
 } from "../internal/agent-application-preparation";
@@ -195,6 +197,40 @@ export const applicationIdentity = (id: number, attempt: number) => ({
   runId: `application_run_${id}`,
   resultId: `application_${id}_attempt_${attempt}`,
 });
+
+/** Recorded site evidence is supplied as facts, without interpreting the site's words. */
+export async function readPriorSiteSendOutcomes(
+  repository: Pick<
+    SubmitPreparedApplicationRepository,
+    "listSubmissionOutcomeRecords" | "getSubmissionPreflightRecord"
+  >,
+  origin: string,
+) {
+  const outcomes = await repository.listSubmissionOutcomeRecords();
+  const history = await Promise.all(
+    outcomes.map(async (entry) => {
+      const parsed = SubmissionOutcomeRecordSchema.safeParse(entry);
+      if (!parsed.success || parsed.data.outcome === "submitted") return null;
+      const { preflightId, outcome, attemptedAt, evidence, browserAction } =
+        parsed.data;
+      const summaries = evidence
+        .filter((item) => item.destination.origin === origin)
+        .map((item) => item.summary);
+      if (
+        browserAction?.detail &&
+        (await repository.getSubmissionPreflightRecord(preflightId))?.origin ===
+          origin
+      )
+        summaries.push(browserAction.detail);
+      return summaries.length
+        ? { outcome, attemptedAt, evidence: uniqueStrings(summaries) }
+        : null;
+    }),
+  );
+  return history
+    .filter((entry) => entry !== null)
+    .sort((a, b) => a.attemptedAt.localeCompare(b.attemptedAt));
+}
 
 type SendLedger = Pick<SendGuards, "getSubmissionIdempotencyRecord"> & {
   listSubmissionOutcomeRecords(options?: {
@@ -951,6 +987,38 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         }),
       );
     const previousSends = await readSendHistory();
+    const earlierAttemptProgress = applications.earlierAttemptProgress(
+      row.id,
+      row.attempt,
+    );
+    const earlierSend = previousSends
+      .flatMap((entry) => {
+        const parsed = SubmissionOutcomeRecordSchema.safeParse(entry);
+        return parsed.success &&
+          parsed.data.applicationRecordId === identity.applicationRecordId &&
+          parsed.data.outcome === "outcome_uncertain"
+          ? [parsed.data]
+          : [];
+      })
+      .sort((a, b) => b.attemptedAt.localeCompare(a.attemptedAt));
+    const snapshotFor = (send: SubmissionOutcomeRecord) =>
+      earlierAttemptProgress
+        .find(
+          ({ attempt }) =>
+            applicationIdentity(row.id, attempt).resultId === send.resultId,
+        )
+        ?.sends?.find(({ sendCallId }) => sendCallId === send.idempotencyKey);
+    const uncertainSendObservations = earlierSend.flatMap((send) => {
+      const snapshot = snapshotFor(send);
+      return snapshot
+        ? [
+            {
+              sendCallId: snapshot.sendCallId,
+              observation: snapshot.observation,
+            },
+          ]
+        : [];
+    });
     for (const previousSend of previousSends)
       instructions.push(
         `Send ledger: a send to this posting at ${previousSend.attemptedAt} is ${previousSend.outcome} (sendCallId=${previousSend.idempotencyKey}). This is recorded history, not permission to replay it. Check the site's applied list or confirmation before a new send decision. If you find the outcome of this call, use its sendCallId in record_send_outcome or finish.sendOutcome.`,
@@ -1093,6 +1161,18 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     let agent: ApplyAgentResult | null = null;
     let review: ApplicationReviewCard | null = null;
     let currentReview: ApplicationReviewCard | null = null;
+    let attemptProgress: ApplicationAttemptProgress | undefined;
+    const sendSnapshots = new Map<
+      string,
+      NonNullable<ApplicationAttemptProgress["sends"]>[number]
+    >();
+    const saveProgress = (progress: ApplicationAttemptProgress) => {
+      attemptProgress = progress;
+      applications.saveAttemptProgress(row.id, row.attempt, {
+        ...progress,
+        ...(sendSnapshots.size ? { sends: [...sendSnapshots.values()] } : {}),
+      });
+    };
     const shouldRetainFailedApplicationPage = (
       execution: ApplyExecutionResult,
     ): boolean => {
@@ -1230,12 +1310,19 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             ? (previous?.reviewCard?.attachments ?? [])
             : [],
           earlierActivity: previous?.execution.checkpoints ?? [],
-          earlierAttemptProgress: applications.earlierAttemptProgress(
-            row.id,
-            row.attempt,
+          earlierAttemptProgress: earlierAttemptProgress.map(
+            ({ attempt, pageUrl, step, filledFields, uploadedFiles }) => ({
+              attempt,
+              pageUrl,
+              step,
+              filledFields,
+              uploadedFiles,
+            }),
           ),
-          saveAttemptProgress: (progress) =>
-            applications.saveAttemptProgress(row.id, row.attempt, progress),
+          uncertainSendObservations,
+          readPriorSiteSendOutcomes: (siteOrigin) =>
+            readPriorSiteSendOutcomes(deps.authorityRepository, siteOrigin),
+          saveAttemptProgress: saveProgress,
           // Earlier recorded answers, files and path are facts for the model.
           // Only its explicit tool calls may restore anything to the page.
           ...(previous &&
@@ -1270,7 +1357,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               ),
               ...localAnswers(),
             ]),
-          submitApplication: async (decision) => {
+          submitApplication: async (decision, prePress) => {
             signal.throwIfAborted();
             const sent = await submitPreparedApplication({
               repository: deps.authorityRepository,
@@ -1294,7 +1381,46 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                 new Uint8Array(await readFile(artifact.filePath)),
               now: new Date().toISOString(),
               signal,
-              runSubmission: runApplicationSubmissionRuntime,
+              runSubmission: (runtimeInput) => {
+                const sendCallId = runtimeInput.idempotencyKey;
+                if (prePress && !sendSnapshots.has(sendCallId)) {
+                  const recorded = buildApplyReviewCard({
+                    result: {
+                      ...prePress.review,
+                      filled: [],
+                      attachments: [],
+                      pauses: [],
+                      finalUrl: prePress.observation.pageUrl,
+                    },
+                    siteLabel: job.company,
+                    preparedAt: runtimeInput.now,
+                  });
+                  if (keptPage && previous?.reviewCard) {
+                    recorded.attachments.unshift(
+                      ...previous.reviewCard.attachments.filter(
+                        (attachment) =>
+                          !recorded.attachments.some(
+                            (entry) => entry.field === attachment.field,
+                          ),
+                      ),
+                    );
+                  }
+                  sendSnapshots.set(sendCallId, {
+                    sendCallId,
+                    observation: prePress.observation,
+                    review: recorded,
+                  });
+                  saveProgress(
+                    attemptProgress ?? {
+                      pageUrl: prePress.observation.pageUrl,
+                      step: prePress.observation.step,
+                      filledFields: prePress.observation.answeredFields,
+                      uploadedFiles: [],
+                    },
+                  );
+                }
+                return runApplicationSubmissionRuntime(runtimeInput);
+              },
             });
             const receipt = "outcome" in sent ? sent.outcome : null;
             if (receipt) retainSend(receipt);
@@ -1508,6 +1634,27 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       { signal },
     );
     signal.throwIfAborted();
+    const recordedSend =
+      sentDuringPreparation as SubmissionOutcomeRecord | null;
+    const reviewSend = recordedSend ?? earlierSend[0];
+    if (reviewSend) {
+      const snapshot =
+        reviewSend.resultId === identity.resultId
+          ? sendSnapshots.get(reviewSend.idempotencyKey)
+          : snapshotFor(reviewSend);
+      if (snapshot) review = snapshot.review;
+      else if (
+        earlierSend.some(
+          (send) => send.idempotencyKey === reviewSend.idempotencyKey,
+        )
+      )
+        review =
+          previous &&
+          applicationIdentity(row.id, previous.attempt).resultId ===
+            reviewSend.resultId
+            ? previous.reviewCard
+            : null;
+    }
     const prepared = agent as ApplyAgentResult | null;
     const settled = new Set(prepared?.settledQuestionIds);
     const settledIds = openQuestions
@@ -1568,8 +1715,6 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       })
     )
       return;
-    const recordedSend =
-      sentDuringPreparation as SubmissionOutcomeRecord | null;
     // A send the site did not confirm, followed by a step the model handed
     // to the person, waits on that step: the ledger keeps the send's outcome
     // and the handoff goes to Needs you on the open page.

@@ -33,7 +33,12 @@ export function visiblePageText(
     }
     if (!(node instanceof Element || node instanceof ShadowRoot)) return "";
     if (node instanceof Element) {
-      if (node.matches("script, style, noscript, template")) return "";
+      if (
+        node.matches(
+          "script, style, noscript, template, [hidden], [aria-hidden='true']",
+        )
+      )
+        return "";
       const style = getComputedStyle(node);
       if (
         style.display === "none" ||
@@ -115,7 +120,9 @@ export function visiblePageText(
   ) {
     const style = getComputedStyle(node);
     if (
-      node.matches("script, style, noscript, template") ||
+      node.matches(
+        "script, style, noscript, template, [hidden], [aria-hidden='true']",
+      ) ||
       style.display === "none" ||
       style.contentVisibility === "hidden" ||
       Number(style.opacity || "1") === 0

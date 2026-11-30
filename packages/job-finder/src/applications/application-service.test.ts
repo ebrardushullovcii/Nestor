@@ -47,6 +47,7 @@ import { RESUME_WRITER_VERSION } from "../resumes/write-resume";
 import {
   createApplicationService,
   PERSON_SEND_INSTRUCTION,
+  readPriorSiteSendOutcomes,
   type ApplicationServiceDeps,
 } from "./application-service";
 import { describeFormQuestion, describeLegacyFormQuestion } from "./questions";
@@ -68,6 +69,8 @@ const preparation = vi.hoisted(() => ({
   activities: [] as unknown[],
   previousProgress:
     undefined as ApplicationPreparation.AgentApplicationPreparationInput["earlierAttemptProgress"],
+  uncertainSendObservations:
+    undefined as ApplicationPreparation.AgentApplicationPreparationInput["uncertainSendObservations"],
   saveProgress:
     undefined as ApplicationPreparation.AgentApplicationPreparationInput["saveAttemptProgress"],
   histories: [] as (CandidateApplicationHistory | undefined)[],
@@ -108,6 +111,7 @@ vi.mock("../internal/agent-application-preparation", async (importOriginal) => {
       preparation.replays.push(input.replay ?? null);
       preparation.activities.push(input.earlierActivity ?? []);
       preparation.previousProgress = input.earlierAttemptProgress;
+      preparation.uncertainSendObservations = input.uncertainSendObservations;
       preparation.saveProgress = input.saveAttemptProgress;
       preparation.histories.push(input.history);
       preparation.pickerTries.push(
@@ -507,6 +511,45 @@ it("a confirmation after quitting during Submit settles the original call when f
   const guards = createSendGuards(f.jobs);
   f.deps.authorityRepository = guards;
   preparation.notReadyToSend = true;
+  const observedBeforeSend = {
+    pageUrl: "https://replica.test/jobs/0",
+    headings: ["Apply for this job"],
+    step: { label: null, index: null, total: null },
+    answeredFields: ["Country", "Calling code", "Resume"],
+    missingRequiredFields: [],
+    invalidFields: [],
+  };
+  const beforeSend = {
+    observation: observedBeforeSend,
+    review: {
+      reviewFilled: [
+        ["Country", "Canada"],
+        ["Calling code", "+1"],
+      ].map(([label, value], index) => ({
+        ref: `c${index}`,
+        label: label!,
+        questionKind: "other" as const,
+        at: "2026-11-30T12:00:00.000Z",
+        answer: {
+          kind: "other" as const,
+          value: value!,
+          sourceId: `profile.${index}`,
+          sourceKind: "profile" as const,
+          provenanceLabel: "your profile",
+          groundedIn: [],
+        },
+      })),
+      reviewAttachments: [
+        {
+          fileName: "sent-resume.pdf",
+          label: "Resume",
+          documentId: "sent-resume",
+          controlLabel: "Resume",
+          at: "2026-11-30T12:00:00.000Z",
+        },
+      ],
+    },
+  };
   const observation = {
     identity: { id: "form", revision: 1, digest: "a".repeat(64) },
     page: { origin: "https://replica.test", safePath: "/jobs/0" },
@@ -528,6 +571,13 @@ it("a confirmation after quitting during Submit settles the original call when f
     const control = observation.controls[0]!;
     expect(await input.veto({ observation, control })).toBe(true);
     expect(await guards.listSubmissionArmedMarkers()).toHaveLength(1);
+    const row = f.applications.listApplications().rows[0]!;
+    expect(
+      f.applications.earlierAttemptProgress(row.id, 2)[0]?.sends?.[0],
+    ).toMatchObject({
+      sendCallId: input.callId,
+      observation: observedBeforeSend,
+    });
     f.service.stop();
     return {
       outcome: "outcome_uncertain",
@@ -553,11 +603,14 @@ it("a confirmation after quitting during Submit settles the original call when f
   await f.service.start();
   f.applications.applyJobs({ selection: { ids: f.ids } }, "autonomous_submit");
   await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
-  const sent = await preparation.submitApplication!({
-    callId: "submit-before-quit",
-    actionRef: "submit",
-    actionLabel: "Submit",
-  });
+  const sent = await preparation.submitApplication!(
+    {
+      callId: "submit-before-quit",
+      actionRef: "submit",
+      actionLabel: "Submit",
+    },
+    beforeSend,
+  );
   expect(sent.content).toContain(
     "Network requests the harness observed during the press: []. An empty list means only that the harness observed no requests during the press.",
   );
@@ -568,6 +621,25 @@ it("a confirmation after quitting during Submit settles the original call when f
   });
 
   f.jobs.close();
+  preparation.answers = [
+    {
+      question: "Country",
+      answer: "Germany",
+      source: "shown on the form",
+      sourceId: "observed.c0",
+      written: false,
+      groundedIn: [],
+    },
+    {
+      question: "Calling code",
+      answer: "+49",
+      source: "shown on the form",
+      sourceId: "observed.c1",
+      written: false,
+      groundedIn: [],
+    },
+  ];
+  preparation.attachedField = null;
   const jobs = openJobStore(f.dbPath);
   const applications = createApplicationStore(jobs);
   const authorityRepository = createSendGuards(jobs);
@@ -582,9 +654,18 @@ it("a confirmation after quitting during Submit settles the original call when f
     jobs.close();
   });
   await restarted.start();
-  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => {
+    expect(f.onError.mock.calls).toEqual([]);
+    expect(f.execute).toHaveBeenCalledTimes(2);
+  });
   const row = applications.listApplications().rows[0]!;
   expect(row.attempt).toBe(2);
+  expect(preparation.uncertainSendObservations).toEqual([
+    {
+      sendCallId: original!.idempotencyKey,
+      observation: observedBeforeSend,
+    },
+  ]);
   expect(f.execute.mock.calls[1]?.[1].instructions).toContainEqual(
     expect.stringContaining(`sendCallId=${original!.idempotencyKey}`),
   );
@@ -611,6 +692,16 @@ it("a confirmation after quitting during Submit settles the original call when f
   await vi.waitFor(() =>
     expect(applications.getApplication(row.id)?.state).toBe("submitted"),
   );
+  const recap = applications.getWork(row.id)?.reviewCard;
+  expect(
+    recap?.answers.map(({ question, answer }) => [question, answer]),
+  ).toEqual([
+    ["Country", "Canada"],
+    ["Calling code", "+1"],
+  ]);
+  expect(recap?.attachments.map(({ fileName }) => fileName)).toEqual([
+    "sent-resume.pdf",
+  ]);
   const receipt = applications.getSubmissionReceipt(row.id)!;
   expect(receipt).toMatchObject({
     idempotencyKey: original!.idempotencyKey,
@@ -632,6 +723,79 @@ it("a confirmation after quitting during Submit settles the original call when f
     1,
   );
   expect(action).toHaveBeenCalledOnce();
+});
+
+it("passes prior refusal evidence for the exact site origin across postings", async () => {
+  const attemptedAt = "2026-11-30T12:00:00.000Z";
+  const outcome = (id: string, origin: string, summary: string) =>
+    SubmissionOutcomeRecordSchema.parse({
+      id,
+      preflightId: id,
+      idempotencyKey: id,
+      authorityEnvelopeId: "envelope",
+      authorityRevision: 1,
+      runId: "earlier-run",
+      jobId: "earlier-job",
+      resultId: "earlier-result",
+      applicationRecordId: "earlier-application",
+      outcome: "not_submitted",
+      attemptedAt,
+      verifiedAt: attemptedAt,
+      evidence: [
+        {
+          id: `${id}-evidence`,
+          kind: "employer_site_state",
+          observedAt: attemptedAt,
+          destination: { origin, safePath: "/apply" },
+          artifactRefId: null,
+          summary,
+        },
+      ],
+      retry: { eligible: false, blockReason: "policy_decision" },
+    });
+  const refusal = "There was an error verifying your application.";
+  const siteOutcome = outcome(
+    "earlier-send-A",
+    "https://apply.replica.test",
+    refusal,
+  );
+  const browserOnlyOutcome = SubmissionOutcomeRecordSchema.parse({
+    ...outcome("earlier-send-B", "https://apply.replica.test", refusal),
+    outcome: "outcome_uncertain",
+    verifiedAt: null,
+    retry: { eligible: false, blockReason: "outcome_uncertain" },
+    evidence: [],
+    browserAction: {
+      reason: "action_issued",
+      detail: "The site asked to retry verification.",
+    },
+  });
+  const repository = {
+    listSubmissionOutcomeRecords: vi
+      .fn()
+      .mockResolvedValue([
+        siteOutcome,
+        browserOnlyOutcome,
+        outcome(
+          "earlier-send-C",
+          "https://different.replica.test",
+          "Another site's refusal",
+        ),
+      ]),
+    getSubmissionPreflightRecord: vi
+      .fn()
+      .mockResolvedValue({ origin: "https://apply.replica.test" }),
+  };
+  expect(
+    await readPriorSiteSendOutcomes(repository, "https://apply.replica.test"),
+  ).toEqual([
+    { outcome: "not_submitted", attemptedAt, evidence: [refusal] },
+    {
+      outcome: "outcome_uncertain",
+      attemptedAt,
+      evidence: ["The site asked to retry verification."],
+    },
+  ]);
 });
 
 it("records a model-reported closed posting as closed instead of failed", async () => {

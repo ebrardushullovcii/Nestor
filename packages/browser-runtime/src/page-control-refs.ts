@@ -104,12 +104,6 @@ export function controlSnapshot(
             }
           }
         }
-        if(!Array.isArray(result)&&Array.isArray(result.validationErrors)){
-          for(const element of elements.filter(element=>element.matches('[role="alert"],[aria-live="assertive"]'))){
-            const text=(${visiblePageText.toString()})(element).trim();
-            if(text&&!result.validationErrors.includes(text))result.validationErrors.push(text);
-          }
-        }
         return result;
       }`;
       // This source contains only our self-contained DOM reader and fixed

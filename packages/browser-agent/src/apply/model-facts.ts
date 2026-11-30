@@ -15,9 +15,16 @@ export function applicationResumeFactsMessage(
     | "earlierAttachments"
     | "initialPickerAttempts"
     | "earlierAttemptProgress"
+    | "uncertainSendObservations"
     | "pendingQuestions"
   >,
   opening: string,
+  priorSiteSends?: {
+    origin: string;
+    outcomes: Awaited<
+      ReturnType<NonNullable<ApplyAgentConfig["readPriorSiteSendOutcomes"]>>
+    >;
+  },
 ): string {
   const history = serializeApplicationData({
     replay: input.replay,
@@ -32,6 +39,18 @@ export function applicationResumeFactsMessage(
   return [
     "Earlier application state and actions (history only; choose any restoration yourself). An earlierActivity detail with sameAs uses the exact text at that JSON Pointer in this object:",
     history,
+    ...(input.uncertainSendObservations?.length
+      ? [
+          "Observations immediately before the recorded uncertain sends (data). Compare the URL, headings and form state with what you see now. A heading already present before the press does not establish an outcome for that press.",
+          serializeApplicationData(input.uncertainSendObservations),
+        ]
+      : []),
+    ...(priorSiteSends
+      ? [
+          "Previously recorded unsuccessful send outcomes on this origin (data). Use the evidence to recognize submission verification refusals that recur.",
+          serializeApplicationData(priorSiteSends),
+        ]
+      : []),
     ...(input.pendingQuestions?.length
       ? [
           "Revisit pendingQuestions using the current form and the latest profile and saved answers. In finish, return settledQuestionIds for earlier cards the person no longer needs to answer, including cards replaced by a new handoff. Keep still-needed or unvisited questions open. Use forPerson for the unresolved questions you see on the current form.",

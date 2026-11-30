@@ -89,5 +89,6 @@ export * from "./model-application-settings";
 export {
   ApplicationAttemptProgressSchema,
   type ApplicationAttemptProgress,
+  type ApplicationPrePressObservation,
   type CandidateApplicationHistory,
 } from "./application-history";
