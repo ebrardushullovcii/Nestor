@@ -1033,6 +1033,65 @@ export function isGoogleAccountHost(hostname: string): boolean {
   );
 }
 
+interface ExistingLiveCookieScope {
+  host: string;
+  bareHost: string;
+  isDomainCookie: boolean;
+}
+
+function collectLiveCookieScopes(
+  existing: readonly Electron.Cookie[],
+  nowSeconds = Date.now() / 1000,
+): ExistingLiveCookieScope[] {
+  const seen = new Set<string>();
+  const scopes: ExistingLiveCookieScope[] = [];
+  for (const cookie of existing) {
+    if (
+      typeof cookie.expirationDate === "number" &&
+      cookie.expirationDate <= nowSeconds
+    ) {
+      continue;
+    }
+    const rawDomain = (cookie.domain ?? "").trim().toLowerCase();
+    const host = rawDomain.replace(/^\./u, "");
+    if (!host) continue;
+    const isDomainCookie = !cookie.hostOnly || rawDomain.startsWith(".");
+    const key = `${isDomainCookie ? "." : ""}${host}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    scopes.push({
+      host,
+      bareHost: host.replace(/^www\./u, ""),
+      isDomainCookie,
+    });
+  }
+  return scopes;
+}
+
+function matchesExistingLiveSession(
+  cookie: CookiesSetDetails,
+  existingScopes: readonly ExistingLiveCookieScope[],
+): boolean {
+  if (existingScopes.length === 0) return false;
+  let incomingHost: string;
+  try {
+    incomingHost = new URL(cookie.url).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  const incomingBareHost = incomingHost.replace(/^www\./u, "");
+  const incomingDomain = cookie.domain
+    ? cookie.domain.trim().replace(/^\./u, "").toLowerCase()
+    : null;
+  return existingScopes.some(
+    (existing) =>
+      incomingHost === existing.host ||
+      incomingBareHost === existing.bareHost ||
+      (existing.isDomainCookie && incomingHost.endsWith(`.${existing.host}`)) ||
+      (incomingDomain !== null && existing.host.endsWith(`.${incomingDomain}`)),
+  );
+}
+
 /**
  * Reads the chosen profile's cookies and writes them into the embedded
  * browser session. Cookie values never leave main and are never logged.
@@ -1143,7 +1202,10 @@ export async function importSignInsFromBrowser(
   // Every cookie found is counted once: copied, or left out for one named
   // reason. The dialog lists them under what came over; the model gets the
   // same numbers in the result.
-  const counts = (refused: number): DesktopBrowserImportCounts | undefined =>
+  const counts = (
+    refused: number,
+    existingSessions: number,
+  ): DesktopBrowserImportCounts | undefined =>
     diagnostics
       ? {
           found: diagnostics.found,
@@ -1154,6 +1216,7 @@ export async function importSignInsFromBrowser(
           unsupportedEncryption: diagnostics.unsupportedEncryption,
           couldNotDecrypt: diagnostics.decryptFailed,
           googleCookies: diagnostics.googleCookies,
+          existingSessions,
           refused,
         }
       : undefined;
@@ -1167,26 +1230,44 @@ export async function importSignInsFromBrowser(
       0,
       0,
       googleSignInNotice,
-      counts(0),
+      counts(0, 0),
     );
   let imported = 0;
+  let existingSessions = 0;
+  let refused = 0;
   const sites = new Set<string>();
+  const preservedSites = new Set<string>();
   const cookieStore = host.getSession().cookies;
+  // Snapshot Nestor's existing non-expired cookies once before writing so
+  // re-importing from another browser preserves live in-Nestor sessions while
+  // still importing every cookie for sites Nestor has no session for.
+  const existingCookies =
+    typeof cookieStore.get === "function"
+      ? await cookieStore.get({}).catch(() => [])
+      : [];
+  const existingScopes = collectLiveCookieScopes(existingCookies);
   for (const cookie of cookies) {
+    if (matchesExistingLiveSession(cookie, existingScopes)) {
+      existingSessions++;
+      preservedSites.add(new URL(cookie.url).hostname.replace(/^www\./, ""));
+      continue;
+    }
     try {
       await cookieStore.set(cookie);
       imported++;
       sites.add(new URL(cookie.url).hostname.replace(/^www\./, ""));
     } catch {
+      refused++;
       /* Do not log cookie material, including values embedded in exceptions. */
     }
   }
   traceEvent("browser_import_written", {
     importedCookieCount: imported,
     importedHosts: [...sites],
+    preservedCookieCount: existingSessions,
+    preservedHosts: [...preservedSites],
     signInVerified: false,
   });
-  const refused = cookies.length - imported;
   try {
     await cookieStore.flushStore();
   } catch {
@@ -1196,18 +1277,31 @@ export async function importSignInsFromBrowser(
       imported,
       sites.size,
       googleSignInNotice,
-      counts(refused),
+      counts(refused, existingSessions),
     );
   }
+  const preservedPhrase = `your existing Nestor ${preservedSites.size === 1 ? "sign-in" : "sign-ins"} for ${preservedSites.size.toLocaleString("en-US")} ${preservedSites.size === 1 ? "site" : "sites"}`;
+  const status: DesktopBrowserImportResult["status"] =
+    imported > 0 || (existingSessions > 0 && refused === 0)
+      ? "imported"
+      : "failed";
+  const message =
+    imported > 0
+      ? existingSessions > 0
+        ? `Copied ${imported.toLocaleString("en-US")} ${imported === 1 ? "cookie" : "cookies"} for ${sites.size.toLocaleString("en-US")} ${sites.size === 1 ? "site" : "sites"} from ${source.browserLabel}, and kept ${preservedPhrase}. Sites that use them may keep you signed in. If one asks you to sign in, sign in here.`
+        : `Copied ${imported.toLocaleString("en-US")} ${imported === 1 ? "cookie" : "cookies"} for ${sites.size.toLocaleString("en-US")} ${sites.size === 1 ? "site" : "sites"} from ${source.browserLabel}. Sites that use them may keep you signed in. If one asks you to sign in, sign in here.`
+      : existingSessions > 0 && refused === 0
+        ? `Kept ${preservedPhrase} instead of overwriting ${preservedSites.size === 1 ? "it" : "them"} from ${source.browserLabel}.`
+        : existingSessions > 0
+          ? `Nestor's browser refused ${refused.toLocaleString("en-US")} ${refused === 1 ? "cookie" : "cookies"} from ${source.browserLabel}, while keeping ${preservedPhrase}. Sign in to the sites you need here instead.`
+          : `Nestor's browser refused all ${cookies.length.toLocaleString("en-US")} cookies from ${source.browserLabel}. Sign in to the sites you need here instead.`;
   return result(
-    imported ? "imported" : "failed",
-    imported
-      ? `Copied ${imported.toLocaleString("en-US")} ${imported === 1 ? "cookie" : "cookies"} for ${sites.size.toLocaleString("en-US")} ${sites.size === 1 ? "site" : "sites"} from ${source.browserLabel}. Sites that use them may keep you signed in. If one asks you to sign in, sign in here.`
-      : `Nestor's browser refused all ${cookies.length.toLocaleString("en-US")} cookies from ${source.browserLabel}. Sign in to the sites you need here instead.`,
+    status,
+    message,
     imported,
     sites.size,
     googleSignInNotice,
-    counts(refused),
+    counts(refused, existingSessions),
   );
 }
 

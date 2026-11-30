@@ -25,6 +25,7 @@ import {
 } from "@nestor/db/applications";
 import { afterEach, expect, test, vi } from "vitest";
 import { createListingSearchEngine, type JobSearchEngine } from "./engine";
+import { indexUrlKey } from "./pipeline";
 import { createJobSearchRunner } from "./runner";
 import { createFitQueue, createFitRequests } from "./fit-queue";
 import {
@@ -3312,6 +3313,73 @@ test.each([
     ]);
   },
 );
+
+test("indexUrlKey strips expired-redirect markers while keeping real pagination and filter params distinct", () => {
+  expect(
+    indexUrlKey("https://board.example/jobs?from=missing-job#job=expired-slug"),
+  ).toBe("https://board.example/jobs");
+  expect(indexUrlKey("https://board.example/jobs/?reason=job_not_found")).toBe(
+    "https://board.example/jobs",
+  );
+  expect(
+    indexUrlKey(
+      "https://board.example/jobs?page=2&from=missing-job&utm_source=email",
+    ),
+  ).toBe("https://board.example/jobs?page=2");
+  // Real pagination/date/filter params stay distinct.
+  expect(indexUrlKey("https://board.example/jobs?page=2")).toBe(
+    "https://board.example/jobs?page=2",
+  );
+  expect(indexUrlKey("https://board.example/jobs?from=20")).toBe(
+    "https://board.example/jobs?from=20",
+  );
+  expect(indexUrlKey("https://board.example/jobs?from=2026-11-01")).toBe(
+    "https://board.example/jobs?from=2026-11-01",
+  );
+  expect(
+    indexUrlKey(
+      "https://board.example/jobs?department=engineering&remote=true",
+    ),
+  ).toBe("https://board.example/jobs?department=engineering&remote=true");
+});
+
+test("an expired posting redirecting back to the board index with ?from=missing-job closes without re-collecting the board", async () => {
+  const { runner, engine, store, context } = setup();
+  const baseIndex = "https://one.example/jobs";
+  context.sources = [{ ...context.sources[0]!, startingUrl: baseIndex }];
+  const expiredCard: ListingCard = {
+    url: "https://one.example/jobs/expired-role",
+    title: "Staff Engineer",
+    text: "Staff Engineer at Real Employer",
+    cardFingerprint: "one:expired-role",
+    sourceId: "one",
+    sourceLabel: "one",
+  };
+  engine.collectSource.mockResolvedValue({
+    cards: [expiredCard],
+    pagesRead: 1,
+    complete: true,
+    notes: [],
+  });
+  engine.readListings.mockResolvedValue({
+    jobs: [],
+    failures: [],
+    indexes: [
+      {
+        requestedUrl: expiredCard.url,
+        indexUrl: `${baseIndex}?from=missing-job#job=expired-role`,
+      },
+    ],
+  });
+
+  await runner.start({ depth: "thorough", postedWithin: "any" });
+  await finished(runner);
+
+  expect(engine.collectSource).toHaveBeenCalledOnce();
+  expect(createSearchSourcesStore(store).list({}).rows).toEqual([
+    expect.objectContaining({ state: "done", cards: 1, failedReads: 0 }),
+  ]);
+});
 
 test("an index the listing reader finds is collected once across fragments, in the browser when HTTP cannot", async () => {
   const { runner, engine, store, context } = setup();

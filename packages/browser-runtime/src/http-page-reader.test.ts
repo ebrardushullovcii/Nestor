@@ -268,3 +268,124 @@ test("a landing read returns where a link's redirects end without reading the pa
     reader("https://board.test/job/go/126/", { landingOnly: true }),
   ).rejects.toMatchObject({ status: 403 });
 });
+
+test("an off-site redirect returning 429 paces only the responding host and never throttles the aggregator board", async () => {
+  vi.useFakeTimers();
+  try {
+    const redirected429 = () => {
+      const response = new Response("rate limited", { status: 429 });
+      Object.defineProperty(response, "url", {
+        value: "https://employer.test/careers?gh_jid=4964035101",
+      });
+      return response;
+    };
+    const urlText = (input: Parameters<typeof fetch>[0]): string =>
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url;
+    const request = vi.fn<typeof fetch>((url) => {
+      if (urlText(url).includes("/job/go/1994416"))
+        return Promise.resolve(redirected429());
+      return Promise.resolve(new Response("<main>Other listing</main>"));
+    });
+    const read = createHttpPageReader({ fetch: request });
+
+    // landingOnly already learned the employer URL from the redirect and returns it immediately.
+    expect(
+      await read("https://board.test/job/go/1994416/", { landingOnly: true }),
+    ).toEqual({
+      html: "",
+      finalUrl: "https://employer.test/careers?gh_jid=4964035101",
+    });
+
+    // Innocent listings on the aggregator board proceed immediately without waiting.
+    expect(await read("https://board.test/jobs/other", {})).toEqual({
+      html: "<main>Other listing</main>",
+      finalUrl: "https://board.test/jobs/other",
+    });
+
+    // A full page read that redirects to the stubborn 429 employer host retries
+    // in bounded fashion and settles cleanly while leaving board.test unthrottled.
+    const stubborn = read("https://board.test/job/go/1994416/", {});
+    const settled = expect(stubborn).rejects.toMatchObject({
+      status: 429,
+      finalUrl: "https://employer.test/careers?gh_jid=4964035101",
+    });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await read("https://board.test/jobs/unblocked", {})).toEqual({
+      html: "<main>Other listing</main>",
+      finalUrl: "https://board.test/jobs/unblocked",
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await settled;
+    // Initial attempt + 4 bounded retries = 5 fetches for the stubborn URL (plus 1 landingOnly + 2 unblocked = 8 total).
+    expect(
+      request.mock.calls.filter(([u]) =>
+        urlText(u).includes("/job/go/1994416"),
+      ),
+    ).toHaveLength(6);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("persistent 429 without Retry-After settles cleanly after bounded retries on both HTTP and browser lanes", async () => {
+  vi.useFakeTimers();
+  try {
+    const request = vi.fn<typeof fetch>(() =>
+      Promise.resolve(new Response("slow down", { status: 429 })),
+    );
+    const readRendered = vi.fn(() =>
+      Promise.reject(
+        new DiscoveryPageReadError(429, "https://stubborn.test/listing"),
+      ),
+    );
+    const read = createHttpPageReader({ fetch: request, readRendered });
+
+    const httpRead = read("https://stubborn.test/listing", {});
+    const httpRejected = expect(httpRead).rejects.toMatchObject({
+      status: 429,
+      finalUrl: "https://stubborn.test/listing",
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await httpRejected;
+    expect(request).toHaveBeenCalledTimes(5);
+
+    const renderedRead = read("https://stubborn.test/listing", {
+      rendered: true,
+    });
+    const renderedRejected = expect(renderedRead).rejects.toMatchObject({
+      status: 429,
+      finalUrl: "https://stubborn.test/listing",
+    });
+    await vi.advanceTimersByTimeAsync(120_000);
+    await renderedRejected;
+    expect(readRendered).toHaveBeenCalledTimes(5);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("an excessively long Retry-After settles immediately instead of wedging a search", async () => {
+  vi.useFakeTimers();
+  try {
+    const request = vi.fn<typeof fetch>(() =>
+      Promise.resolve(
+        new Response("come back later", {
+          status: 429,
+          headers: { "retry-after": "3600" },
+        }),
+      ),
+    );
+    const read = createHttpPageReader({ fetch: request });
+    await expect(read("https://long-wait.test/job", {})).rejects.toMatchObject({
+      status: 429,
+      finalUrl: "https://long-wait.test/job",
+    });
+    expect(request).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});

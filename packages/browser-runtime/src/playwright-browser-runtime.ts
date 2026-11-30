@@ -498,6 +498,8 @@ export interface BrowserAgentRuntimeOptions {
   };
   /** Forms prepared at once, read at each start: the Speed setting. */
   applicationConcurrency?: () => number;
+  /** Short settle wait before retrying a transient pre-navigation target close. */
+  preNavigationTargetRetryDelayMs?: number;
   headless?: boolean;
   maxJobsPerRun?: number;
   chromeExecutablePath?: string;
@@ -969,6 +971,56 @@ export async function resolveAutomationPageForContext(
   return page;
 }
 
+const MAX_PRE_NAVIGATION_TARGET_RETRIES = 2;
+
+export function isTransientPreNavigationTargetError(error: unknown): boolean {
+  const messages: string[] = [];
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current != null; depth++) {
+    if (current instanceof Error) {
+      if (current.message) messages.push(current.message);
+      if (
+        current instanceof ApplicationNavigationError &&
+        current.diagnosticDetail
+      ) {
+        messages.push(current.diagnosticDetail);
+      }
+      current = current.cause;
+    } else {
+      if (typeof current === "string") messages.push(current);
+      break;
+    }
+  }
+  return messages.some((message) =>
+    /target closed|target page, context or browser has been closed|session closed|page closed|new browser page closed before it was ready|browser session is no longer available|browser target is not owned by this connection|browser connection closed/i.test(
+      message,
+    ),
+  );
+}
+
+function waitForPreNavigationSettle(
+  ms: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  signal?.throwIfAborted();
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(
+        signal?.reason instanceof Error
+          ? signal.reason
+          : new Error("Cancelled"),
+      );
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 async function prepareAutomationPageForTarget(
   context: BrowserContext,
   options: {
@@ -1266,6 +1318,10 @@ export function createBrowserAgentRuntime(
   const hostHasCapacity = options.browserHost?.hasAutomationTabCapacity?.bind(
     options.browserHost,
   );
+  const hostAssertAutomationSafe =
+    options.browserHost?.assertAutomationSafe?.bind(options.browserHost);
+  const preNavigationTargetRetryDelayMs =
+    options.preNavigationTargetRetryDelayMs ?? 250;
   // A person can prepare several Ask-before-sending forms or open unrelated
   // tabs. Keep every final action bound to its exact preparation identity.
   const preparedApplicationPages = new Map<string, Page>();
@@ -3119,191 +3175,239 @@ export function createBrowserAgentRuntime(
               },
             );
             try {
-              const context = await getContext(options?.signal);
-              const pagesBeforeRun = new Set(context.pages());
-              const runSentinel = createApplicationRunServiceWorkerSentinel({
-                context,
-                targetUrl,
-              });
-              try {
-                const boundPage =
-                  retainedContinuationPage ??
-                  (input.applicationPageBindingKey
-                    ? (preparedApplicationPages.get(
-                        input.applicationPageBindingKey,
-                      ) ?? null)
-                    : null);
-                const otherPreparedPages = [
-                  ...preparedApplicationPages.entries(),
-                ]
-                  .filter(
-                    ([key, page]) =>
-                      key !== input.applicationPageBindingKey &&
-                      !page.isClosed(),
-                  )
-                  .map(([, page]) => page);
-                const boundPageMatchesTarget =
-                  boundPage !== null &&
-                  !boundPage.isClosed() &&
-                  areExactHttpUrls(boundPage.url(), targetUrl);
-                // Take a free tab while holding the site. Only a full browser
-                // gives the site up, and that wait keeps no tab: the pages
-                // occupying the tabs may need the site to finish, and a
-                // preparation queued behind its site must not hold a working
-                // tab that searches and other sites could use.
-                while (
-                  usesEmbeddedBrowserHost &&
-                  !boundPageMatchesTarget &&
-                  !(releaseReservedTab = takeEmbeddedApplicationTab(
+              let preNavigationRetries = 0;
+              for (;;) {
+                let runSentinel: ReturnType<
+                  typeof createApplicationRunServiceWorkerSentinel
+                > | null = null;
+                try {
+                  const context = await getContext(options?.signal);
+                  const pagesBeforeRun = new Set(context.pages());
+                  runSentinel = createApplicationRunServiceWorkerSentinel({
                     context,
-                    hostTabCount,
-                    hostWorkingTabCount,
-                    hostHasCapacity,
-                  ))
-                )
-                  await preparationLease.suspend(async () =>
-                    (
-                      await reserveEmbeddedApplicationTab(
-                        context,
+                    targetUrl,
+                  });
+                  const boundPage =
+                    retainedContinuationPage ??
+                    (input.applicationPageBindingKey
+                      ? (preparedApplicationPages.get(
+                          input.applicationPageBindingKey,
+                        ) ?? null)
+                      : null);
+                  const otherPreparedPages = [
+                    ...preparedApplicationPages.entries(),
+                  ]
+                    .filter(
+                      ([key, page]) =>
+                        key !== input.applicationPageBindingKey &&
+                        !page.isClosed(),
+                    )
+                    .map(([, page]) => page);
+                  const boundPageMatchesTarget =
+                    boundPage !== null &&
+                    !boundPage.isClosed() &&
+                    areExactHttpUrls(boundPage.url(), targetUrl);
+                  // Take a free tab while holding the site. Only a full browser
+                  // gives the site up, and that wait keeps no tab: the pages
+                  // occupying the tabs may need the site to finish, and a
+                  // preparation queued behind its site must not hold a working
+                  // tab that searches and other sites could use.
+                  while (
+                    usesEmbeddedBrowserHost &&
+                    !boundPageMatchesTarget &&
+                    !(releaseReservedTab = takeEmbeddedApplicationTab(
+                      context,
+                      hostTabCount,
+                      hostWorkingTabCount,
+                      hostHasCapacity,
+                    ))
+                  )
+                    await preparationLease.suspend(async () =>
+                      (
+                        await reserveEmbeddedApplicationTab(
+                          context,
+                          options?.signal,
+                          // A blank tab may still be opening for another worker.
+                          // The native host owns its actual startup placeholder.
+                          undefined,
+                          input.onWaitingForBrowserTab
+                            ? () => {
+                                void Promise.resolve(
+                                  input.onWaitingForBrowserTab?.(),
+                                ).catch(() => undefined);
+                              }
+                            : undefined,
+                          hostTabCount,
+                          hostWorkingTabCount,
+                          hostHasCapacity,
+                        )
+                      )(),
+                    );
+                  const protectedPreparedPages = [
+                    ...otherPreparedPages,
+                    ...(boundPage && !boundPageMatchesTarget
+                      ? [boundPage]
+                      : []),
+                    ...(await getProtectedApplicationPages(context)).filter(
+                      (page) => page !== boundPage,
+                    ),
+                  ];
+                  const exactTargetOwnedByAnotherPreparation =
+                    !boundPageMatchesTarget &&
+                    otherPreparedPages.some((page) =>
+                      areExactHttpUrls(page.url(), targetUrl),
+                    );
+                  const prepared = await prepareAutomationPageForTarget(
+                    context,
+                    {
+                      targetUrl,
+                      requireExactTarget: true,
+                      bringToFront: !usesEmbeddedBrowserHost,
+                      closeOtherPages: false,
+                      ...(usesEmbeddedBrowserHost && !boundPageMatchesTarget
+                        ? { reuseExistingPage: false }
+                        : {}),
+                      ...(boundPageMatchesTarget
+                        ? { preferredPage: boundPage }
+                        : {}),
+                      ...(protectedPreparedPages.length > 0
+                        ? { protectedPages: protectedPreparedPages }
+                        : {}),
+                      ...(exactTargetOwnedByAnotherPreparation
+                        ? { reuseExistingPage: false }
+                        : {}),
+                      ...(options?.signal ? { signal: options.signal } : {}),
+                      onPageResolved: async (page) => {
+                        applicationSitePacing.observe(page);
+                        releaseReservedTab?.();
+                        releaseReservedTab = null;
+                        workingPage = page;
+                        workingPageOwnedByRun = !pagesBeforeRun.has(page);
+                        releaseWorkingPageUse?.();
+                        releaseWorkingPageUse = usePage(page);
+                        await options?.onAutomationPage?.(page);
+                        runSentinel?.attachPage(page);
+                        if (options?.signal?.aborted) {
+                          closeWorkingPageOnAbort();
+                        }
+                      },
+                      setBlockedState: (detail) => {
+                        setSessionState(
+                          source,
+                          "blocked",
+                          "Application navigation failed",
+                          detail,
+                        );
+                      },
+                    },
+                  );
+                  await applicationSitePacing.waitForReady(
+                    prepared.page,
+                    preparationLease,
+                    options?.signal,
+                  );
+                  applicationPageForVisuals = prepared.page;
+                  if (input.applicationPageBindingKey) {
+                    bindPreparedApplicationPage(
+                      input.applicationPageBindingKey,
+                      prepared.page,
+                    );
+                  }
+                  options?.signal?.throwIfAborted();
+
+                  applicationPageOpened = true;
+                  recordExecutionTiming(
+                    "browser_preparation",
+                    browserPreparationStartedAtMs,
+                  );
+                  setSessionState(
+                    source,
+                    "ready",
+                    "Application page ready",
+                    "The Job Finder browser is open at the current application checkpoint.",
+                  );
+                  formPreparationStartedAtMs = Date.now();
+                  const applicationSession = guardApplicationPreparationSession(
+                    (accountSession = createPlaywrightApplyPageSession({
+                      page: prepared.page,
+                      ...(options?.onAutomationPage
+                        ? { onPage: options.onAutomationPage }
+                        : {}),
+                      sentinel: runSentinel,
+                      ...(options?.signal ? { signal: options.signal } : {}),
+                    })),
+                    preparationLease,
+                    () =>
+                      applicationSitePacing.waitForReady(
+                        prepared.page,
+                        preparationLease,
                         options?.signal,
-                        // A blank tab may still be opening for another worker.
-                        // The native host owns its actual startup placeholder.
-                        undefined,
-                        input.onWaitingForBrowserTab
-                          ? () => {
-                              void Promise.resolve(
-                                input.onWaitingForBrowserTab?.(),
-                              ).catch(() => undefined);
-                            }
-                          : undefined,
-                        hostTabCount,
-                        hostWorkingTabCount,
-                        hostHasCapacity,
-                      )
-                    )(),
+                      ),
+                    options?.signal,
                   );
-                const protectedPreparedPages = [
-                  ...otherPreparedPages,
-                  ...(boundPage && !boundPageMatchesTarget ? [boundPage] : []),
-                  ...(await getProtectedApplicationPages(context)).filter(
-                    (page) => page !== boundPage,
-                  ),
-                ];
-                const exactTargetOwnedByAnotherPreparation =
-                  !boundPageMatchesTarget &&
-                  otherPreparedPages.some((page) =>
-                    areExactHttpUrls(page.url(), targetUrl),
+                  if (input.prepareTaskLocalCredentials) {
+                    await input.prepareTaskLocalCredentials({
+                      session: applicationSession,
+                      ...(options?.signal ? { signal: options.signal } : {}),
+                    });
+                    options?.signal?.throwIfAborted();
+                  }
+                  executionResult = await withTraceScope(
+                    { applicationKey: input.applicationPageBindingKey },
+                    () =>
+                      input.prepareApplicationForm({
+                        session: applicationSession,
+                        currentUrl: prepared.page.url(),
+                        startedAt,
+                        ...(options?.signal ? { signal: options.signal } : {}),
+                      }),
                   );
-                const prepared = await prepareAutomationPageForTarget(context, {
-                  targetUrl,
-                  requireExactTarget: true,
-                  bringToFront: !usesEmbeddedBrowserHost,
-                  closeOtherPages: false,
-                  ...(usesEmbeddedBrowserHost && !boundPageMatchesTarget
-                    ? { reuseExistingPage: false }
-                    : {}),
-                  ...(boundPageMatchesTarget
-                    ? { preferredPage: boundPage }
-                    : {}),
-                  ...(protectedPreparedPages.length > 0
-                    ? { protectedPages: protectedPreparedPages }
-                    : {}),
-                  ...(exactTargetOwnedByAnotherPreparation
-                    ? { reuseExistingPage: false }
-                    : {}),
-                  ...(options?.signal ? { signal: options.signal } : {}),
-                  onPageResolved: async (page) => {
-                    applicationSitePacing.observe(page);
+                  await preparationLease.moveTo(prepared.page.url());
+                  options?.signal?.throwIfAborted();
+                  recordExecutionTiming(
+                    "form_preparation",
+                    formPreparationStartedAtMs,
+                  );
+                  break;
+                } catch (attemptError) {
+                  if (
+                    !applicationPageOpened &&
+                    !options?.signal?.aborted &&
+                    preNavigationRetries < MAX_PRE_NAVIGATION_TARGET_RETRIES &&
+                    isTransientPreNavigationTargetError(attemptError)
+                  ) {
+                    // Clean up the failed pre-navigation attempt, verify the
+                    // browser host is still active (not paused/closing), settle
+                    // briefly and retry before stranding the application.
                     releaseReservedTab?.();
                     releaseReservedTab = null;
-                    workingPage = page;
-                    workingPageOwnedByRun = !pagesBeforeRun.has(page);
-                    releaseWorkingPageUse?.();
-                    releaseWorkingPageUse = usePage(page);
-                    await options?.onAutomationPage?.(page);
-                    runSentinel.attachPage(page);
-                    if (options?.signal?.aborted) {
-                      closeWorkingPageOnAbort();
+                    (releaseWorkingPageUse as (() => void) | null)?.();
+                    releaseWorkingPageUse = null;
+                    const failedPage = workingPage as Page | null;
+                    if (
+                      workingPageOwnedByRun &&
+                      failedPage &&
+                      !failedPage.isClosed()
+                    ) {
+                      await failedPage.close().catch(() => undefined);
                     }
-                  },
-                  setBlockedState: (detail) => {
-                    setSessionState(
-                      source,
-                      "blocked",
-                      "Application navigation failed",
-                      detail,
-                    );
-                  },
-                });
-                await applicationSitePacing.waitForReady(
-                  prepared.page,
-                  preparationLease,
-                  options?.signal,
-                );
-                applicationPageForVisuals = prepared.page;
-                if (input.applicationPageBindingKey) {
-                  bindPreparedApplicationPage(
-                    input.applicationPageBindingKey,
-                    prepared.page,
-                  );
-                }
-                options?.signal?.throwIfAborted();
-
-                applicationPageOpened = true;
-                recordExecutionTiming(
-                  "browser_preparation",
-                  browserPreparationStartedAtMs,
-                );
-                setSessionState(
-                  source,
-                  "ready",
-                  "Application page ready",
-                  "The Job Finder browser is open at the current application checkpoint.",
-                );
-                formPreparationStartedAtMs = Date.now();
-                const applicationSession = guardApplicationPreparationSession(
-                  (accountSession = createPlaywrightApplyPageSession({
-                    page: prepared.page,
-                    ...(options?.onAutomationPage
-                      ? { onPage: options.onAutomationPage }
-                      : {}),
-                    sentinel: runSentinel,
-                    ...(options?.signal ? { signal: options.signal } : {}),
-                  })),
-                  preparationLease,
-                  () =>
-                    applicationSitePacing.waitForReady(
-                      prepared.page,
-                      preparationLease,
+                    workingPage = null;
+                    workingPageOwnedByRun = false;
+                    await hostAssertAutomationSafe?.();
+                    options?.signal?.throwIfAborted();
+                    preNavigationRetries += 1;
+                    await waitForPreNavigationSettle(
+                      preNavigationTargetRetryDelayMs * preNavigationRetries,
                       options?.signal,
-                    ),
-                  options?.signal,
-                );
-                if (input.prepareTaskLocalCredentials) {
-                  await input.prepareTaskLocalCredentials({
-                    session: applicationSession,
-                    ...(options?.signal ? { signal: options.signal } : {}),
-                  });
-                  options?.signal?.throwIfAborted();
+                    );
+                    await hostAssertAutomationSafe?.();
+                    options?.signal?.throwIfAborted();
+                    continue;
+                  }
+                  throw attemptError;
+                } finally {
+                  runSentinel?.detach();
                 }
-                executionResult = await withTraceScope(
-                  { applicationKey: input.applicationPageBindingKey },
-                  () =>
-                    input.prepareApplicationForm({
-                      session: applicationSession,
-                      currentUrl: prepared.page.url(),
-                      startedAt,
-                      ...(options?.signal ? { signal: options.signal } : {}),
-                    }),
-                );
-                await preparationLease.moveTo(prepared.page.url());
-                options?.signal?.throwIfAborted();
-                recordExecutionTiming(
-                  "form_preparation",
-                  formPreparationStartedAtMs,
-                );
-              } finally {
-                runSentinel.detach();
               }
             } catch (error) {
               if (options?.signal?.aborted) {
@@ -3361,6 +3465,36 @@ export function createBrowserAgentRuntime(
                 const summary = "The Job Finder browser has too many tabs open";
                 const unopenedDetail =
                   "Job Finder could not open this application because its browser already has as many tabs as it allows. Nothing was sent. Close tabs you no longer need, then try again.";
+                executionResult = buildPreparationResult({
+                  executionInput: input,
+                  state: "failed",
+                  summary,
+                  detail: unopenedDetail,
+                  questions: [],
+                  blocker: {
+                    code: "application_page_unreachable",
+                    summary: `${summary}.`,
+                    detail: unopenedDetail,
+                    questionIds: [],
+                    sourceDebugEvidenceRefIds: [],
+                    url: isHttpUrlLike(targetUrl) ? targetUrl : null,
+                  },
+                  checkpoints: [],
+                  checkpointLabel: "Failed before the application page opened",
+                  checkpointDetail: unopenedDetail,
+                  checkpointUrls: isHttpUrlLike(targetUrl) ? [targetUrl] : [],
+                  lastUrl: isHttpUrlLike(targetUrl) ? targetUrl : null,
+                  now: new Date().toISOString(),
+                  nextActionLabel: "Retry preparation",
+                });
+              } else if (
+                !applicationPageOpened &&
+                isTransientPreNavigationTargetError(error)
+              ) {
+                // Browser target closed before the application page opened:
+                // this is a technical failure to retry, not a Needs-you step.
+                const summary = "The browser tab closed before the page opened";
+                const unopenedDetail = `Job Finder could not open this application because the browser tab closed during preparation (${errorDetail}). Nothing was sent. Try again.`;
                 executionResult = buildPreparationResult({
                   executionInput: input,
                   state: "failed",

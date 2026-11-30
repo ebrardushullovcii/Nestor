@@ -2421,6 +2421,20 @@ export class EmbeddedBrowser {
     return this.connectInternal(false);
   }
 
+  /**
+   * Ensures any in-flight close settles and the embedded browser's CDP bridge
+   * and default browsing context are ready before startup auto-resume claims
+   * an application.
+   */
+  async waitUntilReady(): Promise<void> {
+    if (this.closePromise && !this.activityPaused && !this.closedByPerson)
+      await this.closePromise;
+    const browser = await this.connectInternal(false);
+    if (!browser.isConnected() || browser.contexts().length === 0) {
+      throw new Error("The embedded browser is not ready for automation yet.");
+    }
+  }
+
   private async connectInternal(observationOnly: boolean): Promise<Browser> {
     if ((!observationOnly && this.automationRefused()) || this.closing)
       throw new Error(

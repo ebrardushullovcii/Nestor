@@ -4863,3 +4863,72 @@ it("keeps a rejected AI request queued, then retries it once after restart", asy
   );
   expect(createActivityStore(reopened).feed().requestRejected).toBeUndefined();
 });
+
+it("awaits browser readiness before claiming startup resumed applications and skips it when idle", async () => {
+  const f = await setup(1, 1, { onDisk: true });
+  let resolveReady!: () => void;
+  const waitForBrowserReady = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        resolveReady = resolve;
+      }),
+  );
+  const idleService = createApplicationService({
+    ...f.deps,
+    waitForBrowserReady,
+  });
+  cleanups.unshift(() => idleService.stop());
+  await idleService.start();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  // Idle startup with no claimable work must not eagerly wake the browser.
+  expect(waitForBrowserReady).not.toHaveBeenCalled();
+  expect(f.execute).not.toHaveBeenCalled();
+
+  // Queue an application (as after restart recovery) and verify claim waits on readiness.
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(waitForBrowserReady).toHaveBeenCalledOnce());
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  expect(f.execute).not.toHaveBeenCalled();
+  expect(f.applications.forJobs(f.ids)[0]).toMatchObject({
+    state: "queued",
+    attempt: 0,
+  });
+
+  resolveReady();
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(f.applications.forJobs(f.ids)[0]).toMatchObject({
+      state: "ready",
+      attempt: 1,
+    }),
+  );
+});
+
+it("does not claim a queued application if stop() is called while waiting for browser readiness", async () => {
+  const f = await setup(1, 1, { onDisk: true });
+  let resolveReady!: () => void;
+  const waitForBrowserReady = vi.fn(
+    () =>
+      new Promise<void>((resolve) => {
+        resolveReady = resolve;
+      }),
+  );
+  const service = createApplicationService({
+    ...f.deps,
+    waitForBrowserReady,
+  });
+  cleanups.unshift(() => service.stop());
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await service.start();
+  await vi.waitFor(() => expect(waitForBrowserReady).toHaveBeenCalledOnce());
+
+  service.stop();
+  resolveReady();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  expect(f.execute).not.toHaveBeenCalled();
+  expect(f.applications.forJobs(f.ids)[0]).toMatchObject({
+    state: "queued",
+    attempt: 0,
+  });
+});

@@ -136,6 +136,8 @@ export const DesktopBrowserImportCountsSchema = z
     couldNotDecrypt: ImportCount,
     /** Left in the source browser to avoid replacing Nestor's Google sign-in. */
     googleCookies: ImportCount,
+    /** Left in the source browser because Nestor already has live cookies for that site. */
+    existingSessions: ImportCount.default(0),
     /** Read correctly but refused when written to Nestor's browser. */
     refused: ImportCount,
   })
