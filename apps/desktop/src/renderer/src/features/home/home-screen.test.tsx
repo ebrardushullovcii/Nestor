@@ -1,6 +1,11 @@
 // @vitest-environment jsdom
 
-import type { FoundJob, HomeSummaryInput } from "@nestor/contracts";
+import {
+  JobSearchSettingsSchema,
+  type FoundJob,
+  type HomeSummaryInput,
+  type JobSearchStatus,
+} from "@nestor/contracts";
 import { createApplicationStore } from "@nestor/db/applications";
 import {
   createHomeStore,
@@ -98,6 +103,7 @@ function renderHome() {
           element={<p>Applications opened</p>}
           path="/job-finder/applications"
         />
+        <Route element={<p>Find jobs opened</p>} path="/job-finder/discovery" />
         <Route element={<NeedsYouProbe />} path="/job-finder/actions" />
       </Routes>
     </MemoryRouter>,
@@ -267,5 +273,177 @@ describe("Home", () => {
     expect(
       await screen.findByRole("group", { name: "This week" }),
     ).toBeTruthy();
+  });
+
+  describe("first-run search status", () => {
+    function setupFirstRun(searchStatus: JobSearchStatus, foundJobs = 1) {
+      const summary = createHomeStore(store).summary({ utcOffsetMinutes: 0 });
+      const none = Object.fromEntries(
+        Object.keys(summary.recent).map((status) => [status, 0]),
+      ) as typeof summary.recent;
+      window.nestor.home.summary = () =>
+        Promise.resolve({
+          ...summary,
+          jobs: {
+            found: foundJobs,
+            hidden: 0,
+            shortlisted: 0,
+            resume: 0,
+            applied: 0,
+          },
+          readyToApply: 0,
+          foundToday: foundJobs,
+          days: summary.days.map((day) => ({ ...day, sent: 0, replies: 0 })),
+          recent: none,
+          tracker: { ...summary.tracker, ...none },
+        });
+      Object.assign(window.nestor.jobs, {
+        onSearchStatus: () => () => {},
+        run: (name: string) =>
+          name === "search_status"
+            ? Promise.resolve(searchStatus)
+            : Promise.resolve(null),
+      });
+    }
+
+    function searchStatusOf(
+      overrides: Partial<NonNullable<JobSearchStatus["search"]>>,
+      parked: JobSearchStatus["parked"] = null,
+    ): JobSearchStatus {
+      return {
+        search: {
+          id: "search-1",
+          state: "stopped",
+          settings: JobSearchSettingsSchema.parse({}),
+          startedAt: new Date().toISOString(),
+          finishedAt: new Date().toISOString(),
+          sourcesTotal: 2,
+          sourcesDone: 1,
+          found: 1,
+          added: 1,
+          merged: 0,
+          scored: 0,
+          error: null,
+          ...overrides,
+        },
+        sources: [],
+        progress: null,
+        parked,
+        sourceRevision: 1,
+      };
+    }
+
+    it("shows a stopped first search with unfinished sites, keeps Sort 1 found job, marks step 2 unfinished, and opens Find jobs", async () => {
+      setupFirstRun(
+        searchStatusOf({ state: "stopped", sourcesDone: 1, sourcesTotal: 2 }),
+      );
+      renderHome();
+
+      expect(await screen.findByText("Your search stopped early")).toBeTruthy();
+      expect(
+        screen.getByText(
+          "1 of 2 sites finished; 1 site left to read. Jobs found so far are kept. Open Find jobs to continue unfinished sites.",
+        ),
+      ).toBeTruthy();
+      expect(screen.getByText("Sort 1 found job")).toBeTruthy();
+
+      const path = screen.getByRole("region", {
+        name: "Your first application",
+      });
+      const step2 = within(path)
+        .getByText("Search your job sites")
+        .closest("li");
+      expect(step2?.getAttribute("data-home-path-step")).toBe("current");
+      expect(step2?.getAttribute("aria-current")).toBe("step");
+      expect(
+        within(path).getByText(
+          "Stopped with 1 site left to search. Open Find jobs to continue.",
+        ),
+      ).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "Open Find jobs" }));
+      expect(await screen.findByText("Find jobs opened")).toBeTruthy();
+    });
+
+    it("marks step 2 done and hides the stopped-search step when all sites finished", async () => {
+      setupFirstRun(
+        searchStatusOf({ state: "stopped", sourcesDone: 2, sourcesTotal: 2 }),
+      );
+      renderHome();
+
+      expect(await screen.findByText("Sort 1 found job")).toBeTruthy();
+      expect(screen.queryByText("Your search stopped early")).toBeNull();
+      const path = screen.getByRole("region", {
+        name: "Your first application",
+      });
+      const step2 = within(path)
+        .getByText("Search your job sites")
+        .closest("li");
+      expect(step2?.getAttribute("data-home-path-step")).toBe("done");
+    });
+
+    it("keeps step 2 unfinished with Searching now while a first search is still running with 1 saved job", async () => {
+      setupFirstRun(
+        searchStatusOf({
+          state: "running",
+          sourcesDone: 1,
+          sourcesTotal: 2,
+          finishedAt: null,
+        }),
+      );
+      renderHome();
+
+      expect(await screen.findByText("Sort 1 found job")).toBeTruthy();
+      expect(screen.queryByText("Your search stopped early")).toBeNull();
+      const path = screen.getByRole("region", {
+        name: "Your first application",
+      });
+      const step2 = within(path)
+        .getByText("Search your job sites")
+        .closest("li");
+      expect(step2?.getAttribute("data-home-path-step")).toBe("current");
+      expect(
+        within(path).getByText(
+          "Searching now. Every job found is checked for fit.",
+        ),
+      ).toBeTruthy();
+    });
+
+    it("keeps provider-paused search behavior intact", async () => {
+      setupFirstRun(
+        searchStatusOf(
+          {
+            state: "running",
+            sourcesDone: 1,
+            sourcesTotal: 2,
+            finishedAt: null,
+          },
+          {
+            owner: "nestor",
+            requestRejected: true,
+            message: "Nestor sent an invalid request to the AI provider.",
+            providerMessage: null,
+          },
+        ),
+      );
+      renderHome();
+
+      expect(
+        await screen.findByText(
+          "Your search is paused: Nestor sent an invalid AI request",
+        ),
+      ).toBeTruthy();
+      expect(screen.getByText("Sort 1 found job")).toBeTruthy();
+      const path = screen.getByRole("region", {
+        name: "Your first application",
+      });
+      const step2 = within(path)
+        .getByText("Search your job sites")
+        .closest("li");
+      expect(step2?.getAttribute("data-home-path-step")).toBe("current");
+      expect(
+        within(path).getByText("Paused: Nestor sent an invalid AI request."),
+      ).toBeTruthy();
+    });
   });
 });

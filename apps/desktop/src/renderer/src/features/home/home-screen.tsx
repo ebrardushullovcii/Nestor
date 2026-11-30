@@ -31,7 +31,10 @@ import { markFirstScreenShown } from "@renderer/features/job-finder/lib/after-fi
 import { useLaunchReads } from "@renderer/features/job-finder/lib/launch-reads";
 
 import { useHomeSummary } from "./use-home-summary";
-import { pausedSearch } from "@renderer/features/find-jobs/paused-search";
+import {
+  pausedSearch,
+  stoppedSearch,
+} from "@renderer/features/find-jobs/paused-search";
 import { useSearchStatus } from "@renderer/features/find-jobs/use-search-status";
 import { useAiAccountNeeds } from "@renderer/features/needs-you/use-ai-account-needs";
 
@@ -63,8 +66,9 @@ const AI_ACCOUNT_STEP: Record<AiAccountNeed["reason"], string> = {
  * Until guided setup is finished, finishing it comes next: searching and
  * applying both use the profile it builds. An unknown setup state (the
  * launch read failed) adds nothing rather than nagging a set-up workspace.
- * A search paused on an AI refusal is said here with its reason, so Home
- * never reads "Nothing is waiting on you" over a stopped search.
+ * A search paused on an AI refusal or stopped with unfinished sites is said
+ * here, so Home never reads "Nothing is waiting on you" over an unfinished
+ * search.
  */
 export function nextSteps(
   summary: HomeSummary,
@@ -109,6 +113,15 @@ export function nextSteps(
       detail: "Job Finder searches and applies with it.",
       action: "Continue setup",
       to: SETUP_PATH,
+    });
+  const stopped = paused ? null : stoppedSearch(live.search);
+  if (stopped)
+    steps.push({
+      id: "search-stopped",
+      text: "Your search stopped early",
+      detail: `${stopped.sourcesDone.toLocaleString()} of ${plural(stopped.sourcesTotal, "site")} finished; ${plural(stopped.unfinished, "site")} left to read. Jobs found so far are kept. Open Find jobs to continue unfinished sites.`,
+      action: "Open Find jobs",
+      to: JOB_FINDER_ROUTE_PATHS.discovery,
     });
   const { questions, signIns, checks } = summary.needsYou;
   // Sites as Needs you counts them (one per host); the sign-ins on them
@@ -519,7 +532,7 @@ function HomeDashboard(props: {
 }
 
 /** The path to a first application, in order, with where the person is on it. */
-function firstRunPath(
+export function firstRunPath(
   summary: HomeSummary,
   setupStatus: ProfileSetupStatus | null,
   searchStatus: Pick<JobSearchStatus, "search" | "parked"> | null = null,
@@ -532,6 +545,7 @@ function firstRunPath(
 }[] {
   const paused = pausedSearch(searchStatus);
   const searching = searchStatus?.search?.state === "running";
+  const stopped = paused ? null : stoppedSearch(searchStatus);
   const searched =
     summary.jobs.found +
       summary.jobs.hidden +
@@ -551,14 +565,16 @@ function firstRunPath(
     {
       id: "search",
       text: "Search your job sites",
-      // The search line says a running or paused search, with the reason.
+      // The search line says a running, paused, or stopped search.
       detail: paused
         ? `Paused: ${paused.reason}.`
         : searching
           ? "Searching now. Every job found is checked for fit."
-          : "Every job found is checked for fit.",
-      done: searched && !paused,
-      ...(paused ? { warning: true } : {}),
+          : stopped
+            ? `Stopped with ${plural(stopped.unfinished, "site")} left to search. Open Find jobs to continue.`
+            : "Every job found is checked for fit.",
+      done: searched && !paused && !searching && !stopped,
+      ...(paused || stopped ? { warning: true } : {}),
     },
     {
       id: "shortlist",
