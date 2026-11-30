@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { getSystemPrefersDark, resolveAppearanceTheme } from './theme'
+import { applyResolvedTheme, getSystemPrefersDark, resolveAppearanceTheme } from './theme'
 
 describe('theme helpers', () => {
   afterEach(() => {
@@ -40,5 +40,18 @@ describe('theme helpers', () => {
 
     expect(getSystemPrefersDark()).toBe(true)
     expect(resolveAppearanceTheme('system', getSystemPrefersDark())).toBe('dark')
+  })
+
+  test('sets the root color-scheme with the theme so native controls and their lists follow it', () => {
+    const documentElement = { dataset: {} as Record<string, string>, style: { colorScheme: '' } }
+    vi.stubGlobal('document', { documentElement })
+
+    applyResolvedTheme('dark')
+    expect(documentElement.dataset.theme).toBe('dark')
+    expect(documentElement.style.colorScheme).toBe('dark')
+
+    applyResolvedTheme('light')
+    expect(documentElement.dataset.theme).toBe('light')
+    expect(documentElement.style.colorScheme).toBe('light')
   })
 })
