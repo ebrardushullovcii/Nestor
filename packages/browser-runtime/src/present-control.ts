@@ -36,7 +36,7 @@ export async function evaluatePresent<Arg, Result>(
 type Point = { x: number; y: number };
 type ClickTarget =
   | { offset: Point; position: Point; framed: boolean }
-  | { error: string; covered?: true };
+  | { error: string; covered?: true; noPoint?: true };
 
 /** Find a point for the press, or describe the element receiving it. */
 function readClickTarget(target: Node, offset?: Point): ClickTarget {
@@ -45,6 +45,7 @@ function readClickTarget(target: Node, offset?: Point): ClickTarget {
     return { error: "Stale or missing control; observe again." };
   const noPoint = {
     error: "The control has no visible click point in the viewport.",
+    noPoint: true as const,
   };
   const box = node.getBoundingClientRect();
   // An inline link may span more than one line. Use its first visible
@@ -140,6 +141,26 @@ async function inspectClickTarget(
   return target;
 }
 
+async function comboboxTrigger(element: ElementHandle) {
+  const handle = await element.evaluateHandle((node) => {
+    if (
+      node instanceof HTMLInputElement &&
+      node.matches(
+        "[role='combobox'], [aria-autocomplete='list'], [aria-autocomplete='both']",
+      )
+    )
+      return (
+        node.parentElement?.closest(
+          "[role='combobox'], [aria-haspopup='listbox'], button, [role='button'], [class*='__control'], [class*='-control'], .select-shell",
+        ) ?? null
+      );
+    return null;
+  });
+  const trigger = handle.asElement();
+  if (!trigger) await handle.dispose();
+  return trigger;
+}
+
 /**
  * Presses the observed element once. If it is off-screen, scroll it into
  * view; if its click point is covered, centre it. Then check again and
@@ -166,6 +187,15 @@ export async function clickPresent(locator: Locator): Promise<void> {
       await element.dispose();
       element = await presentControl(locator);
       target = await inspectClickTarget(element);
+    }
+    if ("error" in target && target.noPoint) {
+      // A combobox can draw a visible trigger around a zero-area input.
+      const trigger = await comboboxTrigger(element);
+      if (trigger) {
+        await element.dispose();
+        element = trigger;
+        target = await inspectClickTarget(element);
+      }
     }
     if ("error" in target) throw new Error(target.error);
     await element.click({

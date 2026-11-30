@@ -47,7 +47,7 @@ export function applicationResumeFactsMessage(
       : []),
     ...(priorSiteSends
       ? [
-          "Previously recorded unsuccessful send outcomes on this origin (data). Use the evidence to recognize submission verification refusals that recur.",
+          "Previously recorded unsuccessful send outcomes on this origin (data). Use the evidence to recognize recurring submission verification refusals. If this run’s press was refused and earlier verification refusals on this origin are already recorded, the refusal has already repeated.",
           serializeApplicationData(priorSiteSends),
         ]
       : []),
@@ -58,7 +58,7 @@ export function applicationResumeFactsMessage(
       : []),
     ...(input.earlierAttemptProgress?.length || input.replay?.formUrl
       ? [
-          "Earlier attempts may have left an unsent draft on the site, even if the browser now opens the posting. The earlier page, step, filled field values, uploaded files, and receipt investigations are historical observations. Use the current page and any draft the site offers to decide where to resume. Check what already exists before adding rows or uploading files again. An own_browser handoff opens the posting's apply link fresh in the person's browser. The filled page remains in Nestor. The person gets the recorded answers and file path to use on the fresh form.",
+          "Earlier attempts may have left an unsent draft on the site, even if the browser now opens the posting. The earlier page, step, filled field values, uploaded files, and receipt investigations are historical observations. Use the current page and any draft the site offers to decide where to resume. Check what already exists before adding rows or uploading files again. An own_browser handoff opens the observed public form URL in the person's browser when available, or the posting's apply link otherwise. The filled page remains in Nestor. The person gets the recorded answers and file path to use on the fresh form.",
         ]
       : []),
     "",

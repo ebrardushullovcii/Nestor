@@ -5,9 +5,19 @@ import {
 } from "node:http";
 import type { AddressInfo } from "node:net";
 import { chromium, type Browser, type Page } from "playwright";
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  test,
+  vi,
+} from "vitest";
 
 import { createPlaywrightApplyPageSession } from "./apply-page-mechanics";
+import { isApplicationSubmitRequest } from "./attachment-upload-ledger";
+import { watchPagePress } from "./page-press-facts";
 import resumeReceipt from "../../../apps/desktop/test-fixtures/job-finder/apply-replays/resume-storage-receipt.json";
 
 /**
@@ -271,6 +281,72 @@ describe("the server's word on a resume Fill attached", () => {
     );
     await expect.poll(outcome).toBe("accepted");
   });
+});
+
+test("a form POST after the send press window keeps its refusal body out of the upload ledger", async () => {
+  const site = await startServer(`${widget("/upload")}
+    <button id="verify" hidden>Verify</button>
+    <script>
+      const verify = document.getElementById("verify");
+      document.querySelector("form button").onclick = () => { verify.hidden = false; };
+      verify.onclick = () => fetch("/candidates?token=private-link", {
+        method: "POST", body: new FormData(document.querySelector("form")),
+      });
+    </script>`);
+  site.answers.set("/upload", {
+    status: 200,
+    body: JSON.stringify(resumeReceipt.response),
+  });
+  site.answers.set("/candidates", {
+    status: 422,
+    body: '{"message":"Choose a valid work location","token":"private-response"}',
+  });
+  const page = await browser.newPage();
+  pages.push(page);
+  const session = createPlaywrightApplyPageSession({ page });
+  await page.goto(`${site.url}/form`);
+  const readUpload = async () =>
+    (await session.readPage()).controls.find((entry) => entry.id === "resume")
+      ?.upload;
+  const input = (await session.readPage()).controls.find(
+    (entry) => entry.id === "resume",
+  )!;
+  await session.uploadFile(input.ref ?? `c${input.index}`, resumeFile());
+  await expect.poll(async () => (await readUpload())?.network).toBe("accepted");
+
+  const off = vi.spyOn(page, "off");
+  const watch = session.watchFormMutations(site.url, () => true);
+  const press = watchPagePress(page, { applicationSend: true });
+  await page.getByRole("button", { name: "Submit application" }).click();
+  expect((await press.finish()).requestsAfterClick).toEqual([]);
+
+  const responsePromise = page.waitForResponse((response) =>
+    response.url().includes("/candidates"),
+  );
+  await page.getByRole("button", { name: "Verify" }).click();
+  const response = await responsePromise;
+  expect(isApplicationSubmitRequest(response.request())).toBe(true);
+  expect(await watch.flush()).toEqual([
+    {
+      method: "POST",
+      host: new URL(site.url).host,
+      path: "/candidates",
+      status: 422,
+      failure: null,
+      finalSubmit: false,
+      responseText:
+        '{"message":"Choose a valid work location","token":"[secret omitted]"}',
+    },
+  ]);
+  expect(await readUpload()).toMatchObject({
+    network: "accepted",
+    requests: [{ endpoint: `${new URL(site.url).host}/upload`, status: 200 }],
+  });
+  expect(await watch.flush()).toEqual([]);
+  off.mockClear();
+  watch.stop();
+  expect(off.mock.calls.map(([event]) => event)).toEqual(["response", "close"]);
+  off.mockRestore();
 });
 
 describe("a raw storage PUT", () => {

@@ -561,11 +561,14 @@ export function buildApplyFormObservation(
  * The only thing added here is meaning: writes pass straight through.
  */
 export function createApplyPageHands(
-  mechanics: ApplyRawPageHands,
+  mechanics: ApplyRawPageHands & Pick<ApplyPageHands, "watchFormMutations">,
   now: () => Date = () => new Date(),
 ): ApplyPageHands {
   const readLinkedText = mechanics.readLinkedText;
   return {
+    ...(mechanics.watchFormMutations
+      ? { watchFormMutations: mechanics.watchFormMutations }
+      : {}),
     ...(mechanics.screenshot ? { screenshot: mechanics.screenshot } : {}),
     ...(mechanics.pointer ? { pointer: mechanics.pointer } : {}),
     ...(mechanics.generateAccountCredential

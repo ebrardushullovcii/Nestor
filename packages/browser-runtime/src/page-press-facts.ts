@@ -5,10 +5,86 @@ import type {
 import { traceSafe } from "@nestor/core/run-trace";
 import type { Page, Request, Response } from "playwright";
 import { readPageMutationResponseText } from "./mutation-response-body";
-import { rememberApplicationSubmitRequest } from "./attachment-upload-ledger";
+import {
+  isApplicationSubmitRequest,
+  rememberApplicationSubmitRequest,
+} from "./attachment-upload-ledger";
 import { withPageConnectionLiveness } from "./browser-navigation";
 
 const SEND_NETWORK_QUIET_MS = 1_000;
+
+function requestFacts(request: Request, url: URL): SubmissionActionRequest {
+  return {
+    method: request.method(),
+    host: url.host,
+    path: String(traceSafe(url.origin + url.pathname)).slice(url.origin.length),
+    status: null,
+    failure: null,
+    finalSubmit: false,
+  };
+}
+
+async function readResponseText(page: Page, response: Response) {
+  return String(traceSafe(await readPageMutationResponseText(page, response)));
+}
+
+/** Continue observing the form's own requests between presses and tool calls. */
+export function watchFormMutations(
+  page: Page,
+  origin: string,
+  isCurrent: () => boolean,
+) {
+  const pending = new Map<SubmissionActionRequest, Promise<void>>();
+  const onResponse = (response: Response) => {
+    const request = response.request();
+    const url = URL.parse(request.url());
+    if (
+      url?.origin !== origin ||
+      !["POST", "PUT", "PATCH", "DELETE"].includes(request.method()) ||
+      !["fetch", "xhr", "document", "other"].includes(request.resourceType()) ||
+      isApplicationSubmitRequest(request) ||
+      !isCurrent()
+    )
+      return;
+    // The original click observer already accounts for requests it marked.
+    // Mark a later response before a fresh page read can use it as upload evidence.
+    rememberApplicationSubmitRequest(request);
+    const entry = requestFacts(request, url);
+    entry.status = response.status();
+    pending.set(
+      entry,
+      readResponseText(page, response)
+        .then((text) => {
+          entry.responseText = text;
+        })
+        .catch(() => {
+          // An unreadable response still has an observed status.
+        }),
+    );
+  };
+  const stop = () => {
+    page.off("response", onResponse);
+    page.off("close", stop);
+  };
+  if (!page.isClosed()) {
+    page.on("response", onResponse);
+    page.on("close", stop);
+  }
+  return {
+    stop,
+    flush: async (signal?: AbortSignal): Promise<SubmissionActionRequest[]> => {
+      const batch = [...pending];
+      pending.clear();
+      if (batch.length && !page.isClosed())
+        await withPageConnectionLiveness(
+          page,
+          () => Promise.all(batch.map(([, read]) => read)),
+          signal,
+        ).catch(() => undefined);
+      return batch.map(([entry]) => ({ ...entry }));
+    },
+  };
+}
 
 /** Observe a press without deciding what it means or changing its execution. */
 export function watchPagePress(
@@ -38,9 +114,7 @@ export function watchPagePress(
     if (!response) return;
     entry.status = response.status();
     if (entry.status >= 400)
-      entry.responseText = String(
-        traceSafe(await readPageMutationResponseText(page, response)),
-      );
+      entry.responseText = await readResponseText(page, response);
   };
   const onRequest = (request: Request) => {
     try {
@@ -57,16 +131,7 @@ export function watchPagePress(
           networkChanged();
         }
       }
-      const entry: SubmissionActionRequest = {
-        method,
-        host: url.host,
-        path: String(traceSafe(url.origin + url.pathname)).slice(
-          url.origin.length,
-        ),
-        status: null,
-        failure: null,
-        finalSubmit: false,
-      };
+      const entry = requestFacts(request, url);
       requests.push(entry);
       byRequest.set(request, entry);
       // A fetch may answer after the click settles. Keep that request's answer

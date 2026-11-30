@@ -13,7 +13,7 @@ export const KEYBOARD_TOOL_DEFINITIONS: AgentLoopToolDefinition[] = [
     function: {
       name: "type_keys",
       description:
-        "Focus a field and type text key by key with real browser keyboard events, appending at the caret. Use for autocompletes that search on keydown or keyup. Returns once the field's lookup has answered, with the options its list then offers; click one or use press_key. Use the vault tools for passwords.",
+        "Focus a field and type text key by key with real browser keyboard events, appending at the caret. Use for autocompletes that search on keydown or keyup. Reports offered options and lookup failures; click an observed option or use press_key. Use the vault tools for passwords.",
       parameters: {
         type: "object",
         properties: { ref: { type: "string" }, text: { type: "string" } },
@@ -98,11 +98,14 @@ export function createKeyboardTools(
         result = await hands.pressKey(ref, key);
         lead = `Pressed ${key}${ref ? ` on ${ref}` : ""}.`;
       }
+      const optionFacts = result.optionList
+        ? `\n${result.optionList.complete ? "Option list after lookup" : "Observed option list (incomplete)"}: ${JSON.stringify(result.optionList)}`
+        : "";
       return {
         kind: "ok",
         status: result.ok ? "done" : "failed",
         progress: result.ok,
-        content: `${result.ok ? lead : result.error}${result.controlState ? `\nControl state: ${JSON.stringify(result.controlState)}` : ""}${result.optionList ? `\nOption list once the field's lookup answered: ${JSON.stringify(result.optionList)}` : ""}\n\nThe page now:\n\n${describe(await observe())}`,
+        content: `${result.ok ? lead : result.error}${result.controlState ? `\nControl state: ${JSON.stringify(result.controlState)}` : ""}${optionFacts}\n\nThe page now:\n\n${describe(await observe())}`,
       };
     },
   }));

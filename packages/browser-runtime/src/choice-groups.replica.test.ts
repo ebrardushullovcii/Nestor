@@ -9,6 +9,7 @@ import {
 import {
   createApplyPageHands,
   describeObservation,
+  questionPrompt,
   runApplyAgent,
 } from "@nestor/browser-agent";
 import { createPlaywrightApplyPageMechanics } from "./apply-page-mechanics";
@@ -48,6 +49,43 @@ const rightToWork = "Do you have the right to work in the UK?";
 const sponsorship =
   "Do you now or will you in the future require sponsorship to work legally in the UK? Please note: proof of eligibility may be required at the time of hire.";
 const tools = "Which tools have you used?";
+
+test("reads clean radio captions and picker labels while preserving native values and genuine prefixes", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent(`<form>
+      <fieldset><legend>When can you start?</legend>
+        <label><input type="radio" name="start" value="aImmediately" checked><span>a</span><span>Immediately</span></label>
+        <label><input type="radio" name="start" value="bWithin a month"><span>b</span><span>Within a month</span></label>
+      </fieldset>
+      <fieldset><legend>Which document?</legend>
+        <label><input type="radio" name="document" value="passport"><span>A</span><span>passport</span></label>
+        <label><input type="radio" name="document" value="license">Driving license</label>
+      </fieldset>
+      <div><label for="country"><span>Country</span><span> — Select...</span></label>
+        <input id="country" role="combobox"></div>
+    </form>`);
+    const hands = createApplyPageHands(
+      createPlaywrightApplyPageMechanics(page),
+    );
+    const { controls } = await hands.observe();
+    expect(
+      controls
+        .filter((control) => control.kind === "radio")
+        .map(({ label, value }) => [label, value]),
+    ).toEqual([
+      ["Immediately", "aImmediately"],
+      ["Within a month", "bWithin a month"],
+      ["A passport", "passport"],
+      ["Driving license", "license"],
+    ]);
+    const country = controls.find((control) => control.label === "Country");
+    expect(country).toBeDefined();
+    expect(country && questionPrompt(country)).toBe("Country");
+  } finally {
+    await page.close();
+  }
+});
 
 test("binds ARIA groups and adjacent option lists to their own questions in an iframe", async () => {
   const page = await browser.newPage();
