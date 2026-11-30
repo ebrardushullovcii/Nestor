@@ -503,6 +503,42 @@ describe("type scale", () => {
   });
 });
 
+describe("native dropdown lists", () => {
+  // Windows and Linux Chromium draw an open <select> list from page styles:
+  // options inherit the select's light text in dark mode, and a transparent
+  // select left them on a white canvas (unreadable on the owner's Windows PC).
+  it("declares the matching color-scheme in each theme scope", () => {
+    expect(SCOPES.dark).toMatch(/\n\s*color-scheme: dark;/);
+    expect(SCOPES.light).toMatch(/\n\s*color-scheme: light;/);
+  });
+
+  it("paints every option and group on the popover surface with its text", () => {
+    expect(globalsCss).toMatch(
+      /@layer base \{[\s\S]*?\n\s*option,\n\s*optgroup \{\n\s*background-color: var\(--popover\);\n\s*color: var\(--popover-foreground\);\n\s*\}/,
+    );
+    expect(globalsCss).toMatch(
+      /\n\s*option:disabled \{\n\s*color: var\(--disabled-foreground\);\n\s*\}/,
+    );
+  });
+
+  for (const theme of THEMES) {
+    it(`keeps option text readable on the list surface (${theme})`, () => {
+      expect(
+        contrast(
+          token(theme, "--popover-foreground"),
+          token(theme, "--popover"),
+        ),
+      ).toBeGreaterThanOrEqual(7);
+      expect(
+        contrast(
+          token(theme, "--disabled-foreground"),
+          token(theme, "--popover"),
+        ),
+      ).toBeGreaterThanOrEqual(4.5);
+    });
+  }
+});
+
 describe("radius and elevation scales", () => {
   it("publishes four radii and maps Tailwind's names onto them", () => {
     const radii = new Set(

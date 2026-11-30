@@ -797,6 +797,24 @@
     line-height: inherit;
   }
 
+  /*
+   * The open list of a native <select>. Windows and Linux Chromium draw it
+   * from the page's styles: an option inherits the select's text colour, but
+   * a select with a transparent fill leaves the list on the platform's white
+   * canvas, so dark mode showed light text on white. Every option and group
+   * paints the popover surface and its text in both themes, the same pair as
+   * the Radix menus. macOS draws a native menu and ignores these.
+   */
+  option,
+  optgroup {
+    background-color: var(--popover);
+    color: var(--popover-foreground);
+  }
+
+  option:disabled {
+    color: var(--disabled-foreground);
+  }
+
   button,
   [role="button"],
   a[href],
