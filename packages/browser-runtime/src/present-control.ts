@@ -149,22 +149,20 @@ export async function clickPresent(locator: Locator): Promise<void> {
   let element = await presentControl(locator);
   try {
     let target = await inspectClickTarget(element);
-    if ("error" in target) {
-      // Bring it into view inside its scrolling list as well as the page. A
-      // covered control is centred: a sticky header or footer can cover one
-      // that is already in the viewport. A list that redraws on scroll gets a
-      // moment to draw the row again.
-      await element.evaluate(
-        async (node, block: ScrollLogicalPosition) => {
-          (node as Element).scrollIntoView({
-            block,
-            inline: block,
-            behavior: "instant",
-          });
-          await new Promise((resolve) => setTimeout(resolve, 120));
-        },
-        "covered" in target ? "center" : "nearest",
-      );
+    for (const block of ["nearest", "center"] as const) {
+      if (!("error" in target)) break;
+      if (block !== ("covered" in target ? "center" : "nearest")) continue;
+      // Scrolling to the nearest edge can bring an off-screen control under
+      // a sticky menu. Check it again and centre it if the menu covers it.
+      // Give lists that redraw on scroll a moment to draw the control again.
+      await element.evaluate(async (node, block: ScrollLogicalPosition) => {
+        (node as Element).scrollIntoView({
+          block,
+          inline: block,
+          behavior: "instant",
+        });
+        await new Promise((resolve) => setTimeout(resolve, 120));
+      }, block);
       await element.dispose();
       element = await presentControl(locator);
       target = await inspectClickTarget(element);
