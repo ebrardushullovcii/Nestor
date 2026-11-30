@@ -179,12 +179,22 @@ export const JobSightingSchema = z.object({
 });
 export type JobSighting = z.infer<typeof JobSightingSchema>;
 
+/** The employer's own words about where this role can be done. */
+export const EmployerPageLocationEvidenceSchema = z.object({
+  pageUrl: z.string(),
+  quote: z.string().min(1),
+});
+export type EmployerPageLocationEvidence = z.infer<
+  typeof EmployerPageLocationEvidenceSchema
+>;
+
 /** Listing facts a screen shows in detail and the resume writer reads. */
 export const JobListingFactsSchema = z.object({
   /** A successful read of this posting body, rather than a results card. */
   fullListingRead: z.boolean().optional(),
   /** The board apply URL whose landing was established, or null after a failed lookup. */
   applyLinkFollowedUrl: z.string().nullable().optional(),
+  employerPageLocation: EmployerPageLocationEvidenceSchema.optional(),
   keySkills: z.array(z.string()).default([]),
   responsibilities: z.array(z.string()).default([]),
   minimumQualifications: z.array(z.string()).default([]),

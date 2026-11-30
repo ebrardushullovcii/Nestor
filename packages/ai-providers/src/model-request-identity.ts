@@ -17,7 +17,7 @@ import { createHash, randomUUID } from "node:crypto";
 export const JOB_FINDER_MODEL_CLIENT_USER_AGENT =
   "Nestor-JobFinder/0.1 (desktop; https://github.com/ebrardushullovcii/Nestor)";
 
-const OPENCODE_SESSION_HEADER = "x-opencode-session";
+export const OPENCODE_SESSION_HEADER = "x-opencode-session";
 const SESSION_ID_PREFIX = "ses_";
 const SESSION_ID_BODY_LENGTH = 26;
 

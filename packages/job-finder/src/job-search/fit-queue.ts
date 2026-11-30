@@ -243,7 +243,6 @@ export function createFitQueue(
       activePrefix = batchPrefix;
       batchPrefix.active++;
       requests.prefixes.set(key, batchPrefix);
-      let receivedResponse = false;
       const persist = async (
         updates: Awaited<ReturnType<typeof deps.engine.fitJobs>>,
       ) => {
@@ -284,18 +283,6 @@ export function createFitQueue(
             jobs: asked.map((job) => ({ ...job, fit: null })),
             context: current,
             signal: requests.signal,
-            onStreamEvent: (event) => {
-              if (
-                receivedResponse ||
-                event.type === "attempt_started" ||
-                event.type === "provider_wait"
-              )
-                return;
-              receivedResponse = true;
-              batchPrefix.warmedAt = requests.now();
-              pump();
-              for (const wake of [...requests.wake]) wake();
-            },
             onBatch: (fits) => persist([...fits]),
             ...(settings?.note ? { request: settings.note } : {}),
           }),
@@ -319,6 +306,8 @@ export function createFitQueue(
         throw new Error(
           `Fit response omitted job ids: ${missing.map((job) => job.id).join(", ")}. Their listings remain saved and unscored.`,
         );
+      // A stream delta reports progress, not a completed cache write. Keep
+      // the first batch alone until its request has completed successfully.
       batchPrefix.warmedAt = requests.now();
     } finally {
       if (activePrefix) activePrefix.active--;

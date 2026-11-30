@@ -1,10 +1,6 @@
 import type { LLMClient } from "../agent/contracts";
 
 type Chat = LLMClient["chatWithTools"];
-type StreamListener = NonNullable<
-  NonNullable<Parameters<Chat>[2]>["onStreamEvent"]
->;
-
 type Wave = { ready: Promise<void>; active: number };
 const searches = new WeakMap<
   LLMClient,
@@ -12,14 +8,14 @@ const searches = new WeakMap<
 >();
 
 /**
- * The first request gives the provider time to write its prefix. Release
- * waiting requests when the provider starts responding or the lead settles.
+ * Give the provider a completed request before sending the rest of the wave.
+ * A first stream delta does not tell us whether its cache entry is reusable.
  */
 export async function withWarmSearchCache(
   client: LLMClient,
   signal: AbortSignal | undefined,
   key: string,
-  send: (onStreamEvent?: StreamListener) => ReturnType<Chat>,
+  send: () => ReturnType<Chat>,
 ): ReturnType<Chat> {
   if (!signal) return send();
   let runs = searches.get(client);
@@ -48,10 +44,7 @@ export async function withWarmSearchCache(
       signal.throwIfAborted();
       return await send();
     }
-    return await send((event) => {
-      if (event.type !== "attempt_started" && event.type !== "provider_wait")
-        release?.();
-    });
+    return await send();
   } finally {
     release?.();
     // A later wave may run after the cache expired or the provider refused

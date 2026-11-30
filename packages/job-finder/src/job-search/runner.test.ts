@@ -14,6 +14,7 @@ import {
   approveOriginalResumesForTests,
   createJobSitesStore,
   createProfileStore,
+  createResumeStore,
   createSearchSourcesStore,
   createSourceAccessStore,
   type JobStore,
@@ -27,6 +28,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { createListingSearchEngine, type JobSearchEngine } from "./engine";
 import { createJobSearchRunner } from "./runner";
 import { createFitQueue, createFitRequests } from "./fit-queue";
+import { recordEmployerPageLocation } from "./employer-page-location";
 import {
   fitContextInput,
   fitContextFingerprint,
@@ -2065,6 +2067,43 @@ function seedBacklog(store: JobStore, count: number, description: string) {
 }
 const LONG_LISTING = "Complete listing requirements. ".repeat(500);
 
+test("an employer page location fact persists and changes the next fit inputs", async () => {
+  const { context, engine, runner, store } = setup();
+  const id = seedBacklog(store, 1, "Build and maintain order APIs.")[0]!;
+  await runner.scoreUnscored();
+  const original = store.getJob(id)!;
+  expect(original.fitStale).toBe(false);
+
+  const evidence = {
+    pageUrl: "https://employer.example/careers/engineer?session=private#apply",
+    quote: "All applicants must be based in Germany.",
+  };
+  recordEmployerPageLocation(store, id, evidence);
+  const saved = store.getJobForFit(id)!;
+  expect(saved.location).toBe(original.location);
+  expect(saved.description).toBe(original.description);
+  expect(saved.facts.employerPageLocation).toEqual({
+    pageUrl: "https://employer.example/careers/engineer",
+    quote: evidence.quote,
+  });
+  expect(fitInputFingerprint(fitContextFingerprint(context), saved)).not.toBe(
+    fitInputFingerprint(fitContextFingerprint(context), original),
+  );
+
+  // A listing read that started before Apply saw the rule keeps that rule.
+  createResumeStore(store).saveListing(
+    id,
+    original.description,
+    original.facts,
+  );
+  engine.fitJobs.mockClear();
+  await runner.scoreUnscored();
+  expect(engine.fitJobs).toHaveBeenCalledOnce();
+  expect(engine.fitJobs.mock.calls[0]?.[0].jobs[0]?.facts).toEqual(saved.facts);
+  recordEmployerPageLocation(store, id, evidence);
+  expect(store.getJobForFit(id)).toBeNull();
+});
+
 test("a burst of saved profile edits scores the latest inputs, visible and shortlisted jobs first", async () => {
   const { runner, context, engine, store } = setup();
   await runner.scoreUnscored();
@@ -2540,7 +2579,7 @@ test("fit batches run in parallel up to the limit", async () => {
   controller.abort();
 });
 
-test("fit queues share a prefix on the first streamed response and rewarm after idle or edits", async () => {
+test("fit queues share a prefix after the first completed response and rewarm after idle or edits", async () => {
   const { context, engine, store } = setup();
   const ids = seedBacklog(store, 360, LONG_LISTING);
   const controller = new AbortController();
@@ -2568,14 +2607,7 @@ test("fit queues share a prefix on the first streamed response and rewarm after 
     await yieldTurn();
     if (!warmed) {
       expect(model.open).toHaveLength(1);
-      const [lead] = model.open;
-      const onStreamEvent = engine.fitJobs.mock.calls.at(-1)?.[0].onStreamEvent;
-      expect(onStreamEvent).toBeDefined();
-      onStreamEvent?.({ type: "attempt_started", attempt: 1 });
-      onStreamEvent?.({ type: "provider_wait", delayMs: 10 });
-      await yieldTurn();
-      expect(model.open).toEqual([lead]);
-      onStreamEvent?.({ type: "reasoning_delta", text: "Comparing fit." });
+      model.answerAll();
     }
     await vi.waitFor(() => expect(model.open).toHaveLength(6));
     await model.settle(work);

@@ -37,7 +37,10 @@ import {
 } from "./openai-compatible-transport";
 import type { ModelRequestUsage } from "@nestor/contracts";
 import { createModelRequestUsage } from "./model-request-usage";
-import { isOpenCodeBaseUrl } from "./model-request-identity";
+import {
+  isOpenCodeBaseUrl,
+  OPENCODE_SESSION_HEADER,
+} from "./model-request-identity";
 import {
   describeMessagesError,
   streamMessagesAttempt,
@@ -1212,6 +1215,7 @@ async function performModelRequestAttempts(
         purpose: input.purpose,
         apiMode: input.apiMode,
         attempt,
+        openCodeSessionId: input.headers[OPENCODE_SESSION_HEADER],
         request: JSON.parse(requestBody),
       });
     let reportedSignature = "";
@@ -1432,6 +1436,7 @@ async function performModelRequestAttempts(
           ...(error instanceof ModelRequestHttpError
             ? {
                 httpStatus: error.status,
+                retryAfterMs: error.retryAfterMs,
                 rejectedNestorRequest: isRejectedModelRequest(error),
               }
             : {}),

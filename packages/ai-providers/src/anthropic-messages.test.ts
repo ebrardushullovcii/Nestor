@@ -368,11 +368,11 @@ test.each([
     const boundaries = [
       { suffix: ',"assessmentDate"', evidence: profile.summary },
       {
-        suffix: " You extract job listings",
+        suffix: '{"selectionContext":',
         evidence: "Do not fabricate posted dates",
       },
       {
-        suffix: " You extract one structured job posting",
+        suffix: '{"selectionContext":',
         evidence: "Do not fabricate posted dates",
       },
       {

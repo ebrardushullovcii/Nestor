@@ -1137,11 +1137,18 @@ test("judges merged unscored jobs once, retaining low scores and all three expla
       });
     }),
   };
+  const employerPageLocation = {
+    pageUrl: "https://employer.example/apply/analyst",
+    quote: "All applicants must be based in Germany.",
+  };
   const fits = await fitJobs({
     client,
     profile,
     goals: { targetRoles: ["Data Analyst"], locations: ["Berlin"] },
-    jobs: [job, { ...job, id: 2, fit: { ...verdict, scoredAt: now } }],
+    jobs: [
+      { ...job, facts: { ...job.facts, employerPageLocation } },
+      { ...job, id: 2, fit: { ...verdict, scoredAt: now } },
+    ],
   });
   expect(fits).toHaveLength(1);
   expect(fits[0]).toMatchObject({ id: 1, ...verdict });
@@ -1157,9 +1164,20 @@ test("judges merged unscored jobs once, retaining low scores and all three expla
   expect(client.chatWithTools).toHaveBeenCalledTimes(1);
   const fitInput = JSON.parse(
     client.chatWithTools.mock.calls[0][0][1].content,
-  ) as { listings: { description: string }[] };
-  expect(fitInput.listings[0].description).toBe(job.description);
+  ) as { listings: unknown[] };
+  expect(fitInput.listings[0]).toMatchObject({
+    description: job.description,
+    location: job.location,
+    employerPageLocation,
+  });
   expect(fitInput).not.toHaveProperty("passages");
+  const [fitSystem] = client.chatWithTools.mock.calls[0][0];
+  expect(fitSystem.content).toContain(
+    "no existing authorization in any offered country",
+  );
+  expect(fitSystem.content).toContain(
+    "materially below a fresh, otherwise comparable open role",
+  );
   const fit = {
     id: 1,
     s: verdict.score,
@@ -1296,7 +1314,7 @@ test("judges merged unscored jobs once, retaining low scores and all three expla
   } as const;
   onStream?.(reasoning);
   await Promise.resolve();
-  expect(chatWithTools).toHaveBeenCalledTimes(2);
+  expect(chatWithTools).toHaveBeenCalledTimes(1);
   expect(input.onStreamEvent).toHaveBeenLastCalledWith(reasoning);
   finishLead({ content: JSON.stringify({ fits: [fit] }) });
   expect((await wave).flat().map(({ id }) => id)).toEqual([1, 2]);
@@ -2328,15 +2346,14 @@ test("a page read caches shared navigation and keeps each full listing recoverab
       description?: string;
     }[];
   };
-  const { textOnEveryPage, linksOnEveryPage } = input;
+  const { textOnEveryPage } = input;
   expect(Object.keys(input)).toEqual([
-    "linksOnEveryPage",
     "textOnEveryPage",
+    "linksOnEveryPage",
     "listings",
   ]);
   expect(leads).toEqual([
     JSON.stringify({
-      linksOnEveryPage,
       textOnEveryPage: textOnEveryPage.slice(0, 1),
     }).slice(0, -2),
   ]);
