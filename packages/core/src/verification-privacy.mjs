@@ -6,8 +6,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 // until the run ends and then written with every code it used masked.
 const contexts = new AsyncLocalStorage();
 export function withVerificationPrivacy(work) {
-  if (contexts.getStore()) return work();
   const state = {
+    active: true,
     private: false,
     secrets: new Set(),
     boxes: "",
@@ -21,8 +21,13 @@ export function withVerificationPrivacy(work) {
     }
   });
 }
+function activeStore() {
+  const state = contexts.getStore();
+  return state?.active ? state : undefined;
+}
 function releaseVerificationTrace(state) {
   closeBoxes(state);
+  state.active = false;
   state.private = false;
   const codeSeen = state.secrets.size > 0;
   for (const write of state.held.splice(0)) {
@@ -40,27 +45,27 @@ function closeBoxes(state) {
 }
 /** A mailbox or other auxiliary tab is open: hold evidence until the run ends. */
 export function markVerificationPrivate() {
-  const state = contexts.getStore();
+  const state = activeStore();
   if (!state) return;
   state.private = true;
   // Each mailbox visit starts a new code.
   closeBoxes(state);
 }
 export function verificationIsPrivate() {
-  return contexts.getStore()?.private === true;
+  return activeStore()?.private === true;
 }
 /**
  * Queues an evidence write until the run ends. Returns false when nothing is
  * held, and the caller writes now. The write learns whether any code was used.
  */
 export function holdVerificationTrace(write) {
-  const state = contexts.getStore();
+  const state = activeStore();
   if (!state?.private) return false;
   state.held.push(write);
   return true;
 }
 export function rememberVerificationSecret(value) {
-  const state = contexts.getStore();
+  const state = activeStore();
   if (!state || !value) return;
   state.private = true;
   state.secrets.add(value);

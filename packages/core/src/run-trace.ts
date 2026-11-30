@@ -63,10 +63,33 @@ export function traceEvent(
         return;
     }
     writeTraceRecord(dir, record);
-  } catch {
+  } catch (error) {
     console.warn(
       "[run-trace] Could not persist an event; evidence is incomplete.",
+      safeTraceError(error),
     );
+  }
+}
+
+function safeTraceError(error: unknown): string {
+  try {
+    const code =
+      error &&
+      typeof error === "object" &&
+      "code" in error &&
+      typeof error.code === "string"
+        ? String(traceSafe(error.code))
+        : null;
+    const rawMessage =
+      error instanceof Error
+        ? error.message
+        : typeof error === "string"
+          ? error
+          : String(error);
+    const message = String(traceSafe(rawMessage));
+    return code ? `${code}: ${message}` : message;
+  } catch {
+    return "unknown error";
   }
 }
 
@@ -88,9 +111,10 @@ function writeTraceRecord(dir: string, record: Record<string, unknown>): void {
       JSON.stringify(traceSafe(rest)) + "\n",
       { mode: 0o600 },
     );
-  } catch {
+  } catch (error) {
     console.warn(
       "[run-trace] Could not persist an event; evidence is incomplete.",
+      safeTraceError(error),
     );
   }
 }
@@ -148,9 +172,10 @@ export function traceArtifact(
       mkdirSync(path.join(dir, folder), { recursive: true, mode: 0o700 });
       writeFileSync(path.join(dir, relative), bytes, { mode: 0o600 });
       return true;
-    } catch {
+    } catch (error) {
       console.warn(
         "[run-trace] Could not persist an artifact; evidence is incomplete.",
+        safeTraceError(error),
       );
       return false;
     }

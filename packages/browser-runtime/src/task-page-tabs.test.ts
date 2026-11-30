@@ -74,3 +74,239 @@ test("reads a visible provider account control in the form's browser context", a
     await browser.close();
   }
 });
+
+function createGmailProbeHarness(
+  initialCookies: {
+    name: string;
+    value?: string;
+    domain?: string;
+    path?: string;
+  }[],
+) {
+  let cookies = [...initialCookies];
+  let probeHandler: (probeNumber: number) => {
+    url: string;
+    email?: string | null;
+    onGoto?: () => void;
+    throwOnGoto?: Error;
+    holdUntil?: Promise<void>;
+  } = () => ({
+    url: "https://mail.google.com/mail/u/0/",
+    email: "person@gmail.com",
+  });
+  let probeCount = 0;
+  const newPage = vi.fn(() => {
+    const probeNumber = ++probeCount;
+    const spec = probeHandler(probeNumber);
+    const probe = {
+      context: () => context,
+      goto: vi.fn(async () => {
+        if (spec.holdUntil) await spec.holdUntil;
+        if (spec.throwOnGoto) throw spec.throwOnGoto;
+        spec.onGoto?.();
+      }),
+      url: () => spec.url,
+      locator: () => ({
+        first: () => ({
+          waitFor: vi.fn().mockResolvedValue(undefined),
+        }),
+      }),
+      evaluate: vi.fn().mockResolvedValue(spec.email ?? null),
+      close: vi.fn().mockResolvedValue(undefined),
+    };
+    return Promise.resolve(probe);
+  });
+  const context = {
+    pages: () => [],
+    cookies: vi.fn(() => Promise.resolve(cookies)),
+    newPage,
+  };
+  const makeHands = () =>
+    withTaskPageTabs(
+      { context: () => context } as unknown as Page,
+      () => ({}) as ApplyRawPageHands,
+    );
+  return {
+    context,
+    newPage,
+    makeHands,
+    setCookies(next: typeof cookies) {
+      cookies = [...next];
+    },
+    setProbeHandler(next: typeof probeHandler) {
+      probeHandler = next;
+    },
+  };
+}
+
+test("caches verified Gmail session across pages in the same browser context and invalidates on auth cookie change", async () => {
+  const harness = createGmailProbeHarness([
+    { name: "SID", value: "sid-1", domain: ".google.com", path: "/" },
+    {
+      name: "COMPASS",
+      value: "compass-1",
+      domain: "mail.google.com",
+      path: "/",
+    },
+  ]);
+  harness.setProbeHandler((attempt) => ({
+    url: "https://mail.google.com/mail/u/0/",
+    email: attempt === 1 ? "first@gmail.com" : "second@gmail.com",
+    onGoto: () => {
+      if (attempt === 1) {
+        // Gmail sets OSID and rotates noisy cookies during the initial probe.
+        harness.setCookies([
+          { name: "SID", value: "sid-1", domain: ".google.com", path: "/" },
+          {
+            name: "OSID",
+            value: "osid-1",
+            domain: "mail.google.com",
+            path: "/",
+          },
+          {
+            name: "COMPASS",
+            value: "compass-2",
+            domain: "mail.google.com",
+            path: "/",
+          },
+        ]);
+      }
+    },
+  }));
+
+  const pageOne = harness.makeHands();
+  const pageTwo = harness.makeHands();
+  const pageThree = harness.makeHands();
+
+  expect(await pageOne.readMailboxSession?.()).toEqual({
+    status: "signed_in",
+    accounts: [
+      { email: "first@gmail.com", url: "https://mail.google.com/mail/u/0/" },
+    ],
+  });
+  expect(harness.newPage).toHaveBeenCalledTimes(1);
+
+  // Subsequent listing pages hit the cache without re-booting Gmail, even when
+  // noisy non-auth cookies rotate.
+  harness.setCookies([
+    { name: "SID", value: "sid-1", domain: ".google.com", path: "/" },
+    { name: "OSID", value: "osid-1", domain: "mail.google.com", path: "/" },
+    {
+      name: "COMPASS",
+      value: "compass-99",
+      domain: "mail.google.com",
+      path: "/",
+    },
+    { name: "GMAIL_RTT", value: "42", domain: "mail.google.com", path: "/" },
+    { name: "SIDCC", value: "rotated", domain: ".google.com", path: "/" },
+  ]);
+  expect(await pageTwo.readMailboxSession?.()).toEqual({
+    status: "signed_in",
+    accounts: [
+      { email: "first@gmail.com", url: "https://mail.google.com/mail/u/0/" },
+    ],
+  });
+  expect(harness.newPage).toHaveBeenCalledTimes(1);
+
+  // Changing a Google auth cookie invalidates the cache and triggers a fresh probe.
+  harness.setCookies([
+    { name: "SID", value: "sid-2", domain: ".google.com", path: "/" },
+    { name: "OSID", value: "osid-2", domain: "mail.google.com", path: "/" },
+  ]);
+  expect(await pageThree.readMailboxSession?.()).toEqual({
+    status: "signed_in",
+    accounts: [
+      { email: "second@gmail.com", url: "https://mail.google.com/mail/u/0/" },
+    ],
+  });
+  expect(harness.newPage).toHaveBeenCalledTimes(2);
+});
+
+test("coalesces concurrent Gmail session probes across parallel pages in one context", async () => {
+  const harness = createGmailProbeHarness([
+    { name: "SID", value: "sid-concurrent", domain: ".google.com", path: "/" },
+  ]);
+  let releaseProbe!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    releaseProbe = resolve;
+  });
+  harness.setProbeHandler(() => ({
+    url: "https://mail.google.com/mail/u/0/",
+    email: "parallel@gmail.com",
+    holdUntil: gate,
+  }));
+
+  const pages = [harness.makeHands(), harness.makeHands(), harness.makeHands()];
+  const pending = Promise.all(
+    pages.map((hands) => hands.readMailboxSession!()),
+  );
+  await Promise.resolve();
+  releaseProbe();
+  const results = await pending;
+
+  expect(harness.newPage).toHaveBeenCalledTimes(1);
+  for (const result of results) {
+    expect(result).toEqual({
+      status: "signed_in",
+      accounts: [
+        {
+          email: "parallel@gmail.com",
+          url: "https://mail.google.com/mail/u/0/",
+        },
+      ],
+    });
+  }
+});
+
+test("does not cache transient unknown Gmail probe failures, while caching google_accounts_redirect until auth cookies change", async () => {
+  const harness = createGmailProbeHarness([
+    { name: "NID", value: "nid-1", domain: ".google.com", path: "/" },
+  ]);
+  harness.setProbeHandler((attempt) => {
+    if (attempt === 1) {
+      return {
+        url: "https://mail.google.com/mail/u/0/",
+        throwOnGoto: new Error("transient network error"),
+      };
+    }
+    if (attempt === 2) {
+      return {
+        url: "https://accounts.google.com/v3/signin/accountchooser",
+      };
+    }
+    return {
+      url: "https://mail.google.com/mail/u/0/",
+      email: "signedin@gmail.com",
+    };
+  });
+
+  const hands = harness.makeHands();
+  // First attempt fails transiently -> unknown, NOT cached.
+  expect(await hands.readMailboxSession?.()).toEqual({ status: "unknown" });
+  expect(harness.newPage).toHaveBeenCalledTimes(1);
+
+  // Second attempt retries -> google_accounts_redirect, IS cached.
+  expect(await hands.readMailboxSession?.()).toEqual({
+    status: "google_accounts_redirect",
+  });
+  expect(harness.newPage).toHaveBeenCalledTimes(2);
+
+  // Third call with unchanged cookies hits cache without re-probing.
+  expect(await harness.makeHands().readMailboxSession?.()).toEqual({
+    status: "google_accounts_redirect",
+  });
+  expect(harness.newPage).toHaveBeenCalledTimes(2);
+
+  // Once auth cookies appear (user signs in), cache invalidates and probes Gmail.
+  harness.setCookies([
+    { name: "NID", value: "nid-1", domain: ".google.com", path: "/" },
+    { name: "SID", value: "sid-new", domain: ".google.com", path: "/" },
+  ]);
+  expect(await harness.makeHands().readMailboxSession?.()).toEqual({
+    status: "signed_in",
+    accounts: [
+      { email: "signedin@gmail.com", url: "https://mail.google.com/mail/u/0/" },
+    ],
+  });
+  expect(harness.newPage).toHaveBeenCalledTimes(3);
+});

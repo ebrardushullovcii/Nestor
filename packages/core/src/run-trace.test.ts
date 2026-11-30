@@ -7,12 +7,15 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
   withVerificationPrivacy,
   markVerificationPrivate,
+  verificationIsPrivate,
+  holdVerificationTrace,
   rememberVerificationSecret,
   redactVerificationData,
 } from "./run-trace";
@@ -303,4 +306,177 @@ test("ordinary JSON message formatting and credential tool schemas remain exact"
     },
   };
   expect(traceSafe(applicationState)).toEqual(applicationState);
+});
+
+test("async work spawned inside an outer privacy run gets its own lifecycle after the outer run ends", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-zombie-privacy-"));
+  vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
+  try {
+    let runDeferred!: () => void;
+    const deferredReady = new Promise<void>((resolve) => {
+      runDeferred = resolve;
+    });
+    let deferredChain!: Promise<void>;
+
+    await withVerificationPrivacy(async () => {
+      await Promise.resolve();
+      // Mirrors inventory search scheduling long-lived card-wave work inside onCards.
+      deferredChain = deferredReady.then(async () => {
+        await withVerificationPrivacy(async () => {
+          await Promise.resolve();
+          markVerificationPrivate();
+          expect(verificationIsPrivate()).toBe(true);
+          traceEvent("inner_private_event", { step: 1 });
+        });
+        expect(verificationIsPrivate()).toBe(false);
+        traceEvent("after_inner_event", { step: 2 });
+        await withVerificationPrivacy(async () => {
+          await Promise.resolve();
+          expect(verificationIsPrivate()).toBe(false);
+          traceEvent("later_listing_event", { step: 3 });
+        });
+      });
+    });
+
+    runDeferred();
+    await deferredChain;
+
+    const lines = traceLines(dir);
+    expect(lines.map((line) => line.event)).toEqual([
+      "inner_private_event",
+      "after_inner_event",
+      "later_listing_event",
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("concurrent nested privacy runs stay isolated while the outer run is still active", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-concurrent-privacy-"));
+  vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
+  try {
+    let releaseOuter!: () => void;
+    let releaseInner!: () => void;
+    const outerDone = new Promise<void>((resolve) => {
+      releaseOuter = resolve;
+    });
+    const innerDone = new Promise<void>((resolve) => {
+      releaseInner = resolve;
+    });
+    let innerEntered!: () => void;
+    const innerReady = new Promise<void>((resolve) => {
+      innerEntered = resolve;
+    });
+    let innerPromise!: Promise<void>;
+
+    const outerPromise = withVerificationPrivacy(async () => {
+      innerPromise = Promise.resolve().then(() =>
+        withVerificationPrivacy(async () => {
+          markVerificationPrivate();
+          expect(verificationIsPrivate()).toBe(true);
+          traceEvent("inner_held", { secret: "ok" });
+          innerEntered();
+          await innerDone;
+        }),
+      );
+      await innerReady;
+      expect(verificationIsPrivate()).toBe(false);
+      traceEvent("outer_immediate", { step: "inventory" });
+      expect(traceLines(dir).map((line) => line.event)).toEqual([
+        "outer_immediate",
+      ]);
+      await outerDone;
+    });
+
+    releaseOuter();
+    await outerPromise;
+    // Inner run is still active; its held event must remain held until inner ends.
+    expect(
+      traceLines(dir).filter((line) => line.event === "inner_held"),
+    ).toEqual([]);
+
+    releaseInner();
+    await innerPromise;
+    expect(traceLines(dir).map((line) => line.event)).toEqual([
+      "outer_immediate",
+      "inner_held",
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a late callback on a released privacy store cannot re-arm privacy or swallow traces", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-released-privacy-"));
+  vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
+  try {
+    let runLate!: () => void;
+    const lateReady = new Promise<void>((resolve) => {
+      runLate = resolve;
+    });
+    let lateWork!: Promise<void>;
+
+    await withVerificationPrivacy(async () => {
+      await Promise.resolve();
+      lateWork = lateReady.then(() => {
+        markVerificationPrivate();
+        rememberVerificationSecret("998877");
+        expect(verificationIsPrivate()).toBe(false);
+        expect(holdVerificationTrace(() => {})).toBe(false);
+        traceEvent("post_release_event", { ok: true });
+      });
+    });
+
+    runLate();
+    await lateWork;
+
+    expect(traceLines(dir).map((line) => line.event)).toEqual([
+      "post_release_event",
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("unwritable artifact and event warnings include safe error diagnostics without secrets", () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-unwritable-trace-"));
+  const blockingFile = path.join(dir, "sk-secret-value-123");
+  writeFileSync(blockingFile, "not a directory");
+  vi.stubEnv("NESTOR_RUN_TRACE_DIR", blockingFile);
+  vi.stubEnv("NESTOR_TEST_API_KEY", "sk-secret-value-123");
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    expect(traceArtifact("shots", Buffer.from("png"), "png")).toBeNull();
+    expect(warn).toHaveBeenCalledWith(
+      "[run-trace] Could not persist an artifact; evidence is incomplete.",
+      expect.stringMatching(/EEXIST|ENOTDIR|file already exists/iu),
+    );
+    expect(String(warn.mock.calls[0]?.[1] ?? "")).not.toContain(
+      "sk-secret-value-123",
+    );
+    warn.mockClear();
+
+    traceEvent("test", { value: 1 });
+    expect(warn).toHaveBeenCalledWith(
+      "[run-trace] Could not persist an event; evidence is incomplete.",
+      expect.stringMatching(/EEXIST|ENOTDIR|file already exists/iu),
+    );
+    expect(String(warn.mock.calls[0]?.[1] ?? "")).not.toContain(
+      "sk-secret-value-123",
+    );
+    warn.mockClear();
+
+    vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
+    expect(
+      traceArtifact("shots", {} as unknown as Uint8Array, "png"),
+    ).toBeNull();
+    expect(warn).toHaveBeenCalledWith(
+      "[run-trace] Could not persist an artifact; evidence is incomplete.",
+      expect.stringMatching(/ERR_INVALID_ARG_TYPE/u),
+    );
+  } finally {
+    warn.mockRestore();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
