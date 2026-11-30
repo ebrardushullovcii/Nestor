@@ -328,7 +328,8 @@ test("the 04 turn-1 batch fills every dropdown with the asked option", async () 
   const { result, posts } = await replay(
     `${base}/self-id/apply/1?background=1`,
   );
-  expect(result).toMatch(/Gender — Select\.\.\. now holds "Male"/u);
+  expect(result).toMatch(/Gender now holds "Male"/u);
+  expect(result).not.toContain("Gender — Select...");
   expect(result).not.toContain('holds "Female"');
   expect(posts).toEqual([
     expect.objectContaining({
