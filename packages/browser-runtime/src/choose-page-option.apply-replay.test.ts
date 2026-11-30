@@ -157,6 +157,25 @@ test("custom picker replay reports its own choices, then permits the saved fallb
   });
 }, 20_000);
 
+test("opens and selects from a combobox whose input has no click area but whose trigger does", async () => {
+  await withPage(async (page) => {
+    await page.setContent(`
+      <div class="picker__control" style="width:200px;height:30px"
+           onclick="document.querySelector('input').setAttribute('aria-expanded','true'); document.getElementById('countries').hidden=false">
+        Phone country<input role="combobox" readonly aria-expanded="false" aria-controls="countries" style="width:0;height:0;padding:0;border:0">
+      </div>
+      <div id="countries" role="listbox" hidden>
+        <div role="option" onclick="document.querySelector('input').value = this.textContent">Portugal</div>
+      </div>`);
+    const input = page.locator("input");
+    expect(await input.boundingBox()).toMatchObject({ width: 0, height: 0 });
+    expect(await choosePageOption(page, input, "Portugal")).toMatchObject({
+      ok: true,
+      observedValue: "Portugal",
+    });
+  });
+});
+
 test("a long list that draws only rows in view is scrolled before a choice is called missing", async () => {
   await withPage(async (page) => {
     await page.setContent(virtualList(longList));

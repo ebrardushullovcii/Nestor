@@ -336,6 +336,13 @@ export interface ApplyDocument {
  * whether writing is allowed; that is the executor's job.
  */
 export interface ApplyPageHands {
+  watchFormMutations?: (
+    origin: string,
+    isCurrent: () => boolean,
+  ) => {
+    stop: () => void;
+    flush: (signal?: AbortSignal) => Promise<SubmissionActionRequest[]>;
+  };
   screenshot?: ApplyRawPageHands["screenshot"];
   pointer?: ApplyRawPageHands["pointer"];
   generateAccountCredential?: ApplyRawPageHands["generateAccountCredential"];

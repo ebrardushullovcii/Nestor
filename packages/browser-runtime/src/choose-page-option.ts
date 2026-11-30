@@ -1,4 +1,5 @@
 import { reportSelfLimitHit } from "@nestor/core";
+import { traceSafe } from "@nestor/core/run-trace";
 import type { ApplyWriteResult } from "@nestor/contracts";
 import {
   APPLY_LISTBOX_TRIGGER_SELECTOR,
@@ -132,14 +133,17 @@ export async function choosePageOption(
           loading: (await attribute(locator, "aria-busy")) === "true",
         };
     }
+    const lookupFailure = requests.lookupFailure();
     return {
-      ...result,
+      ...(lookupFailure && !result.ok
+        ? uncertain(`The picker lookup failed: ${lookupFailure}`)
+        : result),
       controlState: await controlResultState(locator),
       optionList: {
         open: latest.visible,
         busy: latest.loading,
         options: [...seen.values()],
-        complete,
+        complete: complete && !lookupFailure,
       },
     };
   } catch (error) {
@@ -232,6 +236,7 @@ export interface ControlRequests {
   progressAt: () => number;
   /** Resolves once requests are attributed to the control's frame. */
   bound: Promise<void>;
+  lookupFailure: () => string | null;
   stop: () => void;
 }
 
@@ -248,6 +253,7 @@ export function watchControlRequests(
 ): ControlRequests {
   let lastNetworkProgress = Date.now();
   const pending = new Set<Request>();
+  const failures = new Map<Request, string>();
   let frame: Frame | null = null;
   const fromControl = (request: Request) => {
     if (!frame) return true;
@@ -269,10 +275,21 @@ export function watchControlRequests(
   const response = (answer: Response) => {
     if (fromControl(answer.request())) lastNetworkProgress = Date.now();
   };
+  const requestFailed = (request: Request) => {
+    if (
+      pending.has(request) &&
+      ["fetch", "xhr"].includes(request.resourceType())
+    )
+      failures.set(
+        request,
+        String(traceSafe(request.failure()?.errorText ?? "Request failed")),
+      );
+    networkProgress(request);
+  };
   page.on?.("request", requestStarted);
   page.on?.("response", response);
   page.on?.("requestfinished", networkProgress);
-  page.on?.("requestfailed", networkProgress);
+  page.on?.("requestfailed", requestFailed);
   const bound = controlFrame(locator)
     .catch(() => null)
     .then((owner) => {
@@ -283,11 +300,17 @@ export function watchControlRequests(
   return {
     progressAt: () => (pending.size ? Date.now() : lastNetworkProgress),
     bound,
+    lookupFailure: () => {
+      const errors = [...failures]
+        .filter(([request]) => fromControl(request))
+        .map(([, error]) => error);
+      return [...new Set(errors)].join("; ") || null;
+    },
     stop: () => {
       page.off?.("request", requestStarted);
       page.off?.("response", response);
       page.off?.("requestfinished", networkProgress);
-      page.off?.("requestfailed", networkProgress);
+      page.off?.("requestfailed", requestFailed);
     },
   };
 }
@@ -331,13 +354,14 @@ export async function settleFieldLookup(
           value: IDLE_MS,
           where: "browser-runtime/settleFieldLookup",
         });
-      if (!state) return undefined;
-      const open = expanded === "false" ? false : state.visible;
+      const failure = requests.lookupFailure();
+      if (!state && !failure) return undefined;
+      const open = expanded === "false" ? false : (state?.visible ?? false);
       return {
         open,
         busy,
-        options: open ? state.options : [],
-        complete: open && !busy,
+        options: open ? (state?.options ?? []) : [],
+        complete: open && !busy && !failure,
       };
     }
     await pause(POLL_MS);

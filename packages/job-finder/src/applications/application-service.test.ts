@@ -3385,11 +3385,92 @@ it("reads partial form progress from disk after a restart without a completed wo
   expect(f.execute.mock.calls[1]?.[1].startingUrl).toBeUndefined();
 });
 
-it("keeps the failed send and puts the posting's apply link in Needs you for an own-browser handoff", async () => {
-  const applyUrl = "https://apply.replica.test/posting/apply";
-  const f = await setup(1, undefined, { applyUrl });
+it.each([
+  {
+    observed: "https://apply.replica.test/c/new?token=one-use-secret#code",
+    blockedPath: "/c/new",
+  },
+  {
+    observed: "https://apply.replica.test/verify/ExampleToken123",
+    blockedPath: "/posting/apply",
+  },
+])(
+  "keeps the failed send and opens $blockedPath for an own-browser handoff",
+  async ({ observed, blockedPath }) => {
+    const applyUrl = "https://apply.replica.test/posting/apply";
+    const f = await setup(1, undefined, { applyUrl });
+    f.deps.authorityRepository = createSendGuards(f.jobs);
+    preparation.notReadyToSend = true;
+    preparation.finalUrl = observed;
+    const instructions =
+      "The site refused verification. Apply in your browser.";
+    preparation.blocker = {
+      code: "browser_blocked",
+      requiresPerson: true,
+      summary: instructions,
+      detail: instructions,
+      nextActionLabel: "Open in my browser",
+    };
+    await f.service.start();
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+    await expect(
+      preparation.recordSendOutcome!({
+        sendCallId: "refused-verification",
+        inferSendCallId: true,
+        outcome: "failed",
+        evidence: "The site rejected verification.",
+        pageUrl: "https://apply.replica.test/verify",
+      }),
+    ).resolves.toMatchObject({ recorded: true });
+    f.releases.shift()!(
+      ApplyExecutionResultSchema.parse({
+        ...ready(),
+        state: "paused",
+        replay: { lastUrl: "https://apply.replica.test/verify" },
+      }),
+    );
+    const row = f.applications.listApplications().rows[0]!;
+    await vi.waitFor(() =>
+      expect(f.applications.getApplication(row.id)?.state).toBe("blocked"),
+    );
+    expect(f.applications.getSubmissionReceipt(row.id)?.outcome).toBe(
+      "not_submitted",
+    );
+    const task = f.applications.needsYou.list().rows[0]!;
+    expect(task).toMatchObject({
+      prompt: instructions,
+      blockedUrl: `https://apply.replica.test${blockedPath}`,
+    });
+    await expect(f.service.checkAccess(task.id)).resolves.toBe(false);
+    expect(f.execute).toHaveBeenCalledOnce();
+    expect(f.browser.focusRetainedApplicationPage).not.toHaveBeenCalled();
+    await expect(f.service.open(row.id)).resolves.toEqual({
+      opened: true,
+      retained: false,
+    });
+    expect(f.browser.openSession).toHaveBeenCalledExactlyOnceWith(
+      "target_site",
+      {
+        targetUrl: "https://apply.replica.test/verify",
+      },
+    );
+  },
+);
+
+it("keeps the recorded answer sheet when a failed send has an empty snapshot", async () => {
+  const f = await setup(1);
   f.deps.authorityRepository = createSendGuards(f.jobs);
   preparation.notReadyToSend = true;
+  preparation.answers = [
+    {
+      question: "Country",
+      answer: "Canada",
+      source: "your profile",
+      written: false,
+      groundedIn: ["profile.currentLocation"],
+    },
+  ];
   const instructions = "The site refused verification. Apply in your browser.";
   preparation.blocker = {
     code: "browser_blocked",
@@ -3398,44 +3479,94 @@ it("keeps the failed send and puts the posting's apply link in Needs you for an 
     detail: instructions,
     nextActionLabel: "Open in my browser",
   };
+  preparation.finalUrl = "https://replica.test/jobs/0/verify";
+  const pageUrl = "https://replica.test/jobs/0/apply";
+  const control = {
+    identity: { ref: "submit", signature: "c".repeat(64) },
+    ordinal: 0,
+    kind: "button" as const,
+    label: "Submit",
+    formIndex: -1,
+    action: { origin: "https://replica.test", safePath: "/jobs/0/apply" },
+  };
+  const observation = {
+    identity: { id: "form", revision: 1, digest: "a".repeat(64) },
+    page: control.action,
+    complete: true,
+    controls: [control],
+  };
+  const action: NonNullable<
+    BrowserSessionRuntime["executeExactlyOneFinalAction"]
+  > = async (_source, input) => {
+    expect(await input.veto({ observation, control })).toBe(true);
+    return {
+      outcome: "outcome_uncertain",
+      reason: "action_issued",
+      observation,
+      control,
+      facts: {
+        actionAttempted: true,
+        actionIssued: true,
+        actionCompleted: true,
+        pageBefore: observation.page,
+        pageAfter: observation.page,
+        urlChanged: false,
+        requestsObservedDuringAction: 0,
+        requestsAfterClick: [],
+      },
+    };
+  };
+  Object.assign(f.browser, {
+    observeApplicationForm: () => Promise.resolve(observation),
+    executeExactlyOneFinalAction: action,
+  });
   await f.service.start();
-  f.applications.applyJobs({ selection: { ids: f.ids } });
+  f.applications.applyJobs({ selection: { ids: f.ids } }, "autonomous_submit");
   await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  const row = f.applications.listApplications().rows[0]!;
+  const sent = await preparation.submitApplication!(
+    {
+      callId: "empty-send-snapshot",
+      actionRef: "submit",
+      actionLabel: "Submit",
+    },
+    {
+      observation: {
+        pageUrl,
+        headings: [],
+        step: { label: null, index: null, total: null },
+        answeredFields: [],
+        missingRequiredFields: [],
+        invalidFields: [],
+      },
+      review: { reviewFilled: [], reviewAttachments: [] },
+    },
+  );
+  expect(sent.outcome).toBe("outcome_uncertain");
+  expect(sent.sendCallId).toBeDefined();
+  expect(
+    f.applications.getAttemptProgress(row.id, row.attempt)?.sends?.[0]?.review
+      .answers,
+  ).toEqual([]);
   await expect(
     preparation.recordSendOutcome!({
-      sendCallId: "refused-verification",
-      inferSendCallId: true,
+      sendCallId: sent.sendCallId!,
       outcome: "failed",
-      evidence: "The site rejected verification.",
-      pageUrl: "https://apply.replica.test/verify",
+      evidence: instructions,
+      pageUrl,
     }),
   ).resolves.toMatchObject({ recorded: true });
   f.releases.shift()!(
-    ApplyExecutionResultSchema.parse({
-      ...ready(),
-      state: "paused",
-      replay: { lastUrl: "https://apply.replica.test/verify" },
-    }),
+    ApplyExecutionResultSchema.parse({ ...ready(), state: "paused" }),
   );
-  const row = f.applications.listApplications().rows[0]!;
   await vi.waitFor(() =>
     expect(f.applications.getApplication(row.id)?.state).toBe("blocked"),
   );
-  expect(f.applications.getSubmissionReceipt(row.id)?.outcome).toBe(
-    "not_submitted",
-  );
-  const task = f.applications.needsYou.list().rows[0]!;
-  expect(task).toMatchObject({ prompt: instructions, blockedUrl: applyUrl });
-  await expect(f.service.checkAccess(task.id)).resolves.toBe(false);
-  expect(f.execute).toHaveBeenCalledOnce();
-  expect(f.browser.focusRetainedApplicationPage).not.toHaveBeenCalled();
-  await expect(f.service.open(row.id)).resolves.toEqual({
-    opened: true,
-    retained: false,
+  expect(f.applications.getWork(row.id)?.reviewCard).toMatchObject({
+    answers: [{ question: "Country", answer: "Canada" }],
+    attachments: [{ field: "Resume", fileName: "resume.pdf" }],
   });
-  expect(f.browser.openSession).toHaveBeenCalledExactlyOnceWith("target_site", {
-    targetUrl: "https://apply.replica.test/verify",
-  });
+  expect(f.applications.needsYou.list().rows[0]?.blockedUrl).toBe(pageUrl);
 });
 
 it.each([

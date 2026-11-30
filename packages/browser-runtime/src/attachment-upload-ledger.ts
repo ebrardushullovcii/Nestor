@@ -80,6 +80,10 @@ const applicationSubmitRequests = new WeakSet<Request>();
 export function rememberApplicationSubmitRequest(request: Request): void {
   applicationSubmitRequests.add(request);
 }
+
+export function isApplicationSubmitRequest(request: Request): boolean {
+  return applicationSubmitRequests.has(request);
+}
 /**
  * The file Nestor gave each file control, by the control's handle. Some
  * widgets empty the input the moment they take the file (and send it
@@ -435,7 +439,7 @@ function attachmentUploadEvidence(
     .get(page)
     ?.filter(
       (record) =>
-        !(record.request && applicationSubmitRequests.has(record.request)) &&
+        !(record.request && isApplicationSubmitRequest(record.request)) &&
         (file.startedAfter === undefined ||
           (record.sequence ?? 0) > file.startedAfter),
     );

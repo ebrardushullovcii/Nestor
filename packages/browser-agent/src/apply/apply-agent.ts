@@ -80,6 +80,7 @@ import type {
   ApplyAgentResult,
   ApplyFormControl,
   ApplyFormObservation,
+  ApplyPageHands,
   ApplyProposal,
 } from "./types";
 
@@ -93,6 +94,10 @@ interface RecordedSendPress {
   url: string | null;
   control: PressControl;
 }
+
+type SendMutationWatch = ReturnType<
+  NonNullable<ApplyPageHands["watchFormMutations"]>
+> & { origin: string };
 
 export async function runApplyAgent(
   input: ApplyAgentConfig,
@@ -201,6 +206,11 @@ async function runApplyAgentPrivate(
   >();
   // Each press of a send control, by call ID: when, and the page it was on.
   const pressedSends = new Map<string, RecordedSendPress>();
+  const sendWatches = new Map<string, SendMutationWatch>();
+  const lateSendRequests = new Map<
+    string,
+    ApplicationAfterPressObservation["requests"]
+  >();
   const safePageUrl = (url: string | null | undefined) =>
     url?.split(/[?#]/u)[0] ?? null;
   const auxiliaryTab = (observation: ApplyFormObservation | null) =>
@@ -248,7 +258,7 @@ async function runApplyAgentPrivate(
           isSendControl(control, press.control),
         )
       : null;
-    input.saveSendObservation?.(sendCallId, {
+    const facts: ApplicationAfterPressObservation = {
       tool,
       requests: origin
         ? requests
@@ -268,7 +278,35 @@ async function runApplyAgentPrivate(
         : [],
       headings: observation?.headings.map(({ text }) => safeText(text)) ?? null,
       sendControlPresent,
-    });
+    };
+    input.saveSendObservation?.(sendCallId, facts);
+    return facts;
+  };
+  const saveLateSendRequests = async (
+    sendCallId: string,
+    watch: SendMutationWatch,
+  ) => {
+    const requests = await watch.flush(signal);
+    if (!requests.length) return;
+    // These belong to the original press, but have no contemporaneous page read.
+    const facts = saveAfterPress(
+      sendCallId,
+      "submit_application",
+      requests,
+      null,
+    );
+    if (facts?.requests.length)
+      lateSendRequests.set(sendCallId, [
+        ...(lateSendRequests.get(sendCallId) ?? []),
+        ...facts.requests,
+      ]);
+  };
+  const settleSendWatch = async (sendCallId: string) => {
+    const watch = sendWatches.get(sendCallId);
+    if (!watch) return;
+    watch.stop();
+    sendWatches.delete(sendCallId);
+    await saveLateSendRequests(sendCallId, watch);
   };
   const recordedSends = new Set<string>();
   const unresolvedSendsFact = (): string => {
@@ -287,6 +325,10 @@ async function runApplyAgentPrivate(
             `Send ledger: ${uncertain.map(([id]) => `sendCallId=${id}`).join(", ")} remains uncertain. Check the employer site or mailbox for this posting before a new submit_application decision.`,
           ]
         : []),
+      ...[...lateSendRequests].map(
+        ([id, requests]) =>
+          `Form-origin responses observed after the press window for sendCallId=${id}: ${JSON.stringify(requests)}`,
+      ),
     ].join("\n");
   };
   const updateSendOutcome = (
@@ -753,6 +795,8 @@ async function runApplyAgentPrivate(
     const recordedCallId = result.sendCallId ?? sendCallId;
     recordedSends.add(recordedCallId);
     updateSendOutcome(recordedCallId, report.outcome);
+    if (report.outcome === "confirmed" || report.outcome === "failed")
+      await settleSendWatch(recordedCallId);
     note(result.content);
     return null;
   };
@@ -848,18 +892,28 @@ async function runApplyAgentPrivate(
         const sendControl = pressControls(prePress).find(
           (c) => c.ref === outcome.finalActionRef,
         );
-        const inSendingForm = (key: string) => {
-          if (!key.startsWith(`${sendPage}|`)) return false;
+        const onSendPage = (key: string) => key.startsWith(`${sendPage}|`);
+        const sendFrame = JSON.stringify(sendControl?.frame);
+        const matchesSendOwner = (key: string) => {
           const owner = fieldOwners.get(key);
           return (
+            owner !== undefined &&
             (!sendControl?.scopeKey ||
-              owner?.scopeKey === sendControl.scopeKey) &&
+              owner.scopeKey === sendControl.scopeKey) &&
             (sendControl?.formIndex === undefined ||
-              !owner ||
               (owner.formIndex === sendControl.formIndex &&
-                owner.frame === JSON.stringify(sendControl.frame)))
+                owner.frame === sendFrame))
           );
         };
+        // A send control can sit outside the actual fields' form or group.
+        const hasMatchingField = [...observedFields].some(
+          (key) => onSendPage(key) && matchesSendOwner(key),
+        );
+        const inSendingForm = (key: string) =>
+          onSendPage(key) &&
+          (!hasMatchingField ||
+            matchesSendOwner(key) ||
+            (!sendControl?.scopeKey && !fieldOwners.has(key)));
         for (const key of reviewFilled.keys())
           if (!inSendingForm(key)) reviewFilled.delete(key);
         for (const key of reviewAttachments.keys())
@@ -868,9 +922,9 @@ async function runApplyAgentPrivate(
           if (!inSendingForm(key)) observedFields.delete(key);
         sendingForm = {
           url: sendPage,
-          formIndex: sendControl?.formIndex,
-          scopeKey: sendControl?.scopeKey,
-          frame: JSON.stringify(sendControl?.frame),
+          formIndex: hasMatchingField ? sendControl?.formIndex : undefined,
+          scopeKey: hasMatchingField ? sendControl?.scopeKey : undefined,
+          frame: sendFrame,
         };
         const decision = {
           actionRef: outcome.finalActionRef,
@@ -905,34 +959,65 @@ async function runApplyAgentPrivate(
               ),
           ),
         ];
-        const receipt = await config.submitApplication(
-          decision,
-          url &&
-            ["http:", "https:"].includes(url.protocol) &&
-            !auxiliaryTab(prePress)
-            ? {
-                observation: {
-                  pageUrl: url.origin + url.pathname,
-                  headings: prePress.headings.map(({ text }) =>
-                    redactVerificationText(text),
-                  ),
-                  step: prePress.step,
-                  answeredFields: fieldNames((control) => control.answered),
-                  missingRequiredFields: fieldNames(
-                    (control) => control.required && !control.answered,
-                  ),
-                  invalidFields: fieldNames((control) => control.invalid),
-                },
-                review: {
-                  reviewFilled: [...reviewFilled.values()],
-                  reviewAttachments: [...reviewAttachments.values()],
-                  reviewObservedFieldKeys: [...observedFields],
-                },
-              }
-            : undefined,
-        );
+        const formOrigin = sendControl?.frame?.origin ?? url?.origin;
+        if (
+          formOrigin &&
+          !auxiliaryTab(prePress) &&
+          !sendWatches.has(callId) &&
+          config.hands.watchFormMutations
+        ) {
+          const watch: SendMutationWatch = {
+            origin: formOrigin,
+            ...config.hands.watchFormMutations(
+              formOrigin,
+              () =>
+                [...sendWatches.values()]
+                  .reverse()
+                  .find(({ origin }) => origin === formOrigin) === watch,
+            ),
+          };
+          sendWatches.set(callId, watch);
+        }
+        const receipt = await config
+          .submitApplication(
+            decision,
+            url &&
+              ["http:", "https:"].includes(url.protocol) &&
+              !auxiliaryTab(prePress)
+              ? {
+                  observation: {
+                    pageUrl: url.origin + url.pathname,
+                    headings: prePress.headings.map(({ text }) =>
+                      redactVerificationText(text),
+                    ),
+                    step: prePress.step,
+                    answeredFields: fieldNames((control) => control.answered),
+                    missingRequiredFields: fieldNames(
+                      (control) => control.required && !control.answered,
+                    ),
+                    invalidFields: fieldNames((control) => control.invalid),
+                  },
+                  review: {
+                    reviewFilled: [...reviewFilled.values()],
+                    reviewAttachments: [...reviewAttachments.values()],
+                    reviewObservedFieldKeys: [...observedFields],
+                  },
+                }
+              : undefined,
+          )
+          .catch(async (error: unknown) => {
+            await settleSendWatch(callId);
+            throw error;
+          });
         note(receipt.content);
         const sendCallId = receipt.sendCallId ?? callId;
+        const watch = sendWatches.get(callId);
+        if (!receipt.outcome) await settleSendWatch(callId);
+        else if (watch && sendCallId !== callId) {
+          await settleSendWatch(sendCallId);
+          sendWatches.delete(callId);
+          sendWatches.set(sendCallId, watch);
+        }
         if (receipt.outcome) {
           updateSendOutcome(sendCallId, "uncertain");
           pressedSends.set(sendCallId, {
@@ -1469,8 +1554,14 @@ async function runApplyAgentPrivate(
           pressedSends.get(parsed.data.sendCallId)?.url ?? page?.url ?? null,
       });
       if (result.recorded) {
-        recordedSends.add(parsed.data.sendCallId);
-        updateSendOutcome(parsed.data.sendCallId, parsed.data.outcome);
+        const sendCallId = result.sendCallId ?? parsed.data.sendCallId;
+        recordedSends.add(sendCallId);
+        updateSendOutcome(sendCallId, parsed.data.outcome);
+        if (
+          parsed.data.outcome === "confirmed" ||
+          parsed.data.outcome === "failed"
+        )
+          await settleSendWatch(sendCallId);
         note(result.content);
       }
       return {
@@ -1673,6 +1764,8 @@ async function runApplyAgentPrivate(
             }
             context.signal?.throwIfAborted();
             if (result.kind !== "ok") return result;
+            for (const [sendCallId, watch] of sendWatches)
+              await saveLateSendRequests(sendCallId, watch);
             const fact = unresolvedSendsFact();
             if (!appendOnlyHistory)
               return fact
@@ -1780,8 +1873,14 @@ async function runApplyAgentPrivate(
       traceEvent("apply_outcome", { outcome: "interrupted", pauses, notes });
     throw error;
   } finally {
-    await input.hands.closeAuxiliaryTabs?.();
-    abort.abort();
-    input.onTiming?.(timingRecord.snapshot());
+    for (const watch of sendWatches.values()) watch.stop();
+    try {
+      for (const [sendCallId, watch] of sendWatches)
+        await saveLateSendRequests(sendCallId, watch);
+      await input.hands.closeAuxiliaryTabs?.();
+    } finally {
+      abort.abort();
+      input.onTiming?.(timingRecord.snapshot());
+    }
   }
 }

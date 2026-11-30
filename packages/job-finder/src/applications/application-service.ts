@@ -60,7 +60,7 @@ import {
   type JobStore,
   type SendGuards,
 } from "@nestor/db/job-store";
-import { traceEvent } from "@nestor/core/run-trace";
+import { traceEvent, traceSafe } from "@nestor/core/run-trace";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
@@ -1665,13 +1665,16 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const recordedSend =
       sentDuringPreparation as SubmissionOutcomeRecord | null;
     const reviewSend = recordedSend ?? earlierSend[0];
+    const snapshot = reviewSend
+      ? reviewSend.resultId === identity.resultId
+        ? sendSnapshots.get(reviewSend.idempotencyKey)
+        : snapshotFor(reviewSend)
+      : undefined;
     if (reviewSend) {
-      const snapshot =
-        reviewSend.resultId === identity.resultId
-          ? sendSnapshots.get(reviewSend.idempotencyKey)
-          : snapshotFor(reviewSend);
-      if (snapshot) review = snapshot.review;
+      if (snapshot && (snapshot.review.answers.length || !review))
+        review = snapshot.review;
       else if (
+        !snapshot &&
         earlierSend.some(
           (send) => send.idempotencyKey === reviewSend.idempotencyKey,
         )
@@ -1912,13 +1915,23 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const ownBrowser = steps.find((step) => step.ownBrowser);
     const step = ownBrowser ?? steps[0];
     if (step) {
-      const observedUrl = prepared?.finalUrl ?? result.replay.lastUrl ?? target;
-      const observedPage = URL.parse(observedUrl);
       // Query strings and fragments can carry OAuth or other one-use secrets.
-      const pageUrl =
-        observedPage && isWebPageUrl(observedUrl)
-          ? observedPage.origin + observedPage.pathname
+      const safePageUrl = (url: string | null | undefined) => {
+        const parsed = URL.parse(url ?? "");
+        return parsed && isWebPageUrl(url)
+          ? parsed.origin + parsed.pathname
           : null;
+      };
+      const observedUrl = prepared?.finalUrl ?? result.replay.lastUrl ?? target;
+      const pageUrl = safePageUrl(observedUrl);
+      const publicApplyUrl = ownBrowser
+        ? [
+            snapshot?.observation.pageUrl,
+            prepared?.finalUrl ?? result.replay.lastUrl,
+          ]
+            .map(safePageUrl)
+            .find((url) => url && traceSafe(url) === url)
+        : null;
       jobs.transaction(() => {
         applications.needsYou.request({
           applicationId: row.id,
@@ -1934,7 +1947,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             steps.map((entry) => entry.instructions).join("\n\n"),
           input: "text",
           options: [],
-          ...(ownBrowser ? { blockedUrl: target } : {}),
+          ...(ownBrowser ? { blockedUrl: publicApplyUrl ?? target } : {}),
           ...(step.kind === "other" ? { pageUrl } : {}),
         });
         if (ownBrowser)

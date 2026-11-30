@@ -369,10 +369,10 @@ test.each([
       "prefer using that identity over creating a separate password account",
     );
     expect(prompt).toContain(
-      "such as an attestation you will not make yourself, use one forPerson item with onPage: other",
+      "Reserve onPage for a separate observed step that genuinely requires the person on the site",
     );
     expect(prompt).toContain(
-      "Use that same handoff when a saved answer already shows what they would choose.",
+      "use that handoff even when a saved answer shows what they would choose.",
     );
     const call = vi.mocked(client.chatWithTools).mock.calls[0];
     expect(JSON.stringify(call[0])).toContain("synthetic@example.test");
@@ -1340,10 +1340,13 @@ test.each([
     expect(opening).toContain('"value":"Robin Ashford"');
     expect(opening).toContain("Check your application");
     expect(opening).toContain("Verification was refused after the challenge.");
+    expect(opening).toContain("the refusal has already repeated");
     for (const rule of [
       "stop repeating it",
       "onPage: own_browser",
-      "apply URL fresh",
+      "observed public application form",
+      "the legal right to work on a B2B contract in the employer's stated country",
+      "In Send for me, represent a missing fact only with that ref",
       "without refilling a cleared embedded form",
       "If Other is also absent, pick the nearest general source",
       "Use this CV as my default for future applications",
@@ -2332,6 +2335,43 @@ test("What was sent binds a dialog's fields without including the underlying pag
   ]);
 });
 
+test("keeps the send-page answers when the send button is outside the form's scope", async () => {
+  const source = page({
+    controls: [{ ...nameControl(), formIndex: 0, scopeKey: "r0form0" }],
+    actions: [
+      {
+        index: 0,
+        scopeKey: "r0root",
+        label: "Submit application",
+        visible: true,
+        disabled: false,
+      },
+    ],
+  });
+  const submitApplication = vi.fn<
+    NonNullable<ApplyAgentConfig["submitApplication"]>
+  >(() =>
+    Promise.resolve({
+      outcome: "outcome_uncertain",
+      content: "Pressed the button",
+    }),
+  );
+  const result = await runApplyAgent(
+    config(source, { submitApplication }),
+    model([{ name: "submit_application", args: { ref: "a0" } }, done]),
+  );
+  expect(submitApplication.mock.calls[0]?.[1]).toMatchObject({
+    observation: { answeredFields: ["Full name"] },
+    review: {
+      reviewFilled: [
+        { label: "Full name", answer: { value: "Robin Ashford" } },
+      ],
+    },
+  });
+  expect(result.reviewFilled).toHaveLength(1);
+  expect(result.reviewObservedFieldKeys).toHaveLength(1);
+});
+
 test("a failed batch field does not stop independent fields", async () => {
   const source = page({
     controls: [0, 1, 2].map((index) => ({
@@ -2805,6 +2845,100 @@ test("records the original send and a plain press on its redrawn control under t
       },
     ],
   ]);
+});
+
+test("records a delayed post-verification response on the original open send and shows the body to the model", async () => {
+  const source = page();
+  const request = {
+    method: "POST",
+    host: "apply.example.test",
+    path: "/candidates",
+    status: 422,
+    responseText:
+      '{"message":"Location is required","token":"private-response"}',
+    failure: null,
+    finalSubmit: false,
+  };
+  const queue: Array<typeof request> = [];
+  const stop = vi.fn();
+  const saveSendObservation =
+    vi.fn<NonNullable<ApplyAgentConfig["saveSendObservation"]>>();
+  const input = config(source, {
+    saveSendObservation,
+    submitApplication: () => {
+      source.actions.push({
+        index: 1,
+        label: "Verify",
+        visible: true,
+        disabled: false,
+      });
+      return Promise.resolve({
+        sendCallId: "durable-id",
+        outcome: "outcome_uncertain",
+        content: "The press opened verification.",
+      });
+    },
+    recordSendOutcome: ({ sendCallId }) =>
+      Promise.resolve({ recorded: true, sendCallId, content: "Recorded" }),
+  });
+  const watch = vi.fn<NonNullable<ApplyPageHands["watchFormMutations"]>>(
+    () => ({ stop, flush: () => Promise.resolve(queue.splice(0)) }),
+  );
+  input.hands.watchFormMutations = watch;
+  input.hands.clickElement = (ref) => {
+    expect(ref).toBe("a1");
+    expect(stop).not.toHaveBeenCalled();
+    expect(watch.mock.calls[0]?.[1]()).toBe(true);
+    queue.push(request);
+    return Promise.resolve({ ok: true, observedValue: "clicked" });
+  };
+  const client = model([
+    { name: "submit_application", id: "tool-id", args: { ref: "a0" } },
+    {
+      name: "record_send_outcome",
+      args: {
+        sendCallId: "durable-id",
+        outcome: "waiting",
+        evidence: "Verification is open",
+      },
+    },
+    { name: "click", args: { ref: "a1" } },
+    {
+      name: "record_send_outcome",
+      args: {
+        sendCallId: "durable-id",
+        outcome: "failed",
+        evidence: "Location is required",
+      },
+    },
+    done,
+  ]);
+  await runApplyAgent(input, client);
+  expect(watch).toHaveBeenCalledWith(
+    "https://apply.example.test",
+    expect.any(Function),
+  );
+  expect(saveSendObservation).toHaveBeenLastCalledWith("durable-id", {
+    tool: "submit_application",
+    headings: null,
+    sendControlPresent: null,
+    requests: [
+      {
+        ...request,
+        responseText:
+          '{"message":"Location is required","token":"[secret omitted]"}',
+      },
+    ],
+  });
+  const postVerification = JSON.stringify(
+    vi.mocked(client.chatWithTools).mock.calls[3]?.[0],
+  );
+  expect(postVerification).toContain(
+    "responses observed after the press window for sendCallId=durable-id",
+  );
+  expect(postVerification).toContain("Location is required");
+  expect(postVerification).not.toContain("private-response");
+  expect(stop).toHaveBeenCalledOnce();
 });
 
 test("retains a no-receipt mailbox check and emits only safe progress while the tab is private", async () => {

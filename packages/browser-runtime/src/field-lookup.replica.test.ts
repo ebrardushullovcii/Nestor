@@ -7,6 +7,7 @@ import { afterAll, beforeAll, expect, test } from "vitest";
 import { CandidateProfileSchema } from "@nestor/contracts";
 import {
   createApplyPageHands,
+  createPageTools,
   runApplyAgent,
   type ApplyAgentConfig,
 } from "@nestor/browser-agent";
@@ -64,6 +65,48 @@ const sent = (): Array<Record<string, string>> => {
     return [];
   }
 };
+
+test("a blocked fetch is a lookup failure, even when the site displays an empty list", async () => {
+  const page = await browser!.newPage();
+  try {
+    await page.route("**/form", (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: `
+        <label>City <input role="combobox" aria-controls="cities" aria-expanded="true"></label>
+        <div id="cities" role="listbox" style="min-height:1em">No options</div>
+        <script>
+          document.querySelector("input").addEventListener("input", () => {
+            fetch("/lookup").catch(() => {});
+          }, { once: true });
+        </script>`,
+      }),
+    );
+    await page.route("**/lookup", (route) => route.abort("blockedbyclient"));
+    await page.goto(`${base}/form`);
+    const browserTools = createPageTools(
+      createApplyPageHands(createPlaywrightApplyPageMechanics(page)),
+    );
+    const ref = (await browserTools.observe()).controls[0]!.ref;
+    const typeKeys = browserTools.tools.find(
+      (tool) => tool.definition.function.name === "type_keys",
+    )!;
+    const result = await typeKeys.execute(
+      JSON.stringify({ ref, text: "Porto" }),
+      { step: 0 },
+    );
+    expect(result).toMatchObject({ kind: "ok", status: "failed" });
+    const content = result.kind === "ok" ? result.content : "";
+    expect(content).toContain("ERR_BLOCKED_BY_CLIENT");
+    expect(content).toContain(
+      'Observed option list (incomplete): {"open":true',
+    );
+    expect(content).toContain('"options":[],"complete":false');
+    expect(await page.locator("input").inputValue()).toBe("Porto");
+  } finally {
+    await page.close();
+  }
+});
 
 test("type_keys and type return the city lookup's answer, including when it offers nothing", async () => {
   const page = await browser!.newPage();

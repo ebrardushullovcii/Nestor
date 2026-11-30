@@ -6,7 +6,7 @@ import {
 import { rememberVerificationSecret } from "@nestor/core/run-trace";
 import { screenshotPage, pointerPage } from "./page-image-input";
 import { readPressability } from "./element-state";
-import { watchPagePress } from "./page-press-facts";
+import { watchFormMutations, watchPagePress } from "./page-press-facts";
 import { waitForPageSettle } from "./wait-for-page-settle";
 import { withBrowserReadLiveness } from "./browser-read-liveness";
 import {
@@ -1163,6 +1163,12 @@ export function collectApplyDocumentSnapshot(
       /^(?:(?:please\s+)?(?:select|choose|pick)(?:\s+(?:one|an? (?:option|answer|value|item)))?)?[\s.…]*$/iu.test(
         text,
       );
+    const stripPickerPlaceholder = (text: string): string => {
+      const suffix = /\s+[—–-]\s*([^—–]+)$/u.exec(text);
+      return suffix && isListboxPlaceholder(suffix[1]!)
+        ? text.slice(0, suffix.index).trimEnd()
+        : text;
+    };
     const cleanLabel = (text: string) =>
       text
         .trim()
@@ -1173,20 +1179,39 @@ export function collectApplyDocumentSnapshot(
       // A template heading can be a separate node inside the actual label.
       // Remove it only when it stands on its own before the question.
       const raw = clone.textContent ?? "";
-      if (!raw.trimStart().startsWith("Question Body")) return cleanLabel(raw);
-      const text = document.createTreeWalker(clone, NodeFilter.SHOW_TEXT);
-      let first = text.nextNode();
-      while (first && !first.textContent?.trim()) first = text.nextNode();
-      if (
-        first?.textContent?.trim() === "Question Body" &&
-        raw.trim() !== "Question Body"
-      )
-        first.textContent = "";
-      return cleanLabel(clone.textContent ?? "");
+      if (raw.trimStart().startsWith("Question Body")) {
+        const text = document.createTreeWalker(clone, NodeFilter.SHOW_TEXT);
+        let first = text.nextNode();
+        while (first && !first.textContent?.trim()) first = text.nextNode();
+        if (
+          first?.textContent?.trim() === "Question Body" &&
+          raw.trim() !== "Question Body"
+        )
+          first.textContent = "";
+      }
+      const textWithBoundaries = (node: Node): string => {
+        if (node instanceof Text) return node.data;
+        let text = "";
+        let previous: ChildNode | undefined;
+        for (const child of node.childNodes) {
+          const part = textWithBoundaries(child);
+          if (!part) continue;
+          if (previous instanceof Element && child instanceof Element)
+            text += " ";
+          text += part;
+          previous = child;
+        }
+        return text;
+      };
+      return cleanLabel(textWithBoundaries(clone));
     };
-    const labelText = (element: Element | null): string => {
+    const labelText = (element: Element | null, omit?: Element): string => {
       if (!element) return "";
       const clone = element.cloneNode(true) as Element;
+      if (omit)
+        clone.children
+          .item(Array.from(element.children).indexOf(omit))
+          ?.remove();
       clone
         .querySelectorAll(
           `input, textarea, select, svg, script, style, noscript, template, [hidden], [aria-hidden='true'], [role='option'], [role='listbox'], ${selectors.listboxTriggers}`,
@@ -1249,7 +1274,7 @@ export function collectApplyDocumentSnapshot(
           (label) =>
             label !== element || !element.matches(selectors.listboxTriggers),
         )
-        .map(labelText)
+        .map((label) => labelText(label))
         .join(" ")
         .trim();
     };
@@ -1265,7 +1290,12 @@ export function collectApplyDocumentSnapshot(
       const nativeLabel = (visibleOnly: boolean) =>
         labels
           .filter((label) => !visibleOnly || isElementVisible(label))
-          .map(labelText)
+          .map((label) =>
+            labelText(
+              label,
+              kind === "radio" ? radioShortcut(labelled, label) : undefined,
+            ),
+          )
           .filter(Boolean)
           .join(" ");
       const text =
@@ -1441,7 +1471,7 @@ export function collectApplyDocumentSnapshot(
     const ownedChoices = new Map<Element, { label: string; key: string }>();
     const fieldsByBox = new Map<Element, Element[]>();
     const indexes = new Map(elements.map((element, index) => [element, index]));
-    const namedRadios = new Map<string, number>();
+    const namedRadios = new Map<string, HTMLInputElement[]>();
     const fieldsIn = (box: Element) => {
       let fields = fieldsByBox.get(box);
       if (!fields) {
@@ -1451,11 +1481,64 @@ export function collectApplyDocumentSnapshot(
       return fields;
     };
     for (const element of elements) {
-      const name = nativeName(element);
-      if (choiceKind(element) !== "radio" || !name) continue;
-      const key = `${scopeKeyFor(element)}:name:${name}`;
-      namedRadios.set(key, (namedRadios.get(key) ?? 0) + 1);
+      if (
+        !(element instanceof HTMLInputElement) ||
+        element.type !== "radio" ||
+        !element.name
+      )
+        continue;
+      const key = `${scopeKeyFor(element)}:name:${element.name}`;
+      const group = namedRadios.get(key) ?? [];
+      group.push(element);
+      namedRadios.set(key, group);
     }
+    const leadingBadge = (label: HTMLLabelElement) => {
+      const [badge, caption] = Array.from(label.children).filter(
+        (child) => !child.matches("input, svg, [hidden], [aria-hidden='true']"),
+      );
+      return badge && caption?.textContent?.trim() ? badge : undefined;
+    };
+    const radioShortcut = (
+      radio: HTMLInputElement,
+      label: HTMLLabelElement,
+    ) => {
+      const badge = leadingBadge(label);
+      const key = badge?.textContent?.trim();
+      if (!badge || !key) return undefined;
+      if (
+        badge.matches("kbd") ||
+        (
+          radio.getAttribute("aria-keyshortcuts") ??
+          label.getAttribute("aria-keyshortcuts")
+        )
+          ?.split(/\s+/u)
+          .includes(key)
+      )
+        return badge;
+      // Also recognize unmarked alphabetic badges when every option in the
+      // group encodes its ordinal before the label in the native value.
+      const peers = namedRadios.get(`${scopeKeyFor(radio)}:name:${radio.name}`);
+      if (
+        peers &&
+        peers.length > 1 &&
+        peers.every((peer, index) => {
+          const shortcut = String.fromCharCode(97 + index);
+          return Array.from(peer.labels ?? []).some((peerLabel) => {
+            const prefix = leadingBadge(peerLabel);
+            return (
+              prefix?.matches("span") &&
+              prefix.textContent?.trim() === shortcut &&
+              peerLabel.textContent?.trim() === peer.value &&
+              peer.value.startsWith(shortcut)
+            );
+          });
+        }) &&
+        badge.matches("span") &&
+        label.textContent?.trim() === radio.value
+      )
+        return badge;
+      return undefined;
+    };
     const precedingQuestion = (branch: Element, peers: Element[]): string => {
       for (
         let node = branch.previousSibling;
@@ -1525,7 +1608,7 @@ export function collectApplyDocumentSnapshot(
       const scope = scopeKeyFor(element);
       const name = nativeName(element);
       const radioKey = kind === "radio" && name ? `${scope}:name:${name}` : "";
-      const radioCount = namedRadios.get(radioKey) ?? 0;
+      const radioCount = namedRadios.get(radioKey)?.length ?? 0;
       const nearestGroup = element.closest(semanticGroup);
       const boundary = element.closest(
         "form, [role='form'], dialog, [role='dialog']",
@@ -1838,17 +1921,26 @@ export function collectApplyDocumentSnapshot(
           : triggerValue
         : undefined;
       const role = element.getAttribute("role")?.toLowerCase() ?? "";
+      const emptyPicker = listboxTrigger
+        ? !selectedTriggerValue
+        : role === "combobox" &&
+          !input?.value &&
+          !element.getAttribute("aria-valuetext");
+      const labelPart = (text: string) =>
+        emptyPicker ? stripPickerPlaceholder(text) : text;
       const choice = ownedChoiceGroup(element);
-      const ancestors = sectionPath(element);
+      const ancestors = sectionPath(element).map(labelPart);
       const rowLabel = ["checkbox", "radio"].includes(choiceKind(element))
         ? ""
         : rowQuestion(element);
       const enclosingLabel = [...new Set([groupLabel(element), rowLabel])]
+        .map(labelPart)
         .filter(Boolean)
         .join(" — ");
       const label = challengeResponse
         ? "Site verification response"
-        : directLabel(element, triggerText);
+        : labelPart(directLabel(element, triggerText));
+      const hint = hintFor(element, label);
       const tagName = select
         ? "select"
         : textarea
@@ -1906,7 +1998,10 @@ export function collectApplyDocumentSnapshot(
         ...(phoneCallingCode ? { phoneCallingCode } : {}),
         label,
         ...(inPageChrome(element) ? { pageChrome: true } : {}),
-        hint: hintFor(element, label),
+        hint:
+          emptyPicker && isListboxPlaceholder(hint.replace(/^[—–-]\s*/u, ""))
+            ? ""
+            : labelPart(hint),
         groupLabel:
           choice?.label &&
           !` — ${enclosingLabel} — `.includes(` — ${choice.label} — `)
@@ -2542,8 +2637,14 @@ async function withFieldLookup(
 ): Promise<ApplyWriteResult> {
   if (!typed.ok) return typed;
   const optionList = await settleFieldLookup(page, locator, requests, before);
+  const failure = requests.lookupFailure();
   return {
-    ...typed,
+    ...(failure
+      ? {
+          ok: false as const,
+          error: `The field's lookup failed after the input: ${failure}`,
+        }
+      : typed),
     controlState: await controlResultState(locator),
     ...(optionList ? { optionList } : {}),
   };
@@ -3208,7 +3309,7 @@ export function createPlaywrightApplyPageSession(input: {
   onPage?: (page: Page) => void | Promise<void>;
   sentinel?: ApplicationRunServiceWorkerSentinel;
   signal?: AbortSignal;
-}): ApplyPageSession & { closeAccountWindow(): Promise<void> } {
+}) {
   const { page } = input;
   configureTaskPageOwner(page, input.onPage);
   const mechanics = createPlaywrightApplyPageMechanics(page);
@@ -3370,7 +3471,7 @@ export function createPlaywrightApplyPageSession(input: {
       };
     },
   };
-  return withAccountWindowSession({
+  const accountWindowSession = withAccountWindowSession({
     ...input,
     session,
     locate: (ref) =>
@@ -3387,6 +3488,10 @@ export function createPlaywrightApplyPageSession(input: {
     },
     mechanics: createPlaywrightApplyPageMechanics,
   });
+  return {
+    ...accountWindowSession,
+    watchFormMutations: watchFormMutations.bind(undefined, page),
+  };
 }
 
 /** Reads use the shared browser connection liveness; navigation is a tool error. */
