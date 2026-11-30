@@ -120,16 +120,18 @@ export function createSearchSourcesStore(store: JobStore) {
       );
     },
     /**
-     * Acknowledges a source's result for this run. A source whose last
-     * attempt failed keeps its queued cards and where it had got to, with
-     * why it failed: a resume tries it again from there.
+     * Acknowledges a source's result for this run. Unfinished sources
+     * (partial, needs_you, failed) keep their queued cards and progress so
+     * explicit continuation (keepReading) or failed-source retry can pick up
+     * where they left off.
      */
     settle(
       searchId: string,
       sourceId: string,
       failure: string | null = null,
+      keepProgress = failure !== null,
     ): boolean {
-      if (failure === null) clearProgress(searchId, sourceId);
+      if (!keepProgress) clearProgress(searchId, sourceId);
       return (
         Number(
           sql(`UPDATE search_source_queue SET completed=1, failure=?
@@ -190,15 +192,21 @@ export function createSearchSourcesStore(store: JobStore) {
       );
     },
     /**
-     * Plans every source whose last attempt failed for another attempt, as
-     * a resume does. Returns how many were settled before.
+     * Plans every failed source for another attempt, as a resume does.
+     * Already-settled partial and needs_you sources stay settled so restart
+     * does not redo them; they remain available for explicit keepReading.
+     * Returns how many were settled before.
      */
     retryFailed(searchId: string): number {
       return Number(
         sql(`UPDATE search_source_queue SET completed=0
-        WHERE search_id=? AND completed=1 AND failure IS NOT NULL`).run(
-          searchId,
-        ).changes,
+        WHERE search_id=? AND completed=1 AND failure IS NOT NULL
+          AND EXISTS (
+            SELECT 1 FROM search_sources
+            WHERE search_sources.search_id = search_source_queue.search_id
+              AND search_sources.source_id = search_source_queue.source_id
+              AND search_sources.state = 'failed'
+          )`).run(searchId).changes,
       );
     },
     planned(searchId: string): boolean {

@@ -370,6 +370,18 @@ test("fit gets saved eligibility facts and is told to weigh location evidence by
   expect(messages[0].content).toContain(
     "A preferred, nice-to-have or bonus qualification is not a requirement, and a requirement the listing states as alternatives (X, Y or Z) is met by any one of them",
   );
+  expect(messages[0].content).toContain(
+    "Employer-posted platforms (a company site, its ATS, a founder- or direct-employer posting platform, or an explicit employer hiring-scope header such as 'Hiring Remotely in <Country>') state the employer's offered work locations, not generic aggregator noise.",
+  );
+  expect(messages[0].content).toContain(
+    "that unverified country mismatch is a major eligibility tradeoff that belongs in Stretch or Low (below the worth-applying/Good band), never in Strong or Good",
+  );
+  expect(messages[0].content).toContain(
+    "US work authorization alone does not satisfy a US-residence or US-remote location label when the person lives outside the US and has not included the US in preferredRelocationRegions",
+  );
+  expect(messages[0].content).toContain(
+    "Genuinely neutral unknowns — such as missing or incomparable pay, unstated terms, or unconfirmed work permission inside a reachable place where the person lives or would relocate — must remain explicit uncertainties, not automatic below-Good limits",
+  );
 });
 
 test("different fit batches retain the exact context prefix and response schema", async () => {

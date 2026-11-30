@@ -2144,7 +2144,7 @@ test.each(["matching", "mismatched"] as const)(
     const { runner, store, context, engine } = setup();
     const currentFingerprint = fitContextFingerprint(context);
     const storedInput = fitContextInput(context);
-    if (legacy === "mismatched") storedInput.scorerVersion--;
+    if (legacy === "mismatched") storedInput.scorerVersion = 14;
     // A pre-upgrade database has just the one combined fingerprint.
     store
       .sql("INSERT INTO fit_context(id,fingerprint) VALUES (1,?)")
@@ -2201,7 +2201,8 @@ test.each(["legacy", "versioned"] as const)(
     const { runner, context, engine, store } = setup();
     const previousInput = {
       ...fitContextInput(context),
-      scorerVersion: LISTING_FIT_SCORER_VERSION - 1,
+      scorerVersion:
+        keyFormat === "legacy" ? 14 : LISTING_FIT_SCORER_VERSION - 1,
     };
     const previousContext = createHash("sha256")
       .update(JSON.stringify(previousInput))
@@ -3421,4 +3422,178 @@ test("a full listing read does not flip a healthy source to needs_you or open a 
   expect(store.sql("SELECT count(*) AS n FROM needs_you").get()).toEqual({
     n: 0,
   });
+});
+
+test("restarting a running search leaves settled partial and needs_you sources settled, retries only failed and unfinished sources, and keepReading still continues partial progress", async () => {
+  const { runner, engine, context, store } = setup();
+  const sites = createJobSitesStore(store);
+  sites.add({ text: "https://partial.example/jobs" });
+  sites.add({ text: "https://needs-you.example/jobs" });
+  sites.add({ text: "https://failed.example/jobs" });
+  sites.add({ text: "https://unfinished.example/jobs" });
+  context.sources = sites.enabled().map(jobSiteTarget);
+  const [partialId, needsYouId, failedId, unfinishedId] = context.sources.map(
+    (source) => source.id,
+  ) as [string, string, string, string];
+  const unfinished =
+    deferred<Awaited<ReturnType<JobSearchEngine["collectSource"]>>>();
+  type Phase = "initial" | "restart" | "keep_reading";
+  let phase: Phase = "initial";
+  const collectedByPhase: Record<Phase, string[]> = {
+    initial: [],
+    restart: [],
+    keep_reading: [],
+  };
+  let partialPageLogRestored = 0;
+
+  engine.readListings.mockImplementation(({ cards }) =>
+    Promise.resolve({
+      jobs: cards.map((row) => ({
+        ...found(row),
+        company: `Employer ${row.sourceId}`,
+        sourceJobId: row.url.split("/").at(-1)!,
+      })),
+      failures: [],
+    }),
+  );
+  engine.collectSource.mockImplementation(({ target, pageLog, onCards }) => {
+    collectedByPhase[phase].push(target.id);
+    if (target.id === partialId) {
+      if (phase === "initial") {
+        pageLog?.record(target.startingUrl, target.startingUrl, [
+          `https://${partialId}.example/jobs/1`,
+        ]);
+        return Promise.resolve({
+          cards: [card(partialId)],
+          complete: false,
+          pagesRead: 1,
+          notes: ["Stopped early after reading the first page."],
+        });
+      }
+      partialPageLogRestored = pageLog?.links(target.startingUrl)?.length ?? 0;
+      return Promise.resolve({
+        cards: [
+          card(partialId),
+          {
+            ...card(partialId),
+            url: `https://${partialId}.example/jobs/two`,
+            sourceJobId: "two",
+            title: "Backend Engineer II",
+          },
+        ],
+        complete: true,
+        pagesRead: 2,
+        notes: [],
+      });
+    }
+    if (target.id === needsYouId) {
+      return Promise.resolve({
+        cards: [],
+        complete: false,
+        needsYou: true,
+        pagesRead: 0,
+        notes: ["Sign in to continue."],
+      });
+    }
+    if (target.id === failedId) {
+      if (phase === "initial") {
+        return Promise.resolve({
+          cards: [],
+          complete: false,
+          cutShort: true,
+          pagesRead: 0,
+          notes: ["Temporary site outage."],
+        });
+      }
+      return Promise.resolve({
+        cards: [card(failedId)],
+        complete: true,
+        pagesRead: 1,
+        notes: [],
+      });
+    }
+    if (target.id === unfinishedId) {
+      if (phase === "initial") return unfinished.promise;
+      const next = card(unfinishedId);
+      return (onCards?.([next]) ?? Promise.resolve()).then(() => ({
+        cards: [next],
+        complete: true,
+        pagesRead: 1,
+        notes: [],
+      }));
+    }
+    return Promise.resolve({
+      cards: [],
+      complete: true,
+      pagesRead: 0,
+      notes: [],
+    });
+  });
+
+  const started = await runner.start({
+    depth: "thorough",
+    postedWithin: "any",
+  });
+  const sourcesStore = createSearchSourcesStore(store);
+  await vi.waitFor(() => {
+    expect(sourcesStore.get(started.id, partialId)?.state).toBe("partial");
+    expect(sourcesStore.get(started.id, needsYouId)?.state).toBe("needs_you");
+    expect(sourcesStore.get(started.id, failedId)?.state).toBe("failed");
+    expect(store.searches.get(started.id)?.sourcesDone).toBe(3);
+  });
+  // Settled partial and needs_you keep progress without fabricating failures.
+  expect(sourcesStore.failure(started.id, partialId)).toBeNull();
+  expect(sourcesStore.failure(started.id, needsYouId)).toBeNull();
+  expect(sourcesStore.failure(started.id, failedId)).toBe(
+    "Temporary site outage.",
+  );
+  expect(
+    sourcesStore
+      .pageLog(started.id, partialId)
+      .links(context.sources[0]!.startingUrl),
+  ).toEqual([`https://${partialId}.example/jobs/1`]);
+
+  // Simulate process quit while `unfinishedId` is still running.
+  runner.suspend();
+  unfinished.resolve({ cards: [], complete: false, pagesRead: 0, notes: [] });
+  expect(store.searches.get(started.id)).toMatchObject({
+    state: "running",
+    sourcesDone: 3,
+  });
+
+  // Restarted runner resumes the running search.
+  phase = "restart";
+  const restarted = createJobSearchRunner({
+    store,
+    engine,
+    readContext: () => Promise.resolve(context),
+  });
+  runners.push(restarted);
+  await vi.waitFor(() => {
+    expect(store.searches.get(started.id)?.state).toBe("done");
+  });
+  await finished(restarted);
+
+  // Only `failed` and `unfinished` ran on restart; settled `partial` and
+  // `needs_you` were never reopened or re-collected.
+  expect(collectedByPhase.restart.toSorted()).toEqual(
+    [failedId, unfinishedId].toSorted(),
+  );
+  expect(sourcesStore.get(started.id, partialId)?.state).toBe("partial");
+  expect(sourcesStore.get(started.id, needsYouId)?.state).toBe("needs_you");
+  expect(sourcesStore.get(started.id, failedId)?.state).toBe("done");
+  expect(sourcesStore.get(started.id, unfinishedId)?.state).toBe("done");
+  expect(store.searches.get(started.id)).toMatchObject({
+    state: "done",
+    sourcesTotal: 4,
+    sourcesDone: 4,
+  });
+
+  // Explicit keepReading still continues the partial source with preserved progress.
+  phase = "keep_reading";
+  await restarted.keepReading();
+  await finished(restarted);
+  expect(collectedByPhase.keep_reading).toEqual([partialId]);
+  expect(partialPageLogRestored).toBe(1);
+  expect(store.listJobs({ stage: "found" }).rows).toHaveLength(4);
 });
