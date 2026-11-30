@@ -42,7 +42,10 @@ export async function readRenderedPageHtml(
       status: response?.status() ?? null,
     });
     if (response && response.status() >= 400)
-      throw new DiscoveryPageReadError(response.status());
+      throw new DiscoveryPageReadError(
+        response.status(),
+        page.url() || response.url(),
+      );
     return await withBrowserReadLiveness(
       page,
       async () => ({

@@ -25,6 +25,7 @@ export async function startApplicationService(
     | "documentManager"
     | "isHoldingCurrent"
     | "concurrency"
+    | "waitForBrowserReady"
   > & {
     repository: JobFinderRepository;
   },

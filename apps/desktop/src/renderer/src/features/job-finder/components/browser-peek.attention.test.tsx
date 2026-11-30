@@ -562,7 +562,7 @@ it("names each import row by its browser and profile, and offers Google sign-in 
     googleSignInNotice:
       "Google cookies stay in Google Chrome to protect any Google sign-in you’ve already made in Nestor. If Google asks you to sign in again, do it in Nestor’s browser.",
     counts: {
-      found: 405,
+      found: 407,
       expired: 380,
       partitioned: 12,
       invalid: 1,
@@ -570,6 +570,7 @@ it("names each import row by its browser and profile, and offers Google sign-in 
       unsupportedEncryption: 0,
       couldNotDecrypt: 4,
       googleCookies: 5,
+      existingSessions: 2,
       refused: 0,
     },
   });
@@ -624,7 +625,7 @@ it("names each import row by its browser and profile, and offers Google sign-in 
     );
     // Each reason a cookie stayed behind is its own line, none lumped.
     const status = screen.getByRole("status");
-    expect(status.textContent).toContain("Not copied: 402 of 405");
+    expect(status.textContent).toContain("Not copied: 404 of 407");
     const lines = within(status)
       .getAllByRole("listitem")
       .map((item) => item.textContent);
@@ -634,6 +635,7 @@ it("names each import row by its browser and profile, and offers Google sign-in 
       "1has a site address Nestor’s browser can’t use",
       "4couldn’t be unlocked",
       "5are Google cookies kept in the other browser",
+      "2were kept out so your existing Nestor sign-ins stay intact",
     ]);
     expect(
       screen.getByRole("heading", { name: "Import browser cookies" }),

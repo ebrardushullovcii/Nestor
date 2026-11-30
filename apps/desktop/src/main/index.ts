@@ -385,6 +385,9 @@ app.on("before-quit", (event) => {
   // Actual service shutdown begins: the deferred-init latch is permanent
   // from here on, so no cancel or late release can resurrect it mid-teardown.
   deferredBackgroundInit.commitQuitTeardown();
+  // Stop dispatching new application/resume attempts synchronously before any
+  // async teardown or window/browser target disposal can race with the queue.
+  stopRegisteredServices();
   jobFinderShutdownInFlight = true;
   event.preventDefault();
   void runShutdownWithTimeout(

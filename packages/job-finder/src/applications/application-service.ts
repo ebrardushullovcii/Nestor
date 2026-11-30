@@ -154,6 +154,12 @@ export interface ApplicationServiceDeps {
   }>;
   isPaused(): Promise<boolean>;
   isHoldingCurrent(): Promise<boolean>;
+  /**
+   * Waits for the browser host / CDP target to be ready before claiming the
+   * first queued or resumed application after startup. Only called when
+   * claimable work exists, so idle startup never opens the browser.
+   */
+  waitForBrowserReady?(): Promise<void>;
   authorizeSending(input: {
     application: ApplicationRow;
     artifact: ApplicationResumeArtifact;
@@ -389,6 +395,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       rejectedRequests.delete(row.id);
   };
   let stopped = true;
+  let browserReady = !deps.waitForBrowserReady;
   let unsubscribe: (() => void) | null = null;
   let unsubscribePersonSend: (() => void) | null = null;
   let stopWatchingAccess: (() => void) | null = null;
@@ -2318,16 +2325,25 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       while (!stopped && active.size < capacity() && !(await deps.isPaused())) {
         // While the AI account refuses calls, queued applications wait in
         // the queue instead of each failing; the periodic check claims one.
-        if (access().status() === "blocked") {
-          if (checksAllowed === 0) break;
-          checksAllowed--;
+        if (access().status() === "blocked" && checksAllowed === 0) break;
+        if (!browserReady && deps.waitForBrowserReady) {
+          if (!applications.hasClaimableWork(rejectedRequests, factsRecheck()))
+            break;
+          await deps.waitForBrowserReady();
+          if (stopped || active.size >= capacity() || (await deps.isPaused()))
+            break;
+          if (access().status() === "blocked" && checksAllowed === 0) break;
+          browserReady = true;
         }
+        if (access().status() === "blocked") checksAllowed--;
         const row = applications.claimNext(rejectedRequests, factsRecheck());
         if (!row) break;
         void runClaimed(row, new AbortController());
       }
     })()
-      .catch(onError)
+      .catch((error) => {
+        if (!stopped) onError(error);
+      })
       .finally(() => {
         pumping = null;
         if (pumpAgain) {
@@ -2417,6 +2433,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       }
       await followRecordedSends(applications, deps.authorityRepository);
       rejectedRequests.clear();
+      browserReady = !deps.waitForBrowserReady;
       stopped = false;
       unsubscribePersonSend =
         browser.onApplicationSendPressed?.((press) => {
@@ -2468,6 +2485,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     },
     stop() {
       stopped = true;
+      browserReady = !deps.waitForBrowserReady;
       unsubscribe?.();
       unsubscribe = null;
       stopWatchingAccess?.();

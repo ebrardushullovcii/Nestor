@@ -533,6 +533,7 @@ describe("Windows cookie import accounting", () => {
       unsupportedEncryption: 1,
       couldNotDecrypt: 1,
       googleCookies: 0,
+      existingSessions: 0,
       refused: 1,
     });
     // Running searches and applications are left alone during an import.
@@ -602,6 +603,205 @@ describe("Windows cookie import accounting", () => {
       googleSignInNotice: result.googleSignInNotice,
       counts: { found: 1, googleCookies: 1, refused: 0 },
     });
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  test("preserves existing live Nestor sessions on re-import while importing new sites and reporting counts accurately", async () => {
+    const { env, file } = await windowsCookieProfile();
+    const future =
+      (Math.floor(Date.now() / 1000) + 86_400 + 11_644_473_600) * 1_000_000;
+    const db = new DatabaseSync(file);
+    db.exec("DELETE FROM cookies");
+    const insert = db.prepare(
+      "INSERT INTO cookies (host_key, name, value, encrypted_value, path, expires_utc, is_secure, is_httponly, samesite, has_expires, top_frame_site_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    // Active site in Nestor (LinkedIn): both www and apex domain cookies must be preserved.
+    insert.run(
+      ".www.linkedin.com",
+      "li_at",
+      "chrome-li-at",
+      Buffer.alloc(0),
+      "/",
+      future,
+      1,
+      1,
+      0,
+      1,
+      "",
+    );
+    insert.run(
+      ".linkedin.com",
+      "bcookie",
+      "chrome-bcookie",
+      Buffer.alloc(0),
+      "/",
+      future,
+      1,
+      0,
+      0,
+      1,
+      "",
+    );
+    // Sibling tenant on a shared ATS domain: acme is active in Nestor, other is new -> other MUST import.
+    insert.run(
+      "other.myworkdayjobs.com",
+      "PLAY_SESSION",
+      "chrome-wd",
+      Buffer.alloc(0),
+      "/",
+      future,
+      1,
+      1,
+      0,
+      1,
+      "",
+    );
+    // Site with only an expired cookie in Nestor -> MUST import fresh cookie from Chrome.
+    insert.run(
+      ".expired.test",
+      "session",
+      "chrome-fresh",
+      Buffer.alloc(0),
+      "/",
+      future,
+      1,
+      1,
+      0,
+      1,
+      "",
+    );
+    // Brand-new site Nestor has never signed into -> all its cookies MUST import together.
+    insert.run(
+      ".greenhouse.io",
+      "gh_sess",
+      "chrome-gh-1",
+      Buffer.alloc(0),
+      "/",
+      future,
+      1,
+      1,
+      0,
+      1,
+      "",
+    );
+    insert.run(
+      "boards.greenhouse.io",
+      "gh_csrf",
+      "chrome-gh-2",
+      Buffer.alloc(0),
+      "/",
+      future,
+      1,
+      0,
+      0,
+      1,
+      "",
+    );
+    db.close();
+
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const existingCookies = [
+      {
+        name: "li_at",
+        value: "nestor-live-li-at",
+        domain: ".www.linkedin.com",
+        hostOnly: false,
+        path: "/",
+        secure: true,
+        httpOnly: true,
+        session: false,
+        expirationDate: nowSeconds + 86_400,
+      },
+      {
+        name: "PLAY_SESSION",
+        value: "nestor-acme-wd",
+        domain: "acme.myworkdayjobs.com",
+        hostOnly: true,
+        path: "/",
+        secure: true,
+        httpOnly: true,
+        session: true,
+      },
+      {
+        name: "session",
+        value: "nestor-expired",
+        domain: ".expired.test",
+        hostOnly: false,
+        path: "/",
+        secure: true,
+        httpOnly: true,
+        session: false,
+        expirationDate: nowSeconds - 60,
+      },
+    ];
+    const set = vi.fn().mockResolvedValue(undefined);
+    const get = vi.fn().mockResolvedValue(existingCookies);
+    const host = {
+      getSession: () => ({ cookies: { get, set, flushStore: vi.fn() } }),
+    } as unknown as EmbeddedBrowser;
+    const source = (await listBrowserImportSources(env)).sources[0]!;
+    const result = await importSignInsFromBrowser(
+      host,
+      { sourceId: source.id },
+      env,
+    );
+
+    expect(result).toMatchObject({
+      status: "imported",
+      cookieCount: 4,
+      siteCount: 4,
+      counts: {
+        found: 6,
+        expired: 0,
+        partitioned: 0,
+        invalid: 0,
+        lockedToBrowser: 0,
+        unsupportedEncryption: 0,
+        couldNotDecrypt: 0,
+        googleCookies: 0,
+        existingSessions: 2,
+        refused: 0,
+      },
+    });
+    expect(result.message).toContain(
+      "Copied 4 cookies for 4 sites from Microsoft Edge, and kept your existing Nestor sign-in for 1 site.",
+    );
+    const importedNames = set.mock.calls.map(
+      (call) => (call[0] as { name: string }).name,
+    );
+    expect(importedNames).toEqual([
+      "PLAY_SESSION",
+      "session",
+      "gh_sess",
+      "gh_csrf",
+    ]);
+
+    // When every eligible cookie belongs to an already-active Nestor session,
+    // the import succeeds cleanly instead of reporting a refusal failure.
+    const onlyActive = new DatabaseSync(file);
+    onlyActive.exec(
+      "DELETE FROM cookies WHERE host_key NOT LIKE '%linkedin.com'",
+    );
+    onlyActive.close();
+    set.mockClear();
+    const preservedOnly = await importSignInsFromBrowser(
+      host,
+      { sourceId: source.id },
+      env,
+    );
+    expect(preservedOnly).toMatchObject({
+      status: "imported",
+      cookieCount: 0,
+      siteCount: 0,
+      counts: {
+        found: 2,
+        existingSessions: 2,
+        refused: 0,
+      },
+    });
+    expect(preservedOnly.message).toBe(
+      "Kept your existing Nestor sign-in for 1 site instead of overwriting it from Microsoft Edge.",
+    );
     expect(set).not.toHaveBeenCalled();
   });
 

@@ -106,6 +106,11 @@ export function importLeftOutLines(
       "are Google cookies kept in the other browser",
     ],
     [
+      counts.existingSessions ?? 0,
+      "was kept out so your existing Nestor sign-in stays intact",
+      "were kept out so your existing Nestor sign-ins stay intact",
+    ],
+    [
       counts.refused,
       "was refused by Nestor’s browser",
       "were refused by Nestor’s browser",

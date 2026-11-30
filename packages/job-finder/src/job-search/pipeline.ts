@@ -16,12 +16,44 @@ import { getRejectedModelRequest } from "@nestor/ai-providers";
 /** Quick gathers smaller screening waves; acceptance never waits on screening. */
 const QUICK_REVIEW_INTERVAL = 100;
 
-/** Compare index addresses while keeping query filters and cursors distinct. */
-function indexUrlKey(url: string): string {
+const REDIRECT_ORIGIN_PARAM_KEYS = new Set([
+  "from",
+  "ref",
+  "source",
+  "redirect",
+  "redirect_from",
+  "redirected_from",
+  "reason",
+  "notice",
+  "error",
+  "status",
+  "alert",
+  "flash",
+]);
+
+const EXPIRED_REDIRECT_MARKER_VALUE =
+  /^(?:(?:job|listing|posting|vacancy|role|position)[-_]?)?(?:missing|expired|closed|removed|deleted|unavailable|not[-_]?found|archived|inactive|gone)(?:[-_](?:job|listing|posting|vacancy|role|position|redirect))?$/iu;
+
+/**
+ * Compare index addresses while keeping real pagination, cursor and filter
+ * query parameters distinct and stripping fragments plus transient
+ * expired-posting redirect markers (e.g. `?from=missing-job`).
+ */
+export function indexUrlKey(url: string): string {
   const parsed = URL.parse(url);
   if (!parsed) return url;
   parsed.hash = "";
   parsed.pathname = parsed.pathname.replace(/\/+$/u, "");
+  for (const [key, value] of [...parsed.searchParams.entries()]) {
+    const lowerKey = key.toLowerCase();
+    if (
+      lowerKey.startsWith("utm_") ||
+      (REDIRECT_ORIGIN_PARAM_KEYS.has(lowerKey) &&
+        EXPIRED_REDIRECT_MARKER_VALUE.test(value.trim()))
+    ) {
+      parsed.searchParams.delete(key);
+    }
+  }
   return parsed.href;
 }
 

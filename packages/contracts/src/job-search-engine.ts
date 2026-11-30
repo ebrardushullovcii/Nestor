@@ -49,7 +49,10 @@ export type ReadDiscoveryPostingPage = (
 
 /** A reader can retry an authenticated page in the person's browser context. */
 export class DiscoveryPageReadError extends Error {
-  constructor(readonly status: number) {
+  constructor(
+    readonly status: number,
+    readonly finalUrl?: string,
+  ) {
     super(`Listing read returned HTTP ${status}.`);
     this.name = "DiscoveryPageReadError";
   }

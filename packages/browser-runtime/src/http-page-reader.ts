@@ -33,12 +33,37 @@ function waitUntil(until: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+const MAX_RATE_LIMIT_RETRIES = 4;
+const MAX_BACKOFF_WAIT_MS = 16_000;
+const MAX_RETRY_AFTER_WAIT_MS = 180_000;
+
+function respondingHostOf(
+  responseUrl: string | undefined,
+  fallbackHost: string,
+): string {
+  if (responseUrl) {
+    try {
+      return new URL(responseUrl).hostname;
+    } catch {
+      // Fall back to the requested host when the response URL is unavailable.
+    }
+  }
+  return fallbackHost;
+}
+
+function bareHost(hostname: string): string {
+  return hostname.toLowerCase().replace(/^www\./u, "");
+}
+
 /**
  * Read-only HTTP mechanics. A site's request to slow down is honoured per
- * host across concurrent HTTP and browser reads: its Retry-After when given,
- * otherwise a wait that doubles each time the site refuses again after
- * waiting, and resets once it answers. The refused read waits and is
- * requested again; it is never handed to a browser at once.
+ * responding host across concurrent HTTP and browser reads: its Retry-After
+ * when given (within a reasonable single-listing wait), otherwise a bounded
+ * wait that doubles each time the host refuses again after waiting, and resets
+ * once it answers. Redirecting off-site paces only the responding host so an
+ * external employer's 429 never throttles an aggregator board. After bounded
+ * retries, the single URL settles honestly with DiscoveryPageReadError instead
+ * of looping forever.
  */
 export function createHttpPageReader(
   options: {
@@ -50,25 +75,39 @@ export function createHttpPageReader(
   const request = options.fetch ?? globalThis.fetch;
   const queue = createHostQueue({ limit: 16, perHost: 2 });
   const pacing = new Map<string, { until: number; wait: number }>();
-  const refused = (host: string, status: number, retryAfter: string | null) => {
+  const refused = (
+    host: string,
+    status: number,
+    retryAfter: string | null,
+  ): { until: number; waitMs: number } => {
     const now = Date.now();
     const state = pacing.get(host) ?? { until: 0, wait: 0 };
     const requested = retryAfterAt(retryAfter);
-    if (Number.isFinite(requested))
-      state.until = Math.max(state.until, requested);
-    else if (state.until <= now) {
+    if (Number.isFinite(requested)) {
+      const bounded = Math.min(requested, now + MAX_RETRY_AFTER_WAIT_MS);
+      state.until = Math.max(state.until, bounded);
+    } else if (state.until <= now) {
       // Concurrent refusals during one wait are the same request to slow down.
-      state.wait = state.wait ? state.wait * 2 : 1000;
+      state.wait = state.wait
+        ? Math.min(state.wait * 2, MAX_BACKOFF_WAIT_MS)
+        : 1000;
       state.until = now + state.wait;
     }
     pacing.set(host, state);
     queue.pause(host, state.until);
+    const waitMs = Math.max(0, state.until - now);
     traceEvent("search_host_paced", {
       host,
       status,
       retryAfter,
-      waitMs: Math.max(0, state.until - now),
+      waitMs,
     });
+    return {
+      until: state.until,
+      waitMs: Number.isFinite(requested)
+        ? Math.max(0, requested - now)
+        : waitMs,
+    };
   };
   const answered = (host: string) => {
     const state = pacing.get(host);
@@ -88,11 +127,22 @@ export function createHttpPageReader(
       if (!options.readRendered)
         throw new Error("This listing needs a browser read.");
       const signal = readOptions.signal ?? new AbortController().signal;
+      let rateLimitRetries = 0;
+      let waitHost = address.hostname;
       for (;;) {
-        await waitUntil(pacing.get(address.hostname)?.until ?? 0, signal);
+        await waitUntil(
+          Math.max(
+            pacing.get(address.hostname)?.until ?? 0,
+            pacing.get(waitHost)?.until ?? 0,
+          ),
+          signal,
+        );
         try {
           const page = await options.readRendered(url, readOptions);
           answered(address.hostname);
+          const responder = respondingHostOf(page.finalUrl, address.hostname);
+          if (bareHost(responder) !== bareHost(address.hostname))
+            answered(responder);
           return page;
         } catch (error) {
           signal.throwIfAborted();
@@ -100,107 +150,156 @@ export function createHttpPageReader(
             !(error instanceof DiscoveryPageReadError && error.status === 429)
           )
             throw error;
-          refused(address.hostname, 429, null);
+          const responder = respondingHostOf(error.finalUrl, address.hostname);
+          const redirectedToOtherHost =
+            bareHost(responder) !== bareHost(address.hostname);
+          const pacingHost = redirectedToOtherHost
+            ? responder
+            : address.hostname;
+          if (redirectedToOtherHost) answered(address.hostname);
+          const paced = refused(pacingHost, 429, null);
+          if (
+            rateLimitRetries >= MAX_RATE_LIMIT_RETRIES ||
+            paced.waitMs > MAX_RETRY_AFTER_WAIT_MS
+          )
+            throw error;
+          rateLimitRetries++;
+          waitHost = pacingHost;
         }
       }
     }
     const queueSignal = readOptions.signal ?? new AbortController().signal;
+    let rateLimitRetries = 0;
+    let pendingWaitUntil = 0;
     for (;;) {
-      const page = await queue.run(address.hostname, queueSignal, async () => {
-        const idle = createConnectionIdleTimeout(
-          options.idleTimeoutMs ?? 15_000,
-        );
-        const signal = AbortSignal.any([idle.signal, queueSignal]);
-        try {
-          traceEvent("search_page_started", {
-            url,
-            rendered: false,
-          });
-          const response = await request(url, {
-            method: readOptions.jsonQuery ? "POST" : "GET",
-            signal,
-            ...(readOptions.jsonQuery
-              ? {
-                  body: JSON.stringify(readOptions.jsonQuery),
-                  redirect: "manual" as const,
-                }
-              : {}),
-            headers: {
-              Accept:
-                "text/html, application/json, application/xml;q=0.9, */*;q=0.5",
+      if (pendingWaitUntil > 0) {
+        await waitUntil(pendingWaitUntil, queueSignal);
+        pendingWaitUntil = 0;
+      }
+      const outcome = await queue.run(
+        address.hostname,
+        queueSignal,
+        async () => {
+          const idle = createConnectionIdleTimeout(
+            options.idleTimeoutMs ?? 15_000,
+          );
+          const signal = AbortSignal.any([idle.signal, queueSignal]);
+          try {
+            traceEvent("search_page_started", {
+              url,
+              rendered: false,
+            });
+            const response = await request(url, {
+              method: readOptions.jsonQuery ? "POST" : "GET",
+              signal,
               ...(readOptions.jsonQuery
-                ? { "Content-Type": "application/json" }
+                ? {
+                    body: JSON.stringify(readOptions.jsonQuery),
+                    redirect: "manual" as const,
+                  }
                 : {}),
-            },
-          });
-          idle.progress();
-          traceEvent("search_page_fetched", {
-            url,
-            finalUrl: response.url || url,
-            status: response.status,
-          });
-          const retry = response.headers.get("retry-after");
-          if (
-            response.status === 429 ||
-            ((response.status === 408 || response.status >= 500) &&
-              Number.isFinite(retryAfterAt(retry)))
-          ) {
-            refused(address.hostname, response.status, retry);
-            await response.body?.cancel();
-            // The site asked us to wait. Release this active slot; the queued
-            // read resumes after the host cooldown.
-            return null;
-          }
-          answered(address.hostname);
-          if (readOptions.landingOnly) {
-            await response.body?.cancel();
+              headers: {
+                Accept:
+                  "text/html, application/json, application/xml;q=0.9, */*;q=0.5",
+                ...(readOptions.jsonQuery
+                  ? { "Content-Type": "application/json" }
+                  : {}),
+              },
+            });
+            idle.progress();
             const finalUrl = response.url || url;
-            // A refusal from the requested site leaves the lookup unresolved.
-            // A redirect to another site can establish the destination even
-            // if that site refuses to serve the page.
+            const responderHost = respondingHostOf(
+              response.url,
+              address.hostname,
+            );
+            const redirectedToOtherHost =
+              bareHost(responderHost) !== bareHost(address.hostname);
+            const pacingHost = redirectedToOtherHost
+              ? responderHost
+              : address.hostname;
+            traceEvent("search_page_fetched", {
+              url,
+              finalUrl,
+              status: response.status,
+            });
+            const retry = response.headers.get("retry-after");
             if (
-              !response.ok &&
-              (response.status === 404 ||
-                response.status === 410 ||
-                new URL(finalUrl).hostname.replace(/^www\./u, "") ===
-                  address.hostname.replace(/^www\./u, ""))
-            )
-              throw new DiscoveryPageReadError(response.status);
-            return { html: "", finalUrl };
-          }
-          if (!response.ok) {
-            await response.body?.cancel();
-            throw new DiscoveryPageReadError(response.status);
-          }
-          const reader = response.body?.getReader();
-          const decoder = new TextDecoder();
-          let html = "";
-          if (reader) {
-            const cancel = () => {
-              void reader.cancel().catch(() => undefined);
-            };
-            signal.addEventListener("abort", cancel, { once: true });
-            if (signal.aborted) cancel();
-            try {
-              for (;;) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                idle.progress();
-                html += decoder.decode(value, { stream: true });
+              response.status === 429 ||
+              ((response.status === 408 || response.status >= 500) &&
+                Number.isFinite(retryAfterAt(retry)))
+            ) {
+              if (redirectedToOtherHost) answered(address.hostname);
+              const paced = refused(pacingHost, response.status, retry);
+              await response.body?.cancel();
+              if (readOptions.landingOnly && redirectedToOtherHost) {
+                // The aggregator already answered with the off-site destination;
+                // a 429 from that destination still establishes where the link led.
+                return { page: { html: "", finalUrl } };
               }
-              html += decoder.decode();
-            } finally {
-              signal.removeEventListener("abort", cancel);
-              reader.releaseLock();
+              if (
+                rateLimitRetries >= MAX_RATE_LIMIT_RETRIES ||
+                paced.waitMs > MAX_RETRY_AFTER_WAIT_MS
+              ) {
+                throw new DiscoveryPageReadError(response.status, finalUrl);
+              }
+              // The responding site asked us to wait. Release this active slot;
+              // the queued read resumes after that host's cooldown.
+              return {
+                retryUntil: redirectedToOtherHost ? paced.until : 0,
+              };
             }
+            answered(address.hostname);
+            if (redirectedToOtherHost) answered(responderHost);
+            if (readOptions.landingOnly) {
+              await response.body?.cancel();
+              // A refusal from the requested site leaves the lookup unresolved.
+              // A redirect to another site can establish the destination even
+              // if that site refuses to serve the page.
+              if (
+                !response.ok &&
+                (response.status === 404 ||
+                  response.status === 410 ||
+                  !redirectedToOtherHost)
+              )
+                throw new DiscoveryPageReadError(response.status, finalUrl);
+              return { page: { html: "", finalUrl } };
+            }
+            if (!response.ok) {
+              await response.body?.cancel();
+              throw new DiscoveryPageReadError(response.status, finalUrl);
+            }
+            const reader = response.body?.getReader();
+            const decoder = new TextDecoder();
+            let html = "";
+            if (reader) {
+              const cancel = () => {
+                void reader.cancel().catch(() => undefined);
+              };
+              signal.addEventListener("abort", cancel, { once: true });
+              if (signal.aborted) cancel();
+              try {
+                for (;;) {
+                  const { done, value } = await reader.read();
+                  if (done) break;
+                  idle.progress();
+                  html += decoder.decode(value, { stream: true });
+                }
+                html += decoder.decode();
+              } finally {
+                signal.removeEventListener("abort", cancel);
+                reader.releaseLock();
+              }
+            }
+            signal.throwIfAborted();
+            return { page: { html, finalUrl } };
+          } finally {
+            idle.cleanup();
           }
-          signal.throwIfAborted();
-          return { html, finalUrl: response.url || url };
-        } finally {
-          idle.cleanup();
-        }
-      });
-      if (page) return page;
+        },
+      );
+      if (outcome.page) return outcome.page;
+      rateLimitRetries++;
+      pendingWaitUntil = outcome.retryUntil ?? 0;
     }
   };
 }

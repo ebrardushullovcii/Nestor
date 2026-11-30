@@ -42,8 +42,12 @@ import type {
 } from "@nestor/browser-runtime";
 import type { Page } from "playwright";
 import { startResumeService, stopResumeService } from "../resumes";
-import { startApplicationService } from "../applications";
+import {
+  startApplicationService,
+  stopApplicationService,
+} from "../applications";
 import { getEmbeddedBrowser } from "../browser/embedded-browser";
+import { loadEmbeddedBrowser } from "../browser/load-embedded-browser";
 import { withEmbeddedBrowserActivity } from "../browser/embedded-browser-runtime";
 import { setJobSearchServiceFactory, suspendJobSearch } from "../job-commands";
 import { getJobStore } from "../job-store";
@@ -496,6 +500,8 @@ async function createJobFinderRuntime(
   });
   void documentManager.pruneGeneratedResumeFiles?.();
 
+  if (closing) throw new Error("Job Finder is closing.");
+
   installDiscoveryFeedWorkers();
   // A posting a job lacks is read by the model in this browser, with its
   // sign-ins, the way search reads the listings it keeps.
@@ -504,6 +510,10 @@ async function createJobFinderRuntime(
     documentManager,
     browserRuntime,
     repository,
+  });
+  let markRuntimeReady!: () => void;
+  const runtimeReady = new Promise<void>((resolve) => {
+    markRuntimeReady = resolve;
   });
   const applicationService = await startApplicationService({
     repository,
@@ -515,58 +525,83 @@ async function createJobFinderRuntime(
       const control = await repository.getActivityControl();
       return control.paused && control.pauseBehavior !== "finish_current";
     },
+    ...(usesEmbeddedBrowser
+      ? {
+          waitForBrowserReady: async () => {
+            await runtimeReady;
+            if (closing) throw new Error("Job Finder is closing.");
+            const embedded = await loadEmbeddedBrowser();
+            if (closing) throw new Error("Job Finder is closing.");
+            await embedded.waitUntilReady();
+          },
+        }
+      : {}),
   });
-  const profileService = createProfileService({
-    repository,
-    aiClient,
-    visionProvider,
-    browserRuntime,
-    documentManager,
-    jobSites,
-    sourceAccess: createSourceAccessStore(store),
-    readSavedAnswers: () => readSavedApplicationAnswers(store),
-    hasRunJobSearch: () => {
-      const latest = store.searches.latest();
-      return latest !== null && latest.state !== "running";
-    },
-    approvedResumeJobIds: () => resumes.approvedJobIds().map(String),
-    onExplicitUserStart: noteExplicitUserStart,
-    onActivityControlChanged: (control) => {
-      applicationService.wake();
-      // Home pauses new work at the queue boundary. Keep the browser
-      // available to the job already being filled; browser takeover
-      // still uses the immediate abort path.
-      if (usesEmbeddedBrowser)
-        getEmbeddedBrowser().syncActivityPaused(
-          control.paused && control.pauseBehavior !== "finish_current",
-        );
-    },
-  });
-  // An import the app closed on is marked interrupted, so it can be tried
-  // again, before any screen reads it.
-  await profileService.refreshProfileSetup().catch((error: unknown) => {
-    console.warn("[Desktop] Could not bring profile setup up to date.", error);
-  });
-  if (usesEmbeddedBrowser) {
-    const browser = getEmbeddedBrowser();
-    const savedControl = await repository.getActivityControl();
-    browser.syncActivityPaused(
-      savedControl.paused && savedControl.pauseBehavior !== "finish_current",
-    );
-    browser.setActivityHooks({
-      pause: async (reason) => {
-        await profileService.setActivityControl({ paused: true, reason });
+  let profileService: ProfileService;
+  try {
+    profileService = createProfileService({
+      repository,
+      aiClient,
+      visionProvider,
+      browserRuntime,
+      documentManager,
+      jobSites,
+      sourceAccess: createSourceAccessStore(store),
+      readSavedAnswers: () => readSavedApplicationAnswers(store),
+      hasRunJobSearch: () => {
+        const latest = store.searches.latest();
+        return latest !== null && latest.state !== "running";
       },
-      resume: async () => {
-        await profileService.setActivityControl({ paused: false });
-      },
-      // Handing back a tab the person stepped into carries on the
-      // applications that stepping in stopped, with no Try again to find.
-      handback: (owners) => {
-        applicationService.continueBindings(owners);
-        return Promise.resolve();
+      approvedResumeJobIds: () => resumes.approvedJobIds().map(String),
+      onExplicitUserStart: noteExplicitUserStart,
+      onActivityControlChanged: (control) => {
+        applicationService.wake();
+        // Home pauses new work at the queue boundary. Keep the browser
+        // available to the job already being filled; browser takeover
+        // still uses the immediate abort path.
+        if (usesEmbeddedBrowser)
+          getEmbeddedBrowser().syncActivityPaused(
+            control.paused && control.pauseBehavior !== "finish_current",
+          );
       },
     });
+    // An import the app closed on is marked interrupted, so it can be tried
+    // again, before any screen reads it.
+    await profileService.refreshProfileSetup().catch((error: unknown) => {
+      console.warn(
+        "[Desktop] Could not bring profile setup up to date.",
+        error,
+      );
+    });
+    if (closing) throw new Error("Job Finder is closing.");
+    if (usesEmbeddedBrowser) {
+      const browser = getEmbeddedBrowser();
+      const savedControl = await repository.getActivityControl();
+      if (closing) throw new Error("Job Finder is closing.");
+      browser.syncActivityPaused(
+        savedControl.paused && savedControl.pauseBehavior !== "finish_current",
+      );
+      browser.setActivityHooks({
+        pause: async (reason) => {
+          await profileService.setActivityControl({ paused: true, reason });
+        },
+        resume: async () => {
+          await profileService.setActivityControl({ paused: false });
+        },
+        // Handing back a tab the person stepped into carries on the
+        // applications that stepping in stopped, with no Try again to find.
+        handback: (owners) => {
+          applicationService.continueBindings(owners);
+          return Promise.resolve();
+        },
+      });
+    }
+    markRuntimeReady();
+  } catch (error) {
+    applicationService.stop();
+    stopResumeService();
+    markRuntimeReady();
+    throw error;
   }
   return {
     repository,
@@ -618,6 +653,9 @@ export async function getProfileService(): Promise<ProfileService> {
 
 export function beginJobFinderShutdown(): void {
   closing = true;
+  // Stop claiming new application attempts immediately before any async
+  // teardown or browser target disposal runs.
+  stopApplicationService();
 }
 
 export async function setJobFinderRuntimeTestEnv(
@@ -630,6 +668,7 @@ export async function setJobFinderRuntimeTestEnv(
 
 /** Stops a running site check, the resume writer and Apply. */
 export async function shutdownJobFinderRuntime() {
+  stopApplicationService();
   await suspendJobSearch();
   const starting = runtimePromise;
   runtimePromise = undefined;
@@ -638,8 +677,8 @@ export async function shutdownJobFinderRuntime() {
     console.warn("[Desktop] Job Finder did not start before shutdown.", error);
     return undefined;
   });
-  await runtime?.profileService.stop();
   runtime?.applicationService.stop();
+  await runtime?.profileService.stop();
   stopResumeService();
   await shutdownDiscoveryFeedWorkers();
 }

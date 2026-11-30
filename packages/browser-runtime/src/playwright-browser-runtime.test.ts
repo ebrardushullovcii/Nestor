@@ -2990,6 +2990,155 @@ describe("managed context service worker blocking", () => {
       await rm(userDataDir, { recursive: true, force: true });
     }
   });
+
+  test("retries transient pre-navigation target closed errors and opens the application cleanly", async () => {
+    const userDataDir = await mkdtemp(
+      join(tmpdir(), "nestor-browser-runtime-target-closed-retry-"),
+    );
+
+    try {
+      const approvedResumePath = join(userDataDir, "alex-vanguard.pdf");
+      await writeFile(approvedResumePath, "approved resume", "utf8");
+      const targetUrl =
+        createTestJob().applicationUrl ?? createTestJob().canonicalUrl;
+      let currentUrl = "about:blank";
+      const openedPage = {
+        bringToFront: vi.fn().mockResolvedValue(undefined),
+        close: vi.fn().mockResolvedValue(undefined),
+        goto: vi.fn((url: string) => {
+          currentUrl = url;
+          return Promise.resolve(null);
+        }),
+        isClosed: () => false,
+        url: () => currentUrl,
+        on: vi.fn(),
+        off: vi.fn(),
+      };
+      const { fakeContext } = createRecordingContext({
+        pages: [],
+        serviceWorkers: () => [],
+      });
+      const newPage = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new Error(
+            "browserContext.newPage: target closed while handling command",
+          ),
+        )
+        .mockResolvedValueOnce(openedPage);
+      Object.assign(fakeContext, { newPage });
+      const fakeBrowser = {
+        close: vi.fn().mockResolvedValue(undefined),
+        contexts: () => [fakeContext],
+        isConnected: () => true,
+        once: vi.fn(() => fakeBrowser),
+      };
+      const assertAutomationSafe = vi.fn();
+
+      const { createBrowserAgentRuntime } =
+        await import("./playwright-browser-runtime");
+      const runtime = createBrowserAgentRuntime({
+        userDataDir,
+        preNavigationTargetRetryDelayMs: 1,
+        browserHost: {
+          connect: vi.fn().mockResolvedValue(fakeBrowser),
+          getOpenBrowser: vi.fn().mockResolvedValue(fakeBrowser),
+          close: vi.fn().mockResolvedValue(undefined),
+          assertAutomationSafe,
+          hasAutomationTabCapacity: () => true,
+        },
+      });
+
+      const prepareApplicationForm = vi.fn(createStubFormPreparer());
+      const result = await runtime.executeApplicationFlow("target_site", {
+        job: createTestJob(),
+        resumeArtifact: {
+          ...createTestResumeArtifact(),
+          filePath: approvedResumePath,
+        },
+        profile: createTestProfile(),
+        settings: createTestSettings(),
+        mode: "prepare_only",
+        prepareApplicationForm,
+        submitAuthorized: false,
+      });
+
+      expect(newPage).toHaveBeenCalledTimes(2);
+      expect(assertAutomationSafe).toHaveBeenCalled();
+      expect(openedPage.goto).toHaveBeenCalledWith(
+        targetUrl,
+        expect.objectContaining({ waitUntil: "domcontentloaded" }),
+      );
+      expect(prepareApplicationForm).toHaveBeenCalledOnce();
+      expect(result.blocker?.code).not.toBe("requires_manual_review");
+      expect(result.state).toBe("paused");
+    } finally {
+      await rm(userDataDir, { recursive: true, force: true });
+    }
+  });
+
+  test("persistent pre-navigation target closed reports application_page_unreachable instead of requires_manual_review and stops when host is closing", async () => {
+    const userDataDir = await mkdtemp(
+      join(tmpdir(), "nestor-browser-runtime-target-closed-fail-"),
+    );
+
+    try {
+      const approvedResumePath = join(userDataDir, "alex-vanguard.pdf");
+      await writeFile(approvedResumePath, "approved resume", "utf8");
+      const { fakeContext } = createRecordingContext({
+        pages: [],
+        serviceWorkers: () => [],
+      });
+      const newPage = vi.fn(() =>
+        Promise.reject(
+          new Error(
+            "browserContext.newPage: target closed while handling command",
+          ),
+        ),
+      );
+      Object.assign(fakeContext, { newPage });
+      const fakeBrowser = {
+        close: vi.fn().mockResolvedValue(undefined),
+        contexts: () => [fakeContext],
+        isConnected: () => true,
+        once: vi.fn(() => fakeBrowser),
+      };
+
+      const { createBrowserAgentRuntime } =
+        await import("./playwright-browser-runtime");
+      const runtime = createBrowserAgentRuntime({
+        userDataDir,
+        preNavigationTargetRetryDelayMs: 1,
+        browserHost: {
+          connect: vi.fn().mockResolvedValue(fakeBrowser),
+          getOpenBrowser: vi.fn().mockResolvedValue(fakeBrowser),
+          close: vi.fn().mockResolvedValue(undefined),
+          assertAutomationSafe: vi.fn(),
+          hasAutomationTabCapacity: () => true,
+        },
+      });
+
+      const result = await runtime.executeApplicationFlow("target_site", {
+        job: createTestJob(),
+        resumeArtifact: {
+          ...createTestResumeArtifact(),
+          filePath: approvedResumePath,
+        },
+        profile: createTestProfile(),
+        settings: createTestSettings(),
+        mode: "prepare_only",
+        prepareApplicationForm: createStubFormPreparer(),
+        submitAuthorized: false,
+      });
+
+      expect(newPage).toHaveBeenCalledTimes(3);
+      expect(result.state).toBe("failed");
+      expect(result.blocker?.code).toBe("application_page_unreachable");
+      expect(result.nextActionLabel).toBe("Retry preparation");
+    } finally {
+      await rm(userDataDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("managed context active service worker gate", () => {
