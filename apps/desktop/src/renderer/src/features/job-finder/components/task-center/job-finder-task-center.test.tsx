@@ -106,6 +106,43 @@ const summary = () =>
   screen.getByText("Activity", { selector: "span" }).closest("button")!;
 
 describe("JobFinderTaskCenter", () => {
+  test.each([
+    [1, "1"],
+    [3, "3"],
+    [12, "12"],
+    [1234, "1,234"],
+  ])(
+    "puts a running count of %i after the label, never over the icon",
+    async (running, shown) => {
+      readFeed.mockResolvedValue({ ...feed, running });
+      await renderTaskCenter();
+      const button = summary();
+      await waitFor(() =>
+        expect(button.getAttribute("aria-label")).toBe(
+          `Activity: ${running} running`,
+        ),
+      );
+      const count = button.querySelector('[data-header-tool-count="neutral"]');
+      expect(count?.textContent).toBe(shown);
+      // In the button's own row after the label, as Needs you's count is, so
+      // the icon box holds only the icon at any count.
+      expect(count?.parentElement).toBe(button);
+      expect(count?.previousElementSibling?.textContent).toBe("Activity");
+      expect(button.querySelector("svg")?.parentElement?.children).toHaveLength(
+        1,
+      );
+      expect(count?.getAttribute("aria-hidden")).toBe("true");
+    },
+  );
+
+  test("draws no count when nothing is running", async () => {
+    readFeed.mockResolvedValue({ ...feed, running: 0 });
+    await renderTaskCenter();
+    await waitFor(() => expect(readFeed).toHaveBeenCalled());
+    expect(summary().getAttribute("aria-label")).toBe("Activity");
+    expect(summary().querySelector("[data-header-tool-count]")).toBeNull();
+  });
+
   test("counts everything running from the store, and lists it with what just finished", async () => {
     await renderTaskCenter();
     await waitFor(() =>

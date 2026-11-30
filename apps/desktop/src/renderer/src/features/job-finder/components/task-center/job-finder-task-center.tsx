@@ -13,8 +13,8 @@ import { cn } from "@renderer/lib/cn";
 import {
   HEADER_TOOL_ACTIVE_CLASS,
   HEADER_TOOL_CLASS,
-  HEADER_TOOL_COUNTED_LABEL_CLASS,
   HEADER_TOOL_ICON_CLASS,
+  HEADER_TOOL_LABEL_CLASS,
 } from "../header-tool";
 import { HeaderToolCount } from "../header-tool-count";
 import { isImeComposingEvent } from "../../lib/job-finder-shortcuts";
@@ -128,16 +128,16 @@ export function JobFinderTaskCenter(props: JobFinderTaskCenterProps) {
         title={countLabel ? `Activity: ${countLabel}` : "Activity"}
         type="button"
       >
-        {/* The count sits on the icon's corner, inside the button, so it
-            keeps 10px from the window's top edge. */}
+        {/* The count follows the label in the button's row, as Needs you's
+            does, so it never lies over the icon. */}
         <span className={HEADER_TOOL_ICON_CLASS}>
           <ListChecks aria-hidden="true" className="size-4 shrink-0" />
-          <HeaderToolCount count={running} tone="neutral" />
         </span>
         {/* One name at every width. "Tasks" read as a to-do list for the
             person, which is what Needs you is; this panel is what Job Finder
             itself is doing, so it is named for that. */}
-        <span className={HEADER_TOOL_COUNTED_LABEL_CLASS}>Activity</span>
+        <span className={HEADER_TOOL_LABEL_CLASS}>Activity</span>
+        <HeaderToolCount count={running} tone="neutral" />
       </button>
 
       {/* Anchored under its own trigger at every width. As a `fixed` sheet it
