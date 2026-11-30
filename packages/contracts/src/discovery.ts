@@ -1946,6 +1946,7 @@ export type ApplicationQuestionKind = z.infer<
 export const applicationQuestionControlTypeValues = [
   "text",
   "single_choice",
+  "radio",
   "multi_choice",
   "boolean",
   "date",

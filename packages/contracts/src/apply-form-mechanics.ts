@@ -73,6 +73,8 @@ export interface RawApplyControl {
   choiceGroupKey?: string;
   /** Named enclosing sections, outermost first, without interpreting their meaning. */
   sectionPath?: string[];
+  /** Inside a document banner, navigation, search or footer landmark. */
+  pageChrome?: boolean;
   placeholder: string;
   autocomplete: string;
   required: boolean;

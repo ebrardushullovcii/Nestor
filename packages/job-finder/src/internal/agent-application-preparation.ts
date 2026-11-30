@@ -123,6 +123,12 @@ export interface AgentApplicationPreparationInput {
   earlierAttemptProgress?: Parameters<
     typeof runApplyAgent
   >[0]["earlierAttemptProgress"];
+  uncertainSendObservations?: Parameters<
+    typeof runApplyAgent
+  >[0]["uncertainSendObservations"];
+  readPriorSiteSendOutcomes?: Parameters<
+    typeof runApplyAgent
+  >[0]["readPriorSiteSendOutcomes"];
   saveAttemptProgress?: Parameters<
     typeof runApplyAgent
   >[0]["saveAttemptProgress"];
@@ -656,6 +662,8 @@ export async function runAgentApplicationPreparation(
       : {}),
     pendingQuestions: input.pendingQuestions,
     earlierAttemptProgress: input.earlierAttemptProgress,
+    uncertainSendObservations: input.uncertainSendObservations,
+    readPriorSiteSendOutcomes: input.readPriorSiteSendOutcomes,
     saveAttemptProgress: input.saveAttemptProgress,
     ...(input.replay ? { replay: input.replay } : {}),
     ...(input.initialUnansweredPickerQuestions
@@ -990,6 +998,8 @@ export function createApplyFormPreparer(input: {
   earlierActivity?: AgentApplicationPreparationInput["earlierActivity"];
   pendingQuestions?: AgentApplicationPreparationInput["pendingQuestions"];
   earlierAttemptProgress?: AgentApplicationPreparationInput["earlierAttemptProgress"];
+  uncertainSendObservations?: AgentApplicationPreparationInput["uncertainSendObservations"];
+  readPriorSiteSendOutcomes?: AgentApplicationPreparationInput["readPriorSiteSendOutcomes"];
   saveAttemptProgress?: AgentApplicationPreparationInput["saveAttemptProgress"];
   replay?: AgentApplicationPreparationInput["replay"];
   initialUnansweredPickerQuestions?: AgentApplicationPreparationInput["initialUnansweredPickerQuestions"];
@@ -1093,6 +1103,8 @@ export function createApplyFormPreparer(input: {
             : {}),
           pendingQuestions: input.pendingQuestions,
           earlierAttemptProgress: input.earlierAttemptProgress,
+          uncertainSendObservations: input.uncertainSendObservations,
+          readPriorSiteSendOutcomes: input.readPriorSiteSendOutcomes,
           saveAttemptProgress: input.saveAttemptProgress,
           ...(input.initialUnansweredPickerQuestions
             ? {
@@ -1311,7 +1323,18 @@ function reviewQuestionKey(
 }
 
 export function buildApplyReviewCard(input: {
-  result: ApplyAgentResult;
+  result:
+    | ApplyAgentResult
+    | Pick<
+        ApplyAgentResult,
+        | "reviewFilled"
+        | "filled"
+        | "reviewAttachments"
+        | "attachments"
+        | "pauses"
+        | "finalUrl"
+        | "reviewObservedFieldKeys"
+      >;
   siteLabel: string;
   preparedAt: string;
   intermediateSaved?: boolean;

@@ -6,6 +6,11 @@ import { reviewFieldKey } from "./form-replay";
 import { questionPrompt } from "./policy-executor";
 import type { ApplyFormControl, ApplyFormObservation } from "./types";
 
+/** Navigation widgets remain available to the model and out of applicant answers. */
+export function isApplicantAnswerControl(control: ApplyFormControl): boolean {
+  return !control.pageChrome;
+}
+
 /**
  * The value a control shows, derived exactly as the review card derives it: a
  * multi-select as the JSON list of its checked labels, a single checkbox as
@@ -42,6 +47,7 @@ function receiptControls(observation: ApplyFormObservation) {
     [];
   for (const control of observation.controls) {
     if (
+      !isApplicantAnswerControl(control) ||
       !control.visible ||
       control.disabled ||
       control.credentialRole ||

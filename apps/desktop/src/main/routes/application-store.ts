@@ -92,34 +92,47 @@ export async function executeApplicationStoreCommand(
       const application = store.getApplication(id);
       if (!application) return null;
       const work = store.getWork(id);
-      const resume = store.getResumeArtifact(id);
       const receipt = store.getSubmissionReceipt(id);
-      const earlierSendForm =
-        receipt?.outcome === "outcome_uncertain"
-          ? store
-              .earlierAttemptProgress(id, application.attempt)
-              .find(
-                ({ attempt }) =>
-                  applicationIdentity(id, attempt).resultId ===
-                  receipt.resultId,
-              )
+      const sendProgress =
+        receipt && receipt.outcome !== "not_submitted"
+          ? applicationIdentity(id, application.attempt).resultId ===
+            receipt.resultId
+            ? store.getAttemptProgress(id, application.attempt)
+            : store
+                .earlierAttemptProgress(id, application.attempt)
+                .find(
+                  ({ attempt }) =>
+                    applicationIdentity(id, attempt).resultId ===
+                    receipt.resultId,
+                )
           : undefined;
+      const sendReview = sendProgress?.sends?.find(
+        ({ sendCallId }) => sendCallId === receipt?.idempotencyKey,
+      )?.review;
+      // A later run's available resume can help someone finish a handoff. A
+      // send recap names its recorded attachments from the consumed press.
+      const resume =
+        sendReview && ["submitted", "uncertain"].includes(application.state)
+          ? null
+          : store.getResumeArtifact(id);
       return ApplicationDetailsSchema.parse({
         application,
         summary: work?.execution.summary ?? null,
         detail: work?.execution.detail ?? null,
         resumeFileName: resume?.fileName ?? null,
         resumeFilePath: resume?.filePath ?? null,
-        reviewCard: work?.reviewCard ?? null,
+        reviewCard: sendReview ?? work?.reviewCard ?? null,
         receipt,
-        ...(earlierSendForm && {
-          earlierSendForm: {
-            filledFieldCount: earlierSendForm.filledFields.length,
-            attachedFileNames: earlierSendForm.uploadedFiles.map(
-              ({ fileName }) => fileName,
-            ),
-          },
-        }),
+        ...(receipt?.outcome === "outcome_uncertain" &&
+          sendProgress && {
+            earlierSendForm: {
+              filledFieldCount:
+                sendReview?.answers.length ?? sendProgress.filledFields.length,
+              attachedFileNames: (
+                sendReview?.attachments ?? sendProgress.uploadedFiles
+              ).map(({ fileName }) => fileName),
+            },
+          }),
         accessDetail:
           work?.execution.blocker?.code === "site_login_required"
             ? work.execution.blocker.detail

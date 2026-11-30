@@ -359,24 +359,28 @@ async function readApplyFrame(frame: Frame, frameIndex: number) {
         controlSnapshot(frame, frame.locator(selector), { [kind]: selector }),
     };
     const [
-      controls,
+      { controls, headings, validationErrors, bodyText },
       unplacedActions,
       links,
       unplacedClickables,
-      headings,
-      bodyText,
-      validationErrors,
       actionPlacements,
       clickablePlacements,
       summaryRows,
     ] = await Promise.all([
-      snapshot
-        .locator(APPLY_CONTROL_SELECTOR, "c")
-        .evaluateAll(collectApplyDocumentSnapshot, {
-          ...APPLY_PAGE_SELECTORS,
-          controlRefPrefix: `f${frameIndex}`,
-        })
-        .then(({ controls }) => controls),
+      controlSnapshot(
+        frame,
+        frame.locator(
+          [
+            APPLY_CONTROL_SELECTOR,
+            APPLY_PAGE_SELECTORS.headings,
+            APPLY_PAGE_SELECTORS.validationErrors,
+          ].join(", "),
+        ),
+        { c: APPLY_CONTROL_SELECTOR },
+      ).evaluateAll(collectApplyDocumentSnapshot, {
+        ...APPLY_PAGE_SELECTORS,
+        controlRefPrefix: `f${frameIndex}`,
+      }),
       snapshot.locator(APPLY_ACTION_SELECTOR, "a").evaluateAll(
         (elements, prefix): RawApplyAction[] =>
           elements.map((element, index) => {
@@ -506,31 +510,6 @@ async function readApplyFrame(frame: Frame, frameIndex: number) {
           `${APPLY_ACTION_SELECTOR}, ${APPLY_LISTBOX_TRIGGER_SELECTOR}`,
         ] as const,
       ),
-      frame
-        .locator("h1, h2, h3, [role='heading']")
-        .evaluateAll((elements): RawApplyHeading[] => {
-          return elements.flatMap((element) => {
-            const text = (element as HTMLElement).innerText.trim();
-            if (!text) return [];
-            const explicit = element.getAttribute("aria-level");
-            const fromTag = /^H([1-6])$/u.exec(element.tagName)?.[1];
-            return [
-              {
-                level: Number.parseInt(explicit ?? fromTag ?? "2", 10) || 2,
-                text,
-              },
-            ];
-          });
-        }),
-      readVisibleText(frame.locator("body")).catch(() => ""),
-      frame
-        .locator("[role='alert'], [aria-live='assertive']")
-        .evaluateAll((elements) => {
-          return elements
-            .map((element) => (element as HTMLElement).innerText.trim())
-            .filter((text) => text.length > 0);
-        })
-        .catch(() => [] as string[]),
       // Where each sits is extra: a frame that will not say still reads.
       frame
         .locator(APPLY_ACTION_SELECTOR)
@@ -807,27 +786,42 @@ export function collectApplyDocumentSnapshot(
 ) {
   const matching = (selector: string) =>
     elements.filter((element) => element.matches(selector));
-  const fieldVisibility = (element: Element) => {
-    const rect = element.getBoundingClientRect();
-    let ariaHidden = false,
-      cssHidden = false;
-    for (
-      let node: Element | null = element;
-      node;
-      node =
-        node.parentElement ??
-        (node.getRootNode() instanceof ShadowRoot
-          ? (node.getRootNode() as ShadowRoot).host
-          : null)
-    ) {
-      const style = getComputedStyle(node);
-      ariaHidden ||= node.getAttribute("aria-hidden") === "true";
-      cssHidden ||=
+  const parentOf = (node: Element): Element | null => {
+    const root = node.getRootNode();
+    return (
+      node.parentElement ?? (root instanceof ShadowRoot ? root.host : null)
+    );
+  };
+  const visibilityByElement = new Map<
+    Element,
+    { ariaHidden: boolean; cssHidden: boolean }
+  >();
+  const inheritedVisibility = (
+    element: Element,
+  ): { ariaHidden: boolean; cssHidden: boolean } => {
+    const existing = visibilityByElement.get(element);
+    if (existing) return existing;
+    const parent = parentOf(element);
+    const ancestor = parent && inheritedVisibility(parent);
+    const style = getComputedStyle(element);
+    const visibility = {
+      ariaHidden:
+        ancestor?.ariaHidden === true ||
+        element.getAttribute("aria-hidden") === "true",
+      cssHidden:
+        ancestor?.cssHidden === true ||
+        element.hasAttribute("hidden") ||
         style.display === "none" ||
+        style.contentVisibility === "hidden" ||
         style.visibility === "hidden" ||
         style.visibility === "collapse" ||
-        style.opacity === "0";
-    }
+        style.opacity === "0",
+    };
+    visibilityByElement.set(element, visibility);
+    return visibility;
+  };
+  const fieldVisibility = (element: Element) => {
+    const rect = element.getBoundingClientRect();
     return {
       x: rect.x,
       y: rect.y,
@@ -850,9 +844,25 @@ export function collectApplyDocumentSnapshot(
         rect.top + scrollY >=
           Math.max(innerHeight, document.documentElement.scrollHeight),
       zeroSize: rect.width === 0 || rect.height === 0,
-      ariaHidden,
-      cssHidden,
+      ...inheritedVisibility(element),
     };
+  };
+  const painted = (facts: ReturnType<typeof fieldVisibility>) =>
+    !facts.ariaHidden && !facts.cssHidden && !facts.zeroSize;
+  const isElementVisible = (element: Element): boolean =>
+    painted(fieldVisibility(element));
+  const chromeLandmark = (element: Element) =>
+    element.matches(
+      "footer, nav, search, [role='contentinfo'], [role='navigation'], [role='search'], [role='banner']",
+    ) ||
+    (element.tagName === "HEADER" &&
+      !element.closest(
+        "article, aside, main, nav, section, form, [role='main'], [role='form']",
+      ));
+  const inPageChrome = (element: Element) => {
+    for (let node: Element | null = element; node; node = parentOf(node))
+      if (chromeLandmark(node)) return true;
+    return false;
   };
   const fieldDescriptions = matching(selectors.controls).flatMap((control) => {
     const root = control.getRootNode();
@@ -970,6 +980,8 @@ export function collectApplyDocumentSnapshot(
       rootStyle &&
       (rootStyle.display === "none" ||
         rootStyle.contentVisibility === "hidden" ||
+        (root instanceof Element &&
+          root.matches("[hidden], [aria-hidden='true']")) ||
         Number(rootStyle.opacity || "1") === 0)
     )
       return "";
@@ -992,13 +1004,7 @@ export function collectApplyDocumentSnapshot(
       )
         continue;
       const style = getComputedStyle(node);
-      if (
-        style.display === "none" ||
-        style.contentVisibility === "hidden" ||
-        Number(style.opacity || "1") === 0 ||
-        (style.display !== "contents" && !node.getClientRects().length)
-      )
-        continue;
+      if (style.display !== "contents" && !isElementVisible(node)) continue;
       if (hiddenPickerAnnouncement(node)) continue;
       const block = !["inline", "inline-block", "contents"].includes(
         style.display,
@@ -1197,6 +1203,7 @@ export function collectApplyDocumentSnapshot(
         .map((id) => labelText(document.getElementById(id)))
         .join(" ")
         .trim();
+      if (["checkbox", "radio"].includes(choiceKind(element))) return described;
       let block: Element | null = null;
       const opensList = element.matches(selectors.listboxTriggers);
       for (
@@ -1211,7 +1218,7 @@ export function collectApplyDocumentSnapshot(
         );
         const sharesBlock = opensList
           ? [...controls].some(
-              (field) => field !== element && isVisible(field as HTMLElement),
+              (field) => field !== element && isElementVisible(field),
             )
           : controls.length > 1;
         if (sharesBlock) break;
@@ -1231,18 +1238,6 @@ export function collectApplyDocumentSnapshot(
 
       return hint;
     };
-    const isVisible = (element: HTMLElement): boolean => {
-      if (element.getAttribute("aria-hidden") === "true") {
-        return false;
-      }
-      const style = window.getComputedStyle(element);
-      return (
-        style.display !== "none" &&
-        style.visibility !== "hidden" &&
-        style.opacity !== "0" &&
-        element.getClientRects().length > 0
-      );
-    };
     const referencedText = (element: Element): string => {
       const root = element.getRootNode();
       if (!(root instanceof Document || root instanceof ShadowRoot)) return "";
@@ -1260,18 +1255,27 @@ export function collectApplyDocumentSnapshot(
     };
     const directLabel = (element: Element, triggerText?: string): string => {
       const aria = cleanLabel(element.getAttribute("aria-label") ?? "");
-      if (triggerText === undefined && aria) return aria;
-      const referenced = referencedText(element);
-      if (referenced) return referenced;
+      const kind = choiceKind(element);
+      if (triggerText === undefined && aria && kind !== "radio") return aria;
       const labelled = element as HTMLInputElement;
       const labels =
         "labels" in labelled && labelled.labels
           ? Array.from(labelled.labels)
           : [];
-      const text = labels
-        .map((label) => labelText(label))
-        .filter(Boolean)
-        .join(" ");
+      const nativeLabel = (visibleOnly: boolean) =>
+        labels
+          .filter((label) => !visibleOnly || isElementVisible(label))
+          .map(labelText)
+          .filter(Boolean)
+          .join(" ");
+      const text =
+        (kind === "radio" && nativeLabel(true)) ||
+        referencedText(element) ||
+        (triggerText === undefined &&
+          kind === "radio" &&
+          (element.matches("[role='radio']") ? labelText(element) : "")) ||
+        (triggerText === undefined && aria) ||
+        nativeLabel(false);
       if (text) return text;
       const wrapper = element.closest("label");
       const enclosing = labelText(
@@ -1296,6 +1300,8 @@ export function collectApplyDocumentSnapshot(
         const ownText = labelText(element);
         if (ownText) return ownText;
       }
+      if (kind === "checkbox" || kind === "radio")
+        return cleanLabel(element.getAttribute("title") ?? "");
       for (
         let ancestor = element.parentElement, depth = 0;
         ancestor && depth < 5 && !ancestor.matches("form, [role='form'], body");
@@ -1307,7 +1313,7 @@ export function collectApplyDocumentSnapshot(
           element.contains(field) ||
           (triggerText !== undefined &&
             ancestor.contains(field) &&
-            !isVisible(field));
+            !isElementVisible(field));
         if (
           fieldsIn(ancestor).some((field) => !ownsField(field as HTMLElement))
         )
@@ -1362,9 +1368,7 @@ export function collectApplyDocumentSnapshot(
         // Structural landmarks are page facts, including unnamed ones.
         // Consumers can distinguish footer/navigation/search controls from
         // the fields in the main document without guessing from their labels.
-        const landmark = parent.matches(
-          "footer, nav, [role='contentinfo'], [role='navigation'], [role='search']",
-        )
+        const landmark = chromeLandmark(parent)
           ? parent.getAttribute("role") || parent.tagName.toLowerCase()
           : null;
         if (landmark && !names.includes(landmark)) names.unshift(landmark);
@@ -1376,7 +1380,11 @@ export function collectApplyDocumentSnapshot(
             ? parent.getAttribute("aria-label")?.trim() ||
               referencedText(parent) ||
               labelText(
-                parent.querySelector(":scope > h1, :scope > h2, :scope > h3"),
+                Array.from(
+                  parent.querySelectorAll(
+                    ":scope > h1, :scope > h2, :scope > h3",
+                  ),
+                ).find(isElementVisible) ?? null,
               )
             : "";
         if (name && !names.includes(name)) names.unshift(name);
@@ -1474,7 +1482,8 @@ export function collectApplyDocumentSnapshot(
           node.matches(
             "script, style, template, [aria-hidden='true'], [aria-live], [role='alert'], [role='status']",
           ) ||
-          (getComputedStyle(node).display !== "contents" && !isVisible(node))
+          (getComputedStyle(node).display !== "contents" &&
+            !isElementVisible(node))
         )
           continue;
         const text = node.innerText.replace(/\s+/gu, " ").trim();
@@ -1732,8 +1741,7 @@ export function collectApplyDocumentSnapshot(
           ),
         ).every(
           (field) =>
-            field === element ||
-            (opensList && !isVisible(field as HTMLElement)),
+            field === element || (opensList && !isElementVisible(field)),
         );
         return (
           alone &&
@@ -1800,8 +1808,6 @@ export function collectApplyDocumentSnapshot(
         /pick (?:a )?date|select (?:a )?date|\b(?:dd|mm)\s*[/.-]\s*(?:dd|mm)\s*[/.-]\s*(?:yy)?yy\b/iu.test(
           element.placeholder,
         ));
-    const painted = (facts: ReturnType<typeof fieldVisibility>) =>
-      !facts.ariaHidden && !facts.cssHidden && !facts.zeroSize;
     return elements.map((element, index) => {
       const html = element as HTMLElement;
       const input = element instanceof HTMLInputElement ? element : null;
@@ -1899,6 +1905,7 @@ export function collectApplyDocumentSnapshot(
           : {}),
         ...(phoneCallingCode ? { phoneCallingCode } : {}),
         label,
+        ...(inPageChrome(element) ? { pageChrome: true } : {}),
         hint: hintFor(element, label),
         groupLabel:
           choice?.label &&
@@ -1996,7 +2003,6 @@ export function collectApplyDocumentSnapshot(
       const button = element instanceof HTMLButtonElement ? element : null;
       const actionElement = input ?? button;
       const form = actionElement?.form ?? null;
-      const style = window.getComputedStyle(html);
       return {
         index,
         role: element.getAttribute("role")?.toLowerCase() ?? "",
@@ -2008,11 +2014,7 @@ export function collectApplyDocumentSnapshot(
           element.getAttribute("aria-label")?.trim() ||
           input?.value.trim() ||
           html.innerText.trim(),
-        visible:
-          style.display !== "none" &&
-          style.visibility !== "hidden" &&
-          style.opacity !== "0" &&
-          html.getClientRects().length > 0,
+        visible: isElementVisible(element),
         disabled:
           Boolean(input?.disabled ?? button?.disabled) ||
           element.getAttribute("aria-disabled") === "true",
@@ -2044,7 +2046,6 @@ export function collectApplyDocumentSnapshot(
         elements.map((element, index) => {
           const html = element as HTMLElement;
           const anchor = element instanceof HTMLAnchorElement ? element : null;
-          const style = window.getComputedStyle(html);
           const rect = html.getBoundingClientRect();
           return {
             index,
@@ -2057,11 +2058,7 @@ export function collectApplyDocumentSnapshot(
             // a web address, and left as written for anything else.
             href: anchor?.href || element.getAttribute("href") || "",
             target: anchor?.target.trim() ?? "",
-            visible:
-              style.display !== "none" &&
-              style.visibility !== "hidden" &&
-              style.opacity !== "0" &&
-              html.getClientRects().length > 0,
+            visible: isElementVisible(element),
             topOffset: Math.round(rect.top + window.scrollY),
           };
         }))(matching(selectors.links)),
@@ -2071,12 +2068,8 @@ export function collectApplyDocumentSnapshot(
     () =>
       ((elements: Element[]) =>
         elements
-          .filter(
-            (element) =>
-              element.getClientRects().length > 0 &&
-              window.getComputedStyle(element).visibility !== "hidden",
-          )
-          .map((element) => (element as HTMLElement).innerText.trim())
+          .filter(isElementVisible)
+          .map((element) => renderedText(element).replace(/\s+/gu, " ").trim())
           .filter((text) => text.length > 0))(
         matching(selectors.validationErrors),
       ),
@@ -2086,8 +2079,8 @@ export function collectApplyDocumentSnapshot(
     () =>
       ((elements: Element[]): RawApplyHeading[] =>
         elements.flatMap((element) => {
-          const html = element as HTMLElement;
-          const text = html.innerText.trim();
+          if (!isElementVisible(element)) return [];
+          const text = renderedText(element).replace(/\s+/gu, " ").trim();
           if (!text) return [];
           const explicit = element.getAttribute("aria-level");
           const fromTag = /^H([1-6])$/u.exec(element.tagName)?.[1];
@@ -2121,7 +2114,6 @@ export function collectApplyDocumentSnapshot(
             )
               return [];
           const html = element as HTMLElement;
-          const style = window.getComputedStyle(html);
           const rect = html.getBoundingClientRect();
           const label =
             element.getAttribute("aria-label")?.trim() ||
@@ -2139,26 +2131,14 @@ export function collectApplyDocumentSnapshot(
               disabled:
                 (element instanceof HTMLButtonElement && element.disabled) ||
                 element.getAttribute("aria-disabled") === "true",
-              visible:
-                style.display !== "none" &&
-                style.visibility !== "hidden" &&
-                style.opacity !== "0" &&
-                html.getClientRects().length > 0,
+              visible: isElementVisible(element),
               topOffset: Math.round(rect.top + window.scrollY),
             },
           ];
         }))(matching(selectors.clickables)),
     [],
   );
-  const bodyStyle = document.body ? getComputedStyle(document.body) : null;
-  const bodyText =
-    selectors.controlRefPrefix ||
-    (bodyStyle &&
-      (bodyStyle.display === "none" ||
-        bodyStyle.contentVisibility === "hidden" ||
-        Number(bodyStyle.opacity || "1") === 0))
-      ? ""
-      : renderedText(document.body ?? document);
+  const bodyText = renderedText(document.body ?? document);
   return {
     controls,
     actions,

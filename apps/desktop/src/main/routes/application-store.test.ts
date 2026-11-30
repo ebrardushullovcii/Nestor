@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   getWork: vi.fn(),
   getResumeArtifact: vi.fn(),
   getSubmissionReceipt: vi.fn(),
+  getAttemptProgress: vi.fn(),
   earlierAttemptProgress: vi.fn(),
   needDetails: vi.fn(),
   openExternal: vi.fn(),
@@ -23,6 +24,7 @@ vi.mock("../services/job-finder/application-store", () => ({
     getWork: mocks.getWork,
     getResumeArtifact: mocks.getResumeArtifact,
     getSubmissionReceipt: mocks.getSubmissionReceipt,
+    getAttemptProgress: mocks.getAttemptProgress,
     earlierAttemptProgress: mocks.earlierAttemptProgress,
     needsYou: { details: mocks.needDetails },
   }),
@@ -195,6 +197,78 @@ describe("application commands in main", () => {
       },
     });
     expect(mocks.earlierAttemptProgress).toHaveBeenCalledExactlyOnceWith(3, 3);
+  });
+
+  it("shows the consumed send's review even before the run saved application details", async () => {
+    const at = "2026-11-28T17:58:29.000Z";
+    mocks.getApplication.mockReturnValue({
+      id: 3,
+      jobId: 3,
+      mode: "autonomous_submit",
+      title: "Synthetic role",
+      company: "Synthetic employer",
+      location: "Remote",
+      state: "uncertain",
+      attempt: 1,
+      queuedAt: at,
+      updatedAt: at,
+      submittedAt: null,
+      error: null,
+    });
+    mocks.getWork.mockReturnValue(null);
+    mocks.getResumeArtifact.mockReturnValue({
+      fileName: "recovery-draft.pdf",
+      filePath: "/tmp/replica/recovery-draft.pdf",
+    });
+    mocks.getSubmissionReceipt.mockReturnValue({
+      id: "outcome",
+      preflightId: "preflight",
+      idempotencyKey: "consumed-send",
+      authorityEnvelopeId: "authority",
+      authorityRevision: 1,
+      runId: "application_run_3",
+      jobId: "3",
+      resultId: "application_3_attempt_1",
+      applicationRecordId: "application_3",
+      outcome: "outcome_uncertain",
+      attemptedAt: at,
+      verifiedAt: null,
+      evidence: [],
+      retry: { eligible: false, blockReason: "outcome_uncertain" },
+    });
+    const recordedReview = {
+      siteLabel: "Replica",
+      pageUrl: "https://replica.test/apply",
+      preparedAt: at,
+      answers: [
+        {
+          question: "Country",
+          answer: "Canada",
+          source: "your profile",
+          written: true,
+        },
+      ],
+      attachments: [
+        { label: "Resume", field: "Resume", fileName: "sent-resume.pdf" },
+      ],
+    };
+    mocks.getAttemptProgress.mockReturnValue({
+      filledFields: ["Country", "Calling code", "Site default"],
+      uploadedFiles: [],
+      sends: [{ sendCallId: "consumed-send", review: recordedReview }],
+    });
+    await expect(
+      executeApplicationStoreCommand("get-application-details", { id: 3 }),
+    ).resolves.toMatchObject({
+      reviewCard: recordedReview,
+      resumeFileName: null,
+      resumeFilePath: null,
+      earlierSendForm: {
+        filledFieldCount: 1,
+        attachedFileNames: ["sent-resume.pdf"],
+      },
+    });
+    expect(mocks.getAttemptProgress).toHaveBeenCalledExactlyOnceWith(3, 1);
   });
 
   it.each([true, false])(

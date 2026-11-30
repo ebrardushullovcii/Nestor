@@ -7,6 +7,7 @@ import type {
   AiApplyingBehavior,
   ApplicationAttemptCheckpoint,
   ApplicationAttemptProgress,
+  ApplicationPrePressObservation,
   ApplicationAttemptQuestion,
   ApplicationAttestationKind,
   ApplicationAutomationMode,
@@ -39,6 +40,7 @@ import type {
   RawApplyUpload,
   RawApplyUploadOutcome,
   StoredApplyPickerAttempt,
+  SubmissionOutcomeRecord,
 } from "@nestor/contracts";
 import type { BrowserPermissionPolicy } from "../browser-permission-policy";
 import type { FormReplay } from "./form-replay";
@@ -107,6 +109,7 @@ export interface ApplyFormControl {
   groupLabel: string;
   /** Named ancestors, outermost first; the last choice-group name is its question. */
   sectionPath?: readonly string[];
+  pageChrome?: boolean;
   rowScopeKey?: string;
   /** A repeated question whose section did not distinguish two form steps. */
   repeatedQuestion?: { prompt: string; step: string };
@@ -687,7 +690,24 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
   /** Existing local checkpoints retained when this application is continued. */
   earlierActivity?: readonly ApplicationAttemptCheckpoint[];
   earlierAttemptProgress?:
-    | readonly (ApplicationAttemptProgress & { attempt: number })[]
+    | readonly (Omit<ApplicationAttemptProgress, "sends"> & {
+        attempt: number;
+      })[]
+    | undefined;
+  uncertainSendObservations?:
+    | readonly {
+        sendCallId: string;
+        observation: ApplicationPrePressObservation;
+      }[]
+    | undefined;
+  readPriorSiteSendOutcomes?:
+    | ((origin: string) => Promise<
+        readonly {
+          outcome: SubmissionOutcomeRecord["outcome"];
+          attemptedAt: string;
+          evidence: string[];
+        }[]
+      >)
     | undefined;
   /** Persist the primary form's progress while the attempt is still running. */
   saveAttemptProgress?:
@@ -707,11 +727,16 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
       inferSendCallId?: true;
     },
   ) => Promise<{ recorded: boolean; content: string; sendCallId?: string }>;
-  submitApplication?: (decision: {
-    actionRef: string;
-    actionLabel: string;
-    callId?: string;
-  }) => Promise<{
+  submitApplication?: (
+    decision: { actionRef: string; actionLabel: string; callId?: string },
+    prePress?: {
+      observation: ApplicationPrePressObservation;
+      review: Pick<
+        ApplyAgentResult,
+        "reviewFilled" | "reviewAttachments" | "reviewObservedFieldKeys"
+      >;
+    },
+  ) => Promise<{
     sendCallId?: string;
     outcome: "submitted" | "outcome_uncertain" | "not_submitted" | null;
     content: string;
