@@ -3109,7 +3109,53 @@ test("queued browser collection starts when the only browser lane frees", async 
   ).toBe(true);
 });
 
-test("an index the listing reader finds is collected for its postings, in the browser when HTTP cannot, not read as a vacancy", async () => {
+test.each([
+  ["the starting URL", "https://one.example/", "https://one.example/"],
+  ["a start URL fragment", "https://one.example/", "https://ONE.example/#jobs"],
+  [
+    "an index read this run",
+    "https://one.example/jobs/page/2",
+    "https://ONE.example/jobs/page/2/#jobs",
+  ],
+  [
+    "an index in the page log",
+    "https://one.example/roles/?page=2#top",
+    "https://one.example/roles?page=2#jobs",
+  ],
+] as const)(
+  "a listing read that lands on %s does not collect it again",
+  async (kind, collected, landed) => {
+    const { runner, engine, context, store } = setup();
+    context.sources = context.sources.slice(0, 1);
+    const listing = card("one");
+    engine.collectSource.mockImplementation(({ indexPages, pageLog }) => {
+      if (kind === "an index read this run") indexPages?.add(collected);
+      if (kind === "an index in the page log")
+        pageLog?.record(collected, collected, []);
+      return Promise.resolve({
+        cards: [listing],
+        pagesRead: 1,
+        complete: true,
+        notes: [],
+      });
+    });
+    engine.readListings.mockResolvedValue({
+      jobs: [],
+      failures: [],
+      indexes: [{ requestedUrl: listing.url, indexUrl: landed }],
+    });
+
+    await runner.start({ depth: "thorough", postedWithin: "any" });
+    await finished(runner);
+
+    expect(engine.collectSource).toHaveBeenCalledOnce();
+    expect(createSearchSourcesStore(store).list({}).rows).toEqual([
+      expect.objectContaining({ state: "done", cards: 1, failedReads: 0 }),
+    ]);
+  },
+);
+
+test("an index the listing reader finds is collected once across fragments, in the browser when HTTP cannot", async () => {
   const { runner, engine, store, context } = setup();
   context.sources = [context.sources[0]!];
   const index = "https://one.example/categories/backend";
@@ -3122,8 +3168,9 @@ test("an index the listing reader finds is collected for its postings, in the br
     sourceId: "one",
     sourceLabel: "one",
   });
-  engine.collectSource.mockImplementation(({ target, lane }) => {
-    if (target.startingUrl === index)
+  engine.collectSource.mockImplementation(({ target, lane, navigation }) => {
+    if (target.startingUrl.startsWith(index)) {
+      expect(navigation?.read(target.startingUrl)).toBeNull();
       return Promise.resolve(
         lane === "http"
           ? {
@@ -3140,6 +3187,14 @@ test("an index the listing reader finds is collected for its postings, in the br
               notes: ["Saved from the page's data."],
             },
       );
+    }
+    navigation?.save(target.startingUrl, {
+      currentUrl: `${target.startingUrl}?page=2`,
+      visitedUrls: [target.startingUrl, index],
+      collected: 0,
+      stepCount: 1,
+      savedAt: now,
+    });
     return Promise.resolve({
       cards: [
         { ...posting("index"), url: index, title: "Backend Jobs" },
@@ -3170,16 +3225,19 @@ test("an index the listing reader finds is collected for its postings, in the br
           (card) =>
             card.url === index || (card.url === alias && lane === "browser"),
         )
-        .map((card) => ({ requestedUrl: card.url, indexUrl: index })),
+        .map((card) => ({
+          requestedUrl: card.url,
+          indexUrl: `${index}#${card.url === alias ? "redirect" : "roles"}`,
+        })),
     }),
   );
   await runner.start({ depth: "thorough", postedWithin: "any" });
   await finished(runner);
-  expect(
-    engine.collectSource.mock.calls
-      .filter(([input]) => input.target.startingUrl === index)
-      .map(([input]) => input.lane),
-  ).toEqual(["http", "browser"]);
+  expect(engine.collectSource.mock.calls.map(([input]) => input.lane)).toEqual([
+    "http",
+    "http",
+    "browser",
+  ]);
   expect(
     engine.readListings.mock.calls.flatMap(([input]) =>
       input.cards.map((card) => card.url),

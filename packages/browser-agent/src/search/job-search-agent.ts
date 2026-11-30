@@ -64,6 +64,7 @@ import { normalizeExtractedJobSourceId, sanitizeUrl } from "./job-identity";
 import {
   createJobSearchPrompts,
   describeRemoteHandling,
+  LISTING_INDEX_GUIDANCE,
   searchSelectivity,
 } from "./job-search-prompts";
 import {
@@ -117,8 +118,7 @@ export function buildExtractionSelectionContext(
 ): string {
   if (config.requestedListing)
     return JSON.stringify({
-      purpose:
-        "Read the requested vacancy. Keep its identity through redirects; report a closed vacancy as closed. If the supplied address leads to an index in place of the vacancy, return its address in finish.listingIndexUrl so inventory collection can handle it once. Do not assess fit.",
+      purpose: `Read the requested vacancy and keep its identity through redirects. Do not assess fit. ${LISTING_INDEX_GUIDANCE}`,
       requestedListing: config.requestedListing,
       sourceInstructions: config.promptContext.siteInstructions ?? [],
     });
@@ -770,7 +770,7 @@ async function runJobSearchAgentPrivate(
         description: config.inventoryOnly
           ? "Collect every genuine vacancy card on this page, including off-screen items. Return its observed listing URL and facts. Do not assess fit, read details or reject cards for preferences; the next engine steps screen and judge them."
           : config.requestedListing
-            ? "Read the requested vacancy on this page, including its full description, facts and application link. For a board, use the observed links to reach the requested posting, or report the board address with finish.listingIndexUrl when the vacancy is absent."
+            ? "Read the requested vacancy on this page, including its full description, facts and application link. Use any observed link to the actual requested posting. If the listing is unavailable or the card represents a distinct sub-index, report that outcome using the listing-read instructions."
             : "Read every job posting on the current page and save the suitable ones. Supply rejected listing URLs with a reason category and a plain reason for every listing you ruled out; those decisions are recorded, not saved as matches. Tells you what was saved, rejected and already known.",
         parameters: {
           type: "object",
@@ -1435,8 +1435,7 @@ async function runJobSearchAgentPrivate(
               ? {
                   listingIndexUrl: {
                     type: "string",
-                    description:
-                      "The observed URL when this address lands on a category or results list instead of the requested vacancy. Return the index to search for collection and leave its other vacancies out of this listing read.",
+                    description: LISTING_INDEX_GUIDANCE,
                   },
                 }
               : {}),

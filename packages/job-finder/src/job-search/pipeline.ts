@@ -16,6 +16,15 @@ import { getRejectedModelRequest } from "@nestor/ai-providers";
 /** Quick gathers smaller screening waves; acceptance never waits on screening. */
 const QUICK_REVIEW_INTERVAL = 100;
 
+/** Compare index addresses while keeping query filters and cursors distinct. */
+function indexUrlKey(url: string): string {
+  const parsed = URL.parse(url);
+  if (!parsed) return url;
+  parsed.hash = "";
+  parsed.pathname = parsed.pathname.replace(/\/+$/u, "");
+  return parsed.href;
+}
+
 /** Each source keeps ordered waves while other sources and fit advance independently. */
 export function createSearchPipeline(input: {
   deps: JobSearchRunnerDeps;
@@ -525,7 +534,8 @@ export function createSearchPipeline(input: {
     { waiting: ListingCard[]; completed: boolean | null }
   >();
   const queueIndex = (card: ListingCard, url: string) => {
-    const key = `${card.sourceId}\n${url}`;
+    const address = indexUrlKey(url);
+    const key = `${card.sourceId}\n${address}`;
     const existing = indexesInRun.get(key);
     if (existing) {
       if (existing.completed !== null)
@@ -539,16 +549,29 @@ export function createSearchPipeline(input: {
     };
     indexesInRun.set(key, index);
     const source = sources.get(card.sourceId)!;
-    queueReads([card], () =>
-      collectIndex(source, url, "http", signal, (completed) => {
+    queueReads([card], async () => {
+      const complete = (completed: boolean) => {
         index.completed = completed;
         finishRead(
           index.waiting.splice(0),
           { jobs: [], failures: [] },
           completed,
         );
-      }),
-    );
+      };
+      const matches = (page: string) => indexUrlKey(page) === address;
+      // The root already has its own collection task. A browser checkpoint's
+      // visited URLs only prove that pages were opened, so use completed work.
+      if (
+        matches(source.target.startingUrl) ||
+        [...source.indexPages].some(matches) ||
+        [...(source.pageLog?.urls() ?? [])].some(matches) ||
+        source.navigation?.read(url)?.outcome?.complete
+      ) {
+        complete(true);
+        return;
+      }
+      await collectIndex(source, url, "http", signal, complete);
+    });
   };
   /**
    * Collects the postings of an index a listing read found into its source,
@@ -575,6 +598,7 @@ export function createSearchPipeline(input: {
         indexPages: source.indexPages,
         skipReadIndexPages: true,
         ...(source.pageLog ? { pageLog: source.pageLog } : {}),
+        // Checkpoints are keyed by the target's starting URL, including for sub-indexes.
         ...(source.navigation ? { navigation: source.navigation } : {}),
         knownUrls: (urls) => deps.store.findKnownUrls(urls),
         collectedUrls: (urls) =>

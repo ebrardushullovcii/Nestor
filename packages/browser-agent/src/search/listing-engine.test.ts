@@ -2159,7 +2159,7 @@ test("a page the reader calls an index of vacancies is returned for collection, 
     indexes: [{ requestedUrl: index.url, indexUrl: index.url }],
   });
   expect(chatWithTools.mock.calls[0]?.[0][0]?.content).toContain(
-    "When the page is an index of several vacancies, such as a category, directory or search-results page, also set index=true",
+    "Set index=true only for a distinct sub-index the card represents",
   );
 });
 
@@ -2365,6 +2365,7 @@ test("a restarted collection reads no page it had finished and continues from th
   // A durable log shared by both runs, as the store keeps it.
   const logged = new Map<string, readonly string[]>();
   const pageLog = {
+    urls: () => logged.keys(),
     links: (url: string) => logged.get(url) ?? null,
     record: vi.fn((url: string, finalUrl: string, links: readonly string[]) => {
       logged.set(url, links);
@@ -2424,7 +2425,7 @@ test("a page another lane must finish is not logged as read", async () => {
         finalUrl: url,
         html: '<main>Loading</main><script src="app.js"></script>',
       }),
-    pageLog: { links: () => null, record },
+    pageLog: { urls: () => [], links: () => null, record },
   });
   expect(inventory).toMatchObject({ complete: false, requiresBrowser: true });
   expect(record).not.toHaveBeenCalled();
@@ -2458,7 +2459,11 @@ test("a finished public feed is logged after acceptance and skipped on restart",
       pages.set(finalUrl, links);
     },
   );
-  const pageLog = { links: (url: string) => pages.get(url) ?? null, record };
+  const pageLog = {
+    urls: () => pages.keys(),
+    links: (url: string) => pages.get(url) ?? null,
+    record,
+  };
   const input = { source: board, readPage, pageLog, onPage };
 
   expect(await collectSource(input)).toMatchObject({ complete: true });
@@ -2482,6 +2487,7 @@ test("an interrupted provider inventory resumes from the next unaccepted API pag
   const controller = new AbortController();
   const pages = new Map<string, readonly string[]>();
   const pageLog = {
+    urls: () => pages.keys(),
     links: (url: string) => pages.get(url) ?? null,
     record: (url: string, _finalUrl: string, links: readonly string[]) => {
       pages.set(url, links);
@@ -2712,7 +2718,7 @@ test("an HTTP listing read carries the requested and redirected listing URLs as 
   const oldUrl = "https://board.example/acme/full-stack-engineer";
   const newUrl = "https://board.example/jobs?id=72023";
   const closedOld = "https://board.example/acme/closed-role";
-  const closedLanding = "https://board.example/jobs";
+  const closedLanding = "https://board.example/jobs?notice=unavailable#role";
   const client = metadataClient();
   client.chatWithTools.mockResolvedValueOnce({
     content: JSON.stringify({
@@ -2765,6 +2771,10 @@ test("an HTTP listing read carries the requested and redirected listing URLs as 
       }),
   });
   expect(result.failures).toEqual([]);
+  expect(result.indexes).toBeUndefined();
+  expect(client.chatWithTools.mock.calls[0]?.[0][0]?.content).toContain(
+    "redirects to its main jobs index or search home, return the requested vacancy with its original canonicalUrl, isListing=true, closed=true and index=false",
+  );
   expect(result.jobs[0]).toMatchObject({
     url: newUrl,
     alternateUrls: [oldUrl],
