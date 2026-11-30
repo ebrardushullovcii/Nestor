@@ -2844,7 +2844,8 @@ test("page_read passes stableSystem and warms the shared system cache across con
   let calls = 0;
   const seenOptions: Array<Parameters<LLMClient["chatWithTools"]>[2]> = [];
   const client: LLMClient = {
-    chatWithTools: vi.fn(async (_messages, _tools, options) => {
+    chatWithTools: vi.fn<LLMClient["chatWithTools"]>(
+      async (_messages, _tools, options) => {
       calls += 1;
       seenOptions.push(options);
       if (calls === 1) await firstPending;

@@ -3810,7 +3810,7 @@ test("extractJobsFromPage warms the cache with the lead part before fanning out 
   let leadCompleted = false;
   let callCount = 0;
   const extractor: JobExtractor = {
-    extractJobsFromPage: vi.fn(async (input) => {
+    extractJobsFromPage: vi.fn(async () => {
       callCount += 1;
       inFlight += 1;
       if (!leadCompleted) {
