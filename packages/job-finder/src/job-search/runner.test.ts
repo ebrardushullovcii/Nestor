@@ -26,7 +26,7 @@ import {
 import { afterEach, expect, test, vi } from "vitest";
 import { createListingSearchEngine, type JobSearchEngine } from "./engine";
 import { createJobSearchRunner } from "./runner";
-import { createFitQueue } from "./fit-queue";
+import { createFitQueue, createFitRequests } from "./fit-queue";
 import {
   fitContextInput,
   fitContextFingerprint,
@@ -2539,6 +2539,103 @@ test("fit batches run in parallel up to the limit", async () => {
   controller.abort();
 });
 
+test("fit queues warm a cold prefix once, share it across queues, and rewarm after idle or edits", async () => {
+  const { context, engine, store } = setup();
+  const ids = seedBacklog(store, 360, LONG_LISTING);
+  const controller = new AbortController();
+  let time = 0;
+  const requests = createFitRequests(controller.signal, () => time);
+  const model = scriptedFit(engine);
+  const createQueue = () =>
+    createFitQueue(
+      { store, engine, readContext: () => Promise.resolve(context) },
+      context,
+      controller.signal,
+      6,
+      () => {},
+      () => {},
+      undefined,
+      undefined,
+      requests,
+    );
+  const first = createQueue();
+  const second = createQueue();
+  const runWave = async (start: number, warmed: boolean) => {
+    first.enqueue(ids.slice(start, start + 50));
+    second.enqueue(ids.slice(start + 50, start + 90));
+    const work = Promise.all([first.drain(), second.drain()]);
+    await yieldTurn();
+    if (!warmed) {
+      expect(model.open).toHaveLength(1);
+      model.answerAll();
+    }
+    await vi.waitFor(() => expect(model.open).toHaveLength(6));
+    await model.settle(work);
+  };
+
+  try {
+    await runWave(0, false);
+    time += 3 * 60_000;
+    await runWave(90, true);
+    time += 4 * 60_000;
+    await runWave(180, false);
+
+    context.searchPreferences = {
+      ...context.searchPreferences,
+      targetRoles: ["Database Engineer"],
+    };
+    createProfileStore(store).patch({
+      fields: { headline: "Database Engineer" },
+    });
+    await runWave(270, false);
+    expect(store.unscoredJobIds(ids.length)).toEqual([]);
+    expect(first.scored + second.scored).toBe(ids.length);
+    expect(model.repeats()).toEqual([]);
+  } finally {
+    controller.abort();
+  }
+});
+
+test("a failed fit warming batch releases the next batch to warm the prefix", async () => {
+  const { context, engine, store } = setup();
+  const ids = seedBacklog(store, 90, LONG_LISTING);
+  const controller = new AbortController();
+  const model = scriptedFit(engine);
+  const errors = vi.fn();
+  const failed = deferred<JobFitUpdate[]>();
+  const error = new Error("Fit request failed");
+  engine.fitJobs.mockImplementationOnce(async () => {
+    await failed.promise;
+    throw error;
+  });
+  const queue = createFitQueue(
+    { store, engine, readContext: () => Promise.resolve(context) },
+    context,
+    controller.signal,
+    6,
+    () => {},
+    errors,
+  );
+  try {
+    queue.enqueue(ids);
+    const work = queue.drain();
+    await yieldTurn();
+    expect(engine.fitJobs).toHaveBeenCalledOnce();
+    failed.resolve([]);
+    await yieldTurn();
+    expect(model.open).toHaveLength(1);
+    expect(errors).toHaveBeenCalledExactlyOnceWith(error);
+    model.answerAll();
+    await vi.waitFor(() => expect(model.open).toHaveLength(6));
+    await model.settle(work);
+    expect(store.unscoredJobIds(ids.length)).toEqual(
+      engine.fitJobs.mock.calls[0]![0].jobs.map(({ id }) => id),
+    );
+  } finally {
+    controller.abort();
+  }
+});
+
 test("unanswered fit work reports the omitted ids and remains saved for continuation", async () => {
   const { context, engine, store } = setup();
   const ids = seedBacklog(store, 120, LONG_LISTING);
@@ -2739,11 +2836,16 @@ test.each(["background", "search"] as const)(
       const pass =
         mode === "search" ? finished(runner) : runner.scoreUnscored();
       await vi.advanceTimersByTimeAsync(0);
+      expect(model.open).toHaveLength(1);
+      model.answerAll();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(model.open).toHaveLength(6);
       const [late, ...earlier] = model.open.splice(0);
       expect(late).toBeDefined();
-      const previousCalls = earlier.length + 1;
-      expect(previousCalls).toBe(6);
-      const sent = [...late!.ids, ...earlier.flatMap((request) => request.ids)];
+      const previousCalls = engine.fitJobs.mock.calls.length;
+      const sent = engine.fitJobs.mock.calls.flatMap(([input]) =>
+        input.jobs.map(({ id }) => id),
+      );
       const visible = ids.findLast((id) => !sent.includes(id))!;
       const profile = createProfileStore(store);
       context.profile = { ...context.profile, headline: "Database engineer" };
@@ -2811,9 +2913,11 @@ test("a paid fit answer is reused when profile edits return to its exact inputs"
 
 test("Stop keeps fit requests already sent; a new search mid-batch and new cards never ask about the same inputs twice", async () => {
   const { runner, engine, store } = setup();
-  const backlog = seedBacklog(store, 60, LONG_LISTING);
+  const backlog = seedBacklog(store, 120, LONG_LISTING);
   const model = scriptedFit(engine);
   await runner.start({ postedWithin: "any" });
+  await vi.waitFor(() => expect(model.open).toHaveLength(1));
+  model.answerAll();
   await vi.waitFor(() => expect(model.open.length).toBe(6));
   const sentBeforeStop = model.open.flatMap((request) => request.ids);
   runner.stop();
@@ -2859,13 +2963,15 @@ test("Stop keeps fit requests already sent; a new search mid-batch and new cards
 
 test("background fit sent at startup keeps its answers when a search starts, and the search waits for them", async () => {
   const { runner, engine, store } = setup();
-  const backlog = seedBacklog(store, 60, LONG_LISTING);
+  const backlog = seedBacklog(store, 120, LONG_LISTING);
   const model = scriptedFit(engine);
   const background = runner.scoreUnscored();
+  await vi.waitFor(() => expect(model.open).toHaveLength(1));
+  model.answerAll();
   await vi.waitFor(() => expect(model.open.length).toBe(6));
   const sentAtStartup = model.open.flatMap((request) => request.ids);
   await runner.start({ postedWithin: "any" });
-  expect(await background).toBe(0);
+  expect(await background).toBe(engine.fitJobs.mock.calls[0]![0].jobs.length);
   expect(model.open.every((request) => !request.signal?.aborted)).toBe(true);
   await model.settle(finished(runner));
   for (const id of sentAtStartup) expect(store.getJob(id)?.fitScore).toBe(70);
