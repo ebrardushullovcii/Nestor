@@ -848,3 +848,196 @@ test("returns model rejection categories and reasons so inspected jobs are accou
     restore();
   }
 });
+
+test("extractJobsFromPage leads with stable selectionContext ahead of dynamic pageUrl and pageText and sets cache breakpoints", async () => {
+  const capturedBodies: Array<Record<string, unknown>> = [];
+  const fetchMock = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation((_url, init) => {
+      assert(typeof init?.body === "string", "expected JSON request body");
+      capturedBodies.push(JSON.parse(init.body) as Record<string, unknown>);
+      return Promise.resolve(
+        Response.json({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  jobs: [
+                    {
+                      canonicalUrl: "https://jobs.example.test/jobs/1",
+                      title: "Backend Engineer",
+                      company: "Northwind",
+                      location: "Remote",
+                      description: "Build backend systems.",
+                    },
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+      );
+    });
+  try {
+    const client = createOpenAiCompatibleJobFinderAiClient({
+      apiKey: "scripted-model",
+      baseUrl: "https://opencode.ai/zen/go/v1",
+      model: "deepseek-v4.1-flash",
+      streaming: false,
+    });
+    const sharedPurpose =
+      "Read the requested vacancy and keep its identity through redirects.";
+    const sharedInstructions = [
+      "Read the supplied vacancy in full.",
+      "Preserve its complete text in description.",
+    ];
+    await client.extractJobsFromPage({
+      pageType: "job_detail",
+      pageUrl: "https://jobs.example.test/jobs/101",
+      pageText: "Backend Engineer at Northwind\nBuild backend systems.",
+      maxJobs: 1,
+      selectionContext: JSON.stringify({
+        purpose: sharedPurpose,
+        requestedListing: {
+          url: "https://jobs.example.test/jobs/101",
+          title: "Backend Engineer",
+          text: "Card 101",
+        },
+        sourceInstructions: sharedInstructions,
+      }),
+    });
+    const jobs = await client.extractJobsFromPage({
+      pageType: "job_detail",
+      pageUrl: "https://jobs.example.test/jobs/102",
+      pageText: "Platform Engineer at Contoso\nBuild platform systems.",
+      maxJobs: 1,
+      selectionContext: JSON.stringify({
+        purpose: sharedPurpose,
+        sourceInstructions: sharedInstructions,
+        requestedListing: {
+          url: "https://jobs.example.test/jobs/102",
+          title: "Platform Engineer",
+          text: "Card 102",
+        },
+      }),
+    });
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]?.title).toBe("Backend Engineer");
+    expect(capturedBodies).toHaveLength(2);
+    const [firstUser, secondUser] = capturedBodies.map((body) => {
+      const messages = body.messages as Array<{
+        role: string;
+        content: string;
+      }>;
+      return messages.find((message) => message.role === "user")?.content ?? "";
+    });
+    expect(firstUser!.indexOf('"selectionContext"')).toBeLessThan(
+      firstUser!.indexOf('"pageUrl"'),
+    );
+    expect(firstUser!.indexOf('"pageUrl"')).toBeLessThan(
+      firstUser!.indexOf('"pageText"'),
+    );
+    expect(firstUser!.indexOf("sourceInstructions")).toBeLessThan(
+      firstUser!.indexOf("requestedListing"),
+    );
+    // Both sequential calls share the exact prefix through purpose and sourceInstructions.
+    const dynamicMarker = '\\"requestedListing\\"';
+    expect(firstUser!).toContain(dynamicMarker);
+    const firstPrefix = firstUser!.split(dynamicMarker)[0]!;
+    const secondPrefix = secondUser!.split(dynamicMarker)[0]!;
+    expect(firstPrefix).toBe(secondPrefix);
+    expect(firstPrefix).toContain(sharedPurpose);
+    expect(firstPrefix).toContain("Preserve its complete text in description.");
+    expect(firstPrefix).not.toContain("jobs/101");
+  } finally {
+    fetchMock.mockRestore();
+  }
+});
+
+test("extractJobsFromPage sets an explicit user stableLead cache breakpoint on Responses for structured selectionContext", async () => {
+  const capturedBodies: Array<Record<string, unknown>> = [];
+  const fetchMock = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation((_url, init) => {
+      assert(typeof init?.body === "string", "expected JSON request body");
+      capturedBodies.push(JSON.parse(init.body) as Record<string, unknown>);
+      return Promise.resolve(
+        Response.json({
+          status: "completed",
+          output: [
+            {
+              type: "message",
+              phase: "final_answer",
+              content: [
+                {
+                  type: "output_text",
+                  text: JSON.stringify({
+                    jobs: [
+                      {
+                        canonicalUrl: "https://jobs.example.test/jobs/1",
+                        title: "Backend Engineer",
+                        company: "Northwind",
+                        location: "Remote",
+                        description: "Build backend systems.",
+                      },
+                    ],
+                  }),
+                },
+              ],
+            },
+          ],
+          usage: { input_tokens: 10, output_tokens: 10 },
+        }),
+      );
+    });
+  try {
+    const client = createOpenAiCompatibleJobFinderAiClient({
+      apiKey: "scripted-model",
+      baseUrl: "https://api.openai.com/v1",
+      apiMode: "responses",
+      model: "gpt-6.2-sol",
+      streaming: false,
+    });
+    const sharedInstructions = ["Read the supplied vacancy in full."];
+    for (const id of ["101", "102"]) {
+      await client.extractJobsFromPage({
+        pageType: "job_detail",
+        pageUrl: `https://jobs.example.test/jobs/${id}`,
+        pageText: `Listing ${id}\nFull posting body.`,
+        maxJobs: 1,
+        selectionContext: JSON.stringify({
+          purpose: "Read the requested vacancy.",
+          sourceInstructions: sharedInstructions,
+          requestedListing: {
+            url: `https://jobs.example.test/jobs/${id}`,
+            title: `Role ${id}`,
+            text: `Card ${id}`,
+          },
+        }),
+      });
+    }
+    expect(capturedBodies).toHaveLength(2);
+    const [firstBlocks, secondBlocks] = capturedBodies.map((body) => {
+      const items = body.input as Array<{
+        role: string;
+        content: Array<{
+          text?: string;
+          prompt_cache_breakpoint?: { mode: string };
+        }>;
+      }>;
+      return items.find((item) => item.role === "user")!.content;
+    });
+    expect(firstBlocks![0]?.prompt_cache_breakpoint).toEqual({
+      mode: "explicit",
+    });
+    expect(firstBlocks![0]?.text).toBe(secondBlocks![0]?.text);
+    expect(firstBlocks![0]?.text).toContain(
+      "Read the supplied vacancy in full.",
+    );
+    expect(firstBlocks![0]?.text).not.toContain("jobs/101");
+    expect(firstBlocks![1]?.prompt_cache_breakpoint).toBeUndefined();
+    expect(firstBlocks![1]?.text).toContain("jobs/101");
+  } finally {
+    fetchMock.mockRestore();
+  }
+});

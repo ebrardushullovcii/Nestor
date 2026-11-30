@@ -119,8 +119,8 @@ export function buildExtractionSelectionContext(
   if (config.requestedListing)
     return JSON.stringify({
       purpose: `Read the requested vacancy and keep its identity through redirects. Do not assess fit. ${LISTING_INDEX_GUIDANCE}`,
-      requestedListing: config.requestedListing,
       sourceInstructions: config.promptContext.siteInstructions ?? [],
+      requestedListing: config.requestedListing,
     });
   if (config.inventoryOnly)
     return JSON.stringify({
@@ -368,9 +368,25 @@ async function runJobSearchAgentPrivate(
   // site's run is one conversation: concurrent sites sharing one gateway
   // session lost their cached prefixes to each other (R8: a third of search
   // turns read nothing from the cache while other sites were in flight).
+  // Browser listing reads run sequentially per site; keying them per site
+  // rather than per posting URL lets each listing reuse the cached system,
+  // tool, mailbox and site-instruction prefix on turn 1.
+  const listingSiteKey = (() => {
+    const label = siteLabel.trim();
+    if (label) return label;
+    try {
+      return new URL(
+        config.requestedListing?.url ?? config.startingUrls[0] ?? "",
+      ).hostname.toLowerCase();
+    } catch {
+      return "unknown-site";
+    }
+  })();
   const llmClient = withConversationKey(
     withReasoningTask(input.llmClient, "search"),
-    `search:${config.source}:${config.startingUrls[0] ?? siteLabel}`,
+    config.requestedListing
+      ? `search:listing:${config.source}:${listingSiteKey}`
+      : `search:${config.source}:${config.startingUrls[0] ?? siteLabel}`,
   );
 
   input.signal?.throwIfAborted();
@@ -1509,10 +1525,33 @@ async function runJobSearchAgentPrivate(
     : [];
   const prompts = createJobSearchPrompts(config);
   const mailboxFacts = await mailboxAccountFacts(hands);
+  const reusableIndexNote =
+    !isSourceCheck && !config.sourceCatalog
+      ? "When finishing, set reusableIndex=true only if the first landed page itself showed the complete source listing index: every retained posting links from it, all index rows were available, and you did not need another index page or change filters. This lets the next identical search reuse your judgments after checking that index again. If the index was partial, paginated, clipped, hidden or not a listing index, leave it false. New or changed index content always needs your judgment again."
+      : null;
+  const listingSiteLead = config.requestedListing
+    ? [
+        `This site: ${siteLabel}.`,
+        ...(config.promptContext.siteInstructions ?? []),
+      ].join("\n")
+    : null;
+  const listingSiteLeadPrefix = listingSiteLead ? `${listingSiteLead}\n` : null;
+  const listingTask =
+    listingSiteLeadPrefix && prompts.user.startsWith(listingSiteLeadPrefix)
+      ? prompts.user.slice(listingSiteLeadPrefix.length)
+      : null;
   const messages: AgentLoopMessage[] = [
     { role: "system", content: prompts.system },
     { role: "user", content: mailboxFacts },
-    { role: "user", content: prompts.user },
+    ...(reusableIndexNote
+      ? [{ role: "user" as const, content: reusableIndexNote }]
+      : []),
+    ...(listingSiteLead && listingTask !== null
+      ? [
+          { role: "user" as const, content: listingSiteLead },
+          { role: "user" as const, content: listingTask },
+        ]
+      : [{ role: "user" as const, content: prompts.user }]),
   ];
   if (config.sourceCatalog) {
     messages.push({
@@ -1527,12 +1566,6 @@ async function runJobSearchAgentPrivate(
       });
     }
   }
-  if (!isSourceCheck && !config.sourceCatalog)
-    messages.push({
-      role: "user",
-      content:
-        "When finishing, set reusableIndex=true only if the first landed page itself showed the complete source listing index: every retained posting links from it, all index rows were available, and you did not need another index page or change filters. This lets the next identical search reuse your judgments after checking that index again. If the index was partial, paginated, clipped, hidden or not a listing index, leave it false. New or changed index content always needs your judgment again.",
-    });
   if (collected.length > 0) {
     messages.push({
       role: "user",
@@ -1706,18 +1739,28 @@ async function runJobSearchAgentPrivate(
     "read_catalog_job",
     "list_links",
   ]);
+  const stableLeadBreakpoints =
+    config.requestedListing || config.inventoryOnly
+      ? [
+          mailboxFacts,
+          ...(listingSiteLead && listingTask !== null
+            ? [listingSiteLead]
+            : reusableIndexNote
+              ? [reusableIndexNote]
+              : []),
+        ]
+      : undefined;
   const loop = await runAgentLoop({
     messages,
-    model:
-      config.requestedListing || config.inventoryOnly
-        ? {
-            chatWithTools: (messages, tools, options) =>
-              llmClient.chatWithTools(messages, tools, {
-                ...options,
-                stableLead: mailboxFacts,
-              }),
-          }
-        : llmClient,
+    model: stableLeadBreakpoints
+      ? {
+          chatWithTools: (messages, tools, options) =>
+            llmClient.chatWithTools(messages, tools, {
+              ...options,
+              stableLeadBreakpoints,
+            }),
+        }
+      : llmClient,
     tools: isSourceCheck
       ? tools
       : tools.map(

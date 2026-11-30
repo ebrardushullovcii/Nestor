@@ -3570,3 +3570,173 @@ test("a restarted browser collection is told where the interrupted one had got t
   // The resume facts follow the stable system prompt, which stays cacheable.
   expect(resumed.system).toBe(fresh.system);
 });
+
+test("browser listing reads share one conversationKey and stable site prefix per site, distinct across sites and modes", async () => {
+  const captureRun = async (overrides: Partial<AgentConfig>) => {
+    const calls: Array<{
+      messages: Parameters<LLMClient["chatWithTools"]>[0];
+      options: Parameters<LLMClient["chatWithTools"]>[2];
+    }> = [];
+    const llmClient: LLMClient = {
+      chatWithTools: (messages, _tools, options) => {
+        calls.push({ messages, options });
+        return Promise.resolve({
+          toolCalls: [
+            {
+              id: "finish_1",
+              type: "function",
+              function: {
+                name: "finish",
+                arguments: JSON.stringify({
+                  reason: "Read listing.",
+                  needsPerson: false,
+                }),
+              },
+            },
+          ],
+        });
+      },
+    };
+    const runConfig = config(overrides);
+    await runJobSearchAgent({
+      hands: hands({
+        current: rawPage({
+          url: runConfig.startingUrls[0] ?? "https://jobs.example.test/jobs/1",
+          bodyText: "Role description body.",
+        }),
+      }),
+      config: runConfig,
+      llmClient,
+      jobExtractor: { extractJobsFromPage: () => Promise.resolve([]) },
+    });
+    return calls[0];
+  };
+
+  const siteInstructions = [
+    "Read the supplied vacancy in full.",
+    "Preserve its complete text.",
+  ];
+  const listingA1 = await captureRun({
+    startingUrls: ["https://site-a.example.test/jobs/101"],
+    promptContext: { siteLabel: "Site A", siteInstructions },
+    requestedListing: {
+      url: "https://site-a.example.test/jobs/101",
+      title: "Backend Engineer",
+      text: "Acme — Backend Engineer",
+    },
+  });
+  const listingA2 = await captureRun({
+    startingUrls: ["https://site-a.example.test/jobs/102"],
+    promptContext: { siteLabel: "Site A", siteInstructions },
+    requestedListing: {
+      url: "https://site-a.example.test/jobs/102",
+      title: "Platform Engineer",
+      text: "Beta — Platform Engineer",
+    },
+  });
+  const listingB1 = await captureRun({
+    startingUrls: ["https://site-b.example.test/jobs/201"],
+    promptContext: { siteLabel: "Site B", siteInstructions },
+    requestedListing: {
+      url: "https://site-b.example.test/jobs/201",
+      title: "Frontend Engineer",
+      text: "Gamma — Frontend Engineer",
+    },
+  });
+  const inventoryA = await captureRun({
+    inventoryOnly: true,
+    startingUrls: ["https://site-a.example.test/jobs"],
+    promptContext: { siteLabel: "Site A" },
+  });
+  const inventoryB = await captureRun({
+    inventoryOnly: true,
+    startingUrls: ["https://site-b.example.test/jobs"],
+    promptContext: { siteLabel: "Site B" },
+  });
+  const sourceCheckA = await captureRun({
+    startingUrls: ["https://site-a.example.test/jobs"],
+    promptContext: {
+      siteLabel: "Site A",
+      taskPacket: {
+        phase: "search_filter_probe",
+        phaseGoal: "Check controls",
+        knownFacts: [],
+        avoidStrategyFingerprints: [],
+        successCriteria: [],
+        stopConditions: [],
+      },
+    },
+  });
+  const sourceCheckB = await captureRun({
+    startingUrls: ["https://site-b.example.test/jobs"],
+    promptContext: {
+      siteLabel: "Site B",
+      taskPacket: {
+        phase: "search_filter_probe",
+        phaseGoal: "Check controls",
+        knownFacts: [],
+        avoidStrategyFingerprints: [],
+        successCriteria: [],
+        stopConditions: [],
+      },
+    },
+  });
+
+  // Same-site browser listing reads share one sticky session key.
+  expect(listingA1.options?.conversationKey).toBe(
+    listingA2.options?.conversationKey,
+  );
+  expect(listingA1.options?.conversationKey).toContain("Site A");
+  // Different sites and non-listing modes stay distinct so concurrent runs do not evict each other.
+  expect(listingA1.options?.conversationKey).not.toBe(
+    listingB1.options?.conversationKey,
+  );
+  expect(inventoryA.options?.conversationKey).not.toBe(
+    inventoryB.options?.conversationKey,
+  );
+  expect(inventoryA.options?.conversationKey).not.toBe(
+    listingA1.options?.conversationKey,
+  );
+  expect(sourceCheckA.options?.conversationKey).not.toBe(
+    sourceCheckB.options?.conversationKey,
+  );
+
+  // Opening messages for same-site listings are identical through system, mailbox facts,
+  // reusableIndex note, and site instructions before the per-listing request appears.
+  const firstDiffIndex = listingA1.messages.findIndex(
+    (message, index) => message.content !== listingA2.messages[index]?.content,
+  );
+  expect(firstDiffIndex).toBeGreaterThanOrEqual(4);
+  const sharedOpening = listingA1.messages
+    .slice(0, firstDiffIndex)
+    .map((message) => message.content)
+    .join("\n");
+  expect(sharedOpening).toContain("This site: Site A.");
+  expect(sharedOpening).toContain("Read the supplied vacancy in full.");
+  expect(sharedOpening).not.toContain("jobs/101");
+  expect(
+    listingA1.options?.stableLeadBreakpoints?.length,
+  ).toBeGreaterThanOrEqual(2);
+  expect(listingA1.options?.stableLeadBreakpoints?.at(-1)).toContain(
+    "This site: Site A.",
+  );
+
+  // Selection context for requestedListing leads with purpose + sourceInstructions before requestedListing.
+  const selectionContext = buildExtractionSelectionContext(
+    config({
+      promptContext: { siteLabel: "Site A", siteInstructions },
+      requestedListing: {
+        url: "https://site-a.example.test/jobs/101",
+        title: "Backend Engineer",
+        text: "Acme — Backend Engineer",
+      },
+    }),
+    [],
+  );
+  expect(selectionContext.indexOf('"purpose"')).toBeLessThan(
+    selectionContext.indexOf('"sourceInstructions"'),
+  );
+  expect(selectionContext.indexOf('"sourceInstructions"')).toBeLessThan(
+    selectionContext.indexOf('"requestedListing"'),
+  );
+});

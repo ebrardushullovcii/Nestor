@@ -90,6 +90,7 @@ import {
 import {
   buildJobsExtractionPrompt,
   normalizeExtractedJobs,
+  prepareExtractionSelectionContext,
 } from "./openai-compatible-jobs";
 import {
   adjudicateOpenAiCompatibleResumeImportCandidates,
@@ -619,11 +620,21 @@ export function createOpenAiCompatibleJobFinderAiClient(
       });
     },
     async tailorResume(input) {
+      const request = buildGroundedResumeRewriteModelPayload(input);
+      const { baseResumeText, groundingEvidence } = request;
       const payload = await fetchModelJson(
         "tailorResume",
         buildResumeRewriteProposalPrompt(input.searchPreferences.tailoringMode),
-        buildGroundedResumeRewriteModelPayload(input),
-        { conversationKey: modelConversationKeys.resumeWriting(input.profile) },
+        request,
+        {
+          conversationKey: modelConversationKeys.resumeWriting(input.profile),
+          promptCache: {
+            stableLead: JSON.stringify({
+              baseResumeText,
+              groundingEvidence,
+            }).slice(0, -1),
+          },
+        },
       );
       return completeTailoredResumeDraft(payload, {
         profile: input.profile,
@@ -635,6 +646,8 @@ export function createOpenAiCompatibleJobFinderAiClient(
     },
     async assessJobFit(input) {
       const { signal, background, ...assessmentInput } = input;
+      const request = buildJobFitAssessmentPayload(assessmentInput);
+      const { profile, searchPreferences } = request;
       const payload = await fetchModelJson(
         "assessJobFit",
         [
@@ -648,9 +661,15 @@ export function createOpenAiCompatibleJobFinderAiClient(
           "Each requirement has id, category (skill, experience, seniority, location, work_mode, work_authorization, domain), label, importance (required, preferred, inferred), status (supported, partial, missing, unknown, conflict), jobEvidence (quote from the listing), resumeEvidence (array of {sourceKind: profile_skill, experience, project, or profile; sourceId: string or null; label; detail}), and explanation. Use skill for languages and tools, experience for education, enrollment, availability and portfolio. Keep required country restrictions separate from remote work mode.",
           'Also return your verdict: recommendation (strong_fit, apply_with_original, review_before_applying, or skip); role ("exact" when it is the kind of work the person is looking for, "adjacent" for related work they could credibly do, "conflict" for a different occupation or a level far from theirs, "unknown"); roleExplanation (one plain sentence to the person); preferences ("aligned", "mixed", "conflict", "unknown", or "not_configured" against the saved goals for place, work mode, level, employment type and pay); preferencesExplanation (one sentence); and locationReach ("in_area", "remote_preferred", "outside_area", or "unknown"); listingClosed (true only when the listing itself says it is closed, filled or no longer accepting applications) with listingClosedEvidence quoting those words. Your score and recommendation stand as the assessment; nothing recomputes them.',
         ].join(" "),
-        buildJobFitAssessmentPayload(assessmentInput),
+        request,
         {
           conversationKey: modelConversationKeys.listingReading(input.profile),
+          promptCache: {
+            stableLead: JSON.stringify({ profile, searchPreferences }).slice(
+              0,
+              -1,
+            ),
+          },
           ...(signal ? { signal } : {}),
           reasoningEffort: reasoningEffortFor(
             background ? "fit_batch" : "listing_read",
@@ -724,14 +743,22 @@ export function createOpenAiCompatibleJobFinderAiClient(
           sourceId: entry.id,
         })),
       };
+      const claimPayload = buildResumeClaimCheckPayload(modelInput);
+      const { evidence, importedResume } = claimPayload;
       const payload = await fetchModelJson(
         "checkResumeClaims",
         buildResumeClaimCheckPrompt(),
-        buildResumeClaimCheckPayload(modelInput),
+        claimPayload,
         {
           conversationKey: modelConversationKeys.resumeClaimChecking(
             rest.evidence,
           ),
+          promptCache: {
+            stableLead: JSON.stringify({
+              evidence,
+              ...(importedResume ? { importedResume } : {}),
+            }).slice(0, -1),
+          },
           ...(timeoutMs !== undefined ? { timeoutMs } : {}),
           ...(signal ? { signal } : {}),
           reasoningEffort: reasoningEffortFor("claim_check"),
@@ -769,14 +796,17 @@ export function createOpenAiCompatibleJobFinderAiClient(
       });
       const timeoutMs = validatedOptions?.requestTimeoutMs;
       const systemPrompt = prompt.shared + prompt.page;
+      const preparedSelection = prepareExtractionSelectionContext(
+        input.selectionContext,
+      );
       const pageEvidence = {
+        ...(preparedSelection.selectionContext
+          ? { selectionContext: preparedSelection.selectionContext }
+          : {}),
         pageUrl: input.pageUrl,
         pageText: input.pageText,
         ...(input.excludedCanonicalUrls?.length
           ? { excludedCanonicalUrls: input.excludedCanonicalUrls }
-          : {}),
-        ...(input.selectionContext
-          ? { selectionContext: input.selectionContext }
           : {}),
       };
       const lines =
@@ -784,11 +814,17 @@ export function createOpenAiCompatibleJobFinderAiClient(
           ? input.pageText.split("\n")
           : undefined;
       const numberedEvidence = lines && {
-        ...pageEvidence,
+        pageTextHasLineNumbers: true,
+        ...(preparedSelection.selectionContext
+          ? { selectionContext: preparedSelection.selectionContext }
+          : {}),
+        pageUrl: input.pageUrl,
         pageText: lines
           .map((line, index) => (line.trim() ? `${index + 1}: ${line}` : line))
           .join("\n"),
-        pageTextHasLineNumbers: true,
+        ...(input.excludedCanonicalUrls?.length
+          ? { excludedCanonicalUrls: input.excludedCanonicalUrls }
+          : {}),
       };
       // Line numbers are an optional presentation of the same text. If their
       // overhead would trigger request compaction, send the original evidence.
@@ -802,18 +838,38 @@ export function createOpenAiCompatibleJobFinderAiClient(
           systemPrompt,
           userPayload: numberedEvidence,
         });
+      const userPayload = useLineReferences ? numberedEvidence : pageEvidence;
+      const candidateStableLead = preparedSelection.wholeContextStable
+        ? JSON.stringify({
+            ...(useLineReferences ? { pageTextHasLineNumbers: true } : {}),
+            selectionContext: preparedSelection.selectionContext,
+          }).slice(0, -1)
+        : preparedSelection.stablePrefix
+          ? JSON.stringify({
+              ...(useLineReferences ? { pageTextHasLineNumbers: true } : {}),
+              selectionContext: preparedSelection.stablePrefix,
+            }).slice(0, -2)
+          : undefined;
+      const stableLead =
+        candidateStableLead &&
+        JSON.stringify(userPayload).startsWith(candidateStableLead)
+          ? candidateStableLead
+          : undefined;
 
       const payload = await fetchModelJson(
         "extractJobsFromPage",
         systemPrompt,
-        useLineReferences ? numberedEvidence : pageEvidence,
+        userPayload,
         {
           timeoutMs,
           ...(input.signal ? { signal: input.signal } : {}),
           conversationKey: modelConversationKeys.jobPageExtraction(
             input.pageType,
           ),
-          promptCache: { stableSystem: prompt.shared },
+          promptCache: {
+            stableSystem: prompt.shared,
+            ...(stableLead ? { stableLead } : {}),
+          },
           ...(input.onStreamEvent
             ? { onStreamEvent: input.onStreamEvent }
             : {}),

@@ -80,6 +80,12 @@ describe("model request identity", () => {
     expect(
       modelConversationKeys.pageExtraction("https://Jobs.Example.test/a/b"),
     ).toBe("discovery:jobs.example.test");
+    expect(modelConversationKeys.listingScreening({ id: "candidate_1" })).toBe(
+      "listing-screening:candidate_1",
+    );
+    expect(modelConversationKeys.listingPageReading()).toBe(
+      "listing-page-reading",
+    );
   });
 });
 
@@ -240,5 +246,103 @@ describe("OpenCode-compatible client requests", () => {
     for (const headers of seen) {
       expect(headers["User-Agent"]).toBe(JOB_FINDER_MODEL_CLIENT_USER_AGENT);
     }
+  });
+
+  it("shares one session and leading document prefix across resume import stages", async () => {
+    const captured: Array<{
+      session: string | undefined;
+      userContent: string;
+    }> = [];
+    globalThis.fetch = vi.fn((_url: unknown, init?: RequestInit) => {
+      const headers = init?.headers as Record<string, string>;
+      const body = JSON.parse(
+        typeof init?.body === "string" ? init.body : "{}",
+      ) as {
+        messages?: Array<{ role: string; content: string }>;
+      };
+      captured.push({
+        session: headers["x-opencode-session"],
+        userContent:
+          body.messages?.find((message) => message.role === "user")?.content ??
+          "",
+      });
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    candidates: [
+                      ["identity.fullName", "Ada Lovelace", ["b1"], 0.99],
+                    ],
+                    notes: [],
+                  }),
+                },
+              },
+            ],
+          }),
+          { headers: { "content-type": "application/json" } },
+        ),
+      );
+    }) as unknown as typeof fetch;
+
+    const client = createJobFinderAiClientFromEnvironment(
+      createEnvironment({
+        NESTOR_AI_BASE_URL: "https://opencode.ai/zen/go/v1",
+      }),
+    );
+    const sharedInput = {
+      existingProfile: createProfile(),
+      existingSearchPreferences: createPreferences(),
+      documentBundle: {
+        id: "bundle_1",
+        runId: "run_1",
+        sourceResumeId: "resume_1",
+        sourceFileKind: "plain_text" as const,
+        primaryParserKind: "plain_text" as const,
+        parserKinds: ["plain_text" as const],
+        createdAt: "2026-11-30T00:00:00.000Z",
+        languageHints: [],
+        warnings: [],
+        pages: [],
+        blocks: [
+          {
+            id: "b1",
+            pageNumber: 1,
+            readingOrder: 0,
+            text: "Ada Lovelace — Principal Engineer",
+            kind: "heading" as const,
+            sectionHint: "identity" as const,
+            bbox: null,
+            sourceParserKinds: ["plain_text" as const],
+            sourceConfidence: 0.99,
+          },
+        ],
+        fullText: "Ada Lovelace — Principal Engineer",
+      },
+    };
+    await client.extractResumeImportStage({
+      ...sharedInput,
+      stage: "identity_summary",
+    });
+    await client.extractResumeImportStage({
+      ...sharedInput,
+      stage: "experience",
+    });
+
+    expect(captured).toHaveLength(2);
+    expect(captured[0]!.session).toBe(
+      buildModelSessionId(
+        modelConversationKeys.resumeImport(sharedInput.documentBundle.fullText),
+      ),
+    );
+    expect(captured[1]!.session).toBe(captured[0]!.session);
+    expect(captured[0]!.userContent.indexOf('"documentBundle"')).toBeLessThan(
+      captured[0]!.userContent.indexOf('"stage"'),
+    );
+    expect(captured[0]!.userContent.split(',"stage":')[0]).toBe(
+      captured[1]!.userContent.split(',"stage":')[0],
+    );
   });
 });

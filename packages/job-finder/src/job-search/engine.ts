@@ -540,6 +540,9 @@ export function createListingSearchEngine(deps: {
         () =>
           screenCards({
             ...modelContext(),
+            conversationKey: modelConversationKeys.listingScreening(
+              input.context.profile,
+            ),
             decisions: cache,
             client,
             onUsage,
@@ -577,6 +580,7 @@ export function createListingSearchEngine(deps: {
               () =>
                 readListings({
                   client,
+                  conversationKey: modelConversationKeys.listingPageReading(),
                   onUsage,
                   ...request,
                   readPage,
@@ -598,6 +602,7 @@ export function createListingSearchEngine(deps: {
           () =>
             readListings({
               client,
+              conversationKey: modelConversationKeys.listingPageReading(),
               onUsage,
               ...request,
               readPage,

@@ -964,3 +964,82 @@ test("a browser listing read carries the requested card URL as alternateUrls whe
   expect(result.jobs[1]?.alternateUrls).toBeUndefined();
   expect(result.jobs[1]?.listingCardEvidence).toBeUndefined();
 });
+
+test("screenCards and HTTP readListings route to distinct conversation keys", async () => {
+  const seed = createSeed();
+  const chatWithTools = vi
+    .fn<NonNullable<JobFinderAiClient["chatWithTools"]>>()
+    .mockImplementation((_messages, _tools, options) => {
+      if (options?.reasoningTask === "listing_screen") {
+        return Promise.resolve({
+          content: JSON.stringify({ keep: [{ index: 0, verdict: 1 }] }),
+        });
+      }
+      return Promise.resolve({
+        content: JSON.stringify({
+          jobs: [
+            {
+              id: 0,
+              title: "Backend Engineer",
+              company: "Northwind",
+              location: "Remote",
+              workModes: ["remote"],
+              sourceJobId: "job-1",
+              employmentType: "Full-time",
+              seniority: "Senior",
+              salaryText: null,
+              canonicalUrl: "https://board.example/jobs/1",
+              applyUrl: null,
+              closed: false,
+              isListing: true,
+              index: false,
+              fullListingRead: true,
+              descriptionSupplement: null,
+            },
+          ],
+        }),
+      });
+    });
+  const engine = createListingSearchEngine({
+    aiClient: {
+      ...createDeterministicJobFinderAiClient(),
+      chatWithTools,
+    },
+    browserRuntime: {},
+  });
+  const card = {
+    url: "https://board.example/jobs/1",
+    title: "Backend Engineer",
+    text: "Northwind — Backend Engineer",
+    listingText:
+      "Northwind is hiring a Senior Backend Engineer. Build reliable distributed backend services in TypeScript, PostgreSQL, and Node.js.",
+    cardFingerprint: "fp-1",
+    evidenceFingerprint: "ev-1",
+    sourceId: "board",
+    sourceLabel: "Board",
+  };
+  await engine.screenCards({
+    cards: [card],
+    knownUrls: () => [],
+    seenCards: () => [],
+    settings: JobSearchSettingsSchema.parse({}),
+    context: {
+      profile: seed.profile,
+      searchPreferences: seed.searchPreferences,
+      sources: [],
+      sourceInstructionArtifacts: [],
+    },
+    signal: new AbortController().signal,
+  });
+  await engine.readListings({
+    lane: "http",
+    cards: [card],
+    signal: new AbortController().signal,
+  });
+
+  const keys = chatWithTools.mock.calls.map((call) => call[2]?.conversationKey);
+  expect(keys).toEqual([
+    `listing-screening:${seed.profile.id}`,
+    "listing-page-reading",
+  ]);
+});
