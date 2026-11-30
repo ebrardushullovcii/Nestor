@@ -1176,7 +1176,7 @@ test("judges merged unscored jobs once, retaining low scores and all three expla
     "no existing authorization in any offered country",
   );
   expect(fitSystem.content).toContain(
-    "materially below a fresh, otherwise comparable open role",
+    "score it in the Step 5 review band (50-60, well below fresh open roles and never mid-70s or worth-applying)",
   );
   const fit = {
     id: 1,
@@ -2808,4 +2808,108 @@ test("an HTTP listing read carries the requested and redirected listing URLs as 
     hiddenReason: "Closed: this vacancy is no longer accepting applications.",
   });
   expect(result.jobs[1]?.alternateUrls).toBeUndefined();
+});
+
+test("readListings signals structured rateLimited failures on HTTP 429 without deferring them to the browser", async () => {
+  const result = await readListings({
+    cards: [card("Backend Engineer", "rate-limited")],
+    client: metadataClient(),
+    readPage: () =>
+      Promise.reject(
+        new DiscoveryPageReadError(429, "https://board.example/rate-limited", {
+          rateLimited: true,
+          retryAfterMs: 12_000,
+          pacingHost: "board.example",
+        }),
+      ),
+  });
+  expect(result.jobs).toEqual([]);
+  expect(result.failures).toEqual([
+    expect.objectContaining({
+      url: "https://board.example/rate-limited",
+      rateLimited: true,
+      retryAfterMs: 12_000,
+      pacingHost: "board.example",
+    }),
+  ]);
+  expect(result.failures[0]?.requiresBrowser).toBeUndefined();
+});
+
+test("page_read passes stableSystem and warms the shared system cache across concurrent batches from different sites", async () => {
+  const signal = new AbortController().signal;
+  let releaseFirst!: () => void;
+  const firstPending = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  let calls = 0;
+  const seenOptions: Array<Parameters<LLMClient["chatWithTools"]>[2]> = [];
+  const client: LLMClient = {
+    chatWithTools: vi.fn<LLMClient["chatWithTools"]>(
+      async (_messages, _tools, options) => {
+      calls += 1;
+      seenOptions.push(options);
+      if (calls === 1) await firstPending;
+      return {
+        content: JSON.stringify({
+          jobs: [
+            {
+              id: 0,
+              title: "Engineer",
+              company: "Acme",
+              location: "Remote",
+              workModes: ["remote"],
+              sourceJobId: null,
+              employmentType: null,
+              seniority: null,
+              salaryText: null,
+              canonicalUrl: `https://site-${calls}.example/job`,
+              applyUrl: null,
+              closed: false,
+              isListing: true,
+              index: false,
+              fullListingRead: true,
+            },
+          ],
+        }),
+      };
+    }),
+  };
+
+  const first = readListings({
+    cards: [{ ...card("Engineer A", "a"), url: "https://site-1.example/job" }],
+    client,
+    conversationKey: "listing:page_read",
+    signal,
+    readPage: (url) =>
+      Promise.resolve({
+        finalUrl: url,
+        html: "<main><h1>Engineer A</h1><p>Site 1 unique body text.</p></main>",
+      }),
+  });
+  const second = readListings({
+    cards: [{ ...card("Engineer B", "b"), url: "https://site-2.example/job" }],
+    client,
+    conversationKey: "listing:page_read",
+    signal,
+    readPage: (url) =>
+      Promise.resolve({
+        finalUrl: url,
+        html: "<main><h1>Engineer B</h1><p>Site 2 completely different body.</p></main>",
+      }),
+  });
+
+  await vi.waitFor(() => expect(client.chatWithTools).toHaveBeenCalledTimes(1));
+  await Promise.resolve();
+  await Promise.resolve();
+  // Second batch waits for the lead page_read request to complete even though
+  // each single-page batch has no shared user stableLead.
+  expect(client.chatWithTools).toHaveBeenCalledTimes(1);
+  expect(seenOptions[0]?.stableSystem).toContain(
+    "Read listing metadata faithfully",
+  );
+
+  releaseFirst();
+  await Promise.all([first, second]);
+  expect(client.chatWithTools).toHaveBeenCalledTimes(2);
+  expect(seenOptions[1]?.stableSystem).toBe(seenOptions[0]?.stableSystem);
 });

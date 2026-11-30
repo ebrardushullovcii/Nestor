@@ -69,12 +69,19 @@ function toHostnameOrNull(value: string | null): string | null {
 const DYNAMIC_SELECTION_CONTEXT_KEYS = new Set([
   "requestedListing",
   "pageDecisions",
+  "pageUrl",
+  "currentUrl",
+  "cards",
+  "pageText",
 ]);
 
+const SITE_SCOPED_SELECTION_CONTEXT_KEYS = new Set(["sourceInstructions"]);
+
 /**
- * Reorders structured JSON selectionContext so shared site/search fields lead
- * before per-listing or per-page fields, and identifies the exact stable prefix
- * inside the serialized selectionContext string for prompt-cache breakpoints.
+ * Reorders structured JSON selectionContext so search-wide shared fields lead,
+ * followed by site-scoped instructions, strictly ahead of per-listing or
+ * per-page dynamic fields, and identifies the exact stable prefix inside the
+ * serialized selectionContext string for prompt-cache breakpoints.
  */
 export function prepareExtractionSelectionContext(
   selectionContext: string | undefined,
@@ -90,9 +97,15 @@ export function prepareExtractionSelectionContext(
       return { selectionContext, wholeContextStable: false };
     }
     const entries = Object.entries(parsed as Record<string, unknown>);
-    const stableEntries = entries.filter(
-      ([key]) => !DYNAMIC_SELECTION_CONTEXT_KEYS.has(key),
+    const sharedEntries = entries.filter(
+      ([key]) =>
+        !DYNAMIC_SELECTION_CONTEXT_KEYS.has(key) &&
+        !SITE_SCOPED_SELECTION_CONTEXT_KEYS.has(key),
     );
+    const siteEntries = entries.filter(([key]) =>
+      SITE_SCOPED_SELECTION_CONTEXT_KEYS.has(key),
+    );
+    const stableEntries = [...sharedEntries, ...siteEntries];
     const dynamicEntries = entries.filter(([key]) =>
       DYNAMIC_SELECTION_CONTEXT_KEYS.has(key),
     );
@@ -100,7 +113,8 @@ export function prepareExtractionSelectionContext(
       return { selectionContext, wholeContextStable: false };
     }
     if (dynamicEntries.length === 0) {
-      return { selectionContext, wholeContextStable: true };
+      const orderedContext = JSON.stringify(Object.fromEntries(stableEntries));
+      return { selectionContext: orderedContext, wholeContextStable: true };
     }
     const orderedContext = JSON.stringify(
       Object.fromEntries([...stableEntries, ...dynamicEntries]),

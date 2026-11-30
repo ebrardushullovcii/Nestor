@@ -107,8 +107,8 @@ export function importLeftOutLines(
     ],
     [
       counts.existingSessions ?? 0,
-      "was kept out so your existing Nestor sign-in stays intact",
-      "were kept out so your existing Nestor sign-ins stay intact",
+      "already existed in Nestor and was kept so your current sign-ins stay intact",
+      "already existed in Nestor and were kept so your current sign-ins stay intact",
     ],
     [
       counts.refused,

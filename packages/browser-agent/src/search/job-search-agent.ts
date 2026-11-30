@@ -76,6 +76,7 @@ import {
   onlyNewJobs,
   postingUrlKey,
 } from "./known-listings";
+import { withWarmSearchCache } from "./warm-search-cache";
 
 /**
  * The agent that searches one site for jobs, and the agent that checks a
@@ -921,27 +922,77 @@ async function runJobSearchAgentPrivate(
             })),
           )
         : null;
+      const stableExtractionSelectionKey = (() => {
+        if (!selectionContext) return undefined;
+        try {
+          const parsed: unknown = JSON.parse(selectionContext);
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            return selectionContext;
+          }
+          const dynamicKeys = new Set([
+            "requestedListing",
+            "pageDecisions",
+            "pageUrl",
+            "currentUrl",
+            "cards",
+            "pageText",
+          ]);
+          const stableEntries = Object.entries(
+            parsed as Record<string, unknown>,
+          ).filter(([key]) => !dynamicKeys.has(key));
+          return stableEntries.length > 0
+            ? JSON.stringify(Object.fromEntries(stableEntries))
+            : undefined;
+        } catch {
+          return selectionContext;
+        }
+      })();
       const read = (
         pageText: string,
         jobs: number,
         excludedCanonicalUrls: readonly string[] = [],
-      ) =>
-        readWithLiveness((turnOptions) => {
-          context.onProgress?.();
-          return input.jobExtractor.extractJobsFromPage({
-            pageText,
-            pageUrl: observation.url!,
-            pageType,
-            maxJobs: jobs,
-            excludedCanonicalUrls,
-            ...(selectionContext ? { selectionContext } : {}),
-            signal: turnOptions.signal,
-            onStreamEvent: (event) => {
-              turnOptions.onStreamEvent(event);
-              context.onProgress?.();
-            },
-          });
-        }, context.signal);
+      ) => {
+        const send = () =>
+          readWithLiveness((turnOptions) => {
+            context.onProgress?.();
+            return input.jobExtractor.extractJobsFromPage({
+              pageText,
+              pageUrl: observation.url!,
+              pageType,
+              maxJobs: jobs,
+              excludedCanonicalUrls,
+              ...(selectionContext ? { selectionContext } : {}),
+              signal: turnOptions.signal,
+              onStreamEvent: (event) => {
+                turnOptions.onStreamEvent(event);
+                context.onProgress?.();
+              },
+            });
+          }, context.signal);
+        const warmSignal = input.signal ?? context.signal;
+        const pageTypeKey = JSON.stringify(["extractJobsFromPage", pageType]);
+        const leadKey = stableExtractionSelectionKey
+          ? JSON.stringify([
+              "extractJobsFromPage",
+              pageType,
+              stableExtractionSelectionKey,
+            ])
+          : undefined;
+        return withWarmSearchCache(
+          input.jobExtractor,
+          warmSignal,
+          pageTypeKey,
+          () =>
+            leadKey
+              ? withWarmSearchCache(
+                  input.jobExtractor,
+                  warmSignal,
+                  leadKey,
+                  send,
+                )
+              : send(),
+        );
+      };
       emit("extract_jobs", `Reading the jobs on ${observation.url}.`);
       const retryingPage = pendingPageReads.has(observation.url);
       pendingPageReads.set(observation.url, 1);

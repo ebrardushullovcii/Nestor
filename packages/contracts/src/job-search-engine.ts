@@ -49,12 +49,25 @@ export type ReadDiscoveryPostingPage = (
 
 /** A reader can retry an authenticated page in the person's browser context. */
 export class DiscoveryPageReadError extends Error {
+  readonly rateLimited: boolean;
+  readonly retryAfterMs?: number;
+  readonly pacingHost?: string;
   constructor(
     readonly status: number,
     readonly finalUrl?: string,
+    options?: {
+      rateLimited?: boolean;
+      retryAfterMs?: number;
+      pacingHost?: string;
+    },
   ) {
     super(`Listing read returned HTTP ${status}.`);
     this.name = "DiscoveryPageReadError";
+    this.rateLimited = options?.rateLimited ?? status === 429;
+    if (options?.retryAfterMs !== undefined)
+      this.retryAfterMs = options.retryAfterMs;
+    if (options?.pacingHost !== undefined)
+      this.pacingHost = options.pacingHost;
   }
 }
 

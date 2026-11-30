@@ -3346,31 +3346,50 @@ test.each([
   },
 );
 
-test("indexUrlKey strips expired-redirect markers while keeping real pagination and filter params distinct", () => {
+test("indexUrlKey structurally strips redirect-added query params while keeping requested pagination and filter params distinct", () => {
+  // Redirect from a posting URL to the board index with any redirect-added param collapses cleanly.
   expect(
-    indexUrlKey("https://board.example/jobs?from=missing-job#job=expired-slug"),
+    indexUrlKey(
+      "https://board.example/jobs?from=missing-job#job=expired-slug",
+      "https://board.example/companies/acme/jobs/123",
+    ),
   ).toBe("https://board.example/jobs");
-  expect(indexUrlKey("https://board.example/jobs/?reason=job_not_found")).toBe(
-    "https://board.example/jobs",
-  );
+  expect(
+    indexUrlKey(
+      "https://board.example/jobs/?custom_notice=410",
+      "https://board.example/jobs/expired-role",
+    ),
+  ).toBe("https://board.example/jobs");
+  // Params preserved from requestedUrl stay intact while redirect-added params and utm_* are dropped.
   expect(
     indexUrlKey(
       "https://board.example/jobs?page=2&from=missing-job&utm_source=email",
+      "https://board.example/jobs?page=2",
     ),
   ).toBe("https://board.example/jobs?page=2");
-  // Real pagination/date/filter params stay distinct.
+  // A param whose value changed during a redirect is also dropped.
+  expect(
+    indexUrlKey(
+      "https://board.example/jobs?from=missing-job",
+      "https://board.example/jobs?from=20",
+    ),
+  ).toBe("https://board.example/jobs");
+  // Real pagination/date/filter params stay distinct when not added by a redirect.
   expect(indexUrlKey("https://board.example/jobs?page=2")).toBe(
     "https://board.example/jobs?page=2",
   );
-  expect(indexUrlKey("https://board.example/jobs?from=20")).toBe(
-    "https://board.example/jobs?from=20",
-  );
+  expect(
+    indexUrlKey(
+      "https://board.example/jobs?from=20",
+      "https://board.example/jobs?from=20",
+    ),
+  ).toBe("https://board.example/jobs?from=20");
   expect(indexUrlKey("https://board.example/jobs?from=2026-11-01")).toBe(
     "https://board.example/jobs?from=2026-11-01",
   );
   expect(
     indexUrlKey(
-      "https://board.example/jobs?department=engineering&remote=true",
+      "https://board.example/jobs?department=engineering&remote=true&utm_medium=nav",
     ),
   ).toBe("https://board.example/jobs?department=engineering&remote=true");
 });
@@ -3747,4 +3766,102 @@ test("restarting a running search leaves settled partial and needs_you sources s
   expect(collectedByPhase.keep_reading).toEqual([partialId]);
   expect(partialPageLogRestored).toBe(1);
   expect(store.listJobs({ stage: "found" }).rows).toHaveLength(4);
+});
+
+test("rate-limited HTTP 429 listing reads are requeued losslessly after unrelated hosts advance, and settle cleanly if still rate-limited", async () => {
+  const { runner, engine, context, store } = setup();
+  const sources = context.sources.slice(0, 2);
+  context.sources = sources;
+  const limitedCard: ListingCard = {
+    ...card(sources[0]!.id, "Limited Engineer"),
+    url: `https://${sources[0]!.id}.example/jobs/limited-role`,
+  };
+  const stubbornCard: ListingCard = {
+    ...card(sources[0]!.id, "Stubborn Engineer"),
+    url: `https://${sources[0]!.id}.example/jobs/stubborn-role`,
+  };
+  const healthyCard: ListingCard = {
+    ...card(sources[1]!.id, "Healthy Engineer"),
+    url: `https://${sources[1]!.id}.example/jobs/healthy-role`,
+  };
+  engine.collectSource.mockImplementation(({ target }) =>
+    Promise.resolve({
+      cards:
+        target.id === sources[0]!.id
+          ? [limitedCard, stubbornCard]
+          : [healthyCard],
+      pagesRead: 1,
+      complete: true,
+      notes: [],
+    }),
+  );
+  const attempts = new Map<string, number>();
+  const readOrder: string[] = [];
+  engine.readListings.mockImplementation(({ cards, lane }) => {
+    expect(lane).toBe("http");
+    const jobs = [];
+    const failures = [];
+    for (const item of cards) {
+      const count = (attempts.get(item.url) ?? 0) + 1;
+      attempts.set(item.url, count);
+      readOrder.push(`${item.url}#${count}`);
+      if (item.url === limitedCard.url && count === 1) {
+        failures.push({
+          url: item.url,
+          reason: "Listing read returned HTTP 429.",
+          rateLimited: true,
+          retryAfterMs: 2_000,
+          pacingHost: "one.example",
+        });
+      } else if (item.url === stubbornCard.url) {
+        failures.push({
+          url: item.url,
+          reason: "Listing read returned HTTP 429.",
+          rateLimited: true,
+          retryAfterMs: 3_600_000,
+          pacingHost: "one.example",
+        });
+      } else {
+        jobs.push({
+          ...found(item),
+          facts: { fullListingRead: true },
+        });
+      }
+    }
+    return Promise.resolve({ jobs, failures });
+  });
+
+  await runner.start({ depth: "thorough", postedWithin: "any" });
+  await finished(runner);
+
+  // Unrelated source finished during the first pass; rate-limited cards were
+  // requeued for a second HTTP pass (never pushed to browser or silently dropped).
+  expect(readOrder.indexOf(`${healthyCard.url}#1`)).toBeLessThan(
+    readOrder.indexOf(`${limitedCard.url}#2`),
+  );
+  expect(attempts.get(limitedCard.url)).toBe(2);
+  expect(attempts.get(stubbornCard.url)).toBe(2);
+  expect(attempts.get(healthyCard.url)).toBe(1);
+
+  // The recovered listing and the healthy listing are both saved; the
+  // persistently rate-limited listing settles honestly without wedging.
+  expect(
+    store
+      .listJobs({ stage: "found" })
+      .rows.map((job) => store.getJob(job.id)?.url)
+      .toSorted(),
+  ).toEqual([healthyCard.url, limitedCard.url].toSorted());
+
+  const rows = createSearchSourcesStore(store).list({}).rows;
+  const sourceOne = rows.find((row) => row.sourceId === sources[0]!.id);
+  const sourceTwo = rows.find((row) => row.sourceId === sources[1]!.id);
+  expect(sourceTwo).toMatchObject({ state: "done", failedReads: 0, found: 1 });
+  expect(sourceOne).toMatchObject({
+    state: "partial",
+    failedReads: 1,
+    found: 1,
+  });
+  expect(sourceOne?.message).toContain(
+    "Host remained rate-limited after requeue; deferred for retry",
+  );
 });

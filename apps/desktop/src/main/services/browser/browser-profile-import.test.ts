@@ -748,8 +748,8 @@ describe("Windows cookie import accounting", () => {
 
     expect(result).toMatchObject({
       status: "imported",
-      cookieCount: 4,
-      siteCount: 4,
+      cookieCount: 5,
+      siteCount: 5,
       counts: {
         found: 6,
         expired: 0,
@@ -759,29 +759,29 @@ describe("Windows cookie import accounting", () => {
         unsupportedEncryption: 0,
         couldNotDecrypt: 0,
         googleCookies: 0,
-        existingSessions: 2,
+        existingSessions: 1,
         refused: 0,
       },
     });
     expect(result.message).toContain(
-      "Copied 4 cookies for 4 sites from Microsoft Edge, and kept your existing Nestor sign-in for 1 site.",
+      "Copied 5 cookies for 5 sites from Microsoft Edge, and kept existing Nestor cookies for 1 site so your current sign-ins stay intact.",
     );
     const importedNames = set.mock.calls.map(
       (call) => (call[0] as { name: string }).name,
     );
     expect(importedNames).toEqual([
+      "bcookie",
       "PLAY_SESSION",
       "session",
       "gh_sess",
       "gh_csrf",
     ]);
 
-    // When every eligible cookie belongs to an already-active Nestor session,
-    // the import succeeds cleanly instead of reporting a refusal failure.
+    // When every eligible cookie already exists live in Nestor (same name,
+    // normalized domain, and path), the import succeeds cleanly instead of
+    // reporting a refusal failure.
     const onlyActive = new DatabaseSync(file);
-    onlyActive.exec(
-      "DELETE FROM cookies WHERE host_key NOT LIKE '%linkedin.com'",
-    );
+    onlyActive.exec("DELETE FROM cookies WHERE name <> 'li_at'");
     onlyActive.close();
     set.mockClear();
     const preservedOnly = await importSignInsFromBrowser(
@@ -794,15 +794,122 @@ describe("Windows cookie import accounting", () => {
       cookieCount: 0,
       siteCount: 0,
       counts: {
-        found: 2,
-        existingSessions: 2,
+        found: 1,
+        existingSessions: 1,
         refused: 0,
       },
     });
     expect(preservedOnly.message).toBe(
-      "Kept your existing Nestor sign-in for 1 site instead of overwriting it from Microsoft Edge.",
+      "Kept existing Nestor cookies for 1 site so your current sign-ins stay intact instead of overwriting them from Microsoft Edge.",
     );
     expect(set).not.toHaveBeenCalled();
+  });
+
+  test("imports Chrome sign-in cookies on hosts where Nestor only holds anonymous cookies, keyed per (name, domain, path)", async () => {
+    const { env, file } = await windowsCookieProfile();
+    const future =
+      (Math.floor(Date.now() / 1000) + 86_400 + 11_644_473_600) * 1_000_000;
+    const db = new DatabaseSync(file);
+    db.exec("DELETE FROM cookies");
+    const insert = db.prepare(
+      "INSERT INTO cookies (host_key, name, value, encrypted_value, path, expires_utc, is_secure, is_httponly, samesite, has_expires, top_frame_site_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    // Same host Nestor previously browsed anonymously (_ga, consent_id):
+    // real sign-in cookie (li_at) MUST import; matching _ga MUST be preserved.
+    insert.run(
+      ".board.test",
+      "_ga",
+      "chrome-ga",
+      Buffer.alloc(0),
+      "/",
+      future,
+      1,
+      0,
+      0,
+      1,
+      "",
+    );
+    insert.run(
+      ".board.test",
+      "session_auth",
+      "chrome-real-signin",
+      Buffer.alloc(0),
+      "/",
+      future,
+      1,
+      1,
+      0,
+      1,
+      "",
+    );
+    // Same cookie name & domain, different path -> MUST import without overwriting /app.
+    insert.run(
+      "board.test",
+      "JSESSIONID",
+      "chrome-root-jsession",
+      Buffer.alloc(0),
+      "/",
+      future,
+      1,
+      1,
+      0,
+      1,
+      "",
+    );
+    db.close();
+
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const existingCookies = [
+      {
+        name: "_ga",
+        value: "nestor-anonymous-ga",
+        domain: ".board.test",
+        hostOnly: false,
+        path: "/",
+        secure: true,
+        httpOnly: false,
+        session: false,
+        expirationDate: nowSeconds + 86_400,
+      },
+      {
+        name: "JSESSIONID",
+        value: "nestor-app-jsession",
+        domain: "board.test",
+        hostOnly: true,
+        path: "/app",
+        secure: true,
+        httpOnly: true,
+        session: true,
+      },
+    ];
+    const set = vi.fn().mockResolvedValue(undefined);
+    const get = vi.fn().mockResolvedValue(existingCookies);
+    const host = {
+      getSession: () => ({ cookies: { get, set, flushStore: vi.fn() } }),
+    } as unknown as EmbeddedBrowser;
+    const source = (await listBrowserImportSources(env)).sources[0]!;
+    const result = await importSignInsFromBrowser(
+      host,
+      { sourceId: source.id },
+      env,
+    );
+
+    expect(result).toMatchObject({
+      status: "imported",
+      cookieCount: 2,
+      siteCount: 1,
+      counts: {
+        found: 3,
+        existingSessions: 1,
+        refused: 0,
+      },
+    });
+    expect(
+      set.mock.calls.map((call) => {
+        const cookie = call[0] as { name: string; path: string };
+        return `${cookie.name}@${cookie.path}`;
+      }),
+    ).toEqual(["session_auth@/", "JSESSIONID@/"]);
   });
 
   test("does not attempt app-bound decryption and explains a protected-only profile", async () => {

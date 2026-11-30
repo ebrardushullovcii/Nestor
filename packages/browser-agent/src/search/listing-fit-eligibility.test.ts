@@ -380,7 +380,16 @@ test("fit gets saved eligibility facts and is told to weigh location evidence by
     "US work authorization alone does not satisfy a US-residence or US-remote location label when the person lives outside the US and has not included the US in preferredRelocationRegions",
   );
   expect(messages[0].content).toContain(
-    "Genuinely neutral unknowns — such as missing or incomparable pay, unstated terms, or unconfirmed work permission inside a reachable place where the person lives or would relocate — must remain explicit uncertainties, not automatic below-Good limits",
+    "Genuinely neutral unknowns — such as missing or incomparable pay or unstated terms on an otherwise reachable role — must remain explicit uncertainties, not automatic below-Good limits",
+  );
+  expect(messages[0].content).toContain(
+    "When the person's home country is excluded, they hold no existing work authorization in any offered relocation country, AND the listing does not confirm visa sponsorship, keep e.status review (eligibility_unconfirmed) and score it clearly below confirmed home-country-open Strong roles (in the 60-72 review range, never in the Strong band or mid-80s)",
+  );
+  expect(messages[0].content).toContain(
+    "score it in the Step 5 review band (50-60, well below fresh open roles and never mid-70s or worth-applying)",
+  );
+  expect(messages[0].content).not.toContain(
+    "Do not assume an old or undated role is closed.",
   );
 });
 
@@ -561,7 +570,7 @@ test.each(["advertised window", "provider rejection"])(
       profile,
       jobs,
       // Leave room for the prompt and either listing, but not both together.
-      contextWindowTokens: limit === "advertised window" ? 8_100 : 64_000,
+      contextWindowTokens: limit === "advertised window" ? 8_300 : 64_000,
       goals: { targetRoles: [], locations: [] },
       client: {
         chatWithTools: (messages) => {

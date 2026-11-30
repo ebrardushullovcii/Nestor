@@ -61,7 +61,7 @@ export function buildFitScoringInstructions(): string {
     "Step 3: 50-60 / review_before_applying if listing evidence is incomplete: detailQuality is card_only or partial_detail, evidenceOmitted is true, or an excerpt marker says text was omitted. This takes precedence over skill gaps and positive matches. Request a full read and name the unknowns.",
     "Step 4: 35-45 / review_before_applying for a full listing whose central required qualification has neither direct nor credible transferable support in the supplied profile. Name missing evidence, never claim you cannot do it. A missing preferred tool alone does not qualify.",
     "Step 5: 50-60 / review_before_applying if a material eligibility, place, pay or schedule question remains, or the posting is clearly stale. If a minimum pay goal is set, pay remains unresolved when no amount is published, the pay still cannot be compared after using the posting context and reasonable conversions, or the uncertainty in the estimate could change whether the floor is met. Tax basis says if the person's pay is before or after tax; listings usually mean before. When they differ, estimate it on the listing's basis yourself and say so. A missing schedule matters only when a configured schedule goal cannot be checked.",
-    "Before choosing an apply recommendation, compare assessmentDate where supplied with postedAt and any dated posting or repost evidence in the listing. A posting or repost from many months or years ago with no evidence of a recent refresh is a material review issue under step 5, so it ranks meaningfully below a fresh, otherwise comparable open role. Explain the age when it affects the recommendation. Age alone does not establish closure.",
+    "Before choosing step 6, 7 or 8, compare assessmentDate (the current date) and postedWithin (when supplied) against postedAt and any dated posting or repost evidence in the listing. A posting or repost from many months or years ago with no evidence of a recent refresh (for example, a posting from a prior year or a multi-month repost) is clearly stale and belongs in step 5 (50-60 / review_before_applying), never in step 6/7/8 or mid-70s+, even though step 1 (0 / skip) is reserved for postings that explicitly state closure. Explain the staleness in the summary and gaps.",
     "Step 6: 65-75 / review_before_applying for a full listing with credible related experience but bridgeable required-skill or scope gaps needing checking or tailoring. Transferable experience is not direct proof of the required specialty, years or management scope.",
     "Step 7: 75-85 / apply_with_original when all essential requirements are directly supported and no material question remains, but at least one preferred qualification is not evidenced. Missing preferred evidence belongs here even when the gap is minor.",
     "Step 8: 90-100 / strong_fit only for a full listing for exactly the work you seek with direct support for all essential AND preferred qualifications (or no preferred qualifications), all configured goals met, and no unresolved constraint. Never promote a missing preferred qualification to support.",
@@ -489,6 +489,7 @@ function compactJob(jobId: string, posting: JobPosting) {
 
 export function buildJobFitJudgingPayload(input: {
   assessmentDate: string;
+  postedWithin?: "week" | "month" | "any";
   profile: CandidateProfile;
   searchPreferences: JobSearchPreferences;
   jobs: ReadonlyArray<{ jobId: string; posting: JobPosting }>;
@@ -497,6 +498,7 @@ export function buildJobFitJudgingPayload(input: {
     person: compactPerson(input.profile),
     goals: compactGoals(input.searchPreferences),
     assessmentDate: input.assessmentDate,
+    ...(input.postedWithin ? { postedWithin: input.postedWithin } : {}),
     jobs: input.jobs.map((job) => compactJob(job.jobId, job.posting)),
   };
 }

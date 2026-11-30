@@ -3740,3 +3740,145 @@ test("browser listing reads share one conversationKey and stable site prefix per
     selectionContext.indexOf('"requestedListing"'),
   );
 });
+
+test("Thorough prompts prioritize Next page, postedWithin, and paywall-vs-directory distinction ahead of inventory narrative", () => {
+  const thoroughWeek = createJobSearchPrompts(
+    config({
+      inventoryOnly: true,
+      promptContext: {
+        siteLabel: "LongBoard",
+        searchRequest: {
+          intent: "",
+          breadth: "wide",
+          depth: "thorough",
+          postedWithin: "week",
+          freshness: "recent",
+          sourceIds: ["longboard"],
+        },
+      },
+      resumeCheckpoint: {
+        revision: 1,
+        savedAt: "2026-11-30T10:00:00Z",
+        currentUrl: "https://board.example/jobs?page=4",
+        lastStableUrl: "https://board.example/jobs?page=4",
+        stepCount: 8,
+        collectedJobs: [],
+        collectedEarlier: 80,
+        remainingWork: ["Next page link: https://board.example/jobs?page=5"],
+        visitedUrls: [
+          "https://board.example/jobs?page=1",
+          "https://board.example/jobs?page=2",
+        ],
+        phaseEvidence: SourceDebugPhaseEvidenceSchema.parse({}),
+      },
+    }),
+  );
+
+  // Thorough system prompt places Next page, postedWithin, and paywall vs long directory ahead of general inventory narrative.
+  const nextPageIdx = thoroughWeek.system.indexOf(
+    "most recently observed Next page",
+  );
+  const postedWithinIdx = thoroughWeek.system.indexOf("postedWithin: week");
+  const paywallIdx = thoroughWeek.system.indexOf(
+    "Distinguish a real paid paywall",
+  );
+  const narrativeIdx = thoroughWeek.system.indexOf(
+    "Collect genuine vacancy cards from the job site",
+  );
+  expect(nextPageIdx).toBeGreaterThan(-1);
+  expect(postedWithinIdx).toBeGreaterThan(-1);
+  expect(paywallIdx).toBeGreaterThan(-1);
+  expect(narrativeIdx).toBeGreaterThan(-1);
+  expect(nextPageIdx).toBeLessThan(narrativeIdx);
+  expect(postedWithinIdx).toBeLessThan(narrativeIdx);
+  expect(paywallIdx).toBeLessThan(narrativeIdx);
+
+  // Resumed user prompt puts remainingWork ahead of visitedUrls narrative.
+  expect(thoroughWeek.user.indexOf("Next page link:")).toBeLessThan(
+    thoroughWeek.user.indexOf("Pages it had opened"),
+  );
+});
+
+test("extractJobsFromPage warms the cache with the lead part before fanning out parallel results-page parts", async () => {
+  const signal = new AbortController().signal;
+  let releaseFirst!: () => void;
+  const firstPending = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  let inFlight = 0;
+  let maxConcurrentBeforeLeadDone = 0;
+  let leadCompleted = false;
+  let callCount = 0;
+  const extractor: JobExtractor = {
+    extractJobsFromPage: vi.fn(async () => {
+      callCount += 1;
+      inFlight += 1;
+      if (!leadCompleted) {
+        maxConcurrentBeforeLeadDone = Math.max(
+          maxConcurrentBeforeLeadDone,
+          inFlight,
+        );
+      }
+      const myCall = callCount;
+      try {
+        if (myCall === 1) {
+          await firstPending;
+          leadCompleted = true;
+        }
+        return [posting(`Role ${myCall}`, "Acme", `r-${myCall}`)];
+      } finally {
+        inFlight -= 1;
+      }
+    }),
+  };
+
+  // Build a multi-part results page (> 32k chars so pagePartsForReading splits it into 2+ parts).
+  const manyLinks = Array.from({ length: 140 }, (_, index) => ({
+    index,
+    label: `Senior Fullstack Engineer ${index}`,
+    href: `https://jobs.example.test/jobs/${index}`,
+    target: "",
+    visible: true,
+    topOffset: index * 40,
+  }));
+  const longText = [
+    "Jobs",
+    ...manyLinks.map(
+      (entry, index) =>
+        `${entry.label}\nEmployer ${index}\n${"Distributed TypeScript platform work. ".repeat(8)}`,
+    ),
+  ].join("\n\n");
+  const multiPartObservation = rawPage({
+    url: "https://jobs.example.test/jobs",
+    bodyText: longText,
+    links: manyLinks,
+  });
+
+  const running = runJobSearchAgent({
+    hands: hands({ current: multiPartObservation }),
+    config: config({ inventoryOnly: true, retainAllFound: true }),
+    signal,
+    llmClient: scripted([
+      { name: "extract_jobs", args: { pageType: "search_results" } },
+      { name: "finish", args: { reason: "Done." } },
+    ]),
+    jobExtractor: extractor,
+  });
+
+  // Wait until the first part is in-flight; remaining parts must wait for it to finish.
+  await vi.waitFor(() =>
+    expect(extractor.extractJobsFromPage).toHaveBeenCalledTimes(1),
+  );
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(extractor.extractJobsFromPage).toHaveBeenCalledTimes(1);
+  expect(maxConcurrentBeforeLeadDone).toBe(1);
+
+  releaseFirst();
+  const result = await running;
+  expect(
+    (extractor.extractJobsFromPage as ReturnType<typeof vi.fn>).mock.calls
+      .length,
+  ).toBeGreaterThanOrEqual(2);
+  expect(result.jobs.length).toBeGreaterThanOrEqual(2);
+});

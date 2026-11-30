@@ -1049,3 +1049,95 @@ test("extractJobsFromPage sets an explicit user stableLead cache breakpoint on R
     fetchMock.mockRestore();
   }
 });
+
+test("extractJobsFromPage warms the cache with the lead request before fanning out parallel calls", async () => {
+  let releaseFirst!: () => void;
+  const firstPending = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  let fetchCalls = 0;
+  const capturedBodies: Array<Record<string, unknown>> = [];
+  const fetchMock = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async (_url, init) => {
+      fetchCalls += 1;
+      const myCall = fetchCalls;
+      assert(typeof init?.body === "string", "expected JSON request body");
+      capturedBodies.push(JSON.parse(init.body) as Record<string, unknown>);
+      if (myCall === 1) await firstPending;
+      return Response.json({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                jobs: [
+                  {
+                    canonicalUrl: `https://jobs.example.test/jobs/${myCall}`,
+                    title: `Role ${myCall}`,
+                    company: "Northwind",
+                    location: "Remote",
+                    description: "Build systems.",
+                  },
+                ],
+              }),
+            },
+          },
+        ],
+      });
+    });
+  try {
+    const client = createOpenAiCompatibleJobFinderAiClient({
+      apiKey: "scripted-model",
+      baseUrl: "https://opencode.ai/zen/go/v1",
+      apiMode: "chat_completions",
+      model: "deepseek-v4.1-flash",
+      streaming: false,
+    });
+    const sharedContext = JSON.stringify({
+      sourceInstructions: ["Read every card."],
+      purpose: "Collect all genuine vacancy cards.",
+      pageDecisions: [{ url: "https://jobs.example.test/old", category: "role", reason: "Sales" }],
+    });
+    const first = client.extractJobsFromPage({
+      pageType: "search_results",
+      pageUrl: "https://jobs.example.test/page/1",
+      pageText: "Role 1 at Northwind",
+      maxJobs: 60,
+      selectionContext: sharedContext,
+    });
+    const second = client.extractJobsFromPage({
+      pageType: "search_results",
+      pageUrl: "https://jobs.example.test/page/2",
+      pageText: "Role 2 at Northwind",
+      maxJobs: 60,
+      selectionContext: sharedContext,
+    });
+
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    releaseFirst();
+    const [jobs1, jobs2] = await Promise.all([first, second]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(jobs1[0]?.title).toBe("Role 1");
+    expect(jobs2[0]?.title).toBe("Role 2");
+
+    // Static shared fields lead before site-scoped sourceInstructions, strictly before dynamic pageDecisions/pageUrl.
+    const userContent = (
+      capturedBodies[0]!.messages as Array<{ role: string; content: string }>
+    ).find((m) => m.role === "user")!.content;
+    expect(userContent.indexOf("purpose")).toBeLessThan(
+      userContent.indexOf("sourceInstructions"),
+    );
+    expect(userContent.indexOf("sourceInstructions")).toBeLessThan(
+      userContent.indexOf("pageDecisions"),
+    );
+    expect(userContent.indexOf("pageDecisions")).toBeLessThan(
+      userContent.indexOf("pageUrl"),
+    );
+  } finally {
+    fetchMock.mockRestore();
+  }
+});

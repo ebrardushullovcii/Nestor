@@ -321,16 +321,29 @@ describe("batch fit judging", () => {
     });
   });
 
-  test("the fit instructions distinguish an authorization conflict from an old posting", () => {
+  test("the fit instructions distinguish an authorization conflict from an old posting and resolve the stale-repost contradiction", () => {
     expect(buildFitEvidenceInstructions()).toContain(
       "no existing authorization in any offered country",
     );
     expect(buildFitEvidenceInstructions()).toContain(
       "unless a confirmed single-country relocation exception permits this person to apply",
     );
-    expect(buildFitScoringInstructions()).toContain(
+    const scoring = buildFitScoringInstructions();
+    expect(scoring).toContain(
       "posting or repost from many months or years ago with no evidence of a recent refresh",
     );
+    expect(scoring).toContain("step 5 (50-60 / review_before_applying)");
+    expect(scoring).toContain("never in step 6/7/8 or mid-70s+");
+    expect(scoring).not.toContain("Age alone does not establish closure.");
+    const payload = buildJobFitJudgingPayload({
+      assessmentDate: "2026-11-30",
+      postedWithin: "month",
+      profile: createProfile(),
+      searchPreferences: createPreferences(),
+      jobs: [{ jobId: "old", posting: createJobPosting() }],
+    });
+    expect(payload.postedWithin).toBe("month");
+    expect(payload.assessmentDate).toBe("2026-11-30");
   });
   test("keeps late requirements and labels sparse evidence provisional (R3-018)", () => {
     const posting = createJobPosting();

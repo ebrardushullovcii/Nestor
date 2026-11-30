@@ -37,6 +37,8 @@ export interface LLMClient {
       jsonSchema?: { name: string; schema: Record<string, unknown> }
       /** The answer usually ends this work; see ChatWithToolsOptions.oneShot. */
       oneShot?: boolean
+      /** Static system instructions repeated across requests of the same work. */
+      stableSystem?: string
       /** Repeating text in the first user block, or the last message opening for oneShot. */
       stableLead?: string
       /** A later reusable block in the same conversation opening. */
