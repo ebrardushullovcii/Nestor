@@ -235,6 +235,11 @@ it("shows the attached resume once, and reveals it or copies its path", async ()
   const files = within(
     await pane.findByRole("list", { name: "Files to attach" }),
   );
+  expect(
+    pane.getByText(
+      "The same file Apply attached. Drag it from the folder onto the form, or paste its path in the file picker.",
+    ),
+  ).toBeTruthy();
   expect(files.getAllByText("sam-sample-resume.pdf")).toHaveLength(1);
   expect(files.getByText("Resume, Resume/CV")).toBeTruthy();
   fireEvent.click(files.getByRole("button", { name: /^Show in/u }));
@@ -253,6 +258,127 @@ it("shows the attached resume once, and reveals it or copies its path", async ()
       "/tmp/replica/resumes/sam-sample-resume.pdf",
     ),
   );
+});
+
+it("uses plural copy when Apply attached several files", async () => {
+  const base = record();
+  const pane = show(
+    need(),
+    record({
+      reviewCard: {
+        ...base.reviewCard!,
+        attachments: [
+          ...base.reviewCard!.attachments,
+          {
+            label: "Portfolio",
+            fileName: "sam-sample-portfolio.pdf",
+            field: "Portfolio",
+          },
+        ],
+      },
+    }),
+  );
+  expect(
+    await pane.findByRole("heading", { name: "Attach these files" }),
+  ).toBeTruthy();
+  expect(
+    pane.getByText(
+      "The same files Apply attached. Drag them from the folder onto the form, or paste their paths in the file picker.",
+    ),
+  ).toBeTruthy();
+  const files = within(pane.getByRole("list", { name: "Files to attach" }));
+  expect(files.getByText("sam-sample-resume.pdf")).toBeTruthy();
+  expect(files.getByText("sam-sample-portfolio.pdf")).toBeTruthy();
+});
+
+it("describes the fallback approved resume truthfully when Apply attached no files", async () => {
+  const base = record();
+  const pane = show(
+    need(),
+    record({
+      reviewCard: {
+        ...base.reviewCard!,
+        attachments: [],
+      },
+    }),
+  );
+  const files = within(
+    await pane.findByRole("list", { name: "Files to attach" }),
+  );
+  expect(
+    pane.getByText(
+      "Your approved resume for this application. Drag it from the folder onto the form, or paste its path in the file picker.",
+    ),
+  ).toBeTruthy();
+  expect(pane.queryByText(/The same files? Apply attached/u)).toBeNull();
+  expect(files.getByText("sam-sample-resume.pdf")).toBeTruthy();
+  expect(files.getByText("Resume")).toBeTruthy();
+  fireEvent.click(files.getByRole("button", { name: /^Show in/u }));
+  await waitFor(() =>
+    expect(bridge.revealSavedFile).toHaveBeenCalledWith(
+      "/tmp/replica/resumes/sam-sample-resume.pdf",
+    ),
+  );
+  fireEvent.click(
+    files.getByRole("button", {
+      name: "Copy path the path to sam-sample-resume.pdf",
+    }),
+  );
+  await waitFor(() =>
+    expect(bridge.writeClipboardText).toHaveBeenCalledWith(
+      "/tmp/replica/resumes/sam-sample-resume.pdf",
+    ),
+  );
+});
+
+it("describes the fallback approved resume truthfully when reviewCard is missing", async () => {
+  const pane = show(need(), record({ reviewCard: null }));
+  const files = within(
+    await pane.findByRole("list", { name: "Files to attach" }),
+  );
+  expect(
+    pane.getByText(
+      "Your approved resume for this application. Drag it from the folder onto the form, or paste its path in the file picker.",
+    ),
+  ).toBeTruthy();
+  expect(pane.queryByText(/The same files? Apply attached/u)).toBeNull();
+  expect(files.getByText("sam-sample-resume.pdf")).toBeTruthy();
+  expect(files.getByRole("button", { name: /^Show in/u })).toBeTruthy();
+  expect(
+    files.getByRole("button", {
+      name: "Copy path the path to sam-sample-resume.pdf",
+    }),
+  ).toBeTruthy();
+});
+
+it("distinguishes an unattached approved resume from files Apply attached", async () => {
+  const base = record();
+  const pane = show(
+    need(),
+    record({
+      reviewCard: {
+        ...base.reviewCard!,
+        attachments: [
+          {
+            label: "Portfolio",
+            fileName: "sam-sample-portfolio.pdf",
+            field: "Portfolio",
+          },
+        ],
+      },
+    }),
+  );
+  const files = within(
+    await pane.findByRole("list", { name: "Files to attach" }),
+  );
+  expect(
+    pane.getByText(
+      "Your approved resume for this application and the file Apply attached. Drag a file from the folder onto the form, or paste its path in the file picker.",
+    ),
+  ).toBeTruthy();
+  expect(pane.queryByText(/The same files? Apply attached/u)).toBeNull();
+  expect(files.getByText("Resume · not attached by Apply")).toBeTruthy();
+  expect(files.getByText("Portfolio · attached by Apply")).toBeTruthy();
 });
 
 it("says so when the resume file is no longer where Apply kept it", async () => {
