@@ -18,6 +18,20 @@ const QUICK_REVIEW_INTERVAL = 100;
 
 /** One deferred requeue pass in the same run after unrelated hosts advance. */
 const MAX_RATE_LIMIT_REQUEUE_PASSES = 1;
+const DEFAULT_RATE_LIMIT_CONTINUATION_MS = 60_000;
+
+function formatRetryWait(ms: number): string {
+  const seconds = Math.max(1, Math.ceil(ms / 1_000));
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds % 3_600 === 0) return `${seconds / 3_600}h`;
+  if (seconds % 60 === 0) return `${seconds / 60}m`;
+  if (seconds > 3_600) {
+    const hours = Math.floor(seconds / 3_600);
+    const minutes = Math.ceil((seconds % 3_600) / 60);
+    return `${hours}h ${minutes}m`;
+  }
+  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
 
 /**
  * Compare index addresses while keeping real pagination, cursor and filter
@@ -82,6 +96,13 @@ export function createSearchPipeline(input: {
     source: SourceWork,
     work: (signal: AbortSignal) => Promise<void>,
   ): void;
+  onPersistentRateLimit?: (continuation: {
+    source: SourceWork;
+    url: string;
+    pacingHost: string;
+    retryAfterMs: number;
+    retryAt: number;
+  }) => void;
 }) {
   const { deps, signal, context, settings, sources } = input;
   const durable = createSearchSourcesStore(deps.store);
@@ -277,6 +298,10 @@ export function createSearchPipeline(input: {
       result.failures.map((failure) => [failure.url, failure]),
     );
     const requeuedUrls = new Set<string>();
+    const persistedRateLimits = new Map<
+      string,
+      { pacingHost: string; retryAfterMs: number }
+    >();
     const settledFailures: ReadListingResult["failures"] = [];
     for (const card of cards) {
       const key = `${card.sourceId}\n${card.url}`;
@@ -288,18 +313,51 @@ export function createSearchPipeline(input: {
       if (attempts < MAX_RATE_LIMIT_REQUEUE_PASSES) {
         requeuedUrls.add(card.url);
         deferredRateLimited.set(key, { card, lane });
+      } else {
+        const source = sources.get(card.sourceId);
+        const retryAfterMs = Math.max(
+          0,
+          failure.retryAfterMs ?? DEFAULT_RATE_LIMIT_CONTINUATION_MS,
+        );
+        const pacingHost =
+          failure.pacingHost ??
+          URL.parse(card.url)?.hostname ??
+          (source ? URL.parse(source.target.startingUrl)?.hostname : undefined) ??
+          "host";
+        persistedRateLimits.set(card.url, { pacingHost, retryAfterMs });
+        if (source) {
+          input.onPersistentRateLimit?.({
+            source,
+            url: card.url,
+            pacingHost,
+            retryAfterMs,
+            retryAt: Date.now() + retryAfterMs,
+          });
+        }
       }
     }
     for (const failure of result.failures) {
       if (requeuedUrls.has(failure.url)) continue;
-      settledFailures.push(
-        failure.rateLimited
-          ? {
-              ...failure,
-              reason: `Host remained rate-limited after requeue; deferred for retry (${failure.reason})`,
-            }
-          : failure,
-      );
+      if (failure.rateLimited) {
+        const meta = persistedRateLimits.get(failure.url);
+        const pacingHost =
+          meta?.pacingHost ??
+          failure.pacingHost ??
+          URL.parse(failure.url)?.hostname ??
+          "host";
+        const retryAfterMs =
+          meta?.retryAfterMs ??
+          Math.max(
+            0,
+            failure.retryAfterMs ?? DEFAULT_RATE_LIMIT_CONTINUATION_MS,
+          );
+        const reason = input.onPersistentRateLimit
+          ? `Host ${pacingHost} remained rate-limited after in-run requeue; scheduled for durable continuation after ${formatRetryWait(retryAfterMs)} (or manual Keep reading) (${failure.reason})`
+          : `Host ${pacingHost} remained rate-limited after in-run requeue; unacknowledged listing kept for Keep reading (${failure.reason})`;
+        settledFailures.push({ ...failure, reason });
+      } else {
+        settledFailures.push(failure);
+      }
     }
     return {
       requeuedUrls,

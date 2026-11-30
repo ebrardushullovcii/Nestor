@@ -15,7 +15,7 @@ import {
 import type { SQLInputValue } from "node:sqlite";
 
 import type { Statements } from "./statements";
-import { READY_FOR_FIT } from "./fit";
+import { ELIGIBLE_FOR_FIT } from "./fit";
 
 const WORK_MODE_BITS: Record<WorkMode, number> = {
   remote: 1,
@@ -387,7 +387,7 @@ export function getJob(
        d.seniority, d.employment_type, d.salary_min, d.salary_max,
        d.salary_currency, d.facts_json, d.fit_json
      FROM jobs j JOIN job_details d ON d.job_id = j.id WHERE j.id = ?
-     ${forFit ? `AND ${READY_FOR_FIT}` : ""}`,
+     ${forFit ? `AND ${ELIGIBLE_FOR_FIT}` : ""}`,
   ).get(id) as DetailRecord | undefined;
   if (!record) return null;
   const sightings = sql(

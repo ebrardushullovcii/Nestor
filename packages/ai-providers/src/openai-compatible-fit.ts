@@ -61,7 +61,7 @@ export function buildFitScoringInstructions(): string {
     "Step 3: 50-60 / review_before_applying if listing evidence is incomplete: detailQuality is card_only or partial_detail, evidenceOmitted is true, or an excerpt marker says text was omitted. This takes precedence over skill gaps and positive matches. Request a full read and name the unknowns.",
     "Step 4: 35-45 / review_before_applying for a full listing whose central required qualification has neither direct nor credible transferable support in the supplied profile. Name missing evidence, never claim you cannot do it. A missing preferred tool alone does not qualify.",
     "Step 5: 50-60 / review_before_applying if a material eligibility, place, pay or schedule question remains, or the posting is clearly stale. If a minimum pay goal is set, pay remains unresolved when no amount is published, the pay still cannot be compared after using the posting context and reasonable conversions, or the uncertainty in the estimate could change whether the floor is met. Tax basis says if the person's pay is before or after tax; listings usually mean before. When they differ, estimate it on the listing's basis yourself and say so. A missing schedule matters only when a configured schedule goal cannot be checked.",
-    "Before choosing step 6, 7 or 8, compare assessmentDate (the current date) and postedWithin (when supplied) against postedAt and any dated posting or repost evidence in the listing. A posting or repost from many months or years ago with no evidence of a recent refresh (for example, a posting from a prior year or a multi-month repost) is clearly stale and belongs in step 5 (50-60 / review_before_applying), never in step 6/7/8 or mid-70s+, even though step 1 (0 / skip) is reserved for postings that explicitly state closure. Explain the staleness in the summary and gaps.",
+    "Before choosing step 6, 7 or 8, check the listing's explicit ageDays and olderThanPostedWithin facts (when supplied), along with assessmentDate (the current date), postedWithin (when supplied), postedAt and any dated posting or repost evidence in the listing. A posting or repost from many months or years ago with no evidence of a recent refresh (for example, a posting from a prior year, a multi-month repost, or a listing with multi-month ageDays / olderThanPostedWithin) is clearly stale and belongs in step 5 (50-60 / review_before_applying), never in step 6/7/8 or mid-70s+, even though step 1 (0 / skip) is reserved for postings that explicitly state closure. Explain the staleness in the summary and gaps.",
     "Step 6: 65-75 / review_before_applying for a full listing with credible related experience but bridgeable required-skill or scope gaps needing checking or tailoring. Transferable experience is not direct proof of the required specialty, years or management scope.",
     "Step 7: 75-85 / apply_with_original when all essential requirements are directly supported and no material question remains, but at least one preferred qualification is not evidenced. Missing preferred evidence belongs here even when the gap is minor.",
     "Step 8: 90-100 / strong_fit only for a full listing for exactly the work you seek with direct support for all essential AND preferred qualifications (or no preferred qualifications), all configured goals met, and no unresolved constraint. Never promote a missing preferred qualification to support.",
@@ -432,10 +432,67 @@ export function buildFitVerdictContext(
   };
 }
 
+const DATE_ONLY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/u;
+const MS_PER_DAY = 86_400_000;
+
+/**
+ * Computes explicit whole-day posting age facts for a single listing so the
+ * model never has to do date arithmetic. Kept strictly in per-job payloads,
+ * never in the shared static prompt prefix.
+ */
+export function computeListingAgeFacts(
+  postedAt: string | null | undefined,
+  assessmentDate: string | undefined,
+  postedWithin?: "week" | "month" | "any",
+): { ageDays?: number; olderThanPostedWithin?: true } {
+  if (!postedAt || !assessmentDate) return {};
+  const postedMs = Date.parse(postedAt);
+  if (!Number.isFinite(postedMs)) return {};
+  const dateOnly = DATE_ONLY_PATTERN.exec(assessmentDate.trim());
+  let ageDays: number;
+  if (dateOnly) {
+    const assessmentUtcDay = Date.UTC(
+      Number(dateOnly[1]),
+      Number(dateOnly[2]) - 1,
+      Number(dateOnly[3]),
+    );
+    const postedDate = new Date(postedMs);
+    const postedUtcDay = Date.UTC(
+      postedDate.getUTCFullYear(),
+      postedDate.getUTCMonth(),
+      postedDate.getUTCDate(),
+    );
+    ageDays = Math.max(
+      0,
+      Math.floor((assessmentUtcDay - postedUtcDay) / MS_PER_DAY),
+    );
+  } else {
+    const assessmentMs = Date.parse(assessmentDate);
+    if (!Number.isFinite(assessmentMs)) return {};
+    ageDays = Math.max(0, Math.floor((assessmentMs - postedMs) / MS_PER_DAY));
+  }
+  const windowDays =
+    postedWithin === "week" ? 7 : postedWithin === "month" ? 30 : null;
+  return {
+    ageDays,
+    ...(windowDays !== null && ageDays > windowDays
+      ? { olderThanPostedWithin: true as const }
+      : {}),
+  };
+}
+
 export function buildJobFitAssessmentPayload(
   input: Omit<AssessJobFitInput, "signal">,
 ) {
   const { job, profile, searchPreferences, ...rest } = input;
+  const parsedJob = JobPostingSchema.omit({
+    sourceIntelligence: true,
+    listingDetailFetch: true,
+  }).parse(job);
+  const ageFacts = computeListingAgeFacts(
+    parsedJob.postedAt,
+    rest.assessmentDate,
+  );
   // The person and their goals lead and the listing comes last, so reads of
   // different listings share a prefix the AI service can reuse.
   return {
@@ -444,14 +501,24 @@ export function buildJobFitAssessmentPayload(
     ...rest,
     // SavedJob callers also carry prior sightings and assessment history.
     // The full fit read needs the current listing, not discovery diagnostics.
-    job: JobPostingSchema.omit({
-      sourceIntelligence: true,
-      listingDetailFetch: true,
-    }).parse(job),
+    job: {
+      ...parsedJob,
+      ...ageFacts,
+    },
   };
 }
 
-function compactJob(jobId: string, posting: JobPosting) {
+function compactJob(
+  jobId: string,
+  posting: JobPosting,
+  assessmentDate: string,
+  postedWithin?: "week" | "month" | "any",
+) {
+  const ageFacts = computeListingAgeFacts(
+    posting.postedAt,
+    assessmentDate,
+    postedWithin,
+  );
   return {
     jobId,
     title: posting.title,
@@ -468,6 +535,7 @@ function compactJob(jobId: string, posting: JobPosting) {
     salaryText: posting.salaryText,
     postedAt: posting.postedAt,
     postedAtText: posting.postedAtText,
+    ...ageFacts,
     keySkills: posting.keySkills.slice(0, 15),
     detailQuality: posting.detailQuality,
     responsibilities: boundedList(posting.responsibilities, 8),
@@ -499,7 +567,14 @@ export function buildJobFitJudgingPayload(input: {
     goals: compactGoals(input.searchPreferences),
     assessmentDate: input.assessmentDate,
     ...(input.postedWithin ? { postedWithin: input.postedWithin } : {}),
-    jobs: input.jobs.map((job) => compactJob(job.jobId, job.posting)),
+    jobs: input.jobs.map((job) =>
+      compactJob(
+        job.jobId,
+        job.posting,
+        input.assessmentDate,
+        input.postedWithin,
+      ),
+    ),
   };
 }
 
@@ -508,13 +583,21 @@ export function buildJobFitJudgingRequest(
   input: Parameters<typeof buildJobFitJudgingPayload>[0],
 ) {
   const { jobs, ...context } = buildJobFitJudgingPayload(input);
-  const jobColumns = Object.keys(jobs[0] ?? {}) as Array<
-    keyof (typeof jobs)[number]
-  >;
+  const columnSet = new Set<keyof (typeof jobs)[number]>();
+  for (const job of jobs) {
+    for (const key of Object.keys(job) as Array<keyof (typeof jobs)[number]>) {
+      columnSet.add(key);
+    }
+  }
+  const jobColumns = [...columnSet];
   return {
     ...context,
     jobColumns,
-    jobs: jobs.map((job) => jobColumns.map((column) => job[column])),
+    jobs: jobs.map((job) =>
+      jobColumns.map((column) =>
+        job[column] === undefined ? null : job[column],
+      ),
+    ),
   };
 }
 

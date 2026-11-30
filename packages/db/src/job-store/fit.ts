@@ -1,9 +1,13 @@
 import { JobFitSchema, type JobFitSummary } from "@nestor/contracts";
 import type { Statements } from "./statements";
 
-// fit_stale: 0 = current, 1 = ready to recheck, 2 = legacy deferred backlog,
-// 3 = waiting for a view after an answer or scorer change.
+// fit_stale: 0 = current, 1 = ready to recheck (high priority), 2 = legacy
+// deferred backlog, 3 = scorer-stale (found rows refresh in background behind
+// high-priority rows; hidden rows wait for a view), 4 = saved-answer-only
+// change waiting strictly for a view.
 export const READY_FOR_FIT = "(j.fit_score=-1 OR j.fit_stale IN (1,2))";
+export const BACKGROUND_SCORER_STALE = "(j.stage='found' AND j.fit_stale=3)";
+export const ELIGIBLE_FOR_FIT = `(${READY_FOR_FIT} OR ${BACKGROUND_SCORER_STALE})`;
 
 export interface LegacyFitContext {
   fingerprint: string;
@@ -49,19 +53,21 @@ export function syncFitContext(
     fingerprint,
     scoringFingerprint,
   );
-  // A scorer update retires old answers. Refresh shortlisted jobs now and
-  // queue the rest when viewed, including previously queued bulk refreshes.
-  // Profile and goal changes still refresh the whole affected catalog.
+  // A scorer update retires old answers. Refresh shortlisted jobs immediately
+  // (fit_stale=1) and queue found rows as low-priority background work
+  // (fit_stale=3, highest stored score first); hidden rows wait for a view.
+  // Saved-answer-only edits wait for a view (fit_stale=4). Profile and goal
+  // changes still refresh the whole affected catalog immediately.
   const stale = scorerChanged
     ? "CASE WHEN j.stage IN ('shortlisted','resume') THEN 1 ELSE 3 END"
     : onlySavedAnswers
-      ? "3"
+      ? "4"
       : "1";
-  // An answer-only change also preserves work due for a listing edit or view.
+  // An answer-only change also preserves work due for a listing edit, scorer refresh or view.
   sql(`UPDATE jobs AS j SET fit_stale=${stale}
     WHERE j.fit_score>=0 AND j.stage IN ('found','shortlisted','resume','hidden')
     AND j.hide_owner IS NOT 'closed_listing'
-    ${onlySavedAnswers ? `AND j.fit_stale<>3 AND NOT ${READY_FOR_FIT}` : ""}`).run();
+    ${onlySavedAnswers ? `AND j.fit_stale NOT IN (3,4) AND NOT ${READY_FOR_FIT}` : ""}`).run();
   return true;
 }
 
@@ -72,7 +78,7 @@ export function requestDeferredFits(
 ): number[] {
   if (!ids.length) return [];
   return (
-    sql(`UPDATE jobs SET fit_stale=1 WHERE fit_stale=3 AND stage<>'applied'
+    sql(`UPDATE jobs SET fit_stale=1 WHERE fit_stale IN (3,4) AND stage<>'applied'
       AND hide_owner IS NOT 'closed_listing'
       AND id IN (SELECT value FROM json_each(?)) RETURNING id`).all(
       JSON.stringify(ids),
@@ -80,13 +86,19 @@ export function requestDeferredFits(
   ).map((row) => row.id);
 }
 
-export function unscoredJobIds(sql: Statements, limit: number): number[] {
+export function unscoredJobIds(
+  sql: Statements,
+  limit: number,
+  options?: { includeBackground?: boolean },
+): number[] {
+  const filter =
+    options?.includeBackground === false ? READY_FOR_FIT : ELIGIBLE_FOR_FIT;
   return (
     sql(`SELECT j.id FROM jobs j
       WHERE (j.stage IN ('found','shortlisted','resume') OR
         (j.stage='hidden' AND (j.hide_owner='age_retention' OR j.fit_score>=0)))
-        AND j.hide_owner IS NOT 'closed_listing' AND ${READY_FOR_FIT}
-      ORDER BY j.stage IN ('shortlisted','resume') DESC, j.fit_score DESC, j.found_at DESC LIMIT ?`).all(
+        AND j.hide_owner IS NOT 'closed_listing' AND ${filter}
+      ORDER BY (${READY_FOR_FIT}) DESC, j.stage IN ('shortlisted','resume') DESC, j.fit_score DESC, j.found_at DESC LIMIT ?`).all(
       limit,
     ) as { id: number }[]
   ).map((row) => row.id);
@@ -98,7 +110,7 @@ export function fitCounts(sql: Statements): {
 } {
   return sql(`SELECT count(*) AS checking,
     coalesce(sum(CASE WHEN fit_score >= 0 THEN 1 ELSE 0 END),0) AS rechecking
-    FROM jobs j WHERE j.stage='found' AND ${READY_FOR_FIT}`).get() as {
+    FROM jobs j WHERE j.stage='found' AND ${ELIGIBLE_FOR_FIT}`).get() as {
     checking: number;
     rechecking: number;
   };
