@@ -78,3 +78,33 @@ test("real response progress keeps a long read alive without a total deadline", 
   complete("read completed after 50 seconds of progress");
   await expect(result).resolves.toContain("50 seconds");
 });
+
+test("navigation during a binary or array read preserves non-plain return values intact", async () => {
+  const frame = {};
+  const browserPage = Object.assign(page(), {
+    url: () => "https://employer.example.test/application",
+    mainFrame: () => frame,
+    waitForLoadState: () => Promise.resolve(),
+  });
+  let attempts = 0;
+  const pngBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const binaryResult = withBrowserReadLiveness(browserPage, () =>
+    ++attempts === 1 ? never() : Promise.resolve(pngBytes),
+  );
+  await Promise.resolve();
+  browserPage.emit("framenavigated", frame);
+  const resolvedBytes = await binaryResult;
+  expect(resolvedBytes).toBeInstanceOf(Uint8Array);
+  expect(Buffer.compare(Buffer.from(resolvedBytes), pngBytes)).toBe(0);
+  expect("navigationNote" in resolvedBytes).toBe(false);
+
+  attempts = 0;
+  const listResult = withBrowserReadLiveness(browserPage, () =>
+    ++attempts === 1 ? never() : Promise.resolve(["a", "b"]),
+  );
+  await Promise.resolve();
+  browserPage.emit("framenavigated", frame);
+  const resolvedList = await listResult;
+  expect(Array.isArray(resolvedList)).toBe(true);
+  expect(resolvedList).toEqual(["a", "b"]);
+});

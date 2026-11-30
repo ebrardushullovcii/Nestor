@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   ApplyRawPageHands,
   ApplyNavigationResult,
@@ -10,6 +11,98 @@ import { markMailboxTracePage, markPrivateTracePage } from "./trace-page";
 const sessions = new WeakMap<Page, ApplyRawPageHands>();
 const activePages = new WeakMap<Page, () => Page>();
 const sendPages = new WeakMap<Page, Page>();
+const activeProbePages = new WeakSet<Page>();
+
+type MailboxSessionResult = Awaited<
+  ReturnType<NonNullable<ApplyRawPageHands["readMailboxSession"]>>
+>;
+type BrowserContextLike = ReturnType<Page["context"]>;
+interface MailboxSessionCacheEntry {
+  cached:
+    | {
+        fingerprint: string;
+        result: MailboxSessionResult;
+      }
+    | undefined;
+  inFlight:
+    | {
+        fingerprint: string | null;
+        promise: Promise<MailboxSessionResult>;
+      }
+    | undefined;
+}
+const mailboxSessionCache = new WeakMap<
+  BrowserContextLike,
+  MailboxSessionCacheEntry
+>();
+const MAILBOX_COOKIE_URLS = [
+  "https://mail.google.com",
+  "https://accounts.google.com",
+];
+// Stable Google session/auth cookies (excluding frequently rotated non-auth or
+// request-timing cookies such as COMPASS, GMAIL_RTT, NID, OTZ, SIDCC, PSIDTS).
+const GOOGLE_AUTH_COOKIE_NAMES = new Set([
+  "SID",
+  "HSID",
+  "SSID",
+  "APISID",
+  "SAPISID",
+  "OSID",
+  "LSID",
+  "ACCOUNT_CHOOSER",
+  "__Secure-1PSID",
+  "__Secure-3PSID",
+  "__Secure-1PAPISID",
+  "__Secure-3PAPISID",
+  "__Secure-OSID",
+  "__Host-1PLSID",
+  "__Host-3PLSID",
+]);
+
+function mailboxCookieFingerprint(
+  cookies: readonly {
+    name: string;
+    value?: string;
+    domain?: string;
+    path?: string;
+  }[],
+): string | null {
+  if (!cookies.length) return null;
+  const authCookies = cookies.filter((cookie) =>
+    GOOGLE_AUTH_COOKIE_NAMES.has(cookie.name),
+  );
+  const selected = authCookies.length ? authCookies : cookies;
+  const scope = authCookies.length ? "auth" : "other";
+  const entries = selected
+    .map((cookie) =>
+      [
+        cookie.name,
+        cookie.domain ?? "",
+        cookie.path ?? "",
+        cookie.value ?? "",
+      ].join("\0"),
+    )
+    .sort();
+  const hash = createHash("sha256");
+  hash.update(scope);
+  hash.update("\0");
+  for (const entry of entries) {
+    hash.update(entry);
+    hash.update("\n");
+  }
+  return hash.digest("hex");
+}
+
+function cloneMailboxSessionResult(
+  result: MailboxSessionResult,
+): MailboxSessionResult {
+  return result.status === "signed_in"
+    ? {
+        status: "signed_in",
+        accounts: result.accounts.map((account) => ({ ...account })),
+      }
+    : { status: result.status };
+}
 
 const providerSessionProbes = [
   {
@@ -164,70 +257,114 @@ export function withTaskPageTabs(
     readMailboxSession: async () => {
       // The account label is non-secret. Never read or retain inbox messages
       // during this factual probe, and never infer sign-in from a cookie.
-      const existing = primary
-        .context()
+      const context = primary.context();
+      let cache = mailboxSessionCache.get(context);
+      if (!cache) {
+        cache = { cached: undefined, inFlight: undefined };
+        mailboxSessionCache.set(context, cache);
+      }
+      const existing = context
         .pages()
-        .find((page) => /^https:\/\/mail\.google\.com\//u.test(page.url()));
-      let probe = existing;
-      try {
-        if (
-          !probe &&
-          !(
-            await primary
-              .context()
-              .cookies([
-                "https://mail.google.com",
-                "https://accounts.google.com",
-              ])
-          ).length
-        )
-          return { status: "unknown" };
-        if (!probe) {
-          probe = await primary.context().newPage();
-          markPrivateTracePage(probe);
-          await owners.get(primary)?.(probe);
-          await withNavigationLiveness(probe, () =>
-            probe!.goto("https://mail.google.com/mail/u/0/", {
-              waitUntil: "domcontentloaded",
-              timeout: 0,
-            }),
-          );
-        }
-        const origin = new URL(probe.url()).origin;
-        if (origin === "https://accounts.google.com")
-          return { status: "google_accounts_redirect" };
-        if (origin !== "https://mail.google.com") return { status: "unknown" };
-        await withNavigationLiveness(probe, () =>
-          probe!
-            .locator(
-              '[aria-label*="Google Account"], a[href*="SignOutOptions"], [data-authuser][data-email]',
-            )
-            .first()
-            .waitFor({ state: "attached", timeout: 0 }),
+        .find(
+          (page) =>
+            !activeProbePages.has(page) &&
+            /^https:\/\/mail\.google\.com\//u.test(page.url()),
         );
-        const email = await probe.evaluate(() => {
-          const account = document.querySelector(
-            '[aria-label*="Google Account"], a[href*="SignOutOptions"], [data-authuser][data-email]',
-          );
-          const label =
-            account?.getAttribute("data-email") ??
-            account?.getAttribute("aria-label") ??
-            "";
-          return (
-            label.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/iu)?.[0] ?? null
-          );
-        });
-        return email
-          ? {
-              status: "signed_in",
-              accounts: [{ email, url: "https://mail.google.com/mail/u/0/" }],
-            }
-          : { status: "unknown" };
-      } catch {
+      const cookies = await Promise.resolve()
+        .then(() => context.cookies(MAILBOX_COOKIE_URLS))
+        .catch(() => []);
+      const fingerprint = mailboxCookieFingerprint(cookies);
+      if (fingerprint !== null && cache.cached?.fingerprint === fingerprint) {
+        return cloneMailboxSessionResult(cache.cached.result);
+      }
+      if (cache.cached && cache.cached.fingerprint !== fingerprint) {
+        cache.cached = undefined;
+      }
+      if (!existing && fingerprint === null) {
         return { status: "unknown" };
+      }
+      if (cache.inFlight && cache.inFlight.fingerprint === fingerprint) {
+        return cloneMailboxSessionResult(await cache.inFlight.promise);
+      }
+      const runProbe = async (): Promise<MailboxSessionResult> => {
+        let probe = existing;
+        try {
+          if (!probe) {
+            probe = await context.newPage();
+            activeProbePages.add(probe);
+            markPrivateTracePage(probe);
+            await owners.get(primary)?.(probe);
+            await withNavigationLiveness(probe, () =>
+              probe!.goto("https://mail.google.com/mail/u/0/", {
+                waitUntil: "domcontentloaded",
+                timeout: 0,
+              }),
+            );
+          }
+          const origin = new URL(probe.url()).origin;
+          let result: MailboxSessionResult;
+          if (origin === "https://accounts.google.com") {
+            result = { status: "google_accounts_redirect" };
+          } else if (origin !== "https://mail.google.com") {
+            result = { status: "unknown" };
+          } else {
+            await withNavigationLiveness(probe, () =>
+              probe!
+                .locator(
+                  '[aria-label*="Google Account"], a[href*="SignOutOptions"], [data-authuser][data-email]',
+                )
+                .first()
+                .waitFor({ state: "attached", timeout: 0 }),
+            );
+            const email = await probe.evaluate(() => {
+              const account = document.querySelector(
+                '[aria-label*="Google Account"], a[href*="SignOutOptions"], [data-authuser][data-email]',
+              );
+              const label =
+                account?.getAttribute("data-email") ??
+                account?.getAttribute("aria-label") ??
+                "";
+              return (
+                label.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/iu)?.[0] ??
+                null
+              );
+            });
+            result = email
+              ? {
+                  status: "signed_in",
+                  accounts: [
+                    { email, url: "https://mail.google.com/mail/u/0/" },
+                  ],
+                }
+              : { status: "unknown" };
+          }
+          if (
+            result.status === "signed_in" ||
+            result.status === "google_accounts_redirect"
+          ) {
+            const afterCookies = await Promise.resolve()
+              .then(() => context.cookies(MAILBOX_COOKIE_URLS))
+              .catch(() => cookies);
+            const afterFingerprint =
+              mailboxCookieFingerprint(afterCookies) ?? fingerprint;
+            if (afterFingerprint !== null) {
+              cache.cached = { fingerprint: afterFingerprint, result };
+            }
+          }
+          return result;
+        } catch {
+          return { status: "unknown" };
+        } finally {
+          if (probe && probe !== existing)
+            await probe.close().catch(() => undefined);
+        }
+      };
+      const inFlight = { fingerprint, promise: runProbe() };
+      cache.inFlight = inFlight;
+      try {
+        return cloneMailboxSessionResult(await inFlight.promise);
       } finally {
-        if (probe && probe !== existing)
-          await probe.close().catch(() => undefined);
+        if (cache.inFlight === inFlight) cache.inFlight = undefined;
       }
     },
   };

@@ -1,6 +1,12 @@
 import type { Page, Frame } from "playwright";
 import { withPageConnectionLiveness } from "./browser-navigation";
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== "object") return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
 /** A navigating page is responding. Read its new document without replaying the action. */
 export async function withBrowserReadLiveness<T>(
   page: Page,
@@ -44,11 +50,11 @@ export async function withBrowserReadLiveness<T>(
           ]);
           if ("value" in result) {
             const value = result.value;
-            return navigated && value && typeof value === "object"
-              ? {
+            return navigated && isPlainObject(value)
+              ? ({
                   ...value,
                   navigationNote: `The page navigated to ${page.url()}.`,
-                }
+                } as T)
               : value;
           }
         } catch (error) {

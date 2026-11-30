@@ -1,5 +1,12 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+} from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Page } from "playwright";
@@ -105,3 +112,57 @@ test.each(["locator", "viewport", "capture"])(
     }
   },
 );
+
+test("traceFinalPage persists screenshot bytes cleanly when the page navigates mid-capture", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-nav-trace-"));
+  vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const emitter = new EventEmitter();
+    const mainFrame = {
+      locator: () => ({
+        all: () => Promise.resolve([]),
+      }),
+    };
+    let captureAttempts = 0;
+    const pngBytes = Buffer.from([137, 80, 78, 71, 1, 2, 3, 4]);
+    const native = vi.fn(() => {
+      captureAttempts += 1;
+      if (captureAttempts === 1) {
+        queueMicrotask(() => emitter.emit("framenavigated", mainFrame));
+        return new Promise<Uint8Array>(() => {});
+      }
+      return Promise.resolve(pngBytes);
+    });
+    const context = {};
+    const page = Object.assign(emitter, {
+      context: () => context,
+      mainFrame: () => mainFrame,
+      frames: () => [mainFrame],
+      waitForLoadState: () => Promise.resolve(),
+      evaluate: () => Promise.resolve({ width: 800, height: 600 }),
+      locator: () => ({
+        evaluate: () => Promise.resolve("Navigated confirmation text"),
+      }),
+      url: () => "https://replica.invalid/confirmation",
+    }) as unknown as Page;
+
+    bindTracePage(page, "application_nav_1", native);
+    await traceFinalPage(page);
+
+    expect(warn).not.toHaveBeenCalled();
+    const file = readdirSync(dir).find((f) => f.endsWith(".jsonl"))!;
+    const lines = readFileSync(path.join(dir, file), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const snapshot = lines.find((line) => line.event === "page_snapshot");
+    expect(snapshot?.shot).toEqual(expect.stringMatching(/^shots\/.*\.png$/u));
+    const shotPath = path.join(dir, String(snapshot!.shot));
+    expect(existsSync(shotPath)).toBe(true);
+    expect(Buffer.compare(readFileSync(shotPath), pngBytes)).toBe(0);
+  } finally {
+    warn.mockRestore();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
