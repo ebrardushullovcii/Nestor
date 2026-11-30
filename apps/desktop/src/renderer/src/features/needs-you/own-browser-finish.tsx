@@ -64,33 +64,54 @@ export function allAnswersText(details: ApplicationDetails): string {
   ].join("\n\n");
 }
 
+interface FinishFile {
+  fileName: string;
+  labels: string[];
+  path: string | null;
+  attached: boolean;
+}
+
 /** One line per file, under each of the form's names for it. */
-function attachedFiles(details: ApplicationDetails) {
-  const files: { fileName: string; labels: string[]; path: string | null }[] =
-    [];
-  for (const [label, fileName] of [
-    ...(details.resumeFileName
-      ? [["Resume", details.resumeFileName] as const]
-      : []),
-    ...(details.reviewCard?.attachments ?? []).map(
-      (file) => [file.label, file.fileName] as const,
-    ),
-  ]) {
-    const same = files.find((entry) => entry.fileName === fileName);
+function finishFiles(details: ApplicationDetails): FinishFile[] {
+  const files: FinishFile[] = [];
+  if (details.resumeFileName) {
+    files.push({
+      fileName: details.resumeFileName,
+      labels: ["Resume"],
+      path: details.resumeFilePath ?? null,
+      attached: false,
+    });
+  }
+  for (const file of details.reviewCard?.attachments ?? []) {
+    const same = files.find((entry) => entry.fileName === file.fileName);
     if (same) {
-      if (!same.labels.includes(label)) same.labels.push(label);
+      if (!same.labels.includes(file.label)) same.labels.push(file.label);
+      same.attached = true;
       continue;
     }
     files.push({
-      fileName,
-      labels: [label],
-      path:
-        fileName === details.resumeFileName
-          ? (details.resumeFilePath ?? null)
-          : null,
+      fileName: file.fileName,
+      labels: [file.label],
+      path: null,
+      attached: true,
     });
   }
   return files;
+}
+
+function filesLeadCopy(files: FinishFile[]): string {
+  const attachedCount = files.filter((file) => file.attached).length;
+  if (attachedCount === files.length) {
+    return files.length === 1
+      ? "The same file Apply attached. Drag it from the folder onto the form, or paste its path in the file picker."
+      : "The same files Apply attached. Drag them from the folder onto the form, or paste their paths in the file picker.";
+  }
+  if (attachedCount === 0) {
+    return "Your approved resume for this application. Drag it from the folder onto the form, or paste its path in the file picker.";
+  }
+  return attachedCount === 1
+    ? "Your approved resume for this application and the file Apply attached. Drag a file from the folder onto the form, or paste its path in the file picker."
+    : "Your approved resume for this application and the files Apply attached. Drag a file from the folder onto the form, or paste its path in the file picker.";
 }
 
 const SHOW_FILE_LABEL =
@@ -235,11 +256,15 @@ function AnswerRow(props: {
 }
 
 function FileRow(props: {
-  file: { fileName: string; labels: string[]; path: string | null };
+  file: FinishFile;
+  showAttachmentStatus: boolean;
   disabled: boolean;
 }) {
   const { file } = props;
   const [notice, setNotice] = useState<string | null>(null);
+  const subtitle = props.showAttachmentStatus
+    ? `${file.labels.join(", ")} · ${file.attached ? "attached by Apply" : "not attached by Apply"}`
+    : file.labels.join(", ");
   return (
     <li
       className="grid gap-2 px-3 py-2.5"
@@ -254,9 +279,7 @@ function FileRow(props: {
           <p className="break-all text-sm font-medium text-foreground">
             {file.fileName}
           </p>
-          <p className="text-xs text-foreground-soft">
-            {file.labels.join(", ")}
-          </p>
+          <p className="text-xs text-foreground-soft">{subtitle}</p>
         </div>
       </div>
       {file.path ? (
@@ -307,7 +330,7 @@ function FileRow(props: {
 /**
  * Everything a person needs to finish an application in their own browser
  * after a site refused Nestor's: the page, each answer Apply prepared under
- * the form's own question, the file it attached, and a way to say how it
+ * the form's own question, the files to attach, and a way to say how it
  * went. It only shows what the run recorded; nothing here sends anything.
  */
 export function OwnBrowserFinish(props: {
@@ -321,7 +344,9 @@ export function OwnBrowserFinish(props: {
   const { record } = props;
   const answers = record?.reviewCard?.answers ?? [];
   const letter = record?.reviewCard?.letter ?? null;
-  const files = record ? attachedFiles(record) : [];
+  const files = record ? finishFiles(record) : [];
+  const hasMixedAttachmentState =
+    files.some((file) => file.attached) && files.some((file) => !file.attached);
   const site = record?.application.company ?? "the employer";
   const unconfirmed = record?.receipt?.outcome === "outcome_uncertain";
   let n = 0;
@@ -424,10 +449,7 @@ export function OwnBrowserFinish(props: {
           n={++n}
           title={files.length === 1 ? "Attach this file" : "Attach these files"}
         >
-          <p className="text-sm text-foreground-soft">
-            The same file Apply attached. Drag it from the folder onto the form,
-            or paste its path in the file picker.
-          </p>
+          <p className="text-sm text-foreground-soft">{filesLeadCopy(files)}</p>
           <ul
             aria-label="Files to attach"
             className="divide-y divide-(--surface-panel-border) rounded-(--radius-field) border border-(--surface-panel-border)"
@@ -437,6 +459,7 @@ export function OwnBrowserFinish(props: {
                 disabled={props.disabled}
                 file={file}
                 key={file.fileName}
+                showAttachmentStatus={hasMixedAttachmentState}
               />
             ))}
           </ul>
