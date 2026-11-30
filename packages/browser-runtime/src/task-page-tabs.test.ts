@@ -45,7 +45,15 @@ test("reads a visible provider account control in the form's browser context", a
     const respond = vi.fn(() => pageBody);
     await context.route("**/*", (route) =>
       route.request().url() === url
-        ? route.fulfill({ contentType: "text/html", body: respond() })
+        ? route.fulfill({
+            contentType: "text/html",
+            body: respond(),
+            ...(respond.mock.calls.length === 1
+              ? {
+                  headers: { "Set-Cookie": "session=verified; Path=/; Secure" },
+                }
+              : {}),
+          })
         : route.abort(),
     );
     const read = () => hands.readProviderSessions!();
@@ -57,19 +65,67 @@ test("reads a visible provider account control in the form's browser context", a
     // control is the evidence of sign-in.
     await context.addCookies([{ url, name: "theme", value: "dark" }]);
     expect(await read()).toEqual([{ provider, status: "signed_in" }]);
+    expect(await context.cookies(url)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: "session", value: "verified" }),
+      ]),
+    );
     expect(context.pages()).toEqual([primary]);
 
     pageBody = '<button class="global-nav__me" hidden>Me</button>';
+    const anotherForm = await context.newPage();
+    const otherHands = withTaskPageTabs(
+      anotherForm,
+      () => ({}) as ApplyRawPageHands,
+    );
+    expect(await otherHands.readProviderSessions!()).toEqual([
+      { provider, status: "signed_in" },
+    ]);
+    expect(respond).toHaveBeenCalledOnce();
+
+    await context.addCookies([{ url, name: "session", value: "changed" }]);
     expect(await read()).toEqual([{ provider, status: "unknown" }]);
-    expect(context.pages()).toEqual([primary]);
+    expect(respond).toHaveBeenCalledTimes(2);
+    expect(context.pages()).toEqual([primary, anotherForm]);
 
     pageBody = accountMenu;
+    expect(await read()).toEqual([{ provider, status: "signed_in" }]);
+    expect(respond).toHaveBeenCalledTimes(3);
+
     const existing = await context.newPage();
     await existing.goto(url);
+    await context.addCookies([
+      { url, name: "session", value: "changed-again" },
+    ]);
     respond.mockClear();
     expect(await read()).toEqual([{ provider, status: "signed_in" }]);
     expect(respond).not.toHaveBeenCalled();
-    expect(context.pages()).toEqual([primary, existing]);
+    expect(context.pages()).toEqual([primary, anotherForm, existing]);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("coalesces concurrent LinkedIn probes and closes only the probe tab", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const context = await browser.newContext();
+    const url = "https://www.linkedin.com/feed/";
+    await context.addCookies([{ url, name: "session", value: "fixture" }]);
+    const forms = await Promise.all([context.newPage(), context.newPage()]);
+    const hands = forms.map((form) =>
+      withTaskPageTabs(form, () => ({}) as ApplyRawPageHands),
+    );
+    const respond = vi.fn(() => '<button class="global-nav__me">Me</button>');
+    await context.route(url, (route) =>
+      route.fulfill({ contentType: "text/html", body: respond() }),
+    );
+    const expected = [{ provider: "LinkedIn", status: "signed_in" }];
+    expect(
+      await Promise.all(hands.map((hand) => hand.readProviderSessions!())),
+    ).toEqual([expected, expected]);
+    expect(respond).toHaveBeenCalledOnce();
+    expect(new Set(context.pages())).toEqual(new Set(forms));
   } finally {
     await browser.close();
   }

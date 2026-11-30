@@ -17,6 +17,12 @@ import type { JobDetail, JobSearchSettings } from "@nestor/contracts";
  */
 const BATCH_TOKENS = 50_000;
 const BATCH_JOBS = 48;
+const FIT_PREFIX_TTL_MS = 4 * 60_000;
+
+interface FitPrefix {
+  active: number;
+  warmedAt?: number;
+}
 
 /**
  * A limit on fit scoring is recorded under the sources of the listings it
@@ -63,14 +69,22 @@ export interface FitRequests {
   sent: Set<Promise<void>>;
   /** Queues waiting for a request to answer and free a place. */
   wake: Set<() => void>;
+  /** Fit input fingerprints shared across search and background scoring. */
+  prefixes: Map<string, FitPrefix>;
+  now: () => number;
 }
 
-export const createFitRequests = (signal: AbortSignal): FitRequests => ({
+export const createFitRequests = (
+  signal: AbortSignal,
+  now: () => number = Date.now,
+): FitRequests => ({
   signal,
   paused: null,
   inFlight: new Map(),
   sent: new Set(),
   wake: new Set(),
+  prefixes: new Map(),
+  now,
 });
 
 /** Scores queued jobs in parallel batches. Unfinished work stays persisted. */
@@ -113,7 +127,12 @@ export function createFitQueue(
       : Date.now() - (settings.postedWithin === "week" ? 7 : 30) * 86_400_000;
   let scored = 0,
     judging = 0,
-    drainers = 0;
+    drainers = 0,
+    readingContext = 0;
+  let lastPrefix: { revision: string; key: string } | undefined;
+  const isWarm = (prefix: FitPrefix | undefined) =>
+    prefix?.warmedAt !== undefined &&
+    requests.now() - prefix.warmedAt < FIT_PREFIX_TTL_MS;
   let deferred = false;
   let partialTimer: ReturnType<typeof setTimeout> | null = null;
   const clearTimer = () => {
@@ -128,12 +147,15 @@ export function createFitQueue(
       const current = await abortable(deps.readContext(), requests.signal);
       if (revision !== deps.store.fitRevision()) continue;
       return {
-        ...current,
-        remoteCountsAsAnyLocation:
-          deps.readRemoteCountsAsAnyLocation?.() ??
-          current.remoteCountsAsAnyLocation ??
-          context.remoteCountsAsAnyLocation ??
-          true,
+        revision,
+        current: {
+          ...current,
+          remoteCountsAsAnyLocation:
+            deps.readRemoteCountsAsAnyLocation?.() ??
+            current.remoteCountsAsAnyLocation ??
+            context.remoteCountsAsAnyLocation ??
+            true,
+        },
       };
     }
   };
@@ -159,7 +181,7 @@ export function createFitQueue(
       (job.description.length + job.title.length + job.location.length) / 3.5,
     ) + 500;
 
-  const judge = async (jobs: JobDetail[]) => {
+  const judge = async (jobs: JobDetail[], prefixWasWarm: boolean) => {
     let release!: () => void;
     const flight = new Promise<void>((resolve) => {
       release = resolve;
@@ -170,9 +192,13 @@ export function createFitQueue(
     }
     requests.sent.add(flight);
     judging += jobs.length;
+    readingContext++;
     onProgress();
+    let activePrefix: FitPrefix | undefined;
     try {
-      const current = await liveContext();
+      const { current, revision } = await liveContext().finally(() => {
+        readingContext--;
+      });
       // An edit can arrive while this batch is reading its inputs, before
       // the request is sent. Return its IDs to the queue to be ordered anew.
       if (requests.paused) {
@@ -180,6 +206,7 @@ export function createFitQueue(
         return;
       }
       const key = fitContextFingerprint(current, settings?.note);
+      lastPrefix = { revision, key };
       const fingerprints = new Map(
         jobs.map((job) => [job.id, fitInputFingerprint(key, job)]),
       );
@@ -199,6 +226,19 @@ export function createFitQueue(
       }
       const asked = jobs.filter((job) => !answered.has(job.id));
       if (!asked.length) return;
+      // Another queue can read the same new inputs while we are preparing
+      // this batch. Claim the prefix before contacting the model.
+      for (const [oldKey, oldPrefix] of requests.prefixes)
+        if (!oldPrefix.active && !isWarm(oldPrefix))
+          requests.prefixes.delete(oldKey);
+      const prefix = requests.prefixes.get(key);
+      if (prefix?.active && !isWarm(prefix)) {
+        if (!signal.aborted) for (const job of asked) pending.add(job.id);
+        return;
+      }
+      activePrefix = prefix ?? { active: 0 };
+      activePrefix.active++;
+      requests.prefixes.set(key, activePrefix);
       const persist = async (
         updates: Awaited<ReturnType<typeof deps.engine.fitJobs>>,
       ) => {
@@ -209,7 +249,7 @@ export function createFitQueue(
         do {
           while (requests.paused)
             await abortable(requests.paused, requests.signal);
-          latest = await liveContext();
+          ({ current: latest } = await liveContext());
         } while (requests.paused);
         requests.signal.throwIfAborted();
         const latestKey = fitContextFingerprint(latest, settings?.note);
@@ -234,7 +274,7 @@ export function createFitQueue(
       };
       let updates: Awaited<ReturnType<typeof deps.engine.fitJobs>>;
       try {
-        updates = await abortable(
+        const request = abortable(
           deps.engine.fitJobs({
             jobs: asked.map((job) => ({ ...job, fit: null })),
             context: current,
@@ -244,6 +284,9 @@ export function createFitQueue(
           }),
           requests.signal,
         );
+        // A new queue can reuse a prefix warmed by an earlier queue.
+        if (!prefixWasWarm && isWarm(activePrefix)) pump();
+        updates = await request;
       } catch (error) {
         requests.signal.throwIfAborted();
         // Provider transports own recoverable failures. Surface a real request
@@ -259,7 +302,9 @@ export function createFitQueue(
         throw new Error(
           `Fit response omitted job ids: ${missing.map((job) => job.id).join(", ")}. Their listings remain saved and unscored.`,
         );
+      activePrefix.warmedAt = requests.now();
     } finally {
+      if (activePrefix) activePrefix.active--;
       for (const job of jobs) {
         inFlight.delete(job.id);
         if (requests.inFlight.get(job.id) === flight)
@@ -341,12 +386,12 @@ export function createFitQueue(
       requests.wake.delete(pump);
       return;
     }
-    if (requests.paused) {
+    if (requests.paused || !pending.size) {
       clearTimer();
       requests.wake.delete(pump);
       return;
     }
-    if (pending.size && requests.sent.size >= limit)
+    if (requests.sent.size >= limit)
       reportFitLimit(
         runTraceEnabled()
           ? orderedPending()
@@ -360,10 +405,17 @@ export function createFitQueue(
           where: "job-finder/fitQueue/pump",
         },
       );
-    while (requests.sent.size < limit && pending.size) {
+    const prefix =
+      lastPrefix?.revision === deps.store.fitRevision()
+        ? requests.prefixes.get(lastPrefix.key)
+        : undefined;
+    const canDispatch = () =>
+      requests.sent.size < limit &&
+      (isWarm(prefix) || (!readingContext && !prefix?.active));
+    while (canDispatch() && pending.size) {
       const jobs = takeBatch(drainers > 0);
       if (!jobs) break;
-      const task = judge(jobs)
+      const task = judge(jobs, isWarm(prefix))
         .catch((error: unknown) => {
           if (!signal.aborted) onError(error);
         })
@@ -373,7 +425,7 @@ export function createFitQueue(
         });
       active.add(task);
     }
-    if (pending.size && requests.sent.size >= limit) requests.wake.add(pump);
+    if (pending.size && !canDispatch()) requests.wake.add(pump);
     else requests.wake.delete(pump);
     if (!pending.size || drainers || deferred) clearTimer();
     else if (!partialTimer) {

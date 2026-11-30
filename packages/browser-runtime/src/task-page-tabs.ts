@@ -59,21 +59,26 @@ const GOOGLE_AUTH_COOKIE_NAMES = new Set([
   "__Host-3PLSID",
 ]);
 
-function mailboxCookieFingerprint(
-  cookies: readonly {
-    name: string;
-    value?: string;
-    domain?: string;
-    path?: string;
-  }[],
-): string | null {
+type SessionCookie = {
+  name: string;
+  value?: string;
+  domain?: string;
+  path?: string;
+};
+
+function mailboxCookieFingerprint(cookies: readonly SessionCookie[]) {
   if (!cookies.length) return null;
   const authCookies = cookies.filter((cookie) =>
     GOOGLE_AUTH_COOKIE_NAMES.has(cookie.name),
   );
-  const selected = authCookies.length ? authCookies : cookies;
-  const scope = authCookies.length ? "auth" : "other";
-  const entries = selected
+  return authCookies.length
+    ? cookieFingerprint(authCookies, "auth")
+    : cookieFingerprint(cookies, "other");
+}
+
+function cookieFingerprint(cookies: readonly SessionCookie[], scope: string) {
+  if (!cookies.length) return null;
+  const entries = cookies
     .map((cookie) =>
       [
         cookie.name,
@@ -111,6 +116,19 @@ const providerSessionProbes = [
     accountControl: '.global-nav__me, [data-test-global-nav-link="me"]',
   },
 ];
+type ProviderSessionProbe = (typeof providerSessionProbes)[number];
+type ProviderSessionStatus = "signed_in" | "unknown";
+interface ProviderSessionCacheEntry {
+  verifiedFingerprint?: string;
+  inFlight?: {
+    fingerprint: string | null;
+    promise: Promise<ProviderSessionStatus>;
+  };
+}
+const providerSessionCache = new WeakMap<
+  BrowserContextLike,
+  Map<string, ProviderSessionCacheEntry>
+>();
 
 /** The task tab the model works in now; the form tab itself otherwise. */
 export function activeTaskPage(primary: Page): Page {
@@ -247,12 +265,10 @@ export function withTaskPageTabs(
     closeAuxiliaryTabs,
     readProviderSessions: () =>
       Promise.all(
-        providerSessionProbes.map(
-          async ({ provider, url, accountControl }) => ({
-            provider,
-            status: await readProviderSession(primary, url, accountControl),
-          }),
-        ),
+        providerSessionProbes.map(async (probe) => ({
+          provider: probe.provider,
+          status: await readProviderSession(primary, probe),
+        })),
       ),
     readMailboxSession: async () => {
       // The account label is non-secret. Never read or retain inbox messages
@@ -399,9 +415,65 @@ export function withTaskPageTabs(
 
 async function readProviderSession(
   primary: Page,
+  { provider, url, accountControl }: ProviderSessionProbe,
+): Promise<ProviderSessionStatus> {
+  const context = primary.context();
+  let providers = providerSessionCache.get(context);
+  if (!providers) {
+    providers = new Map();
+    providerSessionCache.set(context, providers);
+  }
+  let cache = providers.get(provider);
+  if (!cache) {
+    cache = {};
+    providers.set(provider, cache);
+  }
+  const readFingerprint = async () => {
+    const cookies = await Promise.resolve()
+      .then(() => context.cookies(url))
+      .catch(() => []);
+    return cookieFingerprint(cookies, provider);
+  };
+  for (;;) {
+    const fingerprint = await readFingerprint();
+    if (cache.inFlight) {
+      const running = cache.inFlight;
+      const status = await running.promise;
+      if (running.fingerprint === fingerprint) return status;
+      // Navigation can rotate cookies. Recheck after the current probe has
+      // read its final cookies before deciding whether another is needed.
+      continue;
+    }
+    if (fingerprint !== null && fingerprint === cache.verifiedFingerprint)
+      return "signed_in";
+    delete cache.verifiedFingerprint;
+    const promise = probeProviderSession(
+      primary,
+      url,
+      accountControl,
+      fingerprint !== null,
+    ).then(async (status) => {
+      if (status === "signed_in") {
+        const verified = await readFingerprint();
+        if (verified !== null) cache.verifiedFingerprint = verified;
+      }
+      return status;
+    });
+    cache.inFlight = { fingerprint, promise };
+    try {
+      return await promise;
+    } finally {
+      delete cache.inFlight;
+    }
+  }
+}
+
+async function probeProviderSession(
+  primary: Page,
   url: string,
   accountControl: string,
-): Promise<"signed_in" | "unknown"> {
+  hasCookies: boolean,
+): Promise<ProviderSessionStatus> {
   const target = new URL(url);
   const context = primary.context();
   const atTarget = (page: Page) => {
@@ -414,10 +486,13 @@ async function readProviderSession(
   };
   let probe: Page | undefined;
   try {
-    const existing = context.pages().find(atTarget);
-    if (!existing && !(await context.cookies(url)).length) return "unknown";
+    const existing = context
+      .pages()
+      .find((page) => !activeProbePages.has(page) && atTarget(page));
+    if (!existing && !hasCookies) return "unknown";
     const page = existing ?? (probe = await context.newPage());
     if (probe) {
+      activeProbePages.add(probe);
       markPrivateTracePage(probe);
       await owners.get(primary)?.(probe);
       await withNavigationLiveness(probe, () =>
