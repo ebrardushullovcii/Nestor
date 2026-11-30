@@ -278,6 +278,7 @@ export function createSearchSourcesStore(store: JobStore) {
         VALUES (?, ?, ?, ?) ON CONFLICT(search_id, source_id, url) DO UPDATE SET links_json=excluded.links_json`);
       return {
         restored,
+        urls: () => pages.keys(),
         links: (url) => pages.get(url) ?? null,
         record(url, finalUrl, links) {
           const value = [...new Set(links)];

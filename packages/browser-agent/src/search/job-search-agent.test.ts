@@ -18,7 +18,10 @@ import {
   runJobSearchAgent,
 } from "./job-search-agent";
 import { createSearchResultCache } from "./search-result-cache";
-import { createJobSearchPrompts } from "./job-search-prompts";
+import {
+  createJobSearchPrompts,
+  LISTING_INDEX_GUIDANCE,
+} from "./job-search-prompts";
 import { describeSearchGoal } from "./move-reviewer";
 import { workEligibilityForModel } from "./listing-fit-person";
 
@@ -3079,7 +3082,7 @@ test("ordinary browser searches record a clean model finish as complete, beyond 
   expect(result.steps).toBe(5);
 });
 
-test("a listing read receives its exact identity without the general source-search goal", () => {
+test("a listing read keeps its identity and distinguishes an unavailable vacancy from a sub-index", async () => {
   const requestedListing = {
     url: "https://jobs.example.test/one",
     title: "Platform Engineer",
@@ -3088,7 +3091,9 @@ test("a listing read receives its exact identity without the general source-sear
   const run = config({ requestedListing, retainAllFound: true });
   const prompt = createJobSearchPrompts(run);
   expect(prompt.user).toContain(JSON.stringify(requestedListing));
-  expect(prompt.system).toContain("listingIndexUrl");
+  expect(prompt.system).toContain("main jobs index or search home");
+  expect(prompt.system).toContain("leave listingIndexUrl unset");
+  expect(prompt.system).toContain("only for a distinct sub-index");
   expect(prompt.system).not.toContain("find a broad pool");
   expect(prompt.system).toMatch(/needsPerson:\s*false/u);
   expect(prompt.system).toMatch(/apply button|sign-in|profile/iu);
@@ -3099,6 +3104,58 @@ test("a listing read receives its exact identity without the general source-sear
       }
     ).requestedListing,
   ).toEqual(requestedListing);
+
+  const client = scripted([
+    {
+      name: "save_jobs_from_data",
+      args: {
+        jobs: [
+          {
+            canonicalUrl: requestedListing.url,
+            title: requestedListing.title,
+            description: requestedListing.text,
+            company: "Company not stated",
+            location: "Location not stated",
+            fullPostingText: false,
+            closedReason: "The board says this vacancy is unavailable.",
+          },
+        ],
+      },
+    },
+    { name: "finish", args: { reason: "Recorded the unavailable vacancy." } },
+  ]);
+  const chatWithTools = vi.fn(client.chatWithTools);
+  const result = await runJobSearchAgent({
+    hands: hands({
+      current: rawPage({
+        url: "https://jobs.example.test/jobs?notice=unavailable#role",
+        bodyText: "This vacancy is unavailable. Browse open jobs.",
+      }),
+    }),
+    config: run,
+    llmClient: { chatWithTools },
+    jobExtractor: extractor,
+  });
+  const finish = chatWithTools.mock.calls[0]?.[1].find(
+    (tool) => tool.function.name === "finish",
+  );
+  expect(finish?.function.parameters).toMatchObject({
+    properties: {
+      listingIndexUrl: {
+        description: LISTING_INDEX_GUIDANCE,
+      },
+    },
+  });
+  expect(result.listingIndexUrl).toBeUndefined();
+  expect(result.jobs).toEqual([
+    expect.objectContaining({
+      canonicalUrl: requestedListing.url,
+      searchRejection: {
+        category: "closed",
+        reason: "The board says this vacancy is unavailable.",
+      },
+    }),
+  ]);
 });
 
 test("a detail extraction keeps the model's vacancy text instead of replacing it with landed page chrome", async () => {

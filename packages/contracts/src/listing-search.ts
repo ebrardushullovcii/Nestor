@@ -87,6 +87,8 @@ export interface SourceInventory {
  * the collection continues from the pages it led to.
  */
 export interface IndexPageLog {
+  /** All finished addresses, including redirect destinations. */
+  urls(): Iterable<string>;
   /** The pages this finished page led to, or null when it is not in the log. */
   links(url: string): readonly string[] | null;
   /** Records a page once its cards are accepted. */
