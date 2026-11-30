@@ -50,7 +50,7 @@ test("reads a visible provider account control in the form's browser context", a
             body: respond(),
             ...(respond.mock.calls.length === 1
               ? {
-                  headers: { "Set-Cookie": "session=verified; Path=/; Secure" },
+                  headers: { "Set-Cookie": "li_at=verified; Path=/; Secure" },
                 }
               : {}),
           })
@@ -61,13 +61,15 @@ test("reads a visible provider account control in the form's browser context", a
     expect(await read()).toEqual([{ provider, status: "unknown" }]);
     expect(respond).not.toHaveBeenCalled();
 
-    // A preference cookie gives the reader a page to inspect. The account
-    // control is the evidence of sign-in.
-    await context.addCookies([{ url, name: "theme", value: "dark" }]);
+    // The account control is the evidence of sign-in after cookie rotation.
+    await context.addCookies([
+      { url, name: "li_at", value: "initial" },
+      { url, name: "lidc", value: "initial" },
+    ]);
     expect(await read()).toEqual([{ provider, status: "signed_in" }]);
     expect(await context.cookies(url)).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ name: "session", value: "verified" }),
+        expect.objectContaining({ name: "li_at", value: "verified" }),
       ]),
     );
     expect(context.pages()).toEqual([primary]);
@@ -78,29 +80,60 @@ test("reads a visible provider account control in the form's browser context", a
       anotherForm,
       () => ({}) as ApplyRawPageHands,
     );
+    await context.addCookies([{ url, name: "lidc", value: "rotated" }]);
     expect(await otherHands.readProviderSessions!()).toEqual([
       { provider, status: "signed_in" },
     ]);
     expect(respond).toHaveBeenCalledOnce();
 
-    await context.addCookies([{ url, name: "session", value: "changed" }]);
+    await context.addCookies([{ url, name: "li_at", value: "changed" }]);
     expect(await read()).toEqual([{ provider, status: "unknown" }]);
     expect(respond).toHaveBeenCalledTimes(2);
     expect(context.pages()).toEqual([primary, anotherForm]);
 
     pageBody = accountMenu;
-    expect(await read()).toEqual([{ provider, status: "signed_in" }]);
-    expect(respond).toHaveBeenCalledTimes(3);
-
     const existing = await context.newPage();
     await existing.goto(url);
-    await context.addCookies([
-      { url, name: "session", value: "changed-again" },
-    ]);
     respond.mockClear();
     expect(await read()).toEqual([{ provider, status: "signed_in" }]);
     expect(respond).not.toHaveBeenCalled();
+    await existing.locator(".global-nav__me").evaluate((node) => node.remove());
+    expect(await read()).toEqual([{ provider, status: "unknown" }]);
+    expect(respond).not.toHaveBeenCalled();
     expect(context.pages()).toEqual([primary, anotherForm, existing]);
+  } finally {
+    await browser.close();
+  }
+});
+
+test("caches a logged-out LinkedIn probe through tracking rotation until an auth cookie appears", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const context = await browser.newContext();
+    const primary = await context.newPage();
+    const url = "https://www.linkedin.com/feed/";
+    const hands = withTaskPageTabs(primary, () => ({}) as ApplyRawPageHands);
+    let body = "<h1>Sign in</h1>";
+    const respond = vi.fn(() => body);
+    await context.route(url, (route) =>
+      route.fulfill({ contentType: "text/html", body: respond() }),
+    );
+    await context.addCookies([{ url, name: "bcookie", value: "anonymous" }]);
+    const read = () => hands.readProviderSessions!();
+    const unknown = [{ provider: "LinkedIn", status: "unknown" }];
+    expect(await read()).toEqual(unknown);
+    expect(await read()).toEqual(unknown);
+    await context.addCookies([{ url, name: "bcookie", value: "rotated" }]);
+    expect(await read()).toEqual(unknown);
+    expect(respond).toHaveBeenCalledOnce();
+
+    body = '<button class="global-nav__me">Me</button>';
+    await context.addCookies([{ url, name: "li_at", value: "signed-in" }]);
+    expect(await read()).toEqual([
+      { provider: "LinkedIn", status: "signed_in" },
+    ]);
+    expect(respond).toHaveBeenCalledTimes(2);
+    expect(context.pages()).toEqual([primary]);
   } finally {
     await browser.close();
   }
@@ -111,7 +144,7 @@ test("coalesces concurrent LinkedIn probes and closes only the probe tab", async
   try {
     const context = await browser.newContext();
     const url = "https://www.linkedin.com/feed/";
-    await context.addCookies([{ url, name: "session", value: "fixture" }]);
+    await context.addCookies([{ url, name: "li_at", value: "fixture" }]);
     const forms = await Promise.all([context.newPage(), context.newPage()]);
     const hands = forms.map((form) =>
       withTaskPageTabs(form, () => ({}) as ApplyRawPageHands),

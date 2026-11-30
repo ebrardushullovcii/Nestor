@@ -1256,7 +1256,7 @@ test("keeps an explicit primary model for titles instead of implicitly switching
     );
     expect(JSON.parse(capture.getCapturedBody())).toMatchObject({
       model: "muse-spark-1.3-contributor",
-      reasoning: { effort: "low" },
+      reasoning: { effort: "none" },
       text: { format: { type: "json_schema" } },
     });
     await client.chatWithTools!(

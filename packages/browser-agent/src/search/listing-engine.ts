@@ -4,6 +4,7 @@ import {
   createContextParts,
   isModelInputLimit,
   type AgentLoopMessage,
+  type ModelTurnStreamEvent,
 } from "@nestor/agent-runtime";
 import { traceEvent, withTraceScope } from "@nestor/core/run-trace";
 import {
@@ -64,6 +65,7 @@ export interface ListingEngineModel {
   conversationKey?: string;
   contextWindowTokens?: number;
   signal?: AbortSignal;
+  onStreamEvent?: (event: ModelTurnStreamEvent) => void;
   onUsage?: (usage: ModelTokenUsage, stage: BrowserAgentReasoningTask) => void;
 }
 
@@ -239,12 +241,19 @@ async function ask<Output, Input>(
             cachedLead,
             cachedEnd,
           ]),
-          (onStreamEvent) =>
-            model.client.chatWithTools(modelMessages, tools, {
+          (onWarmStreamEvent) => {
+            const onStreamEvent =
+              onWarmStreamEvent && model.onStreamEvent
+                ? (event: ModelTurnStreamEvent) => {
+                    onWarmStreamEvent(event);
+                    model.onStreamEvent?.(event);
+                  }
+                : (onWarmStreamEvent ?? model.onStreamEvent);
+            return model.client.chatWithTools(modelMessages, tools, {
               ...options,
               ...(onStreamEvent ? { onStreamEvent } : {}),
-            }),
-          reasoningTask !== "fit_batch",
+            });
+          },
         );
       } catch (error) {
         model.signal?.throwIfAborted();

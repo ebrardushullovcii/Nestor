@@ -636,9 +636,8 @@ export function parseModelReasoningEffort(
 }
 
 /**
- * Work whose reasoning effort is chosen on its own. The resume writer keeps
- * the client's main effort; the rest run many times per search or form and
- * think less. A request without a task uses the client's agent effort.
+ * Work that can select its own reasoning effort. An unnamed task uses the
+ * client's agent effort.
  */
 export const modelReasoningTasks = [
   "resume_writer",
@@ -653,7 +652,7 @@ export const modelReasoningTasks = [
 ] as const;
 export type ModelReasoningTask = (typeof modelReasoningTasks)[number];
 
-/** Explicit task overrides; otherwise every task follows the main effort. */
+/** Explicit task overrides take priority over defaults or the main effort. */
 const TASK_REASONING_EFFORT_SETTINGS: Record<
   ModelReasoningTask,
   { env: string; fallback: ModelReasoningEffort | null }
@@ -670,13 +669,13 @@ const TASK_REASONING_EFFORT_SETTINGS: Record<
     env: "NESTOR_AI_LISTING_READ_REASONING_EFFORT",
     fallback: null,
   },
-  search: { env: "NESTOR_AI_SEARCH_REASONING_EFFORT", fallback: null },
-  page_read: { env: "NESTOR_AI_PAGE_READ_REASONING_EFFORT", fallback: null },
-  fit_batch: { env: "NESTOR_AI_FIT_REASONING_EFFORT", fallback: null },
+  search: { env: "NESTOR_AI_SEARCH_REASONING_EFFORT", fallback: "low" },
+  page_read: { env: "NESTOR_AI_PAGE_READ_REASONING_EFFORT", fallback: "low" },
+  fit_batch: { env: "NESTOR_AI_FIT_REASONING_EFFORT", fallback: "low" },
   // Which job-board listings are worth keeping, from title and place only.
   listing_screen: {
     env: "NESTOR_AI_LISTING_SCREEN_REASONING_EFFORT",
-    fallback: null,
+    fallback: "none",
   },
   claim_check: {
     env: "NESTOR_AI_CLAIM_CHECK_REASONING_EFFORT",

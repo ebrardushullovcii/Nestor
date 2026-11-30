@@ -2539,7 +2539,7 @@ test("fit batches run in parallel up to the limit", async () => {
   controller.abort();
 });
 
-test("fit queues warm a cold prefix once, share it across queues, and rewarm after idle or edits", async () => {
+test("fit queues share a prefix on the first streamed response and rewarm after idle or edits", async () => {
   const { context, engine, store } = setup();
   const ids = seedBacklog(store, 360, LONG_LISTING);
   const controller = new AbortController();
@@ -2567,7 +2567,14 @@ test("fit queues warm a cold prefix once, share it across queues, and rewarm aft
     await yieldTurn();
     if (!warmed) {
       expect(model.open).toHaveLength(1);
-      model.answerAll();
+      const [lead] = model.open;
+      const onStreamEvent = engine.fitJobs.mock.calls.at(-1)?.[0].onStreamEvent;
+      expect(onStreamEvent).toBeDefined();
+      onStreamEvent?.({ type: "attempt_started", attempt: 1 });
+      onStreamEvent?.({ type: "provider_wait", delayMs: 10 });
+      await yieldTurn();
+      expect(model.open).toEqual([lead]);
+      onStreamEvent?.({ type: "reasoning_delta", text: "Comparing fit." });
     }
     await vi.waitFor(() => expect(model.open).toHaveLength(6));
     await model.settle(work);
@@ -2593,6 +2600,46 @@ test("fit queues warm a cold prefix once, share it across queues, and rewarm aft
     expect(model.repeats()).toEqual([]);
   } finally {
     controller.abort();
+  }
+});
+
+test("discovery coalesces trickling fit work and flushes visible jobs or a drain immediately", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { context, engine, store } = setup();
+  const ids = seedBacklog(store, 7, "Complete listing: requires SQL.");
+  const controller = new AbortController();
+  const queue = createFitQueue(
+    { store, engine, readContext: () => Promise.resolve(context) },
+    context,
+    controller.signal,
+    2,
+    () => {},
+    () => {},
+  );
+  const batches = () =>
+    engine.fitJobs.mock.calls.map(([input]) => input.jobs.map(({ id }) => id));
+  try {
+    for (const id of ids.slice(0, 4)) {
+      queue.enqueue([id]);
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(batches()).toEqual([]);
+    }
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(batches()).toEqual([ids.slice(0, 4)]);
+
+    queue.enqueue(ids.slice(4, 6));
+    const visible = ids[5]!;
+    queue.prioritize([visible]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(batches()[1]).toEqual([visible, ids[4]]);
+
+    queue.enqueue(ids.slice(6));
+    await queue.drain();
+    expect(batches()[2]).toEqual(ids.slice(6));
+    expect(queue.scored).toBe(ids.length);
+  } finally {
+    controller.abort();
+    vi.useRealTimers();
   }
 });
 
@@ -3042,25 +3089,29 @@ test("healthy-source jobs persist and score while another source detail is held"
           failures: [],
         }),
   );
-  await runner.start({ depth: "thorough", postedWithin: "any" });
-  await vi.waitFor(
-    () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await runner.start({ depth: "thorough", postedWithin: "any" });
+    await vi.waitFor(() => {
       const rows = store.listJobs({ stage: "found" }).rows;
       expect(rows).toHaveLength(1);
-      expect(rows[0]?.fitScore).toBe(82);
-    },
-    { timeout: 8000 },
-  );
-  expect(runner.status().search?.state).toBe("running");
-  expect(
-    engine.readListings.mock.calls.some(
-      ([input]) => input.cards[0]?.sourceId === "one",
-    ),
-  ).toBe(true);
-  held.resolve({ jobs: [found(card("one"))], failures: [] });
-  await finished(runner);
-  expect(store.listJobs({ stage: "found" }).rows).toHaveLength(2);
-}, 10000);
+      expect(rows[0]?.fitScore).toBeNull();
+    });
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(store.listJobs({ stage: "found" }).rows[0]?.fitScore).toBe(82);
+    expect(runner.status().search?.state).toBe("running");
+    expect(
+      engine.readListings.mock.calls.some(
+        ([input]) => input.cards[0]?.sourceId === "one",
+      ),
+    ).toBe(true);
+    held.resolve({ jobs: [found(card("one"))], failures: [] });
+    await finished(runner);
+    expect(store.listJobs({ stage: "found" }).rows).toHaveLength(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 test("a saved access ticket does not skip the next real search attempt", async () => {
   const { runner, engine, store, context } = setup();

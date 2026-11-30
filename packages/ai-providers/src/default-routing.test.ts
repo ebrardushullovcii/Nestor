@@ -78,7 +78,7 @@ test("key-only product routes all select DeepSeek; search efforts stay independe
   expect(requests.every((r) => r.url.endsWith("/chat/completions"))).toBe(true);
   expect(requests.map((r) => r.reasoning_effort)).toEqual([
     "low",
-    "low",
+    "none",
     "low",
     "low",
     "low",

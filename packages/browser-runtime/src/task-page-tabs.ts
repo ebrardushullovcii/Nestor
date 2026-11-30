@@ -58,6 +58,7 @@ const GOOGLE_AUTH_COOKIE_NAMES = new Set([
   "__Host-1PLSID",
   "__Host-3PLSID",
 ]);
+const LINKEDIN_AUTH_COOKIE_NAMES = new Set(["li_at", "liap", "li_rm"]);
 
 type SessionCookie = {
   name: string;
@@ -114,14 +115,15 @@ const providerSessionProbes = [
     provider: "LinkedIn",
     url: "https://www.linkedin.com/feed/",
     accountControl: '.global-nav__me, [data-test-global-nav-link="me"]',
+    authCookies: LINKEDIN_AUTH_COOKIE_NAMES,
   },
 ];
 type ProviderSessionProbe = (typeof providerSessionProbes)[number];
 type ProviderSessionStatus = "signed_in" | "unknown";
 interface ProviderSessionCacheEntry {
-  verifiedFingerprint?: string;
+  cached?: { fingerprint: string; status: ProviderSessionStatus };
   inFlight?: {
-    fingerprint: string | null;
+    fingerprint: string;
     promise: Promise<ProviderSessionStatus>;
   };
 }
@@ -415,7 +417,7 @@ export function withTaskPageTabs(
 
 async function readProviderSession(
   primary: Page,
-  { provider, url, accountControl }: ProviderSessionProbe,
+  { provider, url, accountControl, authCookies }: ProviderSessionProbe,
 ): Promise<ProviderSessionStatus> {
   const context = primary.context();
   let providers = providerSessionCache.get(context);
@@ -428,35 +430,51 @@ async function readProviderSession(
     cache = {};
     providers.set(provider, cache);
   }
-  const readFingerprint = async () => {
+  const target = new URL(url);
+  const readCookies = async () => {
     const cookies = await Promise.resolve()
       .then(() => context.cookies(url))
       .catch(() => []);
-    return cookieFingerprint(cookies, provider);
+    return {
+      hasCookies: cookies.length > 0,
+      fingerprint:
+        cookieFingerprint(
+          cookies.filter((cookie) => authCookies.has(cookie.name)),
+          provider,
+        ) ?? "none",
+    };
   };
   for (;;) {
-    const fingerprint = await readFingerprint();
+    const { fingerprint, hasCookies } = await readCookies();
+    const existing = context.pages().find((page) => {
+      const address = page.url();
+      return (
+        !activeProbePages.has(page) &&
+        URL.canParse(address) &&
+        new URL(address).origin === target.origin
+      );
+    });
     if (cache.inFlight) {
       const running = cache.inFlight;
       const status = await running.promise;
-      if (running.fingerprint === fingerprint) return status;
+      if (!existing && running.fingerprint === fingerprint) return status;
       // Navigation can rotate cookies. Recheck after the current probe has
       // read its final cookies before deciding whether another is needed.
       continue;
     }
-    if (fingerprint !== null && fingerprint === cache.verifiedFingerprint)
-      return "signed_in";
-    delete cache.verifiedFingerprint;
+    if (!existing && cache.cached?.fingerprint === fingerprint)
+      return cache.cached.status;
+    delete cache.cached;
+    if (!existing && !hasCookies) return "unknown";
     const promise = probeProviderSession(
       primary,
-      url,
+      target,
       accountControl,
-      fingerprint !== null,
+      existing,
     ).then(async (status) => {
-      if (status === "signed_in") {
-        const verified = await readFingerprint();
-        if (verified !== null) cache.verifiedFingerprint = verified;
-      }
+      const updated = await readCookies();
+      if (status === "signed_in" || fingerprint === updated.fingerprint)
+        cache.cached = { fingerprint: updated.fingerprint, status };
       return status;
     });
     cache.inFlight = { fingerprint, promise };
@@ -470,36 +488,25 @@ async function readProviderSession(
 
 async function probeProviderSession(
   primary: Page,
-  url: string,
+  target: URL,
   accountControl: string,
-  hasCookies: boolean,
+  existing: Page | undefined,
 ): Promise<ProviderSessionStatus> {
-  const target = new URL(url);
   const context = primary.context();
-  const atTarget = (page: Page) => {
-    const address = page.url();
-    if (!URL.canParse(address)) return false;
-    const current = new URL(address);
-    return (
-      current.origin === target.origin && current.pathname === target.pathname
-    );
-  };
   let probe: Page | undefined;
   try {
-    const existing = context
-      .pages()
-      .find((page) => !activeProbePages.has(page) && atTarget(page));
-    if (!existing && !hasCookies) return "unknown";
     const page = existing ?? (probe = await context.newPage());
     if (probe) {
       activeProbePages.add(probe);
       markPrivateTracePage(probe);
       await owners.get(primary)?.(probe);
       await withNavigationLiveness(probe, () =>
-        page.goto(url, { waitUntil: "domcontentloaded", timeout: 0 }),
+        page.goto(target.href, { waitUntil: "domcontentloaded", timeout: 0 }),
       );
     }
-    if (!atTarget(page)) return "unknown";
+    const address = page.url();
+    if (!URL.canParse(address) || new URL(address).origin !== target.origin)
+      return "unknown";
     return (await page.locator(accountControl).first().isVisible())
       ? "signed_in"
       : "unknown";
