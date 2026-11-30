@@ -215,10 +215,10 @@
   --workspace-state-title-tracking: var(--tracking-page-title);
 
   /* Shell geometry. One navigation model at every width: the sidebar is a
-     216 px list when there is room and a 60 px icon rail below 1200 px or
+     240 px list when there is room and a 60 px icon rail below 1200 px or
      while the assistant is docked. The header is one 48 px row. */
-  --job-finder-side-width: 13.5rem;
-  --job-finder-side-width-expanded: 13.5rem;
+  --job-finder-side-width: 15rem;
+  --job-finder-side-width-expanded: 15rem;
   --job-finder-side-width-rail: 3.75rem;
   --job-finder-header-height: 3rem;
 
@@ -1422,7 +1422,7 @@
 /*
  * Shell layout: one navigation model at every width. The header is one
  * 48 px row; the sidebar is fixed at the left from the `sm` breakpoint up and
- * its width comes from --job-finder-side-width (216 px list or 60 px rail),
+ * its width comes from --job-finder-side-width (240 px list or 60 px rail),
  * which the shell sets. Pinned by styles/globals.test.ts.
  */
 .job-finder-shell-grid {

@@ -14,9 +14,12 @@ import { cn } from "@renderer/lib/utils";
 
 import {
   DESTINATION_COUNT_INLINE_LAYOUT_CLASS,
+  DESTINATION_COUNT_SCOPED_CLASS,
   JobFinderShell,
   SHELL_HEADER_CLASS,
   SHELL_SIDEBAR_CLASS,
+  SIDEBAR_DESTINATION_LABEL_CLASS,
+  SIDEBAR_EXPANDED_WIDTH,
 } from "./job-finder-shell";
 import {
   HEADER_TOOL_COUNT_ATTENTION_CLASS,
@@ -180,6 +183,68 @@ describe("shell destination counts", () => {
       "2 to review",
     );
     expect(row("Applications").getAttribute("aria-description")).toBe("1 sent");
+  });
+
+  it("never cuts a destination's name for a multi-digit count beside it", () => {
+    renderShell({
+      found: 8_181,
+      hidden: 0,
+      shortlisted: 120,
+      resume: 3,
+      applied: 142,
+    });
+    const sidebar = getSidebar();
+    const row = (name: string) => within(sidebar).getByRole("button", { name });
+
+    for (const [name, countText] of [
+      ["Find jobs", "8,181"],
+      ["Shortlisted", "120 to review"],
+      ["Applications", "142 sent"],
+    ] as const) {
+      const destination = row(name);
+      const label = destination.querySelector<HTMLElement>(
+        "[data-sidebar-destination-label]",
+      );
+      // The name keeps its whole width and never ellipsizes; the count is
+      // what gives way if the row is ever too narrow.
+      expect(label?.textContent).toBe(name);
+      expect(label?.className).toBe(SIDEBAR_DESTINATION_LABEL_CLASS);
+      expect(label?.className).toContain("shrink-0");
+      expect(label?.className).not.toMatch(/\btruncate\b|\bflex-1\b/);
+      expect(destination.textContent).toBe(`${name}${countText}`);
+    }
+
+    // Scoped counts are the same 12px tabular figure as the inventory count,
+    // and they (not the name) shrink, with the exact count in the tooltip.
+    const scoped = row("Shortlisted").querySelector<HTMLElement>(
+      "[data-sidebar-count-scoped]",
+    );
+    expect(scoped?.className).toBe(DESTINATION_COUNT_SCOPED_CLASS);
+    expect(DESTINATION_COUNT_SCOPED_CLASS).toContain("min-w-0");
+    expect(DESTINATION_COUNT_SCOPED_CLASS).toContain("text-xs");
+    expect(COUNT_VARIANT_CLASS.inline).toContain("text-xs");
+    expect(row("Shortlisted").getAttribute("title")).toBe(
+      "Shortlisted · 120 to review",
+    );
+    // A five-digit inventory figure gets its own room instead of a fixed
+    // 36px box it would overflow into the name.
+    expect(DESTINATION_COUNT_INLINE_LAYOUT_CLASS).toContain("min-w-9");
+    expect(DESTINATION_COUNT_INLINE_LAYOUT_CLASS).not.toMatch(/(^|\s)w-9\b/);
+  });
+
+  it("sizes the full sidebar so the longest name fits beside the widest scoped count", () => {
+    // Widths of the system UI font (SF Pro) at the row's sizes, measured
+    // with the selected row's medium weight: "Shortlisted" at 14px and
+    // "9,999 to review" at 12px tabular. The row loses 1px border, 16px
+    // sidebar padding, 20px row padding, a 16px icon and two 10px gaps.
+    const longestLabel = 72.6;
+    const widestScopedCount = 90.9;
+    const rowChrome = 1 + 16 + 20 + 16 + 10 + 10;
+    const sidebarPx = Number.parseFloat(SIDEBAR_EXPANDED_WIDTH) * 16;
+    expect(SIDEBAR_EXPANDED_WIDTH).toBe("15rem");
+    expect(sidebarPx - rowChrome).toBeGreaterThanOrEqual(
+      longestLabel + widestScopedCount,
+    );
   });
 
   it("never renders a badge at zero", () => {

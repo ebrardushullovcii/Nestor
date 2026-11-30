@@ -13,8 +13,8 @@ export const ASSISTANT_NARROW_CONTENT_MIN_WIDTH = 520;
  * always shows the icon rail, so there is nothing to fold.
  */
 export const SIDE_MENU_RAIL_MIN_WIDTH = 1200;
-/** The expanded side menu (13.5rem). */
-const EXPANDED_SIDE_MENU_WIDTH = 216;
+/** The expanded side menu (15rem, the shell's SIDEBAR_EXPANDED_WIDTH). */
+const EXPANDED_SIDE_MENU_WIDTH = 240;
 
 function useWindowWidth(): number {
   const [width, setWidth] = useState(() =>

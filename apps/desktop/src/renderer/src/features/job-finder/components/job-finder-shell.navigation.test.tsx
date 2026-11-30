@@ -229,7 +229,7 @@ describe("JobFinderShell one navigation model", () => {
     expect(screen.getByRole("group", { name: "Window controls" })).toBeTruthy();
   });
 
-  it("is a 216px list that folds to a 60px rail, with the content following", () => {
+  it("is a 240px list that folds to a 60px rail, with the content following", () => {
     renderShell();
     const shell = document.querySelector<HTMLElement>(
       "[data-job-finder-shell]",
@@ -240,7 +240,7 @@ describe("JobFinderShell one navigation model", () => {
     expect(content?.className).toContain("sm:pl-(--job-finder-side-width)");
     expect(content?.className).toContain("sm:pt-12");
     expect(shell?.style.getPropertyValue("--job-finder-side-width")).toBe(
-      "13.5rem",
+      "15rem",
     );
 
     fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
