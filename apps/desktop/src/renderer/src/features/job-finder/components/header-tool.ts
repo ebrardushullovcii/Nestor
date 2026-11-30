@@ -9,10 +9,9 @@ import { formatCompactCount } from "@renderer/lib/compact-count";
  * header in rem, not a viewport media query in px: larger text (a bigger root
  * font) folds the labels to icons the way a narrow window does, instead of
  * running "Job Finder" into "Search"; the app's own zoom, which scales the
- * root font and the window alike, keeps the 1200px behaviour. Activity's
- * count is a small pill pinned to the tool's top-right corner, out of the
- * flow, so it never resizes the button. Needs you's count sits in the row
- * after the label instead, so a count of any length leaves the bell visible.
+ * root font and the window alike, keeps the 1200px behaviour. A count
+ * (Activity, Needs you) sits in the row after the label - after the icon when
+ * the label folds away - so a count of any length leaves the icon whole.
  * No tool reserves room for a count it does not have.
  */
 export const HEADER_TOOL_CLASS =
@@ -29,34 +28,16 @@ export const HEADER_TOOL_ACTIVE_CLASS =
 export const HEADER_TOOL_LABEL_CLASS =
   "hidden @min-[75rem]/shell-header:inline";
 
-/**
- * The label of a tool whose icon carries a count: 6px further from the
- * icon, so the pill on the icon's corner clears the first letter. Always,
- * count or not, so a count arriving moves nothing.
- */
-export const HEADER_TOOL_COUNTED_LABEL_CLASS =
-  "hidden @min-[75rem]/shell-header:inline ml-1.5";
-
-/** The icon box the corner badge anchors to. */
+/** The icon box of a header tool. */
 export const HEADER_TOOL_ICON_CLASS = "relative inline-flex size-4 shrink-0";
 
-/** Where a count sits: the tool's top-right corner, over its edge. */
-export const HEADER_TOOL_COUNT_SLOT_CLASS =
-  "pointer-events-none absolute -top-1.5 -right-1.5 z-10 flex";
-
 /**
- * The count itself: a small pill, ringed in the header's own colour so it
- * reads as lying on the button's corner. Attention counts (Needs you) are the
- * warning colour; activity counts are an outlined neutral pill that reads on
- * the header (3:1 edge, body-text figure).
- */
-export const HEADER_TOOL_COUNT_CLASS =
-  "inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-xs leading-none font-medium tabular-nums ring-2 ring-(--shell-header-bg)";
-/**
- * A count in the tool's own row, after the label (Needs you): the corner
- * pill grows left over a 16px icon, so from two digits it hid the bell. In
+ * A count in the tool's own row, after the label (Activity, Needs you): a
+ * pill on the icon's corner grew left over the 16px icon and covered it. In
  * the row, the icon, the label and any number of digits each keep their
  * room; the button grows by the pill and its 6px gap while it has a count.
+ * Attention counts (Needs you) are the warning colour; activity counts are an
+ * outlined neutral pill that reads on the header (3:1 edge, body-text figure).
  */
 export const HEADER_TOOL_INLINE_COUNT_CLASS =
   "inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-full px-1.5 text-xs leading-none font-medium tabular-nums";

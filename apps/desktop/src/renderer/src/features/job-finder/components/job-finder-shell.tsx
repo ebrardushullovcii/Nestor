@@ -941,8 +941,8 @@ export function JobFinderShell({
 
           {/* The header tools: quiet ghost buttons of fixed width, icons only
               below 75rem of header (1200px at default text) with the name
-              in a tooltip. Activity's count is a corner badge; Needs
-              you's follows its label (header-tool.ts). */}
+              in a tooltip. Activity's and Needs you's counts follow their
+              label (header-tool.ts). */}
           <div
             aria-label="Notifications and actions"
             // Above the brand row: in a window narrower than the app's
@@ -1038,11 +1038,7 @@ export function JobFinderShell({
                   <BellRing aria-hidden="true" className="size-4 shrink-0" />
                 </span>
                 <span className={HEADER_TOOL_LABEL_CLASS}>Needs you</span>
-                <HeaderToolCount
-                  count={needsYouBadge}
-                  placement="inline"
-                  tone="attention"
-                />
+                <HeaderToolCount count={needsYouBadge} tone="attention" />
               </button>
             ) : null}
           </div>

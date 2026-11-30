@@ -24,7 +24,6 @@ import {
 import {
   HEADER_TOOL_COUNT_ATTENTION_CLASS,
   HEADER_TOOL_INLINE_COUNT_CLASS,
-  HEADER_TOOL_COUNT_SLOT_CLASS,
   formatHeaderToolCount,
 } from "./header-tool";
 
@@ -153,10 +152,7 @@ describe("shell destination counts", () => {
   it("draws no count at zero and keeps no room for one, and shortens big counts without changing them", () => {
     renderShell(undefined, 0);
     const needsYou = screen.getByRole("button", { name: /^Needs you/ });
-    // Every tool is its natural width: no reserved slot, no extra padding.
-    expect(
-      needsYou.querySelector(`[class="${HEADER_TOOL_COUNT_SLOT_CLASS}"]`),
-    ).toBeNull();
+    // Every tool is its natural width: no count, no extra padding.
     expect(needsYou.querySelector("[data-header-tool-count]")).toBeNull();
     expect(needsYou.className).not.toMatch(/px-\[/);
     expect(formatHeaderToolCount(7)).toBe("7");
