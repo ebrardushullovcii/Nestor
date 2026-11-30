@@ -22,6 +22,7 @@ import {
   type OpenAiCompatibleJsonOperation,
 } from "./openai-compatible-request-compaction";
 import type { ModelReasoningEffort } from "./openai-compatible-transport";
+import { modelConversationKeys } from "./model-request-identity";
 
 // Post-adjudication confidence weighting: adjudicated candidates are assigned a lower
 // normalization risk and higher conflict risk compared with extract-path defaults,
@@ -446,7 +447,9 @@ export async function extractOpenAiCompatibleResumeImportStage(input: {
     options?: {
       timeoutMs?: number | undefined;
       signal?: AbortSignal;
+      conversationKey?: string;
       reasoningEffort?: ModelReasoningEffort | undefined;
+      promptCache?: { stableSystem?: string; stableLead?: string };
     },
   ) => Promise<unknown>;
   timeoutMs: number | undefined;
@@ -459,56 +462,78 @@ export async function extractOpenAiCompatibleResumeImportStage(input: {
       left.pageNumber - right.pageNumber ||
       left.readingOrder - right.readingOrder,
   );
+  const conversationKey = modelConversationKeys.resumeImport(
+    input.stageInput.documentBundle.fullText ??
+      blocks.map((block) => block.text).join("\n"),
+  );
+  const sharedSystem = [
+    "You extract structured resume import candidates from parsed document blocks.",
+    'Return JSON only, as one object: {"candidates":[...],"notes":[...]}. Never return a bare candidate or a bare array.',
+    "Use only the provided document as evidence.",
+    "Return each candidate as [target, value, sourceBlockIds, confidence], with an optional fifth metadata object. Target is section.key or section.key.recordId; confidence is between 0 and 1. Existing candidate objects remain accepted.",
+    "Return the grounded canonical value once. Cite the exact sourceBlockIds; their complete text is retained verbatim as evidence, so do not repeat it. Metadata can supply evidenceText for a more precise quote or when the document has no blocks, a helpful label, meaningful normalizedValue, notes, alternatives, conflictChoices or visualEvidence. Retain every real ambiguity and alternative. Omit empty metadata and duplicate normalizedValue. Record values need only their id and evidenced fields; absent fields receive the existing schema defaults.",
+    'Example response: {"candidates":[["identity.fullName","Jane Doe",["block_1"],0.98]]}. With no blocks, use an object candidate with an exact evidenceText quote, or metadata.evidenceText; never guess source ids.',
+    "Omitted saved profile/preference fields are empty or unknown, never new evidence. Explicit false and zero are preserved. Compare all provided saved facts before proposing replacements.",
+    "Only use sourceBlockIds that exist in the input block list.",
+    "Confidence must be a number between 0 and 1.",
+  ].join(" ");
+  // Saved profile context and the parsed document repeat verbatim across every
+  // stage of one resume import, so they lead ahead of the per-stage name.
+  const sharedPayload = {
+    existingProfile: compactSavedContext({
+      ...input.stageInput.existingProfile,
+      baseResume: {
+        ...input.stageInput.existingProfile.baseResume,
+        textContent: null,
+      },
+    }),
+    existingSearchPreferences: compactSavedContext(
+      input.stageInput.existingSearchPreferences,
+    ),
+    documentBundle: {
+      id: input.stageInput.documentBundle.id,
+      sourceResumeId: input.stageInput.documentBundle.sourceResumeId,
+      ...(blocks.length === 0
+        ? { fullText: input.stageInput.documentBundle.fullText }
+        : {}),
+      parserKinds: input.stageInput.documentBundle.parserKinds,
+      warnings: input.stageInput.documentBundle.warnings,
+      blocks: blocks.map((block) => ({
+        id: block.id,
+        pageNumber: block.pageNumber,
+        sectionHint: block.sectionHint,
+        kind: block.kind,
+        text: block.text,
+      })),
+    },
+  };
+  const sharedLead = JSON.stringify(sharedPayload).slice(0, -1);
   const payload = await fetchCompleteResumeImportJson({
     operation: "extractResumeImportStage",
     modelContextWindowTokens: input.status.modelContextWindowTokens,
-    fetch: (prompt, payload) =>
-      input.fetchModelJson("extractResumeImportStage", prompt, payload, {
+    fetch: (prompt, payload) => {
+      const stableLead = JSON.stringify(payload).startsWith(sharedLead)
+        ? sharedLead
+        : undefined;
+      return input.fetchModelJson("extractResumeImportStage", prompt, payload, {
         timeoutMs: input.timeoutMs,
         ...(input.stageInput.signal ? { signal: input.stageInput.signal } : {}),
+        conversationKey,
         reasoningEffort: input.reasoningEffort,
-      }),
+        promptCache: {
+          stableSystem: sharedSystem,
+          ...(stableLead ? { stableLead } : {}),
+        },
+      });
+    },
     systemPrompt: [
-      "You extract structured resume import candidates from parsed document blocks.",
-      'Return JSON only, as one object: {"candidates":[...],"notes":[...]}. Never return a bare candidate or a bare array.',
-      "Use only the provided document as evidence.",
-      "Return each candidate as [target, value, sourceBlockIds, confidence], with an optional fifth metadata object. Target is section.key or section.key.recordId; confidence is between 0 and 1. Existing candidate objects remain accepted.",
-      "Return the grounded canonical value once. Cite the exact sourceBlockIds; their complete text is retained verbatim as evidence, so do not repeat it. Metadata can supply evidenceText for a more precise quote or when the document has no blocks, a helpful label, meaningful normalizedValue, notes, alternatives, conflictChoices or visualEvidence. Retain every real ambiguity and alternative. Omit empty metadata and duplicate normalizedValue. Record values need only their id and evidenced fields; absent fields receive the existing schema defaults.",
-      'Example response: {"candidates":[["identity.fullName","Jane Doe",["block_1"],0.98]]}. With no blocks, use an object candidate with an exact evidenceText quote, or metadata.evidenceText; never guess source ids.',
-      "Omitted saved profile/preference fields are empty or unknown, never new evidence. Explicit false and zero are preserved. Compare all provided saved facts before proposing replacements.",
-      "Only use sourceBlockIds that exist in the input block list.",
-      "Confidence must be a number between 0 and 1.",
+      sharedSystem,
       buildResumeImportStageInstructions(input.stageInput.stage),
       "Abstain instead of guessing.",
     ].join(" "),
     payload: {
+      ...sharedPayload,
       stage: input.stageInput.stage,
-      existingProfile: compactSavedContext({
-        ...input.stageInput.existingProfile,
-        baseResume: {
-          ...input.stageInput.existingProfile.baseResume,
-          textContent: null,
-        },
-      }),
-      existingSearchPreferences: compactSavedContext(
-        input.stageInput.existingSearchPreferences,
-      ),
-      documentBundle: {
-        id: input.stageInput.documentBundle.id,
-        sourceResumeId: input.stageInput.documentBundle.sourceResumeId,
-        ...(blocks.length === 0
-          ? { fullText: input.stageInput.documentBundle.fullText }
-          : {}),
-        parserKinds: input.stageInput.documentBundle.parserKinds,
-        warnings: input.stageInput.documentBundle.warnings,
-        blocks: blocks.map((block) => ({
-          id: block.id,
-          pageNumber: block.pageNumber,
-          sectionHint: block.sectionHint,
-          kind: block.kind,
-          text: block.text,
-        })),
-      },
     },
   });
 
@@ -568,10 +593,19 @@ export async function adjudicateOpenAiCompatibleResumeImportCandidates(input: {
     operation: OpenAiCompatibleJsonOperation,
     systemPrompt: string,
     userPayload: unknown,
-    options?: { timeoutMs?: number | undefined },
+    options?: {
+      timeoutMs?: number | undefined;
+      conversationKey?: string;
+    },
   ) => Promise<unknown>;
   timeoutMs: number | undefined;
 }): Promise<ResumeImportAdjudicationResult> {
+  const conversationKey = modelConversationKeys.resumeImport(
+    input.adjudicationInput.documentBundle.fullText ??
+      input.adjudicationInput.documentBundle.blocks
+        .map((block) => block.text)
+        .join("\n"),
+  );
   const payload = await fetchCompleteResumeImportJson({
     operation: "adjudicateResumeImportCandidates",
     modelContextWindowTokens: input.status.modelContextWindowTokens,
@@ -580,7 +614,7 @@ export async function adjudicateOpenAiCompatibleResumeImportCandidates(input: {
         "adjudicateResumeImportCandidates",
         prompt,
         payload,
-        { timeoutMs: input.timeoutMs },
+        { timeoutMs: input.timeoutMs, conversationKey },
       ),
     systemPrompt: [
       "You adjudicate conflicting resume import candidates produced by document text extraction and visual scan extraction.",

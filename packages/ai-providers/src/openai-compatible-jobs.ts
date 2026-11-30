@@ -66,6 +66,58 @@ function toHostnameOrNull(value: string | null): string | null {
   }
 }
 
+const DYNAMIC_SELECTION_CONTEXT_KEYS = new Set([
+  "requestedListing",
+  "pageDecisions",
+]);
+
+/**
+ * Reorders structured JSON selectionContext so shared site/search fields lead
+ * before per-listing or per-page fields, and identifies the exact stable prefix
+ * inside the serialized selectionContext string for prompt-cache breakpoints.
+ */
+export function prepareExtractionSelectionContext(
+  selectionContext: string | undefined,
+): {
+  selectionContext?: string;
+  stablePrefix?: string;
+  wholeContextStable: boolean;
+} {
+  if (!selectionContext) return { wholeContextStable: false };
+  try {
+    const parsed: unknown = JSON.parse(selectionContext);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { selectionContext, wholeContextStable: false };
+    }
+    const entries = Object.entries(parsed as Record<string, unknown>);
+    const stableEntries = entries.filter(
+      ([key]) => !DYNAMIC_SELECTION_CONTEXT_KEYS.has(key),
+    );
+    const dynamicEntries = entries.filter(([key]) =>
+      DYNAMIC_SELECTION_CONTEXT_KEYS.has(key),
+    );
+    if (stableEntries.length === 0) {
+      return { selectionContext, wholeContextStable: false };
+    }
+    if (dynamicEntries.length === 0) {
+      return { selectionContext, wholeContextStable: true };
+    }
+    const orderedContext = JSON.stringify(
+      Object.fromEntries([...stableEntries, ...dynamicEntries]),
+    );
+    const stablePrefix = JSON.stringify(
+      Object.fromEntries(stableEntries),
+    ).slice(0, -1);
+    return {
+      selectionContext: orderedContext,
+      ...(orderedContext.startsWith(stablePrefix) ? { stablePrefix } : {}),
+      wholeContextStable: false,
+    };
+  } catch {
+    return { selectionContext, wholeContextStable: false };
+  }
+}
+
 export function buildJobsExtractionPrompt(input: {
   pageHostLabel: string;
   pageType: "search_results" | "job_detail";

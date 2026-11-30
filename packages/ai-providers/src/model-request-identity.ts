@@ -110,6 +110,14 @@ export const modelConversationKeys = {
   fitJudging(profile: { id: string }): string {
     return `fit-judging:${profile.id}`;
   },
+  /** Role screening batches share the person's role goals across sources. */
+  listingScreening(profile: { id: string }): string {
+    return `listing-screening:${profile.id}`;
+  },
+  /** HTTP listing metadata reads share the page-read prompt across batches. */
+  listingPageReading(): string {
+    return "listing-page-reading";
+  },
   profileCopilot(profile: { id: string }): string {
     return `profile-copilot:${profile.id}`;
   },
