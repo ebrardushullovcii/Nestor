@@ -6,7 +6,7 @@ import {
 } from "@nestor/contracts";
 import { describe, expect, it } from "vitest";
 
-import { describeApply, nextSteps } from "./home-screen";
+import { describeApply, firstRunPath, nextSteps } from "./home-screen";
 
 const noStatuses = Object.fromEntries(
   trackerFilterStatusValues.map((status) => [status, 0]),
@@ -162,5 +162,143 @@ describe("Home's next steps while the AI or a search is stopped", () => {
         search: { search: { state: "running" } as never, parked: null },
       }),
     ).toEqual([]);
+  });
+
+  it("shows a stopped search with unfinished sites ahead of sorting found jobs", () => {
+    const found = summary(0);
+    found.jobs.found = 1;
+    found.foundToday = 1;
+    const steps = nextSteps(found, "completed", {
+      search: {
+        search: {
+          state: "stopped",
+          sourcesDone: 1,
+          sourcesTotal: 2,
+        } as never,
+        parked: null,
+      },
+    });
+    expect(steps).toEqual([
+      {
+        id: "search-stopped",
+        text: "Your search stopped early",
+        detail:
+          "1 of 2 sites finished; 1 site left to read. Jobs found so far are kept. Open Find jobs to continue unfinished sites.",
+        action: "Open Find jobs",
+        to: "/job-finder/discovery",
+      },
+      {
+        id: "triage",
+        text: "Sort 1 found job",
+        detail: "1 new today.",
+        action: "Sort",
+        to: "/job-finder/discovery",
+      },
+    ]);
+  });
+
+  it("does not emit a stopped-search step when all sites finished or counts are invalid", () => {
+    const found = summary(0);
+    found.jobs.found = 1;
+    for (const counts of [
+      { sourcesDone: 2, sourcesTotal: 2 },
+      { sourcesDone: 3, sourcesTotal: 2 },
+      { sourcesDone: 0, sourcesTotal: 0 },
+      { sourcesDone: -1, sourcesTotal: 2 },
+      { sourcesDone: 0, sourcesTotal: -1 },
+    ]) {
+      const steps = nextSteps(found, "completed", {
+        search: {
+          search: { state: "stopped", ...counts } as never,
+          parked: null,
+        },
+      });
+      expect(steps.map((step) => step.id)).toEqual(["triage"]);
+    }
+  });
+});
+
+describe("firstRunPath", () => {
+  it("keeps step 2 unfinished with a warning when a search stopped with sites left", () => {
+    const found = summary(0);
+    found.jobs.found = 1;
+    const path = firstRunPath(found, "completed", {
+      search: {
+        state: "stopped",
+        sourcesDone: 1,
+        sourcesTotal: 2,
+      } as never,
+      parked: null,
+    });
+    expect(path[1]).toEqual({
+      id: "search",
+      text: "Search your job sites",
+      detail: "Stopped with 1 site left to search. Open Find jobs to continue.",
+      done: false,
+      warning: true,
+    });
+  });
+
+  it("marks step 2 done when a stopped search finished every site and saved jobs", () => {
+    const found = summary(0);
+    found.jobs.found = 1;
+    const path = firstRunPath(found, "completed", {
+      search: {
+        state: "stopped",
+        sourcesDone: 2,
+        sourcesTotal: 2,
+      } as never,
+      parked: null,
+    });
+    expect(path[1]).toEqual({
+      id: "search",
+      text: "Search your job sites",
+      detail: "Every job found is checked for fit.",
+      done: true,
+    });
+  });
+
+  it("keeps step 2 unfinished while the first search is still running with saved jobs", () => {
+    const found = summary(0);
+    found.jobs.found = 1;
+    const path = firstRunPath(found, "completed", {
+      search: {
+        state: "running",
+        sourcesDone: 1,
+        sourcesTotal: 2,
+      } as never,
+      parked: null,
+    });
+    expect(path[1]).toEqual({
+      id: "search",
+      text: "Search your job sites",
+      detail: "Searching now. Every job found is checked for fit.",
+      done: false,
+    });
+  });
+
+  it("keeps provider-paused search status and warning intact", () => {
+    const found = summary(0);
+    found.jobs.found = 1;
+    const path = firstRunPath(found, "completed", {
+      search: {
+        state: "running",
+        sourcesDone: 1,
+        sourcesTotal: 2,
+      } as never,
+      parked: {
+        owner: "nestor",
+        requestRejected: true,
+        message: "Nestor sent an invalid request to the AI provider.",
+        providerMessage: null,
+      },
+    });
+    expect(path[1]).toEqual({
+      id: "search",
+      text: "Search your job sites",
+      detail: "Paused: Nestor sent an invalid AI request.",
+      done: false,
+      warning: true,
+    });
   });
 });

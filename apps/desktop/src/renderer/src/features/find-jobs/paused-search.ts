@@ -11,6 +11,37 @@ export interface PausedSearch {
   accountStep: boolean;
 }
 
+export interface StoppedSearch {
+  sourcesDone: number;
+  sourcesTotal: number;
+  unfinished: number;
+}
+
+/**
+ * A search that stopped before every site finished. Home and Find jobs
+ * both read this from the persisted search counts so unfinished sites stay
+ * visible and resumable across screens and restarts.
+ */
+export function stoppedSearch(
+  status: Pick<JobSearchStatus, "search"> | null | undefined,
+): StoppedSearch | null {
+  const search = status?.search;
+  if (!search || search.state !== "stopped") return null;
+  if (
+    !Number.isFinite(search.sourcesTotal) ||
+    !Number.isFinite(search.sourcesDone) ||
+    search.sourcesTotal <= 0 ||
+    search.sourcesDone < 0 ||
+    search.sourcesDone >= search.sourcesTotal
+  )
+    return null;
+  return {
+    sourcesDone: search.sourcesDone,
+    sourcesTotal: search.sourcesTotal,
+    unfinished: search.sourcesTotal - search.sourcesDone,
+  };
+}
+
 /**
  * A search that stopped on an AI refusal and kept its queue. Home and Find
  * jobs both say it, with its reason and what happens next, instead of a

@@ -27,6 +27,7 @@ import { describeAge, plural } from "@renderer/features/job-lists";
 import { FitText } from "@renderer/components/ui/fit-text";
 import { cn } from "@renderer/lib/cn";
 import { JOB_FINDER_ROUTE_PATHS } from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
+import { stoppedSearch } from "./paused-search";
 import { SitePicker } from "./site-picker";
 import { SiteResults, useKeepReading } from "./site-results";
 
@@ -416,9 +417,7 @@ export function SearchStatus(props: {
   const [fitError, setFitError] = useState<string | null>(null);
   const partial = props.status.progress?.partial ?? 0;
   const running = props.status.search?.state === "running";
-  const stoppedWithSites =
-    props.status.search?.state === "stopped" &&
-    props.status.search.sourcesDone < props.status.search.sourcesTotal;
+  const stoppedWithSites = stoppedSearch(props.status) !== null;
   const remaining = props.status.fitChecking ?? 0;
   const fitting = props.status.fitRunning === true;
   const progress = running ? runningLine(props.status) : null;
