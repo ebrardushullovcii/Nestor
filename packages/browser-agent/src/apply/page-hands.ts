@@ -607,7 +607,10 @@ export function createApplyPageHands(
       ? { fillSavedCredential: mechanics.fillSavedCredential }
       : {}),
     navigate: (url) => mechanics.navigate(url),
-    clickElement: (ref) => mechanics.clickElement(ref),
+    clickElement: (ref, options) =>
+      options
+        ? mechanics.clickElement(ref, options)
+        : mechanics.clickElement(ref),
     ...(mechanics.clickAuthorizedLoginAction
       ? { clickAuthorizedLoginAction: mechanics.clickAuthorizedLoginAction }
       : {}),

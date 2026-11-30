@@ -8,6 +8,9 @@ import {
 } from "@nestor/contracts";
 import { expect, test, vi } from "vitest";
 import { randomBytes } from "node:crypto";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createApplySystemPrompt, describeObservation } from "./apply-prompts";
 import type { LLMClient } from "../agent/contracts";
 import { runApplyAgent } from "./apply-agent";
@@ -1280,7 +1283,11 @@ test("submit returns page and ledger facts, then the model records its observed 
   ).toContain("POST employer.example.test/api/apply 200");
 });
 
-test.each(["prepare_only", "autonomous_submit"] as const)(
+test.each([
+  "prepare_only",
+  "confirm_before_submit",
+  "autonomous_submit",
+] as const)(
   "the %s model gets site refusal and uncertain-send facts with the shared prompt guidance",
   async (mode) => {
     const input = config(
@@ -1297,6 +1304,15 @@ test.each(["prepare_only", "autonomous_submit"] as const)(
               missingRequiredFields: [],
               invalidFields: [],
             },
+            filledValues: [{ field: "Full name", value: "Robin Ashford" }],
+            afterPress: [
+              {
+                tool: "click",
+                requests: [],
+                headings: ["Other roles"],
+                sendControlPresent: true,
+              },
+            ],
           },
         ],
         readPriorSiteSendOutcomes: vi.fn().mockResolvedValue([
@@ -1320,14 +1336,29 @@ test.each(["prepare_only", "autonomous_submit"] as const)(
     expect(opening).toContain('"sendCallId":"original-call"');
     expect(opening).toContain('"headings":["Application form"]');
     expect(opening).toContain('"answeredFields":["Full name"]');
+    expect(opening).toContain('"headings":["Other roles"]');
+    expect(opening).toContain('"value":"Robin Ashford"');
     expect(opening).toContain("Check your application");
     expect(opening).toContain("Verification was refused after the challenge.");
     for (const rule of [
       "stop repeating it",
       "onPage: own_browser",
+      "apply URL fresh",
+      "without refilling a cleared embedded form",
       "If Other is also absent, pick the nearest general source",
       "Use this CV as my default for future applications",
+      "untick them if the site pre-checked them",
+      "personal-trivia or anti-AI question",
+      "preserve +<countryCode>",
       "new mandatory work-location or residence requirement",
+      "First establish what work arrangement the employer actually offers",
+      "EU-only remote work still requires an eligible EU location",
+      "only when the employer allows work from Kosovo",
+      "currently live in Northern Ireland asks about actual residence",
+      'citing "other roles"',
+      "check the employer site or mailbox and account for that open call",
+      "record failed on that sendCallId",
+      "use submit_application for the new Send press",
     ])
       expect(system).toContain(rule);
   },
@@ -2109,6 +2140,7 @@ test("a restarted application request includes the previous form step, fields an
     pageUrl: "https://apply.example.test/form",
     step: { label: "Experience, step 2 of 5", index: 2, total: 5 },
     filledFields: ["Full name"],
+    filledValues: [{ field: "Full name", value: "Robin Ashford" }],
     uploadedFiles: [
       { field: "Resume", fileName: "resume.pdf", documentId: "resume" },
     ],
@@ -2125,6 +2157,9 @@ test("a restarted application request includes the previous form step, fields an
   expect(opening).toContain('"earlierAttemptProgress":[{"attempt":1');
   expect(opening).toContain('"index":2,"total":5');
   expect(opening).toContain('"filledFields":["Full name"]');
+  expect(opening).toContain(
+    '"filledValues":[{"field":"Full name","value":"Robin Ashford"}]',
+  );
   expect(opening).toContain('"fileName":"resume.pdf"');
   expect(opening).toContain("unsent draft");
   expect(opening).toContain("Page: https://apply.example.test/posting");
@@ -2687,4 +2722,273 @@ test("different postings and retained attempts share a profile cache prefix", as
 test("elsewhere superseded page views still fold to receipts", async () => {
   const requests = await requestsOfAnObservingRun(false);
   expect(JSON.stringify(requests.at(-1))).toContain("read_context_history");
+});
+
+test("records the original send and a plain press on its redrawn control under the same call ID", async () => {
+  const source = page();
+  const saveSendObservation =
+    vi.fn<NonNullable<ApplyAgentConfig["saveSendObservation"]>>();
+  const request = {
+    method: "POST",
+    host: "apply.example.test",
+    path: "/candidates",
+    status: 422,
+    responseText:
+      '{"message":"Already applied to other roles","token":"private-token","password":"private-password"}',
+    failure: null,
+    finalSubmit: false,
+  };
+  const submitApplication = vi.fn<
+    NonNullable<ApplyAgentConfig["submitApplication"]>
+  >(() => {
+    source.actions[0].ref = "a4";
+    source.headings = [{ level: 1, text: "Verify the application" }];
+    return Promise.resolve({
+      sendCallId: "first-send",
+      outcome: "outcome_uncertain" as const,
+      content: "The click ran.",
+      requestsAfterClick: [{ ...request, host: "captcha.example.test" }],
+    });
+  });
+  const input = config(source, { saveSendObservation, submitApplication });
+  input.hands.clickElement = vi.fn<ApplyPageHands["clickElement"]>(() => {
+    source.actions = [];
+    source.headings = [{ level: 1, text: "Something went wrong" }];
+    const at = { origin: "https://apply.example.test", safePath: "/form" };
+    return Promise.resolve({
+      ok: true as const,
+      observedValue: "clicked",
+      clickFacts: {
+        pageBefore: at,
+        pageAfter: at,
+        urlChanged: false,
+        requestsAfterClick: [request],
+      },
+    });
+  });
+
+  await runApplyAgent(
+    input,
+    model([
+      { name: "submit_application", id: "first-send", args: { ref: "a0" } },
+      { name: "click", args: { ref: "a4" } },
+      done,
+    ]),
+  );
+  expect(submitApplication).toHaveBeenCalledOnce();
+  expect(input.hands.clickElement).toHaveBeenCalledWith("a4", {
+    applicationSend: true,
+  });
+  expect(saveSendObservation.mock.calls).toEqual([
+    [
+      "first-send",
+      {
+        tool: "submit_application",
+        requests: [],
+        headings: ["Verify the application"],
+        sendControlPresent: true,
+      },
+    ],
+    [
+      "first-send",
+      {
+        tool: "click",
+        requests: [
+          {
+            ...request,
+            responseText:
+              '{"message":"Already applied to other roles","token":"[secret omitted]","password":"[secret omitted]"}',
+          },
+        ],
+        headings: ["Something went wrong"],
+        sendControlPresent: false,
+      },
+    ],
+  ]);
+});
+
+test("retains a no-receipt mailbox check and emits only safe progress while the tab is private", async () => {
+  const source = page();
+  const resumeForm = { ...source };
+  const formTab = {
+    id: "form",
+    url: source.url!,
+    title: "Apply",
+    active: true,
+    primary: true,
+  };
+  source.tabs = [formTab];
+  const privateUrl =
+    "https://mail.example.test/search?query=private-mailbox-query";
+  const saveAttemptProgress =
+    vi.fn<(progress: ApplicationAttemptProgress) => void>();
+  const input = config(source, { saveAttemptProgress });
+  input.hands.openTab = (url) => {
+    Object.assign(source, {
+      url,
+      bodyText:
+        "No matches for private-mailbox-query. Example subject: your code is 135791.",
+      controls: [],
+      tabs: [
+        { ...formTab, active: false },
+        { id: "tab1", url, title: "Mailbox", active: true, primary: false },
+      ],
+    });
+    return Promise.resolve({ ok: true, url });
+  };
+  input.hands.closeAuxiliaryTabs = () => {
+    Object.assign(source, resumeForm, { tabs: [formTab] });
+    return Promise.resolve();
+  };
+  const dir = mkdtempSync(join(tmpdir(), "nestor-private-apply-"));
+  const previous = process.env.NESTOR_RUN_TRACE_DIR;
+  process.env.NESTOR_RUN_TRACE_DIR = dir;
+  try {
+    await runApplyAgent(
+      input,
+      model([
+        { name: "open_tab", args: { url: privateUrl } },
+        { name: "observe", args: {} },
+        {
+          name: "record_send_investigation",
+          args: { channel: "mailbox", result: "no_receipt_observed" },
+        },
+        done,
+      ]),
+    );
+    expect(saveAttemptProgress).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        pageUrl: formTab.url,
+        filledValues: [{ field: "Full name", value: "Robin Ashford" }],
+        investigations: [
+          { channel: "auxiliary_tab", result: "visited" },
+          { channel: "mailbox", result: "no_receipt_observed" },
+        ],
+      }),
+    );
+    const trace = readdirSync(dir)
+      .filter((name) => name.endsWith(".jsonl"))
+      .map((name) => readFileSync(join(dir, name), "utf8"))
+      .join("");
+    for (const saved of [
+      trace,
+      JSON.stringify(saveAttemptProgress.mock.calls),
+    ]) {
+      expect(saved).not.toMatch(
+        /private-mailbox-query|mail\.example\.test|135791/u,
+      );
+    }
+    const progress = trace
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter(({ event }) => event === "private_tool_progress");
+    expect(progress).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "open_tab",
+          phase: "finish",
+          tabId: "tab1",
+        }),
+        expect.objectContaining({
+          name: "observe",
+          phase: "start",
+          tabId: "tab1",
+        }),
+        expect.objectContaining({
+          name: "observe",
+          phase: "finish",
+          tabId: "tab1",
+        }),
+      ]),
+    );
+  } finally {
+    if (previous === undefined) delete process.env.NESTOR_RUN_TRACE_DIR;
+    else process.env.NESTOR_RUN_TRACE_DIR = previous;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("reconciles one observed control as its placeholder changes to a selected value", async () => {
+  const picker: RawApplyControl = {
+    ...nameControl(),
+    ref: "c0",
+    id: "residency",
+    name: "residency",
+    inputType: "",
+    tagName: "select",
+    label: "",
+    placeholder: "Choose residence",
+    value: "de",
+    selectedOptionLabel: "Germany",
+    options: ["Germany", "Kosovo"],
+  };
+  const source = page({ controls: [picker] });
+  const input = config(source);
+  input.hands.clickElement = () => {
+    picker.ref = "c2";
+    picker.placeholder = "Current residence";
+    picker.selectedOptionLabel = "Kosovo";
+    picker.value = "xk";
+    return Promise.resolve({ ok: true, observedValue: "clicked" });
+  };
+  const result = await runApplyAgent(
+    input,
+    model([{ name: "click", args: { ref: "a0" } }, done]),
+  );
+  expect(result.reviewFilled).toHaveLength(1);
+  expect(result.reviewFilled?.[0]).toMatchObject({
+    label: "Current residence",
+    answer: {
+      sourceKind: "observed",
+      sourceId: "observed.c2",
+      value: "Kosovo",
+    },
+  });
+});
+
+test("finish carries the employer's location quote through the Apply result", async () => {
+  const employerPageLocation = {
+    pageUrl: "https://apply.example.test/form",
+    quote: "You must currently live in Northern Ireland.",
+  };
+  const result = await runApplyAgent(
+    config(page()),
+    model([{ name: "finish", args: { ...done.args, employerPageLocation } }]),
+  );
+  expect(result.employerPageLocation).toEqual(employerPageLocation);
+});
+
+test("an explicit model toggle clears a pre-checked account default and replaces the observed answer", async () => {
+  const checkbox: RawApplyControl = {
+    ...nameControl(),
+    label: "Use this CV as my default for future applications",
+    inputType: "checkbox",
+    value: "on",
+    required: false,
+    checked: true,
+  };
+  const input = config(page({ controls: [checkbox] }));
+  input.hands.setToggle = vi.fn<ApplyPageHands["setToggle"]>(
+    (_ref, checked) => {
+      checkbox.checked = checked;
+      return Promise.resolve({
+        ok: true,
+        observedValue: checked ? "checked" : "unchecked",
+      });
+    },
+  );
+  const result = await runApplyAgent(
+    input,
+    model([
+      { name: "set_checkbox", args: { ref: "c0", checked: false } },
+      done,
+    ]),
+  );
+  expect(input.hands.setToggle).toHaveBeenCalledWith("c0", false);
+  expect(result.reviewFilled).toHaveLength(1);
+  expect(result.reviewFilled?.[0]).toMatchObject({
+    label: checkbox.label,
+    answer: { value: "No", sourceId: "chosen.c0" },
+  });
 });

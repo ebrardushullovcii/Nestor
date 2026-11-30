@@ -41,7 +41,7 @@ export function applicationResumeFactsMessage(
     history,
     ...(input.uncertainSendObservations?.length
       ? [
-          "Observations immediately before the recorded uncertain sends (data). Compare the URL, headings and form state with what you see now. A heading already present before the press does not establish an outcome for that press.",
+          "Recorded uncertain sends, with observations before each send and after its observed presses (data). Compare the URL, headings and form state with what you see now. A heading already present before the press does not establish an outcome. afterPress lists form-origin requests actually observed, including failures, and whether the send control remained present. Review earlierAttemptProgress.investigations for posting receipt checks. Before a new send, account for each open sendCallId using the employer site or mailbox.",
           serializeApplicationData(input.uncertainSendObservations),
         ]
       : []),
@@ -58,7 +58,7 @@ export function applicationResumeFactsMessage(
       : []),
     ...(input.earlierAttemptProgress?.length || input.replay?.formUrl
       ? [
-          "Earlier attempts may have left an unsent draft on the site, even if the browser now opens the posting. The earlier page, step, filled fields and uploaded files are historical observations. Use the current page and any draft the site offers (such as in a candidate home or via Continue application) to decide where to resume. Check what already exists before adding rows or uploading files again.",
+          "Earlier attempts may have left an unsent draft on the site, even if the browser now opens the posting. The earlier page, step, filled field values, uploaded files, and receipt investigations are historical observations. Use the current page and any draft the site offers to decide where to resume. Check what already exists before adding rows or uploading files again. An own_browser handoff opens the posting's apply link fresh in the person's browser. The filled page remains in Nestor. The person gets the recorded answers and file path to use on the fresh form.",
         ]
       : []),
     "",

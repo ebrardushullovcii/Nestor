@@ -13,6 +13,18 @@ const STORED_FACT_PARAMETER = {
     "Optional provenance: the id from the stored-fact catalog that informed this answer. You may format, calculate, combine and write answers without an exact source binding.",
 };
 const SettledQuestionIdsSchema = z.array(z.number().int().positive());
+const EmployerPageLocationSchema = z
+  .object({
+    pageUrl: z
+      .string()
+      .url()
+      .refine((value) => {
+        const url = URL.parse(value);
+        return url?.protocol === "https:" || url?.protocol === "http:";
+      }, "Expected an HTTP or HTTPS page URL."),
+    quote: z.string().min(1),
+  })
+  .strict();
 
 /**
  * What the apply agent can do.
@@ -337,6 +349,17 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
               description:
                 "True when the site says this posting is closed or no longer accepts applications. Include the site's evidence in reason.",
             },
+            employerPageLocation: {
+              type: "object",
+              description:
+                "A work-location or current-residence requirement you observed on this posting's employer page. Give the observed page URL and quote the employer's exact words.",
+              properties: {
+                pageUrl: { type: "string", format: "uri" },
+                quote: { type: "string", minLength: 1 },
+              },
+              required: ["pageUrl", "quote"],
+              additionalProperties: false,
+            },
             duplicateOfApplication: {
               type: "integer",
               description:
@@ -393,7 +416,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
                 ],
               },
               description:
-                "One item per missing fact or website step, apart from the reason. For a missing answer to one field, use its observed control ref (for example c3). For one fact split across several fields or represented by a choice group or picker, use {refs: [observed control and companion action or element refs], question: one question naming the full fact}. The card shows the site's choices when the refs identify one picker or radio group. On continuation, use the answer with the current page's controls. For a website step, use {onPage: sign_in|captcha|mfa|passkey|other, instructions: why you need the person to act and what they should do}. When you will leave the action to the person even with an answer, represent that action once as an onPage item. Before finish, leave the primary application tab on the exact page where the person can act. If you left that page while exploring another route, return to it and observe it. If the site rejects submission verification in Nestor's browser after a real attempt, use {onPage: own_browser, instructions: what happened and how to finish in their browser}. Needs you opens this posting's apply link for them. Missing passwords, passkeys and MFA belong on the website, never in a text answer. Leave it empty when the form is complete; a form that only wants looking over is complete.",
+                "One item per missing fact or website step, apart from the reason. For a missing answer to one field, use its observed control ref (for example c3). For one fact split across several fields or represented by a choice group or picker, use {refs: [observed control and companion action or element refs], question: one question naming the full fact}. The card shows the site's choices when the refs identify one picker or radio group. On continuation, use the answer with the current page's controls. For a website step, use {onPage: sign_in|captcha|mfa|passkey|other, instructions: why you need the person to act and what they should do}. When you will leave the action to the person even with an answer, represent that action once as an onPage item. Before finish, leave the primary application tab on the exact page where the person can act. If you left that page while exploring another route, return to it and observe it. If the site rejects submission verification in Nestor's browser after a real attempt, use {onPage: own_browser, instructions: what happened and how to finish in their browser}. Needs you opens this posting's apply link fresh in their browser with a copyable answer sheet. The filled page stays in Nestor. Missing passwords, passkeys and MFA belong on the website, never in a text answer. Leave it empty when the form is complete; a form that only wants looking over is complete.",
             },
           },
           required: ["reason"],
@@ -573,6 +596,11 @@ export function parseApplyProposal(
         ? { ok: true, proposal: { tool: "submit_application", ref } }
         : needsRef();
     case "finish": {
+      const location = EmployerPageLocationSchema.optional().safeParse(
+        args.employerPageLocation,
+      );
+      if (!location.success)
+        return { ok: false, error: location.error.message };
       const reportedSend =
         args.sendOutcome === undefined
           ? null
@@ -615,6 +643,7 @@ export function parseApplyProposal(
         proposal: {
           tool: "finish",
           ...(reportedSend?.success ? { sendOutcome: reportedSend.data } : {}),
+          ...(location.data ? { employerPageLocation: location.data } : {}),
           reason,
           stuck: args.stuck === true,
           applicationClosed: args.applicationClosed === true,

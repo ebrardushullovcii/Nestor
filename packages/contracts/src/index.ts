@@ -88,6 +88,8 @@ export * from "./apply-send-outcome";
 export * from "./model-application-settings";
 export {
   ApplicationAttemptProgressSchema,
+  ApplicationSendInvestigationSchema,
+  type ApplicationAfterPressObservation,
   type ApplicationAttemptProgress,
   type ApplicationPrePressObservation,
   type CandidateApplicationHistory,

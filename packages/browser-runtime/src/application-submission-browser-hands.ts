@@ -20,6 +20,7 @@ import {
 } from "./apply-page-mechanics";
 import { watchPageSelfLimits } from "./self-limit-page";
 import { activeTaskPage, rememberTaskSendPage } from "./task-page-tabs";
+import { pageTraceIsPrivate } from "./trace-page";
 
 export const APPLICATION_FINAL_CONTROL_SELECTOR =
   "button, input[type='submit'], input[type='image']";
@@ -763,19 +764,27 @@ export async function executeExactlyOneFinalAction(
     } catch (error) {
       actionError = error;
     }
+    const privatePage = pageTraceIsPrivate(page);
     let siteMessage = "";
-    try {
-      siteMessage = await withBrowserReadLiveness(page, () =>
-        readVisibleText(page.locator("body")),
-      );
-    } catch {
-      /* Navigation/read failure is returned as uncertainty. */
-    }
-    const pressFacts = await press.finish().finally(() => {
-      input.signal?.removeEventListener("abort", stopAction);
-    });
+    const pressFacts = await press
+      .finish()
+      .then(async (facts) => {
+        if (!privatePage) {
+          try {
+            siteMessage = await withBrowserReadLiveness(page, () =>
+              readVisibleText(page.locator("body")),
+            );
+          } catch {
+            /* Navigation/read failure is returned as uncertainty. */
+          }
+        }
+        return facts;
+      })
+      .finally(() => {
+        input.signal?.removeEventListener("abort", stopAction);
+      });
     const pageAfter = readSafePageUrl(page.url());
-    if (actionError)
+    if (actionError && !privatePage)
       siteMessage = [
         describeBrowserError(actionError, "The control could not be pressed."),
         siteMessage,
@@ -797,7 +806,7 @@ export async function executeExactlyOneFinalAction(
           pageBefore.origin !== pageAfter.origin ||
           pageBefore.safePath !== pageAfter.safePath,
         requestsObservedDuringAction: pressFacts.requestsAfterClick.length,
-        requestsAfterClick: pressFacts.requestsAfterClick,
+        requestsAfterClick: privatePage ? [] : pressFacts.requestsAfterClick,
       },
       ...(siteMessage ? { siteMessage } : {}),
     };

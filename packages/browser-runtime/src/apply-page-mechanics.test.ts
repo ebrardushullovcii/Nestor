@@ -10,6 +10,7 @@ import {
   createPlaywrightApplyPageMechanics,
   readRawApplyPage,
 } from "./apply-page-mechanics";
+import { choosePageOption } from "./choose-page-option";
 
 /**
  * Two lists the page draws itself, read one after the other.
@@ -1060,8 +1061,8 @@ describe("reading the choices of lists the page draws itself", () => {
   test("presses keyboard-only controls on the requested field", async () => {
     const page = await browser.newPage();
     await page.setContent(`
-      <label for="city">City</label>
-      <input id="city" />
+      <label for="city">Search mail</label>
+      <input id="city" role="combobox" aria-expanded="false" />
       <p id="result">Waiting</p>
       <script>
         document.getElementById("city").addEventListener("keydown", (event) => {
@@ -1073,6 +1074,7 @@ describe("reading the choices of lists the page draws itself", () => {
     `);
 
     const mechanics = createPlaywrightApplyPageMechanics(page);
+    const loadState = vi.spyOn(page.mainFrame(), "waitForLoadState");
     // A key in a field also reports what the field then holds.
     expect(await mechanics.pressKey("c0", "Enter")).toEqual({
       ok: true,
@@ -1080,8 +1082,45 @@ describe("reading the choices of lists the page draws itself", () => {
       controlState: { present: true, value: "" },
     });
     expect(await page.locator("#result").innerText()).toBe("Accepted");
+    expect(loadState).not.toHaveBeenCalled();
 
     await page.close();
+  });
+
+  test("chooses the native country option inside a closed custom picker", async () => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(`
+        <label for="country">Calling code</label>
+        <div id="wrapper" role="combobox" aria-expanded="false">
+          <select id="country" style="opacity: 0">
+            <option value="DE">Germany</option>
+            <option value="XK">Kosovo</option>
+          </select>
+          <span>+49</span>
+        </div>
+        <input id="phone" type="tel" value="+49">
+        <script>
+          document.querySelector("#country").onchange = (event) => {
+            const prefix = event.target.value === "XK" ? "+383" : "+49";
+            document.querySelector("#wrapper span").textContent = prefix;
+            document.querySelector("#phone").value = prefix;
+          };
+        </script>
+      `);
+      const result = await choosePageOption(
+        page,
+        page.locator("#wrapper"),
+        "Kosovo",
+      );
+      expect(result).toMatchObject({ ok: true, observedValue: "Kosovo" });
+      expect(await page.locator("#phone").inputValue()).toBe("+383");
+      expect(await page.locator("#wrapper").getAttribute("aria-expanded")).toBe(
+        "false",
+      );
+    } finally {
+      await page.close();
+    }
   });
 
   test("reads a question wrapped around an otherwise unlabelled select", async () => {

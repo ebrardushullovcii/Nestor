@@ -179,7 +179,7 @@ export function traceSafe(value) {
         })
         .map(([key, val]) => [
           key,
-          (/^(?:authorization|cookies?|set-cookie|password|passwd|access_token|refresh_token|id_token|api_key|apiKey|secret|mfaCode|otp)$/i.test(
+          (/^(?:authorization|cookies?|set-cookie|password|passwd|token|access_token|refresh_token|id_token|api_key|apiKey|secret|mfaCode|otp)$/i.test(
             key,
           ) &&
             !(
@@ -190,7 +190,8 @@ export function traceSafe(value) {
                 val.type,
               )
             )) ||
-          (secretControl && /^(?:value|text|answer)$/i.test(key))
+          (secretControl && /^(?:value|text|answer)$/i.test(key)) ||
+          (record.name === "open_tab" && key === "arguments")
             ? "[secret omitted]"
             : visit(val),
         ]),

@@ -66,6 +66,7 @@ const run = createNeedsYouCommandRunner(getApplicationStore, {
       const url = new URL(task.blockedUrl);
       if (!["https:", "http:"].includes(url.protocol))
         throw new Error("This job link cannot be opened.");
+      // Open the posting's apply link, independent of the retained Nestor tab.
       await shell.openExternal(url.href);
       return true;
     }

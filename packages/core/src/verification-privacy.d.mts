@@ -1,6 +1,8 @@
 export function withVerificationPrivacy<T>(work: () => Promise<T>): Promise<T>;
 export function markVerificationPrivate(): void;
 export function verificationIsPrivate(): boolean;
+export function omitAuxiliaryVerificationTrace(): void;
+export function auxiliaryVerificationTraceIsOmitted(): boolean;
 export function holdVerificationTrace(
   write: (codeSeen: boolean) => void,
 ): boolean;

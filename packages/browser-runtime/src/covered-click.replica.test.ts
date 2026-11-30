@@ -183,3 +183,86 @@ test("a parent-page overlay covering a framed control is reported", async () => 
     await page.close();
   }
 });
+
+test.each([
+  ["click", 422],
+  ["submit", 429],
+] as const)(
+  "%s retains the delayed form POST and HTTP %d response after a challenge request",
+  async (tool, status) => {
+    const page = await browser.newPage();
+    try {
+      await page.route(`${origin}/**`, async (route) => {
+        const path = new URL(route.request().url()).pathname;
+        if (path === "/challenge") {
+          await new Promise((resolve) => setTimeout(resolve, 1_150));
+          return route.fulfill({ status: 204 });
+        }
+        if (path === "/candidates")
+          return route.fulfill({
+            status,
+            json: {
+              message: "This submission cannot be accepted.",
+              token: "request-secret",
+            },
+          });
+        return route.fulfill({
+          contentType: "text/html",
+          body: `<!doctype html>
+            <form action="/candidates" method="post"><button>Send</button></form>
+            <h1>Application form</h1>
+            <script>
+              document.querySelector("form").onsubmit = async (event) => {
+                event.preventDefault();
+                await fetch("/challenge");
+                const response = await fetch("/candidates?private=omit", { method: "POST" });
+                const result = await response.json();
+                document.querySelector("h1").textContent = result.message;
+              };
+            </script>`,
+        });
+      });
+      await page.goto(`${origin}/form`);
+      const mechanics = createPlaywrightApplyPageMechanics(page);
+      const observed = await mechanics.readPage();
+      const button = observed.actions.find(({ label }) => label === "Send")!;
+      const ref = button.ref ?? `a${button.index}`;
+      let requests;
+      if (tool === "click") {
+        const result = await mechanics.clickElement(ref, {
+          applicationSend: true,
+        });
+        expect(result.ok).toBe(true);
+        requests = result.clickFacts?.requestsAfterClick;
+      } else {
+        const observedForm = await observeApplicationForm(page, {
+          finalActionTargets: [{ ref, label: button.label }],
+        });
+        const result = await executeExactlyOneFinalAction(page, {
+          expectedObservation: observedForm.identity,
+          expectedControl: observedForm.controls[0]!.identity,
+          expectedPageOrigin: origin,
+          allowedOrigins: [origin],
+          veto: () => true,
+        });
+        expect(result.outcome).toBe("outcome_uncertain");
+        expect(
+          result.outcome === "outcome_uncertain" && result.siteMessage,
+        ).toContain("This submission cannot be accepted.");
+        requests = result.facts.requestsAfterClick;
+      }
+      expect(requests).toContainEqual(
+        expect.objectContaining({
+          method: "POST",
+          path: "/candidates",
+          status,
+          responseText:
+            '{"message":"This submission cannot be accepted.","token":"[secret omitted]"}',
+        }),
+      );
+    } finally {
+      await page.close();
+    }
+  },
+  15_000,
+);

@@ -17,6 +17,7 @@ import {
   SourceInstructionArtifactSchema,
   SubmissionOutcomeRecordSchema,
   UPLOAD_ATTACHED_ANSWER,
+  type ApplicationAttemptProgress,
   type ApplicationReviewAnswer,
   type CandidateApplicationHistory,
   type ApplyExecutionResult,
@@ -73,6 +74,11 @@ const preparation = vi.hoisted(() => ({
     undefined as ApplicationPreparation.AgentApplicationPreparationInput["uncertainSendObservations"],
   saveProgress:
     undefined as ApplicationPreparation.AgentApplicationPreparationInput["saveAttemptProgress"],
+  saveSendObservation:
+    undefined as ApplicationPreparation.AgentApplicationPreparationInput["saveSendObservation"],
+  employerPageLocation: undefined as
+    | { pageUrl: string; quote: string }
+    | undefined,
   histories: [] as (CandidateApplicationHistory | undefined)[],
   givenAnswers: [] as NonNullable<
     ApplicationPreparation.AgentApplicationPreparationInput["reusableAnswers"]
@@ -113,6 +119,7 @@ vi.mock("../internal/agent-application-preparation", async (importOriginal) => {
       preparation.previousProgress = input.earlierAttemptProgress;
       preparation.uncertainSendObservations = input.uncertainSendObservations;
       preparation.saveProgress = input.saveAttemptProgress;
+      preparation.saveSendObservation = input.saveSendObservation;
       preparation.histories.push(input.history);
       preparation.pickerTries.push(
         (input.initialPickerAttempts ?? []).flatMap((attempt) => attempt.tried),
@@ -142,6 +149,9 @@ vi.mock("../internal/agent-application-preparation", async (importOriginal) => {
               }
             : {}),
           reason: "Ready",
+          ...(preparation.employerPageLocation
+            ? { employerPageLocation: preparation.employerPageLocation }
+            : {}),
           settledQuestionIds: preparation.settledQuestionIds,
           steps: 1,
           finalUrl:
@@ -519,6 +529,22 @@ it("a confirmation after quitting during Submit settles the original call when f
     missingRequiredFields: [],
     invalidFields: [],
   };
+  const afterPress = {
+    tool: "click" as const,
+    requests: [
+      {
+        method: "POST",
+        host: "replica.test",
+        path: "/candidates",
+        status: 422,
+        responseText: "This new application cannot be accepted.",
+        failure: null,
+        finalSubmit: false,
+      },
+    ],
+    headings: ["An application is already on file for other roles"],
+    sendControlPresent: true,
+  };
   const beforeSend = {
     observation: observedBeforeSend,
     review: {
@@ -578,6 +604,11 @@ it("a confirmation after quitting during Submit settles the original call when f
       sendCallId: input.callId,
       observation: observedBeforeSend,
     });
+    preparation.saveSendObservation!(input.callId!, afterPress);
+    expect(
+      f.applications.getAttemptProgress(row.id, row.attempt)?.sends?.[0]
+        ?.afterPress,
+    ).toEqual([afterPress]);
     f.service.stop();
     return {
       outcome: "outcome_uncertain",
@@ -664,6 +695,11 @@ it("a confirmation after quitting during Submit settles the original call when f
     {
       sendCallId: original!.idempotencyKey,
       observation: observedBeforeSend,
+      filledValues: [
+        { field: "Country", value: "Canada" },
+        { field: "Calling code", value: "+1" },
+      ],
+      afterPress: [afterPress],
     },
   ]);
   expect(f.execute.mock.calls[1]?.[1].instructions).toContainEqual(
@@ -847,6 +883,7 @@ it("records a posting the model found already sent as not sent, with no Send and
 afterEach(async () => {
   preparation.blocker = null;
   preparation.finalUrl = null;
+  preparation.employerPageLocation = undefined;
   preparation.blockersByListing.clear();
   preparation.notReadyToSend = false;
   preparation.technicalFailure = false;
@@ -3312,10 +3349,15 @@ it("reads partial form progress from disk after a restart without a completed wo
   f.applications.applyJobs({ selection: { ids: f.ids } });
   await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
   const earlier = f.applications.listApplications().rows[0]!;
-  const progress = {
+  const progress: ApplicationAttemptProgress = {
     pageUrl: "https://replica.test/jobs/0/apply",
     step: { label: "My experience", index: 2, total: 5 },
     filledFields: ["Telephone", "Employer"],
+    filledValues: [
+      { field: "Telephone", value: "+1 555 0100" },
+      { field: "Employer", value: "Example Corp" },
+    ],
+    investigations: [{ channel: "mailbox", result: "no_receipt_observed" }],
     uploadedFiles: [
       { field: "Resume", fileName: "resume.pdf", documentId: "resume" },
     ],
@@ -5094,5 +5136,31 @@ it("does not claim a queued application if stop() is called while waiting for br
   expect(f.applications.forJobs(f.ids)[0]).toMatchObject({
     state: "queued",
     attempt: 0,
+  });
+});
+
+it("persists the employer's residence rule on settlement and invalidates Fit", async () => {
+  const f = await setup(1);
+  const jobId = f.ids[0]!;
+  f.jobs.sql("UPDATE jobs SET fit_stale=0 WHERE id=?").run(jobId);
+  const original = f.jobs.getJob(jobId)!;
+  preparation.employerPageLocation = {
+    pageUrl: "https://replica.test/jobs/0/apply?session=private#residency",
+    quote: "You must currently live in Northern Ireland.",
+  };
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(f.applications.listApplications().rows[0]?.state).toBe("ready"),
+  );
+  expect(
+    f.jobs.sql("SELECT fit_stale FROM jobs WHERE id=?").get(jobId),
+  ).toMatchObject({ fit_stale: 1 });
+  expect(f.jobs.getJob(jobId)?.location).toBe(original.location);
+  expect(f.jobs.getJobForFit(jobId)?.facts.employerPageLocation).toEqual({
+    pageUrl: "https://replica.test/jobs/0/apply",
+    quote: preparation.employerPageLocation.quote,
   });
 });

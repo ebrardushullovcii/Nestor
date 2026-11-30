@@ -2,6 +2,9 @@ import type {
   ApplyPersonRequest,
   ApplySendOutcomeDecision,
   ApplyFinishSendOutcome,
+  ApplicationAfterPressObservation,
+  EmployerPageLocationEvidence,
+  SubmissionActionRequest,
 } from "@nestor/contracts";
 import type {
   AiApplyingBehavior,
@@ -351,7 +354,10 @@ export interface ApplyPageHands {
   clickAuthorizedFormAction?: ApplyRawPageHands["clickAuthorizedFormAction"];
   observe: () => Promise<ApplyFormObservation>;
   navigate: (url: string) => Promise<ApplyNavigationResult>;
-  clickElement: (ref: string) => Promise<ApplyWriteResult>;
+  clickElement: (
+    ref: string,
+    options?: { applicationSend: boolean },
+  ) => Promise<ApplyWriteResult>;
   clickWithoutWrites?: ApplyRawPageHands["clickWithoutWrites"];
   clickBoundAction?: ApplyRawPageHands["clickBoundAction"];
   /** Presses a keyboard key on one element, or on the active page. */
@@ -391,6 +397,7 @@ export type ApplyAnswerSourceKind =
   | "posting"
   | "answer_library"
   | "generated"
+  | "observed"
   | "document";
 
 export interface ApplyAnswer {
@@ -575,6 +582,7 @@ export type ApplyAgentOutcome =
   | "stuck";
 
 export interface ApplyAgentResult {
+  employerPageLocation?: EmployerPageLocationEvidence;
   /** The original send is consumed; its open email-verification step is unfinished. */
   verificationPending?: boolean;
   /** The model reported that this posting no longer accepts applications. */
@@ -666,6 +674,7 @@ export type ApplyProposal =
   | {
       tool: "finish";
       sendOutcome?: ApplyFinishSendOutcome;
+      employerPageLocation?: EmployerPageLocationEvidence;
       reason: string;
       stuck?: boolean;
       applicationClosed?: boolean;
@@ -692,12 +701,22 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
   earlierAttemptProgress?:
     | readonly (Omit<ApplicationAttemptProgress, "sends"> & {
         attempt: number;
+        sends?: ReadonlyArray<
+          Pick<
+            NonNullable<ApplicationAttemptProgress["sends"]>[number],
+            "sendCallId" | "observation" | "afterPress"
+          > & {
+            filledValues?: ApplicationAttemptProgress["filledValues"];
+          }
+        >;
       })[]
     | undefined;
   uncertainSendObservations?:
     | readonly {
         sendCallId: string;
         observation: ApplicationPrePressObservation;
+        afterPress?: readonly ApplicationAfterPressObservation[] | undefined;
+        filledValues?: ApplicationAttemptProgress["filledValues"];
       }[]
     | undefined;
   readPriorSiteSendOutcomes?:
@@ -712,6 +731,12 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
   /** Persist the primary form's progress while the attempt is still running. */
   saveAttemptProgress?:
     | ((progress: ApplicationAttemptProgress) => void)
+    | undefined;
+  saveSendObservation?:
+    | ((
+        sendCallId: string,
+        observation: ApplicationAfterPressObservation,
+      ) => void)
     | undefined;
   initialQuestionContexts?: ReadonlyArray<{ prompt: string; step: string }>;
   /** What earlier runs of this application learned about its pickers. */
@@ -738,6 +763,7 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
     },
   ) => Promise<{
     sendCallId?: string;
+    requestsAfterClick?: SubmissionActionRequest[];
     outcome: "submitted" | "outcome_uncertain" | "not_submitted" | null;
     content: string;
   }>;
