@@ -133,6 +133,13 @@ export interface ReadListingResult {
     reason: string;
     needsYou?: boolean;
     requiresBrowser?: boolean;
+    /**
+     * The host rate-limited this listing (e.g. HTTP 429) beyond inline retries.
+     * Requeue it for a later pass instead of dropping it or pushing it to the browser.
+     */
+    rateLimited?: boolean;
+    retryAfterMs?: number;
+    pacingHost?: string;
   }>;
   /**
    * Supplied addresses the reader found to be an index of several vacancies
@@ -159,6 +166,8 @@ export interface SavedFitAnswer {
 
 export interface SearchFitInput {
   request?: string;
+  /** The person's posting-age filter for freshness reference. */
+  postedWithin?: "week" | "month" | "any";
   profile: CandidateProfile;
   goals: JobSearchGoals;
   /** Confirmed global country-list rules, never a grant of work permission. */

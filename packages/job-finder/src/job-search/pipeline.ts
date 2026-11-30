@@ -16,42 +16,43 @@ import { getRejectedModelRequest } from "@nestor/ai-providers";
 /** Quick gathers smaller screening waves; acceptance never waits on screening. */
 const QUICK_REVIEW_INTERVAL = 100;
 
-const REDIRECT_ORIGIN_PARAM_KEYS = new Set([
-  "from",
-  "ref",
-  "source",
-  "redirect",
-  "redirect_from",
-  "redirected_from",
-  "reason",
-  "notice",
-  "error",
-  "status",
-  "alert",
-  "flash",
-]);
-
-const EXPIRED_REDIRECT_MARKER_VALUE =
-  /^(?:(?:job|listing|posting|vacancy|role|position)[-_]?)?(?:missing|expired|closed|removed|deleted|unavailable|not[-_]?found|archived|inactive|gone)(?:[-_](?:job|listing|posting|vacancy|role|position|redirect))?$/iu;
+/** One deferred requeue pass in the same run after unrelated hosts advance. */
+const MAX_RATE_LIMIT_REQUEUE_PASSES = 1;
 
 /**
  * Compare index addresses while keeping real pagination, cursor and filter
- * query parameters distinct and stripping fragments plus transient
- * expired-posting redirect markers (e.g. `?from=missing-job`).
+ * query parameters distinct and stripping fragments plus `utm_*` tracking.
+ * When a read redirected (`requestedUrl` supplied and different from `url`),
+ * any query parameter added or modified by the redirect is excluded from the
+ * key while parameters preserved from `requestedUrl` remain distinct.
  */
-export function indexUrlKey(url: string): string {
+export function indexUrlKey(url: string, requestedUrl?: string): string {
   const parsed = URL.parse(url);
   if (!parsed) return url;
   parsed.hash = "";
   parsed.pathname = parsed.pathname.replace(/\/+$/u, "");
-  for (const [key, value] of [...parsed.searchParams.entries()]) {
-    const lowerKey = key.toLowerCase();
-    if (
-      lowerKey.startsWith("utm_") ||
-      (REDIRECT_ORIGIN_PARAM_KEYS.has(lowerKey) &&
-        EXPIRED_REDIRECT_MARKER_VALUE.test(value.trim()))
-    ) {
+  for (const key of [...new Set(parsed.searchParams.keys())]) {
+    if (key.toLowerCase().startsWith("utm_")) {
       parsed.searchParams.delete(key);
+    }
+  }
+  if (requestedUrl !== undefined && requestedUrl !== url) {
+    const requested = URL.parse(requestedUrl);
+    if (requested) {
+      requested.hash = "";
+      requested.pathname = requested.pathname.replace(/\/+$/u, "");
+      if (parsed.href !== requested.href) {
+        for (const key of [...new Set(parsed.searchParams.keys())]) {
+          const finalValues = parsed.searchParams.getAll(key);
+          const requestedValues = requested.searchParams.getAll(key);
+          const unchanged =
+            requestedValues.length === finalValues.length &&
+            finalValues.every((value, i) => value === requestedValues[i]);
+          if (!unchanged) {
+            parsed.searchParams.delete(key);
+          }
+        }
+      }
     }
   }
   return parsed.href;
@@ -243,6 +244,68 @@ export function createSearchPipeline(input: {
   const readQueues = new Map<string, Promise<void>>();
   const readsInFlight = new Set<Promise<void>>();
   let readError: Error | null = null;
+  const rateLimitRequeueAttempts = new Map<string, number>();
+  const deferredRateLimited = new Map<
+    string,
+    { card: ListingCard; lane: "http" | "browser" }
+  >();
+  const fullReadUrlsOf = (result: ReadListingResult) => {
+    const full = new Set<string>();
+    for (const job of result.jobs) {
+      if (job.facts?.fullListingRead !== true) continue;
+      full.add(`${job.sourceId}\n${job.url}`);
+      if (job.listingCardEvidence)
+        full.add(`${job.sourceId}\n${job.listingCardEvidence.url}`);
+      for (const alt of job.alternateUrls ?? [])
+        full.add(`${job.sourceId}\n${alt}`);
+    }
+    return full;
+  };
+  /**
+   * Set aside HTTP 429 rate-limited cards for a later pass in the same run
+   * instead of dropping them as terminal failures or blocking unrelated hosts.
+   * Cards that remain rate-limited after the deferred pass settle cleanly while
+   * staying unacknowledged in the durable queue.
+   */
+  const splitRateLimited = (
+    cards: readonly ListingCard[],
+    result: ReadListingResult,
+    lane: "http" | "browser",
+  ) => {
+    const fullReads = fullReadUrlsOf(result);
+    const failuresByUrl = new Map(
+      result.failures.map((failure) => [failure.url, failure]),
+    );
+    const requeuedUrls = new Set<string>();
+    const settledFailures: ReadListingResult["failures"] = [];
+    for (const card of cards) {
+      const key = `${card.sourceId}\n${card.url}`;
+      const failure = fullReads.has(key)
+        ? undefined
+        : failuresByUrl.get(card.url);
+      if (!failure?.rateLimited) continue;
+      const attempts = rateLimitRequeueAttempts.get(key) ?? 0;
+      if (attempts < MAX_RATE_LIMIT_REQUEUE_PASSES) {
+        requeuedUrls.add(card.url);
+        deferredRateLimited.set(key, { card, lane });
+      }
+    }
+    for (const failure of result.failures) {
+      if (requeuedUrls.has(failure.url)) continue;
+      settledFailures.push(
+        failure.rateLimited
+          ? {
+              ...failure,
+              reason: `Host remained rate-limited after requeue; deferred for retry (${failure.reason})`,
+            }
+          : failure,
+      );
+    }
+    return {
+      requeuedUrls,
+      settledFailures,
+    };
+  };
   const queueReads = (
     cards: readonly ListingCard[],
     read: (cards: readonly ListingCard[]) => Promise<void>,
@@ -294,6 +357,11 @@ export function createSearchPipeline(input: {
             ),
         );
         for (const card of own) handled.add(card);
+        const { requeuedUrls, settledFailures } = splitRateLimited(
+          own,
+          result,
+          "browser",
+        );
         const indexes = new Map(
           result.indexes?.map(({ requestedUrl, indexUrl }) => [
             requestedUrl,
@@ -301,12 +369,18 @@ export function createSearchPipeline(input: {
           ]),
         );
         finishRead(
-          own.filter((card) => !indexes.has(card.url)),
-          result,
+          own.filter(
+            (card) => !indexes.has(card.url) && !requeuedUrls.has(card.url),
+          ),
+          {
+            ...result,
+            failures: settledFailures,
+          },
         );
         for (const card of own) {
           const indexUrl = indexes.get(card.url);
-          if (indexUrl) queueIndex(card, indexUrl);
+          if (indexUrl && !requeuedUrls.has(card.url))
+            queueIndex(card, indexUrl);
         }
       };
       let result: ReadListingResult;
@@ -338,6 +412,112 @@ export function createSearchPipeline(input: {
       if (handled.size === 0) keep(group, result);
     });
   };
+  const readDone = (
+    relatedCards: readonly ListingCard[],
+    result: ReadListingResult,
+  ) => {
+    signal.throwIfAborted();
+    if (!relatedCards.length) return;
+    const { requeuedUrls, settledFailures } = splitRateLimited(
+      relatedCards,
+      result,
+      "http",
+    );
+    const deferredUrls = new Set(
+      settledFailures
+        .filter((failure) => failure.requiresBrowser)
+        .map((failure) => failure.url),
+    );
+    const indexUrls = new Map(
+      result.indexes?.map(({ requestedUrl, indexUrl }) => [
+        requestedUrl,
+        indexUrl,
+      ]),
+    );
+    const fastCards = relatedCards.filter(
+      (card) =>
+        !requeuedUrls.has(card.url) &&
+        !deferredUrls.has(card.url) &&
+        !indexUrls.has(card.url),
+    );
+    finishRead(fastCards, {
+      jobs: result.jobs,
+      failures: settledFailures.filter(
+        (failure) => !deferredUrls.has(failure.url),
+      ),
+      ...(result.closed ? { closed: result.closed } : {}),
+    });
+    // The reader found an index, not a vacancy: collect its postings
+    // through the source's inventory path instead of a vacancy read.
+    for (const card of relatedCards) {
+      const indexUrl = indexUrls.get(card.url);
+      if (
+        indexUrl &&
+        !deferredUrls.has(card.url) &&
+        !requeuedUrls.has(card.url)
+      )
+        queueIndex(card, indexUrl);
+    }
+    const deferred = new Map<string, ListingCard[]>();
+    for (const card of relatedCards)
+      if (deferredUrls.has(card.url)) {
+        const group = deferred.get(card.sourceId) ?? [];
+        group.push(card);
+        deferred.set(card.sourceId, group);
+      }
+    for (const [id, group] of deferred) {
+      durable.deferBrowserReads(input.searchId, group);
+      readInBrowser(sources.get(id)!, group);
+    }
+  };
+  const readRelated = async (relatedCards: readonly ListingCard[]) => {
+    // Each finished group is kept as soon as it is read; a restart reads
+    // only what had not finished.
+    const handled = new Set<ListingCard>();
+    let streamed = Promise.resolve();
+    const keep = (
+      cards: readonly ListingCard[],
+      result: ReadListingResult,
+    ) => {
+      const own = relatedCards.filter(
+        (card) =>
+          !handled.has(card) &&
+          cards.some(
+            (read) => read.url === card.url && read.sourceId === card.sourceId,
+          ),
+      );
+      for (const card of own) handled.add(card);
+      streamed = streamed.then(() => readDone(own, result));
+      return streamed;
+    };
+    let result: ReadListingResult;
+    try {
+      result = await deps.engine.readListings({
+        cards: relatedCards,
+        context,
+        signal,
+        lane: "http",
+        onRead: keep,
+      });
+    } catch (error) {
+      signal.throwIfAborted();
+      if (getRejectedModelRequest(error)) throw error;
+      const reason = error instanceof Error ? error.message : String(error);
+      const rest = relatedCards.filter((card) => !handled.has(card));
+      result = {
+        jobs: [],
+        failures: rest.map((card) => ({
+          url: card.url,
+          reason,
+          requiresBrowser: true,
+        })),
+      };
+      await keep(rest, result);
+    }
+    await streamed;
+    // A reader that does not hand groups over returns them all at once.
+    if (handled.size === 0) await keep(relatedCards, result);
+  };
   const waves = createCardWaves(
     signal,
     async (incomingCards) => {
@@ -368,101 +548,6 @@ export function createSearchPipeline(input: {
         input.write(source);
       }
       const emitted = new Set<string>();
-      const readRelated = async (relatedCards: readonly ListingCard[]) => {
-        // Each finished group is kept as soon as it is read; a restart reads
-        // only what had not finished.
-        const handled = new Set<ListingCard>();
-        let streamed = Promise.resolve();
-        const keep = (
-          cards: readonly ListingCard[],
-          result: ReadListingResult,
-        ) => {
-          const own = relatedCards.filter(
-            (card) =>
-              !handled.has(card) &&
-              cards.some(
-                (read) =>
-                  read.url === card.url && read.sourceId === card.sourceId,
-              ),
-          );
-          for (const card of own) handled.add(card);
-          streamed = streamed.then(() => readDone(own, result));
-          return streamed;
-        };
-        let result: ReadListingResult;
-        try {
-          result = await deps.engine.readListings({
-            cards: relatedCards,
-            context,
-            signal,
-            lane: "http",
-            onRead: keep,
-          });
-        } catch (error) {
-          signal.throwIfAborted();
-          if (getRejectedModelRequest(error)) throw error;
-          const reason = error instanceof Error ? error.message : String(error);
-          const rest = relatedCards.filter((card) => !handled.has(card));
-          result = {
-            jobs: [],
-            failures: rest.map((card) => ({
-              url: card.url,
-              reason,
-              requiresBrowser: true,
-            })),
-          };
-          await keep(rest, result);
-        }
-        await streamed;
-        // A reader that does not hand groups over returns them all at once.
-        if (handled.size === 0) await keep(relatedCards, result);
-      };
-      const readDone = (
-        relatedCards: readonly ListingCard[],
-        result: ReadListingResult,
-      ) => {
-        signal.throwIfAborted();
-        if (!relatedCards.length) return;
-        const deferredUrls = new Set(
-          result.failures
-            .filter((failure) => failure.requiresBrowser)
-            .map((failure) => failure.url),
-        );
-        const indexUrls = new Map(
-          result.indexes?.map(({ requestedUrl, indexUrl }) => [
-            requestedUrl,
-            indexUrl,
-          ]),
-        );
-        const fastCards = relatedCards.filter(
-          (card) => !deferredUrls.has(card.url) && !indexUrls.has(card.url),
-        );
-        finishRead(fastCards, {
-          jobs: result.jobs,
-          failures: result.failures.filter(
-            (failure) => !deferredUrls.has(failure.url),
-          ),
-          ...(result.closed ? { closed: result.closed } : {}),
-        });
-        // The reader found an index, not a vacancy: collect its postings
-        // through the source's inventory path instead of a vacancy read.
-        for (const card of relatedCards) {
-          const indexUrl = indexUrls.get(card.url);
-          if (indexUrl && !deferredUrls.has(card.url))
-            queueIndex(card, indexUrl);
-        }
-        const deferred = new Map<string, ListingCard[]>();
-        for (const card of relatedCards)
-          if (deferredUrls.has(card.url)) {
-            const group = deferred.get(card.sourceId) ?? [];
-            group.push(card);
-            deferred.set(card.sourceId, group);
-          }
-        for (const [id, group] of deferred) {
-          durable.deferBrowserReads(input.searchId, group);
-          readInBrowser(sources.get(id)!, group);
-        }
-      };
       // Hand each proven match to its source's read queue as soon as it is
       // decided; screening goes on without waiting for the read. The final
       // result may repeat these streamed matches.
@@ -566,7 +651,8 @@ export function createSearchPipeline(input: {
     { waiting: ListingCard[]; completed: boolean | null }
   >();
   const queueIndex = (card: ListingCard, url: string) => {
-    const address = indexUrlKey(url);
+    const address = indexUrlKey(url, card.url);
+    const exactAddress = indexUrlKey(url);
     const key = `${card.sourceId}\n${address}`;
     const existing = indexesInRun.get(key);
     if (existing) {
@@ -590,7 +676,10 @@ export function createSearchPipeline(input: {
           completed,
         );
       };
-      const matches = (page: string) => indexUrlKey(page) === address;
+      const matches = (page: string) => {
+        const pageKey = indexUrlKey(page);
+        return pageKey === exactAddress || pageKey === address;
+      };
       // The root already has its own collection task. A browser checkpoint's
       // visited URLs only prove that pages were opened, so use completed work.
       if (
@@ -761,8 +850,43 @@ export function createSearchPipeline(input: {
     async drain() {
       for (;;) {
         await waves.drain();
-        if (!readsInFlight.size) break;
-        await abortable(Promise.all([...readsInFlight]), signal);
+        if (readsInFlight.size) {
+          await abortable(Promise.all([...readsInFlight]), signal);
+          continue;
+        }
+        if (deferredRateLimited.size) {
+          const pending = [...deferredRateLimited.entries()];
+          deferredRateLimited.clear();
+          const httpCards: ListingCard[] = [];
+          const browserBySource = new Map<string, ListingCard[]>();
+          for (const [key, entry] of pending) {
+            rateLimitRequeueAttempts.set(
+              key,
+              (rateLimitRequeueAttempts.get(key) ?? 0) + 1,
+            );
+            if (entry.lane === "browser") {
+              const group = browserBySource.get(entry.card.sourceId) ?? [];
+              group.push(entry.card);
+              browserBySource.set(entry.card.sourceId, group);
+            } else {
+              httpCards.push(entry.card);
+            }
+          }
+          traceEvent("search_rate_limit_requeued", {
+            httpCount: httpCards.length,
+            browserCount: [...browserBySource.values()].reduce(
+              (sum, group) => sum + group.length,
+              0,
+            ),
+          });
+          if (httpCards.length) queueReads(httpCards, readRelated);
+          for (const [sourceId, group] of browserBySource) {
+            const source = sources.get(sourceId);
+            if (source) readInBrowser(source, group);
+          }
+          if (readsInFlight.size) continue;
+        }
+        break;
       }
       if (readError) throw readError;
     },

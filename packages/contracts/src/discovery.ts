@@ -96,6 +96,8 @@ export const JobFinderSearchRequestSchema = z.object({
   breadth: z.enum(["best_only", "wide"]).optional(),
   /** The person's search depth: thorough reads every listing on each site. */
   depth: z.enum(["quick", "thorough"]).optional(),
+  /** The person's posting-age filter so Thorough navigation knows when older pages fall outside the window. */
+  postedWithin: z.enum(["week", "month", "any"]).optional(),
   freshness: z.enum(["any", "recent"]).default("any"),
   sourceIds: z
     .union([z.literal("all"), z.array(NonEmptyStringSchema).min(1).max(1_000)])

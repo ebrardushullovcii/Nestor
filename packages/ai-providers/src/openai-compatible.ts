@@ -289,6 +289,61 @@ export function createOpenAiCompatibleJobFinderAiClient(
     retryBaseDelayMs: validatedOptions?.retryBaseDelayMs,
   };
 
+  // Give the provider one completed request to write its prompt cache before
+  // parallel fan-out requests with the same prefix run (matches #563).
+  const extractionCacheWaves = new Map<
+    string,
+    { ready: Promise<void>; active: number }
+  >();
+  async function withWarmExtractionCache<T>(
+    key: string,
+    signal: AbortSignal | undefined,
+    send: () => Promise<T>,
+  ): Promise<T> {
+    signal?.throwIfAborted();
+    const first = extractionCacheWaves.get(key);
+    let release: (() => void) | undefined;
+    const wave = first ?? {
+      ready: new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+      active: 0,
+    };
+    if (!first) extractionCacheWaves.set(key, wave);
+    wave.active++;
+    try {
+      if (first) {
+        if (signal) {
+          let onAbort: (() => void) | undefined;
+          try {
+            await Promise.race([
+              wave.ready,
+              new Promise<never>((_resolve, reject) => {
+                onAbort = () =>
+                  reject(
+                    signal.reason instanceof Error
+                      ? signal.reason
+                      : new DOMException("Aborted", "AbortError"),
+                  );
+                signal.addEventListener("abort", onAbort, { once: true });
+              }),
+            ]);
+          } finally {
+            if (onAbort) signal.removeEventListener("abort", onAbort);
+          }
+        } else {
+          await wave.ready;
+        }
+        signal?.throwIfAborted();
+        return await send();
+      }
+      return await send();
+    } finally {
+      release?.();
+      if (--wave.active === 0) extractionCacheWaves.delete(key);
+    }
+  }
+
   async function fetchModelJson(
     operation: OpenAiCompatibleJsonOperation,
     systemPrompt: string,
@@ -816,11 +871,13 @@ export function createOpenAiCompatibleJobFinderAiClient(
           ? input.pageText.split("\n")
           : undefined;
       const numberedEvidence = lines && {
-        ...pageEvidence,
+        ...selectionEvidence,
         pageTextHasLineNumbers: true,
+        pageUrl: input.pageUrl,
         pageText: lines
           .map((line, index) => (line.trim() ? `${index + 1}: ${line}` : line))
           .join("\n"),
+        ...excludedUrls,
       };
       // Line numbers are an optional presentation of the same text. If their
       // overhead would trigger request compaction, send the original evidence.
@@ -848,16 +905,14 @@ export function createOpenAiCompatibleJobFinderAiClient(
           ? candidateStableLead
           : undefined;
 
-      const payload = await fetchModelJson(
-        "extractJobsFromPage",
-        systemPrompt,
-        userPayload,
-        {
+      const conversationKey = modelConversationKeys.jobPageExtraction(
+        input.pageType,
+      );
+      const sendExtraction = () =>
+        fetchModelJson("extractJobsFromPage", systemPrompt, userPayload, {
           timeoutMs,
           ...(input.signal ? { signal: input.signal } : {}),
-          conversationKey: modelConversationKeys.jobPageExtraction(
-            input.pageType,
-          ),
+          conversationKey,
           promptCache: {
             stableSystem: systemPrompt,
             ...(stableLead ? { stableLead } : {}),
@@ -866,7 +921,18 @@ export function createOpenAiCompatibleJobFinderAiClient(
             ? { onStreamEvent: input.onStreamEvent }
             : {}),
           reasoningEffort: reasoningEffortFor("page_read"),
-        },
+        });
+      const systemWaveKey = JSON.stringify([conversationKey, systemPrompt]);
+      const leadWaveKey = stableLead
+        ? JSON.stringify([conversationKey, systemPrompt, stableLead])
+        : undefined;
+      const payload = await withWarmExtractionCache(
+        systemWaveKey,
+        input.signal,
+        () =>
+          leadWaveKey
+            ? withWarmExtractionCache(leadWaveKey, input.signal, sendExtraction)
+            : sendExtraction(),
       );
 
       return normalizeExtractedJobs({
@@ -898,7 +964,9 @@ export function createOpenAiCompatibleJobFinderAiClient(
         const conversationKey =
           options?.conversationKey ?? instanceConversationKey;
         const promptCacheKey =
-          options?.stableLead || options?.stableLeadBreakpoints?.length
+          options?.stableSystem ||
+          options?.stableLead ||
+          options?.stableLeadBreakpoints?.length
             ? openAiPromptCacheKey(url, apiMode, conversationKey)
             : undefined;
         const continuationRoute = createHash("sha256")
@@ -989,6 +1057,9 @@ export function createOpenAiCompatibleJobFinderAiClient(
             promptCacheKey,
             stableLeadBreakpoints: options?.stableLeadBreakpoints,
             ...(options?.oneShot ? { oneShot: true } : {}),
+            ...(options?.stableSystem
+              ? { stableSystem: options.stableSystem }
+              : {}),
             ...(options?.stableLead ? { stableLead: options.stableLead } : {}),
             ...(options?.stableLeadEnd
               ? { stableLeadEnd: options.stableLeadEnd }

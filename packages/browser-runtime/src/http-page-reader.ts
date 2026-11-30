@@ -162,7 +162,15 @@ export function createHttpPageReader(
             rateLimitRetries >= MAX_RATE_LIMIT_RETRIES ||
             paced.waitMs > MAX_RETRY_AFTER_WAIT_MS
           )
-            throw error;
+            throw new DiscoveryPageReadError(
+              error.status,
+              error.finalUrl ?? url,
+              {
+                rateLimited: true,
+                retryAfterMs: paced.waitMs,
+                pacingHost,
+              },
+            );
           rateLimitRetries++;
           waitHost = pacingHost;
         }
@@ -240,7 +248,11 @@ export function createHttpPageReader(
                 rateLimitRetries >= MAX_RATE_LIMIT_RETRIES ||
                 paced.waitMs > MAX_RETRY_AFTER_WAIT_MS
               ) {
-                throw new DiscoveryPageReadError(response.status, finalUrl);
+                throw new DiscoveryPageReadError(response.status, finalUrl, {
+                  rateLimited: true,
+                  retryAfterMs: paced.waitMs,
+                  pacingHost,
+                });
               }
               // The responding site asked us to wait. Release this active slot;
               // the queued read resumes after that host's cooldown.

@@ -285,6 +285,9 @@ export function createFitQueue(
             signal: requests.signal,
             onBatch: (fits) => persist([...fits]),
             ...(settings?.note ? { request: settings.note } : {}),
+            ...(settings?.postedWithin
+              ? { postedWithin: settings.postedWithin }
+              : {}),
           }),
           requests.signal,
         );

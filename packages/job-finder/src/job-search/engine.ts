@@ -113,6 +113,7 @@ export interface JobSearchEngine {
     onStreamEvent?: (event: ModelStreamEvent) => void;
     onUsage?: (usage: ModelTokenUsage) => void;
     request?: string;
+    postedWithin?: "week" | "month" | "any";
     jobs: readonly JobDetail[];
     context: JobSearchContext;
     signal: AbortSignal;
@@ -430,7 +431,8 @@ export function createListingSearchEngine(deps: {
               intent: settings.note,
               breadth: "wide",
               depth: settings.depth,
-              freshness: "any",
+              postedWithin: settings.postedWithin,
+              freshness: settings.postedWithin === "any" ? "any" : "recent",
               sourceIds: [target.id],
             },
             targetJobCount: Number.MAX_SAFE_INTEGER,

@@ -1033,18 +1033,38 @@ export function isGoogleAccountHost(hostname: string): boolean {
   );
 }
 
-interface ExistingLiveCookieScope {
-  host: string;
-  bareHost: string;
-  isDomainCookie: boolean;
+function normalizeCookieDomain(
+  domain: string | undefined,
+  url?: string,
+): string {
+  const raw = (domain ?? "").trim();
+  if (raw) return raw.replace(/^\./u, "").toLowerCase();
+  if (!url) return "";
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
 }
 
-function collectLiveCookieScopes(
+function normalizeCookiePath(cookiePath: string | undefined): string {
+  const trimmed = (cookiePath ?? "").trim();
+  return trimmed || "/";
+}
+
+function liveCookieKey(
+  name: string,
+  normalizedDomain: string,
+  cookiePath: string,
+): string {
+  return `${name}\0${normalizedDomain}\0${cookiePath}`;
+}
+
+function collectLiveCookieKeys(
   existing: readonly Electron.Cookie[],
   nowSeconds = Date.now() / 1000,
-): ExistingLiveCookieScope[] {
-  const seen = new Set<string>();
-  const scopes: ExistingLiveCookieScope[] = [];
+): Set<string> {
+  const keys = new Set<string>();
   for (const cookie of existing) {
     if (
       typeof cookie.expirationDate === "number" &&
@@ -1052,43 +1072,24 @@ function collectLiveCookieScopes(
     ) {
       continue;
     }
-    const rawDomain = (cookie.domain ?? "").trim().toLowerCase();
-    const host = rawDomain.replace(/^\./u, "");
-    if (!host) continue;
-    const isDomainCookie = !cookie.hostOnly || rawDomain.startsWith(".");
-    const key = `${isDomainCookie ? "." : ""}${host}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    scopes.push({
-      host,
-      bareHost: host.replace(/^www\./u, ""),
-      isDomainCookie,
-    });
+    const name = cookie.name;
+    const domain = normalizeCookieDomain(cookie.domain);
+    if (!name || !domain) continue;
+    keys.add(liveCookieKey(name, domain, normalizeCookiePath(cookie.path)));
   }
-  return scopes;
+  return keys;
 }
 
-function matchesExistingLiveSession(
+function matchesExistingLiveCookie(
   cookie: CookiesSetDetails,
-  existingScopes: readonly ExistingLiveCookieScope[],
+  existingKeys: ReadonlySet<string>,
 ): boolean {
-  if (existingScopes.length === 0) return false;
-  let incomingHost: string;
-  try {
-    incomingHost = new URL(cookie.url).hostname.toLowerCase();
-  } catch {
-    return false;
-  }
-  const incomingBareHost = incomingHost.replace(/^www\./u, "");
-  const incomingDomain = cookie.domain
-    ? cookie.domain.trim().replace(/^\./u, "").toLowerCase()
-    : null;
-  return existingScopes.some(
-    (existing) =>
-      incomingHost === existing.host ||
-      incomingBareHost === existing.bareHost ||
-      (existing.isDomainCookie && incomingHost.endsWith(`.${existing.host}`)) ||
-      (incomingDomain !== null && existing.host.endsWith(`.${incomingDomain}`)),
+  if (existingKeys.size === 0) return false;
+  const name = cookie.name;
+  const domain = normalizeCookieDomain(cookie.domain, cookie.url);
+  if (!name || !domain) return false;
+  return existingKeys.has(
+    liveCookieKey(name, domain, normalizeCookiePath(cookie.path)),
   );
 }
 
@@ -1239,15 +1240,16 @@ export async function importSignInsFromBrowser(
   const preservedSites = new Set<string>();
   const cookieStore = host.getSession().cookies;
   // Snapshot Nestor's existing non-expired cookies once before writing so
-  // re-importing from another browser preserves live in-Nestor sessions while
-  // still importing every cookie for sites Nestor has no session for.
+  // re-importing preserves each live in-Nestor cookie (name, domain, path)
+  // while still importing missing cookies (such as real sign-ins) for sites
+  // Nestor previously browsed anonymously.
   const existingCookies =
     typeof cookieStore.get === "function"
       ? await cookieStore.get({}).catch(() => [])
       : [];
-  const existingScopes = collectLiveCookieScopes(existingCookies);
+  const existingCookieKeys = collectLiveCookieKeys(existingCookies);
   for (const cookie of cookies) {
-    if (matchesExistingLiveSession(cookie, existingScopes)) {
+    if (matchesExistingLiveCookie(cookie, existingCookieKeys)) {
       existingSessions++;
       preservedSites.add(new URL(cookie.url).hostname.replace(/^www\./, ""));
       continue;
@@ -1280,7 +1282,7 @@ export async function importSignInsFromBrowser(
       counts(refused, existingSessions),
     );
   }
-  const preservedPhrase = `your existing Nestor ${preservedSites.size === 1 ? "sign-in" : "sign-ins"} for ${preservedSites.size.toLocaleString("en-US")} ${preservedSites.size === 1 ? "site" : "sites"}`;
+  const preservedPhrase = `existing Nestor cookies for ${preservedSites.size.toLocaleString("en-US")} ${preservedSites.size === 1 ? "site" : "sites"} so your current sign-ins stay intact`;
   const status: DesktopBrowserImportResult["status"] =
     imported > 0 || (existingSessions > 0 && refused === 0)
       ? "imported"
@@ -1291,7 +1293,7 @@ export async function importSignInsFromBrowser(
         ? `Copied ${imported.toLocaleString("en-US")} ${imported === 1 ? "cookie" : "cookies"} for ${sites.size.toLocaleString("en-US")} ${sites.size === 1 ? "site" : "sites"} from ${source.browserLabel}, and kept ${preservedPhrase}. Sites that use them may keep you signed in. If one asks you to sign in, sign in here.`
         : `Copied ${imported.toLocaleString("en-US")} ${imported === 1 ? "cookie" : "cookies"} for ${sites.size.toLocaleString("en-US")} ${sites.size === 1 ? "site" : "sites"} from ${source.browserLabel}. Sites that use them may keep you signed in. If one asks you to sign in, sign in here.`
       : existingSessions > 0 && refused === 0
-        ? `Kept ${preservedPhrase} instead of overwriting ${preservedSites.size === 1 ? "it" : "them"} from ${source.browserLabel}.`
+        ? `Kept ${preservedPhrase} instead of overwriting them from ${source.browserLabel}.`
         : existingSessions > 0
           ? `Nestor's browser refused ${refused.toLocaleString("en-US")} ${refused === 1 ? "cookie" : "cookies"} from ${source.browserLabel}, while keeping ${preservedPhrase}. Sign in to the sites you need here instead.`
           : `Nestor's browser refused all ${cookies.length.toLocaleString("en-US")} cookies from ${source.browserLabel}. Sign in to the sites you need here instead.`;

@@ -809,6 +809,11 @@ export interface ChatWithToolsOptions {
    */
   oneShot?: boolean;
   /**
+   * Static system instructions that repeat across requests of the same work.
+   * Marks the system prefix cacheable even when the user payload has no shared lead.
+   */
+  stableSystem?: string;
+  /**
    * Text that repeats across requests of the same work. It opens the last
    * message for a one-shot request or is the first user block of a conversation.
    */

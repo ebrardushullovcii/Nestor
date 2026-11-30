@@ -348,6 +348,8 @@ test("persistent 429 without Retry-After settles cleanly after bounded retries o
     const httpRejected = expect(httpRead).rejects.toMatchObject({
       status: 429,
       finalUrl: "https://stubborn.test/listing",
+      rateLimited: true,
+      pacingHost: "stubborn.test",
     });
     await vi.advanceTimersByTimeAsync(60_000);
     await httpRejected;
@@ -359,6 +361,8 @@ test("persistent 429 without Retry-After settles cleanly after bounded retries o
     const renderedRejected = expect(renderedRead).rejects.toMatchObject({
       status: 429,
       finalUrl: "https://stubborn.test/listing",
+      rateLimited: true,
+      pacingHost: "stubborn.test",
     });
     await vi.advanceTimersByTimeAsync(120_000);
     await renderedRejected;
@@ -368,7 +372,7 @@ test("persistent 429 without Retry-After settles cleanly after bounded retries o
   }
 });
 
-test("an excessively long Retry-After settles immediately instead of wedging a search", async () => {
+test("an excessively long Retry-After settles immediately with structured rateLimited metadata instead of wedging a search", async () => {
   vi.useFakeTimers();
   try {
     const request = vi.fn<typeof fetch>(() =>
@@ -383,6 +387,9 @@ test("an excessively long Retry-After settles immediately instead of wedging a s
     await expect(read("https://long-wait.test/job", {})).rejects.toMatchObject({
       status: 429,
       finalUrl: "https://long-wait.test/job",
+      rateLimited: true,
+      pacingHost: "long-wait.test",
+      retryAfterMs: 3_600_000,
     });
     expect(request).toHaveBeenCalledOnce();
   } finally {

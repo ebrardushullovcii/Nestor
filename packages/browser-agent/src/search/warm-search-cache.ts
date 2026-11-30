@@ -1,9 +1,6 @@
-import type { LLMClient } from "../agent/contracts";
-
-type Chat = LLMClient["chatWithTools"];
 type Wave = { ready: Promise<void>; active: number };
 const searches = new WeakMap<
-  LLMClient,
+  object,
   WeakMap<AbortSignal, Map<string, Wave>>
 >();
 
@@ -11,12 +8,12 @@ const searches = new WeakMap<
  * Give the provider a completed request before sending the rest of the wave.
  * A first stream delta does not tell us whether its cache entry is reusable.
  */
-export async function withWarmSearchCache(
-  client: LLMClient,
+export async function withWarmSearchCache<T>(
+  client: object,
   signal: AbortSignal | undefined,
   key: string,
-  send: () => ReturnType<Chat>,
-): ReturnType<Chat> {
+  send: () => Promise<T>,
+): Promise<T> {
   if (!signal) return send();
   let runs = searches.get(client);
   if (!runs) {

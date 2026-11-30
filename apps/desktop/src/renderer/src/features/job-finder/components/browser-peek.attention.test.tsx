@@ -635,7 +635,7 @@ it("names each import row by its browser and profile, and offers Google sign-in 
       "1has a site address Nestor’s browser can’t use",
       "4couldn’t be unlocked",
       "5are Google cookies kept in the other browser",
-      "2were kept out so your existing Nestor sign-ins stay intact",
+      "2already existed in Nestor and were kept so your current sign-ins stay intact",
     ]);
     expect(
       screen.getByRole("heading", { name: "Import browser cookies" }),
