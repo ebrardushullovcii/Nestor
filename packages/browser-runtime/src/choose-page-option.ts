@@ -97,12 +97,11 @@ export async function choosePageOption(
       (element) => element.tagName === "SELECT",
       undefined,
     );
-    const innerSelect = locator.locator("select");
-    const native = isNative
-      ? locator
-      : (await innerSelect.count()) === 1
-        ? innerSelect
-        : null;
+    let native: Locator | null = isNative ? locator : null;
+    if (!native && typeof locator.locator === "function") {
+      const innerSelect = locator.locator("select");
+      if ((await innerSelect.count()) === 1) native = innerSelect;
+    }
     const before = native ? {} : await openListsBefore(locator);
     const result = await (native
       ? chooseNativeOption(native, label, progressAt, report)
