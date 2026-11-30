@@ -120,7 +120,10 @@ export interface JobStore {
   fitSummary(minFit: number): JobFitSummary;
   restoreAgeHidden(cutoff: number | null): number;
   /** Saved jobs ready for a first score or a recheck. */
-  unscoredJobIds(limit: number): number[];
+  unscoredJobIds(
+    limit: number,
+    options?: { includeBackground?: boolean },
+  ): number[];
   readonly searches: JobSearches;
   /** Indexed identity lookup before discovery reads a saved listing again. */
   findKnownUrls(urls: readonly string[]): string[];
@@ -545,7 +548,7 @@ export function openJobStore(
         return n;
       });
     },
-    unscoredJobIds: (limit) => unscoredJobIds(sql, limit),
+    unscoredJobIds: (limit, options) => unscoredJobIds(sql, limit, options),
     searches,
 
     listJobs: (query, stages) =>

@@ -75,7 +75,13 @@ const DYNAMIC_SELECTION_CONTEXT_KEYS = new Set([
   "pageText",
 ]);
 
-const SITE_SCOPED_SELECTION_CONTEXT_KEYS = new Set(["sourceInstructions"]);
+const SITE_SCOPED_SELECTION_CONTEXT_KEYS = new Set([
+  "request",
+  "sourceInstructions",
+  "siteLabel",
+  "startingUrl",
+  "sourceUrl",
+]);
 
 /**
  * Reorders structured JSON selectionContext so search-wide shared fields lead,

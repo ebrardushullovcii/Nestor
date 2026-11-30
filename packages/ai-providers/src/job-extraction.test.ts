@@ -1141,3 +1141,122 @@ test("extractJobsFromPage warms the cache with the lead request before fanning o
     fetchMock.mockRestore();
   }
 });
+
+test("extractJobsFromPage keeps search-wide shared fields byte-identical ahead of site-scoped request/sourceInstructions and dynamic page fields", async () => {
+  const capturedBodies: Array<Record<string, unknown>> = [];
+  const fetchMock = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation((_url, init) => {
+      assert(typeof init?.body === "string", "expected JSON request body");
+      capturedBodies.push(JSON.parse(init.body) as Record<string, unknown>);
+      return Promise.resolve(
+        Response.json({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  jobs: [
+                    {
+                      canonicalUrl: "https://jobs.example.test/jobs/1",
+                      title: "Frontend Engineer",
+                      company: "Northwind",
+                      location: "Remote",
+                      description: "Build UI.",
+                    },
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+      );
+    });
+  try {
+    const client = createOpenAiCompatibleJobFinderAiClient({
+      apiKey: "scripted-model",
+      baseUrl: "https://opencode.ai/zen/go/v1",
+      apiMode: "chat_completions",
+      model: "deepseek-v4.1-flash",
+      streaming: false,
+    });
+    const sharedFields = {
+      person: { headline: "Frontend Engineer", currentCountry: "Kosovo" },
+      targetRoles: ["Frontend Engineer"],
+      goals: { targetRoles: ["Frontend Engineer"], locations: ["Remote"] },
+      searchGuidance: { selectivity: "wide" },
+      remoteRule: "Worldwide remote only",
+    };
+    await client.extractJobsFromPage({
+      pageType: "search_results",
+      pageUrl: "https://site-a.example.test/jobs?p=1",
+      pageText: "Frontend Engineer at Site A",
+      maxJobs: 40,
+      selectionContext: JSON.stringify({
+        ...sharedFields,
+        request: {
+          intent: "",
+          postedWithin: "week",
+          sourceIds: ["site-a"],
+        },
+        sourceInstructions: ["Read Site A cards."],
+        pageDecisions: [],
+      }),
+    });
+    await client.extractJobsFromPage({
+      pageType: "search_results",
+      pageUrl: "https://site-b.example.test/careers?p=2",
+      pageText: "Product Engineer at Site B",
+      maxJobs: 40,
+      selectionContext: JSON.stringify({
+        person: sharedFields.person,
+        targetRoles: sharedFields.targetRoles,
+        goals: sharedFields.goals,
+        request: {
+          intent: "different note",
+          postedWithin: "month",
+          sourceIds: ["site-b"],
+        },
+        searchGuidance: sharedFields.searchGuidance,
+        remoteRule: sharedFields.remoteRule,
+        sourceInstructions: ["Read Site B cards."],
+        pageDecisions: [
+          {
+            url: "https://site-b.example.test/old",
+            category: "role",
+            reason: "Sales",
+          },
+        ],
+      }),
+    });
+    expect(capturedBodies).toHaveLength(2);
+    const [first, second] = capturedBodies.map((body) => {
+      const messages = body.messages as Array<{ role: string; content: string }>;
+      return {
+        system: messages[0]?.content ?? "",
+        user: messages[1]?.content ?? "",
+      };
+    });
+    assert(first && second);
+    expect(first.system).toBe(second.system);
+    // Search-wide shared fields precede per-site request & sourceInstructions,
+    // which precede dynamic pageDecisions & pageUrl.
+    const siteBoundary = '\\"request\\":';
+    expect(first.user.split(siteBoundary)[0]).toBe(
+      second.user.split(siteBoundary)[0],
+    );
+    expect(first.user.indexOf("remoteRule")).toBeLessThan(
+      first.user.indexOf('\\"request\\"'),
+    );
+    expect(first.user.indexOf('\\"request\\"')).toBeLessThan(
+      first.user.indexOf('\\"sourceInstructions\\"'),
+    );
+    expect(first.user.indexOf('\\"sourceInstructions\\"')).toBeLessThan(
+      first.user.indexOf('\\"pageDecisions\\"'),
+    );
+    expect(first.user.indexOf('\\"pageDecisions\\"')).toBeLessThan(
+      first.user.indexOf('"pageUrl"'),
+    );
+  } finally {
+    fetchMock.mockRestore();
+  }
+});

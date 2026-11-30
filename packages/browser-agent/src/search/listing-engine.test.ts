@@ -1342,6 +1342,279 @@ test("judges merged unscored jobs once, retaining low scores and all three expla
   });
 });
 
+test("fit_batch sends explicit ageDays/olderThanPostedWithin per listing and keeps a byte-identical shared prefix across varying postedWithin, request, date and jobs", async () => {
+  const calls: Array<{
+    system: string;
+    user: string;
+    stableSystem?: string;
+    stableLead?: string;
+    stableLeadEnd?: string;
+  }> = [];
+  const client = {
+    chatWithTools: vi.fn<LLMClient["chatWithTools"]>(
+      (messages, _tools, options) => {
+        calls.push({
+          system: messages[0].content,
+          user: messages[1].content,
+          stableSystem: options?.stableSystem,
+          stableLead: options?.stableLead,
+          stableLeadEnd: options?.stableLeadEnd,
+        });
+        const parsed = JSON.parse(messages[1].content) as {
+          listings: Array<{ id: number }>;
+        };
+        return Promise.resolve({
+          content: JSON.stringify({
+            fits: parsed.listings.map(({ id }) => ({
+              id,
+              s: 55,
+              why: "Stale repost needs verification.",
+              r: ["related", "Data analyst work"],
+              p: ["aligned", "Remote"],
+              c: ["strong", "SQL experience"],
+              e: ["compatible", "Remote", "broader_remote", ""],
+            })),
+          }),
+        });
+      },
+    ),
+  };
+  const now = "2026-11-30T08:00:00.000Z";
+  const resumeText = "Synthetic resume evidence. ".repeat(100);
+  const fullProfile = CandidateProfileSchema.parse({
+    id: "synthetic",
+    firstName: "Robin",
+    lastName: "Ashford",
+    fullName: "Robin Ashford",
+    headline: "Data analyst",
+    summary: null,
+    currentLocation: "Berlin",
+    currentCountry: "Germany",
+    yearsExperience: 2,
+    workEligibility: { authorizedWorkCountries: ["Germany"] },
+    baseResume: {
+      id: "resume",
+      fileName: "synthetic.txt",
+      uploadedAt: now,
+      textContent: resumeText,
+    },
+  });
+  const goals = { targetRoles: ["Data Analyst"], locations: ["Berlin"] };
+  const baseJob = JobDetailSchema.parse({
+    id: 1,
+    stage: "found",
+    stageChangedAt: now,
+    stageNote: null,
+    title: "Data Analyst",
+    company: "Northwind",
+    location: "Remote",
+    workModes: ["remote"],
+    salaryText: null,
+    fitScore: null,
+    fitSummary: null,
+    fitShort: null,
+    fitStale: false,
+    postedAt: "2026-09-21T00:00:00.000Z",
+    foundAt: now,
+    searchId: "search-1",
+    sourceLabel: "Board",
+    sourceCount: 1,
+    url: "https://board.example/jobs/7026",
+    applyUrl: null,
+    seenAt: now,
+    description: "Build SQL dashboards and analytics pipelines.",
+    summary: null,
+    seniority: null,
+    employmentType: "Full-time",
+    salary: null,
+    facts: { fullListingRead: true },
+    fit: null,
+    sightings: [],
+  });
+
+  await fitJobs({
+    client,
+    profile: fullProfile,
+    goals,
+    assessmentDate: "2026-11-30",
+    postedWithin: "week",
+    request: "Prefer analytics engineering",
+    jobs: [
+      baseJob,
+      {
+        ...baseJob,
+        id: 2,
+        url: "https://board.example/jobs/fresh",
+        postedAt: "2026-11-27T00:00:00.000Z",
+      },
+    ],
+  });
+  await fitJobs({
+    client,
+    profile: fullProfile,
+    goals,
+    assessmentDate: "2026-12-01",
+    postedWithin: "month",
+    jobs: [
+      {
+        ...baseJob,
+        id: 3,
+        url: "https://board.example/jobs/month-fresh",
+        postedAt: "2026-11-15T00:00:00.000Z",
+      },
+    ],
+  });
+  await fitJobs({
+    client,
+    profile: fullProfile,
+    goals,
+    assessmentDate: "2026-12-02",
+    jobs: [
+      {
+        ...baseJob,
+        id: 4,
+        url: "https://board.example/jobs/undated",
+        postedAt: null,
+      },
+    ],
+  });
+
+  expect(calls).toHaveLength(3);
+  expect(calls[0].system).toBe(calls[1].system);
+  expect(calls[1].system).toBe(calls[2].system);
+  expect(calls[0].system).toContain("ageDays");
+  expect(calls[0].system).toContain("olderThanPostedWithin");
+
+  // Shared user prefix (stableLead + stableLeadEnd) is byte-identical across
+  // all three calls regardless of postedWithin, request, assessmentDate or jobs.
+  const prefixes = calls.map(
+    (call) => (call.stableLead ?? "") + (call.stableLeadEnd ?? ""),
+  );
+  expect(prefixes[0]).toBeTruthy();
+  expect(prefixes[0]).toBe(prefixes[1]);
+  expect(prefixes[1]).toBe(prefixes[2]);
+  for (const call of calls) {
+    const prefix = (call.stableLead ?? "") + (call.stableLeadEnd ?? "");
+    expect(call.user.startsWith(prefix)).toBe(true);
+    expect(prefix).not.toContain("postedWithin");
+    expect(prefix).not.toContain("ageDays");
+    expect(prefix).not.toContain("olderThanPostedWithin");
+    expect(prefix).not.toContain("Prefer analytics engineering");
+  }
+
+  const firstPayload = JSON.parse(calls[0].user) as {
+    postedWithin?: string;
+    listings: Array<{
+      id: number;
+      ageDays?: number;
+      olderThanPostedWithin?: boolean;
+    }>;
+  };
+  expect(firstPayload.postedWithin).toBe("week");
+  expect(firstPayload.listings[0]).toMatchObject({
+    id: 1,
+    ageDays: 70,
+    olderThanPostedWithin: true,
+  });
+  expect(firstPayload.listings[1]).toMatchObject({ id: 2, ageDays: 3 });
+  expect(firstPayload.listings[1]).not.toHaveProperty("olderThanPostedWithin");
+
+  const thirdPayload = JSON.parse(calls[2].user) as {
+    listings: Array<{
+      id: number;
+      ageDays?: number;
+      olderThanPostedWithin?: boolean;
+    }>;
+  };
+  expect(thirdPayload.listings[0]).not.toHaveProperty("ageDays");
+  expect(thirdPayload.listings[0]).not.toHaveProperty("olderThanPostedWithin");
+});
+
+test("consecutive page_read calls keep a byte-identical system prompt and shared page-header lead across varying listings", async () => {
+  const sharedHeader =
+    "Northwind Careers Portal\nBrowse all open engineering roles worldwide\nSign in to manage alerts";
+  const htmlFor = (id: number, body: string) =>
+    `<html><body><header>${sharedHeader.replaceAll("\n", "<br>")}</header><main><h1>Role ${id}</h1><p>${body}</p></main></body></html>`;
+  const captured: Array<{
+    system: string;
+    user: string;
+    stableSystem?: string;
+    stableLead?: string;
+  }> = [];
+  const client = {
+    chatWithTools: vi.fn<LLMClient["chatWithTools"]>(
+      (messages, _tools, options) => {
+        captured.push({
+          system: messages[0].content,
+          user: messages[1].content,
+          stableSystem: options?.stableSystem,
+          stableLead: options?.stableLead,
+        });
+        const data = JSON.parse(messages[1].content) as {
+          listings: Array<{ id: number; title: string; url: string }>;
+        };
+        return Promise.resolve({
+          content: JSON.stringify({
+            jobs: data.listings.map((item) => ({
+              id: item.id,
+              title: item.title,
+              company: "Northwind",
+              location: "Remote",
+              workModes: ["remote"],
+              sourceJobId: null,
+              employmentType: "Full-time",
+              seniority: null,
+              salaryText: null,
+              canonicalUrl: item.url,
+              applyUrl: null,
+              closed: false,
+              isListing: true,
+              index: false,
+              fullListingRead: true,
+              descriptionSupplement: null,
+            })),
+          }),
+        });
+      },
+    ),
+  };
+  const makeCard = (id: number): ListingCard => ({
+    url: `https://northwind.example/jobs/${id}`,
+    title: `Role ${id}`,
+    text: `Role ${id} at Northwind`,
+    cardFingerprint: `fp-${id}`,
+    sourceId: "northwind",
+    sourceLabel: "Northwind",
+  });
+  const readPage = vi.fn((url: string) => {
+    const id = Number(url.split("/").at(-1));
+    return Promise.resolve({
+      html: htmlFor(id, `Unique listing duties for vacancy ${id}.`),
+      finalUrl: url,
+      visibleText: `${sharedHeader}\nRole ${id}\nUnique listing duties for vacancy ${id}.`,
+    });
+  });
+
+  await readListings({
+    cards: [makeCard(1), makeCard(2)],
+    readPage,
+    client,
+  });
+  await readListings({
+    cards: [makeCard(3), makeCard(4)],
+    readPage,
+    client,
+  });
+
+  expect(captured).toHaveLength(2);
+  expect(captured[0].system).toBe(captured[1].system);
+  expect(captured[0].stableSystem).toBe(captured[1].stableSystem);
+  expect(captured[0].stableLead).toBeTruthy();
+  expect(captured[0].stableLead).toBe(captured[1].stableLead);
+  expect(captured[0].user.startsWith(captured[0].stableLead!)).toBe(true);
+  expect(captured[1].user.startsWith(captured[1].stableLead!)).toBe(true);
+});
+
 test("a source can be an unlinked single vacancy; its complete page is reused for metadata and full text", async () => {
   const direct = { ...source, url: "https://board.example/a-vacancy" };
   const html =

@@ -2219,12 +2219,13 @@ test.each(["matching", "mismatched"] as const)(
     } else {
       expect(engine.fitJobs).toHaveBeenCalledOnce();
       expect(asked[0]).toBe(visible);
-      expect(asked.toSorted((a, b) => a - b)).toEqual([
-        visible,
-        shortlisted,
-        ready,
-      ]);
-      expect(store.getJob(low!)?.fitStale).toBe(true);
+      expect(asked.slice(1, 3).toSorted((a, b) => a - b)).toEqual(
+        [shortlisted!, ready!].toSorted((a, b) => a - b),
+      );
+      // Background scorer-stale found rows run strictly behind visible/shortlisted/ready,
+      // ordered highest stored score first (high=40 before low=39).
+      expect(asked.slice(3)).toEqual([high, low]);
+      expect(store.getJob(low!)?.fitStale).toBe(false);
     }
     expect(store.sql("SELECT * FROM fit_context WHERE id=1").get()).toEqual({
       id: 1,
@@ -2236,7 +2237,7 @@ test.each(["matching", "mismatched"] as const)(
 );
 
 test.each(["legacy", "versioned"] as const)(
-  "a scorer bump defers the unopened backlog and keeps the historical applied score (%s context)",
+  "a scorer bump refreshes visible/shortlisted/unscored strictly ahead of background scorer-stale found rows (highest score first), defers hidden, and keeps applied (%s context)",
   async (keyFormat) => {
     const { runner, context, engine, store } = setup();
     const previousInput = {
@@ -2255,17 +2256,18 @@ test.each(["legacy", "versioned"] as const)(
             .digest("hex")
         : `${createHash("sha256").update(JSON.stringify({ person, goals })).digest("hex")}:${scorerVersion}`;
     store.syncFitContext(previousContext, previousScoring);
-    const ids = seedBacklog(store, 3400, "Complete listing: requires SQL.");
-    const visible = ids[600]!;
-    const shortlisted = ids[603]!;
-    const ready = ids[604]!;
-    const applied = ids[605]!;
-    const hidden = ids[606]!;
-    const closed = ids[607]!;
+    const ids = seedBacklog(store, 200, "Complete listing: requires SQL.");
+    const visible = ids[60]!;
+    const shortlisted = ids[63]!;
+    const ready = ids[64]!;
+    const applied = ids[65]!;
+    const hidden = ids[66]!;
+    const closed = ids[67]!;
+    const brandNew = ids.at(-1)!;
     store.setFit(
       ids.slice(0, -1).map((id, index) => ({
         id,
-        score: index < 600 ? 40 : 39,
+        score: index < 60 ? 92 : 39,
         summary: "Earlier model verdict",
         reasons: [],
         gaps: [],
@@ -2287,11 +2289,28 @@ test.each(["legacy", "versioned"] as const)(
       );
     const sorted = (values: number[]) => values.toSorted((a, b) => a - b);
     await runner.scoreUnscored();
-    expect(asked()[0]).toBe(visible);
-    expect(sorted(asked().slice(1, 3))).toEqual(sorted([shortlisted, ready]));
-    expect(sorted(asked())).toEqual(
-      sorted([visible, shortlisted, ready, ids.at(-1)!]),
+    const order = asked();
+    // High-priority rows run strictly first: visible, then shortlisted/resume, then unscored.
+    expect(order[0]).toBe(visible);
+    expect(sorted(order.slice(1, 3))).toEqual(sorted([shortlisted, ready]));
+    expect(order[3]).toBe(brandNew);
+    // Background scorer-stale found rows run after high-priority rows, highest stored score first.
+    const backgroundHigh = ids.slice(0, 60);
+    const backgroundLow = ids
+      .slice(60, -1)
+      .filter(
+        (id) =>
+          ![visible, shortlisted, ready, applied, hidden, closed].includes(id),
+      );
+    expect(sorted(order.slice(4, 4 + backgroundHigh.length))).toEqual(
+      sorted(backgroundHigh),
     );
+    expect(sorted(order.slice(4 + backgroundHigh.length))).toEqual(
+      sorted(backgroundLow),
+    );
+    expect(order).not.toContain(applied);
+    expect(order).not.toContain(hidden);
+    expect(order).not.toContain(closed);
     expect(runner.status()).toMatchObject({ fitChecking: 0, fitRechecking: 0 });
     expect(store.getJob(applied)).toMatchObject({
       fitScore: 39,
@@ -3862,6 +3881,183 @@ test("rate-limited HTTP 429 listing reads are requeued losslessly after unrelate
     found: 1,
   });
   expect(sourceOne?.message).toContain(
-    "Host remained rate-limited after requeue; deferred for retry",
+    "Host one.example remained rate-limited after in-run requeue; scheduled for durable continuation after 1h (or manual Keep reading)",
   );
+  expect(sourceOne?.message).not.toContain("deferred for retry");
+  const continuations = createSearchSourcesStore(
+    store,
+  ).pendingRateLimitContinuations();
+  expect(continuations).toHaveLength(1);
+  expect(continuations[0]).toMatchObject({
+    sourceId: sources[0]!.id,
+    pacingHost: "one.example",
+    urls: [stubbornCard.url],
+  });
+});
+
+test("an active search scores newly found jobs without letting background scorer-stale found rows block or starve it", async () => {
+  const { runner, engine, context, store } = setup();
+  context.sources = context.sources.slice(0, 1);
+  const { fingerprint, scoringFingerprint } = fitContextFingerprints(context);
+  store.syncFitContext(fingerprint, scoringFingerprint);
+
+  // Seed scorer-stale found backlog sitting in fit_stale=3 (e.g. post v17->v18).
+  const staleIds = seedBacklog(store, 5, "Earlier cached listing.");
+  store.setFit(
+    staleIds.map((id, i) => ({
+      id,
+      score: 90 - i,
+      summary: "Pre-v18 score",
+      reasons: [],
+      gaps: [],
+    })),
+  );
+  store.sql("UPDATE jobs SET fit_stale=3 WHERE stage='found'").run();
+
+  const newCard = card(context.sources[0]!.id, "Brand New Role");
+  engine.collectSource.mockResolvedValue({
+    cards: [newCard],
+    pagesRead: 1,
+    complete: true,
+    notes: [],
+  });
+  engine.readListings.mockResolvedValue({
+    jobs: [{ ...found(newCard), facts: { fullListingRead: true } }],
+    failures: [],
+  });
+
+  await runner.start({ depth: "thorough", postedWithin: "any" });
+  await finished(runner);
+
+  // Active search scored ONLY the newly discovered job, never starved by fit_stale=3.
+  const searchFitIds = engine.fitJobs.mock.calls.flatMap(([input]) =>
+    input.jobs.map((job) => job.id),
+  );
+  expect(searchFitIds).toHaveLength(1);
+  expect(staleIds).not.toContain(searchFitIds[0]);
+
+  // Background scoreUnscored then recalibrates the fit_stale=3 rows highest stored score first.
+  engine.fitJobs.mockClear();
+  await runner.scoreUnscored();
+  const backgroundFitIds = engine.fitJobs.mock.calls.flatMap(([input]) =>
+    input.jobs.map((job) => job.id),
+  );
+  expect(backgroundFitIds).toEqual(staleIds);
+  expect(store.unscoredJobIds(20)).toEqual([]);
+});
+
+test("persistent HTTP 429 detail reads automatically continue at retryAfterMs, survive unrelated searches, and recover across runner restarts", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    vi.setSystemTime(new Date("2026-11-30T12:00:00.000Z"));
+    const { runner, engine, context, store } = setup();
+    const sources = context.sources.slice(0, 2);
+    context.sources = sources;
+    const stubbornCard: ListingCard = {
+      ...card(sources[0]!.id, "Stubborn Role"),
+      url: `https://${sources[0]!.id}.example/jobs/stubborn`,
+    };
+    const healthyCard: ListingCard = {
+      ...card(sources[1]!.id, "Healthy Role"),
+      url: `https://${sources[1]!.id}.example/jobs/healthy`,
+    };
+    engine.collectSource.mockImplementation(({ target }) =>
+      Promise.resolve({
+        cards: target.id === sources[0]!.id ? [stubbornCard] : [healthyCard],
+        pagesRead: 1,
+        complete: true,
+        notes: [],
+      }),
+    );
+
+    let hostRecovered = false;
+    const readAttempts = new Map<string, number>();
+    engine.readListings.mockImplementation(({ cards }) => {
+      const jobs = [];
+      const failures = [];
+      for (const item of cards) {
+        readAttempts.set(item.url, (readAttempts.get(item.url) ?? 0) + 1);
+        if (item.url === stubbornCard.url && !hostRecovered) {
+          failures.push({
+            url: item.url,
+            reason: "Listing read returned HTTP 429.",
+            rateLimited: true,
+            retryAfterMs: 30_000,
+            pacingHost: "one.example",
+          });
+        } else {
+          jobs.push({ ...found(item), facts: { fullListingRead: true } });
+        }
+      }
+      return Promise.resolve({ jobs, failures });
+    });
+
+    await runner.start({ depth: "thorough", postedWithin: "any" });
+    await vi.waitFor(() =>
+      expect(runner.status().search?.state).toBe("done"),
+    );
+
+    const searchSources = createSearchSourcesStore(store);
+    const firstSearchId = runner.status().search!.id;
+    expect(searchSources.get(firstSearchId, sources[1]!.id)?.state).toBe(
+      "done",
+    );
+    expect(searchSources.get(firstSearchId, sources[0]!.id)?.state).toBe(
+      "partial",
+    );
+    expect(searchSources.cardUrls(firstSearchId, sources[0]!.id)).toEqual([
+      stubbornCard.url,
+    ]);
+    expect(searchSources.pendingRateLimitContinuations()).toHaveLength(1);
+
+    // Running an unrelated search on source two before retryAt must NOT prune source one's state.
+    context.sources = [sources[1]!];
+    await runner.start({ depth: "thorough", postedWithin: "any" });
+    await vi.waitFor(() =>
+      expect(runner.status().search?.id).not.toBe(firstSearchId),
+    );
+    await vi.waitFor(() =>
+      expect(runner.status().search?.state).toBe("done"),
+    );
+    expect(searchSources.cardUrls(firstSearchId, sources[0]!.id)).toEqual([
+      stubbornCard.url,
+    ]);
+    expect(searchSources.pendingRateLimitContinuations()).toHaveLength(1);
+
+    // Simulate a restart before retryAt: the new runner loads the durable continuation on startup.
+    runner.suspend();
+    hostRecovered = true;
+    const restarted = createJobSearchRunner({
+      store,
+      engine,
+      readContext: () => Promise.resolve(context),
+    });
+    runners.push(restarted);
+
+    // Advance to the host's retry time: continuation runs automatically and settles source one.
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() =>
+      expect(searchSources.pendingRateLimitContinuations()).toEqual([]),
+    );
+    await vi.waitFor(() =>
+      expect(restarted.status().search?.state).toBe("done"),
+    );
+    const continuedSearchId = restarted.status().search!.id;
+    expect(
+      searchSources.get(continuedSearchId, sources[0]!.id),
+    ).toMatchObject({
+      state: "done",
+      failedReads: 0,
+    });
+    expect(
+      store
+        .listJobs({ stage: "found" })
+        .rows.map((job) => store.getJob(job.id)?.url)
+        .toSorted(),
+    ).toEqual([healthyCard.url, stubbornCard.url].toSorted());
+    // Unrelated healthy card was never re-read during the rate-limited continuation.
+    expect(readAttempts.get(stubbornCard.url)).toBe(3);
+  } finally {
+    vi.useRealTimers();
+  }
 });

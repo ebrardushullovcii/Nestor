@@ -15,6 +15,7 @@ import {
   buildJobFitJudgingRequest,
   buildJobFitJudgingPrompt,
   buildJobFitJudgingResponseSchema,
+  computeListingAgeFacts,
   normalizeJobFitJudgments,
 } from "./openai-compatible-fit";
 
@@ -329,21 +330,136 @@ describe("batch fit judging", () => {
       "unless a confirmed single-country relocation exception permits this person to apply",
     );
     const scoring = buildFitScoringInstructions();
+    expect(scoring).toContain("ageDays");
+    expect(scoring).toContain("olderThanPostedWithin");
     expect(scoring).toContain(
       "posting or repost from many months or years ago with no evidence of a recent refresh",
     );
     expect(scoring).toContain("step 5 (50-60 / review_before_applying)");
     expect(scoring).toContain("never in step 6/7/8 or mid-70s+");
     expect(scoring).not.toContain("Age alone does not establish closure.");
+    const stalePosting = {
+      ...createJobPosting(),
+      postedAt: "2026-09-21T12:00:00.000Z",
+    };
+    const freshPosting = {
+      ...createJobPosting(),
+      postedAt: "2026-11-26T08:00:00.000Z",
+    };
+    const undatedPosting = {
+      ...createJobPosting(),
+      postedAt: null,
+    };
     const payload = buildJobFitJudgingPayload({
       assessmentDate: "2026-11-30",
-      postedWithin: "month",
+      postedWithin: "week",
       profile: createProfile(),
       searchPreferences: createPreferences(),
-      jobs: [{ jobId: "old", posting: createJobPosting() }],
+      jobs: [
+        { jobId: "undated", posting: undatedPosting },
+        { jobId: "stale", posting: stalePosting },
+        { jobId: "fresh", posting: freshPosting },
+      ],
     });
-    expect(payload.postedWithin).toBe("month");
+    expect(payload.postedWithin).toBe("week");
     expect(payload.assessmentDate).toBe("2026-11-30");
+    expect(payload.jobs[0]).not.toHaveProperty("ageDays");
+    expect(payload.jobs[0]).not.toHaveProperty("olderThanPostedWithin");
+    expect(payload.jobs[1]).toMatchObject({
+      ageDays: 70,
+      olderThanPostedWithin: true,
+    });
+    expect(payload.jobs[2]).toMatchObject({ ageDays: 4 });
+    expect(payload.jobs[2]).not.toHaveProperty("olderThanPostedWithin");
+
+    // Wire columnar request preserves optional age columns even when jobs[0] is undated.
+    const wire = buildJobFitJudgingRequest({
+      assessmentDate: "2026-11-30",
+      postedWithin: "week",
+      profile: createProfile(),
+      searchPreferences: createPreferences(),
+      jobs: [
+        { jobId: "undated", posting: undatedPosting },
+        { jobId: "stale", posting: stalePosting },
+        { jobId: "fresh", posting: freshPosting },
+      ],
+    });
+    const ageIdx = wire.jobColumns.indexOf("ageDays");
+    const olderIdx = wire.jobColumns.indexOf("olderThanPostedWithin");
+    expect(ageIdx).toBeGreaterThan(-1);
+    expect(olderIdx).toBeGreaterThan(-1);
+    expect(wire.jobs[0]?.[ageIdx]).toBeNull();
+    expect(wire.jobs[0]?.[olderIdx]).toBeNull();
+    expect(wire.jobs[1]?.[ageIdx]).toBe(70);
+    expect(wire.jobs[1]?.[olderIdx]).toBe(true);
+    expect(wire.jobs[2]?.[ageIdx]).toBe(4);
+    expect(wire.jobs[2]?.[olderIdx]).toBeNull();
+
+    // Boundary checks for postedWithin windows.
+    expect(
+      computeListingAgeFacts("2026-11-23T00:00:00.000Z", "2026-11-30", "week"),
+    ).toEqual({ ageDays: 7 });
+    expect(
+      computeListingAgeFacts("2026-11-22T23:00:00.000Z", "2026-11-30", "week"),
+    ).toEqual({ ageDays: 8, olderThanPostedWithin: true });
+    expect(
+      computeListingAgeFacts("2026-10-31T00:00:00.000Z", "2026-11-30", "month"),
+    ).toEqual({ ageDays: 30 });
+    expect(
+      computeListingAgeFacts("2026-10-30T12:00:00.000Z", "2026-11-30", "month"),
+    ).toEqual({ ageDays: 31, olderThanPostedWithin: true });
+    expect(
+      computeListingAgeFacts("2026-09-21T00:00:00.000Z", "2026-11-30", "any"),
+    ).toEqual({ ageDays: 70 });
+  });
+
+  test("consecutive batch fit judging requests keep a byte-identical shared prefix across varying jobs, dates and postedWithin", () => {
+    const profile = createProfile();
+    const searchPreferences = createPreferences();
+    const first = JSON.stringify(
+      buildJobFitJudgingRequest({
+        assessmentDate: "2026-11-30",
+        postedWithin: "week",
+        profile,
+        searchPreferences,
+        jobs: [
+          {
+            jobId: "0",
+            posting: {
+              ...createJobPosting(),
+              title: "Senior Platform Engineer",
+              postedAt: "2026-09-21T00:00:00.000Z",
+            },
+          },
+        ],
+      }),
+    );
+    const second = JSON.stringify(
+      buildJobFitJudgingRequest({
+        assessmentDate: "2026-12-01",
+        postedWithin: "month",
+        profile,
+        searchPreferences,
+        jobs: [
+          {
+            jobId: "0",
+            posting: {
+              ...createJobPosting(),
+              title: "Staff Data Engineer",
+              postedAt: "2026-11-29T00:00:00.000Z",
+            },
+          },
+        ],
+      }),
+    );
+    const marker = ',"assessmentDate":';
+    const firstPrefix = first.split(marker)[0];
+    const secondPrefix = second.split(marker)[0];
+    expect(firstPrefix).toBe(secondPrefix);
+    expect(firstPrefix).not.toContain("ageDays");
+    expect(firstPrefix).not.toContain("olderThanPostedWithin");
+    expect(firstPrefix).not.toContain("postedWithin");
+    expect(buildJobFitJudgingPrompt(true)).toBe(buildJobFitJudgingPrompt(true));
   });
   test("keeps late requirements and labels sparse evidence provisional (R3-018)", () => {
     const posting = createJobPosting();
@@ -961,7 +1077,10 @@ test("the full listing judge gets plain preferences and keeps all listing and pr
     ...payload.job,
     sourceIntelligence: job.sourceIntelligence,
     listingDetailFetch: job.listingDetailFetch,
-  }).toEqual(job);
+  }).toEqual({
+    ...job,
+    ageDays: 199,
+  });
   const kept = profile.experiences.filter((experience) => !experience.isDraft);
   expect(payload.profile.experiences).toHaveLength(kept.length);
   for (const [index, experience] of kept.entries())

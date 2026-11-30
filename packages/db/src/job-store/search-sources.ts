@@ -80,6 +80,25 @@ END;
 `;
 const COLUMNS = `source_id AS sourceId, label, url, state, lane, phase, cards, related, unrelated, seen,
  failed_reads AS failedReads, full_reads AS fullReads, partial_reads AS partialReads, found, added, hidden, message`;
+/**
+ * Reserved key in `search_source_navigation` storing durable HTTP 429
+ * continuation state (host retry time + pending URLs) without altering the
+ * released table schema. Real navigation checkpoints always key on http(s) URLs.
+ */
+const RATE_LIMIT_CONTINUATION_KEY = "nestor:rate_limit_continuation";
+interface StoredRateLimitContinuation {
+  pacingHost: string;
+  retryAt: number;
+  urls: string[];
+}
+export interface PendingRateLimitContinuation {
+  searchId: string;
+  sourceId: string;
+  target: JobDiscoveryTarget;
+  pacingHost: string;
+  retryAt: number;
+  urls: string[];
+}
 type CardOutcome =
   | "related"
   | "related_full"
@@ -166,20 +185,173 @@ export function createSearchSourcesStore(store: JobStore) {
       ).run(to, from, sourceId);
       sql(
         `INSERT INTO search_source_navigation (search_id, source_id, start_url, progress_json)
-         SELECT ?, source_id, start_url, progress_json FROM search_source_navigation WHERE search_id=? AND source_id=?`,
-      ).run(to, from, sourceId);
+         SELECT ?, source_id, start_url, progress_json FROM search_source_navigation
+         WHERE search_id=? AND source_id=? AND start_url<>?`,
+      ).run(to, from, sourceId, RATE_LIMIT_CONTINUATION_KEY);
+    },
+    scheduleRateLimitContinuation(input: {
+      searchId: string;
+      sourceId: string;
+      pacingHost: string;
+      retryAt: number;
+      urls: readonly string[];
+    }): void {
+      if (!input.urls.length) return;
+      store.transaction(() => {
+        const existingRow = sql(
+          `SELECT progress_json FROM search_source_navigation
+           WHERE search_id=? AND source_id=? AND start_url=?`,
+        ).get(input.searchId, input.sourceId, RATE_LIMIT_CONTINUATION_KEY) as
+          | { progress_json: string }
+          | undefined;
+        let existing: StoredRateLimitContinuation | null = null;
+        if (existingRow) {
+          try {
+            existing = JSON.parse(
+              existingRow.progress_json,
+            ) as StoredRateLimitContinuation;
+          } catch {
+            existing = null;
+          }
+        }
+        const merged: StoredRateLimitContinuation = {
+          pacingHost: input.pacingHost,
+          retryAt: existing
+            ? Math.max(existing.retryAt, input.retryAt)
+            : input.retryAt,
+          urls: [...new Set([...(existing?.urls ?? []), ...input.urls])],
+        };
+        sql(
+          `INSERT INTO search_source_navigation(search_id, source_id, start_url, progress_json)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(search_id, source_id, start_url)
+           DO UPDATE SET progress_json=excluded.progress_json`,
+        ).run(
+          input.searchId,
+          input.sourceId,
+          RATE_LIMIT_CONTINUATION_KEY,
+          JSON.stringify(merged),
+        );
+      });
+    },
+    clearRateLimitContinuation(searchId: string, sourceId: string): void {
+      sql(
+        `DELETE FROM search_source_navigation
+         WHERE search_id=? AND source_id=? AND start_url=?`,
+      ).run(searchId, sourceId, RATE_LIMIT_CONTINUATION_KEY);
+    },
+    pendingRateLimitContinuations(): PendingRateLimitContinuation[] {
+      const rows = sql(
+        `SELECT n.search_id, n.source_id, n.progress_json, q.target_json
+         FROM search_source_navigation n
+         JOIN search_source_queue q
+           ON q.search_id = n.search_id AND q.source_id = n.source_id
+         JOIN search_sources s
+           ON s.search_id = n.search_id AND s.source_id = n.source_id
+         WHERE n.start_url = ?
+           AND s.state = 'partial'
+           AND EXISTS (
+             SELECT 1 FROM search_listing_queue lq
+             WHERE lq.search_id = n.search_id
+               AND lq.source_id = n.source_id
+               AND lq.completed_as IS NULL
+           )`,
+      ).all(RATE_LIMIT_CONTINUATION_KEY) as {
+        search_id: string;
+        source_id: string;
+        progress_json: string;
+        target_json: string;
+      }[];
+      const items: PendingRateLimitContinuation[] = [];
+      for (const row of rows) {
+        try {
+          const record = JSON.parse(
+            row.progress_json,
+          ) as StoredRateLimitContinuation;
+          if (
+            !record ||
+            typeof record.retryAt !== "number" ||
+            !Number.isFinite(record.retryAt) ||
+            !Array.isArray(record.urls)
+          )
+            continue;
+          items.push({
+            searchId: row.search_id,
+            sourceId: row.source_id,
+            target: JobDiscoveryTargetSchema.parse(JSON.parse(row.target_json)),
+            pacingHost: record.pacingHost,
+            retryAt: record.retryAt,
+            urls: record.urls,
+          });
+        } catch {
+          // Ignore malformed continuation rows.
+        }
+      }
+      return items.sort((a, b) => a.retryAt - b.retryAt);
     },
     pruneRetiredProgress(latestSearchId: string): void {
-      for (const table of [
-        "search_listing_queue",
-        "search_source_pages",
-        "search_source_navigation",
-      ])
+      store.transaction(() => {
+        // Retire continuation markers whose pending cards already settled or
+        // whose source was taken over by the latest search (after copyProgress).
         sql(
-          `DELETE FROM ${table} WHERE search_id IN (
-            SELECT id FROM searches WHERE id<>? AND state<>'running'
-          )`,
-        ).run(latestSearchId);
+          `DELETE FROM search_source_navigation
+           WHERE start_url = ? AND search_id <> ?
+             AND (
+               NOT EXISTS (
+                 SELECT 1 FROM search_listing_queue q
+                 WHERE q.search_id = search_source_navigation.search_id
+                   AND q.source_id = search_source_navigation.source_id
+                   AND q.completed_as IS NULL
+               )
+               OR EXISTS (
+                 SELECT 1 FROM search_source_queue newer
+                 WHERE newer.search_id = ?
+                   AND newer.source_id = search_source_navigation.source_id
+               )
+             )`,
+        ).run(RATE_LIMIT_CONTINUATION_KEY, latestSearchId, latestSearchId);
+        const activeContinuations = sql(
+          `SELECT search_id, source_id FROM search_source_navigation
+           WHERE start_url = ? AND search_id <> ?`,
+        ).all(RATE_LIMIT_CONTINUATION_KEY, latestSearchId) as {
+          search_id: string;
+          source_id: string;
+        }[];
+        const protectedSources = new Set(
+          activeContinuations.map(
+            (row) => `${row.search_id}\n${row.source_id}`,
+          ),
+        );
+        for (const table of [
+          "search_listing_queue",
+          "search_source_pages",
+          "search_source_navigation",
+        ]) {
+          if (protectedSources.size === 0) {
+            sql(
+              `DELETE FROM ${table} WHERE search_id IN (
+                SELECT id FROM searches WHERE id<>? AND state<>'running'
+              )`,
+            ).run(latestSearchId);
+          } else {
+            const pairs = sql(
+              `SELECT DISTINCT t.search_id, t.source_id FROM ${table} t
+               JOIN searches s ON s.id = t.search_id
+               WHERE s.id <> ? AND s.state <> 'running'`,
+            ).all(latestSearchId) as {
+              search_id: string;
+              source_id: string;
+            }[];
+            const del = sql(
+              `DELETE FROM ${table} WHERE search_id=? AND source_id=?`,
+            );
+            for (const pair of pairs) {
+              if (!protectedSources.has(`${pair.search_id}\n${pair.source_id}`))
+                del.run(pair.search_id, pair.source_id);
+            }
+          }
+        }
+      });
     },
     /** Why the source's last attempt in this search failed, if it did. */
     failure(searchId: string, sourceId: string): string | null {

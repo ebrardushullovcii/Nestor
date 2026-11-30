@@ -191,3 +191,100 @@ test("retryFailed reopens only failed sources and leaves settled partial and nee
     currentUrl: "https://partial-clean.example.test/jobs?page=2",
   });
 });
+
+test("pruneRetiredProgress preserves active rate-limited continuation state across unrelated searches and clears it once superseded", () => {
+  const sources = createSearchSourcesStore(store);
+  const firstSearch = store.searches.start(JobSearchSettingsSchema.parse({}), 2);
+
+  for (const id of ["rate-limited", "retired-partial"]) {
+    sources.plan(firstSearch.id, target(id), false);
+    seedProgress(sources, firstSearch.id, id);
+    sources.put(firstSearch.id, row(id, "partial"));
+    sources.settle(firstSearch.id, id, null, true);
+  }
+  store.searches.finish(firstSearch.id, "done", null);
+
+  sources.scheduleRateLimitContinuation({
+    searchId: firstSearch.id,
+    sourceId: "rate-limited",
+    pacingHost: "rate-limited.example.test",
+    retryAt: 10_000,
+    urls: ["https://rate-limited.example.test/jobs/1"],
+  });
+  sources.scheduleRateLimitContinuation({
+    searchId: firstSearch.id,
+    sourceId: "rate-limited",
+    pacingHost: "rate-limited.example.test",
+    retryAt: 25_000,
+    urls: [
+      "https://rate-limited.example.test/jobs/1",
+      "https://rate-limited.example.test/jobs/2",
+    ],
+  });
+
+  expect(sources.pendingRateLimitContinuations()).toEqual([
+    {
+      searchId: firstSearch.id,
+      sourceId: "rate-limited",
+      target: target("rate-limited"),
+      pacingHost: "rate-limited.example.test",
+      retryAt: 25_000,
+      urls: [
+        "https://rate-limited.example.test/jobs/1",
+        "https://rate-limited.example.test/jobs/2",
+      ],
+    },
+  ]);
+
+  // An unrelated newer search prunes retired-partial but keeps rate-limited progress intact.
+  const unrelatedSearch = store.searches.start(
+    JobSearchSettingsSchema.parse({}),
+    1,
+  );
+  sources.plan(unrelatedSearch.id, target("other"), false);
+  sources.pruneRetiredProgress(unrelatedSearch.id);
+
+  expect(sources.cardUrls(firstSearch.id, "retired-partial")).toEqual([]);
+  expect(sources.cardUrls(firstSearch.id, "rate-limited")).toEqual([
+    "https://rate-limited.example.test/jobs/1",
+  ]);
+  expect(
+    sources.pageLog(firstSearch.id, "rate-limited").links(
+      "https://rate-limited.example.test/jobs",
+    ),
+  ).toEqual(["https://rate-limited.example.test/jobs/1"]);
+  expect(
+    sources.navigation(
+      firstSearch.id,
+      "rate-limited",
+      "https://rate-limited.example.test/jobs",
+    ),
+  ).toMatchObject({
+    currentUrl: "https://rate-limited.example.test/jobs?page=2",
+  });
+  expect(sources.pendingRateLimitContinuations()).toHaveLength(1);
+
+  // Continuing the rate-limited source copies its progress (without the old retry marker)
+  // and lets pruneRetiredProgress retire the old search's continuation row.
+  const continuationSearch = store.searches.start(
+    JobSearchSettingsSchema.parse({}),
+    1,
+  );
+  sources.plan(continuationSearch.id, target("rate-limited"), true);
+  sources.copyProgress(firstSearch.id, continuationSearch.id, "rate-limited");
+  sources.pruneRetiredProgress(continuationSearch.id);
+
+  expect(sources.cardUrls(continuationSearch.id, "rate-limited")).toEqual([
+    "https://rate-limited.example.test/jobs/1",
+  ]);
+  expect(
+    sources.navigation(
+      continuationSearch.id,
+      "rate-limited",
+      "https://rate-limited.example.test/jobs",
+    ),
+  ).toMatchObject({
+    currentUrl: "https://rate-limited.example.test/jobs?page=2",
+  });
+  expect(sources.pendingRateLimitContinuations()).toEqual([]);
+});

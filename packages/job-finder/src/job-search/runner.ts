@@ -62,6 +62,7 @@ interface ActiveSearch {
 /** How long site progress gathers before it commits in one write. */
 const SOURCE_WRITE_GATHER_MS = 200;
 const PROFILE_FIT_QUIET_MS = 10_000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 export function createJobSearchRunner(
   deps: JobSearchRunnerDeps,
@@ -78,11 +79,16 @@ export function createJobSearchRunner(
   let revision = 0,
     siteDirty = false;
   let continuation: ReturnType<typeof setTimeout> | null = null;
+  let rateLimitContinuation: ReturnType<typeof setTimeout> | null = null;
   let recoveryQueue: FitQueue | null = null;
   let recoveryError: string | null = null;
   let fitRequestRejected = false;
   const providerWaits = new Set<object>();
   let visibleIds: readonly number[] = [];
+  const clearRateLimitContinuationTimer = () => {
+    if (rateLimitContinuation) clearTimeout(rateLimitContinuation);
+    rateLimitContinuation = null;
+  };
   const syncFitContextForView = (context: JobSearchContext) => {
     const { fingerprint, scoringFingerprint, legacyContext } =
       fitContextFingerprints(context);
@@ -94,9 +100,15 @@ export function createJobSearchRunner(
     deps.store.requestDeferredFits(visibleIds);
     return changed;
   };
-  const enqueueSavedFits = (fits: FitQueue, contextChanged = false) => {
+  const enqueueSavedFits = (
+    fits: FitQueue,
+    contextChanged = false,
+    includeBackground = false,
+  ) => {
     fits.refresh(
-      deps.store.unscoredJobIds(Number.MAX_SAFE_INTEGER),
+      deps.store.unscoredJobIds(Number.MAX_SAFE_INTEGER, {
+        includeBackground,
+      }),
       visibleIds,
       contextChanged,
     );
@@ -147,7 +159,7 @@ export function createJobSearchRunner(
       const contextChanged = syncFitContextForView(context);
       refreshed = true;
       const fits = active?.fits ?? recoveryQueue;
-      if (fits) enqueueSavedFits(fits, contextChanged);
+      if (fits) enqueueSavedFits(fits, contextChanged, fits === recoveryQueue);
     } catch {
       if (profileFitTimer === timer) {
         recoveryError =
@@ -633,6 +645,15 @@ export function createJobSearchRunner(
       count: (increments) => update(run, increments),
       needsAccess,
       browser: browserTask,
+      onPersistentRateLimit: ({ source, url, pacingHost, retryAt }) => {
+        resultRows.scheduleRateLimitContinuation({
+          searchId: run.record!.id,
+          sourceId: source.target.id,
+          pacingHost,
+          retryAt,
+          urls: [url],
+        });
+      },
     });
     const collect = async (
       source: SourceWork,
@@ -809,6 +830,7 @@ export function createJobSearchRunner(
         source.row.added = previous.added;
         source.row.hidden = previous.hidden;
       }
+      resultRows.clearRateLimitContinuation(run.record!.id, target.id);
       resultRows.plan(run.record!.id, target, full);
       states.set(target.id, source);
       pipeline.restore(source);
@@ -871,7 +893,7 @@ export function createJobSearchRunner(
       run.enqueue = enqueue;
       await pipeline.start();
       run.setReady(fits);
-      if (!sentFits.paused) enqueueSavedFits(fits);
+      if (!sentFits.paused) enqueueSavedFits(fits, false, false);
       for (;;) {
         await abortable(Promise.all([http.idle(), browser.idle()]), signal);
         await pipeline.drain();
@@ -904,7 +926,15 @@ export function createJobSearchRunner(
           ? `${unreadable} site${unreadable === 1 ? "" : "s"} could not be read. ${blockedSummary}${recovery}`
           : fitError,
       );
-      if (fits.needsAnotherPass) scheduleFit(5000);
+      if (
+        fits.needsAnotherPass ||
+        (!nothingReadable &&
+          !fitError &&
+          !fitRefused &&
+          deps.store.unscoredJobIds(1).length > 0)
+      )
+        scheduleFit(5000);
+      if (!nothingReadable) scheduleRateLimitContinuation();
     } catch (error) {
       flush();
       if (!signal.aborted && getRejectedModelRequest(error)) {
@@ -1111,6 +1141,53 @@ export function createJobSearchRunner(
       });
     return run.starting;
   };
+  const continueRateLimitedSources = async () => {
+    if (fitLifetime.signal.aborted || parked || fitRequestRejected) return;
+    const pending = resultRows.pendingRateLimitContinuations();
+    if (!pending.length) return;
+    const now = Date.now();
+    const due = pending.filter((entry) => entry.retryAt <= now);
+    if (!due.length) {
+      scheduleRateLimitContinuation();
+      return;
+    }
+    if (active) return;
+    const batchSearchId = due[0]!.searchId;
+    const batch = due.filter((entry) => entry.searchId === batchSearchId);
+    const targets = batch.map((entry) => {
+      const numericId = Number(entry.sourceId);
+      const site = Number.isInteger(numericId)
+        ? siteRows.get(numericId)
+        : null;
+      return site
+        ? { ...jobSiteTarget(site), enabled: true }
+        : { ...entry.target, enabled: true };
+    });
+    const originalSettings =
+      deps.store.searches.get(batchSearchId)?.settings ??
+      search?.settings ??
+      {};
+    await begin(originalSettings, {
+      targets,
+      full: true,
+      continueFrom: batchSearchId,
+    });
+  };
+  const scheduleRateLimitContinuation = () => {
+    clearRateLimitContinuationTimer();
+    if (fitLifetime.signal.aborted || parked || fitRequestRejected) return;
+    const pending = resultRows.pendingRateLimitContinuations();
+    if (!pending.length) return;
+    const delay = Math.max(0, pending[0]!.retryAt - Date.now());
+    rateLimitContinuation = setTimeout(
+      () => {
+        rateLimitContinuation = null;
+        void continueRateLimitedSources().catch(() => undefined);
+      },
+      Math.min(delay, MAX_TIMEOUT_MS),
+    );
+    rateLimitContinuation.unref();
+  };
 
   const runner: JobSearchRunner = {
     start: async (input) => {
@@ -1175,6 +1252,7 @@ export function createJobSearchRunner(
     stop() {
       if (continuation) clearTimeout(continuation);
       continuation = null;
+      clearRateLimitContinuationTimer();
       recovery?.controller.abort();
       clearProfileFitRefresh();
       if (!active && parked) {
@@ -1219,6 +1297,7 @@ export function createJobSearchRunner(
     suspend() {
       if (continuation) clearTimeout(continuation);
       continuation = null;
+      clearRateLimitContinuationTimer();
       recovery?.controller.abort();
       fitLifetime.abort();
       clearProfileFitRefresh();
@@ -1281,7 +1360,7 @@ export function createJobSearchRunner(
               // Use the live queue, so recovery and discovery cannot score a job twice.
               if (run && !run.controller.signal.aborted && liveFits) {
                 const before = liveFits.scored;
-                enqueueSavedFits(liveFits, contextChanged);
+                enqueueSavedFits(liveFits, contextChanged, false);
                 await liveFits.drain();
                 if (liveFits.needsAnotherPass) scheduleFit(5000);
                 return liveFits.scored - before;
@@ -1308,7 +1387,7 @@ export function createJobSearchRunner(
                 sentFits,
               );
               recoveryQueue = fits;
-              enqueueSavedFits(fits);
+              enqueueSavedFits(fits, false, true);
               await fits.drain();
               if (fits.needsAnotherPass && !controller.signal.aborted)
                 scheduleFit(5000);
@@ -1349,5 +1428,6 @@ export function createJobSearchRunner(
       recoveryError = errorMessage(error);
       notify(true);
     });
+  else scheduleRateLimitContinuation();
   return runner;
 }
