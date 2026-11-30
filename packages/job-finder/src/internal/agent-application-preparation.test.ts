@@ -2764,9 +2764,9 @@ test("the review keeps the control each answer went into, so a hand finish picks
           answer: {
             value: "Yes",
             kind: "work_authorization",
-            sourceKind: "profile",
-            sourceId: "profile.workAuthorization",
-            provenanceLabel: "your work authorization",
+            sourceKind: "observed",
+            sourceId: "observed.c1",
+            provenanceLabel: "shown on the form",
             groundedIn: [],
           },
           at: "2026-09-14T10:00:00.000Z",
@@ -2793,6 +2793,10 @@ test("the review keeps the control each answer went into, so a hand finish picks
       modelTurns: 1,
       readyToSend: null,
     },
+  });
+  expect(card.answers[0]).toMatchObject({
+    written: false,
+    source: "shown on the form",
   });
   expect(card.answers.map((answer) => answer.control)).toEqual([
     "radio",

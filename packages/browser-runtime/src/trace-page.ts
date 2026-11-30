@@ -4,33 +4,20 @@ import { withBrowserReadLiveness } from "./browser-read-liveness";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
-  holdVerificationTrace,
   runTraceEnabled,
   traceArtifact,
   traceEvent,
-  verificationIsPrivate,
 } from "@nestor/core/run-trace";
 
 const bindings = new WeakMap<Page, string>();
 const privatePages = new WeakSet<Page>();
-const mailboxPages = new WeakSet<Page>();
-/** Pages that displayed a code have no retained text or pixels. */
+/** Private pages have no retained text or pixels. */
 export function markPrivateTracePage(page: Page): void {
   privatePages.add(page);
 }
-/**
- * A mailbox or other auxiliary task tab. Its evidence is kept unless the run
- * used an emailed code; then its text and pixels are omitted, also later.
- */
-export function markMailboxTracePage(page: Page): void {
-  mailboxPages.add(page);
-  holdVerificationTrace((codeSeen) => {
-    if (codeSeen) privatePages.add(page);
-  });
-}
 /** Whether stored copies of this page must be skipped now. */
 export const pageTraceIsPrivate = (page: Page): boolean =>
-  privatePages.has(page) || (mailboxPages.has(page) && verificationIsPrivate());
+  privatePages.has(page);
 export interface TraceCaptureInput {
   masks: { x: number; y: number; width: number; height: number }[];
   viewport: { width: number; height: number };
@@ -175,8 +162,7 @@ async function capturePageTrace(
       });
       return;
     }
-    const mailboxPage = mailboxPages.has(page);
-    const shot = traceArtifact("shots", image, "png", { mailboxPage });
+    const shot = traceArtifact("shots", image, "png");
     const visibleText = await readVisibleText(page.locator("body"));
     traceEvent("page_snapshot", {
       ...(applicationKey ? { applicationKey } : {}),
@@ -185,7 +171,6 @@ async function capturePageTrace(
       url: page.url(),
       visibleText,
       captureMs: Date.now() - started,
-      ...(mailboxPage ? { mailboxPage } : {}),
     });
   } catch (error) {
     traceEvent("page_snapshot_error", { applicationKey, action, error });

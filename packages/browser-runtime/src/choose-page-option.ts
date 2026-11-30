@@ -92,14 +92,20 @@ export async function choosePageOption(
   };
   try {
     await requests.bound;
-    const native = await evaluatePresent(
+    const isNative = await evaluatePresent(
       locator,
       (element) => element.tagName === "SELECT",
       undefined,
     );
+    const innerSelect = locator.locator("select");
+    const native = isNative
+      ? locator
+      : (await innerSelect.count()) === 1
+        ? innerSelect
+        : null;
     const before = native ? {} : await openListsBefore(locator);
     const result = await (native
-      ? chooseNativeOption(locator, label, progressAt, report)
+      ? chooseNativeOption(native, label, progressAt, report)
       : chooseCustomOption(page, locator, label, progressAt, report, before));
     if (!native) {
       // A list this call opened and did not choose from is closed again, so

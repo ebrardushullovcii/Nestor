@@ -13,10 +13,12 @@ export const runTraceEnabled = (): boolean =>
 import { traceSafe } from "./trace-redaction.mjs";
 export { traceSafe };
 import {
+  auxiliaryVerificationTraceIsOmitted,
   holdVerificationTrace,
   verificationIsPrivate,
 } from "./verification-privacy.mjs";
 export {
+  omitAuxiliaryVerificationTrace,
   withVerificationPrivacy,
   holdVerificationTrace,
   markVerificationPrivate,
@@ -32,7 +34,7 @@ export function traceEvent(
   detail: Record<string, unknown>,
 ): void {
   const dir = process.env.NESTOR_RUN_TRACE_DIR;
-  if (!dir) return;
+  if (!dir || auxiliaryVerificationTraceIsOmitted()) return;
   try {
     const record: Record<string, unknown> = {
       ...(process.env.NESTOR_VERIFY_NET || process.env.NESTOR_VERIFY_AI
@@ -69,6 +71,25 @@ export function traceEvent(
       safeTraceError(error),
     );
   }
+}
+
+/** Write only known tool metadata, bypassing the private run's payload trace. */
+export function tracePrivateToolProgress(
+  name: string,
+  phase: "start" | "finish",
+  tabId: string | null,
+): void {
+  const dir = process.env.NESTOR_RUN_TRACE_DIR;
+  if (!dir) return;
+  writeTraceRecord(dir, {
+    event: "private_tool_progress",
+    name,
+    phase,
+    tabId,
+    at: new Date().toISOString(),
+    pid: process.pid,
+    seq: ++sequence,
+  });
 }
 
 function safeTraceError(error: unknown): string {
@@ -165,7 +186,7 @@ export function traceArtifact(
   options?: { mailboxPage?: boolean },
 ): string | null {
   const dir = process.env.NESTOR_RUN_TRACE_DIR;
-  if (!dir) return null;
+  if (!dir || auxiliaryVerificationTraceIsOmitted()) return null;
   const relative = `${folder}/${Date.now()}-${process.pid}-${randomUUID()}.${suffix}`;
   const write = () => {
     try {

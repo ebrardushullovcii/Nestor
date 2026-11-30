@@ -500,7 +500,10 @@ export interface ApplyRawPageHands {
   /** Goes to an address directly. */
   navigate: (url: string) => Promise<ApplyNavigationResult>;
   /** Presses anything on the page, whatever it is made of. */
-  clickElement: (ref: string) => Promise<ApplyWriteResult>;
+  clickElement: (
+    ref: string,
+    options?: { applicationSend: boolean },
+  ) => Promise<ApplyWriteResult>;
   /** Compatibility entry point: press the DOM control identified by this ref. */
   clickWithoutWrites?: (input: {
     ref: string;

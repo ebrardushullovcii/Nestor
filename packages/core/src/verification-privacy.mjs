@@ -9,6 +9,7 @@ export function withVerificationPrivacy(work) {
   const state = {
     active: true,
     private: false,
+    omitAuxiliaryTrace: false,
     secrets: new Set(),
     boxes: "",
     held: [],
@@ -53,6 +54,19 @@ export function markVerificationPrivate() {
 }
 export function verificationIsPrivate() {
   return activeStore()?.private === true;
+}
+/**
+ * A private tab's contents can remain in later model turns even after the
+ * tab closes. Keep raw traces out for the rest of this run.
+ */
+export function omitAuxiliaryVerificationTrace() {
+  const state = activeStore();
+  if (!state) return;
+  markVerificationPrivate();
+  state.omitAuxiliaryTrace = true;
+}
+export function auxiliaryVerificationTraceIsOmitted() {
+  return activeStore()?.omitAuxiliaryTrace === true;
 }
 /**
  * Queues an evidence write until the run ends. Returns false when nothing is

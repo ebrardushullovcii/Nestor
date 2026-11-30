@@ -4,6 +4,7 @@ import type {
   SubmissionOutcomeEvidenceEntry,
   SubmissionOutcomeRecord,
 } from "./application-authority";
+import { SubmissionActionRequestSchema } from "./application-authority";
 import type { TrackerEvent, TrackerStatus } from "./tracker";
 import { ApplicationReviewCardSchema } from "./apply";
 
@@ -25,11 +26,38 @@ export type ApplicationPrePressObservation = z.infer<
   typeof ApplicationPrePressObservationSchema
 >;
 
+const ApplicationAfterPressObservationSchema = z.object({
+  tool: z.enum(["submit_application", "click"]),
+  requests: z.array(SubmissionActionRequestSchema),
+  headings: z.array(z.string()).nullable(),
+  sendControlPresent: z.boolean().nullable(),
+});
+export type ApplicationAfterPressObservation = z.infer<
+  typeof ApplicationAfterPressObservationSchema
+>;
+
+/** A receipt check's result, without private URLs, queries or message text. */
+export const ApplicationSendInvestigationSchema = z
+  .object({
+    channel: z.enum(["auxiliary_tab", "mailbox", "employer_site"]),
+    result: z.enum([
+      "visited",
+      "receipt_observed",
+      "no_receipt_observed",
+      "inconclusive",
+    ]),
+  })
+  .strict();
+
 /** Last observed application page and form activity before a run ended. */
 export const ApplicationAttemptProgressSchema = z.object({
   pageUrl: z.string().url(),
   step: ApplicationProgressStepSchema,
   filledFields: z.array(z.string()),
+  filledValues: z
+    .array(z.object({ field: z.string(), value: z.string() }))
+    .optional(),
+  investigations: z.array(ApplicationSendInvestigationSchema).optional(),
   uploadedFiles: z.array(
     z.object({
       field: z.string(),
@@ -44,6 +72,7 @@ export const ApplicationAttemptProgressSchema = z.object({
         sendCallId: z.string(),
         observation: ApplicationPrePressObservationSchema,
         review: ApplicationReviewCardSchema,
+        afterPress: z.array(ApplicationAfterPressObservationSchema).optional(),
       }),
     )
     .optional(),

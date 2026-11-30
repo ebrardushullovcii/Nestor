@@ -1,7 +1,7 @@
 import { parseToolArguments, type AgentLoopTool } from "@nestor/agent-runtime";
 import type { ApplyFormObservation, ApplyPageHands } from "./apply/types";
 import { describeObservation } from "./apply/apply-prompts";
-import { markVerificationPrivate } from "@nestor/core/run-trace";
+import { omitAuxiliaryVerificationTrace } from "@nestor/core/run-trace";
 import { z } from "zod";
 
 export const MAILBOX_INSTRUCTIONS =
@@ -107,7 +107,7 @@ export function createTabTools(
           status: "failed" as const,
           content: "This browser has no task-tab implementation.",
         };
-      if (name === "open_tab") markVerificationPrivate();
+      if (name === "open_tab") omitAuxiliaryVerificationTrace();
       const result = await method(value);
       const page = await hands.observe();
       remember(page);

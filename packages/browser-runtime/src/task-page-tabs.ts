@@ -3,10 +3,10 @@ import type {
   ApplyRawPageHands,
   ApplyNavigationResult,
 } from "@nestor/contracts";
-import { markVerificationPrivate } from "@nestor/core/run-trace";
+import { omitAuxiliaryVerificationTrace } from "@nestor/core/run-trace";
 import type { Page } from "playwright";
 import { withNavigationLiveness } from "./browser-navigation";
-import { markMailboxTracePage, markPrivateTracePage } from "./trace-page";
+import { markPrivateTracePage } from "./trace-page";
 
 const sessions = new WeakMap<Page, ApplyRawPageHands>();
 const activePages = new WeakMap<Page, () => Page>();
@@ -178,8 +178,8 @@ export function withTaskPageTabs(
   };
   activePages.set(primary, () => active);
   const privateRead = (page: Page) => {
-    markVerificationPrivate();
-    markMailboxTracePage(page);
+    omitAuxiliaryVerificationTrace();
+    markPrivateTracePage(page);
   };
   const closeTabs = async (keepSendTab: boolean) => {
     active = primary;

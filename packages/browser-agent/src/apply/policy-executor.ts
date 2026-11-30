@@ -43,7 +43,15 @@ export interface ApplyExecutorDeps {
   config: ApplyAgentConfig;
   now: () => Date;
   guardState: ApplyGuardState;
+  openSendForClick?: (
+    observation: ApplyFormObservation,
+    ref: string,
+  ) => string | undefined;
 }
+type OpenSendPress = {
+  sendCallId: string;
+  requests: NonNullable<ApplyWriteResult["clickFacts"]>["requestsAfterClick"];
+};
 export type ApplyExecutionOutcome =
   | { kind: "observed"; observation: ApplyFormObservation }
   | { kind: "read"; text: string; observation: ApplyFormObservation }
@@ -63,12 +71,14 @@ export type ApplyExecutionOutcome =
       note: string;
       observation: ApplyFormObservation;
       progress: boolean;
+      openSendPress?: OpenSendPress;
     }
   | {
       kind: "refused";
       reason: string;
       observation: ApplyFormObservation;
       uploadFailed?: boolean;
+      openSendPress?: OpenSendPress;
     }
   | {
       kind: "ready_to_send";
@@ -620,13 +630,22 @@ export async function executeApplyProposal(
     };
   }
   let pressNote = "";
+  let openSendPress: OpenSendPress | undefined;
   if (proposal.tool === "wait") await config.hands.wait(proposal.milliseconds);
   else if (proposal.tool === "scroll")
     await config.hands.scroll(proposal.direction);
   else {
+    const sendCallId =
+      proposal.tool === "click"
+        ? deps.openSendForClick?.(observation, proposal.ref)
+        : undefined;
     const result =
       proposal.tool === "click"
-        ? await config.hands.clickElement(proposal.ref)
+        ? sendCallId
+          ? await config.hands.clickElement(proposal.ref, {
+              applicationSend: true,
+            })
+          : await config.hands.clickElement(proposal.ref)
         : proposal.tool === "follow_link"
           ? await config.hands.followLink(proposal.ref)
           : proposal.tool === "navigate"
@@ -636,12 +655,19 @@ export async function executeApplyProposal(
       const written = result as ApplyWriteResult;
       pressNote += ` Result: ${written.ok ? written.observedValue : written.error}.${writeFacts(written)}`;
     }
-    if ("clickFacts" in result && result.clickFacts)
-      pressNote += ` Press facts (requestsAfterClick lists only requests the harness observed): ${JSON.stringify(result.clickFacts)}.`;
+    const clickFacts = "clickFacts" in result ? result.clickFacts : undefined;
+    if (clickFacts)
+      pressNote += ` Press facts (requestsAfterClick lists only requests the harness observed): ${JSON.stringify(clickFacts)}.`;
+    if (sendCallId)
+      openSendPress = {
+        sendCallId,
+        requests: clickFacts?.requestsAfterClick ?? [],
+      };
     if (!result.ok)
       return {
         ...failed(result.error + pressNote),
         observation: await config.hands.observe(),
+        ...(openSendPress ? { openSendPress } : {}),
       };
   }
   let after = await config.hands.observe();
@@ -659,5 +685,6 @@ export async function executeApplyProposal(
     note: `Completed ${proposal.tool}.${tabNote}${pressNote}`,
     observation: after,
     progress: observation.signature !== after.signature,
+    ...(openSendPress ? { openSendPress } : {}),
   };
 }

@@ -217,7 +217,7 @@ it("copies one answer, and every answer at once", async () => {
   await waitFor(() =>
     expect(bridge.writeClipboardText).toHaveBeenCalledWith("He/him, They/them"),
   );
-  fireEvent.click(pane.getByRole("button", { name: "Copy all answers" }));
+  fireEvent.click(pane.getByRole("button", { name: "Copy answer sheet" }));
   await waitFor(() =>
     expect(bridge.writeClipboardText).toHaveBeenLastCalledWith(
       [
@@ -225,6 +225,7 @@ it("copies one answer, and every answer at once", async () => {
         "Are you legally authorized to work in the US?\nYes",
         "Pronouns\nHe/him, They/them",
         "Why Acme?\nI build safety tooling.\nAcme ships it.",
+        "Resume file path\n/tmp/replica/resumes/sam-sample-resume.pdf",
       ].join("\n\n"),
     ),
   );
@@ -410,6 +411,9 @@ it("opens the page in the person's browser or in Nestor", async () => {
     }),
   );
   expect(pane.getByText(APPLY_URL)).toBeTruthy();
+  expect(
+    pane.getByText(/Your browser opens the apply link fresh/u),
+  ).toBeTruthy();
 });
 
 it("asks the person to check an earlier press before filling or sending again", async () => {
@@ -443,7 +447,7 @@ it("asks the person to check an earlier press before filling or sending again", 
     name: "Check whether the earlier send went through",
   });
   const fill = screen.getByRole("heading", {
-    name: "Fill in the answers Apply prepared",
+    name: "Answer sheet",
   });
   expect(check.compareDocumentPosition(fill)).toBe(
     Node.DOCUMENT_POSITION_FOLLOWING,
@@ -515,7 +519,7 @@ it("offers the cover letter with its own Copy, and includes it in Copy all", asy
     },
   });
   expect(allAnswersText(withLetter)).toMatch(
-    /\n\nCover letter\nDear Acme,\nHello\.$/u,
+    /\n\nCover letter\nDear Acme,\nHello\.\n\nResume file path/u,
   );
   const pane = show(need(), withLetter);
   fireEvent.click(await pane.findByText("Cover letter"));

@@ -1,6 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   traceEvent,
+  traceSafe,
+  tracePrivateToolProgress,
+  omitAuxiliaryVerificationTrace,
   traceOurs,
   withVerificationPrivacy,
   verificationIsPrivate,
@@ -21,7 +24,10 @@ import {
 } from "@nestor/agent-runtime";
 import {
   ApplySendOutcomeDecisionSchema,
+  ApplicationSendInvestigationSchema,
   describeBrowserError,
+  type ApplicationAfterPressObservation,
+  type ApplicationAttemptProgress,
   type ApplicationAttemptQuestion,
   type ApplyPersonRequest,
   type ApplyFinishSendOutcome,
@@ -76,6 +82,17 @@ import type {
   ApplyFormObservation,
   ApplyProposal,
 } from "./types";
+
+type PressControl = Pick<
+  ApplyFormControl,
+  "ref" | "label" | "visible" | "formIndex" | "scopeKey" | "frame"
+>;
+
+interface RecordedSendPress {
+  at: string;
+  url: string | null;
+  control: PressControl;
+}
 
 export async function runApplyAgent(
   input: ApplyAgentConfig,
@@ -137,6 +154,33 @@ async function runApplyAgentPrivate(
   >();
   const observedFields = new Set<string>(),
     notes: string[] = [];
+  const fieldKeys = new Map<string, string>();
+  const fieldKeyFor = (
+    observation: ApplyFormObservation,
+    control: ApplyFormControl,
+  ) => {
+    const key = reviewFieldKey(observation, control);
+    if (
+      control.kind === "radio" ||
+      control.answerControlType === "multi_choice"
+    )
+      return key;
+    const identity = JSON.stringify([
+      screenKey(observation),
+      control.frame,
+      control.nativeIdentity &&
+      !observation.controls.some(
+        (peer) =>
+          peer !== control && peer.nativeIdentity === control.nativeIdentity,
+      )
+        ? control.nativeIdentity
+        : control.ref,
+    ]);
+    const known = fieldKeys.get(identity);
+    if (known !== undefined) return known;
+    fieldKeys.set(identity, key);
+    return key;
+  };
   const timeline = (input.earlierActivity ?? []).map((entry) => ({
     at: entry.at,
     text: entry.detail,
@@ -156,13 +200,94 @@ async function runApplyAgentPrivate(
     "submitted" | "failed" | "uncertain" | "waiting"
   >();
   // Each press of a send control, by call ID: when, and the page it was on.
-  const pressedSends = new Map<string, { at: string; url: string | null }>();
+  const pressedSends = new Map<string, RecordedSendPress>();
+  const safePageUrl = (url: string | null | undefined) =>
+    url?.split(/[?#]/u)[0] ?? null;
+  const auxiliaryTab = (observation: ApplyFormObservation | null) =>
+    observation?.tabs?.find((tab) => tab.active && !tab.primary);
+  const pressControls = (observation: ApplyFormObservation): PressControl[] => [
+    ...observation.actions,
+    ...observation.clickables,
+    ...observation.links,
+    ...observation.controls,
+  ];
+  const isSendControl = (control: PressControl, original: PressControl) =>
+    control.scopeKey === original.scopeKey &&
+    control.formIndex === original.formIndex &&
+    JSON.stringify(control.frame) === JSON.stringify(original.frame) &&
+    (control.ref === original.ref ||
+      (original.label !== "" && control.label === original.label));
+  const openSendForClick = (observation: ApplyFormObservation, ref: string) => {
+    if (auxiliaryTab(observation)) return undefined;
+    const control = pressControls(observation).find(
+      (entry) => entry.ref === ref,
+    );
+    if (!control) return undefined;
+    return [...pressedSends].reverse().find(([id, press]) => {
+      const outcome = sendDecisions.get(id);
+      return (
+        (outcome === "uncertain" || outcome === "waiting") &&
+        safePageUrl(observation.url) === safePageUrl(press.url) &&
+        isSendControl(control, press.control)
+      );
+    })?.[0];
+  };
+  const saveAfterPress = (
+    sendCallId: string,
+    tool: ApplicationAfterPressObservation["tool"],
+    requests: ApplicationAfterPressObservation["requests"],
+    observation: ApplyFormObservation | null,
+  ) => {
+    const press = pressedSends.get(sendCallId);
+    if (!press || auxiliaryTab(observation)) return;
+    const origin = URL.parse(press.control.frame?.origin ?? press.url ?? "");
+    const safeText = (value: string) => String(traceSafe(value));
+    const sendControlPresent = observation
+      ? safePageUrl(observation.url) === safePageUrl(press.url) &&
+        pressControls(observation).some((control) =>
+          isSendControl(control, press.control),
+        )
+      : null;
+    input.saveSendObservation?.(sendCallId, {
+      tool,
+      requests: origin
+        ? requests
+            .filter(
+              (request) =>
+                origin.host === request.host &&
+                !["GET", "HEAD", "OPTIONS"].includes(request.method),
+            )
+            .map(({ path, responseText, failure, ...request }) => ({
+              ...request,
+              path: safeText(origin.origin + path).slice(origin.origin.length),
+              failure: failure === null ? null : safeText(failure),
+              ...(responseText === undefined
+                ? {}
+                : { responseText: safeText(responseText) }),
+            }))
+        : [],
+      headings: observation?.headings.map(({ text }) => safeText(text)) ?? null,
+      sendControlPresent,
+    });
+  };
   const recordedSends = new Set<string>();
   const unresolvedSendsFact = (): string => {
     const open = [...pressedSends].filter(([id]) => !recordedSends.has(id));
-    return open.length
-      ? `Send ledger: these send calls have no outcome you recorded yet: ${open.map(([id, press]) => `sendCallId=${id} (pressed ${press.at} on ${press.url?.split(/[?#]/u)[0] ?? "an unknown page"})`).join("; ")}. Record what each one did with record_send_outcome.`
-      : "";
+    const uncertain = [...sendDecisions].filter(
+      ([id, outcome]) => outcome === "uncertain" && recordedSends.has(id),
+    );
+    return [
+      ...(open.length
+        ? [
+            `Send ledger: these send calls have no outcome you recorded yet: ${open.map(([id, press]) => `sendCallId=${id} (pressed ${press.at} on ${safePageUrl(press.url) ?? "an unknown page"})`).join("; ")}. Record what each one did with record_send_outcome.`,
+          ]
+        : []),
+      ...(uncertain.length
+        ? [
+            `Send ledger: ${uncertain.map(([id]) => `sendCallId=${id}`).join(", ")} remains uncertain. Check the employer site or mailbox for this posting before a new submit_application decision.`,
+          ]
+        : []),
+    ].join("\n");
   };
   const updateSendOutcome = (
     id: string,
@@ -176,6 +301,7 @@ async function runApplyAgentPrivate(
   let applicationClosed = false;
   let duplicateOfApplication: number | undefined;
   let settledQuestionIds: number[] | undefined;
+  let employerPageLocation: ApplyAgentResult["employerPageLocation"];
   let readyToSend: ApplyAgentResult["readyToSend"] = null;
   const modelCallIds = new Map<string, string[]>();
   const payDisclosed =
@@ -190,7 +316,10 @@ async function runApplyAgentPrivate(
   };
   const observe = (next: ApplyFormObservation) => {
     page = next;
-    if (next.tabs?.some((tab) => tab.active && !tab.primary)) return;
+    if (auxiliaryTab(next)) {
+      omitAuxiliaryVerificationTrace();
+      return;
+    }
     occurrences.observe(next);
     receipts.observe(next);
     const recordsControl = (c: ApplyFormObservation["controls"][number]) =>
@@ -201,25 +330,33 @@ async function runApplyAgentPrivate(
           (sendingForm.formIndex === undefined ||
             (c.formIndex === sendingForm.formIndex &&
               JSON.stringify(c.frame) === sendingForm.frame))));
-    for (const c of next.controls) {
-      if (!recordsControl(c)) continue;
-      fieldOwners.set(reviewFieldKey(next, c), {
+    const controls = next.controls.filter(recordsControl);
+    const checkedFields = new Set(
+      controls
+        .filter((control) => control.checked)
+        .map((control) => fieldKeyFor(next, control)),
+    );
+    for (const c of controls) {
+      fieldOwners.set(fieldKeyFor(next, c), {
         formIndex: c.formIndex,
         scopeKey: c.scopeKey,
         frame: JSON.stringify(c.frame),
       });
-      if (!c.credentialRole) observedFields.add(reviewFieldKey(next, c));
+      if (!c.credentialRole) observedFields.add(fieldKeyFor(next, c));
     }
-    for (const control of next.controls) {
-      if (
-        !recordsControl(control) ||
-        control.credentialRole ||
-        control.kind === "file"
-      )
-        continue;
-      const fieldKey = reviewFieldKey(next, control);
+    for (const control of controls) {
+      if (control.credentialRole || control.kind === "file") continue;
+      const fieldKey = fieldKeyFor(next, control);
       if (control.kind === "checkbox" || control.kind === "radio") {
-        if (!control.checked) continue;
+        if (!control.checked) {
+          if (
+            control.visible &&
+            !checkedFields.has(fieldKey) &&
+            reviewFilled.get(fieldKey)?.answer.value !== "No"
+          )
+            reviewFilled.delete(fieldKey);
+          continue;
+        }
       } else if (!control.answered) {
         // A field still on the form may have been cleared by the model, the
         // person or the site. Fields on other steps have no new observation.
@@ -240,7 +377,7 @@ async function runApplyAgentPrivate(
           value,
           kind: control.questionKind,
           sourceId: `observed.${control.ref}`,
-          sourceKind: "generated",
+          sourceKind: "observed",
           provenanceLabel: "shown on the form",
           groundedIn: [],
         },
@@ -269,7 +406,7 @@ async function runApplyAgentPrivate(
           value: row.value,
           kind: "other",
           sourceId: `observed.summary_${index}`,
-          sourceKind: "generated",
+          sourceKind: "observed",
           provenanceLabel: "shown in the form summary",
           groundedIn: [],
         },
@@ -292,23 +429,37 @@ async function runApplyAgentPrivate(
       : views.write(formatApplyObservationView(view), page);
   };
   let lastSavedProgress = "";
-  const saveProgress = (observation: ApplyFormObservation) => {
+  let primaryObservation: ApplyFormObservation | undefined;
+  const investigations: NonNullable<
+    ApplicationAttemptProgress["investigations"]
+  > = [];
+  const saveInvestigation = (entry: (typeof investigations)[number]) => {
     if (
-      !input.saveAttemptProgress ||
-      verificationIsPrivate() ||
-      observation.tabs?.some((tab) => tab.active && !tab.primary)
+      !investigations.some(
+        ({ channel, result }) =>
+          channel === entry.channel && result === entry.result,
+      )
     )
-      return;
-    const url = URL.parse(observation.url ?? "");
+      investigations.push(entry);
+  };
+  const saveProgress = (observation: ApplyFormObservation) => {
+    if (!input.saveAttemptProgress) return;
+    if (auxiliaryTab(observation))
+      saveInvestigation({ channel: "auxiliary_tab", result: "visited" });
+    else primaryObservation = observation;
+    if (!primaryObservation) return;
+    const url = URL.parse(primaryObservation.url ?? "");
     if (!url || !["http:", "https:"].includes(url.protocol)) return;
+    const values = [...reviewFilled.values()].map(({ label, answer }) => ({
+      field: redactVerificationText(label),
+      value: redactVerificationText(answer.value),
+    }));
     const progress = {
       pageUrl: url.origin + url.pathname,
-      step: observation.step,
-      filledFields: [
-        ...new Set(
-          [...filled, ...reviewFilled.values()].map((entry) => entry.label),
-        ),
-      ],
+      step: primaryObservation.step,
+      filledFields: [...new Set(values.map(({ field }) => field))],
+      filledValues: values,
+      ...(investigations.length ? { investigations: [...investigations] } : {}),
       uploadedFiles: attachments.map(
         ({ controlLabel, fileName, documentId }) => ({
           field: controlLabel,
@@ -631,6 +782,7 @@ async function runApplyAgentPrivate(
       now,
       guardState,
       seenObservation: before,
+      openSendForClick,
     });
     if (outcome.kind === "finished") {
       await readHandedOptions(outcome.forPerson);
@@ -638,12 +790,18 @@ async function runApplyAgentPrivate(
       if (result.kind === "finish") {
         applicationClosed = outcome.applicationClosed === true;
         duplicateOfApplication = outcome.duplicateOfApplication;
-        if (proposal.tool === "finish")
+        if (proposal.tool === "finish") {
           settledQuestionIds = proposal.settledQuestionIds;
+          employerPageLocation = proposal.employerPageLocation;
+        }
       }
       return result;
     }
     observe(outcome.observation);
+    if ("openSendPress" in outcome && outcome.openSendPress) {
+      const { sendCallId, requests } = outcome.openSendPress;
+      saveAfterPress(sendCallId, "click", requests, outcome.observation);
+    }
     let content: string;
     switch (outcome.kind) {
       case "filled": {
@@ -656,7 +814,7 @@ async function runApplyAgentPrivate(
           (c) => c.ref === outcome.filled.ref,
         );
         const fieldKey = control
-          ? reviewFieldKey(before, control)
+          ? fieldKeyFor(before, control)
           : outcome.filled.ref;
         const entry = { ...outcome.filled, fieldKey };
         if (!control || isApplicantAnswerControl(control)) {
@@ -676,7 +834,7 @@ async function runApplyAgentPrivate(
             ? before.controls.find((c) => c.ref === proposal.ref)
             : undefined;
         const fieldKey = control
-          ? reviewFieldKey(before, control)
+          ? fieldKeyFor(before, control)
           : outcome.attachment.controlLabel;
         const entry = { ...outcome.attachment, fieldKey };
         attachments.push(entry);
@@ -687,7 +845,7 @@ async function runApplyAgentPrivate(
       case "ready_to_send": {
         const prePress = outcome.observation;
         const sendPage = prePress.url?.split(/[?#]/u)[0];
-        const sendControl = [...prePress.actions, ...prePress.clickables].find(
+        const sendControl = pressControls(prePress).find(
           (c) => c.ref === outcome.finalActionRef,
         );
         const inSendingForm = (key: string) => {
@@ -734,7 +892,7 @@ async function runApplyAgentPrivate(
             !control.disabled &&
             !control.credentialRole &&
             isApplicantAnswerControl(control) &&
-            inSendingForm(reviewFieldKey(prePress, control)),
+            inSendingForm(fieldKeyFor(prePress, control)),
         );
         const fieldNames = (
           predicate: (control: ApplyFormControl) => boolean,
@@ -751,7 +909,7 @@ async function runApplyAgentPrivate(
           decision,
           url &&
             ["http:", "https:"].includes(url.protocol) &&
-            !verificationIsPrivate()
+            !auxiliaryTab(prePress)
             ? {
                 observation: {
                   pageUrl: url.origin + url.pathname,
@@ -774,16 +932,33 @@ async function runApplyAgentPrivate(
             : undefined,
         );
         note(receipt.content);
+        const sendCallId = receipt.sendCallId ?? callId;
         if (receipt.outcome) {
-          const sendCallId = receipt.sendCallId ?? callId;
           updateSendOutcome(sendCallId, "uncertain");
-          if (receipt.outcome === "outcome_uncertain")
-            pressedSends.set(sendCallId, {
-              at: now().toISOString(),
-              url: prePress.url ?? null,
-            });
+          pressedSends.set(sendCallId, {
+            at: now().toISOString(),
+            url: prePress.url ?? null,
+            control: sendControl ?? {
+              ref: decision.actionRef,
+              label: decision.actionLabel,
+              visible: true,
+            },
+          });
+          if (receipt.outcome !== "outcome_uncertain")
+            recordedSends.add(sendCallId);
         }
-        await readPage();
+        let afterPress: ApplyFormObservation | null = null;
+        try {
+          afterPress = await readPage();
+        } finally {
+          if (!auxiliaryTab(prePress))
+            saveAfterPress(
+              sendCallId,
+              "submit_application",
+              receipt.requestsAfterClick ?? [],
+              afterPress,
+            );
+        }
         content = receipt.content;
         break;
       }
@@ -865,7 +1040,16 @@ async function runApplyAgentPrivate(
         }),
     }),
   );
-  domainTools.push(...createTabTools(config.hands, observe, describeView));
+  domainTools.push(
+    ...createTabTools(
+      config.hands,
+      (observation) => {
+        observe(observation);
+        saveProgress(observation);
+      },
+      describeView,
+    ),
+  );
   domainTools.push(...createAccountCredentialTools(config.hands));
   domainTools.push({
     definition: FILL_FIELDS_TOOL_DEFINITION,
@@ -1198,9 +1382,54 @@ async function runApplyAgentPrivate(
     definition: {
       type: "function",
       function: {
+        name: "record_send_investigation",
+        description:
+          "Record the result of checking this posting for a receipt across attempts. Use this after checking the employer site or mailbox, including an empty search. Record only the channel and result. A receipt must identify this posting.",
+        parameters: {
+          type: "object",
+          properties: {
+            channel: { type: "string", enum: ["mailbox", "employer_site"] },
+            result: {
+              type: "string",
+              enum: ["receipt_observed", "no_receipt_observed", "inconclusive"],
+            },
+          },
+          required: ["channel", "result"],
+          additionalProperties: false,
+        },
+      },
+    },
+    execute: (raw) => {
+      const parsed = ApplicationSendInvestigationSchema.extend({
+        channel: ApplicationSendInvestigationSchema.shape.channel.exclude([
+          "auxiliary_tab",
+        ]),
+        result: ApplicationSendInvestigationSchema.shape.result.exclude([
+          "visited",
+        ]),
+      }).safeParse(parseToolArguments(raw));
+      if (!parsed.success)
+        return Promise.resolve({
+          kind: "ok",
+          status: "failed",
+          content: parsed.error.message,
+        });
+      saveInvestigation(parsed.data);
+      if (page) saveProgress(page);
+      return Promise.resolve({
+        kind: "ok",
+        content: "Recorded the posting receipt check without mailbox content.",
+      });
+    },
+  });
+
+  domainTools.push({
+    definition: {
+      type: "function",
+      function: {
         name: "record_send_outcome",
         description:
-          "Record a send you observed. Use waiting when the site asks for an emailed code after Send: the form remains open, the original send call stays consumed, and this is not a failure. Retrieve the code in a second tab, return to type it, and click its verification control. Record confirmed, failed or uncertain on the same sendCallId when that send has an outcome. Quote page evidence without any code value. This tool never sends or retries anything. For sends by another tool, use its original tool call ID.",
+          "Record a send you observed. Use waiting when the site asks for an emailed code after Send. Retrieve the code in a second tab, return to type it, and click its verification control. Record failed on the sendCallId if the form shows an explicit error or rejects verification. A company-wide duplicate refusal or an HTTP 422 or 429 rejecting a new submission does not confirm an earlier uncertain send for this posting. Require an employer-page or mailbox receipt that identifies this posting. Quote the employer page and response when they disagree, without codes or private mailbox text. This tool never sends or retries anything. For sends by another tool, use its original tool call ID.",
         parameters: {
           type: "object",
           properties: {
@@ -1423,7 +1652,25 @@ async function runApplyAgentPrivate(
         ...tool,
         execute: (raw, context) =>
           modelActivity.run(context, async () => {
-            const result = await tool.execute(raw, context);
+            const name = tool.definition.function.name;
+            const privateStep = verificationIsPrivate() || name === "open_tab";
+            if (privateStep)
+              tracePrivateToolProgress(
+                name,
+                "start",
+                auxiliaryTab(page)?.id ?? null,
+              );
+            let result: AgentLoopToolOutcome;
+            try {
+              result = await tool.execute(raw, context);
+            } finally {
+              if (privateStep || verificationIsPrivate())
+                tracePrivateToolProgress(
+                  name,
+                  "finish",
+                  auxiliaryTab(page)?.id ?? null,
+                );
+            }
             context.signal?.throwIfAborted();
             if (result.kind !== "ok") return result;
             const fact = unresolvedSendsFact();
@@ -1504,6 +1751,7 @@ async function runApplyAgentPrivate(
     traceEvent("apply_outcome", { outcome, pauses, notes });
     return {
       outcome,
+      ...(employerPageLocation ? { employerPageLocation } : {}),
       ...(waitingForVerification ? { verificationPending: true } : {}),
       ...(applicationClosed ? { applicationClosed: true } : {}),
       ...(duplicateOfApplication ? { duplicateOfApplication } : {}),

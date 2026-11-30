@@ -132,6 +132,9 @@ export interface AgentApplicationPreparationInput {
   saveAttemptProgress?: Parameters<
     typeof runApplyAgent
   >[0]["saveAttemptProgress"];
+  saveSendObservation?: Parameters<
+    typeof runApplyAgent
+  >[0]["saveSendObservation"];
   /** What an earlier run left on this form, to bring a closed page back. */
   replay?: Parameters<typeof runApplyAgent>[0]["replay"];
   /**
@@ -665,6 +668,7 @@ export async function runAgentApplicationPreparation(
     uncertainSendObservations: input.uncertainSendObservations,
     readPriorSiteSendOutcomes: input.readPriorSiteSendOutcomes,
     saveAttemptProgress: input.saveAttemptProgress,
+    saveSendObservation: input.saveSendObservation,
     ...(input.replay ? { replay: input.replay } : {}),
     ...(input.initialUnansweredPickerQuestions
       ? {
@@ -1001,6 +1005,7 @@ export function createApplyFormPreparer(input: {
   uncertainSendObservations?: AgentApplicationPreparationInput["uncertainSendObservations"];
   readPriorSiteSendOutcomes?: AgentApplicationPreparationInput["readPriorSiteSendOutcomes"];
   saveAttemptProgress?: AgentApplicationPreparationInput["saveAttemptProgress"];
+  saveSendObservation?: AgentApplicationPreparationInput["saveSendObservation"];
   replay?: AgentApplicationPreparationInput["replay"];
   initialUnansweredPickerQuestions?: AgentApplicationPreparationInput["initialUnansweredPickerQuestions"];
   now?: () => Date;
@@ -1106,6 +1111,7 @@ export function createApplyFormPreparer(input: {
           uncertainSendObservations: input.uncertainSendObservations,
           readPriorSiteSendOutcomes: input.readPriorSiteSendOutcomes,
           saveAttemptProgress: input.saveAttemptProgress,
+          saveSendObservation: input.saveSendObservation,
           ...(input.initialUnansweredPickerQuestions
             ? {
                 initialUnansweredPickerQuestions:
@@ -1373,7 +1379,9 @@ export function buildApplyReviewCard(input: {
       answer: fullText(entry.answer.value),
       source: fullText(entry.answer.provenanceLabel),
       sourceId: entry.answer.sourceId,
-      written: entry.answer.sourceKind === "generated",
+      written:
+        entry.answer.sourceKind === "generated" &&
+        !entry.answer.sourceId.startsWith("observed."),
       groundedIn: clampGrounding(entry.answer.groundedIn),
     })),
     attachments: [

@@ -52,15 +52,20 @@ function answerText(answer: ApplicationReviewAnswer): string {
   return handAnswer(answer).values.join(", ");
 }
 
-/** Every answer under its question, ready to paste into notes or a form. */
+/** Every answer under its question, followed by the resume's file path. */
 export function allAnswersText(details: ApplicationDetails): string {
   const card = details.reviewCard;
-  if (!card) return "";
   return [
-    ...card.answers.map(
+    ...(card?.answers ?? []).map(
       (answer) => `${answer.question}\n${answerText(answer)}`,
     ),
-    ...(card.letter ? [`Cover letter\n${card.letter.text}`] : []),
+    ...(card?.letter &&
+    !card.answers.some((answer) => answer.answer === card.letter?.text)
+      ? [`Cover letter\n${card.letter.text}`]
+      : []),
+    ...(details.resumeFilePath
+      ? [`Resume file path\n${details.resumeFilePath}`]
+      : []),
   ].join("\n\n");
 }
 
@@ -366,6 +371,10 @@ export function OwnBrowserFinish(props: {
             Open in Nestor
           </Button>
         </div>
+        <p className="text-sm text-foreground-soft">
+          Your browser opens the apply link fresh. The filled page stays in
+          Nestor.
+        </p>
         <p className="break-all text-xs text-foreground-muted">
           {props.blockedUrl}
         </p>
@@ -386,14 +395,14 @@ export function OwnBrowserFinish(props: {
         </Step>
       ) : null}
 
-      {answers.length > 0 || letter ? (
+      {answers.length > 0 || letter || record?.resumeFilePath ? (
         <Step
           aside={
             record ? (
               <CopyButton
-                accessibleName="answers"
+                accessibleName="answer sheet"
                 disabled={props.disabled}
-                label="Copy all"
+                label="Copy"
                 size="compact"
                 text={allAnswersText(record)}
                 variant="outline"
@@ -401,12 +410,14 @@ export function OwnBrowserFinish(props: {
             ) : null
           }
           n={++n}
-          title="Fill in the answers Apply prepared"
+          title="Answer sheet"
         >
-          <p className="text-sm text-foreground-soft">
-            {answers.length === 1 ? "1 answer" : `${answers.length} answers`},
-            in the form’s order. For a choice, pick the option shown.
-          </p>
+          {answers.length ? (
+            <p className="text-sm text-foreground-soft">
+              {answers.length === 1 ? "1 answer" : `${answers.length} answers`},
+              in the form’s order. For a choice, pick the option shown.
+            </p>
+          ) : null}
           {answers.length > 0 ? (
             <ul
               aria-label="Prepared answers"

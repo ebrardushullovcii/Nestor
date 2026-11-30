@@ -681,7 +681,11 @@ function SentReview(props: { details: ApplicationDetails }) {
               <dt className="text-foreground-soft">{answer.question}</dt>
               <dd className="whitespace-pre-wrap">
                 {reviewAnswerText(answer.answer)}
-                {answer.written ? (
+                {answer.sourceId?.startsWith("observed.") ? (
+                  <span className="ml-2 text-xs text-foreground-muted">
+                    {answer.source}
+                  </span>
+                ) : answer.written ? (
                   <span className="ml-2 text-xs text-foreground-muted">
                     written for this job
                   </span>

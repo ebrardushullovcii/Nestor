@@ -1,4 +1,5 @@
 import type { JobFinderAiClient } from "@nestor/ai-providers";
+import { recordEmployerPageLocation } from "../job-search/employer-page-location";
 import {
   createModelUsageRecorder,
   getAiProviderAccessFailure,
@@ -1015,17 +1016,23 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             applicationIdentity(row.id, attempt).resultId === send.resultId,
         )
         ?.sends?.find(({ sendCallId }) => sendCallId === send.idempotencyKey);
+    const sendFacts = ({
+      review,
+      ...snapshot
+    }: NonNullable<ApplicationAttemptProgress["sends"]>[number]) => ({
+      ...snapshot,
+      filledValues: review.answers.map(({ question, answer }) => ({
+        field: question,
+        value: answer,
+      })),
+    });
     const uncertainSendObservations = earlierSend.flatMap((send) => {
       const snapshot = snapshotFor(send);
-      return snapshot
-        ? [
-            {
-              sendCallId: snapshot.sendCallId,
-              observation: snapshot.observation,
-            },
-          ]
-        : [];
+      return snapshot ? [sendFacts(snapshot)] : [];
     });
+    const uncertainSendIds = new Set(
+      earlierSend.map((send) => send.idempotencyKey),
+    );
     for (const previousSend of previousSends)
       instructions.push(
         `Send ledger: a send to this posting at ${previousSend.attemptedAt} is ${previousSend.outcome} (sendCallId=${previousSend.idempotencyKey}). This is recorded history, not permission to replay it. Check the site's applied list or confirmation before a new send decision. If you find the outcome of this call, use its sendCallId in record_send_outcome or finish.sendOutcome.`,
@@ -1318,18 +1325,26 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             : [],
           earlierActivity: previous?.execution.checkpoints ?? [],
           earlierAttemptProgress: earlierAttemptProgress.map(
-            ({ attempt, pageUrl, step, filledFields, uploadedFiles }) => ({
-              attempt,
-              pageUrl,
-              step,
-              filledFields,
-              uploadedFiles,
-            }),
+            ({ sends, ...progress }) => {
+              const settledSends = sends
+                ?.filter(({ sendCallId }) => !uncertainSendIds.has(sendCallId))
+                .map(sendFacts);
+              return {
+                ...progress,
+                ...(settledSends?.length ? { sends: settledSends } : {}),
+              };
+            },
           ),
           uncertainSendObservations,
           readPriorSiteSendOutcomes: (siteOrigin) =>
             readPriorSiteSendOutcomes(deps.authorityRepository, siteOrigin),
           saveAttemptProgress: saveProgress,
+          saveSendObservation: (sendCallId, observation) => {
+            const snapshot = sendSnapshots.get(sendCallId);
+            if (!snapshot || !attemptProgress) return;
+            snapshot.afterPress = [...(snapshot.afterPress ?? []), observation];
+            saveProgress(attemptProgress);
+          },
           // Earlier recorded answers, files and path are facts for the model.
           // Only its explicit tool calls may restore anything to the page.
           ...(previous &&
@@ -1435,9 +1450,15 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             const networkObservation =
               requests === undefined
                 ? "No network observation was recorded for this press."
-                : `Network requests the harness observed during the press: ${JSON.stringify(requests)}. An empty list means only that the harness observed no requests during the press.`;
+                : requests.length === 0 &&
+                    receipt?.browserAction?.requestsObservedDuringAction
+                  ? "The browser observed network activity. Private auxiliary-tab request details are omitted from the ledger."
+                  : `Network requests the harness observed during the press: ${JSON.stringify(requests)}. An empty list means only that the harness observed no requests during the press.`;
             return {
               ...(receipt ? { sendCallId: receipt.idempotencyKey } : {}),
+              ...(requests === undefined
+                ? {}
+                : { requestsAfterClick: requests }),
               outcome: receipt?.outcome ?? null,
               content: receipt
                 ? `Send ledger: sendCallId=${receipt.idempotencyKey}, ${receipt.attemptedAt}, ${receipt.outcome}. Browser action: ${receipt.browserAction?.reason ?? "unknown"}. ${receipt.browserAction?.detail ?? ""} ${networkObservation} Inspect the current page, then call record_send_outcome with that sendCallId and your observed outcome. ${receipt.outcome === "outcome_uncertain" ? "This send call was not replayed. Check the site's applied list or confirmation before deciding whether to send again." : receipt.outcome === "submitted" ? "The employer confirmed receipt." : "The site did not confirm a send. Inspect the page and decide the next action."}`
@@ -1718,6 +1739,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           row.attempt,
           settledIds,
         );
+        if (prepared?.employerPageLocation)
+          recordEmployerPageLocation(
+            jobs,
+            row.jobId,
+            prepared.employerPageLocation,
+          );
         return true;
       })
     )

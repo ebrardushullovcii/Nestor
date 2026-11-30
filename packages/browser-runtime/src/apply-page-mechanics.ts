@@ -2931,18 +2931,35 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
         // search on Enter): report the list it then shows, as typing does.
         const before = field ? await openListsBefore(field) : null;
         requests = field ? watchControlRequests(page, field) : null;
-        await withPageConnectionLiveness(page, async () => {
-          if (locator) {
-            const element = await presentControl(locator);
-            try {
-              await element.press(key, { timeout: 0 });
-            } finally {
-              await element.dispose();
+        await withPageConnectionLiveness(page, async (signal) => {
+          let frame = page.mainFrame();
+          let navigation: Frame | undefined;
+          const onNavigation = (changed: Frame) => {
+            if (changed === frame || changed === page.mainFrame())
+              navigation = changed;
+          };
+          page.on("framenavigated", onNavigation);
+          try {
+            if (locator) {
+              const element = await presentControl(locator);
+              try {
+                frame = (await element.ownerFrame()) ?? frame;
+                await element.focus();
+                signal.throwIfAborted();
+                await page.keyboard.press(key);
+              } finally {
+                await element.dispose();
+              }
+            } else {
+              await page.keyboard.press(key);
             }
-          } else {
-            await page.keyboard.press(key);
+            if (navigation)
+              await navigation.waitForLoadState("domcontentloaded", {
+                timeout: 0,
+              });
+          } finally {
+            page.off("framenavigated", onNavigation);
           }
-          await page.waitForLoadState("domcontentloaded", { timeout: 0 });
         });
         const pressed: ApplyWriteResult = { ok: true, observedValue: key };
         return field && requests && before
@@ -3051,8 +3068,8 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
         };
       }
     },
-    clickElement: async (ref): Promise<ApplyWriteResult> => {
-      const press = watchPagePress(page);
+    clickElement: async (ref, options): Promise<ApplyWriteResult> => {
+      const press = watchPagePress(page, options);
       let result: ApplyWriteResult;
       let target: Locator | null = null;
       try {

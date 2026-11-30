@@ -124,6 +124,14 @@ beforeEach(() => {
                         groundedIn: [],
                       },
                       {
+                        question: "Can you work here?",
+                        answer: "Yes",
+                        sourceId: "observed.c4",
+                        source: "shown on the form",
+                        written: true,
+                        groundedIn: [],
+                      },
+                      {
                         question: "Anything else?",
                         answer: '["not", 1] is what I wrote',
                         source: "your matching saved answer or profile fact",
@@ -644,6 +652,8 @@ describe("Applications", () => {
     expect(
       within(detail).getByText("I build design systems for clinics."),
     ).toBeTruthy();
+    expect(within(detail).getByText("shown on the form")).toBeTruthy();
+    expect(within(detail).getAllByText("written for this job")).toHaveLength(1);
     // The stored option list reads as the person's choices; other text,
     // even when it starts like a list, is shown exactly as written.
     expect(

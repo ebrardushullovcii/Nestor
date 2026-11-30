@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser, type BrowserContext } from "playwright";
@@ -63,7 +63,7 @@ const traceLines = (dir: string): Record<string, unknown>[] =>
         .map((line) => JSON.parse(line) as Record<string, unknown>),
     );
 
-test("an application by email from a second tab goes through the send ledger with the mailbox as destination and readable evidence", async () => {
+test("an application by email uses the send ledger and keeps mailbox work private", async () => {
   const dir = mkdtempSync(join(tmpdir(), "email-application-trace-"));
   vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
   const context: BrowserContext = await browser.newContext();
@@ -320,26 +320,20 @@ test("an application by email from a second tab goes through the send ledger wit
       .pages()
       .find((open) => open.url().startsWith("https://mail.google.com/"));
     expect(mailbox?.isClosed()).toBe(false);
-    // Evidence after Gmail opened stays readable: no code was involved.
+    // Progress stays visible even though the mailbox view and payloads are private.
     const lines = traceLines(dir);
     const raw = JSON.stringify(lines);
-    expect(raw).not.toContain("[secret omitted]");
-    expect(
-      lines.some(
-        (line) =>
-          line.event === "provider_response_raw" &&
-          JSON.stringify(line).includes("submit_application"),
-      ),
-    ).toBe(true);
-    expect(raw).toContain(body);
-    const mailboxShot = lines.find(
-      (line) =>
-        line.event === "page_snapshot" &&
-        String(line.url).startsWith("https://mail.google.com/") &&
-        line.shot,
+    expect(raw).not.toContain(body);
+    expect(raw).not.toContain("#inbox?compose=new");
+    expect(lines).toContainEqual(
+      expect.objectContaining({
+        event: "private_tool_progress",
+        name: "submit_application",
+        phase: "finish",
+        tabId: "tab1",
+      }),
     );
-    expect(mailboxShot).toBeDefined();
-    expect(existsSync(join(dir, String(mailboxShot!.shot)))).toBe(true);
+    expect(outcomes[0]?.browserAction?.requestsAfterClick).toEqual([]);
     await page.close();
     await vi.waitFor(() => expect(mailbox?.isClosed()).toBe(true));
   } finally {

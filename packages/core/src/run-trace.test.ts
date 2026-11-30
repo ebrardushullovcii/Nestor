@@ -13,6 +13,8 @@ import os from "node:os";
 import path from "node:path";
 import {
   withVerificationPrivacy,
+  omitAuxiliaryVerificationTrace,
+  tracePrivateToolProgress,
   markVerificationPrivate,
   verificationIsPrivate,
   holdVerificationTrace,
@@ -477,6 +479,46 @@ test("unwritable artifact and event warnings include safe error diagnostics with
     );
   } finally {
     warn.mockRestore();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("private tab progress is immediate and its trace cannot retain mailbox data", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-private-progress-"));
+  vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
+  try {
+    await withVerificationPrivacy(async () => {
+      traceEvent("tool_call_started", {
+        name: "open_tab",
+        arguments: '{"url":"https://mail.example.test/search?query=private"}',
+      });
+      omitAuxiliaryVerificationTrace();
+      await Promise.resolve();
+      tracePrivateToolProgress("press_key", "start", "tab1");
+      traceEvent("provider_request", {
+        request: "Message subject and code 123456",
+      });
+      expect(traceArtifact("shots", Buffer.from("private"), "png")).toBeNull();
+      expect(traceLines(dir)).toEqual([
+        expect.objectContaining({
+          event: "tool_call_started",
+          arguments: "[secret omitted]",
+        }),
+        expect.objectContaining({
+          event: "private_tool_progress",
+          name: "press_key",
+          phase: "start",
+          tabId: "tab1",
+        }),
+      ]);
+      tracePrivateToolProgress("press_key", "finish", "tab1");
+    });
+    expect(traceLines(dir)).toHaveLength(3);
+    expect(JSON.stringify(traceLines(dir))).not.toMatch(
+      /mail\.example\.test|private"|123456/u,
+    );
+    expect(existsSync(path.join(dir, "shots"))).toBe(false);
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
