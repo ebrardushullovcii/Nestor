@@ -260,6 +260,8 @@ export function samePostingCandidates(
 interface JobKeys {
   /** Each one alone proves the same job, strongest first. */
   strong: string[];
+  /** Normalized listing URLs (canonical and any observed redirect/card aliases). */
+  listingUrls: Set<string>;
   /** Same title, employer and place: the same job only across sites. */
   facts: string | null;
   /** Same employer and title on another board, decided with its apply target. */
@@ -275,15 +277,26 @@ function keysOf(job: FoundJob): JobKeys {
     strong.push(`id:${job.sourceId}:${job.sourceJobId.trim().toLowerCase()}`);
   }
   strong.push(`url:${listing}`);
+  const listingUrls = new Set<string>([listing]);
+  for (const raw of [
+    ...(job.alternateUrls ?? []),
+    ...(job.listingCardEvidence ? [job.listingCardEvidence.url] : []),
+  ]) {
+    const normalized = normalizeUrl(raw);
+    if (!normalized || listingUrls.has(normalized)) continue;
+    listingUrls.add(normalized);
+    strong.push(`url:${normalized}`);
+  }
   // Only the employer's own form names one posting. A board's own apply,
   // sign-in or help page can be shared by every listing on that board.
   const target = employerApplyTarget(job.url, job.applyUrl);
-  if (target && target !== listing) strong.push(`url:${target}`);
+  if (target && !listingUrls.has(target)) strong.push(`url:${target}`);
   const title = normalizeText(job.title);
   const company = normalizeText(job.company);
   const location = normalizeText(job.location);
   return {
     strong,
+    listingUrls,
     facts:
       title && company && location
         ? `facts:${title}|${company}|${location}`
@@ -379,21 +392,29 @@ export function writeFoundJobs(
     const fullRead = job.facts?.fullListingRead === true ? 1 : 0;
     const keys = keysOf(job);
     let match: KeyMatch | undefined;
+    const otherMatches = new Set<number>();
     for (const key of keys.strong) {
       const found = findKey.get(key) as
         | (KeyMatch & { company: string })
         | undefined;
+      if (!found) continue;
       // An external apply destination or a board's repeated number can
       // represent multiple employers, for example a shared application portal.
       if (
-        found &&
         (key.startsWith("id:") ||
           (keys.target && key === `url:${keys.target}`)) &&
         !sameEmployer(found.company, job.company)
       )
         continue;
-      match = found;
-      if (match) break;
+      if (!match) match = found;
+      else if (found.job_id !== match.job_id) otherMatches.add(found.job_id);
+    }
+    if (match) {
+      for (const other of otherMatches) {
+        if (other === match.job_id) continue;
+        const kept = joinSavedJobs(sql, match.job_id, other);
+        if (kept !== null) match = jobMatch.get(kept) as KeyMatch;
+      }
     }
     // Facts and role matches join another board's sighting of the posting.
     // That board's page never rewrites the saved listing's own facts.
@@ -504,6 +525,10 @@ export function writeFoundJobs(
       fullRead,
     );
     for (const key of keys.strong) addKey.run(key, id);
+    // Record proven URL aliases (e.g. a listing card URL that redirected to a
+    // new canonical URL) so startup untangling keeps both sightings tied.
+    if (keys.listingUrls.size > 1)
+      for (const url of keys.listingUrls) addKey.run(`alias:${url}`, id);
     if (keys.facts) addKey.run(keys.facts, id);
     if (keys.role && (!match || !otherBoard)) {
       // Its own page names the role now; another board's wording joins it
@@ -533,7 +558,8 @@ export function writeFoundJobs(
           ).run(id, previous.apply_url, job.url);
           if (
             obsoleteKey !== `url:${normalizeUrl(previous.url)}` &&
-            obsoleteKey !== `url:${normalizeUrl(job.url)}`
+            obsoleteKey !== `url:${normalizeUrl(job.url)}` &&
+            !keys.listingUrls.has(normalizeUrl(previous.apply_url))
           )
             sql("DELETE FROM job_keys WHERE job_id=? AND key=?").run(
               id,

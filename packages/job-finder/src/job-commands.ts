@@ -57,6 +57,11 @@ export function savePageJobs(
         location: posting.location,
         workModes: posting.workMode,
         url: posting.canonicalUrl,
+        ...(input.postings.length === 1 &&
+        input.fullListingRead === true &&
+        posting.canonicalUrl !== input.pageUrl
+          ? { alternateUrls: [input.pageUrl] }
+          : {}),
         applyUrl: posting.applicationUrl,
         sourceId: `page:${site}`,
         sourceLabel: site,

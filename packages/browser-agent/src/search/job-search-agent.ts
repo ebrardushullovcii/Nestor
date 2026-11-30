@@ -1448,8 +1448,9 @@ async function runJobSearchAgentPrivate(
             },
             needsPerson: {
               type: "boolean",
-              description:
-                "true when the person has to do something on the site first.",
+              description: config.requestedListing
+                ? "true only when the vacancy's own description cannot be read without the person signing in or completing a site check. Keep false when the full vacancy was read, even if applying requires sign-in or profile setup."
+                : "true when the person has to do something on the site first.",
             },
             blockedBy: {
               type: "string",

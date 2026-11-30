@@ -738,3 +738,229 @@ test("a card saved from page data is read from its own URL before it counts as a
     { description: postingText, facts: { fullListingRead: true } },
   ]);
 });
+
+test("a browser listing read that already read the requested vacancy in full does not emit a needsYou failure", async () => {
+  const seed = createSeed();
+  const cardUrl = "https://board.example/companies/acme/jobs/full-stack";
+  const enriched = {
+    ...seed.savedJobs[0]!,
+    canonicalUrl: cardUrl,
+    title: "Full-Stack Engineer",
+    description: "Complete vacancy description and requirements.",
+    listingDetailFetch: {
+      attemptedAt: new Date().toISOString(),
+      outcome: "enriched",
+      method: "page_text",
+      detail: "Read this listing page in full.",
+    },
+  };
+  const runAgentDiscovery = vi
+    .fn<NonNullable<BrowserSessionRuntime["runAgentDiscovery"]>>()
+    .mockResolvedValueOnce(
+      DiscoveryRunResultSchema.parse({
+        source: "target_site",
+        startedAt: new Date().toISOString(),
+        completedAt: new Date().toISOString(),
+        querySummary: "Read vacancy in full; apply button is behind sign-in",
+        warning:
+          "Read the requested vacancy in full. Apply now is a sign-up gate.",
+        jobs: [enriched],
+        agentMetadata: {
+          incomplete: true,
+          phaseCompletionMode: "blocked_auth",
+          accessBlockerReason: "auth_required",
+        },
+      }),
+    )
+    .mockResolvedValueOnce(
+      DiscoveryRunResultSchema.parse({
+        source: "target_site",
+        startedAt: new Date().toISOString(),
+        completedAt: new Date().toISOString(),
+        querySummary: "Blocked behind sign-in wall",
+        warning: "Sign in to view this job description.",
+        jobs: [],
+        agentMetadata: {
+          incomplete: true,
+          phaseCompletionMode: "blocked_auth",
+          accessBlockerReason: "auth_required",
+        },
+      }),
+    )
+    .mockResolvedValueOnce(
+      DiscoveryRunResultSchema.parse({
+        source: "target_site",
+        startedAt: new Date().toISOString(),
+        completedAt: new Date().toISOString(),
+        querySummary: "Only card stub visible before sign-in wall",
+        warning: "Sign in to read the full job description.",
+        jobs: [
+          {
+            ...enriched,
+            canonicalUrl: "https://board.example/companies/acme/jobs/partial",
+            listingDetailFetch: null,
+          },
+        ],
+        agentMetadata: {
+          incomplete: true,
+          phaseCompletionMode: "blocked_auth",
+          accessBlockerReason: "auth_required",
+        },
+      }),
+    );
+  const engine = createListingSearchEngine({
+    aiClient: {
+      ...createDeterministicJobFinderAiClient(),
+      chatWithTools: vi.fn<NonNullable<JobFinderAiClient["chatWithTools"]>>(),
+    },
+    browserRuntime: { runAgentDiscovery },
+  });
+  const context = {
+    profile: seed.profile,
+    searchPreferences: seed.searchPreferences,
+    sources: [],
+    sourceInstructionArtifacts: [],
+  };
+  const readableCard = {
+    url: cardUrl,
+    title: "Full-Stack Engineer",
+    text: "Full-Stack Engineer",
+    cardFingerprint: "readable",
+    sourceId: "board",
+    sourceLabel: "Board",
+  };
+  const gatedCard = {
+    ...readableCard,
+    url: "https://board.example/companies/acme/jobs/gated",
+    cardFingerprint: "gated",
+  };
+
+  const readable = await engine.readListings({
+    lane: "browser",
+    context,
+    cards: [readableCard],
+    signal: new AbortController().signal,
+  });
+  expect(readable.jobs).toHaveLength(1);
+  expect(readable.failures).toEqual([]);
+  expect(
+    runAgentDiscovery.mock.calls[0]?.[1].siteInstructions?.join("\n"),
+  ).toMatch(/needsPerson:\s*false/u);
+
+  const gated = await engine.readListings({
+    lane: "browser",
+    context,
+    cards: [gatedCard],
+    signal: new AbortController().signal,
+  });
+  expect(gated.jobs).toEqual([]);
+  expect(gated.failures).toEqual([
+    {
+      url: gatedCard.url,
+      reason: "Sign in to view this job description.",
+      needsYou: true,
+    },
+  ]);
+
+  const partialCard = {
+    ...readableCard,
+    url: "https://board.example/companies/acme/jobs/partial",
+    cardFingerprint: "partial",
+  };
+  const partial = await engine.readListings({
+    lane: "browser",
+    context,
+    cards: [partialCard],
+    signal: new AbortController().signal,
+  });
+  expect(partial.failures).toEqual([
+    {
+      url: partialCard.url,
+      reason: "Sign in to read the full job description.",
+      needsYou: true,
+    },
+  ]);
+});
+
+test("a browser listing read carries the requested card URL as alternateUrls when redirected, without attaching it to sibling postings", async () => {
+  const seed = createSeed();
+  const oldUrl = "https://board.example/acme/full-stack-engineer";
+  const newUrl = "https://board.example/jobs?id=72023";
+  const siblingUrl = "https://board.example/jobs?id=99999";
+  const engine = createListingSearchEngine({
+    aiClient: {
+      ...createDeterministicJobFinderAiClient(),
+      chatWithTools: vi.fn<NonNullable<JobFinderAiClient["chatWithTools"]>>(),
+    },
+    browserRuntime: {
+      runAgentDiscovery: () =>
+        Promise.resolve(
+          DiscoveryRunResultSchema.parse({
+            source: "target_site",
+            startedAt: new Date().toISOString(),
+            completedAt: new Date().toISOString(),
+            querySummary: "Redirected listing read",
+            warning: null,
+            jobs: [
+              {
+                ...seed.savedJobs[0]!,
+                canonicalUrl: newUrl,
+                title: "Full-Stack Engineer",
+                description: "Full vacancy description.",
+                requestedListingMatch: {
+                  same: true,
+                  reason: "Redirected to canonical vacancy ID.",
+                },
+                listingDetailFetch: {
+                  attemptedAt: new Date().toISOString(),
+                  outcome: "enriched",
+                  method: "page_text",
+                  detail: "Read this listing page in full.",
+                },
+              },
+              {
+                ...seed.savedJobs[0]!,
+                canonicalUrl: siblingUrl,
+                sourceJobId: "99999",
+                title: "Unrelated Sibling Role",
+                description: "Sibling card.",
+                requestedListingMatch: {
+                  same: false,
+                  reason: "Different role listed on the page.",
+                },
+                listingDetailFetch: null,
+              },
+            ],
+          }),
+        ),
+    },
+  });
+  const result = await engine.readListings({
+    lane: "browser",
+    context: {
+      profile: seed.profile,
+      searchPreferences: seed.searchPreferences,
+      sources: [],
+      sourceInstructionArtifacts: [],
+    },
+    cards: [
+      {
+        url: oldUrl,
+        title: "Full-Stack Engineer",
+        text: "Full-Stack Engineer",
+        cardFingerprint: "fp",
+        evidenceFingerprint: "ev",
+        sourceId: "board",
+        sourceLabel: "Board",
+      },
+    ],
+    signal: new AbortController().signal,
+  });
+  expect(result.jobs[0]).toMatchObject({
+    url: newUrl,
+    alternateUrls: [oldUrl],
+    listingCardEvidence: { url: oldUrl, sourceId: "board", fingerprint: "ev" },
+  });
+  expect(result.jobs[1]?.alternateUrls).toBeUndefined();
+  expect(result.jobs[1]?.listingCardEvidence).toBeUndefined();
+});

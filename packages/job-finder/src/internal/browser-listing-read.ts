@@ -95,10 +95,10 @@ export async function readListingInBrowser(
     navigationHostnames: [new URL(input.listing.url).hostname],
     siteLabel: input.sourceLabel,
     siteInstructions: [
-      "Read the supplied vacancy in full, including every requirement and the application link. This is a full listing read, not a fit decision: retain this vacancy regardless of its expected fit. Preserve its complete text in description. Missing metadata is unknown, not a reason to drop a vacancy. Do not apply.",
-      "When this page shows only part of the vacancy and points to the employer's own posting, such as an Apply on company website link, open that posting and read the vacancy there.",
+      "Read the supplied vacancy in full, including every requirement and any direct application link shown. This is a search listing read only, not an application and not a fit decision: retain this vacancy regardless of its expected fit. Preserve its complete text in description. Missing metadata is unknown, not a reason to drop a vacancy. Do not apply.",
+      "When this page shows only part of the vacancy and points to the employer's own posting, such as an Apply on company website link, open that posting and read the vacancy there. When the page already carries the vacancy's full description, finish normally with needsPerson: false even if the Apply button requires signing in or completing a profile — leave applicationUrl null when no direct employer apply URL exists.",
       "If the supplied URL leads to an index and the requested vacancy is absent, return the index address in finish.listingIndexUrl. The search can collect that index once for all the postings that led there.",
-      "Use this browser's imported session and the saved vault sign-in or Google sign-in when needed. Attempt permitted sign-in and site checks before asking the person. Never ask for or expose a password the vault can type. If a real attempt fails, hand off on the open page with exactly what happened.",
+      "Only sign in or set needsPerson: true when the vacancy's own description cannot be read without the person. Use this browser's imported session and the saved vault sign-in or Google sign-in when needed. Attempt permitted sign-in and site checks before asking the person. Never ask for or expose a password the vault can type. If a real attempt still leaves the vacancy unreadable, hand off on the open page with exactly what happened.",
     ],
     targetJobCount: 1,
     maxSteps: Number.MAX_SAFE_INTEGER,

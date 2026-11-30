@@ -1082,6 +1082,19 @@ const fieldsSchema = z.object({
   descriptionSupplement: z.string().nullish(),
 });
 
+function isSpecificListingUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value.trim());
+    return (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      (parsed.search.length > 1 ||
+        parsed.pathname.split("/").filter(Boolean).length >= 2)
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** Full text is extracted mechanically once, then metadata for many bodies is read in one model call. No fit judgment here. */
 export async function readListings(
   input: ListingEngineModel &
@@ -1269,6 +1282,22 @@ export async function readListings(
       supplement && !read.body.text.includes(supplement)
         ? `${read.body.text}\n\n${supplement}`
         : read.body.text;
+    const url = canonicalUrl ?? read.card.url;
+    const alternateUrls = [
+      read.card.url,
+      ...(!closed &&
+      fullListingRead &&
+      input.lane !== "browser" &&
+      read.page.finalUrl &&
+      isSpecificListingUrl(read.page.finalUrl)
+        ? [read.page.finalUrl]
+        : []),
+    ].filter(
+      (candidate, index, list) =>
+        Boolean(candidate) &&
+        candidate !== url &&
+        list.indexOf(candidate) === index,
+    );
     into.push({
       ...facts,
       ...(read.card.evidenceFingerprint
@@ -1280,9 +1309,10 @@ export async function readListings(
             },
           }
         : {}),
+      ...(alternateUrls.length ? { alternateUrls } : {}),
       ...(hiddenReason ? { hiddenReason } : {}),
       sourceJobId: fields.sourceJobId ?? read.card.sourceJobId ?? null,
-      url: canonicalUrl ?? read.card.url,
+      url,
       applyUrl:
         applyUrl !== undefined
           ? applyUrl
@@ -1433,7 +1463,13 @@ export async function readListings(
         input.signal?.throwIfAborted();
         // Other batches and their completed jobs survive this response failure.
         const completed = new Set(
-          part.jobs.map((job) => `${job.sourceId}\n${job.url}`),
+          part.jobs.flatMap((job) =>
+            [
+              job.url,
+              ...(job.listingCardEvidence ? [job.listingCardEvidence.url] : []),
+              ...(job.alternateUrls ?? []),
+            ].map((url) => `${job.sourceId}\n${url}`),
+          ),
         );
         for (const read of batch)
           if (!completed.has(`${read.card.sourceId}\n${read.card.url}`))

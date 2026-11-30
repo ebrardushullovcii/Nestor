@@ -3211,3 +3211,50 @@ test("an index the listing reader finds is collected for its postings, in the br
     expect(input.skipReadIndexPages).toBe(true);
   }
 });
+
+test("a full listing read does not flip a healthy source to needs_you or open a sign_in card", async () => {
+  const { runner, engine, store, context } = setup();
+  const sites = createJobSitesStore(store);
+  const access = createSourceAccessStore(store);
+  sites.add({ text: "https://one.example/jobs" });
+  context.sources = sites.enabled().map(jobSiteTarget);
+  const listing = card("1");
+  engine.collectSource.mockImplementation(({ target }) =>
+    Promise.resolve({
+      cards: target.id === "1" ? [listing] : [],
+      pagesRead: 1,
+      complete: true,
+      notes: [],
+    }),
+  );
+  engine.readListings.mockResolvedValue({
+    jobs: [
+      {
+        ...found(listing),
+        facts: { fullListingRead: true },
+      },
+    ],
+    failures: [
+      {
+        url: listing.url,
+        reason: "Apply button requires signing in.",
+        needsYou: true,
+      },
+    ],
+  });
+  await runner.start({ postedWithin: "any" });
+  await finished(runner);
+  const row = createSearchSourcesStore(store)
+    .list({})
+    .rows.find((entry) => entry.sourceId === "1");
+  expect(row).toMatchObject({
+    state: "done",
+    failedReads: 0,
+    fullReads: 1,
+  });
+  expect(sites.get(1)?.health).toBe("healthy");
+  expect(access.pending(1)).toBe(false);
+  expect(store.sql("SELECT count(*) AS n FROM needs_you").get()).toEqual({
+    n: 0,
+  });
+});
