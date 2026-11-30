@@ -2,13 +2,19 @@ import { JobFitSchema, type JobFitSummary } from "@nestor/contracts";
 import type { Statements } from "./statements";
 
 // fit_stale: 0 = current, 1 = ready to recheck, 2 = legacy deferred backlog,
-// 3 = waiting for a view after an answer change, regardless of score or stage.
+// 3 = waiting for a view after an answer or scorer change.
 export const READY_FOR_FIT = "(j.fit_score=-1 OR j.fit_stale IN (1,2))";
+
+export interface LegacyFitContext {
+  fingerprint: string;
+  scoringFingerprint: string;
+}
 
 export function syncFitContext(
   sql: Statements,
   fingerprint: string,
   scoringFingerprint: string | null = null,
+  legacyContext?: LegacyFitContext,
 ): boolean {
   const before = sql(
     "SELECT fingerprint,scoring_fingerprint FROM fit_context WHERE id=1",
@@ -16,8 +22,11 @@ export function syncFitContext(
     | { fingerprint: string; scoring_fingerprint: string | null }
     | undefined;
   if (before?.fingerprint === fingerprint) {
-    // Seed the split fingerprint in an upgraded store without spending a fit.
-    if (scoringFingerprint !== null && before.scoring_fingerprint === null)
+    // Refresh the key's format without spending a fit.
+    if (
+      scoringFingerprint !== null &&
+      before.scoring_fingerprint !== scoringFingerprint
+    )
       sql("UPDATE fit_context SET scoring_fingerprint=? WHERE id=1").run(
         scoringFingerprint,
       );
@@ -26,14 +35,29 @@ export function syncFitContext(
   const onlySavedAnswers =
     scoringFingerprint !== null &&
     before?.scoring_fingerprint === scoringFingerprint;
+  const inputsKey = scoringFingerprint?.split(":")[0];
+  const sameScoringInputs =
+    (scoringFingerprint?.includes(":") &&
+      before?.scoring_fingerprint?.startsWith(`${inputsKey}:`)) ||
+    (legacyContext &&
+      (before?.fingerprint === legacyContext.fingerprint ||
+        before?.scoring_fingerprint === legacyContext.scoringFingerprint));
+  const scorerChanged = !onlySavedAnswers && sameScoringInputs;
   sql(`INSERT INTO fit_context(id,fingerprint,scoring_fingerprint) VALUES (1,?,?)
     ON CONFLICT(id) DO UPDATE SET fingerprint=excluded.fingerprint,
     scoring_fingerprint=excluded.scoring_fingerprint`).run(
     fingerprint,
     scoringFingerprint,
   );
-  // Preserve work already due for a listing change or a previous view.
-  const stale = onlySavedAnswers ? 3 : 1;
+  // A scorer update retires old answers. Refresh shortlisted jobs now and
+  // queue the rest when viewed, including previously queued bulk refreshes.
+  // Profile and goal changes still refresh the whole affected catalog.
+  const stale = scorerChanged
+    ? "CASE WHEN j.stage IN ('shortlisted','resume') THEN 1 ELSE 3 END"
+    : onlySavedAnswers
+      ? "3"
+      : "1";
+  // An answer-only change also preserves work due for a listing edit or view.
   sql(`UPDATE jobs AS j SET fit_stale=${stale}
     WHERE j.fit_score>=0 AND j.stage IN ('found','shortlisted','resume','hidden')
     AND j.hide_owner IS NOT 'closed_listing'

@@ -21,7 +21,7 @@ NESTOR_AI_MODEL=deepseek-v4.1-flash
 NESTOR_AI_API_MODE=chat_completions
 NESTOR_AI_REASONING_EFFORT=low
 NESTOR_AI_AGENT_REASONING_EFFORT=low
-NESTOR_AI_FIT_REASONING_EFFORT=none
+NESTOR_AI_FIT_REASONING_EFFORT=low
 NESTOR_AI_LISTING_SCREEN_REASONING_EFFORT=none
 NESTOR_AI_SEARCH_REASONING_EFFORT=low
 NESTOR_AI_PAGE_READ_REASONING_EFFORT=low
@@ -47,8 +47,8 @@ NESTOR_AI_VISION_REASONING_EFFORT=low
 # NESTOR_INTERVIEW_VISION_API_MODE=chat_completions
 ```
 
-Fit batches and title screens have role-specific effort so structured judgments
-can finish within the answer budget. A provider's HTTP 200 with incomplete
+Fit batches use low reasoning to compare work eligibility, pay and role evidence.
+Title screens run without reasoning in the configuration above. A provider's HTTP 200 with incomplete
 output is unfinished technical work, not a score or evidence of exhaustion.
 Valid fit rows are retained; incomplete rows stay unscored. **Retry fit** in Find
 jobs scores saved full listings without rereading sites; **Stop fit** sends no
