@@ -17,6 +17,7 @@ import type { JobDetail, JobSearchSettings } from "@nestor/contracts";
  */
 const BATCH_TOKENS = 50_000;
 const BATCH_JOBS = 48;
+const FIT_PARTIAL_BATCH_WAIT_MS = 25_000;
 const FIT_PREFIX_TTL_MS = 4 * 60_000;
 
 interface FitPrefix {
@@ -135,9 +136,11 @@ export function createFitQueue(
     requests.now() - prefix.warmedAt < FIT_PREFIX_TTL_MS;
   let deferred = false;
   let partialTimer: ReturnType<typeof setTimeout> | null = null;
+  let partialReady = false;
   const clearTimer = () => {
     if (partialTimer) clearTimeout(partialTimer);
     partialTimer = null;
+    partialReady = false;
   };
   signal.addEventListener("abort", clearTimer, { once: true });
   const liveContext = async () => {
@@ -236,9 +239,11 @@ export function createFitQueue(
         if (!signal.aborted) for (const job of asked) pending.add(job.id);
         return;
       }
-      activePrefix = prefix ?? { active: 0 };
-      activePrefix.active++;
-      requests.prefixes.set(key, activePrefix);
+      const batchPrefix = prefix ?? { active: 0 };
+      activePrefix = batchPrefix;
+      batchPrefix.active++;
+      requests.prefixes.set(key, batchPrefix);
+      let receivedResponse = false;
       const persist = async (
         updates: Awaited<ReturnType<typeof deps.engine.fitJobs>>,
       ) => {
@@ -279,6 +284,18 @@ export function createFitQueue(
             jobs: asked.map((job) => ({ ...job, fit: null })),
             context: current,
             signal: requests.signal,
+            onStreamEvent: (event) => {
+              if (
+                receivedResponse ||
+                event.type === "attempt_started" ||
+                event.type === "provider_wait"
+              )
+                return;
+              receivedResponse = true;
+              batchPrefix.warmedAt = requests.now();
+              pump();
+              for (const wake of [...requests.wake]) wake();
+            },
             onBatch: (fits) => persist([...fits]),
             ...(settings?.note ? { request: settings.note } : {}),
           }),
@@ -302,7 +319,7 @@ export function createFitQueue(
         throw new Error(
           `Fit response omitted job ids: ${missing.map((job) => job.id).join(", ")}. Their listings remain saved and unscored.`,
         );
-      activePrefix.warmedAt = requests.now();
+      batchPrefix.warmedAt = requests.now();
     } finally {
       if (activePrefix) activePrefix.active--;
       for (const job of jobs) {
@@ -334,8 +351,8 @@ export function createFitQueue(
 
   /**
    * The next batch from the front of the queue. A batch short of the budget
-   * waits for more listings unless the queue is draining; one unusually long
-   * listing is indivisible and goes alone with its full evidence.
+   * waits for more listings unless the queue is draining or a listing is
+   * visible. An unusually long listing goes alone with its full evidence.
    */
   const takeBatch = (draining: boolean): JobDetail[] | null => {
     const jobs: JobDetail[] = [];
@@ -374,7 +391,8 @@ export function createFitQueue(
         break;
       }
     }
-    if (!jobs.length || (!full && !draining)) return null;
+    if (!jobs.length || (!full && !draining && !visibleOrder.has(jobs[0]!.id)))
+      return null;
     for (const job of jobs) pending.delete(job.id);
     return jobs;
   };
@@ -413,8 +431,9 @@ export function createFitQueue(
       requests.sent.size < limit &&
       (isWarm(prefix) || (!readingContext && !prefix?.active));
     while (canDispatch() && pending.size) {
-      const jobs = takeBatch(drainers > 0);
+      const jobs = takeBatch(drainers > 0 || partialReady);
       if (!jobs) break;
+      clearTimer();
       const task = judge(jobs, isWarm(prefix))
         .catch((error: unknown) => {
           if (!signal.aborted) onError(error);
@@ -428,13 +447,12 @@ export function createFitQueue(
     if (pending.size && !canDispatch()) requests.wake.add(pump);
     else requests.wake.delete(pump);
     if (!pending.size || drainers || deferred) clearTimer();
-    else if (!partialTimer) {
+    else if (!partialTimer && !partialReady) {
       partialTimer = setTimeout(() => {
         partialTimer = null;
-        drainers++;
+        partialReady = true;
         pump();
-        drainers--;
-      }, 5000);
+      }, FIT_PARTIAL_BATCH_WAIT_MS);
       partialTimer.unref();
     }
   };
@@ -487,6 +505,7 @@ export function createFitQueue(
     },
     prioritize(ids: readonly number[]) {
       visibleOrder = ranks(ids);
+      pump();
     },
     resume: pump,
     /**

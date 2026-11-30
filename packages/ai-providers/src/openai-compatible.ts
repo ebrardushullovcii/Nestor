@@ -1019,7 +1019,9 @@ export function createOpenAiCompatibleJobFinderAiClient(
         const choice = payload.choices?.[0];
         const message = choice?.message;
 
-        const result: ChatWithToolsResult = {};
+        // All three protocols reuse prompt prefixes. Editing an earlier tool
+        // result makes the provider read everything after the edit again.
+        const result: ChatWithToolsResult = { appendOnlyHistory: true };
 
         if (message?.content) {
           result.content = message.content;
@@ -1043,10 +1045,6 @@ export function createOpenAiCompatibleJobFinderAiClient(
         if (choice?.finish_reason) {
           result.finishReason = choice.finish_reason;
         }
-        // Both routes reuse exact prompt prefixes. Editing an earlier tool
-        // result makes the provider read everything after the edit again.
-        if (apiMode === "messages" || apiMode === "responses")
-          result.appendOnlyHistory = true;
         if (payload.usage) {
           result.usage = normalizeModelUsage(payload.usage);
         }

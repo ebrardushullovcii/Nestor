@@ -216,17 +216,21 @@ blocks below uncommented, put that provider's key in its
 
 What each line means:
 
-| Line                                     | Meaning                                                                                                                             |
-| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `NESTOR_AI_API_KEY`                      | The provider's API key.                                                                                                             |
-| `NESTOR_AI_BASE_URL`                     | The provider's API root. Vision, the assistant and Live Assistant use it too unless their own `_BASE_URL` is set.                   |
-| `NESTOR_AI_MODEL`                        | Model for text, tools, search, fit, screening, apply and resume work.                                                               |
-| `NESTOR_AI_API_MODE`                     | Wire protocol: `chat_completions`, `responses` or `messages` (Anthropic).                                                           |
-| `NESTOR_AI_REASONING_EFFORT`             | Effort for every task without its own `NESTOR_AI_<TASK>_REASONING_EFFORT` (search, page reads, fit, screening, apply, resume work). |
-| `NESTOR_AI_AGENT_REASONING_EFFORT`       | Effort for model requests that name no task.                                                                                        |
-| `NESTOR_AI_AGGRESSIVE_*`                 | The separate aggressive resume-tailoring route (ADR 0019).                                                                          |
-| `NESTOR_AI_VISION_*`                     | Resume and browser vision, and Live Assistant screenshots.                                                                          |
-| `NESTOR_AI_ASSISTANT_MODEL`, `_API_MODE` | The Job Finder assistant sidebar.                                                                                                   |
+| Line                                     | Meaning                                                                                                           |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `NESTOR_AI_API_KEY`                      | The provider's API key.                                                                                           |
+| `NESTOR_AI_BASE_URL`                     | The provider's API root. Vision, the assistant and Live Assistant use it too unless their own `_BASE_URL` is set. |
+| `NESTOR_AI_MODEL`                        | Model for text, tools, search, fit, screening, apply and resume work.                                             |
+| `NESTOR_AI_API_MODE`                     | Wire protocol: `chat_completions`, `responses` or `messages` (Anthropic).                                         |
+| `NESTOR_AI_REASONING_EFFORT`             | Main effort for tasks without a task-specific default or override, including Apply and resume work.               |
+| `NESTOR_AI_AGENT_REASONING_EFFORT`       | Effort for model requests that name no task.                                                                      |
+| `NESTOR_AI_AGGRESSIVE_*`                 | The separate aggressive resume-tailoring route (ADR 0019).                                                        |
+| `NESTOR_AI_VISION_*`                     | Resume and browser vision, and Live Assistant screenshots.                                                        |
+| `NESTOR_AI_ASSISTANT_MODEL`, `_API_MODE` | The Job Finder assistant sidebar.                                                                                 |
+
+Search, page extraction and batch fit scoring default to `low`. Title
+screening defaults to `none`. Set the corresponding task effort shown above
+to override any of these defaults.
 
 Task efforts (`NESTOR_AI_FIT_REASONING_EFFORT` and the others above) and the
 narrow role overrides (`NESTOR_RESUME_VISION_*`, `NESTOR_BROWSER_VISION_*`,

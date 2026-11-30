@@ -12,16 +12,14 @@ const searches = new WeakMap<
 >();
 
 /**
- * The first request gives the provider time to write its prefix. Fit waits
- * for the lead to start returning its answer, or to settle when no answer
- * streams. Other search turns also release on streamed reasoning.
+ * The first request gives the provider time to write its prefix. Release
+ * waiting requests when the provider starts responding or the lead settles.
  */
 export async function withWarmSearchCache(
   client: LLMClient,
   signal: AbortSignal | undefined,
   key: string,
   send: (onStreamEvent?: StreamListener) => ReturnType<Chat>,
-  releaseOnReasoning: boolean,
 ): ReturnType<Chat> {
   if (!signal) return send();
   let runs = searches.get(client);
@@ -51,11 +49,7 @@ export async function withWarmSearchCache(
       return await send();
     }
     return await send((event) => {
-      if (
-        event.type !== "attempt_started" &&
-        event.type !== "provider_wait" &&
-        (releaseOnReasoning || event.type !== "reasoning_delta")
-      )
+      if (event.type !== "attempt_started" && event.type !== "provider_wait")
         release?.();
     });
   } finally {

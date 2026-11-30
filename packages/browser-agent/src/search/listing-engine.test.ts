@@ -1274,6 +1274,7 @@ test("judges merged unscored jobs once, retaining low scores and all three expla
     client: { chatWithTools },
     signal: new AbortController().signal,
     conversationKey: "fit:synthetic",
+    onStreamEvent: vi.fn(),
     assessmentDate: now.slice(0, 10),
   };
   const wave = Promise.all([
@@ -1285,12 +1286,18 @@ test("judges merged unscored jobs once, retaining low scores and all three expla
   ]);
   await vi.waitFor(() => expect(chatWithTools).toHaveBeenCalledTimes(1));
   const onStream = chatWithTools.mock.calls[0]?.[2]?.onStreamEvent;
-  onStream?.({ type: "reasoning_delta", text: "Comparing the listings." });
+  expect(onStream).toBeDefined();
+  onStream?.({ type: "attempt_started", attempt: 1 });
   await Promise.resolve();
   expect(chatWithTools).toHaveBeenCalledTimes(1);
-  onStream?.({ type: "text_delta", text: '{"fits":[' });
+  const reasoning = {
+    type: "reasoning_delta",
+    text: "Comparing the listings.",
+  } as const;
+  onStream?.(reasoning);
   await Promise.resolve();
   expect(chatWithTools).toHaveBeenCalledTimes(2);
+  expect(input.onStreamEvent).toHaveBeenLastCalledWith(reasoning);
   finishLead({ content: JSON.stringify({ fits: [fit] }) });
   expect((await wave).flat().map(({ id }) => id)).toEqual([1, 2]);
   const openings = chatWithTools.mock.calls.map(([messages, , options]) => {

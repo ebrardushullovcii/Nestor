@@ -2,6 +2,7 @@ import {
   getRejectedModelRequest,
   modelConversationKeys,
   type JobFinderAiClient,
+  type ModelStreamEvent,
 } from "@nestor/ai-providers";
 import { createHash } from "node:crypto";
 import { followBoardApplyLinks } from "./follow-apply-links";
@@ -109,6 +110,7 @@ export interface JobSearchEngine {
   fitJobs(input: {
     /** Save complete judgments before another batch or repair can fail. */
     onBatch?: (fits: readonly JobFitUpdate[]) => Promise<void>;
+    onStreamEvent?: (event: ModelStreamEvent) => void;
     onUsage?: (usage: ModelTokenUsage) => void;
     request?: string;
     jobs: readonly JobDetail[];

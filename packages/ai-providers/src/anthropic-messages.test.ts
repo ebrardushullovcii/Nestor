@@ -1541,7 +1541,7 @@ describe("Messages history", () => {
     expect(result.appendOnlyHistory).toBe(true);
   });
 
-  test("other routes keep folding", async () => {
+  test("a Chat Completions reply also keeps its history append-only", async () => {
     const original = globalThis.fetch;
     globalThis.fetch = (() =>
       Promise.resolve(
@@ -1560,6 +1560,6 @@ describe("Messages history", () => {
       model: "deepseek-v4.1-flash",
       apiMode: "chat_completions",
     }).chatWithTools([{ role: "user", content: "go" }], tools);
-    expect(result.appendOnlyHistory).toBeUndefined();
+    expect(result.appendOnlyHistory).toBe(true);
   });
 });

@@ -235,7 +235,7 @@ const claimInput = {
   claims: [{ id: "a", section: "Experience", text: "Built SQL dashboards." }],
 };
 
-test("every task inherits the main effort unless explicitly overridden", async () => {
+test("search and scoring use their own defaults with a high main effort", async () => {
   const requests = captureEfforts();
   const client = createJobFinderAiClientFromEnvironment(
     createEnvironment(ownerEnvironment),
@@ -248,6 +248,7 @@ test("every task inherits the main effort unless explicitly overridden", async (
     );
 
   await turn("search");
+  await turn("listing_screen");
   await turn("apply");
   await turn("claim_check");
   await turn("resume_writer");
@@ -271,9 +272,18 @@ test("every task inherits the main effort unless explicitly overridden", async (
     job: createJobPosting(),
   });
 
-  expect(requests.map((request) => request.effort)).toEqual(
-    Array(9).fill("high"),
-  );
+  expect(requests.map((request) => request.effort)).toEqual([
+    "low", // search
+    "none", // listing screen
+    "high", // apply
+    "high", // claim check
+    "high", // resume writer
+    "high", // untagged turn
+    "low", // page extraction
+    "low", // batch scoring
+    "high", // resume claim check
+    "high", // individual fit assessment
+  ]);
 });
 
 test.each([undefined, "high"])(
@@ -316,13 +326,19 @@ test("every task effort can be overridden by its own variable", async () => {
       NESTOR_AI_SEARCH_REASONING_EFFORT: "medium",
       NESTOR_AI_APPLY_REASONING_EFFORT: "medium",
       NESTOR_AI_PAGE_READ_REASONING_EFFORT: "none",
-      NESTOR_AI_FIT_REASONING_EFFORT: "low",
+      NESTOR_AI_FIT_REASONING_EFFORT: "high",
+      NESTOR_AI_LISTING_SCREEN_REASONING_EFFORT: "low",
       NESTOR_AI_CLAIM_CHECK_REASONING_EFFORT: "high",
       NESTOR_AI_LISTING_READ_REASONING_EFFORT: "medium",
       NESTOR_AI_REASONING_EFFORT: "xhigh",
     }),
   );
-  for (const reasoningTask of ["search", "apply", "resume_writer"] as const) {
+  for (const reasoningTask of [
+    "search",
+    "apply",
+    "resume_writer",
+    "listing_screen",
+  ] as const) {
     await client.chatWithTools!(
       [{ role: "user", content: "Synthetic turn" }],
       [],
@@ -351,8 +367,9 @@ test("every task effort can be overridden by its own variable", async () => {
     "medium",
     "medium",
     "xhigh",
-    "none",
     "low",
+    "none",
+    "high",
     "high",
     "medium",
   ]);
@@ -386,12 +403,12 @@ test("a full listing read nobody waits on runs at the fit-check effort", async (
   await client.assessJobFit({ ...input, background: true });
   await client.assessJobFit(input);
   expect(requests.map((request) => request.effort)).toEqual([
-    "high", // background work follows the same choice
+    "low", // background work uses the batch fit effort
     "high", // the person pressed "Judge fit"
   ]);
 });
 
-test("card and detail extraction preserve the existing page-read effort and its override", async () => {
+test("card and detail extraction use the page-read default and its override", async () => {
   const requests = captureEfforts();
   for (const overrides of [
     {},
@@ -413,8 +430,8 @@ test("card and detail extraction preserve the existing page-read effort and its 
     }
   }
   expect(requests.map((request) => request.effort)).toEqual([
-    "high",
-    "high",
+    "low",
+    "low",
     "medium",
     "medium",
   ]);
