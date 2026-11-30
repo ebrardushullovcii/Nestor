@@ -312,6 +312,8 @@ export interface FoundJob {
   workModes: readonly WorkMode[];
   /** The listing page on the site where it was found. */
   url: string;
+  /** Other listing URLs that resolved to this vacancy (e.g. a card URL that redirected here). */
+  alternateUrls?: readonly string[];
   applyUrl: string | null;
   /** The job site (source) it was found on. */
   sourceId: string;

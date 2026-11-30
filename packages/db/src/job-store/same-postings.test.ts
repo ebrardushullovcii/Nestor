@@ -497,3 +497,165 @@ it("keeps one posting's sightings on a board's country hosts together", () => {
   expect(store.mergeSamePostings().untangled).toEqual([]);
   expect(store.getJob(id)?.sightings).toHaveLength(3);
 });
+
+it("merges a redirected listing URL into the existing saved job and keeps it tied across restarts", () => {
+  const store = open();
+  const oldUrl = "https://board.test/limitless/full-stack-engineer";
+  const newUrl = "https://board.test/jobs?id=72023";
+  const applyUrl = "https://board.test/apply-form?id=72023";
+  const initial = posting({
+    title: "Full-stack Developer / Software Engineer",
+    company: "Limitless Outsourcing",
+    location: "Prishtinë, Kosovë",
+    url: oldUrl,
+    applyUrl,
+    sourceId: "3",
+    sourceLabel: "Board",
+  });
+  const [id] = store.saveFoundJobs({ searchId: "s1", jobs: [initial] }).added;
+  store.setStage([id!], "shortlisted");
+
+  // Later search reads oldUrl which redirects to newUrl.
+  const redirected = posting({
+    ...initial,
+    location: "Prishtinë",
+    url: newUrl,
+    sourceJobId: "72023",
+    listingCardEvidence: {
+      url: oldUrl,
+      sourceId: "3",
+      fingerprint: "fp-redirected",
+    },
+    facts: { fullListingRead: true },
+  });
+  const second = store.saveFoundJobs({ searchId: "s2", jobs: [redirected] });
+  expect(second.added).toEqual([]);
+  expect(second.merged).toEqual([id]);
+  expect(store.stageCounts().shortlisted).toBe(1);
+  expect(store.stageCounts().found).toBe(0);
+  expect(store.findKnownUrls([oldUrl, newUrl])).toEqual([oldUrl, newUrl]);
+  const saved = store.getJob(id!)!;
+  expect(saved.sightings.map((s) => s.url).sort()).toEqual(
+    [newUrl, oldUrl].sort(),
+  );
+
+  // Startup reconciliation must not untangle a proven redirect sighting.
+  expect(store.mergeSamePostings()).toEqual({
+    untangled: [],
+    merged: [],
+    keptApart: [],
+  });
+  expect(store.findKnownUrls([oldUrl, newUrl])).toEqual([oldUrl, newUrl]);
+  expect(store.getJob(id!)?.sightings).toHaveLength(2);
+});
+
+it("reconciles pre-existing redirect duplicates linked by listing_card_evidence without merging distinct roles", () => {
+  const store = open();
+  const oldUrl = "https://board.test/limitless/full-stack-engineer";
+  const newUrl = "https://board.test/jobs?id=72023";
+  const applyUrl = "https://board.test/apply-form?id=72023";
+  const [older] = store.saveFoundJobs({
+    searchId: "s1",
+    jobs: [
+      posting({
+        title: "Full-stack Developer / Software Engineer",
+        company: "Limitless Outsourcing",
+        location: "Prishtinë, Kosovë",
+        url: oldUrl,
+        applyUrl,
+        sourceId: "3",
+        sourceLabel: "Board",
+      }),
+    ],
+  }).added;
+  const [newer] = store.saveFoundJobs({
+    searchId: "s2",
+    jobs: [
+      posting({
+        title: "Full-stack Developer / Software Engineer",
+        company: "Limitless Outsourcing",
+        location: "Prishtinë",
+        url: newUrl,
+        applyUrl,
+        sourceId: "3",
+        sourceLabel: "Board",
+        sourceJobId: "72023",
+      }),
+    ],
+  }).added;
+  expect(older).not.toBe(newer);
+  // Pre-fix bug: listing_card_evidence recorded oldUrl pointing at newer.
+  store
+    .sql(
+      `INSERT INTO listing_card_evidence (url, source_id, job_id, fingerprint, record_fingerprint)
+       VALUES (?, '3', ?, 'card', 'record')`,
+    )
+    .run("board.test/limitless/full-stack-engineer", newer!);
+
+  const report = store.mergeSamePostings();
+  expect(report.untangled).toEqual([]);
+  expect(report.keptApart).toEqual([]);
+  expect(report.merged).toEqual([{ kept: older, merged: newer }]);
+  expect(store.getJob(newer!)).toBeNull();
+  expect(store.findKnownUrls([oldUrl, newUrl])).toEqual([oldUrl, newUrl]);
+  // Running again stays clean and keeps both sightings tied.
+  expect(store.mergeSamePostings()).toEqual({
+    untangled: [],
+    merged: [],
+    keptApart: [],
+  });
+  expect(store.getJob(older!)?.sightings).toHaveLength(2);
+});
+
+it("merges via alternateUrls even without listingCardEvidence and bridges two pre-existing redirect rows", () => {
+  const store = open();
+  const oldUrl = "https://board.test/old-co/platform-engineer";
+  const newUrl = "https://board.test/new-co/platform-engineer";
+  const [first] = store.saveFoundJobs({
+    searchId: "s1",
+    jobs: [
+      posting({
+        title: "Platform Engineer",
+        company: "Old Co GmbH",
+        url: oldUrl,
+        sourceId: "board",
+      }),
+    ],
+  }).added;
+  const [second] = store.saveFoundJobs({
+    searchId: "s2",
+    jobs: [
+      posting({
+        title: "Platform Engineer",
+        company: "New Co GmbH",
+        url: newUrl,
+        sourceId: "board",
+      }),
+    ],
+  }).added;
+  expect(first).not.toBe(second);
+
+  // A subsequent read sees oldUrl redirect to newUrl under the renamed employer.
+  const bridged = store.saveFoundJobs({
+    searchId: "s3",
+    jobs: [
+      posting({
+        title: "Platform Engineer",
+        company: "New Co GmbH",
+        url: newUrl,
+        alternateUrls: [oldUrl],
+        sourceId: "board",
+        facts: { fullListingRead: true },
+      }),
+    ],
+  });
+  expect(bridged.added).toEqual([]);
+  expect(bridged.merged).toEqual([first]);
+  expect(store.getJob(second!)).toBeNull();
+  expect(store.findKnownUrls([oldUrl, newUrl])).toEqual([oldUrl, newUrl]);
+  expect(store.mergeSamePostings()).toEqual({
+    untangled: [],
+    merged: [],
+    keptApart: [],
+  });
+});

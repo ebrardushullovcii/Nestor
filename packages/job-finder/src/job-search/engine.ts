@@ -657,9 +657,32 @@ export function createListingSearchEngine(deps: {
           const indexUrl = discovery.agentMetadata?.listingIndexUrl;
           if (indexUrl)
             (own.indexes ??= []).push({ requestedUrl: card.url, indexUrl });
-          for (const job of indexUrl ? [] : discovery.jobs)
+          const discoveredJobs = indexUrl ? [] : discovery.jobs;
+          const requestedJob =
+            discoveredJobs.find(
+              (job) => job.requestedListingMatch?.same === true,
+            ) ??
+            discoveredJobs.find(
+              (job) =>
+                job.canonicalUrl === card.url &&
+                job.requestedListingMatch?.same !== false,
+            ) ??
+            (() => {
+              const enriched = discoveredJobs.filter(
+                (job) =>
+                  job.listingDetailFetch?.outcome === "enriched" &&
+                  job.requestedListingMatch?.same !== false,
+              );
+              return enriched.length === 1 ? enriched[0] : undefined;
+            })() ??
+            (discoveredJobs.length === 1 &&
+            discoveredJobs[0]?.requestedListingMatch?.same !== false
+              ? discoveredJobs[0]
+              : undefined);
+          for (const job of discoveredJobs) {
+            const isRequested = job === requestedJob;
             own.jobs.push({
-              ...(card.evidenceFingerprint
+              ...(isRequested && card.evidenceFingerprint
                 ? {
                     listingCardEvidence: {
                       url: card.url,
@@ -667,6 +690,9 @@ export function createListingSearchEngine(deps: {
                       fingerprint: card.evidenceFingerprint,
                     },
                   }
+                : {}),
+              ...(isRequested && job.canonicalUrl !== card.url
+                ? { alternateUrls: [card.url] }
                 : {}),
               title: job.title,
               company: job.company,
@@ -697,12 +723,24 @@ export function createListingSearchEngine(deps: {
                 ? { hiddenReason: `Closed: ${job.searchRejection.reason}` }
                 : {}),
             });
+          }
+          const requestedListingRead =
+            !indexUrl &&
+            discovery.jobs.some(
+              (job) =>
+                job.listingDetailFetch?.outcome === "enriched" &&
+                job.requestedListingMatch?.same !== false,
+            );
           const needsYou = [
             "auth_required",
             "site_protection",
             "manual_step_required",
           ].includes(discovery.agentMetadata?.accessBlockerReason ?? "");
-          if (!indexUrl && (!discovery.jobs.length || needsYou))
+          if (
+            !indexUrl &&
+            !requestedListingRead &&
+            (!discovery.jobs.length || needsYou)
+          )
             own.failures.push({
               url: card.url,
               reason:

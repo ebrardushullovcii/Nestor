@@ -2707,3 +2707,71 @@ test("a card judged related before a restart is read again without another scree
   expect(published).toEqual(["Data Analyst"]);
   expect(again.seen).toEqual([]);
 });
+
+test("an HTTP listing read carries the requested and redirected listing URLs as alternateUrls without polluting closed redirects", async () => {
+  const oldUrl = "https://board.example/acme/full-stack-engineer";
+  const newUrl = "https://board.example/jobs?id=72023";
+  const closedOld = "https://board.example/acme/closed-role";
+  const closedLanding = "https://board.example/jobs";
+  const client = metadataClient();
+  client.chatWithTools.mockResolvedValueOnce({
+    content: JSON.stringify({
+      jobs: [
+        {
+          id: 0,
+          title: "Full-stack Engineer",
+          company: "Acme",
+          location: "Remote",
+          workModes: ["remote"],
+          sourceJobId: "72023",
+          employmentType: null,
+          seniority: null,
+          salaryText: null,
+          canonicalUrl: newUrl,
+          applyUrl: "https://board.example/apply-form?id=72023",
+          fullListingRead: true,
+        },
+        {
+          id: 1,
+          title: "Closed Role",
+          company: "Acme",
+          location: "Remote",
+          workModes: ["remote"],
+          sourceJobId: null,
+          employmentType: null,
+          seniority: null,
+          salaryText: null,
+          canonicalUrl: closedOld,
+          applyUrl: null,
+          closed: true,
+          fullListingRead: false,
+        },
+      ],
+    }),
+  });
+  const result = await readListings({
+    cards: [
+      { ...card("Full-stack Engineer"), url: oldUrl },
+      { ...card("Closed Role"), url: closedOld },
+    ],
+    client,
+    readPage: (url) =>
+      Promise.resolve({
+        finalUrl: url === oldUrl ? newUrl : closedLanding,
+        html:
+          url === oldUrl
+            ? "<main><h1>Full-stack Engineer</h1><p>Full vacancy description.</p></main>"
+            : "<main><h1>Open jobs</h1><p>This role is no longer open.</p></main>",
+      }),
+  });
+  expect(result.failures).toEqual([]);
+  expect(result.jobs[0]).toMatchObject({
+    url: newUrl,
+    alternateUrls: [oldUrl],
+  });
+  expect(result.jobs[1]).toMatchObject({
+    url: closedOld,
+    hiddenReason: "Closed: this vacancy is no longer accepting applications.",
+  });
+  expect(result.jobs[1]?.alternateUrls).toBeUndefined();
+});

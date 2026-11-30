@@ -121,14 +121,21 @@ export function createSearchPipeline(input: {
       const details = new Map<string, boolean>();
       for (const job of result.jobs) {
         jobs.set(job.sourceId, (jobs.get(job.sourceId) ?? 0) + 1);
-        const key = `${job.sourceId}\n${job.listingCardEvidence?.url ?? job.url}`;
-        if (job.facts?.fullListingRead === true) details.set(key, true);
-        else if (
-          job.facts?.fullListingRead === false &&
-          !job.hiddenReason?.startsWith("Closed:") &&
-          !details.has(key)
-        )
-          details.set(key, false);
+        const urls = new Set([
+          job.url,
+          ...(job.listingCardEvidence ? [job.listingCardEvidence.url] : []),
+          ...(job.alternateUrls ?? []),
+        ]);
+        for (const url of urls) {
+          const key = `${job.sourceId}\n${url}`;
+          if (job.facts?.fullListingRead === true) details.set(key, true);
+          else if (
+            job.facts?.fullListingRead === false &&
+            !job.hiddenReason?.startsWith("Closed:") &&
+            !details.has(key)
+          )
+            details.set(key, false);
+        }
       }
       const quality = (card: ListingCard) =>
         details.get(`${card.sourceId}\n${card.url}`);
@@ -142,7 +149,9 @@ export function createSearchPipeline(input: {
           input.searchId,
           cards
             .filter(
-              (card) => !failures.has(card.url) && quality(card) !== false,
+              (card) =>
+                quality(card) === true ||
+                (!failures.has(card.url) && quality(card) !== false),
             )
             .map((card) => ({
               card,
@@ -164,7 +173,9 @@ export function createSearchPipeline(input: {
           if (full === false)
             source.row.partialReads = (source.row.partialReads ?? 0) + 1;
           if (closed.has(card.url)) source.removed++;
-          const failure = failures.get(card.url);
+          // A listing already read in full succeeded; do not double-count it
+          // as a failed read or flip its source to needs_you.
+          const failure = full === true ? undefined : failures.get(card.url);
           if (failure) {
             source.row.failedReads++;
             // A listing's failure says nothing about the rest of its source.

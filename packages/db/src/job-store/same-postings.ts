@@ -103,6 +103,52 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
   const addKey = sql(
     "INSERT OR IGNORE INTO job_keys (key, job_id) VALUES (?, ?)",
   );
+  const exists = sql("SELECT stage, hide_owner FROM jobs WHERE id = ?");
+  let references: ReturnType<typeof jobReferences> | null = null;
+  const apart = new Set<string>();
+  // Pre-existing redirect duplicates: a listing card read whose source URL
+  // matched an earlier job's key but was saved as a separate job under its
+  // redirected canonical URL.
+  const redirectLinks = sql(
+    `SELECT DISTINCT k.job_id AS first_id, e.job_id AS second_id, e.url AS card_url
+     FROM listing_card_evidence e
+     JOIN job_keys k ON k.key = 'url:' || e.url
+     WHERE e.job_id <> k.job_id
+     ORDER BY min(k.job_id, e.job_id), max(k.job_id, e.job_id)`,
+  ).all() as { first_id: number; second_id: number; card_url: string }[];
+  const mergedInto = new Map<number, number>();
+  const resolve = (id: number): number => {
+    let current = id;
+    while (mergedInto.has(current)) current = mergedInto.get(current)!;
+    return current;
+  };
+  for (const link of redirectLinks) {
+    const left = resolve(link.first_id);
+    const right = resolve(link.second_id);
+    if (left === right || !exists.get(left) || !exists.get(right)) continue;
+    const [first, second] = left < right ? [left, right] : [right, left];
+    const pair = `${first}:${second}`;
+    if (apart.has(pair)) continue;
+    const urls = (
+      sql(
+        `SELECT url FROM jobs WHERE id IN (?, ?)
+         UNION
+         SELECT url FROM job_sightings WHERE job_id IN (?, ?)`,
+      ).all(first, second, first, second) as { url: string }[]
+    ).map((row) => row.url);
+    references ??= jobReferences(sql);
+    const result = mergePair(sql, references, first, second);
+    if ("tables" in result) {
+      apart.add(pair);
+      report.keptApart.push({ ids: [first, second], tables: result.tables });
+    } else {
+      mergedInto.set(result.merged, result.kept);
+      addKey.run(`alias:${link.card_url}`, result.kept);
+      for (const url of urls)
+        addKey.run(`alias:${normalizeUrl(url)}`, result.kept);
+      report.merged.push(result);
+    }
+  }
   for (const job of sql(
     `SELECT id, company, title FROM jobs j WHERE NOT EXISTS (
        SELECT 1 FROM job_keys k WHERE k.job_id = j.id AND k.key >= 'role:' AND k.key < 'role;')`,
@@ -119,9 +165,6 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
     if (!ids.includes(row.job_id)) ids.push(row.job_id);
     groups.set(prefix, ids);
   }
-  const exists = sql("SELECT stage, hide_owner FROM jobs WHERE id = ?");
-  let references: ReturnType<typeof jobReferences> | null = null;
-  const apart = new Set<string>();
   for (const [prefix, ids] of groups) {
     if (ids.length < 2) continue;
     for (const id of [...ids].sort((a, b) => a - b)) {
@@ -271,8 +314,17 @@ function untangleJobs(sql: Statements): { id: number; released: number }[] {
     // The posting its application was sent through ties a listing too, when
     // the listing that was applied to stored no link to it.
     const sent = sentPages(sql, job.id);
+    // Proven redirect/card URL aliases of this job stay tied across restarts.
+    const aliases = new Set(
+      (
+        sql(
+          "SELECT key FROM job_keys WHERE job_id = ? AND key >= 'alias:' AND key < 'alias;'",
+        ).all(job.id) as { key: string }[]
+      ).map((row) => row.key.slice("alias:".length)),
+    );
     const tied = (row: { url: string; apply_url: string | null }) => {
       if (listingOf(row.url) === own) return true;
+      if (aliases.has(normalizeUrl(row.url))) return true;
       const target = employerApplyTarget(row.url, row.apply_url);
       return (
         target !== null && (targets.has(target) || sentThrough(sent, target))

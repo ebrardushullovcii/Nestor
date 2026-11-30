@@ -3090,6 +3090,8 @@ test("a listing read receives its exact identity without the general source-sear
   expect(prompt.user).toContain(JSON.stringify(requestedListing));
   expect(prompt.system).toContain("listingIndexUrl");
   expect(prompt.system).not.toContain("find a broad pool");
+  expect(prompt.system).toMatch(/needsPerson:\s*false/u);
+  expect(prompt.system).toMatch(/apply button|sign-in|profile/iu);
   expect(
     (
       JSON.parse(buildExtractionSelectionContext(run, [])) as {
@@ -3421,12 +3423,18 @@ test("browser collection is told where the person lives, may work and would move
     );
     expect(facts).toContain('"remoteEligible":true');
     const marker = "\nThis site: ";
-    const firstPrefix = inventoryOnly ? first.system : first.system.split(marker)[0];
-    const secondPrefix = inventoryOnly ? second.system : second.system.split(marker)[0];
+    const firstPrefix = inventoryOnly
+      ? first.system
+      : first.system.split(marker)[0];
+    const secondPrefix = inventoryOnly
+      ? second.system
+      : second.system.split(marker)[0];
     expect(firstPrefix).toBe(secondPrefix);
     expect(firstPrefix).toContain(facts);
     expect(firstPrefix).not.toContain("Built In");
-    const siteContext = inventoryOnly ? first.user : first.system.split(marker)[1];
+    const siteContext = inventoryOnly
+      ? first.user
+      : first.system.split(marker)[1];
     expect(siteContext).toContain("Built In.");
     expect(siteContext).toContain("On Built In, use the location box.");
   }
@@ -3437,7 +3445,10 @@ test("browser collection is told where the person lives, may work and would move
 
 test("browser listing reads share their system prompt across postings and sites", () => {
   const first = config({
-    promptContext: { siteLabel: "One", siteInstructions: ["Use the One portal."] },
+    promptContext: {
+      siteLabel: "One",
+      siteInstructions: ["Use the One portal."],
+    },
     requestedListing: {
       url: "https://one.example/posting",
       title: "Developer",
