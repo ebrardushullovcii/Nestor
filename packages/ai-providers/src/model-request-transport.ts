@@ -37,6 +37,7 @@ import {
 } from "./openai-compatible-transport";
 import type { ModelRequestUsage } from "@nestor/contracts";
 import { createModelRequestUsage } from "./model-request-usage";
+import { isOpenCodeBaseUrl } from "./model-request-identity";
 import {
   describeMessagesError,
   streamMessagesAttempt,
@@ -389,6 +390,7 @@ function advisedDelayMs(message: string): number | null {
 async function sleepWithAbort(
   delayMs: number,
   signal: AbortSignal | undefined,
+  slotWaiters?: Set<() => void>,
 ): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     if (signal?.aborted) {
@@ -397,12 +399,17 @@ async function sleepWithAbort(
     }
     const onAbort = () => {
       clearTimeout(timer);
+      slotWaiters?.delete(wake);
       reject(createAbortError());
     };
-    const timer = setTimeout(() => {
+    const wake = () => {
+      clearTimeout(timer);
+      slotWaiters?.delete(wake);
       signal?.removeEventListener("abort", onAbort);
       resolve();
-    }, delayMs);
+    };
+    const timer = setTimeout(wake, delayMs);
+    slotWaiters?.add(wake);
     signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
@@ -946,16 +953,93 @@ type CredentialRejections = Map<
 // Per fetch implementation: the app has one; a test's own fetch mock starts
 // with nothing remembered.
 let rejectedCredentials = new WeakMap<typeof fetch, CredentialRejections>();
-// One provider route's cooldown is shared by apply, search, fit and documents.
-// In-flight calls finish; new attempts observe the latest provider wait moment.
-const routeCooldowns = new WeakMap<typeof fetch, Map<string, number>>();
-function cooldownsFor(fetchImpl: typeof fetch): Map<string, number> {
-  let cooldowns = routeCooldowns.get(fetchImpl);
-  if (!cooldowns) {
-    cooldowns = new Map();
-    routeCooldowns.set(fetchImpl, cooldowns);
+interface ProviderRoute {
+  retryAt: number;
+  active: number;
+  capacity: number;
+  reportedLimit: number;
+  generation: number;
+  successes: number;
+  slotWaiters: Set<() => void>;
+}
+
+// One provider route's cooldown and working capacity are shared by apply,
+// search, fit and documents, including OpenCode's alternate API paths.
+const providerRoutes = new WeakMap<typeof fetch, Map<string, ProviderRoute>>();
+function providerRoute(
+  fetchImpl: typeof fetch,
+  input: PerformModelRequestInput,
+): ProviderRoute {
+  let routes = providerRoutes.get(fetchImpl);
+  if (!routes) {
+    routes = new Map();
+    providerRoutes.set(fetchImpl, routes);
   }
-  return cooldowns;
+  const key = JSON.stringify([
+    isOpenCodeBaseUrl(input.url) ? originOf(input.url) : input.url,
+    credentialKey(input.url, input.headers),
+    input.body.model,
+  ]);
+  let route = routes.get(key);
+  if (!route) {
+    route = {
+      retryAt: 0,
+      active: 0,
+      capacity: Infinity,
+      reportedLimit: Infinity,
+      generation: 0,
+      successes: 0,
+      slotWaiters: new Set(),
+    };
+    routes.set(key, route);
+  }
+  return route;
+}
+
+function noteRateLimit(
+  route: ProviderRoute,
+  error: ModelRequestHttpError,
+  generation: number,
+): void {
+  const advertised = Number(
+    /concurrency limit for this model \(current limit:\s*(\d+)\)/iu.exec(
+      error.message,
+    )?.[1],
+  );
+  if (Number.isSafeInteger(advertised) && advertised > 0) {
+    route.reportedLimit = advertised;
+    route.capacity = Math.min(route.capacity, advertised);
+  }
+  // Several in-flight requests can report the same saturation. Back off
+  // once for that group, leaving work queued for the next available slot.
+  if (generation !== route.generation) return;
+  route.capacity = Math.max(
+    1,
+    Math.floor(Math.min(route.capacity, route.active) / 2),
+  );
+  route.generation++;
+  route.successes = 0;
+}
+
+function releaseProviderSlot(
+  route: ProviderRoute,
+  generation: number,
+  succeeded: boolean,
+): void {
+  route.active--;
+  if (
+    succeeded &&
+    generation === route.generation &&
+    route.capacity < route.reportedLimit
+  ) {
+    route.successes++;
+    if (route.successes >= route.capacity) {
+      route.capacity++;
+      route.successes = 0;
+    }
+  }
+  if (route.active < route.capacity)
+    for (const wake of route.slotWaiters) wake();
 }
 function rejectionsFor(fetchImpl: typeof fetch): CredentialRejections {
   let rejections = rejectedCredentials.get(fetchImpl);
@@ -1075,12 +1159,7 @@ async function performModelRequestAttempts(
     ...input.headers,
     ...(streaming ? { Accept: "text/event-stream, application/json" } : {}),
   };
-  const cooldowns = cooldownsFor(fetchImpl);
-  const route = JSON.stringify([
-    input.url,
-    credentialKey(input.url, input.headers),
-    input.body.model,
-  ]);
+  const route = providerRoute(fetchImpl, input);
   const emit = (event: ModelRequestEvent) => {
     input.onEvent?.(event);
     recordModelRequestEvent(event, input);
@@ -1089,27 +1168,27 @@ async function performModelRequestAttempts(
   let retryAt = 0;
 
   for (let attempt = 0; ; attempt += 1) {
+    // A Retry-After deadline is a shared earliest start, not a release of
+    // every caller. Slots stay occupied until their response has been read.
+    for (;;) {
+      const delay = Math.max(retryAt, route.retryAt) - Date.now();
+      const waitForSlot = delay <= 0 && route.active >= route.capacity;
+      if (delay <= 0 && !waitForSlot) break;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0)
+        throw new ModelRequestTimeoutError("total", input.totalTimeoutMs!);
+      const delayMs = waitForSlot ? 1_000 : delay;
+      emit({ type: "waiting", delayMs });
+      input.onStreamEvent?.({ type: "provider_wait", delayMs });
+      await sleepWithAbort(
+        Math.min(delayMs, 1_000, remaining),
+        input.signal,
+        waitForSlot ? route.slotWaiters : undefined,
+      );
+    }
     if (input.signal?.aborted) {
       throw createAbortError();
     }
-    // Recheck after each wait: another in-flight response can extend the pause.
-    let waitMs: number;
-    while (
-      (waitMs = Math.max(retryAt, cooldowns.get(route) ?? 0) - Date.now()) > 0
-    ) {
-      if (Date.now() >= deadline)
-        throw new ModelRequestTimeoutError("total", input.totalTimeoutMs!);
-      emit({ type: "waiting", delayMs: waitMs });
-      // Waiting is an intentional lack of network activity, not a silent stream.
-      // Keep enclosing tool waits alive too, including nested question checks.
-      input.onStreamEvent?.({ type: "provider_wait", delayMs: waitMs });
-      await sleepWithAbort(
-        Math.min(waitMs, 1_000, deadline - Date.now()),
-        input.signal,
-      );
-    }
-    if ((cooldowns.get(route) ?? Infinity) <= Date.now())
-      cooldowns.delete(route);
     const remainingMs = deadline - Date.now();
     if (remainingMs <= 0) {
       throw new ModelRequestTimeoutError("total", input.totalTimeoutMs!);
@@ -1198,6 +1277,8 @@ async function performModelRequestAttempts(
     };
     input.signal?.addEventListener("abort", onCallerAbort, { once: true });
 
+    const generation = route.generation;
+    route.active++;
     try {
       armIdle();
       if (input.apiMode === "messages") {
@@ -1400,7 +1481,12 @@ async function performModelRequestAttempts(
         retry.reason === "http_status" ||
         retry.reason === "transient_message"
       ) {
-        cooldowns.set(route, Math.max(cooldowns.get(route) ?? 0, retryAt));
+        route.retryAt = Math.max(route.retryAt, retryAt);
+        if (
+          normalized instanceof ModelRequestHttpError &&
+          normalized.status === 429
+        )
+          noteRateLimit(route, normalized, generation);
       }
       emit({
         type: "retry_scheduled",
@@ -1410,6 +1496,7 @@ async function performModelRequestAttempts(
         detail: describeError(normalized),
       });
     } finally {
+      releaseProviderSlot(route, generation, outcome === "completed");
       clearTimeout(totalTimer);
       if (idleTimer) {
         clearTimeout(idleTimer);

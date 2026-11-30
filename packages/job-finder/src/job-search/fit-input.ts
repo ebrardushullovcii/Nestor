@@ -4,7 +4,7 @@ import { toJobSearchGoals, type JobDetail } from "@nestor/contracts";
 import type { JobSearchContext } from "./types";
 
 // Retires previous judgments when the listing-fit instructions change.
-export const LISTING_FIT_SCORER_VERSION = 14;
+export const LISTING_FIT_SCORER_VERSION = 15;
 const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -33,9 +33,15 @@ export function fitContextFingerprints(context: JobSearchContext) {
   // Country-list fallbacks also come from the saved answer bank.
   const { scorerVersion, person, goals } = input;
   return {
-    // Keep the combined hash byte-for-byte compatible with existing stores.
+    // Keep the combined hash layout stable for stored fits.
     fingerprint: hash(input),
-    scoringFingerprint: hash({ scorerVersion, person, goals }),
+    scoringFingerprint: `${hash({ person, goals })}:${scorerVersion}`,
+    // Version 14 included the scorer version inside both hashes. Recognize
+    // that stored context when the person's scoring inputs still match.
+    legacyContext: {
+      fingerprint: hash({ ...input, scorerVersion: 14 }),
+      scoringFingerprint: hash({ scorerVersion: 14, person, goals }),
+    },
   };
 }
 

@@ -84,8 +84,13 @@ export function createJobSearchRunner(
   const providerWaits = new Set<object>();
   let visibleIds: readonly number[] = [];
   const syncFitContextForView = (context: JobSearchContext) => {
-    const { fingerprint, scoringFingerprint } = fitContextFingerprints(context);
-    const changed = deps.store.syncFitContext(fingerprint, scoringFingerprint);
+    const { fingerprint, scoringFingerprint, legacyContext } =
+      fitContextFingerprints(context);
+    const changed = deps.store.syncFitContext(
+      fingerprint,
+      scoringFingerprint,
+      legacyContext,
+    );
     deps.store.requestDeferredFits(visibleIds);
     return changed;
   };

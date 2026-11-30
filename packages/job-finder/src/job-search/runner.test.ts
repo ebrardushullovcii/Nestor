@@ -2179,8 +2179,12 @@ test.each(["matching", "mismatched"] as const)(
     } else {
       expect(engine.fitJobs).toHaveBeenCalledOnce();
       expect(asked[0]).toBe(visible);
-      expect(asked.toSorted((a, b) => a - b)).toEqual(ids);
-      expect(store.getJob(low!)?.fitStale).toBe(false);
+      expect(asked.toSorted((a, b) => a - b)).toEqual([
+        visible,
+        shortlisted,
+        ready,
+      ]);
+      expect(store.getJob(low!)?.fitStale).toBe(true);
     }
     expect(store.sql("SELECT * FROM fit_context WHERE id=1").get()).toEqual({
       id: 1,
@@ -2191,68 +2195,85 @@ test.each(["matching", "mismatched"] as const)(
   },
 );
 
-test("a scorer bump refreshes the full backlog and keeps the historical applied score", async () => {
-  const { runner, context, engine, store } = setup();
-  const previousInput = {
-    ...fitContextInput(context),
-    scorerVersion: LISTING_FIT_SCORER_VERSION - 1,
-  };
-  const previousContext = createHash("sha256")
-    .update(JSON.stringify(previousInput))
-    .digest("hex");
-  const { scorerVersion, person, goals } = previousInput;
-  const previousScoring = createHash("sha256")
-    .update(JSON.stringify({ scorerVersion, person, goals }))
-    .digest("hex");
-  store.syncFitContext(previousContext, previousScoring);
-  const ids = seedBacklog(store, 3400, "Complete listing: requires SQL.");
-  const visible = ids[600]!;
-  const shortlisted = ids[603]!;
-  const ready = ids[604]!;
-  const applied = ids[605]!;
-  const hidden = ids[606]!;
-  const closed = ids[607]!;
-  store.setFit(
-    ids.slice(0, -1).map((id, index) => ({
-      id,
-      score: index < 600 ? 40 : 39,
-      summary: "Earlier model verdict",
-      reasons: [],
-      gaps: [],
-    })),
-  );
-  store.setStage([shortlisted], "shortlisted");
-  store.setStage([ready], "resume");
-  store.setStage([applied], "applied");
-  store.moveJobs({ selection: { ids: [hidden] }, to: "hidden" });
-  store.closeFoundUrls([store.getJob(closed)!.url]);
-  runner.prioritizeFit([visible]);
-  const asked = () =>
-    engine.fitJobs.mock.calls.flatMap(([input]) =>
-      input.jobs.map((job) => job.id),
+test.each(["legacy", "versioned"] as const)(
+  "a scorer bump defers the unopened backlog and keeps the historical applied score (%s context)",
+  async (keyFormat) => {
+    const { runner, context, engine, store } = setup();
+    const previousInput = {
+      ...fitContextInput(context),
+      scorerVersion: LISTING_FIT_SCORER_VERSION - 1,
+    };
+    const previousContext = createHash("sha256")
+      .update(JSON.stringify(previousInput))
+      .digest("hex");
+    const { scorerVersion, person, goals } = previousInput;
+    const previousScoring =
+      keyFormat === "legacy"
+        ? createHash("sha256")
+            .update(JSON.stringify({ scorerVersion, person, goals }))
+            .digest("hex")
+        : `${createHash("sha256").update(JSON.stringify({ person, goals })).digest("hex")}:${scorerVersion}`;
+    store.syncFitContext(previousContext, previousScoring);
+    const ids = seedBacklog(store, 3400, "Complete listing: requires SQL.");
+    const visible = ids[600]!;
+    const shortlisted = ids[603]!;
+    const ready = ids[604]!;
+    const applied = ids[605]!;
+    const hidden = ids[606]!;
+    const closed = ids[607]!;
+    store.setFit(
+      ids.slice(0, -1).map((id, index) => ({
+        id,
+        score: index < 600 ? 40 : 39,
+        summary: "Earlier model verdict",
+        reasons: [],
+        gaps: [],
+      })),
     );
-  const sorted = (values: number[]) => values.toSorted((a, b) => a - b);
-  await runner.scoreUnscored();
-  expect(asked()[0]).toBe(visible);
-  expect(sorted(asked().slice(1, 3))).toEqual(sorted([shortlisted, ready]));
-  expect(sorted(asked())).toEqual(
-    sorted(ids.filter((id) => id !== applied && id !== closed)),
-  );
-  expect(runner.status()).toMatchObject({ fitChecking: 0, fitRechecking: 0 });
-  expect(store.getJob(applied)).toMatchObject({
-    fitScore: 39,
-    fitStale: false,
-  });
-  expect(store.getJob(hidden)).toMatchObject({
-    stage: "hidden",
-    fitScore: 82,
-    fitStale: false,
-  });
+    store.setStage([shortlisted], "shortlisted");
+    store.setStage([ready], "resume");
+    store.setStage([applied], "applied");
+    store.moveJobs({ selection: { ids: [hidden] }, to: "hidden" });
+    store.closeFoundUrls([store.getJob(closed)!.url]);
+    // A previous scorer upgrade already put this work in the bulk queue.
+    store
+      .sql("UPDATE jobs SET fit_stale=1 WHERE fit_score>=0 AND stage='found'")
+      .run();
+    runner.prioritizeFit([visible]);
+    const asked = () =>
+      engine.fitJobs.mock.calls.flatMap(([input]) =>
+        input.jobs.map((job) => job.id),
+      );
+    const sorted = (values: number[]) => values.toSorted((a, b) => a - b);
+    await runner.scoreUnscored();
+    expect(asked()[0]).toBe(visible);
+    expect(sorted(asked().slice(1, 3))).toEqual(sorted([shortlisted, ready]));
+    expect(sorted(asked())).toEqual(
+      sorted([visible, shortlisted, ready, ids.at(-1)!]),
+    );
+    expect(runner.status()).toMatchObject({ fitChecking: 0, fitRechecking: 0 });
+    expect(store.getJob(applied)).toMatchObject({
+      fitScore: 39,
+      fitStale: false,
+    });
+    expect(store.getJob(hidden)).toMatchObject({
+      stage: "hidden",
+      fitScore: 39,
+      fitStale: true,
+    });
 
-  engine.fitJobs.mockClear();
-  await runner.scoreUnscored();
-  expect(engine.fitJobs).not.toHaveBeenCalled();
-});
+    engine.fitJobs.mockClear();
+    await runner.scoreUnscored();
+    expect(engine.fitJobs).not.toHaveBeenCalled();
+    runner.prioritizeFit([hidden]);
+    await runner.scoreUnscored();
+    expect(asked()).toEqual([hidden]);
+    expect(store.getJob(hidden)).toMatchObject({
+      fitScore: 82,
+      fitStale: false,
+    });
+  },
+);
 
 test("a legacy low score waiting for a view is still recovered from disk", async () => {
   const { runner, context, engine, store } = setup();

@@ -356,6 +356,9 @@ test("fit gets saved eligibility facts and is told to weigh location evidence by
   );
   expect(messages[0].content).toContain("Treat unverified scope as review");
   expect(messages[0].content).toContain(
+    "A job board's location label alone cannot confirm or exclude a hiring country",
+  );
+  expect(messages[0].content).toContain(
     "The employer's list of this role's hiring locations is an offered_list",
   );
   expect(messages[0].content).toContain(

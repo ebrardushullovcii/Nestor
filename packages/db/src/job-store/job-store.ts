@@ -54,6 +54,7 @@ import {
   migrateHideOwners,
   requestDeferredFits,
   unscoredJobIds,
+  type LegacyFitContext,
 } from "./fit";
 import { importLegacyWorkspace } from "./legacy-workspace";
 import {
@@ -103,7 +104,11 @@ export interface JobStore {
    */
   mergeSamePostings(): SamePostingMergeReport;
   setFit(updates: readonly JobFitUpdate[]): void;
-  syncFitContext(fingerprint: string, scoringFingerprint?: string): boolean;
+  syncFitContext(
+    fingerprint: string,
+    scoringFingerprint?: string,
+    legacyContext?: LegacyFitContext,
+  ): boolean;
   requestDeferredFits(ids: readonly number[]): number[];
   fitCounts(): { checking: number; rechecking: number };
   fitRevision(): string;
@@ -480,9 +485,14 @@ export function openJobStore(
       });
     },
 
-    syncFitContext(fingerprint, scoringFingerprint) {
+    syncFitContext(fingerprint, scoringFingerprint, legacyContext) {
       return transaction(() => {
-        const changed = syncFitContext(sql, fingerprint, scoringFingerprint);
+        const changed = syncFitContext(
+          sql,
+          fingerprint,
+          scoringFingerprint,
+          legacyContext,
+        );
         if (changed)
           notify({
             cause: "fit",

@@ -326,6 +326,83 @@ test("concurrent and newly arriving calls share an extended route cooldown; othe
   expect(vi.getTimerCount()).toBe(0);
 });
 
+test("an OpenCode concurrency refusal paces later attempts across gateway paths", async () => {
+  let inFlight = 0;
+  let refused = 0;
+  let peakAfterCooldown = 0;
+  const opening = Date.now();
+  const fetchImpl = vi.fn(async () => {
+    if (inFlight === 3) {
+      refused++;
+      return json(
+        {
+          error: {
+            message:
+              "Your workspace has reached the concurrency limit for this model (current limit: 3). Please send fewer requests in parallel and retry when a slot is available.",
+          },
+        },
+        429,
+        { "Retry-After": "0.02" },
+      );
+    }
+    inFlight++;
+    if (Date.now() > opening)
+      peakAfterCooldown = Math.max(peakAfterCooldown, inFlight);
+    await new Promise((resolve) => setTimeout(resolve, 8));
+    inFlight--;
+    return complete();
+  });
+  const requests = Array.from({ length: 12 }, (_, index) =>
+    performModelRequest({
+      ...input,
+      url:
+        index % 2
+          ? "https://opencode.ai/zen/go/v1/chat/completions"
+          : "https://opencode.ai/inference/go/openai/v1/chat/completions",
+      fetchImpl,
+    }),
+  );
+  await vi.advanceTimersByTimeAsync(10_000);
+  await Promise.all(requests);
+  expect(refused).toBe(9);
+  expect(fetchImpl).toHaveBeenCalledTimes(21);
+  expect(peakAfterCooldown).toBe(3);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("Stop cancels a call waiting for a provider slot before it is sent", async () => {
+  let finish!: (response: Response) => void;
+  const fetchImpl = vi
+    .fn()
+    .mockResolvedValueOnce(
+      json({ error: "slow down" }, 429, { "Retry-After": "0" }),
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          finish = resolve;
+        }),
+    )
+    .mockImplementation(complete);
+  const active = performModelRequest({ ...input, fetchImpl });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
+
+  const controller = new AbortController();
+  const waiting = performModelRequest({
+    ...input,
+    fetchImpl,
+    signal: controller.signal,
+  });
+  const stopped = expect(waiting).rejects.toMatchObject({ name: "AbortError" });
+  controller.abort();
+  await stopped;
+  finish(complete());
+  await active;
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 test("an apply model turn stays running through ten 429s and finishes once, without replaying a tool", async () => {
   let calls = 0;
   vi.stubGlobal(
