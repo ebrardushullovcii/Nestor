@@ -498,13 +498,6 @@ export function createJobSearchRunner(
       )
         source.completeAccess?.();
       source.row.phase = null;
-      if (source.row.state === "partial" || source.row.state === "needs_you")
-        source.failure ??=
-          source.readFailures[0] ||
-          (source.row.partialReads
-            ? "Some saved postings still need their full descriptions."
-            : source.notes.join(" ")) ||
-          "Some of this site's work remains.";
       source.row.message =
         `${source.row.cards} listings; ${source.row.related} related; ${source.row.unrelated} unrelated; ${source.row.seen} already seen.` +
         (source.removed
@@ -527,7 +520,14 @@ export function createJobSearchRunner(
       // A crash cannot acknowledge work whose result was not saved.
       deps.store.transaction(() => {
         resultRows.put(run.record!.id, source.row);
-        if (resultRows.settle(run.record!.id, source.target.id, source.failure))
+        if (
+          resultRows.settle(
+            run.record!.id,
+            source.target.id,
+            source.failure,
+            source.row.state !== "done",
+          )
+        )
           update(run, { sourcesDone: 1 });
       });
       dirty.delete(source);
@@ -1037,7 +1037,12 @@ export function createJobSearchRunner(
                 row.state !== "waiting" &&
                 row.state !== "searching"
               ) {
-                resultRows.settle(resume.id, target.id);
+                resultRows.settle(
+                  resume.id,
+                  target.id,
+                  null,
+                  row.state !== "done",
+                );
                 done++;
               }
             }

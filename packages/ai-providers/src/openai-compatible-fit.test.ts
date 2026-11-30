@@ -129,6 +129,15 @@ test.each([
           "say that the hiring scope is unverified and weigh that uncertainty in the score",
         );
         expect(messages[0]!.content).toContain(
+          "a founder- or direct-employer posting platform, or state an explicit employer hiring-scope header",
+        );
+        expect(messages[0]!.content).toContain(
+          "that country mismatch is a material eligibility tradeoff (apply step 5, never apply_with_original or strong_fit)",
+        );
+        expect(messages[0]!.content).toContain(
+          "Work authorization for a country alone does not satisfy a residence or country-remote location label",
+        );
+        expect(messages[0]!.content).toContain(
           "infer the posting country's local currency when the posting makes that the natural reading, and state the assumption",
         );
         expect(messages[0]!.content).toContain(
