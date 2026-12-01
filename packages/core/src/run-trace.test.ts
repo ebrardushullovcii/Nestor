@@ -13,6 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   isVerificationMailboxUrl,
+  setVerificationPagePrivate,
   withVerificationPrivacy,
   setAuxiliaryVerificationTraceOmitted,
   tracePrivateToolProgress,
@@ -605,6 +606,10 @@ test("private tab progress is immediate and its trace cannot retain mailbox data
           tabId: "tab1",
           runId: "application_79_attempt_1",
         }),
+        expect.objectContaining({
+          event: "provider_request",
+          request: { payload: "[verification history omitted]" },
+        }),
       ]);
       tracePrivateToolProgress("press_key", "finish", "tab1");
       setAuxiliaryVerificationTraceOmitted(false);
@@ -614,10 +619,10 @@ test("private tab progress is immediate and its trace cannot retain mailbox data
       });
       traceEvent("page_snapshot", { visibleText: "Employer confirmation" });
     });
-    expect(traceLines(dir)).toHaveLength(5);
+    expect(traceLines(dir)).toHaveLength(6);
     expect(traceLines(dir).at(-1)).toMatchObject({
       event: "page_snapshot",
-      visibleText: "Employer confirmation",
+      visibleText: "[verification history omitted]",
     });
     const [progress] = traceLines(dir).filter(
       ({ event }) => event === "private_tool_progress",
@@ -634,6 +639,169 @@ test("private tab progress is immediate and its trace cannot retain mailbox data
     ]);
     expect(JSON.stringify(traceLines(dir))).not.toMatch(
       /mail\.example\.test|private"|123456|private scope subject/u,
+    );
+    expect(existsSync(path.join(dir, "shots"))).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("verification trace keeps dispatch counts and model telemetry while dropping every private payload", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-otp-telemetry-"));
+  vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
+  const code = "487192";
+  const url = "https://mail.example.test/private-inbox";
+  const message = `Private mailbox snippet ${code} at ${url}`;
+  const omitted = "[verification history omitted]";
+  try {
+    await withVerificationPrivacy(() => {
+      setVerificationPagePrivate(true);
+      setAuxiliaryVerificationTraceOmitted(true);
+      withTraceScope(
+        {
+          runId: "application_79_attempt_1",
+          applicationKey: "application_79",
+          title: message,
+        },
+        () => {
+          traceEvent("tool_call_started", {
+            name: "read_page",
+            arguments: message,
+          });
+          traceEvent("tool_call", {
+            tool: "read_page",
+            result: { snippet: message },
+            durationMs: 12,
+            outcome: "completed",
+          });
+          traceEvent("provider_request", {
+            id: "79abc-request",
+            ts: 790,
+            purpose: "apply:read_page",
+            endpoint: url,
+            request: {
+              model: "provider/example-model",
+              reasoning_effort: "high",
+              reasoning: { effort: "high", summary: message },
+              messages: [{ content: message }],
+              prompt: message,
+              [message]: message,
+            },
+          });
+          traceEvent("provider_response", {
+            id: "79abc-request",
+            durationMs: 124,
+            httpStatus: 200,
+            response: {
+              model: "provider/example-model",
+              output: [{ text: message }],
+              usage: { input_tokens: 81, output_tokens: 24, title: message },
+            },
+          });
+          traceEvent("provider_finished", {
+            id: "79abc-request",
+            model: "provider/example-model",
+            effort: "high",
+            reasoningEffort: "high",
+            purpose: "apply:read_page",
+            outcome: "completed",
+            durationMs: 124,
+            usage: {
+              inputTokens: 81,
+              outputTokens: 24,
+              reasoningTokens: 3,
+              body: message,
+            },
+          });
+          traceEvent("page_snapshot", {
+            shot: "shots/mailbox.png",
+            screenshot: Buffer.from(message),
+            url,
+            body: message,
+          });
+          expect(
+            traceArtifact("shots", Buffer.from(message), "png"),
+          ).toBeNull();
+        },
+      );
+      setAuxiliaryVerificationTraceOmitted(false);
+      setVerificationPagePrivate(false);
+      traceEvent("tool_call_started", { name: "click", arguments: message });
+      traceEvent("model_turn_started", {
+        request: { prompt: message, messages: [message] },
+      });
+      return Promise.resolve();
+    });
+
+    const lines = traceLines(dir);
+    expect(lines.map(({ event }) => event)).toEqual([
+      "tool_call_started",
+      "tool_call",
+      "provider_request",
+      "provider_response",
+      "provider_finished",
+      "page_snapshot",
+      "tool_call_started",
+      "model_turn_started",
+    ]);
+    expect(lines[0]).toMatchObject({
+      name: "read_page",
+      arguments: omitted,
+      pid: process.pid,
+      applicationKey: "application_79",
+      runId: "application_79_attempt_1",
+      title: omitted,
+    });
+    expect(typeof lines[0]?.seq).toBe("number");
+    expect(typeof lines[0]?.at).toBe("string");
+    expect(lines[1]).toMatchObject({
+      tool: "read_page",
+      result: omitted,
+      durationMs: 12,
+      outcome: "completed",
+    });
+    expect(lines[2]).toMatchObject({
+      id: "79abc-request",
+      ts: 790,
+      purpose: "apply:read_page",
+      endpoint: omitted,
+      request: {
+        model: "provider/example-model",
+        reasoning_effort: "high",
+        reasoning: { effort: "high" },
+        messages: omitted,
+        prompt: omitted,
+      },
+    });
+    expect(lines[3]).toMatchObject({
+      id: "79abc-request",
+      durationMs: 124,
+      httpStatus: 200,
+      response: {
+        output: omitted,
+        usage: { input_tokens: 81, output_tokens: 24 },
+      },
+    });
+    expect(lines[4]).toMatchObject({
+      effort: "high",
+      reasoningEffort: "high",
+      purpose: "apply:read_page",
+      outcome: "completed",
+      durationMs: 124,
+      usage: { inputTokens: 81, outputTokens: 24, reasoningTokens: 3 },
+    });
+    expect(lines[5]).toMatchObject({
+      shot: null,
+      screenshot: omitted,
+      url: omitted,
+      body: omitted,
+    });
+    expect(lines[6]).toMatchObject({ name: "click", arguments: omitted });
+    expect(lines[7]).toMatchObject({
+      request: { prompt: omitted, messages: omitted },
+    });
+    expect(JSON.stringify(lines)).not.toMatch(
+      /487192|mail\.example\.test|Private mailbox snippet|mailbox\.png/u,
     );
     expect(existsSync(path.join(dir, "shots"))).toBe(false);
   } finally {

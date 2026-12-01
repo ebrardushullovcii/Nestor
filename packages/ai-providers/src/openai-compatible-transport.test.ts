@@ -366,7 +366,7 @@ describe("Responses API transport", () => {
     }).toEqual({
       model: "deepseek-v4.1-flash",
       apiMode: "chat_completions",
-      reasoningEffort: "low",
+      reasoningEffort: "high",
     });
     expect({
       model: DEFAULT_VISION_MODEL,
@@ -375,7 +375,7 @@ describe("Responses API transport", () => {
     }).toEqual({
       model: "deepseek-v4.1-flash",
       apiMode: "chat_completions",
-      reasoningEffort: "low",
+      reasoningEffort: "high",
     });
   });
 

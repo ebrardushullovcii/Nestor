@@ -219,7 +219,7 @@ describe("assistant route", () => {
     if (!resolution.available) return;
     expect(resolution.route.model).toBe(DEFAULT_ASSISTANT_MODEL);
     expect(resolution.route.apiMode).toBe("chat_completions");
-    expect(resolution.route.reasoningEffort).toBe("low");
+    expect(resolution.route.reasoningEffort).toBe("high");
     expect(resolution.route.capabilities.continuation).toBe(
       "reasoning_content",
     );

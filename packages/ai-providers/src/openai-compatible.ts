@@ -442,9 +442,7 @@ export function createOpenAiCompatibleJobFinderAiClient(
         totalTimeoutMs: timeoutMs,
         ...resilience,
         idleOnModelProgressOnly: true,
-        // Resume reads use low effort. Two missed reasoning-summary intervals
-        // (normally 4–15s, ADR 0020) mean a stuck read, not useful thinking.
-        // Keep the total budget for retries and honour an explicit override.
+        // Resume reads reconnect after silence unless idle timing is configured.
         ...(operation === "extractResumeImportStage" &&
         resilience.idleTimeoutMs === undefined
           ? { idleTimeoutMs: 30_000 }

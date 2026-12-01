@@ -577,12 +577,12 @@ function buildProfileSummarySourceRefs(
 
 function buildProfileSkillSourceRefs(
   profile: CandidateProfile | undefined,
-): ResumeDraftSourceRef[] {
+): Map<string, ResumeDraftSourceRef[]> {
   if (!profile) {
-    return [];
+    return new Map();
   }
 
-  return buildSourceRefs("profile", `profile:${profile.id}:skills`, [
+  const skills = uniqueStrings([
     ...profile.skills,
     ...profile.skillGroups.coreSkills,
     ...profile.skillGroups.tools,
@@ -591,12 +591,13 @@ function buildProfileSkillSourceRefs(
     ...profile.skillGroups.highlightedSkills,
     ...profile.experiences.flatMap((experience) => experience.skills),
     ...profile.projects.flatMap((project) => project.skills),
-    ...profile.spokenLanguages.flatMap((language) => [
-      language.language,
-      language.proficiency,
-      language.notes,
-    ]),
   ]);
+  return new Map(
+    skills.map((skill) => [
+      skill.toLowerCase(),
+      buildSourceRefs("profile", `profile:${profile.id}:skills`, [skill]),
+    ]),
+  );
 }
 
 function selectCanonicalDateRange(input: {
@@ -803,10 +804,13 @@ function buildDraftSectionsFromStructuredTailoredDraft(input: {
     ...importedResumeEvidenceRefs,
     ...buildProfileSummarySourceRefs(profile),
   ];
+  const profileSkillRefs = buildProfileSkillSourceRefs(profile);
   const skillSourceRefs = [
     ...sharedRefs,
-    ...buildProfileSkillSourceRefs(profile),
+    ...[...profileSkillRefs.values()].flat(),
   ];
+  const skillBulletRefs = (skill: string) =>
+    profileSkillRefs.get(skill.toLowerCase()) ?? sharedRefs;
   const draftSkills = buildCoreAndAdditionalSkills(profile, draft);
   const candidateFacingTargetedKeywords = filterCandidateFacingResumeKeywords(
     draft.targetedKeywords,
@@ -988,6 +992,7 @@ function buildDraftSectionsFromStructuredTailoredDraft(input: {
         origin,
         sortOrder: sections.length,
         sourceRefs: skillSourceRefs,
+        bulletSourceRefs: skillBulletRefs,
       }),
     );
   }
@@ -1162,6 +1167,7 @@ function buildDraftSectionsFromStructuredTailoredDraft(input: {
       origin,
       sortOrder: sections.length,
       sourceRefs: skillSourceRefs,
+      bulletSourceRefs: skillBulletRefs,
     });
     const shown = new Set(additionalSkills);
     sections.push({
@@ -1173,30 +1179,32 @@ function buildDraftSectionsFromStructuredTailoredDraft(input: {
     });
   }
 
+  const languageRefs = new Map<string, ResumeDraftSourceRef>();
+  for (const language of profile?.spokenLanguages ?? []) {
+    const text = joinCompact([language.language, language.proficiency], " — ");
+    if (text && !languageRefs.has(text))
+      languageRefs.set(
+        text,
+        createSourceRef("profile", `language:${language.id}`, text),
+      );
+  }
   const languages = profile?.spokenLanguages.length
-    ? profile.spokenLanguages
-        .map((language) =>
-          joinCompact([language.language, language.proficiency], " — "),
-        )
-        .filter((value): value is string => Boolean(value))
+    ? [...languageRefs.keys()]
     : draft.languages;
   if (languages.length > 0) {
     const languageSection = createSection({
       id: "section_languages",
       kind: "skills",
       label: "Languages",
-      bullets: uniqueStrings(languages),
+      bullets: languages,
       updatedAt: createdAt,
       origin,
       sortOrder: sections.length,
-      sourceRefs: skillSourceRefs,
-    });
-    languageSection.bullets.forEach((bullet, index) => {
-      const language = profile?.spokenLanguages[index];
-      if (language)
-        bullet.sourceRefs.push(
-          createSourceRef("profile", `language:${language.id}`, bullet.text),
-        );
+      sourceRefs: sharedRefs,
+      bulletSourceRefs: (text) => {
+        const ref = languageRefs.get(text);
+        return ref ? [ref] : sharedRefs;
+      },
     });
     sections.push(languageSection);
   }
@@ -1401,7 +1409,13 @@ export function buildResumeDraftFromTailoredDraft(input: {
   const jobRef = createSourceRef(
     "job",
     job.id,
-    safeSnippet(job.description || job.summary || buildJobContextText(job)),
+    (
+      safeSnippet(job.summary) ??
+      safeSnippet(job.description) ??
+      buildJobContextText(job)
+    )
+      .replace(/\s+/gu, " ")
+      .slice(0, 200),
   );
   const importedResumeEvidenceRefs = input.profile?.baseResume.textContent
     ? buildSourceRefs("resume", input.profile.baseResume.id, [

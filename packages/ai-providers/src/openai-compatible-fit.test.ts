@@ -163,8 +163,8 @@ test.each([
 );
 
 test.each([
-  [undefined, "low"],
-  ["high", "high"],
+  [undefined, "high"],
+  ["low", "low"],
 ] as const)(
   "bundled fit effort honors %s while a full read keeps its own effort",
   async (override, expected) => {
@@ -202,7 +202,7 @@ test.each([
       await client.assessJobFit({ ...input, job: createJobPosting() });
       expect(JSON.parse(mock.getCapturedBody())).toMatchObject({
         model: "deepseek-v4.1-flash",
-        reasoning_effort: "low",
+        reasoning_effort: "high",
       });
     } finally {
       mock.restore();

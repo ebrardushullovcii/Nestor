@@ -67,6 +67,7 @@ export function createSection(input: {
   origin: ResumeDraftSection["origin"];
   sortOrder: number;
   sourceRefs?: readonly ResumeDraftSourceRef[];
+  bulletSourceRefs?: (bullet: string) => readonly ResumeDraftSourceRef[];
 }): ResumeDraftSection {
   return {
     id: input.id,
@@ -79,7 +80,7 @@ export function createSection(input: {
         bullet,
         input.updatedAt,
         input.origin,
-        input.sourceRefs ?? [],
+        input.bulletSourceRefs?.(bullet) ?? input.sourceRefs ?? [],
       ),
     ),
     entries: [...(input.entries ?? [])],

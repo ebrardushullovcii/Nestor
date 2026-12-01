@@ -7,7 +7,7 @@ import { resolveAssistantModelCapabilities } from "./assistant-model";
 
 afterEach(() => vi.unstubAllGlobals());
 
-test("key-only product routes all select DeepSeek; search efforts stay independent", async () => {
+test("key-only product routes select DeepSeek with high effort and fast title screening", async () => {
   const requests: { url: string; model: string; reasoning_effort: string }[] =
     [];
   vi.stubGlobal(
@@ -77,16 +77,16 @@ test("key-only product routes all select DeepSeek; search efforts stay independe
   );
   expect(requests.every((r) => r.url.endsWith("/chat/completions"))).toBe(true);
   expect(requests.map((r) => r.reasoning_effort)).toEqual([
-    "low",
+    "high",
     "none",
-    "low",
-    "low",
-    "low",
+    "high",
+    "high",
+    "high",
   ]);
   const override = createJobFinderAiClientFromEnvironment({
     ...env,
-    NESTOR_AI_FIT_REASONING_EFFORT: "high",
+    NESTOR_AI_FIT_REASONING_EFFORT: "low",
   });
   await override.chatWithTools!([], [], { reasoningTask: "fit_batch" });
-  expect(requests.at(-1)?.reasoning_effort).toBe("high");
+  expect(requests.at(-1)?.reasoning_effort).toBe("low");
 });

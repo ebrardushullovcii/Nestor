@@ -19,21 +19,14 @@ NESTOR_AI_API_KEY=your-opencode-go-key
 NESTOR_AI_BASE_URL=https://opencode.ai/zen/go/v1
 NESTOR_AI_MODEL=deepseek-v4.1-flash
 NESTOR_AI_API_MODE=chat_completions
-NESTOR_AI_REASONING_EFFORT=low
-NESTOR_AI_AGENT_REASONING_EFFORT=low
-NESTOR_AI_FIT_REASONING_EFFORT=low
+NESTOR_AI_REASONING_EFFORT=high
 NESTOR_AI_LISTING_SCREEN_REASONING_EFFORT=none
-NESTOR_AI_SEARCH_REASONING_EFFORT=low
-NESTOR_AI_PAGE_READ_REASONING_EFFORT=low
-NESTOR_AI_APPLY_REASONING_EFFORT=low
-NESTOR_AI_CLAIM_CHECK_REASONING_EFFORT=medium
-# Unset listing-read and resume-writer effort inherits the route's effort.
 NESTOR_AI_AGGRESSIVE_MODEL=deepseek-v4.1-flash
 NESTOR_AI_AGGRESSIVE_API_MODE=chat_completions
 NESTOR_AI_AGGRESSIVE_REASONING_EFFORT=high
 NESTOR_AI_VISION_MODEL=deepseek-v4.1-flash
 NESTOR_AI_VISION_API_MODE=chat_completions
-NESTOR_AI_VISION_REASONING_EFFORT=low
+NESTOR_AI_VISION_REASONING_EFFORT=high
 # Narrow overrides, if set, must also name the intended route:
 # NESTOR_RESUME_VISION_MODEL=deepseek-v4.1-flash
 # NESTOR_RESUME_VISION_API_MODE=chat_completions
@@ -47,7 +40,7 @@ NESTOR_AI_VISION_REASONING_EFFORT=low
 # NESTOR_INTERVIEW_VISION_API_MODE=chat_completions
 ```
 
-Fit batches use low reasoning to compare work eligibility, pay and role evidence.
+Fit batches inherit the main reasoning effort to compare work eligibility, pay and role evidence.
 Title screens run without reasoning in the configuration above. A provider's HTTP 200 with incomplete
 output is unfinished technical work, not a score or evidence of exhaustion.
 Valid fit rows are retained; incomplete rows stay unscored. **Retry fit** in Find
@@ -228,9 +221,10 @@ What each line means:
 | `NESTOR_AI_VISION_*`                     | Resume and browser vision, and Live Assistant screenshots.                                                        |
 | `NESTOR_AI_ASSISTANT_MODEL`, `_API_MODE` | The Job Finder assistant sidebar.                                                                                 |
 
-Search, page extraction and batch fit scoring default to `low`. Title
-screening defaults to `none`. Set the corresponding task effort shown above
-to override any of these defaults.
+Text and vision default to `high`. Search, page extraction, batch fit scoring,
+Apply, resume import and the Job Finder assistant inherit
+`NESTOR_AI_REASONING_EFFORT` unless a corresponding task or role override is
+set. Title screening defaults to `none`.
 
 Task efforts (`NESTOR_AI_FIT_REASONING_EFFORT` and the others above) and the
 narrow role overrides (`NESTOR_RESUME_VISION_*`, `NESTOR_BROWSER_VISION_*`,
