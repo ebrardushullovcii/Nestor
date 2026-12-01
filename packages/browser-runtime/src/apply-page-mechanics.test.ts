@@ -698,6 +698,57 @@ describe("reading the choices of lists the page draws itself", () => {
     }
   });
 
+  test("reads captions outside date-picker input wrappers on parsed work history", async () => {
+    const page = await browser.newPage();
+    try {
+      const date = (label: string, value: string) => `
+        <div class="datepicker">
+          <span class="datepicker__caption">${label}</span>
+          <div class="datepicker__input"><input value="${value}"></div>
+        </div>`;
+      const rows = Array.from(
+        { length: 7 },
+        (_, index) => `<div>
+          <label>Company<input value="Employer ${index}"></label>
+          <label>Title<input value="Engineer"></label>
+          <label>Summary<textarea>Worked on the service.</textarea></label>
+          ${date("Start date", "2023-07-01")}
+          ${date("End date", "2025-12-01")}
+        </div>`,
+      );
+      await page.setContent(
+        `<form><h2>Work History</h2>${rows.join("")}</form>`,
+      );
+      const raw = await readRawApplyPage(page);
+      const observed = buildApplyFormObservation(raw, new Date().toISOString());
+      expect(
+        observed.controls
+          .filter((control) => control.kind === "date")
+          .map((control) => control.label),
+      ).toEqual(
+        Array.from({ length: 7 }, () => ["Start date", "End date"]).flat(),
+      );
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("keeps the rendered filename separate from adjacent upload guidance", async () => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(`<form><div>
+        <input type="file" hidden>
+        <span>candidate-resume.pdf</span><span>A resume is required</span><span>The file attachment is limited to 50MB</span>
+      </div></form>`);
+      const raw = await readRawApplyPage(page);
+      expect(raw.controls[0]?.upload?.nearby).toBe(
+        "candidate-resume.pdf A resume is required The file attachment is limited to 50MB",
+      );
+    } finally {
+      await page.close();
+    }
+  });
+
   test("full text and link reads retain the tail of a long listing page", async () => {
     const page = await browser.newPage();
     try {

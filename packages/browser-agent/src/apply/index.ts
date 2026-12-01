@@ -27,6 +27,7 @@ export {
   isControlAnswered,
 } from "./control-classification";
 export {
+  APPLICATION_DOCUMENT_GROUNDING,
   buildCoverLetterRequest,
   coverLetterDeliveryFor,
   detectPostingLanguage,

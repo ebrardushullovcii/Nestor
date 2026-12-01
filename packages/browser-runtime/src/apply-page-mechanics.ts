@@ -1353,6 +1353,29 @@ export function collectApplyDocumentSnapshot(
         const caption = labelText(preceding);
         if (caption) return caption;
       }
+      if (
+        element instanceof HTMLInputElement &&
+        (["date", "month"].includes(element.type) || datePicker(element))
+      ) {
+        // A date picker can draw its caption beside the widget, outside
+        // the input's immediate wrapper. Stop at other fields in the row.
+        for (
+          let part: Element = element;
+          part.parentElement &&
+          !part.parentElement.matches("form, [role='form'], body");
+          part = part.parentElement
+        ) {
+          if (
+            fieldsIn(part).some(
+              (field) =>
+                field !== element && !field.matches("input[type='hidden']"),
+            )
+          )
+            break;
+          const caption = precedingQuestion(part, [element]);
+          if (caption) return caption;
+        }
+      }
       // Some buttons name what they currently show ("Select One Required").
       // The question is next to the button, like the label of a native select.
       const ariaChoice = aria.replace(/\s+required$/iu, "").trim();
@@ -1997,7 +2020,7 @@ export function collectApplyDocumentSnapshot(
         described,
         ...(error ? { error } : {}),
         ariaInvalid: input.getAttribute("aria-invalid") === "true",
-        nearby: (box?.innerText ?? "")
+        nearby: (box ? renderedText(box) : "")
           .replace(/[ \t]+/gu, " ")
           .replace(/\s*\n\s*/gu, "\n")
           .trim(),

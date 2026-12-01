@@ -245,6 +245,29 @@ type SendLedger = Pick<SendGuards, "getSubmissionIdempotencyRecord"> & {
   }): Promise<readonly { id?: string; idempotencyKey?: string }[]>;
 };
 
+function compareSendResolutions(
+  a: SubmissionOutcomeRecord,
+  b: SubmissionOutcomeRecord,
+): number {
+  const resolvedFirst =
+    Number(a.outcome === "outcome_uncertain") -
+    Number(b.outcome === "outcome_uncertain");
+  if (resolvedFirst || a.verifiedAt === b.verifiedAt) return resolvedFirst;
+  if (!a.verifiedAt) return 1;
+  if (!b.verifiedAt) return -1;
+  return Date.parse(b.verifiedAt) - Date.parse(a.verifiedAt);
+}
+
+function compareSendAttempts(
+  a: SubmissionOutcomeRecord,
+  b: SubmissionOutcomeRecord,
+): number {
+  return (
+    Date.parse(b.attemptedAt) - Date.parse(a.attemptedAt) ||
+    compareSendResolutions(a, b)
+  );
+}
+
 /**
  * This attempt's send as the send ledger holds it now: a confirmed send, or
  * else the latest uncertain one. Null when the ledger recorded no send.
@@ -267,7 +290,7 @@ export async function recordedSend(
         outcome.resultId === identity.resultId &&
         ["submitted", "outcome_uncertain"].includes(outcome.outcome),
     )
-    .sort((a, b) => b.attemptedAt.localeCompare(a.attemptedAt));
+    .sort(compareSendAttempts);
   return sends.find((s) => s.outcome === "submitted") ?? sends[0] ?? null;
 }
 
@@ -2511,20 +2534,34 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             jobId: String(row.jobId),
           });
         const identity = applicationIdentity(row.id, row.attempt);
-        const saved = outcomes
-          .map((outcome) => SubmissionOutcomeRecordSchema.parse(outcome))
-          .filter(
-            (outcome) =>
-              outcome.runId === identity.runId &&
-              outcome.resultId === identity.resultId,
+        const bySend = new Map<string, SubmissionOutcomeRecord>();
+        for (const outcome of outcomes) {
+          const receipt = SubmissionOutcomeRecordSchema.parse(outcome);
+          if (
+            receipt.runId !== identity.runId ||
+            receipt.resultId !== identity.resultId
           )
-          .sort((a, b) => b.attemptedAt.localeCompare(a.attemptedAt))[0];
-        if (saved)
-          applications.recordSubmission(
-            row.id,
-            row.attempt,
-            SubmissionOutcomeRecordSchema.parse(saved),
-          );
+            continue;
+          const previous = bySend.get(receipt.idempotencyKey);
+          // A revision can keep the original press timestamp. Resolve each
+          // call before comparing it with other presses in this attempt.
+          const order = previous
+            ? compareSendResolutions(receipt, previous) ||
+              Date.parse(previous.attemptedAt) - Date.parse(receipt.attemptedAt)
+            : -1;
+          if (
+            order < 0 ||
+            (order === 0 &&
+              (
+                await deps.authorityRepository.getSubmissionIdempotencyRecord(
+                  receipt.idempotencyKey,
+                )
+              )?.outcomeId === receipt.id)
+          )
+            bySend.set(receipt.idempotencyKey, receipt);
+        }
+        const [saved] = [...bySend.values()].sort(compareSendAttempts);
+        if (saved) applications.recordSubmission(row.id, row.attempt, saved);
         else applications.submissionUnknown(row.id, row.attempt);
       }
       await followRecordedSends(applications, deps.authorityRepository);

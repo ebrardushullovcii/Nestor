@@ -3524,6 +3524,72 @@ it("recovers interrupted preparation, settles an interrupted send from its saved
   expect(f.authorizeSending).not.toHaveBeenCalled();
 });
 
+it.each([
+  { reported: "confirmed", outcome: "submitted", state: "submitted" },
+  { reported: "failed", outcome: "not_submitted", state: "failed" },
+] as const)(
+  "restores the $outcome revision of a submitting application with two receipts for one press",
+  async ({ reported, outcome, state }) => {
+    const f = await setup(1, undefined, { onDisk: true });
+    const guards = createSendGuards(f.jobs);
+    f.deps.authorityRepository = guards;
+    preparation.notReadyToSend = true;
+    await f.service.start();
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+    const row = f.applications.forJobs(f.ids)[0]!;
+    expect(f.applications.beginSubmission(row.id, row.attempt)).toBe(true);
+    const pageUrl = "https://replica.test/form";
+    expect(
+      await preparation.recordSendOutcome!({
+        sendCallId: "interrupted-press",
+        outcome: "uncertain",
+        evidence: "The press has no receipt yet.",
+        pageUrl,
+      }),
+    ).toMatchObject({ recorded: true });
+    const [original] = await guards.listSubmissionOutcomeRecords();
+    expect(original?.outcome).toBe("outcome_uncertain");
+    expect(
+      await preparation.recordSendOutcome!({
+        sendCallId: original!.idempotencyKey,
+        outcome: reported,
+        evidence: "The employer showed the result of the press.",
+        pageUrl,
+      }),
+    ).toMatchObject({ recorded: true });
+    const receipts = await guards.listSubmissionOutcomeRecords();
+    expect(receipts).toMatchObject([
+      { outcome: "outcome_uncertain" },
+      {
+        outcome,
+        attemptedAt: original!.attemptedAt,
+        idempotencyKey: original!.idempotencyKey,
+      },
+    ]);
+    expect(f.applications.getApplication(row.id)?.state).toBe("submitting");
+    f.service.stop();
+    f.jobs.close();
+
+    const jobs = openJobStore(f.dbPath);
+    const applications = createApplicationStore(jobs);
+    const restarted = createApplicationService({
+      ...f.deps,
+      jobs,
+      applications,
+      authorityRepository: createSendGuards(jobs),
+    });
+    cleanups.unshift(() => {
+      restarted.stop();
+      jobs.close();
+    });
+    await restarted.start();
+    expect(applications.getApplication(row.id)?.state).toBe(state);
+    expect(applications.getSubmissionReceipt(row.id)?.id).toBe(receipts[1]?.id);
+    expect(f.execute).toHaveBeenCalledOnce();
+  },
+);
+
 it.each(["running", "queued"] as const)(
   "restores a confirmed model send before restarting a %s application",
   async (state) => {

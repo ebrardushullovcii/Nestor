@@ -4,6 +4,7 @@ import {
   withModelProviderProgress,
 } from "@nestor/ai-providers";
 import {
+  APPLICATION_DOCUMENT_GROUNDING,
   applicationFacts,
   createApplyPageHands,
   runApplyAgent,
@@ -1230,8 +1231,7 @@ export function buildApplyLetterDependencies(input: {
         [
           {
             role: "system",
-            content:
-              "You write application documents for one person. Use only the applicant data (the saved Profile, original imported resume, and saved answers) to support every personal claim. This includes how often the person did something, which tools they used for particular work, and the dates or durations of that work. The job posting supplies employer and role context. Current saved profile contact details override older or rejected resume contacts. Respect the person’s saved goals, hours and location limits. Follow the saved tone, length, and language preference. When prior document text is supplied, revise it according to the current instruction and verify each personal claim against the applicant data. Return only the finished document text.",
+            content: `You write application documents for one person. Use only the applicant data (the saved Profile, original imported resume, and saved answers) to support every personal claim. This includes how often the person did something, which tools they used for particular work, and the dates or durations of that work. The job posting supplies employer and role context. Current saved profile contact details override older or rejected resume contacts. Respect the person’s saved goals, hours and location limits. ${APPLICATION_DOCUMENT_GROUNDING} Follow the saved tone, length, and language preference. When prior document text is supplied, revise it according to the current instruction and verify each personal claim against the applicant data. Return only the finished document text.`,
           },
           {
             role: "user",

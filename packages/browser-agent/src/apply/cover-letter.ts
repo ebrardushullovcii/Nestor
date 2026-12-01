@@ -4,9 +4,11 @@ import type {
 } from "@nestor/contracts";
 import { DOCUMENT_PROSE_GUIDANCE } from "@nestor/core";
 import { applicationFacts } from "./application-facts";
-
 import { normalizeSignal } from "./control-classification";
 import type { ApplyAnswerSources, ApplyFormControl } from "./types";
+
+export const APPLICATION_DOCUMENT_GROUNDING =
+  "Focus on verified experience in the applicant record that is relevant to the role. Never assert a categorical negative, such as never having worked with a technology or not speaking a language, unless the applicant record explicitly states it. Mention explicit saved constraints such as remote work or location only when directly asked or strictly relevant to the role.";
 
 /**
  * The letter that goes with an application.
@@ -181,7 +183,8 @@ export function buildCoverLetterRequest(input: {
     "- Attribute each result to an employer only when the applicant record makes that connection. Saved proof points by themselves name no employer.",
     "- You may explain interest in the advertised work, but never turn a job requirement into a claim that the person has done it. Leave unsupported candidate claims out.",
     "- Use only the current saved profile name and contact details, even if the resume or sample has older or rejected details. Include the current saved email when one exists. Omit a missing contact detail; never recover it from the resume.",
-    "- Compare this role’s employment type, hours and location with the person’s goals and availability. Do not repeat an incompatible generic career goal or promise hours or relocation they have not agreed to. State known material limits plainly. Do not ask the employer to accommodate incompatible hours, location or employment type unless the person has agreed to that wording for this application. If the role needs a change of intent, flag it for the person rather than claiming that change.",
+    `- ${APPLICATION_DOCUMENT_GROUNDING}`,
+    "- Compare this role’s employment type, hours and location with the person’s goals and availability. Do not repeat an incompatible generic career goal or promise hours or relocation they have not agreed to. Do not ask the employer to accommodate incompatible hours, location or employment type unless the person has agreed to that wording for this application. If the role needs a change of intent, flag it for the person rather than claiming that change.",
     "- No invented employers, dates, numbers, qualifications, or enthusiasm for things not in the posting.",
     "- Choose two or three supported examples and explain how each meets a stated need in the posting. Do not recap the full career or skills list.",
     `- ${DOCUMENT_PROSE_GUIDANCE} Use the original imported resume and saved Profile to clarify how facts and qualifiers relate.`,

@@ -575,6 +575,13 @@ function SentReview(props: { details: ApplicationDetails }) {
   // not open the job's page) the resume alone was listed under "What Apply
   // filled in", beside "Nothing was sent".
   if (!card && !receipt) return null;
+  if (
+    props.details.application.state === "skipped" &&
+    !receipt &&
+    !card?.answers.length &&
+    !card?.attachments.length
+  )
+    return null;
   const sent = receipt?.outcome === "submitted";
   // One line per file: a form that asks for the same PDF twice ("Resume"
   // and "Your CV") lists it once, under both of the form's names.
@@ -695,6 +702,11 @@ function SentReview(props: { details: ApplicationDetails }) {
                 ) : answer.written ? (
                   <span className="ml-2 text-xs text-foreground-muted">
                     written for this job
+                  </span>
+                ) : null}
+                {answer.groundedIn.length > 0 ? (
+                  <span className="block text-xs text-foreground-muted">
+                    Based on {answer.groundedIn.join(" · ")}
                   </span>
                 ) : null}
               </dd>

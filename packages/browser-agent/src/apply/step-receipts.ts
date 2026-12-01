@@ -37,6 +37,9 @@ export function isBackingChoiceControl(
     !opaqueChoiceId.test(control.value.trim())
   )
     return false;
+  // Some widgets hide the backing field without giving it the same
+  // label or row container as the visible picker.
+  if (!control.visible && ["text", "other"].includes(control.kind)) return true;
   const label = normalizeFormQuestionPrompt(control.label);
   return controls.some((peer) => {
     if (

@@ -14,6 +14,13 @@ import { withPageConnectionLiveness } from "./browser-navigation";
 
 const SEND_NETWORK_QUIET_MS = 1_000;
 
+function requestUrl(request: Request): URL | null {
+  const url = URL.parse(request.url());
+  return url?.host && (url.protocol === "http:" || url.protocol === "https:")
+    ? url
+    : null;
+}
+
 function requestFacts(request: Request, url: URL): SubmissionActionRequest {
   return {
     method: request.method(),
@@ -39,7 +46,7 @@ export function watchFormMutations(
   const pending = new Map<SubmissionActionRequest, Promise<void>>();
   const formRequests = new WeakMap<Request, SubmissionActionRequest>();
   const onRequest = (request: Request) => {
-    const url = URL.parse(request.url());
+    const url = requestUrl(request);
     if (
       url?.origin !== origin ||
       !["POST", "PUT", "PATCH", "DELETE"].includes(request.method()) ||
@@ -128,37 +135,34 @@ export function watchPagePress(
       entry.responseText = await readResponseText(page, response);
   };
   const onRequest = (request: Request) => {
-    try {
-      const url = new URL(request.url());
-      const method = request.method();
-      const mutation = !["GET", "HEAD", "OPTIONS"].includes(method);
-      if (options?.applicationSend) {
-        if (mutation) rememberApplicationSubmitRequest(request);
-        if (
-          mutation ||
-          ["fetch", "xhr", "document"].includes(request.resourceType())
-        ) {
-          inFlight.add(request);
-          networkChanged();
-        }
+    const url = requestUrl(request);
+    if (!url) return;
+    const method = request.method();
+    const mutation = !["GET", "HEAD", "OPTIONS"].includes(method);
+    if (options?.applicationSend) {
+      if (mutation) rememberApplicationSubmitRequest(request);
+      if (
+        mutation ||
+        ["fetch", "xhr", "document"].includes(request.resourceType())
+      ) {
+        inFlight.add(request);
+        networkChanged();
       }
-      const entry = requestFacts(request, url);
-      requests.push(entry);
-      byRequest.set(request, entry);
-      // A fetch may answer after the click settles. Keep that request's answer
-      // in the result too; response headers alone do not include its reason.
-      if (mutation)
-        responseReads.push(
-          request
-            .response()
-            .then((response) => readResponse(entry, response))
-            .catch(() => {
-              /* An unreadable response has only its status/failure. */
-            }),
-        );
-    } catch {
-      /* A non-URL request has no host/path to report. */
     }
+    const entry = requestFacts(request, url);
+    requests.push(entry);
+    byRequest.set(request, entry);
+    // A fetch may answer after the click settles. Keep that request's answer
+    // in the result too; response headers alone do not include its reason.
+    if (mutation)
+      responseReads.push(
+        request
+          .response()
+          .then((response) => readResponse(entry, response))
+          .catch(() => {
+            /* An unreadable response has only its status/failure. */
+          }),
+      );
   };
   const onResponse = (response: Response) => {
     const entry = byRequest.get(response.request());
