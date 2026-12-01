@@ -65,6 +65,7 @@ export function createKeyboardTools(
       }
       let result;
       let lead: string;
+      let verificationWrite = false;
       if (definition.function.name === "type_keys") {
         const parsed = textInput.safeParse(args);
         if (!parsed.success)
@@ -77,11 +78,10 @@ export function createKeyboardTools(
           throw new Error("This browser has no key-by-key typing mechanic.");
         const { ref, text } = parsed.data;
         const before = await observe();
-        if (
+        verificationWrite =
           before.controls.find((c) => c.ref === ref)?.credentialRole ===
-          "one_time_code"
-        )
-          rememberVerificationSecret(text);
+          "one_time_code";
+        if (verificationWrite) rememberVerificationSecret(text, ref);
         result = await hands.typeKeys(ref, text);
         lead = `Typed key by key into ${ref}.`;
       } else {
@@ -95,17 +95,36 @@ export function createKeyboardTools(
         if (!hands.pressKey)
           throw new Error("This browser has no key-press mechanic.");
         const { ref, key } = parsed.data;
+        if (ref && key.length === 1) {
+          const before = await observe();
+          verificationWrite =
+            before.controls.find((c) => c.ref === ref)?.credentialRole ===
+            "one_time_code";
+          if (verificationWrite) rememberVerificationSecret(key, ref);
+        }
         result = await hands.pressKey(ref, key);
-        lead = `Pressed ${key}${ref ? ` on ${ref}` : ""}.`;
+        lead = verificationWrite
+          ? `Typed into verification input ${ref}.`
+          : `Pressed ${key}${ref ? ` on ${ref}` : ""}.`;
       }
-      const optionFacts = result.optionList
-        ? `\n${result.optionList.complete ? "Option list after lookup" : "Observed option list (incomplete)"}: ${JSON.stringify(result.optionList)}`
-        : "";
+      const optionFacts =
+        !verificationWrite && result.optionList
+          ? `\n${result.optionList.complete ? "Option list after lookup" : "Observed option list (incomplete)"}: ${JSON.stringify(result.optionList)}`
+          : "";
+      const resultText = result.ok
+        ? lead
+        : verificationWrite
+          ? "The verification input did not accept the write."
+          : result.error;
+      const state =
+        !verificationWrite && result.controlState
+          ? `\nControl state: ${JSON.stringify(result.controlState)}`
+          : "";
       return {
         kind: "ok",
         status: result.ok ? "done" : "failed",
         progress: result.ok,
-        content: `${result.ok ? lead : result.error}${result.controlState ? `\nControl state: ${JSON.stringify(result.controlState)}` : ""}${optionFacts}\n\nThe page now:\n\n${describe(await observe())}`,
+        content: `${resultText}${state}${optionFacts}\n\nThe page now:\n\n${describe(await observe())}`,
       };
     },
   }));

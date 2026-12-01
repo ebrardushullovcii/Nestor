@@ -550,7 +550,7 @@ export function buildPreparationResult(input: {
   // Only the application facts are needed; the callback that fills the form is
   // not one of them.
   executionInput: Omit<ExecuteApplicationFlowInput, "prepareApplicationForm">;
-  state?: "paused" | "failed" | "ready";
+  state?: "paused" | "failed" | "ready" | "cancelled";
   summary: string;
   detail: string;
   questions: readonly ApplicationAttemptQuestion[];

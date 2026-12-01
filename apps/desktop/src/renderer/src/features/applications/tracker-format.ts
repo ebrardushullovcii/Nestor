@@ -132,8 +132,7 @@ export const WORK_HINT: Record<ApplicationWorkState, string> = {
   submitting: "Apply is sending it.",
   submitted: "Sent. It moves to Applied.",
   stopped: "Apply stopped.",
-  skipped:
-    "Not sent: Apply found this posting was already sent as another application.",
+  skipped: "Apply found an existing submission for this posting.",
   blocked:
     "The site blocked this browser. Open the job in your browser to continue by hand.",
   failed: "Apply couldn’t finish this application.",
@@ -191,7 +190,7 @@ const WORK_NEXT: Record<ApplicationWorkState, { text: string; act: boolean }> =
     submitting: { text: "Apply is sending it", act: false },
     submitted: { text: "Moves to Applied", act: false },
     stopped: { text: "Stopped before sending", act: false },
-    skipped: { text: "Already sent as another application", act: false },
+    skipped: { text: "Already applied to this posting", act: false },
     blocked: { text: "Continue by hand in your browser", act: true },
     failed: { text: "Try again or apply by hand", act: true },
     closed: { text: "Posting closed", act: false },

@@ -12,6 +12,7 @@ export function withVerificationPrivacy(work) {
     omitAuxiliaryTrace: false,
     secrets: new Set(),
     boxes: "",
+    boxWrites: new Set(),
     held: [],
   };
   return contexts.run(state, async () => {
@@ -78,13 +79,24 @@ export function holdVerificationTrace(write) {
   state.held.push(write);
   return true;
 }
-export function rememberVerificationSecret(value) {
+export function rememberVerificationSecret(value, ref) {
   const state = activeStore();
   if (!state || !value) return;
   state.private = true;
   state.secrets.add(value);
-  if (value.length === 1) state.boxes += value;
-  else closeBoxes(state);
+  if (value.length === 1) {
+    state.boxes += value;
+    if (ref) state.boxWrites.add(JSON.stringify([ref, value]));
+  } else closeBoxes(state);
+}
+/** Match an observed single-box write only inside structured trace arguments. */
+export function isVerificationBoxWrite(ref, value) {
+  return Boolean(
+    typeof ref === "string" &&
+    typeof value === "string" &&
+    value.length === 1 &&
+    contexts.getStore()?.boxWrites.has(JSON.stringify([ref, value])),
+  );
 }
 export function redactVerificationText(text) {
   const state = contexts.getStore();

@@ -166,6 +166,36 @@ test("a code typed one box at a time is masked as the joined code", async () => 
   });
 });
 
+test("trace arguments mask verification box writes while retaining ordinary one-character values", () =>
+  withVerificationPrivacy(() => {
+    rememberVerificationSecret("Z", "c3");
+    rememberVerificationSecret("Q", "c4");
+    rememberVerificationSecret("7", "c5");
+    const argumentsJson = JSON.stringify({
+      fields: [
+        { tool: "type", ref: "c3", text: "Z" },
+        { tool: "type", ref: "c4", text: "Q" },
+        { tool: "type", ref: "c8", text: "Q" },
+      ],
+    });
+    expect(
+      traceSafe({
+        arguments: argumentsJson,
+        keypress: { ref: "c5", key: "7" },
+      }),
+    ).toEqual({
+      arguments: JSON.stringify({
+        fields: [
+          { tool: "type", ref: "c3", text: "[secret omitted]" },
+          { tool: "type", ref: "c4", text: "[secret omitted]" },
+          { tool: "type", ref: "c8", text: "Q" },
+        ],
+      }),
+      keypress: { ref: "c5", key: "[secret omitted]" },
+    });
+    return Promise.resolve();
+  }));
+
 test("URL credentials are masked without consuming neighbouring JSON fields", () => {
   expect(
     traceSafe(

@@ -1,4 +1,5 @@
 import {
+  ApplyAlreadyAppliedSchema,
   ApplyPersonRequestSchema,
   ApplyFinishSendOutcomeSchema,
 } from "@nestor/contracts";
@@ -365,6 +366,17 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
               description:
                 "When you finish without sending because this same posting was already sent, the id of that recorded application in the application history. Put your evidence that it is the same posting in reason. Nothing is sent and Send is not offered for this one.",
             },
+            alreadyApplied: {
+              type: "object",
+              description:
+                "The employer's site shows an existing submission for this posting. Quote its evidence and include the displayed application date if shown. Use this even when the local history has no application ID.",
+              properties: {
+                evidence: { type: "string", minLength: 1 },
+                appliedDate: { type: "string", minLength: 1 },
+              },
+              required: ["evidence"],
+              additionalProperties: false,
+            },
             needsPerson: {
               type: "boolean",
               description:
@@ -634,6 +646,11 @@ export function parseApplyProposal(
       )
         return { ok: false, error: "applicationClosed must be a boolean." };
       const duplicate = args.duplicateOfApplication;
+      const alreadyApplied = ApplyAlreadyAppliedSchema.optional().safeParse(
+        args.alreadyApplied,
+      );
+      if (!alreadyApplied.success)
+        return { ok: false, error: alreadyApplied.error.message };
       if (
         duplicate !== undefined &&
         (typeof duplicate !== "number" ||
@@ -670,6 +687,9 @@ export function parseApplyProposal(
           applicationClosed: args.applicationClosed === true,
           ...(typeof duplicate === "number"
             ? { duplicateOfApplication: duplicate }
+            : {}),
+          ...(alreadyApplied.data
+            ? { alreadyApplied: alreadyApplied.data }
             : {}),
           // A named item is something waiting on the person.
           needsPerson: args.needsPerson === true || forPerson.length > 0,

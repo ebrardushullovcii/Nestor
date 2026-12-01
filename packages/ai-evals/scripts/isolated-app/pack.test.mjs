@@ -89,6 +89,20 @@ test("packs preserve recorded facts, application linkage and unknowns; omit vaul
       INSERT INTO job_sightings VALUES(7,'https://acme.test/7','acme.test','acme','acme.test',NULL,${Date.parse("2026-11-06T10:00:02.000Z")});
       INSERT INTO job_sightings VALUES(7,'https://acme.test/old','acme.test','acme','acme.test',NULL,1500);
       CREATE TABLE password_vault(password TEXT); INSERT INTO password_vault VALUES('DO_NOT_EXPORT');`);
+    db.exec("ALTER TABLE application_details ADD COLUMN execution_json TEXT");
+    const code = "ZQ7XV9WK";
+    const fields = Array.from(code, (char, index) => ({
+      fieldKey: `form|field:text:${index}|Character ${index + 1} of 8`,
+      label: `Character ${index + 1} of 8`,
+      groupLabel: index % 2 === 0 ? "Security Code" : "Enter the code",
+      value: char,
+      nativeValue: char,
+    }));
+    db.prepare("UPDATE application_details SET execution_json = ?").run(
+      JSON.stringify({
+        stepReceipts: [{ instructions: "Enter the code.", fields }],
+      }),
+    );
     db.close();
     const trace = path.join(root, "trace");
     mkdirSync(path.join(trace, "shots"), { recursive: true });
@@ -230,6 +244,19 @@ test("packs preserve recorded facts, application linkage and unknowns; omit vaul
     assert.equal(manifest.oursCount, 2);
     assert.deepEqual(manifest.oursByKind, { asked_person: 1, timed_out: 1 });
     assert.equal(manifest.header.build.head, "commit");
+    const packedDetails = readFileSync(
+      path.join(run, "db/application_details.json"),
+      "utf8",
+    );
+    const [detail] = JSON.parse(packedDetails);
+    assert.deepEqual(
+      detail.execution_json.stepReceipts[0].fields.map(
+        ({ value, nativeValue }) => [value, nativeValue],
+      ),
+      fields.map(() => ["[secret omitted]", "[secret omitted]"]),
+    );
+    for (const char of code)
+      assert.ok(!packedDetails.includes(JSON.stringify(char)));
     // Bodies live once in model/; trace.jsonl points at them.
     const packedTrace = readFileSync(path.join(run, "trace.jsonl"), "utf8")
       .trim()

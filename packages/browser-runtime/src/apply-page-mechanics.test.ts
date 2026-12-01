@@ -66,6 +66,88 @@ describe("reading the choices of lists the page draws itself", () => {
     browser = await chromium.launch({ headless: true });
   }, 60_000);
 
+  test.each([
+    ["fieldset", "<legend>Security Code</legend>", ""],
+    [
+      "div",
+      '<h2 id="verification-title">Enter the code</h2>',
+      'role="group" aria-labelledby="verification-title"',
+    ],
+    ["div", "<p>Enter the 8-character code to confirm your email.</p>", ""],
+  ])(
+    "reads eight verification inputs in a %s as presence only",
+    async (tag, title, attributes) => {
+      const page = await browser.newPage();
+      const code = "ZQ7XV9WK";
+      try {
+        await page.setContent(`<form>
+        <label>Middle initial<input id="initial" maxlength="1" value="J"></label>
+        <${tag} ${attributes}>${title}<div>
+          ${Array.from(
+            code,
+            (_, index) =>
+              `<input data-slot="${index}" maxlength="1"${index < 4 ? "" : ` aria-label="Character ${index + 1} of 8"`}>`,
+          ).join("")}
+        </div></${tag}>
+        <div><h2>Available weekdays</h2><input id="start" inputmode="numeric" maxlength="1" value="1"><input id="end" inputmode="numeric" maxlength="1" value="5"></div>
+      </form>`);
+        const mechanics = createPlaywrightApplyPageMechanics(page);
+        const empty = await mechanics.readPage();
+        const slots = empty.controls.filter(
+          ({ verificationCodeBox }) => verificationCodeBox,
+        );
+        expect(slots).toHaveLength(8);
+        expect(
+          slots.every(({ secretValuePresent }) => !secretValuePresent),
+        ).toBe(true);
+        for (const [index, slot] of slots.entries()) {
+          expect(
+            (
+              await mechanics.fillText(
+                slot.ref ?? `c${slot.index}`,
+                code[index]!,
+              )
+            ).ok,
+          ).toBe(true);
+          const observation = buildApplyFormObservation(
+            await mechanics.readPage(),
+            "",
+          );
+          const boxes = observation.controls.filter(
+            ({ credentialRole }) => credentialRole === "one_time_code",
+          );
+          expect(boxes.map(({ answered, value }) => [answered, value])).toEqual(
+            slots.map((_, position) => [position <= index, ""]),
+          );
+        }
+        const detached = await page.evaluate<
+          ReturnType<typeof collectApplyDocumentSnapshot>
+        >(
+          `(${collectApplyDocumentSnapshot.toString()})(Array.from(document.querySelectorAll(${JSON.stringify(Object.values(APPLY_PAGE_SELECTORS).join(", "))})),${JSON.stringify(APPLY_PAGE_SELECTORS)},true)`,
+        );
+        expect(
+          detached.controls
+            .filter(({ verificationCodeBox }) => verificationCodeBox)
+            .map(({ value }) => value),
+        ).toEqual(Array(8).fill(""));
+        expect(
+          detached.controls
+            .filter(({ id }) => ["initial", "start", "end"].includes(id))
+            .map(({ value }) => value),
+        ).toEqual(["J", "1", "5"]);
+        expect(
+          await page
+            .locator("[data-slot]")
+            .evaluateAll((inputs) =>
+              inputs.map((input) => (input as HTMLInputElement).value).join(""),
+            ),
+        ).toBe(code);
+      } finally {
+        await page.close();
+      }
+    },
+  );
+
   test("headings and alerts only include visible content before and after a send", async () => {
     const page = await browser.newPage();
     try {
@@ -1238,7 +1320,7 @@ describe("reading the choices of lists the page draws itself", () => {
     try {
       await page.setContent(`<form>
         <fieldset><legend>When can you start?</legend>
-          <label><input id="start-now" type="radio" value="aImmediately"><div><div><div>a</div><span>Immediately</span></div></div></label>
+          <label><input id="start-now" type="radio" value="aSofort"><div><div><div>a</div><span>Sofort</span><span aria-hidden="true"></span></div></div></label>
           <label><input id="start-later" type="radio"><div><div><div>b</div><span>Later</span></div></div></label>
         </fieldset>
         <fieldset><legend>Pick a location</legend>
@@ -1246,7 +1328,7 @@ describe("reading the choices of lists the page draws itself", () => {
           <label><input id="west" name="office" type="radio"><small>2</small><span>West</span></label>
         </fieldset>
         <fieldset><legend>How long will it take?</legend>
-          <label><input id="weeks" name="duration" type="radio"><div><span>a</span><span>few weeks</span></div></label>
+          <label><input id="weeks" name="duration" type="radio"><div><span>a</span><span>few weeks</span><small>at least</small></div></label>
           <label><input id="months" name="duration" type="radio"><div><span>a</span><span>few months</span></div></label>
         </fieldset>
         <fieldset><legend>How should we reach you?</legend>
@@ -1257,21 +1339,31 @@ describe("reading the choices of lists the page draws itself", () => {
           <label id="option-one"><input id="first-window" name="first-window" type="radio"><div><div>a</div><span>Morning</span></div></label>
           <label id="option-two"><input id="second-window" name="second-window" type="radio"><div><div>b</div><span>Evening</span></div></label>
         </div>
+        <div role="radiogroup" aria-label="Work authorization">
+          <button type="button" role="radio"><span>a</span><span>Citizen</span></button>
+          <button type="button" role="radio"><span>b</span><span>Permanent residence</span></button>
+          <button type="button" role="radio"><span>c</span><span>Existing permit</span></button>
+          <button type="button" role="radio"><span>d</span><span>Ich benötige eine Arbeitserlaubnis</span><small>Ich bräuchte ein Unternehmen, das den Antrag unterstützt.</small></button>
+        </div>
       </form>`);
       const snapshot = await readRawApplyPage(page);
       expect(snapshot.controls.map(({ label }) => label)).toEqual([
-        "Immediately",
+        "Sofort",
         "Later",
         "East",
         "West",
-        "a few weeks",
+        "a few weeks at least",
         "a few months",
         "Write",
         "Call",
         "Morning",
         "Evening",
+        "Citizen",
+        "Permanent residence",
+        "Existing permit",
+        "Ich benötige eine Arbeitserlaubnis Ich bräuchte ein Unternehmen, das den Antrag unterstützt.",
       ]);
-      expect(snapshot.controls[0]?.value).toBe("aImmediately");
+      expect(snapshot.controls[0]?.value).toBe("aSofort");
       expect(snapshot.controls[0]?.choiceGroupKey).toBe(
         snapshot.controls[1]?.choiceGroupKey,
       );

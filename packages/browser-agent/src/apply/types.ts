@@ -1,5 +1,6 @@
 import type {
   ApplyPersonRequest,
+  ApplyAlreadyApplied,
   ApplySendOutcomeDecision,
   ApplyFinishSendOutcome,
   ApplicationAfterPressObservation,
@@ -108,6 +109,7 @@ export interface ApplyFormControl {
   };
   acceptedTypes?: string[];
   label: string;
+  maxLength?: number;
   /** Help text beside the field, such as the format it asks for. */
   hint?: string;
   groupLabel: string;
@@ -133,6 +135,7 @@ export interface ApplyFormControl {
   value: string;
   /** Credential meaning without exposing the secret value to the model. */
   credentialRole?: "identifier" | "password" | "one_time_code" | null;
+  verificationCodeBox?: boolean;
   checked: boolean;
   options: string[];
   selectedOptionLabel: string;
@@ -573,6 +576,7 @@ export interface ApplyAttachedDocument {
 
 export type ApplyAgentOutcome =
   | "submitted"
+  | "skipped"
   | "failed"
   | "uncertain"
   | "prepared"
@@ -602,6 +606,7 @@ export interface ApplyAgentResult {
   stepReceipts?: ApplyStepReceipt[];
   /** The recorded application the model found already sent this posting. */
   duplicateOfApplication?: number;
+  alreadyApplied?: ApplyAlreadyApplied;
   settledQuestionIds?: number[];
   questionContexts?: Array<{ prompt: string; step: string }>;
   /** Choices pickers on this application refused, for the next run. */
@@ -682,6 +687,7 @@ export type ApplyProposal =
       stuck?: boolean;
       applicationClosed?: boolean;
       duplicateOfApplication?: number;
+      alreadyApplied?: ApplyAlreadyApplied;
       needsPerson?: boolean;
       /** Each question or task for the person, apart from the reason. */
       forPerson?: ApplyPersonRequest[];

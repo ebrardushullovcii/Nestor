@@ -200,6 +200,18 @@ function renderScreen(route = "/job-finder/applications") {
 }
 
 describe("Applications", () => {
+  it("shows the employer's prior submission evidence without a Send action", async () => {
+    const jobId = ids[1]!;
+    applyWrites(
+      jobId,
+      "state = 'stopped', disposition = 'skipped', error = 'You applied on Nov 28'",
+    );
+    renderScreen(`/job-finder/applications?jobId=${jobId}`);
+    await screen.findByText("You applied on Nov 28", { selector: "p" });
+    expect(screen.queryByRole("button", { name: /^Send$/i })).toBeNull();
+    expect(screen.queryByText("Ready to send")).toBeNull();
+  });
+
   it.each([
     {
       recorded: "submitted state",

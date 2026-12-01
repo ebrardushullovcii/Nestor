@@ -6,6 +6,7 @@ import {
   omitAuxiliaryVerificationTrace,
   traceOurs,
   withVerificationPrivacy,
+  markVerificationPrivate,
   verificationIsPrivate,
   redactVerificationText,
   redactVerificationData,
@@ -78,6 +79,7 @@ import {
   observedControlValue,
   createStepReceiptTracker,
   isApplicantAnswerControl,
+  isBackingChoiceControl,
 } from "./step-receipts";
 import type {
   ApplyAgentConfig,
@@ -581,16 +583,26 @@ async function runApplyAgentPrivate(
         ? uploadAttempts.get(screenKey(page))
         : undefined;
     return [
-      ...[...failedSends].map(
-        ([id, refusal]) =>
-          `Send ledger: sendCallId=${id} failed on ${refusal.pageUrl ?? "the application form"}. Recorded evidence: ${refusal.evidence}`,
-      ),
+      ...[...failedSends.keys()].map(failedSendFact),
       ...(uploads
         ? [
             `Upload results on this screen, in action order (data): ${JSON.stringify(uploads)}`,
           ]
         : []),
     ].join("\n");
+  };
+  const failedSendFact = (id: string): string => {
+    const refusal = failedSends.get(id);
+    if (!refusal) return "";
+    const press = pressedSends.get(id);
+    const sameForm =
+      press &&
+      primaryObservation &&
+      safePageUrl(primaryObservation.url) === refusal.pageUrl &&
+      pressControls(primaryObservation).some(
+        (control) => control.visible && isSendControl(control, press.control),
+      );
+    return `Send ledger: sendCallId=${id} failed on ${refusal.pageUrl ?? "the application form"}.${sameForm ? " The current page still shows the same form and send control." : ""} Recorded evidence: ${refusal.evidence}`;
   };
   const updateSendOutcome = (
     id: string,
@@ -627,6 +639,7 @@ async function runApplyAgentPrivate(
   };
   let applicationClosed = false;
   let duplicateOfApplication: number | undefined;
+  let alreadyApplied: ApplyAgentResult["alreadyApplied"];
   let settledQuestionIds: number[] | undefined;
   let employerPageLocation: ApplyAgentResult["employerPageLocation"];
   let readyToSend: ApplyAgentResult["readyToSend"] = null;
@@ -649,6 +662,15 @@ async function runApplyAgentPrivate(
     }
     seedRetainedAttachments(next);
     primaryObservation = next;
+    if (
+      !verificationIsPrivate() &&
+      next.controls.some(
+        (control) =>
+          control.credentialRole === "one_time_code" &&
+          (control.verificationCodeBox || control.maxLength === 1),
+      )
+    )
+      markVerificationPrivate();
     const prior = input.priorWaitingSend;
     if (
       prior &&
@@ -677,6 +699,7 @@ async function runApplyAgentPrivate(
     reconcileAttachments(next);
     const recordsControl = (c: ApplyFormObservation["controls"][number]) =>
       isApplicantAnswerControl(c) &&
+      !isBackingChoiceControl(c, next.controls) &&
       (!sendingForm ||
         (next.url?.split(/[?#]/u)[0] === sendingForm.url &&
           (!sendingForm.scopeKey || c.scopeKey === sendingForm.scopeKey) &&
@@ -706,10 +729,9 @@ async function runApplyAgentPrivate(
         scopeKey: c.scopeKey,
         frame: JSON.stringify(c.frame),
       });
-      if (!c.credentialRole) observedFields.add(fieldKey);
+      observedFields.add(fieldKey);
     }
     for (const { control, fieldKey } of controls) {
-      if (control.credentialRole) continue;
       if (control.kind === "file") continue;
       if (
         reviewLabel(control) &&
@@ -1197,6 +1219,7 @@ async function runApplyAgentPrivate(
         applicationClosed = outcome.applicationClosed === true;
         duplicateOfApplication = outcome.duplicateOfApplication;
         if (proposal.tool === "finish") {
+          alreadyApplied = proposal.alreadyApplied;
           settledQuestionIds = proposal.settledQuestionIds;
           employerPageLocation = proposal.employerPageLocation;
         }
@@ -1224,7 +1247,11 @@ async function runApplyAgentPrivate(
           : outcome.filled.ref;
         const latest = reviewFilled.get(fieldKey);
         const entry = { ...outcome.filled, fieldKey };
-        if (!control || isApplicantAnswerControl(control)) {
+        if (
+          !control ||
+          (isApplicantAnswerControl(control) &&
+            !isBackingChoiceControl(control, before.controls))
+        ) {
           filled.push(entry);
           if (
             entry.answer.value.trim() &&
@@ -1380,7 +1407,6 @@ async function runApplyAgentPrivate(
           (control) =>
             control.visible &&
             !control.disabled &&
-            !control.credentialRole &&
             isApplicantAnswerControl(control) &&
             inSendingForm(fieldKeyFor(prePress, control)),
         );
@@ -2039,6 +2065,7 @@ async function runApplyAgentPrivate(
         pageUrl:
           pressedSends.get(parsed.data.sendCallId)?.url ?? page?.url ?? null,
       });
+      let refusal = "";
       if (result.recorded) {
         const sendCallId = result.sendCallId ?? parsed.data.sendCallId;
         recordedSends.add(sendCallId);
@@ -2047,6 +2074,8 @@ async function runApplyAgentPrivate(
           parsed.data.outcome,
           parsed.data.evidence,
         );
+        if (parsed.data.outcome === "failed")
+          refusal = failedSendFact(sendCallId);
         if (
           parsed.data.outcome === "confirmed" ||
           parsed.data.outcome === "failed"
@@ -2057,7 +2086,7 @@ async function runApplyAgentPrivate(
       return {
         kind: "ok",
         status: result.recorded ? "done" : "failed",
-        content: result.content,
+        content: [result.content, refusal].filter(Boolean).join("\n\n"),
       };
     },
   });
@@ -2270,6 +2299,8 @@ async function runApplyAgentPrivate(
                 : [send, lineage]
             )
               .filter(Boolean)
+              .flatMap((part) => part.split("\n"))
+              .filter((line) => !result.content.includes(line))
               .join("\n");
             lastSendFact = latestSend;
             lastLineageFact = lineage;
@@ -2330,17 +2361,19 @@ async function runApplyAgentPrivate(
           (pauses.length > 0 && sendOutcome !== "submitted")
             ? null
             : sendOutcome) ??
-          (applicationClosed
-            ? "closed"
-            : readyToSend
-              ? "ready_to_send"
-              : pauses.length
-                ? "paused"
-                : loop.finish?.stuck || loop.ending !== "finished"
-                  ? "stuck"
-                  : input.authority.mode === "confirm_before_submit"
-                    ? "awaiting_your_review"
-                    : "prepared"));
+          (alreadyApplied || duplicateOfApplication
+            ? "skipped"
+            : applicationClosed
+              ? "closed"
+              : readyToSend
+                ? "ready_to_send"
+                : pauses.length
+                  ? "paused"
+                  : loop.finish?.stuck || loop.ending !== "finished"
+                    ? "stuck"
+                    : input.authority.mode === "confirm_before_submit"
+                      ? "awaiting_your_review"
+                      : "prepared"));
     traceEvent("apply_outcome", { outcome, pauses, notes });
     return {
       outcome,
@@ -2348,6 +2381,7 @@ async function runApplyAgentPrivate(
       ...(waitingForVerification ? { verificationPending: true } : {}),
       ...(applicationClosed ? { applicationClosed: true } : {}),
       ...(duplicateOfApplication ? { duplicateOfApplication } : {}),
+      ...(alreadyApplied ? { alreadyApplied } : {}),
       ...(settledQuestionIds ? { settledQuestionIds } : {}),
       reason: redactVerificationText(loop.finish?.reason ?? loop.reason),
       steps: loop.steps,
@@ -2363,7 +2397,7 @@ async function runApplyAgentPrivate(
       timeline,
       modelTurns: timingRecord.snapshot().modelTurns,
       timing: timingRecord.snapshot(),
-      readyToSend,
+      readyToSend: outcome === "skipped" ? null : readyToSend,
       questionContexts: occurrences.snapshot(),
       pickerAttempts: [],
       formPath: [],

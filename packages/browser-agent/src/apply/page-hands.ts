@@ -355,6 +355,7 @@ export function buildApplyFormObservation(
         kind === "radio"
           ? radioOptionLabel(rawControl)
           : rawControl.label.trim(),
+      ...(rawControl.maxLength === 1 ? { maxLength: 1 } : {}),
       ...(rawControl.hint?.trim() ? { hint: rawControl.hint.trim() } : {}),
       groupLabel: rawControl.groupLabel.trim(),
       sectionPath:
@@ -390,6 +391,7 @@ export function buildApplyFormObservation(
           ? ""
           : rawControl.value,
       credentialRole,
+      ...(rawControl.verificationCodeBox ? { verificationCodeBox: true } : {}),
       checked: rawControl.checked,
       options: rawControl.options,
       selectedOptionLabel: rawControl.selectedOptionLabel,

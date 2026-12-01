@@ -1,5 +1,30 @@
 import { expect, test } from "vitest";
-import { ApplyPersonRequestSchema } from "./apply-send-outcome";
+import {
+  ApplyAlreadyAppliedSchema,
+  ApplyPersonRequestSchema,
+} from "./apply-send-outcome";
+
+test("accepts employer evidence with or without an application date", () => {
+  expect(
+    ApplyAlreadyAppliedSchema.parse({
+      evidence: " Application already received ",
+    }),
+  ).toEqual({
+    evidence: "Application already received",
+  });
+  expect(
+    ApplyAlreadyAppliedSchema.parse({
+      evidence: "You applied on Nov 28",
+      appliedDate: "Nov 28",
+    }),
+  ).toEqual({
+    evidence: "You applied on Nov 28",
+    appliedDate: "Nov 28",
+  });
+  expect(ApplyAlreadyAppliedSchema.safeParse({ evidence: " " }).success).toBe(
+    false,
+  );
+});
 
 test.each([{ ref: "c6" }, { refs: ["c3", "c7"], question: "Which location?" }])(
   "accepts explicit consolidation for a field or group",

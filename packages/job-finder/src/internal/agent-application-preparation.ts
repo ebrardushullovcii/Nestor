@@ -467,7 +467,8 @@ function toModelUse(
 }
 
 function nextActionFor(result: ApplyAgentResult): string {
-  if (result.applicationClosed) return "Find another job";
+  if (result.applicationClosed || result.outcome === "skipped")
+    return "Find another job";
   const blocked = result.pauses.find((pause) => pause.blocker !== null);
   if (blocked?.blocker) {
     if (blocked.blocker.code === "application_closed")
@@ -863,21 +864,23 @@ export async function runAgentApplicationPreparation(
   // them to read over and send. Recording it as "paused" put every finished
   // application in the Waiting-on-you count beside the ones that were stuck.
   const attemptState: ApplyExecutionResult["state"] =
-    blocker?.code === "application_closed"
-      ? "failed"
-      : questions.length > 0
-        ? "paused"
-        : result.outcome === "stuck"
-          ? "failed"
-          : blocker === null && questions.length === 0
-            ? "ready"
-            : "paused";
+    result.outcome === "skipped"
+      ? "cancelled"
+      : blocker?.code === "application_closed"
+        ? "failed"
+        : questions.length > 0
+          ? "paused"
+          : result.outcome === "stuck"
+            ? "failed"
+            : blocker === null && questions.length === 0
+              ? "ready"
+              : "paused";
 
   const prepared = buildPreparationResult({
     executionInput,
     state: attemptState,
-    summary: summaryFor(result),
-    detail: result.reason,
+    summary: result.alreadyApplied ? "Already applied" : summaryFor(result),
+    detail: result.alreadyApplied?.evidence ?? result.reason,
     questions,
     blocker,
     checkpoints: toCheckpoints(result, executionInput.job.id, startedAt),
@@ -902,11 +905,16 @@ export async function runAgentApplicationPreparation(
       : {}),
     // The model's own decision not to send a posting already sent: recorded
     // as not sent, with no Send to offer.
-    ...(result.duplicateOfApplication
+    ...(result.alreadyApplied
       ? {
-          skipReason: `Not sent: this posting was already sent as application ${result.duplicateOfApplication}. ${result.reason}`,
+          alreadyApplied: result.alreadyApplied,
+          skipReason: result.alreadyApplied.evidence,
         }
-      : {}),
+      : result.duplicateOfApplication
+        ? {
+            skipReason: `Not sent: this posting was already sent as application ${result.duplicateOfApplication}. ${result.reason}`,
+          }
+        : {}),
   };
 }
 
@@ -1224,7 +1232,7 @@ export function buildApplyLetterDependencies(input: {
           {
             role: "system",
             content:
-              "You write application documents for one person. Every personal claim must be supported by the current saved profile and selected resume. The job posting is employer context only, never applicant evidence. Current saved profile contact details override older or rejected resume contacts. Respect the person’s saved goals, hours and location limits; never promise incompatible availability. Follow the saved tone, length, and language preference. When prior document text is supplied, revise that text according to the current instruction instead of starting over. Return only the finished document text.",
+              "You write application documents for one person. Ground every personal claim in the applicant record: the saved Profile, original imported resume, and saved answers. This includes how often the person did something, which tools they used for particular work, and the dates or durations of that work. The selected tailored attachment is presentation context only. A tool, frequency, or phrasing found only in that attachment or an earlier letter cannot support a personal claim. The job posting is employer context only. Current saved profile contact details override older or rejected resume contacts. Respect the person’s saved goals, hours and location limits. Follow the saved tone, length, and language preference. When prior document text is supplied, revise it according to the current instruction and the same applicant record. Return only the finished document text.",
           },
           {
             role: "user",
@@ -1240,7 +1248,7 @@ export function buildApplyLetterDependencies(input: {
                 applicant: applicationFacts(
                   {
                     profile: input.profile,
-                    resumeText: input.resumeText ?? null,
+                    resumeText: null,
                     preferences: input.searchPreferences,
                     posting: input.job,
                     reusableAnswers: input.reusableAnswers ?? [],
@@ -1248,9 +1256,7 @@ export function buildApplyLetterDependencies(input: {
                   },
                   { payDisclosed: false },
                 ),
-                originalResume:
-                  input.profile.baseResume.textContent?.trim() ?? null,
-                attachedResume: input.resumeText ?? null,
+                attachedResumeContextOnly: input.resumeText ?? null,
                 postingContextOnly: {
                   title: input.job.title,
                   company: input.job.company,
