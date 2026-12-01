@@ -544,7 +544,8 @@ async function writePack(options) {
       "Generated packs are immutable; choose a new output directory.",
     );
   const kind = options.kind ?? "application";
-  if (kind === "application" && !options.application)
+  const isApplicationPack = kind === "application" || kind === "apply";
+  if (isApplicationPack && !options.application)
     throw Error(
       "--application <id> is required; no latest-application guesses.",
     );
@@ -628,7 +629,7 @@ async function writePack(options) {
     // A search and an application run side by side in one trace. Each
     // records its own key: an application its applicationKey, a search the
     // source it works on. A pack keeps only its own run's records.
-    if (kind === "application" && (e.sourceId != null || e.sourceIds?.length))
+    if (isApplicationPack && (e.sourceId != null || e.sourceIds?.length))
       return false;
     if (kind === "search" && (e.applicationKey || e.applicationKeys?.length))
       return false;
@@ -923,7 +924,7 @@ async function writePack(options) {
       warnings.push(
         `OPERATOR ACTED: ${operatorActions.length} operator actions during this run (${[...new Set(operatorActions.map((a) => a.action))].join(", ")}); see Operator and timeline`,
       );
-    if (!finalShot && kind === "application")
+    if (!finalShot && isApplicationPack)
       warnings.push("Final application screenshot is missing");
     const shotErrors = relevant.filter((e) =>
       ["page_snapshot_error", "driver_snapshot_error"].includes(e.event),
@@ -1004,11 +1005,12 @@ async function writePack(options) {
         (kind === "search" && searches.length
           ? searches.map((s) => s.state).join(", ")
           : "unknown"),
-      minutes:
-        kind === "application"
-          ? (timing?.minutes ?? null)
-          : (traceMinutes ?? storedMinutes),
-      wallMinutes: timing?.wallMinutes ?? storedMinutes ?? traceMinutes,
+      minutes: isApplicationPack
+        ? (timing?.minutes ?? null)
+        : (traceMinutes ?? storedMinutes),
+      wallMinutes: isApplicationPack
+        ? (timing?.wallMinutes ?? storedMinutes ?? null)
+        : (timing?.wallMinutes ?? storedMinutes ?? traceMinutes),
       searchWindow:
         kind === "search" && Number.isFinite(startMs)
           ? {
@@ -1558,8 +1560,12 @@ export function generateRound(dir) {
       return {
         name: e.name,
         ...manifest,
-        ...(manifest.kind === "application" &&
-        manifest.wallMinutes === undefined
+        ...((manifest.kind === "application" || manifest.kind === "apply") &&
+        (manifest.wallMinutes === undefined ||
+          (manifest.attempts?.length &&
+            typeof manifest.minutes === "number" &&
+            typeof manifest.wallMinutes === "number" &&
+            manifest.minutes > manifest.wallMinutes))
           ? attemptTiming(manifest.attempts ?? [])
           : null),
         oursKinds: kinds,

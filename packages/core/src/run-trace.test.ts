@@ -12,6 +12,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import {
+  isVerificationMailboxUrl,
   withVerificationPrivacy,
   setAuxiliaryVerificationTraceOmitted,
   tracePrivateToolProgress,
@@ -637,5 +638,47 @@ test("private tab progress is immediate and its trace cannot retain mailbox data
     expect(existsSync(path.join(dir, "shots"))).toBe(false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("isVerificationMailboxUrl recognizes common webmail hosts and path mailboxes without over-matching employer sites", () => {
+  for (const mailboxUrl of [
+    "https://mail.google.com/mail/u/0/#inbox",
+    "https://gmail.com/",
+    "https://outlook.live.com/mail/0/",
+    "https://outlook.office.com/mail/",
+    "https://outlook.office365.com/mail/",
+    "https://icloud.com/mail",
+    "https://www.icloud.com/mail/inbox",
+    "https://fastmail.com/mail/Inbox",
+    "https://app.fastmail.com/mail/Inbox",
+    "https://hey.com/",
+    "https://app.hey.com/topics",
+    "https://tuta.com/",
+    "https://app.tuta.com/mail",
+    "https://mail.tutanota.com/mail",
+    "https://mail.zoho.com/zm/#mail/folder/inbox",
+    "https://zoho.com/mail",
+    "https://www.zoho.com/mail/login.html",
+    "https://proton.me/",
+    "https://mail.proton.me/u/0/inbox",
+    "https://mail.yahoo.com/d/folders/1",
+    "https://webmail.example.test/",
+  ]) {
+    expect(isVerificationMailboxUrl(mailboxUrl), mailboxUrl).toBe(true);
+  }
+
+  for (const nonMailboxUrl of [
+    "https://zoho.com/careers",
+    "https://icloud.com/photos",
+    "https://fastmail.com.evil.example/mail",
+    "https://jobs.example.test/apply",
+    "not-a-url",
+    null,
+    undefined,
+  ]) {
+    expect(isVerificationMailboxUrl(nonMailboxUrl), String(nonMailboxUrl)).toBe(
+      false,
+    );
   }
 });

@@ -11,6 +11,9 @@ import {
   type ListingCard,
 } from "@nestor/contracts";
 import { openJobStore, createSearchSourcesStore } from "@nestor/db/job-store";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import type { JobSearchEngine } from "./engine";
 import { createFitQueue } from "./fit-queue";
@@ -21,8 +24,20 @@ import type { JobSearchContext, JobSearchRunnerDeps } from "./types";
 
 const stores: ReturnType<typeof openJobStore>[] = [];
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const store of stores.splice(0)) store.close();
 });
+
+function readTraceEvents(dir: string): Record<string, unknown>[] {
+  return readdirSync(dir)
+    .filter((file) => file.endsWith(".jsonl"))
+    .flatMap((file) =>
+      readFileSync(path.join(dir, file), "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Record<string, unknown>),
+    );
+}
 
 test("persistent HTTP 429 after in-run requeue notifies durable continuation and writes truthful post-requeue copy", async () => {
   const store = openJobStore(":memory:");
@@ -158,54 +173,409 @@ test("persistent HTTP 429 after in-run requeue notifies durable continuation and
   expect(source.readFailures[0]).not.toContain("deferred for retry");
 });
 
-test("rehydrated card referencing an unknown sourceId recovers without throwing a browserReads TypeError", async () => {
+test("rehydrated card referencing an unknown sourceId recovers with explicit diagnostics and never marks unread cards done", async () => {
+  const traceDir = mkdtempSync(path.join(os.tmpdir(), "nestor-missing-src-"));
+  vi.stubEnv("NESTOR_RUN_TRACE_DIR", traceDir);
+  try {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const settings = JobSearchSettingsSchema.parse({
+      depth: "thorough",
+      postedWithin: "any",
+    });
+    const search = store.searches.start(settings, 1);
+    const target = JobDiscoveryTargetSchema.parse({
+      id: "active-source",
+      label: "Active Board",
+      startingUrl: "https://active.example.test/jobs",
+    });
+    const source = sourceWork(target, true);
+    createSearchSourcesStore(store).plan(search.id, target, true);
+
+    // Simulate a legacy/rehydrated queue row stored under the active source_id
+    // whose JSON payload references a stale sourceId not in the active sources map.
+    const staleCard: ListingCard = {
+      url: "https://stale.example.test/jobs/legacy-1",
+      title: "Legacy Engineer",
+      text: "Legacy Engineer at Old Board",
+      cardFingerprint: "fp-legacy-1",
+      sourceId: "deleted-legacy-source",
+      sourceLabel: "Deleted Board",
+    };
+    const liveCard: ListingCard = {
+      url: "https://active.example.test/jobs/live-1",
+      title: "Backend Engineer",
+      text: "Backend Engineer at Active Board",
+      cardFingerprint: "fp-live-1",
+      sourceId: target.id,
+      sourceLabel: target.label,
+    };
+    store
+      .sql(
+        `INSERT INTO search_listing_queue(search_id, source_id, url, card_json)
+         VALUES (?, ?, ?, ?)`,
+      )
+      .run(search.id, target.id, staleCard.url, JSON.stringify(staleCard));
+
+    const context: JobSearchContext = {
+      profile: CandidateProfileSchema.parse({
+        id: "synthetic",
+        firstName: "Robin",
+        lastName: "Ashford",
+        fullName: "Robin Ashford",
+        headline: "Backend engineer",
+        summary: null,
+        currentLocation: "United States",
+        yearsExperience: 8,
+        baseResume: {
+          id: "resume",
+          fileName: "synthetic.txt",
+          uploadedAt: "2026-11-30T00:00:00.000Z",
+        },
+      }),
+      searchPreferences: JobSearchPreferencesSchema.parse({
+        targetRoles: ["Backend Engineer"],
+        locations: ["United States"],
+        minimumSalaryUsd: null,
+        approvalMode: "review_before_submit",
+        tailoringMode: "balanced",
+      }),
+      sources: [target],
+      sourceInstructionArtifacts: [],
+    };
+
+    const foundJob: FoundJob = {
+      title: liveCard.title,
+      company: "Active Corp",
+      location: "Remote",
+      workModes: ["remote"],
+      url: liveCard.url,
+      applyUrl: null,
+      sourceId: liveCard.sourceId,
+      sourceLabel: liveCard.sourceLabel,
+      sourceJobId: liveCard.url,
+      postedAt: "2026-11-30T00:00:00.000Z",
+      salaryText: null,
+      salaryMin: null,
+      salaryMax: null,
+      salaryCurrency: null,
+      seniority: null,
+      employmentType: "Full-time",
+      summary: null,
+      description: "Build backend APIs.",
+    };
+
+    const screenCards = vi.fn<JobSearchEngine["screenCards"]>(({ cards }) =>
+      Promise.resolve({
+        related: [...cards, staleCard],
+        seen: [],
+        skipped: 0,
+      }),
+    );
+    const readListings = vi.fn<JobSearchEngine["readListings"]>(({ cards }) =>
+      Promise.resolve({
+        jobs: cards
+          .filter((item) => item.sourceId === target.id)
+          .map(() => foundJob),
+        failures: [],
+      }),
+    );
+
+    const deps: JobSearchRunnerDeps = {
+      store,
+      readContext: () => Promise.resolve(context),
+      engine: {
+        collectSource: vi.fn<JobSearchEngine["collectSource"]>(),
+        screenCards,
+        readListings,
+        fitJobs: vi.fn<JobSearchEngine["fitJobs"]>(() => Promise.resolve([])),
+      },
+    };
+    const controller = new AbortController();
+    const fits = createFitQueue(
+      deps,
+      context,
+      controller.signal,
+      2,
+      () => {},
+      () => {},
+      settings,
+    );
+    const missingReports: Array<{
+      stage: string;
+      sourceId: string;
+      count: number;
+      urls: string[];
+    }> = [];
+    const pipeline = createSearchPipeline({
+      deps,
+      context,
+      searchId: search.id,
+      settings,
+      signal: controller.signal,
+      fits,
+      sources: new Map([[target.id, source]]),
+      write: () => {},
+      settled: () => {},
+      count: () => {},
+      needsAccess: () => {},
+      browser: () => {},
+      onMissingSource: (report) => missingReports.push(report),
+    });
+
+    await pipeline.start();
+    await pipeline.accept(source, [liveCard]);
+    await expect(pipeline.drain()).resolves.toBeUndefined();
+
+    expect(screenCards).toHaveBeenCalledOnce();
+    expect(screenCards.mock.calls[0]?.[0].cards).toEqual([
+      expect.objectContaining({ sourceId: target.id, url: liveCard.url }),
+    ]);
+    expect(source.row.found).toBe(1);
+    expect(pipeline.missingSourceSkipped()).toEqual({
+      total: 2,
+      bySource: { "deleted-legacy-source": 2 },
+    });
+    expect(missingReports).toEqual([
+      {
+        stage: "wave_prepare",
+        sourceId: "deleted-legacy-source",
+        count: 1,
+        urls: [staleCard.url],
+      },
+      {
+        stage: "stream_related",
+        sourceId: "deleted-legacy-source",
+        count: 1,
+        urls: [staleCard.url],
+      },
+    ]);
+    const traceEvents = readTraceEvents(traceDir).filter(
+      (event) => event.event === "search_missing_source",
+    );
+    expect(traceEvents).toHaveLength(2);
+    expect(traceEvents[0]).toMatchObject({
+      event: "search_missing_source",
+      searchId: search.id,
+      stage: "wave_prepare",
+      sourceId: "deleted-legacy-source",
+      count: 1,
+      urls: [staleCard.url],
+    });
+    const staleQueueRow = store
+      .sql(
+        "SELECT completed_as FROM search_listing_queue WHERE search_id=? AND url=?",
+      )
+      .get(search.id, staleCard.url) as { completed_as: string | null };
+    expect(staleQueueRow.completed_as).toBeNull();
+  } finally {
+    rmSync(traceDir, { recursive: true, force: true });
+  }
+});
+
+test("missing source on discovered sub-index reports search_missing_source without marking unread card done", async () => {
+  const traceDir = mkdtempSync(path.join(os.tmpdir(), "nestor-missing-idx-"));
+  vi.stubEnv("NESTOR_RUN_TRACE_DIR", traceDir);
+  try {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const settings = JobSearchSettingsSchema.parse({
+      depth: "thorough",
+      postedWithin: "any",
+    });
+    const search = store.searches.start(settings, 1);
+    const target = JobDiscoveryTargetSchema.parse({
+      id: "active-source",
+      label: "Active Board",
+      startingUrl: "https://active.example.test/jobs",
+    });
+    const source = sourceWork(target, true);
+    createSearchSourcesStore(store).plan(search.id, target, true);
+    const sourcesMap = new Map([[target.id, source]]);
+
+    const indexCard: ListingCard = {
+      url: "https://active.example.test/hub/engineering",
+      title: "Engineering Hub",
+      text: "Multiple engineering roles",
+      cardFingerprint: "fp-hub-1",
+      sourceId: target.id,
+      sourceLabel: target.label,
+    };
+    const context: JobSearchContext = {
+      profile: CandidateProfileSchema.parse({
+        id: "synthetic",
+        firstName: "Robin",
+        lastName: "Ashford",
+        fullName: "Robin Ashford",
+        headline: "Backend engineer",
+        summary: null,
+        currentLocation: "United States",
+        yearsExperience: 8,
+        baseResume: {
+          id: "resume",
+          fileName: "synthetic.txt",
+          uploadedAt: "2026-11-30T00:00:00.000Z",
+        },
+      }),
+      searchPreferences: JobSearchPreferencesSchema.parse({
+        targetRoles: ["Backend Engineer"],
+        locations: ["United States"],
+        minimumSalaryUsd: null,
+        approvalMode: "review_before_submit",
+        tailoringMode: "balanced",
+      }),
+      sources: [target],
+      sourceInstructionArtifacts: [],
+    };
+    const deps: JobSearchRunnerDeps = {
+      store,
+      readContext: () => Promise.resolve(context),
+      engine: {
+        collectSource: vi.fn<JobSearchEngine["collectSource"]>(),
+        screenCards: vi.fn<JobSearchEngine["screenCards"]>(({ cards }) =>
+          Promise.resolve({ related: [...cards], seen: [], skipped: 0 }),
+        ),
+        readListings: vi.fn<JobSearchEngine["readListings"]>(({ cards }) => {
+          // Simulate source disappearing from active map before sub-index enqueue.
+          sourcesMap.delete(target.id);
+          return Promise.resolve({
+            jobs: [],
+            failures: [],
+            indexes: cards.map((card) => ({
+              requestedUrl: card.url,
+              indexUrl: "https://active.example.test/hub/engineering/roles",
+            })),
+          });
+        }),
+        fitJobs: vi.fn<JobSearchEngine["fitJobs"]>(() => Promise.resolve([])),
+      },
+    };
+    const controller = new AbortController();
+    const fits = createFitQueue(
+      deps,
+      context,
+      controller.signal,
+      2,
+      () => {},
+      () => {},
+      settings,
+    );
+    const pipeline = createSearchPipeline({
+      deps,
+      context,
+      searchId: search.id,
+      settings,
+      signal: controller.signal,
+      fits,
+      sources: sourcesMap,
+      write: () => {},
+      settled: () => {},
+      count: () => {},
+      needsAccess: () => {},
+      browser: () => {},
+    });
+
+    await pipeline.start();
+    await pipeline.accept(source, [indexCard]);
+    await pipeline.drain();
+
+    expect(pipeline.missingSourceSkipped().bySource[target.id]).toBe(1);
+    const queueRow = store
+      .sql(
+        "SELECT completed_as FROM search_listing_queue WHERE search_id=? AND url=?",
+      )
+      .get(search.id, indexCard.url) as { completed_as: string | null };
+    expect(queueRow.completed_as).toBeNull();
+    const events = readTraceEvents(traceDir).filter(
+      (event) =>
+        event.event === "search_missing_source" &&
+        event.stage === "queue_index",
+    );
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      sourceId: target.id,
+      count: 1,
+      indexUrl: "https://active.example.test/hub/engineering/roles",
+    });
+  } finally {
+    rmSync(traceDir, { recursive: true, force: true });
+  }
+});
+
+test("repeat search keeps source.seen aligned with searches.already_saved instead of counting cached unrelated cards as seen", async () => {
   const store = openJobStore(":memory:");
   stores.push(store);
   const settings = JobSearchSettingsSchema.parse({
-    depth: "thorough",
-    postedWithin: "any",
+    depth: "quick",
+    postedWithin: "month",
   });
-  const search = store.searches.start(settings, 1);
   const target = JobDiscoveryTargetSchema.parse({
-    id: "active-source",
-    label: "Active Board",
-    startingUrl: "https://active.example.test/jobs",
+    id: "board-1",
+    label: "Board One",
+    startingUrl: "https://board.example.test/jobs",
   });
-  const source = sourceWork(target, true);
-  createSearchSourcesStore(store).plan(search.id, target, true);
-
-  // Simulate a legacy/rehydrated queue row stored under the active source_id
-  // whose JSON payload references a stale sourceId not in the active sources map.
-  const staleCard: ListingCard = {
-    url: "https://stale.example.test/jobs/legacy-1",
-    title: "Legacy Engineer",
-    text: "Legacy Engineer at Old Board",
-    cardFingerprint: "fp-legacy-1",
-    sourceId: "deleted-legacy-source",
-    sourceLabel: "Deleted Board",
-  };
-  const liveCard: ListingCard = {
-    url: "https://active.example.test/jobs/live-1",
-    title: "Backend Engineer",
-    text: "Backend Engineer at Active Board",
-    cardFingerprint: "fp-live-1",
+  const savedCard: ListingCard = {
+    url: "https://board.example.test/jobs/eng-1",
+    title: "Senior Full-Stack Engineer",
+    text: "TypeScript and Node",
+    cardFingerprint: "fp-eng-1",
     sourceId: target.id,
     sourceLabel: target.label,
   };
-  store
-    .sql(
-      `INSERT INTO search_listing_queue(search_id, source_id, url, card_json)
-       VALUES (?, ?, ?, ?)`,
-    )
-    .run(search.id, target.id, staleCard.url, JSON.stringify(staleCard));
+  const unrelatedCard: ListingCard = {
+    url: "https://board.example.test/jobs/nurse-1",
+    title: "Registered Nurse",
+    text: "Hospital care",
+    cardFingerprint: "fp-nurse-1",
+    sourceId: target.id,
+    sourceLabel: target.label,
+  };
+  // Seed prior search history: one saved job and one cached unrelated card.
+  store.saveFoundJobs({
+    searchId: "prior-search",
+    jobs: [
+      {
+        title: savedCard.title,
+        company: "Acme",
+        location: "Remote",
+        workModes: ["remote"],
+        url: savedCard.url,
+        applyUrl: null,
+        sourceId: target.id,
+        sourceLabel: target.label,
+        sourceJobId: "eng-1",
+        postedAt: "2026-11-29T00:00:00.000Z",
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: "Full-time",
+        summary: null,
+        description: "Full posting text.",
+        facts: { fullListingRead: true },
+      },
+    ],
+  });
+  store.rememberSeenCards([
+    {
+      url: unrelatedCard.url,
+      cardFingerprint: unrelatedCard.cardFingerprint,
+      roleGoalsKey: "roles",
+      verdict: "unrelated",
+    },
+  ]);
 
+  const search = store.searches.start(settings, 1);
+  const source = sourceWork(target, false);
+  createSearchSourcesStore(store).plan(search.id, target, false);
   const context: JobSearchContext = {
     profile: CandidateProfileSchema.parse({
       id: "synthetic",
       firstName: "Robin",
       lastName: "Ashford",
       fullName: "Robin Ashford",
-      headline: "Backend engineer",
+      headline: "Full-Stack Engineer",
       summary: null,
       currentLocation: "United States",
       yearsExperience: 8,
@@ -216,7 +586,7 @@ test("rehydrated card referencing an unknown sourceId recovers without throwing 
       },
     }),
     searchPreferences: JobSearchPreferencesSchema.parse({
-      targetRoles: ["Backend Engineer"],
+      targetRoles: ["Full-Stack Engineer"],
       locations: ["United States"],
       minimumSalaryUsd: null,
       approvalMode: "review_before_submit",
@@ -225,54 +595,37 @@ test("rehydrated card referencing an unknown sourceId recovers without throwing 
     sources: [target],
     sourceInstructionArtifacts: [],
   };
-
-  const foundJob: FoundJob = {
-    title: liveCard.title,
-    company: "Active Corp",
-    location: "Remote",
-    workModes: ["remote"],
-    url: liveCard.url,
-    applyUrl: null,
-    sourceId: liveCard.sourceId,
-    sourceLabel: liveCard.sourceLabel,
-    sourceJobId: liveCard.url,
-    postedAt: "2026-11-30T00:00:00.000Z",
-    salaryText: null,
-    salaryMin: null,
-    salaryMax: null,
-    salaryCurrency: null,
-    seniority: null,
-    employmentType: "Full-time",
-    summary: null,
-    description: "Build backend APIs.",
-  };
-
-  const screenCards = vi.fn<JobSearchEngine["screenCards"]>(({ cards }) =>
-    Promise.resolve({
-      related: [...cards, staleCard],
-      seen: [],
-      skipped: 0,
-    }),
-  );
-  const readListings = vi.fn<JobSearchEngine["readListings"]>(({ cards }) =>
-    Promise.resolve({
-      jobs: cards
-        .filter((item) => item.sourceId === target.id)
-        .map(() => foundJob),
-      failures: [],
-    }),
-  );
-
   const deps: JobSearchRunnerDeps = {
     store,
     readContext: () => Promise.resolve(context),
     engine: {
       collectSource: vi.fn<JobSearchEngine["collectSource"]>(),
-      screenCards,
-      readListings,
+      screenCards: vi.fn<JobSearchEngine["screenCards"]>((input) => {
+        const known = new Set(
+          input.knownUrls(input.cards.map((card) => card.url)),
+        );
+        const seen = new Set(
+          input
+            .seenCards(input.cards, "roles")
+            .filter((card) => card.verdict === "unrelated")
+            .map((card) => card.url),
+        );
+        const fresh = input.cards.filter(
+          (card) => !known.has(card.url) && !seen.has(card.url),
+        );
+        return Promise.resolve({
+          related: fresh,
+          seen: [],
+          skipped: input.cards.length - fresh.length,
+        });
+      }),
+      readListings: vi.fn<JobSearchEngine["readListings"]>(() =>
+        Promise.resolve({ jobs: [], failures: [] }),
+      ),
       fitJobs: vi.fn<JobSearchEngine["fitJobs"]>(() => Promise.resolve([])),
     },
   };
+  let alreadySavedCount = 0;
   const controller = new AbortController();
   const fits = createFitQueue(
     deps,
@@ -293,20 +646,21 @@ test("rehydrated card referencing an unknown sourceId recovers without throwing 
     sources: new Map([[target.id, source]]),
     write: () => {},
     settled: () => {},
-    count: () => {},
+    count: (increments) => {
+      alreadySavedCount += increments.alreadySaved ?? 0;
+    },
     needsAccess: () => {},
     browser: () => {},
   });
 
   await pipeline.start();
-  await pipeline.accept(source, [liveCard]);
-  await expect(pipeline.drain()).resolves.toBeUndefined();
+  await pipeline.accept(source, [savedCard, unrelatedCard]);
+  await pipeline.drain();
 
-  expect(screenCards).toHaveBeenCalledOnce();
-  expect(screenCards.mock.calls[0]?.[0].cards).toEqual([
-    expect.objectContaining({ sourceId: target.id, url: liveCard.url }),
-  ]);
-  expect(source.row.found).toBe(1);
+  expect(alreadySavedCount).toBe(1);
+  expect(source.row.seen).toBe(1);
+  expect(source.row.unrelated).toBe(1);
+  expect(source.row.related).toBe(0);
 });
 
 test.each([

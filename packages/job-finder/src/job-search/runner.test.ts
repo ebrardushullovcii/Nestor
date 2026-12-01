@@ -1174,7 +1174,7 @@ test("a background search merges all sightings before fitting; repeat reads and 
   expect(
     createSearchSourcesStore(store)
       .list({})
-      .rows.every((source) => source.seen === 2),
+      .rows.every((source) => source.seen === 1 && source.unrelated === 1),
   ).toBe(true);
   expect(runner.status().search?.alreadySaved).toBe(1);
 });
