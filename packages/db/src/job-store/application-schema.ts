@@ -180,6 +180,7 @@ CREATE TABLE IF NOT EXISTS application_needs_you (
   attempt INTEGER NOT NULL,
   field_key TEXT NOT NULL,
   task_id INTEGER NOT NULL REFERENCES needs_you(id) ON DELETE CASCADE,
+  question_context_json TEXT,
   PRIMARY KEY (application_id, field_key)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS application_needs_you_by_task

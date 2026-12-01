@@ -17,6 +17,10 @@ export type ApplyFinishSendOutcome = z.infer<
   typeof ApplyFinishSendOutcomeSchema
 >;
 
+export const ConsolidateQuestionIdsSchema = z.array(
+  z.number().int().positive(),
+);
+
 /** A field question, one question for several fields, or a browser handoff. */
 export const ApplyPersonRequestSchema = z.union([
   z.string(),
@@ -24,6 +28,7 @@ export const ApplyPersonRequestSchema = z.union([
     .object({
       ref: z.string().min(1),
       existingQuestionId: z.number().int().positive(),
+      consolidateQuestionIds: ConsolidateQuestionIdsSchema.optional(),
     })
     .strict(),
   z
@@ -31,8 +36,18 @@ export const ApplyPersonRequestSchema = z.union([
       refs: z.array(z.string().min(1)).min(2),
       question: z.string().trim().min(1),
       existingQuestionId: z.number().int().positive().optional(),
+      consolidateQuestionIds: ConsolidateQuestionIdsSchema.optional(),
     })
-    .strict(),
+    .strict()
+    .refine(
+      (item) =>
+        item.consolidateQuestionIds === undefined ||
+        item.existingQuestionId !== undefined,
+      {
+        path: ["consolidateQuestionIds"],
+        message: "Name the surviving existingQuestionId.",
+      },
+    ),
   z
     .object({
       onPage: z.enum([

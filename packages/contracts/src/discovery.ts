@@ -6,6 +6,7 @@ import {
 import { ApplicationAnswerDependenciesSchema } from "./application-answer-dependencies";
 import { z } from "zod";
 import { ApplicationQuestionAskReasonSchema } from "./application-question-reason";
+import { ConsolidateQuestionIdsSchema } from "./apply-send-outcome";
 
 import {
   ApplicationAttestationKindSchema,
@@ -2087,6 +2088,7 @@ export const ApplicationQuestionInputConstraintsSchema = z.object({
 export const ApplicationAttemptQuestionSchema = z.object({
   currentFieldBinding: CurrentApplicationFieldBindingSchema.optional(),
   existingQuestionId: z.number().int().positive().optional(),
+  consolidateQuestionIds: ConsolidateQuestionIdsSchema.optional(),
   askReason: ApplicationQuestionAskReasonSchema.optional(),
   id: NonEmptyStringSchema,
   prompt: NonEmptyStringSchema,

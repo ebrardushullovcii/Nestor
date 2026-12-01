@@ -199,65 +199,125 @@ function model(
 }
 const done = { name: "finish", args: { reason: "Finished", forPerson: [] } };
 
-test("a failed mailbox attempt hands off its kept form, with no saved-answer question", async () => {
-  const formUrl = "https://apply.example.test/verify";
-  const source = page({
-    url: "https://mail.google.com/mail/u/0/",
-    controls: [],
-    tabs: [
-      {
-        id: "form",
-        url: formUrl,
-        title: "Verify email",
-        active: false,
-        primary: true,
-      },
-      {
-        id: "tab1",
-        url: "https://mail.google.com/mail/u/0/",
-        title: "Inbox",
-        active: true,
-        primary: false,
-      },
-    ],
-  });
-  const input = config(source);
-  input.hands.closeAuxiliaryTabs = () => {
-    source.url = formUrl;
-    source.tabs = [
-      {
-        id: "form",
-        url: formUrl,
-        title: "Verify email",
-        active: true,
-        primary: true,
-      },
-    ];
-    return Promise.resolve();
-  };
-  const result = await runApplyAgent(
-    input,
-    model([
-      {
-        name: "finish",
-        args: {
-          reason: "The mailbox attempt could not retrieve the emailed code.",
-          needsPerson: true,
-          forPerson: [
-            {
-              onPage: "mfa",
-              instructions:
-                "Enter the emailed code on this open application form.",
-            },
-          ],
+test.each(["code used", "mfa handoff"])(
+  "keeps every auxiliary mailbox observation out of durable records on %s",
+  async (scenario) => {
+    const codes = ["MD7JK3RT", "QH5TW9PZ", "VX4SY8FG"];
+    const formUrl = "https://apply.example.test/verify";
+    const mailUrl = "https://mail.google.com/mail/u/0/";
+    const messageUrl = mailUrl + "message/private-verification-thread";
+    const messageText = `Private verification mail: ${codes.join(", ")}`;
+    const employer = page({
+      url: formUrl,
+      bodyText: "Enter the code from your email",
+      controls: [
+        {
+          ...nameControl(),
+          autocomplete: "one-time-code",
+          label: "Verification code",
+          value: "",
         },
-      },
-    ]),
-  );
-  expect(result.finalUrl).toBe(formUrl);
-  expect(result.pauses[0]?.blocker?.code).toBe("multi_factor_required");
-  expect(result.pauses[0]?.question).toBeNull();
-});
+      ],
+    });
+    const source = { ...employer };
+    const formTab = {
+      id: "form",
+      url: formUrl,
+      title: "Verify email",
+      active: true,
+      primary: true,
+    };
+    source.tabs = [formTab];
+    const input = config(source);
+    const openMail = (url: string) => {
+      Object.assign(source, {
+        url,
+        bodyText: messageText,
+        controls: [],
+        tabs: [
+          { ...formTab, active: false },
+          { id: "tab1", url, title: "Inbox", active: true, primary: false },
+        ],
+      });
+      return Promise.resolve({ ok: true as const, url });
+    };
+    const returnToForm = () => {
+      Object.assign(source, employer, { tabs: [formTab] });
+      return Promise.resolve({ ok: true as const, url: formUrl });
+    };
+    input.hands.openTab = openMail;
+    input.hands.navigate = openMail;
+    input.hands.switchTab = returnToForm;
+    input.hands.closeAuxiliaryTabs = async () => {
+      await returnToForm();
+    };
+    const write = input.hands.fillText;
+    input.hands.fillText = (ref, value) => {
+      source.bodyText = `The application echoed verification code ${value}`;
+      return write(ref, value);
+    };
+
+    const client = model([
+      { name: "open_tab", args: { url: mailUrl } },
+      { name: "navigate", args: { url: messageUrl } },
+      { name: "navigate", args: { url: mailUrl + "search/no-matching-code" } },
+      ...(scenario === "code used"
+        ? [
+            { name: "switch_tab", args: { tabId: "form" } },
+            { name: "type", args: { ref: "c0", text: codes[0] } },
+            {
+              name: "finish",
+              args: { reason: `Employer form echoed ${codes[0]}` },
+            },
+          ]
+        : [
+            {
+              name: "finish",
+              args: {
+                reason:
+                  "The mailbox attempt could not retrieve the right code.",
+                needsPerson: true,
+                forPerson: [
+                  {
+                    onPage: "mfa",
+                    instructions:
+                      "Enter the emailed code on this open application form.",
+                  },
+                ],
+              },
+            },
+          ]),
+    ]);
+    const result = await runApplyAgent(input, client);
+    const mailboxTurn = JSON.stringify(
+      vi.mocked(client.chatWithTools).mock.calls[2]?.[0],
+    );
+    for (const code of codes) expect(mailboxTurn).toContain(code);
+    expect(result.finalUrl).toBe(formUrl);
+    expect(result.stepReceipts).toMatchObject([
+      { kind: "final", url: formUrl },
+    ]);
+    expect(result.reviewFilled).toEqual([]);
+    expect(result.filled).toEqual([]);
+    const durable = JSON.stringify(result);
+    for (const item of [
+      mailUrl,
+      messageUrl,
+      "Private verification mail",
+      ...codes,
+    ])
+      expect(durable).not.toContain(item);
+    if (scenario === "code used") {
+      expect(result.stepReceipts?.[0]?.instructions).toContain(
+        "verification code [code omitted]",
+      );
+      expect(result.reason).toContain("[code omitted]");
+    } else {
+      expect(result.pauses[0]?.blocker?.code).toBe("multi_factor_required");
+      expect(result.pauses[0]?.question).toBeNull();
+    }
+  },
+);
 
 test.each(["type", "fill_fields"])(
   "%s enters an emailed code without retaining it as an answer",
@@ -311,6 +371,18 @@ test.each([
     );
     expect(prompt).toContain(
       "answer the parts the record supports without inventing an incident",
+    );
+    expect(prompt).toContain(
+      "keep usage frequency, employer attribution, specific tasks, and verification or review practices within what the applicant record states",
+    );
+    expect(prompt).toContain(
+      "use a documented project or example that shows what they checked",
+    );
+    expect(prompt).toContain(
+      "An earlier automated value for a fact still missing from the record, especially one listed in openNeedsYouQuestions, has no confirmation from the person",
+    );
+    expect(prompt).toContain(
+      "Preserve unrelated values genuinely entered by the person",
     );
     expect(prompt).toContain(
       "is a country-specific permit condition for that country",
@@ -515,7 +587,13 @@ test("an open shared Needs you question is shown with its bindings and can be li
       name: "finish",
       args: {
         reason: "Your interview-format preference is needed.",
-        forPerson: [{ ref: "c0", existingQuestionId: 42 }],
+        forPerson: [
+          {
+            ref: "c0",
+            existingQuestionId: 42,
+            consolidateQuestionIds: [43, 44],
+          },
+        ],
       },
     },
   ]);
@@ -530,6 +608,7 @@ test("an open shared Needs you question is shown with its bindings and can be li
   expect(result.pauses[0]?.question).toMatchObject({
     prompt,
     existingQuestionId: 42,
+    consolidateQuestionIds: [43, 44],
     currentFieldBinding: { pageUrl: input.application.startingUrl },
   });
 });
@@ -1421,7 +1500,9 @@ test.each([
     expect(opening).toContain("Verification was refused after the challenge.");
     expect(opening).toContain("the refusal has already repeated");
     for (const rule of [
-      "stop repeating it",
+      "without pressing Submit again",
+      "keeps cycling through fresh grids",
+      "blocks every upload with the same refusal",
       "onPage: own_browser",
       "observed public application form",
       "the legal right to work on a B2B contract in the employer's stated country",
@@ -1440,11 +1521,71 @@ test.each([
       'citing "other roles"',
       "check the employer site or mailbox and account for that open call",
       "record failed on that sendCallId",
-      "use submit_application for the new Send press",
+      "any new Send press uses submit_application",
     ])
       expect(system).toContain(rule);
   },
 );
+
+test("keeps the CAPTCHA submission refusal and its send ID visible through handoff", async () => {
+  const source = page();
+  const input = config(source);
+  const refusal = "There was a problem verifying this submission with CAPTCHA.";
+  const submit = vi.fn(() => {
+    source.bodyText = refusal;
+    return Promise.resolve({
+      outcome: "outcome_uncertain" as const,
+      content: "Send press recorded.",
+    });
+  });
+  input.authority.mode = "autonomous_submit";
+  input.submitApplication = submit;
+  input.recordSendOutcome = vi.fn().mockResolvedValue({
+    recorded: true,
+    content: "Outcome recorded.",
+  });
+  const client = model([
+    { name: "submit_application", id: "captcha-send", args: { ref: "a0" } },
+    {
+      name: "record_send_outcome",
+      args: {
+        sendCallId: "captcha-send",
+        outcome: "failed",
+        evidence: refusal,
+      },
+    },
+    { name: "observe", args: {} },
+    {
+      name: "finish",
+      args: {
+        reason: refusal,
+        forPerson: [
+          {
+            onPage: "own_browser",
+            instructions:
+              "Open the form in your browser and complete the verification.",
+          },
+        ],
+      },
+    },
+  ]);
+  const result = await runApplyAgent(input, client);
+  expect(submit).toHaveBeenCalledOnce();
+  expect(input.recordSendOutcome).toHaveBeenCalledWith(
+    expect.objectContaining({
+      sendCallId: "captcha-send",
+      outcome: "failed",
+      evidence: refusal,
+    }),
+  );
+  const turns = vi.mocked(client.chatWithTools).mock.calls;
+  expect(
+    turns[2]?.[0].map(({ content }) => String(content)).join("\n"),
+  ).toContain(
+    `Send ledger: sendCallId=captcha-send failed on ${source.url}. Recorded evidence: ${refusal}`,
+  );
+  expect(result.pauses[0]?.blocker?.code).toBe("browser_blocked");
+});
 
 test("finish without a send ID lets the ledger associate a confirmation from a restarted run", async () => {
   const input = config(
@@ -3333,6 +3474,125 @@ test("keeps only the latest review entry for redrawn radio groups and file contr
   expect(result.reviewAttachments).toMatchObject([{ fileName: "second.pdf" }]);
 });
 
+test.each([
+  {
+    ref: "c6",
+    question: "How did you hear about this role?",
+    value: "Job board",
+    radios: false,
+  },
+  {
+    ref: "c3",
+    question: "Location Country you're currently residing in",
+    value: "Kosovo",
+    radios: true,
+  },
+])(
+  "keeps just the original review questions when $ref opens its popover",
+  async ({ ref, question, value, radios }) => {
+    const combo: RawApplyControl = {
+      ...nameControl(),
+      ref,
+      role: "combobox",
+      id: "",
+      name: "",
+      label: question,
+      value,
+    };
+    const radio = (
+      index: number,
+      label: string,
+      groupLabel: string,
+    ): RawApplyControl => ({
+      ...nameControl(),
+      index,
+      inputType: "radio",
+      label,
+      groupLabel,
+      checked: true,
+      value: label,
+      choiceGroupKey: `group:${index}`,
+    });
+    const discovery = radio(
+      7,
+      "Job board",
+      "How did you hear about this employer?",
+    );
+    const notice = radio(
+      19,
+      "Up to 4 weeks",
+      "What is your current notice period?",
+    );
+    const source = page({
+      controls: [combo, ...(radios ? [discovery, notice] : [])],
+    });
+    const input = config(source);
+    input.hands.clickElement = () => {
+      source.controls = [
+        { ...combo, label: "Start typing...", placeholder: "Start typing..." },
+        ...(radios
+          ? [
+              { ...discovery, groupLabel: "", choiceGroupKey: "ref:c7" },
+              {
+                ...notice,
+                groupLabel: "",
+                choiceGroupKey: "ref:c19",
+                visible: false,
+                visibility: {
+                  x: 0,
+                  y: 0,
+                  width: 10,
+                  height: 10,
+                  viewportWidth: 800,
+                  viewportHeight: 600,
+                  inViewport: true,
+                  offCanvas: false,
+                  zeroSize: false,
+                  ariaHidden: true,
+                  cssHidden: false,
+                },
+              },
+            ]
+          : []),
+      ];
+      return Promise.resolve({ ok: true, observedValue: "Opened the picker" });
+    };
+    const result = await runApplyAgent(
+      input,
+      model([{ name: "click", args: { ref } }, done]),
+    );
+    expect(
+      result.reviewFilled?.map(({ label, answer }) => [label, answer.value]),
+    ).toEqual([
+      [question, value],
+      ...(radios
+        ? [
+            [discovery.groupLabel, discovery.value],
+            [notice.groupLabel, notice.value],
+          ]
+        : []),
+    ]);
+  },
+);
+
+test("leaves an anonymous picker placeholder out of the review before its first labeled observation", async () => {
+  const source = page({
+    controls: [
+      {
+        ...nameControl(),
+        id: "",
+        name: "",
+        role: "combobox",
+        label: "Start typing...",
+        placeholder: "Start typing...",
+        value: "Example",
+      },
+    ],
+  });
+  const result = await runApplyAgent(config(source), model([done]));
+  expect(result.reviewFilled).toEqual([]);
+});
+
 test("keeps both radio answers when two unnumbered steps reuse a route and group ordinal", async () => {
   const radios = (question: string, labels: string[]) =>
     labels.map(
@@ -3503,6 +3763,165 @@ test.each([
     );
   },
 );
+
+test.each(["retained", "retained after loading", "cleared", "rejected"])(
+  "rechecks a %s resume on the original page after resuming without an upload",
+  async (state) => {
+    const fileName = "candidate-resume.pdf";
+    const file: RawApplyControl = {
+      ...nameControl(),
+      inputType: "file",
+      label: "Resume/CV ✱",
+      name: "resume",
+      value: "",
+    };
+    const source = page({ controls: [file] });
+    const first = config(source);
+    first.sources.documents = [
+      {
+        id: "resume",
+        fileName,
+        label: "Candidate resume",
+        kind: "resume",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(new Uint8Array([1])),
+      },
+    ];
+    const paused = await runApplyAgent(
+      first,
+      model([
+        { name: "upload", args: { ref: "c0", documentId: "resume" } },
+        {
+          name: "finish",
+          args: {
+            reason: "The open page requires a separate step.",
+            forPerson: [
+              { onPage: "other", instructions: "Complete the remaining step." },
+            ],
+          },
+        },
+      ]),
+    );
+    expect(paused.outcome).toBe("paused");
+    expect(paused.reviewAttachments).toMatchObject([{ fileName }]);
+    file.upload = {
+      described: "",
+      nearby: state === "cleared" ? "" : `Success! ${fileName}`,
+      shown: true,
+      inputFiles: [],
+      ...(state === "rejected"
+        ? { error: "The site rejected this upload." }
+        : {}),
+    };
+    const input = config(source, {
+      earlierAttachments: paused.reviewAttachments?.map((entry) => ({
+        fieldKey: entry.fieldKey,
+        field: entry.controlLabel,
+        label: entry.label,
+        fileName: entry.fileName,
+      })),
+    });
+    const upload = vi.fn(input.hands.uploadFile);
+    input.hands.uploadFile = upload;
+    const observe = vi.fn(input.hands.observe);
+    input.hands.observe = observe;
+    if (state === "retained after loading")
+      observe.mockResolvedValueOnce(
+        buildApplyFormObservation(
+          { ...source, controls: [], loading: true },
+          input.now!().toISOString(),
+        ),
+      );
+    const resumed = await runApplyAgent(
+      input,
+      model([
+        ...(state === "retained after loading"
+          ? [{ name: "observe", args: {} }]
+          : []),
+        done,
+      ]),
+    );
+    expect(upload).not.toHaveBeenCalled();
+    expect(resumed.attachments).toEqual([]);
+    if (state === "retained" || state === "retained after loading")
+      expect(resumed.reviewAttachments).toMatchObject([
+        {
+          fieldKey: paused.reviewAttachments?.[0]?.fieldKey,
+          fileName,
+          label: "Candidate resume",
+        },
+      ]);
+    else expect(resumed.reviewAttachments).toEqual([]);
+  },
+);
+
+test("shows successive upload refusals on the form and records the handoff without an attachment", async () => {
+  const file: RawApplyControl = {
+    ...nameControl(),
+    inputType: "file",
+    label: "Resume",
+  };
+  const input = config(page({ controls: [file] }));
+  input.sources.documents = [
+    {
+      id: "resume",
+      fileName: "candidate-resume.pdf",
+      label: "Resume",
+      kind: "resume",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(new Uint8Array([1])),
+    },
+  ];
+  input.hands.uploadFile = () => {
+    file.upload = {
+      described: "",
+      nearby: "",
+      shown: true,
+      network: "rejected",
+      error: "Security verification blocked the upload.",
+    };
+    return Promise.resolve({ ok: false, error: "Upload refused." });
+  };
+  const upload = { name: "upload", args: { ref: "c0", documentId: "resume" } };
+  const client = model([
+    upload,
+    { name: "wait", args: { milliseconds: 500 } },
+    upload,
+    {
+      name: "finish",
+      args: {
+        reason: "Security verification blocked both uploads.",
+        forPerson: [
+          {
+            onPage: "own_browser",
+            instructions: "Upload the resume in your browser.",
+          },
+        ],
+      },
+    },
+  ]);
+  const result = await runApplyAgent(input, client);
+  const messages = vi.mocked(client.chatWithTools).mock.calls[3]?.[0] ?? [];
+  const latest = messages
+    .map(({ content }) => String(content))
+    .reverse()
+    .find((content) =>
+      content.includes("Upload results on this screen, in action order"),
+    );
+  const lineage = latest?.split("in action order (data): ").at(-1);
+  expect(JSON.parse(lineage ?? "[]")).toMatchObject([
+    {
+      network: "rejected",
+      siteMessage: "Security verification blocked the upload.",
+    },
+    {
+      network: "rejected",
+      siteMessage: "Security verification blocked the upload.",
+    },
+  ]);
+  expect(result.reviewAttachments).toEqual([]);
+  expect(result.pauses[0]?.blocker?.code).toBe("browser_blocked");
+});
 
 test("finish carries the employer's location quote through the Apply result", async () => {
   const employerPageLocation = {

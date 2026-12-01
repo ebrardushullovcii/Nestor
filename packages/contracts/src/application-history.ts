@@ -62,7 +62,7 @@ export const ApplicationAttemptProgressSchema = z.object({
     z.object({
       field: z.string(),
       fileName: z.string(),
-      documentId: z.string(),
+      documentId: z.string().optional(),
     }),
   ),
   /** Recorded before a send can consume this call, independently of later page reads. */

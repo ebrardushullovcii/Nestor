@@ -600,6 +600,150 @@ it("skipping retires only this application's questions and keeps a shared questi
   expect(applications.needsYou.forApplication(b.id)).toHaveLength(1);
 });
 
+it("consolidates three open cards and queues every application from one answer after reopening the database", () => {
+  const folder = mkdtempSync(
+    path.join(tmpdir(), "nestor-consolidated-questions-"),
+  );
+  folders.push(folder);
+  const file = path.join(folder, "job-store.sqlite");
+  const { jobs, applications } = open(file);
+  const ids = add(jobs, 3);
+  applications.applyJobs({ selection: { ids } });
+  const requests = [
+    "Can you do a coding interview without AI?",
+    "Are you comfortable live coding without AI assistance?",
+    "Would you take an unassisted coding exercise?",
+  ].map((prompt, index) => {
+    const row = applications.claimNext()!;
+    return question(row.id, row.attempt, {
+      prompt,
+      key: `legacy-fact-${index}`,
+      fieldKey: `interview-${index}`,
+      askReason: {
+        kind: "no_source",
+        detail: `Original form context ${index}`,
+      },
+      scope: { siteOrigin: `https://employer-${index}.example.test` },
+      input: index === 0 ? "text" : "boolean",
+      options: index === 0 ? [] : ["Yes", "No"],
+    });
+  });
+  const memory = applications.needsYou;
+  const taskIds = requests.map((request) => {
+    const result = memory.request(request, { reuseAnswers: false });
+    if (result.status !== "needs_you")
+      throw new Error("Expected an open question.");
+    return result.task.id;
+  });
+  expect(memory.list().total).toBe(3);
+  const [existingQuestionId, ...consolidateQuestionIds] = taskIds;
+  const modelDecision: RequestNeedsYouInput = {
+    ...requests[0]!,
+    existingQuestionId,
+    consolidateQuestionIds,
+    askReason: {
+      kind: "no_source",
+      detail: "The latest application asks for the same fact.",
+    },
+  };
+  expect(() =>
+    memory.request(
+      {
+        ...modelDecision,
+        consolidateQuestionIds: [consolidateQuestionIds[0]!, 999_999],
+      },
+      { reuseAnswers: false },
+    ),
+  ).toThrow("is no longer open");
+  expect(memory.list().total).toBe(3);
+  expect(memory.request(modelDecision, { reuseAnswers: false })).toMatchObject({
+    status: "needs_you",
+    task: { id: existingQuestionId, input: "boolean" },
+  });
+  expect(memory.list().rows.map((row) => row.id)).toEqual([existingQuestionId]);
+  expect(memory.details(existingQuestionId!)?.applications).toHaveLength(3);
+  for (const request of requests) {
+    expect(memory.openPrompt(request.applicationId, request.fieldKey)).toBe(
+      request.prompt,
+    );
+    expect(memory.openFactQuestions(request.applicationId)).toMatchObject([
+      {
+        fieldKey: request.fieldKey,
+        task: {
+          id: existingQuestionId,
+          prompt: request.prompt,
+          key: request.key,
+          askReason: request.askReason,
+        },
+      },
+    ]);
+  }
+
+  const reopened = open(file).applications;
+  expect(
+    reopened.needsYou.answer({
+      id: existingQuestionId!,
+      answer: "Yes",
+      remember: false,
+    }),
+  ).toEqual({ resolved: true, queued: 3 });
+  for (const request of requests) {
+    expect(reopened.getApplication(request.applicationId)?.state).toBe(
+      "queued",
+    );
+    expect(
+      reopened.needsYou.fieldAnswer(request.applicationId, request.fieldKey),
+    ).toEqual({
+      answer: "Yes",
+      attempt: request.attempt,
+      prompt: request.prompt,
+    });
+    expect(
+      reopened.needsYou.answersForQuestions(
+        request.applicationId,
+        [{ key: request.key, prompt: request.prompt, reusePrompt: false }],
+        request.scope?.siteOrigin ?? "",
+      ),
+    ).toMatchObject([{ answer: "Yes", local: true }]);
+  }
+});
+
+it("leaves all open cards and links intact when a requested duplicate has an incompatible format", () => {
+  const { jobs, applications } = open();
+  applications.applyJobs({ selection: { ids: add(jobs, 2) } });
+  const [first, second] = [
+    applications.claimNext()!,
+    applications.claimNext()!,
+  ];
+  const memory = applications.needsYou;
+  const survivor = memory.request(question(first.id, first.attempt));
+  const duplicate = memory.request(
+    question(second.id, second.attempt, {
+      key: "preferred-office",
+      fieldKey: "office",
+      input: "choice",
+      options: ["London", "Remote"],
+      prompt: "Where would you prefer to work?",
+    }),
+  );
+  if (survivor.status !== "needs_you" || duplicate.status !== "needs_you")
+    throw new Error("Expected two open questions.");
+  expect(() =>
+    memory.request(
+      question(first.id, first.attempt, {
+        existingQuestionId: survivor.task.id,
+        consolidateQuestionIds: [duplicate.task.id],
+      }),
+    ),
+  ).toThrow("incompatible answer format");
+  expect(memory.list().rows.map((row) => row.id)).toEqual([
+    survivor.task.id,
+    duplicate.task.id,
+  ]);
+  expect(memory.details(survivor.task.id)?.applications).toHaveLength(1);
+  expect(memory.details(duplicate.task.id)?.applications).toHaveLength(1);
+});
+
 it.each(meanings.cases)(
   "remembered question replay: $saved -> $asked",
   (entry) => {

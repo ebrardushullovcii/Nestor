@@ -198,6 +198,7 @@ async function runApplyAgentPrivate(
   const observedFields = new Set<string>(),
     notes: string[] = [];
   const fieldKeys = new Map<string, string>();
+  const refFieldKeys = new Map<string, string>();
   const reviewLabels = new Map<string, string>();
   const reviewLabel = (control: ApplyFormControl) => {
     const ownLabel = normalizeFormQuestionPrompt(
@@ -211,6 +212,24 @@ async function runApplyAgentPrivate(
       ? ""
       : normalizeFormQuestionPrompt(questionLabel(control, ""));
   };
+  const missingChoiceQuestion = (control: ApplyFormControl) =>
+    (control.kind === "radio" ||
+      control.answerControlType === "multi_choice") &&
+    reviewLabel(control) === normalizeFormQuestionPrompt(control.label);
+  const reviewRefKey = (
+    observation: ApplyFormObservation,
+    control: ApplyFormControl,
+  ) =>
+    JSON.stringify([
+      screenKey(observation),
+      control.frame,
+      control.scopeKey ?? control.formIndex,
+      control.kind,
+      control.ref,
+      control.kind === "radio" || control.kind === "checkbox"
+        ? control.label || control.value
+        : null,
+    ]);
   const identitiesFor = (control: ApplyFormControl): string[] => {
     const { kind, scopeKey, frame, formIndex } = control;
     const scope = JSON.stringify([kind, frame, scopeKey ?? formIndex]);
@@ -232,6 +251,11 @@ async function runApplyAgentPrivate(
     observation: ApplyFormObservation,
     control: ApplyFormControl,
   ) => {
+    const refKey = reviewRefKey(observation, control);
+    const hasQuestion =
+      !!reviewLabel(control) && !missingChoiceQuestion(control);
+    const prior = refFieldKeys.get(refKey);
+    if (!hasQuestion && prior) return prior;
     const sameChoiceGroup = (peer: ApplyFormControl) =>
       !!control.choiceGroupKey &&
       peer.kind === control.kind &&
@@ -249,13 +273,57 @@ async function runApplyAgentPrivate(
           ),
       )
       .map((identity) => `${screenKey(observation)}|${identity}`);
-    const key =
-      identities
-        .map((identity) => fieldKeys.get(identity))
-        .find((entry) => entry !== undefined) ??
-      reviewFieldKey(observation, control);
-    for (const identity of identities) fieldKeys.set(identity, key);
+    const matched = identities
+      .map((identity) => fieldKeys.get(identity))
+      .find((entry) => entry !== undefined);
+    const key = matched ?? reviewFieldKey(observation, control);
+    if (hasQuestion || matched)
+      for (const identity of identities) fieldKeys.set(identity, key);
+    if (hasQuestion) refFieldKeys.set(refKey, key);
     return key;
+  };
+  const earlierAttachments = new Set(input.earlierAttachments);
+  let retainedScreen: string | undefined;
+  const seedRetainedAttachments = (observation: ApplyFormObservation) => {
+    if (!earlierAttachments.size) return;
+    const screen = screenKey(observation);
+    retainedScreen ??= screen;
+    const controls = observation.controls.filter(
+      (control) => control.kind === "file",
+    );
+    for (const earlier of earlierAttachments) {
+      const earlierKey = earlier.fieldKey?.split("|") ?? [];
+      const earlierScreen =
+        earlierKey.length >= 4
+          ? earlierKey.slice(0, 2).join("|")
+          : retainedScreen;
+      if (earlierScreen !== screen) continue;
+      const exact = controls.find(
+        (control) => fieldKeyFor(observation, control) === earlier.fieldKey,
+      );
+      const named = controls.filter(
+        (control) => questionPrompt(control) === earlier.field,
+      );
+      const control = exact ?? (named.length === 1 ? named[0] : undefined);
+      if (!control) continue;
+      earlierAttachments.delete(earlier);
+      const fieldKey = fieldKeyFor(observation, control);
+      if (attemptedAttachments.has(fieldKey)) continue;
+      attemptedAttachments.set(fieldKey, {
+        entry: {
+          fieldKey,
+          fileName: earlier.fileName,
+          label: earlier.label,
+          controlLabel: earlier.field,
+          at: now().toISOString(),
+          ...(earlier.savedSha256 ? { savedSha256: earlier.savedSha256 } : {}),
+        },
+        screen,
+        origin: observation.origin,
+        frame: JSON.stringify(control.frame),
+        controlKey: control.fileControlKey,
+      });
+    }
   };
   const reconcileAttachments = (observation: ApplyFormObservation) => {
     const current = screenKey(observation);
@@ -320,6 +388,22 @@ async function runApplyAgentPrivate(
     string,
     "submitted" | "failed" | "uncertain" | "waiting"
   >();
+  const failedSends = new Map<
+    string,
+    { pageUrl: string | null; evidence: string }
+  >();
+  const uploadAttempts = new Map<
+    string,
+    Array<{
+      field: string;
+      documentId: string;
+      method: string | undefined;
+      result: string;
+      siteMessage: string | undefined;
+      network: NonNullable<ApplyFormControl["upload"]>["network"];
+      requests: NonNullable<ApplyFormControl["upload"]>["requests"];
+    }>
+  >();
   // Each press of a send control, by call ID: when, and the page it was on.
   const pressedSends = new Map<string, RecordedSendPress>();
   const sendToolCalls = new Map<string, string>();
@@ -332,6 +416,7 @@ async function runApplyAgentPrivate(
     url?.split(/[?#]/u)[0] ?? null;
   const auxiliaryTab = (observation: ApplyFormObservation | null) =>
     observation?.tabs?.find((tab) => tab.active && !tab.primary);
+  let primaryObservation: ApplyFormObservation | null = null;
   const pressControls = (observation: ApplyFormObservation): PressControl[] => [
     ...observation.actions,
     ...observation.clickables,
@@ -490,9 +575,27 @@ async function runApplyAgentPrivate(
       ),
     ].join("\n");
   };
+  const actionLineageFact = (): string => {
+    const uploads =
+      page && !auxiliaryTab(page)
+        ? uploadAttempts.get(screenKey(page))
+        : undefined;
+    return [
+      ...[...failedSends].map(
+        ([id, refusal]) =>
+          `Send ledger: sendCallId=${id} failed on ${refusal.pageUrl ?? "the application form"}. Recorded evidence: ${refusal.evidence}`,
+      ),
+      ...(uploads
+        ? [
+            `Upload results on this screen, in action order (data): ${JSON.stringify(uploads)}`,
+          ]
+        : []),
+    ].join("\n");
+  };
   const updateSendOutcome = (
     id: string,
     outcome: "confirmed" | "failed" | "uncertain" | "waiting",
+    evidence?: string,
   ) => {
     if (outcome === "waiting" && page && !auxiliaryTab(page)) {
       const press = pressedSends.get(id);
@@ -510,6 +613,13 @@ async function runApplyAgentPrivate(
           control: verificationControl,
         };
     }
+    if (outcome === "failed" && evidence !== undefined)
+      failedSends.set(id, {
+        pageUrl: safePageUrl(
+          pressedSends.get(id)?.url ?? primaryObservation?.url,
+        ),
+        evidence: redactVerificationText(evidence),
+      });
     sendDecisions.set(id, outcome === "confirmed" ? "submitted" : outcome);
     sendOutcome = [...sendDecisions.values()].includes("submitted")
       ? "submitted"
@@ -537,6 +647,8 @@ async function runApplyAgentPrivate(
       omitAuxiliaryVerificationTrace();
       return;
     }
+    seedRetainedAttachments(next);
+    primaryObservation = next;
     const prior = input.priorWaitingSend;
     if (
       prior &&
@@ -571,29 +683,38 @@ async function runApplyAgentPrivate(
           (sendingForm.formIndex === undefined ||
             (c.formIndex === sendingForm.formIndex &&
               JSON.stringify(c.frame) === sendingForm.frame))));
-    const controls = next.controls.filter(
-      (control) =>
-        recordsControl(control) &&
-        (control.visible || !!questionLabel(control, "")),
-    );
+    const controls = next.controls
+      .filter(
+        (control) =>
+          recordsControl(control) &&
+          !control.visibility?.ariaHidden &&
+          (control.visible || !!questionLabel(control, "")),
+      )
+      .map((control) => ({ control, fieldKey: fieldKeyFor(next, control) }))
+      .filter(
+        ({ control, fieldKey }) =>
+          !!reviewLabel(control) || reviewLabels.has(fieldKey),
+      );
     const checkedFields = new Set(
       controls
-        .filter((control) => control.checked)
-        .map((control) => fieldKeyFor(next, control)),
+        .filter(({ control }) => control.checked)
+        .map(({ fieldKey }) => fieldKey),
     );
-    for (const c of controls) {
-      fieldOwners.set(fieldKeyFor(next, c), {
+    for (const { control: c, fieldKey } of controls) {
+      fieldOwners.set(fieldKey, {
         formIndex: c.formIndex,
         scopeKey: c.scopeKey,
         frame: JSON.stringify(c.frame),
       });
-      if (!c.credentialRole) observedFields.add(fieldKeyFor(next, c));
+      if (!c.credentialRole) observedFields.add(fieldKey);
     }
-    for (const control of controls) {
+    for (const { control, fieldKey } of controls) {
       if (control.credentialRole) continue;
-      const fieldKey = fieldKeyFor(next, control);
       if (control.kind === "file") continue;
-      if (reviewLabel(control))
+      if (
+        reviewLabel(control) &&
+        !(missingChoiceQuestion(control) && reviewLabels.has(fieldKey))
+      )
         reviewLabels.set(fieldKey, questionPrompt(control));
       if (control.kind === "checkbox" || control.kind === "radio") {
         if (!control.checked) {
@@ -687,7 +808,6 @@ async function runApplyAgentPrivate(
       : views.write(formatApplyObservationView(view), page);
   };
   let lastSavedProgress = "";
-  let primaryObservation: ApplyFormObservation | undefined;
   const investigations: NonNullable<
     ApplicationAttemptProgress["investigations"]
   > = [];
@@ -704,15 +824,14 @@ async function runApplyAgentPrivate(
     if (!input.saveAttemptProgress) return;
     if (auxiliaryTab(observation))
       saveInvestigation({ channel: "auxiliary_tab", result: "visited" });
-    else primaryObservation = observation;
     if (!primaryObservation) return;
     const url = URL.parse(primaryObservation.url ?? "");
     if (!url || !["http:", "https:"].includes(url.protocol)) return;
     const values = [...reviewFilled.values()].map(({ label, answer }) => ({
-      field: redactVerificationText(label),
-      value: redactVerificationText(answer.value),
+      field: label,
+      value: answer.value,
     }));
-    const progress = {
+    const progress = redactVerificationData({
       pageUrl: url.origin + url.pathname,
       step: primaryObservation.step,
       filledFields: [...new Set(values.map(({ field }) => field))],
@@ -722,10 +841,10 @@ async function runApplyAgentPrivate(
         ({ controlLabel, fileName, documentId }) => ({
           field: controlLabel,
           fileName,
-          documentId,
+          ...(documentId === undefined ? {} : { documentId }),
         }),
       ),
-    };
+    });
     const snapshot = JSON.stringify(progress);
     if (snapshot === lastSavedProgress) return;
     input.saveAttemptProgress(progress);
@@ -812,6 +931,10 @@ async function runApplyAgentPrivate(
         typeof item === "object" && "existingQuestionId" in item
           ? item.existingQuestionId
           : undefined;
+      const consolidateQuestionIds =
+        typeof item === "object" && "consolidateQuestionIds" in item
+          ? item.consolidateQuestionIds
+          : undefined;
       if (typeof item !== "string" && "refs" in item) {
         const observation = page;
         const members = groupedControls(item.refs);
@@ -885,6 +1008,7 @@ async function runApplyAgentPrivate(
         questions.push({
           id: `group_${createHash("sha256").update(key).digest("hex").slice(0, 24)}`,
           existingQuestionId,
+          consolidateQuestionIds,
           prompt: item.question,
           description: [...new Set(descriptions.filter(Boolean))].join("\n"),
           kind: (radioGroup ? first : picker)?.questionKind ?? "other",
@@ -965,6 +1089,7 @@ async function runApplyAgentPrivate(
             reason,
           }),
           existingQuestionId,
+          consolidateQuestionIds,
         });
         continue;
       }
@@ -1029,7 +1154,7 @@ async function runApplyAgentPrivate(
     if (!result.recorded) return result.content;
     const recordedCallId = result.sendCallId ?? sendCallId;
     recordedSends.add(recordedCallId);
-    updateSendOutcome(recordedCallId, report.outcome);
+    updateSendOutcome(recordedCallId, report.outcome, report.evidence);
     if (report.outcome === "confirmed" || report.outcome === "failed")
       await settleSendWatch(recordedCallId);
     note(result.content);
@@ -1055,7 +1180,8 @@ async function runApplyAgentPrivate(
       const error = await reportFinishedSend(proposal.sendOutcome, callId);
       if (error) return { kind: "ok", status: "failed", content: error };
     }
-    if ("ref" in proposal && proposal.ref) receipts.wrote(before, proposal.ref);
+    if (!auxiliaryTab(before) && "ref" in proposal && proposal.ref)
+      receipts.wrote(before, proposal.ref);
     const outcome = await executeApplyProposal(proposal, before.signature, {
       config: runConfig,
       now,
@@ -1117,6 +1243,10 @@ async function runApplyAgentPrivate(
         break;
       }
       case "attached": {
+        if (auxiliaryTab(before)) {
+          content = "The browser gave the file to the auxiliary tab.";
+          break;
+        }
         const control =
           "ref" in proposal
             ? before.controls.find((c) => c.ref === proposal.ref)
@@ -1133,7 +1263,8 @@ async function runApplyAgentPrivate(
             previous.screen !== screen &&
             previous.origin === before.origin &&
             previous.frame === frame &&
-            previous.entry.documentId === entry.documentId &&
+            (previous.entry.documentId === undefined ||
+              previous.entry.documentId === entry.documentId) &&
             previous.entry.fileName === entry.fileName
           ) {
             attemptedAttachments.delete(key);
@@ -1365,6 +1496,8 @@ async function runApplyAgentPrivate(
       case "moved":
         content = outcome.note;
         if (
+          !auxiliaryTab(before) &&
+          !auxiliaryTab(outcome.observation) &&
           (proposal.tool === "click" ||
             proposal.tool === "follow_link" ||
             proposal.tool === "navigate") &&
@@ -1382,10 +1515,43 @@ async function runApplyAgentPrivate(
     }
     if ("openSendPress" in outcome && outcome.openSendPress)
       content += ` This press continued sendCallId=${outcome.openSendPress.sendCallId}.`;
+    if (
+      proposal.tool === "upload" &&
+      !auxiliaryTab(before) &&
+      !auxiliaryTab(outcome.observation)
+    ) {
+      const original = before.controls.find(
+        (control) => control.ref === proposal.ref,
+      );
+      const current =
+        original &&
+        outcome.observation.controls.find(
+          (control) =>
+            control.kind === "file" &&
+            (original.fileControlKey
+              ? control.fileControlKey === original.fileControlKey
+              : control.ref === original.ref &&
+                control.label === original.label),
+        );
+      const attempt = {
+        field: original ? questionPrompt(original) : proposal.ref,
+        documentId: proposal.documentId,
+        method: proposal.method,
+        result: content,
+        siteMessage: current?.upload?.error,
+        network: current?.upload?.network,
+        requests: current?.upload?.requests,
+      };
+      const screen = screenKey(before);
+      const history = uploadAttempts.get(screen) ?? [];
+      history.push(attempt);
+      uploadAttempts.set(screen, history);
+      note(`Upload result on ${screen}: ${JSON.stringify(attempt)}`);
+    }
     const uploadFacts = outcome.observation.controls
       .filter((c) => c.upload)
       .map((c) => ({ field: questionPrompt(c), ...c.upload }));
-    if (uploadFacts.length)
+    if (!auxiliaryTab(outcome.observation) && uploadFacts.length)
       note(`Upload facts: ${JSON.stringify(uploadFacts)}`);
     saveProgress(page ?? outcome.observation);
     return {
@@ -1402,7 +1568,11 @@ async function runApplyAgentPrivate(
   try {
     const initialPage = await readPage();
     initialOrigin = initialPage.origin;
-    opening = [describeView(initialPage), unresolvedSendsFact()]
+    opening = [
+      describeView(initialPage),
+      unresolvedSendsFact(),
+      actionLineageFact(),
+    ]
       .filter(Boolean)
       .join("\n\n");
   } catch (error) {
@@ -1872,7 +2042,11 @@ async function runApplyAgentPrivate(
       if (result.recorded) {
         const sendCallId = result.sendCallId ?? parsed.data.sendCallId;
         recordedSends.add(sendCallId);
-        updateSendOutcome(sendCallId, parsed.data.outcome);
+        updateSendOutcome(
+          sendCallId,
+          parsed.data.outcome,
+          parsed.data.evidence,
+        );
         if (
           parsed.data.outcome === "confirmed" ||
           parsed.data.outcome === "failed"
@@ -1977,6 +2151,7 @@ async function runApplyAgentPrivate(
     const answerUpdates: Array<{ after: number; content: string }> = [];
     let historyLength = 0;
     let lastSendFact = "";
+    let lastLineageFact = "";
     const noOpenSends =
       "Send ledger: all previously listed sends now have a recorded outcome.";
     const model: AgentLoopModel = {
@@ -2083,14 +2258,21 @@ async function runApplyAgentPrivate(
             if (result.kind !== "ok") return result;
             for (const [sendCallId, watch] of sendWatches)
               await saveLateSendRequests(sendCallId, watch);
-            const fact = unresolvedSendsFact();
-            if (!appendOnlyHistory)
-              return fact
-                ? { ...result, content: `${result.content}\n\n${fact}` }
-                : result;
-            const update = fact || (lastSendFact ? noOpenSends : "");
-            if (update === lastSendFact) return result;
-            lastSendFact = update;
+            const send = unresolvedSendsFact();
+            const lineage = actionLineageFact();
+            const latestSend = send || (lastSendFact ? noOpenSends : "");
+            const update = (
+              appendOnlyHistory
+                ? [
+                    latestSend !== lastSendFact ? latestSend : "",
+                    lineage !== lastLineageFact ? lineage : "",
+                  ]
+                : [send, lineage]
+            )
+              .filter(Boolean)
+              .join("\n");
+            lastSendFact = latestSend;
+            lastLineageFact = lineage;
             return update
               ? { ...result, content: `${result.content}\n\n${update}` }
               : result;
@@ -2113,6 +2295,7 @@ async function runApplyAgentPrivate(
             lastView &&
               `Current page after history recovery:\n\n${formatApplyObservationView(lastView)}`,
             lastSendFact,
+            lastLineageFact,
           ]
             .filter(Boolean)
             .join("\n\n") || null
@@ -2168,7 +2351,8 @@ async function runApplyAgentPrivate(
       ...(settledQuestionIds ? { settledQuestionIds } : {}),
       reason: redactVerificationText(loop.finish?.reason ?? loop.reason),
       steps: loop.steps,
-      finalUrl: (page as ApplyFormObservation | null)?.url ?? null,
+      finalUrl:
+        (primaryObservation as ApplyFormObservation | null)?.url ?? null,
       filled,
       attachments,
       reviewFilled: [...reviewFilled.values()],
@@ -2183,7 +2367,7 @@ async function runApplyAgentPrivate(
       questionContexts: occurrences.snapshot(),
       pickerAttempts: [],
       formPath: [],
-      stepReceipts: receipts.finish(page, now().toISOString()),
+      stepReceipts: receipts.finish(primaryObservation, now().toISOString()),
     };
   } catch (error) {
     if (signal.aborted)

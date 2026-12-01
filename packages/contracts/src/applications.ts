@@ -11,6 +11,7 @@ import { CandidateAnswerKindSchema } from "./profile";
 import { IsoDateTimeSchema } from "./base";
 import { JobIdSchema, JobSelectionSchema } from "./jobs";
 import { ApplicationReviewCardSchema } from "./apply";
+import { ConsolidateQuestionIdsSchema } from "./apply-send-outcome";
 import {
   ApplicationApplyModeSchema,
   SubmissionOutcomeRecordSchema,
@@ -305,10 +306,20 @@ export const RequestNeedsYouInputSchema = NeedsYouTaskSchema.omit({
     attempt: z.number().int().positive(),
     fieldKey: z.string().min(1).max(500),
     existingQuestionId: z.number().int().positive().optional(),
+    consolidateQuestionIds: ConsolidateQuestionIdsSchema.optional(),
     /** Reuse the same fact across input formats; country-dependent questions stay exact. */
     reusePrompt: z.boolean().default(false),
   })
-  .strict();
+  .strict()
+  .refine(
+    (input) =>
+      input.consolidateQuestionIds === undefined ||
+      (input.kind === "question" && input.existingQuestionId !== undefined),
+    {
+      path: ["consolidateQuestionIds"],
+      message: "Name the surviving existingQuestionId.",
+    },
+  );
 export type RequestNeedsYouInput = z.input<typeof RequestNeedsYouInputSchema>;
 export const RequestNeedsYouResultSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("stale") }),
