@@ -228,3 +228,33 @@ it("does not acknowledge a route covered by the embedded browser", async () => {
     delete (window as { nestor?: unknown }).nestor;
   }
 });
+
+it("returns a blocked status instead of throwing when a requested or displayed route is a malformed URL", async () => {
+  expect(
+    await waitForDisplayedDestination(
+      "http://[invalid",
+      () => "/job-finder/applications",
+      0,
+    ),
+  ).toEqual({
+    displayedRoute: "/job-finder/applications",
+    section: null,
+    overlay: "none",
+    status: "blocked",
+    reason: "The requested page address could not be read.",
+  });
+
+  expect(
+    await waitForDisplayedDestination(
+      "/job-finder/applications",
+      () => "http://[invalid",
+      0,
+    ),
+  ).toEqual({
+    displayedRoute: "http://[invalid",
+    section: null,
+    overlay: "none",
+    status: "blocked",
+    reason: "The displayed page address could not be read.",
+  });
+});

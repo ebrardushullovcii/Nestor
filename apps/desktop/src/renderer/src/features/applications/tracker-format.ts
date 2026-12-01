@@ -152,7 +152,7 @@ export const WORK_HINT: Record<ApplicationWorkState, string> = {
   stopped: "Apply stopped.",
   skipped: "Apply found an existing submission for this posting.",
   blocked:
-    "The site blocked this browser. Open the job in your browser to continue by hand.",
+    "The site blocked this browser. Your card is waiting in Needs you with the application link and resume file to finish in your browser.",
   failed: "Apply couldn’t finish this application.",
   closed: "The employer is no longer accepting applications for this posting.",
   uncertain:
@@ -209,7 +209,7 @@ const WORK_NEXT: Record<ApplicationWorkState, { text: string; act: boolean }> =
     submitted: { text: "Moves to Applied", act: false },
     stopped: { text: "Stopped before sending", act: false },
     skipped: { text: "Already applied to this posting", act: false },
-    blocked: { text: "Continue by hand in your browser", act: true },
+    blocked: { text: "Finish in your browser from Needs you", act: true },
     failed: { text: "Try again or apply by hand", act: true },
     closed: { text: "Posting closed", act: false },
     uncertain: { text: "Check the site", act: true },

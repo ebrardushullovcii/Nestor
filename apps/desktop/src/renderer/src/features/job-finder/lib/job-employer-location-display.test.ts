@@ -226,4 +226,11 @@ describe("job employer/location display", () => {
       ]),
     ).toEqual(["Remote role with strong skills overlap", "mixed preferences"]);
   });
+
+  it("returns null instead of throwing on malformed canonical URLs", () => {
+    expect(inferEmployerFromCanonicalUrl("not a url")).toBeNull();
+    expect(inferEmployerFromCanonicalUrl("https://[invalid")).toBeNull();
+    expect(inferListingSourceHostLabel("not a url")).toBeNull();
+    expect(inferListingSourceHostLabel("https://[invalid")).toBeNull();
+  });
 });

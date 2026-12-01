@@ -35,13 +35,30 @@ function renderedPane(element: Element | null): boolean {
   return true;
 }
 
+function parseRouteUrl(value: string): URL | null {
+  try {
+    return new URL(value, "https://nestor.local");
+  } catch {
+    return null;
+  }
+}
+
 /** A route request is complete only after its content is mounted and uncovered. */
 export async function waitForDisplayedDestination(
   route: string,
   readRoute: () => string,
   timeoutMs = 2_000,
 ): Promise<AssistantNavigationDisplay> {
-  const expected = new URL(route, "https://nestor.local");
+  const expected = parseRouteUrl(route);
+  if (!expected) {
+    return {
+      displayedRoute: readRoute(),
+      section: null,
+      overlay: "none",
+      status: "blocked",
+      reason: "The requested page address could not be read.",
+    };
+  }
   const deadline = Date.now() + timeoutMs;
   let display: AssistantNavigationDisplay = {
     displayedRoute: readRoute(),
@@ -51,7 +68,20 @@ export async function waitForDisplayedDestination(
     reason: "The requested page has not been displayed.",
   };
   do {
-    const actual = new URL(readRoute(), "https://nestor.local");
+    const rawActual = readRoute();
+    const actual = parseRouteUrl(rawActual);
+    if (!actual) {
+      display = {
+        displayedRoute: rawActual,
+        section: null,
+        overlay: "none",
+        status: "blocked",
+        reason: "The displayed page address could not be read.",
+      };
+      if (Date.now() >= deadline) break;
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      continue;
+    }
     const panel = shownElements('[role="tabpanel"][aria-labelledby]')[0];
     const profileSection =
       panel?.getAttribute("aria-labelledby")?.replace(/-tab$/u, "") ?? null;

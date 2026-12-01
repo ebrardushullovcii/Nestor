@@ -112,11 +112,11 @@ function filesLeadCopy(files: FinishFile[]): string {
       : "The same files Apply attached. Drag them from the folder onto the form, or paste their paths in the file picker.";
   }
   if (attachedCount === 0) {
-    return "Your approved resume for this application. Drag it from the folder onto the form, or paste its path in the file picker.";
+    return "The resume prepared for this application. Drag it from the folder onto the form, or paste its path in the file picker.";
   }
   return attachedCount === 1
-    ? "Your approved resume for this application and the file Apply attached. Drag a file from the folder onto the form, or paste its path in the file picker."
-    : "Your approved resume for this application and the files Apply attached. Drag a file from the folder onto the form, or paste its path in the file picker.";
+    ? "The resume prepared for this application and the file Apply attached. Drag a file from the folder onto the form, or paste its path in the file picker."
+    : "The resume prepared for this application and the files Apply attached. Drag a file from the folder onto the form, or paste its path in the file picker.";
 }
 
 const SHOW_FILE_LABEL =
@@ -206,6 +206,9 @@ function AnswerRow(props: {
 }) {
   const { answer } = props;
   const hand = handAnswer(answer);
+  const groundedIn = (answer.groundedIn ?? [])
+    .map((entry) => entry.trim())
+    .filter(Boolean);
   return (
     <li
       className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1 px-3 py-2.5"
@@ -256,6 +259,14 @@ function AnswerRow(props: {
           ))}
         </ul>
       )}
+      {groundedIn.length > 0 ? (
+        <p
+          className="col-start-1 break-words text-xs text-foreground-muted"
+          data-own-browser-grounded-in
+        >
+          Based on {groundedIn.join(" · ")}
+        </p>
+      ) : null}
     </li>
   );
 }
@@ -349,11 +360,16 @@ export function OwnBrowserFinish(props: {
   const { record } = props;
   const answers = record?.reviewCard?.answers ?? [];
   const letter = record?.reviewCard?.letter ?? null;
+  const letterGroundedIn = (letter?.groundedIn ?? [])
+    .map((entry) => entry.trim())
+    .filter(Boolean);
   const files = record ? finishFiles(record) : [];
   const hasMixedAttachmentState =
     files.some((file) => file.attached) && files.some((file) => !file.attached);
   const site = record?.application.company ?? "the employer";
   const unconfirmed = record?.receipt?.outcome === "outcome_uncertain";
+  const hasAnswerSheet = answers.length > 0 || letter !== null;
+  const noPreparedAnswers = Boolean(record) && !hasAnswerSheet && !unconfirmed;
   let n = 0;
   return (
     <ol className="grid gap-6" data-own-browser-finish>
@@ -372,8 +388,9 @@ export function OwnBrowserFinish(props: {
           </Button>
         </div>
         <p className="text-sm text-foreground-soft">
-          Your browser opens the apply link fresh. The filled page stays in
-          Nestor.
+          {noPreparedAnswers
+            ? "Your browser opens the apply link fresh."
+            : "Your browser opens the apply link fresh. The filled page stays in Nestor."}
         </p>
         <p className="break-all text-xs text-foreground-muted">
           {props.blockedUrl}
@@ -386,6 +403,16 @@ export function OwnBrowserFinish(props: {
         </li>
       ) : null}
 
+      {noPreparedAnswers ? (
+        <li className="pl-9" data-own-browser-no-answers>
+          <p className="rounded-(--radius-field) border border-(--surface-panel-border) px-3 py-2 text-sm text-foreground-soft">
+            {files.length > 0
+              ? "Apply was blocked before filling any form fields, so there is no answer sheet yet. Fill the form in your browser and attach the resume file below."
+              : "Apply was blocked before filling any form fields, so there is no answer sheet yet. Fill the form in your browser."}
+          </p>
+        </li>
+      ) : null}
+
       {unconfirmed ? (
         <Step n={++n} title="Check whether the earlier send went through">
           <p className="text-sm text-foreground-soft">
@@ -395,7 +422,7 @@ export function OwnBrowserFinish(props: {
         </Step>
       ) : null}
 
-      {answers.length > 0 || letter || record?.resumeFilePath ? (
+      {hasAnswerSheet ? (
         <Step
           aside={
             record ? (
@@ -441,6 +468,14 @@ export function OwnBrowserFinish(props: {
               <p className="whitespace-pre-wrap text-foreground">
                 {letter.text}
               </p>
+              {letterGroundedIn.length > 0 ? (
+                <p
+                  className="break-words text-xs text-foreground-muted"
+                  data-own-browser-grounded-in
+                >
+                  Based on {letterGroundedIn.join(" · ")}
+                </p>
+              ) : null}
               <div>
                 <CopyButton
                   accessibleName="cover letter"
