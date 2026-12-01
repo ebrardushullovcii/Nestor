@@ -494,7 +494,7 @@ describe("ai provider config and fallback behavior", () => {
       expect(result.candidates).toHaveLength(1);
       expect(bodies).toHaveLength(1);
       expect(bodies[0]).not.toContain("read_resume_document");
-      expect(bodies[0]).toContain('"reasoning_effort":"high"');
+      expect(bodies[0]).toContain('"reasoning_effort":"low"');
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -1178,7 +1178,7 @@ test("keeps an explicit primary model for titles instead of implicitly switching
     );
     expect(JSON.parse(capture.getCapturedBody())).toMatchObject({
       model: "muse-spark-1.3-contributor",
-      reasoning: { effort: "high" },
+      reasoning: { effort: "none" },
     });
   } finally {
     capture.restore();

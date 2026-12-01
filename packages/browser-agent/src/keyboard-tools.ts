@@ -13,10 +13,18 @@ export const KEYBOARD_TOOL_DEFINITIONS: AgentLoopToolDefinition[] = [
     function: {
       name: "type_keys",
       description:
-        "Focus a field and type text key by key with real browser keyboard events, appending at the caret. Use for autocompletes that search on keydown or keyup. Reports offered options and lookup failures; click an observed option or use press_key. Use the vault tools for passwords.",
+        "Focus a field and type text key by key with real browser keyboard events. Replaces any existing value by default (pass replace: false to append at the caret). Use for autocompletes that search on keydown or keyup. Reports offered options and lookup failures; click an observed option or use press_key. Use the vault tools for passwords.",
       parameters: {
         type: "object",
-        properties: { ref: { type: "string" }, text: { type: "string" } },
+        properties: {
+          ref: { type: "string" },
+          text: { type: "string" },
+          replace: {
+            type: "boolean",
+            description:
+              "Replace existing value before typing (default true). Pass false to append at the caret.",
+          },
+        },
         required: ["ref", "text"],
         additionalProperties: false,
       },
@@ -38,7 +46,13 @@ export const KEYBOARD_TOOL_DEFINITIONS: AgentLoopToolDefinition[] = [
   },
 ];
 
-const textInput = z.object({ ref: z.string(), text: z.string() }).strict();
+const textInput = z
+  .object({
+    ref: z.string(),
+    text: z.string(),
+    replace: z.boolean().optional(),
+  })
+  .strict();
 const keyInput = z
   .object({ ref: z.string().optional(), key: z.string() })
   .strict();
@@ -76,13 +90,16 @@ export function createKeyboardTools(
           };
         if (!hands.typeKeys)
           throw new Error("This browser has no key-by-key typing mechanic.");
-        const { ref, text } = parsed.data;
+        const { ref, text, replace } = parsed.data;
         const before = await observe();
         verificationWrite =
           before.controls.find((c) => c.ref === ref)?.credentialRole ===
           "one_time_code";
         if (verificationWrite) rememberVerificationSecret(text, ref);
-        result = await hands.typeKeys(ref, text);
+        result =
+          replace === undefined
+            ? await hands.typeKeys(ref, text)
+            : await hands.typeKeys(ref, text, { replace });
         lead = `Typed key by key into ${ref}.`;
       } else {
         const parsed = keyInput.safeParse(args);

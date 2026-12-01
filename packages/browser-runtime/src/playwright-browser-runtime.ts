@@ -2422,9 +2422,13 @@ export function createBrowserAgentRuntime(
         onReadyPage((page) =>
           createPlaywrightApplyPageMechanics(page).fillText(ref, value),
         ),
-      typeKeys: (ref, text) =>
+      typeKeys: (ref, text, options) =>
         onReadyPage((page) =>
-          createPlaywrightApplyPageMechanics(page).typeKeys!(ref, text),
+          createPlaywrightApplyPageMechanics(page).typeKeys!(
+            ref,
+            text,
+            options,
+          ),
         ),
       chooseOption: (ref, optionLabel) =>
         onReadyPage((page) =>

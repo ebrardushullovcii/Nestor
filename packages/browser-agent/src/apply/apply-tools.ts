@@ -30,6 +30,7 @@ const EmployerPageLocationSchema = z
         return url?.protocol === "https:" || url?.protocol === "http:";
       }, "Expected an HTTP or HTTPS page URL."),
     quote: z.string().min(1),
+    location: z.string().trim().min(1).optional(),
   })
   .strict();
 
@@ -163,7 +164,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
       function: {
         name: "click",
         description:
-          "Press a button, link, card, tab, a cookie banner's Reject or Essential only, or the close cross on a chat widget. Never accept optional cookies, tracking or marketing consent. Follow the person's browser and declaration settings.",
+          "Press a button, link, card, tab, a cookie banner's Reject or Essential only, or the close cross on a chat widget. Never accept optional cookies or tracking. Follow the person's browser and declaration settings (including marketing or future-role contact consent).",
         parameters: {
           type: "object",
           properties: {
@@ -330,7 +331,8 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
           properties: {
             reason: {
               type: "string",
-              description: "Why you are finishing, in one plain sentence.",
+              description:
+                'Why you are finishing, in one plain sentence. Report only actions actually performed during this run (say "already signed in" when the session was already authenticated before the run, rather than claiming a sign-in method not performed).',
             },
             outcome: {
               type: "string",
@@ -366,10 +368,16 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
             employerPageLocation: {
               type: "object",
               description:
-                "A work-location or current-residence requirement you observed on this posting's employer page. Give the observed page URL and quote the employer's exact words.",
+                "A work-location or current-residence requirement you observed on this posting's employer page. Give the observed page URL, quote the employer's exact words in quote, and provide a concise normalized location label (such as 'Remote, United Kingdom' or 'Krakow, Poland (WFH)') in location.",
               properties: {
                 pageUrl: { type: "string", format: "uri" },
                 quote: { type: "string", minLength: 1 },
+                location: {
+                  type: "string",
+                  minLength: 1,
+                  description:
+                    "Concise normalized location label for the job record (without leading 'Location:' labels or policy prose).",
+                },
               },
               required: ["pageUrl", "quote"],
               additionalProperties: false,

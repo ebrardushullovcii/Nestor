@@ -67,18 +67,20 @@ test("key-only product routes select DeepSeek with high effort and fast title sc
   for (const reasoningTask of [
     "fit_batch",
     "listing_screen",
+    "resume_import",
     "apply",
     "claim_check",
     "listing_read",
   ] as const)
     await client.chatWithTools!([], [], { reasoningTask, jsonOutput: true });
   expect(requests.map((r) => r.model)).toEqual(
-    Array(5).fill("deepseek-v4.1-flash"),
+    Array(6).fill("deepseek-v4.1-flash"),
   );
   expect(requests.every((r) => r.url.endsWith("/chat/completions"))).toBe(true);
   expect(requests.map((r) => r.reasoning_effort)).toEqual([
-    "high",
     "none",
+    "none",
+    "low",
     "high",
     "high",
     "high",

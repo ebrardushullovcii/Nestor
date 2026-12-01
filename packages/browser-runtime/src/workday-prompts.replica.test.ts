@@ -368,3 +368,165 @@ test("Skills reports its own results after Enter, its pills as selected, and the
     await page.close();
   }
 }, 90_000);
+
+test("typeKeys replaces populated text and numeric inputs by default and supports replace: false", async () => {
+  const { page, raw } = await open();
+  try {
+    await page.setContent(`
+      <main><form>
+        <label for="search">How Did You Hear About Us?</label>
+        <input id="search" type="text" value="Remotive">
+        <label for="salary">Expected Salary</label>
+        <input id="salary" type="number" value="145000">
+      </form></main>
+    `);
+    const controls = (await raw.readPage()).controls;
+    const searchRef = controls.find((c) => c.id === "search")!.ref!;
+    const salaryRef = controls.find((c) => c.id === "salary")!.ref!;
+
+    // Default replace: true prevents "RemotiveRemotive" and "145000290000".
+    const retypedSearch = await raw.typeKeys!(searchRef, "Remotive");
+    expect(retypedSearch).toMatchObject({ ok: true, observedValue: "Remotive" });
+    expect(await page.locator("#search").inputValue()).toBe("Remotive");
+
+    const retypedSalary = await raw.typeKeys!(salaryRef, "290000");
+    expect(retypedSalary).toMatchObject({ ok: true, observedValue: "290000" });
+    expect(await page.locator("#salary").inputValue()).toBe("290000");
+
+    // Explicit replace: false appends at the caret.
+    const appended = await raw.typeKeys!(searchRef, " Jobs", {
+      replace: false,
+    });
+    expect(appended).toMatchObject({
+      ok: true,
+      observedValue: "Remotive Jobs",
+    });
+    expect(await page.locator("#search").inputValue()).toBe("Remotive Jobs");
+  } finally {
+    await page.close();
+  }
+}, 30_000);
+
+test("chooseOption expands hierarchical tree/checkbox prompts, runs Enter search, and verifies committed pills", async () => {
+  const { page, raw } = await open();
+  try {
+    await page.setContent(`
+      <main><form>
+        <div class="wd-prompt" data-prompt="source">
+          <label for="source-input">How Did You Hear About Us?</label>
+          <ul class="wd-pills" role="list"></ul>
+          <input id="source-input" type="text" placeholder="Search" autocomplete="off">
+        </div>
+        <div class="wd-prompt" data-prompt="study">
+          <label for="study-trigger">Field of Study</label>
+          <ul class="wd-pills" role="list"></ul>
+          <button id="study-trigger" type="button" role="combobox" aria-haspopup="tree" aria-expanded="false">Select Field</button>
+        </div>
+      </form></main>
+      <style>
+        .popup { position: absolute; background: #fff; border: 1px solid #444; padding: 6px; }
+      </style>
+      <script>
+        // 1) Enter-to-search hierarchical prompt with checkbox leaves & committed pill.
+        const sourceBox = document.querySelector('[data-prompt="source"]');
+        const sourceInput = document.getElementById('source-input');
+        const sourcePills = sourceBox.querySelector('.wd-pills');
+        let sourcePopup = null;
+        const closeSource = () => { if (sourcePopup) { sourcePopup.remove(); sourcePopup = null; } };
+        const renderSourceRows = (rows) => {
+          closeSource();
+          sourcePopup = document.createElement('div');
+          sourcePopup.className = 'popup';
+          sourcePopup.setAttribute('role', 'tree');
+          for (const item of rows) {
+            const row = document.createElement('div');
+            row.setAttribute('role', 'treeitem');
+            const box = document.createElement('input');
+            box.type = 'checkbox';
+            const label = document.createElement('span');
+            label.textContent = item;
+            row.append(box, label);
+            row.addEventListener('click', () => {
+              sourcePills.innerHTML = '<li role="listitem">' + item + ' <span>×</span></li>';
+              sourceInput.value = '';
+              closeSource();
+            });
+            sourcePopup.append(row);
+          }
+          document.body.append(sourcePopup);
+        };
+        sourceInput.addEventListener('click', () => renderSourceRows(['Agency', 'Job Board', 'Referral']));
+        sourceInput.addEventListener('keydown', (event) => {
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            const q = sourceInput.value.trim().toLowerCase();
+            if ('remotive'.includes(q)) renderSourceRows(['Remotive']);
+          }
+        });
+
+        // 2) Collapsed category tree where expanding "Engineering" reveals checkbox leaf "Computer Science".
+        const studyBox = document.querySelector('[data-prompt="study"]');
+        const studyBtn = document.getElementById('study-trigger');
+        const studyPills = studyBox.querySelector('.wd-pills');
+        let studyPopup = null;
+        studyBtn.addEventListener('click', () => {
+          if (studyPopup) return;
+          studyBtn.setAttribute('aria-expanded', 'true');
+          studyPopup = document.createElement('div');
+          studyPopup.className = 'popup';
+          studyPopup.setAttribute('role', 'tree');
+          const branch = document.createElement('div');
+          branch.setAttribute('role', 'treeitem');
+          branch.setAttribute('aria-expanded', 'false');
+          branch.textContent = 'Engineering';
+          branch.addEventListener('click', () => {
+            if (branch.getAttribute('aria-expanded') === 'true') return;
+            branch.setAttribute('aria-expanded', 'true');
+            const group = document.createElement('div');
+            group.setAttribute('role', 'group');
+            const leaf = document.createElement('div');
+            leaf.setAttribute('role', 'treeitem');
+            const cb = document.createElement('input');
+            cb.type = 'checkbox';
+            const text = document.createElement('span');
+            text.textContent = 'Computer Science';
+            leaf.append(cb, text);
+            leaf.addEventListener('click', (e) => {
+              e.stopPropagation();
+              studyPills.innerHTML = '<li role="listitem">Computer Science <span>×</span></li>';
+              studyBtn.textContent = 'Computer Science';
+              studyBtn.setAttribute('aria-expanded', 'false');
+              studyPopup.remove();
+              studyPopup = null;
+            });
+            group.append(leaf);
+            branch.append(group);
+          });
+          studyPopup.append(branch);
+          document.body.append(studyPopup);
+        });
+      </script>
+    `);
+
+    const controls = (await raw.readPage()).controls;
+    const sourceRef = controls.find((c) => c.id === "source-input")!.ref!;
+    const studyRef = controls.find((c) => c.id === "study-trigger")!.ref!;
+
+    const pickedSource = await raw.chooseOption(sourceRef, "Remotive");
+    expect(pickedSource).toMatchObject({ ok: true, observedValue: "Remotive" });
+    expect(
+      await page.locator('[data-prompt="source"] .wd-pills').textContent(),
+    ).toContain("Remotive");
+
+    const pickedStudy = await raw.chooseOption(studyRef, "Computer Science");
+    expect(pickedStudy).toMatchObject({
+      ok: true,
+      observedValue: "Computer Science",
+    });
+    expect(
+      await page.locator('[data-prompt="study"] .wd-pills').textContent(),
+    ).toContain("Computer Science");
+  } finally {
+    await page.close();
+  }
+}, 45_000);

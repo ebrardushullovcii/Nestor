@@ -528,11 +528,16 @@ async function chooseNativeOption(
   }
 }
 
+/** Generic ARIA option/tree/menu row selector (zero site-specific hardcoding). */
+const OPTION_ROW_SELECTOR =
+  "[role='option'], [role='treeitem'], [role='menuitem'], [role='menuitemcheckbox'], [role='menuitemradio']";
+
 interface ListState {
   visible: boolean;
   loading: boolean;
   noResults: boolean;
   options: string[];
+  hasExpandableBranches?: boolean;
 }
 
 /** Enumerate actual DOM rows, including open shadow roots. */
@@ -553,6 +558,71 @@ function optionNodes(
   return [...nodes];
 }
 
+/**
+ * Collect selectable option/treeitem/menuitem rows from a popup, falling back
+ * to checkbox/radio prompt items when a popup uses bare inputs inside a menu
+ * or dialog rather than ARIA option roles. Self-contained for browser eval.
+ */
+function optionRowElements(
+  descendants: Element[],
+  rowSelector: string,
+  isDrawn: (node: Element) => boolean,
+): Element[] {
+  const ariaRows = descendants
+    .filter((node) => node.matches(rowSelector))
+    .filter(isDrawn);
+  if (ariaRows.length > 0) return ariaRows;
+  return descendants
+    .filter((node) =>
+      node.matches(
+        "input[type='checkbox'], input[type='radio'], [role='checkbox'], [role='radio']",
+      ),
+    )
+    .filter(isDrawn);
+}
+
+/**
+ * Own label of an option/treeitem/checkbox row without concatenating nested
+ * child tree groups. Self-contained for browser eval.
+ */
+function optionRowLabel(
+  node: Element,
+  labelFn: typeof pressableLabel,
+): string {
+  if (node instanceof HTMLInputElement) {
+    const aria = node.getAttribute("aria-label")?.trim();
+    if (aria) return aria;
+    if (node.labels && node.labels.length > 0) {
+      const fromLabels = [...node.labels]
+        .map((item) => item.innerText?.replace(/\s+/gu, " ").trim() ?? "")
+        .filter(Boolean)
+        .join(" ");
+      if (fromLabels) return fromLabels;
+    }
+    const parentLabel = node.closest("label");
+    if (parentLabel) {
+      const text = parentLabel.innerText?.replace(/\s+/gu, " ").trim();
+      if (text) return text;
+    }
+  }
+  if (
+    node.matches("[role='treeitem']") &&
+    node.querySelector("[role='group'], [role='treeitem']")
+  ) {
+    const aria = node.getAttribute("aria-label")?.trim();
+    if (aria) return aria;
+    const clone = node.cloneNode(true) as Element;
+    for (const nested of clone.querySelectorAll(
+      "[role='group'], [role='treeitem']",
+    )) {
+      nested.remove();
+    }
+    const ownText = (clone.textContent ?? "").replace(/\s+/gu, " ").trim();
+    if (ownText) return ownText;
+  }
+  return labelFn.call(node);
+}
+
 /** Serialize only our fixed DOM readers, never page or model JavaScript. */
 function withOptionReaders<Arg, Result>(
   read: (
@@ -560,11 +630,13 @@ function withOptionReaders<Arg, Result>(
     arg: Arg,
     nodes: typeof optionNodes,
     label: typeof pressableLabel,
+    rowElements: typeof optionRowElements,
+    rowLabel: typeof optionRowLabel,
   ) => Result,
 ): (element: Element, arg: Arg) => Result {
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
   const compile = new Function(
-    `return (element,arg)=>(${read.toString()})(element,arg,${optionNodes.toString()},${pressableLabel.toString()})`,
+    `return (element,arg)=>(${read.toString()})(element,arg,${optionNodes.toString()},${pressableLabel.toString()},${optionRowElements.toString()},${optionRowLabel.toString()})`,
   ) as () => (element: Element, arg: Arg) => Result;
   return compile();
 }
@@ -573,41 +645,57 @@ async function readList(list: Locator): Promise<ListState | null> {
   if ((await list.count()) !== 1) return null;
   const read = await list
     .evaluate(
-      withOptionReaders((element, loadingSource: string, nodes, label) => {
-        const loadingRow = new RegExp(loadingSource, "iu");
-        const html = element as HTMLElement;
-        // A search hides the rows it filters out; only drawn rows are offered.
-        const drawn = (node: Element) =>
-          node.getClientRects().length > 0 &&
-          !["hidden", "collapse"].includes(getComputedStyle(node).visibility) &&
-          getComputedStyle(node).opacity !== "0";
-        const descendants = nodes(element);
-        const rows = descendants
-          .filter((node) => node.matches("[role='option']"))
-          .filter(drawn)
-          .map((option) => ({
-            text: label.call(option),
+      withOptionReaders(
+        (
+          element,
+          input: { loadingSource: string; rowSelector: string },
+          nodes,
+          label,
+          rowElements,
+          rowLabelFn,
+        ) => {
+          const loadingRow = new RegExp(input.loadingSource, "iu");
+          const html = element as HTMLElement;
+          // A search hides the rows it filters out; only drawn rows are offered.
+          const drawn = (node: Element) =>
+            node.getClientRects().length > 0 &&
+            !["hidden", "collapse"].includes(getComputedStyle(node).visibility) &&
+            getComputedStyle(node).opacity !== "0";
+          const descendants = nodes(element);
+          const rowNodes = rowElements(descendants, input.rowSelector, drawn);
+          const rows = rowNodes.map((option) => ({
+            text: rowLabelFn(option, label),
             disabled:
               option.closest("[aria-disabled='true'], [disabled]") !== null,
+            expandable:
+              option.getAttribute("aria-expanded") === "false" ||
+              option.querySelector("[aria-expanded='false']") !== null,
           }));
-        return {
-          visible: drawn(html) || rows.length > 0,
-          // Skeleton rows, a spinner or a "Loading…" row: still fetching.
-          loading:
-            element.getAttribute("aria-busy") === "true" ||
-            descendants.some(
-              (node) =>
-                node.matches("[aria-busy='true'], [role='progressbar']") &&
-                drawn(node),
-            ) ||
-            rows.some(({ text }) => loadingRow.test(text)),
-          options: rows,
-          // An empty list says so in its menu, which may wrap the listbox.
-          menuText: (html.closest<HTMLElement>("[class*='menu' i]") ?? html)
-            .innerText,
-        };
-      }),
-      LOADING_ROW.source,
+          return {
+            visible: drawn(html) || rows.length > 0,
+            // Skeleton rows, a spinner or a "Loading…" row: still fetching.
+            loading:
+              element.getAttribute("aria-busy") === "true" ||
+              descendants.some(
+                (node) =>
+                  node.matches("[aria-busy='true'], [role='progressbar']") &&
+                  drawn(node),
+              ) ||
+              rows.some(({ text }) => loadingRow.test(text)),
+            options: rows,
+            hasExpandableBranches: rows.some(
+              ({ expandable, disabled }) => expandable && !disabled,
+            ),
+            // An empty list says so in its menu, which may wrap the listbox.
+            menuText: (html.closest<HTMLElement>("[class*='menu' i]") ?? html)
+              .innerText,
+          };
+        },
+      ),
+      {
+        loadingSource: LOADING_ROW.source,
+        rowSelector: OPTION_ROW_SELECTOR,
+      },
     )
     .catch(() => null);
   if (!read) return null;
@@ -622,6 +710,7 @@ async function readList(list: Locator): Promise<ListState | null> {
       (read.options.length === 0 && LOADING_ROW.test(read.menuText.trim())),
     options,
     noResults: options.length === 0 && NO_RESULTS.test(read.menuText),
+    hasExpandableBranches: read.hasExpandableBranches,
   };
 }
 
@@ -642,9 +731,12 @@ export async function readWholeList(
           wanted: string;
           loadingSource: string;
           placeholderSource: string;
+          rowSelector: string;
         },
         nodes,
         label,
+        rowElements,
+        rowLabelFn,
       ) => {
         const normalize = (value: string) =>
           value.normalize("NFKC").replace(/\s+/gu, " ").trim().toLowerCase();
@@ -652,6 +744,10 @@ export async function readWholeList(
         const placeholder = new RegExp(input.placeholderSource, "iu");
         const wait = (ms: number) =>
           new Promise<void>((resolve) => setTimeout(resolve, ms));
+        const drawn = (node: Element) =>
+          node.getClientRects().length > 0 &&
+          !["hidden", "collapse"].includes(getComputedStyle(node).visibility) &&
+          getComputedStyle(node).opacity !== "0";
         const scrollable = (node: Element | null): node is HTMLElement =>
           node instanceof HTMLElement &&
           node.scrollHeight > node.clientHeight + 4 &&
@@ -695,7 +791,7 @@ export async function readWholeList(
             changed = true;
           if (!changed) return;
           descendants = nodes(element, watch);
-          rows = descendants.filter((node) => node.matches("[role='option']"));
+          rows = rowElements(descendants, input.rowSelector, drawn);
           labels = new WeakMap<Element, string>();
           revision++;
           changed = false;
@@ -703,7 +799,7 @@ export async function readWholeList(
         const rowLabel = (option: Element) => {
           let text = labels.get(option);
           if (text === undefined) {
-            text = label.call(option);
+            text = rowLabelFn(option, label);
             labels.set(option, text);
           }
           return text;
@@ -807,6 +903,7 @@ export async function readWholeList(
       wanted,
       loadingSource: LOADING_ROW.source,
       placeholderSource: PLACEHOLDER.source,
+      rowSelector: OPTION_ROW_SELECTOR,
     },
   );
 }
@@ -854,6 +951,90 @@ export async function openListsBefore(locator: Locator): Promise<ListsBefore> {
 }
 
 /**
+ * Generic fallback popup discovery for hierarchical tree/menu/dialog pickers
+ * that do not expose [role='listbox'] (for example [role='tree'], [role='menu'],
+ * or a popover dialog containing treeitems, menuitems, or checkbox/radio rows).
+ */
+async function findStructuredPopup(
+  scope: Frame | Page,
+  locator: Locator,
+): Promise<Locator | null> {
+  const mark = await evaluatePresent(
+    locator,
+    (element, input: { markAttr: string; rowSelector: string }) => {
+      const shown = (node: Element) =>
+        node.getClientRects().length > 0 &&
+        !["hidden", "collapse"].includes(getComputedStyle(node).visibility) &&
+        getComputedStyle(node).opacity !== "0";
+      const isFloating = (node: Element) => {
+        for (let at: Element | null = node; at; at = at.parentElement) {
+          const position = getComputedStyle(at).position;
+          if (position === "fixed" || position === "absolute") return true;
+          if (at instanceof HTMLDialogElement && at.open) return true;
+          try {
+            if (at.matches(":popover-open")) return true;
+          } catch {
+            // Popover pseudo-class unsupported.
+          }
+        }
+        return false;
+      };
+      const roots: Array<Document | ShadowRoot> = [document];
+      const own = element.getRootNode();
+      if (own instanceof ShadowRoot) roots.push(own);
+      for (let i = 0; i < roots.length; i++) {
+        for (const node of roots[i]!.querySelectorAll("*")) {
+          if (node.shadowRoot && !roots.includes(node.shadowRoot)) {
+            roots.push(node.shadowRoot);
+          }
+        }
+      }
+      const candidates = [
+        ...new Set(
+          roots.flatMap((root) => [
+            ...root.querySelectorAll(
+              "[role='tree'], [role='menu'], [role='dialog']",
+            ),
+          ]),
+        ),
+      ].filter((container) => {
+        if (container === element || container.contains(element)) return false;
+        if (!shown(container) || !isFloating(container)) return false;
+        const hasAriaRows = [...container.querySelectorAll(input.rowSelector)].some(
+          shown,
+        );
+        if (hasAriaRows) return true;
+        return [
+          ...container.querySelectorAll(
+            "input[type='checkbox'], input[type='radio'], [role='checkbox'], [role='radio']",
+          ),
+        ].some(shown);
+      });
+      if (candidates.length === 0) return null;
+      const box = element.getBoundingClientRect();
+      candidates.sort((left, right) => {
+        const dist = (node: Element) => {
+          const rect = node.getBoundingClientRect();
+          const dy = Math.max(rect.top - box.bottom, box.top - rect.bottom, 0);
+          const dx = Math.max(rect.left - box.right, box.left - rect.right, 0);
+          return dy * dy + dx * dx;
+        };
+        return dist(left) - dist(right);
+      });
+      const chosen = candidates[0]!;
+      let existing = chosen.getAttribute(input.markAttr);
+      if (!existing) {
+        existing = Math.random().toString(36).slice(2);
+        chosen.setAttribute(input.markAttr, existing);
+      }
+      return existing;
+    },
+    { markAttr: LIST_MARK, rowSelector: OPTION_ROW_SELECTOR },
+  ).catch(() => null);
+  return mark ? scope.locator(`[${LIST_MARK}="${mark}"]`) : null;
+}
+
+/**
  * The list this control names as its own (aria-controls or aria-owns, else
  * the list its active option sits in). For a selection, an unnamed popup
  * must open during this interaction. Text lookups also track changes to
@@ -876,7 +1057,8 @@ async function boundList(
   if (ids.length === 1)
     return scope.locator(`[id="${ids[0]!.replace(/["\\]/gu, "\\$&")}"]`);
   const mark = pickLookupList(await listFacts(locator), before, freshOnly);
-  return mark ? scope.locator(`[${LIST_MARK}="${mark}"]`) : null;
+  if (mark) return scope.locator(`[${LIST_MARK}="${mark}"]`);
+  return findStructuredPopup(scope, locator);
 }
 
 async function openCustomList(
@@ -921,56 +1103,177 @@ function exactName(text: string): RegExp {
 
 /**
  * Presses the row by what it says, not where it sits: a list that redraws as
- * it scrolls puts a different choice at the same position. The press goes to
- * the row itself in one step. A pointer aimed at its position can land on
- * another row when the page moves in between, as a menu that scrolls the
- * page open does on the frame the pointer's own move draws.
+ * it scrolls puts a different choice at the same position. Supports flat
+ * [role='option'] rows as well as hierarchical treeitem/menuitem rows and
+ * nested checkbox/radio prompt items.
  */
 async function pressRow(list: Locator, text: string): Promise<void> {
+  const clicked = await evaluatePresent(
+    list,
+    withOptionReaders(
+      (
+        element,
+        input: { wanted: string; rowSelector: string },
+        nodes,
+        label,
+        rowElements,
+        rowLabelFn,
+      ) => {
+        const normalize = (value: string) =>
+          value.normalize("NFKC").replace(/\s+/gu, " ").trim().toLowerCase();
+        const drawn = (node: Element) =>
+          node.getClientRects().length > 0 &&
+          !["hidden", "collapse"].includes(getComputedStyle(node).visibility) &&
+          getComputedStyle(node).opacity !== "0";
+        const descendants = nodes(element);
+        const rows = rowElements(descendants, input.rowSelector, drawn);
+        const matched = rows.find(
+          (row) =>
+            row.closest("[aria-disabled='true'], [disabled]") === null &&
+            normalize(rowLabelFn(row, label)) === input.wanted,
+        );
+        if (!matched) return false;
+        const row = matched as HTMLElement;
+        row.scrollIntoView({ block: "nearest", inline: "nearest" });
+        // For prompt rows containing a native checkbox or radio input (not
+        // inside a nested child group), click the input so native toggle state
+        // updates and bubbles to row listeners.
+        const innerToggle =
+          row instanceof HTMLInputElement
+            ? row
+            : ([
+                ...row.querySelectorAll(
+                  "input[type='checkbox'], input[type='radio']",
+                ),
+              ].find(
+                (toggle) =>
+                  drawn(toggle) &&
+                  toggle.closest("[role='group']") ===
+                    row.closest("[role='group']") &&
+                  toggle.closest("[role='treeitem']") ===
+                    row.closest("[role='treeitem']"),
+              ) ?? null);
+        const pressTarget = (innerToggle ?? row) as HTMLElement;
+        const box = pressTarget.getBoundingClientRect();
+        const x = box.left + box.width / 2;
+        const y = box.top + box.height / 2;
+        // What a person's pointer would touch inside the row, such as its link or checkbox.
+        const hit = (
+          pressTarget.getRootNode() as Document | ShadowRoot
+        ).elementFromPoint(x, y);
+        const target =
+          innerToggle ?? (hit && pressTarget.contains(hit) ? hit : pressTarget);
+        const mouse = {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          view: window,
+          clientX: x,
+          clientY: y,
+          button: 0,
+        };
+        const pointer = {
+          ...mouse,
+          pointerId: 1,
+          pointerType: "mouse",
+          isPrimary: true,
+        };
+        target.dispatchEvent(new PointerEvent("pointerover", pointer));
+        target.dispatchEvent(new MouseEvent("mouseover", mouse));
+        target.dispatchEvent(new PointerEvent("pointermove", pointer));
+        target.dispatchEvent(new MouseEvent("mousemove", mouse));
+        target.dispatchEvent(
+          new PointerEvent("pointerdown", { ...pointer, buttons: 1 }),
+        );
+        target.dispatchEvent(
+          new MouseEvent("mousedown", { ...mouse, buttons: 1 }),
+        );
+        target.dispatchEvent(new PointerEvent("pointerup", pointer));
+        target.dispatchEvent(new MouseEvent("mouseup", mouse));
+        target.dispatchEvent(new MouseEvent("click", { ...mouse, detail: 1 }));
+        return true;
+      },
+    ),
+    {
+      wanted: normalizeOptionLabel(text),
+      rowSelector: OPTION_ROW_SELECTOR,
+    },
+  );
+  if (clicked) return;
   await evaluatePresent(
     list.getByRole("option", { name: exactName(text) }).first(),
     (node) => {
-      const row = node as HTMLElement;
-      const box = row.getBoundingClientRect();
-      const x = box.left + box.width / 2;
-      const y = box.top + box.height / 2;
-      // What a person's pointer would touch inside the row, such as its link.
-      const hit = (row.getRootNode() as Document | ShadowRoot).elementFromPoint(
-        x,
-        y,
-      );
-      const target = hit && row.contains(hit) ? hit : row;
-      const mouse = {
-        bubbles: true,
-        cancelable: true,
-        composed: true,
-        view: window,
-        clientX: x,
-        clientY: y,
-        button: 0,
-      };
-      const pointer = {
-        ...mouse,
-        pointerId: 1,
-        pointerType: "mouse",
-        isPrimary: true,
-      };
-      target.dispatchEvent(new PointerEvent("pointerover", pointer));
-      target.dispatchEvent(new MouseEvent("mouseover", mouse));
-      target.dispatchEvent(new PointerEvent("pointermove", pointer));
-      target.dispatchEvent(new MouseEvent("mousemove", mouse));
-      target.dispatchEvent(
-        new PointerEvent("pointerdown", { ...pointer, buttons: 1 }),
-      );
-      target.dispatchEvent(
-        new MouseEvent("mousedown", { ...mouse, buttons: 1 }),
-      );
-      target.dispatchEvent(new PointerEvent("pointerup", pointer));
-      target.dispatchEvent(new MouseEvent("mouseup", mouse));
-      target.dispatchEvent(new MouseEvent("click", { ...mouse, detail: 1 }));
+      (node as HTMLElement).click();
     },
     undefined,
   );
+}
+
+/**
+ * Expands collapsed hierarchical branches (aria-expanded="false") inside an
+ * open popup tree/menu so nested leaves can be inspected and chosen.
+ */
+async function expandCollapsedBranches(
+  list: Locator,
+  wanted: string,
+): Promise<void> {
+  const MAX_ROUNDS = 3;
+  const MAX_CLICKS_PER_ROUND = 12;
+  for (let round = 0; round < MAX_ROUNDS; round++) {
+    const step = await evaluatePresent(
+      list,
+      withOptionReaders(
+        (
+          element,
+          input: { wanted: string; rowSelector: string; maxClicks: number },
+          nodes,
+          label,
+          rowElements,
+          rowLabelFn,
+        ) => {
+          const normalize = (value: string) =>
+            value.normalize("NFKC").replace(/\s+/gu, " ").trim().toLowerCase();
+          const drawn = (node: Element) =>
+            node.getClientRects().length > 0 &&
+            !["hidden", "collapse"].includes(getComputedStyle(node).visibility) &&
+            getComputedStyle(node).opacity !== "0";
+          const descendants = nodes(element);
+          const rows = rowElements(descendants, input.rowSelector, drawn);
+          if (
+            rows.some(
+              (row) =>
+                row.closest("[aria-disabled='true'], [disabled]") === null &&
+                normalize(rowLabelFn(row, label)) === input.wanted,
+            )
+          ) {
+            return { found: true, expanded: 0 };
+          }
+          const collapsed = rows.filter(
+            (row) =>
+              row.closest("[aria-disabled='true'], [disabled]") === null &&
+              (row.getAttribute("aria-expanded") === "false" ||
+                row.querySelector("[aria-expanded='false']") !== null),
+          );
+          let expanded = 0;
+          for (const branch of collapsed.slice(0, input.maxClicks)) {
+            const toggle =
+              branch.querySelector<HTMLElement>("[aria-expanded='false']") ??
+              (branch as HTMLElement);
+            toggle.click();
+            expanded++;
+          }
+          return { found: false, expanded };
+        },
+      ),
+      {
+        wanted,
+        rowSelector: OPTION_ROW_SELECTOR,
+        maxClicks: MAX_CLICKS_PER_ROUND,
+      },
+    ).catch(() => ({ found: false, expanded: 0 }));
+    if (step.found || step.expanded === 0) return;
+    await pause(200);
+  }
 }
 
 /** What the target renders independently of its popup's option rows. */
@@ -980,24 +1283,41 @@ async function shownChoices(locator: Locator, popupMark?: string | null) {
   )[0]?.[1];
   const own = await evaluatePresent(
     locator,
-    (element, triggerSelector) => {
+    (
+      element,
+      input: {
+        triggerSelector: string;
+        markAttr: string;
+        popupMark: string | null;
+      },
+    ) => {
+      const inPopup = (node: Element) =>
+        Boolean(
+          input.popupMark &&
+            node.closest(`[${input.markAttr}="${input.popupMark}"]`),
+        );
+      const visible = (node: Element) =>
+        node.getClientRects().length > 0 &&
+        !node.closest('[hidden], [inert], [aria-hidden="true"]') &&
+        getComputedStyle(node).visibility !== "hidden";
       const root = element.closest(
-        "[class*='__control'], [class*='-control'], .select-shell, [class*='select-shell']",
+        "[class*='__control'], [class*='-control'], .select-shell, [class*='select-shell'], [data-prompt]",
       );
-      const chips = root
+      const chipNodes = root
         ? [
             ...root.querySelectorAll<HTMLElement>(
-              "[class*='multi-value__label'], [class*='multiValue'] [class*='label' i]",
+              "[class*='multi-value__label'], [class*='multiValue'] [class*='label' i], [role='listitem'], [class*='chip' i], [class*='pill' i], [class*='token' i]",
             ),
-          ]
-            .filter(
-              (chip) =>
-                chip.getClientRects().length > 0 &&
-                !chip.closest('[hidden], [inert], [aria-hidden="true"]') &&
-                getComputedStyle(chip).visibility !== "hidden",
-            )
-            .map((chip) => chip.innerText)
+          ].filter((chip) => !inPopup(chip) && visible(chip))
         : [];
+      const chips = chipNodes
+        .map((chip) =>
+          (chip.innerText ?? "")
+            .replace(/\s*[×✕]\s*$/u, "")
+            .replace(/\s+/gu, " ")
+            .trim(),
+        )
+        .filter(Boolean);
       const editable =
         !element.matches(":disabled, [readonly], [aria-readonly='true']") &&
         (element instanceof HTMLInputElement ||
@@ -1013,13 +1333,17 @@ async function shownChoices(locator: Locator, popupMark?: string | null) {
         value,
         editable,
         listboxTrigger:
-          element.matches(triggerSelector) ||
+          element.matches(input.triggerSelector) ||
           element.matches(
             "[role='combobox']:not(input, textarea, [contenteditable='true'])",
           ),
       };
     },
-    APPLY_LISTBOX_TRIGGER_SELECTOR,
+    {
+      triggerSelector: APPLY_LISTBOX_TRIGGER_SELECTOR,
+      markAttr: LIST_MARK,
+      popupMark: popupMark ?? null,
+    },
   );
   const held = own.listboxTrigger
     ? []
@@ -1249,6 +1573,53 @@ async function chooseCustomOption(
   );
 }
 
+async function pressEnterForSearch(searchInput: Locator): Promise<boolean> {
+  const activeDescendant = await attribute(
+    searchInput,
+    "aria-activedescendant",
+  ).catch(() => null);
+  if (activeDescendant) return false;
+  const element = await presentControl(searchInput).catch(() => null);
+  if (!element) return false;
+  try {
+    await element.press("Enter", { timeout: 0 });
+    return true;
+  } finally {
+    await element.dispose();
+  }
+}
+
+async function findPopupSearchInput(list: Locator): Promise<Locator | null> {
+  const hasSearch = await evaluatePresent(
+    list,
+    (element) => {
+      const container =
+        element.closest(
+          "[role='dialog'], [role='menu'], [class*='popup' i], [class*='menu' i], [class*='popover' i]",
+        ) ?? element;
+      const input = [
+        ...container.querySelectorAll(
+          "input[type='search'], input[type='text'], input:not([type])",
+        ),
+      ].find(
+        (node) =>
+          node.getClientRects().length > 0 &&
+          !node.matches(":disabled, [readonly], [aria-readonly='true']"),
+      );
+      if (!input) return null;
+      const mark =
+        input.getAttribute("data-nestor-popup-search") ||
+        Math.random().toString(36).slice(2);
+      input.setAttribute("data-nestor-popup-search", mark);
+      return mark;
+    },
+    undefined,
+  ).catch(() => null);
+  return hasSearch
+    ? list.page().locator(`[data-nestor-popup-search="${hasSearch}"]`).first()
+    : null;
+}
+
 async function chooseFromList(
   scope: Frame | Page,
   locator: Locator,
@@ -1263,10 +1634,17 @@ async function chooseFromList(
   // take the choice that says it. Typing first is what makes a list of two
   // hundred countries usable at all.
   await openCustomList(scope, locator, before);
-  if (searchable) {
+  const initialList = await boundList(scope, locator, before, true);
+  let searchInput: Locator | null = searchable ? locator : null;
+  if (!searchInput && initialList) {
+    searchInput = await findPopupSearchInput(initialList);
+  }
+  const hasSearch = searchInput !== null;
+  let beforeSearchSignature: string | null = null;
+  if (hasSearch && searchInput) {
     // Use an exact row the picker already offers before typing a query that
     // might look identical to the committed value.
-    const list = await boundList(scope, locator, before, true);
+    const list = initialList ?? (await boundList(scope, locator, before, true));
     const shown = list ? await readList(list) : null;
     if (list && shown?.visible && !shown.loading) {
       report(shown);
@@ -1274,11 +1652,12 @@ async function chooseFromList(
         (option) => normalizeOptionLabel(option) === wanted,
       );
       if (exact) return selectRow(list, locator, exact);
+      beforeSearchSignature = JSON.stringify(shown.options);
     }
     // Replacing identical search text otherwise produces no React change.
     // Clear this element first, without dismissing its list or parent modal.
     const typed = await evaluatePresent(
-      locator,
+      searchInput,
       (element) =>
         element instanceof HTMLInputElement ||
         element instanceof HTMLTextAreaElement
@@ -1286,20 +1665,56 @@ async function chooseFromList(
           : (element.textContent ?? ""),
       undefined,
     );
-    if (typed === label) await replaceFieldText(locator, "");
-    await replaceFieldText(locator, label);
+    if (typed === label) await replaceFieldText(searchInput, "");
+    await replaceFieldText(searchInput, label);
   }
-  const first = await settle(
+  let first = await settle(
     scope,
     locator,
     before,
     wanted,
-    IDLE_MS,
-    searchable,
+    hasSearch ? 1_200 : IDLE_MS,
+    hasSearch,
     wanted,
     networkProgress,
     report,
   );
+  // Some searchable prompts (e.g. Enter-to-search hierarchical prompts) do not
+  // filter or open until Enter is pressed. Only press Enter when typing left
+  // the popup unopened or unchanged and no active option is highlighted.
+  if (hasSearch && searchInput && first.kind !== "found") {
+    const unchanged =
+      first.kind === "unbound" ||
+      (first.kind === "settled" &&
+        !first.state.noResults &&
+        beforeSearchSignature !== null &&
+        JSON.stringify(first.state.options) === beforeSearchSignature);
+    if (unchanged && (await pressEnterForSearch(searchInput))) {
+      first = await settle(
+        scope,
+        locator,
+        before,
+        wanted,
+        IDLE_MS,
+        true,
+        wanted,
+        networkProgress,
+        report,
+      );
+    } else if (first.kind === "unsettled" || first.kind === "unbound") {
+      first = await settle(
+        scope,
+        locator,
+        before,
+        wanted,
+        IDLE_MS,
+        true,
+        wanted,
+        networkProgress,
+        report,
+      );
+    }
+  }
   if (first.kind === "found") return selectRow(first.list, locator, first.text);
   if (first.kind === "unbound")
     return uncertain(
@@ -1312,6 +1727,9 @@ async function chooseFromList(
         offered.set(normalizeOptionLabel(option), option);
   };
   if (first.kind === "settled") {
+    if (first.state.hasExpandableBranches) {
+      await expandCollapsedBranches(first.list, wanted);
+    }
     const read = await readWholeList(first.list, wanted);
     report(
       {
@@ -1320,28 +1738,28 @@ async function chooseFromList(
         noResults: false,
         options: read.options,
       },
-      !searchable && read.complete,
+      !hasSearch && read.complete,
     );
     if (read.found) return selectRow(first.list, locator, read.found);
     collect(read.options);
-    if (!read.complete && !searchable) {
+    if (!read.complete && !hasSearch) {
       return uncertain(
         "The option list was too long to read to its end, so its choices could not be confirmed.",
       );
     }
-    if (!searchable) {
+    if (!hasSearch) {
       return read.options.length > 0
         ? missing(label, read.options)
         : uncertain("The list had no selectable choices to confirm.");
     }
-  } else if (first.kind === "unsettled" || !searchable) {
+  } else if (first.kind === "unsettled" || !hasSearch) {
     return uncertain(
       "The option list did not finish loading, so its choices could not be confirmed.",
     );
   }
   // Preserve the existing full-list order when clearing exposes all choices.
   // Remote-search pickers may instead close or require a nonempty query.
-  await replaceFieldText(locator, "").catch(() => undefined);
+  await replaceFieldText(searchInput!, "").catch(() => undefined);
   const listed = await settle(
     scope,
     locator,
@@ -1355,6 +1773,9 @@ async function chooseFromList(
   );
   if (listed.kind === "found")
     return selectRow(listed.list, locator, listed.text);
+  if (listed.kind === "settled" && listed.state.hasExpandableBranches) {
+    await expandCollapsedBranches(listed.list, wanted);
+  }
   const whole =
     listed.kind === "settled" ? await readWholeList(listed.list, wanted) : null;
   if (whole?.found && listed.kind === "settled")
@@ -1365,23 +1786,42 @@ async function chooseFromList(
   // A spelling variant can be visible after the full query. When that query
   // offers nothing, broaden it with a few literal prefixes of the answer.
   // Only the model may decide whether a returned row means the same thing.
-  if (offered.size === 0) {
+  if (offered.size === 0 && searchInput) {
     for (const query of shorterSearches(label)) {
-      await replaceFieldText(locator, query);
-      const searched = await settle(
+      await replaceFieldText(searchInput, query);
+      let searched = await settle(
         scope,
         locator,
         before,
         wanted,
-        IDLE_MS,
+        1_200,
         true,
         normalizeOptionLabel(query),
         networkProgress,
         report,
       );
+      if (
+        searched.kind === "unbound" &&
+        (await pressEnterForSearch(searchInput))
+      ) {
+        searched = await settle(
+          scope,
+          locator,
+          before,
+          wanted,
+          IDLE_MS,
+          true,
+          normalizeOptionLabel(query),
+          networkProgress,
+          report,
+        );
+      }
       if (searched.kind === "found")
         return selectRow(searched.list, locator, searched.text);
       if (searched.kind === "settled") {
+        if (searched.state.hasExpandableBranches) {
+          await expandCollapsedBranches(searched.list, wanted);
+        }
         const read = await readWholeList(searched.list, wanted);
         if (read.found) return selectRow(searched.list, locator, read.found);
         collect(read.options);

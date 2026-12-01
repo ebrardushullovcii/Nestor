@@ -66,8 +66,13 @@ export function withBrowserPermissions(
       (await vaultRefusal(hands, ref)) ?? hands.fillText(ref, value),
     ...(hands.typeKeys
       ? {
-          typeKeys: async (ref: string, text: string) =>
-            (await vaultRefusal(hands, ref)) ?? hands.typeKeys!(ref, text),
+          typeKeys: async (
+            ref: string,
+            text: string,
+            options?: { replace?: boolean },
+          ) =>
+            (await vaultRefusal(hands, ref)) ??
+            hands.typeKeys!(ref, text, options),
         }
       : {}),
   };

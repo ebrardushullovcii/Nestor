@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { createApplySystemPrompt } from "./apply-prompts";
+import { applicationResumeFactsMessage } from "./model-facts";
 import type { ApplyAgentConfig } from "./types";
 
 function promptConfig(
@@ -121,4 +122,49 @@ describe("createApplySystemPrompt", () => {
       );
     },
   );
+
+  it.each(["autonomous_submit", "confirm_before_submit"] as const)(
+    "aligns marketing consent with saved settings, keeps recruiter-visible salary answers concise, and requires truthful sign-in reporting (%s)",
+    (mode) => {
+      const prompt = createApplySystemPrompt(promptConfig(mode));
+      expect(prompt).not.toContain(
+        "Never accept all cookies, optional tracking or marketing consent.",
+      );
+      expect(prompt).toContain(
+        "for marketing or future-role contact consent, follow the person's saved declaration settings",
+      );
+      expect(prompt).toContain(
+        "Put ONLY the clean number or concise range in the employer-visible form field",
+      );
+      expect(prompt).toContain(
+        "put the conversion math and estimate note in groundedIn instead",
+      );
+      expect(prompt).toContain(
+        "when the browser session was already authenticated before the run, state 'already signed in'",
+      );
+    },
+  );
+
+  it("compacts oversized priorSiteSends evidence and omits empty priorSiteSends in resume facts", () => {
+    const empty = applicationResumeFactsMessage({}, "Opening view", {
+      origin: "https://job-boards.greenhouse.io",
+      outcomes: [],
+    });
+    expect(empty).not.toContain("Previously recorded send outcomes");
+
+    const huge = `Verification refused. ${"raw-html-dump ".repeat(400)}`;
+    const filled = applicationResumeFactsMessage({}, "Opening view", {
+      origin: "https://job-boards.greenhouse.io",
+      outcomes: [
+        {
+          outcome: "not_submitted",
+          attemptedAt: "2026-12-01T10:00:00.000Z",
+          evidence: [huge],
+        },
+      ],
+    });
+    expect(filled).toContain("Previously recorded send outcomes");
+    expect(filled).toContain("Verification refused.");
+    expect(filled.length).toBeLessThan(2000);
+  });
 });

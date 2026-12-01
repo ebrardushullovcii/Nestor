@@ -217,3 +217,49 @@ test("finishing a fill batch is explicit and cannot also advance a step", () => 
     ).ok,
   ).toBe(false);
 });
+
+test("finish employerPageLocation accepts concise location alongside verbatim quote and tool copy stays consistent", () => {
+  const parsed = parseApplyProposal(
+    "finish",
+    JSON.stringify({
+      outcome: "declined",
+      reason: "Already signed in; role requires UK residence.",
+      employerPageLocation: {
+        pageUrl: "https://employer.example.test/jobs/1",
+        quote:
+          "Location: Remote, Candidates can be located anywhere in the United Kingdom.",
+        location: "Remote, United Kingdom",
+      },
+    }),
+  );
+  expect(parsed).toMatchObject({
+    ok: true,
+    proposal: {
+      tool: "finish",
+      outcome: "declined",
+      employerPageLocation: {
+        pageUrl: "https://employer.example.test/jobs/1",
+        quote:
+          "Location: Remote, Candidates can be located anywhere in the United Kingdom.",
+        location: "Remote, United Kingdom",
+      },
+    },
+  });
+  const definitions = getApplyToolDefinitions();
+  const clickTool = definitions.find(
+    ({ function: definition }) => definition.name === "click",
+  );
+  expect(clickTool?.function.description).not.toContain(
+    "Never accept optional cookies, tracking or marketing consent.",
+  );
+  expect(clickTool?.function.description).toContain(
+    "marketing or future-role contact consent",
+  );
+  const finishTool = definitions.find(
+    ({ function: definition }) => definition.name === "finish",
+  );
+  const reasonProp = finishTool?.function.parameters.properties.reason as
+    | { description?: string }
+    | undefined;
+  expect(reasonProp?.description).toContain("already signed in");
+});

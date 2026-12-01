@@ -72,8 +72,11 @@ export function guardApplicationPreparationSession(
     pressKey: (ref, key) => guard(() => session.pressKey(ref, key)),
     ...(session.typeKeys
       ? {
-          typeKeys: (ref: string, text: string) =>
-            guard(() => session.typeKeys!(ref, text)),
+          typeKeys: (
+            ref: string,
+            text: string,
+            options?: { replace?: boolean },
+          ) => guard(() => session.typeKeys!(ref, text, options)),
         }
       : {}),
     scroll: (direction) => guard(() => session.scroll(direction)),

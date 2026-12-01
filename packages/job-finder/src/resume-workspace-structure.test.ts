@@ -638,6 +638,7 @@ describe("buildResumeRenderDocument", () => {
     const jobRef = listingRefs?.find((ref) => ref.sourceKind === "job");
     expect(jobRef?.sourceId).toBe(job.id);
     expect(jobRef!.snippet!.length).toBeLessThanOrEqual(200);
+    expect(jobRef!.snippet).toContain(listingSkill);
     expect(listingRefs?.some((ref) => ref.sourceKind === "profile")).toBe(
       false,
     );
@@ -654,6 +655,59 @@ describe("buildResumeRenderDocument", () => {
         }),
       );
     }
+  });
+
+  test("listing-added skills cite matched listing sentence or keySkills instead of leading promo boilerplate", () => {
+    const seed = createSeed();
+    const job = {
+      ...seed.savedJobs[0]!,
+      summary: null,
+      description:
+        "BLACK FRIDAY -69% OFF ALL COURSES! Subscribe to our newsletter today.\n" +
+        "About the role: We build cloud services using Kubernetes and Terraform in production.",
+      minimumQualifications: [
+        "Hands-on experience operating Kubernetes clusters in production.",
+      ],
+      keySkills: ["GraphQL", "Kubernetes"],
+    };
+    const draft = buildResumeDraftFromTailoredDraft({
+      job,
+      templateId: seed.settings.resumeTemplateId,
+      createdAt: "2026-12-01T10:00:00.000Z",
+      generationMethod: "ai",
+      profile: seed.profile,
+      draft: {
+        label: "Tailored Resume",
+        summary: seed.profile.summary ?? "Builds cloud software.",
+        experienceHighlights: [],
+        coreSkills: ["Kubernetes", "GraphQL"],
+        targetedKeywords: ["Kubernetes", "GraphQL"],
+        experienceEntries: [],
+        projectEntries: [],
+        educationEntries: [],
+        certificationEntries: [],
+        coverageMetadata: [],
+        additionalSkills: [],
+        languages: [],
+        fullText: "",
+        compatibilityScore: 80,
+        notes: [],
+      },
+    });
+    const core = draft.sections.find(
+      (section) => section.id === "section_skills",
+    )!;
+    const k8sJobRef = core.bullets
+      .find((bullet) => bullet.text === "Kubernetes")
+      ?.sourceRefs.find((ref) => ref.sourceKind === "job");
+    expect(k8sJobRef?.snippet).toContain("Kubernetes");
+    expect(k8sJobRef?.snippet).not.toContain("BLACK FRIDAY");
+
+    const graphqlJobRef = core.bullets
+      .find((bullet) => bullet.text === "GraphQL")
+      ?.sourceRefs.find((ref) => ref.sourceKind === "job");
+    expect(graphqlJobRef?.snippet).toBe("Listing key skill: GraphQL");
+    expect(graphqlJobRef?.snippet).not.toContain("BLACK FRIDAY");
   });
 
   test("buildResumeDraftFromTailoredDraft keeps suggested-hidden guidance out of rendered resume content", () => {

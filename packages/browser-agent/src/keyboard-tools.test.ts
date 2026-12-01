@@ -40,6 +40,14 @@ test("keyboard schemas return malformed calls without acting, and preserve text 
     await run("type_keys", { ref: "c0", text: " Prishtina " }),
   ).toMatchObject({ status: "done" });
   expect(typeKeys).toHaveBeenCalledWith("c0", " Prishtina ");
+  expect(
+    await run("type_keys", { ref: "c0", text: "Remotive", replace: false }),
+  ).toMatchObject({ status: "done" });
+  expect(typeKeys).toHaveBeenCalledWith("c0", "Remotive", { replace: false });
+  expect(
+    await run("type_keys", { ref: "c0", text: "290000", replace: true }),
+  ).toMatchObject({ status: "done" });
+  expect(typeKeys).toHaveBeenCalledWith("c0", "290000", { replace: true });
   await run("press_key", { key: "ArrowDown" });
   expect(pressKey).toHaveBeenCalledWith(undefined, "ArrowDown");
 });

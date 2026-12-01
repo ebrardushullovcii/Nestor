@@ -32,9 +32,12 @@ import {
 const stores: JobStore[] = [];
 const folders: string[] = [];
 
-it("stores the model's closed-posting outcome and exposes it in application, tracker and activity records", () => {
+it("stores the model's closed-posting outcome and retires the job out of shortlisted into hidden closed_listing", () => {
   const { jobs, applications } = open();
-  applications.applyJobs({ selection: { ids: add(jobs, 1) } });
+  const [jobId] = add(jobs, 1);
+  jobs.setStage([jobId!], "shortlisted");
+  expect(jobs.getJob(jobId!)?.stage).toBe("shortlisted");
+  applications.applyJobs({ selection: { ids: [jobId!] } });
   const row = applications.claimNext()!;
   expect(
     applications.finishPreparation({
@@ -53,6 +56,13 @@ it("stores the model's closed-posting outcome and exposes it in application, tra
   );
   expect(applications.stateCounts()).toMatchObject({ closed: 1 });
   expect(applications.listWorkInState("closed")).toHaveLength(1);
+  expect(jobs.getJob(jobId!)).toMatchObject({
+    stage: "hidden",
+    stageNote: "Closed: this vacancy is no longer accepting applications.",
+  });
+  expect(
+    jobs.sql("SELECT hide_owner FROM jobs WHERE id = ?").get(jobId!),
+  ).toEqual({ hide_owner: "closed_listing" });
 });
 
 it("the person's Send claims a Ready form once, keeps the send mark across a restart and clears it when the run ends", () => {

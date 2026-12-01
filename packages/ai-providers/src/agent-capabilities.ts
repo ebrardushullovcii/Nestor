@@ -546,14 +546,21 @@ export function buildWriterProfileOutline(
 }
 
 /**
- * Approximate prose space after headers, skills, education, and entry spacing.
- * Two-page drafts usually include more entries, so they have less prose space
- * per page. The render gives the writer the actual page count.
+ * Calibrated Turn-1 prose and layout capacity for ATS templates after accounting
+ * for header, summary, skills, education, entry headings, section spacing, and
+ * keep-together page-break blocks. The render gives the writer the actual page
+ * count; accurate first-draft capacity avoids unnecessary 3-page overflow turns.
  */
 const RESUME_PROSE_WORDS_BY_PAGE_TARGET = {
-  comfortable: { 1: 260, 2: 480 },
-  balanced: { 1: 300, 2: 540 },
-  compact: { 1: 350, 2: 600 },
+  comfortable: { 1: 220, 2: 400 },
+  balanced: { 1: 260, 2: 440 },
+  compact: { 1: 310, 2: 500 },
+} as const;
+
+const RESUME_LINES_PER_PAGE_BY_DENSITY = {
+  comfortable: 38,
+  balanced: 44,
+  compact: 50,
 } as const;
 
 export function resumeLengthBudget(input: {
@@ -561,12 +568,19 @@ export function resumeLengthBudget(input: {
   density: keyof typeof RESUME_PROSE_WORDS_BY_PAGE_TARGET | undefined;
 }) {
   const pages = input.targetPageCount >= 2 ? 2 : 1;
-  const words =
-    RESUME_PROSE_WORDS_BY_PAGE_TARGET[input.density ?? "balanced"][pages];
+  const density = input.density ?? "balanced";
+  const words = RESUME_PROSE_WORDS_BY_PAGE_TARGET[density][pages];
+  const linesPerPage = RESUME_LINES_PER_PAGE_BY_DENSITY[density];
   return {
     targetPageCount: pages,
     approximateWords: words,
     approximateBullets: Math.round(words / 24),
+    approximateLinesPerPage: linesPerPage,
+    approximateTotalLines: pages * linesPerPage,
+    approximateBulletsPerRole:
+      pages === 2
+        ? "3-4 for recent primary roles, 2-3 for earlier roles, 1-2 per project"
+        : "2-3 for recent primary roles, 1-2 for earlier roles",
   };
 }
 
@@ -967,7 +981,7 @@ export async function runResumeGenerationAgentTask(input: {
       "baseResumeEvidenceRef and candidateProfile.baseResume.textContentEvidenceRef point to groundingEvidence item IDs. Read that item's complete text as the referenced resume source. The evidence IDs and selected base resume are unchanged; a distinct profile base resume is included separately. A languageFields entry that has evidenceRef instead of text has exactly the text of that groundingEvidence item. candidateProfile lists the saved records by id; their wording is in groundingEvidence.",
       "Everything you need is in the task payload. Write the complete proposal in one compose_resume_proposal call; do not call any other tool first.",
       "Return the summary or accomplishments the resume should show, including saved wording explicitly when it already fits. An empty proposal contains no writer output and must be repaired; the app does not create a fallback resume in its place.",
-      "Use lengthBudget as a first-draft guide. Leave room for the skills, education, and every visible entry's heading and spacing. Give each bullet a clear purpose and tighten prose further when many entries need to stay visible.",
+      "Target targetPageCount on your FIRST compose_resume_proposal call using lengthBudget so the draft lands on target without an overflow revision turn. Budget for the entire rendered layout: header, 2-3 line summary, skills block, section headings, every visible role/project/education header with spacing, and keep-together page-break blocks (which push an entire bottom block such as Education onto an extra page when the last target page is packed). Aim for roughly lengthBudget.approximateLinesPerPage lines per page, keep bullets concise (1-2 lines, roughly 16-22 words each), stay within lengthBudget.approximateBullets total bullets (following lengthBudget.approximateBulletsPerRole), and omit lower-priority older bullets rather than crowding the final page.",
       "compose_resume_proposal renders the resume, checks every line against the evidence and ends the task when the render fits targetPageCount; when it runs longer you get the page count back to tighten the proposal yourself. Write each line so the evidence backs it. Never invent missing candidate facts, dates, or chronology. Aggressive person confirmations are deliberate review decisions for the person, not defects for you to erase or confirm.",
       "templateSelection.personTemplateId is the resume template the person chose in Settings › Resume look. Treat it as their instruction: render with it, so every application they send uses the look they picked. Pass a different templateId to compose_resume_proposal only when the person asks for another template, and only when templateSelection.selectionLocked is false; fitting the page target is done by tightening the text, not by switching templates.",
       "The runtime preserves identity, chronology, selected strategy, and the final typed resume shape. Your job is to do the actual job-targeted writing within the mode-specific instructions above.",

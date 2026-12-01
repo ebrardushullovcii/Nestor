@@ -640,8 +640,11 @@ export function createApplyPageHands(
     fillText: (ref, value) => mechanics.fillText(ref, value),
     ...(mechanics.typeKeys
       ? {
-          typeKeys: (ref: string, text: string) =>
-            mechanics.typeKeys!(ref, text),
+          typeKeys: (
+            ref: string,
+            text: string,
+            options?: { replace?: boolean },
+          ) => mechanics.typeKeys!(ref, text, options),
         }
       : {}),
     chooseOption: (ref, optionLabel) =>

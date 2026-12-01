@@ -111,25 +111,71 @@ test("employer evidence stays in the urgent fit queue after a job moves to Appli
   }
 });
 
-test("recordEmployerPageLocation compacts long quotes cleanly while keeping original listingLocation", () => {
+test("recordEmployerPageLocation keeps verbatim quote in facts, normalizes concise location labels, and avoids overwriting jobs.location with raw policy prose", () => {
   const store = openJobStore(":memory:");
   try {
-    const [id] = store.saveFoundJobs({
+    const [proseOnlyId, structuredId, prefixedId] = store.saveFoundJobs({
       searchId: null,
-      jobs: [{ ...listing, location: "Northern America, Europe" }],
+      jobs: [
+        {
+          ...listing,
+          title: "Jane Engineer",
+          url: "https://board.example.test/jobs/jane",
+          applyUrl: "https://employer.example.test/jobs/jane",
+          sourceJobId: "jane",
+          location: "Northern America, Europe",
+        },
+        {
+          ...listing,
+          title: "UK Engineer",
+          url: "https://board.example.test/jobs/uk",
+          applyUrl: "https://employer.example.test/jobs/uk",
+          sourceJobId: "uk",
+          location: "Remote, Worldwide",
+        },
+        {
+          ...listing,
+          title: "Poland Engineer",
+          url: "https://board.example.test/jobs/pl",
+          applyUrl: "https://employer.example.test/jobs/pl",
+          sourceJobId: "pl",
+          location: "Remote",
+        },
+      ],
     }).added;
     const longQuote =
       "Candidates must legally reside in and work physically from Canada (Ontario, British Columbia, Alberta, or Quebec) with no exceptions for international remote contractors.";
-    store.recordEmployerPageLocation(id!, {
+    store.recordEmployerPageLocation(proseOnlyId!, {
       pageUrl: "https://employer.example.test/jobs/jane",
       quote: longQuote,
     });
-    const updated = store.getJob(id!);
-    expect(updated?.location.length).toBeLessThanOrEqual(120);
-    expect(updated?.location.endsWith("…")).toBe(true);
-    expect(updated?.location).toContain("Candidates must legally reside in");
-    expect(updated?.facts.listingLocation).toBe("Northern America, Europe");
-    expect(updated?.facts.employerPageLocation?.quote).toBe(longQuote);
+    const proseOnly = store.getJob(proseOnlyId!);
+    expect(proseOnly?.location).toBe("Northern America, Europe");
+    expect(proseOnly?.fitStale).toBe(true);
+    expect(proseOnly?.facts.listingLocation).toBe("Northern America, Europe");
+    expect(proseOnly?.facts.employerPageLocation?.quote).toBe(longQuote);
+
+    const ukQuote =
+      "Location: Remote, Candidates can be located anywhere in the United Kingdom.";
+    store.recordEmployerPageLocation(structuredId!, {
+      pageUrl: "https://employer.example.test/jobs/uk",
+      quote: ukQuote,
+      location: "Location: Remote, United Kingdom",
+    });
+    const structured = store.getJob(structuredId!);
+    expect(structured?.location).toBe("Remote, United Kingdom");
+    expect(structured?.facts.listingLocation).toBe("Remote, Worldwide");
+    expect(structured?.facts.employerPageLocation?.quote).toBe(ukQuote);
+
+    store.recordEmployerPageLocation(prefixedId!, {
+      pageUrl: "https://employer.example.test/jobs/pl",
+      quote: "locations Krakow WFH - Poland",
+    });
+    const prefixed = store.getJob(prefixedId!);
+    expect(prefixed?.location).toBe("Krakow WFH - Poland");
+    expect(prefixed?.facts.employerPageLocation?.quote).toBe(
+      "locations Krakow WFH - Poland",
+    );
   } finally {
     store.close();
   }

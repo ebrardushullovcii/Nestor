@@ -502,8 +502,12 @@ export interface ApplyRawPageHands {
   clickAuthorizedFormAction?: (ref: string) => Promise<ApplyWriteResult>;
   readPage: () => Promise<RawApplyPage>;
   fillText: (ref: string, value: string) => Promise<ApplyWriteResult>;
-  /** Focus a field and append text with real key events, without replacing its value. */
-  typeKeys?: (ref: string, text: string) => Promise<ApplyWriteResult>;
+  /** Focus a field and type text with real key events, replacing existing text by default unless replace is false. */
+  typeKeys?: (
+    ref: string,
+    text: string,
+    options?: { replace?: boolean },
+  ) => Promise<ApplyWriteResult>;
   chooseOption: (ref: string, optionLabel: string) => Promise<ApplyWriteResult>;
   /**
    * The choices a list or dropdown offers, read by opening it and closing it
