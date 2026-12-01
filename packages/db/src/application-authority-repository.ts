@@ -302,6 +302,12 @@ function sortById<T extends { id: string }>(values: readonly T[]): T[] {
 
 export function createApplicationAuthorityRepositoryMethods(
   store: SendGuardStateStore,
+  projectRevisedOutcome?: (
+    state: SendGuardState,
+    previousOutcome: SubmissionOutcomeRecord,
+    outcome: SubmissionOutcomeRecord,
+    updatedAt: string,
+  ) => void,
 ): ApplicationAuthorityRepository {
   return {
     async listApplicationAuthorityEnvelopes(options) {
@@ -1048,12 +1054,20 @@ export function createApplicationAuthorityRepositoryMethods(
                 : "resolved",
             revision: idempotency.revision + 1,
             updatedAt:
-              resolution.outcome.verifiedAt ?? resolution.outcome.attemptedAt,
+              resolution.revisedAt ??
+              resolution.outcome.verifiedAt ??
+              new Date().toISOString(),
             outcomeId: resolution.outcome.id,
             outcome: resolution.outcome.outcome,
           });
           state.submissionOutcomeRecords.push(resolution.outcome);
           replaceById(state.submissionIdempotencyRecords, resolvedIdempotency);
+          projectRevisedOutcome?.(
+            state,
+            previousOutcome,
+            resolution.outcome,
+            resolvedIdempotency.updatedAt,
+          );
           return {
             status: "recorded",
             previousOutcome,

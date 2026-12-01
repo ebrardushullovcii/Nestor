@@ -81,11 +81,13 @@ export function tracePrivateToolProgress(
 ): void {
   const dir = process.env.NESTOR_RUN_TRACE_DIR;
   if (!dir) return;
+  const runId = scope.getStore()?.runId;
   writeTraceRecord(dir, {
     event: "private_tool_progress",
     name,
     phase,
     tabId,
+    ...(typeof runId === "string" ? { runId } : {}),
     at: new Date().toISOString(),
     pid: process.pid,
     seq: ++sequence,

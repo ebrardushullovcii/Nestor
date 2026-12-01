@@ -1171,6 +1171,14 @@ export type SubmissionOutcomeRetryEligibility = z.infer<
  * One request the page made from the final click on, as it ended. No query
  * string: it can carry answers. Evidence for the record, never confirmation.
  */
+export const SubmissionFieldActionSchema = z.enum([
+  "type",
+  "select",
+  "set_checkbox",
+  "upload",
+]);
+export type SubmissionFieldAction = z.infer<typeof SubmissionFieldActionSchema>;
+
 export const SubmissionActionRequestSchema = z
   .object({
     method: NonEmptyStringSchema.max(16),
@@ -1184,6 +1192,8 @@ export const SubmissionActionRequestSchema = z
     failure: NonEmptyStringSchema.max(120).nullable(),
     /** The request the final control sends the application with. */
     finalSubmit: z.boolean(),
+    /** The field tool active when the browser initiated this request. */
+    sourceAction: SubmissionFieldActionSchema.optional(),
   })
   .strict();
 export type SubmissionActionRequest = z.infer<
@@ -1353,6 +1363,7 @@ export const SubmissionOutcomeResolutionInputSchema = z
   .object({
     expectedOutcomeId: NonEmptyStringSchema,
     expectedIdempotencyRevision: z.number().int().positive(),
+    revisedAt: IsoDateTimeSchema.optional(),
     outcome: SubmissionOutcomeRecordSchema,
   })
   .strict()

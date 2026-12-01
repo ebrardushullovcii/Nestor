@@ -468,6 +468,9 @@ it("a waiting emailed step resolves its one consumed send call after verificatio
     expect(f.applications.listApplications().rows[0]?.state).toBe("submitted"),
   );
   expect(await guards.listSubmissionArmedMarkers()).toHaveLength(1);
+  expect(await guards.listSubmissionIdempotencyRecords()).toMatchObject([
+    { status: "resolved", outcome: "submitted" },
+  ]);
   expect(
     f.applications.getSubmissionReceipt(
       f.applications.listApplications().rows[0]!.id,

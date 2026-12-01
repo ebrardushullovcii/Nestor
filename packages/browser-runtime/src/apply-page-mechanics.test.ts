@@ -1123,6 +1123,75 @@ describe("reading the choices of lists the page draws itself", () => {
     }
   });
 
+  test("reads the selected native country and effective number after the phone widget redraws", async () => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(`<form><div id="phone-widget">
+        <select id="calling-code" autocomplete="tel-country-code">
+          <option value="GB">United Kingdom (+44)</option><option value="XK">Kosovo (+383)</option>
+        </select>
+        <input type="tel" name="phone" value="+44">
+      </div></form>
+      <script>
+        document.getElementById("calling-code").onchange = () => {
+          const original = document.querySelector('[name=phone]');
+          const redrawn = original.cloneNode();
+          redrawn.id = 'new-phone';
+          original.replaceWith(redrawn);
+        };
+      </script>`);
+      await page.locator("#calling-code").selectOption("XK");
+      const readPhone = async () => {
+        const snapshot = await readRawApplyPage(page);
+        return snapshot.controls.find((control) => control.id === "new-phone");
+      };
+      expect(await readPhone()).toMatchObject({
+        nativePhoneCountry: { label: "Kosovo (+383)", value: "XK" },
+        value: "+44",
+      });
+      await page.locator("#new-phone").fill("+38344123456");
+      expect(await readPhone()).toMatchObject({
+        nativePhoneCountry: { label: "Kosovo (+383)", value: "XK" },
+        value: "+38344123456",
+      });
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("reads untitled required consent, shortcut-free choices and a clean location label", async () => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(`<form>
+        <div role="group" aria-required="true">
+          <label><input type="checkbox" id="consent">I accept the privacy policy.</label>
+        </div>
+        <fieldset><legend>When can you start?</legend>
+          <label><input type="radio" name="start" value="immediately"><span>a</span><span>Immediately</span></label>
+          <label><input type="radio" name="start" value="later"><span>b</span><span>Later</span></label>
+        </fieldset>
+        <div><label for="location">Current location <span role="status">No location found.</span><span aria-live="polite">Loading</span><span style="display:none">Hidden label</span></label><input id="location" role="combobox"></div>
+      </form>`);
+      const snapshot = await readRawApplyPage(page);
+      expect(
+        snapshot.controls.find(({ id }) => id === "consent"),
+      ).toMatchObject({
+        label: "I accept the privacy policy.",
+        required: true,
+      });
+      expect(
+        snapshot.controls
+          .filter(({ name }) => name === "start")
+          .map(({ label }) => label),
+      ).toEqual(["Immediately", "Later"]);
+      expect(snapshot.controls.find(({ id }) => id === "location")?.label).toBe(
+        "Current location",
+      );
+    } finally {
+      await page.close();
+    }
+  });
+
   test("reads a question wrapped around an otherwise unlabelled select", async () => {
     const page = await browser.newPage();
     await page.setContent(`

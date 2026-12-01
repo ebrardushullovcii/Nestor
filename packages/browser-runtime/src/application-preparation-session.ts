@@ -40,7 +40,8 @@ export function guardApplicationPreparationSession(
     clickAction: (ref) => guard(() => session.clickAction(ref)),
     followLink: (ref) => guard(() => session.followLink(ref)),
     navigate: (url) => guard(() => session.navigate(url), url),
-    clickElement: (ref) => guard(() => session.clickElement(ref)),
+    clickElement: (ref, options) =>
+      guard(() => session.clickElement(ref, options)),
     ...(session.clickWithoutWrites
       ? {
           clickWithoutWrites: (

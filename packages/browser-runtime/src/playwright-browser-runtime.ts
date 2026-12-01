@@ -2457,9 +2457,9 @@ export function createBrowserAgentRuntime(
         onReadyPage((page) =>
           createPlaywrightApplyPageMechanics(page).navigate(url),
         ),
-      clickElement: (ref) =>
+      clickElement: (ref, options) =>
         onReadyPage((page) =>
-          createPlaywrightApplyPageMechanics(page).clickElement(ref),
+          createPlaywrightApplyPageMechanics(page).clickElement(ref, options),
         ),
       pressKey: (ref, key) =>
         onReadyPage((page) =>

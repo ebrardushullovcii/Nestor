@@ -7,6 +7,7 @@ import {
   type RawApplyPage,
 } from "@nestor/contracts";
 import { expect, test, vi } from "vitest";
+import { z } from "zod";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -324,6 +325,15 @@ test.each([
     );
     expect(prompt).toContain("a missing record is not that basis");
     expect(prompt).toContain("never from total career years");
+    expect(prompt).toContain(
+      "A skill listing alone establishes neither years of hands-on production experience nor production team-workflow use.",
+    );
+    expect(prompt).toContain(
+      "On-call rotations (including 24/7), shift schedules, weekend work and regular travel ask for a personal schedule commitment.",
+    );
+    expect(prompt).toContain(
+      "If willingness is missing and the question requires an answer, ask under Needs you.",
+    );
   },
 );
 
@@ -1269,6 +1279,7 @@ test("submit returns page and ledger facts, then the model records its observed 
         invalidFields: ["Country"],
       },
     }),
+    expect.any(Function),
   );
   expect(input.recordSendOutcome).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -2568,7 +2579,7 @@ test("on an append-only route each apply request starts with the previous reques
 
 test("append-only history recovery restores a full page when its delta bases move to the archive", async () => {
   const source = page();
-  const input = config(source, { modelContextWindowTokens: 24_000 });
+  const input = config(source, { modelContextWindowTokens: 40_000 });
   let views = 0;
   input.hands.observe = () => {
     views += 1;
@@ -2589,8 +2600,14 @@ test("append-only history recovery restores a full page when its delta bases mov
     })),
     done,
   ]);
+  let recovered: { content: string; view: number } | undefined;
   await runApplyAgent(input, {
     async chatWithTools(messages, tools, options) {
+      const pageAfterRecovery = messages.find(({ content }) =>
+        content.startsWith("Current page after history recovery:"),
+      );
+      if (pageAfterRecovery && !recovered)
+        recovered = { content: pageAfterRecovery.content, view: views };
       const response = await scripted.chatWithTools(messages, tools, options);
       return {
         ...response,
@@ -2599,15 +2616,10 @@ test("append-only history recovery restores a full page when its delta bases mov
       };
     },
   });
-  const recovery = vi
-    .mocked(scripted.chatWithTools)
-    .mock.calls.flatMap(([messages]) => messages)
-    .map((message) => String(message.content))
-    .find((content) =>
-      content.startsWith("Current page after history recovery:"),
-    );
-  expect(recovery).toContain("Fields:\n- c0 [text] · Full name");
-  expect(recovery).toMatch(/Page text:\nCurrent view [2-6]/u);
+  expect(recovered?.content).toContain("Fields:\n- c0 [text] · Full name");
+  expect(recovered?.content).toContain(
+    `Page text:\nCurrent view ${recovered?.view}`,
+  );
 });
 
 test("repeated activity keeps each checkpoint and references the exact first detail", () => {
@@ -2764,6 +2776,117 @@ test("elsewhere superseded page views still fold to receipts", async () => {
   expect(JSON.stringify(requests.at(-1))).toContain("read_context_history");
 });
 
+test("reports a validation exception before Send as a preparation failure", async () => {
+  const input = config(page(), {
+    submitApplication: () => {
+      z.object({ applicationRecordId: z.string() }).parse({});
+      throw new Error("Unreachable");
+    },
+  });
+  const client = model([
+    { name: "submit_application", args: { ref: "a0" } },
+    done,
+  ]);
+  const result = await runApplyAgent(input, client);
+  const messages = JSON.stringify(
+    vi.mocked(client.chatWithTools).mock.calls.at(-1)?.[0],
+  );
+  expect(messages).toContain("application_send_preparation");
+  expect(messages).toContain('\\"browserPressIssued\\":false');
+  expect(messages).toContain("applicationRecordId:");
+  expect(messages).not.toContain("([)");
+  expect(result.pauses).toEqual([]);
+});
+
+test("restores a waiting send on the retained verification form before the first model turn", async () => {
+  const pageUrl = "https://apply.example.test/verify";
+  const source = page({
+    url: pageUrl,
+    controls: [
+      {
+        ...nameControl(),
+        id: "code",
+        name: "code",
+        label: "Verification code",
+        value: "",
+        autocomplete: "one-time-code",
+        formIndex: 0,
+      },
+    ],
+    actions: [
+      {
+        index: 0,
+        label: "Verify",
+        visible: true,
+        disabled: false,
+        formIndex: 0,
+      },
+    ],
+  });
+  const submitApplication =
+    vi.fn<NonNullable<ApplyAgentConfig["submitApplication"]>>();
+  const saveSendObservation =
+    vi.fn<NonNullable<ApplyAgentConfig["saveSendObservation"]>>();
+  const prior = {
+    sendCallId: "waiting-from-previous-attempt",
+    pressedAt: "2026-09-14T10:00:00.000Z",
+    pageUrl,
+  };
+  const input = config(source, {
+    priorWaitingSend: prior,
+    submitApplication,
+    saveSendObservation,
+    recordSendOutcome: () =>
+      Promise.resolve({ recorded: true, content: "Recorded" }),
+  });
+  input.hands.clickElement = vi.fn<ApplyPageHands["clickElement"]>(() => {
+    source.actions = [];
+    source.controls = [];
+    source.headings = [{ level: 1, text: "Application received" }];
+    return Promise.resolve({ ok: true, observedValue: "clicked" });
+  });
+  const client = model([
+    { name: "type", args: { ref: "c0", text: "123456" } },
+    {
+      name: "submit_application",
+      id: "verification-press",
+      args: { ref: "a0" },
+    },
+    {
+      name: "submit_application",
+      id: "verification-press",
+      args: { ref: "a0" },
+    },
+    {
+      name: "record_send_outcome",
+      args: {
+        sendCallId: prior.sendCallId,
+        outcome: "confirmed",
+        evidence: "Application received",
+      },
+    },
+    done,
+  ]);
+  expect((await runApplyAgent(input, client)).outcome).toBe("submitted");
+  expect(
+    JSON.stringify(vi.mocked(client.chatWithTools).mock.calls[0]?.[0]),
+  ).toContain(
+    `sendCallId=${prior.sendCallId} is waiting for verification on ${pageUrl}`,
+  );
+  expect(submitApplication).not.toHaveBeenCalled();
+  expect(input.hands.clickElement).toHaveBeenCalledWith("a0", {
+    applicationSend: true,
+  });
+  expect(input.hands.clickElement).toHaveBeenCalledOnce();
+  expect(saveSendObservation).toHaveBeenCalledWith(
+    prior.sendCallId,
+    expect.objectContaining({
+      tool: "submit_application",
+      headings: ["Application received"],
+    }),
+  );
+});
+
 test("records the original send and a plain press on its redrawn control under the same call ID", async () => {
   const source = page();
   const saveSendObservation =
@@ -2916,6 +3039,7 @@ test("records a delayed post-verification response on the original open send and
   await runApplyAgent(input, client);
   expect(watch).toHaveBeenCalledWith(
     "https://apply.example.test",
+    expect.any(Function),
     expect.any(Function),
   );
   expect(saveSendObservation).toHaveBeenLastCalledWith("durable-id", {
@@ -3079,6 +3203,66 @@ test("reconciles one observed control as its placeholder changes to a selected v
       value: "Kosovo",
     },
   });
+});
+
+test("keeps only the latest review entry for redrawn radio groups and file controls", async () => {
+  const radios = ["Immediately", "Later"].map(
+    (label, index): RawApplyControl => ({
+      ...nameControl(),
+      index,
+      inputType: "radio",
+      id: `start-${index}`,
+      name: "start",
+      label,
+      value: label,
+      groupLabel: "When can you start?",
+      checked: index === 0,
+      choiceGroupKey: "group:initial",
+    }),
+  );
+  const file: RawApplyControl = {
+    ...nameControl(),
+    index: 2,
+    inputType: "file",
+    id: "resume-old",
+    name: "resume",
+    label: "Upload file",
+    value: "",
+  };
+  const source = page({ controls: [...radios, file] });
+  const input = config(source);
+  input.sources.documents = ["first", "second"].map((id) => ({
+    id,
+    fileName: `${id}.pdf`,
+    label: "Resume",
+    kind: "resume",
+    mimeType: "application/pdf",
+    loadBytes: () => Promise.resolve(new Uint8Array([1])),
+  }));
+  input.hands.clickElement = () => {
+    source.controls = [
+      ...radios.map((radio, index) => ({
+        ...radio,
+        index: 3 + index,
+        checked: index === 1,
+        groupLabel: "When can you start? *",
+        choiceGroupKey: "group:redrawn",
+      })),
+      { ...file, index: 5, label: "Upload your file", id: "resume-new" },
+    ];
+    return Promise.resolve({ ok: true, observedValue: "clicked" });
+  };
+  const result = await runApplyAgent(
+    input,
+    model([
+      { name: "upload", args: { ref: "c2", documentId: "first" } },
+      { name: "click", args: { ref: "a0" } },
+      { name: "upload", args: { ref: "c5", documentId: "second" } },
+      done,
+    ]),
+  );
+  expect(result.reviewFilled).toMatchObject([{ answer: { value: "Later" } }]);
+  expect(result.reviewAttachments).toMatchObject([{ fileName: "second.pdf" }]);
 });
 
 test("finish carries the employer's location quote through the Apply result", async () => {

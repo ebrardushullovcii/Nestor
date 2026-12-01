@@ -1,6 +1,7 @@
 import type {
   ApplyClickFacts,
   SubmissionActionRequest,
+  SubmissionFieldAction,
 } from "@nestor/contracts";
 import { traceSafe } from "@nestor/core/run-trace";
 import type { Page, Request, Response } from "playwright";
@@ -33,23 +34,31 @@ export function watchFormMutations(
   page: Page,
   origin: string,
   isCurrent: () => boolean,
+  fieldAction?: () => SubmissionFieldAction | undefined,
 ) {
   const pending = new Map<SubmissionActionRequest, Promise<void>>();
-  const onResponse = (response: Response) => {
-    const request = response.request();
+  const formRequests = new WeakMap<Request, SubmissionActionRequest>();
+  const onRequest = (request: Request) => {
     const url = URL.parse(request.url());
     if (
       url?.origin !== origin ||
       !["POST", "PUT", "PATCH", "DELETE"].includes(request.method()) ||
       !["fetch", "xhr", "document", "other"].includes(request.resourceType()) ||
-      isApplicationSubmitRequest(request) ||
       !isCurrent()
     )
       return;
+    const entry = requestFacts(request, url);
+    const action = fieldAction?.();
+    if (action) entry.sourceAction = action;
+    formRequests.set(request, entry);
+  };
+  const onResponse = (response: Response) => {
+    const request = response.request();
+    const entry = formRequests.get(request);
     // The original click observer already accounts for requests it marked.
     // Mark a later response before a fresh page read can use it as upload evidence.
-    rememberApplicationSubmitRequest(request);
-    const entry = requestFacts(request, url);
+    if (!entry || isApplicationSubmitRequest(request)) return;
+    if (!entry.sourceAction) rememberApplicationSubmitRequest(request);
     entry.status = response.status();
     pending.set(
       entry,
@@ -63,10 +72,12 @@ export function watchFormMutations(
     );
   };
   const stop = () => {
+    page.off("request", onRequest);
     page.off("response", onResponse);
     page.off("close", stop);
   };
   if (!page.isClosed()) {
+    page.on("request", onRequest);
     page.on("response", onResponse);
     page.on("close", stop);
   }

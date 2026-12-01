@@ -7,7 +7,10 @@ import type {
   BrowserPageImage,
   BrowserPointerInput,
 } from "./browser-page-image";
-import type { SubmissionActionRequest } from "./application-authority";
+import type {
+  SubmissionActionRequest,
+  SubmissionFieldAction,
+} from "./application-authority";
 /**
  * The raw shape of an application form, before any product meaning.
  *
@@ -65,6 +68,8 @@ export interface RawApplyControl {
   rowScopeKey?: string;
   /** Current visible calling code on this tel input's own collapsed country button. */
   phoneCallingCode?: string;
+  /** The option held by the native country select next to a telephone input. */
+  nativePhoneCountry?: { label: string; value: string };
   label: string;
   /** Help text beside the field, besides its label. */
   hint?: string;
@@ -435,6 +440,15 @@ export interface ApplyUploadFile {
  * control, an answer, or whether a write is allowed.
  */
 export interface ApplyRawPageHands {
+  /** Observe requests from a form after its initial send press. */
+  watchFormMutations?: (
+    origin: string,
+    isCurrent: () => boolean,
+    fieldAction?: () => SubmissionFieldAction | undefined,
+  ) => {
+    stop: () => void;
+    flush: (signal?: AbortSignal) => Promise<SubmissionActionRequest[]>;
+  };
   screenshot?: (frame?: string) => Promise<BrowserPageImage>;
   pointer?: (input: BrowserPointerInput) => Promise<ApplyWriteResult>;
   generateAccountCredential?: (input: {

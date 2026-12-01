@@ -116,7 +116,7 @@ export function withAccountWindowSession(input: {
     readOptions: async (ref) => (await active().readOptions?.(ref)) ?? null,
     setToggle: (ref, value) => active().setToggle(ref, value),
     uploadFile: (ref, file) => active().uploadFile(ref, file),
-    clickElement: (ref) => active().clickElement(ref),
+    clickElement: (ref, options) => active().clickElement(ref, options),
     clickAction: (ref) => active().clickAction(ref),
     followLink: (ref) => active().followLink(ref),
     navigate: (url) => active().navigate(url),

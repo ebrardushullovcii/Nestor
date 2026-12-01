@@ -324,6 +324,9 @@ export function buildApplyFormObservation(
       ...(inputType === "tel" && rawControl.phoneCallingCode
         ? { phoneCallingCode: rawControl.phoneCallingCode }
         : {}),
+      ...(rawControl.nativePhoneCountry
+        ? { nativePhoneCountry: rawControl.nativePhoneCountry }
+        : {}),
       ...(inputType === "url" ? { urlInput: true } : {}),
       ...(inputType === "month" || inputType === "date"
         ? { dateInputType: inputType }
@@ -561,7 +564,7 @@ export function buildApplyFormObservation(
  * The only thing added here is meaning: writes pass straight through.
  */
 export function createApplyPageHands(
-  mechanics: ApplyRawPageHands & Pick<ApplyPageHands, "watchFormMutations">,
+  mechanics: ApplyRawPageHands,
   now: () => Date = () => new Date(),
 ): ApplyPageHands {
   const readLinkedText = mechanics.readLinkedText;

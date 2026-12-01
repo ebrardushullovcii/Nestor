@@ -1,3 +1,5 @@
+import { ZodError } from "zod";
+
 /**
  * Browser errors, in words a person can read.
  *
@@ -16,7 +18,16 @@ export function isPageReplacedError(error: unknown): boolean {
 }
 
 export function describeBrowserError(error: unknown, fallback: string): string {
-  const message = error instanceof Error ? error.message.trim() : "";
+  const message =
+    error instanceof ZodError
+      ? error.issues
+          .map(({ path, message }) =>
+            path.length ? `${path.join(".")}: ${message}` : message,
+          )
+          .join(" | ")
+      : error instanceof Error
+        ? error.message.trim()
+        : "";
   if (!message) {
     return fallback;
   }
@@ -46,5 +57,5 @@ export function describeBrowserError(error: unknown, fallback: string): string {
   if (/strict mode violation|resolved to \d+ elements/iu.test(message)) {
     return "More than one thing on the page matched, so nothing was pressed.";
   }
-  return `${fallback} (${message.split("\n")[0]?.slice(0, 200)})`;
+  return `${fallback} (${message.replace(/\s+/gu, " ").slice(0, 200)})`;
 }
