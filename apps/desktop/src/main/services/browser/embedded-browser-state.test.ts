@@ -13,6 +13,24 @@ const { openExternal, ELECTRON_UA, sessions, makeSession } = vi.hoisted(() => {
   interface FakeSession {
     setUserAgent: ReturnType<typeof vi.fn<(ua: string) => void>>;
     getUserAgent(): string;
+    webRequest: {
+      onBeforeSendHeaders: ReturnType<
+        typeof vi.fn<
+          (
+            listener: (
+              details: {
+                url: string;
+                method: string;
+                requestHeaders: Record<string, string>;
+              },
+              callback: (response: {
+                requestHeaders: Record<string, string>;
+              }) => void,
+            ) => void,
+          ) => void
+        >
+      >;
+    };
   }
   const sessions: FakeSession[] = [];
   // Like Electron's session: getUserAgent() falls back to the process
@@ -25,7 +43,22 @@ const { openExternal, ELECTRON_UA, sessions, makeSession } = vi.hoisted(() => {
       }),
       getUserAgent: () => own ?? fallback(),
       registerPreloadScript: vi.fn(),
-      webRequest: { onBeforeSendHeaders: vi.fn() },
+      webRequest: {
+        onBeforeSendHeaders: vi.fn<
+          (
+            listener: (
+              details: {
+                url: string;
+                method: string;
+                requestHeaders: Record<string, string>;
+              },
+              callback: (response: {
+                requestHeaders: Record<string, string>;
+              }) => void,
+            ) => void,
+          ) => void
+        >(),
+      },
       setPermissionCheckHandler: vi.fn(),
       setPermissionRequestHandler: vi.fn(),
       on: vi.fn(),
@@ -90,7 +123,6 @@ function makeBrowser() {
     lentTabs: Set<string>;
     ownedTabs: Map<string, Set<string>>;
     closeReleasedOwnedTabs(): void;
-    originalUserAgent: string | null;
     passwordManager: unknown;
     browserSession: {
       cookies: { flushStore(): Promise<void> };
@@ -502,14 +534,11 @@ describe("embedded browser tab state", () => {
     },
   );
 
-  test("verification retry changes only the active tab and uses GET instead of replaying a form", async () => {
+  test("verification retry reloads only the active tab via GET without reverting to Electron UA", async () => {
     const { browser, state, pages } = makeBrowser();
-    state.originalUserAgent = "Chromium/152 Electron/44 Nestor/0.1";
     state.parkedTabs.set("failed", null);
     await browser.command({ type: "retry_verification" });
-    expect(pages.get("failed")!.setUserAgent).toHaveBeenCalledExactlyOnceWith(
-      state.originalUserAgent,
-    );
+    expect(pages.get("failed")!.setUserAgent).not.toHaveBeenCalled();
     expect(pages.get("failed")!.loadURL).toHaveBeenCalledExactlyOnceWith(
       "https://jobs.example/failed",
     );
@@ -1557,49 +1586,70 @@ describe("process user-agent fallback for popups", () => {
     return made;
   };
 
-  test("getSession sets the process fallback and the session to the same Chrome identity, and keeps Electron's original", () => {
+  test("getSession sets the process fallback and session to the same clean Chrome identity and aligns request Client Hints", () => {
     expect(CHROME).not.toMatch(/Electron\/|Nestor\//);
     expect(CHROME).toContain("Chrome/152.0.7977.76");
     const first = ready();
     first.browser.getSession();
     expect(app.userAgentFallback).toBe(CHROME);
-    expect(sessions.at(-1)!.setUserAgent).toHaveBeenCalledExactlyOnceWith(
-      CHROME,
+    const firstSession = sessions.at(-1)!;
+    expect(firstSession.setUserAgent).toHaveBeenCalledExactlyOnceWith(CHROME);
+
+    const listener =
+      firstSession.webRequest.onBeforeSendHeaders.mock.calls[0]?.[0];
+    expect(listener).toBeTypeOf("function");
+    let rewritten: Record<string, string> = {};
+    listener!(
+      {
+        url: "https://jobs.lever.co/acme/apply",
+        method: "POST",
+        requestHeaders: {
+          "User-Agent": ELECTRON_UA,
+          "Sec-CH-UA":
+            '"Electron";v="44", "Chromium";v="152", "Not?A_Brand";v="24"',
+        },
+      },
+      ({ requestHeaders }) => {
+        rewritten = requestHeaders;
+      },
     );
-    expect(first.state.originalUserAgent).toBe(ELECTRON_UA);
-    // A later instance runs after the fallback changed and must still keep
-    // Electron's original, not the session value that now falls back to Chrome.
+    expect(rewritten["User-Agent"]).toBe(CHROME);
+    expect(rewritten["Sec-CH-UA"]).toBe(
+      '"Chromium";v="152", "Google Chrome";v="152", "Not?A_Brand";v="24"',
+    );
+    expect(rewritten["Sec-CH-UA-Mobile"]).toBe("?0");
+    expect(rewritten["Sec-CH-UA-Platform"]).toBe('"macOS"');
+
+    // A later instance runs after the fallback changed and keeps the clean Chrome identity.
     const second = ready();
     second.browser.getSession();
-    expect(second.state.originalUserAgent).toBe(ELECTRON_UA);
     expect(app.userAgentFallback).toBe(CHROME);
     expect(sessions.at(-1)!.setUserAgent).toHaveBeenCalledExactlyOnceWith(
       CHROME,
     );
   });
 
-  test("Retry gives only the selected tab Electron's original with a GET, and a popup from it gets no per-contents user agent", async () => {
-    const { browser, state, pages } = ready();
+  test("retry_verification preserves the clean Chrome identity with a GET and never reverts to Electron UA", async () => {
+    const { browser, pages } = ready();
     browser.getSession();
     await browser.command({ type: "retry_verification" });
-    expect(pages.get("failed")!.setUserAgent).toHaveBeenCalledExactlyOnceWith(
-      ELECTRON_UA,
-    );
+    expect(pages.get("failed")!.setUserAgent).not.toHaveBeenCalled();
     expect(pages.get("failed")!.loadURL).toHaveBeenCalledExactlyOnceWith(
       "https://jobs.example/failed",
     );
-    for (const [id, page] of pages)
-      if (id !== "failed") expect(page.setUserAgent).not.toHaveBeenCalled();
+    for (const [id, page] of pages) {
+      expect(page.setUserAgent).not.toHaveBeenCalled();
+      if (id !== "failed") expect(page.loadURL).not.toHaveBeenCalled();
+    }
+    expect(app.userAgentFallback).toBe(CHROME);
+    expect(sessions.at(-1)!.getUserAgent()).toBe(CHROME);
     // The popup path Electron's createWindow takes sets no per-contents user
-    // agent, so a popup presents the process fallback (Chrome) even when its
-    // opener was retried. A per-contents override there would be switched off
-    // and could flip identity mid-life on a later loadURL.
+    // agent, so popups present the same clean Chrome identity as their opener.
     const createPage = (
       EmbeddedBrowser.prototype as unknown as Record<string, () => void>
     ).createPage;
     expect(String(createPage)).not.toContain("setUserAgent");
     expect("applyPopupIdentity" in EmbeddedBrowser.prototype).toBe(false);
-    expect(state.originalUserAgent).toBe(ELECTRON_UA);
   });
 });
 

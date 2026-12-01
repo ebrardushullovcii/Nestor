@@ -510,3 +510,463 @@ it("migrates only exact legacy age notes to automatic ownership", () => {
     }
   });
 });
+
+describe("legacy state startup reconciliation", () => {
+  it("reconciles legacy declined 'ready' applications to 'stopped' without touching valid ready or submitted rows", () => {
+    withFile((file) => {
+      const store = openJobStore(file);
+      const { added } = store.saveFoundJobs({
+        searchId: null,
+        jobs: [
+          foundJob(1),
+          foundJob(2),
+          foundJob(3),
+          foundJob(4),
+          foundJob(5),
+          foundJob(6),
+        ],
+      });
+      store.setStage(added.slice(0, 5), "shortlisted");
+      store.setStage([added[5]!], "applied");
+
+      const insertApp = store.sql(
+        `INSERT INTO applications
+           (job_id, mode, state, attempt, queued_at, updated_at, submitted_at, error)
+         VALUES (?, ?, ?, 1, 100, 200, ?, ?) RETURNING id`,
+      );
+      // 1. Legacy declined blank app with no application_details row
+      const blankNoDetails = (
+        insertApp.get(
+          added[0]!,
+          "autonomous_submit",
+          "ready",
+          null,
+          "The model finished without sending: Employer requires Canadian residence.",
+        ) as { id: number }
+      ).id;
+      // 2. Legacy declined app with empty review_json
+      const blankEmptyReview = (
+        insertApp.get(
+          added[1]!,
+          "autonomous_submit",
+          "ready",
+          null,
+          "The model finished without sending: Did not complete form.",
+        ) as { id: number }
+      ).id;
+      store
+        .sql(
+          `INSERT INTO application_details
+             (application_id, attempt, resume_artifact_json, review_json, profile_digest)
+           VALUES (?, 1, '{}', ?, 'digest')`,
+        )
+        .run(
+          blankEmptyReview,
+          JSON.stringify({
+            siteLabel: "Example",
+            pageUrl: "https://board.example.test/jobs/2",
+            answers: [],
+            attachments: [],
+            letter: null,
+            intermediateSaved: false,
+            waitingOnYou: [],
+            preparedAt: "2026-11-01T00:00:00.000Z",
+          }),
+        );
+      // 3. Explicit "Did not apply:" decline even after partial fills
+      const explicitDecline = (
+        insertApp.get(
+          added[2]!,
+          "confirm_before_submit",
+          "ready",
+          null,
+          "Did not apply: employer page explicitly requires Canadian residence.",
+        ) as { id: number }
+      ).id;
+      store
+        .sql(
+          `INSERT INTO application_details
+             (application_id, attempt, resume_artifact_json, review_json, profile_digest)
+           VALUES (?, 1, '{}', ?, 'digest')`,
+        )
+        .run(
+          explicitDecline,
+          JSON.stringify({
+            siteLabel: "Example",
+            pageUrl: "https://board.example.test/jobs/3",
+            answers: [{ label: "Name", value: "Test" }],
+            attachments: [],
+            letter: null,
+            intermediateSaved: false,
+            waitingOnYou: [],
+            preparedAt: "2026-11-01T00:00:00.000Z",
+          }),
+        );
+      // 4. Valid filled form with "The model finished without sending:" note (must stay ready)
+      const validFilledWithNote = (
+        insertApp.get(
+          added[3]!,
+          "autonomous_submit",
+          "ready",
+          null,
+          "The model finished without sending: Filled form",
+        ) as { id: number }
+      ).id;
+      store
+        .sql(
+          `INSERT INTO application_details
+             (application_id, attempt, resume_artifact_json, review_json, profile_digest)
+           VALUES (?, 1, '{}', ?, 'digest')`,
+        )
+        .run(
+          validFilledWithNote,
+          JSON.stringify({
+            siteLabel: "Example",
+            pageUrl: "https://board.example.test/jobs/4",
+            answers: [{ label: "Full Name", value: "Ada Lovelace" }],
+            attachments: [],
+            letter: null,
+            intermediateSaved: false,
+            waitingOnYou: [],
+            preparedAt: "2026-11-01T00:00:00.000Z",
+          }),
+        );
+      // 5. Normal confirm_before_submit ready form with no error (must stay ready)
+      const validReady = (
+        insertApp.get(
+          added[4]!,
+          "confirm_before_submit",
+          "ready",
+          null,
+          null,
+        ) as { id: number }
+      ).id;
+      // 6. Submitted application (must stay submitted)
+      const submitted = (
+        insertApp.get(
+          added[5]!,
+          "autonomous_submit",
+          "submitted",
+          500,
+          null,
+        ) as { id: number }
+      ).id;
+      store.close();
+
+      const reopened = openJobStore(file);
+      const stateOf = (id: number) =>
+        reopened
+          .sql("SELECT state, updated_at FROM applications WHERE id = ?")
+          .get(id) as { state: string; updated_at: number };
+
+      expect(stateOf(blankNoDetails).state).toBe("stopped");
+      expect(stateOf(blankEmptyReview).state).toBe("stopped");
+      expect(stateOf(explicitDecline).state).toBe("stopped");
+      expect(stateOf(validFilledWithNote)).toEqual({
+        state: "ready",
+        updated_at: 200,
+      });
+      expect(stateOf(validReady)).toEqual({ state: "ready", updated_at: 200 });
+      expect(stateOf(submitted)).toEqual({
+        state: "submitted",
+        updated_at: 200,
+      });
+      const firstUpdatedAt = stateOf(blankNoDetails).updated_at;
+      reopened.close();
+
+      // Re-opening again is a no-op (idempotent).
+      const thirdOpen = openJobStore(file);
+      try {
+        expect(
+          (
+            thirdOpen
+              .sql("SELECT updated_at FROM applications WHERE id = ?")
+              .get(blankNoDetails) as { updated_at: number }
+          ).updated_at,
+        ).toBe(firstUpdatedAt);
+      } finally {
+        thirdOpen.close();
+      }
+    });
+  });
+
+  it("retires legacy closed-posting shortlisted/resume jobs to hidden closed_listing without touching normal shortlisted jobs", () => {
+    withFile((file) => {
+      const store = openJobStore(file);
+      const { added } = store.saveFoundJobs({
+        searchId: null,
+        jobs: [foundJob(1), foundJob(2), foundJob(3), foundJob(4)],
+      });
+      store.setStage([added[0]!, added[2]!], "shortlisted");
+      store.setStage([added[1]!], "resume");
+      store.setStage([added[3]!], "applied");
+
+      const insertApp = store.sql(
+        `INSERT INTO applications
+           (job_id, mode, state, attempt, queued_at, updated_at, submitted_at, posting_closed)
+         VALUES (?, 'confirm_before_submit', ?, 1, 100, 200, ?, ?)`,
+      );
+      // Closed posting still in shortlisted
+      insertApp.run(added[0]!, "stopped", null, 1);
+      // Closed posting still in resume
+      insertApp.run(added[1]!, "stopped", null, 1);
+      // Active shortlisted job with open application (must stay shortlisted)
+      insertApp.run(added[2]!, "ready", null, 0);
+      // Submitted job even if posting_closed flag were set (must stay applied)
+      insertApp.run(added[3]!, "submitted", 500, 1);
+      store.close();
+
+      const reopened = openJobStore(file);
+      const rowOf = (id: number) =>
+        reopened
+          .sql(
+            "SELECT stage, hide_owner, stage_note, stage_at FROM jobs WHERE id = ?",
+          )
+          .get(id) as {
+          stage: string;
+          hide_owner: string | null;
+          stage_note: string | null;
+          stage_at: number;
+        };
+
+      expect(rowOf(added[0]!)).toMatchObject({
+        stage: "hidden",
+        hide_owner: "closed_listing",
+        stage_note: "Closed: this vacancy is no longer accepting applications.",
+      });
+      expect(rowOf(added[1]!)).toMatchObject({
+        stage: "hidden",
+        hide_owner: "closed_listing",
+        stage_note: "Closed: this vacancy is no longer accepting applications.",
+      });
+      expect(rowOf(added[2]!)).toMatchObject({
+        stage: "shortlisted",
+        hide_owner: null,
+      });
+      expect(rowOf(added[3]!)).toMatchObject({
+        stage: "applied",
+        hide_owner: null,
+      });
+      expect(reopened.stageCounts()).toEqual({
+        found: 0,
+        hidden: 2,
+        shortlisted: 1,
+        resume: 0,
+        applied: 1,
+      });
+      const retiredStageAt = rowOf(added[0]!).stage_at;
+      reopened.close();
+
+      // Re-opening again is idempotent.
+      const thirdOpen = openJobStore(file);
+      try {
+        expect(
+          (
+            thirdOpen
+              .sql("SELECT stage_at FROM jobs WHERE id = ?")
+              .get(added[0]!) as { stage_at: number }
+          ).stage_at,
+        ).toBe(retiredStageAt);
+      } finally {
+        thirdOpen.close();
+      }
+    });
+  });
+
+  it("reconciles stale/non-auth source-access sign_in tasks and site health while keeping genuine sign_in tasks open", () => {
+    withFile((file) => {
+      const store = openJobStore(file);
+      const insertSite = store.sql(
+        `INSERT INTO job_sites (label, url, health, sign_in_state)
+         VALUES (?, ?, ?, ?) RETURNING id`,
+      );
+      const healthySite = (
+        insertSite.get(
+          "HealthyBoard",
+          "https://healthy.example.test/jobs",
+          "healthy",
+          "not_required",
+        ) as { id: number }
+      ).id;
+      const signedInSite = (
+        insertSite.get(
+          "SignedInBoard",
+          "https://signedin.example.test/jobs",
+          "unknown",
+          "signed_in",
+        ) as { id: number }
+      ).id;
+      const cloudflareSite = (
+        insertSite.get(
+          "CloudflareBoard",
+          "https://cf.example.test/jobs",
+          "needs_sign_in",
+          "required",
+        ) as { id: number }
+      ).id;
+      const truncatedSite = (
+        insertSite.get(
+          "TruncatedBoard",
+          "https://trunc.example.test/jobs",
+          "needs_sign_in",
+          "required",
+        ) as { id: number }
+      ).id;
+      const genuineSignInSite = (
+        insertSite.get(
+          "RealAuthBoard",
+          "https://auth.example.test/jobs",
+          "needs_sign_in",
+          "required",
+        ) as { id: number }
+      ).id;
+
+      const insertTask = store.sql(
+        `INSERT INTO needs_you
+           (kind, answer_key, country, site_origin, prompt, input, options_json, opened_at)
+         VALUES ('sign_in', ?, '', ?, ?, 'text', '[]', 100) RETURNING id`,
+      );
+      const linkSource = store.sql(
+        "INSERT INTO source_needs_you (source_id, task_id, requested_url) VALUES (?, ?, ?)",
+      );
+
+      const healthyTask = (
+        insertTask.get(
+          `source-access:${healthySite}`,
+          "https://healthy.example.test",
+          "HealthyBoard: Please sign in.",
+        ) as { id: number }
+      ).id;
+      linkSource.run(
+        healthySite,
+        healthyTask,
+        "https://healthy.example.test/jobs",
+      );
+
+      const signedInTask = (
+        insertTask.get(
+          `source-access:${signedInSite}`,
+          "https://signedin.example.test",
+          "SignedInBoard: Please sign in.",
+        ) as { id: number }
+      ).id;
+      linkSource.run(
+        signedInSite,
+        signedInTask,
+        "https://signedin.example.test/jobs",
+      );
+
+      const cloudflareTask = (
+        insertTask.get(
+          `source-access:${cloudflareSite}`,
+          "https://cf.example.test",
+          "CloudflareBoard: Blocked by Cloudflare challenge.",
+        ) as { id: number }
+      ).id;
+      linkSource.run(
+        cloudflareSite,
+        cloudflareTask,
+        "https://cf.example.test/jobs",
+      );
+
+      const truncatedTask = (
+        insertTask.get(
+          `source-access:${truncatedSite}`,
+          "https://trunc.example.test",
+          "TruncatedBoard: Stopped early after reading 15 listings from this site.",
+        ) as { id: number }
+      ).id;
+      linkSource.run(
+        truncatedSite,
+        truncatedTask,
+        "https://trunc.example.test/jobs",
+      );
+
+      const genuineTask = (
+        insertTask.get(
+          `source-access:${genuineSignInSite}`,
+          "https://auth.example.test",
+          "RealAuthBoard: Sign in to view more listings.",
+        ) as { id: number }
+      ).id;
+      linkSource.run(
+        genuineSignInSite,
+        genuineTask,
+        "https://auth.example.test/jobs",
+      );
+
+      // Non-source application sign_in task must stay untouched too.
+      const appSignInTask = (
+        insertTask.get(
+          "site-access:greenhouse",
+          "https://boards.greenhouse.io",
+          "Sign in to continue your application.",
+        ) as { id: number }
+      ).id;
+      store.close();
+
+      const reopened = openJobStore(file);
+      const taskResolvedAt = (id: number) =>
+        (
+          reopened
+            .sql("SELECT resolved_at FROM needs_you WHERE id = ?")
+            .get(id) as { resolved_at: number | null }
+        ).resolved_at;
+      const siteState = (id: number) =>
+        reopened
+          .sql("SELECT health, sign_in_state FROM job_sites WHERE id = ?")
+          .get(id) as { health: string; sign_in_state: string };
+
+      expect(taskResolvedAt(healthyTask)).not.toBeNull();
+      expect(taskResolvedAt(signedInTask)).not.toBeNull();
+      expect(taskResolvedAt(cloudflareTask)).not.toBeNull();
+      expect(taskResolvedAt(truncatedTask)).not.toBeNull();
+      expect(taskResolvedAt(genuineTask)).toBeNull();
+      expect(taskResolvedAt(appSignInTask)).toBeNull();
+
+      expect(siteState(healthySite)).toEqual({
+        health: "healthy",
+        sign_in_state: "not_required",
+      });
+      expect(siteState(signedInSite)).toEqual({
+        health: "unknown",
+        sign_in_state: "signed_in",
+      });
+      expect(siteState(cloudflareSite)).toEqual({
+        health: "blocked",
+        sign_in_state: "unknown",
+      });
+      expect(siteState(truncatedSite)).toEqual({
+        health: "healthy",
+        sign_in_state: "unknown",
+      });
+      expect(siteState(genuineSignInSite)).toEqual({
+        health: "needs_sign_in",
+        sign_in_state: "required",
+      });
+      expect(
+        (
+          reopened
+            .sql("SELECT n FROM needs_you_counts WHERE kind = 'sign_in'")
+            .get() as { n: number }
+        ).n,
+      ).toBe(2);
+      const cfResolvedAt = taskResolvedAt(cloudflareTask);
+      reopened.close();
+
+      // Re-opening again is idempotent.
+      const thirdOpen = openJobStore(file);
+      try {
+        expect(
+          (
+            thirdOpen
+              .sql("SELECT resolved_at FROM needs_you WHERE id = ?")
+              .get(cloudflareTask) as { resolved_at: number | null }
+          ).resolved_at,
+        ).toBe(cfResolvedAt);
+      } finally {
+        thirdOpen.close();
+      }
+    });
+  });
+});

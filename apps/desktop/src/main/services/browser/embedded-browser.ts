@@ -77,9 +77,6 @@ import {
 export const EMBEDDED_BROWSER_PARTITION = "persist:nestor-browser";
 const MAX_TABS = EMBEDDED_BROWSER_MAX_WORKING_TABS;
 const MAX_TOTAL_TABS = EMBEDDED_BROWSER_MAX_TOTAL_TABS;
-// Electron's own user agent, read once per process before getSession() changes
-// the process fallback, so a later instance never captures the changed value.
-let electronUserAgent: string | null = null;
 interface BrowserPage extends BrowserCdpPage {
   view: WebContentsView;
   createdAt: number;
@@ -194,7 +191,6 @@ export class EmbeddedBrowser {
   private window: BrowserWindow | null = null;
   private backstage: BaseWindow | null = null;
   private browserSession: Session | null = null;
-  private originalUserAgent: string | null = null;
   private readonly pageMap = new Map<string, BrowserPage>();
   private readonly tabLifecycle = new TabLifecycle();
   private readonly pageListeners = new Set<(page: BrowserCdpPage) => void>();
@@ -926,16 +922,17 @@ export class EmbeddedBrowser {
 
   getSession(): Session {
     if (this.browserSession) return this.browserSession;
-    // Electron's own identity, read once before the fallback below changes it.
-    electronUserAgent ??= app.userAgentFallback;
-    const chromeUserAgent = browserUserAgent(electronUserAgent, app.getName());
+    const appName = app.getName();
+    const chromeUserAgent = browserUserAgent(app.userAgentFallback, appName);
+    const chromeVersion =
+      process.versions.chrome ||
+      /Chrome\/([\d.]+)/.exec(chromeUserAgent)?.[1] ||
+      "";
     // Popups adopt Chromium-created contents whose first navigation ignores
     // per-contents overrides (Electron sets them without override_in_new_tabs),
     // so the process default presents the same Chrome identity (ADR 0017).
     app.userAgentFallback = chromeUserAgent;
     const browserSession = session.fromPartition(EMBEDDED_BROWSER_PARTITION);
-    // Retry site verification restores this original, never the fallback.
-    this.originalUserAgent = electronUserAgent;
     this.passwords();
     browserSession.setUserAgent(chromeUserAgent);
     // Present as the Chrome this Chromium is built from: brand headers here,
@@ -949,7 +946,13 @@ export class EmbeddedBrowser {
       callback({
         requestHeaders: alignClientHintHeaders(
           details.requestHeaders,
-          process.versions.chrome,
+          chromeVersion,
+          {
+            url: details.url,
+            method: details.method,
+            platform: process.platform,
+            appName,
+          },
         ),
       });
     });
@@ -2732,13 +2735,12 @@ export class EmbeddedBrowser {
         )
           page.contents.navigationHistory.goForward();
         if (command.type === "reload") page.contents.reload();
-        if (command.type === "retry_verification" && this.originalUserAgent) {
+        if (command.type === "retry_verification") {
           const url = normalizeBrowserNavigation(page.contents.getURL());
           if (url !== "about:blank") {
-            // A site may reject the Chrome identity even after verification.
-            // Change this tab only; retained sign-ins and other tabs stay put.
-            page.contents.setUserAgent(this.originalUserAgent);
-            // Start a GET rather than replaying a previous form POST.
+            // Start a fresh GET rather than replaying a previous form POST,
+            // preserving the session's clean Chrome identity instead of
+            // reverting to Electron's raw user-agent.
             void page.contents.loadURL(url).catch(() => undefined);
           }
         }
