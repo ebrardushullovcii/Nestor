@@ -121,6 +121,7 @@ function createSearchSurfaceTarget(): JobDiscoveryTarget {
 async function collectGreenhouseJobs(
   updatedAt: string | null,
   content = "<p>Teach software engineering.</p>",
+  firstPublished: string | null = null,
 ) {
   const target = createGreenhouseTarget();
   const intelligence = inferSourceIntelligenceFromTarget({
@@ -141,6 +142,7 @@ async function collectGreenhouseJobs(
               "https://job-boards.greenhouse.io/remote/jobs/4622190",
             location: { name: "New York, NY" },
             updated_at: updatedAt,
+            first_published: firstPublished,
             content,
           },
         ],
@@ -358,6 +360,36 @@ describe("collectPublicProviderJobs", () => {
     expect(result.jobs[0]?.postedAt).toBeNull();
     expect(result.jobs[0]?.providerUpdatedAt).toBe("2024-07-24T20:08:01.000Z");
   });
+
+  test("keeps Greenhouse publication and update timestamps separate", async () => {
+    const result = await collectGreenhouseJobs(
+      "2026-11-19T10:12:25-05:00",
+      undefined,
+      "2025-08-27T10:34:20-04:00",
+    );
+    expect(result.jobs[0]).toMatchObject({
+      postedAt: "2025-08-27T14:34:20.000Z",
+      providerUpdatedAt: "2026-11-19T15:12:25.000Z",
+    });
+  });
+
+  test.each(["boards.eu.greenhouse.io", "job-boards.eu.greenhouse.io"])(
+    "infers the Greenhouse provider from %s",
+    (host) => {
+      const target = {
+        ...createGreenhouseTarget(),
+        startingUrl: `https://${host}/remote`,
+      };
+      expect(
+        inferSourceIntelligenceFromTarget({ target, currentArtifact: null })
+          .provider,
+      ).toMatchObject({
+        key: "greenhouse",
+        publicApiUrlTemplate:
+          "https://boards-api.greenhouse.io/v1/boards/remote/jobs?content=true",
+      });
+    },
+  );
 
   test("keeps Greenhouse jobs when provider timestamps are invalid", async () => {
     const result = await collectGreenhouseJobs("not-a-date");

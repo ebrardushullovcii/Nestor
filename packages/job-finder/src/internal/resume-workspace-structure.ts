@@ -170,22 +170,17 @@ function pickProjectLink(
   );
 }
 
-/**
- * A project's description, outcome and skills each take their own line.
- * The outcome field can hold prose or a short status, so give it a label.
- */
 function formatProjectSummary(input: {
   summary: string | null | undefined;
   outcome: string | null | undefined;
   skills: readonly string[] | undefined;
 }): string | null {
-  const outcome = input.outcome?.trim();
   return joinCompact(
     [
       input.summary?.trim(),
-      outcome ? `Outcome: ${outcome}` : null,
+      input.outcome?.trim(),
       input.skills && input.skills.length > 0
-        ? `Skills used: ${uniqueStrings(input.skills).join(", ")}.`
+        ? uniqueStrings(input.skills).join(", ")
         : null,
     ],
     "\n",
@@ -907,7 +902,8 @@ function buildDraftSectionsFromStructuredTailoredDraft(input: {
         ? coverageMetadataByRecordId.get(entry.profileRecordId)
         : null;
 
-      return coverage?.classification === "suggested_hidden"
+      return coverage?.classification === "suggested_hidden" ||
+        coverage?.classification === "omitted"
         ? { ...createdEntry, included: false }
         : createdEntry;
     },

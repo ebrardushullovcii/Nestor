@@ -8,7 +8,7 @@ import {
 } from "../resume-import.test-support";
 
 describe("promoteGroundedSharedMemoryCandidates", () => {
-  test("drops proofs that repeat a work-history bullet verbatim, keeps richer proofs for review", () => {
+  test("keeps a structured metric proof that repeats a work-history bullet", () => {
     const now = "2026-07-31T04:00:00.000Z";
     const achievement =
       "Led a React and TypeScript shipment-tracking redesign used by 18 internal operations teams.";
@@ -53,7 +53,7 @@ describe("promoteGroundedSharedMemoryCandidates", () => {
       }),
       0,
     );
-    const redundantRoleProof = toCandidate(
+    const overlappingRoleProof = toCandidate(
       bundle,
       "run_proof_deduplication",
       "model_shared_memory",
@@ -68,7 +68,7 @@ describe("promoteGroundedSharedMemoryCandidates", () => {
         value: {
           title: "Senior Frontend Engineer",
           claim: achievement,
-          heroMetric: null,
+          heroMetric: "18 internal operations teams",
           supportingContext: null,
           roleFamilies: [],
           projectIds: [],
@@ -114,7 +114,7 @@ describe("promoteGroundedSharedMemoryCandidates", () => {
 
     const promoted = promoteGroundedSharedMemoryCandidates([
       experience,
-      redundantRoleProof,
+      overlappingRoleProof,
       richerAchievementProof,
     ]);
 
@@ -122,12 +122,7 @@ describe("promoteGroundedSharedMemoryCandidates", () => {
     expect(promoted[0]?.value).toEqual(
       expect.objectContaining({ achievements: [achievement] }),
     );
-    expect(promoted[1]).toEqual(
-      expect.objectContaining({
-        resolution: "rejected",
-        resolutionReason: "redundant_with_work_history",
-      }),
-    );
+    expect(promoted[1]).toEqual(overlappingRoleProof);
     expect(promoted[2]).toEqual(
       expect.objectContaining({ resolution: "needs_review" }),
     );

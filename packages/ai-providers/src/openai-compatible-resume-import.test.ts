@@ -324,7 +324,7 @@ describe("round-three resume context and extraction instructions", () => {
         expect(prompt).toContain("Deutschland to Germany");
       } else if (stage === "experience") {
         // R3-055, R3-095, R3-222: match partial roles and separate qualifications.
-        expect(prompt).toContain("partial records");
+        expect(prompt).toContain("even if that record is incomplete");
         expect(prompt).toMatch(
           /education, degrees and certifications are not job achievements/,
         );
@@ -336,10 +336,16 @@ describe("round-three resume context and extraction instructions", () => {
         expect(prompt).toContain("Dribbble");
       } else {
         // R3-095, R3-153, R3-223: preserve source boundaries and metric numbers.
-        expect(prompt).toContain("never in employer proof points");
-        expect(prompt).toContain("meaningful title");
-        expect(prompt).toContain("same number and units");
-        expect(prompt).toContain("numbered sales achievements");
+        expect(prompt).toContain(
+          "Leave degrees and certifications to the background stage",
+        );
+        expect(prompt).toContain("short achievement title");
+        expect(prompt).toContain(
+          "Keep attribution, numbers and units as written",
+        );
+        expect(prompt).toContain(
+          "A work-history bullet can also be a proof point",
+        );
       }
     },
   );

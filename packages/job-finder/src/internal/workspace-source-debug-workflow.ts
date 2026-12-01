@@ -2,7 +2,6 @@ import { intendedAccountEmail } from "@nestor/contracts";
 import { browserAgentPermissionsOf } from "@nestor/contracts";
 import { jobSiteTarget } from "@nestor/contracts";
 import {
-  SharedAgentCompactionPolicySchema,
   SourceDebugCompactionStateSchema,
   SourceDebugEvidenceRefSchema,
   SourceDebugRunRecordSchema,
@@ -24,8 +23,6 @@ import {
   formatStatusLabel,
   isInternalSourceDebugFailure,
   prefixedLines,
-  reviewSourceInstructionArtifactWithAi,
-  type SourceInstructionFinalReviewPhaseContext,
 } from "./source-instructions";
 import { uniqueStrings } from "./shared";
 import {
@@ -145,35 +142,6 @@ function buildSourceDebugVisualArtifacts(input: {
   };
 }
 
-function buildSourceDebugCompactionPolicy(
-  modelContextWindowTokens: number | null,
-) {
-  const baseline = modelContextWindowTokens ?? 196_000;
-  const minimumResponseHeadroomTokens = Math.max(
-    2_048,
-    Math.floor(baseline * 0.06),
-  );
-  const maxTargetBudget = Math.max(1, baseline - minimumResponseHeadroomTokens);
-  const targetTokenBudget = Math.min(
-    Math.floor(baseline * 0.94),
-    maxTargetBudget,
-  );
-  const warningTokenBudget = Math.min(
-    Math.floor(baseline * 0.9),
-    targetTokenBudget,
-  );
-
-  return SharedAgentCompactionPolicySchema.parse({
-    warningTokenBudget,
-    targetTokenBudget,
-    minimumResponseHeadroomTokens,
-    preserveRecentMessages: 6,
-    minimumPreserveRecentMessages: 3,
-    maxToolPayloadChars: 180,
-    messageCountFallbackThreshold: 16,
-  });
-}
-
 export async function runSourceDebugWorkflow(
   ctx: ProfileContext,
   targetId: string,
@@ -208,8 +176,6 @@ export async function runSourceDebugWorkflow(
     }
   };
 
-  const modelContextWindowTokensSnapshot =
-    ctx.aiClient.getStatus().modelContextWindowTokens;
   const [profile, searchPreferences] = await Promise.all([
     ctx.repository.getProfile(),
     ctx.repository.getSearchPreferences(),
@@ -219,9 +185,6 @@ export async function runSourceDebugWorkflow(
   });
   const site = ctx.jobSites?.get(Number(targetId));
   const target = site ? jobSiteTarget(site) : null;
-  const sourceDebugCompactionPolicy = buildSourceDebugCompactionPolicy(
-    modelContextWindowTokensSnapshot,
-  );
 
   if (!target) {
     clearActiveController();
@@ -363,10 +326,6 @@ export async function runSourceDebugWorkflow(
   const attempts: SourceDebugWorkerAttempt[] = [];
   const internalRuntimeFailureAttemptIds = new Set<string>();
   const strategyFingerprints: string[] = [];
-  const finalReviewContextsByAttemptId = new Map<
-    string,
-    SourceInstructionFinalReviewPhaseContext
-  >();
   let synthesizedInstruction: SourceInstructionArtifact | null =
     reviewInstructionArtifact ??
     resolveActiveSourceInstructionArtifact(
@@ -374,7 +333,6 @@ export async function runSourceDebugWorkflow(
       instructionArtifacts,
     );
   let browserSetupMs: number | null = null;
-  let finalReviewMs: number | null = null;
   let finalizationMs: number | null = null;
   let finishedEarlyAfterUsefulDraft = false;
 
@@ -850,29 +808,6 @@ export async function runSourceDebugWorkflow(
           resultSummary: attemptResultSummary,
         });
 
-        finalReviewContextsByAttemptId.set(finalizedAttempt.id, {
-          phase,
-          phaseGoal: phasePacket.phaseGoal,
-          successCriteria: [...phasePacket.successCriteria],
-          stopConditions: [...phasePacket.stopConditions],
-          knownFactsAtStart: [...phasePacket.knownFacts],
-          startedAt: finalizedAttempt.startedAt,
-          completedAt: finalizedAttempt.completedAt,
-          outcome: finalizedAttempt.outcome,
-          completionMode: finalizedAttempt.completionMode,
-          completionReason: finalizedAttempt.completionReason,
-          resultSummary: finalizedAttempt.resultSummary,
-          blockerSummary: finalizedAttempt.blockerSummary,
-          confirmedFacts: [...finalizedAttempt.confirmedFacts],
-          attemptedActions: [...finalizedAttempt.attemptedActions],
-          phaseEvidence: finalizedAttempt.phaseEvidence,
-          visualEvidence: finalizedAttempt.visualEvidence,
-          compactionState: finalizedAttempt.compactionState,
-          reviewTranscript: [
-            ...(debugResult.agentMetadata?.reviewTranscript ?? []),
-          ],
-        });
-
         // The replay is what turns guidance from draft into validated, and
         // it is short. It is never skipped for having "enough" evidence.
         const shouldStopEarly =
@@ -930,7 +865,7 @@ export async function runSourceDebugWorkflow(
               run,
               completedAt: pausedAt,
               browserSetupMs,
-              finalReviewMs,
+              finalReviewMs: null,
               finalizationMs,
             }),
           });
@@ -966,7 +901,6 @@ export async function runSourceDebugWorkflow(
               attempts,
               adapterKind,
               null,
-              undefined,
               synthesizedInstruction ?? preservedRouteHintArtifact,
             );
           synthesizedInstruction = nextSynthesizedInstruction;
@@ -1020,7 +954,7 @@ export async function runSourceDebugWorkflow(
           run,
           completedAt,
           browserSetupMs,
-          finalReviewMs,
+          finalReviewMs: null,
           finalizationMs,
         }),
       });
@@ -1052,81 +986,16 @@ export async function runSourceDebugWorkflow(
       versionInfo: buildSourceInstructionVersionInfo(adapterKind),
     });
 
-    const heuristicFinalizedInstruction = synthesizeSourceInstructionArtifact(
+    const finalizedInstruction = synthesizeSourceInstructionArtifact(
       normalizedTarget,
       run,
       attempts,
       adapterKind,
       verification,
-      undefined,
       reviewInstructionArtifact ??
         synthesizedInstruction ??
         preservedRouteHintArtifact,
     );
-    const shouldRunAiFinalReview =
-      !finishedEarlyAfterUsefulDraft &&
-      (verification.outcome === "passed" || Boolean(reviewInstructionArtifact));
-    const successfulAttemptCount = attempts.filter(
-      (attempt) => attempt.outcome === "succeeded",
-    ).length;
-    const reviewOverride = shouldRunAiFinalReview
-      ? await (async () => {
-          emitProgress({
-            waitReason: "waiting_on_ai",
-            message:
-              "Reviewing the collected evidence and organizing the final source instructions.",
-            currentUrl: normalizedTarget.startingUrl,
-            jobsFound: successfulAttemptCount,
-          });
-          const finalReviewStartedAtMs = Date.now();
-          const review = () =>
-            reviewSourceInstructionArtifactWithAi({
-              aiClient: ctx.aiClient,
-              target: normalizedTarget,
-              run,
-              adapterKind,
-              verification,
-              instructionUnderReview: reviewInstructionArtifact,
-              heuristicInstruction: heuristicFinalizedInstruction,
-              phaseContexts: attempts.flatMap((attempt) => {
-                const context = finalReviewContextsByAttemptId.get(attempt.id);
-                return context ? [context] : [];
-              }),
-              compactionPolicy: sourceDebugCompactionPolicy,
-              modelContextWindowTokens: modelContextWindowTokensSnapshot,
-              signal: executionSignal,
-            });
-          try {
-            // A review that fails for a passing reason is asked once more
-            // before the check's notes are kept as an unorganized draft.
-            return (
-              (await review()) ??
-              (executionSignal.aborted ? null : await review())
-            );
-          } finally {
-            finalReviewMs = Date.now() - finalReviewStartedAtMs;
-          }
-        })()
-      : null;
-    const finalizedInstruction = reviewOverride
-      ? synthesizeSourceInstructionArtifact(
-          normalizedTarget,
-          run,
-          attempts,
-          adapterKind,
-          verification,
-          reviewOverride,
-          reviewInstructionArtifact ??
-            synthesizedInstruction ??
-            preservedRouteHintArtifact,
-        )
-      : SourceInstructionArtifactSchema.parse({
-          ...heuristicFinalizedInstruction,
-          warnings: uniqueStrings([
-            ...heuristicFinalizedInstruction.warnings,
-            "The AI could not organize what this check learned, so these are the check's own notes. Check the source again to complete them.",
-          ]),
-        });
     const preserveExistingValidatedInstruction =
       reviewInstructionArtifact?.status === "validated" &&
       verification.outcome !== "passed";
@@ -1144,6 +1013,9 @@ export async function runSourceDebugWorkflow(
           updatedAt: new Date().toISOString(),
         })
       : finalizedInstruction;
+    const successfulAttemptCount = attempts.filter(
+      (attempt) => attempt.outcome === "succeeded",
+    ).length;
     emitProgress({
       waitReason: "finalizing",
       message: "Saving the final source instructions and verification result.",
@@ -1200,7 +1072,7 @@ export async function runSourceDebugWorkflow(
         run,
         completedAt,
         browserSetupMs,
-        finalReviewMs,
+        finalReviewMs: null,
         finalizationMs,
       }),
     });
@@ -1247,7 +1119,7 @@ export async function runSourceDebugWorkflow(
         run,
         completedAt,
         browserSetupMs,
-        finalReviewMs,
+        finalReviewMs: null,
         finalizationMs,
       }),
     });

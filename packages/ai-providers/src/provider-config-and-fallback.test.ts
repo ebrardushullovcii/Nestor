@@ -423,7 +423,7 @@ describe("ai provider config and fallback behavior", () => {
         documentBundle: createFastPathResumeBundle(),
       });
       expect(capture.getCapturedBody()).toContain(
-        "never in employer proof points",
+        "Leave degrees and certifications to the background stage",
       );
       expect(result.analysisProviderKind).toBe("openai_compatible");
       expect(result.timing?.primaryProviderMs).toEqual(expect.any(Number));
@@ -500,119 +500,32 @@ describe("ai provider config and fallback behavior", () => {
     }
   });
 
-  test("escalates to the agent reader when a present experience section reads empty", async () => {
-    const candidate = {
-      target: {
-        section: "experience",
-        key: "record",
-        recordId: "experience_1",
-      },
-      label: "Senior Frontend Engineer at Northstar Parcel Software",
-      value: {
-        companyName: "Northstar Parcel Software",
-        title: "Senior Frontend Engineer",
-        startDate: "2021-03",
-        isCurrent: true,
-      },
-      normalizedValue: null,
-      valuePreview: null,
-      evidenceText: "Senior Frontend Engineer — Northstar Parcel Software",
-      sourceBlockIds: ["fast_path_block_6"],
-      confidence: 0.9,
-      notes: [],
-      alternatives: [],
-    };
-    const bodies: string[] = [];
-    const originalFetch = globalThis.fetch;
-    globalThis.fetch = ((
-      _input: string | URL | Request,
-      init?: RequestInit,
-    ) => {
-      bodies.push(typeof init?.body === "string" ? init.body : "");
-      const payload =
-        bodies.length === 1
-          ? { candidates: [], notes: [] }
-          : { candidates: [candidate], notes: [] };
-      return Promise.resolve(
-        new Response(
-          JSON.stringify({
-            choices: [{ message: { content: JSON.stringify(payload) } }],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      );
-    }) as typeof fetch;
-
-    try {
-      const client =
-        createJobFinderAiClientFromEnvironment(createEnvironment());
-      const result = await client.extractResumeImportStage({
-        stage: "experience",
-        existingProfile: createProfile(),
-        existingSearchPreferences: createPreferences(),
-        documentBundle: createFastPathResumeBundle(),
+  test.each(["identity_summary", "experience"] as const)(
+    "keeps an empty %s response from a single direct stage request",
+    async (stage) => {
+      const capture = mockCapturingJsonFetch({
+        choices: [{ message: { content: JSON.stringify({ candidates: [] }) } }],
       });
+      const fetchSpy = vi.spyOn(globalThis, "fetch");
+      try {
+        const client =
+          createJobFinderAiClientFromEnvironment(createEnvironment());
+        const result = await client.extractResumeImportStage({
+          stage,
+          existingProfile: createProfile(),
+          existingSearchPreferences: createPreferences(),
+          documentBundle: createFastPathResumeBundle(),
+        });
 
-      expect(result.candidates).toHaveLength(1);
-      expect(bodies.length).toBeGreaterThanOrEqual(2);
-      expect(bodies[1]).toContain("read_resume_document");
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
-
-  test("escalates to the agent reader only when the identity read comes back empty", async () => {
-    const candidate = {
-      target: { section: "identity", key: "fullName", recordId: null },
-      label: "Full name",
-      value: "Casey Rowan",
-      normalizedValue: "Casey Rowan",
-      valuePreview: "Casey Rowan",
-      evidenceText: "CASEY ROWAN",
-      sourceBlockIds: ["fast_path_block_1"],
-      confidence: 0.95,
-      notes: [],
-      alternatives: [],
-    };
-    const bodies: string[] = [];
-    const originalFetch = globalThis.fetch;
-    globalThis.fetch = ((
-      _input: string | URL | Request,
-      init?: RequestInit,
-    ) => {
-      bodies.push(typeof init?.body === "string" ? init.body : "");
-      const payload =
-        bodies.length === 1
-          ? { candidates: [], notes: [] }
-          : { candidates: [candidate], notes: [] };
-      return Promise.resolve(
-        new Response(
-          JSON.stringify({
-            choices: [{ message: { content: JSON.stringify(payload) } }],
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      );
-    }) as typeof fetch;
-
-    try {
-      const client =
-        createJobFinderAiClientFromEnvironment(createEnvironment());
-      const result = await client.extractResumeImportStage({
-        stage: "identity_summary",
-        existingProfile: createProfile(),
-        existingSearchPreferences: createPreferences(),
-        documentBundle: createFastPathResumeBundle(),
-      });
-
-      expect(result.candidates).toHaveLength(1);
-      expect(bodies.length).toBeGreaterThanOrEqual(2);
-      expect(bodies[0]).not.toContain("read_resume_document");
-      expect(bodies[1]).toContain("read_resume_document");
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  });
+        expect(result.candidates).toEqual([]);
+        expect(fetchSpy).toHaveBeenCalledOnce();
+        expect(capture.getCapturedBody()).not.toContain("read_resume_document");
+      } finally {
+        fetchSpy.mockRestore();
+        capture.restore();
+      }
+    },
+  );
 
   test("asks the model again after a provider error, then reports the section unread", async () => {
     vi.useFakeTimers();

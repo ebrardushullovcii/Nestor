@@ -231,7 +231,7 @@ export function classifySourceDebugAttemptOutcome(
 ): SourceDebugWorkerAttempt["outcome"] {
   // The agent's own typed ending comes first. Matching words in a warning
   // is how "no login required to view" became "Sign-in recommended".
-  const completionMode = result.agentMetadata?.phaseCompletionMode ?? null;
+  const { completionMode } = resolveSourceDebugCompletion(result);
   if (completionMode === "blocked_auth") {
     return "blocked_auth";
   }
@@ -245,14 +245,6 @@ export function classifySourceDebugAttemptOutcome(
     return result.warning ? "partial" : "succeeded";
   }
   const warning = (result.warning ?? "").toLowerCase();
-
-  if (warning.includes("login") || warning.includes("session is not ready")) {
-    return "blocked_auth";
-  }
-
-  if (warning.includes("manual") || warning.includes("consent")) {
-    return "blocked_manual_step";
-  }
 
   if (
     warning.includes("unsupported") ||
@@ -302,18 +294,21 @@ export function resolveSourceDebugCompletion(
     };
   }
 
-  const normalizedWarning = normalizeText(warning ?? "");
-
-  if (
-    normalizedWarning.includes("login") ||
-    normalizedWarning.includes("session is not ready")
-  ) {
+  const blocker = metadata?.accessBlockerReason;
+  if (blocker) {
     return {
-      completionMode: "blocked_auth",
-      completionReason: warning,
-      phaseEvidence: metadata?.phaseEvidence ?? null,
+      completionMode:
+        blocker === "site_protection"
+          ? "blocked_site_protection"
+          : blocker === "auth_required"
+            ? "blocked_auth"
+            : "blocked_manual_step",
+      completionReason: metadata.phaseCompletionReason ?? warning,
+      phaseEvidence: metadata.phaseEvidence ?? null,
     };
   }
+
+  const normalizedWarning = normalizeText(warning ?? "");
 
   if (
     normalizedWarning.includes("manual") ||

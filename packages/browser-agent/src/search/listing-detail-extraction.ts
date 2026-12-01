@@ -674,13 +674,23 @@ function safeFromCodePoint(codePoint: number): string {
  * breaks, list items become bullets, everything else is stripped. The result
  * keeps the paragraph rhythm the scorer's requirement detection relies on.
  */
-export function htmlToPlainText(html: string): string {
+export function htmlToPlainText(
+  html: string,
+  { stripPageChrome = false } = {},
+): string {
   if (!html) {
     return "";
   }
   // A description that is already plain text (no tags) still needs entities
   // decoded and whitespace settled; the same pipeline handles both.
-  const withBreaks = decodeHtmlEntities(html)
+  const decodedHtml = decodeHtmlEntities(html);
+  const content = stripPageChrome
+    ? decodedHtml.replace(
+        /<(nav|aside|footer|dialog)\b[^>]*>[\s\S]*?<\/\1\s*>/giu,
+        " ",
+      )
+    : decodedHtml;
+  const withBreaks = content
     .replace(/<script\b[\s\S]*?<\/script\s*>/giu, " ")
     .replace(/<style\b[\s\S]*?<\/style\s*>/giu, " ")
     .replace(/<noscript\b[\s\S]*?<\/noscript\s*>/giu, " ")
@@ -697,7 +707,8 @@ export function htmlToPlainText(html: string): string {
       "\n",
     )
     .replace(/<\s*t[dh]\b[^>]*>/giu, " ")
-    .replace(/<[^>]+>/gu, " ");
+    .replace(/<\/?[a-z][\w:-]*(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>/giu, " ")
+    .replace(/<!doctype\b[^>]*>/giu, " ");
   const decoded = decodeHtmlEntities(withBreaks);
   return decoded
     .replace(/\u00a0/gu, " ")

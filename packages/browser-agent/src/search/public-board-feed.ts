@@ -13,7 +13,12 @@ import { fingerprint } from "./listing-html";
 const SOURCE_CAPABILITY_RULES = [
   {
     provider: "greenhouse",
-    hosts: ["boards.greenhouse.io", "job-boards.greenhouse.io"],
+    hosts: [
+      "boards.greenhouse.io",
+      "job-boards.greenhouse.io",
+      "boards.eu.greenhouse.io",
+      "job-boards.eu.greenhouse.io",
+    ],
     endpoint:
       "https://boards-api.greenhouse.io/v1/boards/{board}/jobs?content=true",
     metadata: "https://boards-api.greenhouse.io/v1/boards/{board}",
@@ -191,6 +196,13 @@ function feedCards(
         ),
       ].join(" / ");
       const salaryText = feedSalary(job);
+      const firstPublished = Date.parse(string(job.first_published));
+      const postedAt = Number.isFinite(firstPublished)
+        ? new Date(firstPublished).toISOString()
+        : string(job.publishedAt) ||
+          (typeof job.createdAt === "number"
+            ? new Date(job.createdAt).toISOString()
+            : null);
       // Header and footer text alone are a card. Read the posting itself.
       const listingText =
         body || sections
@@ -216,6 +228,7 @@ function feedCards(
         url,
         title,
         text,
+        ...(postedAt ? { postedAt } : {}),
         ...(listingText ? { listingText } : {}),
         cardFingerprint: fingerprint(title.trim().toLowerCase()),
         ...(listingText &&
@@ -232,11 +245,7 @@ function feedCards(
                   null,
                 salaryText,
                 applyUrl: string(job.applyUrl) || null,
-                postedAt:
-                  string(job.publishedAt) ||
-                  (typeof job.createdAt === "number"
-                    ? new Date(job.createdAt).toISOString()
-                    : null),
+                postedAt,
               },
             }
           : {}),

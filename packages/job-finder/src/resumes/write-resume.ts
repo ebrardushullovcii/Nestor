@@ -560,58 +560,13 @@ export async function writeResume(
         )
       : assembled;
   };
-  const roleIds = new Set(profile.experiences.map((record) => record.id));
-  const sanitize = (draft: ResumeDraft, sourceSkills?: readonly string[]) => {
-    const clean = sanitizeResumeDraft({
+  const sanitize = (draft: ResumeDraft, sourceSkills?: readonly string[]) =>
+    sanitizeResumeDraft({
       draft,
       job,
       profile,
       ...(sourceSkills ? { sourceSkills } : {}),
     });
-    return {
-      ...clean,
-      sections: clean.sections.map((section) =>
-        section.kind !== "experience" || !roleIds.size
-          ? section
-          : {
-              ...section,
-              included: true,
-              ...(section.included === false
-                ? {
-                    text: null,
-                    bullets: section.bullets.map((bullet) => ({
-                      ...bullet,
-                      included: false,
-                    })),
-                  }
-                : {}),
-              entries: section.entries.map((entry) =>
-                entry.profileRecordId && roleIds.has(entry.profileRecordId)
-                  ? {
-                      ...entry,
-                      included: true,
-                      // A model omission keeps the role and its real evidence
-                      // rather than exporting a title with no bullets. Two
-                      // source bullets are enough to avoid an empty role; the
-                      // page-fill pass can show more when there is room.
-                      ...(section.included === false || entry.included === false
-                        ? {
-                            summary: entry.summary ?? null,
-                            bullets: entry.bullets.map((bullet, index) => ({
-                              ...bullet,
-                              included: index < 2,
-                            })),
-                          }
-                        : {}),
-                    }
-                  : section.included !== false
-                    ? entry
-                    : { ...entry, included: false },
-              ),
-            },
-      ),
-    };
-  };
 
   const baseDraft = assemble(
     completeTailoredResumeDraft(

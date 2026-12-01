@@ -6,6 +6,12 @@ import { workEligibilityForModel } from "./listing-fit-person";
 export const LISTING_INDEX_GUIDANCE =
   "If the requested vacancy is missing or expired and the site sends you to its main jobs index or search home, record the requested vacancy as unavailable and leave listingIndexUrl unset. The landing URL may include a query or fragment for the missing-posting notice. Use listingIndexUrl only for a distinct sub-index that the card actually represents, such as an employer's multi-role page or a category directory. Give its observed address and let inventory collection read its other vacancies.";
 
+export const SEARCH_ELIGIBILITY_GUIDANCE =
+  "Screen explicit hiring and physical work restrictions against the person's current location, work authorization and saved relocation countries alongside role and level. Skip a clearly unreachable vacancy, such as a US-only or Canada-only role when the person cannot work there and has no viable relocation or sponsorship route. Remote still has to include a place the person can work from. Keep genuinely unclear cases, including an office location without a stated hiring restriction, for the full listing read.";
+
+const ACCESS_BLOCKER_GUIDANCE =
+  "When finishing after a failed access attempt, report CAPTCHA, Cloudflare, or other browser/human verification as blockedBy=security_check. Use blockedBy=sign_in for an account sign-in requirement.";
+
 /**
  * What the search agent and the source-check agent are told.
  *
@@ -29,7 +35,7 @@ export function describeRemoteHandling(config: AgentConfig): string | null {
  * could take a job. They belong to the person, not the site, and sit in the
  * part of the prompt every site of one search shares.
  */
-function wherePersonCanWork(config: AgentConfig) {
+export function wherePersonCanWork(config: AgentConfig) {
   const profile = config.userProfile;
   return {
     location: profile.currentLocation,
@@ -143,7 +149,9 @@ export function createJobSearchPrompts(
             ]
           : []),
         "Collect genuine vacancy cards from the job site named at the end of these instructions. HTTP collection could not finish it, so browser navigation is needed.",
-        "Use extract_jobs to collect result cards and their actual employer, listing URL and visible facts. Use read_page_api to read a public API or feed and save_jobs_from_data to save listings from that read data, with full descriptions where the data has them and fullPostingText saying whether it does. Assess fit later; do not reject individual vacancy cards for level, place, pay, hours or preferences. The next engine steps screen roles, read full details and judge each merged job once.",
+        "Use extract_jobs to collect result cards and their actual employer, listing URL and visible facts. Use read_page_api to read a public API or feed and save_jobs_from_data to save listings from that read data, with full descriptions where the data has them and fullPostingText saying whether it does. The next engine steps screen roles, read full details and judge each merged job once. Leave scoring and ambiguous role, level, pay, hours or preference decisions to those steps.",
+        SEARCH_ELIGIBILITY_GUIDANCE,
+        ACCESS_BLOCKER_GUIDANCE,
         ...(thorough
           ? []
           : [
@@ -231,6 +239,8 @@ export function createJobSearchPrompts(
     "",
     "When reading a listing or search-results page without extract_jobs, use observe or read_text with pageType search_results or job_detail. This records pages you inspected even when all jobs are already known or ruled out. Include numbered pages and keyword-search results. Use other for sign-in, help and other non-listing pages. extract_jobs records its own page automatically.",
     packet ? null : searchFocus,
+    packet ? null : SEARCH_ELIGIBILITY_GUIDANCE,
+    ACCESS_BLOCKER_GUIDANCE,
     packet ? null : remoteHandling,
     !packet && searchIntent
       ? `The person asked for: ${JSON.stringify(searchIntent)}. Interpret this request with their full profile in mind. ${selectivity === "best_matches" ? "Best matches only keeps the saved target roles, locations, and work modes as hard filters. This request may narrow them but cannot override them. If no job can satisfy both the request and those filters, save no jobs: do not fall back to the saved role when the person asked for a different role instead. Explain the conflict in your finish reason and tell the person which saved preference needs changing." : "It may narrow or redirect the saved target roles and defaults below."}`

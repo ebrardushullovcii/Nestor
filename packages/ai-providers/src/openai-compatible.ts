@@ -101,7 +101,6 @@ import {
   runProfileCopilotAgentTask,
   runResumeEditAgentTask,
   runResumeGenerationAgentTask,
-  runResumeImportStageAgentTask,
 } from "./agent-capabilities";
 import { getAiProviderAccessFailure } from "./ai-provider-access-failure";
 import {
@@ -165,7 +164,7 @@ export function buildResumeRewriteProposalPrompt(
     "You write the tailored resume for this exact job: evidence-linked prose, and the choice of what to show. The application owns identity metadata, chronology and rendering. You see every role, achievement, project and skill the candidate saved; decide which of them this job needs and how much room each gets. The person wants every resume on one or two pages: one page is a soft target when the material fits it, and two pages are the most. Use two pages when there is enough real evidence, and never leave a nearly empty second page. Preserve strong quantified achievements before generic prose; do not hide real material merely to force one page. The resume should fit on targetPageCount pages; lengthBudget gives about how many words of summary and bullets fit there, so stay within it: give the most relevant recent roles the most bullets (up to six), older or unrelated roles one or two or none, mark a role or project the job does not need with \"hidden\": true except in Aggressive mode where every role with a title stays visible with at least one real bullet, and choose the skills this job needs. A recruiter skims the skills block in seconds, so coreSkills and additionalSkills name the job's own technologies first and then only the candidate's skills that matter for this posting, ordered by how much this job needs them; leave out skills unrelated to it, even real ones. When the render runs over targetPageCount, compose_resume_proposal returns the page count instead of finishing: tighten your own text (fewer skills, fewer or shorter bullets on older or less relevant roles, fewer project lines: a project you do not rewrite shows all its saved lines) and compose the complete proposal again. Anything you leave off stays on the candidate's draft, hidden, for them to show again; it is never deleted.",
     returnGuidance,
     'Before drafting, identify the posting\'s core requirements and compare them with the achievements and evidence for every saved role and project, including records outside the selected base resume. Lead with the strongest direct evidence of doing the work. When a project is the clearest proof of a core requirement, show what the candidate did in that project and connect it to the requirement. Shorten less relevant material first if space is tight. In projectEntries, omit edits for projects whose saved wording suits this posting and mark any project you decide to leave out with {"profileRecordId":"...","hidden":true}.',
-    'When targetLanguage is supplied, write the resume in that language in this writing pass. When it is "the language the listing is written in", determine it from the actual listing, following the source resume only if the listing language cannot be determined. Include languagePresentation: {"language":"the language actually written","listingLanguage":"the language of the actual posting, or null if unknown","translations":[{"id":"exact languageFields id","text":"final text"}]}. Translate every section label and heading, including skills and experience labels. In German, use German headings (for example "Kenntnisse", not "SKILLS"). A job-ad marker such as (m/w/d), (w/m/d) or (f/m/x) belongs to the employer’s posting title: never add it to the person’s headline, past job titles or summary, and never assign a gender the person did not state. Translations are sparse display edits for fields that need translation: headings, headline, roles, skills, dates, credentials, and retained source prose. Translate complete project summaries including their Skills used label, and hidden saved achievements that the app may restore for page fill, even when you do not rewrite that role or project. Omit translations for unchanged fields and for prose already written in the target language by your summary, experienceEntries or projectEntries proposal. Keep proper names, every source fact and qualifier. When all displayed fields already use the target language, return an empty translations array; do not reword the resume to translate it into the same language. The preview supplies the assembled languageFields; use those exact IDs to finish any source fields still in another language.',
+    'When targetLanguage is supplied, write the resume in that language in this writing pass. When it is "the language the listing is written in", determine it from the actual listing, following the source resume only if the listing language cannot be determined. Include languagePresentation: {"language":"the language actually written","listingLanguage":"the language of the actual posting, or null if unknown","translations":[{"id":"exact languageFields id","text":"final text"}]}. Translate every section label and heading, including skills and experience labels. In German, use German headings (for example "Kenntnisse", not "SKILLS"). A job-ad marker such as (m/w/d), (w/m/d) or (f/m/x) belongs to the employer’s posting title: never add it to the person’s headline, past job titles or summary, and never assign a gender the person did not state. Translations are sparse display edits for fields that need translation: headings, headline, roles, skills, dates, credentials, and retained source prose. Translate complete project summaries and hidden saved achievements, even when you do not rewrite that role or project. Omit translations for unchanged fields and for prose already written in the target language by your summary, experienceEntries or projectEntries proposal. Keep proper names, every source fact and qualifier. When all displayed fields already use the target language, return an empty translations array; do not reword the resume to translate it into the same language. The preview supplies the assembled languageFields; use those exact IDs to finish any source fields still in another language.',
     RESUME_ROLE_TRANSLATION_GUIDANCE,
     'Use this sparse shape: {"summary":{"text":"...","evidenceRefs":["..."]},"experienceEntries":[{"profileRecordId":"...","summary":{"text":"...","evidenceRefs":["..."]},"bullets":[{"text":"...","evidenceRefs":["..."],"inferred":true,"sourceAchievementIds":["experience:record:achievement:0"]}]},{"profileRecordId":"...","hidden":true}],"projectEntries":[{"profileRecordId":"...","summary":{"text":"...","evidenceRefs":["..."]},"outcome":{"text":"...","evidenceRefs":["..."]},"bullets":[{"text":"...","evidenceRefs":["..."]}]}],"additionalSkills":["..."]}. For a role you show, list exactly the bullets it should show. Omit every unchanged field.',
     "Every proposed text must cite exact IDs from groundingEvidence.items. Experience and project proposals may cite items with the same profileRecordId.",
@@ -546,9 +545,6 @@ export function createOpenAiCompatibleJobFinderAiClient(
         stageInput: input,
         status,
         fetchModelJson,
-        // Reading a resume into typed candidates is extraction, not deep
-        // reasoning: run it at the resume_import task effort (low unless
-        // configured otherwise), not the client's main effort.
         reasoningEffort: reasoningEffortFor("resume_import"),
         timeoutMs:
           validatedOptions?.resumeExtractionTimeoutMs ??
@@ -1249,43 +1245,6 @@ function waitBeforeResumeImportRetry(attempt: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, delayMs));
 }
 
-/**
- * Whether the document plainly contains the section a stage reads, so an
- * empty fast read means the read missed it rather than the resume lacking
- * it. Identity is present in any readable resume; the other core stages go
- * by the parser's section hints. Shared memory is optional by nature and
- * never escalates.
- */
-function resumeImportStageSectionPresent(
-  input: Parameters<JobFinderAiClient["extractResumeImportStage"]>[0],
-): boolean {
-  const bundle = input.documentBundle;
-  switch (input.stage) {
-    case "identity_summary":
-      return (
-        (bundle.fullText?.trim().length ?? 0) > 0 || bundle.blocks.length > 0
-      );
-    case "experience":
-      return bundle.blocks.some(
-        (block) =>
-          block.sectionHint === "experience" ||
-          block.kind === "experience_header",
-      );
-    case "background":
-      return bundle.blocks.some((block) =>
-        [
-          "education",
-          "certifications",
-          "skills",
-          "projects",
-          "languages",
-        ].includes(block.sectionHint),
-      );
-    case "shared_memory":
-      return false;
-  }
-}
-
 export function createJobFinderAiClientFromEnvironment(
   env: StringMap = process.env,
 ): JobFinderAiClient {
@@ -1458,11 +1417,6 @@ export function createJobFinderAiClientFromEnvironment(
       // with a sentence for the person, instead of being filled from rule
       // guesses that would land in the profile unseen.
       //
-      // Each stage is one extraction request: the full document and saved
-      // profile travel in the payload. The agent reader (tool loop reading
-      // the same evidence back over several turns) measured 23-36s per
-      // stage on a one-page resume, so it now runs only as a rescue when a
-      // core read comes back empty for a section the document plainly has.
       let lastError: unknown = null;
       for (
         let attempt = 0;
@@ -1475,26 +1429,7 @@ export function createJobFinderAiClientFromEnvironment(
         }
         const primaryStartedAtMs = performance.now();
         try {
-          let primary = await primaryClient.extractResumeImportStage(input);
-          if (
-            primary.candidates.length === 0 &&
-            resumeImportStageSectionPresent(input)
-          ) {
-            try {
-              const rescued = await runResumeImportStageAgentTask({
-                client: primaryClient,
-                request: input,
-              });
-              if (rescued.candidates.length > 0) {
-                primary = rescued;
-              }
-            } catch (error) {
-              input.signal?.throwIfAborted();
-              // The fast read already answered; a failed rescue must not
-              // turn a completed stage into an import failure.
-              logFallbackError("extractResumeImportStage", error);
-            }
-          }
+          const primary = await primaryClient.extractResumeImportStage(input);
           return {
             ...primary,
             timing: {

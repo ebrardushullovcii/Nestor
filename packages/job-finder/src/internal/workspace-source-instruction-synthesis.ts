@@ -9,7 +9,6 @@ import {
 import {
   collectAttemptInstructionGuidance,
   filterSourceDebugWarnings,
-  type SourceInstructionReviewOverride,
 } from "./source-instructions";
 import { normalizeText, uniqueStrings } from "./shared";
 import { buildSourceInstructionVersionInfo } from "./workspace-helpers";
@@ -17,8 +16,7 @@ import { buildSourceIntelligenceArtifact } from "./workspace-source-intelligence
 
 /**
  * Files the check's own notes by the field the agent wrote them in. The
- * labels are the ones the source check put on its finish fields; nothing here
- * reads what a line says (ADR 0041). The final review re-files them.
+ * labels are the ones the source check put on its finish fields.
  */
 function fileCheckNotes(lines: readonly string[]): {
   navigation: string[];
@@ -59,10 +57,7 @@ function cleanLines(lines: readonly string[]): string[] {
 /**
  * The instruction a source check leaves for future searches on its site.
  *
- * The model's final review organizes the check's notes: what to keep, what
- * contradicts what, which category a line belongs to, and whether a future
- * search can rely on them (ADR 0041). Its lists and its call stand. Without that review
- * the check's own notes are kept as a draft.
+ * Persist the source-check model's findings and the replay outcome.
  */
 export function synthesizeSourceInstructionArtifact(
   target: JobDiscoveryTarget,
@@ -70,7 +65,6 @@ export function synthesizeSourceInstructionArtifact(
   attempts: readonly SourceDebugWorkerAttempt[],
   adapterKind: JobSource,
   verification: SourceInstructionArtifact["verification"],
-  reviewOverride?: SourceInstructionReviewOverride | null,
   currentArtifact?: SourceInstructionArtifact | null,
 ): SourceInstructionArtifact {
   const hasPartialTimeoutEvidence = attempts.some(
@@ -86,25 +80,11 @@ export function synthesizeSourceInstructionArtifact(
   const checkNotes = fileCheckNotes(
     uniqueStrings(attempts.flatMap(collectAttemptInstructionGuidance)),
   );
-  const pick = (
-    reviewed: string[] | null | undefined,
-    draft: readonly string[],
-  ): string[] => cleanLines(reviewOverride ? (reviewed ?? draft) : draft);
-  const navigationGuidance = pick(
-    reviewOverride?.navigationGuidance,
-    checkNotes.navigation,
-  );
-  const searchGuidance = pick(
-    reviewOverride?.searchGuidance,
-    checkNotes.search,
-  );
-  const detailGuidance = pick(
-    reviewOverride?.detailGuidance,
-    checkNotes.detail,
-  );
-  const applyGuidance = pick(reviewOverride?.applyGuidance, checkNotes.apply);
+  const navigationGuidance = cleanLines(checkNotes.navigation);
+  const searchGuidance = cleanLines(checkNotes.search);
+  const detailGuidance = cleanLines(checkNotes.detail);
+  const applyGuidance = cleanLines(checkNotes.apply);
   const warnings = uniqueStrings([
-    ...cleanLines(reviewOverride?.warnings ?? []),
     ...filterSourceDebugWarnings(
       attempts.flatMap((attempt) => [attempt.blockerSummary]),
     ),
@@ -124,7 +104,6 @@ export function synthesizeSourceInstructionArtifact(
     0;
   const status =
     verification?.outcome === "passed" &&
-    reviewOverride?.ready === true &&
     hasGuidance &&
     !hasPartialTimeoutEvidence &&
     !hasUnstructuredFailure
@@ -134,13 +113,11 @@ export function synthesizeSourceInstructionArtifact(
           )
         ? "unsupported"
         : "draft";
-  const intelligence =
-    reviewOverride?.intelligence ??
-    buildSourceIntelligenceArtifact({
-      target,
-      attempts,
-      currentArtifact: currentArtifact ?? null,
-    });
+  const intelligence = buildSourceIntelligenceArtifact({
+    target,
+    attempts,
+    currentArtifact: currentArtifact ?? null,
+  });
 
   return SourceInstructionArtifactSchema.parse({
     id:

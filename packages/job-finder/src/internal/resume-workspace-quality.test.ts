@@ -1,7 +1,8 @@
 import { describe, expect, test } from "vitest";
 
 import type { ResumeDraft, ResumeDraftEntry } from "@nestor/contracts";
-import { ResumeDraftSchema } from "@nestor/contracts";
+import { CandidateProjectSchema, ResumeDraftSchema } from "@nestor/contracts";
+import { completeTailoredResumeDraft } from "@nestor/ai-providers";
 import {
   buildResumeCoverageComparison,
   buildResumeDraftContentHash,
@@ -35,6 +36,51 @@ function withClaimChecks(
 }
 import { createEntry } from "./resume-workspace-primitives";
 import { createSeed } from "../profile-service.test-support";
+import { buildResumeRenderDocument } from "./resume-workspace-structure";
+
+test("renders saved and tailored project descriptions in consistent plain lines", () => {
+  const seed = createSeed();
+  const project = CandidateProjectSchema.parse({
+    id: "regression_dashboard",
+    name: "Regression dashboard",
+    summary: "Built a regression dashboard.",
+    outcome: "Reduced regressions by 40%.",
+    skills: ["React", "TypeScript"],
+  });
+  const profile = { ...seed.profile, projects: [project] };
+  const job = seed.savedJobs[0]!;
+  const draftInput = {
+    profile,
+    job,
+    templateId: seed.settings.resumeTemplateId,
+  };
+  const drafts = [
+    seedResumeDraft(draftInput),
+    buildResumeDraftFromTailoredDraft({
+      ...draftInput,
+      draft: completeTailoredResumeDraft(
+        {},
+        {
+          ...seed,
+          profile,
+          job,
+          resumeText: profile.baseResume.textContent,
+        },
+      ),
+      createdAt: "2026-12-01T00:00:00.000Z",
+      generationMethod: "ai",
+    }),
+  ];
+
+  for (const draft of drafts) {
+    const entry = buildResumeRenderDocument(profile, draft).sections.find(
+      (section) => section.kind === "projects",
+    )?.entries[0];
+    expect(entry?.summary).toBe(
+      "Built a regression dashboard.\nReduced regressions by 40%.\nReact, TypeScript",
+    );
+  }
+});
 
 function createBullets(prefix: string, texts: string[]) {
   return texts.map((text, index) => ({

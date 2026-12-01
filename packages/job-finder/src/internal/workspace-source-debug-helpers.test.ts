@@ -1,12 +1,36 @@
 import { describe, expect, test } from "vitest";
 
-import type { JobDiscoveryTarget } from "@nestor/contracts";
+import {
+  DiscoveryRunResultSchema,
+  type JobDiscoveryTarget,
+} from "@nestor/contracts";
 
 import { createSourceInstructionArtifact } from "../test-fixtures";
 import {
   deriveSourceDebugStartingUrls,
+  classifySourceDebugAttemptOutcome,
+  resolveSourceDebugCompletion,
   resolveSourceDebugPhases,
 } from "./workspace-source-debug-helpers";
+
+test("uses the typed security blocker when a browser check has no completion mode", () => {
+  const result = DiscoveryRunResultSchema.parse({
+    source: "target_site",
+    startedAt: "2026-12-01T00:00:00.000Z",
+    completedAt: "2026-12-01T00:00:01.000Z",
+    querySummary: "Access check",
+    warning: "Cloudflare verification interrupted the login attempt.",
+    agentMetadata: {
+      accessBlockerReason: "site_protection",
+    },
+  });
+  expect(resolveSourceDebugCompletion(result).completionMode).toBe(
+    "blocked_site_protection",
+  );
+  expect(
+    classifySourceDebugAttemptOutcome(result, "site_structure_mapping"),
+  ).toBe("blocked_manual_step");
+});
 
 function createTarget(
   overrides: Partial<JobDiscoveryTarget> = {},
