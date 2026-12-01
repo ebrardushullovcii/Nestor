@@ -288,6 +288,9 @@ function compactUnrelatedApplication(
             status: record.tracker.status,
             statusAt: record.tracker.statusAt,
             appliedAt: record.tracker.appliedAt,
+            ...(record.tracker.events.length
+              ? { events: record.tracker.events }
+              : {}),
           },
         }
       : {}),
@@ -446,15 +449,27 @@ function modelHistory(
   }
   const keptUnrelatedTracker = unrelatedTracker
     .slice(-MAX_UNRELATED_TRACKER_ENTRIES)
-    .map(({ source, jobId, title, company, status, statusAt, appliedAt }) => ({
-      source,
-      jobId,
-      title,
-      company,
-      status,
-      statusAt,
-      appliedAt,
-    }));
+    .map(
+      ({
+        source,
+        jobId,
+        title,
+        company,
+        status,
+        statusAt,
+        appliedAt,
+        events,
+      }) => ({
+        source,
+        jobId,
+        title,
+        company,
+        status,
+        statusAt,
+        appliedAt,
+        ...(events.length ? { events } : {}),
+      }),
+    );
   const omittedTrackerCount =
     unrelatedTracker.length - keptUnrelatedTracker.length;
 
