@@ -8,6 +8,7 @@ import type {
   ProfileSetupState,
   SourceDebugRunRecord,
 } from "@nestor/contracts";
+import { isDeclinedReadyError } from "./application-work-state";
 import { formatDate, formatDateTime } from "./format-date";
 import type {
   BadgeTone,
@@ -246,6 +247,7 @@ export function getAttemptLabel(
   value:
     | ApplicationAttemptListRow["state"]
     | ApplicationRecord["lastAttemptState"],
+  error?: string | null,
 ): string {
   if (!value) {
     return "No apply attempt";
@@ -255,7 +257,7 @@ export function getAttemptLabel(
     case "paused":
       return "Needs follow-up";
     case "ready":
-      return "Ready to send";
+      return isDeclinedReadyError(error) ? "Stopped" : "Ready to send";
     case "unsupported":
       return "Needs you on the site";
     case "cancelled":

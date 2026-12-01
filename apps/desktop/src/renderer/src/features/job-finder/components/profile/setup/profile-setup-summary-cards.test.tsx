@@ -189,7 +189,7 @@ describe("ProfileSetupSummaryCards", () => {
       getContainerOrThrow().querySelector("[data-profile-setup-drop-zone]")
         ?.textContent,
     ).toBe(
-      "Drop your resume hereor choose it from your files.Recommended. Choose my resume filePDF, DOCX, TXT, or Markdown. You review everything before it is used. Scanned image PDFs have no readable text.",
+      "Drop your resume hereor choose it from your files.Recommended. Choose my resume filePDF (including scanned PDFs via visual page reading), DOCX, TXT, or Markdown. You review everything before it is used.",
     );
 
     act(() => {
@@ -225,16 +225,15 @@ describe("ProfileSetupSummaryCards", () => {
     ).toBeNull();
   });
 
-  it("prepares recovery up front for files without readable text", () => {
+  it("explains supported resume formats including scanned PDFs via visual page reading", () => {
     renderSummary(false, 0);
 
     const text = container?.textContent ?? "";
 
-    // A persisted import can end in needs_text; the caveat now sits with the
-    // file picker as one short hint instead of inside the intro paragraph.
-    expect(text).toContain("Scanned image PDFs have no readable text");
-    // The recovery path itself (manual entry) sits beside the import card;
-    // the note only needs to name the limitation.
+    expect(text).toContain(
+      "PDF (including scanned PDFs via visual page reading), DOCX, TXT, or Markdown.",
+    );
+    expect(text).not.toContain("Scanned image PDFs have no readable text");
   });
 
   it("explains commitments with plain language and compact effort framing", () => {

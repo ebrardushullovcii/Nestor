@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { useForm, type UseFormReturn } from "react-hook-form";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { JobSearchPreferencesSchema } from "@nestor/contracts";
@@ -87,9 +93,14 @@ describe("Profile resume level", () => {
     expect(checked(/^Aggressive/)).toBe("true");
     expect(formRef?.getValues("tailoringMode")).toBe("aggressive");
     expect(screen.getByRole("status").textContent).toContain(
-      "Aggressive resumes still need your approval; sending follows your Applying choice.",
+      "When Applying is set to Send for me, Nestor attaches the tailored resume automatically and shows whether it was marked approved.",
     );
-    await waitFor(() => expect(onResumeApproachChange).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("status").textContent).not.toContain(
+      "Aggressive resumes still need your approval",
+    );
+    await waitFor(() =>
+      expect(onResumeApproachChange).toHaveBeenCalledTimes(1),
+    );
   });
 
   it("goes back to the saved level when the save fails", async () => {
