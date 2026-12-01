@@ -375,6 +375,146 @@ CREATE TABLE IF NOT EXISTS resume_pdf_assets (
 ) WITHOUT ROWID;
 `;
 
+/**
+ * Idempotent startup reconciliation for pre-fix rows that contradict current
+ * invariants. Runs inside `openJobStore`'s `BEGIN IMMEDIATE` transaction after
+ * all tables, added columns, and triggers exist, and touches only rows matching
+ * exact legacy-bug predicates.
+ */
+const LEGACY_STATE_RECONCILIATION = `
+-- 1. Legacy declined applications stuck in 'ready' without sends/filled forms.
+UPDATE applications
+SET state = 'stopped',
+    updated_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+WHERE state = 'ready'
+  AND submitted_at IS NULL
+  AND submission_outcome_id IS NULL
+  AND submission_outcome_json IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM application_attempt_progress p
+    WHERE p.application_id = applications.id
+      AND p.attempt = applications.attempt
+      AND json_valid(p.progress_json)
+      AND COALESCE(json_array_length(p.progress_json, '$.sends'), 0) > 0
+  )
+  AND (
+    error LIKE '%Did not apply:%'
+    OR (
+      error LIKE 'The model finished without sending:%'
+      AND NOT EXISTS (
+        SELECT 1 FROM application_details d
+        WHERE d.application_id = applications.id
+          AND d.attempt = applications.attempt
+          AND d.review_json IS NOT NULL
+          AND json_valid(d.review_json)
+          AND (
+            COALESCE(json_array_length(d.review_json, '$.answers'), 0) > 0
+            OR COALESCE(json_array_length(d.review_json, '$.attachments'), 0) > 0
+            OR json_extract(d.review_json, '$.letter') IS NOT NULL
+            OR COALESCE(json_extract(d.review_json, '$.intermediateSaved'), 0) != 0
+          )
+      )
+    )
+  );
+
+-- 2. Legacy closed-posting applications whose job is still shortlisted/resume.
+-- Matches job-store.ts closeFoundUrls convention (stage='hidden', hide_owner='closed_listing').
+UPDATE jobs
+SET stage = 'hidden',
+    hide_owner = 'closed_listing',
+    stage_at = CAST(unixepoch('subsec') * 1000 AS INTEGER),
+    stage_note = 'Closed: this vacancy is no longer accepting applications.'
+WHERE stage IN ('shortlisted', 'resume')
+  AND hide_owner IS NULL
+  AND EXISTS (
+    SELECT 1 FROM applications a
+    WHERE a.job_id = jobs.id
+      AND a.posting_closed = 1
+      AND a.submitted_at IS NULL
+  );
+
+-- 3a. Reconcile job_sites wrongly marked 'needs_sign_in' solely from a legacy
+-- non-auth Cloudflare/security check ('blocked') or search truncation ('healthy') card.
+UPDATE job_sites
+SET health = CASE
+      WHEN EXISTS (
+        SELECT 1 FROM needs_you t
+        WHERE t.resolved_at IS NULL
+          AND t.kind = 'sign_in'
+          AND t.answer_key LIKE 'source-access:%'
+          AND (
+            t.answer_key = 'source-access:' || job_sites.id
+            OR EXISTS (
+              SELECT 1 FROM source_needs_you sn
+              WHERE sn.task_id = t.id AND sn.source_id = job_sites.id
+            )
+          )
+          AND t.prompt LIKE '%Cloudflare%'
+      ) THEN 'blocked'
+      ELSE 'healthy'
+    END,
+    sign_in_state = CASE
+      WHEN sign_in_state = 'required' THEN 'unknown'
+      ELSE sign_in_state
+    END
+WHERE health = 'needs_sign_in'
+  AND EXISTS (
+    SELECT 1 FROM needs_you t
+    WHERE t.resolved_at IS NULL
+      AND t.kind = 'sign_in'
+      AND t.answer_key LIKE 'source-access:%'
+      AND (
+        t.answer_key = 'source-access:' || job_sites.id
+        OR EXISTS (
+          SELECT 1 FROM source_needs_you sn
+          WHERE sn.task_id = t.id AND sn.source_id = job_sites.id
+        )
+      )
+      AND (
+        t.prompt LIKE '%Cloudflare%'
+        OR t.prompt LIKE '%Stopped early after reading%'
+      )
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM needs_you other
+    WHERE other.resolved_at IS NULL
+      AND other.kind = 'sign_in'
+      AND other.answer_key LIKE 'source-access:%'
+      AND (
+        other.answer_key = 'source-access:' || job_sites.id
+        OR EXISTS (
+          SELECT 1 FROM source_needs_you sn2
+          WHERE sn2.task_id = other.id AND sn2.source_id = job_sites.id
+        )
+      )
+      AND other.prompt NOT LIKE '%Cloudflare%'
+      AND other.prompt NOT LIKE '%Stopped early after reading%'
+  );
+
+-- 3b. Resolve stale source-access sign_in cards whose site is already healthy/signed_in
+-- or whose prompt describes a search truncation or Cloudflare check rather than sign-in.
+UPDATE needs_you
+SET resolved_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+WHERE resolved_at IS NULL
+  AND kind = 'sign_in'
+  AND answer_key LIKE 'source-access:%'
+  AND (
+    prompt LIKE '%Stopped early after reading%'
+    OR prompt LIKE '%Cloudflare%'
+    OR EXISTS (
+      SELECT 1 FROM job_sites s
+      WHERE (
+        needs_you.answer_key = 'source-access:' || s.id
+        OR EXISTS (
+          SELECT 1 FROM source_needs_you sn
+          WHERE sn.task_id = needs_you.id AND sn.source_id = s.id
+        )
+      )
+        AND (s.health = 'healthy' OR s.sign_in_state = 'signed_in')
+    )
+  );
+`;
+
 export const JOB_STORE_SCHEMA: readonly string[] = [
   JOBS,
   SEARCHES,
@@ -396,4 +536,5 @@ export const JOB_STORE_SCHEMA: readonly string[] = [
   SEND_GUARDS_SCHEMA,
   PREPARED_FORMS_SCHEMA,
   LEGACY_WORKSPACE_SCHEMA,
+  LEGACY_STATE_RECONCILIATION,
 ];
