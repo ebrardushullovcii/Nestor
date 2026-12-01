@@ -842,8 +842,14 @@ async function listFacts(locator: Locator): Promise<ListboxFacts[]> {
  * before the click or the keys.
  */
 export async function openListsBefore(locator: Locator): Promise<ListsBefore> {
+  const alreadyExpanded = (await attribute(locator, "aria-expanded")) === "true";
   return Object.fromEntries(
-    (await listFacts(locator)).map((list) => [list.mark, list.signature]),
+    (await listFacts(locator))
+      .filter(
+        (list) =>
+          !(alreadyExpanded && list.relation === "popup" && list.adjacent),
+      )
+      .map((list) => [list.mark, list.signature]),
   );
 }
 
