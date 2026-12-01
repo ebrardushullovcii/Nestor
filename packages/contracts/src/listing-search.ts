@@ -66,7 +66,7 @@ export interface SourceInventory {
   notes: string[];
   needsYou?: boolean;
   /** Access issue reported by the browser search agent after attempting it. */
-  blockedBy?: "sign_in" | "security_check";
+  blockedBy?: "sign_in" | "security_check" | "manual_step";
   /** An observed HTTP 401/403 or explicit sign-in wall; browser reading may still resolve it. */
   accessBlocked?: boolean;
   /** The HTTP lane defers interaction to the separate browser queue. */
@@ -134,6 +134,7 @@ export interface ReadListingResult {
     url: string;
     reason: string;
     needsYou?: boolean;
+    blockedBy?: "sign_in" | "security_check" | "manual_step";
     requiresBrowser?: boolean;
     /**
      * The host rate-limited this listing (e.g. HTTP 429) beyond inline retries.

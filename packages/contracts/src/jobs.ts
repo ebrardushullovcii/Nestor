@@ -457,6 +457,8 @@ export const JobSearchSourceRowSchema = JobSearchSourceStateSchema.extend({
   fullReads: z.number().int().nonnegative().nullish(),
   /** Saved postings whose detail reads are still partial. */
   partialReads: z.number().int().nonnegative().nullish(),
+  /** Listings skipped because their posting date fell outside the search date window. */
+  outsideWindow: z.number().int().nonnegative().nullish(),
 });
 export type JobSearchSourceRow = z.infer<typeof JobSearchSourceRowSchema>;
 export const JobSearchSourceQuerySchema = z

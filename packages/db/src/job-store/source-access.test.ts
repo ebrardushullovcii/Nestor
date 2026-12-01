@@ -109,3 +109,30 @@ test("Needs you lists application items and site sign-ins as separate groups", (
   });
   expect(inbox.list().rows).toHaveLength(2);
 });
+
+test("auto-resolves open source-access cards when site health becomes healthy or sign_in_state becomes signed_in", () => {
+  const sites = createJobSitesStore(store),
+    access = createSourceAccessStore(store),
+    inbox = createApplicationStore(store).needsYou;
+  const siteA = sites.add({
+    text: "https://jobs.example.test/healthy-again",
+  }).firstAddedId!;
+  const siteB = sites.add({
+    text: "https://jobs.example.test/signed-in-again",
+  }).firstAddedId!;
+
+  access.request(siteA, "Sign in to view jobs.");
+  access.request(siteB, "Sign in to view jobs.");
+  expect(access.pending(siteA)).toBe(true);
+  expect(access.pending(siteB)).toBe(true);
+  expect(inbox.list({ group: "sites" }).total).toBe(2);
+
+  sites.record(siteA, { health: "healthy" });
+  expect(access.pending(siteA)).toBe(false);
+  expect(access.pending(siteB)).toBe(true);
+  expect(inbox.list({ group: "sites" }).total).toBe(1);
+
+  sites.record(siteB, { signInState: "signed_in" });
+  expect(access.pending(siteB)).toBe(false);
+  expect(inbox.list({ group: "sites" }).total).toBe(0);
+});

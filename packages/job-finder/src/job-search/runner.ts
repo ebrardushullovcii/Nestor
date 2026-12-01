@@ -669,13 +669,31 @@ export function createJobSearchRunner(
       // also have finished, without an access or read failure.
       if (
         (source.row.state === "done" || source.row.state === "partial") &&
-        source.row.failedReads === 0 &&
-        !source.row.partialReads
+        ((source.row.failedReads === 0 && !source.row.partialReads) ||
+          source.row.found > 0)
       )
         source.completeAccess?.();
       source.row.phase = null;
+      const outsideWindow = source.row.outsideWindow ?? 0;
+      const windowLabel =
+        settings.postedWithin === "week"
+          ? "7-day"
+          : settings.postedWithin === "month"
+            ? "30-day"
+            : "date";
+      const persistedCounts =
+        source.row.added || source.row.hidden || source.row.found
+          ? ` Persisted: ${source.row.found} read; ${source.row.added} added` +
+            (source.row.hidden ? `; ${source.row.hidden} hidden` : "") +
+            "."
+          : "";
       source.row.message =
-        `${source.row.cards} listings; ${source.row.related} related; ${source.row.unrelated} unrelated; ${source.row.seen} already seen.` +
+        `${source.row.cards} listings; ${source.row.related} related; ${source.row.unrelated} unrelated; ${source.row.seen} already seen` +
+        (outsideWindow
+          ? `; ${outsideWindow} older than your ${windowLabel} filter`
+          : "") +
+        "." +
+        persistedCounts +
         (source.removed
           ? ` ${source.removed} removed by the site (HTTP 404 or 410), recorded closed without a read.`
           : "") +
@@ -685,7 +703,9 @@ export function createJobSearchRunner(
         (source.row.partialReads
           ? ` ${source.row.partialReads} listing reads stopped at partial text.`
           : "") +
-        (source.notes.length ? ` ${source.notes.join(" ")}` : "") +
+        (source.notes.length
+          ? ` Collector note: ${source.notes.join(" ")}`
+          : "") +
         (source.readFailures.length
           ? ` ${source.readFailures.join(" ")}`
           : "") +
@@ -718,22 +738,27 @@ export function createJobSearchRunner(
       blockedBy?: SourceInventory["blockedBy"],
     ) => {
       if (!current(source)) return;
+      const signInRequired = blockedBy === "sign_in";
       const securityCheck = blockedBy === "security_check";
       const id = Number(source.target.id);
-      if (securityCheck) {
+      if (signInRequired) {
+        source.row.state = "needs_you";
+        access.request(id, message);
+      } else {
         source.row.state = source.row.cards ? "partial" : "failed";
         source.failure = message;
         if (!source.notes.length) source.notes = [message];
-      } else {
-        source.row.state = "needs_you";
-        access.request(id, message);
       }
       source.row.message = message;
       siteRows.record(
         id,
         {
-          health: securityCheck ? "blocked" : "needs_sign_in",
-          signInState: securityCheck ? "unknown" : "required",
+          health: signInRequired
+            ? "needs_sign_in"
+            : securityCheck
+              ? "blocked"
+              : "failed",
+          signInState: signInRequired ? "required" : "unknown",
           lastSearchedAt: new Date().toISOString(),
           lane: source.row.lane ?? "browser",
         },
@@ -850,14 +875,30 @@ export function createJobSearchRunner(
           source.row.state === "failed"
         )
           return;
+        const siteId = Number(source.target.id);
+        const pendingAccess = access.pending(siteId);
         const signedIn =
-          access.pending(Number(source.target.id)) ||
-          siteRows.get(Number(source.target.id))?.signInState === "signed_in";
+          pendingAccess || siteRows.get(siteId)?.signInState === "signed_in";
         source.completeAccess ??= () => {
-          access.complete(Number(source.target.id));
+          access.complete(siteId);
+          siteRows.record(
+            siteId,
+            {
+              lastSearchedAt: new Date().toISOString(),
+              health: "healthy",
+              lane,
+              signInState:
+                lane === "browser" && signedIn ? "signed_in" : "not_required",
+            },
+            false,
+          );
+          siteDirty = true;
         };
+        // Keep an open sign-in ticket pending (and avoid marking health healthy)
+        // until detail reads finish verifying access.
+        if (pendingAccess) return;
         siteRows.record(
-          Number(source.target.id),
+          siteId,
           {
             lastSearchedAt: new Date().toISOString(),
             health: "healthy",
@@ -1022,7 +1063,32 @@ export function createJobSearchRunner(
         source.notesRead = previousNavigation.collected > 0;
       }
       write(source);
-      if (previousNavigation) {
+      const numericSiteId = Number(target.id);
+      const persistedSite = Number.isInteger(numericSiteId)
+        ? siteRows.get(numericSiteId)
+        : null;
+      const validatedInstructionId =
+        target.validatedInstructionId ??
+        persistedSite?.validatedInstructionId ??
+        null;
+      const validatedArtifact = validatedInstructionId
+        ? context.sourceInstructionArtifacts.find(
+            (artifact) =>
+              artifact.targetId === target.id &&
+              artifact.id === validatedInstructionId &&
+              artifact.status === "validated",
+          )
+        : undefined;
+      const hasValidatedBrowserInstruction =
+        Boolean(validatedArtifact) &&
+        validatedArtifact?.intelligence.collection.preferredMethod !== "api" &&
+        validatedArtifact?.intelligence.provider?.apiAvailability !==
+          "available";
+      const startInBrowser =
+        Boolean(previousNavigation) ||
+        persistedSite?.lane === "browser" ||
+        (persistedSite?.lane !== "http" && hasValidatedBrowserInstruction);
+      if (startInBrowser) {
         browserTask(source, (browserSignal) =>
           collect(source, "browser", browserSignal),
         );

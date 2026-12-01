@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 
 import {
   DiscoveryRunResultSchema,
+  SourceDebugWorkerAttemptSchema,
   type JobDiscoveryTarget,
 } from "@nestor/contracts";
 
@@ -11,6 +12,7 @@ import {
   classifySourceDebugAttemptOutcome,
   resolveSourceDebugCompletion,
   resolveSourceDebugPhases,
+  shouldFinishSourceDebugEarly,
 } from "./workspace-source-debug-helpers";
 
 test("uses the typed security blocker when a browser check has no completion mode", () => {
@@ -30,6 +32,65 @@ test("uses the typed security blocker when a browser check has no completion mod
   expect(
     classifySourceDebugAttemptOutcome(result, "site_structure_mapping"),
   ).toBe("blocked_manual_step");
+});
+
+test("drives early debug completion from structured auth attempt state rather than warning text keywords", () => {
+  const baseAttempt = (
+    phase:
+      | "access_auth_probe"
+      | "site_structure_mapping"
+      | "search_filter_probe"
+      | "job_detail_validation",
+    overrides: Record<string, unknown> = {},
+  ) =>
+    SourceDebugWorkerAttemptSchema.parse({
+      id: `attempt_${phase}`,
+      runId: "run_1",
+      targetId: "site_1",
+      phase,
+      startedAt: "2026-12-01T00:00:00.000Z",
+      completedAt: "2026-12-01T00:01:00.000Z",
+      outcome: "succeeded",
+      completionMode: "structured_finish",
+      strategyLabel: phase,
+      strategyFingerprint: phase,
+      resultSummary: "Completed phase.",
+      ...overrides,
+    });
+
+  // Prose mentioning "login required" on a succeeded probe does NOT trigger early auth finish.
+  expect(
+    shouldFinishSourceDebugEarly({
+      currentPhase: "job_detail_validation",
+      attempts: [
+        baseAttempt("access_auth_probe", {
+          outcome: "succeeded",
+          completionMode: "structured_finish",
+          blockerSummary: "No login required to browse public jobs.",
+        }),
+        baseAttempt("site_structure_mapping"),
+        baseAttempt("search_filter_probe"),
+        baseAttempt("job_detail_validation"),
+      ],
+    }),
+  ).toBe(false);
+
+  // Structured blocked_auth outcome DOES allow early finish after detail validation.
+  expect(
+    shouldFinishSourceDebugEarly({
+      currentPhase: "job_detail_validation",
+      attempts: [
+        baseAttempt("access_auth_probe", {
+          outcome: "blocked_auth",
+          completionMode: "blocked_auth",
+          blockerSummary: "Account wall blocks full apply inspection.",
+        }),
+        baseAttempt("site_structure_mapping"),
+        baseAttempt("search_filter_probe"),
+        baseAttempt("job_detail_validation"),
+      ],
+    }),
+  ).toBe(true);
 });
 
 function createTarget(

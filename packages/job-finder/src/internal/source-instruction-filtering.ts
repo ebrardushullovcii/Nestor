@@ -72,9 +72,7 @@ function isBrokenInstructionRouteToken(value: string): boolean {
 
     return (
       /(^|\/)404($|\/)/.test(pathname) ||
-      routeText.includes("not-found") ||
-      /(^|\/)\{[^/]+\}($|\/)/.test(pathname) ||
-      /(^|\/):[a-z0-9_-]+($|\/)/i.test(pathname)
+      routeText.includes("not-found")
     );
   } catch {
     return false;
@@ -93,12 +91,28 @@ function scrubBrokenInstructionRouteExamples(value: string): string {
     );
 }
 
-export function lineMentionsAnyKeyword(
-  value: string,
-  keywords: readonly string[],
-): boolean {
-  const normalized = normalizeText(value);
-  return keywords.some((keyword) => normalized.includes(keyword));
+/**
+ * Deduplicates near-duplicate instruction lines (differing only in casing,
+ * whitespace, or punctuation) while keeping the model's original wording.
+ */
+export function deduplicateInstructionLines(
+  values: readonly string[],
+): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  for (const raw of values) {
+    const line = normalizeInstructionLine(raw);
+    const key = normalizeText(line);
+    if (!line || !key || seen.has(key)) {
+      continue;
+    }
+
+    seen.add(key);
+    result.push(line);
+  }
+
+  return result;
 }
 
 export function isInternalSourceDebugFailure(
@@ -120,12 +134,8 @@ export function isInternalSourceDebugFailure(
 export function filterSourceDebugWarnings(
   values: readonly (string | null | undefined)[],
 ): string[] {
-  return uniqueStrings(
-    values
-      .filter((value): value is string => Boolean(value))
-      .map((value) => normalizeInstructionLine(value))
-      .filter(Boolean)
-      .filter(Boolean),
+  return deduplicateInstructionLines(
+    values.filter((value): value is string => Boolean(value)),
   );
 }
 
@@ -133,5 +143,7 @@ export function prefixedLines(
   prefix: string,
   values: readonly string[],
 ): string[] {
-  return values.map((value) => `${prefix}${normalizeInstructionLine(value)}`);
+  return uniqueStrings(
+    values.map((value) => `${prefix}${normalizeInstructionLine(value)}`),
+  );
 }

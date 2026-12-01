@@ -1,9 +1,12 @@
 import { describe, expect, test } from "vitest";
 
-import { normalizeInstructionLine } from "./source-instruction-filtering";
+import {
+  deduplicateInstructionLines,
+  normalizeInstructionLine,
+} from "./source-instruction-filtering";
 
 describe("source instruction filtering", () => {
-  test("scrubs broken route examples from reusable instruction text", () => {
+  test("scrubs literal 404 routes while preserving valid route templates", () => {
     expect(
       normalizeInstructionLine(
         "Direct path guesses like https://example.com/404 are broken and should be ignored.",
@@ -11,8 +14,31 @@ describe("source instruction filtering", () => {
     ).toBe("Direct path guesses like that route are broken and should be ignored.");
     expect(
       normalizeInstructionLine(
-        "Broken templated routes like /jobs/{slug} should not be reused.",
+        "SEO list routes are stable and repeatable: /at/{company}/{slug}, /jobs/for/{skill}, /jobs/:id.",
       ),
-    ).toBe("Broken templated routes like that route should not be reused.");
+    ).toBe(
+      "SEO list routes are stable and repeatable: /at/{company}/{slug}, /jobs/for/{skill}, /jobs/:id.",
+    );
+    expect(
+      normalizeInstructionLine(
+        "Detail routes follow https://board.example/at/{company}/{slug} consistently.",
+      ),
+    ).toBe(
+      "Detail routes follow https://board.example/at/{company}/{slug} consistently.",
+    );
+  });
+
+  test("deduplicates near-duplicate instruction lines without mutating meaning", () => {
+    expect(
+      deduplicateInstructionLines([
+        "SEO list routes are stable: /jobs/for/{skill}.",
+        "  seo list routes are stable: /jobs/for/{skill}  ",
+        "Filter note: Location dropdown updates results inline.",
+        "Location dropdown updates results inline",
+      ]),
+    ).toEqual([
+      "SEO list routes are stable: /jobs/for/{skill}.",
+      "Location dropdown updates results inline.",
+    ]);
   });
 });

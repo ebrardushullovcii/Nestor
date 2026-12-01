@@ -251,17 +251,71 @@ test("the same cards drawn again under new refs are copied with their new refs",
   expect(applySearchObservationDelta(before, delta)).toEqual(after);
 });
 
-test("full views state default entry fields once and keep every other fact", () => {
+test("full views state default entry fields once, omit invisible controls transparently, and keep every visible fact", () => {
   const page = resultsPage(5);
-  const view = searchViewOf(page);
-  const full = createSearchViewDescriber().pinView(page);
-  expect(full).toContain("Entry fields left out have these values:");
-  expect(view.controls[0]).toEqual({
-    ref: "c0",
-    kind: "checkbox",
-    label: "Location 0",
-    visibility: { viewportWidth: 1262, viewportHeight: 661 },
+  page.controls.unshift({
+    ref: "visible-search",
+    kind: "text",
+    label: "Search jobs",
+    visible: true,
+    required: false,
+    disabled: false,
+    checked: false,
+    options: [],
+    visibility: {
+      x: 12,
+      y: 24,
+      width: 320,
+      height: 40,
+      inViewport: true,
+      offCanvas: false,
+      zeroSize: false,
+      ariaHidden: false,
+      cssHidden: false,
+      viewportWidth: 1262,
+      viewportHeight: 661,
+    },
+  } as unknown as (typeof page.controls)[number]);
+  const stored: string[] = [];
+  const view = searchViewOf(page, {
+    storeHiddenControls: (text) => {
+      stored.push(text);
+      return `context-${stored.length}`;
+    },
   });
+  const full = createSearchViewDescriber({
+    storeHiddenControls: (text) => {
+      stored.push(text);
+      return `context-${stored.length}`;
+    },
+  }).pinView(page);
+  expect(full).toContain("Entry fields left out have these values:");
+  expect(full).toContain(
+    '80 invisible controls (cssHidden/zeroSize/offCanvas) omitted from controls; read full detail with read_context_part({"id":"context-2","offset":0}).',
+  );
+  // Only the visible control remains in controls; the 80 invisible filter checkboxes are omitted.
+  expect(view.controls).toEqual([
+    {
+      ref: "visible-search",
+      kind: "text",
+      label: "Search jobs",
+      visibility: {
+        x: 12,
+        y: 24,
+        width: 320,
+        height: 40,
+        viewportWidth: 1262,
+        viewportHeight: 661,
+      },
+    },
+  ]);
+  expect(
+    (view as unknown as { hiddenControlsCount?: number; hiddenControlsPartId?: string }),
+  ).toMatchObject({
+    hiddenControlsCount: 80,
+    hiddenControlsPartId: "context-1",
+  });
+  expect(JSON.parse(stored[0] ?? "[]")).toHaveLength(80);
   expect(view.links[0]).toEqual({
     ref: "l0",
     label: page.links[0].label,

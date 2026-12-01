@@ -13,8 +13,7 @@ import {
   formatStatusLabel,
   splitCustomDiscoveryInstructions,
 } from "./source-instructions";
-import { warningSuggestsAuthRestriction } from "./source-instruction-evidence";
-import { normalizeText, uniqueStrings } from "./shared";
+import { uniqueStrings } from "./shared";
 import {
   canonicalizeRouteForReuse,
   resolveRouteKindForReuse,
@@ -244,15 +243,8 @@ export function classifySourceDebugAttemptOutcome(
   if (completionMode === "structured_finish") {
     return result.warning ? "partial" : "succeeded";
   }
-  const warning = (result.warning ?? "").toLowerCase();
 
-  if (
-    warning.includes("unsupported") ||
-    warning.includes("stable identity") ||
-    warning.includes("low-confidence")
-  ) {
-    return "unsupported_layout";
-  }
+  const warning = result.warning ?? null;
 
   if (
     phase === "apply_path_validation" &&
@@ -305,27 +297,6 @@ export function resolveSourceDebugCompletion(
             : "blocked_manual_step",
       completionReason: metadata.phaseCompletionReason ?? warning,
       phaseEvidence: metadata.phaseEvidence ?? null,
-    };
-  }
-
-  const normalizedWarning = normalizeText(warning ?? "");
-
-  if (
-    normalizedWarning.includes("manual") ||
-    normalizedWarning.includes("consent")
-  ) {
-    return {
-      completionMode: "blocked_manual_step",
-      completionReason: warning,
-      phaseEvidence: metadata?.phaseEvidence ?? null,
-    };
-  }
-
-  if (normalizedWarning.includes("interrupted")) {
-    return {
-      completionMode: "interrupted",
-      completionReason: warning,
-      phaseEvidence: metadata?.phaseEvidence ?? null,
     };
   }
 
@@ -426,10 +397,10 @@ export function shouldFinishSourceDebugEarly(input: {
   // sources, a blocking auth probe is enough to skip replay/apply once structure, search, and detail
   // are proven. For non-restricted sources, we only finish early after successful access plus apply proof.
   if (input.currentPhase === "job_detail_validation") {
-    if (
-      !accessAttempt ||
-      !warningSuggestsAuthRestriction(accessAttempt.blockerSummary)
-    ) {
+    const accessBlockedByAuth =
+      accessAttempt?.outcome === "blocked_auth" ||
+      accessAttempt?.completionMode === "blocked_auth";
+    if (!accessBlockedByAuth) {
       return false;
     }
 

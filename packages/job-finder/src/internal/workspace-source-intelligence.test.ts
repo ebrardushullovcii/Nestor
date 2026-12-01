@@ -4,15 +4,19 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 
 import {
   DISCOVERY_READER_LOST_ERROR,
+  SourceDebugWorkerAttemptSchema,
   type JobDiscoveryTarget,
   type JobSource,
 } from "@nestor/contracts";
 
 import {
   buildDiscoveryStartingUrls,
+  buildSourceIntelligenceArtifact,
+  canonicalizeRouteForReuse,
   collectPublicProviderJobs,
   inferSourceIntelligenceFromTarget,
   resolveRouteKindForReuse,
+  shouldKeepRouteForReuse,
 } from "./workspace-source-intelligence";
 import { setDiscoveryFeedExecutor } from "./discovery-feed-executor";
 import { createSourceInstructionArtifact } from "../test-fixtures";
@@ -1346,4 +1350,120 @@ test("Stop interrupts a public feed server wait", async () => {
   stop.abort();
   await pending;
   expect(fetchSpy).toHaveBeenCalledOnce();
+});
+
+describe("buildSourceIntelligenceArtifact route filtering and reliability", () => {
+  test("excludes auth/sign-up/login/account URLs containing 'job' from startingRoutes and rejects ?page=N / ?p=N templates", () => {
+    const target: JobDiscoveryTarget = {
+      id: "landing_jobs",
+      label: "Landing.jobs",
+      startingUrl: "https://landing.jobs/jobs",
+      enabled: true,
+      adapterKind: "auto",
+      customInstructions: null,
+      instructionStatus: "missing",
+      validatedInstructionId: null,
+      draftInstructionId: null,
+      lastDebugRunId: null,
+      lastVerifiedAt: null,
+      staleReason: null,
+    };
+    const anchor = new URL(target.startingUrl);
+
+    expect(
+      resolveRouteKindForReuse("https://landing.jobs/sign-up/job-seeker"),
+    ).toBe("anchor");
+    expect(
+      shouldKeepRouteForReuse({
+        url: "https://landing.jobs/sign-up/job-seeker",
+        kind: "listing",
+        targetStartingUrl: target.startingUrl,
+      }),
+    ).toBe(false);
+    expect(
+      canonicalizeRouteForReuse("https://landing.jobs/jobs?page=N", anchor),
+    ).toBeNull();
+    expect(
+      canonicalizeRouteForReuse("https://landing.jobs/jobs?p=N", anchor),
+    ).toBeNull();
+    expect(
+      canonicalizeRouteForReuse("https://landing.jobs/jobs?page=2", anchor),
+    ).toBe("https://landing.jobs/jobs?page=2");
+
+    const structureAttempt = SourceDebugWorkerAttemptSchema.parse({
+      id: "attempt_structure",
+      runId: "run_1",
+      targetId: target.id,
+      phase: "site_structure_mapping",
+      startedAt: "2026-12-01T10:00:00.000Z",
+      completedAt: "2026-12-01T10:01:00.000Z",
+      outcome: "succeeded",
+      completionMode: "structured_finish",
+      strategyLabel: "Site Structure Mapping",
+      strategyFingerprint: "site_structure_mapping",
+      resultSummary:
+        "Apply starts on the employer's site via external redirect after clicking Apply.",
+      confirmedFacts: [
+        "Visited https://landing.jobs/sign-up/job-seeker and https://landing.jobs/login?next=/jobs.",
+        "Pagination uses https://landing.jobs/jobs?page=N and https://landing.jobs/jobs?p=N.",
+        "Search surface lives at https://landing.jobs/jobs/search.",
+      ],
+      phaseEvidence: {
+        routeSignals: [
+          "https://landing.jobs/sign-up/job-seeker",
+          "https://landing.jobs/account/register",
+          "https://landing.jobs/jobs?page=N",
+          "https://landing.jobs/jobs/search?p=N",
+          "https://landing.jobs/jobs/search",
+        ],
+        warnings: [
+          "Informational note: some roles display salary only after sign-in.",
+        ],
+      },
+    });
+    const replayAttempt = SourceDebugWorkerAttemptSchema.parse({
+      id: "attempt_replay",
+      runId: "run_1",
+      targetId: target.id,
+      phase: "replay_verification",
+      startedAt: "2026-12-01T10:02:00.000Z",
+      completedAt: "2026-12-01T10:03:00.000Z",
+      outcome: "succeeded",
+      completionMode: "structured_finish",
+      strategyLabel: "Replay Verification",
+      strategyFingerprint: "replay_verification",
+      resultSummary: "Replayed successfully from scratch.",
+      confirmedFacts: ["Reached https://landing.jobs/jobs/search cleanly."],
+      phaseEvidence: {
+        warnings: ["Benign note: pagination loads 20 cards per page."],
+      },
+    });
+
+    const intelligence = buildSourceIntelligenceArtifact({
+      target,
+      attempts: [structureAttempt, replayAttempt],
+      currentArtifact: null,
+    });
+
+    const startingUrls = intelligence.collection.startingRoutes.map(
+      (route) => route.url,
+    );
+    const searchUrls = intelligence.collection.searchRouteTemplates.map(
+      (route) => route.url,
+    );
+
+    expect(startingUrls).toEqual([
+      "https://landing.jobs/jobs",
+      "https://landing.jobs/jobs/search",
+    ]);
+    expect(searchUrls).toEqual(["https://landing.jobs/jobs/search"]);
+    expect(intelligence.reliability.verifiedAt).toBe(
+      "2026-12-01T10:03:00.000Z",
+    );
+    expect(intelligence.reliability.failureFingerprints).toEqual([]);
+    expect(intelligence.reliability.freshnessNotes).toContain(
+      "Replay verification succeeded.",
+    );
+    expect(intelligence.apply.applyPath).toBe("external_redirect");
+  });
 });

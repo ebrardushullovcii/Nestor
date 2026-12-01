@@ -4050,3 +4050,72 @@ test("extractJobsFromPage warms the cache with the lead part before fanning out 
   ).toBeGreaterThanOrEqual(2);
   expect(result.jobs.length).toBeGreaterThanOrEqual(2);
 });
+
+test("caps operational compaction threshold on 1M-token models while keeping earlier turns readable via read_context_history", async () => {
+  let step = 0;
+  let sawArchiveNotice = false;
+  let maxRequestChars = 0;
+  const pageState = {
+    current: rawPage({
+      url: "https://jobs.example.test/page/0",
+      bodyText: `Page 0 ${"content ".repeat(4_000)}`,
+    }),
+  };
+  const h = hands(pageState);
+  h.readText = () => Promise.resolve(`Read ${step} ${"details ".repeat(3_500)}`);
+
+  await runJobSearchAgent({
+    hands: h,
+    config: config({ inventoryOnly: true }),
+    modelContextWindowTokens: 1_000_000,
+    jobExtractor: {
+      extractJobsFromPage: vi.fn(() => Promise.resolve([])),
+    },
+    llmClient: {
+      chatWithTools: (messages) => {
+        const chars = messages.reduce((sum, m) => sum + m.content.length, 0);
+        maxRequestChars = Math.max(maxRequestChars, chars);
+        if (messages.some((m) => m.content.includes("read_context_history"))) {
+          sawArchiveNotice = true;
+        }
+        step += 1;
+        if (step <= 14) {
+          return Promise.resolve({
+            content: "",
+            toolCalls: [
+              {
+                id: `call-${step}`,
+                type: "function" as const,
+                function: {
+                  name: "read_text",
+                  arguments: JSON.stringify({ pageType: "search_results" }),
+                },
+              },
+            ],
+          });
+        }
+        return Promise.resolve({
+          content: "",
+          toolCalls: [
+            {
+              id: `call-finish`,
+              type: "function" as const,
+              function: {
+                name: "finish",
+                arguments: JSON.stringify({
+                  reason: "Completed check.",
+                  coverageComplete: true,
+                }),
+              },
+            },
+          ],
+        });
+      },
+    },
+  });
+
+  // Operational compaction fires well below a 1M-token raw window (~2.88M chars),
+  // moving older turns to exact readable read_context_history archives.
+  expect(sawArchiveNotice).toBe(true);
+  expect(maxRequestChars).toBeLessThan(350_000);
+});

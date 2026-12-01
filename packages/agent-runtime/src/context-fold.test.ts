@@ -106,3 +106,46 @@ test("folded screenshots come back as images from the archive", async () => {
     ],
   });
 });
+
+test("folds accumulated superseded views even when a growing retained tail exceeds single-turn freed chars", () => {
+  const history = createContextHistory(Number.MAX_SAFE_INTEGER);
+  // Two superseded snapshots (28k chars total) behind a 60k-char retained tail:
+  // single-turn freed < resent (28k < 60k), but 2+ rewrites pay back within 3 turns.
+  const messages: AgentLoopMessage[] = [
+    { role: "system", content: "rules" },
+    { role: "user", content: `View 1:\n${page(1)}` },
+    { role: "user", content: `View 2:\n${page(2)}` },
+    { role: "user", content: `Retained tail:\n${page(3).repeat(4)}` },
+  ];
+  const folded = foldSupersededContent(
+    messages,
+    [
+      { index: 1, content: "View 1: [folded]" },
+      { index: 2, content: "View 2: [folded]" },
+    ],
+    (archived) => history.archive(archived),
+    messages.length,
+  );
+  expect(folded).not.toBeNull();
+  expect(folded?.[1]?.content).toContain("read_context_history archive 1");
+  expect(folded?.[2]?.content).toContain("read_context_history archive 2");
+});
+
+test("folds a large superseded observation once deferred superseded bytes hit the operational threshold", () => {
+  const history = createContextHistory(Number.MAX_SAFE_INTEGER);
+  const hugeView = "x".repeat(52_000);
+  const giantTail = "y".repeat(250_000);
+  const messages: AgentLoopMessage[] = [
+    { role: "system", content: "rules" },
+    { role: "user", content: hugeView },
+    { role: "user", content: giantTail },
+  ];
+  const folded = foldSupersededContent(
+    messages,
+    [{ index: 1, content: "[Large view folded.]" }],
+    (archived) => history.archive(archived),
+    messages.length,
+  );
+  expect(folded).not.toBeNull();
+  expect(folded?.[1]?.content).toContain("read_context_history archive 1");
+});

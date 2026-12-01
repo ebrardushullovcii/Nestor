@@ -837,3 +837,130 @@ test.each([
     }
   },
 );
+
+test("a listing explicitly marked closed by the search agent is never persisted as an open found job by a subsequent detail read", async () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const settings = JobSearchSettingsSchema.parse({
+    depth: "thorough",
+    postedWithin: "any",
+  });
+  const search = store.searches.start(settings, 1);
+  const target = JobDiscoveryTargetSchema.parse({
+    id: "remoteok",
+    label: "RemoteOK",
+    startingUrl: "https://remoteok.example.test/jobs",
+  });
+  const source = sourceWork(target, true);
+  createSearchSourcesStore(store).plan(search.id, target, true);
+
+  const closedCard: ListingCard = {
+    url: "https://remoteok.example.test/remote-jobs/claims-software-engineer-8587",
+    title: "Claims Software Engineer",
+    text: "Claims Software Engineer — application deadline Nov 16 (expired)",
+    cardFingerprint: "fp-closed-8587",
+    sourceId: target.id,
+    sourceLabel: target.label,
+    closed: true,
+  };
+  const context: JobSearchContext = {
+    profile: CandidateProfileSchema.parse({
+      id: "synthetic",
+      firstName: "Robin",
+      lastName: "Ashford",
+      fullName: "Robin Ashford",
+      headline: "Software engineer",
+      summary: null,
+      currentLocation: "United States",
+      yearsExperience: 8,
+      baseResume: {
+        id: "resume",
+        fileName: "synthetic.txt",
+        uploadedAt: "2026-11-30T00:00:00.000Z",
+      },
+    }),
+    searchPreferences: JobSearchPreferencesSchema.parse({
+      targetRoles: ["Software Engineer"],
+      locations: ["United States"],
+      minimumSalaryUsd: null,
+      approvalMode: "review_before_submit",
+      tailoringMode: "balanced",
+    }),
+    sources: [target],
+    sourceInstructionArtifacts: [],
+  };
+  const fitJobs = vi.fn<JobSearchEngine["fitJobs"]>(() => Promise.resolve([]));
+  const deps: JobSearchRunnerDeps = {
+    store,
+    readContext: () => Promise.resolve(context),
+    engine: {
+      collectSource: vi.fn<JobSearchEngine["collectSource"]>(),
+      screenCards: vi.fn<JobSearchEngine["screenCards"]>(({ cards }) =>
+        Promise.resolve({ related: [...cards], seen: [], skipped: 0 }),
+      ),
+      // Detail reader returns the job without hiddenReason (page still renders).
+      readListings: vi.fn<JobSearchEngine["readListings"]>(({ cards }) =>
+        Promise.resolve({
+          jobs: cards.map((card) => ({
+            title: card.title,
+            company: "Claims Co",
+            location: "Remote",
+            workModes: ["remote"],
+            url: card.url,
+            applyUrl: null,
+            sourceId: card.sourceId,
+            sourceLabel: card.sourceLabel,
+            sourceJobId: "8587",
+            postedAt: null,
+            salaryText: null,
+            salaryMin: null,
+            salaryMax: null,
+            salaryCurrency: null,
+            seniority: null,
+            employmentType: null,
+            summary: null,
+            description: "Full posting text that still renders after deadline.",
+            facts: { fullListingRead: true },
+          })),
+          failures: [],
+        }),
+      ),
+      fitJobs,
+    },
+  };
+  const controller = new AbortController();
+  const fits = createFitQueue(
+    deps,
+    context,
+    controller.signal,
+    2,
+    () => {},
+    () => {},
+    settings,
+  );
+  const pipeline = createSearchPipeline({
+    deps,
+    context,
+    searchId: search.id,
+    settings,
+    signal: controller.signal,
+    fits,
+    sources: new Map([[target.id, source]]),
+    write: () => {},
+    settled: () => {},
+    count: () => {},
+    needsAccess: () => {},
+    browser: () => {},
+  });
+
+  await pipeline.start();
+  await pipeline.accept(source, [closedCard]);
+  await pipeline.drain();
+  await fits.drain();
+
+  expect(store.stageCounts().found).toBe(0);
+  expect(store.stageCounts().hidden).toBe(1);
+  expect(fitJobs).not.toHaveBeenCalled();
+  const hidden = store.listJobs({ stage: "hidden" }).rows[0]!;
+  expect(store.getJob(hidden.id)?.stageNote).toMatch(/^Closed:/);
+});
