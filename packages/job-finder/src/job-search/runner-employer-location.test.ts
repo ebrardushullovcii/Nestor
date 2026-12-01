@@ -100,8 +100,11 @@ test.each(["before", "after"] as const)(
         {
           id,
           stage: "applied",
-          location: "Remote, Worldwide",
-          facts: { employerPageLocation: evidence },
+          location: "Remote, Canada; Remote, United States",
+          facts: {
+            listingLocation: "Remote, Worldwide",
+            employerPageLocation: evidence,
+          },
         },
       ]);
     } finally {

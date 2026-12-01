@@ -156,7 +156,8 @@ export function describeLegacyFormQuestion(
     };
   const jobSpecific =
     question.kind === "cover_letter" ||
-    question.repeatedAtDifferentStep === true;
+    question.repeatedAtDifferentStep === true ||
+    (typeof question.id === "string" && question.id.startsWith("named_"));
   const namedAuthorizationCountry =
     question.kind === "work_authorization" &&
     explicitApplicationCountry(question.prompt) !== null;

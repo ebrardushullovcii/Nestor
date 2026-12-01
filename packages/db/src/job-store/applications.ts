@@ -1425,28 +1425,28 @@ export function readSavedCountryOptionFallbacks(
 }
 
 /**
- * The person's own saved answers for fit judgments: work authorization,
- * citizenship, sponsorship and the rest, with their country or site scope.
- * Unconfirmed suggestions are not the person's facts and stay out.
+ * The person's own global or country-scoped saved answers for fit judgments:
+ * work authorization, citizenship, sponsorship and the rest. Site-specific
+ * per-application answers (e.g. "How did you hear about us?" or employer
+ * privacy consents) and unconfirmed suggestions stay out so routine form
+ * answers never invalidate the found catalog's fit scores.
  */
 export function readSavedFitAnswers(store: JobStore): SavedFitAnswer[] {
   const rows = store
     .sql(
-      `SELECT label, prompt, answer, country, site_origin FROM form_answers
-       WHERE needs_confirmation=0 AND answer <> '' ORDER BY id`,
+      `SELECT label, prompt, answer, country FROM form_answers
+       WHERE needs_confirmation=0 AND answer <> '' AND site_origin = '' ORDER BY id`,
     )
     .all() as Array<{
     label: string;
     prompt: string;
     answer: string;
     country: string;
-    site_origin: string;
   }>;
   return rows.map((row) => ({
     question: row.prompt || row.label,
     answer: row.answer,
     ...(row.country ? { country: row.country } : {}),
-    ...(row.site_origin ? { site: row.site_origin } : {}),
   }));
 }
 

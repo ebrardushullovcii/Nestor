@@ -364,3 +364,24 @@ test("a fixed-date permit retains an application-specific legal answer", () => {
       describeFormQuestion(question, { id: 2, location }, profile).key,
     );
 });
+
+test("posting-specific named_* questions set reusePrompt=false and isolate keys per job", () => {
+  const namedQuestion: FormQuestion = {
+    id: "named_0123456789abcdef01234567",
+    prompt: "Which team on this posting do you want to join?",
+    kind: "other",
+    answerControlType: "text",
+    answerOptions: [],
+  };
+  const first = describeFormQuestion(namedQuestion, {
+    id: 101,
+    location: "Remote",
+  });
+  const second = describeFormQuestion(namedQuestion, {
+    id: 202,
+    location: "Remote",
+  });
+  expect(first.reusePrompt).toBe(false);
+  expect(second.reusePrompt).toBe(false);
+  expect(first.key).not.toBe(second.key);
+});

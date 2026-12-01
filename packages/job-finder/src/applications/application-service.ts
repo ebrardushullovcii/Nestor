@@ -520,6 +520,33 @@ export function applyLinkInstruction(
   ].join("");
 }
 
+/**
+ * Stored fit judgment and any previously observed employer-page location
+ * evidence for this posting, supplied as apply facts (ADR 0079) so the model
+ * sees known location/eligibility context alongside the raw listing.
+ */
+export function jobFitFactsInstruction(
+  job: Pick<JobDetail, "fitScore" | "fitSummary" | "fitShort" | "facts">,
+): string | null {
+  const parts: string[] = [];
+  if (job.fitScore !== null) parts.push(`fitScore=${job.fitScore}`);
+  if (job.fitShort?.trim())
+    parts.push(`fitShort=${JSON.stringify(job.fitShort.trim())}`);
+  if (job.fitSummary?.trim())
+    parts.push(`fitSummary=${JSON.stringify(job.fitSummary.trim())}`);
+  const employerLocation = job.facts?.employerPageLocation;
+  if (employerLocation) {
+    parts.push(
+      `employerPageLocation=${JSON.stringify({
+        pageUrl: employerLocation.pageUrl,
+        quote: employerLocation.quote,
+      })}`,
+    );
+  }
+  if (parts.length === 0) return null;
+  return `Stored job fit and location facts (prior assessment; verify against the live employer page): ${parts.join("; ")}.`;
+}
+
 export function createApplicationService(deps: ApplicationServiceDeps) {
   const { jobs, applications, browser } = deps;
   const listingDiscovery = (job: JobDetail) => {
@@ -963,6 +990,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const instructions = instructionsFor(job, sourceInstructionArtifacts);
     const applyLink = applyLinkInstruction(job);
     if (applyLink) instructions.push(applyLink);
+    const fitFacts = jobFitFactsInstruction(job);
+    if (fitFacts) instructions.push(fitFacts);
     if (personSend) instructions.push(PERSON_SEND_INSTRUCTION);
     const siteStep = previous?.accessRecheck
       ? applications.needsYou
@@ -1373,11 +1402,32 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       string,
       NonNullable<ApplicationAttemptProgress["sends"]>[number]
     >();
+    const usageRecorder = createModelUsageRecorder();
+    let lastPersistedUsageCalls = 0;
     const saveProgress = (progress: ApplicationAttemptProgress) => {
       attemptProgress = progress;
+      const usage = usageRecorder.snapshot();
+      if (usage.calls > 0) lastPersistedUsageCalls = usage.calls;
       applications.saveAttemptProgress(row.id, row.attempt, {
         ...progress,
         ...(sendSnapshots.size ? { sends: [...sendSnapshots.values()] } : {}),
+        ...(usage.calls > 0 ? { usage } : {}),
+      });
+    };
+    const persistUsageProgress = () => {
+      const usage = usageRecorder.snapshot();
+      if (usage.calls <= 0 || usage.calls <= lastPersistedUsageCalls) return;
+      lastPersistedUsageCalls = usage.calls;
+      const base: ApplicationAttemptProgress = attemptProgress ?? {
+        pageUrl: startingUrl ?? target,
+        step: { label: null, index: null, total: null },
+        filledFields: [],
+        uploadedFiles: [],
+      };
+      applications.saveAttemptProgress(row.id, row.attempt, {
+        ...base,
+        ...(sendSnapshots.size ? { sends: [...sendSnapshots.values()] } : {}),
+        usage,
       });
     };
     const shouldRetainFailedApplicationPage = (
@@ -1437,7 +1487,6 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             ]
           : [];
       });
-    const usageRecorder = createModelUsageRecorder();
     const openQuestions = applications.needsYou.openFactQuestions(row.id);
     const previousQuestions = new Map(
       previous?.execution.questions.map((question) => [question.id, question]),
@@ -1450,13 +1499,18 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const earlierStep = previous?.execution.stepReceipts?.findLast(
       (receipt) => receipt.kind === "final",
     );
-    const result = await executeApplicationFlow(
-      "target_site",
-      {
-        ...facts,
-        shouldRetainFailedApplicationPage,
-        prepareApplicationForm: createApplyFormPreparer({
-          history: applications.history(),
+    let result: ApplyExecutionResult;
+    try {
+      result = await executeApplicationFlow(
+        "target_site",
+        {
+          ...facts,
+          shouldRetainFailedApplicationPage,
+          prepareApplicationForm: createApplyFormPreparer({
+            history: applications.history(),
+            onProgress: () => {
+              persistUsageProgress();
+            },
           reusableAnswers: [...savedAnswers, ...localAnswers()],
           openNeedsYouQuestions: applications.needsYou.openQuestions(),
           pendingQuestions: openQuestions.map(({ fieldKey, task }) => ({
@@ -1520,7 +1574,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             : [],
           earlierActivity: previous?.execution.checkpoints ?? [],
           earlierAttemptProgress: earlierAttemptProgress.map(
-            ({ sends, ...progress }) => {
+            ({ sends, usage: _usage, ...progress }) => {
+              void _usage;
               const settledSends = sends
                 ?.filter(({ sendCallId }) => !uncertainSendIds.has(sendCallId))
                 .map(sendFacts);
@@ -1871,6 +1926,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       },
       { signal },
     );
+    } finally {
+      persistUsageProgress();
+    }
     signal.throwIfAborted();
     const recordedSend =
       sentDuringPreparation as SubmissionOutcomeRecord | null;
@@ -1938,6 +1996,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               applyUsageTotals: accumulateApplyUsage(
                 previous?.execution,
                 usageRecorder.snapshot(),
+                earlierAttemptProgress
+                  .filter(
+                    (entry) =>
+                      entry.attempt > (previous?.attempt ?? 0) &&
+                      entry.usage &&
+                      entry.usage.calls > 0,
+                  )
+                  .map((entry) => entry.usage!),
               ),
               answerDependencies: answerDependencies.snapshot(),
             },
@@ -2083,10 +2149,46 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       await closePage(row.id, row.attempt);
       return;
     }
-    for (const question of result.questions.filter(
+    const pendingBatch = result.questions.filter(
       (q) => q.status === "detected" && !q.submittedAnswer,
-    )) {
+    );
+    const sharedDetailCounts = new Map<string, number>();
+    if (pendingBatch.length > 1) {
+      for (const question of pendingBatch) {
+        const detail = (question.askReason?.detail ?? result.detail).trim();
+        if (detail)
+          sharedDetailCounts.set(detail, (sharedDetailCounts.get(detail) ?? 0) + 1);
+      }
+    }
+    for (const question of pendingBatch) {
       const known = describeForRun(question);
+      const rawReason = question.askReason ?? {
+        kind: "no_source" as const,
+        detail: result.detail,
+      };
+      const rawDetail = rawReason.detail.trim();
+      const duplicatedLongSummary =
+        pendingBatch.length > 1 &&
+        rawDetail.length > 240 &&
+        (rawDetail === result.detail.trim() ||
+          (sharedDetailCounts.get(rawDetail) ?? 0) > 1);
+      const concisePrompt = question.prompt.replace(/\s+/gu, " ").trim();
+      const conciseLabel =
+        concisePrompt.length <= 120
+          ? concisePrompt
+          : `${concisePrompt.slice(0, 117).trimEnd()}…`;
+      const description = question.description?.replace(/\s+/gu, " ").trim();
+      const askReason = duplicatedLongSummary
+        ? {
+            ...rawReason,
+            detail:
+              description &&
+              description.length <= 240 &&
+              description !== rawDetail
+                ? description
+                : `Needs your answer for "${conciseLabel}". See the application summary for full run context.`,
+          }
+        : rawReason;
       applications.needsYou.request(
         {
           applicationId: row.id,
@@ -2107,10 +2209,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           reusePrompt: known.reusePrompt,
           existingQuestionId: question.existingQuestionId,
           consolidateQuestionIds: question.consolidateQuestionIds,
-          askReason: question.askReason ?? {
-            kind: "no_source",
-            detail: result.detail,
-          },
+          askReason,
         },
         { reuseAnswers: false },
       );
@@ -2221,7 +2320,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     }
     if (result.state !== "ready") {
       const nextState =
-        result.blocker?.code === "application_closed" ? "closed" : "failed";
+        result.blocker?.code === "application_closed"
+          ? "closed"
+          : result.state === "cancelled"
+            ? "stopped"
+            : "failed";
       const failureReason =
         result.detail?.trim() ||
         result.summary?.trim() ||
@@ -2247,6 +2350,31 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         prepared.readyToSend,
       );
     } else {
+      const hasFilledForm = Boolean(
+        review &&
+          (review.answers.length > 0 ||
+            review.attachments.length > 0 ||
+            review.letter !== null ||
+            review.intermediateSaved),
+      );
+      if (
+        !hasFilledForm &&
+        !recordedSend &&
+        earlierSend.length === 0 &&
+        !applications.waitsOnFile(row.id) &&
+        (sends || Boolean(prepared?.employerPageLocation))
+      ) {
+        const reason =
+          result.detail?.trim() || result.summary?.trim() || undefined;
+        applications.finishPreparation({
+          id: row.id,
+          attempt: row.attempt,
+          state: "stopped",
+          ...(reason ? { error: reason } : {}),
+        });
+        await closePage(row.id, row.attempt);
+        return;
+      }
       // Fill in for me leaves the send to the person: its finish is the
       // run's summary, already saved with its execution, never an error. A
       // Send for me run that finished without sending keeps why it waits.

@@ -12,7 +12,6 @@ import {
   BrowserPasswordCaptureSchema,
   BrowserPasswordFilledSchema,
   BrowserPasswordFormsSchema,
-  browserAgentPermissionsOf,
   type BrowserPasswordPrompt,
   type BrowserPasswordFieldTarget,
   type BrowserPasswordsList,
@@ -20,10 +19,7 @@ import {
   type BrowserResolveAccountInput,
 } from "@nestor/contracts";
 import { createBrowserPasswordRepository } from "@nestor/db";
-import {
-  createPreferencesStore,
-  createProfileStore,
-} from "@nestor/db/job-store";
+import { createProfileStore } from "@nestor/db/job-store";
 import { getJobStore } from "../job-store";
 import { resolveDesktopUserDataDirectory } from "../../setup/user-data-directory";
 import { PasswordVault, type PasswordValue } from "./password-vault";
@@ -66,15 +62,16 @@ export class BrowserPasswords {
         ),
         safeStorage,
       ),
-    private readonly agentSignInAllowed = () =>
-      browserAgentPermissionsOf(
-        createPreferencesStore(getJobStore()).settings.read(),
-      ).signIn,
+    // Retained as an optional no-op parameter for older test call sites;
+    // ADR 0079 removes code-level sign-in permission gates while keeping
+    // vault encryption and origin/form security intact.
+    _legacyAgentSignInAllowed?: () => boolean,
     private readonly profileSignInEmail = (): string | null => {
       const profile = createProfileStore(getJobStore()).read();
       return profile.applicationIdentity.preferredEmail ?? profile.email;
     },
   ) {
+    void _legacyAgentSignInAllowed;
     this.expiryTimer = setInterval(() => {
       let changed = false;
       for (const [id, value] of this.pending)
@@ -314,8 +311,7 @@ export class BrowserPasswords {
       this.vault()
         .list()
         .find((row) => row.id === credentialId);
-    if (!page || !saved || (agent && !target && !this.agentSignInAllowed()))
-      return false;
+    if (!page || !saved) return false;
     for (const frame of page.contents.mainFrame.framesInSubtree) {
       if (
         target?.frame &&
@@ -368,10 +364,7 @@ export class BrowserPasswords {
           saved.origin,
           saved.origin,
         ) ||
-        (agent &&
-          !target &&
-          (!this.agentSignInAllowed() ||
-            this.vault().list(saved.origin).length !== 1))
+        (agent && !target && this.vault().list(saved.origin).length !== 1)
       )
         return false;
       const email =
@@ -411,7 +404,6 @@ export class BrowserPasswords {
     return false;
   }
   async prepareAgentCredentials(tabId: string): Promise<boolean> {
-    if (!this.agentSignInAllowed()) return false;
     try {
       const matches = this.list(tabId).credentials;
       if (matches.length > 1) {

@@ -47,6 +47,7 @@ import { seedResumeDraft } from "../internal/resume-workspace-structure";
 import { RESUME_WRITER_VERSION } from "../resumes/write-resume";
 import {
   createApplicationService,
+  jobFitFactsInstruction,
   PERSON_SEND_INSTRUCTION,
   readPriorSiteSendOutcomes,
   type ApplicationServiceDeps,
@@ -5788,7 +5789,10 @@ it("persists the employer's residence rule on settlement and invalidates Fit", a
   expect(
     f.jobs.sql("SELECT fit_stale FROM jobs WHERE id=?").get(jobId),
   ).toMatchObject({ fit_stale: 1 });
-  expect(f.jobs.getJob(jobId)?.location).toBe(original.location);
+  expect(f.jobs.getJob(jobId)?.location).toBe(
+    preparation.employerPageLocation.quote,
+  );
+  expect(f.jobs.getJob(jobId)?.facts.listingLocation).toBe(original.location);
   expect(f.jobs.getJobForFit(jobId)?.facts.employerPageLocation).toEqual({
     pageUrl: "https://replica.test/jobs/0/apply",
     quote: preparation.employerPageLocation.quote,
@@ -5924,4 +5928,182 @@ it("persists the human-readable failure reason into applications.error when a fa
   expect(f.applications.forJobs(f.ids)[0]?.error).toBe(
     "ElevenLabs cooling-off limit: you already applied within the last 30 days.",
   );
+});
+
+it("saves a deliberately declined blank application as stopped instead of ready and closes the page", async () => {
+  const f = await setup(1);
+  preparation.notReadyToSend = true;
+  preparation.attachedField = null;
+  preparation.answers = [];
+  preparation.employerPageLocation = {
+    pageUrl: "https://replica.test/jobs/0",
+    quote: "Canada residence required",
+  };
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } }, "autonomous_submit");
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  const declineReason =
+    "Did not apply: employer requires Canadian residence, which conflicts with the applicant's residence.";
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({
+      state: "cancelled",
+      summary: "Application not sent",
+      detail: declineReason,
+      submittedAt: null,
+      outcome: null,
+      nextActionLabel: null,
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(f.applications.forJobs(f.ids)[0]?.state).toBe("stopped"),
+  );
+  expect(f.applications.forJobs(f.ids)[0]?.error).toBe(declineReason);
+  expect(f.browser.releaseApplicationPageBinding).toHaveBeenCalled();
+});
+
+it("passes stored fitScore, fitSummary, fitShort, and employerPageLocation into apply facts", async () => {
+  const f = await setup(1);
+  const jobId = f.ids[0]!;
+  f.jobs.setFit([
+    {
+      id: jobId,
+      score: 24,
+      short: "Canada residence required",
+      summary:
+        "Employer page states this role is open only to residents of Canada.",
+      reasons: [],
+      gaps: ["Canada residence"],
+    },
+  ]);
+  f.jobs.recordEmployerPageLocation(jobId, {
+    pageUrl: "https://careers.jane.app/jobs/4540",
+    quote: "Must reside in Canada",
+  });
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: [jobId] } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  const instructions = f.execute.mock.calls[0]![1].instructions ?? [];
+  const fitLine = instructions.find((line) =>
+    line.startsWith("Stored job fit and location facts"),
+  );
+  expect(fitLine).toContain("fitScore=24");
+  expect(fitLine).toContain('"Canada residence required"');
+  expect(fitLine).toContain(
+    '"Employer page states this role is open only to residents of Canada."',
+  );
+  expect(fitLine).toContain("https://careers.jane.app/jobs/4540");
+  expect(fitLine).toContain("Must reside in Canada");
+  expect(
+    jobFitFactsInstruction({
+      fitScore: null,
+      fitShort: null,
+      fitSummary: null,
+      facts: f.jobs.getJob(jobId)!.facts,
+    }),
+  ).toContain("Must reside in Canada");
+  f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(f.applications.forJobs([jobId])[0]?.state).toBe("ready"),
+  );
+});
+
+it("preserves interrupted attempt-1 model call and token usage across restart recovery", async () => {
+  const f = await setup(1);
+  const jobId = f.ids[0]!;
+  f.applications.applyJobs({ selection: { ids: [jobId] } });
+  const attempt1 = f.applications.claimNext()!;
+  // Attempt 1 recorded 7 calls and 542k input tokens before an unexpected crash.
+  f.applications.saveAttemptProgress(attempt1.id, attempt1.attempt, {
+    pageUrl: "https://replica.test/jobs/0",
+    step: { label: "Experience", index: 1, total: 3 },
+    filledFields: ["Full Name"],
+    uploadedFiles: [],
+    usage: {
+      calls: 7,
+      unreportedCalls: 0,
+      inputTokens: 542_000,
+      outputTokens: 9_200,
+      cachedInputTokens: 410_000,
+      reasoningTokens: 3_100,
+    },
+  });
+  // Restart recovery re-queues attempt 1 and runs attempt 2.
+  f.applications.recoverPreparation();
+  await f.service.start();
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  // Usage stays out of the model-facing earlierAttemptProgress payload.
+  expect(preparation.previousProgress?.[0]).not.toHaveProperty("usage");
+  f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(attempt1.id)?.state).toBe("ready"),
+  );
+  const work = f.applications.getWork(attempt1.id);
+  expect(work?.execution.applyUsageTotals).toMatchObject({
+    calls: 7,
+    inputTokens: 542_000,
+    outputTokens: 9_200,
+    cachedInputTokens: 410_000,
+    reasoningTokens: 3_100,
+    preparationAttempts: 2,
+  });
+});
+
+it("avoids duplicating a long run summary across multi-question Needs You siblings and disables prompt reuse on named_* questions", async () => {
+  const f = await setup(1);
+  const jobId = f.ids[0]!;
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: [jobId] } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  const longSummary = `${"Stopped to ask the person for employer-specific details. ".repeat(24)}End.`;
+  expect(longSummary.length).toBeGreaterThan(1_000);
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({
+      state: "paused",
+      summary: "Waiting for answers",
+      detail: longSummary,
+      submittedAt: null,
+      outcome: null,
+      nextActionLabel: "Answer in Needs you",
+      questions: [
+        {
+          id: "named_aaaaaaaaaaaaaaaaaaaaaaaa",
+          prompt: "Which product team on this posting interests you most?",
+          kind: "other",
+          answerControlType: "text",
+          isRequired: true,
+          detectedAt: new Date().toISOString(),
+          answerOptions: [],
+          suggestedAnswers: [],
+          submittedAnswer: null,
+          status: "detected",
+        },
+        {
+          id: "q_github_link",
+          prompt: "Portfolio password for this case study",
+          kind: "other",
+          answerControlType: "text",
+          isRequired: true,
+          detectedAt: new Date().toISOString(),
+          answerOptions: [],
+          suggestedAnswers: [],
+          submittedAnswer: null,
+          status: "detected",
+          askReason: { kind: "no_source", detail: longSummary },
+        },
+      ],
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(f.applications.forJobs([jobId])[0]?.state).toBe("needs_you"),
+  );
+  const tasks = f.applications.needsYou.list().rows;
+  expect(tasks).toHaveLength(2);
+  for (const task of tasks) {
+    expect(task.askReason?.detail.length).toBeLessThan(260);
+    expect(task.askReason?.detail).not.toBe(longSummary);
+  }
+  const namedRow = f.jobs
+    .sql("SELECT reuse_prompt FROM needs_you WHERE prompt LIKE '%product team%'")
+    .get() as { reuse_prompt: number };
+  expect(namedRow.reuse_prompt).toBe(0);
 });

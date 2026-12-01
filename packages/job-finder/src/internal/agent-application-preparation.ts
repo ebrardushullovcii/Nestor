@@ -839,33 +839,59 @@ export async function runAgentApplicationPreparation(
     console.info(timingNote);
   }
 
-  if (toApplyAuthority(executionInput).mode === "autonomous_submit")
+  const authorityMode = toApplyAuthority(executionInput).mode;
+  if (authorityMode === "autonomous_submit")
     await input.session.drainIntermediateWrites?.();
+  const intermediateSaved =
+    authorityMode === "autonomous_submit" &&
+    input.session.readIntermediateWriteCount() > 0;
+  const reviewCard = buildApplyReviewCard({
+    result,
+    siteLabel: input.siteLabel,
+    preparedAt: now().toISOString(),
+    intermediateSaved,
+  });
   input.onPrepared?.({
     result,
     handoff: decideApplySubmissionHandoff({
       result,
-      mode: toApplyAuthority(executionInput).mode,
+      mode: authorityMode,
       envelope: activeEnvelope,
       siteLabel: input.siteLabel,
     }),
-    reviewCard: buildApplyReviewCard({
-      result,
-      siteLabel: input.siteLabel,
-      preparedAt: now().toISOString(),
-      intermediateSaved:
-        toApplyAuthority(executionInput).mode === "autonomous_submit" &&
-        input.session.readIntermediateWriteCount() > 0,
-    }),
+    reviewCard,
   });
 
   const questions = toQuestions(result);
   const blocker = toBlocker(result, questions);
+  const hasFilledFormWork =
+    reviewCard.answers.length > 0 ||
+    reviewCard.attachments.length > 0 ||
+    reviewCard.letter !== null ||
+    intermediateSaved ||
+    (input.earlierAttachments?.length ?? 0) > 0 ||
+    (input.replay?.answers.length ?? 0) > 0 ||
+    (input.replay?.attachments.length ?? 0) > 0;
+  // A deliberately declined blank application (no filled answers, no uploaded
+  // attachments, no cover letter, no send decision, no Needs You questions or
+  // blocker) must never be reported as "ready" to send.
+  const declinedBlank =
+    result.readyToSend === null &&
+    !hasFilledFormWork &&
+    questions.length === 0 &&
+    blocker === null &&
+    result.reason.trim().length > 0 &&
+    !["submitted", "uncertain", "failed", "closed", "stuck"].includes(
+      result.outcome,
+    ) &&
+    (result.outcome === "skipped" ||
+      authorityMode === "autonomous_submit" ||
+      Boolean(result.employerPageLocation));
   // A form worked to the end with nothing left for the person is ready for
   // them to read over and send. Recording it as "paused" put every finished
   // application in the Waiting-on-you count beside the ones that were stuck.
   const attemptState: ApplyExecutionResult["state"] =
-    result.outcome === "skipped"
+    result.outcome === "skipped" || declinedBlank
       ? "cancelled"
       : blocker?.code === "application_closed"
         ? "failed"
@@ -880,17 +906,24 @@ export async function runAgentApplicationPreparation(
   const prepared = buildPreparationResult({
     executionInput,
     state: attemptState,
-    summary: result.alreadyApplied ? "Already applied" : summaryFor(result),
+    summary: result.alreadyApplied
+      ? "Already applied"
+      : declinedBlank && result.outcome !== "skipped"
+        ? "Application not sent"
+        : summaryFor(result),
     detail: result.alreadyApplied?.evidence ?? result.reason,
     questions,
     blocker,
     checkpoints: toCheckpoints(result, executionInput.job.id, startedAt),
-    checkpointLabel: summaryFor(result),
+    checkpointLabel:
+      declinedBlank && result.outcome !== "skipped"
+        ? "Application not sent"
+        : summaryFor(result),
     checkpointDetail: result.reason,
     checkpointUrls: [targetUrl, ...(result.finalUrl ? [result.finalUrl] : [])],
     lastUrl: result.finalUrl,
     now: now().toISOString(),
-    nextActionLabel: nextActionFor(result),
+    nextActionLabel: declinedBlank ? "Not sent" : nextActionFor(result),
     externalWrites: toExternalWrites(result),
     modelUse: toModelUse(result, input, startedAt),
   });

@@ -1345,4 +1345,95 @@ describe("the ACTION NEEDED line on an application", () => {
       within(detail).getByRole("button", { name: "It didn’t go through" }),
     ).toBeTruthy();
   });
+
+  it("never shows Ready to send or a live Send button on a deliberately declined blank application", async () => {
+    const jobId = ids[1]!;
+    const declineNote =
+      "The model finished without sending: Jane requires Canadian residence.";
+    emptyAnswers = true;
+    applyWrites(jobId, `state = 'ready', error = '${declineNote}'`);
+    renderScreen(`/job-finder/applications?jobId=${jobId}`);
+    const detail = await screen.findByRole("region", {
+      name: "Application to Northfield 2",
+    });
+    await within(detail).findByText(declineNote);
+    expect(within(detail).queryByRole("button", { name: /^Send$/i })).toBeNull();
+    expect(
+      within(detail).queryByText("Filled in and waiting for you to send it."),
+    ).toBeNull();
+    expect(within(detail).queryByText("Ready to send")).toBeNull();
+    expect(within(detail).queryByText("What Apply filled in")).toBeNull();
+    expect(
+      within(detail).getByRole("button", { name: "Apply again" }),
+    ).toBeTruthy();
+  });
+
+  it("does not say no application request was confirmed when requestsAfterClick observed a 2xx POST mutation", async () => {
+    applyWrites(ids[1]!, "state = 'uncertain'");
+    receipt = {
+      outcome: "outcome_uncertain",
+      attemptedAt: new Date().toISOString(),
+      verifiedAt: null,
+      evidence: [],
+      browserAction: {
+        reason: "confirmation_timeout",
+        requestsAfterClick: [
+          {
+            method: "POST",
+            host: "jobs.ashbyhq.com",
+            path: "/api/non-user-graphql",
+            status: 200,
+            failure: null,
+            finalSubmit: false,
+          },
+        ],
+      },
+    } as unknown as ApplicationDetails["receipt"];
+    renderScreen(`/job-finder/applications?jobId=${ids[1]!}`);
+    const detail = await screen.findByRole("region", {
+      name: "Application to Northfield 2",
+    });
+    expect(
+      await within(detail).findByText(
+        "A send request was observed, but the site has not confirmed receipt. Nestor will not send it again automatically.",
+      ),
+    ).toBeTruthy();
+    expect(
+      within(detail).queryByText(
+        "No application request or receipt was confirmed after the press. Nestor will not send it again automatically.",
+      ),
+    ).toBeNull();
+  });
+
+  it("ignores telemetry-only 2xx POSTs when checking uncertain send requestsAfterClick", async () => {
+    applyWrites(ids[1]!, "state = 'uncertain'");
+    receipt = {
+      outcome: "outcome_uncertain",
+      attemptedAt: new Date().toISOString(),
+      verifiedAt: null,
+      evidence: [],
+      browserAction: {
+        reason: "confirmation_timeout",
+        requestsAfterClick: [
+          {
+            method: "POST",
+            host: "api.segment.io",
+            path: "/v1/t",
+            status: 200,
+            failure: null,
+            finalSubmit: false,
+          },
+        ],
+      },
+    } as unknown as ApplicationDetails["receipt"];
+    renderScreen(`/job-finder/applications?jobId=${ids[1]!}`);
+    const detail = await screen.findByRole("region", {
+      name: "Application to Northfield 2",
+    });
+    expect(
+      await within(detail).findByText(
+        "No application request or receipt was confirmed after the press. Nestor will not send it again automatically.",
+      ),
+    ).toBeTruthy();
+  });
 });

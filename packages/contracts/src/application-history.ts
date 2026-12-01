@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ModelUsageTotalsSchema } from "./agent-timing";
 import type { ApplicationRow } from "./applications";
 import type {
   SubmissionOutcomeEvidenceEntry,
@@ -76,6 +77,8 @@ export const ApplicationAttemptProgressSchema = z.object({
       }),
     )
     .optional(),
+  /** Incremental provider call and token totals observed during this attempt. */
+  usage: ModelUsageTotalsSchema.optional(),
 });
 
 export type ApplicationAttemptProgress = z.infer<

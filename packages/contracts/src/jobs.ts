@@ -194,6 +194,8 @@ export const JobListingFactsSchema = z.object({
   fullListingRead: z.boolean().optional(),
   /** The board apply URL whose landing was established, or null after a failed lookup. */
   applyLinkFollowedUrl: z.string().nullable().optional(),
+  /** Original board listing location retained when employerPageLocation updates jobs.location. */
+  listingLocation: z.string().optional(),
   employerPageLocation: EmployerPageLocationEvidenceSchema.optional(),
   keySkills: z.array(z.string()).default([]),
   responsibilities: z.array(z.string()).default([]),

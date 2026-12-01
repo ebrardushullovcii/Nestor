@@ -112,8 +112,23 @@ test("saved-answer-only context changes stay view-deferred (fit_stale=4) without
   expect(store.unscoredJobIds(10)).toEqual([]);
   expect(store.getJobForFit(first)).toBeNull();
   expect(store.getJob(first)?.fitStale).toBe(true);
+  // Found list rows stay on their real fit label instead of showing "Earlier score".
+  expect(store.listJobs({ stage: "found" }).rows.map((r) => r.fitStale)).toEqual(
+    [false, false],
+  );
 
   expect(store.requestDeferredFits([first])).toEqual([first]);
   expect(store.unscoredJobIds(10)).toEqual([first]);
   expect(store.getJobForFit(first)?.id).toBe(first);
+  // Once promoted to fit_stale=1 (or after a core profile/goal change), list rows show fitStale=true.
+  expect(
+    store
+      .listJobs({ stage: "found" })
+      .rows.find((row) => row.id === first)?.fitStale,
+  ).toBe(true);
+  expect(
+    store
+      .listJobs({ stage: "found" })
+      .rows.find((row) => row.id === second)?.fitStale,
+  ).toBe(false);
 });

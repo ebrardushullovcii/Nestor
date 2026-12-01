@@ -168,7 +168,7 @@ type RowRecord = {
   source_count: number;
 };
 
-function toRow(record: RowRecord): JobRow {
+function toRow(record: RowRecord, listView = false): JobRow {
   return {
     id: record.id,
     stage: record.stage,
@@ -182,7 +182,11 @@ function toRow(record: RowRecord): JobRow {
     fitScore: record.fit_score >= 0 ? record.fit_score : null,
     fitSummary: record.fit_summary,
     fitShort: record.fit_short,
-    fitStale: Boolean(record.fit_stale),
+    // View-deferred saved-answer-only rows (fit_stale = 4) never background-refresh;
+    // keep showing their real fit label in lists instead of "Earlier score".
+    fitStale: listView
+      ? record.fit_stale !== 0 && record.fit_stale !== 4
+      : Boolean(record.fit_stale),
     postedAt: record.posted_at > 0 ? toIso(record.posted_at) : null,
     foundAt: toIso(record.found_at),
     searchId: record.found_by,
@@ -348,7 +352,7 @@ export function listJobs(
   const page = hasMore ? records.slice(0, query.limit) : records;
   const last = page.at(-1);
   return {
-    rows: page.map(toRow),
+    rows: page.map((record) => toRow(record, true)),
     nextCursor:
       hasMore && last
         ? JSON.stringify(columns.map((c) => last[c as keyof RowRecord]))
@@ -404,6 +408,7 @@ export function getJob(
     record.salary_min !== null ||
     record.salary_max !== null ||
     record.salary_currency !== null;
+  const facts = JobListingFactsSchema.parse(JSON.parse(record.facts_json));
   return {
     ...toRow(record),
     url: record.url,
@@ -420,7 +425,7 @@ export function getJob(
           currency: record.salary_currency,
         }
       : null,
-    facts: JobListingFactsSchema.parse(JSON.parse(record.facts_json)),
+    facts,
     fit: record.fit_json ? (JSON.parse(record.fit_json) as JobFit) : null,
     sightings: sightings.map((s) => ({
       sourceId: s.source_id,
