@@ -9,6 +9,7 @@ import {
   type JobCommandName,
   type JobSearchStatus,
 } from "@nestor/contracts";
+import { createSearchSourcesStore } from "@nestor/db/job-store";
 import {
   createJobCommandRunner,
   type JobSearchControl,
@@ -163,7 +164,11 @@ export function registerJobRoutes(ipcMain: IpcMain): void {
     else
       console.warn("[Desktop] Dropped a malformed job change.", checked.error);
   });
-  if (store.searches.latest()?.state === "running" || hasSavedFits()) {
+  if (
+    store.searches.latest()?.state === "running" ||
+    hasSavedFits() ||
+    createSearchSourcesStore(store).pendingRateLimitContinuations().length > 0
+  ) {
     setTimeout(scoreUnscoredJobs, 5_000).unref?.();
   }
 }

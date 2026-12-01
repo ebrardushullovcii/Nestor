@@ -4224,3 +4224,146 @@ test("background fit_stale=3 drain runs serialized, backs off cleanly on provide
     rmSync(traceDir, { recursive: true, force: true });
   }
 });
+
+test("restarting while a running search already settled one source as partial with a persisted HTTP 429 continuation resumes cleanly and settles after retryAt", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  let reopened: JobStore | null = null;
+  try {
+    vi.setSystemTime(new Date("2026-12-01T02:00:00.000Z"));
+    const dir = mkdtempSync(path.join(tmpdir(), "nestor-resume-partial429-"));
+    const file = path.join(dir, "job-finder.sqlite");
+    const store = openJobStore(file);
+    stores.push(store);
+    const { engine, context } = setup();
+    const sources = context.sources.slice(0, 2);
+    context.sources = sources;
+    const rateLimitedCard: ListingCard = {
+      ...card(sources[0]!.id, "Senior Platform Engineer"),
+      url: "https://one.example/jobs/rate-limited-1",
+    };
+    const healthyCard: ListingCard = {
+      ...card(sources[1]!.id, "Senior Backend Engineer"),
+      url: "https://two.example/jobs/healthy-1",
+    };
+    let rateLimitHostOne = true;
+    let holdFit = true;
+
+    engine.collectSource.mockImplementation(({ target }) =>
+      Promise.resolve({
+        cards: target.id === sources[0]!.id ? [rateLimitedCard] : [healthyCard],
+        pagesRead: 1,
+        complete: true,
+        notes: [],
+      }),
+    );
+    engine.readListings.mockImplementation(({ cards }) => {
+      const jobs: FoundJob[] = [];
+      const failures: Array<{
+        url: string;
+        reason: string;
+        rateLimited?: boolean;
+        retryAfterMs?: number;
+        pacingHost?: string;
+      }> = [];
+      for (const item of cards) {
+        if (item.url === rateLimitedCard.url && rateLimitHostOne) {
+          failures.push({
+            url: item.url,
+            reason: "HTTP 429 Too Many Requests",
+            rateLimited: true,
+            retryAfterMs: 25_000,
+            pacingHost: "one.example",
+          });
+        } else {
+          jobs.push({ ...found(item), facts: { fullListingRead: true } });
+        }
+      }
+      return Promise.resolve({ jobs, failures });
+    });
+    engine.fitJobs.mockImplementation(async ({ jobs, signal }) => {
+      if (holdFit) {
+        await new Promise<never>((_resolve, reject) =>
+          signal.addEventListener(
+            "abort",
+            () => reject(new Error("Search interrupted")),
+            { once: true },
+          ),
+        );
+      }
+      return jobs.map((job) => ({
+        id: job.id,
+        score: 85,
+        summary: "Good match.",
+        reasons: [],
+        gaps: [],
+      }));
+    });
+
+    const runner = createJobSearchRunner({
+      store,
+      engine,
+      readContext: () => Promise.resolve(context),
+    });
+    runners.push(runner);
+    const started = await runner.start({
+      depth: "thorough",
+      postedWithin: "any",
+    });
+
+    // Wait until host one settled partial with its durable continuation row while
+    // the search itself is still "running" (waiting on fitJobs).
+    const sourceStore = createSearchSourcesStore(store);
+    await vi.waitFor(() => {
+      expect(sourceStore.get(started.id, sources[0]!.id)?.state).toBe(
+        "partial",
+      );
+      expect(sourceStore.pendingRateLimitContinuations()).toHaveLength(1);
+      expect(store.searches.get(started.id)?.state).toBe("running");
+    });
+
+    // Simulate quit + restart BEFORE the search finished and BEFORE retryAt.
+    runner.suspend();
+    await yieldTurn();
+    store.close();
+    stores.splice(stores.indexOf(store), 1);
+
+    reopened = openJobStore(file);
+    stores.push(reopened);
+    holdFit = false;
+    rateLimitHostOne = false;
+
+    const restarted = createJobSearchRunner({
+      store: reopened,
+      engine,
+      readContext: () => Promise.resolve(context),
+    });
+    runners.push(restarted);
+
+    // Resuming the interrupted search must NOT crash on host one's deferred card.
+    await vi.waitFor(() => {
+      expect(reopened!.searches.get(started.id)?.state).toBe("done");
+    });
+    expect(reopened.searches.get(started.id)?.error).toBeNull();
+    expect(
+      createSearchSourcesStore(reopened).pendingRateLimitContinuations(),
+    ).toHaveLength(1);
+
+    // Advance past retryAt: durable continuation resumes and settles host one cleanly.
+    await vi.advanceTimersByTimeAsync(26_000);
+    await vi.waitFor(() => {
+      expect(
+        createSearchSourcesStore(reopened!).pendingRateLimitContinuations(),
+      ).toEqual([]);
+      expect(reopened!.findKnownUrls([rateLimitedCard.url])).toEqual([
+        rateLimitedCard.url,
+      ]);
+    });
+  } finally {
+    vi.useRealTimers();
+    if (reopened) {
+      const idx = stores.indexOf(reopened);
+      if (idx >= 0) stores.splice(idx, 1);
+      reopened.close();
+    }
+  }
+});

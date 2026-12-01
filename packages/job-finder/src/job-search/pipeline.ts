@@ -701,7 +701,17 @@ export function createSearchPipeline(input: {
       await readNewRelated(screened.related, false);
     },
     concurrency(deps.concurrency?.sources, 12),
-    durable.cardQueue(input.searchId),
+    (() => {
+      const queue = durable.cardQueue(input.searchId);
+      // A resumed search excludes sources that already settled (for example,
+      // a partial source awaiting a durable HTTP 429 continuation). Keep those
+      // unacknowledged cards queued for their own continuation rather than
+      // claiming them in a pipeline whose `sources` map omits that source.
+      return {
+        ...queue,
+        counts: () => queue.counts().filter(([id]) => sources.has(id)),
+      };
+    })(),
   );
   const indexesInRun = new Map<
     string,
