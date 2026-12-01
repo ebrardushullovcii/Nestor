@@ -60,7 +60,17 @@ function readListboxFacts(
         roots.push(node.shadowRoot);
   const lists = [
     ...new Set(
-      roots.flatMap((root) => [...root.querySelectorAll("[role='listbox']")]),
+      roots.flatMap((root) => [
+        ...root.querySelectorAll("[role='listbox']"),
+        ...[...root.querySelectorAll("[role='option']")].flatMap((row) => {
+          const parent = row.parentElement;
+          return parent &&
+            !parent.matches("body, html") &&
+            !row.closest("[role='listbox']")
+            ? [parent]
+            : [];
+        }),
+      ]),
     ),
   ].filter(
     (list) => list !== control && !list.contains(control) && shown(list),
@@ -72,7 +82,11 @@ function readListboxFacts(
     ].filter(Boolean),
   );
   const activeId = control.getAttribute("aria-activedescendant");
-  const opensList = control.matches(listboxTriggerSelector);
+  const opensList =
+    control.matches(listboxTriggerSelector) ||
+    control.matches(
+      "[role='combobox']:not(input, textarea, [contenteditable='true'])",
+    );
   const active = activeId
     ? ((own as Document | ShadowRoot).getElementById?.(activeId) ??
       document.getElementById(activeId))
@@ -118,6 +132,19 @@ function readListboxFacts(
       (active !== null && list.contains(active))
     )
       relation = "owned";
+    else if (
+      list.id &&
+      roots.some((root) =>
+        [...root.querySelectorAll("[aria-controls], [aria-owns]")].some(
+          (owner) =>
+            owner !== control &&
+            ["aria-controls", "aria-owns"].some((name) =>
+              (owner.getAttribute(name) ?? "").split(/\s+/u).includes(list.id),
+            ),
+        ),
+      )
+    )
+      relation = "other";
     else if (!floating)
       for (let up = parentOf(list); up; up = parentOf(up)) {
         if (chain.has(up)) {
@@ -165,14 +192,21 @@ const listboxReader = `(element,mark)=>(
 export function pickLookupList(
   lists: readonly ListboxFacts[],
   before: ListsBefore | null,
+  freshOnly = false,
 ): string | null {
   const owned = lists.find((list) => list.relation === "owned");
   if (owned) return owned.mark;
   const changed = (list: ListboxFacts) =>
     before !== null && before[list.mark] !== list.signature;
   const popups = lists.filter((list) => list.relation === "popup");
-  const fresh = before === null ? popups : popups.filter(changed);
-  let pool = fresh.length ? fresh : popups.filter((list) => list.adjacent);
+  const fresh =
+    before === null
+      ? popups
+      : popups.filter((list) =>
+          freshOnly ? before[list.mark] === undefined : changed(list),
+        );
+  let pool =
+    fresh.length || freshOnly ? fresh : popups.filter((list) => list.adjacent);
   if (!pool.length)
     pool = lists.filter((list) => list.relation === "own" && changed(list));
   if (pool.length > 1 && pool.some((list) => list.adjacent))

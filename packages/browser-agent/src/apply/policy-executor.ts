@@ -586,6 +586,22 @@ export async function executeApplyProposal(
         ),
         observation: after,
       };
+    if (
+      proposal.tool === "select" &&
+      (result.controlState?.present === false ||
+        (result.controlState?.value === "" &&
+          !result.controlState.selectedOptions?.some((option) =>
+            option.trim(),
+          )))
+    ) {
+      return {
+        ...failed(
+          `The picker did not keep "${proposal.option}" selected.` +
+            writeFacts(result, after, proposal.ref),
+        ),
+        observation: after,
+      };
+    }
     deps.guardState.hasWritten = true;
     if (control.credentialRole === "one_time_code")
       return {
@@ -627,7 +643,7 @@ export async function executeApplyProposal(
       provenanceLabel: saved
         ? `your saved answer "${saved.question}"`
         : "chosen for this application",
-      groundedIn: proposal.tool === "type" ? (proposal.groundedIn ?? []) : [],
+      groundedIn: proposal.groundedIn ?? [],
     };
     return {
       kind: "filled",

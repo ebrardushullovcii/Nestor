@@ -8,6 +8,12 @@ import type { ApplyProposal } from "./types";
 import { VISUAL_PAGE_TOOL_DEFINITIONS } from "../visual-page-tools";
 import { KEYBOARD_TOOL_DEFINITIONS } from "../keyboard-tools";
 
+const GROUNDED_IN_PARAMETER = {
+  type: "array",
+  items: { type: "string" },
+  description: "What you based the answer on, in plain words.",
+};
+
 const STORED_FACT_PARAMETER = {
   type: "string",
   description:
@@ -191,12 +197,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
                 'The text to put in the field (replaces existing value), or "" to clear a text or date field.',
             },
             storedFactId: STORED_FACT_PARAMETER,
-            groundedIn: {
-              type: "array",
-              items: { type: "string" },
-              description:
-                "For text you wrote yourself: what you based it on, in plain words.",
-            },
+            groundedIn: GROUNDED_IN_PARAMETER,
           },
           required: ["ref", "text"],
         },
@@ -212,6 +213,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
           properties: {
             ref: { type: "string" },
             storedFactId: STORED_FACT_PARAMETER,
+            groundedIn: GROUNDED_IN_PARAMETER,
             option: {
               type: "string",
               description: "The option's exact label.",
@@ -232,6 +234,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
           properties: {
             ref: { type: "string" },
             storedFactId: STORED_FACT_PARAMETER,
+            groundedIn: GROUNDED_IN_PARAMETER,
             checked: { type: "boolean" },
           },
           required: ["ref", "checked"],
@@ -308,7 +311,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
       function: {
         name: "submit_application",
         description:
-          "Say the form is complete and this is the button that sends it. First read the fresh page returned by fill_fields or observe and dismiss ordinary cookie banners, newsletter dialogs, and chat overlays using their own controls; readable fields can still have a covered send button. Job Finder writes a durable intent and presses it once per call ID. A press on the form of a waiting verification continues its original sendCallId. Inspect the returned page and request facts and record the observed outcome with record_send_outcome.",
+          "Say the form is complete and this is the button that sends it. First read the fresh page returned by fill_fields or observe and dismiss ordinary cookie banners, newsletter dialogs, and chat overlays using their own controls; readable fields can still have a covered send button. Job Finder writes a durable intent and presses it once per call ID. A press on the observed emailed-code verification form continues its original sendCallId, including after an uncertain report. Inspect the returned page and request facts and record the observed outcome with record_send_outcome.",
         parameters: {
           type: "object",
           properties: { ref: { type: "string" } },
@@ -321,13 +324,19 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
       function: {
         name: "finish",
         description:
-          "Finish. Before reporting a completed form, read the fresh page returned by fill_fields or observe, dismiss ordinary cookie banners, newsletter dialogs, and chat overlays using their own controls, and check the final button on the returned page. When the person needs to answer a question or take a step on the site, use needsPerson: true and put all items in forPerson in one finish. Call finish when the form is complete, when only the person can go further, or when you are genuinely stuck. The reason is your report to the person: which site and page you were on, what you tried, what the page did, and what they need to do. Pass stuck: true when you could not get there.",
+          "Finish. Before reporting a completed form, read the fresh page returned by fill_fields or observe, dismiss ordinary cookie banners, newsletter dialogs, and chat overlays using their own controls, and check the final button on the returned page. When the person needs to answer a question or take a step on the site, use needsPerson: true and put all items in forPerson in one finish. Call finish when the form is complete, when only the person can go further, when you are genuinely stuck, or with outcome: declined when a known hard requirement makes this posting ineligible. The reason is your report to the person: which site and page you were on, what you tried, what the page did, and what they need to do. Pass stuck: true when you could not get there.",
         parameters: {
           type: "object",
           properties: {
             reason: {
               type: "string",
               description: "Why you are finishing, in one plain sentence.",
+            },
+            outcome: {
+              type: "string",
+              enum: ["declined"],
+              description:
+                "Use declined when you decided against applying because a hard employer requirement conflicts with known applicant facts. Name the conflict in reason.",
             },
             sendOutcome: {
               type: "object",
@@ -509,7 +518,11 @@ export function parseApplyProposal(
   const ref = asString(args.ref);
   const reason = asString(args.reason);
   const storedFactId = asString(args.storedFactId);
-  const factReference = storedFactId ? { storedFactId } : {};
+  const groundedIn = asStringArray(args.groundedIn);
+  const answerProvenance = {
+    ...(storedFactId ? { storedFactId } : {}),
+    ...(groundedIn ? { groundedIn } : {}),
+  };
   const withReason = <T extends object>(
     proposal: T,
   ): T & { reason?: string } => (reason ? { ...proposal, reason } : proposal);
@@ -549,15 +562,13 @@ export function parseApplyProposal(
         return { ok: false, error: "type needs the text to put in the field." };
       }
       const text = args.text.trim();
-      const groundedIn = asStringArray(args.groundedIn);
       return {
         ok: true,
         proposal: {
           tool: "type",
           ref,
           text,
-          ...(groundedIn ? { groundedIn } : {}),
-          ...factReference,
+          ...answerProvenance,
         },
       };
     }
@@ -567,7 +578,7 @@ export function parseApplyProposal(
       return option
         ? {
             ok: true,
-            proposal: { tool: "select", ref, option, ...factReference },
+            proposal: { tool: "select", ref, option, ...answerProvenance },
           }
         : { ok: false, error: "select needs the option's label." };
     }
@@ -581,7 +592,7 @@ export function parseApplyProposal(
           tool: "set_checkbox",
           ref,
           checked: args.checked,
-          ...factReference,
+          ...answerProvenance,
         },
       };
     case "upload": {
@@ -641,6 +652,11 @@ export function parseApplyProposal(
         ? { ok: true, proposal: { tool: "submit_application", ref } }
         : needsRef();
     case "finish": {
+      if (args.outcome !== undefined && args.outcome !== "declined")
+        return {
+          ok: false,
+          error: 'finish outcome must be "declined" if supplied.',
+        };
       const location = EmployerPageLocationSchema.optional().safeParse(
         args.employerPageLocation,
       );
@@ -698,6 +714,7 @@ export function parseApplyProposal(
         ok: true,
         proposal: {
           tool: "finish",
+          ...(args.outcome === "declined" ? { outcome: args.outcome } : {}),
           ...(reportedSend?.success ? { sendOutcome: reportedSend.data } : {}),
           ...(location.data ? { employerPageLocation: location.data } : {}),
           reason,
@@ -776,12 +793,7 @@ export const FILL_FIELDS_TOOL_DEFINITION: ApplyToolDefinition = {
                 type: "string",
                 description: "For click: why this page chore is needed.",
               },
-              groundedIn: {
-                type: "array",
-                items: { type: "string" },
-                description:
-                  "For text you wrote: what you based it on, in plain words.",
-              },
+              groundedIn: GROUNDED_IN_PARAMETER,
             },
             required: ["tool", "ref"],
           },

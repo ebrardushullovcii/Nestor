@@ -20,11 +20,18 @@ export function collectCustomComboboxStates(
       getComputedStyle(node).visibility !== "hidden" &&
       getComputedStyle(node).opacity !== "0";
     const compositeVisible = !!root && drawn(root);
-    const value = root?.querySelector<HTMLElement>(
-      "[class*='__single-value'], [class*='-singleValue'], [class*='single-value'], [role='option'][aria-selected='true']",
-    );
+    const value =
+      root &&
+      [
+        ...root.querySelectorAll<HTMLElement>(
+          "[class*='__single-value'], [class*='-singleValue'], [class*='single-value']",
+        ),
+      ].find(
+        (candidate) =>
+          drawn(candidate) && !candidate.closest("[role='listbox']"),
+      );
     let selectedOptionLabel =
-      compositeVisible && value && drawn(value) ? value.innerText.trim() : "";
+      compositeVisible && value ? value.innerText.trim() : "";
     if (selectedOptionLabel && value) {
       // A collapsed phone picker can show a country flag and code while its
       // menu spelled out the country. Recover only the flag's actual region;

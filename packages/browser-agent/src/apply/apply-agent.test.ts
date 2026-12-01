@@ -1865,11 +1865,14 @@ test.each([
       "untick them if the site pre-checked them",
       "personal-trivia or anti-AI question",
       "preserve +<countryCode>",
-      "new mandatory work-location or residence requirement",
+      "always include employerPageLocation",
+      "finish with outcome: declined",
+      "Answer Yes to recurring international travel only when the record explicitly supports the frequency and duration",
+      "Do not invent an exchange rate",
       "First establish what work arrangement the employer actually offers",
-      "EU-only remote work still requires an eligible EU location",
-      "only when the employer allows work from Kosovo",
-      "currently live in Northern Ireland asks about actual residence",
+      "Region-limited remote work still requires an eligible work location",
+      "only when the employer allows work from there",
+      "A current-residence requirement asks where the person already lives",
       'citing "other roles"',
       "check the employer site or mailbox and account for that open call",
       "record failed on that sendCallId",
@@ -3541,6 +3544,7 @@ test("restores a waiting send on the retained verification form before the first
         value: "",
         autocomplete: "one-time-code",
         formIndex: 0,
+        scopeKey: "r0form0",
       },
     ],
     actions: [
@@ -3712,6 +3716,115 @@ test("records a waiting send and its redrawn verification press under the same c
     ],
   ]);
 });
+
+test.each(["click", "submit_application"])(
+  "a %s on an emailed-code form continues an uncertain send",
+  async (tool) => {
+    const source = page();
+    const submitApplication = vi.fn<
+      NonNullable<ApplyAgentConfig["submitApplication"]>
+    >(() => {
+      source.url = "https://apply.example.test/verify";
+      source.actions = [
+        {
+          index: 0,
+          ref: "a4",
+          label: "Verify and submit",
+          visible: true,
+          disabled: false,
+          formIndex: 1,
+        },
+      ];
+      source.controls = [
+        {
+          ...nameControl(),
+          label: "Verification code",
+          autocomplete: "one-time-code",
+          value: "",
+          formIndex: 1,
+          scopeKey: "r0form1",
+        },
+      ];
+      return Promise.resolve({
+        sendCallId: "original-send",
+        outcome: "outcome_uncertain",
+        content: "The click ran.",
+      });
+    });
+    const saveSendObservation =
+      vi.fn<NonNullable<ApplyAgentConfig["saveSendObservation"]>>();
+    const recordSendOutcome = vi.fn<
+      NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+    >(({ sendCallId }) =>
+      Promise.resolve({ recorded: true, sendCallId, content: "Recorded" }),
+    );
+    const input = config(source, {
+      submitApplication,
+      saveSendObservation,
+      recordSendOutcome,
+    });
+    input.hands.clickElement = vi.fn<ApplyPageHands["clickElement"]>(() => {
+      source.actions = [];
+      source.controls = [];
+      source.headings = [{ level: 1, text: "Application received" }];
+      return Promise.resolve({ ok: true, observedValue: "clicked" });
+    });
+    const verify = {
+      name: tool,
+      id: "verification-press",
+      args: { ref: "a4" },
+    };
+    const result = await runApplyAgent(
+      input,
+      model([
+        {
+          name: "submit_application",
+          id: "original-send",
+          args: { ref: "a0" },
+        },
+        {
+          name: "record_send_outcome",
+          args: {
+            sendCallId: "original-send",
+            outcome: "uncertain",
+            evidence: "The form has not shown a receipt.",
+          },
+        },
+        { name: "type", args: { ref: "c0", text: "123456" } },
+        verify,
+        verify,
+        {
+          name: "record_send_outcome",
+          args: {
+            sendCallId: "original-send",
+            outcome: "confirmed",
+            evidence: "Application received",
+          },
+        },
+        done,
+      ]),
+    );
+    expect(result.outcome).toBe("submitted");
+    expect(submitApplication).toHaveBeenCalledOnce();
+    expect(input.hands.clickElement).toHaveBeenCalledExactlyOnceWith("a4", {
+      applicationSend: true,
+    });
+    expect(saveSendObservation).toHaveBeenCalledTimes(2);
+    expect(saveSendObservation).toHaveBeenLastCalledWith(
+      "original-send",
+      expect.objectContaining({
+        tool,
+        headings: ["Application received"],
+      }),
+    );
+    expect(recordSendOutcome).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sendCallId: "original-send",
+        outcome: "confirmed",
+      }),
+    );
+  },
+);
 
 test("records a delayed post-verification response on the original open send and shows the body to the model", async () => {
   const source = page();
@@ -4510,6 +4623,131 @@ test("shows successive upload refusals on the form and records the handoff witho
   ]);
   expect(result.reviewAttachments).toEqual([]);
   expect(result.pauses[0]?.blocker?.code).toBe("browser_blocked");
+});
+
+test("an explicit decline keeps its reason and the employer's narrower location evidence", async () => {
+  const employerPageLocation = {
+    pageUrl: "https://apply.example.test/form",
+    quote: "Applicants must currently live in Canada.",
+  };
+  const reason =
+    "The employer requires current residence in Canada and the applicant lives elsewhere.";
+  const submitApplication =
+    vi.fn<NonNullable<ApplyAgentConfig["submitApplication"]>>();
+  const result = await runApplyAgent(
+    config(page(), { submitApplication }),
+    model([
+      {
+        name: "finish",
+        args: { outcome: "declined", reason, employerPageLocation },
+      },
+    ]),
+  );
+  expect(result).toMatchObject({
+    outcome: "declined",
+    reason,
+    employerPageLocation,
+    readyToSend: null,
+    filled: [],
+    pauses: [],
+  });
+  expect(submitApplication).not.toHaveBeenCalled();
+});
+
+test("choice fields retain their grounding and fact IDs while uncommitted selections stay out of the review", async () => {
+  const select: RawApplyControl = {
+    ...nameControl(),
+    tagName: "select",
+    label: "Eligible to work",
+    value: "",
+    options: ["Yes", "No"],
+  };
+  const failedSelect: RawApplyControl = {
+    ...select,
+    index: 3,
+    id: "f3",
+    label: "Can relocate",
+  };
+  const radio: RawApplyControl = {
+    ...nameControl(),
+    index: 1,
+    id: "f1",
+    name: "day",
+    inputType: "radio",
+    label: "Monday",
+    groupLabel: "Preferred day",
+    value: "Monday",
+  };
+  const checkbox: RawApplyControl = {
+    ...nameControl(),
+    index: 2,
+    id: "f2",
+    inputType: "checkbox",
+    label: "Available for travel",
+    value: "on",
+  };
+  const source = page({ controls: [select, radio, checkbox, failedSelect] });
+  const input = config(source);
+  input.hands.chooseOption = (ref, option) => {
+    if (ref === "c0") select.value = option;
+    return Promise.resolve({
+      ok: true,
+      observedValue: option,
+      controlState: { present: true, value: ref === "c0" ? option : "" },
+    });
+  };
+  input.hands.setToggle = (ref, checked) => {
+    (ref === "c1" ? radio : checkbox).checked = checked;
+    return Promise.resolve({ ok: true, observedValue: "checked" });
+  };
+  const client = model([
+    {
+      name: "select",
+      args: {
+        ref: "c0",
+        option: "Yes",
+        groundedIn: ["Your saved work authorization"],
+        storedFactId: "profile.workEligibility",
+      },
+    },
+    {
+      name: "fill_fields",
+      args: {
+        fields: [
+          {
+            tool: "set_checkbox",
+            ref: "c1",
+            checked: true,
+            groundedIn: ["Your saved preferred day"],
+          },
+          {
+            tool: "set_checkbox",
+            ref: "c2",
+            checked: true,
+            groundedIn: ["Your saved travel availability"],
+          },
+          { tool: "select", ref: "c3", option: "Yes" },
+        ],
+      },
+    },
+    done,
+  ]);
+  const result = await runApplyAgent(input, client);
+  expect(result.filled.map(({ answer }) => answer)).toMatchObject([
+    {
+      value: "Yes",
+      groundedIn: ["Your saved work authorization"],
+      sourceId: "profile.workEligibility",
+    },
+    { value: "Monday", groundedIn: ["Your saved preferred day"] },
+    { value: "Yes", groundedIn: ["Your saved travel availability"] },
+  ]);
+  expect(result.reviewFilled?.map(({ ref }) => ref)).not.toContain("c3");
+  const feedback = JSON.stringify(
+    vi.mocked(client.chatWithTools).mock.calls.at(-1)?.[0],
+  );
+  expect(feedback).toContain("The picker did not keep");
+  expect(feedback).not.toContain("Can relocate now holds");
 });
 
 test("finish carries the employer's location quote through the Apply result", async () => {

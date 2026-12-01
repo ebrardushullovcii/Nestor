@@ -371,7 +371,7 @@ const searchPicker = (
       const row = document.createElement("div");
       row.setAttribute("role", "option");
       row.textContent = text;
-      row.onclick = () => { input.value = text; input.dataset.committed = text; };
+      row.onclick = () => { input.value = text; input.dataset.committed = text; input.setAttribute("aria-valuetext", text); };
       list.appendChild(row);
     }
     if (!shown.length) list.textContent = "No results";
@@ -473,7 +473,7 @@ test("rows left over from before a search are not read as its answer", async () 
   });
 }, 20_000);
 
-test("a picker without a bound list still chooses from the page's options", async () => {
+test("a picker can use the option group that opens with it without an explicit listbox role", async () => {
   await withPage(async (page) => {
     await page.setContent(
       `<button role="combobox" onclick="document.getElementById('menu').hidden=false">Choose</button>
@@ -690,7 +690,7 @@ test.each([
   30_000,
 );
 
-test("selection reports the current value without blurring or clearing the picker", async () => {
+test("selection fails when the picker clears its uncommitted search text on blur", async () => {
   await withPage(async (page) => {
     await page.setContent(remotePicker({ Pristina: ["Pristina"] }, true));
     const result = await choosePageOption(
@@ -698,7 +698,7 @@ test("selection reports the current value without blurring or clearing the picke
       page.getByRole("combobox"),
       "Pristina",
     );
-    expect(result).toMatchObject({ ok: true, observedValue: "Pristina" });
+    expect(result).toMatchObject({ ok: false, controlState: { value: "" } });
   });
 });
 

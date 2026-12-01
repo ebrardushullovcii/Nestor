@@ -581,6 +581,7 @@ export type ApplyAgentOutcome =
   | "uncertain"
   | "prepared"
   | "closed"
+  | "declined"
   /** Complete, with the send button identified. Nobody has pressed it. */
   | "ready_to_send"
   | "awaiting_your_review"
@@ -662,11 +663,18 @@ export type ApplyProposal =
       groundedIn?: string[];
       storedFactId?: string;
     }
-  | { tool: "select"; ref: string; option: string; storedFactId?: string }
+  | {
+      tool: "select";
+      ref: string;
+      option: string;
+      groundedIn?: string[];
+      storedFactId?: string;
+    }
   | {
       tool: "set_checkbox";
       ref: string;
       checked: boolean;
+      groundedIn?: string[];
       storedFactId?: string;
     }
   | {
@@ -681,6 +689,7 @@ export type ApplyProposal =
   | { tool: "submit_application"; ref: string }
   | {
       tool: "finish";
+      outcome?: "declined";
       sendOutcome?: ApplyFinishSendOutcome;
       employerPageLocation?: EmployerPageLocationEvidence;
       reason: string;
