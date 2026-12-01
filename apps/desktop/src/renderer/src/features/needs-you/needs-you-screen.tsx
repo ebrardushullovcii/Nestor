@@ -50,6 +50,7 @@ import { SavedAnswerPane } from "./saved-answer-pane";
 import { SourceNeedPane } from "./source-need-pane";
 import { AiAccountNeedItem } from "./ai-account-need";
 import { useAiAccountNeeds } from "./use-ai-account-needs";
+import { countOpenNeedsYouTasks } from "./use-needs-you-count";
 import { useNeedsSelection } from "./use-needs-selection";
 import {
   currentWorkItem,
@@ -651,12 +652,7 @@ export function NeedsYouScreen() {
     setSelection(NO_SELECTION);
     workThrough.start(items);
   }
-  const totalTasks =
-    counts.question +
-    counts.sign_in +
-    counts.captcha +
-    counts.mfa +
-    counts.other;
+  const totalTasks = countOpenNeedsYouTasks(counts);
   const openReady = (id: number) =>
     void openPreparedApplication(id, showToast)
       .then((opened) => {

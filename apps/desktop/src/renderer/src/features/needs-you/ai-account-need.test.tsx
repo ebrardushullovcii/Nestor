@@ -33,26 +33,26 @@ afterEach(() => {
   Reflect.deleteProperty(window, "nestor");
 });
 
-function bridge(needs: AiAccountNeed[]) {
+function bridge(needs: AiAccountNeed[], other = 0) {
   const listeners = new Set<(change: JobChange) => void>();
   const aiAccount = {
     list: vi.fn(() => Promise.resolve(needs)),
     open: vi.fn(() => Promise.resolve(true)),
     check: vi.fn(() => Promise.resolve(true)),
   };
+  const counts = {
+    question: 1,
+    sign_in: 0,
+    captcha: 0,
+    mfa: 0,
+    other,
+    saved: 0,
+  };
+  const run = vi.fn(() => Promise.resolve(counts));
   Object.assign(window, {
     nestor: {
       needsYou: {
-        run: vi.fn(() =>
-          Promise.resolve({
-            question: 1,
-            sign_in: 0,
-            captcha: 0,
-            mfa: 0,
-            other: 0,
-            saved: 0,
-          }),
-        ),
+        run,
         aiAccount,
       },
       jobs: {
@@ -65,12 +65,31 @@ function bridge(needs: AiAccountNeed[]) {
   });
   return {
     aiAccount,
-    change: () => {
+    counts,
+    run,
+    change: (cause: JobChange["cause"] = "ai_account") => {
       for (const listener of listeners)
-        listener({ cause: "ai_account", stages: [], ids: [], searchId: null });
+        listener({ cause, stages: [], ids: [], searchId: null });
     },
   };
 }
+
+test("counts an open application handoff in the Needs you badge", async () => {
+  const { counts, change, run } = bridge([], 1);
+  let resolveOld!: (value: typeof counts) => void;
+  const old = new Promise<typeof counts>((resolve) => {
+    resolveOld = resolve;
+  });
+  run.mockReturnValueOnce(old);
+  const { result } = renderHook(() => useNeedsYouCount());
+  act(() => change("application"));
+  await waitFor(() => expect(result.current).toBe(2));
+  await act(async () => {
+    resolveOld({ ...counts, other: 0 });
+    await old;
+  });
+  await waitFor(() => expect(result.current).toBe(2));
+});
 
 test("names the top-up as the person's step, quotes the provider and opens its own link", async () => {
   const { aiAccount } = bridge([outOfCredit]);

@@ -189,6 +189,7 @@ async function runApplyAgentPrivate(
       origin: string | null;
       frame: string;
       controlKey: string | undefined;
+      ref: string;
     }
   >();
   const fieldOwners = new Map<
@@ -326,6 +327,7 @@ async function runApplyAgentPrivate(
         origin: observation.origin,
         frame: JSON.stringify(control.frame),
         controlKey: control.fileControlKey,
+        ref: control.ref,
       });
     }
   };
@@ -347,14 +349,22 @@ async function runApplyAgentPrivate(
       )
         continue;
       const currentScreen = attempt.screen === current;
-      const sameSlot =
-        !currentScreen && attempt.controlKey
-          ? fileControls.filter(
-              (control) => control.fileControlKey === attempt.controlKey,
-            )
-          : [];
+      const sameRef = currentScreen
+        ? fileControls.find(
+            (control) =>
+              control.ref === attempt.ref &&
+              JSON.stringify(control.frame) === attempt.frame,
+          )
+        : undefined;
+      const sameSlot = attempt.controlKey
+        ? fileControls.filter(
+            (control) => control.fileControlKey === attempt.controlKey,
+          )
+        : [];
       const field =
-        fields.get(key) ?? (sameSlot.length === 1 ? sameSlot[0] : undefined);
+        sameRef ??
+        fields.get(key) ??
+        (sameSlot.length === 1 ? sameSlot[0] : undefined);
       const state = observedAttachmentState(
         observation,
         attempt.entry.fileName,
@@ -365,9 +375,13 @@ async function runApplyAgentPrivate(
         continue;
       }
       if (!currentScreen || state !== "retained") continue;
+      const label = field && questionPrompt(field);
       reviewAttachments.set(key, {
         ...attempt.entry,
-        ...(field ? { controlLabel: questionPrompt(field) } : {}),
+        ...(label &&
+        label.toLowerCase() !== attempt.entry.fileName.toLowerCase()
+          ? { controlLabel: label }
+          : {}),
       });
     }
   };
@@ -696,9 +710,20 @@ async function runApplyAgentPrivate(
     occurrences.observe(next);
     receipts.observe(next);
     reconcileAttachments(next);
+    const backingRefs = new Set(
+      next.controls
+        .filter((control) => isBackingChoiceControl(control, next.controls))
+        .map((control) => control.ref),
+    );
+    if (backingRefs.size) {
+      const screen = `${screenKey(next)}|`;
+      for (const [key, entry] of reviewFilled)
+        if (key.startsWith(screen) && backingRefs.has(entry.ref))
+          reviewFilled.delete(key);
+    }
     const recordsControl = (c: ApplyFormObservation["controls"][number]) =>
       isApplicantAnswerControl(c) &&
-      !isBackingChoiceControl(c, next.controls) &&
+      !backingRefs.has(c.ref) &&
       (!sendingForm ||
         (next.url?.split(/[?#]/u)[0] === sendingForm.url &&
           (!sendingForm.scopeKey || c.scopeKey === sendingForm.scopeKey) &&
@@ -1315,6 +1340,7 @@ async function runApplyAgentPrivate(
           origin: before.origin,
           frame,
           controlKey: control?.fileControlKey,
+          ref: control?.ref ?? "",
         });
         reconcileAttachments(outcome.observation);
         content = reviewAttachments.has(fieldKey)

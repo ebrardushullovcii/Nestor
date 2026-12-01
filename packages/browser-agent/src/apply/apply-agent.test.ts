@@ -374,6 +374,72 @@ test("an employer's existing submission finishes Fill in for me as skipped", asy
   expect(result.duplicateOfApplication).toBeUndefined();
 });
 
+test("removes hidden carried-over choice IDs from the review even when the picker uses a different row or caption", async () => {
+  const field = (
+    index: number,
+    label: string,
+    extra: Partial<RawApplyControl>,
+  ): RawApplyControl => ({
+    ...nameControl(),
+    index,
+    id: `control-${index}`,
+    name: `answer-${index}`,
+    label,
+    ...extra,
+  });
+  const phoneMirror = field(24, "Phone Device Type", {
+    groupLabel: "Phone",
+    rowScopeKey: "phone:hidden",
+    value: "aa111111111111111111111111111111",
+  });
+  const degreeMirror = field(73, "Degree", {
+    groupLabel: "Education 1",
+    rowScopeKey: "education:hidden",
+    value: "bb222222222222222222222222222222",
+    visible: false,
+  });
+  const source = page({
+    controls: [
+      field(23, "Phone Device Type", {
+        tagName: "select",
+        inputType: "select",
+        rowScopeKey: "phone:picker",
+        value: "Cell Phone",
+        selectedOptionLabel: "Cell Phone",
+      }),
+      phoneMirror,
+      field(72, "Degree", {
+        tagName: "select",
+        inputType: "select",
+        groupLabel: "Education 1",
+        rowScopeKey: "education:picker",
+        value: "Bachelors",
+        selectedOptionLabel: "Bachelors",
+      }),
+      degreeMirror,
+    ],
+  });
+  const input = config(source);
+  input.hands.clickElement = () => {
+    phoneMirror.visible = false;
+    phoneMirror.label = "Phone";
+    return Promise.resolve({ ok: true, observedValue: "clicked" });
+  };
+  const result = await runApplyAgent(
+    input,
+    model([{ name: "click", args: { ref: "a0" } }, done]),
+  );
+  expect(
+    result.reviewFilled?.map(({ label, answer }) => [label, answer.value]),
+  ).toEqual([
+    ["Phone Device Type", "Cell Phone"],
+    ["Education 1 — Degree", "Bachelors"],
+  ]);
+  expect(result.stepReceipts?.at(-1)?.fields.map(({ value }) => value)).toEqual(
+    ["Cell Phone", "Bachelors"],
+  );
+});
+
 test.each(["code used", "mfa handoff"])(
   "keeps every auxiliary mailbox observation out of durable records on %s",
   async (scenario) => {
@@ -4137,6 +4203,61 @@ test("omits unlabeled backing inputs and keeps a location picker’s label when 
   );
   expect(result.reviewFilled).toMatchObject([
     { ref: "c5", label: "Current location", answer: { value: "Lyon" } },
+  ]);
+});
+
+test("retains a parsed resume when the same file input takes the filename as its label", async () => {
+  const fileName = "candidate-resume.pdf";
+  const file: RawApplyControl = {
+    ...nameControl(),
+    id: "",
+    name: "",
+    inputType: "file",
+    label: "",
+  };
+  const source = page({ controls: [file] });
+  const input = config(source);
+  input.sources.documents = [
+    {
+      id: "resume",
+      fileName,
+      label: "Tailored resume",
+      kind: "resume",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(new Uint8Array([1])),
+    },
+  ];
+  input.hands.uploadFile = () => {
+    file.upload = {
+      described: "",
+      nearby: "",
+      shown: false,
+      inputFiles: [{ name: fileName, size: 1 }],
+      selectedFileName: fileName,
+      fileName,
+      network: "pending",
+    };
+    return Promise.resolve({ ok: true, observedValue: fileName });
+  };
+  input.hands.clickElement = () => {
+    file.label = fileName;
+    file.upload = {
+      ...file.upload!,
+      network: "unconfirmed",
+      nearby: `${fileName} A resume is required The file attachment is limited to 50MB`,
+    };
+    return Promise.resolve({ ok: true, observedValue: "clicked" });
+  };
+  const result = await runApplyAgent(
+    input,
+    model([
+      { name: "upload", args: { ref: "c0", documentId: "resume" } },
+      { name: "click", args: { ref: "a0" } },
+      done,
+    ]),
+  );
+  expect(result.reviewAttachments).toMatchObject([
+    { fileName, controlLabel: "file", label: "Tailored resume" },
   ]);
 });
 

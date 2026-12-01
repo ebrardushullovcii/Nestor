@@ -35,6 +35,7 @@ let receipt: ApplicationDetails["receipt"];
 let preparationDetail: ApplicationDetails["detail"];
 let alreadyApplied: ApplicationDetails["alreadyApplied"];
 let attachments: NonNullable<ApplicationDetails["reviewCard"]>["attachments"];
+let emptyAnswers: boolean;
 
 function job(n: number): FoundJob {
   return {
@@ -93,6 +94,7 @@ beforeEach(() => {
   preparationDetail = null;
   alreadyApplied = undefined;
   attachments = [];
+  emptyAnswers = false;
   Object.assign(window, {
     nestor: {
       jobs: { onChange },
@@ -113,38 +115,42 @@ beforeEach(() => {
                   reviewCard: {
                     siteLabel: "Northfield careers",
                     pageUrl: null,
-                    answers: [
-                      {
-                        question: "Why Northfield?",
-                        answer: "I build design systems for clinics.",
-                        source: "Written for this job",
-                        written: true,
-                        groundedIn: [],
-                      },
-                      // A multi-select is kept as its exact options.
-                      {
-                        question: "Select your skills",
-                        answer: '["Writing, editing","Mentoring"]',
-                        source: "your matching saved answer or profile fact",
-                        written: false,
-                        groundedIn: [],
-                      },
-                      {
-                        question: "Can you work here?",
-                        answer: "Yes",
-                        sourceId: "observed.c4",
-                        source: "shown on the form",
-                        written: true,
-                        groundedIn: [],
-                      },
-                      {
-                        question: "Anything else?",
-                        answer: '["not", 1] is what I wrote',
-                        source: "your matching saved answer or profile fact",
-                        written: false,
-                        groundedIn: [],
-                      },
-                    ],
+                    answers: emptyAnswers
+                      ? []
+                      : [
+                          {
+                            question: "Why Northfield?",
+                            answer: "I build design systems for clinics.",
+                            source: "Written for this job",
+                            written: true,
+                            groundedIn: ["your original resume"],
+                          },
+                          // A multi-select is kept as its exact options.
+                          {
+                            question: "Select your skills",
+                            answer: '["Writing, editing","Mentoring"]',
+                            source:
+                              "your matching saved answer or profile fact",
+                            written: false,
+                            groundedIn: [],
+                          },
+                          {
+                            question: "Can you work here?",
+                            answer: "Yes",
+                            sourceId: "observed.c4",
+                            source: "shown on the form",
+                            written: true,
+                            groundedIn: [],
+                          },
+                          {
+                            question: "Anything else?",
+                            answer: '["not", 1] is what I wrote',
+                            source:
+                              "your matching saved answer or profile fact",
+                            written: false,
+                            groundedIn: [],
+                          },
+                        ],
                     attachments,
                     letter: null,
                     waitingOnYou: [],
@@ -209,6 +215,7 @@ describe("Applications", () => {
       evidence: "You applied on Nov 28",
       appliedDate: "Nov 28",
     };
+    emptyAnswers = true;
     applyWrites(
       jobId,
       "state = 'stopped', disposition = 'skipped', error = 'You applied on Nov 28'",
@@ -218,6 +225,7 @@ describe("Applications", () => {
     expect(screen.getAllByText("You applied on Nov 28")).toHaveLength(1);
     expect(screen.queryByRole("button", { name: /^Send$/i })).toBeNull();
     expect(screen.queryByText("Ready to send")).toBeNull();
+    expect(screen.queryByText("What Apply filled in")).toBeNull();
     fireEvent.click(await screen.findByText("More actions…"));
     fireEvent.click(screen.getByRole("button", { name: "It went through" }));
     await screen.findByText("Moved to Applied");
@@ -748,6 +756,9 @@ describe("Applications", () => {
     ).toBeTruthy();
     expect(within(detail).getByText("shown on the form")).toBeTruthy();
     expect(within(detail).getAllByText("written for this job")).toHaveLength(1);
+    expect(
+      within(detail).getByText("Based on your original resume"),
+    ).toBeTruthy();
     // The stored option list reads as the person's choices; other text,
     // even when it starts like a list, is shown exactly as written.
     expect(
