@@ -20,6 +20,7 @@ import {
 import {
   browserAgentPermissionsOf,
   NESTOR_REQUEST_REJECTED_MESSAGE,
+  normalizeFormQuestionPrompt,
 } from "@nestor/contracts";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -1578,25 +1579,44 @@ export function mergeApplyReviewCards(
         : !answers.some((entry) => entry.question === answer.question)),
   );
   const earlierAttachments = (retainEarlier ? previous.attachments : []).filter(
-    (attachment) =>
-      unobservedStep(attachment.fieldKey) &&
-      (attachment.fieldKey
-        ? !current.observedFieldKeys?.some(
-            (key) =>
-              reviewQuestionKey(
-                key,
-                key.split("|").slice(3).join("|"),
-                observedPeers,
-              ) === attachmentKey(previous, attachment),
+    (attachment) => {
+      const { fieldKey } = attachment;
+      if (!unobservedStep(fieldKey)) return false;
+      if (reviewStepKey(fieldKey) !== null) {
+        const key = attachmentKey(previous, attachment);
+        return (
+          !observedPeers.some(
+            (peer) =>
+              reviewQuestionKey(peer.fieldKey, peer.label, observedPeers) ===
+              key,
           ) &&
           !current.attachments.some(
-            (entry) =>
-              attachmentKey(current, entry) ===
-              attachmentKey(previous, attachment),
+            (entry) => attachmentKey(current, entry) === key,
           )
-        : !current.attachments.some(
-            (entry) => entry.field === attachment.field,
-          )),
+        );
+      }
+      // Legacy cards can name a file field without identifying its screen.
+      if (fieldKey && current.observedFieldKeys?.includes(fieldKey))
+        return false;
+      if (
+        current.attachments.some(
+          (entry) =>
+            entry.field === attachment.field ||
+            (fieldKey && entry.fieldKey === fieldKey),
+        )
+      )
+        return false;
+      return (
+        previous.pageUrl?.split(/[?#]/u)[0] !==
+          current.pageUrl?.split(/[?#]/u)[0] ||
+        !observedPeers.some(
+          ({ fieldKey, label }) =>
+            fieldKey.split("|")[2]?.startsWith("field:file:") &&
+            normalizeFormQuestionPrompt(label) ===
+              normalizeFormQuestionPrompt(attachment.field),
+        )
+      );
+    },
   );
   return ApplicationReviewCardSchema.parse({
     ...current,

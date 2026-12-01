@@ -2,6 +2,7 @@ import type {
   ApplyStepReceipt,
   ApplyStepReceiptField,
 } from "@nestor/contracts";
+import { redactVerificationText } from "@nestor/core/run-trace";
 import { reviewFieldKey } from "./form-replay";
 import { questionPrompt } from "./policy-executor";
 import type { ApplyFormControl, ApplyFormObservation } from "./types";
@@ -176,7 +177,7 @@ export function createStepReceiptTracker(
     return {
       kind,
       resultId,
-      url,
+      url: redactVerificationText(url),
       origin,
       stepIndex: observation.step.index,
       stepTotal: observation.step.total,
@@ -187,7 +188,9 @@ export function createStepReceiptTracker(
         frames.size === 1 && frame
           ? (JSON.parse(frame) as { origin: string; pathname: string })
           : null,
-      instructions: fullText(observation.bodyTextExcerpt),
+      instructions: redactVerificationText(
+        fullText(observation.bodyTextExcerpt),
+      ),
       fields,
       at,
     };

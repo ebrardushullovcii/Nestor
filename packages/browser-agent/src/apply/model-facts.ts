@@ -37,7 +37,7 @@ export function applicationResumeFactsMessage(
       : undefined,
   });
   return [
-    "Earlier application state and actions (history only; choose any restoration yourself). An earlierActivity detail with sameAs uses the exact text at that JSON Pointer in this object:",
+    "Earlier application state and actions (history only; choose any restoration yourself). Compare the earlier send and upload results with the current form to see what changed or whether the same refusal repeated. An earlierActivity detail with sameAs uses the exact text at that JSON Pointer in this object:",
     history,
     ...(input.uncertainSendObservations?.length
       ? [

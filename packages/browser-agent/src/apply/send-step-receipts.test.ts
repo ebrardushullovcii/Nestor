@@ -3,6 +3,10 @@ import {
   type RawApplyPage,
   type RawApplySummaryRow,
 } from "@nestor/contracts";
+import {
+  rememberVerificationSecret,
+  withVerificationPrivacy,
+} from "@nestor/core/run-trace";
 import { expect, test } from "vitest";
 import { reviewFieldKey } from "./form-replay";
 import { buildApplyFormObservation } from "./page-hands";
@@ -107,6 +111,32 @@ const ROWS: RawApplySummaryRow[] = [
   { label: "Reporting routine", value: "I submit weekly reports" },
   { label: "Resume", value: "jamie-synthetic-resume.txt" },
 ];
+
+test("redacts code echoes from primary page receipt instructions and paths", () =>
+  withVerificationPrivacy(() => {
+    const code = "CL8K74QP";
+    rememberVerificationSecret(code);
+    const observation = {
+      ...page(2, []),
+      url: `${ORIGIN}/verify/${code}?transient=1`,
+      bodyTextExcerpt: `Verification code ${code} was accepted.`,
+    };
+    const tracker = createStepReceiptTracker(RESULT);
+    tracker.advance(observation, AT);
+    expect(tracker.finish(observation, AT)).toMatchObject([
+      {
+        kind: "advance",
+        url: `${ORIGIN}/verify/[code omitted]`,
+        instructions: "Verification code [code omitted] was accepted.",
+      },
+      {
+        kind: "final",
+        url: `${ORIGIN}/verify/[code omitted]`,
+        instructions: "Verification code [code omitted] was accepted.",
+      },
+    ]);
+    return Promise.resolve();
+  }));
 
 /**
  * Runs the attempt as the agent records it: each step observed first, its

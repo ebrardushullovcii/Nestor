@@ -61,6 +61,29 @@ test("repeated preparations on the last step retain every earlier answer and sou
   }
 });
 
+test.each([
+  { retained: true, legacyKey: undefined },
+  { retained: false, legacyKey: undefined },
+  { retained: true, legacyKey: "c4" },
+  { retained: false, legacyKey: "c4" },
+])(
+  "merges a retained-page review after checking its previous upload ($retained, $legacyKey)",
+  ({ retained, legacyKey }) => {
+    const previous = completeCard();
+    const attachment = { ...previous.attachments[0]!, fieldKey: legacyKey };
+    const observedKey = `${address}|Screen 2|field:file:0|Resume`;
+    previous.attachments = [attachment];
+    const current = observedCard([2]);
+    current.observedFieldKeys?.push(observedKey);
+    current.attachments = retained
+      ? [{ ...attachment, fieldKey: observedKey }]
+      : [];
+    expect(mergeApplyReviewCards(previous, current)?.attachments).toEqual(
+      current.attachments,
+    );
+  },
+);
+
 test("restarting at the first step and stopping at the second drops later answers", () => {
   const previous = mergeApplyReviewCards(completeCard(), observedCard([6]), {
     freshPreparation: true,

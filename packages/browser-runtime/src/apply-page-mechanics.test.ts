@@ -510,6 +510,47 @@ describe("reading the choices of lists the page draws itself", () => {
     }
   });
 
+  test("a picker popup marks background radios hidden without losing their question", async () => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(`
+        <form id="application">
+          <div>
+            <div>How did you hear about this role?</div>
+            <div>
+              <label><input type="radio" name="source" value="board" checked>Job board</label>
+              <label><input type="radio" name="source" value="referral">Referral</label>
+            </div>
+          </div>
+        </form>
+        <div id="picker" role="listbox" hidden><div role="option">Kosovo</div></div>
+      `);
+      const selected = async () =>
+        (await readRawApplyPage(page)).controls.find(
+          (control) => control.checked,
+        );
+      const question = "How did you hear about this role?";
+      expect(await selected()).toMatchObject({
+        groupLabel: question,
+        visible: true,
+      });
+      await page
+        .locator("#application")
+        .evaluate((form) => form.setAttribute("aria-hidden", "true"));
+      await page
+        .locator("#picker")
+        .evaluate((picker) => picker.removeAttribute("hidden"));
+      expect(await selected()).toMatchObject({
+        label: "Job board",
+        groupLabel: question,
+        visible: false,
+        visibility: { ariaHidden: true, cssHidden: false },
+      });
+    } finally {
+      await page.close();
+    }
+  });
+
   test("separate dropdown labels keep their common question in a plain form row", async () => {
     const page = await browser.newPage();
     try {

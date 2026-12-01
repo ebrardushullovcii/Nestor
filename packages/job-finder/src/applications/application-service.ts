@@ -1459,16 +1459,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                     siteLabel: job.company,
                     preparedAt: runtimeInput.now,
                   });
-                  if (keptPage && previous?.reviewCard) {
-                    recorded.attachments.unshift(
-                      ...previous.reviewCard.attachments.filter(
-                        (attachment) =>
-                          !recorded.attachments.some(
-                            (entry) => entry.field === attachment.field,
-                          ),
-                      ),
-                    );
-                  }
+                  if (keptPage && previous?.reviewCard)
+                    recorded.attachments = mergeApplyReviewCards(
+                      previous.reviewCard,
+                      recorded,
+                    )!.attachments;
                   sendSnapshots.set(sendCallId, {
                     sendCallId,
                     observation: prePress.observation,
@@ -1928,6 +1923,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           options: known.options,
           reusePrompt: known.reusePrompt,
           existingQuestionId: question.existingQuestionId,
+          consolidateQuestionIds: question.consolidateQuestionIds,
           askReason: question.askReason ?? {
             kind: "no_source",
             detail: result.detail,

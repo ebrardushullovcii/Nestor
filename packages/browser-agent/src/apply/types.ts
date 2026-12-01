@@ -562,7 +562,8 @@ export interface EarlierAttachment {
 export interface ApplyAttachedDocument {
   fieldKey?: string;
   savedSha256?: string;
-  documentId: string;
+  /** Older review cards can identify the retained file without its catalog ID. */
+  documentId?: string;
   fileName: string;
   label: string;
   controlLabel: string;

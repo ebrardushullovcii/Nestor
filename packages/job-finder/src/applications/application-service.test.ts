@@ -1849,6 +1849,83 @@ it.each(["explicit", "concurrent"] as const)(
   },
 );
 
+it("applies the model's consolidation choice and resumes all linked applications from one answer", async () => {
+  const f = await setup(4, 4);
+  preparation.notReadyToSend = true;
+  f.applications.applyJobs({ selection: { ids: f.ids } }, "autonomous_submit");
+  const pending = [
+    "Could you do a coding exercise without AI?",
+    "Can you live code without assistance?",
+    "Would you take an unassisted programming assessment?",
+  ].map((prompt, index) => {
+    const row = f.applications.claimNext()!;
+    const result = f.applications.needsYou.request(
+      {
+        applicationId: row.id,
+        attempt: row.attempt,
+        fieldKey: `coding-${index}`,
+        key: `legacy-coding-${index}`,
+        kind: "question",
+        input: "boolean",
+        prompt,
+        options: ["Yes", "No"],
+        scope: { siteOrigin: "https://replica.test" },
+      },
+      { reuseAnswers: false },
+    );
+    if (result.status !== "needs_you")
+      throw new Error("Expected a legacy card.");
+    return result.task.id;
+  });
+  const [existingQuestionId, ...consolidateQuestionIds] = pending;
+  await f.service.start();
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  expect(preparation.openNeedsYouQuestions?.map(({ id }) => id)).toEqual(
+    pending,
+  );
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({
+      ...ready(),
+      state: "paused",
+      questions: [
+        {
+          id: "interview-format",
+          prompt: "Are you comfortable coding live without AI?",
+          existingQuestionId,
+          consolidateQuestionIds,
+          answerControlType: "radio",
+          answerOptions: ["Yes", "No"],
+          detectedAt: new Date().toISOString(),
+        },
+      ],
+    }),
+  );
+  await vi.waitFor(() => {
+    expect(f.applications.needsYou.list().total).toBe(1);
+    expect(
+      f.applications.needsYou.details(existingQuestionId!)?.applications,
+    ).toHaveLength(4);
+  });
+  expect(
+    f.applications.needsYou.answer({
+      id: existingQuestionId!,
+      answer: "Yes",
+      remember: false,
+    }),
+  ).toEqual({ resolved: true, queued: 4 });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(5));
+  while (f.releases.length) f.releases.shift()!(ready());
+  await vi.waitFor(() =>
+    expect(f.applications.forJobs(f.ids).map(({ state }) => state)).toEqual([
+      "ready",
+      "ready",
+      "ready",
+      "ready",
+    ]),
+  );
+  expect(f.onError).not.toHaveBeenCalled();
+});
+
 it("tells a continue on the same page which files the attempt before it attached", async () => {
   const f = await setup(1);
   preparation.earlierFiles.length = 0;

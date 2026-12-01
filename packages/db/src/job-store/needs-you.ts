@@ -136,7 +136,7 @@ function answerPreview(input: string, answer: string): string {
 
 function sameFormat(
   row: { input: string; multiple?: number; options_json: string },
-  question: RequestNeedsYouInput,
+  question: Pick<RequestNeedsYouInput, "input" | "options">,
 ): boolean {
   const options = JSON.parse(row.options_json) as string[];
   return (
@@ -148,7 +148,7 @@ function sameFormat(
 
 function compatibleYesNoFormat(
   task: Task,
-  value: RequestNeedsYouInput,
+  value: Pick<RequestNeedsYouInput, "input" | "options">,
 ): boolean {
   if (
     !["text", "boolean"].includes(task.input) ||
@@ -366,8 +366,8 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
   const link = (input: RequestNeedsYouInput, taskId: number) => {
     // Keep the answered association when a genuinely refused write needs a
     // new task for this field. It remains an application-local answer source.
-    sql(`INSERT OR IGNORE INTO application_needs_you(application_id,attempt,field_key,task_id)
-      SELECT n.application_id,n.attempt,n.field_key || ':answered:' || n.task_id,n.task_id
+    sql(`INSERT OR IGNORE INTO application_needs_you(application_id,attempt,field_key,task_id,question_context_json)
+      SELECT n.application_id,n.attempt,n.field_key || ':answered:' || n.task_id,n.task_id,n.question_context_json
       FROM application_needs_you n JOIN needs_you t ON t.id=n.task_id
       WHERE n.application_id=? AND n.field_key=? AND n.task_id<>? AND t.answer IS NOT NULL`).run(
       input.applicationId,
@@ -375,10 +375,78 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       taskId,
     );
     return sql(
-      `INSERT INTO application_needs_you (application_id, attempt, field_key, task_id)
-     VALUES (?, ?, ?, ?) ON CONFLICT(application_id, field_key) DO UPDATE SET
-       attempt = excluded.attempt, task_id = excluded.task_id`,
-    ).run(input.applicationId, input.attempt, input.fieldKey, taskId);
+      `INSERT INTO application_needs_you (application_id, attempt, field_key, task_id, question_context_json)
+     VALUES (?, ?, ?, ?, ?) ON CONFLICT(application_id, field_key) DO UPDATE SET
+       attempt = excluded.attempt, task_id = excluded.task_id,
+       question_context_json = CASE WHEN excluded.task_id = application_needs_you.task_id
+         THEN COALESCE(application_needs_you.question_context_json, excluded.question_context_json)
+         ELSE excluded.question_context_json END`,
+    ).run(
+      input.applicationId,
+      input.attempt,
+      input.fieldKey,
+      taskId,
+      input.existingQuestionId === taskId
+        ? JSON.stringify({
+            prompt: input.prompt,
+            key: input.key,
+            reusePrompt: input.reusePrompt ? 1 : 0,
+            askReasonJson: input.askReason
+              ? JSON.stringify(input.askReason)
+              : null,
+          })
+        : null,
+    );
+  };
+
+  const consolidateQuestions = (survivor: Task, ids: readonly number[]) => {
+    const duplicates = [...new Set(ids)]
+      .filter((id) => id !== survivor.id)
+      .map((id) => {
+        const task = get(id);
+        if (task?.kind !== "question" || task.resolved_at !== null)
+          throw new Error(`Needs you question ${id} is no longer open.`);
+        return task;
+      });
+    // A native Yes/No field needs a Yes/No answer even when another site used text.
+    const format =
+      [survivor, ...duplicates].find((task) => task.input === "boolean") ??
+      survivor;
+    const answer = {
+      input: toTask(format).input,
+      options: JSON.parse(format.options_json) as string[],
+    };
+    for (const task of [survivor, ...duplicates]) {
+      if (!sameFormat(task, answer) && !compatibleYesNoFormat(task, answer))
+        throw new Error(
+          `Needs you question ${task.id} uses an incompatible answer format.`,
+        );
+    }
+    if (!sameFormat(survivor, answer)) {
+      sql("UPDATE needs_you SET input='boolean',options_json=? WHERE id=?").run(
+        format.options_json,
+        survivor.id,
+      );
+    }
+    for (const task of [survivor, ...duplicates]) {
+      sql(`UPDATE application_needs_you
+        SET task_id=?, question_context_json=COALESCE(question_context_json, ?)
+        WHERE task_id=?`).run(
+        survivor.id,
+        JSON.stringify({
+          prompt: task.prompt,
+          key: task.answer_key,
+          reusePrompt: task.reuse_prompt,
+          askReasonJson: task.ask_reason_json ?? null,
+        }),
+        task.id,
+      );
+      if (task.id !== survivor.id)
+        sql(
+          "UPDATE needs_you SET resolved_at=? WHERE id=? AND resolved_at IS NULL",
+        ).run(Date.now(), task.id);
+    }
+    return get(survivor.id)!;
   };
 
   const resolve = (task: Task, answer: string | null): number => {
@@ -632,16 +700,29 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     /** Outstanding facts are kept across attempts until the model or person settles them. */
     openFactQuestions(applicationId: number) {
       const rows =
-        sql(`SELECT t.*, n.field_key, MAX(n.attempt) AS latest_attempt
+        sql(`SELECT t.*, n.field_key, MAX(n.attempt) AS latest_attempt,
+          COALESCE(json_extract(n.question_context_json, '$.prompt'), t.prompt) AS field_prompt,
+          COALESCE(json_extract(n.question_context_json, '$.key'), t.answer_key) AS field_answer_key,
+          CASE WHEN n.question_context_json IS NULL THEN t.ask_reason_json
+            ELSE json_extract(n.question_context_json, '$.askReasonJson') END AS field_ask_reason_json
         FROM application_needs_you n
         JOIN needs_you t ON t.id=n.task_id WHERE n.application_id=?
         AND t.kind='question' AND t.input<>'file' AND t.resolved_at IS NULL
-        GROUP BY t.id ORDER BY t.id`).all(applicationId) as (Task & {
+        GROUP BY t.id, CASE WHEN n.question_context_json IS NOT NULL THEN n.field_key END
+        ORDER BY t.id, n.field_key`).all(applicationId) as (Task & {
           field_key: string;
+          field_prompt: string;
+          field_answer_key: string;
+          field_ask_reason_json: string | null;
         })[];
       return rows.map((row) => ({
         fieldKey: row.field_key,
-        task: toTask(row),
+        task: toTask({
+          ...row,
+          prompt: row.field_prompt,
+          answer_key: row.field_answer_key,
+          ask_reason_json: row.field_ask_reason_json,
+        }),
       }));
     },
     /** Open questions from every posting, in their original wording. */
@@ -1005,7 +1086,12 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         `SELECT * FROM form_answers WHERE needs_confirmation=0 AND country='' AND site_origin IN ('',?) ORDER BY (site_origin=?) DESC,updated_at DESC,id DESC`,
       ).all(origin, origin) as SavedLookup[];
       const localRows = sql(
-        `SELECT DISTINCT t.id,t.prompt,t.answer,t.answer_key,t.reuse_prompt FROM application_needs_you n JOIN needs_you t ON t.id=n.task_id WHERE n.application_id=? AND t.kind='question' ORDER BY t.id DESC`,
+        `SELECT DISTINCT t.id, t.answer,
+          COALESCE(json_extract(n.question_context_json, '$.prompt'), t.prompt) AS prompt,
+          COALESCE(json_extract(n.question_context_json, '$.key'), t.answer_key) AS answer_key,
+          COALESCE(json_extract(n.question_context_json, '$.reusePrompt'), t.reuse_prompt) AS reuse_prompt
+          FROM application_needs_you n JOIN needs_you t ON t.id=n.task_id
+          WHERE n.application_id=? AND t.kind='question' ORDER BY t.id DESC`,
       ).all(applicationId) as Array<{
         id: number;
         prompt: string;
@@ -1262,7 +1348,11 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         )
           return { status: "stale" };
 
-        if (value.kind === "question" && options.reuseAnswers !== false) {
+        if (
+          value.kind === "question" &&
+          options.reuseAnswers !== false &&
+          !value.consolidateQuestionIds?.length
+        ) {
           let previous = sql(
             `SELECT t.* FROM needs_you t JOIN application_needs_you n ON n.task_id = t.id
              WHERE n.application_id = ? AND t.kind = 'question' AND t.answer_key = ?
@@ -1374,6 +1464,10 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           (sameFormat(named, value) || compatibleYesNoFormat(named, value))
             ? named
             : undefined;
+        if (value.consolidateQuestionIds?.length && !explicit)
+          throw new Error(
+            "The surviving Needs you question must be open and use a compatible answer format.",
+          );
         let task =
           explicit ??
           ((value.kind === "question"
@@ -1475,6 +1569,8 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           );
           task = get(Number(created.lastInsertRowid))!;
         }
+        if (value.consolidateQuestionIds?.length)
+          task = consolidateQuestions(task, value.consolidateQuestionIds);
         link(value, task.id);
         if (value.askReason) {
           const earlier = toTask(task).askReason?.eligibilityContext;
@@ -1691,15 +1787,16 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       applicationId: number,
       fieldKey: string,
     ): { answer: string; attempt: number; prompt: string } | null {
-      const row =
-        sql(`SELECT t.answer, t.prompt, n.attempt FROM application_needs_you n
+      const row = sql(`SELECT t.answer, n.attempt,
+          COALESCE(json_extract(n.question_context_json, '$.prompt'), t.prompt) AS prompt
+        FROM application_needs_you n
         JOIN needs_you t ON t.id=n.task_id
         WHERE n.application_id=? AND n.field_key=? AND t.resolved_at IS NOT NULL`).get(
-          applicationId,
-          fieldKey,
-        ) as
-          | { answer: string | null; prompt: string; attempt: number }
-          | undefined;
+        applicationId,
+        fieldKey,
+      ) as
+        | { answer: string | null; prompt: string; attempt: number }
+        | undefined;
       return row?.answer
         ? { answer: row.answer, attempt: row.attempt, prompt: row.prompt }
         : null;
@@ -1707,7 +1804,9 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
 
     /** The words of the open item this application waits on for a field. */
     openPrompt(applicationId: number, fieldKey: string): string | null {
-      const row = sql(`SELECT t.prompt FROM application_needs_you n
+      const row = sql(`SELECT
+        COALESCE(json_extract(n.question_context_json, '$.prompt'), t.prompt) AS prompt
+        FROM application_needs_you n
         JOIN needs_you t ON t.id=n.task_id
         WHERE n.application_id=? AND n.field_key=? AND t.resolved_at IS NULL`).get(
         applicationId,

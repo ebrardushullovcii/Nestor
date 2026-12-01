@@ -1609,6 +1609,7 @@ export function collectApplyDocumentSnapshot(
       return undefined;
     };
     const precedingQuestionNode = (branch: Element, peers: Element[]) => {
+      const background = inheritedVisibility(branch).ariaHidden;
       for (
         let node = branch.previousSibling;
         node;
@@ -1634,11 +1635,20 @@ export function collectApplyDocumentSnapshot(
           !plainSectionTitle(node) ||
           node.matches(
             "script, style, template, [aria-hidden='true'], [aria-live], [role='alert'], [role='status']",
-          ) ||
-          (getComputedStyle(node).display !== "contents" &&
-            !isElementVisible(node))
+          )
         )
           continue;
+        if (getComputedStyle(node).display !== "contents") {
+          const visibility = fieldVisibility(node);
+          // A modal can hide the whole form from accessibility while its
+          // question and control still belong together in the DOM.
+          if (
+            visibility.cssHidden ||
+            visibility.zeroSize ||
+            visibility.ariaHidden !== background
+          )
+            continue;
+        }
         const text = node.innerText.replace(/\s+/gu, " ").trim();
         if (text && text !== "*") return node;
       }
