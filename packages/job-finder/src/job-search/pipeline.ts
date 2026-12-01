@@ -322,7 +322,9 @@ export function createSearchPipeline(input: {
         const pacingHost =
           failure.pacingHost ??
           URL.parse(card.url)?.hostname ??
-          (source ? URL.parse(source.target.startingUrl)?.hostname : undefined) ??
+          (source
+            ? URL.parse(source.target.startingUrl)?.hostname
+            : undefined) ??
           "host";
         persistedRateLimits.set(card.url, { pacingHost, retryAfterMs });
         if (source) {
@@ -533,10 +535,7 @@ export function createSearchPipeline(input: {
     // only what had not finished.
     const handled = new Set<ListingCard>();
     let streamed = Promise.resolve();
-    const keep = (
-      cards: readonly ListingCard[],
-      result: ReadListingResult,
-    ) => {
+    const keep = (cards: readonly ListingCard[], result: ReadListingResult) => {
       const own = relatedCards.filter(
         (card) =>
           !handled.has(card) &&
@@ -931,6 +930,7 @@ export function createSearchPipeline(input: {
             }
           }
           traceEvent("search_rate_limit_requeued", {
+            kind: "site_http_429",
             httpCount: httpCards.length,
             browserCount: [...browserBySource.values()].reduce(
               (sum, group) => sum + group.length,

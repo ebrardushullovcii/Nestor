@@ -41,11 +41,12 @@ import { screenCards as screenListingCards } from "@nestor/browser-agent";
 import {
   createDeterministicJobFinderAiClient,
   createOpenAiCompatibleJobFinderAiClient,
+  ModelRequestHttpError,
   type JobFinderAiClient,
 } from "@nestor/ai-providers";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import type { JobSearchContext, JobSearchRunner } from "./types";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -3884,9 +3885,8 @@ test("rate-limited HTTP 429 listing reads are requeued losslessly after unrelate
     "Host one.example remained rate-limited after in-run requeue; scheduled for durable continuation after 1h (or manual Keep reading)",
   );
   expect(sourceOne?.message).not.toContain("deferred for retry");
-  const continuations = createSearchSourcesStore(
-    store,
-  ).pendingRateLimitContinuations();
+  const continuations =
+    createSearchSourcesStore(store).pendingRateLimitContinuations();
   expect(continuations).toHaveLength(1);
   expect(continuations[0]).toMatchObject({
     sourceId: sources[0]!.id,
@@ -3947,6 +3947,9 @@ test("an active search scores newly found jobs without letting background scorer
 });
 
 test("persistent HTTP 429 detail reads automatically continue at retryAfterMs, survive unrelated searches, and recover across runner restarts", async () => {
+  const traceDir = mkdtempSync(path.join(tmpdir(), "nestor-429-trace-"));
+  const previousTraceDir = process.env.NESTOR_RUN_TRACE_DIR;
+  process.env.NESTOR_RUN_TRACE_DIR = traceDir;
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   try {
     vi.setSystemTime(new Date("2026-11-30T12:00:00.000Z"));
@@ -3993,9 +3996,7 @@ test("persistent HTTP 429 detail reads automatically continue at retryAfterMs, s
     });
 
     await runner.start({ depth: "thorough", postedWithin: "any" });
-    await vi.waitFor(() =>
-      expect(runner.status().search?.state).toBe("done"),
-    );
+    await vi.waitFor(() => expect(runner.status().search?.state).toBe("done"));
 
     const searchSources = createSearchSourcesStore(store);
     const firstSearchId = runner.status().search!.id;
@@ -4016,9 +4017,7 @@ test("persistent HTTP 429 detail reads automatically continue at retryAfterMs, s
     await vi.waitFor(() =>
       expect(runner.status().search?.id).not.toBe(firstSearchId),
     );
-    await vi.waitFor(() =>
-      expect(runner.status().search?.state).toBe("done"),
-    );
+    await vi.waitFor(() => expect(runner.status().search?.state).toBe("done"));
     expect(searchSources.cardUrls(firstSearchId, sources[0]!.id)).toEqual([
       stubbornCard.url,
     ]);
@@ -4043,9 +4042,7 @@ test("persistent HTTP 429 detail reads automatically continue at retryAfterMs, s
       expect(restarted.status().search?.state).toBe("done"),
     );
     const continuedSearchId = restarted.status().search!.id;
-    expect(
-      searchSources.get(continuedSearchId, sources[0]!.id),
-    ).toMatchObject({
+    expect(searchSources.get(continuedSearchId, sources[0]!.id)).toMatchObject({
       state: "done",
       failedReads: 0,
     });
@@ -4057,7 +4054,173 @@ test("persistent HTTP 429 detail reads automatically continue at retryAfterMs, s
     ).toEqual([healthyCard.url, stubbornCard.url].toSorted());
     // Unrelated healthy card was never re-read during the rate-limited continuation.
     expect(readAttempts.get(stubbornCard.url)).toBe(3);
+
+    const traceEvents = readFileSync(
+      path.join(traceDir, `events-${process.pid}.jsonl`),
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const scheduled = traceEvents.find(
+      (ev) => ev.event === "search_rate_limit_continuation_scheduled",
+    );
+    expect(scheduled).toMatchObject({
+      event: "search_rate_limit_continuation_scheduled",
+      kind: "site_http_429",
+      searchId: firstSearchId,
+      sourceId: sources[0]!.id,
+      host: "one.example",
+      remainingCount: 1,
+    });
+    expect(scheduled?.retryAt).toBeGreaterThanOrEqual(
+      Date.parse("2026-11-30T12:00:30.000Z"),
+    );
+    const resumed = traceEvents.find(
+      (ev) => ev.event === "search_rate_limit_continuation_resumed",
+    );
+    expect(resumed).toMatchObject({
+      event: "search_rate_limit_continuation_resumed",
+      kind: "site_http_429",
+      searchId: continuedSearchId,
+      continuedFromSearchId: firstSearchId,
+      sourceId: sources[0]!.id,
+      host: "one.example",
+      retryAt: scheduled?.retryAt,
+      remainingCount: 0,
+      settledCount: 1,
+      state: "done",
+    });
+    expect(resumed?.resumedAt).toBeGreaterThanOrEqual(
+      scheduled?.retryAt as number,
+    );
   } finally {
     vi.useRealTimers();
+    if (previousTraceDir === undefined) delete process.env.NESTOR_RUN_TRACE_DIR;
+    else process.env.NESTOR_RUN_TRACE_DIR = previousTraceDir;
+    rmSync(traceDir, { recursive: true, force: true });
+  }
+});
+
+test("background fit_stale=3 drain runs serialized, backs off cleanly on provider HTTP 429, traces backpressure, and finishes every remaining row", async () => {
+  const traceDir = mkdtempSync(path.join(tmpdir(), "nestor-fit429-trace-"));
+  const previousTraceDir = process.env.NESTOR_RUN_TRACE_DIR;
+  process.env.NESTOR_RUN_TRACE_DIR = traceDir;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    vi.setSystemTime(new Date("2026-12-01T00:00:00.000Z"));
+    const { engine, context, store } = setup();
+    const runner = createJobSearchRunner({
+      store,
+      engine,
+      readContext: () => Promise.resolve(context),
+      concurrency: { fit: 6 },
+    });
+    runners.push(runner);
+    // Establish initial scorer context, then seed 60 scored rows (2 batches of 48 + 12)
+    // and bump the scorer version so all 60 found rows become background fit_stale = 3.
+    const initial = fitContextFingerprints(context);
+    store.syncFitContext(
+      `${initial.fingerprint}:prev`,
+      `${initial.scoringFingerprint.split(":")[0]}:prev-scorer`,
+    );
+    const ids = seedBacklog(
+      store,
+      60,
+      "Complete listing: build distributed backend services in TypeScript.",
+    );
+    store.setFit(
+      ids.map((id, index) => ({
+        id,
+        score: 90 - (index % 30),
+        summary: "Initial score.",
+        reasons: [],
+        gaps: [],
+      })),
+    );
+    store.syncFitContext(initial.fingerprint, initial.scoringFingerprint);
+    expect(store.unscoredJobIds(100, { includeBackground: false })).toEqual([]);
+    expect(store.unscoredJobIds(100, { includeBackground: true })).toHaveLength(
+      60,
+    );
+
+    let activeCalls = 0;
+    let maxActiveCalls = 0;
+    let callNumber = 0;
+    engine.fitJobs.mockImplementation(async ({ jobs }) => {
+      activeCalls++;
+      maxActiveCalls = Math.max(maxActiveCalls, activeCalls);
+      callNumber++;
+      try {
+        // Yield a microtask so any concurrent dispatch would overlap here.
+        await Promise.resolve();
+        if (callNumber === 2) {
+          throw new AggregateError(
+            [
+              new ModelRequestHttpError(
+                "Your workspace has reached the concurrency limit for this model (current limit: 20).",
+                429,
+                2_500,
+              ),
+            ],
+            "Workspace concurrency limit reached",
+          );
+        }
+        return jobs.map((job) => ({
+          id: job.id,
+          score: 84,
+          summary: "Recalibrated in background.",
+          reasons: [],
+          gaps: [],
+        }));
+      } finally {
+        activeCalls--;
+      }
+    });
+
+    const drainPromise = runner.scoreUnscored();
+    // Wait until batch 1 completes (48 rows) and batch 2 hits the 429 and enters backoff.
+    await vi.waitFor(() => expect(callNumber).toBe(2));
+    expect(store.unscoredJobIds(100, { includeBackground: true })).toHaveLength(
+      12,
+    );
+    // Still inside the 2,500ms Retry-After pause — must not fire batch 3 early.
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(callNumber).toBe(2);
+    expect(runner.status().fitError).toBeNull();
+
+    // Advance past Retry-After: background drain resumes and finishes all 12 remaining rows.
+    await vi.advanceTimersByTimeAsync(600);
+    const totalScored = await drainPromise;
+    expect(totalScored).toBe(60);
+    expect(callNumber).toBe(3);
+    // Background fit_stale=3 batches stayed strictly serialized (concurrency 1) despite fit concurrency=6.
+    expect(maxActiveCalls).toBe(1);
+    expect(store.unscoredJobIds(100, { includeBackground: true })).toEqual([]);
+    expect(runner.status().fitError).toBeNull();
+
+    const traceEvents = readFileSync(
+      path.join(traceDir, `events-${process.pid}.jsonl`),
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const backoff = traceEvents.find(
+      (ev) => ev.event === "fit_background_rate_limit_backoff",
+    );
+    expect(backoff).toMatchObject({
+      event: "fit_background_rate_limit_backoff",
+      kind: "provider_http_429",
+      attempt: 1,
+      delayMs: 2_500,
+      retryAfterMs: 2_500,
+      remainingCount: 12,
+    });
+  } finally {
+    vi.useRealTimers();
+    if (previousTraceDir === undefined) delete process.env.NESTOR_RUN_TRACE_DIR;
+    else process.env.NESTOR_RUN_TRACE_DIR = previousTraceDir;
+    rmSync(traceDir, { recursive: true, force: true });
   }
 });

@@ -195,8 +195,17 @@ export function createSearchSourcesStore(store: JobStore) {
       pacingHost: string;
       retryAt: number;
       urls: readonly string[];
-    }): void {
-      if (!input.urls.length) return;
+    }): {
+      pacingHost: string;
+      retryAt: number;
+      remainingCount: number;
+    } | null {
+      if (!input.urls.length) return null;
+      let persisted: {
+        pacingHost: string;
+        retryAt: number;
+        remainingCount: number;
+      } | null = null;
       store.transaction(() => {
         const existingRow = sql(
           `SELECT progress_json FROM search_source_navigation
@@ -232,7 +241,13 @@ export function createSearchSourcesStore(store: JobStore) {
           RATE_LIMIT_CONTINUATION_KEY,
           JSON.stringify(merged),
         );
+        persisted = {
+          pacingHost: merged.pacingHost,
+          retryAt: merged.retryAt,
+          remainingCount: merged.urls.length,
+        };
       });
+      return persisted;
     },
     clearRateLimitContinuation(searchId: string, sourceId: string): void {
       sql(

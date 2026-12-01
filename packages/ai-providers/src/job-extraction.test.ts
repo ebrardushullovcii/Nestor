@@ -1096,7 +1096,13 @@ test("extractJobsFromPage warms the cache with the lead request before fanning o
     const sharedContext = JSON.stringify({
       sourceInstructions: ["Read every card."],
       purpose: "Collect all genuine vacancy cards.",
-      pageDecisions: [{ url: "https://jobs.example.test/old", category: "role", reason: "Sales" }],
+      pageDecisions: [
+        {
+          url: "https://jobs.example.test/old",
+          category: "role",
+          reason: "Sales",
+        },
+      ],
     });
     const first = client.extractJobsFromPage({
       pageType: "search_results",
@@ -1230,7 +1236,10 @@ test("extractJobsFromPage keeps search-wide shared fields byte-identical ahead o
     });
     expect(capturedBodies).toHaveLength(2);
     const [first, second] = capturedBodies.map((body) => {
-      const messages = body.messages as Array<{ role: string; content: string }>;
+      const messages = body.messages as Array<{
+        role: string;
+        content: string;
+      }>;
       return {
         system: messages[0]?.content ?? "",
         user: messages[1]?.content ?? "",
@@ -1256,6 +1265,117 @@ test("extractJobsFromPage keeps search-wide shared fields byte-identical ahead o
     expect(first.user.indexOf('\\"pageDecisions\\"')).toBeLessThan(
       first.user.indexOf('"pageUrl"'),
     );
+  } finally {
+    fetchMock.mockRestore();
+  }
+});
+
+test("extractJobsFromPage produces byte-identical stable prefixes ahead of the cache breakpoint regardless of selectionContext key order", async () => {
+  const capturedBodies: Array<Record<string, unknown>> = [];
+  const fetchMock = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation((_url, init) => {
+      assert(typeof init?.body === "string", "expected JSON request body");
+      capturedBodies.push(JSON.parse(init.body) as Record<string, unknown>);
+      return Promise.resolve(
+        Response.json({
+          status: "completed",
+          output: [
+            {
+              type: "message",
+              phase: "final_answer",
+              content: [
+                {
+                  type: "output_text",
+                  text: JSON.stringify({
+                    jobs: [
+                      {
+                        canonicalUrl: "https://jobs.example.test/jobs/1",
+                        title: "Backend Engineer",
+                        company: "Northwind",
+                        location: "Remote",
+                        description: "Build backend systems.",
+                      },
+                    ],
+                  }),
+                },
+              ],
+            },
+          ],
+          usage: { input_tokens: 10, output_tokens: 10 },
+        }),
+      );
+    });
+  try {
+    const client = createOpenAiCompatibleJobFinderAiClient({
+      apiKey: "scripted-model",
+      baseUrl: "https://api.openai.com/v1",
+      apiMode: "responses",
+      model: "gpt-6.2-sol",
+      streaming: false,
+    });
+    // Call 1 and Call 2 pass the exact same shared and site fields in reversed key order
+    // alongside distinct dynamic fields (requestedListing, pageUrl, pageText).
+    await client.extractJobsFromPage({
+      pageType: "job_detail",
+      pageUrl: "https://jobs.example.test/jobs/alpha",
+      pageText: "Alpha listing full text",
+      maxJobs: 1,
+      selectionContext: JSON.stringify({
+        requestedListing: {
+          url: "https://jobs.example.test/jobs/alpha",
+          title: "Alpha Role",
+        },
+        sourceInstructions: ["Read the vacancy in full."],
+        siteLabel: "Example Board",
+        purpose: "Read the requested vacancy.",
+        remoteRule: "Worldwide remote only",
+      }),
+    });
+    await client.extractJobsFromPage({
+      pageType: "job_detail",
+      pageUrl: "https://jobs.example.test/jobs/beta",
+      pageText: "Beta listing full text with much longer description body",
+      maxJobs: 1,
+      selectionContext: JSON.stringify({
+        remoteRule: "Worldwide remote only",
+        purpose: "Read the requested vacancy.",
+        siteLabel: "Example Board",
+        sourceInstructions: ["Read the vacancy in full."],
+        requestedListing: {
+          url: "https://jobs.example.test/jobs/beta",
+          title: "Beta Role",
+        },
+      }),
+    });
+
+    expect(capturedBodies).toHaveLength(2);
+    const [first, second] = capturedBodies.map((body) => {
+      const items = body.input as Array<{
+        role: string;
+        content: Array<{
+          text?: string;
+          prompt_cache_breakpoint?: { mode: string };
+        }>;
+      }>;
+      return {
+        system: items.find((i) => i.role === "developer" || i.role === "system")
+          ?.content,
+        user: items.find((i) => i.role === "user")!.content,
+      };
+    });
+    expect(first!.system).toEqual(second!.system);
+    expect(first!.user[0]?.prompt_cache_breakpoint).toEqual({
+      mode: "explicit",
+    });
+    expect(second!.user[0]?.prompt_cache_breakpoint).toEqual({
+      mode: "explicit",
+    });
+    expect(first!.user[0]?.text).toBe(second!.user[0]?.text);
+    expect(first!.user[0]?.text).not.toContain("alpha");
+    expect(second!.user[0]?.text).not.toContain("beta");
+    expect(first!.user[1]?.prompt_cache_breakpoint).toBeUndefined();
+    expect(second!.user[1]?.prompt_cache_breakpoint).toBeUndefined();
   } finally {
     fetchMock.mockRestore();
   }

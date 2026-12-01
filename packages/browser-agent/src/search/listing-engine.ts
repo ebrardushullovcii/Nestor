@@ -51,10 +51,13 @@ import { buildListingFitPerson } from "./listing-fit-person";
 import { fitSchema, fitResponseSchema } from "./listing-fit-response";
 import { fitCountryCodes } from "./fit-country-codes";
 import {
+  encodePageTextWithShared,
+  intersectSharedLinks,
   shareDescriptionBlocks,
   shareDescriptionEndings,
   sharePageText,
   splitLinksOnEveryPage,
+  splitLinksWithShared,
   textCoveredBy,
   withoutRepeatedBlocks,
 } from "./prompt-material";
@@ -1117,6 +1120,40 @@ function isSpecificListingUrl(value: string): boolean {
   }
 }
 
+interface SourcePageChrome {
+  sharedText: string[];
+  sharedLinks: Array<{ label: string; url: string }>;
+}
+
+const sourcePageChromeByScope = new WeakMap<
+  object,
+  Map<string, SourcePageChrome>
+>();
+
+function getSourcePageChromeMap(
+  model: ListingEngineModel,
+): Map<string, SourcePageChrome> {
+  const scope: object = model.signal ?? model.client;
+  let map = sourcePageChromeByScope.get(scope);
+  if (!map) {
+    map = new Map();
+    sourcePageChromeByScope.set(scope, map);
+  }
+  return map;
+}
+
+function pageReadSourceKey(
+  sourceId: string,
+  finalUrl: string,
+  cardUrl: string,
+): string {
+  const host =
+    URL.parse(finalUrl)?.hostname.toLowerCase() ??
+    URL.parse(cardUrl)?.hostname.toLowerCase() ??
+    "";
+  return `${sourceId}\n${host}`;
+}
+
 /** Full text is extracted mechanically once, then metadata for many bodies is read in one model call. No fit judgment here. */
 export async function readListings(
   input: ListingEngineModel &
@@ -1229,38 +1266,85 @@ export async function readListings(
   const good = reads.filter((read) => read !== null),
     jobs: FoundJob[] = [];
   type Read = (typeof good)[number];
+  type PreparedRead = {
+    read: Read;
+    sourceKey: string;
+    pageText: string;
+    links: Array<{ label: string; url: string }>;
+    description?: string;
+  };
   type Fields = z.infer<typeof fieldsSchema>;
-  const pageReadInput = (batch: readonly Read[]) => {
-    const pages = batch.map((read) => {
-      const pageText = withoutRepeatedBlocks(
-        read.page.visibleText ?? listingPageText(read.page.html),
-      );
-      const description = withoutRepeatedBlocks(read.body.text);
-      return {
-        pageText,
-        links: listingPageLinks(read.page.html, read.page.finalUrl),
-        ...(textCoveredBy(description, pageText) ? {} : { description }),
-      };
-    });
-    const links = splitLinksOnEveryPage(pages.map((page) => page.links));
-    const text = sharePageText(pages.map((page) => page.pageText));
-    // Shared page text and links precede the listings so another batch
-    // with the same material can read them from the provider's cache.
-    const sharedLinks = {
-      ...(links.shared.length ? { linksOnEveryPage: links.shared } : {}),
+  const chromeMap = getSourcePageChromeMap(input);
+  const pageReadInput = (batch: readonly PreparedRead[]) => {
+    const sourceKey = batch[0]?.sourceKey;
+    const chromeKey =
+      sourceKey !== undefined
+        ? `${input.conversationKey ?? ""}\n${sourceKey}`
+        : undefined;
+    const chrome = chromeKey ? chromeMap.get(chromeKey) : undefined;
+    const batchPageTexts = batch.map((item) => item.pageText);
+    const batchLinks = batch.map((item) => item.links);
+
+    let text: {
+      shared: string[];
+      pages: Array<string | Array<string | number>>;
     };
-    const [firstBlock] = text.shared;
-    // The rest of the shared text can vary with the batch (e.g. related
-    // jobs). End the reusable prefix at the first common block.
-    const lead = firstBlock
-      ? JSON.stringify({ textOnEveryPage: [firstBlock] }).slice(0, -2)
-      : links.shared.length
-        ? JSON.stringify(sharedLinks).slice(0, -1)
+    if (chrome?.sharedText.length) {
+      const encoded = batchPageTexts.map((pageText) =>
+        encodePageTextWithShared(pageText, chrome.sharedText),
+      );
+      if (encoded.some((entry) => Array.isArray(entry))) {
+        text = { shared: chrome.sharedText, pages: encoded };
+      } else {
+        text = sharePageText(batchPageTexts);
+      }
+    } else {
+      text = sharePageText(batchPageTexts);
+    }
+
+    let links: {
+      shared: Array<{ label: string; url: string }>;
+      own: Array<Array<{ label: string; url: string }>>;
+    };
+    if (chrome?.sharedLinks.length) {
+      const pinned = splitLinksWithShared(batchLinks, chrome.sharedLinks);
+      if (pinned) {
+        links = pinned;
+      } else {
+        const refined = intersectSharedLinks(batchLinks, chrome.sharedLinks);
+        if (refined.length > 0) {
+          chrome.sharedLinks = refined;
+          links = splitLinksWithShared(batchLinks, refined)!;
+        } else {
+          links = splitLinksOnEveryPage(batchLinks);
+        }
+      }
+    } else {
+      links = splitLinksOnEveryPage(batchLinks);
+    }
+
+    // Source-level pinned shared text and links precede the listings so every
+    // batch from the same source (including 1-page tail batches) reuses both
+    // from the provider's prompt cache byte-identically.
+    const sharedTextObj = text.shared.length
+      ? { textOnEveryPage: text.shared }
+      : undefined;
+    const sharedLinksObj = links.shared.length
+      ? { linksOnEveryPage: links.shared }
+      : undefined;
+    const lead = sharedTextObj
+      ? JSON.stringify(sharedTextObj).slice(0, -1)
+      : sharedLinksObj
+        ? JSON.stringify(sharedLinksObj).slice(0, -1)
+        : undefined;
+    const leadEnd =
+      sharedTextObj && sharedLinksObj
+        ? `,${JSON.stringify(sharedLinksObj).slice(1, -1)}`
         : undefined;
     const data = {
-      ...(text.shared.length ? { textOnEveryPage: text.shared } : {}),
-      ...sharedLinks,
-      listings: batch.map((read, id) => ({
+      ...(sharedTextObj ?? {}),
+      ...(sharedLinksObj ?? {}),
+      listings: batch.map(({ read, description }, id) => ({
         id,
         title: read.card.title,
         url: read.card.url,
@@ -1268,9 +1352,7 @@ export async function readListings(
         card: read.card.text,
         pageText: text.pages[id],
         links: links.own[id],
-        ...(pages[id]?.description !== undefined
-          ? { description: pages[id].description }
-          : {}),
+        ...(description !== undefined ? { description } : {}),
         published: read.structured
           ? {
               title: read.structured.title,
@@ -1287,7 +1369,7 @@ export async function readListings(
           : null,
       })),
     };
-    return { data, lead };
+    return { data, lead, leadEnd };
   };
   const append = (
     read: Read,
@@ -1397,25 +1479,26 @@ export async function readListings(
     },
   );
   const readMetadata = async (
-    batch: Read[],
+    batch: PreparedRead[],
     part: ReadListingResult & {
       indexes: NonNullable<ReadListingResult["indexes"]>;
     },
   ): Promise<void> => {
     const { failures, indexes } = part;
-    const { data, lead } = pageReadInput(batch);
+    const { data, lead, leadEnd } = pageReadInput(batch);
     const answer = await ask(
       input,
-      'Read listing metadata faithfully from the complete page text and published facts. Each listing carries its own requested URL, landed URL and complete page text; its description is the body extracted from that page, sent only when it holds text the page text lacks, and a block the page repeated verbatim appears once. A pageText array holds ordered pieces of that page: join its string pieces and the exact textOnEveryPage blocks selected by its zero-based numeric references, without inserting separators. A string pageText is already complete. linksOnEveryPage, when present, are the links found on every page in this request, such as site navigation; each listing\'s links are its other links. Never use another listing as its evidence. Decide whether each page is a vacancy: set isListing=false for a sign-in page, talent pool or results list. Set index=true only for a distinct sub-index the card represents, such as an employer’s multi-role page or a category directory. Its vacancies are collected under their own URLs. If the requested vacancy is missing or expired and the site redirects to its main jobs index or search home, return the requested vacancy with its original canonicalUrl, isListing=true, closed=true and index=false. The landing URL may carry a query or fragment for the missing-posting notice. Use this same closed outcome for a vacancy the page explicitly says is closed. Use the card to identify it and do not copy facts from other postings. An old posting date alone does not show the vacancy is closed. Missing title or employer alone does not make a vacancy unreadable. Use empty strings for unknown metadata; the complete text remains available for fit. Return {"jobs":[{"id":0,"title":"...","company":"actual hiring employer, never the board or ATS brand","location":"...","workModes":["remote"|"hybrid"|"onsite"|"flexible"],"sourceJobId":string|null,"employmentType":string|null,"seniority":string|null,"salaryText":string|null,"canonicalUrl":"real listing URL","applyUrl":string|null,"closed":boolean,"isListing":boolean,"index":boolean,"fullListingRead":boolean,"descriptionSupplement":string|null}]}. Set fullListingRead=true only if the page shows the vacancy’s complete published text. Use false for preview or card text, a description with sections missing, or a page that still needs to render or be opened on the employer’s site. Use the card to identify the vacancy. The card cannot supply proof of its full text. A partial vacancy will be passed to the browser reader. One result per id. Unknown fields are null or empty strings/arrays. Preserve employer and requisition numbers exactly. Keep the real listing URL through login redirects. A login page is not an application link: when a link carries its listing destination, return that actual canonicalUrl; use applyUrl=null if no real application link was observed. Choose the application URL from the supplied own-listing links or published direct-apply fact; distinguish the actual application entry from navigation or help articles. If no application entry is known, return applyUrl=null. The saved description already includes the main vacancy body. Copy the exact text of job-specific information in adjoining sections into descriptionSupplement, including requirements, hiring region, sponsorship, pay and application instructions. Omit the field when there are no such passages. Leave out navigation, cookie notices, and other vacancies. Do not assess fit or summarize the body.',
+      'Read listing metadata faithfully from the complete page text and published facts. Each listing carries its own requested URL, landed URL and complete page text; its description is the body extracted from that page, sent only when it holds text the page text lacks, and a block the page repeated verbatim appears once. A pageText array holds ordered pieces of that page: join its string pieces and the exact textOnEveryPage blocks selected by its zero-based numeric references, without inserting separators (ignore any textOnEveryPage block a listing does not reference). A string pageText is already complete. linksOnEveryPage, when present, are the links found on every page in this request, such as site navigation; each listing\'s links are its other links. Never use another listing as its evidence. Decide whether each page is a vacancy: set isListing=false for a sign-in page, talent pool or results list. Set index=true only for a distinct sub-index the card represents, such as an employer’s multi-role page or a category directory. Its vacancies are collected under their own URLs. If the requested vacancy is missing or expired and the site redirects to its main jobs index or search home, return the requested vacancy with its original canonicalUrl, isListing=true, closed=true and index=false. The landing URL may carry a query or fragment for the missing-posting notice. Use this same closed outcome for a vacancy the page explicitly says is closed. Use the card to identify it and do not copy facts from other postings. An old posting date alone does not show the vacancy is closed. Missing title or employer alone does not make a vacancy unreadable. Use empty strings for unknown metadata; the complete text remains available for fit. Return {"jobs":[{"id":0,"title":"...","company":"actual hiring employer, never the board or ATS brand","location":"...","workModes":["remote"|"hybrid"|"onsite"|"flexible"],"sourceJobId":string|null,"employmentType":string|null,"seniority":string|null,"salaryText":string|null,"canonicalUrl":"real listing URL","applyUrl":string|null,"closed":boolean,"isListing":boolean,"index":boolean,"fullListingRead":boolean,"descriptionSupplement":string|null}]}. Set fullListingRead=true only if the page shows the vacancy’s complete published text. Use false for preview or card text, a description with sections missing, or a page that still needs to render or be opened on the employer’s site. Use the card to identify the vacancy. The card cannot supply proof of its full text. A partial vacancy will be passed to the browser reader. One result per id. Unknown fields are null or empty strings/arrays. Preserve employer and requisition numbers exactly. Keep the real listing URL through login redirects. A login page is not an application link: when a link carries its listing destination, return that actual canonicalUrl; use applyUrl=null if no real application link was observed. Choose the application URL from the supplied own-listing links or published direct-apply fact; distinguish the actual application entry from navigation or help articles. If no application entry is known, return applyUrl=null. The saved description already includes the main vacancy body. Copy the exact text of job-specific information in adjoining sections into descriptionSupplement, including requirements, hiring region, sponsorship, pay and application instructions. Omit the field when there are no such passages. Leave out navigation, cookie notices, and other vacancies. Do not assess fit or summarize the body.',
       data,
       z.object({ jobs: z.array(z.unknown()) }),
       Math.max(2000, batch.length * 220),
       "page_read",
       undefined,
       lead,
+      leadEnd,
     );
     const rows = answer.jobs.map((job) => fieldsSchema.safeParse(job));
-    for (const [id, read] of batch.entries()) {
+    for (const [id, { read }] of batch.entries()) {
       const matching = rows.filter((row) => row.success && row.data.id === id);
       const row = matching[0];
       const fields = matching.length === 1 && row?.success ? row.data : null;
@@ -1480,50 +1563,99 @@ export async function readListings(
       );
     }
   };
-  await mapConcurrent(
-    batches(uncertain, 32, (read) => read.body.text.length, 40000),
-    3,
-    async (batch) => {
-      const part = {
-        jobs: [] as FoundJob[],
-        failures: [] as ReadListingResult["failures"],
-        indexes: [] as NonNullable<ReadListingResult["indexes"]>,
-      };
-      try {
-        await readMetadata(batch, part);
-      } catch (error) {
-        input.signal?.throwIfAborted();
-        // Other batches and their completed jobs survive this response failure.
-        const completed = new Set(
-          part.jobs.flatMap((job) =>
-            [
-              job.url,
-              ...(job.listingCardEvidence ? [job.listingCardEvidence.url] : []),
-              ...(job.alternateUrls ?? []),
-            ].map((url) => `${job.sourceId}\n${url}`),
-          ),
-        );
-        for (const read of batch)
-          if (!completed.has(`${read.card.sourceId}\n${read.card.url}`))
-            part.failures.push({
-              url: read.card.url,
-              reason: error instanceof Error ? error.message : String(error),
-              ...(input.lane !== "browser" ? { requiresBrowser: true } : {}),
-            });
+  const preparedUncertain: PreparedRead[] = uncertain.map((read) => {
+    const pageText = withoutRepeatedBlocks(
+      read.page.visibleText ?? listingPageText(read.page.html),
+    );
+    const description = withoutRepeatedBlocks(read.body.text);
+    return {
+      read,
+      sourceKey: pageReadSourceKey(
+        read.card.sourceId,
+        read.page.finalUrl,
+        read.card.url,
+      ),
+      pageText,
+      links: listingPageLinks(read.page.html, read.page.finalUrl),
+      ...(textCoveredBy(description, pageText) ? {} : { description }),
+    };
+  });
+  const groupedBySource = new Map<string, PreparedRead[]>();
+  for (const item of preparedUncertain) {
+    const group = groupedBySource.get(item.sourceKey) ?? [];
+    group.push(item);
+    groupedBySource.set(item.sourceKey, group);
+  }
+  const groupedBatches: PreparedRead[][] = [];
+  for (const [sourceKey, group] of groupedBySource) {
+    const chromeKey = `${input.conversationKey ?? ""}\n${sourceKey}`;
+    const existingChrome = chromeMap.get(chromeKey);
+    if (!existingChrome && group.length >= 2) {
+      const sharedText = sharePageText(
+        group.map((item) => item.pageText),
+      ).shared;
+      const sharedLinks = splitLinksOnEveryPage(
+        group.map((item) => item.links),
+      ).shared;
+      if (sharedText.length > 0 || sharedLinks.length > 0) {
+        chromeMap.set(chromeKey, { sharedText, sharedLinks });
       }
-      jobs.push(...part.jobs);
-      failures.push(...part.failures);
-      indexes.push(...part.indexes);
-      await input.onRead?.(
-        batch.map((read) => read.card),
-        {
-          jobs: part.jobs,
-          failures: part.failures,
-          ...(part.indexes.length ? { indexes: part.indexes } : {}),
-        },
+    } else if (existingChrome?.sharedLinks.length) {
+      const refined = intersectSharedLinks(
+        group.map((item) => item.links),
+        existingChrome.sharedLinks,
       );
-    },
-  );
+      if (
+        refined.length > 0 &&
+        refined.length < existingChrome.sharedLinks.length
+      ) {
+        existingChrome.sharedLinks = refined;
+      }
+    }
+    groupedBatches.push(
+      ...batches(group, 32, (item) => item.read.body.text.length, 40000),
+    );
+  }
+  await mapConcurrent(groupedBatches, 3, async (batch) => {
+    const part = {
+      jobs: [] as FoundJob[],
+      failures: [] as ReadListingResult["failures"],
+      indexes: [] as NonNullable<ReadListingResult["indexes"]>,
+    };
+    try {
+      await readMetadata(batch, part);
+    } catch (error) {
+      input.signal?.throwIfAborted();
+      // Other batches and their completed jobs survive this response failure.
+      const completed = new Set(
+        part.jobs.flatMap((job) =>
+          [
+            job.url,
+            ...(job.listingCardEvidence ? [job.listingCardEvidence.url] : []),
+            ...(job.alternateUrls ?? []),
+          ].map((url) => `${job.sourceId}\n${url}`),
+        ),
+      );
+      for (const { read } of batch)
+        if (!completed.has(`${read.card.sourceId}\n${read.card.url}`))
+          part.failures.push({
+            url: read.card.url,
+            reason: error instanceof Error ? error.message : String(error),
+            ...(input.lane !== "browser" ? { requiresBrowser: true } : {}),
+          });
+    }
+    jobs.push(...part.jobs);
+    failures.push(...part.failures);
+    indexes.push(...part.indexes);
+    await input.onRead?.(
+      batch.map(({ read }) => read.card),
+      {
+        jobs: part.jobs,
+        failures: part.failures,
+        ...(part.indexes.length ? { indexes: part.indexes } : {}),
+      },
+    );
+  });
   return {
     jobs,
     failures,

@@ -99,6 +99,11 @@ export function createFitQueue(
   settings?: JobSearchSettings,
   onProgress: () => void = () => {},
   requests: FitRequests = createFitRequests(signal),
+  options?: {
+    /** Jobs that should drain at `backgroundLimit` once no higher-priority work leads. */
+    backgroundIds?: ReadonlySet<number>;
+    backgroundLimit?: number;
+  },
 ) {
   const pending = new Set<number>();
   const seen = new Set<number>();
@@ -298,20 +303,28 @@ export function createFitQueue(
         requests.signal.throwIfAborted();
         // Provider transports own recoverable failures. Surface a real request
         // error; unscored jobs remain durable in the store for continuation.
-        throw error;
+        if (!signal.aborted) onError(error);
+        return;
       }
       requests.signal.throwIfAborted();
       await persist(updates);
       // Superseded returned judgments are not technical omissions.
       for (const update of updates) answered.add(update.id);
       const missing = asked.filter((job) => !answered.has(job.id));
-      if (missing.length)
-        throw new Error(
-          `Fit response omitted job ids: ${missing.map((job) => job.id).join(", ")}. Their listings remain saved and unscored.`,
-        );
+      if (missing.length) {
+        if (!signal.aborted)
+          onError(
+            new Error(
+              `Fit response omitted job ids: ${missing.map((job) => job.id).join(", ")}. Their listings remain saved and unscored.`,
+            ),
+          );
+        return;
+      }
       // A stream delta reports progress, not a completed cache write. Keep
       // the first batch alone until its request has completed successfully.
       batchPrefix.warmedAt = requests.now();
+    } catch (error) {
+      if (!signal.aborted) onError(error);
     } finally {
       if (activePrefix) activePrefix.active--;
       for (const job of jobs) {
@@ -401,7 +414,20 @@ export function createFitQueue(
       requests.wake.delete(pump);
       return;
     }
-    if (requests.sent.size >= limit)
+    const effectiveLimit = () => {
+      if (
+        options?.backgroundLimit === undefined ||
+        !options.backgroundIds?.size ||
+        !pending.size
+      )
+        return limit;
+      for (const id of orderedPending()) {
+        if (!options.backgroundIds.has(id)) return limit;
+      }
+      return Math.min(limit, Math.max(1, options.backgroundLimit));
+    };
+    const activeLimit = effectiveLimit();
+    if (requests.sent.size >= activeLimit)
       reportFitLimit(
         runTraceEnabled()
           ? orderedPending()
@@ -411,7 +437,7 @@ export function createFitQueue(
         {
           limit: "fit_concurrency",
           kind: "concurrency",
-          value: limit,
+          value: activeLimit,
           where: "job-finder/fitQueue/pump",
         },
       );
@@ -420,7 +446,7 @@ export function createFitQueue(
         ? requests.prefixes.get(lastPrefix.key)
         : undefined;
     const canDispatch = () =>
-      requests.sent.size < limit &&
+      requests.sent.size < effectiveLimit() &&
       (isWarm(prefix) || (!readingContext && !prefix?.active));
     while (canDispatch() && pending.size) {
       const jobs = takeBatch(drainers > 0 || partialReady);
