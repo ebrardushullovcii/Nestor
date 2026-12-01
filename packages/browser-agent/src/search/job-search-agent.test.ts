@@ -980,9 +980,14 @@ test("browser inventory fallback screens explicit eligibility without requiring 
   });
   expect(result.jobs.map((job) => job.sourceJobId)).toEqual(["inventory"]);
   expect(onCheckpoint).toHaveBeenCalled();
-  expect(onCheckpoint.mock.calls.flatMap(([checkpoint]) =>
-    checkpoint.collectedJobs.map((job: { sourceJobId: string }) => job.sourceJobId),
-  )).not.toContain("us-only");
+  const checkpointCalls = onCheckpoint.mock.calls as Array<
+    [{ collectedJobs: Array<{ sourceJobId: string }> }]
+  >;
+  expect(
+    checkpointCalls.flatMap(([checkpoint]) =>
+      checkpoint.collectedJobs.map((job) => job.sourceJobId),
+    ),
+  ).not.toContain("us-only");
 });
 
 test.each(["same", "text", "link", "unlinked"])(

@@ -309,11 +309,12 @@ test.each([
       cards: [listing],
       lane: "browser",
       client: metadataClient(),
-      readPage: async (url) => ({
-        finalUrl: url,
-        html: `<main>${chrome}<article><h1>${listing.title}</h1><p>${duties}</p></article></main>`,
-        visibleText: `All jobs\n${listing.title}\n${duties}\n${promotion}\n<link rel="stylesheet" href="/site.css">`,
-      }),
+      readPage: (url) =>
+        Promise.resolve({
+          finalUrl: url,
+          html: `<main>${chrome}<article><h1>${listing.title}</h1><p>${duties}</p></article></main>`,
+          visibleText: `All jobs\n${listing.title}\n${duties}\n${promotion}\n<link rel="stylesheet" href="/site.css">`,
+        }),
     });
     expect(result.failures).toEqual([]);
     expect(result.jobs[0]?.description).toBe(`${listing.title}\n\n${duties}`);
@@ -326,33 +327,37 @@ test("cleans rendered text when a client-rendered listing has no HTML body", asy
     cards: [listing],
     lane: "browser",
     client: metadataClient(),
-    readPage: async (url) => ({
-      finalUrl: url,
-      html: `<main><h1>${listing.title}</h1><div id="app"></div></main><script src="/app.js"></script>`,
-      visibleText:
-        '&lt;link rel="stylesheet" href="/site.css"&gt;\n<nav>All jobs</nav><p>Build reliable APIs.</p><script>promo()</script><footer>Upgrade now</footer>',
-    }),
+    readPage: (url) =>
+      Promise.resolve({
+        finalUrl: url,
+        html: `<main><h1>${listing.title}</h1><div id="app"></div></main><script src="/app.js"></script>`,
+        visibleText:
+          '&lt;link rel="stylesheet" href="/site.css"&gt;\n<nav>All jobs</nav><p>Build reliable APIs.</p><script>promo()</script><footer>Upgrade now</footer>',
+      }),
   });
   expect(result.failures).toEqual([]);
   expect(result.jobs[0]?.description).toBe("Build reliable APIs.");
 });
 
 test("keeps the browser's security-check result through inventory fallback", async () => {
-  const navigateFallback = vi.fn(async () => ({
-    cards: [],
-    pagesRead: 1,
-    complete: false,
-    needsYou: true,
-    blockedBy: "security_check" as const,
-    notes: ["Cloudflare asked for browser verification."],
-  }));
+  const navigateFallback = vi.fn(() =>
+    Promise.resolve({
+      cards: [],
+      pagesRead: 1,
+      complete: false,
+      needsYou: true,
+      blockedBy: "security_check" as const,
+      notes: ["Cloudflare asked for browser verification."],
+    }),
+  );
   const result = await collectSource({
     source: { ...source, url: "https://himalayas.app/jobs" },
     lane: "browser",
-    readPage: async (url) => ({
-      html: "<title>Just a moment...</title><main>Verifying you are human</main>",
-      finalUrl: url,
-    }),
+    readPage: (url) =>
+      Promise.resolve({
+        html: "<title>Just a moment...</title><main>Verifying you are human</main>",
+        finalUrl: url,
+      }),
     navigateFallback,
   });
   expect(navigateFallback).toHaveBeenCalledOnce();
