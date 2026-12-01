@@ -358,14 +358,11 @@ async function runApplyAgentPrivate(
         attempt.entry.fileName,
         field,
       );
-      if (
-        state === "rejected" ||
-        ((currentScreen || field?.upload?.fileName) && state !== "retained")
-      ) {
+      if (field && state !== "retained") {
         reviewAttachments.delete(key);
         continue;
       }
-      if (!currentScreen) continue;
+      if (!currentScreen || state !== "retained") continue;
       reviewAttachments.set(key, {
         ...attempt.entry,
         ...(field ? { controlLabel: questionPrompt(field) } : {}),
@@ -1379,8 +1376,19 @@ async function runApplyAgentPrivate(
             (!sendControl?.scopeKey && !fieldOwners.has(key)));
         for (const key of reviewFilled.keys())
           if (!inSendingForm(key)) reviewFilled.delete(key);
-        for (const key of reviewAttachments.keys())
-          if (!inSendingForm(key)) reviewAttachments.delete(key);
+        // Earlier steps can accept a file without rendering its input on Review.
+        const currentFileFields = new Set(
+          prePress.controls
+            .filter((control) => control.kind === "file")
+            .map((control) => fieldKeyFor(prePress, control)),
+        );
+        for (const key of reviewAttachments.keys()) {
+          const retainedOffScreen =
+            attemptedAttachments.get(key)?.origin === prePress.origin &&
+            !currentFileFields.has(key);
+          if (!retainedOffScreen && !inSendingForm(key))
+            reviewAttachments.delete(key);
+        }
         for (const key of observedFields)
           if (!inSendingForm(key)) observedFields.delete(key);
         sendingForm = {

@@ -196,6 +196,28 @@ test("trace arguments mask verification box writes while retaining ordinary one-
     return Promise.resolve();
   }));
 
+test("trace redacts underscore verification controls and retains postal codes", () => {
+  expect(
+    traceSafe([
+      { name: "verification_code", value: "482913", nativeValue: "482913" },
+      { name: "security_code", value: "735162", nativeValue: "735162" },
+      { name: "postal_code", value: "90210", nativeValue: "90210" },
+    ]),
+  ).toEqual([
+    {
+      name: "verification_code",
+      value: "[secret omitted]",
+      nativeValue: "[secret omitted]",
+    },
+    {
+      name: "security_code",
+      value: "[secret omitted]",
+      nativeValue: "[secret omitted]",
+    },
+    { name: "postal_code", value: "90210", nativeValue: "90210" },
+  ]);
+});
+
 test("URL credentials are masked without consuming neighbouring JSON fields", () => {
   expect(
     traceSafe(

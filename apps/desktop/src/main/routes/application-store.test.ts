@@ -88,7 +88,42 @@ describe("application commands in main", () => {
     expect(mocks.browserCommand).not.toHaveBeenCalled();
   });
 
-  it.each(["ready", "stopped", "failed"])(
+  it("exposes structured employer evidence for a prior submission", async () => {
+    const at = "2026-11-28T17:58:29.000Z";
+    const alreadyApplied = {
+      evidence: "You applied on Nov 28",
+      appliedDate: "Nov 28",
+    };
+    mocks.getApplication.mockReturnValue({
+      id: 3,
+      jobId: 3,
+      mode: "confirm_before_submit",
+      title: "Synthetic role",
+      company: "Synthetic employer",
+      location: "Remote",
+      state: "skipped",
+      attempt: 1,
+      queuedAt: at,
+      updatedAt: at,
+      submittedAt: null,
+      error: alreadyApplied.evidence,
+    });
+    mocks.getWork.mockReturnValue({
+      execution: {
+        summary: "Already applied",
+        detail: alreadyApplied.evidence,
+        alreadyApplied,
+      },
+      reviewCard: null,
+    });
+    mocks.getResumeArtifact.mockReturnValue(null);
+    mocks.getSubmissionReceipt.mockReturnValue(null);
+    await expect(
+      executeApplicationStoreCommand("get-application-details", { id: 3 }),
+    ).resolves.toMatchObject({ alreadyApplied });
+  });
+
+  it.each(["ready", "stopped", "failed", "skipped"])(
     "the record-only route settles %s without sending or opening it",
     async (state) => {
       mocks.getApplication.mockReturnValue({ state });

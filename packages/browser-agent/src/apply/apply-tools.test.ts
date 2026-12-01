@@ -1,9 +1,33 @@
 import { expect, test } from "vitest";
 import {
   FILL_FIELDS_TOOL_DEFINITION,
+  getApplyToolDefinitions,
   parseFillFields,
   parseApplyProposal,
 } from "./apply-tools";
+
+test("finish publishes the same nonblank prior-submission fields it parses", () => {
+  const finish = getApplyToolDefinitions().find(
+    ({ function: definition }) => definition.name === "finish",
+  );
+  expect(finish?.function.parameters.properties.alreadyApplied).toMatchObject({
+    properties: {
+      evidence: { pattern: "\\S" },
+      appliedDate: { pattern: "\\S" },
+    },
+  });
+  for (const alreadyApplied of [
+    { evidence: " \t" },
+    { evidence: "Already applied", appliedDate: "  " },
+  ]) {
+    expect(
+      parseApplyProposal(
+        "finish",
+        JSON.stringify({ reason: "Stopped", alreadyApplied }),
+      ).ok,
+    ).toBe(false);
+  }
+});
 
 test("batch entries parse to the same proposals as the single-field tools", () => {
   const fields = [

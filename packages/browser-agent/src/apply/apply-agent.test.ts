@@ -294,21 +294,29 @@ test("review uses carried-over composite answers and omits their backing choice 
         groupLabel: "Education 1",
         tagName: "select",
         inputType: "select",
-        value: "a46e175d937b106cf4023cbaae82a491",
+        formIndex: 0,
+        scopeKey: "select-form",
+        value: "Bachelors",
         selectedOptionLabel: "Bachelors",
       }),
       field(1, "Degree", {
         groupLabel: "Education 1",
+        formIndex: 1,
+        scopeKey: "backing-form",
         value: "a46e175d937b106cf4023cbaae82a491",
       }),
       field(2, "Phone Device Type", {
         groupLabel: "Phone",
-        visible: false,
+        formIndex: 0,
+        scopeKey: "phone-root",
         value: "a46e175d937b106cd9a3d35aab376ccc",
       }),
       field(3, "Phone Device Type", {
-        role: "combobox",
-        value: "",
+        tagName: "select",
+        inputType: "select",
+        formIndex: 0,
+        scopeKey: "select-form",
+        value: "Cell Phone",
         selectedOptionLabel: "Cell Phone",
       }),
       field(4, "Project ID", { value: "a7651213-1d0e-4359-8f16-fca9911f4d12" }),
@@ -531,6 +539,9 @@ test.each([
     expect(prompt).toContain(
       "Read listingDiscovery and the path you took to this form.",
     );
+    expect(prompt).toContain(
+      "Job Board, Online Job Board, or Other before falling back to Company Website or Search Engine (including Google)",
+    );
     expect(prompt).toContain("Report the route and the option you chose.");
     expect(prompt).toContain(
       "For a question asking for a story, use a relevant recorded project",
@@ -540,6 +551,9 @@ test.each([
     );
     expect(prompt).toContain(
       "keep usage frequency, employer attribution, specific tasks, and verification or review practices within what the applicant record states",
+    );
+    expect(prompt).toContain(
+      "Do not infer frequency from the posting or repeat a frequency claim found only in a tailored resume.",
     );
     expect(prompt).toContain(
       "use a documented project or example that shows what they checked",
@@ -1674,7 +1688,7 @@ test.each([
       "the legal right to work on a B2B contract in the employer's stated country",
       "In Send for me, represent a missing fact only with that ref",
       "without refilling a cleared embedded form",
-      "prefer a truthful neutral option such as Other, Job Board, Company Website, or Online Search",
+      "Job Board, Online Job Board, or Other before falling back to Company Website or Search Engine (including Google)",
       "Never pick a different commercial board, such as Indeed or Glassdoor",
       "If a required compound question includes a travel or schedule commitment",
       "attach the selected resume for this job",
@@ -2647,6 +2661,95 @@ test("What was sent excludes a search widget in another native form on the same 
     "Application name",
   ]);
 });
+
+test.each([
+  "removed on Review",
+  "removed before the step label updates",
+  "cleared",
+  "rejected",
+] as const)(
+  "send and finish reconcile an accepted upload when the file field is %s",
+  async (state) => {
+    const fileName = "tailored-resume.pdf";
+    const onReview = state !== "cleared" && state !== "rejected";
+    const file: RawApplyControl = {
+      ...nameControl(),
+      inputType: "file",
+      label: "Resume",
+      name: "resume",
+      value: "",
+      scopeKey: "experience",
+      formIndex: 0,
+    };
+    const source = page({
+      stepLabel: "Step 1 of 2: My Experience",
+      controls: [file],
+      actions: [
+        { index: 0, label: "Continue", visible: true, disabled: false },
+      ],
+    });
+    const submitApplication = vi.fn<
+      NonNullable<ApplyAgentConfig["submitApplication"]>
+    >(() => Promise.resolve({ outcome: "outcome_uncertain", content: "Sent" }));
+    const input = config(source, { submitApplication });
+    input.sources.documents = [
+      {
+        id: "resume",
+        fileName,
+        label: "Tailored resume",
+        kind: "resume",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(new Uint8Array([1])),
+      },
+    ];
+    input.hands.clickElement = () => {
+      if (onReview) {
+        if (state === "removed on Review")
+          source.stepLabel = "Step 2 of 2: Review";
+        source.controls = [
+          { ...nameControl(), scopeKey: "review", formIndex: 1 },
+        ];
+      } else {
+        file.upload = {
+          described: "",
+          nearby: "",
+          shown: true,
+          inputFiles: [],
+          ...(state === "rejected" ? { error: "Upload was rejected." } : {}),
+        };
+      }
+      source.actions = [
+        {
+          index: 0,
+          label: "Submit application",
+          scopeKey: onReview ? "review" : "experience",
+          formIndex: onReview ? 1 : 0,
+          visible: true,
+          disabled: false,
+        },
+      ];
+      return Promise.resolve({ ok: true, observedValue: "clicked" });
+    };
+    const result = await runApplyAgent(
+      input,
+      model([
+        { name: "upload", args: { ref: "c0", documentId: "resume" } },
+        { name: "click", args: { ref: "a0" } },
+        { name: "submit_application", args: { ref: "a0" } },
+        done,
+      ]),
+    );
+    expect(result.attachments).toHaveLength(1);
+    expect(submitApplication).toHaveBeenCalledOnce();
+    const expected = onReview
+      ? [expect.objectContaining({ fileName, label: "Tailored resume" })]
+      : [];
+    expect(
+      submitApplication.mock.calls[0]?.[1]?.review.reviewAttachments,
+    ).toEqual(expected);
+    expect(result.reviewAttachments).toEqual(expected);
+  },
+);
 
 test("a changed HTML id does not veto a write to a resolving DOM ref", async () => {
   const source = page({

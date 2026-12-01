@@ -156,7 +156,7 @@ export function traceSafe(value) {
       return { type: record.type, omitted: "private reasoning" };
     // A fill command naming a secret control must not record its value.
     const secretControl =
-      /password|one.time|(?:verification|authentication|security|email(?:ed)?)\W+code|\d+[ -]character code|mfa|otp|token|csrf|sessionid/i.test(
+      /password|one.time|(?:verification|authentication|security|email(?:ed)?)[\W_]+code|\d+[ -]character code|mfa|otp|token|csrf|sessionid/i.test(
         [
           record.name,
           record.label,

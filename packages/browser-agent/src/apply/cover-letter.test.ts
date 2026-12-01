@@ -158,9 +158,7 @@ describe("the letter one application sends", () => {
       },
     });
 
-    expect(request.groundedIn.join("\n")).toContain(
-      "Original imported resume",
-    );
+    expect(request.groundedIn.join("\n")).toContain("Original imported resume");
     expect(request.groundedIn.join("\n")).toContain("Saved sample letter");
     expect(request.prompt).toContain('"headline": "Platform engineer"');
     expect(request.prompt).toContain('"yearsExperience": 8');
@@ -183,14 +181,11 @@ describe("the letter one application sends", () => {
       "Turn standalone feature lists into sentences that say what the product does.",
     );
     expect(request.prompt).toContain(
-      "Use the original imported resume and saved profile to clarify how facts and qualifiers relate",
+      "Use the original imported resume and saved Profile to clarify how facts and qualifiers relate",
     );
     expect(request.prompt).toContain("Match the voice, not the content");
     expect(request.prompt).toContain(
       "Ground claims about skills, experience, achievements and qualifications in the saved Profile, original imported resume or a relevant confirmed answer.",
-    );
-    expect(request.prompt).toContain(
-      "A technology, rounded duration or other detail that appears only in the outgoing resume belongs to that document.",
     );
     expect(request.prompt).toContain(
       "never turn a job requirement into a claim that the person has done it",
@@ -288,7 +283,9 @@ test("letter input makes accepted contacts and role constraints authoritative", 
 test("review evidence has single stops and the letter receives complete facts", () => {
   const applicant = sources("Build tools").profile;
   const originalResume =
-    "Restored the archive catalog in 45 minutes. Maintained 98% indexing accuracy.";
+    "Restored the archive catalog in 45 minutes. Maintained 98% indexing accuracy. " +
+    "A".repeat(8_000) +
+    "ORIGINAL_RESUME_TAIL";
   applicant.baseResume.textContent = originalResume;
   applicant.proofBank = CandidateProfileSchema.parse({
     ...applicant,
@@ -310,7 +307,7 @@ test("review evidence has single stops and the letter receives complete facts", 
   const request = buildCoverLetterRequest({
     sources: {
       profile: applicant,
-      resumeText: "A".repeat(8_000) + "RESUME_TAIL_SENTINEL",
+      resumeText: "I used a document assistant daily across three projects.",
       posting: {
         title: "Engineer",
         company: "Synthetic",
@@ -328,7 +325,9 @@ test("review evidence has single stops and the letter receives complete facts", 
     },
   });
   expect(request.prompt).toContain("PRIVATE_HISTORY_SENTINEL");
-  expect(request.prompt).toContain("RESUME_TAIL_SENTINEL");
+  expect(request.prompt).not.toContain(
+    "I used a document assistant daily across three projects.",
+  );
   expect(request.prompt).toContain(`"text": "${originalResume}"`);
   expect(request.prompt).toContain("Cut reporting time.");
   expect(request.prompt).toContain("Do not ask the employer to accommodate");

@@ -1342,7 +1342,6 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             profile,
             settings,
             searchPreferences,
-            resumeText: artifact.textContent ?? null,
             reusableAnswers: letterAnswers,
           }),
           uploadsConfirmedByPerson: confirmedUploadFields(row),
