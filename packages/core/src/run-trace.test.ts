@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   withVerificationPrivacy,
-  omitAuxiliaryVerificationTrace,
+  setAuxiliaryVerificationTraceOmitted,
   tracePrivateToolProgress,
   withTraceScope,
   markVerificationPrivate,
@@ -256,8 +256,8 @@ test("one-time link tokens are masked; ordinary job and page addresses stay read
       "https://auth.example.test/callback#access_token=[secret omitted]",
     ],
     opaque: [
-      `https://mail.example.test/l/${token}`,
-      "https://mail.example.test/l/[secret omitted]",
+      `https://login.example.test/l/${token}`,
+      "https://login.example.test/l/[secret omitted]",
     ],
   };
   for (const [input, output] of Object.values(masked))
@@ -278,6 +278,43 @@ test("one-time link tokens are masked; ordinary job and page addresses stay read
     "https://www.indeed.com/viewjob?jk=4f8c2a9e1b3d5f70&from=serp",
   ])
     expect(traceSafe(kept)).toBe(kept);
+});
+
+test("signed URL credentials are redacted inside provider payloads and embedded links", () => {
+  const parameters = [
+    "X-Amz-Signature",
+    "X-Amz-Credential",
+    "X-Amz-Security-Token",
+    "X-Goog-Signature",
+    "X-Goog-Credential",
+    "Signature",
+    "GoogleAccessId",
+    "sig",
+    "token",
+    "access_token",
+    "id_token",
+    "auth",
+    "key",
+    "policy",
+    "Policy",
+    "Key-Pair-Id",
+    "Expires",
+    "X-Amz%2dCredential",
+  ];
+  const prefix = "https://uploads.example.test/cv.pdf?partNumber=1&";
+  const url =
+    prefix +
+    parameters.map((key, index) => `${key}=signed-value-${index}`).join("&");
+  const masked =
+    prefix + parameters.map((key) => `${key}=[secret omitted]`).join("&");
+  const payload = {
+    request: JSON.stringify({ content: `Upload to ${url}`, url }),
+  };
+  const expected = {
+    request: JSON.stringify({ content: `Upload to ${masked}`, url: masked }),
+  };
+  expect(traceSafe(payload)).toEqual(expected);
+  expect(traceSafe(expected)).toEqual(expected);
 });
 test("trace omits credentials, MFA answers and private reasoning but retains the person's facts", () => {
   vi.stubEnv("NESTOR_TEST_API_KEY", "test-api-secret");
@@ -545,7 +582,7 @@ test("private tab progress is immediate and its trace cannot retain mailbox data
         name: "open_tab",
         arguments: '{"url":"https://mail.example.test/search?query=private"}',
       });
-      omitAuxiliaryVerificationTrace();
+      setAuxiliaryVerificationTraceOmitted(true);
       await Promise.resolve();
       withTraceScope(
         { runId: "application_79_attempt_1", subject: "private scope subject" },
@@ -569,8 +606,18 @@ test("private tab progress is immediate and its trace cannot retain mailbox data
         }),
       ]);
       tracePrivateToolProgress("press_key", "finish", "tab1");
+      setAuxiliaryVerificationTraceOmitted(false);
+      expect(verificationIsPrivate()).toBe(false);
+      traceEvent("provider_request", {
+        request: "Message subject and code 123456",
+      });
+      traceEvent("page_snapshot", { visibleText: "Employer confirmation" });
     });
-    expect(traceLines(dir)).toHaveLength(3);
+    expect(traceLines(dir)).toHaveLength(5);
+    expect(traceLines(dir).at(-1)).toMatchObject({
+      event: "page_snapshot",
+      visibleText: "Employer confirmation",
+    });
     const [progress] = traceLines(dir).filter(
       ({ event }) => event === "private_tool_progress",
     );

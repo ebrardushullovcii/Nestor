@@ -15,10 +15,14 @@ export { traceSafe };
 import {
   auxiliaryVerificationTraceIsOmitted,
   holdVerificationTrace,
+  verificationHistoryIsPrivate,
   verificationIsPrivate,
 } from "./verification-privacy.mjs";
 export {
-  omitAuxiliaryVerificationTrace,
+  setAuxiliaryVerificationTraceOmitted,
+  isVerificationMailboxUrl,
+  setVerificationPagePrivate,
+  verificationTextRedactor,
   withVerificationPrivacy,
   holdVerificationTrace,
   markVerificationPrivate,
@@ -52,9 +56,20 @@ export function traceEvent(
       pid: process.pid,
       seq: ++sequence,
     };
-    // While a mailbox is open, a payload may quote a code the model has not
-    // typed yet. Keep this moment's copy and write it when the run ends, with
-    // every code it used masked.
+    if (verificationHistoryIsPrivate()) {
+      // Raw model turns and tool exchanges can quote earlier private pages.
+      // Keep execution metadata and the browser's own observations.
+      if (event.startsWith("provider_") || event.startsWith("model_turn")) {
+        for (const field of ["request", "response", "error"])
+          if (Object.hasOwn(record, field))
+            record[field] = "[verification history omitted]";
+      } else if (event === "tool_call" || event === "tool_call_started") {
+        for (const field of ["arguments", "result"])
+          if (Object.hasOwn(record, field))
+            record[field] = "[verification history omitted]";
+      }
+    }
+    // Hold verification-step facts until the codes used are known.
     if (verificationIsPrivate()) {
       const copy = cloneRecord(record);
       if (

@@ -1,20 +1,22 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { URL } from "node:url";
 
-// Transient browser/model context only. Nothing here is persisted or changes a
-// model decision. Once a mailbox is read, a model payload may quote an emailed
-// code before the model types it, so evidence written from then on is held
-// until the run ends and then written with every code it used masked.
+// Transient browser/model context only. Page privacy follows the active step.
+// Model payloads can still quote private history after that step has ended.
 const contexts = new AsyncLocalStorage();
 export function withVerificationPrivacy(work) {
   const state = {
     active: true,
     private: false,
     omitAuxiliaryTrace: false,
+    privateHistory: false,
     secrets: new Set(),
     boxes: "",
+    boxValues: new Map(),
     boxWrites: new Set(),
     held: [],
   };
+  state.redact = (text) => redactRememberedSecrets(text, state);
   return contexts.run(state, async () => {
     try {
       return await work();
@@ -42,32 +44,59 @@ function releaseVerificationTrace(state) {
 }
 // A code typed one character per box is one secret: the joined characters.
 function closeBoxes(state) {
-  if (state.boxes.length > 1) state.secrets.add(state.boxes);
+  const code = currentBoxCode(state);
+  if (code.length > 1) state.secrets.add(code);
   state.boxes = "";
+  state.boxValues.clear();
 }
-/** A mailbox or other auxiliary tab is open: hold evidence until the run ends. */
+const currentBoxCode = (state) =>
+  state.boxes + [...state.boxValues.values()].join("");
+/** Hold evidence from the current verification step until secrets are known. */
 export function markVerificationPrivate() {
   const state = activeStore();
-  if (!state) return;
+  if (!state || state.private) return;
   state.private = true;
-  // Each mailbox visit starts a new code.
   closeBoxes(state);
 }
 export function verificationIsPrivate() {
-  return activeStore()?.private === true;
+  const state = activeStore();
+  return state?.private === true || state?.omitAuxiliaryTrace === true;
 }
-/**
- * A private tab's contents can remain in later model turns even after the
- * tab closes. Keep raw traces out for the rest of this run.
- */
-export function omitAuxiliaryVerificationTrace() {
+export function setVerificationPagePrivate(isPrivate) {
   const state = activeStore();
   if (!state) return;
-  markVerificationPrivate();
-  state.omitAuxiliaryTrace = true;
+  if (isPrivate) {
+    markVerificationPrivate();
+    state.privateHistory = true;
+  } else if (state.private) {
+    closeBoxes(state);
+    state.private = false;
+  }
+}
+export function setAuxiliaryVerificationTraceOmitted(omitted) {
+  const state = activeStore();
+  if (!state) return;
+  if (omitted && !state.omitAuxiliaryTrace) closeBoxes(state);
+  state.omitAuxiliaryTrace = omitted;
+  if (omitted) state.privateHistory = true;
 }
 export function auxiliaryVerificationTraceIsOmitted() {
   return activeStore()?.omitAuxiliaryTrace === true;
+}
+export function verificationHistoryIsPrivate() {
+  return contexts.getStore()?.privateHistory === true;
+}
+export function isVerificationMailboxUrl(url) {
+  const address = typeof url === "string" ? URL.parse(url) : null;
+  if (!address) return false;
+  return (
+    /^(?:mail|webmail)\./u.test(address.hostname) ||
+    /^(?:gmail\.com|outlook\.(?:live|office|office365)\.com)$/u.test(
+      address.hostname,
+    ) ||
+    (address.hostname === "icloud.com" &&
+      /^\/mail(?:\/|$)/u.test(address.pathname))
+  );
 }
 /**
  * Queues an evidence write until the run ends. Returns false when nothing is
@@ -85,8 +114,10 @@ export function rememberVerificationSecret(value, ref) {
   state.private = true;
   state.secrets.add(value);
   if (value.length === 1) {
-    state.boxes += value;
-    if (ref) state.boxWrites.add(JSON.stringify([ref, value]));
+    if (ref) {
+      state.boxValues.set(ref, value);
+      state.boxWrites.add(JSON.stringify([ref, value]));
+    } else state.boxes += value;
   } else closeBoxes(state);
 }
 /** Match an observed single-box write only inside structured trace arguments. */
@@ -98,17 +129,23 @@ export function isVerificationBoxWrite(ref, value) {
     contexts.getStore()?.boxWrites.has(JSON.stringify([ref, value])),
   );
 }
-export function redactVerificationText(text) {
-  const state = contexts.getStore();
+function redactRememberedSecrets(text, state) {
   if (!state) return text;
   // Single-box digits are masked as the joined code; replacing a lone digit in
   // timestamps or IDs would destroy the ledger facts.
-  const secrets = [...state.secrets, state.boxes]
+  const secrets = [...state.secrets, currentBoxCode(state)]
     .filter((secret) => secret.length > 1)
     .sort((a, b) => b.length - a.length);
   for (const secret of secrets)
     text = text.split(secret).join("[code omitted]");
   return text;
+}
+export function redactVerificationText(text) {
+  return redactRememberedSecrets(text, contexts.getStore());
+}
+/** Page captures can finish after their originating run's scope has closed. */
+export function verificationTextRedactor() {
+  return activeStore()?.redact;
 }
 export function redactVerificationData(value) {
   if (typeof value === "string") return redactVerificationText(value);

@@ -19,6 +19,7 @@ import { buildApplyFormObservation } from "./page-hands";
 import { createApplyGuardState, executeApplyProposal } from "./policy-executor";
 import type { ApplyAgentConfig, ApplyPageHands } from "./types";
 import { modelApplicationActivity } from "./model-facts";
+import { traceEvent } from "@nestor/core/run-trace";
 function nameControl(): RawApplyControl {
   return {
     index: 0,
@@ -430,6 +431,26 @@ test.each(["code used", "mfa handoff"])(
       source.bodyText = `The application echoed verification code ${value}`;
       return write(ref, value);
     };
+    input.hands.clickElement = () => {
+      source.controls = [];
+      source.bodyText = `Application received. The application echoed verification code ${codes[0]}`;
+      return Promise.resolve({ ok: true, observedValue: "clicked" });
+    };
+    const observe = input.hands.observe;
+    input.hands.observe = async () => {
+      const observation = await observe();
+      if (observation.url === formUrl && source.controls.length === 0)
+        traceEvent("page_snapshot", {
+          url: formUrl,
+          visibleText: source.bodyText,
+        });
+      if (observation.url?.startsWith(mailUrl))
+        traceEvent("page_snapshot", {
+          url: observation.url,
+          visibleText: source.bodyText,
+        });
+      return observation;
+    };
 
     const client = model([
       { name: "open_tab", args: { url: mailUrl } },
@@ -439,6 +460,8 @@ test.each(["code used", "mfa handoff"])(
         ? [
             { name: "switch_tab", args: { tabId: "form" } },
             { name: "type", args: { ref: "c0", text: codes[0] } },
+            { name: "click", args: { ref: "a0" } },
+            { name: "observe", args: {} },
             {
               name: "finish",
               args: { reason: `Employer form echoed ${codes[0]}` },
@@ -462,7 +485,24 @@ test.each(["code used", "mfa handoff"])(
             },
           ]),
     ]);
-    const result = await runApplyAgent(input, client);
+    const dir = mkdtempSync(join(tmpdir(), "nestor-mailbox-verification-"));
+    const previous = process.env.NESTOR_RUN_TRACE_DIR;
+    process.env.NESTOR_RUN_TRACE_DIR = dir;
+    const { result, trace } = await (async () => {
+      try {
+        return {
+          result: await runApplyAgent(input, client),
+          trace: readdirSync(dir)
+            .filter((name) => name.endsWith(".jsonl"))
+            .map((name) => readFileSync(join(dir, name), "utf8"))
+            .join(""),
+        };
+      } finally {
+        if (previous === undefined) delete process.env.NESTOR_RUN_TRACE_DIR;
+        else process.env.NESTOR_RUN_TRACE_DIR = previous;
+        rmSync(dir, { recursive: true, force: true });
+      }
+    })();
     const mailboxTurn = JSON.stringify(
       vi.mocked(client.chatWithTools).mock.calls[2]?.[0],
     );
@@ -480,8 +520,13 @@ test.each(["code used", "mfa handoff"])(
       "Private verification mail",
       ...codes,
     ])
-      expect(durable).not.toContain(item);
+      expect(durable + trace).not.toContain(item);
     if (scenario === "code used") {
+      expect(trace).toContain('"event":"page_snapshot"');
+      expect(trace).toContain(
+        "Application received. The application echoed verification code [code omitted]",
+      );
+      expect(trace).toMatch(/"name":"observe"[^\n]*"event":"tool_call"/u);
       expect(result.stepReceipts?.[0]?.instructions).toContain(
         "verification code [code omitted]",
       );
@@ -492,6 +537,61 @@ test.each(["code used", "mfa handoff"])(
     }
   },
 );
+
+test("ordinary auxiliary tabs retain their tool and page traces", async () => {
+  const source = page();
+  const input = config(source);
+  const url = "https://careers.example.test/application-help";
+  input.hands.openTab = () => {
+    Object.assign(source, {
+      url,
+      bodyText: "Employer application help",
+      tabs: [
+        {
+          id: "tab1",
+          url,
+          title: "Application help",
+          active: true,
+          primary: false,
+        },
+      ],
+    });
+    return Promise.resolve({ ok: true, url });
+  };
+  const observe = input.hands.observe;
+  input.hands.observe = () => {
+    traceEvent("page_snapshot", {
+      url: source.url,
+      visibleText: source.bodyText,
+    });
+    return observe();
+  };
+  input.hands.closeAuxiliaryTabs = () => {
+    Object.assign(source, page(), { tabs: [] });
+    return Promise.resolve();
+  };
+  const dir = mkdtempSync(join(tmpdir(), "nestor-ordinary-aux-tab-"));
+  const previous = process.env.NESTOR_RUN_TRACE_DIR;
+  process.env.NESTOR_RUN_TRACE_DIR = dir;
+  try {
+    await runApplyAgent(
+      input,
+      model([{ name: "open_tab", args: { url } }, done]),
+    );
+    const trace = readdirSync(dir)
+      .filter((name) => name.endsWith(".jsonl"))
+      .map((name) => readFileSync(join(dir, name), "utf8"))
+      .join("");
+    expect(trace).toContain("Employer application help");
+    expect(trace).toContain(url);
+    expect(trace).not.toContain("private_tool_progress");
+    expect(trace).not.toContain("verification history omitted");
+  } finally {
+    if (previous === undefined) delete process.env.NESTOR_RUN_TRACE_DIR;
+    else process.env.NESTOR_RUN_TRACE_DIR = previous;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test.each(["type", "fill_fields"])(
   "%s enters an emailed code without retaining it as an answer",
@@ -1691,8 +1791,9 @@ test.each([
       "Job Board, Online Job Board, or Other before falling back to Company Website or Search Engine (including Google)",
       "Never pick a different commercial board, such as Indeed or Glassdoor",
       "If a required compound question includes a travel or schedule commitment",
-      "attach the selected resume for this job",
-      "identify the file that stayed attached in your finish reason",
+      "Replace a carried-over CV with the selected resume for this job",
+      "so Send would use no CV or a stale profile CV, leave finishWhenReady out",
+      "use the card’s copyable Answer sheet and selected resume file path",
       "finish with alreadyApplied",
       "Use this CV as my default for future applications",
       "untick them if the site pre-checked them",
@@ -1876,6 +1977,46 @@ test("a mailbox send records the mailbox as its destination after finish returns
     expect.objectContaining({ sendCallId: "mail-send", pageUrl: mailUrl }),
   );
 });
+test("a click after an uncertain send can proceed as a new ledgered submit decision", async () => {
+  const input = config(page());
+  const submit = vi.fn<NonNullable<ApplyAgentConfig["submitApplication"]>>(() =>
+    Promise.resolve({
+      outcome: "outcome_uncertain",
+      content: "The form stayed open.",
+    }),
+  );
+  const save = vi.fn<NonNullable<ApplyAgentConfig["saveSendObservation"]>>();
+  input.submitApplication = submit;
+  input.saveSendObservation = save;
+  input.hands.clickElement = vi.fn(input.hands.clickElement);
+  const client = model([
+    { name: "submit_application", id: "original-send", args: { ref: "a0" } },
+    { name: "click", id: "unledgered-repress", args: { ref: "a0" } },
+    { name: "submit_application", id: "new-send", args: { ref: "a0" } },
+    done,
+  ]);
+  await runApplyAgent(input, client);
+  expect(input.hands.clickElement).not.toHaveBeenCalled();
+  expect(submit.mock.calls.map(([decision]) => decision.callId)).toEqual([
+    "original-send",
+    "new-send",
+  ]);
+  expect(
+    save.mock.calls.map(([id, observation]) => [id, observation.tool]),
+  ).toEqual([
+    ["original-send", "submit_application"],
+    ["new-send", "submit_application"],
+  ]);
+  const nextTurn = vi.mocked(client.chatWithTools).mock.calls[2]?.[0];
+  const failure = nextTurn
+    ?.filter((message) => message.role === "tool")
+    .at(-1)?.content;
+  expect(failure).toContain("sendCallId=original-send remains uncertain");
+  expect(failure).toContain(
+    "use submit_application so the new press gets its own intent",
+  );
+});
+
 test("after several presses every tool result names the send calls still without an outcome, and finish reports the call it names", async () => {
   const input = config(page());
   input.authority.mode = "autonomous_submit";
@@ -2183,6 +2324,45 @@ test("finishWhenReady after batched clicks stays prepared without send records",
   expect(input.submitApplication).not.toHaveBeenCalled();
   expect(input.recordSendOutcome).not.toHaveBeenCalled();
 });
+
+test.each(["write failure", "site validation", "invalid control"])(
+  "finishWhenReady returns the failed batch to the model after a %s",
+  async (scenario) => {
+    const source = page();
+    const input = config(source);
+    const fill = input.hands.fillText;
+    const error = "Use the name shown on your identification.";
+    input.hands.fillText = (ref, value) => {
+      const rejected = value === "Robin";
+      const control = source.controls[0];
+      if (rejected && scenario === "write failure")
+        return Promise.resolve({ ok: false, error });
+      source.validationErrors =
+        rejected && scenario === "site validation" ? [error] : [];
+      control.invalid = rejected && scenario === "invalid control";
+      control.validationMessage = control.invalid ? error : "";
+      return fill(ref, value);
+    };
+    const batch = (text: string) => ({
+      name: "fill_fields",
+      args: {
+        fields: [{ tool: "type", ref: "c0", text }],
+        finishWhenReady: true,
+      },
+    });
+    const client = model([batch("Robin"), batch("Robin Ashford")]);
+    const result = await runApplyAgent(input, client);
+    expect(client.chatWithTools).toHaveBeenCalledTimes(2);
+    const correctiveTurn = vi.mocked(client.chatWithTools).mock.calls[1]?.[0];
+    const failure = correctiveTurn
+      ?.filter((message) => message.role === "tool")
+      .at(-1)?.content;
+    expect(failure).toContain(error);
+    expect(failure).toContain("Full name");
+    expect(result.outcome).toBe("prepared");
+    expect(result.reviewFilled?.[0]?.answer.value).toBe("Robin Ashford");
+  },
+);
 
 test("Stop interrupts the attempt and prevents the next batch write", async () => {
   const source = page({
@@ -3371,7 +3551,7 @@ test("restores a waiting send on the retained verification form before the first
   );
 });
 
-test("records the original send and a plain press on its redrawn control under the same call ID", async () => {
+test("records a waiting send and its redrawn verification press under the same call ID", async () => {
   const source = page();
   const saveSendObservation =
     vi.fn<NonNullable<ApplyAgentConfig["saveSendObservation"]>>();
@@ -3397,7 +3577,12 @@ test("records the original send and a plain press on its redrawn control under t
       requestsAfterClick: [{ ...request, host: "captcha.example.test" }],
     });
   });
-  const input = config(source, { saveSendObservation, submitApplication });
+  const input = config(source, {
+    saveSendObservation,
+    submitApplication,
+    recordSendOutcome: ({ sendCallId }) =>
+      Promise.resolve({ recorded: true, sendCallId, content: "Recorded" }),
+  });
   input.hands.clickElement = vi.fn<ApplyPageHands["clickElement"]>(() => {
     source.actions = [];
     source.headings = [{ level: 1, text: "Something went wrong" }];
@@ -3418,6 +3603,14 @@ test("records the original send and a plain press on its redrawn control under t
     input,
     model([
       { name: "submit_application", id: "first-send", args: { ref: "a0" } },
+      {
+        name: "record_send_outcome",
+        args: {
+          sendCallId: "first-send",
+          outcome: "waiting",
+          evidence: "The page asks to verify the application.",
+        },
+      },
       { name: "click", args: { ref: "a4" } },
       done,
     ]),

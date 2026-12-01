@@ -568,17 +568,18 @@ export function parseApplyProposal(
         : { ok: false, error: "select needs the option's label." };
     }
     case "set_checkbox":
-      return ref
-        ? {
-            ok: true,
-            proposal: {
-              tool: "set_checkbox",
-              ref,
-              checked: args.checked !== false,
-              ...factReference,
-            },
-          }
-        : needsRef();
+      if (!ref) return needsRef();
+      if (typeof args.checked !== "boolean")
+        return { ok: false, error: "set_checkbox needs checked as a boolean." };
+      return {
+        ok: true,
+        proposal: {
+          tool: "set_checkbox",
+          ref,
+          checked: args.checked,
+          ...factReference,
+        },
+      };
     case "upload": {
       if (!ref) return needsRef();
       const documentId = asString(args.documentId);
@@ -606,20 +607,27 @@ export function parseApplyProposal(
         : { ok: false, error: "upload needs a documentId." };
     }
     case "scroll": {
-      const direction = asString(args.direction) ?? "down";
-      return ["down", "up", "top", "bottom"].includes(direction)
+      const { direction } = args;
+      return direction === "down" ||
+        direction === "up" ||
+        direction === "top" ||
+        direction === "bottom"
         ? {
             ok: true,
             proposal: {
               tool: "scroll",
-              direction: direction as "down" | "up" | "top" | "bottom",
+              direction,
             },
           }
         : { ok: false, error: "scroll takes down, up, top, or bottom." };
     }
     case "wait": {
-      const milliseconds =
-        typeof args.milliseconds === "number" ? args.milliseconds : 1_000;
+      const { milliseconds } = args;
+      if (typeof milliseconds !== "number" || !Number.isFinite(milliseconds))
+        return {
+          ok: false,
+          error: "wait needs milliseconds as a finite number.",
+        };
       return { ok: true, proposal: { tool: "wait", milliseconds } };
     }
     case "go_back":
@@ -662,6 +670,12 @@ export function parseApplyProposal(
           error: "duplicateOfApplication must be an application id.",
         };
       const reason = asString(args.reason) ?? "Finished without saying why.";
+      if (/<\/reason>\s*<parameter\b|<parameter\s+name=/iu.test(reason))
+        return {
+          ok: false,
+          error:
+            "Malformed tool call: pass employerPageLocation and other fields as structured JSON arguments rather than XML tags inside reason.",
+        };
       const settled = SettledQuestionIdsSchema.optional().safeParse(
         args.settledQuestionIds,
       );
@@ -721,7 +735,7 @@ export const FILL_FIELDS_TOOL_DEFINITION: ApplyToolDefinition = {
         finishWhenReady: {
           type: "boolean",
           description:
-            "On the final page under Fill in for me, finish after filling; never presses Send. Under Send for me, follow the submit_application instruction instead.",
+            "On the final page under Fill in for me, finish after a successful batch; never presses Send. A failed action or new site validation error returns the page so you can correct it. Under Send for me, follow the submit_application instruction instead.",
         },
         fields: {
           type: "array",

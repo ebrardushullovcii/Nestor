@@ -51,6 +51,39 @@ test("batch entries parse to the same proposals as the single-field tools", () =
   expect(FILL_FIELDS_TOOL_DEFINITION.function.description).toContain("radio");
 });
 
+test.each([{ ref: "c0", checked: "false" }, { ref: "c0" }])(
+  "set_checkbox rejects a missing or non-boolean checked argument: %j",
+  (args) => {
+    expect(parseApplyProposal("set_checkbox", JSON.stringify(args))).toEqual({
+      ok: false,
+      error: "set_checkbox needs checked as a boolean.",
+    });
+  },
+);
+
+test.each([
+  ["wait", { milliseconds: "1000" }],
+  ["wait", {}],
+  ["scroll", { direction: 1 }],
+  ["scroll", {}],
+])(
+  "%s rejects invalid arguments rather than choosing a default: %j",
+  (tool, args) => {
+    expect(parseApplyProposal(tool, JSON.stringify(args)).ok).toBe(false);
+  },
+);
+
+test.each([
+  'Upload was blocked.</reason>\n<parameter name="employerPageLocation">{}',
+  'Upload was blocked. <PARAMETER NAME="employerPageLocation">{}',
+])("finish rejects XML tool arguments embedded in its reason", (reason) => {
+  expect(parseApplyProposal("finish", JSON.stringify({ reason }))).toEqual({
+    ok: false,
+    error:
+      "Malformed tool call: pass employerPageLocation and other fields as structured JSON arguments rather than XML tags inside reason.",
+  });
+});
+
 test.each([
   "not json",
   "{}",

@@ -3,7 +3,10 @@ import type {
   ApplyRawPageHands,
   ApplyNavigationResult,
 } from "@nestor/contracts";
-import { omitAuxiliaryVerificationTrace } from "@nestor/core/run-trace";
+import {
+  isVerificationMailboxUrl,
+  setAuxiliaryVerificationTraceOmitted,
+} from "@nestor/core/run-trace";
 import type { Page } from "playwright";
 import { withNavigationLiveness } from "./browser-navigation";
 import { markPrivateTracePage } from "./trace-page";
@@ -177,12 +180,20 @@ export function withTaskPageTabs(
     return result;
   };
   activePages.set(primary, () => active);
-  const privateRead = (page: Page) => {
-    omitAuxiliaryVerificationTrace();
-    markPrivateTracePage(page);
+  const mailboxPages = new WeakSet<Page>();
+  const syncMailboxPrivacy = (targetUrl?: string) => {
+    if (
+      active !== primary &&
+      isVerificationMailboxUrl(targetUrl ?? active.url())
+    ) {
+      mailboxPages.add(active);
+      markPrivateTracePage(active);
+    }
+    setAuxiliaryVerificationTraceOmitted(mailboxPages.has(active));
   };
   const closeTabs = async (keepSendTab: boolean) => {
     active = primary;
+    syncMailboxPrivacy();
     const sendPage = keepSendTab ? taskSendPage(primary) : null;
     await Promise.all(
       [...pages]
@@ -206,9 +217,12 @@ export function withTaskPageTabs(
     | "readProviderSessions"
     | "readPage"
   > = {
-    readPage: async () => ({
-      ...(await current().readPage()),
-      tabs: await Promise.all(
+    readPage: async () => {
+      const mechanics = current();
+      syncMailboxPrivacy();
+      const observation = await mechanics.readPage();
+      syncMailboxPrivacy();
+      const tabs = await Promise.all(
         [...pages]
           .filter(([, page]) => !page.isClosed())
           .map(async ([id, page]) => ({
@@ -218,18 +232,20 @@ export function withTaskPageTabs(
             active: page === active,
             primary: page === primary,
           })),
-      ),
-    }),
+      );
+      return { ...observation, tabs };
+    },
     openTab: async (url): Promise<ApplyNavigationResult> => {
       const page = await primary.context().newPage();
       pages.set(`tab${++nextId}`, page);
-      privateRead(page);
       active = page;
+      syncMailboxPrivacy(url);
       try {
         await owners.get(primary)?.(page);
         await withNavigationLiveness(page, () =>
           page.goto(url, { waitUntil: "domcontentloaded", timeout: 0 }),
         );
+        syncMailboxPrivacy();
         return { ok: true, url: page.url() };
       } catch {
         return {
@@ -244,7 +260,7 @@ export function withTaskPageTabs(
       if (!page || page.isClosed())
         return { ok: false, error: "That task tab is no longer open." };
       active = page;
-      if (active !== primary) privateRead(page);
+      syncMailboxPrivacy();
       await owners.get(primary)?.(page);
       await page.bringToFront();
       return { ok: true, url: page.url() };
@@ -262,6 +278,7 @@ export function withTaskPageTabs(
       await page.close();
       pages.delete(id);
       if (active === page) active = primary;
+      syncMailboxPrivacy();
       return { ok: true, url: active.url() };
     },
     closeAuxiliaryTabs,

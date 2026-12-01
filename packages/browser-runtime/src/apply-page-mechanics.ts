@@ -3,7 +3,10 @@ import {
   APPLY_LISTBOX_TRIGGER_SELECTOR,
   isVerificationCodeControl,
 } from "@nestor/contracts";
-import { rememberVerificationSecret } from "@nestor/core/run-trace";
+import {
+  rememberVerificationSecret,
+  setVerificationPagePrivate,
+} from "@nestor/core/run-trace";
 import { screenshotPage, pointerPage } from "./page-image-input";
 import { readPressability } from "./element-state";
 import { watchFormMutations, watchPagePress } from "./page-press-facts";
@@ -13,7 +16,11 @@ import {
   withNavigationLiveness,
   withPageConnectionLiveness,
 } from "./browser-navigation";
-import { tracePageHands, tracePage, markPrivateTracePage } from "./trace-page";
+import {
+  tracePageHands,
+  tracePage,
+  setVerificationTracePage,
+} from "./trace-page";
 import { withTaskPageTabs, configureTaskPageOwner } from "./task-page-tabs";
 
 import { watchPageSelfLimits } from "./self-limit-page";
@@ -1341,6 +1348,11 @@ export function collectApplyDocumentSnapshot(
           : null,
       );
       if (enclosing) return enclosing;
+      const preceding = element.previousElementSibling;
+      if (preceding instanceof HTMLLabelElement && !preceding.control) {
+        const caption = labelText(preceding);
+        if (caption) return caption;
+      }
       // Some buttons name what they currently show ("Select One Required").
       // The question is next to the button, like the label of a native select.
       const ariaChoice = aria.replace(/\s+required$/iu, "").trim();
@@ -1684,7 +1696,16 @@ export function collectApplyDocumentSnapshot(
           child.contains(fields[0]!),
         );
         if (!first) continue;
-        const title = precedingQuestion(first, fields);
+        const titleNode = precedingQuestionNode(first, fields);
+        const title =
+          titleNode instanceof HTMLElement
+            ? titleNode.innerText.replace(/\s+/gu, " ").trim()
+            : (titleNode?.textContent ?? "").replace(/\s+/gu, " ").trim();
+        const startsWithOneField =
+          first === fields[0] || fieldsIn(first).length === 1;
+        // A caption for the first field does not name all its neighbors.
+        if (startsWithOneField && cleanLabel(title) === directLabel(fields[0]!))
+          continue;
         if (title) return title;
       }
       return "";
@@ -2588,25 +2609,9 @@ async function readRawApplyPageOnce(page: Page): Promise<RawApplyPage> {
     };
   });
 
-  // Observing must not open, dismiss or change pickers or their parent dialogs.
-  const controlsWithChoices = enrichedControls;
-
   return {
     ...snapshot,
-    controls: controlsWithChoices.map((control) => {
-      if (!isVerificationCodeControl(control)) return control;
-      if (control.value) {
-        rememberVerificationSecret(control.value);
-      }
-      if (control.verificationCodeBox || control.value)
-        markPrivateTracePage(page);
-      return {
-        ...control,
-        value: "",
-        secretValuePresent:
-          control.secretValuePresent === true || control.value.length > 0,
-      };
-    }),
+    controls: enrichedControls,
     openedTabs,
     stepLabel,
     ...(summaryRows.length ? { summaryRows } : {}),
@@ -3053,8 +3058,8 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
           undefined,
         );
         if (isVerificationCodeControl(metadata)) {
-          rememberVerificationSecret(text);
-          markPrivateTracePage(page);
+          rememberVerificationSecret(text, ref);
+          setVerificationTracePage(page, true);
         }
         // Keys are how a search box is driven: return once its lookup answers.
         const before = await openListsBefore(locator);
@@ -3121,8 +3126,8 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
           undefined,
         );
         if (isVerificationCodeControl(metadata)) {
-          rememberVerificationSecret(value);
-          markPrivateTracePage(page);
+          rememberVerificationSecret(value, ref);
+          setVerificationTracePage(page, true);
         }
         if (!metadata.lookup) return await replaceFieldText(locator, value);
         // A field that presents a list answers what was typed with choices.
@@ -3762,6 +3767,23 @@ export function createPlaywrightApplyPageSession(input: {
 }
 
 /** Reads use the shared browser connection liveness; navigation is a tool error. */
-export function readRawApplyPage(page: Page): Promise<RawApplyPage> {
-  return withBrowserReadLiveness(page, () => collectRawApplyPage(page));
+export async function readRawApplyPage(page: Page): Promise<RawApplyPage> {
+  const snapshot = await withBrowserReadLiveness(page, () =>
+    collectRawApplyPage(page),
+  );
+  let visibleCodeInput = false;
+  const controls = snapshot.controls.map((control) => {
+    if (!isVerificationCodeControl(control)) return control;
+    visibleCodeInput ||= control.visible;
+    if (control.value.length > 1) rememberVerificationSecret(control.value);
+    return {
+      ...control,
+      value: "",
+      secretValuePresent:
+        control.secretValuePresent === true || control.value.length > 0,
+    };
+  });
+  setVerificationTracePage(page, visibleCodeInput);
+  setVerificationPagePrivate(visibleCodeInput);
+  return { ...snapshot, controls };
 }

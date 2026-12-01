@@ -3,21 +3,43 @@ import { isDetachedFrameError, readVisibleText } from "./visible-page-text";
 import { withBrowserReadLiveness } from "./browser-read-liveness";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { isVerificationCodeControl } from "@nestor/contracts";
 import {
+  isVerificationMailboxUrl,
+  redactVerificationText,
   runTraceEnabled,
   traceArtifact,
   traceEvent,
+  verificationTextRedactor,
 } from "@nestor/core/run-trace";
 
 const bindings = new WeakMap<Page, string>();
 const privatePages = new WeakSet<Page>();
+const verificationPages = new WeakSet<Page>();
+const verificationRedactors = new WeakMap<
+  Page,
+  Set<(text: string) => string>
+>();
 /** Private pages have no retained text or pixels. */
 export function markPrivateTracePage(page: Page): void {
   privatePages.add(page);
 }
+export function setVerificationTracePage(page: Page, active: boolean): void {
+  if (active) {
+    verificationPages.add(page);
+    const redact = verificationTextRedactor();
+    if (redact) {
+      const redactors = verificationRedactors.get(page) ?? new Set();
+      redactors.add(redact);
+      verificationRedactors.set(page, redactors);
+    }
+  } else verificationPages.delete(page);
+}
 /** Whether stored copies of this page must be skipped now. */
 export const pageTraceIsPrivate = (page: Page): boolean =>
-  privatePages.has(page);
+  privatePages.has(page) ||
+  verificationPages.has(page) ||
+  isVerificationMailboxUrl(page.url());
 export interface TraceCaptureInput {
   masks: { x: number; y: number; width: number; height: number }[];
   viewport: { width: number; height: number };
@@ -47,6 +69,46 @@ export function bindTracePage(
 
 const SECRET_FIELDS =
   'input[type="password"],input[name*="password" i],input[autocomplete*="password" i],input[autocomplete="one-time-code"],input[name*="otp" i],input[name*="mfa" i],input[name*="token" i],input[name*="verification" i],input[name="code" i],input[name="passcode" i]';
+
+/** A click can reveal verification before the agent reads the next form. */
+async function hasVisibleVerificationInput(page: Page): Promise<boolean> {
+  for (const frame of page.frames()) {
+    try {
+      const inputs = await frame
+        .locator("input:not([type='hidden'])")
+        .evaluateAll((elements) =>
+          elements.flatMap((element) => {
+            if (
+              !(element instanceof HTMLInputElement) ||
+              element.getClientRects().length === 0 ||
+              getComputedStyle(element).visibility === "hidden"
+            )
+              return [];
+            return [
+              {
+                autocomplete: element.autocomplete,
+                name: element.name,
+                id: element.id,
+                label: [
+                  element.getAttribute("aria-label"),
+                  ...Array.from(
+                    element.labels ?? [],
+                    (label) => label.textContent,
+                  ),
+                ].join(" "),
+                placeholder: element.placeholder,
+              },
+            ];
+          }),
+        );
+      if (inputs.some(isVerificationCodeControl)) return true;
+    } catch (error) {
+      if (frame === page.mainFrame() || !isDetachedFrameError(frame, error))
+        throw error;
+    }
+  }
+  return false;
+}
 
 /**
  * Secret fields to mask, frame by frame. An ad frame that detaches during the
@@ -134,45 +196,55 @@ async function capturePageTrace(
   bytes?: Uint8Array,
 ): Promise<void> {
   if (!runTraceEnabled()) return;
-  if (privatePages.has(page)) {
+  const applicationKey = bindings.get(page) ?? null;
+  const omitSnapshot = () =>
     traceEvent("page_snapshot", {
-      applicationKey: bindings.get(page) ?? null,
+      applicationKey,
       action,
       shot: null,
       omitted: "verification privacy",
     });
-    return;
-  }
-  const applicationKey = bindings.get(page) ?? null;
+  if (pageTraceIsPrivate(page)) return omitSnapshot();
   try {
     const started = Date.now();
+    const redactors = verificationRedactors.get(page);
+    const redact = (value: string) => {
+      for (const redactKnown of redactors ?? []) value = redactKnown(value);
+      return redactVerificationText(value);
+    };
     // Secrets remain masked in all frames. Text collection never reads input values.
-    const image = await withBrowserReadLiveness(page, async () => {
+    const capture = await withBrowserReadLiveness(page, async () => {
+      if (pageTraceIsPrivate(page) || (await hasVisibleVerificationInput(page)))
+        return null;
+      const beforeText = redactors
+        ? await readVisibleText(page.locator("body"))
+        : "";
       const masks = await secretFieldMasks(page);
-      return bytes && !masks.sensitive
-        ? bytes
-        : captureMaskedPageImage(page, masks);
+      const image =
+        bytes && !masks.sensitive
+          ? bytes
+          : await captureMaskedPageImage(page, masks);
+      const text = await readVisibleText(page.locator("body"));
+      return { text, image, beforeText };
     });
-    if (privatePages.has(page)) {
-      traceEvent("page_snapshot", {
-        applicationKey,
-        action,
-        shot: null,
-        omitted: "verification privacy",
-      });
-      return;
-    }
-    const shot = traceArtifact("shots", image, "png");
-    const visibleText = await readVisibleText(page.locator("body"));
+    if (pageTraceIsPrivate(page) || !capture) return omitSnapshot();
+    const { text, image, beforeText } = capture;
+    const visibleText = redact(text);
+    // Text can be redacted by value, but an image of the echoed code cannot.
+    const shot =
+      text === visibleText && beforeText === redact(beforeText)
+        ? traceArtifact("shots", image, "png")
+        : null;
     traceEvent("page_snapshot", {
       ...(applicationKey ? { applicationKey } : {}),
       action,
       shot,
-      url: page.url(),
+      url: redact(page.url()),
       visibleText,
       captureMs: Date.now() - started,
     });
   } catch (error) {
+    if (pageTraceIsPrivate(page)) return omitSnapshot();
     traceEvent("page_snapshot_error", { applicationKey, action, error });
   }
 }

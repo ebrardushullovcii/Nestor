@@ -661,6 +661,43 @@ describe("reading the choices of lists the page draws itself", () => {
     }
   });
 
+  test("date fields keep their own captions in repeating work history rows", async () => {
+    const page = await browser.newPage();
+    try {
+      const rows = [1, 2].map(
+        (index) => `<div>
+        <label>Company</label><input name="company-${index}">
+        <select name="start-month-${index}"><option value="">Start Month</option><option>January</option></select>
+        <input name="start-year-${index}" placeholder="Start Year">
+        <select name="end-month-${index}" aria-label="End Month"><option>December</option></select>
+        <label for="end-year-${index}">End Year</label><input id="end-year-${index}">
+      </div>`,
+      );
+      await page.setContent(
+        `<form><h2>Work experience</h2>${rows.join("")}</form>`,
+      );
+      const raw = await readRawApplyPage(page);
+      expect(
+        raw.controls.map(({ label, groupLabel }) => [label, groupLabel]),
+      ).toEqual(
+        [
+          "Company",
+          "Start Month",
+          "Start Year",
+          "End Month",
+          "End Year",
+          "Company",
+          "Start Month",
+          "Start Year",
+          "End Month",
+          "End Year",
+        ].map((label) => [label, ""]),
+      );
+    } finally {
+      await page.close();
+    }
+  });
+
   test("full text and link reads retain the tail of a long listing page", async () => {
     const page = await browser.newPage();
     try {
