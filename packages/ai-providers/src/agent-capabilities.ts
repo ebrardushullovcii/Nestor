@@ -546,23 +546,23 @@ export function buildWriterProfileOutline(
 }
 
 /**
- * About how many words of summary and bullets fit on the page target, by the
- * template's density. A guide for the writer; the render's page count, given
- * back to the writer, settles the length.
+ * Approximate prose space after headers, skills, education, and entry spacing.
+ * Two-page drafts usually include more entries, so they have less prose space
+ * per page. The render gives the writer the actual page count.
  */
-const RESUME_PROSE_WORDS_PER_PAGE = {
-  comfortable: 300,
-  balanced: 360,
-  compact: 420,
+const RESUME_PROSE_WORDS_BY_PAGE_TARGET = {
+  comfortable: { 1: 260, 2: 480 },
+  balanced: { 1: 300, 2: 540 },
+  compact: { 1: 350, 2: 600 },
 } as const;
 
 export function resumeLengthBudget(input: {
   targetPageCount: number;
-  density: keyof typeof RESUME_PROSE_WORDS_PER_PAGE | undefined;
+  density: keyof typeof RESUME_PROSE_WORDS_BY_PAGE_TARGET | undefined;
 }) {
-  const pages = Math.min(2, Math.max(1, input.targetPageCount));
+  const pages = input.targetPageCount >= 2 ? 2 : 1;
   const words =
-    RESUME_PROSE_WORDS_PER_PAGE[input.density ?? "balanced"] * pages;
+    RESUME_PROSE_WORDS_BY_PAGE_TARGET[input.density ?? "balanced"][pages];
   return {
     targetPageCount: pages,
     approximateWords: words,
@@ -631,6 +631,7 @@ export async function runResumeGenerationAgentTask(input: {
     finish?: boolean;
   };
   let flaggedRenderCount = 0;
+  let overflowRenders = 0;
   type RenderedPreview = Awaited<
     ReturnType<NonNullable<typeof input.request.renderPreview>>
   >;
@@ -784,14 +785,19 @@ export async function runResumeGenerationAgentTask(input: {
         targetPageCount !== null &&
         pageCount > targetPageCount
       ) {
+        const overflowRetries = overflowRenders++;
         const fill = rendered?.lastPageFillRatio;
         const lines = rendered?.lastPageLineCount;
         const over =
           typeof fill === "number"
             ? ` It runs about ${Math.max(1, Math.round((pageCount - targetPageCount - 1 + fill) * 100))}% of a page over: page ${pageCount} is ${Math.round(fill * 100)}% full${typeof lines === "number" ? ` and holds ${lines} line${lines === 1 ? "" : "s"} of text` : ""}.`
             : "";
+        const repeated =
+          overflowRetries >= 2
+            ? ` The resume still overflows after ${overflowRetries} length retries. Make a larger cut than you made in the previous revisions so it fits on this attempt.`
+            : "";
         return {
-          summary: `The proposal you just sent was applied; it is workingProposal in the task state, and lastCheck describes its render. It rendered to ${pageCount} pages; the target is ${targetPageCount}.${over} Starting from workingProposal, remove at least that much text (a typical bullet is two or three lines) and call compose_resume_proposal again with the complete proposal, or call finish_task to keep this one.`,
+          summary: `The proposal you just sent was applied; it is workingProposal in the task state, and lastCheck describes its render. It rendered to ${pageCount} pages; the target is ${targetPageCount}.${over} Page-break grouping can move a whole bottom block, such as Education or a role, onto an extra page even when that page looks nearly empty. Starting from workingProposal, make one decisive cut that frees comfortably more space than the reported overflow and leaves room for the whole block on the target pages. Remove several older or less relevant bullets, shorten lines that wrap, and trim lower-priority skills as needed.${repeated} Call compose_resume_proposal again with the complete revision, or call finish_task to keep this one.`,
           value: {
             selectedTemplateId,
             pageCount,
@@ -961,6 +967,7 @@ export async function runResumeGenerationAgentTask(input: {
       "baseResumeEvidenceRef and candidateProfile.baseResume.textContentEvidenceRef point to groundingEvidence item IDs. Read that item's complete text as the referenced resume source. The evidence IDs and selected base resume are unchanged; a distinct profile base resume is included separately. A languageFields entry that has evidenceRef instead of text has exactly the text of that groundingEvidence item. candidateProfile lists the saved records by id; their wording is in groundingEvidence.",
       "Everything you need is in the task payload. Write the complete proposal in one compose_resume_proposal call; do not call any other tool first.",
       "Return the summary or accomplishments the resume should show, including saved wording explicitly when it already fits. An empty proposal contains no writer output and must be repaired; the app does not create a fallback resume in its place.",
+      "Use lengthBudget as a first-draft guide. Leave room for the skills, education, and every visible entry's heading and spacing. Give each bullet a clear purpose and tighten prose further when many entries need to stay visible.",
       "compose_resume_proposal renders the resume, checks every line against the evidence and ends the task when the render fits targetPageCount; when it runs longer you get the page count back to tighten the proposal yourself. Write each line so the evidence backs it. Never invent missing candidate facts, dates, or chronology. Aggressive person confirmations are deliberate review decisions for the person, not defects for you to erase or confirm.",
       "templateSelection.personTemplateId is the resume template the person chose in Settings › Resume look. Treat it as their instruction: render with it, so every application they send uses the look they picked. Pass a different templateId to compose_resume_proposal only when the person asks for another template, and only when templateSelection.selectionLocked is false; fitting the page target is done by tightening the text, not by switching templates.",
       "The runtime preserves identity, chronology, selected strategy, and the final typed resume shape. Your job is to do the actual job-targeted writing within the mode-specific instructions above.",

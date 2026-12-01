@@ -27,6 +27,7 @@ import {
   type JobSearchStatus,
   type JobSearchSettingsInput,
   type JobSearchProgress,
+  type SourceInventory,
 } from "@nestor/contracts";
 import { abortable, concurrency, errorMessage } from "./async";
 import { createFitQueue, createFitRequests } from "./fit-queue";
@@ -384,7 +385,15 @@ export function createJobSearchRunner(
     if (fitLifetime.signal.aborted) return;
     if (change.cause === "profile" || change.cause === "settings") {
       scheduleProfileFit();
-    } else if (change.cause === "saved_answers") {
+      return;
+    }
+    // Employer-page evidence marks one row stale and emits a fit change.
+    // Completed scores also emit fit changes, but are no longer due for fit.
+    const locationChanged =
+      change.cause === "fit" &&
+      change.ids?.length === 1 &&
+      deps.store.getJobForFit(change.ids[0]!)?.facts.employerPageLocation;
+    if (change.cause === "saved_answers" || locationChanged) {
       if (recovery) {
         const pending = recovery;
         const continueFit = () => {
@@ -703,16 +712,28 @@ export function createJobSearchRunner(
       emitResumedRateLimit(source.target.id, source.row.state);
       emitScheduledRateLimit(source.target.id);
     };
-    const needsAccess = (source: SourceWork, message: string) => {
+    const needsAccess = (
+      source: SourceWork,
+      message: string,
+      blockedBy?: SourceInventory["blockedBy"],
+    ) => {
       if (!current(source)) return;
-      source.row.state = "needs_you";
+      const securityCheck = blockedBy === "security_check";
+      const id = Number(source.target.id);
+      if (securityCheck) {
+        source.row.state = source.row.cards ? "partial" : "failed";
+        source.failure = message;
+        if (!source.notes.length) source.notes = [message];
+      } else {
+        source.row.state = "needs_you";
+        access.request(id, message);
+      }
       source.row.message = message;
-      access.request(Number(source.target.id), message);
       siteRows.record(
-        Number(source.target.id),
+        id,
         {
-          health: "needs_sign_in",
-          signInState: "required",
+          health: securityCheck ? "blocked" : "needs_sign_in",
+          signInState: securityCheck ? "unknown" : "required",
           lastSearchedAt: new Date().toISOString(),
           lane: source.row.lane ?? "browser",
         },
@@ -922,10 +943,11 @@ export function createJobSearchRunner(
         return;
       }
       source.collected = true;
-      if (inventory.needsYou)
+      if (inventory.needsYou || inventory.blockedBy)
         needsAccess(
           source,
-          `${source.target.label}: ${inventory.notes.join(" ") || "The site's sign-in or verification attempt still needs you on the open page."}`,
+          `${source.target.label}: ${inventory.notes.join(" ") || (inventory.blockedBy === "security_check" ? "A browser security check blocked the search." : "The site's sign-in or verification attempt still needs you on the open page.")}`,
+          inventory.blockedBy,
         );
       else if (!inventory.complete) {
         // Cards collected before a restart or by an earlier attempt count:

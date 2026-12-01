@@ -695,6 +695,7 @@ export async function writeResume(
       aiClient: deps.aiClient,
       draft: finalDraft,
       job,
+      targetPageCount: finalDraft.targetPageCount,
       ...(signal ? { signal } : {}),
     });
     // Localization (for example English -> German) can expand text past
