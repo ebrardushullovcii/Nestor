@@ -3,10 +3,11 @@ import {
   traceEvent,
   traceSafe,
   tracePrivateToolProgress,
-  omitAuxiliaryVerificationTrace,
+  setAuxiliaryVerificationTraceOmitted,
+  isVerificationMailboxUrl,
   traceOurs,
   withVerificationPrivacy,
-  markVerificationPrivate,
+  setVerificationPagePrivate,
   verificationIsPrivate,
   redactVerificationText,
   redactVerificationData,
@@ -99,6 +100,7 @@ interface RecordedSendPress {
   at: string;
   url: string | null;
   control: PressControl;
+  tabId?: string;
   verificationForm?: { url: string | null; control: PressControl };
 }
 
@@ -433,15 +435,17 @@ async function runApplyAgentPrivate(
   const openSendForPress = (
     observation: ApplyFormObservation,
     ref: string,
-    includeUncertain: boolean,
+    outcome: "waiting" | "uncertain",
   ) => {
-    if (auxiliaryTab(observation)) return undefined;
+    const tabId = auxiliaryTab(observation)?.id;
+    if (tabId && outcome === "waiting") return undefined;
     const control = pressControls(observation).find(
       (entry) => entry.ref === ref,
     );
     if (!control) return undefined;
     return [...pressedSends].reverse().find(([id, press]) => {
-      const outcome = sendDecisions.get(id);
+      if (sendDecisions.get(id) !== outcome || press.tabId !== tabId)
+        return false;
       const matchesForm = (form: {
         url: string | null;
         control: PressControl;
@@ -455,8 +459,6 @@ async function runApplyAgentPrivate(
             matchesForm(press.verificationForm))
         );
       return (
-        includeUncertain &&
-        outcome === "uncertain" &&
         safePageUrl(observation.url) === safePageUrl(press.url) &&
         isSendControl(control, press.control)
       );
@@ -652,22 +654,22 @@ async function runApplyAgentPrivate(
     });
   };
   const observe = (next: ApplyFormObservation) => {
-    page = next;
-    if (auxiliaryTab(next)) {
-      omitAuxiliaryVerificationTrace();
-      return;
-    }
-    seedRetainedAttachments(next);
-    primaryObservation = next;
-    if (
-      !verificationIsPrivate() &&
+    const activeAuxiliary = auxiliaryTab(next);
+    if (!activeAuxiliary) setAuxiliaryVerificationTraceOmitted(false);
+    else if (isVerificationMailboxUrl(next.url))
+      setAuxiliaryVerificationTraceOmitted(true);
+    setVerificationPagePrivate(
       next.controls.some(
         (control) =>
-          control.credentialRole === "one_time_code" &&
-          (control.verificationCodeBox || control.maxLength === 1),
-      )
-    )
-      markVerificationPrivate();
+          control.visible &&
+          (control.credentialRole === "one_time_code" ||
+            control.verificationCodeBox),
+      ),
+    );
+    page = next;
+    if (activeAuxiliary) return;
+    seedRetainedAttachments(next);
+    primaryObservation = next;
     const prior = input.priorWaitingSend;
     if (
       prior &&
@@ -1199,6 +1201,18 @@ async function runApplyAgentPrivate(
       const error = await reportFinishedSend(proposal.sendOutcome, callId);
       if (error) return { kind: "ok", status: "failed", content: error };
     }
+    if (
+      proposal.tool === "click" &&
+      !openSendForPress(before, proposal.ref, "waiting")
+    ) {
+      const uncertainSend = openSendForPress(before, proposal.ref, "uncertain");
+      if (uncertainSend)
+        return {
+          kind: "ok",
+          status: "failed",
+          content: `Send ledger: sendCallId=${uncertainSend} remains uncertain. Inspect the employer site or mailbox and record its outcome. If you decide to press Send again, use submit_application so the new press gets its own intent.${includePage ? `\n\n${describeView(before)}` : ""}`,
+        };
+    }
     if (!auxiliaryTab(before) && "ref" in proposal && proposal.ref)
       receipts.wrote(before, proposal.ref);
     const outcome = await executeApplyProposal(proposal, before.signature, {
@@ -1207,7 +1221,7 @@ async function runApplyAgentPrivate(
       guardState,
       seenObservation: before,
       openSendForClick: (observation, ref) =>
-        openSendForPress(observation, ref, true),
+        openSendForPress(observation, ref, "waiting"),
     });
     if (outcome.kind === "finished") {
       await readHandedOptions(outcome.forPerson);
@@ -1319,7 +1333,7 @@ async function runApplyAgentPrivate(
         const waitingSend = openSendForPress(
           prePress,
           outcome.finalActionRef,
-          false,
+          "waiting",
         );
         if (waitingSend) {
           sendToolCalls.set(callId, waitingSend);
@@ -1497,9 +1511,11 @@ async function runApplyAgentPrivate(
         if (receipt.outcome) {
           sendToolCalls.set(callId, sendCallId);
           updateSendOutcome(sendCallId, "uncertain");
+          const tabId = auxiliaryTab(prePress)?.id;
           pressedSends.set(sendCallId, {
             at: now().toISOString(),
             url: prePress.url ?? null,
+            ...(tabId ? { tabId } : {}),
             control: sendControl ?? {
               ref: decision.actionRef,
               label: decision.actionLabel,
@@ -1672,6 +1688,7 @@ async function runApplyAgentPrivate(
             : []),
         ];
         const lines: string[] = [];
+        let entryFailed = false;
         const refs = (observation: ApplyFormObservation | null) =>
           new Set(
             observation
@@ -1798,11 +1815,13 @@ async function runApplyAgentPrivate(
               return result;
             }
             const ref = "ref" in step ? step.ref : undefined;
+            entryFailed ||= result.status === "failed";
             lines.push(
               `${index + 1}. ${step.tool}${ref ? ` ${ref}` : ""}${plannedRef && ref && plannedRef !== ref ? ` (planned as ${plannedRef}; the page redrew that field)` : ""}: ${result.content}`,
             );
           } catch (error) {
             context.signal?.throwIfAborted();
+            entryFailed = true;
             lines.push(
               `${index + 1}. ${step.tool}: failed (${describeBrowserError(error, "The browser action failed.")}).`,
             );
@@ -1817,7 +1836,23 @@ async function runApplyAgentPrivate(
             }
           }
         }
-        if (parsed.finishWhenReady) {
+        const validationAppeared =
+          page?.validationErrors.some(
+            (error) => !plannedPage?.validationErrors.includes(error),
+          ) ||
+          page?.controls.some(
+            (control) =>
+              control.visible &&
+              control.invalid &&
+              !plannedPage?.controls.some(
+                (prior) =>
+                  prior.ref === control.ref &&
+                  prior.visible &&
+                  prior.invalid &&
+                  prior.validationMessage === control.validationMessage,
+              ),
+          );
+        if (parsed.finishWhenReady && !entryFailed && !validationAppeared) {
           const result = finish("The model finished filling this form.");
           return result.kind === "finish"
             ? {
@@ -1831,6 +1866,9 @@ async function runApplyAgentPrivate(
         }
         return {
           kind: "ok",
+          ...(entryFailed || validationAppeared
+            ? { status: "failed" as const }
+            : {}),
           content: `${lines.join("\n")}\n\n${page ? describeView(page) : "Page unavailable."}`,
           progress: true,
         };
@@ -2273,7 +2311,10 @@ async function runApplyAgentPrivate(
         execute: (raw, context) =>
           modelActivity.run(context, async () => {
             const name = tool.definition.function.name;
-            const privateStep = verificationIsPrivate() || name === "open_tab";
+            const privateStep =
+              verificationIsPrivate() ||
+              (name === "open_tab" &&
+                isVerificationMailboxUrl(parseToolArguments(raw).url));
             if (privateStep)
               tracePrivateToolProgress(
                 name,

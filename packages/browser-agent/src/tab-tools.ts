@@ -1,7 +1,10 @@
 import { parseToolArguments, type AgentLoopTool } from "@nestor/agent-runtime";
 import type { ApplyFormObservation, ApplyPageHands } from "./apply/types";
 import { describeObservation } from "./apply/apply-prompts";
-import { omitAuxiliaryVerificationTrace } from "@nestor/core/run-trace";
+import {
+  isVerificationMailboxUrl,
+  setAuxiliaryVerificationTraceOmitted,
+} from "@nestor/core/run-trace";
 import { z } from "zod";
 
 export const MAILBOX_INSTRUCTIONS =
@@ -52,6 +55,7 @@ export function createTabTools(
   remember: (observation: ApplyFormObservation) => void,
   describe = describeObservation,
 ): AgentLoopTool[] {
+  const privateTabs = new Set<string>();
   return (["open_tab", "switch_tab", "close_tab"] as const).map((name) => ({
     definition: {
       type: "function" as const,
@@ -107,9 +111,17 @@ export function createTabTools(
           status: "failed" as const,
           content: "This browser has no task-tab implementation.",
         };
-      if (name === "open_tab") omitAuxiliaryVerificationTrace();
+      const openingMailbox =
+        name === "open_tab" && isVerificationMailboxUrl(value);
+      if (openingMailbox) setAuxiliaryVerificationTraceOmitted(true);
       const result = await method(value);
       const page = await hands.observe();
+      const active = page.tabs?.find((tab) => tab.active && !tab.primary);
+      if (active && (openingMailbox || isVerificationMailboxUrl(page.url)))
+        privateTabs.add(active.id);
+      setAuxiliaryVerificationTraceOmitted(
+        active !== undefined && privateTabs.has(active.id),
+      );
       remember(page);
       return {
         kind: "ok" as const,

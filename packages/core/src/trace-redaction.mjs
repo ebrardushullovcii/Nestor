@@ -1,17 +1,20 @@
 import process from "node:process";
 import {
+  isVerificationMailboxUrl,
   isVerificationBoxWrite,
   redactVerificationText,
 } from "./verification-privacy.mjs";
 
 const OMITTED = "[secret omitted]";
+const TRACE_URL =
+  /\bhttps?:\/\/(?:\[(?:secret|code) omitted\]|[^\s"'<>\\`])+/gi;
 // A path step that hands whoever holds the link an account: activation,
 // email verification, password reset, magic sign-in and invitation links.
 const ONE_TIME_STEP =
   /^(?:activat\w*|verif\w*|confirm\w*|reset\w*|set[-_]?password|password[-_]?reset|passwordreset|magic(?:[-_]?link)?|invit\w*|accept[-_]?invit\w*|passwordless|login[-_]?link|email[-_]?login|unlock|recover\w*)$/i;
-// Query or fragment names whose value is such a token.
+// One-time links and signed upload/download URLs carry credentials in these parameters.
 const ONE_TIME_PARAM =
-  /^(?:\w*token|\w*[_-]?secret|sig|signature|otp|nonce|ticket|jwt|auth|hash|session(?:[_-]?id)?|activation\w*|verification\w*|verify\w*|confirm\w*|reset\w*|magic\w*|invit\w*|(?:auth|login|otp|confirmation|activation|reset|magic)[_-]?code)$/i;
+  /^(?:\w*token|\w*[_-]?secret|sig|signature|x-amz-(?:signature|credential|security-token)|x-goog-(?:signature|credential)|googleaccessid|key|policy|key-pair-id|expires|otp|nonce|ticket|jwt|auth|hash|session(?:[_-]?id)?|activation\w*|verification\w*|verify\w*|confirm\w*|reset\w*|magic\w*|invit\w*|(?:auth|login|otp|confirmation|activation|reset|magic)[_-]?code)$/i;
 const charClass = (c) => (c >= "a" ? 0 : c >= "A" ? 1 : 2);
 /**
  * A long random value without a telling name: 64 or more characters of upper
@@ -100,15 +103,19 @@ export function traceSafe(value) {
         ),
     );
   const cleanText = (text) => {
+    text = text.replace(TRACE_URL, (url) =>
+      isVerificationMailboxUrl(url)
+        ? "[mailbox address omitted]"
+        : redactLinkTokens(url),
+    );
     text = redactVerificationText(text);
     for (const secret of secrets)
       text = text.replace(secret, "[secret omitted]");
     return (
       text
-        .replace(/\bhttps?:\/\/[^\s"'<>\\`]+/gi, redactLinkTokens)
         .replace(/Bearer\s+[^\s"']+/gi, "Bearer [secret omitted]")
         .replace(
-          /([?&](?:access_token|id_token|token|code|key|api_key|password)=)[^&#\s"']*/gi,
+          /([?&](?:access_token|id_token|token|code|key|api_key|password)=)(?!\[(?:secret|code) omitted\])[^&#\s"']*/gi,
           "$1[secret omitted]",
         )
         // URL userinfo only: never span quotes or JSON punctuation into a
@@ -205,7 +212,10 @@ export function traceSafe(value) {
           (secretControl && /^(?:value|nativeValue|text|answer)$/i.test(key)) ||
           ((key === "text" || key === "key") &&
             isVerificationBoxWrite(record.ref, val)) ||
-          (record.name === "open_tab" && key === "arguments")
+          (record.name === "open_tab" &&
+            key === "arguments" &&
+            typeof val === "string" &&
+            (val.match(TRACE_URL) ?? []).some(isVerificationMailboxUrl))
             ? "[secret omitted]"
             : visit(val),
         ]),

@@ -9,7 +9,10 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { Page } from "playwright";
+import { chromium, type Page } from "playwright";
+import { withVerificationPrivacy } from "@nestor/core/run-trace";
+import { createPlaywrightApplyPageMechanics } from "./apply-page-mechanics";
+import { activeTaskPage } from "./task-page-tabs";
 import { bindTracePage, tracePageHands, traceFinalPage } from "./trace-page";
 
 afterEach(() => vi.unstubAllEnvs());
@@ -33,6 +36,7 @@ test("action capture uses the exact native-owned Page, masks secrets and never w
       frames: () => [
         {
           locator: () => ({
+            evaluateAll: () => Promise.resolve([]),
             count: () => Promise.resolve(1),
             all: () =>
               Promise.resolve([
@@ -89,6 +93,7 @@ test.each(["locator", "viewport", "capture"])(
       frames: () => [
         {
           locator: () => ({
+            evaluateAll: () => Promise.resolve([]),
             count: stage === "locator" ? never : () => Promise.resolve(0),
             all: () => Promise.resolve([]),
           }),
@@ -121,6 +126,7 @@ test("traceFinalPage persists screenshot bytes cleanly when the page navigates m
     const emitter = new EventEmitter();
     const mainFrame = {
       locator: () => ({
+        evaluateAll: () => Promise.resolve([]),
         all: () => Promise.resolve([]),
       }),
     };
@@ -163,6 +169,89 @@ test("traceFinalPage persists screenshot bytes cleanly when the page navigates m
     expect(Buffer.compare(readFileSync(shotPath), pngBytes)).toBe(0);
   } finally {
     warn.mockRestore();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("mailbox and OTP snapshots stay private while employer confirmation capture resumes", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-verification-trace-"));
+  vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const formUrl = "https://employer.example.test/confirm";
+    const mailUrl = "https://mail.google.com/mail/u/0/#private-message";
+    const code = "ZQ7TWB3P";
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await context.route("**/*", (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: route.request().url().startsWith("https://mail.google.com/")
+          ? `<p>Private message has code ${code}</p>`
+          : `<label>Verification code <input autocomplete="one-time-code"></label>`,
+      }),
+    );
+    await page.goto(formUrl);
+    bindTracePage(page, "verification-replica");
+    const hands = createPlaywrightApplyPageMechanics(page);
+    await withVerificationPrivacy(async () => {
+      await traceFinalPage(page);
+      await hands.readPage();
+      expect((await hands.openTab!(mailUrl)).ok).toBe(true);
+      const mail = activeTaskPage(page);
+      expect((await hands.readPage()).bodyText).toContain("Private message");
+      await traceFinalPage(mail);
+      expect((await hands.closeTab!("tab1")).ok).toBe(true);
+      const form = await hands.readPage();
+      expect(
+        (await hands.fillText(form.controls[0]?.ref ?? "c0", code)).ok,
+      ).toBe(true);
+      await page.setContent(
+        `<h1>Application received</h1><p>Accepted code ${code}</p>`,
+      );
+      await hands.readPage();
+    });
+    // Final capture runs outside the model's privacy scope.
+    await traceFinalPage(page);
+    await page.setContent("<h1>Application received</h1>");
+    await traceFinalPage(page);
+    const file = readdirSync(dir).find((name) => name.endsWith(".jsonl"))!;
+    const trace = readFileSync(path.join(dir, file), "utf8");
+    for (const secret of [
+      code,
+      "mail.google.com",
+      "Private message",
+      "private-message",
+    ])
+      expect(trace).not.toContain(secret);
+    const snapshots = trace
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter(
+        (line) =>
+          line.event === "page_snapshot" && line.action === "final_outcome",
+      );
+    expect(snapshots).toHaveLength(3);
+    expect(snapshots[0]).toMatchObject({
+      shot: null,
+      omitted: "verification privacy",
+    });
+    expect(snapshots[1]?.shot).toBeNull();
+    expect(snapshots[1]?.visibleText).toContain("Accepted code [code omitted]");
+    expect(snapshots[2]).toMatchObject({
+      url: formUrl,
+      visibleText: "Application received",
+    });
+    expect(snapshots[2]?.shot).toMatch(/^shots\//u);
+    const confirmation = readFileSync(
+      path.join(dir, String(snapshots.at(-1)?.shot)),
+    );
+    expect(confirmation.subarray(0, 8)).toEqual(
+      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    );
+  } finally {
+    await browser.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
