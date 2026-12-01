@@ -307,6 +307,12 @@ it("fit reads the person's confirmed saved answers with their scope, not unconfi
     { country: "US" },
   );
   remember("guess", "Do you hold a security clearance?", "Yes", {}, true);
+  remember(
+    "site-referral",
+    "How did you hear about us?",
+    "Company Website",
+    { siteOrigin: "https://boards.greenhouse.io" },
+  );
   expect(readSavedFitAnswers(jobs)).toEqual([
     {
       question: "Are you legally authorized to work in the United States?",

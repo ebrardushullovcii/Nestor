@@ -1,8 +1,16 @@
 import { useState } from "react";
-import type { ProfileSetupState } from "@nestor/contracts";
+import type { ProfileSetupState, ProfileSetupStep } from "@nestor/contracts";
 
 import { buildProfileSetupReadinessPresentation } from "./setup/profile-setup-screen-helpers";
 import type { PageStatusItem } from "../page-status-line";
+
+const GUIDED_SETUP_STEP_ORDER: readonly ProfileSetupStep[] = [
+  "import",
+  "essentials",
+  "background",
+  "targeting",
+  "extras",
+];
 
 const PROFILE_SETUP_REMINDER_DISMISSED_KEY =
   "nestor.profile-setup-reminder-dismissed-v1";
@@ -56,9 +64,20 @@ export function useProfileSetupStatusItem(
     return null;
   }
 
-  const { remainingBlockerCount: count } =
+  const { blockers, remainingBlockerCount: count } =
     buildProfileSetupReadinessPresentation(props);
-  const step = PROFILE_SETUP_STEP_LABELS[props.currentStep];
+  const firstRemainingStep =
+    blockers.length > 0
+      ? blockers
+          .map((blocker) => blocker.step)
+          .sort(
+            (left, right) =>
+              GUIDED_SETUP_STEP_ORDER.indexOf(left) -
+              GUIDED_SETUP_STEP_ORDER.indexOf(right),
+          )[0]
+      : undefined;
+  const resumeStep = firstRemainingStep ?? props.currentStep;
+  const step = PROFILE_SETUP_STEP_LABELS[resumeStep];
   return {
     id: "profile-setup",
     tone: "info",
@@ -76,7 +95,7 @@ export function useProfileSetupStatusItem(
     action: {
       kind: "button",
       label: "Resume guided setup",
-      onClick: () => props.onResume(props.currentStep),
+      onClick: () => props.onResume(resumeStep),
       pending: props.isResumePending,
     },
     onHide: () => {

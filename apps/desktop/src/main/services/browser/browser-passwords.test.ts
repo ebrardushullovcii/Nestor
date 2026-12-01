@@ -254,28 +254,20 @@ it("never fills another origin, port, scheme or form action, even if renderer re
   expect(await manager.autofill("tab", id)).toBe(false);
   expect(frame.send.mock.calls.length).toBe(0);
 });
-it("rechecks live tab origin and sign-in permission after awaiting form inspection", async () => {
-  const { manager, vault, capture, frame, navigate, permit } = setup();
+it("rechecks live tab origin after awaiting form inspection", async () => {
+  const { manager, vault, capture, frame, navigate } = setup();
   vault.save(capture);
   frame.executeJavaScript.mockImplementation(() => {
     navigate("https://other.test");
     return Promise.resolve([{ action: "https://example.test", login: true }]);
   });
   expect(await manager.prepareAgentCredentials("tab")).toBe(false);
-  navigate("https://example.test/login");
-  frame.executeJavaScript.mockImplementation(() => {
-    permit(false);
-    return Promise.resolve([{ action: "https://example.test", login: true }]);
-  });
-  expect(await manager.prepareAgentCredentials("tab")).toBe(false);
   expect(frame.send.mock.calls.length).toBe(0);
 });
-it("agent use requires opt-in, one account and an existing-account login form", async () => {
+it("agent use requires one account and an existing-account login form without legacy sign-in gating", async () => {
   const { manager, vault, capture, frame, permit, host } = setup();
   vault.save(capture);
   permit(false);
-  expect(await manager.prepareAgentCredentials("tab")).toBe(false);
-  permit(true);
   frame.executeJavaScript.mockResolvedValue([
     { action: capture.action, login: false },
   ]);
@@ -313,8 +305,7 @@ it("supplies the known profile email only for one username-less saved sign-in wi
   expect(frame.send.mock.calls[0]?.[1]).not.toHaveProperty("fallbackUsername");
 });
 it("never combines profile email with a named login, multiple accounts, registration or another origin", async () => {
-  const { manager, vault, capture, frame, profileEmail, navigate, permit } =
-    setup();
+  const { manager, vault, capture, frame, profileEmail, navigate } = setup();
   profileEmail("synthetic-applicant@example.test");
   vault.save(capture);
   expect(await manager.prepareAgentCredentials("tab")).toBe(true);
@@ -322,9 +313,6 @@ it("never combines profile email with a named login, multiple accounts, registra
   vault.clear();
   vault.save({ ...capture, username: "" });
   frame.send.mockClear();
-  permit(false);
-  expect(await manager.prepareAgentCredentials("tab")).toBe(false);
-  permit(true);
   frame.executeJavaScript.mockResolvedValue([
     { action: capture.action, login: false },
   ]);

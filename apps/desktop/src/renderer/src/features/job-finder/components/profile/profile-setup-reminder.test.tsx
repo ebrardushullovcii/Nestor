@@ -19,6 +19,8 @@ function Harness(props: {
   onResume?: (step: ProfileSetupState["currentStep"]) => void;
   ready?: boolean;
   fieldsToFill?: number;
+  hasCoreIdentity?: boolean;
+  hasMeaningfulBackground?: boolean;
 }) {
   const item = useProfileSetupStatusItem({
     currentStep: props.currentStep ?? "essentials",
@@ -27,9 +29,9 @@ function Harness(props: {
     fieldsToFill: props.fieldsToFill ?? (props.ready ? 0 : 2),
     onResume: props.onResume ?? vi.fn(),
     readiness: {
-      hasCoreIdentity: true,
+      hasCoreIdentity: props.hasCoreIdentity ?? true,
       hasContactPath: true,
-      hasMeaningfulBackground: true,
+      hasMeaningfulBackground: props.hasMeaningfulBackground ?? true,
       hasEligibilityPreferences: true,
       hasWorkModePreference: true,
       hasDiscoverySource: props.ready ?? false,
@@ -59,12 +61,12 @@ function Harness(props: {
 }
 
 describe("useProfileSetupStatusItem", () => {
-  it("is an info item on the status line that resumes guided setup from the current step", () => {
+  it("resumes from the first actual incomplete step instead of a stale stored essentials step", () => {
     const onResume = vi.fn();
     render(<Harness onResume={onResume} />);
 
     const text = screen.getByText(
-      "Guided setup has 2 required items left. Continue from your basics.",
+      "Guided setup has 2 required items left. Continue from your job targets.",
     );
     expect(
       text.closest("[data-page-status-item]")?.getAttribute("data-tone"),
@@ -72,7 +74,21 @@ describe("useProfileSetupStatusItem", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Resume guided setup" }),
     );
-    expect(onResume).toHaveBeenCalledWith("essentials");
+    expect(onResume).toHaveBeenCalledWith("targeting");
+  });
+
+  it("resumes from basics when core identity is still incomplete", () => {
+    const onResumeBasics = vi.fn();
+    render(<Harness hasCoreIdentity={false} onResume={onResumeBasics} />);
+    expect(
+      screen.getByText(
+        "Guided setup has 3 required items left. Profile tabs have 2 fields to fill. Continue from your basics.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Resume guided setup" }),
+    );
+    expect(onResumeBasics).toHaveBeenCalledWith("essentials");
   });
 
   it("says only where to continue when nothing is waiting for review", () => {
@@ -87,7 +103,7 @@ describe("useProfileSetupStatusItem", () => {
     render(<Harness fieldsToFill={3} />);
     expect(
       screen.getByText(
-        "Guided setup has 2 required items left. Profile tabs have 3 fields to fill. Continue from your basics.",
+        "Guided setup has 2 required items left. Profile tabs have 3 fields to fill. Continue from your job targets.",
       ),
     ).toBeTruthy();
   });

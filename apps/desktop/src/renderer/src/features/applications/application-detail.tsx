@@ -38,6 +38,7 @@ import {
 } from "./tracker-format";
 import {
   ApplicationWork,
+  isUnfilledDeclinedReady,
   StopApply,
   useApplicationWork,
 } from "./application-work";
@@ -221,7 +222,12 @@ export function ApplicationDetail(props: {
   }
 
   const { job, row, events } = application;
-  const status = describeStatus(row);
+  const unfilledDeclined = Boolean(work && isUnfilledDeclinedReady(work));
+  const status = describeStatus(
+    unfilledDeclined && row.status === "applying"
+      ? { status: row.status, work: "stopped" }
+      : row,
+  );
   const dated = kind === "interview" || kind === "reminder";
 
   const run = async (work: () => Promise<TrackerChange>, done: string) => {
@@ -358,12 +364,15 @@ export function ApplicationDetail(props: {
               </p>
             ) : (
               <p className="text-sm text-foreground-soft">
-                {WORK_HINT[row.work ?? "queued"]}
+                {unfilledDeclined
+                  ? "Apply stopped without filling the form."
+                  : WORK_HINT[row.work ?? "queued"]}
               </p>
             )}
             {row.workError &&
             row.work !== "failed" &&
-            row.work !== "skipped" ? (
+            row.work !== "skipped" &&
+            !unfilledDeclined ? (
               <p className="flex max-w-[70ch] items-baseline gap-2 text-sm text-foreground">
                 <span
                   aria-hidden="true"

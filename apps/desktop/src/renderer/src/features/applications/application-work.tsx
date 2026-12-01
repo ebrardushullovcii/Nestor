@@ -87,6 +87,28 @@ export function useApplicationWork(jobId: number | null) {
 }
 
 /**
+ * A blank application left in `ready` without any filled answers, uploaded
+ * attachments, cover letter, or intermediate site saves (for example a
+ * historical declined run) is not ready to send.
+ */
+export function isUnfilledDeclinedReady(details: ApplicationDetails): boolean {
+  const { application, reviewCard: card, receipt } = details;
+  if (application.state !== "ready" || receipt !== null) return false;
+  const hasFilledContent = Boolean(
+    card &&
+      (card.answers.length > 0 ||
+        card.attachments.length > 0 ||
+        card.letter !== null ||
+        card.intermediateSaved),
+  );
+  if (hasFilledContent) return false;
+  return Boolean(
+    application.error?.trim() ||
+      (card !== null && (details.detail?.trim() || details.summary?.trim())),
+  );
+}
+
+/**
  * Apply's side of one application: Open (and Stop, unless the status line
  * above carries it) while it is in flight, and the read-only record of what
  * went on the form.
@@ -101,10 +123,20 @@ export function ApplicationWork(props: {
   const { details } = props;
   if (!details) return null;
   const skipped = details.application.state === "skipped";
+  const stopped = details.application.state === "stopped";
+  const unfilledDeclined = isUnfilledDeclinedReady(details);
   const detail =
     details.detail ||
-    (skipped ? details.application.error : null) ||
+    (skipped || stopped || unfilledDeclined
+      ? details.application.error
+      : null) ||
     details.summary;
+  const showDetailParagraph =
+    Boolean(detail) &&
+    (skipped ||
+      unfilledDeclined ||
+      (details.application.state === "ready" && !details.application.error) ||
+      (stopped && !details.application.error));
   return (
     <>
       <ApplyActions
@@ -112,7 +144,7 @@ export function ApplicationWork(props: {
         details={details}
         showStop={props.showStop}
       />
-      {(skipped || details.application.state === "ready") && detail ? (
+      {showDetailParagraph ? (
         <p className="whitespace-pre-line break-words text-sm text-foreground">
           {detail}
         </p>
@@ -133,6 +165,7 @@ export function ApplicationWork(props: {
 function canStopApply(details: ApplicationDetails) {
   return (
     !isConfirmedSent(details) &&
+    !isUnfilledDeclinedReady(details) &&
     ["queued", "running", "needs_you", "ready"].includes(
       details.application.state,
     )
@@ -284,9 +317,10 @@ function ApplyActions(props: {
   const line = confirmedSent
     ? null
     : applicationActionLine(props.details, waitingOn);
-  const canOpen = ["ready", "needs_you", "uncertain"].includes(
-    application.state,
-  );
+  const unfilledDeclined = isUnfilledDeclinedReady(props.details);
+  const canOpen =
+    !unfilledDeclined &&
+    ["ready", "needs_you", "uncertain"].includes(application.state);
   const canStop = props.showStop && canStopApply(props.details);
   // Any attempt whose send the site did not take can start a new run; its
   // old send stays in the ledger. An unsettled send is settled first.
@@ -297,7 +331,8 @@ function ApplyActions(props: {
   const canSettle =
     !confirmedSent &&
     (application.state !== "skipped" || !!props.details.alreadyApplied);
-  const canSend = !confirmedSent && application.state === "ready";
+  const canSend =
+    !confirmedSent && application.state === "ready" && !unfilledDeclined;
   // A failed run offers both ways on, as its row says ("Try again or apply
   // by hand") and as Shortlisted does.
   const byHand =
@@ -443,7 +478,9 @@ function ApplyActions(props: {
             Send
           </Button>
         ) : null}
-        {canRetry && ["failed", "stopped"].includes(application.state) ? (
+        {canRetry &&
+        (["failed", "stopped"].includes(application.state) ||
+          unfilledDeclined) ? (
           <Button
             onClick={() => void retry()}
             pending={busy === "retry"}
@@ -549,7 +586,9 @@ function ApplyActions(props: {
             <X aria-hidden />
             It didn’t go through
           </Button>
-          {canRetry && ["ready", "needs_you"].includes(application.state) ? (
+          {canRetry &&
+          !unfilledDeclined &&
+          ["ready", "needs_you"].includes(application.state) ? (
             <Button
               disabled={busy !== null}
               onClick={() => void retry()}
@@ -573,6 +612,31 @@ const OUTCOME_LABEL = {
   outcome_uncertain: "Not sure it went through",
 } as const;
 
+const SEND_MUTATION_METHODS = new Set(["POST", "PUT", "PATCH"]);
+const TELEMETRY_PATH_RE =
+  /(?:^|\/)(?:telemetry|analytics|metrics|beacon|track(?:ing)?|events?|log(?:s|ging)?|rum|sentry|datadog|segment|amplitude|mixpanel|posthog|heap|fullstory|hotjar|gtag|collect|pixel|ping)(?:\/|$|\.)/iu;
+const TELEMETRY_HOST_RE =
+  /(?:^|\.)(?:google-analytics\.com|analytics\.google\.com|googletagmanager\.com|doubleclick\.net|segment\.(?:io|com)|amplitude\.com|mixpanel\.com|sentry\.io|datadoghq\.(?:com|eu)|posthog\.com|hotjar\.(?:com|io)|fullstory\.com|heapanalytics\.com|clarity\.ms|nr-data\.net|newrelic\.com|intercom\.io|bugsnag\.com|logrocket\.(?:com|io)|plausible\.io|statsig\.com|launchdarkly\.com|facebook\.(?:com|net)|ads\.|px\.|pixel\.)/iu;
+
+function isObservedSendRequest(request: {
+  method: string;
+  host: string;
+  path: string;
+  status: number | null;
+  finalSubmit: boolean;
+}): boolean {
+  if (request.finalSubmit) return true;
+  if (!SEND_MUTATION_METHODS.has(request.method.toUpperCase())) return false;
+  if (request.status === null || request.status < 200 || request.status >= 300)
+    return false;
+  if (
+    TELEMETRY_HOST_RE.test(request.host) ||
+    TELEMETRY_PATH_RE.test(request.path)
+  )
+    return false;
+  return true;
+}
+
 /**
  * What Apply put on the form, and its receipt once sent. Read-only: it shows
  * what the run recorded, and nothing here can change or send it.
@@ -588,7 +652,9 @@ function SentReview(props: { details: ApplicationDetails }) {
   );
   if (
     (props.details.application.state === "skipped" ||
-      props.details.application.state === "blocked") &&
+      props.details.application.state === "blocked" ||
+      props.details.application.state === "stopped" ||
+      isUnfilledDeclinedReady(props.details)) &&
     !receipt &&
     !hasFilledContent
   )
@@ -638,7 +704,7 @@ function SentReview(props: { details: ApplicationDetails }) {
             <p className="text-xs text-foreground-soft">
               {receipt.browserAction
                 ? receipt.browserAction.requestsAfterClick?.some(
-                    (request) => request.finalSubmit,
+                    isObservedSendRequest,
                   )
                   ? "A send request was observed, but the site has not confirmed receipt. Nestor will not send it again automatically."
                   : "No application request or receipt was confirmed after the press. Nestor will not send it again automatically."

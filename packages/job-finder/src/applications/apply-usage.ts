@@ -26,41 +26,70 @@ function fromTiming(timing: ApplyAgentTiming | undefined): ModelUsageTotals {
     unreportedCalls: timing.tokenUsage?.unreportedCalls ?? calls,
   };
 }
-/** Retain earlier preparations; this scope counts actual provider requests, including letters and retries. */
+type UsageLike = Omit<ModelUsageTotals, "estimated"> & {
+  estimated?:
+    | {
+        calls?: number | undefined;
+        inputTokens?: number | undefined;
+        outputTokens?: number | undefined;
+        method: "utf8_bytes_div_4_visible_only";
+      }
+    | undefined;
+};
+
+function addUsageTotals(
+  left: UsageLike,
+  right: UsageLike,
+): ModelUsageTotals {
+  return {
+    calls: left.calls + right.calls,
+    unreportedCalls: left.unreportedCalls + right.unreportedCalls,
+    inputTokens: left.inputTokens + right.inputTokens,
+    outputTokens: left.outputTokens + right.outputTokens,
+    cachedInputTokens: left.cachedInputTokens + right.cachedInputTokens,
+    reasoningTokens: left.reasoningTokens + right.reasoningTokens,
+    ...(left.estimated || right.estimated
+      ? {
+          estimated: {
+            calls: (left.estimated?.calls ?? 0) + (right.estimated?.calls ?? 0),
+            inputTokens:
+              (left.estimated?.inputTokens ?? 0) +
+              (right.estimated?.inputTokens ?? 0),
+            outputTokens:
+              (left.estimated?.outputTokens ?? 0) +
+              (right.estimated?.outputTokens ?? 0),
+            method: "utf8_bytes_div_4_visible_only" as const,
+          },
+        }
+      : {}),
+  };
+}
+
+/** Retain earlier preparations and interrupted attempts; this scope counts actual provider requests, including letters and retries. */
 export function accumulateApplyUsage(
   previous:
     | Pick<ApplyExecutionResult, "agentTiming" | "applyUsageTotals">
     | undefined,
   observed: ModelUsageTotals,
+  interruptedAttempts: readonly ModelUsageTotals[] = [],
 ): ApplicationApplyUsageTotals {
-  const before =
+  let totals: UsageLike =
     previous?.applyUsageTotals ??
-    (previous
-      ? { ...fromTiming(previous.agentTiming), preparationAttempts: 1 }
-      : { ...empty(), preparationAttempts: 0 });
-  const current = observed;
+    (previous ? fromTiming(previous.agentTiming) : empty());
+  let preparationAttempts =
+    previous?.applyUsageTotals?.preparationAttempts ?? (previous ? 1 : 0);
+  for (const interrupted of interruptedAttempts) {
+    if (
+      interrupted.calls <= 0 &&
+      interrupted.inputTokens <= 0 &&
+      interrupted.outputTokens <= 0
+    )
+      continue;
+    totals = addUsageTotals(totals, interrupted);
+    preparationAttempts += 1;
+  }
   return {
-    calls: before.calls + current.calls,
-    unreportedCalls: before.unreportedCalls + current.unreportedCalls,
-    inputTokens: before.inputTokens + current.inputTokens,
-    outputTokens: before.outputTokens + current.outputTokens,
-    cachedInputTokens: before.cachedInputTokens + current.cachedInputTokens,
-    reasoningTokens: before.reasoningTokens + current.reasoningTokens,
-    preparationAttempts: before.preparationAttempts + 1,
-    ...(before.estimated || current.estimated
-      ? {
-          estimated: {
-            calls:
-              (before.estimated?.calls ?? 0) + (current.estimated?.calls ?? 0),
-            inputTokens:
-              (before.estimated?.inputTokens ?? 0) +
-              (current.estimated?.inputTokens ?? 0),
-            outputTokens:
-              (before.estimated?.outputTokens ?? 0) +
-              (current.estimated?.outputTokens ?? 0),
-            method: "utf8_bytes_div_4_visible_only" as const,
-          },
-        }
-      : {}),
+    ...addUsageTotals(totals, observed),
+    preparationAttempts: preparationAttempts + 1,
   };
 }

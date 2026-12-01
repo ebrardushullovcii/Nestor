@@ -161,7 +161,7 @@ export const ApplicationPreparationUpdateSchema = z
   .object({
     id: ApplicationIdSchema,
     attempt: z.number().int().positive(),
-    state: z.enum(["ready", "failed", "closed"]),
+    state: z.enum(["ready", "failed", "closed", "stopped"]),
     error: z.string().optional(),
   })
   .strict();

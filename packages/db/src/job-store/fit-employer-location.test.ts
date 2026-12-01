@@ -65,6 +65,13 @@ test("employer evidence stays in the urgent fit queue after a job moves to Appli
       quote: "Remote, Canada; Remote, United States",
     };
     store.recordEmployerPageLocation(changed!, evidence);
+    expect(store.getJob(changed!)).toMatchObject({
+      location: "Remote, Canada; Remote, United States",
+      facts: {
+        listingLocation: "Remote, Worldwide",
+        employerPageLocation: evidence,
+      },
+    });
     store.setStage([changed!], "applied");
 
     store.syncFitContext("updated-profile");
@@ -74,8 +81,12 @@ test("employer evidence stays in the urgent fit queue after a job moves to Appli
     expect(store.unscoredJobIds(10)).toEqual([changed]);
     expect(store.getJobForFit(changed!)).toMatchObject({
       stage: "applied",
+      location: "Remote, Canada; Remote, United States",
       fitStale: true,
-      facts: { employerPageLocation: evidence },
+      facts: {
+        listingLocation: "Remote, Worldwide",
+        employerPageLocation: evidence,
+      },
     });
     expect(store.getJob(historical!)?.fitStale).toBe(false);
 
@@ -91,9 +102,34 @@ test("employer evidence stays in the urgent fit queue after a job moves to Appli
     expect(store.unscoredJobIds(10)).toEqual([]);
     expect(store.getJob(changed!)).toMatchObject({
       stage: "applied",
+      location: "Remote, Canada; Remote, United States",
       fitScore: 25,
       fitStale: false,
     });
+  } finally {
+    store.close();
+  }
+});
+
+test("recordEmployerPageLocation compacts long quotes cleanly while keeping original listingLocation", () => {
+  const store = openJobStore(":memory:");
+  try {
+    const [id] = store.saveFoundJobs({
+      searchId: null,
+      jobs: [{ ...listing, location: "Northern America, Europe" }],
+    }).added;
+    const longQuote =
+      "Candidates must legally reside in and work physically from Canada (Ontario, British Columbia, Alberta, or Quebec) with no exceptions for international remote contractors.";
+    store.recordEmployerPageLocation(id!, {
+      pageUrl: "https://employer.example.test/jobs/jane",
+      quote: longQuote,
+    });
+    const updated = store.getJob(id!);
+    expect(updated?.location.length).toBeLessThanOrEqual(120);
+    expect(updated?.location.endsWith("…")).toBe(true);
+    expect(updated?.location).toContain("Candidates must legally reside in");
+    expect(updated?.facts.listingLocation).toBe("Northern America, Europe");
+    expect(updated?.facts.employerPageLocation?.quote).toBe(longQuote);
   } finally {
     store.close();
   }

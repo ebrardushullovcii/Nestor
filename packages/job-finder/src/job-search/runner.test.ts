@@ -2082,7 +2082,8 @@ test("an employer page location fact persists and changes the next fit inputs", 
   };
   recordEmployerPageLocation(store, id, evidence);
   const saved = store.getJobForFit(id)!;
-  expect(saved.location).toBe(original.location);
+  expect(saved.location).toBe(evidence.quote);
+  expect(saved.facts.listingLocation).toBe(original.location);
   expect(saved.description).toBe(original.description);
   expect(saved.facts.employerPageLocation).toEqual({
     pageUrl: "https://employer.example/careers/engineer",

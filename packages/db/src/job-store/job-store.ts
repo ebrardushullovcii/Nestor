@@ -506,13 +506,32 @@ export function openJobStore(
       transaction(() => {
         const fact = JSON.stringify(evidence);
         const changed = sql(
-          `UPDATE job_details SET facts_json=json_set(facts_json, '$.employerPageLocation', json(?))
+          `UPDATE job_details
+           SET facts_json = json_set(
+             facts_json,
+             '$.listingLocation',
+             COALESCE(
+               json_extract(facts_json, '$.listingLocation'),
+               (SELECT location FROM jobs WHERE id = job_details.job_id)
+             ),
+             '$.employerPageLocation',
+             json(?)
+           )
            WHERE job_id=? AND json_extract(facts_json, '$.employerPageLocation') IS NOT json(?)`,
         ).run(fact, jobId, fact);
         if (!changed.changes) return;
-        const { stage } = sql(
-          "UPDATE jobs SET fit_stale=1 WHERE id=? RETURNING stage",
-        ).get(jobId) as { stage: JobStage };
+        const normalizedQuote = evidence.quote.replace(/\s+/gu, " ").trim();
+        const syncedLocation =
+          normalizedQuote.length <= 120
+            ? normalizedQuote
+            : `${normalizedQuote.slice(0, 117).replace(/\s+\S*$/u, "").trimEnd() || normalizedQuote.slice(0, 117).trimEnd()}…`;
+        const { stage } = syncedLocation
+          ? (sql(
+              "UPDATE jobs SET location=?, fit_stale=1 WHERE id=? RETURNING stage",
+            ).get(syncedLocation, jobId) as { stage: JobStage })
+          : (sql("UPDATE jobs SET fit_stale=1 WHERE id=? RETURNING stage").get(
+              jobId,
+            ) as { stage: JobStage });
         notify({ cause: "fit", stages: [stage], ids: [jobId], searchId: null });
       });
     },

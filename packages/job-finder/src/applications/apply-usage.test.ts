@@ -93,3 +93,36 @@ test("a resumed fill keeps earlier calls and tokens, including a provider retry 
     preparationAttempts: 2,
   });
 });
+
+test("mid-fill restart recovery preserves interrupted attempt-1 calls and tokens alongside attempt 2", () => {
+  const total = accumulateApplyUsage(
+    undefined,
+    {
+      calls: 13,
+      unreportedCalls: 0,
+      inputTokens: 810_000,
+      outputTokens: 12_000,
+      cachedInputTokens: 600_000,
+      reasoningTokens: 4_000,
+    },
+    [
+      {
+        calls: 7,
+        unreportedCalls: 0,
+        inputTokens: 542_000,
+        outputTokens: 8_500,
+        cachedInputTokens: 410_000,
+        reasoningTokens: 2_500,
+      },
+    ],
+  );
+  expect(total).toEqual({
+    calls: 20,
+    unreportedCalls: 0,
+    inputTokens: 1_352_000,
+    outputTokens: 20_500,
+    cachedInputTokens: 1_010_000,
+    reasoningTokens: 6_500,
+    preparationAttempts: 2,
+  });
+});
