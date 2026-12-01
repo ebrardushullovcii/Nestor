@@ -78,7 +78,7 @@ const preparation = vi.hoisted(() => ({
   saveSendObservation:
     undefined as ApplicationPreparation.AgentApplicationPreparationInput["saveSendObservation"],
   employerPageLocation: undefined as
-    | { pageUrl: string; quote: string }
+    | { pageUrl: string; quote: string; location?: string }
     | undefined,
   histories: [] as (CandidateApplicationHistory | undefined)[],
   givenAnswers: [] as NonNullable<
@@ -1001,8 +1001,240 @@ it("includes same-employer and same-origin submitted applications in prior site 
   ]);
 });
 
+it("scopes all outcomes on multi-employer ATS hosts, prunes superseded uncertain intents, and compacts oversized evidence", async () => {
+  const firstAt = "2026-12-01T08:00:00.000Z";
+  const secondAt = "2026-12-01T09:00:00.000Z";
+  const hugeDump = `HTTP 422 Verification failed. ${"page-body-noise ".repeat(600)}`;
+  const makeRecord = (
+    overrides: Partial<Parameters<typeof SubmissionOutcomeRecordSchema.parse>[0]>,
+  ) =>
+    SubmissionOutcomeRecordSchema.parse({
+      id: "rec-1",
+      preflightId: "preflight-1",
+      idempotencyKey: "key-1",
+      authorityEnvelopeId: "envelope",
+      authorityRevision: 1,
+      runId: "run-1",
+      jobId: "100",
+      resultId: "result-1",
+      applicationRecordId: "application_10",
+      outcome: "outcome_uncertain",
+      attemptedAt: firstAt,
+      verifiedAt: null,
+      evidence: [
+        {
+          id: "ev-1",
+          kind: "employer_site_state",
+          observedAt: firstAt,
+          destination: {
+            origin: "https://job-boards.greenhouse.io",
+            safePath: "/grafana/jobs/1",
+          },
+          artifactRefId: null,
+          summary: hugeDump,
+        },
+      ],
+      browserAction: {
+        reason: "action_issued",
+        detail: hugeDump,
+      },
+      retry: { eligible: false, blockReason: "outcome_uncertain" },
+      ...overrides,
+    });
+
+  // Unrelated employer rows (submitted, uncertain, not_submitted) on shared ATS host.
+  const grafanaUncertain = makeRecord({
+    id: "grafana-uncertain",
+    preflightId: "pf-grafana-1",
+    idempotencyKey: "key-grafana-1",
+    jobId: "200",
+    applicationRecordId: "application_20",
+    outcome: "outcome_uncertain",
+  });
+  const grafanaFailed = makeRecord({
+    id: "grafana-failed",
+    preflightId: "pf-grafana-2",
+    idempotencyKey: "key-grafana-2",
+    jobId: "200",
+    applicationRecordId: "application_20",
+    outcome: "not_submitted",
+  });
+  // Superseded intermediate uncertain intent for Brave (same key later submitted).
+  const braveSupersededIntent = makeRecord({
+    id: "brave-intent",
+    preflightId: "pf-brave-1",
+    idempotencyKey: "key-brave-1",
+    jobId: "300",
+    applicationRecordId: "application_30",
+    outcome: "outcome_uncertain",
+    evidence: [
+      {
+        id: "ev-brave-1",
+        kind: "employer_site_state",
+        observedAt: firstAt,
+        destination: {
+          origin: "https://job-boards.greenhouse.io",
+          safePath: "/brave/jobs/1",
+        },
+        artifactRefId: null,
+        summary: "Initial send intent pending confirmation.",
+      },
+    ],
+  });
+  const braveSubmitted = makeRecord({
+    id: "brave-submitted",
+    preflightId: "pf-brave-1",
+    idempotencyKey: "key-brave-1",
+    jobId: "300",
+    applicationRecordId: "application_30",
+    outcome: "submitted",
+    attemptedAt: secondAt,
+    verifiedAt: secondAt,
+    evidence: [
+      {
+        id: "ev-brave-2",
+        kind: "employer_site_state",
+        observedAt: secondAt,
+        destination: {
+          origin: "https://job-boards.greenhouse.io",
+          safePath: "/brave/jobs/1",
+        },
+        artifactRefId: null,
+        summary: hugeDump,
+      },
+    ],
+    retry: { eligible: false, blockReason: "submission_confirmed" },
+  });
+  // Genuine unsettled uncertain outcome for another Brave application stays.
+  const braveOpenUncertain = makeRecord({
+    id: "brave-open-uncertain",
+    preflightId: "pf-brave-2",
+    idempotencyKey: "key-brave-2",
+    jobId: "301",
+    applicationRecordId: "application_31",
+    outcome: "outcome_uncertain",
+    attemptedAt: secondAt,
+    evidence: [
+      {
+        id: "ev-brave-3",
+        kind: "employer_site_state",
+        observedAt: secondAt,
+        destination: {
+          origin: "https://job-boards.greenhouse.io",
+          safePath: "/brave/jobs/2",
+        },
+        artifactRefId: null,
+        summary: "Network reset after pressing Submit.",
+      },
+    ],
+    browserAction: {
+      reason: "action_issued",
+      detail: hugeDump,
+    },
+  });
+
+  const applications: CandidateApplicationHistory["applications"] = [
+    {
+      source: "applications",
+      id: 20,
+      jobId: 200,
+      mode: "autonomous_submit",
+      title: "Staff Engineer",
+      company: "Grafana Labs",
+      location: "Remote",
+      state: "failed",
+      attempt: 1,
+      queuedAt: firstAt,
+      updatedAt: firstAt,
+      submittedAt: null,
+      error: null,
+      url: "https://job-boards.greenhouse.io/grafana/jobs/1",
+      applyUrl: "https://job-boards.greenhouse.io/grafana/jobs/1",
+      submissionOutcome: null,
+    },
+    {
+      source: "applications",
+      id: 30,
+      jobId: 300,
+      mode: "autonomous_submit",
+      title: "Frontend Engineer",
+      company: "Brave",
+      location: "Remote",
+      state: "submitted",
+      attempt: 1,
+      queuedAt: firstAt,
+      updatedAt: secondAt,
+      submittedAt: secondAt,
+      error: null,
+      url: "https://job-boards.greenhouse.io/brave/jobs/1",
+      applyUrl: "https://job-boards.greenhouse.io/brave/jobs/1",
+      submissionOutcome: null,
+    },
+    {
+      source: "applications",
+      id: 31,
+      jobId: 301,
+      mode: "autonomous_submit",
+      title: "Systems Engineer",
+      company: "Brave",
+      location: "Remote",
+      state: "uncertain",
+      attempt: 1,
+      queuedAt: secondAt,
+      updatedAt: secondAt,
+      submittedAt: null,
+      error: null,
+      url: "https://job-boards.greenhouse.io/brave/jobs/2",
+      applyUrl: "https://job-boards.greenhouse.io/brave/jobs/2",
+      submissionOutcome: null,
+    },
+  ];
+  const repository = {
+    listSubmissionOutcomeRecords: vi
+      .fn()
+      .mockResolvedValue([
+        grafanaUncertain,
+        grafanaFailed,
+        braveSupersededIntent,
+        braveSubmitted,
+        braveOpenUncertain,
+      ]),
+    getSubmissionPreflightRecord: vi
+      .fn()
+      .mockResolvedValue({ origin: "https://job-boards.greenhouse.io" }),
+  };
+
+  // For Brave: zero Grafana rows, zero superseded uncertain intent, compact evidence.
+  const braveOutcomes = await readPriorSiteSendOutcomes(
+    repository,
+    "https://job-boards.greenhouse.io",
+    { applications, company: "Brave" },
+  );
+  expect(braveOutcomes).toHaveLength(2);
+  expect(braveOutcomes.every((item) => item.company === "Brave")).toBe(true);
+  expect(braveOutcomes.map((item) => item.applicationId)).toEqual([30, 31]);
+  expect(braveOutcomes.map((item) => item.outcome)).toEqual([
+    "submitted",
+    "outcome_uncertain",
+  ]);
+  for (const item of braveOutcomes) {
+    for (const line of item.evidence) {
+      expect(line.length).toBeLessThanOrEqual(300);
+    }
+  }
+
+  // For a brand-new employer on the same shared ATS host: zero rows leak in!
+  const koboldOutcomes = await readPriorSiteSendOutcomes(
+    repository,
+    "https://job-boards.greenhouse.io",
+    { applications: [applications[0]!], company: "KoBold Metals" },
+  );
+  expect(koboldOutcomes).toEqual([]);
+});
+
 it("records a model-reported closed posting as closed instead of failed", async () => {
   const f = await setup(1);
+  f.jobs.setStage(f.ids, "shortlisted");
   await f.service.start();
   f.applications.applyJobs({ selection: { ids: f.ids } });
   await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
@@ -1024,6 +1256,13 @@ it("records a model-reported closed posting as closed instead of failed", async 
     expect(f.applications.listApplications().rows[0]?.state).toBe("closed"),
   );
   expect(f.applications.needsYou.list().total).toBe(0);
+  expect(f.jobs.getJob(f.ids[0]!)).toMatchObject({
+    stage: "hidden",
+    stageNote: "Closed: this vacancy is no longer accepting applications.",
+  });
+  expect(
+    f.jobs.sql("SELECT hide_owner FROM jobs WHERE id = ?").get(f.ids[0]!),
+  ).toEqual({ hide_owner: "closed_listing" });
 });
 
 it("records a posting the model found already sent as not sent, with no Send and no Needs you question", async () => {
@@ -5778,6 +6017,7 @@ it("persists the employer's residence rule on settlement and invalidates Fit", a
   preparation.employerPageLocation = {
     pageUrl: "https://replica.test/jobs/0/apply?session=private#residency",
     quote: "You must currently live in Northern Ireland.",
+    location: "Northern Ireland",
   };
   await f.service.start();
   f.applications.applyJobs({ selection: { ids: f.ids } });
@@ -5789,13 +6029,12 @@ it("persists the employer's residence rule on settlement and invalidates Fit", a
   expect(
     f.jobs.sql("SELECT fit_stale FROM jobs WHERE id=?").get(jobId),
   ).toMatchObject({ fit_stale: 1 });
-  expect(f.jobs.getJob(jobId)?.location).toBe(
-    preparation.employerPageLocation.quote,
-  );
+  expect(f.jobs.getJob(jobId)?.location).toBe("Northern Ireland");
   expect(f.jobs.getJob(jobId)?.facts.listingLocation).toBe(original.location);
   expect(f.jobs.getJobForFit(jobId)?.facts.employerPageLocation).toEqual({
     pageUrl: "https://replica.test/jobs/0/apply",
     quote: preparation.employerPageLocation.quote,
+    location: "Northern Ireland",
   });
 });
 

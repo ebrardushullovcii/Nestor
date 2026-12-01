@@ -37,6 +37,7 @@ import {
   type ApplicationResumeArtifact,
   type ApplicationReviewCard,
   type ApplyExecutionResult,
+  type JobStage,
   type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
 import type { SQLInputValue } from "node:sqlite";
@@ -1319,6 +1320,32 @@ export function createApplicationStore(store: JobStore) {
               task_id,
               task_id,
             );
+        }
+        if (row && input.state === "closed") {
+          const existingJob = sql(
+            "SELECT stage FROM jobs WHERE id = ?",
+          ).get(row.job_id) as { stage: JobStage } | undefined;
+          const retired = sql(
+            `UPDATE jobs
+             SET stage = 'hidden',
+                 hide_owner = 'closed_listing',
+                 stage_at = ?,
+                 stage_note = 'Closed: this vacancy is no longer accepting applications.'
+             WHERE id = ?
+               AND (stage IN ('found', 'shortlisted', 'resume')
+                 OR (stage = 'hidden' AND hide_owner = 'age_retention'))`,
+          ).run(Date.now(), row.job_id);
+          if (retired.changes && existingJob) {
+            store.notify({
+              cause: "stage",
+              stages:
+                existingJob.stage === "hidden"
+                  ? ["hidden"]
+                  : [existingJob.stage, "hidden"],
+              ids: [row.job_id],
+              searchId: null,
+            });
+          }
         }
         if (row) changed([row.job_id]);
         return !!row;

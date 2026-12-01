@@ -7,6 +7,19 @@ import {
 } from "./application-facts";
 import type { ApplyAgentConfig, ApplyAnswerSources } from "./types";
 
+const MAX_PRIOR_SITE_SEND_EVIDENCE_CHARS = 300;
+
+function compactPriorSiteSendEvidence(value: string): string {
+  const collapsed = value.replace(/\s+/gu, " ").trim();
+  if (collapsed.length <= MAX_PRIOR_SITE_SEND_EVIDENCE_CHARS) return collapsed;
+  const cutoff = MAX_PRIOR_SITE_SEND_EVIDENCE_CHARS - 1;
+  const trimmed = collapsed
+    .slice(0, cutoff)
+    .replace(/\s+\S*$/u, "")
+    .trimEnd();
+  return `${trimmed || collapsed.slice(0, cutoff).trimEnd()}…`;
+}
+
 export function applicationResumeFactsMessage(
   input: Pick<
     ApplyAgentConfig,
@@ -36,6 +49,22 @@ export function applicationResumeFactsMessage(
       ? input.pendingQuestions
       : undefined,
   });
+  const compactPriorSiteSends =
+    priorSiteSends && priorSiteSends.outcomes.length > 0
+      ? {
+          origin: priorSiteSends.origin,
+          outcomes: priorSiteSends.outcomes.map((entry) => ({
+            ...entry,
+            evidence: [
+              ...new Set(
+                entry.evidence
+                  .map(compactPriorSiteSendEvidence)
+                  .filter(Boolean),
+              ),
+            ],
+          })),
+        }
+      : undefined;
   return [
     "Earlier application state and actions (history only; choose any restoration yourself). Compare the earlier send and upload results with the current form to see what changed or whether the same refusal repeated. An earlierActivity detail with sameAs uses the exact text at that JSON Pointer in this object:",
     history,
@@ -45,10 +74,10 @@ export function applicationResumeFactsMessage(
           serializeApplicationData(input.uncertainSendObservations),
         ]
       : []),
-    ...(priorSiteSends
+    ...(compactPriorSiteSends
       ? [
           "Previously recorded send outcomes on this origin and employer, including confirmed submissions and earlier refusals (data). Check confirmed submissions against any employer-wide application quota or duplicate-role rule before filling or sending, and use unsuccessful outcomes to recognize recurring submission verification refusals. If this run’s press was refused and earlier verification refusals on this origin are already recorded, the refusal has already repeated.",
-          serializeApplicationData(priorSiteSends),
+          serializeApplicationData(compactPriorSiteSends),
         ]
       : []),
     ...(input.pendingQuestions?.length

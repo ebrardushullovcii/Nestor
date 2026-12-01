@@ -3054,7 +3054,7 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
         };
       }
     },
-    typeKeys: async (ref, text): Promise<ApplyWriteResult> => {
+    typeKeys: async (ref, text, options): Promise<ApplyWriteResult> => {
       const locator = controlLocator(page, ref);
       if (!locator)
         return {
@@ -3094,7 +3094,7 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
             requests,
             before,
             await withPageConnectionLiveness(page, () =>
-              typeFieldKeys(locator, text),
+              typeFieldKeys(locator, text, options),
             ),
           );
         } finally {

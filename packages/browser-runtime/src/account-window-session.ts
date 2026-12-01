@@ -111,7 +111,7 @@ export function withAccountWindowSession(input: {
       await session.closeAuxiliaryTabs?.();
     },
     fillText: (ref, value) => active().fillText(ref, value),
-    typeKeys: (ref, text) => active().typeKeys!(ref, text),
+    typeKeys: (ref, text, options) => active().typeKeys!(ref, text, options),
     chooseOption: (ref, value) => active().chooseOption(ref, value),
     readOptions: async (ref) => (await active().readOptions?.(ref)) ?? null,
     setToggle: (ref, value) => active().setToggle(ref, value),

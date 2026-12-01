@@ -81,6 +81,42 @@ export {
   type ResumeStore,
 } from "./resumes";
 
+const LOCATION_LABEL_PREFIX =
+  /^(?:(?:work|office|job|role|hiring)\s+)?locations?\s*(?::|\s+-\s+|\s+(?=\S))/iu;
+const EMPLOYER_LOCATION_PROSE =
+  /\b(?:candidates?|applicants?|employees?|individuals?|must|please note|this role|this position|we are|you must|legally reside|located anywhere|work physically|no exceptions|authorized to work|eligible to work|right to work)\b/iu;
+
+function normalizeSyncedEmployerLocation(
+  evidence: Pick<EmployerPageLocationEvidence, "quote" | "location">,
+): string | null {
+  const cleanLabel = (raw: string): string =>
+    raw
+      .replace(/\s+/gu, " ")
+      .trim()
+      .replace(LOCATION_LABEL_PREFIX, "")
+      .replace(/\.+$/u, "")
+      .trim();
+
+  if (evidence.location?.trim()) {
+    const cleaned = cleanLabel(evidence.location);
+    if (cleaned) {
+      return cleaned.length <= 120
+        ? cleaned
+        : `${cleaned.slice(0, 117).replace(/\s+\S*$/u, "").trimEnd() || cleaned.slice(0, 117).trimEnd()}…`;
+    }
+  }
+  const cleanedQuote = cleanLabel(evidence.quote);
+  if (!cleanedQuote) return null;
+  if (
+    cleanedQuote.length > 80 ||
+    EMPLOYER_LOCATION_PROSE.test(cleanedQuote) ||
+    /[.!?]\s+\S/u.test(cleanedQuote)
+  ) {
+    return null;
+  }
+  return cleanedQuote;
+}
+
 export interface JobStore {
   /** For tables that live beside `jobs`; see `schema.ts`. */
   readonly db: DatabaseSync;
@@ -520,11 +556,7 @@ export function openJobStore(
            WHERE job_id=? AND json_extract(facts_json, '$.employerPageLocation') IS NOT json(?)`,
         ).run(fact, jobId, fact);
         if (!changed.changes) return;
-        const normalizedQuote = evidence.quote.replace(/\s+/gu, " ").trim();
-        const syncedLocation =
-          normalizedQuote.length <= 120
-            ? normalizedQuote
-            : `${normalizedQuote.slice(0, 117).replace(/\s+\S*$/u, "").trimEnd() || normalizedQuote.slice(0, 117).trimEnd()}…`;
+        const syncedLocation = normalizeSyncedEmployerLocation(evidence);
         const { stage } = syncedLocation
           ? (sql(
               "UPDATE jobs SET location=?, fit_stale=1 WHERE id=? RETURNING stage",

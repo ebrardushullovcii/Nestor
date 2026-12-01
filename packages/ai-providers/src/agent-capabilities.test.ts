@@ -1038,8 +1038,12 @@ describe("tool-using AI capabilities", () => {
     });
     expect(payloads[0]?.lengthBudget).toEqual({
       targetPageCount: 2,
-      approximateWords: 540,
-      approximateBullets: 23,
+      approximateWords: 440,
+      approximateBullets: 18,
+      approximateLinesPerPage: 44,
+      approximateTotalLines: 88,
+      approximateBulletsPerRole:
+        "3-4 for recent primary roles, 2-3 for earlier roles, 1-2 per project",
     });
     // Nothing is cut by our code: each render is the writer's own proposal.
     expect(renderedBullets).toEqual([4, 4, 4, 2]);

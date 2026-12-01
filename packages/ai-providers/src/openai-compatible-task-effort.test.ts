@@ -282,12 +282,12 @@ test.each(["high", "medium"])(
       effort, // search
       "none", // listing screen
       effort, // apply
-      effort, // resume import
+      "low", // resume import
       effort, // claim check
       effort, // resume writer
       "high", // untagged turn
       effort, // page extraction
-      effort, // batch scoring
+      "none", // batch scoring
       effort, // resume claim check
       effort, // individual fit assessment
     ]);

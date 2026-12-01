@@ -163,7 +163,7 @@ test.each([
 );
 
 test.each([
-  [undefined, "high"],
+  [undefined, "none"],
   ["low", "low"],
 ] as const)(
   "bundled fit effort honors %s while a full read keeps its own effort",
@@ -329,14 +329,19 @@ describe("batch fit judging", () => {
     expect(buildFitEvidenceInstructions()).toContain(
       "unless a confirmed single-country relocation exception permits this person to apply",
     );
+    expect(buildFitEvidenceInstructions()).toContain(
+      "hard country or residency restrictions incompatible with the person's current location and work-authorization facts must never be scored as a strong match",
+    );
+    expect(buildFitEvidenceInstructions()).not.toContain("step 2 below 60");
     const scoring = buildFitScoringInstructions();
     expect(scoring).toContain("ageDays");
     expect(scoring).toContain("olderThanPostedWithin");
     expect(scoring).toContain(
       "posting or repost from many months or years ago with no evidence of a recent refresh",
     );
-    expect(scoring).toContain("step 5 (50-60 / review_before_applying)");
-    expect(scoring).toContain("never in step 6/7/8 or mid-70s+");
+    expect(scoring).toContain("step 5 (review_before_applying)");
+    expect(scoring).toContain("never in step 6, 7 or 8");
+    expect(scoring).not.toContain("mid-70s+");
     expect(scoring).not.toContain("Age alone does not establish closure.");
     const stalePosting = {
       ...createJobPosting(),

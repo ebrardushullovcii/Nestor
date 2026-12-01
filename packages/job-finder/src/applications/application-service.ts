@@ -219,6 +219,19 @@ export interface PriorSiteSendOutcome {
   state?: string;
 }
 
+const MAX_PRIOR_SEND_EVIDENCE_CHARS = 300;
+
+function compactPriorSendEvidence(value: string): string {
+  const collapsed = value.replace(/\s+/gu, " ").trim();
+  if (collapsed.length <= MAX_PRIOR_SEND_EVIDENCE_CHARS) return collapsed;
+  const cutoff = MAX_PRIOR_SEND_EVIDENCE_CHARS - 1;
+  const trimmed = collapsed
+    .slice(0, cutoff)
+    .replace(/\s+\S*$/u, "")
+    .trimEnd();
+  return `${trimmed || collapsed.slice(0, cutoff).trimEnd()}…`;
+}
+
 /** Recorded site evidence is supplied as facts, without interpreting the site's words. */
 export async function readPriorSiteSendOutcomes(
   repository: Pick<
@@ -240,9 +253,21 @@ export async function readPriorSiteSendOutcomes(
     knownApplications.map((app) => [String(app.jobId), app]),
   );
   // Track whether multiple distinct employers share this origin (e.g. a hosted
-  // job board/ATS) so unrelated employers' submitted rows aren't mixed into
-  // another employer's send history while origin-wide refusals still surface.
+  // job board/ATS) so unrelated employers' send history never leaks across
+  // employers on shared ATS hosts.
   const distinctEmployersOnOrigin: string[] = [];
+  const addOriginEmployer = (company: string | undefined) => {
+    const name = company?.trim();
+    if (!name) return;
+    if (
+      !distinctEmployersOnOrigin.some((existing) =>
+        isSameEmployer(existing, name),
+      )
+    ) {
+      distinctEmployersOnOrigin.push(name);
+    }
+  };
+  addOriginEmployer(options?.company);
   for (const app of knownApplications) {
     const appOrigins = [
       URL.parse(app.applyUrl ?? "")?.origin,
@@ -252,23 +277,44 @@ export async function readPriorSiteSendOutcomes(
       ) ?? []),
     ];
     if (!appOrigins.includes(origin)) continue;
-    if (
-      !distinctEmployersOnOrigin.some((existing) =>
-        isSameEmployer(existing, app.company),
-      )
-    ) {
-      distinctEmployersOnOrigin.push(app.company);
-    }
+    addOriginEmployer(app.company);
   }
   const multiEmployerOrigin = distinctEmployersOnOrigin.length > 1;
   const matchedApplicationIds = new Set<number>();
 
+  const parsedOutcomes = outcomes.flatMap((entry) => {
+    const parsed = SubmissionOutcomeRecordSchema.safeParse(entry);
+    return parsed.success ? [parsed.data] : [];
+  });
+  const settledIdempotencyKeys = new Set<string>();
+  const settledPreflightIds = new Set<string>();
+  const submittedApplicationRecordIds = new Set<string>();
+  const submittedJobIds = new Set<string>();
+  for (const record of parsedOutcomes) {
+    if (record.outcome !== "outcome_uncertain") {
+      settledIdempotencyKeys.add(record.idempotencyKey);
+      settledPreflightIds.add(record.preflightId);
+    }
+    if (record.outcome === "submitted") {
+      submittedApplicationRecordIds.add(record.applicationRecordId);
+      submittedJobIds.add(record.jobId);
+    }
+  }
+  for (const app of knownApplications) {
+    if (
+      app.state === "submitted" ||
+      app.submissionOutcome?.outcome === "submitted"
+    ) {
+      submittedApplicationRecordIds.add(`application_${app.id}`);
+      submittedJobIds.add(String(app.jobId));
+    }
+  }
+
   const history = await Promise.all(
-    outcomes.map(async (entry): Promise<PriorSiteSendOutcome | null> => {
-      const parsed = SubmissionOutcomeRecordSchema.safeParse(entry);
-      if (!parsed.success) return null;
+    parsedOutcomes.map(async (record): Promise<PriorSiteSendOutcome | null> => {
       const {
         preflightId,
+        idempotencyKey,
         outcome,
         attemptedAt,
         verifiedAt,
@@ -276,13 +322,30 @@ export async function readPriorSiteSendOutcomes(
         browserAction,
         applicationRecordId,
         jobId,
-      } = parsed.data;
+      } = record;
+      if (
+        outcome === "outcome_uncertain" &&
+        (settledIdempotencyKeys.has(idempotencyKey) ||
+          settledPreflightIds.has(preflightId) ||
+          submittedApplicationRecordIds.has(applicationRecordId) ||
+          submittedJobIds.has(jobId))
+      ) {
+        return null;
+      }
       const app =
         byRecordId.get(applicationRecordId) ?? byJobId.get(jobId) ?? undefined;
+      const matchesTargetCompany = Boolean(
+        options?.company && app && isSameEmployer(app.company, options.company),
+      );
+      if (multiEmployerOrigin && options?.company && !matchesTargetCompany) {
+        return null;
+      }
       const sameOriginEvidence = evidence.filter(
         (item) => item.destination.origin === origin,
       );
-      const summaries = sameOriginEvidence.map((item) => item.summary);
+      const summaries = sameOriginEvidence.map((item) =>
+        compactPriorSendEvidence(item.summary),
+      );
       let preflightMatchesOrigin = false;
       if (
         (browserAction?.detail ||
@@ -291,26 +354,19 @@ export async function readPriorSiteSendOutcomes(
           origin
       ) {
         preflightMatchesOrigin = true;
-        if (browserAction?.detail) summaries.push(browserAction.detail);
+        if (browserAction?.detail)
+          summaries.push(compactPriorSendEvidence(browserAction.detail));
       }
-      const matchesTargetCompany = Boolean(
-        options?.company && app && isSameEmployer(app.company, options.company),
-      );
       const sameOriginMatch =
         sameOriginEvidence.length > 0 || preflightMatchesOrigin;
       if (outcome === "submitted") {
-        if (
-          options?.company &&
-          app &&
-          multiEmployerOrigin &&
-          !matchesTargetCompany
-        ) {
-          return null;
-        }
         if (!sameOriginMatch && !matchesTargetCompany) return null;
         if (matchesTargetCompany && summaries.length === 0) {
-          summaries.push(...evidence.map((item) => item.summary));
-          if (browserAction?.detail) summaries.push(browserAction.detail);
+          summaries.push(
+            ...evidence.map((item) => compactPriorSendEvidence(item.summary)),
+          );
+          if (browserAction?.detail)
+            summaries.push(compactPriorSendEvidence(browserAction.detail));
         }
       } else {
         if (!sameOriginMatch || summaries.length === 0) return null;
@@ -319,7 +375,7 @@ export async function readPriorSiteSendOutcomes(
       return {
         outcome,
         attemptedAt,
-        evidence: uniqueStrings(summaries),
+        evidence: uniqueStrings(summaries.filter(Boolean)),
         ...(app
           ? {
               applicationId: app.id,
@@ -363,7 +419,11 @@ export async function readPriorSiteSendOutcomes(
     const matchesOrigin = !multiEmployerOrigin && appOrigins.includes(origin);
     if (!matchesCompany && !matchesOrigin) continue;
     const evidenceSummaries = uniqueStrings(
-      app.submissionOutcome?.evidence.map((item) => item.summary) ?? [],
+      (
+        app.submissionOutcome?.evidence.map((item) =>
+          compactPriorSendEvidence(item.summary),
+        ) ?? []
+      ).filter(Boolean),
     );
     results.push({
       outcome: "submitted",
