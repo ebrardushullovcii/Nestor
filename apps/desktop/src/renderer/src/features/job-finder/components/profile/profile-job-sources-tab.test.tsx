@@ -13,7 +13,10 @@ import {
   type JobStore,
 } from "@nestor/db/job-store";
 import { createJobCommandRunner } from "@nestor/job-finder/job-commands";
-import type { JobCommandName } from "@nestor/contracts";
+import {
+  SourceInstructionArtifactSchema,
+  type JobCommandName,
+} from "@nestor/contracts";
 import { ProfileJobSourcesTab } from "./profile-job-sources-tab";
 
 vi.mock("@renderer/components/ui/toast", () => ({
@@ -109,4 +112,99 @@ test("900 sites stay paged; finding, editing and switching one never loads or sa
       .filter((request) => request.name === "list_sites")
       .every((request) => (request.input as { limit: number }).limit === 25),
   ).toBe(true);
+});
+
+test("verified sites show a Site Check badge in both the list row and detail header with non-overlapping full-width form layout", async () => {
+  const sites = createJobSitesStore(store);
+  sites.add({
+    text: "https://landing.jobs/jobs\nhttps://unchecked.example.test/jobs",
+  });
+  const rows = sites.list({ text: "", filter: "all", limit: 25 }).rows;
+  const verifiedSite = rows.find((row) => row.url.includes("landing.jobs"))!;
+  const uncheckedSite = rows.find((row) =>
+    row.url.includes("unchecked.example.test"),
+  )!;
+  sites.record(verifiedSite.id, {
+    health: "healthy",
+    instructionStatus: "validated",
+    validatedInstructionId: "inst-verified-1",
+    lastVerifiedAt: "2026-12-01T14:00:00.000Z",
+  });
+  sites.record(uncheckedSite.id, {
+    health: "healthy",
+    instructionStatus: "missing",
+  });
+
+  const { container } = render(
+    <ProfileJobSourcesTab
+      {...props}
+      sourceInstructionArtifacts={[
+        SourceInstructionArtifactSchema.parse({
+          id: "inst-verified-1",
+          targetId: String(verifiedSite.id),
+          status: "validated",
+          createdAt: "2026-12-01T14:00:00.000Z",
+          updatedAt: "2026-12-01T14:00:00.000Z",
+          acceptedAt: "2026-12-01T14:00:00.000Z",
+          basedOnRunId: "run-1",
+          navigationGuidance: ["Use the jobs list page directly."],
+          searchGuidance: [],
+          detailGuidance: [],
+          applyGuidance: [],
+          warnings: [],
+          versionInfo: {
+            promptProfileVersion: "1",
+            toolsetVersion: "1",
+            adapterVersion: "1",
+          },
+          verification: {
+            id: "ver-1",
+            replayRunId: "run-1",
+            verifiedAt: "2026-12-01T14:00:00.000Z",
+            outcome: "passed",
+            proofSummary: "Verified live job extraction.",
+            versionInfo: {
+              promptProfileVersion: "1",
+              toolsetVersion: "1",
+              adapterVersion: "1",
+            },
+          },
+        }),
+      ]}
+    />,
+  );
+
+  const nameInput = await screen.findByRole("textbox", { name: "Site name" });
+  const detail = screen.getByRole("region", { name: "Site details" });
+  const listRow = container.querySelector(
+    `[data-list-row-id="${verifiedSite.id}"]`,
+  );
+  const uncheckedRow = container.querySelector(
+    `[data-list-row-id="${uncheckedSite.id}"]`,
+  );
+
+  expect(listRow?.textContent).toContain("Healthy");
+  expect(listRow?.textContent).toMatch(/Verified\s*·/u);
+  expect(uncheckedRow?.textContent).toContain("Healthy");
+  expect(uncheckedRow?.textContent).not.toContain("Verified");
+
+  const detailHeader = detail.querySelector("header");
+  expect(detailHeader?.textContent).toMatch(/Guidance ready\s*·\s*Verified/u);
+
+  const detailBody = detailHeader?.nextElementSibling as HTMLElement | null;
+  expect(detailBody?.className).toContain("grid-cols-[minmax(0,1fr)]");
+  expect(detailBody?.className).toContain("min-w-0");
+  expect(detailBody?.className).toContain("@container/site-detail");
+
+  const urlInput = screen.getByRole("textbox", { name: "Starting page URL" });
+  const notesInput = screen.getByRole("textbox", { name: "Site notes" });
+  expect(nameInput.className).toContain("w-full");
+  expect(urlInput.className).toContain("w-full");
+  expect(notesInput.className).toContain("w-full");
+
+  // No viewport lg:grid-cols-2 / manual row-span-2 / md:col-span-2 grid overlap classes.
+  expect(detail.innerHTML).not.toContain("lg:grid-cols-2");
+  expect(detail.innerHTML).not.toContain("lg:row-span-2");
+  expect(detail.innerHTML).not.toContain("lg:col-start-");
+  expect(detail.innerHTML).not.toContain("md:col-span-2");
 });

@@ -44,20 +44,22 @@ export function DiscoveryTargetFormFields(
   } = props;
 
   return (
-    <>
-      <div className="grid gap-(--gap-content) md:col-span-2 lg:grid-cols-2 lg:items-start">
-        <div className="grid h-full min-w-0 content-start gap-(--gap-field)">
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-(--gap-content) @2xl/site-detail:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] @2xl/site-detail:items-start">
+      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-(--gap-content)">
+        <div className="grid min-w-0 content-start gap-(--gap-field)">
           <FieldLabel htmlFor={labelId}>Site name</FieldLabel>
           <ProfileInput
+            className="w-full min-w-0"
             id={labelId}
             onChange={onLabelChange}
             placeholder="LinkedIn or Stripe Careers"
             value={labelValue}
           />
         </div>
-        <div className="grid h-full min-w-0 content-start gap-(--gap-field) lg:col-start-1">
+        <div className="grid min-w-0 content-start gap-(--gap-field)">
           <FieldLabel htmlFor={startingUrlId}>Starting page URL</FieldLabel>
           <ProfileInput
+            className="w-full min-w-0"
             id={startingUrlId}
             onChange={onStartingUrlChange}
             placeholder="https://jobs.example.com/search"
@@ -68,10 +70,12 @@ export function DiscoveryTargetFormFields(
             For example: https://job-boards.greenhouse.io/company
           </p>
         </div>
-        <div className="grid h-full min-w-0 content-start gap-(--gap-field) lg:col-start-2 lg:row-span-2 lg:row-start-1">
+      </div>
+      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-(--gap-content)">
+        <div className="grid min-w-0 content-start gap-(--gap-field)">
           <FieldLabel htmlFor={instructionsId}>Site notes</FieldLabel>
           <ProfileTextarea
-            className="min-h-(--textarea-tall)"
+            className="min-h-(--textarea-tall) w-full min-w-0"
             id={instructionsId}
             onChange={onCustomInstructionsChange}
             placeholder="Optional: add notes like 'skip contract roles' or 'focus on remote jobs'."
@@ -79,9 +83,10 @@ export function DiscoveryTargetFormFields(
             value={customInstructions}
           />
         </div>
-        <div className="grid gap-2 lg:col-start-2">
+        <div className="grid min-w-0 gap-2">
           <CheckboxField
             checked={targetEnabled}
+            className="min-w-0"
             label="Include this site in searches"
             onCheckedChange={onToggleEnabled}
           />
@@ -95,7 +100,7 @@ export function DiscoveryTargetFormFields(
           </p>
         </div>
       </div>
-    </>
+    </div>
   );
 }
 

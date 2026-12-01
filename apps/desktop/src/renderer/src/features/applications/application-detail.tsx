@@ -20,6 +20,10 @@ import { useToast } from "@renderer/components/ui/toast";
 import { openUrlInJobFinderBrowser } from "@renderer/features/job-finder/components/open-outside-links";
 import { StatusBadge } from "@renderer/features/job-finder/components/status-badge";
 import {
+  effectiveApplicationWorkState,
+  isUnfilledDeclinedApplication,
+} from "@renderer/features/job-finder/lib/application-work-state";
+import {
   DetailSheetBack,
   EmptyPane,
   type BesideList,
@@ -38,7 +42,6 @@ import {
 } from "./tracker-format";
 import {
   ApplicationWork,
-  isUnfilledDeclinedReady,
   StopApply,
   useApplicationWork,
 } from "./application-work";
@@ -222,10 +225,15 @@ export function ApplicationDetail(props: {
   }
 
   const { job, row, events } = application;
-  const unfilledDeclined = Boolean(work && isUnfilledDeclinedReady(work));
+  const unfilledDeclined = work
+    ? isUnfilledDeclinedApplication(work)
+    : isUnfilledDeclinedApplication({ state: row.work, error: row.workError });
+  const effectiveWork = work
+    ? effectiveApplicationWorkState(work)
+    : effectiveApplicationWorkState({ state: row.work, error: row.workError });
   const status = describeStatus(
-    unfilledDeclined && row.status === "applying"
-      ? { status: row.status, work: "stopped" }
+    row.status === "applying"
+      ? { status: row.status, work: effectiveWork, workError: row.workError }
       : row,
   );
   const dated = kind === "interview" || kind === "reminder";
@@ -305,39 +313,39 @@ export function ApplicationDetail(props: {
           interview is one step away, not the biggest thing on the pane. */}
       <header
         className={cn(
-          "grid shrink-0 gap-4",
+          "grid min-w-0 shrink-0 grid-cols-[minmax(0,1fr)] gap-4",
           framed && "border-b border-(--surface-panel-border) px-6 py-5",
         )}
       >
-        <div className="flex items-start gap-3">
+        <div className="flex min-w-0 items-start gap-3">
           <div className="min-w-0 flex-1">
-            <h2 className="font-display text-(length:--text-heading-2) font-semibold text-(--text-headline)">
+            <h2 className="min-w-0 break-words font-display text-(length:--text-heading-2) font-semibold text-(--text-headline)">
               {job.title}
             </h2>
-            <p className="overflow-hidden text-(length:--text-description) text-foreground-soft">
-              {/* No line starts or ends on a "·": each item carries the
-                  separator before it, and the separator that would start
-                  a line sits in the 1rem the row is pulled left by,
-                  clipped. Each item keeps its words together. */}
-              <span className="-ml-4 flex flex-wrap">
-                {[
-                  job.company,
-                  job.location,
-                  row.appliedAt ? `Applied ${formatDay(row.appliedAt)}` : null,
-                ]
-                  .filter(Boolean)
-                  .map((item) => (
-                    <span
-                      className="whitespace-nowrap before:inline-block before:w-4 before:text-center before:content-['·']"
-                      key={item}
-                    >
-                      {item}
-                    </span>
-                  ))}
-              </span>
+            <p className="mt-0.5 flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-(length:--text-description) text-foreground-soft">
+              {[
+                job.company,
+                job.location,
+                row.appliedAt ? `Applied ${formatDay(row.appliedAt)}` : null,
+              ]
+                .filter((item): item is string => Boolean(item))
+                .map((item, index) => (
+                  <span
+                    className="min-w-0 whitespace-normal break-words"
+                    key={`${index}:${item}`}
+                  >
+                    {index > 0 ? (
+                      <span aria-hidden="true" className="mr-1.5">
+                        ·
+                      </span>
+                    ) : null}
+                    {item}
+                  </span>
+                ))}
             </p>
           </div>
           <Button
+            className="shrink-0"
             onClick={() => openUrlInJobFinderBrowser(job.url)}
             size="toolbar"
             variant="ghost"
@@ -348,10 +356,10 @@ export function ApplicationDetail(props: {
         </div>
 
         {row.status === "applying" ? (
-          <div className="grid gap-1">
+          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1">
             {/* Stop rides on Apply's status line, quiet, so the forward
                 actions below keep one row. */}
-            <div className="flex min-h-6 items-center justify-between gap-3">
+            <div className="flex min-h-6 min-w-0 items-center justify-between gap-3">
               <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
               <StopApply details={work} />
             </div>
@@ -359,26 +367,29 @@ export function ApplicationDetail(props: {
               // One plain cause in the buttons' words, then "Nothing was
               // sent.", in body text: the red badge above says it could not
               // apply, and amber means "waiting on you".
-              <p className="text-sm text-foreground" data-apply-failed>
+              <p
+                className="min-w-0 break-words text-sm text-foreground"
+                data-apply-failed
+              >
                 {applyFailureLine(row.workError)}
               </p>
             ) : (
-              <p className="text-sm text-foreground-soft">
+              <p className="min-w-0 break-words text-sm text-foreground-soft">
                 {unfilledDeclined
                   ? "Apply stopped without filling the form."
-                  : WORK_HINT[row.work ?? "queued"]}
+                  : WORK_HINT[effectiveWork ?? "queued"]}
               </p>
             )}
             {row.workError &&
             row.work !== "failed" &&
             row.work !== "skipped" &&
             !unfilledDeclined ? (
-              <p className="flex max-w-[70ch] items-baseline gap-2 text-sm text-foreground">
+              <p className="flex min-w-0 max-w-[70ch] items-baseline gap-2 text-sm text-foreground">
                 <span
                   aria-hidden="true"
                   className="size-1.5 shrink-0 -translate-y-0.5 rounded-full bg-(--warning-text)"
                 />
-                <span className="min-w-0">{row.workError}</span>
+                <span className="min-w-0 break-words">{row.workError}</span>
               </p>
             ) : null}
           </div>
@@ -390,7 +401,7 @@ export function ApplicationDetail(props: {
         )}
 
         {row.nextAt ? (
-          <p className="text-sm">
+          <p className="min-w-0 break-words text-sm">
             <span className="font-semibold">{describeDue(row.nextAt)}:</span>{" "}
             {row.nextTitle} · {formatWhen(row.nextAt)}
           </p>
@@ -399,7 +410,7 @@ export function ApplicationDetail(props: {
 
       <div
         className={cn(
-          "grid content-start gap-4",
+          "grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-4",
           framed && "min-h-0 flex-1 overflow-y-auto px-6 py-5",
         )}
         data-locked-pane-scroll-region={framed ? true : undefined}

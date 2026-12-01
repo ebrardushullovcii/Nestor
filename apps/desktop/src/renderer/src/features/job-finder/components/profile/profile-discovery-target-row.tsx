@@ -1,5 +1,9 @@
 import { useMemo, useState } from "react";
-import { formatDateTime } from "@renderer/features/job-finder/lib/format-date";
+import {
+  formatDate,
+  formatDateTime,
+} from "@renderer/features/job-finder/lib/format-date";
+import type { BadgeTone } from "@renderer/features/job-finder/lib/job-finder-types";
 import type {
   EditableSourceInstructionArtifact,
   JobSite,
@@ -9,6 +13,7 @@ import type {
 import { Button } from "@renderer/components/ui/button";
 import { useToast } from "@renderer/components/ui/toast";
 import { openUrlInJobFinderBrowser } from "../open-outside-links";
+import { StatusBadge } from "../status-badge";
 import {
   DiscoveryTargetFormFields,
   DiscoveryTargetInstructions,
@@ -30,6 +35,48 @@ export interface SiteDebugActions {
     id: string,
     artifact: EditableSourceInstructionArtifact,
   ) => void;
+}
+
+/**
+ * Concise Site Check verification badge shared by the Job sites list row and
+ * the above-the-fold detail header so verified sites stand out from unchecked
+ * Healthy sites.
+ */
+export function describeSiteVerification(
+  site: Pick<JobSite, "instructionStatus" | "lastVerifiedAt">,
+): {
+  listLabel: string;
+  detailLabel: string;
+  tone: BadgeTone;
+} | null {
+  const verifiedDate = site.lastVerifiedAt
+    ? formatDate(site.lastVerifiedAt)
+    : null;
+  switch (site.instructionStatus) {
+    case "validated":
+      return {
+        listLabel: verifiedDate ? `Verified · ${verifiedDate}` : "Verified",
+        detailLabel: verifiedDate
+          ? `Guidance ready · Verified ${verifiedDate}`
+          : "Guidance ready · Verified",
+        tone: "positive",
+      };
+    case "draft":
+      return {
+        listLabel: "Draft guidance",
+        detailLabel: "Draft guidance saved",
+        tone: "active",
+      };
+    case "stale":
+    case "unsupported":
+      return {
+        listLabel: "Needs review",
+        detailLabel: "Guidance needs review",
+        tone: "warning",
+      };
+    case "missing":
+      return null;
+  }
 }
 
 export function ProfileDiscoveryTargetRow(
@@ -173,13 +220,24 @@ export function ProfileDiscoveryTargetRow(
     }
   };
 
+  const verification = describeSiteVerification(site);
+
   return (
     <section
       aria-label="Site details"
-      className="surface-panel-shell flex min-h-0 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border)"
+      className="surface-panel-shell flex min-h-0 min-w-0 flex-col overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border)"
     >
-      <header className="grid gap-3 border-b border-(--surface-panel-border) px-5 py-4">
-        <h2 className="font-display text-lg font-semibold">{site.label}</h2>
+      <header className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 border-b border-(--surface-panel-border) px-5 py-4">
+        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+          <h2 className="min-w-0 break-words font-display text-lg font-semibold">
+            {site.label}
+          </h2>
+          {verification ? (
+            <StatusBadge className="shrink-0" tone={verification.tone}>
+              {verification.detailLabel}
+            </StatusBadge>
+          ) : null}
+        </div>
         <p className="break-all text-sm text-foreground-soft">{site.url}</p>
         <p className="text-xs text-foreground-muted">
           {site.lastSearchedAt
@@ -229,13 +287,14 @@ export function ProfileDiscoveryTargetRow(
           </Button>
         </div>
       </header>
-      <div className="grid min-h-0 flex-1 content-start gap-5 overflow-y-auto p-5">
+      <div className="@container/site-detail grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] content-start gap-5 overflow-y-auto p-5">
         {error ? (
           <p role="alert" className="text-sm text-(--warning-text)">
             {error}
           </p>
         ) : null}
         <div
+          className="min-w-0"
           onBlur={() => {
             void saveDraft();
           }}

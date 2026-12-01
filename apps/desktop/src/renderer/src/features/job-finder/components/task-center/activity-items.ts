@@ -8,6 +8,7 @@ import { NESTOR_REQUEST_REJECTED_MESSAGE } from "@nestor/contracts";
 
 import { JOB_FINDER_ROUTE_PATHS } from "../../lib/job-finder-route-hrefs";
 import { APPLICATION_WORK_TONE } from "../../lib/application-status-tone";
+import { effectiveApplicationWorkState } from "../../lib/application-work-state";
 import type { BadgeTone } from "../../lib/job-finder-types";
 
 export type ActivityStatus = "running" | "done" | "stopped" | "failed";
@@ -185,9 +186,16 @@ export function toActivityItems(feed: ActivityFeed): {
   for (const application of feed.applications) {
     // Waiting on the person belongs to Needs you; the store leaves it out.
     if (application.state === "needs_you") continue;
-    const words = APPLICATION_WORDS[application.state];
+    const effectiveState =
+      effectiveApplicationWorkState({
+        state: application.state,
+        error: application.error,
+      }) === "stopped"
+        ? "stopped"
+        : application.state;
+    const words = APPLICATION_WORDS[effectiveState];
     const parked =
-      application.state === "queued" &&
+      effectiveState === "queued" &&
       application.error === NESTOR_REQUEST_REJECTED_MESSAGE;
     items.push({
       id: `application:${application.id}:${application.state}:${application.at}`,
@@ -196,7 +204,7 @@ export function toActivityItems(feed: ActivityFeed): {
       title: application.title,
       detail: `${application.company} · ${words.detail}`,
       badge: parked ? "Paused" : words.badge,
-      tone: APPLICATION_WORK_TONE[application.state],
+      tone: APPLICATION_WORK_TONE[effectiveState],
       href: `${JOB_FINDER_ROUTE_PATHS.applications}?jobId=${application.jobId}`,
       at: application.at,
     });

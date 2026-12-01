@@ -1357,7 +1357,14 @@ describe("the ACTION NEEDED line on an application", () => {
       name: "Application to Northfield 2",
     });
     await within(detail).findByText(declineNote);
-    expect(within(detail).queryByRole("button", { name: /^Send$/i })).toBeNull();
+    const list = screen.getByRole("list", { name: "Applications" });
+    const row = within(list).getByRole("button", { name: /^Northfield 2,/ });
+    expect(row.textContent).toContain("Stopped");
+    expect(row.textContent).not.toContain("Ready to send");
+    expect(row.textContent).not.toContain("Applying since");
+    expect(
+      within(detail).queryByRole("button", { name: /^Send$/i }),
+    ).toBeNull();
     expect(
       within(detail).queryByText("Filled in and waiting for you to send it."),
     ).toBeNull();
@@ -1366,6 +1373,32 @@ describe("the ACTION NEEDED line on an application", () => {
     expect(
       within(detail).getByRole("button", { name: "Apply again" }),
     ).toBeTruthy();
+  });
+
+  it("wraps long locations and workError text in ApplicationDetail without horizontal clipping", async () => {
+    const jobId = ids[1]!;
+    const longLocation =
+      "San Francisco, CA / New York, NY / Austin, TX / Remote across North America and Europe";
+    const longError =
+      "Did not apply: employer requires on-site attendance in San Francisco three days a week, which conflicts with your remote-only location preference.";
+    store
+      .sql("UPDATE jobs SET location = ? WHERE id = ?")
+      .run(longLocation, jobId);
+    applyWrites(jobId, `state = 'stopped', error = '${longError}'`);
+    renderScreen(`/job-finder/applications?jobId=${jobId}`);
+    const detail = await screen.findByRole("region", {
+      name: "Application to Northfield 2",
+    });
+    const header = detail.querySelector("header");
+    expect(header?.className).toContain("grid-cols-[minmax(0,1fr)]");
+    expect(header?.className).toContain("min-w-0");
+    const locationNode = within(detail).getByText(longLocation);
+    expect(locationNode.className).not.toContain("whitespace-nowrap");
+    expect(locationNode.className).toContain("whitespace-normal");
+    expect(locationNode.className).toContain("break-words");
+    const errorNode = within(detail).getByText(longError);
+    expect(errorNode.className).toContain("min-w-0");
+    expect(errorNode.className).toContain("break-words");
   });
 
   it("does not say no application request was confirmed when requestsAfterClick observed a 2xx POST mutation", async () => {

@@ -25,6 +25,13 @@ describe("aggressive tailoring user copy", () => {
     ].join("\n");
 
     expect(STRONG_REWRITE_WARNING).toMatch(/first interview/);
+    expect(STRONG_REWRITE_WARNING).toContain("Send for me");
+    expect(STRONG_REWRITE_WARNING).toContain(
+      "attaches the tailored resume automatically",
+    );
+    expect(STRONG_REWRITE_WARNING).not.toContain(
+      "Aggressive resumes still need your approval",
+    );
     expect(exported).not.toMatch(FORBIDDEN_MORALIZING);
 
     const here = path.dirname(fileURLToPath(import.meta.url));

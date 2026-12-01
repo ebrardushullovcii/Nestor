@@ -229,8 +229,8 @@ export function ProfileSetupSummaryCards(props: {
                   : "Choose my resume file"}
               </button>
               <span className="mt-4 block max-w-[70ch] text-sm leading-6 text-foreground-soft">
-                PDF, DOCX, TXT, or Markdown. You review everything before it is
-                used. Scanned image PDFs have no readable text.
+                PDF (including scanned PDFs via visual page reading), DOCX, TXT,
+                or Markdown. You review everything before it is used.
               </span>
             </div>
             <button

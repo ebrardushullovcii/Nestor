@@ -28,10 +28,12 @@ function describeHealth(health: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 import {
+  describeSiteVerification,
   ProfileDiscoveryTargetRow,
   type SiteDebugActions,
 } from "./profile-discovery-target-row";
 import { SiteIcon } from "../site-icon";
+import { StatusBadge } from "../status-badge";
 
 export function ProfileJobSourcesTab(
   props: SiteDebugActions & {
@@ -181,28 +183,41 @@ export function ProfileJobSourcesTab(
                   </Button>
                 </>
               }
-              renderRow={(row, state) => (
-                <ListRowFrame
-                  {...state}
-                  id={row.id}
-                  title={row.label}
-                  titleLead={<SiteIcon url={row.url} />}
-                  meta={row.url}
-                  status={describeHealth(row.health)}
-                  nameParts={{ badge: row.enabled ? "On" : "Off" }}
-                  badge={
-                    <span className="text-xs">
-                      {row.enabled ? "On" : "Off"}
-                    </span>
-                  }
-                  onActivate={setActiveId}
-                  onToggle={(id, shift) =>
-                    setSelection((current) =>
-                      toggleSelection(current, id, shift, list.rows),
-                    )
-                  }
-                />
-              )}
+              renderRow={(row, state) => {
+                const verification = describeSiteVerification(row);
+                return (
+                  <ListRowFrame
+                    {...state}
+                    id={row.id}
+                    title={row.label}
+                    titleLead={<SiteIcon url={row.url} />}
+                    meta={row.url}
+                    status={describeHealth(row.health)}
+                    trailing={
+                      verification ? (
+                        <StatusBadge tone={verification.tone}>
+                          {verification.listLabel}
+                        </StatusBadge>
+                      ) : undefined
+                    }
+                    nameParts={{
+                      badge: row.enabled ? "On" : "Off",
+                      trailing: verification?.listLabel ?? null,
+                    }}
+                    badge={
+                      <span className="text-xs">
+                        {row.enabled ? "On" : "Off"}
+                      </span>
+                    }
+                    onActivate={setActiveId}
+                    onToggle={(id, shift) =>
+                      setSelection((current) =>
+                        toggleSelection(current, id, shift, list.rows),
+                      )
+                    }
+                  />
+                );
+              }}
               empty={
                 text ? (
                   <ListEmpty

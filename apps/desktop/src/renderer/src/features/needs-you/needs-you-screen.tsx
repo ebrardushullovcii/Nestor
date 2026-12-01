@@ -61,6 +61,7 @@ import {
 } from "./work-through";
 import { openPreparedApplication } from "@renderer/features/applications/open-application";
 import { ApplicationDetail } from "@renderer/features/applications/application-detail";
+import { isUnfilledDeclinedApplication } from "@renderer/features/job-finder/lib/application-work-state";
 import { SelectableRow } from "@renderer/components/ui/selectable-row";
 import {
   jobFinderListRowClassName,
@@ -216,7 +217,28 @@ function useReadyForms() {
           state: "ready",
           limit: 50,
         });
-        if (live) setReady({ rows: page.rows, more: page.nextCursor !== null });
+        const candidateRows = page.rows.filter(
+          (row) => !isUnfilledDeclinedApplication(row),
+        );
+        const getDetails = window.nestor.jobFinder.getApplicationDetails;
+        const rows =
+          typeof getDetails === "function" && candidateRows.length > 0
+            ? (
+                await Promise.all(
+                  candidateRows.map(async (row) => {
+                    try {
+                      const details = await getDetails({ id: row.id });
+                      return details && isUnfilledDeclinedApplication(details)
+                        ? null
+                        : row;
+                    } catch {
+                      return row;
+                    }
+                  }),
+                )
+              ).filter((row): row is ApplicationRow => row !== null)
+            : candidateRows;
+        if (live) setReady({ rows, more: page.nextCursor !== null });
       } catch {
         /* Keep the last list; the next change reads again. */
       }

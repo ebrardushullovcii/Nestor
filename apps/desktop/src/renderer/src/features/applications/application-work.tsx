@@ -19,6 +19,7 @@ import { useNavigate } from "react-router-dom";
 import { Button } from "@renderer/components/ui/button";
 import { useToast } from "@renderer/components/ui/toast";
 import { openUrlInJobFinderBrowser } from "@renderer/features/job-finder/components/open-outside-links";
+import { isUnfilledDeclinedApplication } from "@renderer/features/job-finder/lib/application-work-state";
 
 import {
   actionSite,
@@ -92,20 +93,7 @@ export function useApplicationWork(jobId: number | null) {
  * historical declined run) is not ready to send.
  */
 export function isUnfilledDeclinedReady(details: ApplicationDetails): boolean {
-  const { application, reviewCard: card, receipt } = details;
-  if (application.state !== "ready" || receipt !== null) return false;
-  const hasFilledContent = Boolean(
-    card &&
-      (card.answers.length > 0 ||
-        card.attachments.length > 0 ||
-        card.letter !== null ||
-        card.intermediateSaved),
-  );
-  if (hasFilledContent) return false;
-  return Boolean(
-    application.error?.trim() ||
-      (card !== null && (details.detail?.trim() || details.summary?.trim())),
-  );
+  return isUnfilledDeclinedApplication(details);
 }
 
 /**

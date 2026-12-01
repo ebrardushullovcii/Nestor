@@ -64,7 +64,7 @@ export function ProfileLearnedInstructionsPanel({
   }
 
   return (
-    <section className="surface-card-tint grid h-full min-w-0 content-start gap-(--gap-field) rounded-(--radius-field) border border-(--surface-panel-border) p-3 md:col-span-2">
+    <section className="surface-card-tint grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-(--gap-field) rounded-(--radius-field) border border-(--surface-panel-border) p-3">
       <header className="grid gap-1">
         <p className="text-(length:--text-field-label) font-medium tracking-(--tracking-label) text-muted-foreground">
           Saved guidance

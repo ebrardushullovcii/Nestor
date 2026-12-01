@@ -1499,6 +1499,112 @@ it("says why a Send for me form waits for the person's Send", async () => {
   expect(screen.queryByText("Filled in. Review it and send.")).toBeNull();
 });
 
+it("excludes legacy declined ready rows from the Ready to send group", async () => {
+  Object.assign(window.nestor, {
+    jobFinder: {
+      listApplications: vi.fn(() =>
+        Promise.resolve({
+          rows: [
+            {
+              id: 41,
+              jobId: 101,
+              mode: "autonomous_submit",
+              title: "Senior Frontend Engineer",
+              company: "Jane",
+              location: "Canada",
+              state: "ready",
+              attempt: 1,
+              queuedAt: "2026-12-01T09:00:00.000Z",
+              updatedAt: "2026-12-01T09:05:00.000Z",
+              submittedAt: null,
+              error:
+                "The model finished without sending: Jane requires Canadian residence.",
+            },
+            {
+              id: 42,
+              jobId: 102,
+              mode: "prepare_only",
+              title: "Product Engineer",
+              company: "Kobold",
+              location: "Remote",
+              state: "ready",
+              attempt: 1,
+              queuedAt: "2026-12-01T09:00:00.000Z",
+              updatedAt: "2026-12-01T09:05:00.000Z",
+              submittedAt: null,
+              error: "Did not apply: requires fluent German.",
+            },
+            {
+              id: 43,
+              jobId: 103,
+              mode: "prepare_only",
+              title: "Platform Engineer",
+              company: "Lantern Services",
+              location: "Remote",
+              state: "ready",
+              attempt: 1,
+              queuedAt: "2026-12-01T09:00:00.000Z",
+              updatedAt: "2026-12-01T09:05:00.000Z",
+              submittedAt: null,
+              error: null,
+            },
+          ],
+          nextCursor: null,
+        }),
+      ),
+      getApplicationDetails: vi.fn(({ id }: { id: number }) =>
+        Promise.resolve({
+          application: {
+            id,
+            jobId: id + 60,
+            mode: "prepare_only",
+            title: "Platform Engineer",
+            company: "Lantern Services",
+            location: "Remote",
+            state: "ready",
+            attempt: 1,
+            queuedAt: "2026-12-01T09:00:00.000Z",
+            updatedAt: "2026-12-01T09:05:00.000Z",
+            submittedAt: null,
+            error: null,
+          },
+          summary: "Filled form",
+          detail: null,
+          resumeFileName: "resume.pdf",
+          reviewCard: {
+            siteLabel: "Lantern",
+            pageUrl: "https://lantern.example/apply",
+            preparedAt: "2026-12-01T09:05:00.000Z",
+            answers: [
+              {
+                question: "Email",
+                answer: "person@example.com",
+                source: "Profile",
+                sourceId: "profile.email",
+                written: false,
+                groundedIn: [],
+              },
+            ],
+            attachments: [],
+            letter: null,
+            waitingOnYou: [],
+            intermediateSaved: false,
+          },
+          receipt: null,
+        }),
+      ),
+      openApplication: vi.fn(() =>
+        Promise.resolve({ opened: true, retained: true }),
+      ),
+    },
+  });
+  show();
+  expect(await screen.findByText("Ready to send · 1")).toBeTruthy();
+  expect(screen.getByText("Platform Engineer")).toBeTruthy();
+  expect(screen.queryByText("Senior Frontend Engineer")).toBeNull();
+  expect(screen.queryByText("Product Engineer")).toBeNull();
+});
+
 it.each([
   {
     check: "answer_grounding",

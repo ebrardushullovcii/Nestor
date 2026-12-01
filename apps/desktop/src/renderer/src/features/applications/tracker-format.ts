@@ -13,6 +13,7 @@ import {
   formatDateTime,
 } from "@renderer/features/job-finder/lib/format-date";
 import { APPLICATION_WORK_TONE } from "@renderer/features/job-finder/lib/application-status-tone";
+import { effectiveApplicationWorkState } from "@renderer/features/job-finder/lib/application-work-state";
 import type { BadgeTone } from "@renderer/features/job-finder/lib/job-finder-types";
 
 /** The board's columns and the list's status chips, in pipeline order. */
@@ -102,11 +103,16 @@ export function shownGroups(counts: TrackerStatusCounts) {
  * "Since Nov 2".
  */
 export function describeSince(
-  row: Pick<TrackerRow, "status" | "work" | "statusAt">,
+  row: Pick<TrackerRow, "status" | "work" | "statusAt"> &
+    Partial<Pick<TrackerRow, "workError">>,
 ): string {
   const day = formatDate(row.statusAt);
   if (row.status !== "applying") return `Since ${day}`;
-  switch (row.work) {
+  const work = effectiveApplicationWorkState({
+    state: row.work,
+    error: row.workError,
+  });
+  switch (work) {
     case "failed":
     case "uncertain":
       return `Tried ${day}`;
@@ -159,12 +165,19 @@ export const WORK_HINT: Record<ApplicationWorkState, string> = {
     "Apply could not tell whether it went through. Check the site, then say what you found.",
 };
 
-export function describeStatus(row: Pick<TrackerRow, "status" | "work">): {
+export function describeStatus(
+  row: Pick<TrackerRow, "status" | "work"> &
+    Partial<Pick<TrackerRow, "workError">>,
+): {
   label: string;
   tone: BadgeTone;
 } {
   if (row.status === "applying") {
-    const work = row.work ?? "queued";
+    const work =
+      effectiveApplicationWorkState({
+        state: row.work,
+        error: row.workError,
+      }) ?? "queued";
     return { label: WORK_LABEL[work], tone: APPLICATION_WORK_TONE[work] };
   }
   const tone: BadgeTone =
@@ -221,7 +234,8 @@ const WORK_NEXT: Record<ApplicationWorkState, { text: string; act: boolean }> =
  * Closed applications have none.
  */
 export function describeNext(
-  row: Pick<TrackerRow, "status" | "work" | "nextAt" | "nextTitle">,
+  row: Pick<TrackerRow, "status" | "work" | "nextAt" | "nextTitle"> &
+    Partial<Pick<TrackerRow, "workError">>,
 ): { text: string; act: boolean } | null {
   if (row.nextAt)
     return {
@@ -231,7 +245,14 @@ export function describeNext(
       ),
       act: true,
     };
-  if (row.status === "applying") return WORK_NEXT[row.work ?? "queued"];
+  if (row.status === "applying") {
+    const work =
+      effectiveApplicationWorkState({
+        state: row.work,
+        error: row.workError,
+      }) ?? "queued";
+    return WORK_NEXT[work];
+  }
   if (row.status === "applied")
     return { text: "Waiting for a reply", act: false };
   if (CLOSED_TRACKER_STATUSES.includes(row.status)) return null;
