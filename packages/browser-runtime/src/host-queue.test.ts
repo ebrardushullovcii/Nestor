@@ -158,7 +158,7 @@ test("concurrency waits trace queued work without a cap intervention", async () 
       lines
         .trim()
         .split("\n")
-        .map((line) => JSON.parse(line)),
+        .map((line): unknown => JSON.parse(line)),
     ).toEqual([
       expect.objectContaining({
         event: "host_queue_wait",

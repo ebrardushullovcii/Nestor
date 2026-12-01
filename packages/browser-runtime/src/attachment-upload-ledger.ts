@@ -447,7 +447,7 @@ function refusesAttachment(body: unknown, name: string, depth = 0): boolean {
       mutationResponseSaysError(body)
     );
   if (!body || typeof body !== "object") return false;
-  return Object.entries(body).some(([key, value]) => {
+  return Object.entries(body as Record<string, unknown>).some(([key, value]) => {
     const uploadField =
       /^(?:upload|uploaded|file|attachment|resume)(?:status|error|errors|errorCode|errorMessage|Result)?$/iu.test(
         key.replace(/[-_]/gu, ""),

@@ -353,17 +353,22 @@ test.each([
       .toMatchObject({
         fileName: resumeFile().name,
         network,
-        requests: expect.arrayContaining([
-          expect.objectContaining({
-            endpoint: new URL(storage.url).host + "/storage",
-            status: 204,
-          }),
-          expect.objectContaining({
-            endpoint: new URL(site.url).host + "/graphql",
-            status: typeof followUp === "string" ? null : followUp.status,
-          }),
-        ]),
       });
+    const finalUpload = (await session.readPage()).controls.find(
+      (entry) => entry.id === "resume",
+    )?.upload;
+    expect(finalUpload?.requests).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          endpoint: new URL(storage.url).host + "/storage",
+          status: 204,
+        }),
+        expect.objectContaining({
+          endpoint: new URL(site.url).host + "/graphql",
+          status: typeof followUp === "string" ? null : followUp.status,
+        }),
+      ]),
+    );
     expect(await page.locator("#chip").innerText()).toBe(
       resumeFile().name + " Replace",
     );
