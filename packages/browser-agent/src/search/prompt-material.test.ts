@@ -1,9 +1,12 @@
 import { describe, expect, test } from "vitest";
 import {
+  encodePageTextWithShared,
+  intersectSharedLinks,
   shareDescriptionBlocks,
   shareDescriptionEndings,
   sharePageText,
   splitLinksOnEveryPage,
+  splitLinksWithShared,
   textCoveredBy,
   withoutRepeatedBlocks,
 } from "./prompt-material";
@@ -152,5 +155,45 @@ describe("page material without its own copies", () => {
       shared: [],
       pages: [input[0]],
     });
+  });
+
+  test("pinned source chrome encodes single-page tails and subsets losslessly", () => {
+    const header = "All jobs\n\nPost a job\n";
+    const mid = "Posted 5 days ago\n\nApply now\n";
+    const footer = "About\n\nContact support";
+    const pinnedText = [header, mid, footer];
+
+    // Single-page tail that lacks `mid` still references `header` (0) and `footer` (2).
+    const singlePage = `Role Tail\n${header}Unique duties\n${footer}`;
+    const encoded = encodePageTextWithShared(singlePage, pinnedText);
+    expect(encoded).toEqual(["Role Tail\n", 0, "Unique duties\n", 2]);
+    expect(
+      (encoded as Array<string | number>)
+        .map((piece) => (typeof piece === "number" ? pinnedText[piece] : piece))
+        .join(""),
+    ).toBe(singlePage);
+
+    const nav1 = { label: "Jobs", url: "https://board.example.test/jobs" };
+    const nav2 = { label: "About", url: "https://board.example.test/about" };
+    const category = {
+      label: "Backend",
+      url: "https://board.example.test/cat/backend",
+    };
+    const apply = {
+      label: "Apply",
+      url: "https://board.example.test/apply/tail",
+    };
+    // Exact match on a 1-page tail batch keeps pinned shared links verbatim.
+    expect(splitLinksWithShared([[nav1, nav2, apply]], [nav1, nav2])).toEqual({
+      shared: [nav1, nav2],
+      own: [[apply]],
+    });
+    // Missing pinned link returns null and intersectSharedLinks refines truthfully.
+    expect(
+      splitLinksWithShared([[nav1, nav2, apply]], [nav1, nav2, category]),
+    ).toBeNull();
+    expect(
+      intersectSharedLinks([[nav1, nav2, apply]], [nav1, nav2, category]),
+    ).toEqual([nav1, nav2]);
   });
 });

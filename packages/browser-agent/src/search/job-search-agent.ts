@@ -937,9 +937,25 @@ async function runJobSearchAgentPrivate(
             "cards",
             "pageText",
           ]);
-          const stableEntries = Object.entries(
-            parsed as Record<string, unknown>,
-          ).filter(([key]) => !dynamicKeys.has(key));
+          const siteScopedKeys = new Set([
+            "request",
+            "sourceInstructions",
+            "siteLabel",
+            "startingUrl",
+            "sourceUrl",
+          ]);
+          const byKey = (a: [string, unknown], b: [string, unknown]) =>
+            a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
+          const entries = Object.entries(parsed as Record<string, unknown>);
+          const sharedEntries = entries
+            .filter(
+              ([key]) => !dynamicKeys.has(key) && !siteScopedKeys.has(key),
+            )
+            .sort(byKey);
+          const siteEntries = entries
+            .filter(([key]) => siteScopedKeys.has(key))
+            .sort(byKey);
+          const stableEntries = [...sharedEntries, ...siteEntries];
           return stableEntries.length > 0
             ? JSON.stringify(Object.fromEntries(stableEntries))
             : undefined;

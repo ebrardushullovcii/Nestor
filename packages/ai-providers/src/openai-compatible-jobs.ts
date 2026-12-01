@@ -103,14 +103,18 @@ export function prepareExtractionSelectionContext(
       return { selectionContext, wholeContextStable: false };
     }
     const entries = Object.entries(parsed as Record<string, unknown>);
-    const sharedEntries = entries.filter(
-      ([key]) =>
-        !DYNAMIC_SELECTION_CONTEXT_KEYS.has(key) &&
-        !SITE_SCOPED_SELECTION_CONTEXT_KEYS.has(key),
-    );
-    const siteEntries = entries.filter(([key]) =>
-      SITE_SCOPED_SELECTION_CONTEXT_KEYS.has(key),
-    );
+    const byKey = (a: [string, unknown], b: [string, unknown]) =>
+      a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
+    const sharedEntries = entries
+      .filter(
+        ([key]) =>
+          !DYNAMIC_SELECTION_CONTEXT_KEYS.has(key) &&
+          !SITE_SCOPED_SELECTION_CONTEXT_KEYS.has(key),
+      )
+      .sort(byKey);
+    const siteEntries = entries
+      .filter(([key]) => SITE_SCOPED_SELECTION_CONTEXT_KEYS.has(key))
+      .sort(byKey);
     const stableEntries = [...sharedEntries, ...siteEntries];
     const dynamicEntries = entries.filter(([key]) =>
       DYNAMIC_SELECTION_CONTEXT_KEYS.has(key),

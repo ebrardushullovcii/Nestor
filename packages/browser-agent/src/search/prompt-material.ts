@@ -230,6 +230,102 @@ export function splitLinksOnEveryPage<
   };
 }
 
+/**
+ * Filter a pinned source-level shared link list to links present on every page
+ * of a batch, preserving the pinned order. Returns null when any pinned link is
+ * absent from a page in the batch so callers never assert a link that was not
+ * on every page.
+ */
+export function splitLinksWithShared<
+  Link extends { label: string; url: string },
+>(
+  pages: readonly (readonly Link[])[],
+  shared: readonly Link[],
+): { shared: Link[]; own: Link[][] } | null {
+  if (!pages.length || !shared.length) return null;
+  const key = (link: Link) => `${link.label}\n${link.url}`;
+  const pageKeySets = pages.map((page) => new Set(page.map(key)));
+  const sharedKeys = new Set<string>();
+  for (const link of shared) {
+    const linkKey = key(link);
+    if (!pageKeySets.every((present) => present.has(linkKey))) return null;
+    sharedKeys.add(linkKey);
+  }
+  return {
+    shared: [...shared],
+    own: pages.map((page) => page.filter((link) => !sharedKeys.has(key(link)))),
+  };
+}
+
+/**
+ * Intersect a pinned shared link list with the links present on every page of a
+ * batch, preserving the pinned order.
+ */
+export function intersectSharedLinks<
+  Link extends { label: string; url: string },
+>(pages: readonly (readonly Link[])[], shared: readonly Link[]): Link[] {
+  if (!pages.length || !shared.length) return [];
+  const key = (link: Link) => `${link.label}\n${link.url}`;
+  const pageKeySets = pages.map((page) => new Set(page.map(key)));
+  return shared.filter((link) => {
+    const linkKey = key(link);
+    return pageKeySets.every((present) => present.has(linkKey));
+  });
+}
+
+function linesOf(text: string): string[] {
+  return text.match(/[^\n]*\n|[^\n]+$/gu) ?? [];
+}
+
+/**
+ * Encode one page's text against a pinned shared-block dictionary without
+ * altering the dictionary. Unmatched blocks stay unused; joining string pieces
+ * and referenced blocks reproduces `text` verbatim.
+ */
+export function encodePageTextWithShared(
+  text: string,
+  shared: readonly string[],
+): string | Array<string | number> {
+  if (!shared.length || !text) return text;
+  const byFirstLine = new Map<
+    string,
+    Array<{ id: number; count: number; block: string }>
+  >();
+  for (const [id, block] of shared.entries()) {
+    const blockLines = linesOf(block);
+    const firstLine = blockLines[0];
+    if (!firstLine) continue;
+    const list = byFirstLine.get(firstLine) ?? [];
+    list.push({ id, count: blockLines.length, block });
+    byFirstLine.set(firstLine, list);
+  }
+  for (const list of byFirstLine.values()) {
+    list.sort((a, b) => b.count - a.count);
+  }
+  const lines = linesOf(text);
+  const parts: Array<string | number> = [];
+  let start = 0;
+  for (let index = 0; index < lines.length; ) {
+    const candidates = byFirstLine.get(lines[index] ?? "");
+    const matched = candidates?.find(
+      (candidate) =>
+        lines.slice(index, index + candidate.count).join("") ===
+        candidate.block,
+    );
+    if (!matched) {
+      index++;
+      continue;
+    }
+    if (index > start) parts.push(lines.slice(start, index).join(""));
+    parts.push(matched.id);
+    index += matched.count;
+    start = index;
+  }
+  if (!parts.length) return text;
+  if (start < lines.length) parts.push(lines.slice(start).join(""));
+  return parts;
+}
+
 /** Store verbatim runs of lines present on every page once, in page order. */
 export function sharePageText(texts: readonly string[]): {
   shared: string[];
@@ -238,7 +334,6 @@ export function sharePageText(texts: readonly string[]): {
   const [first, ...rest] = texts;
   if (first === undefined || !rest.length)
     return { shared: [], pages: [...texts] };
-  const linesOf = (text: string) => text.match(/[^\n]*\n|[^\n]+$/gu) ?? [];
   const leader = linesOf(first);
   const others = rest.map((text) => {
     const lines = linesOf(text);

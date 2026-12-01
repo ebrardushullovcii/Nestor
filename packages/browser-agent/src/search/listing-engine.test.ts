@@ -2627,8 +2627,8 @@ test("a page read caches shared navigation and keeps each full listing recoverab
   ]);
   expect(leads).toEqual([
     JSON.stringify({
-      textOnEveryPage: textOnEveryPage.slice(0, 1),
-    }).slice(0, -2),
+      textOnEveryPage,
+    }).slice(0, -1),
   ]);
   expect(textOnEveryPage[0]).toBe("All jobs\nAbout\n");
   expect(input.linksOnEveryPage.map((link) => link.label)).toEqual([
@@ -3119,33 +3119,34 @@ test("page_read passes stableSystem and warms the shared system cache across con
   const client: LLMClient = {
     chatWithTools: vi.fn<LLMClient["chatWithTools"]>(
       async (_messages, _tools, options) => {
-      calls += 1;
-      seenOptions.push(options);
-      if (calls === 1) await firstPending;
-      return {
-        content: JSON.stringify({
-          jobs: [
-            {
-              id: 0,
-              title: "Engineer",
-              company: "Acme",
-              location: "Remote",
-              workModes: ["remote"],
-              sourceJobId: null,
-              employmentType: null,
-              seniority: null,
-              salaryText: null,
-              canonicalUrl: `https://site-${calls}.example/job`,
-              applyUrl: null,
-              closed: false,
-              isListing: true,
-              index: false,
-              fullListingRead: true,
-            },
-          ],
-        }),
-      };
-    }),
+        calls += 1;
+        seenOptions.push(options);
+        if (calls === 1) await firstPending;
+        return {
+          content: JSON.stringify({
+            jobs: [
+              {
+                id: 0,
+                title: "Engineer",
+                company: "Acme",
+                location: "Remote",
+                workModes: ["remote"],
+                sourceJobId: null,
+                employmentType: null,
+                seniority: null,
+                salaryText: null,
+                canonicalUrl: `https://site-${calls}.example/job`,
+                applyUrl: null,
+                closed: false,
+                isListing: true,
+                index: false,
+                fullListingRead: true,
+              },
+            ],
+          }),
+        };
+      },
+    ),
   };
 
   const first = readListings({
@@ -3185,4 +3186,184 @@ test("page_read passes stableSystem and warms the shared system cache across con
   await Promise.all([first, second]);
   expect(client.chatWithTools).toHaveBeenCalledTimes(2);
   expect(seenOptions[1]?.stableSystem).toBe(seenOptions[0]?.stableSystem);
+});
+
+test("page_read keeps byte-identical system, textOnEveryPage, and linksOnEveryPage cache prefixes across 5-page, differing-overlap, and 1-page tail batches", async () => {
+  const signal = new AbortController().signal;
+  const captured: Array<{
+    system: string;
+    user: string;
+    stableSystem?: string;
+    stableLead?: string;
+    stableLeadEnd?: string;
+  }> = [];
+  const client: LLMClient = {
+    chatWithTools: vi.fn<LLMClient["chatWithTools"]>(
+      (messages, _tools, options) => {
+        const user = messages[1].content;
+        const parsed = JSON.parse(user) as {
+          listings: Array<{ id: number; title: string; url: string }>;
+        };
+        captured.push({
+          system: messages[0].content,
+          user,
+          stableSystem: options?.stableSystem,
+          stableLead: options?.stableLead,
+          stableLeadEnd: options?.stableLeadEnd,
+        });
+        return Promise.resolve({
+          content: JSON.stringify({
+            jobs: parsed.listings.map((item) => ({
+              id: item.id,
+              title: item.title,
+              company: "Northwind",
+              location: "Remote",
+              workModes: ["remote"],
+              sourceJobId: null,
+              employmentType: "Full-time",
+              seniority: null,
+              salaryText: null,
+              canonicalUrl: item.url,
+              applyUrl: `https://board.example/apply/${item.id}`,
+              closed: false,
+              isListing: true,
+              index: false,
+              fullListingRead: true,
+            })),
+          }),
+        });
+      },
+    ),
+  };
+
+  const navHtml =
+    '<nav><a href="https://board.example/jobs">All jobs</a><a href="https://board.example/about">About</a><a href="https://board.example/post">Post a job</a></nav>';
+  const headerText = "Site name: Example Board\nAll jobs\nAbout\nPost a job\n";
+  const footerText =
+    "Privacy Policy\nTerms of Service\nCopyright Example Board";
+  const makePage = (
+    slug: string,
+    title: string,
+    extraBanner: string,
+    extraLink?: string,
+  ) => ({
+    finalUrl: `https://board.example/jobs/${slug}`,
+    html: `<html><body>${navHtml}${extraLink ? `<a href="${extraLink}">Category</a>` : ""}<main><h1>${title}</h1><p>${extraBanner}</p><p>Build reliable backend services for ${slug}.</p><a href="https://board.example/apply/${slug}">Apply now</a></main></body></html>`,
+    visibleText: `${headerText}\n${extraBanner}\n${title}\nBuild reliable backend services for ${slug}.\n\n${footerText}`,
+  });
+
+  const makeCard = (slug: string, title: string): ListingCard => ({
+    ...card(title, slug),
+    url: `https://board.example/jobs/${slug}`,
+  });
+
+  const pages = new Map<string, ReturnType<typeof makePage>>();
+  const batch1Cards: ListingCard[] = [];
+  for (let i = 1; i <= 5; i++) {
+    const slug = `b1-${i}`;
+    batch1Cards.push(makeCard(slug, `Role B1 ${i}`));
+    pages.set(
+      `https://board.example/jobs/${slug}`,
+      makePage(slug, `Role B1 ${i}`, `Posted ${i} days ago\nListing meta`),
+    );
+  }
+  const batch2Cards: ListingCard[] = [];
+  for (let i = 1; i <= 5; i++) {
+    const slug = `b2-${i}`;
+    batch2Cards.push(makeCard(slug, `Role B2 ${i}`));
+    // Every page in batch 2 shares an accidental banner + category link absent from batch 1.
+    pages.set(
+      `https://board.example/jobs/${slug}`,
+      makePage(
+        slug,
+        `Role B2 ${i}`,
+        "Posted 8 days ago\nCategory: DevOps and Sysadmin",
+        "https://board.example/categories/devops",
+      ),
+    );
+  }
+  const tailCard = makeCard("tail-1", "Role Tail 1");
+  pages.set(
+    tailCard.url,
+    makePage("tail-1", "Role Tail 1", "Posted 2 hours ago\nUnique tail banner"),
+  );
+
+  const readPage = (url: string) => Promise.resolve(pages.get(url)!);
+  await readListings({
+    cards: batch1Cards,
+    client,
+    conversationKey: "listing:page_read",
+    signal,
+    readPage,
+  });
+  await readListings({
+    cards: batch2Cards,
+    client,
+    conversationKey: "listing:page_read",
+    signal,
+    readPage,
+  });
+  await readListings({
+    cards: [tailCard],
+    client,
+    conversationKey: "listing:page_read",
+    signal,
+    readPage,
+  });
+
+  expect(captured).toHaveLength(3);
+  const [first, second, tail] = captured;
+  // All three batches (5-page, differing-overlap 5-page, and 1-page tail) have
+  // byte-identical system, stableLead (textOnEveryPage), stableLeadEnd (linksOnEveryPage),
+  // and full user prefix right up through the end of linksOnEveryPage!
+  expect(first.system).toBe(second.system);
+  expect(first.system).toBe(tail.system);
+  expect(first.stableLead).toBeTruthy();
+  expect(first.stableLeadEnd).toBeTruthy();
+  expect(second.stableLead).toBe(first.stableLead);
+  expect(tail.stableLead).toBe(first.stableLead);
+  expect(second.stableLeadEnd).toBe(first.stableLeadEnd);
+  expect(tail.stableLeadEnd).toBe(first.stableLeadEnd);
+
+  const fullPrefix = first.stableLead! + first.stableLeadEnd!;
+  expect(first.user.startsWith(fullPrefix)).toBe(true);
+  expect(second.user.startsWith(fullPrefix)).toBe(true);
+  expect(tail.user.startsWith(fullPrefix)).toBe(true);
+
+  type ParsedPageRead = {
+    textOnEveryPage: string[];
+    linksOnEveryPage: Array<{ label: string; url: string }>;
+    listings: Array<{
+      url: string;
+      pageText: string | Array<string | number>;
+      links: Array<{ label: string; url: string }>;
+    }>;
+  };
+  const firstParsed = JSON.parse(first.user) as ParsedPageRead;
+  // Verify lossless pageText and links reconstruction on every batch, including the 1-page tail.
+  for (const [reqIndex, req] of captured.entries()) {
+    const parsed = JSON.parse(req.user) as ParsedPageRead;
+    expect(parsed.textOnEveryPage).toEqual(firstParsed.textOnEveryPage);
+    expect(parsed.linksOnEveryPage).toEqual(firstParsed.linksOnEveryPage);
+    for (const listing of parsed.listings) {
+      const reconstructed = Array.isArray(listing.pageText)
+        ? listing.pageText
+            .map((piece) =>
+              typeof piece === "number" ? parsed.textOnEveryPage[piece] : piece,
+            )
+            .join("")
+        : listing.pageText;
+      expect(reconstructed).toBe(pages.get(listing.url)!.visibleText);
+      const allLinkUrls = [
+        ...parsed.linksOnEveryPage.map((l) => l.url),
+        ...listing.links.map((l) => l.url),
+      ];
+      expect(allLinkUrls).toContain("https://board.example/jobs");
+      if (reqIndex === 1) {
+        expect(listing.links.map((l) => l.url)).toContain(
+          "https://board.example/categories/devops",
+        );
+      }
+    }
+  }
 });
