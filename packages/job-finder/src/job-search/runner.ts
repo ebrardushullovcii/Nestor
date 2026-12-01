@@ -1111,6 +1111,7 @@ export function createJobSearchRunner(
         signal.aborted ? null : errorMessage(error),
       );
       run.setReady(null);
+      if (!signal.aborted) scheduleRateLimitContinuation();
     }
   };
 
