@@ -230,6 +230,42 @@ test.each([false, undefined])(
   },
 );
 
+test("a model finish with coverageComplete=true finishes cleanly even when remainingWork notes out-of-scope listings", async () => {
+  const reason =
+    "Read all 25 in-scope listings posted in the last 30 days; older postings fall outside the requested window.";
+  const onCheckpoint = vi.fn<(checkpoint: BrowserAgentRunCheckpoint) => void>();
+  const prompts = createJobSearchPrompts(config({ inventoryOnly: true }));
+  expect(prompts.system).toMatch(/remainingWork ONLY for unread in-scope/i);
+  expect(prompts.system).toMatch(/empty \(\[\]\) whenever coverageComplete is true/i);
+
+  const result = await runJobSearchAgent({
+    hands: hands({ current: rawPage() }),
+    config: config({ inventoryOnly: true, onCheckpoint }),
+    llmClient: scripted([
+      {
+        name: "finish",
+        args: {
+          reason,
+          stuck: false,
+          needsPerson: false,
+          coverageComplete: true,
+          remainingWork: [
+            "Nothing unread inside the requested scope (25/25 read).",
+            "Out of scope: 38 postings older than 30 days.",
+          ],
+        },
+      },
+    ]),
+    jobExtractor: extractor,
+  });
+  expect(result.incomplete).toBe(false);
+  expect(result.phaseCompletionMode).toBe("structured_finish");
+  expect(result.phaseCompletionReason).toBe(reason);
+  expect(result.warning).toBeUndefined();
+  expect(result.accessBlockerReason).toBeUndefined();
+  expect(onCheckpoint.mock.calls.at(-1)?.[0]?.remainingWork).toEqual([]);
+});
+
 test("a source checkpoint keeps unread page parts until a restarted reader finishes them", async () => {
   const url = "https://jobs.example.test/search?q=engineer";
   const initial = rawPage({

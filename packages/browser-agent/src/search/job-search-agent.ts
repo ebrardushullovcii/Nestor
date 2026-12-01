@@ -777,7 +777,7 @@ async function runJobSearchAgentPrivate(
     type: "array",
     items: { type: "string" },
     description:
-      "Optional restart notes for this collection. Record the next observed page, query, filter, control or API cursor and what is left to read. When supplied, this replaces your previous restart notes.",
+      "Optional restart notes for unread in-scope work remaining in this collection. Record only the next observed page, query, filter, control or API cursor still left to read within the requested scope (never out-of-scope listings excluded by a date or filter window). When supplied, this replaces your previous restart notes.",
   };
   const extractTool: AgentLoopTool = {
     definition: {
@@ -1512,7 +1512,7 @@ async function runJobSearchAgentPrivate(
             coverageComplete: {
               type: "boolean",
               description:
-                "Your coverage judgment: false when relevant result pages, cards or API pages remain unread.",
+                "Your coverage judgment: true when all in-scope listings have been covered (including when pagination stopped because remaining listings are outside the postedWithin window or filter scope); false only when unread in-scope result pages, cards or API pages remain.",
             },
             ...(config.requestedListing
               ? {
@@ -1526,7 +1526,7 @@ async function runJobSearchAgentPrivate(
               type: "array",
               items: { type: "string" },
               description:
-                "Your account of unread pages, cards, queries or API cursors, including their observed addresses or identifiers. Empty when nothing remains in the requested scope.",
+                "Unread in-scope pages, cards, queries or API cursors left behind, including their observed addresses or identifiers. Must be empty ([]) when coverageComplete is true or nothing in-scope remains unread — never put out-of-scope listings excluded by a date or filter window or explanatory notes here (mention those in reason instead).",
             },
             needsPerson: {
               type: "boolean",
@@ -1899,7 +1899,10 @@ async function runJobSearchAgentPrivate(
 
   emit("finish", redactVerificationText(loop.reason));
   if (config.inventoryOnly && loop.finish) {
-    remainingWork = asStringList(loop.finish.data.remainingWork);
+    remainingWork =
+      loop.finish.data.coverageComplete === true
+        ? []
+        : asStringList(loop.finish.data.remainingWork);
     await checkpoint();
   }
   const result = buildResult(loop);
@@ -2090,7 +2093,10 @@ async function runJobSearchAgentPrivate(
           findings.warnings.length >
           0);
 
-    const workLeft = asStringList(finish?.data.remainingWork);
+    const workLeft =
+      finish?.data.coverageComplete === true
+        ? []
+        : asStringList(finish?.data.remainingWork);
     const finishedCleanly =
       loop.ending === "finished" &&
       finish &&

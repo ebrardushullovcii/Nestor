@@ -870,3 +870,159 @@ test("a stored validation error reads as the stop reason, and a pack that stoppe
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("concurrent applications in a shared trace compute active minutes strictly from each application's own events", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "nestor-pack-concurrent-"));
+  try {
+    const data = path.join(root, "profile");
+    mkdirSync(data);
+    writeFileSync(
+      path.join(data, "nestor-profile-provenance.json"),
+      JSON.stringify({ kind: "synthetic" }),
+    );
+    const db = new DatabaseSync(path.join(data, "job-finder.sqlite"));
+    db.exec(`CREATE TABLE applications(id INTEGER,job_id INTEGER,attempt INTEGER,mode TEXT,state TEXT,error TEXT,submission_outcome_json TEXT,queued_at INTEGER,updated_at INTEGER);
+      INSERT INTO applications VALUES(101,1,1,'autonomous_submit','submitted',NULL,NULL,${Date.parse("2026-12-01T12:41:00.000Z")},${Date.parse("2026-12-01T12:44:00.000Z")});
+      INSERT INTO applications VALUES(102,2,1,'autonomous_submit','submitted',NULL,NULL,${Date.parse("2026-12-01T12:41:30.000Z")},${Date.parse("2026-12-01T12:44:30.000Z")});
+      INSERT INTO applications VALUES(103,3,2,'confirm_before_submit','submitted',NULL,NULL,${Date.parse("2026-12-01T12:47:00.000Z")},${Date.parse("2026-12-01T12:54:00.000Z")});`);
+    db.close();
+    const trace = path.join(root, "trace");
+    mkdirSync(trace);
+    // Shared trace spans 18.5+ minutes across early run_header, a search,
+    // three applications (two concurrent 3-min runs + one restarted run), and a late run_header.
+    const events = [
+      {
+        event: "run_header",
+        at: "2026-12-01T12:34:15.000Z",
+        network: "live",
+        ai: "live",
+      },
+      {
+        event: "search_page_fetched",
+        at: "2026-12-01T12:36:35.000Z",
+        sourceId: "11",
+        url: "https://board.example.test/jobs",
+        status: 200,
+      },
+      {
+        event: "tool_call",
+        at: "2026-12-01T12:41:00.000Z",
+        applicationKey: "application_101_attempt_1",
+        name: "observe",
+        result: "ok",
+      },
+      {
+        event: "tool_call",
+        at: "2026-12-01T12:41:30.000Z",
+        applicationKey: "application_102_attempt_1",
+        name: "observe",
+        result: "ok",
+      },
+      {
+        event: "tool_call",
+        at: "2026-12-01T12:44:00.000Z",
+        applicationKey: "application_101_attempt_1",
+        name: "submit_application",
+        result: "submitted",
+      },
+      {
+        event: "tool_call",
+        at: "2026-12-01T12:44:30.000Z",
+        applicationKey: "application_102_attempt_1",
+        name: "submit_application",
+        result: "submitted",
+      },
+      {
+        event: "tool_call",
+        at: "2026-12-01T12:47:00.000Z",
+        applicationKey: "application_103_attempt_1",
+        name: "fill_fields",
+        result: "ok",
+      },
+      {
+        event: "tool_call",
+        at: "2026-12-01T12:48:30.000Z",
+        applicationKey: "application_103_attempt_1",
+        name: "observe",
+        result: "ready",
+      },
+      {
+        event: "run_header",
+        at: "2026-12-01T12:52:35.000Z",
+        network: "live",
+        ai: "live",
+        appStart: { generation: 2, by: "restart" },
+      },
+      {
+        event: "tool_call",
+        at: "2026-12-01T12:52:45.000Z",
+        applicationKey: "application_103_attempt_2",
+        name: "fill_fields",
+        result: "ok",
+      },
+      {
+        event: "tool_call",
+        at: "2026-12-01T12:54:15.000Z",
+        applicationKey: "application_103_attempt_2",
+        name: "submit_application",
+        result: "submitted",
+      },
+    ];
+    writeFileSync(
+      path.join(trace, "events-1.jsonl"),
+      events.map((e) => JSON.stringify(e)).join("\n"),
+    );
+
+    // Pack using both `kind: "apply"` (as used in R22) and default `kind: "application"`.
+    const out101 = path.join(root, "pack-101");
+    const m101 = await generatePack({
+      out: out101,
+      trace,
+      data,
+      kind: "apply",
+      application: "101",
+      state: {},
+    });
+    assert.equal(m101.minutes, 3);
+    assert.equal(m101.wallMinutes, 3);
+    assert.match(
+      readFileSync(path.join(out101, "pack.md"), "utf8"),
+      /Active minutes: 3\.00\. Wall minutes: 3\.00\./,
+    );
+    assert.doesNotMatch(
+      readFileSync(path.join(out101, "trace.jsonl"), "utf8"),
+      /search_page_fetched/,
+    );
+
+    const out102 = path.join(root, "pack-102");
+    const m102 = await generatePack({
+      out: out102,
+      trace,
+      data,
+      kind: "application",
+      application: "102",
+      state: {},
+    });
+    assert.equal(m102.minutes, 3);
+    assert.equal(m102.wallMinutes, 3);
+
+    const out103 = path.join(root, "pack-103");
+    const m103 = await generatePack({
+      out: out103,
+      trace,
+      data,
+      kind: "apply",
+      application: "103",
+      state: {},
+    });
+    // Attempt 1 = 1.5 min, attempt 2 = 1.5 min => active = 3.0 min, wall = 7.25 min.
+    assert.equal(m103.minutes, 3);
+    assert.equal(m103.wallMinutes, 7.25);
+    assert.match(
+      readFileSync(path.join(out103, "pack.md"), "utf8"),
+      /Active minutes: 3\.00\. Wall minutes: 7\.25\./,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

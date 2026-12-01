@@ -894,3 +894,71 @@ it("duplicates within a search differ from jobs saved before it", () => {
   const later = store.saveFoundJobs({ searchId: "later", jobs: [found(1)] });
   expect(later.alreadySaved).toEqual(first.added);
 });
+
+it("deduplicates postings whose URLs or apply_urls differ only by path casing, trailing /application, or tracking params", () => {
+  const store = open();
+  const uuid = "35813150-a851-4821-b732-a037b4e6c4fe";
+  const first = store.saveFoundJobs({
+    searchId: "s1",
+    jobs: [
+      found(1, {
+        title: "Forward Deployed Engineer",
+        company: "ElevenLabs",
+        location: "Remote, Europe",
+        url: `https://jobs.example.test/elevenlabs/${uuid}`,
+        applyUrl: `https://jobs.example.test/elevenlabs/${uuid}`,
+        sourceId: "source-a",
+        sourceLabel: "Source A",
+        sourceJobId: "a-1",
+      }),
+    ],
+  });
+  expect(first.added).toHaveLength(1);
+
+  const variantApply = store.saveFoundJobs({
+    searchId: "s2",
+    jobs: [
+      found(2, {
+        title: "Forward Deployed Engineer (EU)",
+        company: "ElevenLabs",
+        location: "Berlin, Germany",
+        url: "https://aggregator.example.test/listings/elevenlabs-fde",
+        applyUrl: `https://jobs.example.test/ElevenLabs/${uuid.toUpperCase()}/application?utm_source=aggregator&ref=home&source=feed&gh_src=abc123`,
+        sourceId: "source-b",
+        sourceLabel: "Source B",
+        sourceJobId: "b-1",
+      }),
+    ],
+  });
+  expect(variantApply.added).toEqual([]);
+  expect(variantApply.merged).toEqual(first.added);
+  expect(variantApply.alreadySaved).toEqual(first.added);
+
+  const variantDirect = store.saveFoundJobs({
+    searchId: "s3",
+    jobs: [
+      found(3, {
+        title: "Forward Deployed Engineer",
+        company: "ElevenLabs",
+        location: "Remote, Europe",
+        url: `https://jobs.example.test/ElevenLabs/${uuid}/application/?utm_medium=social`,
+        applyUrl: null,
+        sourceId: "source-c",
+        sourceLabel: "Source C",
+        sourceJobId: "c-1",
+      }),
+    ],
+  });
+  expect(variantDirect.added).toEqual([]);
+  expect(variantDirect.merged).toEqual(first.added);
+  expect(store.stageCounts().found).toBe(1);
+  expect(
+    store.findKnownUrls([
+      `https://jobs.example.test/ElevenLabs/${uuid}/application?utm_source=email`,
+      `https://jobs.example.test/elevenlabs/${uuid}`,
+    ]),
+  ).toEqual([
+    `https://jobs.example.test/ElevenLabs/${uuid}/application?utm_source=email`,
+    `https://jobs.example.test/elevenlabs/${uuid}`,
+  ]);
+});

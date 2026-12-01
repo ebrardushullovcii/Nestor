@@ -106,9 +106,49 @@ export function createSearchPipeline(input: {
     retryAfterMs: number;
     retryAt: number;
   }) => void;
+  onMissingSource?: (report: {
+    stage: string;
+    sourceId: string;
+    count: number;
+    urls: string[];
+    indexUrl?: string;
+  }) => void;
 }) {
   const { deps, signal, context, settings, sources } = input;
   const durable = createSearchSourcesStore(deps.store);
+  let missingSourceTotal = 0;
+  const missingSourceBySource = new Map<string, number>();
+  const noteMissingSource = (
+    stage: string,
+    sourceId: string,
+    count: number,
+    cards: readonly ListingCard[] = [],
+    indexUrl?: string,
+  ) => {
+    if (count <= 0) return;
+    missingSourceTotal += count;
+    missingSourceBySource.set(
+      sourceId,
+      (missingSourceBySource.get(sourceId) ?? 0) + count,
+    );
+    const urls = cards.slice(0, 10).map((card) => card.url);
+    traceEvent("search_missing_source", {
+      searchId: input.searchId,
+      stage,
+      sourceId,
+      count,
+      totalSkipped: missingSourceTotal,
+      ...(urls.length ? { urls } : {}),
+      ...(indexUrl ? { indexUrl } : {}),
+    });
+    input.onMissingSource?.({
+      stage,
+      sourceId,
+      count,
+      urls,
+      ...(indexUrl ? { indexUrl } : {}),
+    });
+  };
   const previouslySaved = new Set<number>();
   const countPreviouslySaved = (ids: readonly number[]) => {
     const before = previouslySaved.size;
@@ -161,6 +201,8 @@ export function createSearchPipeline(input: {
       if (source) {
         if (saved.hidden.includes(id)) source.row.hidden++;
         else source.row.added++;
+      } else if (sourceId) {
+        noteMissingSource("save_origin", sourceId, 1);
       }
     }
     // Every sighting above is merged before a fit request gets its job id.
@@ -216,8 +258,9 @@ export function createSearchPipeline(input: {
           cards
             .filter(
               (card) =>
-                quality(card) === true ||
-                (!failures.has(card.url) && quality(card) !== false),
+                sources.has(card.sourceId) &&
+                (quality(card) === true ||
+                  (!failures.has(card.url) && quality(card) !== false)),
             )
             .map((card) => ({
               card,
@@ -230,7 +273,10 @@ export function createSearchPipeline(input: {
         );
       for (const [id, group] of bySource) {
         const source = sources.get(id);
-        if (!source) continue;
+        if (!source) {
+          noteMissingSource("finish_read", id, group.length, group);
+          continue;
+        }
         source.processed += group.length;
         source.row.found += jobs.get(id) ?? 0;
         for (const card of group) {
@@ -339,6 +385,8 @@ export function createSearchPipeline(input: {
             retryAfterMs,
             retryAt: Date.now() + retryAfterMs,
           });
+        } else {
+          noteMissingSource("rate_limit_continuation", card.sourceId, 1, [card]);
         }
       }
     }
@@ -532,7 +580,10 @@ export function createSearchPipeline(input: {
       }
     for (const [id, group] of deferred) {
       const source = sources.get(id);
-      if (!source) continue;
+      if (!source) {
+        noteMissingSource("defer_browser_reads", id, group.length, group);
+        continue;
+      }
       durable.deferBrowserReads(input.searchId, group);
       readInBrowser(source, group);
     }
@@ -589,15 +640,24 @@ export function createSearchPipeline(input: {
       const prepared = deps.store.prepareListingCards(incomingCards);
       const cards: ListingCard[] = [];
       const deferred: ListingCard[] = [];
+      const missingPrepared = new Map<string, ListingCard[]>();
       for (const card of prepared.cards) {
         const source = sources.get(card.sourceId);
-        if (!source) continue;
+        if (!source) {
+          const group = missingPrepared.get(card.sourceId) ?? [];
+          group.push(card);
+          missingPrepared.set(card.sourceId, group);
+          continue;
+        }
         if (source.browserReads.has(card.url)) {
           source.browserReads.delete(card.url);
           source.screened++;
           source.row.related++;
           deferred.push(card);
         } else cards.push(card);
+      }
+      for (const [id, group] of missingPrepared) {
+        noteMissingSource("wave_prepare", id, group.length, group);
       }
       // Waves normally contain one source; group safely when resuming queued browser reads.
       if (deferred.length) {
@@ -610,6 +670,7 @@ export function createSearchPipeline(input: {
         for (const [id, group] of deferredBySource) {
           const source = sources.get(id);
           if (source) readInBrowser(source, group);
+          else noteMissingSource("wave_deferred_browser", id, group.length, group);
         }
       }
       if (!cards.length) return;
@@ -617,7 +678,10 @@ export function createSearchPipeline(input: {
       const touched = new Set(cards.map((card) => card.sourceId));
       for (const id of touched) {
         const source = sources.get(id);
-        if (!source) continue;
+        if (!source) {
+          noteMissingSource("wave_touched", id, 1);
+          continue;
+        }
         if (!settledState(source.row.state)) {
           source.row.state = "searching";
           source.row.phase = "screening";
@@ -635,29 +699,52 @@ export function createSearchPipeline(input: {
         const fresh = relatedCards.filter(
           (card) => !emitted.has(`${card.sourceId}\n${card.url}`),
         );
+        const runnable: ListingCard[] = [];
+        const missingRelated = new Map<string, ListingCard[]>();
         for (const card of fresh) {
           emitted.add(`${card.sourceId}\n${card.url}`);
+          const source = sources.get(card.sourceId);
+          if (!source) {
+            const group = missingRelated.get(card.sourceId) ?? [];
+            group.push(card);
+            missingRelated.set(card.sourceId, group);
+            continue;
+          }
+          runnable.push(card);
           if (account) {
-            const source = sources.get(card.sourceId);
-            if (source) {
-              source.screened++;
-              source.row.related++;
-              input.write(source);
-            }
+            source.screened++;
+            source.row.related++;
+            input.write(source);
           }
         }
-        if (fresh.length) queueReads(fresh, readRelated);
+        for (const [id, group] of missingRelated) {
+          noteMissingSource("stream_related", id, group.length, group);
+        }
+        if (runnable.length) queueReads(runnable, readRelated);
         return Promise.resolve();
       };
+      const known = new Set<string>();
+      const rememberedUnrelated = new Set<string>();
       const screened = await deps.engine.screenCards({
         onRelated: readNewRelated,
         cards,
         context,
         settings,
         signal,
-        knownUrls: (urls) => deps.store.findKnownUrls(urls),
+        knownUrls: (urls) => {
+          const matched = deps.store.findKnownUrls(urls);
+          for (const url of matched) known.add(url);
+          return matched;
+        },
         refreshUrls,
-        seenCards: (cards, key) => deps.store.lookupSeenCards(cards, key),
+        seenCards: (cards, key) => {
+          const matched = deps.store.lookupSeenCards(cards, key);
+          for (const card of matched) {
+            if (card.verdict === "unrelated")
+              rememberedUnrelated.add(card.url);
+          }
+          return matched;
+        },
         // Kept as each batch decides, so a restart does not screen them again.
         onSeen: (seen) => deps.store.rememberSeenCards(seen),
       });
@@ -667,6 +754,9 @@ export function createSearchPipeline(input: {
         screened.related.map((card) => `${card.sourceId}\n${card.url}`),
       );
       const rejected = new Set(screened.seen.map((card) => card.url));
+      const isUnrelated = (card: ListingCard) =>
+        rejected.has(card.url) ||
+        (!known.has(card.url) && rememberedUnrelated.has(card.url));
       const failed = new Map(
         screened.failed?.map((row) => [row.url, row.reason]),
       );
@@ -674,9 +764,15 @@ export function createSearchPipeline(input: {
       const gone = new Set(screened.gone ?? []);
       if (gone.size) deps.store.closeFoundUrls([...gone]);
       const failedSources = new Map<string, string>();
+      const missingScreened = new Map<string, ListingCard[]>();
       for (const card of cards) {
         const source = sources.get(card.sourceId);
-        if (!source) continue;
+        if (!source) {
+          const group = missingScreened.get(card.sourceId) ?? [];
+          group.push(card);
+          missingScreened.set(card.sourceId, group);
+          continue;
+        }
         const streamed = emitted.has(`${card.sourceId}\n${card.url}`);
         if (!streamed) source.screened++;
         if (related.has(`${card.sourceId}\n${card.url}`)) {
@@ -687,9 +783,12 @@ export function createSearchPipeline(input: {
           else if (failed.has(card.url)) {
             source.row.failedReads++;
             failedSources.set(card.sourceId, failed.get(card.url)!);
-          } else if (rejected.has(card.url)) source.row.unrelated++;
+          } else if (isUnrelated(card)) source.row.unrelated++;
           else source.row.seen++;
         }
+      }
+      for (const [id, group] of missingScreened) {
+        noteMissingSource("wave_screen_result", id, group.length, group);
       }
       deps.store.transaction(() => {
         durable.acknowledgeCards(
@@ -697,6 +796,7 @@ export function createSearchPipeline(input: {
           cards
             .filter(
               (card) =>
+                sources.has(card.sourceId) &&
                 !related.has(`${card.sourceId}\n${card.url}`) &&
                 !failed.has(card.url),
             )
@@ -704,19 +804,26 @@ export function createSearchPipeline(input: {
               card,
               outcome: gone.has(card.url)
                 ? "removed"
-                : rejected.has(card.url)
+                : isUnrelated(card)
                   ? "unrelated"
                   : "seen",
             })),
         );
       });
-      for (const [id, reason] of failedSources)
-        sources
-          .get(id)
-          ?.readFailures.push(`Some listings could not be screened: ${reason}`);
+      for (const [id, reason] of failedSources) {
+        const source = sources.get(id);
+        if (source)
+          source.readFailures.push(
+            `Some listings could not be screened: ${reason}`,
+          );
+        else noteMissingSource("wave_screen_failure", id, 1);
+      }
       for (const id of touched) {
         const source = sources.get(id);
-        if (!source) continue;
+        if (!source) {
+          noteMissingSource("wave_settle", id, 1);
+          continue;
+        }
         if (!source.counted && !settledState(source.row.state))
           source.row.phase = "reading";
         input.write(source);
@@ -759,8 +866,15 @@ export function createSearchPipeline(input: {
     indexesInRun.set(key, index);
     const source = sources.get(card.sourceId);
     if (!source) {
-      index.completed = true;
-      finishRead(index.waiting.splice(0), { jobs: [], failures: [] }, true);
+      const waiting = index.waiting.splice(0);
+      index.completed = false;
+      noteMissingSource(
+        "queue_index",
+        card.sourceId,
+        waiting.length,
+        waiting,
+        url,
+      );
       return;
     }
     queueReads([card], async () => {
@@ -982,6 +1096,13 @@ export function createSearchPipeline(input: {
           for (const [sourceId, group] of browserBySource) {
             const source = sources.get(sourceId);
             if (source) readInBrowser(source, group);
+            else
+              noteMissingSource(
+                "requeue_browser_rate_limit",
+                sourceId,
+                group.length,
+                group,
+              );
           }
           if (readsInFlight.size) continue;
         }
@@ -989,5 +1110,9 @@ export function createSearchPipeline(input: {
       }
       if (readError) throw readError;
     },
+    missingSourceSkipped: () => ({
+      total: missingSourceTotal,
+      bySource: Object.fromEntries(missingSourceBySource),
+    }),
   };
 }

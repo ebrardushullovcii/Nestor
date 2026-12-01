@@ -89,13 +89,14 @@ export function verificationHistoryIsPrivate() {
 export function isVerificationMailboxUrl(url) {
   const address = typeof url === "string" ? URL.parse(url) : null;
   if (!address) return false;
+  const host = address.hostname.toLowerCase();
   return (
-    /^(?:mail|webmail)\./u.test(address.hostname) ||
-    /^(?:gmail\.com|outlook\.(?:live|office|office365)\.com)$/u.test(
-      address.hostname,
+    /^(?:mail|webmail)\./u.test(host) ||
+    /^(?:(?:www\.)?gmail\.com|outlook\.(?:live|office|office365)\.com|(?:app\.)?(?:fastmail|hey|tuta)\.com|proton\.me)$/u.test(
+      host,
     ) ||
-    (address.hostname === "icloud.com" &&
-      /^\/mail(?:\/|$)/u.test(address.pathname))
+    (/^(?:www\.)?(?:icloud|zoho)\.com$/u.test(host) &&
+      /^\/mail(?:\/|$)/iu.test(address.pathname))
   );
 }
 /**

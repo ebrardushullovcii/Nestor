@@ -37,11 +37,36 @@ function withoutTracking(value: string): URL {
   return url;
 }
 
+const UUID_SEGMENT =
+  /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})$/iu;
+
 export function normalizeUrl(value: string): string {
   try {
     const url = withoutTracking(value);
     url.searchParams.sort();
-    const path = url.pathname.replace(/\/+$/u, "") || "/";
+    const segments = url.pathname
+      .replace(/\/+$/u, "")
+      .split("/")
+      .filter(Boolean);
+    // Treat a trailing `/application` suffix on a specific posting path as the
+    // same canonical posting (at least two segments remain before `/application`
+    // so a generic `/company/application` or `/application` path stays distinct).
+    if (
+      segments.length >= 3 &&
+      segments.at(-1)?.toLowerCase() === "application"
+    ) {
+      segments.pop();
+    }
+    // Lowercase route/organization prefix segments (e.g. `/ElevenLabs/...`) and
+    // hex UUID leaf IDs while preserving case on opaque short leaf tokens (e.g. `/jobs/ABC`).
+    const normalizedSegments = segments.map((segment, index) =>
+      index < segments.length - 1 || UUID_SEGMENT.test(segment)
+        ? segment.toLowerCase()
+        : segment,
+    );
+    const path = normalizedSegments.length
+      ? `/${normalizedSegments.join("/")}`
+      : "/";
     return `${url.host.toLowerCase()}${path}${url.search}`;
   } catch {
     return value.trim().toLowerCase();
