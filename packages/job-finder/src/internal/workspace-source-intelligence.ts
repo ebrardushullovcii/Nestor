@@ -123,10 +123,7 @@ const PUBLIC_API_RESPONSE_ADAPTERS = {
       applicationUrl: [["absolute_url"]],
       location: [["location", "name"]],
       description: [["content"]],
-      // Greenhouse board feeds only expose `updated_at` (last provider touch),
-      // never the original first-published date, so it maps to
-      // `providerUpdatedAt` and `postedAt` stays null instead of mislabeling
-      // an update time as a posting date.
+      postedAt: [["first_published"]],
       updatedAt: [["updated_at"]],
     },
   },
@@ -190,7 +187,12 @@ const SOURCE_CAPABILITY_RULES = [
     confidence: 0.95,
     apiAvailability: "available",
     hostnames: {
-      exact: ["boards.greenhouse.io", "job-boards.greenhouse.io"],
+      exact: [
+        "boards.greenhouse.io",
+        "job-boards.greenhouse.io",
+        "boards.eu.greenhouse.io",
+        "job-boards.eu.greenhouse.io",
+      ],
     },
     resolve(url: URL) {
       const boardKey = url.pathname.split("/").filter(Boolean)[0] ?? null;

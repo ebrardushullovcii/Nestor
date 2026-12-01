@@ -67,6 +67,8 @@ import {
   createJobSearchPrompts,
   postingWindowInstruction,
   describeRemoteHandling,
+  SEARCH_ELIGIBILITY_GUIDANCE,
+  wherePersonCanWork,
   LISTING_INDEX_GUIDANCE,
   searchSelectivity,
 } from "./job-search-prompts";
@@ -132,7 +134,9 @@ export function buildExtractionSelectionContext(
     return JSON.stringify({
       ...(postingWindow ? { postingWindow } : {}),
       purpose:
-        "Collect all genuine vacancy cards in the requested scope. Keep the real listing URL, not a login redirect; a login link may carry its intended listing destination. Do not judge fit, score, seniority, place, hours or preferences. Full listing reads and role screening happen after this inventory.",
+        "Collect genuine vacancy cards in the requested scope. Keep the real listing URL, not a login redirect; a login link may carry its intended listing destination. Full listing reads, role screening and fit scoring happen after this inventory.",
+      person: wherePersonCanWork(config),
+      eligibilityGuidance: SEARCH_ELIGIBILITY_GUIDANCE,
       sourceInstructions: config.promptContext.siteInstructions ?? [],
     });
   const profile = config.userProfile;
@@ -155,6 +159,7 @@ export function buildExtractionSelectionContext(
       selectivity: searchSelectivity(config),
     },
     remoteRule: describeRemoteHandling(config),
+    eligibilityGuidance: SEARCH_ELIGIBILITY_GUIDANCE,
     sourceInstructions: config.promptContext.siteInstructions ?? [],
     pageDecisions,
   });
@@ -173,26 +178,22 @@ function jobKey(
 function toBlockerReason(
   value: unknown,
   observation: ApplyFormObservation | null,
+  observedBotCheck: boolean,
 ): DiscoveryAccessBlockerReason | null {
   switch (value) {
     case "sign_in":
       return "auth_required";
     case "security_check":
       return "site_protection";
-    case "manual_step":
-      // The model may call an ordinary password form a generic manual step.
-      // The visible credential field is firmer evidence for the handoff copy.
-      return observation?.controls.some(
-        (control) => control.visible && control.credentialRole === "password",
-      ) || observation?.blocker?.code === "site_login_required"
-        ? "auth_required"
-        : "manual_step_required";
     default:
+      if (observedBotCheck) return "site_protection";
       return observation?.controls.some(
         (control) => control.visible && control.credentialRole === "password",
       ) || observation?.blocker?.code === "site_login_required"
         ? "auth_required"
-        : null;
+        : value === "manual_step"
+          ? "manual_step_required"
+          : null;
   }
 }
 
@@ -556,6 +557,12 @@ async function runJobSearchAgentPrivate(
   let decisionRevision = 0;
   const savedCount = () =>
     collected.filter((job) => !job.searchRejection).length;
+  // The inventory consumer receives retained cards, so apply the model's
+  // place decisions before publishing checkpoints as well as the final result.
+  const collectedForResult = () =>
+    config.inventoryOnly
+      ? collected.filter((job) => job.searchRejection?.category !== "place")
+      : [...collected];
   const keep = (job: JobPosting): boolean => {
     const key = jobKey(job);
     if (catalogKeys && !catalogKeys.has(key)) {
@@ -633,13 +640,16 @@ async function runJobSearchAgentPrivate(
     },
   );
   const trackBotCheck = createBotCheckTracker();
+  let botCheckObservation: ApplyFormObservation | null = null;
   const checkBotCheck = async () => {
     const observation = pageTools.state.observation;
     if (!observation) return null;
-    const repeated = trackBotCheck(
-      observation.url,
-      await inspectBotCheckInterstitial(observation, input.page),
+    const isBotCheck = await inspectBotCheckInterstitial(
+      observation,
+      input.page,
     );
+    botCheckObservation = isBotCheck ? observation : null;
+    const repeated = trackBotCheck(observation.url, isBotCheck);
     return repeated && observation.url ? new URL(observation.url).host : null;
   };
   // Count once per tool, not once per internal pre/post-action page read.
@@ -715,7 +725,7 @@ async function runJobSearchAgentPrivate(
       currentUrl: lastCheckpointUrl,
       lastStableUrl: lastCheckpointUrl,
       stepCount: steps,
-      collectedJobs: [...collected],
+      collectedJobs: collectedForResult(),
       visitedUrls: [...safeVisitedUrls],
       remainingWork: remainingWork.map((work) => String(traceSafe(work))),
       unreadPages: [...pendingPageReads]
@@ -793,7 +803,7 @@ async function runJobSearchAgentPrivate(
       function: {
         name: "extract_jobs",
         description: config.inventoryOnly
-          ? "Collect every genuine vacancy card on this page, including off-screen items. Return its observed listing URL and facts. Do not assess fit, read details or reject cards for preferences; the next engine steps screen and judge them."
+          ? "Read the vacancy cards on this page, including off-screen items. Return observed URLs and facts. Record clearly unreachable postings as place rejections. Leave uncertain cases and full fit scoring to the later listing read."
           : config.requestedListing
             ? "Read the requested vacancy on this page, including its full description, facts and application link. Use any observed link to the actual requested posting. If the listing is unavailable or the card represents a distinct sub-index, report that outcome using the listing-read instructions."
             : "Read every job posting on the current page and save the suitable ones. Supply rejected listing URLs with a reason category and a plain reason for every listing you ruled out; those decisions are recorded, not saved as matches. Tells you what was saved, rejected and already known.",
@@ -1606,7 +1616,8 @@ async function runJobSearchAgentPrivate(
             blockedBy: {
               type: "string",
               enum: ["sign_in", "security_check", "manual_step"],
-              description: "With needsPerson: what the site wants from them.",
+              description:
+                "With needsPerson: account login is sign_in; CAPTCHA, Cloudflare and human/browser verification are security_check; other prerequisites are manual_step.",
             },
             reusableIndex: {
               type: "boolean",
@@ -2188,8 +2199,12 @@ async function runJobSearchAgentPrivate(
       );
     }
     const blocker = finish?.needsPerson
-      ? (toBlockerReason(finish.data.blockedBy, pageTools.state.observation) ??
-        "manual_step_required")
+      ? (toBlockerReason(
+          finish.data.blockedBy,
+          pageTools.state.observation,
+          botCheckObservation !== null &&
+            botCheckObservation === pageTools.state.observation,
+        ) ?? "manual_step_required")
       : null;
 
     const error =
@@ -2290,7 +2305,7 @@ async function runJobSearchAgentPrivate(
       coveredPageUrls,
       unreadableListings,
       pagesCovered: coveredPageUrls.length,
-      jobs: [...collected],
+      jobs: collectedForResult(),
       ...(config.requestedListing &&
       typeof listingIndexUrl === "string" &&
       /^https?:\/\//iu.test(listingIndexUrl)

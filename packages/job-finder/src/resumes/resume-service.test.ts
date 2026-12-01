@@ -694,7 +694,7 @@ describe("resumes on the store", () => {
     expect(stageOf(store, id)).toBe("resume");
   });
   it.each(["light", "tailored", "aggressive"] as const)(
-    "%s keeps every saved role when the writer proposes omitting the work history",
+    "%s preserves the writer's visibility choice for saved work history",
     async (level) => {
       const seed = createSeed();
       const { store, id } = setup();
@@ -728,17 +728,7 @@ describe("resumes on the store", () => {
         (section) => section.kind === "experience",
       );
       expect(section?.included).toBe(true);
-      expect(
-        section?.entries
-          .filter((entry) => entry.included)
-          .map((entry) => entry.profileRecordId)
-          .sort(),
-      ).toEqual(
-        seed.profile.experiences
-          .filter((role) => !role.isDraft)
-          .map((role) => role.id)
-          .sort(),
-      );
+      expect(section?.entries.filter((entry) => entry.included)).toEqual([]);
       for (const role of seed.profile.experiences.filter(
         (role) => !role.isDraft,
       )) {
@@ -752,12 +742,11 @@ describe("resumes on the store", () => {
           endDate: role.endDate,
           isCurrent: role.isCurrent,
           summary: role.summary?.trim() || null,
+          included: false,
         });
-        expect(
-          entry?.bullets
-            .filter((bullet) => bullet.included)
-            .map((bullet) => bullet.text),
-        ).toEqual(role.achievements.slice(0, 2));
+        expect(entry?.bullets.map((bullet) => bullet.text)).toEqual(
+          role.achievements,
+        );
       }
     },
   );

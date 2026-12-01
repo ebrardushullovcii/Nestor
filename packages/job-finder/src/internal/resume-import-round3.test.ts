@@ -392,13 +392,14 @@ describe("round-three resume import regressions", () => {
     });
   });
 
-  test("R3-223 imported evidence repeating a role achievement verbatim is dropped as a duplicate", () => {
+  test("retains the model's proof-bank entry when it quotes a work-history achievement", () => {
     const proof = candidate(
       "proof_point",
       "record",
       {
         title: "Account Executive",
-        claim: "Exceeded the sales target by 20%.",
+        claim: "Reduced regressions by 40%.",
+        heroMetric: "40%",
       },
       "proof_sales",
     );
@@ -409,7 +410,7 @@ describe("round-three resume import regressions", () => {
         {
           title: "Account Executive",
           companyName: "Example Sales",
-          achievements: ["Exceeded the sales target by 20%."],
+          achievements: ["Reduced regressions by 40%."],
         },
         "sales",
       ),
@@ -417,10 +418,7 @@ describe("round-three resume import regressions", () => {
     };
     expect(
       promoteGroundedSharedMemoryCandidates([experience, proof])[1],
-    ).toMatchObject({
-      resolution: "rejected",
-      resolutionReason: "redundant_with_work_history",
-    });
+    ).toEqual(proof);
   });
 });
 
@@ -544,7 +542,7 @@ test("stopping the profile service cancels an outstanding shared-memory read bef
   expect((await repository.getLatestResumeImportRun())?.status).toBe("failed");
 });
 
-test("an empty evidence stage completes without a second read", async () => {
+test("an empty evidence stage completes without a second read or a saved diagnostic", async () => {
   const ai = createAiClient();
   let evidenceCalls = 0;
   const { profileWork } = createProfileServiceHarness({
@@ -574,7 +572,7 @@ test("an empty evidence stage completes without a second read", async () => {
                   }),
                 ]
               : [],
-          notes: [],
+          notes: ["Internal extraction diagnostic"],
         });
       },
     },
@@ -587,6 +585,12 @@ test("an empty evidence stage completes without a second read", async () => {
     documentBundle: { ...bundle, fullText: seed.profile.fullName },
   });
   expect(evidenceCalls).toBe(1);
+  expect(result.latestResumeImportRun?.warnings).not.toContain(
+    "Internal extraction diagnostic",
+  );
+  expect(JSON.stringify(result.profile)).not.toContain(
+    "Internal extraction diagnostic",
+  );
   expect(
     result.latestResumeImportRun?.timing?.textStages.find(
       (stage) => stage.stage === "shared_memory",

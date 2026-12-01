@@ -949,14 +949,25 @@ test("the browser inventory is told the search depth, and Thorough means the who
   expect(prompt()).toContain("Search depth: Quick.");
 });
 
-test("browser inventory fallback collects cards without premature detail reads or fit preferences", async () => {
+test("browser inventory fallback screens explicit eligibility without requiring premature detail reads", async () => {
   const card = posting("Senior Data Analyst", "Northwind", "inventory");
-  const inventory = config({ inventoryOnly: true });
+  const ineligible = {
+    ...posting("Senior Data Analyst", "Example", "us-only"),
+    location: "US only",
+    searchRejection: {
+      category: "place" as const,
+      reason: "The employer requires residency in the US.",
+    },
+  };
+  const onCheckpoint = vi.fn();
+  const inventory = config({ inventoryOnly: true, onCheckpoint });
   const selection = buildExtractionSelectionContext(inventory, []);
-  expect(selection).not.toContain("workEligibility");
+  expect(selection).toContain("workEligibility");
+  expect(selection).toContain("preferredRelocationRegions");
+  expect(selection).toContain("US-only or Canada-only");
   expect(selection).not.toContain("seniorityLevels");
   expect(createJobSearchPrompts(inventory).system).toContain(
-    "Assess fit later",
+    "Keep genuinely unclear cases",
   );
   const result = await runJobSearchAgent({
     hands: hands({ current: rawPage() }),
@@ -965,9 +976,18 @@ test("browser inventory fallback collects cards without premature detail reads o
       { name: "extract_jobs", args: { pageType: "search_results" } },
       { name: "finish", args: { reason: "Inventory collected." } },
     ]),
-    jobExtractor: { extractJobsFromPage: () => Promise.resolve([card]) },
+    jobExtractor: { extractJobsFromPage: () => Promise.resolve([card, ineligible]) },
   });
-  expect(result.jobs[0]?.title).toBe("Senior Data Analyst");
+  expect(result.jobs.map((job) => job.sourceJobId)).toEqual(["inventory"]);
+  expect(onCheckpoint).toHaveBeenCalled();
+  const checkpointCalls = onCheckpoint.mock.calls as Array<
+    [{ collectedJobs: Array<{ sourceJobId: string }> }]
+  >;
+  expect(
+    checkpointCalls.flatMap(([checkpoint]) =>
+      checkpoint.collectedJobs.map((job) => job.sourceJobId),
+    ),
+  ).not.toContain("us-only");
 });
 
 test.each(["same", "text", "link", "unlinked"])(
@@ -1033,7 +1053,7 @@ test.each(["same", "text", "link", "unlinked"])(
 );
 
 describe("job search agent", () => {
-  test("reports repeated bot checks to the model, lets it continue, and keeps jobs when it finishes blocked", async () => {
+  test.each(["security_check", "manual_step"])("reports repeated bot checks and preserves jobs when the model finishes with %s", async (blockedBy) => {
     const pages = { current: rawPage() };
     const pageHands = hands(pages);
     const navigate = vi.fn((url: string) => {
@@ -1058,7 +1078,7 @@ describe("job search agent", () => {
       {
         name: "finish",
         args: {
-          blockedBy: "security_check",
+          blockedBy,
           needsPerson: true,
           reason: modelReason,
         },

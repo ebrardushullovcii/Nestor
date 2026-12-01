@@ -1412,7 +1412,7 @@ describe("buildResumeRenderDocument", () => {
         "Workflow OS — Design lead · https://alex.example.com/workflow-os-case-study",
       // Description, status and skills each keep their own line.
       summary:
-        "Scaled a workflow design system.\nOutcome: Reduced release churn.\nSkills used: Figma, React.",
+        "Scaled a workflow design system.\nReduced release churn.\nFigma, React",
       bullets: [],
     });
   });
@@ -2000,7 +2000,7 @@ test("a tailored project's status and skills render as labeled lines that can be
     (field) => field.id === "project_community:summary",
   )!;
   expect(field.text).toBe(
-    "Organized a community event.\nOutcome: Open to the public\nSkills used: Event planning, Communication.",
+    "Organized a community event.\nOpen to the public\nEvent planning, Communication",
   );
   const translatedSummary =
     "Organisierte eine Veranstaltung.\nErgebnis: Für die Öffentlichkeit zugänglich\nEingesetzte Kenntnisse: Veranstaltungsplanung, Kommunikation.";

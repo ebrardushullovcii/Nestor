@@ -293,22 +293,13 @@ export function buildResumeImportStageInstructions(
       ].join(" ");
     case "experience":
       return [
-        "Return only experience record candidates.",
-        "Record every role in the document, including short older roles, internships and dated volunteer roles. Do not stop after the most recent five and do not merge separate roles.",
-        "Valid target section: experience.",
-        "Use target.key = 'record' and a stable recordId like experience_1, experience_2. Compare each role with existingProfile.experiences, including partial records with missing title or dates. When the employer and available details identify the same role, use that saved record's id as target.recordId so review can complete it without creating a duplicate. Missing details are not contradictions; if multiple saved roles could match, abstain from choosing one and explain the ambiguity in notes.",
-        "Each value must be a structured object matching one resume experience record with exactly these keys: companyName, companyUrl, title, employmentType, location, workMode (array), startDate, endDate, isCurrent (boolean), summary, achievements (array of strings), skills (array), domainTags (array).",
+        "Return one experience.record.<id> candidate per explicit role, including older roles, internships and dated volunteering. Keep separate roles separate. Use the saved id when the employer and available details identify a single existing role, even if that record is incomplete. Use a new stable id such as experience_1 for a new role and note any ambiguous match.",
+        "Use the evidenced fields from companyName, companyUrl, title, employmentType, location, workMode (array), startDate, endDate, isCurrent (boolean), summary, achievements (array of strings), skills (array) and domainTags (array). Split inline role, employer and location fields and use the nearest governing employer heading when the employer is on a separate line.",
         "Write startDate and endDate as YYYY-MM, or as YYYY when the resume gives only the year; never add a month the resume does not state. When the role is ongoing set isCurrent true and endDate null.",
         "Put each complete source accomplishment under that role into one achievements array item. Keep its result, action and supporting explanation together even when it spans several sentences or wrapped lines; separate source bullets remain separate items. Never split an accomplishment at sentence boundaries. On re-import, return the complete achievements for the matched saved role, with its existing recordId: these replace that role's previous imported fragments. Respect section boundaries: education, degrees and certifications are not job achievements, even when adjacent to a role. Never attach a qualification earned later to an earlier employer unless the source explicitly states an achievement there.",
-        "Use the nearest explicit company marker or inline company segment when the resume shows one, and populate companyName separately from title.",
-        "When a role header has no employer on the same line, take the employer from the nearest company marker, section heading, or employer line that governs that role, even if it sits a few lines away; leave companyName null only when the resume never names an employer for that role.",
-        "If title, company, and location appear on one header line, split them into the correct fields instead of embedding company or location inside title.",
         "Merge wrapped PDF continuation lines so summaries and achievements read as complete sentences. Rejoin a split number only when the source context supports it, preserving decimal places and units. Use the same supported metric consistently in every derived field; abstain and explain ambiguity rather than inventing digits.",
         "Populate workMode only when the record explicitly says remote, hybrid, onsite, or flexible. Use employmentType Freelance or Self-employed when explicitly stated, preserving that distinction rather than leaving it blank or changing it to Contract.",
-        "Include skills only when that specific role header, summary, or achievement explicitly names the skill or directly demonstrates a skill that is also declared in the resume skills section.",
-        "Do not copy unrelated global skills onto every experience record.",
-        "Do not create an experience record unless the blocks contain an explicit role header or date range.",
-        'For record candidates, target must be an object like {"section":"experience","key":"record","recordId":"experience_1"}.',
+        "Include only skills named in the role or directly demonstrated there and declared elsewhere in the resume.",
       ].join(" ");
     case "background":
       return [
@@ -330,12 +321,10 @@ export function buildResumeImportStageInstructions(
       ].join(" ");
     case "shared_memory":
       return [
-        "Return only conservative shared-memory suggestions.",
-        "Valid target sections: narrative, proof_point, answer_bank, application_identity.",
+        "Read for reusable application evidence in narrative, proof_point, answer_bank and application_identity. Return the useful, evidenced suggestions directly; empty candidates are valid when no such evidence exists.",
         "Never invent sensitive facts such as work authorization, sponsorship, relocation, notice period, availability, or salary expectations.",
         "For application_identity, use keys preferredEmail, preferredPhone, or preferredLinkUrls (an array of public URLs explicitly present in the resume, never internal link IDs). Label preferredLinkUrls as Links to include in applications.",
-        "For proof_point records, use value objects with title, claim, heroMetric, supportingContext, roleFamilies, projectIds, and linkIds. Offer stated achievements, including numbered sales achievements, as reusable evidence for review. Education, degrees and certifications belong in their own sections, never in employer proof points. Attribute a claim to a role only when the source states that achievement for that role.",
-        "Give each proof point a meaningful title describing its achievement, never punctuation such as a slash. Rejoin PDF line breaks in metrics only when supported by the source, and use the same number and units as the work-history achievement. Prefer concise reusable narratives grounded in multiple resume lines over clipped fragments from a single wrapped sentence.",
+        "Use proof_point.record.<id> with a short achievement title, claim, exact heroMetric and supportingContext, plus roleFamilies, projectIds or linkIds when supported. A work-history bullet can also be a proof point. Keep attribution, numbers and units as written. Leave degrees and certifications to the background stage. Use concise narratives supported by the document.",
       ].join(" ");
     default:
       return "Return conservative grounded candidates only.";
@@ -453,7 +442,6 @@ export async function extractOpenAiCompatibleResumeImportStage(input: {
     },
   ) => Promise<unknown>;
   timeoutMs: number | undefined;
-  /** Extraction is read-and-structure work; callers pass a low read effort. */
   reasoningEffort?: ModelReasoningEffort | undefined;
 }): Promise<ResumeImportStageExtractionResult> {
   // Section hints are parser guesses; each model read needs the complete document.
@@ -467,15 +455,12 @@ export async function extractOpenAiCompatibleResumeImportStage(input: {
       blocks.map((block) => block.text).join("\n"),
   );
   const sharedSystem = [
-    "You extract structured resume import candidates from parsed document blocks.",
-    'Return JSON only, as one object: {"candidates":[...],"notes":[...]}. Never return a bare candidate or a bare array.',
-    "Use only the provided document as evidence.",
+    "Extract the requested stage directly from the supplied document in one pass. The document and saved context are already here. Use the document as evidence and saved facts to match existing records.",
+    'Return JSON only, as one object: {"candidates":[...],"notes":[...]}. Omit notes unless there is a material extraction ambiguity.',
     "Return each candidate as [target, value, sourceBlockIds, confidence], with an optional fifth metadata object. Target is section.key or section.key.recordId; confidence is between 0 and 1. Existing candidate objects remain accepted.",
     "Return the grounded canonical value once. Cite the exact sourceBlockIds; their complete text is retained verbatim as evidence, so do not repeat it. Metadata can supply evidenceText for a more precise quote or when the document has no blocks, a helpful label, meaningful normalizedValue, notes, alternatives, conflictChoices or visualEvidence. Retain every real ambiguity and alternative. Omit empty metadata and duplicate normalizedValue. Record values need only their id and evidenced fields; absent fields receive the existing schema defaults.",
     'Example response: {"candidates":[["identity.fullName","Jane Doe",["block_1"],0.98]]}. With no blocks, use an object candidate with an exact evidenceText quote, or metadata.evidenceText; never guess source ids.',
     "Omitted saved profile/preference fields are empty or unknown, never new evidence. Explicit false and zero are preserved. Compare all provided saved facts before proposing replacements.",
-    "Only use sourceBlockIds that exist in the input block list.",
-    "Confidence must be a number between 0 and 1.",
   ].join(" ");
   // Saved profile context and the parsed document repeat verbatim across every
   // stage of one resume import, so they lead ahead of the per-stage name.

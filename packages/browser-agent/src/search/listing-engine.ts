@@ -41,6 +41,7 @@ import {
 } from "./listing-html";
 import {
   extractListingDetailFromHtml,
+  htmlToPlainText,
   listingPageLinks,
   listingPageText,
 } from "./listing-detail-extraction";
@@ -597,6 +598,7 @@ async function collectSourceObserved(
     if (
       needsAccess &&
       !fallback.needsYou &&
+      !fallback.blockedBy &&
       !fallback.complete &&
       fallback.cards.length
     ) {
@@ -627,6 +629,7 @@ async function collectSourceObserved(
         : {}),
       notes: fallback.notes,
       ...(fallback.needsYou ? { needsYou: true } : {}),
+      ...(fallback.blockedBy ? { blockedBy: fallback.blockedBy } : {}),
       ...(resumed || fallback.resumed ? { resumed: true } : {}),
       ...(fallback.cutShort ? { cutShort: true } : {}),
     };
@@ -1155,6 +1158,24 @@ function pageReadSourceKey(
 }
 
 /** Full text is extracted mechanically once, then metadata for many bodies is read in one model call. No fit judgment here. */
+function readListingPage(
+  page: Awaited<ReturnType<ListingSearchReader["readPage"]>>,
+  title: string,
+) {
+  const body = readListingHtml(page.html, title);
+  // A rendered page's full visible text can supply a body that was absent
+  // from the HTML, including text from frames. Prefer the extracted body
+  // when it has prose beyond the title.
+  const proseLength = body.text.replace(title, "").trim().length;
+  if (page.visibleText && proseLength < 120) {
+    const visible = htmlToPlainText(page.visibleText, {
+      stripPageChrome: true,
+    });
+    if (visible.length > body.text.length) return { ...body, text: visible };
+  }
+  return body;
+}
+
 export async function readListings(
   input: ListingEngineModel &
     ListingSearchReader & {
@@ -1196,13 +1217,12 @@ export async function readListings(
                 }));
           let body = card.listingText
             ? {
-                text: card.listingText,
+                text: htmlToPlainText(card.listingText),
                 html: "",
                 detailHeading: true,
                 renderSuggested: false,
               }
-            : readListingHtml(page.html, card.title);
-          if (page.visibleText !== undefined) body.text = page.visibleText;
+            : readListingPage(page, card.title);
           if (body.renderSuggested && !body.text) {
             if (input.lane !== "browser")
               throw new Error("This listing needs a browser read.");
@@ -1213,8 +1233,7 @@ export async function readListings(
                 !blockedByCheck(html) &&
                 readListingHtml(html, card.title).detailHeading,
             });
-            body = readListingHtml(page.html, card.title);
-            if (page.visibleText !== undefined) body.text = page.visibleText;
+            body = readListingPage(page, card.title);
           }
           const structured = extractListingDetailFromHtml({
             html: page.html,
@@ -1391,7 +1410,8 @@ export async function readListings(
     const hiddenReason = closed
       ? "Closed: this vacancy is no longer accepting applications."
       : null;
-    const supplement = descriptionSupplement?.trim();
+    const supplement =
+      descriptionSupplement && htmlToPlainText(descriptionSupplement);
     const description =
       supplement && !read.body.text.includes(supplement)
         ? `${read.body.text}\n\n${supplement}`

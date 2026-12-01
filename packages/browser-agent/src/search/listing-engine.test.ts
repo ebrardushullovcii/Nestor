@@ -283,6 +283,87 @@ test("a posting's separate eligibility and application notes are saved for fit a
   expect(result.jobs[0]?.description).toContain(notes);
 });
 
+test.each([
+  [
+    "Remote OK",
+    "<nav>Remote jobs by category</nav><aside>Upgrade your account</aside>",
+    "Upgrade your account",
+  ],
+  [
+    "Remotive",
+    '<link rel="stylesheet" href="/site.css"><div role="banner">BLACK FRIDAY</div>',
+    "BLACK FRIDAY",
+  ],
+  [
+    "Working Nomads",
+    "<footer>Get the premium jobs newsletter</footer>",
+    "Get the premium jobs newsletter",
+  ],
+])(
+  "stores the %s listing body without rendered page chrome",
+  async (_board, chrome, promotion) => {
+    const listing = card("Backend Engineer");
+    const duties =
+      "Build and maintain the API for a growing product. Own production reliability and help the team improve its deployment workflow.";
+    const result = await readListings({
+      cards: [listing],
+      lane: "browser",
+      client: metadataClient(),
+      readPage: (url) =>
+        Promise.resolve({
+          finalUrl: url,
+          html: `<main>${chrome}<article><h1>${listing.title}</h1><p>${duties}</p></article></main>`,
+          visibleText: `All jobs\n${listing.title}\n${duties}\n${promotion}\n<link rel="stylesheet" href="/site.css">`,
+        }),
+    });
+    expect(result.failures).toEqual([]);
+    expect(result.jobs[0]?.description).toBe(`${listing.title}\n\n${duties}`);
+  },
+);
+
+test("cleans rendered text when a client-rendered listing has no HTML body", async () => {
+  const listing = card("Backend Engineer");
+  const result = await readListings({
+    cards: [listing],
+    lane: "browser",
+    client: metadataClient(),
+    readPage: (url) =>
+      Promise.resolve({
+        finalUrl: url,
+        html: `<main><h1>${listing.title}</h1><div id="app"></div></main><script src="/app.js"></script>`,
+        visibleText:
+          '&lt;link rel="stylesheet" href="/site.css"&gt;\n<nav>All jobs</nav><p>Build reliable APIs.</p><script>promo()</script><footer>Upgrade now</footer>',
+      }),
+  });
+  expect(result.failures).toEqual([]);
+  expect(result.jobs[0]?.description).toBe("Build reliable APIs.");
+});
+
+test("keeps the browser's security-check result through inventory fallback", async () => {
+  const navigateFallback = vi.fn(() =>
+    Promise.resolve({
+      cards: [],
+      pagesRead: 1,
+      complete: false,
+      needsYou: true,
+      blockedBy: "security_check" as const,
+      notes: ["Cloudflare asked for browser verification."],
+    }),
+  );
+  const result = await collectSource({
+    source: { ...source, url: "https://himalayas.app/jobs" },
+    lane: "browser",
+    readPage: (url) =>
+      Promise.resolve({
+        html: "<title>Just a moment...</title><main>Verifying you are human</main>",
+        finalUrl: url,
+      }),
+    navigateFallback,
+  });
+  expect(navigateFallback).toHaveBeenCalledOnce();
+  expect(result).toMatchObject({ needsYou: true, blockedBy: "security_check" });
+});
+
 test("the model can keep a login link's real listing destination without storing the login wall as its URL", async () => {
   const listingUrl = "https://board.example/job/123";
   const login = `https://board.example/auth/login?destination=${encodeURIComponent("/job/123")}`;
@@ -1769,6 +1850,8 @@ test("reads public embedded vacancy JSON and encoded provider descriptions witho
                   title: "Data Analyst",
                   absolute_url: "https://boards.greenhouse.io/sample/jobs/1",
                   location: { name: "Remote" },
+                  first_published: "2025-08-27T10:34:20-04:00",
+                  updated_at: "2026-11-19T10:12:25-05:00",
                   content,
                 },
               ],
@@ -1787,6 +1870,7 @@ test("reads public embedded vacancy JSON and encoded provider descriptions witho
   expect(result.jobs[0]).toMatchObject({
     company: "Hiring Employer",
     location: "Remote",
+    postedAt: "2025-08-27T14:34:20.000Z",
   });
   expect(result.jobs[0]?.description).toContain(
     "Build SQL reports & dashboards.",
@@ -1794,6 +1878,16 @@ test("reads public embedded vacancy JSON and encoded provider descriptions witho
   expect(client.chatWithTools).not.toHaveBeenCalled();
   expect(readPage).toHaveBeenCalledTimes(2);
 });
+
+test.each(["boards.eu.greenhouse.io", "job-boards.eu.greenhouse.io"])(
+  "recognizes %s as a Greenhouse public board",
+  (host) => {
+    expect(publicBoardFeed(`https://${host}/sample`)).toMatchObject({
+      provider: "greenhouse",
+      url: "https://boards-api.greenhouse.io/v1/boards/sample/jobs?content=true",
+    });
+  },
+);
 
 test("a public feed card without a description follows its posting before it can count as a full read", async () => {
   const feedSource = { ...source, url: "https://boards.greenhouse.io/sample" };
@@ -1814,6 +1908,7 @@ test("a public feed card without a description follows its posting before it can
                         title: "Backend Engineer",
                         absolute_url: listingUrl,
                         location: { name: "Remote" },
+                        first_published: "2025-08-27T10:34:20-04:00",
                         content: "<p> </p>",
                       },
                     ],
@@ -1823,6 +1918,7 @@ test("a public feed card without a description follows its posting before it can
     }),
   );
   const { cards } = await collectSource({ source: feedSource, readPage });
+  expect(cards[0]?.postedAt).toBe("2025-08-27T14:34:20.000Z");
   const result = await readListings({
     cards,
     readPage,
@@ -1830,6 +1926,7 @@ test("a public feed card without a description follows its posting before it can
   });
   expect(readPage).toHaveBeenCalledWith(listingUrl, expect.anything());
   expect(result.jobs[0]?.description).toContain(duties);
+  expect(result.jobs[0]?.postedAt).toBe("2025-08-27T14:34:20.000Z");
   expect(result.jobs[0]?.facts?.fullListingRead).toBe(true);
 });
 

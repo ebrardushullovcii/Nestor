@@ -15,6 +15,7 @@ const ignored = new Set([
   "form",
   "dialog",
   "template",
+  "noscript",
 ]);
 const blocks = new Set([
   "p",
@@ -58,14 +59,7 @@ function descendants(node: Node): Element[] {
 function textOf(node: Node): string {
   if (node.nodeName === "#text") return (node as Tree.TextNode).value;
   if (!element(node) && !("childNodes" in node)) return "";
-  if (
-    element(node) &&
-    (ignored.has(node.tagName) ||
-      ["navigation", "banner", "contentinfo"].includes(attr(node, "role")) ||
-      node.attrs.some((a) => a.name === "hidden") ||
-      attr(node, "aria-hidden") === "true")
-  )
-    return "";
+  if (element(node) && ignoredElement(node)) return "";
   if (element(node) && node.tagName === "img") return attr(node, "alt");
   const text = "childNodes" in node ? node.childNodes.map(textOf).join("") : "";
   return element(node) && blocks.has(node.tagName) ? `\n${text}\n` : text;
@@ -77,6 +71,20 @@ const clean = (value: string): string =>
     .replace(/\n{3,}/gu, "\n\n")
     .trim();
 const text = (node: Node): string => clean(textOf(node));
+function ignoredElement(node: Element, excludeForms = true): boolean {
+  return (
+    (ignored.has(node.tagName) && (node.tagName !== "form" || excludeForms)) ||
+    ["navigation", "banner", "contentinfo", "complementary", "dialog"].includes(
+      attr(node, "role"),
+    ) ||
+    node.attrs.some((a) => a.name === "hidden") ||
+    attr(node, "aria-hidden") === "true" ||
+    /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important\s*)?(?:;|$)/iu.test(
+      attr(node, "style"),
+    )
+  );
+}
+
 function excluded(node: Element, excludeForms = true): boolean {
   for (
     let parent: Node | undefined = node;
@@ -84,19 +92,7 @@ function excluded(node: Element, excludeForms = true): boolean {
     parent =
       "parentNode" in parent ? (parent.parentNode ?? undefined) : undefined
   ) {
-    if (
-      element(parent) &&
-      ((ignored.has(parent.tagName) &&
-        (parent.tagName !== "form" || excludeForms)) ||
-        attr(parent, "role") === "navigation" ||
-        parent.attrs.some((a) => a.name === "hidden") ||
-        attr(parent, "aria-hidden") === "true" ||
-        // Markup the page does not show, such as a closed promotional popup.
-        /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important\s*)?(?:;|$)/iu.test(
-          attr(parent, "style"),
-        ))
-    )
-      return true;
+    if (element(parent) && ignoredElement(parent, excludeForms)) return true;
   }
   return false;
 }
@@ -685,7 +681,7 @@ export function readListingHtml(
     },
   );
   const doc = parse(visibleHtml),
-    nodes = descendants(doc);
+    nodes = descendants(doc).filter((node) => !excluded(node));
   const articles = nodes.filter((node) => node.tagName === "article");
   const article = articles.find((node) =>
     descendants(node).some(
@@ -708,8 +704,11 @@ export function readListingHtml(
       node.tagName === "h1" &&
       text(node).toLowerCase() === expectedTitle.toLowerCase(),
   );
+  const bodyText = text(root);
   return {
-    text: text(root),
+    text: /<\/?[a-z][^>]*>/iu.test(bodyText)
+      ? htmlToPlainText(bodyText)
+      : bodyText,
     hasInteractiveContent: rootNodes.some((node) =>
       ["a", "button", "input", "select", "iframe"].includes(node.tagName),
     ),

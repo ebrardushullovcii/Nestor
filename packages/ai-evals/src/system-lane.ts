@@ -333,7 +333,6 @@ async function finalizeSyntheticSourceInstruction(input: {
     [attempt],
     "target_site",
     verification,
-    reviewOverride,
     heuristicInstruction,
   );
   return {

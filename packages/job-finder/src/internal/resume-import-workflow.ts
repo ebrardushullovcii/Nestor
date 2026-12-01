@@ -518,7 +518,6 @@ type ResumeImportBranchResult =
         "deterministic" | "openai_compatible"
       > | null;
       providerLabel: string | null;
-      notes: string[];
       warnings: string[];
     }
   | {
@@ -773,7 +772,7 @@ function branchStateFromVisionResolution(input: {
       providerKind: visionBranch.result.analysisProviderKind,
       providerLabel: visionBranch.result.analysisProviderLabel,
       timeoutMs: visionTimeoutMs,
-      warning: visionBranch.result.warnings[0] ?? null,
+      warning: null,
       errorMessage: visionBranch.result.primaryErrorMessage,
       candidateCount: visionBranch.result.candidates.length,
     };
@@ -975,16 +974,11 @@ async function completeDeferredVisionBranch(input: {
       reconciledCandidates,
     );
 
-    const visionBranchNotes = visionBranch.ok
-      ? [...visionBranch.result.notes, ...visionBranch.result.warnings]
-      : "skipped" in visionBranch
-        ? []
-        : [visionBranch.message];
-    const stageNotes = uniqueStrings([
+    const analysisWarnings = uniqueStrings([
       ...removeVisionDeferredWarnings(run.warnings),
-      ...visionBranchNotes,
-      ...adjudicationResult.notes,
-      ...adjudicationResult.warnings,
+      ...(!visionBranch.ok && !("skipped" in visionBranch)
+        ? [visionBranch.message]
+        : []),
       ...summarizeCandidateWarnings(reconciledCandidates),
     ]);
     const hasBlockingReviewCandidates =
@@ -994,7 +988,7 @@ async function completeDeferredVisionBranch(input: {
       ...run,
       status: hasBlockingReviewCandidates ? "review_ready" : "applied",
       completedAt: new Date().toISOString(),
-      warnings: stageNotes,
+      warnings: analysisWarnings,
       candidateCounts: countResumeImportCandidates(reconciledCandidates),
       modelRoles: {
         ...modelRolesFor(run),
@@ -1004,7 +998,7 @@ async function completeDeferredVisionBranch(input: {
           completedAt: new Date().toISOString(),
           providerKind: adjudicationResult.providerKind,
           providerLabel: adjudicationResult.providerLabel,
-          warning: adjudicationResult.warnings[0] ?? null,
+          warning: null,
           errorMessage: adjudicationResult.errorMessage,
           candidateCount: reconciledCandidates.filter(
             (candidate) => candidate.sourceKind === "adjudicator",
@@ -1036,7 +1030,7 @@ async function completeDeferredVisionBranch(input: {
         candidates: heldCandidates,
         analysisProviderKind: run.analysisProviderKind,
         analysisProviderLabel: run.analysisProviderLabel,
-        analysisWarnings: stageNotes,
+        analysisWarnings,
       });
       return finalizeResumeImportRunAtRevision({
         ctx,
@@ -1226,8 +1220,6 @@ async function maybeAdjudicateResumeImportCandidates(
   },
 ): Promise<{
   candidates: ResumeImportFieldCandidate[];
-  notes: string[];
-  warnings: string[];
   status: ResumeImportBranchStatus;
   providerKind: AiProviderKind | null;
   providerLabel: string | null;
@@ -1236,8 +1228,6 @@ async function maybeAdjudicateResumeImportCandidates(
   if (!hasReviewableTextVisionConflict(input.candidates)) {
     return {
       candidates: [...input.candidates],
-      notes: [],
-      warnings: [],
       status: "skipped",
       providerKind: null,
       providerLabel: null,
@@ -1248,10 +1238,6 @@ async function maybeAdjudicateResumeImportCandidates(
   if (!ctx.aiClient.adjudicateResumeImportCandidates) {
     return {
       candidates: [...input.candidates],
-      notes: [
-        "Material text-vs-visual import conflicts were routed to setup review because no Pro adjudication adapter is configured.",
-      ],
-      warnings: [],
       status: "skipped",
       providerKind: null,
       providerLabel: null,
@@ -1279,8 +1265,6 @@ async function maybeAdjudicateResumeImportCandidates(
 
     return {
       candidates: [...input.candidates, ...adjudicatedCandidates],
-      notes: result.notes,
-      warnings: result.warnings,
       status: "completed",
       providerKind: ctx.aiClient.getStatus().kind,
       providerLabel: ctx.aiClient.getStatus().label,
@@ -1293,10 +1277,6 @@ async function maybeAdjudicateResumeImportCandidates(
         : "Resume import adjudication failed.";
     return {
       candidates: [...input.candidates],
-      notes: [
-        "Material text-vs-visual import conflicts stayed in setup review after adjudication failed.",
-      ],
-      warnings: [message],
       status: branchStatusForFailure(message),
       providerKind: ctx.aiClient.getStatus().kind,
       providerLabel: ctx.aiClient.getStatus().label,
@@ -1388,6 +1368,9 @@ async function runResumeImportWorkflowInProcess(
           searchPreferences: input.searchPreferences,
           documentBundle: bundle,
           visionArtifact: input.visionArtifact,
+          // Older cached runs may contain diagnostics in warnings and
+          // proof points rejected for matching a work-history bullet.
+          promptVersion: "resume-analysis-prompts-v3",
           textProviderStatus: ctx.aiClient.getStatus(),
           visionProviderStatus:
             input.visionArtifact && ctx.visionProvider
@@ -1780,9 +1763,6 @@ async function runResumeImportWorkflowInProcess(
           providerLabel:
             successfulStages.find((entry) => entry.result.analysisProviderLabel)
               ?.result.analysisProviderLabel ?? null,
-          notes: uniqueStrings(
-            successfulStages.flatMap((entry) => entry.result.notes),
-          ),
           warnings: uniqueStrings([
             // A stage that fell back is not a failed stage, so it never
             // reaches `failedStages`. Reporting it here is the only thing that
@@ -2060,7 +2040,7 @@ async function runResumeImportWorkflowInProcess(
           completedAt: new Date().toISOString(),
           providerKind: adjudicationResult.providerKind,
           providerLabel: adjudicationResult.providerLabel,
-          warning: adjudicationResult.warnings[0] ?? null,
+          warning: null,
           errorMessage: adjudicationResult.errorMessage,
           candidateCount: reconciledCandidates.filter(
             (candidate) => candidate.sourceKind === "adjudicator",
@@ -2068,22 +2048,12 @@ async function runResumeImportWorkflowInProcess(
         },
       },
     });
-    const visionBranchNotes = visionBranch.ok
-      ? [...visionBranch.result.notes, ...visionBranch.result.warnings]
-      : "skipped" in visionBranch
-        ? []
-        : [visionBranch.message];
-    const stageNotes = uniqueStrings([
-      ...(textBranch.ok
-        ? [...textBranch.notes, ...textBranch.warnings]
-        : [textBranch.message]),
-      ...visionBranchNotes,
-      ...adjudicationResult.notes,
-      ...adjudicationResult.warnings,
-    ]);
     const analysisWarnings = uniqueStrings([
       ...run.warnings,
-      ...stageNotes,
+      ...(textBranch.ok ? textBranch.warnings : [textBranch.message]),
+      ...(!visionBranch.ok && !("skipped" in visionBranch)
+        ? [visionBranch.message]
+        : []),
       ...summarizeCandidateWarnings(reconciledCandidates),
     ]);
     const reconciliationMs = Math.max(
