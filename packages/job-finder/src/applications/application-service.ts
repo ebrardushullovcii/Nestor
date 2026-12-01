@@ -1246,7 +1246,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                 ...toKnownFormAnswer(
                   {
                     id: `${row.id}_${question.id}`,
-                    prompt: answer.prompt,
+                    prompt: question.prompt,
                     answer: answer.answer,
                     local: true,
                   },
@@ -1288,6 +1288,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         prepareApplicationForm: createApplyFormPreparer({
           history: applications.history(),
           reusableAnswers: [...savedAnswers, ...localAnswers()],
+          openNeedsYouQuestions: applications.needsYou.openQuestions(),
           pendingQuestions: openQuestions.map(({ fieldKey, task }) => ({
             id: task.id,
             prompt: task.prompt,
@@ -1925,7 +1926,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           prompt: question.prompt,
           input: known.input,
           options: known.options,
-          reusePrompt: false,
+          reusePrompt: known.reusePrompt,
+          existingQuestionId: question.existingQuestionId,
           askReason: question.askReason ?? {
             kind: "no_source",
             detail: result.detail,

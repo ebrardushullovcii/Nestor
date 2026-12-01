@@ -201,7 +201,10 @@ export function applicationJobFacts(
 ) {
   return {
     attachedResume: {
-      label: "Selected resume being sent with this application",
+      label:
+        sources.selectedResume?.source === "tailored_export"
+          ? "Selected tailored resume attachment for this job. Tailoring may emphasize or rephrase details for the PDF. Ground form answers in the applicant record."
+          : "Selected resume attachment for this job",
       ...sources.selectedResume,
       text: sources.resumeText,
     },

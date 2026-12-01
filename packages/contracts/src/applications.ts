@@ -304,6 +304,7 @@ export const RequestNeedsYouInputSchema = NeedsYouTaskSchema.omit({
     applicationId: ApplicationIdSchema,
     attempt: z.number().int().positive(),
     fieldKey: z.string().min(1).max(500),
+    existingQuestionId: z.number().int().positive().optional(),
     /** Reuse the same fact across input formats; country-dependent questions stay exact. */
     reusePrompt: z.boolean().default(false),
   })

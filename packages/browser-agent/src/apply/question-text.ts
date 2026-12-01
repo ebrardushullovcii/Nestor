@@ -4,7 +4,10 @@ import type { ApplyFormControl } from "./types";
 
 /** The field's own label, for binding a short review card to a live control.
  * Permission and saved-answer checks must use questionPrompt's full context. */
-export function questionLabel(control: ApplyFormControl): string {
+export function questionLabel(
+  control: ApplyFormControl,
+  fallback = "A question on the application form",
+): string {
   if (control.repeatedQuestion) return control.repeatedQuestion.prompt;
   const label = control.label.trim();
   const group =
@@ -34,9 +37,7 @@ export function questionLabel(control: ApplyFormControl): string {
     !normalizedLabel.includes(normalizedGroup) &&
     !normalizedGroup.includes(normalizedLabel);
   const prompt = groupAddsSomething ? `${group} — ${label}` : label || group;
-  return (
-    prompt || control.placeholder.trim() || "A question on the application form"
-  );
+  return prompt || control.placeholder.trim() || fallback;
 }
 
 /** One whole question for asking, remembering, matching and checking. A hint

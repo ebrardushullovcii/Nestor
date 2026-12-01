@@ -22,8 +22,15 @@ export const ApplyPersonRequestSchema = z.union([
   z.string(),
   z
     .object({
+      ref: z.string().min(1),
+      existingQuestionId: z.number().int().positive(),
+    })
+    .strict(),
+  z
+    .object({
       refs: z.array(z.string().min(1)).min(2),
       question: z.string().trim().min(1),
+      existingQuestionId: z.number().int().positive().optional(),
     })
     .strict(),
   z
