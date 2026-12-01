@@ -6,8 +6,7 @@ import {
   type NeedsYouCommandOutputs,
 } from "@nestor/contracts";
 import { assistantCommandTools } from "./command-tools";
-import { assertPersonAnswerAuthority } from "./person-answer-authority";
-import { AssistantToolError, type AssistantToolContext } from "./tool-kit";
+import type { AssistantToolContext } from "./tool-kit";
 
 async function answerChange<
   T extends {
@@ -43,7 +42,7 @@ export type RunNeedsYouCommand = <K extends NeedsYouCommandName>(
   input: NeedsYouCommandInput<K>,
 ) => Promise<NeedsYouCommandOutput<K>>;
 
-/** The same row commands, with the existing person's-answer guard before chat writes. */
+/** Expose the row commands in chat and record undo receipts for answer changes. */
 export function needsYouCommandTools(run: RunNeedsYouCommand) {
   return assistantCommandTools<
     typeof NEEDS_YOU_COMMANDS,
@@ -52,44 +51,6 @@ export function needsYouCommandTools(run: RunNeedsYouCommand) {
     group: "workspace",
     replaces: {
       answer_need: ["resolve_needs_you", "answer_application_question"],
-    },
-    before: {
-      async upsert_form_answer(input, { session }) {
-        await assertPersonAnswerAuthority(session, {
-          answers: [{ question: input.prompt, answer: input.answer }],
-          saveForFuture: true,
-        });
-      },
-      async create_form_answer(input, { session }) {
-        await assertPersonAnswerAuthority(session, {
-          answers: [{ question: input.prompt, answer: input.answer }],
-          saveForFuture: true,
-        });
-      },
-      async answer_need(input, { session }) {
-        const details = await run("get_need", { id: input.id });
-        if (!details || details.task.kind !== "question")
-          throw new AssistantToolError(
-            "not_found",
-            "That question is no longer waiting.",
-          );
-        await assertPersonAnswerAuthority(session, {
-          answers: [{ question: details.task.prompt, answer: input.answer }],
-          saveForFuture: input.remember,
-        });
-      },
-      async save_form_answer(input, { session }) {
-        const value = await run("get_form_answer", { id: input.id });
-        if (!value)
-          throw new AssistantToolError(
-            "not_found",
-            "That saved answer no longer exists.",
-          );
-        await assertPersonAnswerAuthority(session, {
-          answers: [{ question: value.prompt, answer: input.answer }],
-          saveForFuture: true,
-        });
-      },
     },
     results: {
       list_needs_you: (page) => ({

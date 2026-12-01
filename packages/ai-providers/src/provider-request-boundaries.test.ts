@@ -157,7 +157,7 @@ test.each(["responses", "chat_completions"] as const)(
         `https://example.com/v1/${apiMode === "responses" ? "responses" : "chat/completions"}`,
       );
       expect(request.body.model).toBe("configured-route");
-      const effort = index === 2 ? "high" : "low";
+      const effort = index === 1 ? "low" : "high";
       expect(
         apiMode === "responses"
           ? request.body.reasoning

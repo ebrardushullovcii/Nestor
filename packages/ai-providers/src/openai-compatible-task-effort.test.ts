@@ -235,56 +235,64 @@ const claimInput = {
   claims: [{ id: "a", section: "Experience", text: "Built SQL dashboards." }],
 };
 
-test("search and scoring use their own defaults with a high main effort", async () => {
-  const requests = captureEfforts();
-  const client = createJobFinderAiClientFromEnvironment(
-    createEnvironment(ownerEnvironment),
-  );
-  const turn = (reasoningTask: ModelReasoningTask | undefined) =>
-    client.chatWithTools!(
-      [{ role: "user", content: "Synthetic turn" }],
-      [],
-      reasoningTask ? { reasoningTask } : {},
+test.each(["high", "medium"])(
+  "agentic tasks inherit main effort %s and title screening stays fast",
+  async (effort) => {
+    const requests = captureEfforts();
+    const client = createJobFinderAiClientFromEnvironment(
+      createEnvironment({
+        ...ownerEnvironment,
+        NESTOR_AI_REASONING_EFFORT: effort,
+      }),
     );
+    const turn = (reasoningTask: ModelReasoningTask | undefined) =>
+      client.chatWithTools!(
+        [{ role: "user", content: "Synthetic turn" }],
+        [],
+        reasoningTask ? { reasoningTask } : {},
+      );
 
-  await turn("search");
-  await turn("listing_screen");
-  await turn("apply");
-  await turn("claim_check");
-  await turn("resume_writer");
-  await turn(undefined);
-  await client.extractJobsFromPage({
-    pageText: "Analyst at Northwind",
-    pageUrl: "https://jobs.example.test/search",
-    pageType: "search_results",
-    maxJobs: 5,
-  });
-  await client.judgeJobFits!({
-    assessmentDate: "2026-10-21",
-    profile: createProfile(),
-    searchPreferences: createPreferences(),
-    jobs: [{ jobId: "job_1", posting: createJobPosting() }],
-  });
-  await client.checkResumeClaims!(claimInput);
-  await client.assessJobFit({
-    profile: createProfile(),
-    searchPreferences: createPreferences(),
-    job: createJobPosting(),
-  });
+    await turn("search");
+    await turn("listing_screen");
+    await turn("apply");
+    await turn("resume_import");
+    await turn("claim_check");
+    await turn("resume_writer");
+    await turn(undefined);
+    await client.extractJobsFromPage({
+      pageText: "Analyst at Northwind",
+      pageUrl: "https://jobs.example.test/search",
+      pageType: "search_results",
+      maxJobs: 5,
+    });
+    await client.judgeJobFits!({
+      assessmentDate: "2026-10-21",
+      profile: createProfile(),
+      searchPreferences: createPreferences(),
+      jobs: [{ jobId: "job_1", posting: createJobPosting() }],
+    });
+    await client.checkResumeClaims!(claimInput);
+    await client.assessJobFit({
+      profile: createProfile(),
+      searchPreferences: createPreferences(),
+      job: createJobPosting(),
+    });
 
-  expect(requests.map((request) => request.effort)).toEqual([
-    "low", // search
-    "none", // listing screen
-    "high", // apply
-    "high", // claim check
-    "high", // resume writer
-    "high", // untagged turn
-    "low", // page extraction
-    "low", // batch scoring
-    "high", // resume claim check
-    "high", // individual fit assessment
-  ]);
-});
+    expect(requests.map((request) => request.effort)).toEqual([
+      effort, // search
+      "none", // listing screen
+      effort, // apply
+      effort, // resume import
+      effort, // claim check
+      effort, // resume writer
+      "high", // untagged turn
+      effort, // page extraction
+      effort, // batch scoring
+      effort, // resume claim check
+      effort, // individual fit assessment
+    ]);
+  },
+);
 
 test.each([undefined, "high"])(
   "Muse writing has its own effort while full reads and untagged turns keep theirs (override %s)",
@@ -393,7 +401,10 @@ test("the aggressive route keeps its model, but its fact checks use the check ef
 test("a full listing read nobody waits on runs at the fit-check effort", async () => {
   const requests = captureEfforts();
   const client = createJobFinderAiClientFromEnvironment(
-    createEnvironment(ownerEnvironment),
+    createEnvironment({
+      ...ownerEnvironment,
+      NESTOR_AI_FIT_REASONING_EFFORT: "low",
+    }),
   );
   const input = {
     profile: createProfile(),
@@ -430,8 +441,8 @@ test("card and detail extraction use the page-read default and its override", as
     }
   }
   expect(requests.map((request) => request.effort)).toEqual([
-    "low",
-    "low",
+    "high",
+    "high",
     "medium",
     "medium",
   ]);

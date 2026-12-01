@@ -26,7 +26,7 @@ export const DEFAULT_OPENCODE_GO_BASE_URL = "https://opencode.ai/zen/go/v1";
 // explicit operator overrides remain independent; no implicit model fallback.
 export const DEFAULT_TEXT_MODEL = "deepseek-v4.1-flash";
 export const DEFAULT_TEXT_MODEL_API_MODE: ModelApiMode = "chat_completions";
-export const DEFAULT_TEXT_MODEL_REASONING_EFFORT: ModelReasoningEffort = "low";
+export const DEFAULT_TEXT_MODEL_REASONING_EFFORT: ModelReasoningEffort = "high";
 export const DEFAULT_AGGRESSIVE_RESUME_MODEL = "deepseek-v4.1-flash";
 export const DEFAULT_AGGRESSIVE_RESUME_MODEL_API_MODE: ModelApiMode =
   "chat_completions";
@@ -35,7 +35,7 @@ export const DEFAULT_AGGRESSIVE_RESUME_MODEL_REASONING_EFFORT: ModelReasoningEff
 export const DEFAULT_VISION_MODEL = DEFAULT_TEXT_MODEL;
 export const DEFAULT_VISION_MODEL_API_MODE: ModelApiMode = "chat_completions";
 export const DEFAULT_VISION_MODEL_REASONING_EFFORT: ModelReasoningEffort =
-  "low";
+  "high";
 
 export type CompatibleMessage = {
   role: "system" | "user" | "assistant" | "tool";
@@ -669,9 +669,9 @@ const TASK_REASONING_EFFORT_SETTINGS: Record<
     env: "NESTOR_AI_LISTING_READ_REASONING_EFFORT",
     fallback: null,
   },
-  search: { env: "NESTOR_AI_SEARCH_REASONING_EFFORT", fallback: "low" },
-  page_read: { env: "NESTOR_AI_PAGE_READ_REASONING_EFFORT", fallback: "low" },
-  fit_batch: { env: "NESTOR_AI_FIT_REASONING_EFFORT", fallback: "low" },
+  search: { env: "NESTOR_AI_SEARCH_REASONING_EFFORT", fallback: null },
+  page_read: { env: "NESTOR_AI_PAGE_READ_REASONING_EFFORT", fallback: null },
+  fit_batch: { env: "NESTOR_AI_FIT_REASONING_EFFORT", fallback: null },
   // Which job-board listings are worth keeping, from title and place only.
   listing_screen: {
     env: "NESTOR_AI_LISTING_SCREEN_REASONING_EFFORT",

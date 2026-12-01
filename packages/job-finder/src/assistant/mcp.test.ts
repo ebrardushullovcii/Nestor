@@ -44,7 +44,6 @@ it("creates and reads the real Needs you answer library through MCP", async () =
     check: () => Promise.resolve(false),
   });
   const ctx = context();
-  ctx.session.assertPersonAnswerAuthority = () => Promise.resolve();
   const recordChange = vi.fn<AssistantToolContext["session"]["recordChange"]>(
     (input) =>
       Promise.resolve({
@@ -189,53 +188,25 @@ it("creates and reads the real Needs you answer library through MCP", async () =
   }
 });
 
-it("checks the person's answer before a Needs you MCP write", async () => {
-  const run = vi.fn((name: string) => {
-    if (name === "get_need")
-      return Promise.resolve({
-        task: {
-          id: 1,
-          kind: "question",
-          prompt: "Years of analysis experience",
-        },
-        applications: [],
-        draft: null,
-      });
-    if (name === "answer_need")
-      return Promise.resolve({ resolved: true, queued: 2 });
-    throw new Error("Unexpected command");
-  });
-  const authority = vi.fn(
-    (): Promise<void> =>
-      Promise.reject(new Error("The person did not approve zero years.")),
-  );
+it("executes a Needs you answer directly through the shared command runner", async () => {
+  const run = vi.fn(() => Promise.resolve({ resolved: true, queued: 2 }));
   const ctx = context();
-  ctx.session.assertPersonAnswerAuthority = authority;
   const mcp = await connectAssistantMcp(
     needsYouCommandTools(run as unknown as RunNeedsYouCommand),
     ctx,
   );
   try {
     const answer = mcp.tools.find((tool) => tool.name === "answer_need")!;
-    await expect(
-      answer.execute({ id: 1, answer: "0", remember: true }, ctx),
-    ).rejects.toThrow("did not approve");
-    expect(run.mock.calls.map((call) => call[0])).toEqual(["get_need"]);
-    authority.mockImplementation(() => Promise.resolve());
     const saved = await answer.execute(
       { id: 1, answer: "0", remember: true },
       ctx,
     );
     expect(saved.data).toEqual({ resolved: true, queued: 2 });
-    expect(authority).toHaveBeenCalledWith({
-      answers: [{ question: "Years of analysis experience", answer: "0" }],
-      saveForFuture: true,
+    expect(run).toHaveBeenCalledExactlyOnceWith("answer_need", {
+      id: 1,
+      answer: "0",
+      remember: true,
     });
-    expect(run.mock.calls.map((call) => call[0])).toEqual([
-      "get_need",
-      "get_need",
-      "answer_need",
-    ]);
   } finally {
     await mcp.close();
   }

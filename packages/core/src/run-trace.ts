@@ -18,6 +18,146 @@ import {
   verificationHistoryIsPrivate,
   verificationIsPrivate,
 } from "./verification-privacy.mjs";
+
+const verificationOmitted = "[verification history omitted]";
+const traceLabels = new Set([
+  "event",
+  "id",
+  "runId",
+  "applicationKey",
+  "modelTurnId",
+  "toolCallId",
+  "requestId",
+  "model",
+  "provider",
+  "apiMode",
+  "purpose",
+  "tool",
+  "name",
+  "outcome",
+  "abortReason",
+  "failureKind",
+  "phase",
+  "tabId",
+  "action",
+  "network",
+  "ai",
+]);
+const traceTimestamps = new Set(["at", "ts", "startedAt", "finishedAt"]);
+const traceNumbers = new Set([
+  "pid",
+  "seq",
+  "attempt",
+  "durationMs",
+  "captureMs",
+  "httpStatus",
+  "retryAfterMs",
+  "calls",
+  "inputTokens",
+  "outputTokens",
+  "totalTokens",
+  "cachedInputTokens",
+  "reasoningTokens",
+  "providerTotalTokens",
+  "cacheWriteInputTokens",
+  "prompt_tokens",
+  "completion_tokens",
+  "input_tokens",
+  "output_tokens",
+  "total_tokens",
+  "cached_tokens",
+  "reasoning_tokens",
+  "prompt_cache_hit_tokens",
+  "prompt_cache_miss_tokens",
+  "cache_creation_input_tokens",
+  "cache_read_input_tokens",
+]);
+const traceEfforts = new Set(["effort", "reasoningEffort", "reasoning_effort"]);
+const tracePayloads = new Set([
+  "arguments",
+  "result",
+  "error",
+  "prompt",
+  "messages",
+  "tools",
+  "input",
+  "output",
+  "content",
+  "url",
+  "endpoint",
+  "title",
+  "body",
+  "text",
+  "visibleText",
+  "screenshot",
+  "images",
+]);
+const traceMetadataObjects = new Set([
+  "reasoning",
+  "output_config",
+  "runConfiguration",
+  "usage",
+  "estimated",
+  "nestor_estimated",
+  "prompt_tokens_details",
+  "completion_tokens_details",
+  "input_tokens_details",
+  "output_tokens_details",
+]);
+
+/** Keep only trace metadata at known paths. Never traverse a payload as metadata. */
+function redactVerificationTrace(
+  record: Record<string, unknown>,
+  level: "event" | "exchange" | "metadata" = "event",
+): Record<string, unknown> {
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (
+      (traceLabels.has(key) &&
+        (value === null ||
+          (typeof value === "string" &&
+            /^[a-z0-9][a-z0-9_.:/-]*$/iu.test(value) &&
+            !value.includes("://")))) ||
+      (traceTimestamps.has(key) &&
+        typeof value === "string" &&
+        /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/u.test(value)) ||
+      ((traceNumbers.has(key) || key === "ts") &&
+        typeof value === "number" &&
+        Number.isFinite(value)) ||
+      (traceEfforts.has(key) &&
+        (value === null ||
+          (typeof value === "string" &&
+            /^(?:none|minimal|low|medium|high|xhigh|max)$/u.test(value))))
+    ) {
+      sanitized[key] = value;
+    } else if (level === "event" && (key === "request" || key === "response")) {
+      sanitized[key] = {
+        ...redactVerificationTrace(traceRecord(value), "exchange"),
+        payload: verificationOmitted,
+      };
+    } else if (
+      level === "event" &&
+      key === "effort" &&
+      typeof value === "object"
+    ) {
+      const { effort } = traceRecord(value);
+      sanitized[key] = redactVerificationTrace({ effort }, "metadata");
+    } else if (level === "event" && key === "shot") {
+      sanitized.shot = null;
+    } else if (traceMetadataObjects.has(key)) {
+      sanitized[key] = redactVerificationTrace(traceRecord(value), "metadata");
+    } else if (level !== "metadata" && tracePayloads.has(key)) {
+      sanitized[key] = value === null ? null : verificationOmitted;
+    }
+  }
+  return sanitized;
+}
+
+function traceRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
 export {
   setAuxiliaryVerificationTraceOmitted,
   isVerificationMailboxUrl,
@@ -38,7 +178,13 @@ export function traceEvent(
   detail: Record<string, unknown>,
 ): void {
   const dir = process.env.NESTOR_RUN_TRACE_DIR;
-  if (!dir || auxiliaryVerificationTraceIsOmitted()) return;
+  if (!dir) return;
+  const isModelOrToolExchange =
+    event.startsWith("provider_") ||
+    event.startsWith("model_turn") ||
+    event === "tool_call" ||
+    event === "tool_call_started";
+  if (auxiliaryVerificationTraceIsOmitted() && !isModelOrToolExchange) return;
   try {
     const record: Record<string, unknown> = {
       ...(process.env.NESTOR_VERIFY_NET || process.env.NESTOR_VERIFY_AI
@@ -56,26 +202,26 @@ export function traceEvent(
       pid: process.pid,
       seq: ++sequence,
     };
-    if (verificationHistoryIsPrivate()) {
-      // Raw model turns and tool exchanges can quote earlier private pages.
-      // Keep execution metadata and the browser's own observations.
-      if (event.startsWith("provider_") || event.startsWith("model_turn")) {
-        for (const field of ["request", "response", "error"])
-          if (Object.hasOwn(record, field))
-            record[field] = "[verification history omitted]";
-      } else if (event === "tool_call" || event === "tool_call_started") {
-        for (const field of ["arguments", "result"])
-          if (Object.hasOwn(record, field))
-            record[field] = "[verification history omitted]";
-      }
+    if (
+      (auxiliaryVerificationTraceIsOmitted() || verificationHistoryIsPrivate()) &&
+      isModelOrToolExchange
+    ) {
+      writeTraceRecord(dir, redactVerificationTrace(record));
+      return;
     }
     // Hold verification-step facts until the codes used are known.
     if (verificationIsPrivate()) {
       const copy = cloneRecord(record);
       if (
-        holdVerificationTrace((codeSeen) =>
-          writeTraceRecord(dir, codeSeen ? withoutMailboxImages(copy) : copy),
-        )
+        holdVerificationTrace((codeSeen) => {
+          const safe =
+            verificationHistoryIsPrivate() && isModelOrToolExchange
+              ? redactVerificationTrace(copy)
+              : codeSeen
+                ? withoutMailboxImages(copy)
+                : copy;
+          writeTraceRecord(dir, safe);
+        })
       )
         return;
     }

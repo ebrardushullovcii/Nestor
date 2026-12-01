@@ -556,6 +556,106 @@ describe("buildResumeRenderDocument", () => {
     ).toBe(true);
   });
 
+  test("keeps large-listing drafts compact with per-skill and achievement provenance", () => {
+    const seed = createSeed();
+    const skills = Array.from(
+      { length: 50 },
+      (_, i) => `Technical skill ${i + 1}`,
+    );
+    const listingSkill = "Listing-only technology";
+    const description =
+      `The role uses ${listingSkill}. ` +
+      "Build and maintain accessible workflow software across distributed teams. ".repeat(
+        350,
+      );
+    const job = { ...seed.savedJobs[0]!, summary: null, description };
+    const profile = {
+      ...seed.profile,
+      skills,
+      experiences: Array.from({ length: 4 }, (_, i) => ({
+        ...seed.profile.experiences[0]!,
+        id: `role_${i + 1}`,
+        achievements: Array.from(
+          { length: 5 },
+          (_, j) => `Delivered workflow project ${j + 1} for team ${i + 1}.`,
+        ),
+      })),
+    };
+    const draft = buildResumeDraftFromTailoredDraft({
+      job,
+      templateId: seed.settings.resumeTemplateId,
+      createdAt: "2026-08-30T10:04:00.000Z",
+      generationMethod: "ai",
+      profile,
+      draft: {
+        label: "Tailored Resume",
+        summary: profile.summary ?? "Builds accessible workflow software.",
+        experienceHighlights: [],
+        coreSkills: [...skills.slice(0, 12), listingSkill],
+        targetedKeywords: [listingSkill],
+        experienceEntries: profile.experiences.map((record) => ({
+          title: record.title,
+          employer: record.companyName,
+          location: record.location,
+          dateRange: "2021 – Present",
+          summary: record.summary,
+          bullets: record.achievements,
+          profileRecordId: record.id,
+        })),
+        projectEntries: [],
+        educationEntries: [],
+        certificationEntries: [],
+        coverageMetadata: [],
+        additionalSkills: skills.slice(12),
+        languages: [],
+        fullText: "",
+        compatibilityScore: 80,
+        notes: [],
+      },
+    });
+
+    expect(Buffer.byteLength(description, "utf8")).toBeGreaterThan(25_000);
+    expect(Buffer.byteLength(JSON.stringify(draft), "utf8")).toBeLessThan(
+      150_000,
+    );
+    const core = draft.sections.find(
+      (section) => section.id === "section_skills",
+    )!;
+    const additional = draft.sections.find(
+      (section) => section.id === "section_additional_skills",
+    )!;
+    const skillBullets = [...core.bullets, ...additional.bullets];
+    for (const text of skills) {
+      expect(
+        skillBullets.find((bullet) => bullet.text === text)?.sourceRefs,
+      ).toEqual([
+        expect.objectContaining({ sourceKind: "profile", snippet: text }),
+      ]);
+    }
+    const listingRefs = skillBullets.find(
+      (bullet) => bullet.text === listingSkill,
+    )?.sourceRefs;
+    const jobRef = listingRefs?.find((ref) => ref.sourceKind === "job");
+    expect(jobRef?.sourceId).toBe(job.id);
+    expect(jobRef!.snippet!.length).toBeLessThanOrEqual(200);
+    expect(listingRefs?.some((ref) => ref.sourceKind === "profile")).toBe(
+      false,
+    );
+
+    const experience = draft.sections.find(
+      (section) => section.kind === "experience",
+    )!;
+    for (const entry of experience.entries) {
+      expect(entry.bullets).toHaveLength(5);
+      expect(entry.bullets[0]?.sourceRefs).toContainEqual(
+        expect.objectContaining({
+          sourceKind: "profile",
+          sourceId: `experience:${entry.profileRecordId}:achievement:0`,
+        }),
+      );
+    }
+  });
+
   test("buildResumeDraftFromTailoredDraft keeps suggested-hidden guidance out of rendered resume content", () => {
     const seed = createSeed();
     const profile = {
