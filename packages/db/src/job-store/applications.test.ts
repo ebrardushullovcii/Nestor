@@ -3100,3 +3100,59 @@ it("history includes all application records and tracker interviews with provena
     ]),
   );
 });
+
+it("listWorkInState returns all rows beyond 16 by default while honoring an explicit limit", () => {
+  const { jobs, applications } = open();
+  const ids = add(jobs, 19);
+  applications.applyJobs({ selection: { ids } });
+  expect(applications.listWorkInState("queued")).toHaveLength(19);
+  expect(applications.listWorkInState("queued", null)).toHaveLength(19);
+  expect(applications.listWorkInState("queued", 5)).toHaveLength(5);
+});
+
+it("recordSubmission persists the human-readable failure reason on model-observed failed sends", () => {
+  const { jobs, applications } = open();
+  const [jobId] = add(jobs, 1);
+  applications.applyJobs({ selection: { ids: [jobId!] } });
+  const row = applications.claimNext()!;
+  applications.beginSubmission(row.id, row.attempt);
+  const at = "2026-12-01T10:00:00.000Z";
+  const receipt = SubmissionOutcomeRecordSchema.parse({
+    id: "failed_cooling_limit",
+    preflightId: "preflight_cooling_limit",
+    idempotencyKey: "call_cooling_limit",
+    authorityEnvelopeId: "env_cooling_limit",
+    authorityRevision: 1,
+    jobId: String(row.jobId),
+    applicationRecordId: `application_${row.id}`,
+    runId: `application_run_${row.id}`,
+    resultId: `application_${row.id}_attempt_${row.attempt}`,
+    outcome: "not_submitted",
+    attemptedAt: at,
+    verifiedAt: at,
+    evidence: [
+      {
+        id: "ev_cooling_limit",
+        kind: "employer_site_state",
+        observedAt: at,
+        destination: {
+          origin: "https://jobs.example.test",
+          safePath: "/apply",
+        },
+        artifactRefId: null,
+        summary: "Employer rejected the application due to a 30-day cooling limit.",
+      },
+    ],
+    retry: { eligible: false, blockReason: "policy_decision" },
+    browserAction: {
+      reason: "model_observed_outcome",
+      detail: "Submit clicked",
+      requestsAfterClick: [],
+    },
+  });
+  expect(applications.recordSubmission(row.id, row.attempt, receipt)).toBe(true);
+  expect(applications.getApplication(row.id)).toMatchObject({
+    state: "failed",
+    error: "Employer rejected the application due to a 30-day cooling limit.",
+  });
+});

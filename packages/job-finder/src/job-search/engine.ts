@@ -1,4 +1,5 @@
 import {
+  getAiProviderAccessFailure,
   getRejectedModelRequest,
   modelConversationKeys,
   type JobFinderAiClient,
@@ -759,7 +760,11 @@ export function createListingSearchEngine(deps: {
             });
         } catch (error) {
           input.signal.throwIfAborted();
-          if (getRejectedModelRequest(error)) throw error;
+          if (
+            getRejectedModelRequest(error) ||
+            getAiProviderAccessFailure(error)
+          )
+            throw error;
           own.failures.push({
             url: card.url,
             reason: error instanceof Error ? error.message : String(error),

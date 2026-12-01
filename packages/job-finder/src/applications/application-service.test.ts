@@ -5530,3 +5530,134 @@ it("persists the employer's residence rule on settlement and invalidates Fit", a
     quote: preparation.employerPageLocation.quote,
   });
 });
+
+it("startup recovery reconciles >16 submitting rows and watches >16 ready and needs_you rows", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const f = await setup(54, 1);
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    const rows = f.applications.forJobs(f.ids);
+    expect(rows).toHaveLength(54);
+    const submittingRows = rows.slice(0, 18);
+    const readyRows = rows.slice(18, 36);
+    const needsYouRows = rows.slice(36, 54);
+    const now = Date.now();
+    for (const [index, row] of submittingRows.entries()) {
+      f.jobs
+        .sql(
+          "UPDATE applications SET state='submitting', attempt=1, updated_at=? WHERE id=?",
+        )
+        .run(now + index, row.id);
+    }
+    for (const [index, row] of readyRows.entries()) {
+      f.jobs
+        .sql(
+          "UPDATE applications SET state='ready', attempt=1, updated_at=? WHERE id=?",
+        )
+        .run(now + index, row.id);
+    }
+    for (const [index, row] of needsYouRows.entries()) {
+      f.jobs
+        .sql(
+          "UPDATE applications SET state='needs_you', attempt=1, updated_at=? WHERE id=?",
+        )
+        .run(now + index, row.id);
+    }
+
+    const row18Submitting = submittingRows[17]!;
+    const row18Ready = readyRows[17]!;
+    const row18NeedsYou = needsYouRows[17]!;
+    const at = new Date().toISOString();
+    const row18Outcome = SubmissionOutcomeRecordSchema.parse({
+      id: `confirmed_${row18Submitting.id}`,
+      preflightId: `preflight_${row18Submitting.id}`,
+      idempotencyKey: `key_${row18Submitting.id}`,
+      authorityEnvelopeId: `env_${row18Submitting.id}`,
+      authorityRevision: 1,
+      jobId: String(row18Submitting.jobId),
+      applicationRecordId: `application_${row18Submitting.id}`,
+      runId: `application_run_${row18Submitting.id}`,
+      resultId: `application_${row18Submitting.id}_attempt_1`,
+      outcome: "submitted",
+      attemptedAt: at,
+      verifiedAt: at,
+      evidence: [
+        {
+          id: `ev_${row18Submitting.id}`,
+          kind: "employer_site_state",
+          observedAt: at,
+          destination: {
+            origin: "https://replica.test",
+            safePath: "/jobs/17/apply",
+          },
+          artifactRefId: null,
+          summary: "Confirmed receipt on employer page.",
+        },
+      ],
+      retry: { eligible: false, blockReason: "submission_confirmed" },
+    });
+    vi.mocked(
+      f.deps.authorityRepository.listSubmissionOutcomeRecords,
+    ).mockImplementation(({ jobId } = {}) =>
+      Promise.resolve(jobId === row18Outcome.jobId ? [row18Outcome] : []),
+    );
+
+    const watchedKeys = new Set<string>();
+    f.browser.readApplicationPageWithPerson.mockImplementation(
+      (_source, resultId) => {
+        watchedKeys.add(resultId);
+        return Promise.resolve(null);
+      },
+    );
+
+    await f.service.start();
+
+    // Every submitting row past #16 is reconciled (row #18 against the ledger, others to uncertain).
+    expect(f.applications.getApplication(row18Submitting.id)?.state).toBe(
+      "submitted",
+    );
+    expect(f.applications.getApplication(submittingRows[16]!.id)?.state).toBe(
+      "uncertain",
+    );
+    expect(f.applications.listWorkInState("submitting")).toHaveLength(0);
+
+    // Trigger watch() interval and verify row #18 of both ready and needs_you is actively watched.
+    vi.advanceTimersByTime(2_000);
+    await vi.waitFor(() => {
+      expect(watchedKeys.has(`application_${row18Ready.id}_attempt_1`)).toBe(
+        true,
+      );
+      expect(watchedKeys.has(`application_${row18NeedsYou.id}_attempt_1`)).toBe(
+        true,
+      );
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("persists the human-readable failure reason into applications.error when a failed send is recorded", async () => {
+  const f = await setup(1);
+  f.deps.authorityRepository = createSendGuards(f.jobs);
+  preparation.notReadyToSend = true;
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } }, "autonomous_submit");
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  expect(
+    await preparation.recordSendOutcome!({
+      sendCallId: "cooling-limit-send",
+      inferSendCallId: true,
+      outcome: "failed",
+      evidence:
+        "ElevenLabs cooling-off limit: you already applied within the last 30 days.",
+      pageUrl: "https://replica.test/jobs/0/apply",
+    }),
+  ).toMatchObject({ recorded: true });
+  f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(f.applications.forJobs(f.ids)[0]?.state).toBe("failed"),
+  );
+  expect(f.applications.forJobs(f.ids)[0]?.error).toBe(
+    "ElevenLabs cooling-off limit: you already applied within the last 30 days.",
+  );
+});

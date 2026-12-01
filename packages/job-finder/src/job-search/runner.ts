@@ -590,6 +590,7 @@ export function createJobSearchRunner(
       perHost: 1,
     });
     let fitError: string | null = null;
+    let providerAccessError: string | null = null;
     const fits = createFitQueue(
       deps,
       context,
@@ -751,7 +752,9 @@ export function createJobSearchRunner(
         parkRejectedRequest();
         return;
       }
-      source.failure = errorMessage(error);
+      const accessFailure = getAiProviderAccessFailure(error);
+      if (accessFailure) providerAccessError ??= accessFailure.message;
+      source.failure = accessFailure?.message ?? errorMessage(error);
       if (source.row.cards) {
         source.row.state = "partial";
         const failed = `The last attempt to read this site failed: ${source.failure}`;
@@ -1018,6 +1021,7 @@ export function createJobSearchRunner(
               parkRejectedRequest();
               return;
             }
+            if (getAiProviderAccessFailure(error)) throw error;
             source.notes = [
               `HTTP reading did not finish: ${errorMessage(error)}`,
               ...source.notes,
@@ -1083,22 +1087,26 @@ export function createJobSearchRunner(
       const recovery = failed
         ? "Check each site's results, fix the URL or try the board's main jobs URL, then search again."
         : "Open Needs you to sign in, then retry.";
+      const providerError =
+        providerAccessError ??
+        (fitError && isAiProviderAccessMessage(fitError) ? fitError : null);
       finish(
         run,
-        nothingReadable ? "failed" : "done",
+        nothingReadable || providerError !== null ? "failed" : "done",
         nothingReadable
           ? `${unreadable} site${unreadable === 1 ? "" : "s"} could not be read. ${blockedSummary}${recovery}`
-          : fitError,
+          : (providerError ?? fitError),
       );
       if (
         fits.needsAnotherPass ||
         (!nothingReadable &&
+          !providerError &&
           !fitError &&
           !fitRefused &&
           deps.store.unscoredJobIds(1).length > 0)
       )
         scheduleFit(5000);
-      if (!nothingReadable) scheduleRateLimitContinuation();
+      if (!nothingReadable && !providerError) scheduleRateLimitContinuation();
     } catch (error) {
       flush();
       if (!signal.aborted && getRejectedModelRequest(error)) {
@@ -1108,7 +1116,9 @@ export function createJobSearchRunner(
       finish(
         run,
         signal.aborted ? "stopped" : "failed",
-        signal.aborted ? null : errorMessage(error),
+        signal.aborted
+          ? null
+          : (getAiProviderAccessFailure(error)?.message ?? errorMessage(error)),
       );
       run.setReady(null);
       if (!signal.aborted) scheduleRateLimitContinuation();
