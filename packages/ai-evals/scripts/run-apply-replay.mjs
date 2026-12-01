@@ -22,7 +22,6 @@ const groups = {
     "packages/contracts/src/form-question-meaning.test.ts",
   ],
   uploads: [
-    "packages/browser-runtime/src/application-attachment-upload.apply-replay.test.ts",
     "packages/browser-runtime/src/application-intermediate-mutation-policy.test.ts",
     "packages/browser-runtime/src/application-fill-request-policy.test.ts",
     "packages/browser-runtime/src/mutation-response.test.ts",

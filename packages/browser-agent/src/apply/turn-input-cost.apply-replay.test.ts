@@ -255,5 +255,134 @@ test("job facts and application answers do not change the reusable owner block",
   });
 });
 
+test("bounds large unrelated application history on Turn 1 while preserving full same-employer and same-origin history", () => {
+  const input = sources();
+  input.posting.company = "Camunda";
+  const at = "2026-12-01T10:00:00Z";
+  const unrelated: CandidateApplicationHistory["applications"] = Array.from(
+    { length: 135 },
+    (_, index) => ({
+      source: "applications",
+      id: index + 1,
+      jobId: index + 100,
+      mode: "autonomous_submit",
+      title: `Engineer ${index}`,
+      company: `Unrelated Employer ${index}`,
+      location: "Remote",
+      state: index % 3 === 0 ? "submitted" : "failed",
+      attempt: 1,
+      queuedAt: at,
+      updatedAt: at,
+      submittedAt: index % 3 === 0 ? at : null,
+      error: "A very long diagnostic trace from an unrelated company. ".repeat(
+        20,
+      ),
+      url: `https://unrelated-${index}.example.test/jobs/${index}`,
+      applyUrl: `https://unrelated-${index}.example.test/jobs/${index}/apply`,
+      submissionOutcome: null,
+    }),
+  );
+  const sameEmployerOld: CandidateApplicationHistory["applications"][number] = {
+    source: "applications",
+    id: 5,
+    jobId: 5001,
+    mode: "autonomous_submit",
+    title: "Backend Engineer",
+    company: "Camunda Services GmbH",
+    location: "Remote",
+    state: "submitted",
+    attempt: 1,
+    queuedAt: at,
+    updatedAt: at,
+    submittedAt: "2026-12-01T08:00:00Z",
+    error: null,
+    url: "https://boards.example.test/camunda/jobs/1",
+    applyUrl: "https://boards.example.test/camunda/jobs/1#app",
+    submissionOutcome: {
+      outcome: "submitted",
+      attemptedAt: "2026-12-01T08:00:00Z",
+      verifiedAt: "2026-12-01T08:00:05Z",
+      evidence: [
+        {
+          kind: "employer_site_state",
+          observedAt: "2026-12-01T08:00:05Z",
+          destination: {
+            origin: "https://boards.example.test",
+            safePath: "/camunda/jobs/1",
+          },
+          summary: "Thank you for applying to Camunda.",
+        },
+      ],
+    },
+  };
+  const currentApp: CandidateApplicationHistory["applications"][number] = {
+    source: "applications",
+    id: 200,
+    jobId: 5002,
+    mode: "autonomous_submit",
+    title: "Platform Engineer",
+    company: "Camunda",
+    location: "Remote",
+    state: "running",
+    attempt: 1,
+    queuedAt: at,
+    updatedAt: at,
+    submittedAt: null,
+    error: null,
+    url: "https://boards.example.test/camunda/jobs/2",
+    applyUrl: null,
+    submissionOutcome: null,
+  };
+  const messages = applicationModelFactsMessages(
+    {
+      ...input,
+      history: {
+        applications: [sameEmployerOld, ...unrelated, currentApp],
+        tracker: [],
+      },
+    },
+    true,
+    "application_200",
+    undefined,
+    "https://boards.example.test/camunda/jobs/2",
+  );
+  // Bounded to at most 2 complete blocks (16 rows) + partial block (<8 rows).
+  expect(messages.completeHistory.length).toBeLessThanOrEqual(2);
+  const historyBytes =
+    messages.completeHistory.reduce((sum, block) => sum + block.length, 0) +
+    (messages.partialHistory?.length ?? 0);
+  expect(historyBytes).toBeLessThan(12_000);
+  const jobData = messageData<{
+    currentApplication: { id: number };
+    sameEmployerHistory: Array<{
+      id: number;
+      company: string;
+      submittedAt: string | null;
+      submissionOutcome: { evidence: Array<{ summary: string }> };
+    }>;
+    unrelatedHistorySummary: {
+      omittedApplications: number;
+      omittedSubmittedApplications: number;
+      note: string;
+    };
+  }>(messages.job);
+  expect(jobData.currentApplication.id).toBe(200);
+  expect(jobData.sameEmployerHistory).toHaveLength(1);
+  expect(jobData.sameEmployerHistory[0]).toMatchObject({
+    id: 5,
+    company: "Camunda Services GmbH",
+    submittedAt: "2026-12-01T08:00:00Z",
+    submissionOutcome: {
+      evidence: [{ summary: "Thank you for applying to Camunda." }],
+    },
+  });
+  expect(jobData.unrelatedHistorySummary.omittedApplications).toBeGreaterThan(
+    100,
+  );
+  expect(jobData.unrelatedHistorySummary.note).toContain(
+    "read_context_history",
+  );
+});
+
 // 24 visible controls and a 13k-character body, matching the real form's sizes.
 // Every profile value, answer, URL and document here is synthetic.

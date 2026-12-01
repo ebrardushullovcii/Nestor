@@ -1297,6 +1297,8 @@ async function runApplyAgentPrivate(
               ...entry,
               ...(latest ? { label: latest.label, ref: latest.ref } : {}),
             });
+          else if (proposal.tool === "type" && !entry.answer.value.trim())
+            reviewFilled.delete(fieldKey);
         }
         const requested =
           proposal.tool === "type" && proposal.text !== entry.answer.value
@@ -2232,6 +2234,7 @@ async function runApplyAgentPrivate(
       payDisclosed,
       runConfig.application.applicationRecordId,
       runConfig.openNeedsYouQuestions,
+      runConfig.application.startingUrl,
     );
     const completeHistoryEnd = facts.completeHistory.at(-1);
     const stableLeadBreakpoints = [

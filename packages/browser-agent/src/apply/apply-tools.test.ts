@@ -157,6 +157,50 @@ test("stored fact references survive single-field and batch parsing", () => {
   }
 });
 
+test("type accepts empty string to clear a text or date field in standalone and fill_fields calls", () => {
+  expect(
+    parseApplyProposal("type", JSON.stringify({ ref: "c0", text: "" })),
+  ).toEqual({
+    ok: true,
+    proposal: { tool: "type", ref: "c0", text: "" },
+  });
+  expect(
+    parseApplyProposal("type", JSON.stringify({ ref: "c0", text: "   " })),
+  ).toEqual({
+    ok: true,
+    proposal: { tool: "type", ref: "c0", text: "" },
+  });
+  expect(
+    parseFillFields(
+      JSON.stringify({
+        fields: [
+          { tool: "type", ref: "c0", text: "" },
+          { tool: "type", ref: "c1", text: "2024-05-01" },
+        ],
+      }),
+    ),
+  ).toEqual({
+    ok: true,
+    fields: [
+      { tool: "type", ref: "c0", text: "" },
+      { tool: "type", ref: "c1", text: "2024-05-01" },
+    ],
+  });
+  for (const text of [undefined, null, 42, {}]) {
+    expect(
+      parseApplyProposal("type", JSON.stringify({ ref: "c0", text })),
+    ).toEqual({
+      ok: false,
+      error: "type needs the text to put in the field.",
+    });
+  }
+  const typeTool = getApplyToolDefinitions().find(
+    ({ function: definition }) => definition.name === "type",
+  );
+  expect(typeTool?.function.description).toContain('text: ""');
+  expect(typeTool?.function.description).toContain("replacing any existing text");
+});
+
 test("finishing a fill batch is explicit and cannot also advance a step", () => {
   const fields = [{ tool: "type", ref: "c0", text: "Robin Ashford" }];
   expect(

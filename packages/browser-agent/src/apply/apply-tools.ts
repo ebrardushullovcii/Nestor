@@ -180,12 +180,16 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
       function: {
         name: "type",
         description:
-          "Type into one field. To fill several fields at once, use fill_fields. Compose the answer from the complete applicant facts and settings; Job Finder executes and records your decision.",
+          'Type into one field, replacing any existing text (no separate ControlOrMeta+A turn is needed). Pass text: "" (empty string) to clear an unwanted or bogus text or <input type="date"> field cleanly instead of using ControlOrMeta+A + Backspace or pixel clicks. To fill several fields at once, use fill_fields. Compose the answer from the complete applicant facts and settings; Job Finder executes and records your decision.',
         parameters: {
           type: "object",
           properties: {
             ref: { type: "string" },
-            text: { type: "string" },
+            text: {
+              type: "string",
+              description:
+                'The text to put in the field (replaces existing value), or "" to clear a text or date field.',
+            },
             storedFactId: STORED_FACT_PARAMETER,
             groundedIn: {
               type: "array",
@@ -541,10 +545,10 @@ export function parseApplyProposal(
         : needsRef();
     case "type": {
       if (!ref) return needsRef();
-      const text = asString(args.text);
-      if (text === null) {
+      if (typeof args.text !== "string") {
         return { ok: false, error: "type needs the text to put in the field." };
       }
+      const text = args.text.trim();
       const groundedIn = asStringArray(args.groundedIn);
       return {
         ok: true,
@@ -751,7 +755,8 @@ export const FILL_FIELDS_TOOL_DEFINITION: ApplyToolDefinition = {
               storedFactId: STORED_FACT_PARAMETER,
               text: {
                 type: "string",
-                description: "For type: the text to enter.",
+                description:
+                  'For type: the text to enter (replaces existing value), or "" to clear a text or date field.',
               },
               option: {
                 type: "string",

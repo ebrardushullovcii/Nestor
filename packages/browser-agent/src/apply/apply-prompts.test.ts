@@ -80,4 +80,45 @@ describe("createApplySystemPrompt", () => {
       );
     },
   );
+
+  it.each(["autonomous_submit", "confirm_before_submit"] as const)(
+    "teaches type(ref, '') clearing, no redundant ControlOrMeta+A, and year-only date precision (%s)",
+    (mode) => {
+      const prompt = createApplySystemPrompt(promptConfig(mode));
+      expect(prompt).toContain(
+        'Pass text: "" (empty string) with type to clear an unwanted or bogus text or date field (including <input type="date">)',
+      );
+      expect(prompt).toContain(
+        "already replaces any existing value in the field, so do not burn a separate ControlOrMeta+A turn",
+      );
+      expect(prompt).toContain(
+        'When the Profile only states years (such as 2017–2018) without month or day, clear (with type and text: "") or leave optional exact-date controls empty instead of keeping parser-invented Jan 1 or Dec 1 dates',
+      );
+    },
+  );
+
+  it.each(["autonomous_submit", "confirm_before_submit"] as const)(
+    "covers work-mode chronology, optional feature consent, employer quotas, honest storedFactId, and stale listings (%s)",
+    (mode) => {
+      const prompt = createApplySystemPrompt(promptConfig(mode));
+      expect(prompt).toContain(
+        'do not claim "fully remote since <year>" when an earlier role in that range is recorded as hybrid or onsite',
+      );
+      expect(prompt).toContain(
+        'optional Yes/No consent for a separate feature (such as AI interview-recording or fraud-analysis software when "No" is offered) is not a required application agreement',
+      );
+      expect(prompt).toContain(
+        "company-wide submission cap or duplicate-role limit",
+      );
+      expect(prompt).toContain(
+        "stop honestly with finish and report the quota and prior sends",
+      );
+      expect(prompt).toContain(
+        "Never cite a storedFactId whose saved value contradicts the option actually chosen",
+      );
+      expect(prompt).toContain(
+        "If the live employer posting reveals materially different core requirements from the stored listing record",
+      );
+    },
+  );
 });
