@@ -97,6 +97,7 @@ export interface ApplyFormControl {
   telInput?: boolean;
   /** Current calling code read from this tel input's own native country button. */
   phoneCallingCode?: string;
+  nativePhoneCountry?: RawApplyControl["nativePhoneCountry"];
   scopeKey?: string;
   formIndex?: number;
   inputConstraints?: {
@@ -336,13 +337,7 @@ export interface ApplyDocument {
  * whether writing is allowed; that is the executor's job.
  */
 export interface ApplyPageHands {
-  watchFormMutations?: (
-    origin: string,
-    isCurrent: () => boolean,
-  ) => {
-    stop: () => void;
-    flush: (signal?: AbortSignal) => Promise<SubmissionActionRequest[]>;
-  };
+  watchFormMutations?: ApplyRawPageHands["watchFormMutations"];
   screenshot?: ApplyRawPageHands["screenshot"];
   pointer?: ApplyRawPageHands["pointer"];
   generateAccountCredential?: ApplyRawPageHands["generateAccountCredential"];
@@ -726,6 +721,10 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
         filledValues?: ApplicationAttemptProgress["filledValues"];
       }[]
     | undefined;
+  /** A waiting intent on the exact primary form retained from an earlier attempt. */
+  priorWaitingSend?:
+    | { sendCallId: string; pageUrl: string; pressedAt: string }
+    | undefined;
   readPriorSiteSendOutcomes?:
     | ((origin: string) => Promise<
         readonly {
@@ -768,6 +767,8 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
         "reviewFilled" | "reviewAttachments" | "reviewObservedFieldKeys"
       >;
     },
+    /** Called when preparation hands the action to the browser. */
+    onBrowserActionStarted?: () => void,
   ) => Promise<{
     sendCallId?: string;
     requestsAfterClick?: SubmissionActionRequest[];

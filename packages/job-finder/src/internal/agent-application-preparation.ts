@@ -126,6 +126,7 @@ export interface AgentApplicationPreparationInput {
   uncertainSendObservations?: Parameters<
     typeof runApplyAgent
   >[0]["uncertainSendObservations"];
+  priorWaitingSend?: Parameters<typeof runApplyAgent>[0]["priorWaitingSend"];
   readPriorSiteSendOutcomes?: Parameters<
     typeof runApplyAgent
   >[0]["readPriorSiteSendOutcomes"];
@@ -666,6 +667,7 @@ export async function runAgentApplicationPreparation(
     pendingQuestions: input.pendingQuestions,
     earlierAttemptProgress: input.earlierAttemptProgress,
     uncertainSendObservations: input.uncertainSendObservations,
+    priorWaitingSend: input.priorWaitingSend,
     readPriorSiteSendOutcomes: input.readPriorSiteSendOutcomes,
     saveAttemptProgress: input.saveAttemptProgress,
     saveSendObservation: input.saveSendObservation,
@@ -1003,6 +1005,7 @@ export function createApplyFormPreparer(input: {
   pendingQuestions?: AgentApplicationPreparationInput["pendingQuestions"];
   earlierAttemptProgress?: AgentApplicationPreparationInput["earlierAttemptProgress"];
   uncertainSendObservations?: AgentApplicationPreparationInput["uncertainSendObservations"];
+  priorWaitingSend?: AgentApplicationPreparationInput["priorWaitingSend"];
   readPriorSiteSendOutcomes?: AgentApplicationPreparationInput["readPriorSiteSendOutcomes"];
   saveAttemptProgress?: AgentApplicationPreparationInput["saveAttemptProgress"];
   saveSendObservation?: AgentApplicationPreparationInput["saveSendObservation"];
@@ -1109,6 +1112,7 @@ export function createApplyFormPreparer(input: {
           pendingQuestions: input.pendingQuestions,
           earlierAttemptProgress: input.earlierAttemptProgress,
           uncertainSendObservations: input.uncertainSendObservations,
+          priorWaitingSend: input.priorWaitingSend,
           readPriorSiteSendOutcomes: input.readPriorSiteSendOutcomes,
           saveAttemptProgress: input.saveAttemptProgress,
           saveSendObservation: input.saveSendObservation,

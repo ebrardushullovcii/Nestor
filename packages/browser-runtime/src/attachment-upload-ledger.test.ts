@@ -345,8 +345,54 @@ test("a form POST after the send press window keeps its refusal body out of the 
   expect(await watch.flush()).toEqual([]);
   off.mockClear();
   watch.stop();
-  expect(off.mock.calls.map(([event]) => event)).toEqual(["response", "close"]);
+  expect(off.mock.calls.map(([event]) => event)).toEqual([
+    "request",
+    "response",
+    "close",
+  ]);
   off.mockRestore();
+});
+
+test("a consent autosave keeps its field action when its response arrives after the action", async () => {
+  const site = await startServer(`
+    <label><input id="consent" type="checkbox">I agree</label>
+    <script>consent.onchange = () => fetch("/setFormValue", { method: "POST" });</script>
+  `);
+  site.answers.set("/setFormValue", "hold");
+  const page = await browser.newPage();
+  pages.push(page);
+  await page.goto(`${site.url}/form`);
+  let settingConsent = true;
+  const session = createPlaywrightApplyPageSession({ page });
+  const watch = session.watchFormMutations(
+    site.url,
+    () => true,
+    () => (settingConsent ? "set_checkbox" : undefined),
+  );
+  try {
+    const request = page.waitForRequest((request) =>
+      request.url().endsWith("/setFormValue"),
+    );
+    const response = page.waitForResponse((response) =>
+      response.url().endsWith("/setFormValue"),
+    );
+    await page.getByRole("checkbox").check();
+    await request;
+    settingConsent = false;
+    site.release();
+    expect(isApplicationSubmitRequest((await response).request())).toBe(false);
+    expect(await watch.flush()).toMatchObject([
+      {
+        path: "/setFormValue",
+        status: 201,
+        sourceAction: "set_checkbox",
+        finalSubmit: false,
+      },
+    ]);
+  } finally {
+    site.release();
+    watch.stop();
+  }
 });
 
 describe("a raw storage PUT", () => {

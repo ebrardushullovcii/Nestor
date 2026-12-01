@@ -755,7 +755,7 @@ export function readApplyPlacements(elements: Element[]): RawApplyPlacement[] {
         ? /\*\s*$/u.test(section) ||
           Boolean(
             sectionBox.querySelector(
-              "[aria-required='true'], label[class*='required' i], [class*='question-title'][class*='required' i]",
+              "[aria-required='true'], :is(label, legend, [class*='question-title'])[class*='required' i]",
             ),
           )
         : false;
@@ -1175,6 +1175,25 @@ export function collectApplyDocumentSnapshot(
         .replace(/^Question Body(?:[ \t]*\r?\n\s*|(?=[A-Z]))/u, "")
         .replace(/\s+/gu, " ")
         .trim();
+    const labelNoise =
+      "[hidden], [aria-hidden='true'], [role='status'], [aria-live]";
+    const cloneLabel = (
+      element: Element,
+      omit?: (child: Element) => boolean,
+    ): Element => {
+      const clone = element.cloneNode(true) as Element;
+      const originals = element.querySelectorAll("*");
+      const copies = clone.querySelectorAll("*");
+      for (const [index, child] of Array.from(originals).entries()) {
+        if (omit?.(child) || child.matches(labelNoise)) copies[index]?.remove();
+        else {
+          const { display, visibility } = getComputedStyle(child);
+          if (display === "none" || visibility === "hidden")
+            copies[index]?.remove();
+        }
+      }
+      return clone;
+    };
     const readLabelClone = (clone: Element): string => {
       // A template heading can be a separate node inside the actual label.
       // Remove it only when it stands on its own before the question.
@@ -1205,13 +1224,14 @@ export function collectApplyDocumentSnapshot(
       };
       return cleanLabel(textWithBoundaries(clone));
     };
-    const labelText = (element: Element | null, omit?: Element): string => {
-      if (!element) return "";
-      const clone = element.cloneNode(true) as Element;
-      if (omit)
-        clone.children
-          .item(Array.from(element.children).indexOf(omit))
-          ?.remove();
+    const labelText = (
+      element: Element | null,
+      omit?: Element,
+      allowReferencedContent = false,
+    ): string => {
+      if (!element || (!allowReferencedContent && element.matches(labelNoise)))
+        return "";
+      const clone = cloneLabel(element, (child) => child === omit);
       clone
         .querySelectorAll(
           `input, textarea, select, svg, script, style, noscript, template, [hidden], [aria-hidden='true'], [role='option'], [role='listbox'], ${selectors.listboxTriggers}`,
@@ -1225,7 +1245,7 @@ export function collectApplyDocumentSnapshot(
       const described = (element.getAttribute("aria-describedby") ?? "")
         .split(/\s+/u)
         .filter(Boolean)
-        .map((id) => labelText(document.getElementById(id)))
+        .map((id) => labelText(document.getElementById(id), undefined, true))
         .join(" ")
         .trim();
       if (["checkbox", "radio"].includes(choiceKind(element))) return described;
@@ -1249,17 +1269,9 @@ export function collectApplyDocumentSnapshot(
         if (sharesBlock) break;
         block = ancestor;
       }
-      const staticBlock = block?.cloneNode(true) as Element | undefined;
-      // Keep live feedback in page text, separate from the question's hint.
-      staticBlock
-        ?.querySelectorAll("[role='status'], [aria-live]")
-        .forEach((node) => node.remove());
       const hint =
         described ||
-        labelText(staticBlock ?? null)
-          .replace(label, "")
-          .replace(/\s+/gu, " ")
-          .trim();
+        labelText(block).replace(label, "").replace(/\s+/gu, " ").trim();
 
       return hint;
     };
@@ -1348,15 +1360,14 @@ export function collectApplyDocumentSnapshot(
           fieldsIn(ancestor).some((field) => !ownsField(field as HTMLElement))
         )
           break;
-        const clone = ancestor.cloneNode(true) as HTMLElement;
         // A label can sit in this box and still name a control outside it.
-        const clonedLabels = clone.querySelectorAll("label");
-        for (const [index, label] of Array.from(
-          ancestor.querySelectorAll("label"),
-        ).entries()) {
-          if (label.control && !ownsField(label.control))
-            clonedLabels.item(index)?.remove();
-        }
+        const clone = cloneLabel(
+          ancestor,
+          (child) =>
+            child instanceof HTMLLabelElement &&
+            !!child.control &&
+            !ownsField(child.control),
+        );
         clone
           .querySelectorAll(
             `input, textarea, select, button, svg, [hidden], [aria-hidden='true'], [role='option'], [role='listbox'], [role='grid'], [role='dialog'], [class*='popper' i], [class*='calendar' i], [class*='datepicker__' i], ${selectors.listboxTriggers}`,
@@ -1515,8 +1526,8 @@ export function collectApplyDocumentSnapshot(
           .includes(key)
       )
         return badge;
-      // Also recognize unmarked alphabetic badges when every option in the
-      // group encodes its ordinal before the label in the native value.
+      // Unmarked shortcut badges are also identifiable by their sequence
+      // across every option, including controls with semantic native values.
       const peers = namedRadios.get(`${scopeKeyFor(radio)}:name:${radio.name}`);
       if (
         peers &&
@@ -1526,15 +1537,11 @@ export function collectApplyDocumentSnapshot(
           return Array.from(peer.labels ?? []).some((peerLabel) => {
             const prefix = leadingBadge(peerLabel);
             return (
-              prefix?.matches("span") &&
-              prefix.textContent?.trim() === shortcut &&
-              peerLabel.textContent?.trim() === peer.value &&
-              peer.value.startsWith(shortcut)
+              prefix?.matches("span") && prefix.textContent?.trim() === shortcut
             );
           });
         }) &&
-        badge.matches("span") &&
-        label.textContent?.trim() === radio.value
+        badge.matches("span")
       )
         return badge;
       return undefined;
@@ -1732,6 +1739,47 @@ export function collectApplyDocumentSnapshot(
         ? shown[0]?.[0]
         : undefined;
     };
+    const nativePhoneCountryFor = (element: Element) => {
+      if (!(element instanceof HTMLInputElement) || element.type !== "tel")
+        return undefined;
+      for (
+        let box = element.parentElement, depth = 0;
+        box && depth < 3 && !box.matches("form, body");
+        box = box.parentElement, depth += 1
+      ) {
+        const controls = fieldsIn(box);
+        const select = controls.find(
+          (control): control is HTMLSelectElement =>
+            control instanceof HTMLSelectElement,
+        );
+        if (!select) {
+          if (controls.some((control) => control !== element)) break;
+          continue;
+        }
+        const picker = select.closest(selectors.listboxTriggers);
+        if (
+          select.form !== element.form ||
+          controls.some(
+            (control) =>
+              control !== element && control !== select && control !== picker,
+          )
+        )
+          break;
+        const selected = select.selectedOptions[0];
+        if (
+          selected &&
+          (select.autocomplete === "tel-country-code" ||
+            /(?:^|[\s(])\+[1-9]\d{0,2}(?!\d)/u.test(selected.label) ||
+            /(?:calling|dial(?:ing|ling)?|country) code/iu.test(
+              directLabel(select),
+            ))
+        ) {
+          return { label: selected.label, value: select.value };
+        }
+        break;
+      }
+      return undefined;
+    };
 
     // What a file input's own field shows about its upload: the site's
     // message for it, the chip with the chosen name, or the browser's
@@ -1895,6 +1943,7 @@ export function collectApplyDocumentSnapshot(
       const html = element as HTMLElement;
       const input = element instanceof HTMLInputElement ? element : null;
       const phoneCallingCode = phoneCallingCodeFor(element);
+      const nativePhoneCountry = nativePhoneCountryFor(element);
       const rowScopeKey = rowScopeKeyFor(element);
       const textarea = element instanceof HTMLTextAreaElement ? element : null;
       // These textareas carry the widget's verification token, not a form answer.
@@ -1939,7 +1988,10 @@ export function collectApplyDocumentSnapshot(
         .join(" — ");
       const label = challengeResponse
         ? "Site verification response"
-        : labelPart(directLabel(element, triggerText));
+        : labelPart(directLabel(element, triggerText)) ||
+          (["radio", "checkbox"].includes(choiceKind(element))
+            ? labelText(element)
+            : "");
       const hint = hintFor(element, label);
       const tagName = select
         ? "select"
@@ -1996,6 +2048,7 @@ export function collectApplyDocumentSnapshot(
           ? { formIndex: Array.from(document.forms).indexOf(owner) }
           : {}),
         ...(phoneCallingCode ? { phoneCallingCode } : {}),
+        ...(nativePhoneCountry ? { nativePhoneCountry } : {}),
         label,
         ...(inPageChrome(element) ? { pageChrome: true } : {}),
         hint:
@@ -2018,6 +2071,9 @@ export function collectApplyDocumentSnapshot(
         required:
           Boolean(input?.required ?? textarea?.required ?? select?.required) ||
           element.getAttribute("aria-required") === "true" ||
+          (["radio", "checkbox"].includes(choiceKind(element)) &&
+            element.closest(semanticGroup)?.getAttribute("aria-required") ===
+              "true") ||
           (listboxTrigger && /\*\s*$/u.test(label)) ||
           titledRequired(element),
         invalid:

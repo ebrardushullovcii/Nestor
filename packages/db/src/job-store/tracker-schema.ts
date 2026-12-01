@@ -2,7 +2,7 @@
  * The Applications tracker, beside Apply's `applications` table: where each
  * application stands after it is sent, its replies, interviews, reminders,
  * notes and tags. Apply's table keeps the work state; triggers here only add
- * a tracker row when Apply queues a job and mark it applied when it is sent.
+ * a tracker row when Apply queues a job and keep its sent state in sync.
  */
 export const TRACKER_SCHEMA = `
 CREATE TABLE IF NOT EXISTS tracker (
@@ -106,6 +106,17 @@ WHEN NEW.state = 'submitted' AND OLD.state <> 'submitted' BEGIN
   WHERE job_id = NEW.job_id AND status = 'applying';
   UPDATE jobs SET stage = 'applied', stage_at = COALESCE(NEW.submitted_at, NEW.updated_at)
   WHERE id = NEW.job_id AND stage <> 'applied';
+END;
+
+CREATE TRIGGER IF NOT EXISTS tracker_on_revised_submission AFTER UPDATE OF state ON applications
+WHEN OLD.state = 'submitted' AND NEW.state <> 'submitted' AND NOT EXISTS (
+  SELECT 1 FROM applications WHERE job_id = NEW.job_id AND state = 'submitted'
+) BEGIN
+  UPDATE tracker SET status = 'applying', applied_at = NULL,
+    status_at = NEW.updated_at, status_change_id = NULL
+  WHERE job_id = NEW.job_id AND status = 'applied';
+  UPDATE jobs SET stage = 'shortlisted', stage_at = NEW.updated_at
+  WHERE id = NEW.job_id AND stage = 'applied';
 END;
 
 -- The soonest open interview or reminder, so lists sort and Home counts by it.

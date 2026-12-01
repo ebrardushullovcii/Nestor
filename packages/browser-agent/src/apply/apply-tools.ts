@@ -303,7 +303,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
       function: {
         name: "submit_application",
         description:
-          "Say the form is complete and this is the button that sends it. First read the fresh page returned by fill_fields or observe and dismiss ordinary cookie banners, newsletter dialogs, and chat overlays using their own controls; readable fields can still have a covered send button. Job Finder writes a durable intent and presses it once per call ID, then returns page and request facts. Inspect them and record the observed outcome with record_send_outcome.",
+          "Say the form is complete and this is the button that sends it. First read the fresh page returned by fill_fields or observe and dismiss ordinary cookie banners, newsletter dialogs, and chat overlays using their own controls; readable fields can still have a covered send button. Job Finder writes a durable intent and presses it once per call ID. A press on the form of a waiting verification continues its original sendCallId. Inspect the returned page and request facts and record the observed outcome with record_send_outcome.",
         parameters: {
           type: "object",
           properties: { ref: { type: "string" } },

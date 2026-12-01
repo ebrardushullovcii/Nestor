@@ -4,6 +4,7 @@ import {
   serializeApplicationAuthorityDecisionPolicyForDigest,
   SubmissionArmedMarkerSchema,
   SubmissionExecutionGrantSchema,
+  SubmissionIdempotencyRecordSchema,
   SubmissionOutcomeRecordSchema,
   SubmissionPreflightRecordSchema,
 } from "@nestor/contracts";
@@ -19,6 +20,8 @@ import {
   type JobStore,
 } from "./job-store/job-store";
 import { createSendGuards, type SendGuards } from "./job-store/send-guards";
+import { createApplicationStore } from "./job-store/applications";
+import { createTrackerStore } from "./job-store/tracker";
 
 /** The guards over a store that lives for one test. */
 function memoryGuards(): SendGuards {
@@ -237,6 +240,184 @@ function createMarker(
     armedAt,
   });
 }
+
+test("revises sent projections atomically and retains a separate confirmation when superseding a duplicate", async () => {
+  const store = openJobStore(":memory:");
+  const repository = createSendGuards(store);
+  const applications = createApplicationStore(store);
+  const tracker = createTrackerStore(store);
+  try {
+    const { added: ids } = store.saveFoundJobs({
+      searchId: null,
+      jobs: [1, 2].map((n) => ({
+        title: `Engineer ${n}`,
+        company: "Replica",
+        location: "Remote",
+        workModes: ["remote"],
+        url: `https://jobs.example.com/${n}`,
+        applyUrl: null,
+        sourceId: "replica",
+        sourceLabel: "Replica",
+        sourceJobId: String(n),
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "Synthetic listing",
+      })),
+    });
+    const seedApplication = (jobId: number) =>
+      Number(
+        store
+          .sql(
+            `INSERT INTO applications (job_id, mode, state, attempt, queued_at, updated_at)
+       VALUES (?, 'confirm_before_submit', 'submitting', 1, ?, ?)`,
+          )
+          .run(jobId, Date.parse(at), Date.parse(at)).lastInsertRowid,
+      );
+    const saveConfirmation = (
+      jobId: number,
+      applicationId: number,
+      suffix: string,
+    ) => {
+      const preflight = {
+        ...createPreflight(),
+        id: `preflight_${suffix}`,
+        idempotencyKey: `send_${suffix}`,
+        jobId: String(jobId),
+        applicationRecordId: `application_${applicationId}`,
+        runId: `application_run_${applicationId}`,
+        resultId: `application_${applicationId}_attempt_1`,
+      };
+      const receipt = createOperatorResolution(preflight, "submitted");
+      const key = SubmissionIdempotencyRecordSchema.parse({
+        ...createMarker(preflight, `key_${suffix}`),
+        status: "resolved",
+        revision: 3,
+        createdAt: at,
+        updatedAt: verifiedAt,
+        outcomeId: receipt.id,
+        outcome: "submitted",
+        revokedAt: null,
+      });
+      store
+        .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+        .run(receipt.id, receipt.jobId, JSON.stringify(receipt));
+      store
+        .sql(
+          "INSERT INTO send_keys (id, idempotency_key, preflight_id, value) VALUES (?, ?, ?, ?)",
+        )
+        .run(key.id, key.idempotencyKey, key.preflightId, JSON.stringify(key));
+      return { preflight, receipt };
+    };
+    const [firstJob, secondJob] = ids as [number, number];
+    const firstId = seedApplication(firstJob);
+    const secondId = seedApplication(secondJob);
+    const first = saveConfirmation(firstJob, firstId, "first");
+    const duplicate = saveConfirmation(secondJob, secondId, "duplicate");
+    const valid = saveConfirmation(secondJob, secondId, "valid");
+    expect(applications.recordSubmission(firstId, 1, first.receipt)).toBe(true);
+    expect(applications.recordSubmission(secondId, 1, duplicate.receipt)).toBe(
+      true,
+    );
+    expect(store.stageCounts().applied).toBe(2);
+    expect(tracker.counts().applied).toBe(2);
+
+    const revisedAt = "2026-08-27T10:20:00.000Z";
+    const uncertain = createOutcome(first.preflight, "outcome_uncertain");
+    const revision = {
+      expectedOutcomeId: first.receipt.id,
+      expectedIdempotencyRevision: 3,
+      revisedAt,
+      outcome: uncertain,
+    };
+    store
+      .sql(
+        `CREATE TRIGGER fail_ledger_update BEFORE UPDATE ON send_keys
+      BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END`,
+      )
+      .run();
+    await expect(repository.resolveSubmissionOutcome(revision)).rejects.toThrow(
+      "simulated write failure",
+    );
+    expect(applications.getApplication(firstId)?.state).toBe("submitted");
+    expect(store.stageCounts().applied).toBe(2);
+    expect(tracker.counts().applied).toBe(2);
+    expect(
+      await repository.getSubmissionOutcomeRecord(uncertain.id),
+    ).toBeNull();
+    store.sql("DROP TRIGGER fail_ledger_update").run();
+
+    const result = await repository.resolveSubmissionOutcome(revision);
+    expect(result.status).toBe("recorded");
+    expect(
+      SubmissionIdempotencyRecordSchema.parse(result.idempotency),
+    ).toMatchObject({
+      status: "outcome_uncertain",
+      outcome: "outcome_uncertain",
+      updatedAt: revisedAt,
+    });
+    expect(
+      await repository.listSubmissionOutcomeRecords({
+        jobId: String(firstJob),
+      }),
+    ).toEqual(expect.arrayContaining([first.receipt, uncertain]));
+    expect(applications.getApplication(firstId)).toMatchObject({
+      state: "uncertain",
+      submittedAt: null,
+      updatedAt: revisedAt,
+    });
+    expect(store.stageCounts().applied).toBe(1);
+    expect(tracker.counts().applied).toBe(1);
+    expect(
+      store
+        .sql(
+          "SELECT status, applied_at, status_at FROM tracker WHERE job_id = ?",
+        )
+        .get(firstJob),
+    ).toEqual({
+      status: "applying",
+      applied_at: null,
+      status_at: Date.parse(revisedAt),
+    });
+    expect(
+      store.sql("SELECT stage FROM jobs WHERE id = ?").get(firstJob),
+    ).toEqual({ stage: "shortlisted" });
+
+    const superseded = createOperatorResolution(
+      duplicate.preflight,
+      "not_submitted",
+    );
+    await expect(
+      repository.resolveSubmissionOutcome({
+        expectedOutcomeId: duplicate.receipt.id,
+        expectedIdempotencyRevision: 3,
+        revisedAt,
+        outcome: superseded,
+      }),
+    ).resolves.toMatchObject({
+      status: "recorded",
+      idempotency: { status: "resolved", outcome: "not_submitted" },
+    });
+    expect(applications.getSubmissionReceipt(secondId)).toEqual(valid.receipt);
+    expect(applications.getApplication(secondId)?.state).toBe("submitted");
+    expect(store.stageCounts().applied).toBe(1);
+    expect(tracker.counts().applied).toBe(1);
+    expect(
+      await repository.listSubmissionOutcomeRecords({
+        jobId: String(secondJob),
+      }),
+    ).toEqual(
+      expect.arrayContaining([duplicate.receipt, valid.receipt, superseded]),
+    );
+  } finally {
+    store.close();
+  }
+});
 
 function createAuthorityFixture(
   suffix: string,

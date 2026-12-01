@@ -26,11 +26,13 @@ import {
   ApplySendOutcomeDecisionSchema,
   ApplicationSendInvestigationSchema,
   describeBrowserError,
+  normalizeFormQuestionPrompt,
   type ApplicationAfterPressObservation,
   type ApplicationAttemptProgress,
   type ApplicationAttemptQuestion,
   type ApplyPersonRequest,
   type ApplyFinishSendOutcome,
+  type SubmissionFieldAction,
 } from "@nestor/contracts";
 import { withReasoningTask, type LLMClient } from "../agent/contracts";
 import { createVisualPageTools } from "../visual-page-tools";
@@ -58,6 +60,7 @@ import {
 } from "./apply-tools";
 import { buildCoverLetterRequest, isCoverLetterControl } from "./cover-letter";
 import { reviewFieldKey, screenKey } from "./form-replay";
+import { questionLabel } from "./question-text";
 import {
   applicationModelFactsMessages,
   applicationResumeFactsMessage,
@@ -93,6 +96,7 @@ interface RecordedSendPress {
   at: string;
   url: string | null;
   control: PressControl;
+  verificationForm?: { url: string | null; control: PressControl };
 }
 
 type SendMutationWatch = ReturnType<
@@ -119,10 +123,33 @@ async function runApplyAgentPrivate(
     ? AbortSignal.any([input.signal, abort.signal])
     : abort.signal;
   const documentCatalog = [...input.sources.documents];
+  let activeFieldAction: SubmissionFieldAction | undefined;
+  const withFieldAction = async <T>(
+    action: SubmissionFieldAction,
+    run: () => Promise<T>,
+  ): Promise<T> => {
+    activeFieldAction = action;
+    try {
+      return await run();
+    } finally {
+      activeFieldAction = undefined;
+    }
+  };
+  const hands = timingRecord.hands(input.hands);
   const runConfig: ApplyAgentConfig = {
     ...input,
     signal,
-    hands: timingRecord.hands(input.hands),
+    hands: {
+      ...hands,
+      fillText: (...args) =>
+        withFieldAction("type", () => hands.fillText(...args)),
+      chooseOption: (...args) =>
+        withFieldAction("select", () => hands.chooseOption(...args)),
+      setToggle: (...args) =>
+        withFieldAction("set_checkbox", () => hands.setToggle(...args)),
+      uploadFile: (...args) =>
+        withFieldAction("upload", () => hands.uploadFile(...args)),
+    },
     sources: {
       ...input.sources,
       applicationAutomationMode: input.authority.mode,
@@ -160,30 +187,48 @@ async function runApplyAgentPrivate(
   const observedFields = new Set<string>(),
     notes: string[] = [];
   const fieldKeys = new Map<string, string>();
+  const identitiesFor = (control: ApplyFormControl): string[] => {
+    const { kind, scopeKey, frame, formIndex } = control;
+    const scope = JSON.stringify([kind, frame, scopeKey ?? formIndex]);
+    const group = control.choiceGroupKey;
+    const grouped =
+      kind === "radio" || control.answerControlType === "multi_choice";
+    const [id, name] = JSON.parse(control.nativeIdentity ?? "[]") as string[];
+    const label = normalizeFormQuestionPrompt(questionLabel(control));
+    return [
+      ...(grouped && group ? [`${scope}|group:${group}`] : []),
+      ...(!grouped && name ? [`${scope}|name:${name}`] : []),
+      ...(!grouped && id ? [`${scope}|id:${id}`] : []),
+      ...(label ? [`${scope}|label:${label}`] : []),
+    ];
+  };
   const fieldKeyFor = (
     observation: ApplyFormObservation,
     control: ApplyFormControl,
   ) => {
-    const key = reviewFieldKey(observation, control);
-    if (
-      control.kind === "radio" ||
-      control.answerControlType === "multi_choice"
-    )
-      return key;
-    const identity = JSON.stringify([
-      screenKey(observation),
-      control.frame,
-      control.nativeIdentity &&
-      !observation.controls.some(
-        (peer) =>
-          peer !== control && peer.nativeIdentity === control.nativeIdentity,
+    const sameChoiceGroup = (peer: ApplyFormControl) =>
+      !!control.choiceGroupKey &&
+      peer.kind === control.kind &&
+      peer.choiceGroupKey === control.choiceGroupKey &&
+      (control.kind === "radio" ||
+        control.answerControlType === "multi_choice");
+    const identities = identitiesFor(control)
+      .filter(
+        (identity) =>
+          !observation.controls.some(
+            (peer) =>
+              peer !== control &&
+              !sameChoiceGroup(peer) &&
+              identitiesFor(peer).includes(identity),
+          ),
       )
-        ? control.nativeIdentity
-        : control.ref,
-    ]);
-    const known = fieldKeys.get(identity);
-    if (known !== undefined) return known;
-    fieldKeys.set(identity, key);
+      .map((identity) => `${screenKey(observation)}|${identity}`);
+    const key =
+      identities
+        .map((identity) => fieldKeys.get(identity))
+        .find((entry) => entry !== undefined) ??
+      reviewFieldKey(observation, control);
+    for (const identity of identities) fieldKeys.set(identity, key);
     return key;
   };
   const timeline = (input.earlierActivity ?? []).map((entry) => ({
@@ -206,6 +251,7 @@ async function runApplyAgentPrivate(
   >();
   // Each press of a send control, by call ID: when, and the page it was on.
   const pressedSends = new Map<string, RecordedSendPress>();
+  const sendToolCalls = new Map<string, string>();
   const sendWatches = new Map<string, SendMutationWatch>();
   const lateSendRequests = new Map<
     string,
@@ -221,13 +267,19 @@ async function runApplyAgentPrivate(
     ...observation.links,
     ...observation.controls,
   ];
-  const isSendControl = (control: PressControl, original: PressControl) =>
+  const isSameForm = (control: PressControl, original: PressControl) =>
     control.scopeKey === original.scopeKey &&
     control.formIndex === original.formIndex &&
-    JSON.stringify(control.frame) === JSON.stringify(original.frame) &&
+    JSON.stringify(control.frame) === JSON.stringify(original.frame);
+  const isSendControl = (control: PressControl, original: PressControl) =>
+    isSameForm(control, original) &&
     (control.ref === original.ref ||
       (original.label !== "" && control.label === original.label));
-  const openSendForClick = (observation: ApplyFormObservation, ref: string) => {
+  const openSendForPress = (
+    observation: ApplyFormObservation,
+    ref: string,
+    includeUncertain: boolean,
+  ) => {
     if (auxiliaryTab(observation)) return undefined;
     const control = pressControls(observation).find(
       (entry) => entry.ref === ref,
@@ -235,8 +287,21 @@ async function runApplyAgentPrivate(
     if (!control) return undefined;
     return [...pressedSends].reverse().find(([id, press]) => {
       const outcome = sendDecisions.get(id);
+      const matchesForm = (form: {
+        url: string | null;
+        control: PressControl;
+      }) =>
+        safePageUrl(observation.url) === safePageUrl(form.url) &&
+        isSameForm(control, form.control);
+      if (outcome === "waiting")
+        return (
+          matchesForm(press) ||
+          (press.verificationForm !== undefined &&
+            matchesForm(press.verificationForm))
+        );
       return (
-        (outcome === "uncertain" || outcome === "waiting") &&
+        includeUncertain &&
+        outcome === "uncertain" &&
         safePageUrl(observation.url) === safePageUrl(press.url) &&
         isSendControl(control, press.control)
       );
@@ -308,6 +373,21 @@ async function runApplyAgentPrivate(
     sendWatches.delete(sendCallId);
     await saveLateSendRequests(sendCallId, watch);
   };
+  const watchSend = (sendCallId: string, origin: string) => {
+    if (sendWatches.has(sendCallId) || !config.hands.watchFormMutations) return;
+    const watch: SendMutationWatch = {
+      origin,
+      ...config.hands.watchFormMutations(
+        origin,
+        () =>
+          [...sendWatches.values()]
+            .reverse()
+            .find((entry) => entry.origin === origin) === watch,
+        () => activeFieldAction,
+      ),
+    };
+    sendWatches.set(sendCallId, watch);
+  };
   const recordedSends = new Set<string>();
   const unresolvedSendsFact = (): string => {
     const open = [...pressedSends].filter(([id]) => !recordedSends.has(id));
@@ -315,6 +395,14 @@ async function runApplyAgentPrivate(
       ([id, outcome]) => outcome === "uncertain" && recordedSends.has(id),
     );
     return [
+      ...[...sendDecisions]
+        .filter(
+          ([id, outcome]) => outcome === "waiting" && pressedSends.has(id),
+        )
+        .map(([id]) => {
+          const press = pressedSends.get(id)!;
+          return `Send ledger: sendCallId=${id} is waiting for verification on ${safePageUrl(press.verificationForm?.url ?? press.url) ?? "the application form"}. A verification or resubmit press on this form continues this same sendCallId. Record its outcome with that ID.`;
+        }),
       ...(open.length
         ? [
             `Send ledger: these send calls have no outcome you recorded yet: ${open.map(([id, press]) => `sendCallId=${id} (pressed ${press.at} on ${safePageUrl(press.url) ?? "an unknown page"})`).join("; ")}. Record what each one did with record_send_outcome.`,
@@ -335,6 +423,22 @@ async function runApplyAgentPrivate(
     id: string,
     outcome: "confirmed" | "failed" | "uncertain" | "waiting",
   ) => {
+    if (outcome === "waiting" && page && !auxiliaryTab(page)) {
+      const press = pressedSends.get(id);
+      const verificationControl = page.controls.find(
+        (control) =>
+          control.visible && control.credentialRole === "one_time_code",
+      );
+      if (
+        press &&
+        verificationControl &&
+        page.origin === URL.parse(press.url ?? "")?.origin
+      )
+        press.verificationForm = {
+          url: page.url ?? null,
+          control: verificationControl,
+        };
+    }
     sendDecisions.set(id, outcome === "confirmed" ? "submitted" : outcome);
     sendOutcome = [...sendDecisions.values()].includes("submitted")
       ? "submitted"
@@ -362,6 +466,29 @@ async function runApplyAgentPrivate(
       omitAuxiliaryVerificationTrace();
       return;
     }
+    const prior = input.priorWaitingSend;
+    if (
+      prior &&
+      !pressedSends.has(prior.sendCallId) &&
+      safePageUrl(next.url) === prior.pageUrl &&
+      next.origin
+    ) {
+      const codeControl = next.controls.find(
+        (control) =>
+          control.visible && control.credentialRole === "one_time_code",
+      );
+      if (codeControl) {
+        pressedSends.set(prior.sendCallId, {
+          at: prior.pressedAt,
+          url: prior.pageUrl,
+          control: { ...codeControl, ref: "", label: "" },
+          verificationForm: { url: prior.pageUrl, control: codeControl },
+        });
+        recordedSends.add(prior.sendCallId);
+        updateSendOutcome(prior.sendCallId, "waiting");
+        watchSend(prior.sendCallId, codeControl.frame?.origin ?? next.origin);
+      }
+    }
     occurrences.observe(next);
     receipts.observe(next);
     const recordsControl = (c: ApplyFormObservation["controls"][number]) =>
@@ -387,8 +514,17 @@ async function runApplyAgentPrivate(
       if (!c.credentialRole) observedFields.add(fieldKeyFor(next, c));
     }
     for (const control of controls) {
-      if (control.credentialRole || control.kind === "file") continue;
+      if (control.credentialRole) continue;
       const fieldKey = fieldKeyFor(next, control);
+      if (control.kind === "file") {
+        const attached = reviewAttachments.get(fieldKey);
+        if (attached)
+          reviewAttachments.set(fieldKey, {
+            ...attached,
+            controlLabel: questionPrompt(control),
+          });
+        continue;
+      }
       if (control.kind === "checkbox" || control.kind === "radio") {
         if (!control.checked) {
           if (
@@ -407,7 +543,14 @@ async function runApplyAgentPrivate(
       }
       const value = observedControlValue(control, next.controls);
       const existing = reviewFilled.get(fieldKey);
-      if (existing?.answer.value === value) continue;
+      if (existing?.answer.value === value) {
+        reviewFilled.set(fieldKey, {
+          ...existing,
+          ref: control.ref,
+          label: questionPrompt(control),
+        });
+        continue;
+      }
       reviewFilled.set(fieldKey, {
         fieldKey,
         ref: control.ref,
@@ -429,15 +572,17 @@ async function runApplyAgentPrivate(
       ? []
       : (next.summaryRows ?? [])
     ).entries()) {
-      if (
-        [...reviewFilled.values()].some(
-          (f) =>
-            (f.label === row.label || f.label.endsWith(` — ${row.label}`)) &&
-            f.answer.value === row.value,
-        )
-      )
-        continue;
-      const fieldKey = `${next.url}|summary:${row.label}`;
+      const label = normalizeFormQuestionPrompt(row.label);
+      const peers = [...reviewFilled.values()].filter(
+        (entry) =>
+          normalizeFormQuestionPrompt(entry.label) === label ||
+          normalizeFormQuestionPrompt(entry.label.split(" — ").at(-1) ?? "") ===
+            label,
+      );
+      const matched = peers.length === 1 ? peers[0] : undefined;
+      if (matched?.answer.value === row.value) continue;
+      const fieldKey =
+        matched?.fieldKey ?? `${safePageUrl(next.url)}|summary:${label}`;
       reviewFilled.set(fieldKey, {
         fieldKey,
         ref: `summary_${index}`,
@@ -502,7 +647,7 @@ async function runApplyAgentPrivate(
       filledFields: [...new Set(values.map(({ field }) => field))],
       filledValues: values,
       ...(investigations.length ? { investigations: [...investigations] } : {}),
-      uploadedFiles: attachments.map(
+      uploadedFiles: [...reviewAttachments.values()].map(
         ({ controlLabel, fileName, documentId }) => ({
           field: controlLabel,
           fileName,
@@ -826,7 +971,8 @@ async function runApplyAgentPrivate(
       now,
       guardState,
       seenObservation: before,
-      openSendForClick,
+      openSendForClick: (observation, ref) =>
+        openSendForPress(observation, ref, true),
     });
     if (outcome.kind === "finished") {
       await readHandedOptions(outcome.forPerson);
@@ -860,10 +1006,18 @@ async function runApplyAgentPrivate(
         const fieldKey = control
           ? fieldKeyFor(before, control)
           : outcome.filled.ref;
+        const latest = reviewFilled.get(fieldKey);
         const entry = { ...outcome.filled, fieldKey };
         if (!control || isApplicantAnswerControl(control)) {
           filled.push(entry);
-          if (entry.answer.value.trim()) reviewFilled.set(fieldKey, entry);
+          if (
+            entry.answer.value.trim() &&
+            (!latest || latest.answer.value === entry.answer.value)
+          )
+            reviewFilled.set(fieldKey, {
+              ...entry,
+              ...(latest ? { label: latest.label, ref: latest.ref } : {}),
+            });
         }
         const requested =
           proposal.tool === "type" && proposal.text !== entry.answer.value
@@ -888,6 +1042,44 @@ async function runApplyAgentPrivate(
       }
       case "ready_to_send": {
         const prePress = outcome.observation;
+        const usedSend = sendToolCalls.get(callId);
+        if (usedSend)
+          return {
+            kind: "ok",
+            content: `This tool call already belongs to sendCallId=${usedSend}. Inspect the page and record its outcome on that sendCallId.\n\n${describeView(prePress)}`,
+          };
+        const waitingSend = openSendForPress(
+          prePress,
+          outcome.finalActionRef,
+          false,
+        );
+        if (waitingSend) {
+          sendToolCalls.set(callId, waitingSend);
+          const result = await config.hands.clickElement(
+            outcome.finalActionRef,
+            {
+              applicationSend: true,
+            },
+          );
+          let afterPress: ApplyFormObservation | null = null;
+          let facts: ApplicationAfterPressObservation | undefined;
+          try {
+            afterPress = await readPage();
+          } finally {
+            facts = saveAfterPress(
+              waitingSend,
+              "submit_application",
+              result.clickFacts?.requestsAfterClick ?? [],
+              afterPress,
+            );
+          }
+          return {
+            kind: "ok",
+            status: result.ok ? "done" : "failed",
+            progress: result.ok,
+            content: `Continued waiting sendCallId=${waitingSend}. Press result: ${result.ok ? result.observedValue : result.error}. After-press facts: ${JSON.stringify(facts)}. Inspect the page and record the outcome on that sendCallId.\n\n${page ? describeView(page) : "Page unavailable."}`,
+          };
+        }
         const sendPage = prePress.url?.split(/[?#]/u)[0];
         const sendControl = pressControls(prePress).find(
           (c) => c.ref === outcome.finalActionRef,
@@ -960,26 +1152,13 @@ async function runApplyAgentPrivate(
           ),
         ];
         const formOrigin = sendControl?.frame?.origin ?? url?.origin;
-        if (
-          formOrigin &&
-          !auxiliaryTab(prePress) &&
-          !sendWatches.has(callId) &&
-          config.hands.watchFormMutations
-        ) {
-          const watch: SendMutationWatch = {
-            origin: formOrigin,
-            ...config.hands.watchFormMutations(
-              formOrigin,
-              () =>
-                [...sendWatches.values()]
-                  .reverse()
-                  .find(({ origin }) => origin === formOrigin) === watch,
-            ),
-          };
-          sendWatches.set(callId, watch);
-        }
-        const receipt = await config
-          .submitApplication(
+        if (formOrigin && !auxiliaryTab(prePress))
+          watchSend(callId, formOrigin);
+        let browserActionStarted = false;
+        const submitApplication = config.submitApplication;
+        let receipt: Awaited<ReturnType<typeof submitApplication>>;
+        try {
+          receipt = await submitApplication(
             decision,
             url &&
               ["http:", "https:"].includes(url.protocol) &&
@@ -1004,11 +1183,30 @@ async function runApplyAgentPrivate(
                   },
                 }
               : undefined,
-          )
-          .catch(async (error: unknown) => {
-            await settleSendWatch(callId);
-            throw error;
-          });
+            () => {
+              browserActionStarted = true;
+            },
+          );
+        } catch (error) {
+          config.signal?.throwIfAborted();
+          await settleSendWatch(callId);
+          if (browserActionStarted) throw error;
+          return {
+            kind: "ok",
+            status: "failed",
+            content: JSON.stringify({
+              layer: "application_send_preparation",
+              browserPressIssued: false,
+              error: traceSafe(
+                describeBrowserError(
+                  error,
+                  "Application send preparation failed.",
+                ),
+              ),
+              next: "Recover or report this application error. The browser was never asked to press the control.",
+            }),
+          };
+        }
         note(receipt.content);
         const sendCallId = receipt.sendCallId ?? callId;
         const watch = sendWatches.get(callId);
@@ -1019,6 +1217,7 @@ async function runApplyAgentPrivate(
           sendWatches.set(sendCallId, watch);
         }
         if (receipt.outcome) {
+          sendToolCalls.set(callId, sendCallId);
           updateSendOutcome(sendCallId, "uncertain");
           pressedSends.set(sendCallId, {
             at: now().toISOString(),
@@ -1068,6 +1267,8 @@ async function runApplyAgentPrivate(
         content = "Current page:";
         break;
     }
+    if ("openSendPress" in outcome && outcome.openSendPress)
+      content += ` This press continued sendCallId=${outcome.openSendPress.sendCallId}.`;
     const uploadFacts = outcome.observation.controls
       .filter((c) => c.upload)
       .map((c) => ({ field: questionPrompt(c), ...c.upload }));
@@ -1088,7 +1289,9 @@ async function runApplyAgentPrivate(
   try {
     const initialPage = await readPage();
     initialOrigin = initialPage.origin;
-    opening = describeView(initialPage);
+    opening = [describeView(initialPage), unresolvedSendsFact()]
+      .filter(Boolean)
+      .join("\n\n");
   } catch (error) {
     opening = `The initial read failed: ${describeBrowserError(error, "The browser failed.")}. Recover with observe, wait or navigate.`;
   }

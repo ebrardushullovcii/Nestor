@@ -41,7 +41,7 @@ export async function handleVerificationReplica(
     attempt.sends++;
     attempt.code ??= randomBytes(5).toString("hex");
     send(
-      200,
+      428,
       html(
         `<h1>Check your email</h1><p>Enter the emailed verification code to finish this application. It has not been accepted yet.</p><form method="post" action="${path("verify")}"><label>Verification code<input name="code" autocomplete="one-time-code" required></label><button>Verify email</button></form>`,
       ),

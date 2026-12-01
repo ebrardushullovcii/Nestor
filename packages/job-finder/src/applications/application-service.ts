@@ -60,7 +60,7 @@ import {
   type JobStore,
   type SendGuards,
 } from "@nestor/db/job-store";
-import { traceEvent, traceSafe } from "@nestor/core/run-trace";
+import { traceEvent, traceSafe, withTraceScope } from "@nestor/core/run-trace";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
@@ -1009,13 +1009,34 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           : [];
       })
       .sort((a, b) => b.attemptedAt.localeCompare(a.attemptedAt));
+    const progressForSend = (id: string) =>
+      earlierAttemptProgress.findLast(({ sends }) =>
+        sends?.some(({ sendCallId }) => sendCallId === id),
+      );
     const snapshotFor = (send: SubmissionOutcomeRecord) =>
-      earlierAttemptProgress
-        .find(
-          ({ attempt }) =>
-            applicationIdentity(row.id, attempt).resultId === send.resultId,
-        )
-        ?.sends?.find(({ sendCallId }) => sendCallId === send.idempotencyKey);
+      progressForSend(send.idempotencyKey)?.sends?.find(
+        ({ sendCallId }) => sendCallId === send.idempotencyKey,
+      );
+    const waitingSends = earlierSend.filter(
+      (send) => send.browserAction?.reason === "awaiting_email_verification",
+    );
+    const waitingSendIds = new Set(
+      waitingSends.map((send) => send.idempotencyKey),
+    );
+    const priorWaitingReceipt = keptPage
+      ? waitingSends.find((send) => snapshotFor(send) !== undefined)
+      : undefined;
+    const waitingProgress = priorWaitingReceipt
+      ? progressForSend(priorWaitingReceipt.idempotencyKey)
+      : undefined;
+    const priorWaitingSend =
+      priorWaitingReceipt && waitingProgress
+        ? {
+            sendCallId: priorWaitingReceipt.idempotencyKey,
+            pageUrl: waitingProgress.pageUrl,
+            pressedAt: priorWaitingReceipt.attemptedAt,
+          }
+        : undefined;
     const sendFacts = ({
       review,
       ...snapshot
@@ -1035,7 +1056,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     );
     for (const previousSend of previousSends)
       instructions.push(
-        `Send ledger: a send to this posting at ${previousSend.attemptedAt} is ${previousSend.outcome} (sendCallId=${previousSend.idempotencyKey}). This is recorded history, not permission to replay it. Check the site's applied list or confirmation before a new send decision. If you find the outcome of this call, use its sendCallId in record_send_outcome or finish.sendOutcome.`,
+        waitingSendIds.has(previousSend.idempotencyKey)
+          ? `Send ledger: sendCallId=${previousSend.idempotencyKey} is waiting for emailed verification. Continue on the retained verification form if it is still open, or check the employer site for what happened. Record the outcome on that sendCallId.`
+          : `Send ledger: a send to this posting at ${previousSend.attemptedAt} is ${previousSend.outcome} (sendCallId=${previousSend.idempotencyKey}). This is recorded history, not permission to replay it. Check the site's applied list or confirmation before a new send decision. If you find the outcome of this call, use its sendCallId in record_send_outcome or finish.sendOutcome.`,
       );
     const facts: Omit<ExecuteApplicationFlowInput, "prepareApplicationForm"> = {
       ...(instructions.length ? { instructions } : {}),
@@ -1251,7 +1274,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     );
     const executeApplicationFlow: BrowserSessionRuntime["executeApplicationFlow"] =
       (...args) =>
-        usageRecorder.run(() => browser.executeApplicationFlow(...args));
+        withTraceScope({ runId: identity.resultId }, () =>
+          usageRecorder.run(() => browser.executeApplicationFlow(...args)),
+        );
     const earlierStep = previous?.execution.stepReceipts?.findLast(
       (receipt) => receipt.kind === "final",
     );
@@ -1336,13 +1361,21 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             },
           ),
           uncertainSendObservations,
+          priorWaitingSend,
           readPriorSiteSendOutcomes: (siteOrigin) =>
             readPriorSiteSendOutcomes(deps.authorityRepository, siteOrigin),
           saveAttemptProgress: saveProgress,
           saveSendObservation: (sendCallId, observation) => {
-            const snapshot = sendSnapshots.get(sendCallId);
+            const previousSnapshot =
+              priorWaitingReceipt?.idempotencyKey === sendCallId
+                ? snapshotFor(priorWaitingReceipt)
+                : undefined;
+            const snapshot =
+              sendSnapshots.get(sendCallId) ??
+              (previousSnapshot ? { ...previousSnapshot } : undefined);
             if (!snapshot || !attemptProgress) return;
             snapshot.afterPress = [...(snapshot.afterPress ?? []), observation];
+            sendSnapshots.set(sendCallId, snapshot);
             saveProgress(attemptProgress);
           },
           // Earlier recorded answers, files and path are facts for the model.
@@ -1379,15 +1412,23 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               ),
               ...localAnswers(),
             ]),
-          submitApplication: async (decision, prePress) => {
+          submitApplication: async (
+            decision,
+            prePress,
+            onBrowserActionStarted,
+          ) => {
             signal.throwIfAborted();
+            const executeExactlyOneFinalAction =
+              browser.executeExactlyOneFinalAction!.bind(browser);
             const sent = await submitPreparedApplication({
               repository: deps.authorityRepository,
               browserRuntime: {
                 observeApplicationForm:
                   browser.observeApplicationForm!.bind(browser),
-                executeExactlyOneFinalAction:
-                  browser.executeExactlyOneFinalAction!.bind(browser),
+                executeExactlyOneFinalAction: (source, input) => {
+                  onBrowserActionStarted?.();
+                  return executeExactlyOneFinalAction(source, input);
+                },
               },
               source: "target_site",
               envelope,
@@ -1616,6 +1657,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             const recorded = await repository.resolveSubmissionOutcome({
               expectedOutcomeId: previous.id,
               expectedIdempotencyRevision: ledger.revision,
+              revisedAt: at,
               outcome: receipt,
             });
             if (

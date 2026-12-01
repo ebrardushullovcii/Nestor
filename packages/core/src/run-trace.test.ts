@@ -15,6 +15,7 @@ import {
   withVerificationPrivacy,
   omitAuxiliaryVerificationTrace,
   tracePrivateToolProgress,
+  withTraceScope,
   markVerificationPrivate,
   verificationIsPrivate,
   holdVerificationTrace,
@@ -494,7 +495,10 @@ test("private tab progress is immediate and its trace cannot retain mailbox data
       });
       omitAuxiliaryVerificationTrace();
       await Promise.resolve();
-      tracePrivateToolProgress("press_key", "start", "tab1");
+      withTraceScope(
+        { runId: "application_79_attempt_1", subject: "private scope subject" },
+        () => tracePrivateToolProgress("press_key", "start", "tab1"),
+      );
       traceEvent("provider_request", {
         request: "Message subject and code 123456",
       });
@@ -509,13 +513,27 @@ test("private tab progress is immediate and its trace cannot retain mailbox data
           name: "press_key",
           phase: "start",
           tabId: "tab1",
+          runId: "application_79_attempt_1",
         }),
       ]);
       tracePrivateToolProgress("press_key", "finish", "tab1");
     });
     expect(traceLines(dir)).toHaveLength(3);
+    const [progress] = traceLines(dir).filter(
+      ({ event }) => event === "private_tool_progress",
+    );
+    expect(Object.keys(progress ?? {}).sort()).toEqual([
+      "at",
+      "event",
+      "name",
+      "phase",
+      "pid",
+      "runId",
+      "seq",
+      "tabId",
+    ]);
     expect(JSON.stringify(traceLines(dir))).not.toMatch(
-      /mail\.example\.test|private"|123456/u,
+      /mail\.example\.test|private"|123456|private scope subject/u,
     );
     expect(existsSync(path.join(dir, "shots"))).toBe(false);
   } finally {

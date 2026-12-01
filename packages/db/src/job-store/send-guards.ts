@@ -210,7 +210,55 @@ export function createSendGuards(store: JobStore): SendGuards {
     },
   };
   return {
-    ...createApplicationAuthorityRepositoryMethods(stateStore),
+    ...createApplicationAuthorityRepositoryMethods(
+      stateStore,
+      (state, previous, outcome, updatedAt) => {
+        const application = sql(`SELECT id, job_id FROM applications
+          WHERE 'application_' || id = ? AND CAST(job_id AS TEXT) = ?
+            AND submission_outcome_id = ? AND state IN ('submitted', 'uncertain', 'failed')`).get(
+          outcome.applicationRecordId,
+          outcome.jobId,
+          previous.id,
+        ) as { id: number; job_id: number } | undefined;
+        if (!application) return;
+        const otherConfirmation = state.submissionIdempotencyRecords.find(
+          (key) =>
+            key.applicationRecordId === outcome.applicationRecordId &&
+            key.jobId === outcome.jobId &&
+            key.idempotencyKey !== outcome.idempotencyKey &&
+            key.outcome === "submitted",
+        );
+        const receipt =
+          outcome.outcome === "submitted" || !otherConfirmation
+            ? outcome
+            : (state.submissionOutcomeRecords.find(
+                ({ id }) => id === otherConfirmation.outcomeId,
+              ) ?? outcome);
+        const stateAfter =
+          receipt.outcome === "submitted"
+            ? "submitted"
+            : receipt.outcome === "outcome_uncertain"
+              ? "uncertain"
+              : "failed";
+        sql(`UPDATE applications SET state = ?, submitted_at = ?, updated_at = ?,
+          submission_outcome_id = ?, submission_outcome_json = ? WHERE id = ?`).run(
+          stateAfter,
+          stateAfter === "submitted"
+            ? Date.parse(receipt.verifiedAt ?? receipt.attemptedAt)
+            : null,
+          Date.parse(updatedAt),
+          receipt.id,
+          JSON.stringify(receipt),
+          application.id,
+        );
+        store.notify({
+          cause: "application",
+          stages: ["shortlisted", "resume", "applied"],
+          ids: [application.job_id],
+          searchId: null,
+        });
+      },
+    ),
     ...createApplicationAnswerSnapshotRepositoryMethods(stateStore),
   };
 }

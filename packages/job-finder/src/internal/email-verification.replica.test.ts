@@ -17,10 +17,10 @@ import {
   type ApplyAgentConfig,
 } from "@nestor/browser-agent";
 import {
-  createPlaywrightApplyPageMechanics,
   observeApplicationForm,
   executeExactlyOneFinalAction,
 } from "@nestor/browser-runtime";
+import { createPlaywrightApplyPageSession } from "@nestor/browser-runtime/apply-page";
 import { traceEvent, withTraceScope } from "@nestor/core/run-trace";
 import {
   runApplicationSubmissionRuntime,
@@ -61,12 +61,13 @@ afterAll(async () => {
 }, 30_000);
 
 test.each([
-  "autonomous_submit",
-  "prepare_only",
-  "confirm_before_submit",
+  ["autonomous_submit", "click"],
+  ["autonomous_submit", "submit_application"],
+  ["prepare_only", null],
+  ["confirm_before_submit", null],
 ] as const)(
-  "%s keeps its form and records one code-completed send or no Fill send, without retaining codes",
-  async (mode) => {
+  "%s with %s keeps its form and records one code-completed send or no Fill send, without retaining codes",
+  async (mode, continuationTool) => {
     const dir = mkdtempSync(join(tmpdir(), "email-verification-trace-"));
     vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
     const context = await browser.newContext();
@@ -98,7 +99,7 @@ test.each([
           body: await (await context.request.get(url("inbox"))).text(),
         }),
       );
-      const mechanics = createPlaywrightApplyPageMechanics(page);
+      const mechanics = createPlaywrightApplyPageSession({ page });
       const hands = createApplyPageHands(mechanics);
       const submit = vi.fn<NonNullable<ApplyAgentConfig["submitApplication"]>>(
         async (decision) => {
@@ -140,14 +141,24 @@ test.each([
           };
           const sent = await runApplicationSubmissionRuntime(input);
           expect(sent.status).toBe("outcome_uncertain");
+          const requestsAfterClick =
+            "outcome" in sent
+              ? sent.outcome?.browserAction?.requestsAfterClick
+              : undefined;
+          expect(requestsAfterClick).toContainEqual(
+            expect.objectContaining({ method: "POST", status: 428 }),
+          );
           return {
             outcome: "outcome_uncertain",
             sendCallId: decision.callId!,
             content: `sendCallId=${decision.callId}; inspect the open email verification step.`,
+            ...(requestsAfterClick ? { requestsAfterClick } : {}),
           };
         },
       );
       const reports: string[] = [];
+      const observed =
+        vi.fn<NonNullable<ApplyAgentConfig["saveSendObservation"]>>();
       const config: ApplyAgentConfig = {
         hands,
         authority: {
@@ -188,6 +199,7 @@ test.each([
           },
         },
         submitApplication: submit,
+        saveSendObservation: observed,
         recordSendOutcome: async (decision) => {
           reports.push(decision.outcome);
           expect(decision.sendCallId).toBe("send-call");
@@ -255,7 +267,10 @@ test.each([
         },
       };
       const result = await withTraceScope(
-        { applicationKey: "application_1_attempt_1" },
+        {
+          applicationKey: "application_1_attempt_1",
+          runId: "application_1_attempt_1",
+        },
         () =>
           runApplyAgent(config, {
             chatWithTools: async (messages) => {
@@ -326,7 +341,10 @@ test.each([
                   ],
                 };
               } else if (turn === 8) {
-                name = "click";
+                expect(JSON.stringify(messages)).toContain(
+                  `sendCallId=send-call is waiting for verification on ${url("send")}`,
+                );
+                name = continuationTool!;
                 args = { ref: ref("Verify email") };
               } else if (turn === 9) {
                 name = "record_send_outcome";
@@ -375,6 +393,26 @@ test.each([
       expect(context.pages()).toHaveLength(2);
       if (mode === "autonomous_submit") {
         expect(result.outcome).toBe("submitted");
+        expect(
+          await repository.listSubmissionIdempotencyRecords(),
+        ).toMatchObject([
+          {
+            idempotencyKey: "send-call",
+            status: "resolved",
+            outcome: "submitted",
+          },
+        ]);
+        const continuation = observed.mock.calls.find(
+          ([callId, facts]) =>
+            callId === "send-call" &&
+            facts.requests.some(
+              ({ method, path, status }) =>
+                method === "POST" &&
+                path.startsWith("/verification-replica/verify/") &&
+                status === 200,
+            ),
+        );
+        expect(continuation?.[1].tool).toBe(continuationTool);
         expect(JSON.stringify(result).includes(code)).toBe(false);
         expect(createSavedAnswersStore(store).list().rows).toEqual([]);
         expect(await repository.listSubmissionArmedMarkers()).toHaveLength(1);
@@ -391,8 +429,18 @@ test.each([
         const traceFile = readdirSync(dir).find((file) =>
           file.endsWith(".jsonl"),
         )!;
-        expect(readFileSync(join(dir, traceFile), "utf8").includes(code)).toBe(
-          false,
+        const trace = readFileSync(join(dir, traceFile), "utf8");
+        expect(trace.includes(code)).toBe(false);
+        expect(
+          trace
+            .trim()
+            .split("\n")
+            .map(
+              (line) => JSON.parse(line) as { event: string; runId?: string },
+            )
+            .filter(({ event }) => event === "private_tool_progress"),
+        ).toContainEqual(
+          expect.objectContaining({ runId: "application_1_attempt_1" }),
         );
         const pack = join(dir, "pack");
         execFileSync(
