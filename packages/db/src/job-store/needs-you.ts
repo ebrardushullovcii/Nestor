@@ -146,14 +146,11 @@ function sameFormat(
   );
 }
 
-/** One reusable Yes/No question may be rendered as plain text or native choices. */
-function compatibleYesNoQuestion(
+function compatibleYesNoFormat(
   task: Task,
   value: RequestNeedsYouInput,
 ): boolean {
   if (
-    !value.reusePrompt ||
-    task.reuse_prompt !== 1 ||
     !["text", "boolean"].includes(task.input) ||
     !["text", "boolean"].includes(value.input) ||
     (task.input !== "boolean" && value.input !== "boolean")
@@ -165,15 +162,24 @@ function compatibleYesNoQuestion(
       ? choices.length === 0
       : choices.length === 0 ||
         (choices.length === 2 &&
-          choices.includes("Yes") &&
-          choices.includes("No"));
+          choices.some((choice) => choice.toLowerCase() === "yes") &&
+          choices.some((choice) => choice.toLowerCase() === "no"));
+  return fits(task.input, options) && fits(value.input, value.options);
+}
+
+/** One reusable Yes/No question may be rendered as plain text or native choices. */
+function compatibleYesNoQuestion(
+  task: Task,
+  value: RequestNeedsYouInput,
+): boolean {
   const key = (prompt: string) =>
     normalizeFormQuestionPrompt(
       preserveTechnologyTokens(formQuestionText(prompt, true)),
     );
   return (
-    fits(task.input, options) &&
-    fits(value.input, value.options) &&
+    value.reusePrompt === true &&
+    task.reuse_prompt === 1 &&
+    compatibleYesNoFormat(task, value) &&
     key(task.prompt) === key(value.prompt)
   );
 }
@@ -637,6 +643,45 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         fieldKey: row.field_key,
         task: toTask(row),
       }));
+    },
+    /** Open questions from every posting, in their original wording. */
+    openQuestions() {
+      const tasks = (
+        sql(
+          "SELECT * FROM needs_you WHERE kind='question' AND input<>'file' AND resolved_at IS NULL ORDER BY id",
+        ).all() as Task[]
+      ).map((row) => {
+        const { id, prompt, input, options, scope } = toTask(row);
+        return {
+          id,
+          prompt,
+          input,
+          options,
+          siteOrigin: scope.siteOrigin,
+          applications: [] as Array<{
+            id: number;
+            jobId: number;
+            title: string;
+            company: string;
+          }>,
+        };
+      });
+      const byId = new Map(tasks.map((task) => [task.id, task]));
+      const links =
+        sql(`SELECT DISTINCT t.id AS taskId, a.id, a.job_id AS jobId, j.title, j.company
+        FROM needs_you t JOIN application_needs_you n ON n.task_id=t.id
+        JOIN applications a ON a.id=n.application_id JOIN jobs j ON j.id=a.job_id
+        WHERE t.kind='question' AND t.input<>'file' AND t.resolved_at IS NULL
+        ORDER BY t.id, a.id`).all() as Array<{
+          taskId: number;
+          id: number;
+          jobId: number;
+          title: string;
+          company: string;
+        }>;
+      for (const { taskId, ...application } of links)
+        byId.get(taskId)?.applications.push(application);
+      return tasks;
     },
     /** The model decided these earlier cards no longer need the person. */
     settleFactQuestions(applicationId: number, attempt: number, ids: number[]) {
@@ -1319,8 +1364,19 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           value.kind === "question"
             ? value.key
             : applicationAccessKey(value.applicationId, value.fieldKey);
-        let task = (
-          value.kind === "question"
+        const named =
+          value.kind === "question" && value.existingQuestionId
+            ? get(value.existingQuestionId)
+            : undefined;
+        const explicit =
+          named?.kind === "question" &&
+          named.resolved_at === null &&
+          (sameFormat(named, value) || compatibleYesNoFormat(named, value))
+            ? named
+            : undefined;
+        let task =
+          explicit ??
+          ((value.kind === "question"
             ? sql(`SELECT * FROM needs_you WHERE kind = ? AND answer_key = ? AND country = ?
               AND site_origin = ? AND resolved_at IS NULL`).get(
                 value.kind,
@@ -1333,13 +1389,12 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
                 taskKey,
                 value.scope.country,
                 value.scope.siteOrigin,
-              )
-        ) as Task | undefined;
+              )) as Task | undefined);
         if (
           !task &&
           value.kind === "question" &&
           value.reusePrompt &&
-          options.reuseAnswers !== false
+          (options.reuseAnswers !== false || value.scope.siteOrigin)
         ) {
           const alternatives = sql(
             `SELECT * FROM needs_you t WHERE kind='question' AND reuse_prompt=1 AND resolved_at IS NULL AND country=? AND site_origin=?
@@ -1353,12 +1408,14 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           ) as Task[];
           task = alternatives.find(
             (candidate) =>
-              savedQuestionMatches(candidate.prompt, value.prompt) &&
-              sameFormat(candidate, value),
+              sameFormat(candidate, value) &&
+              (options.reuseAnswers === false
+                ? normalizeFormQuestionPrompt(candidate.prompt) ===
+                  normalizeFormQuestionPrompt(value.prompt)
+                : savedQuestionMatches(candidate.prompt, value.prompt)),
           );
         }
-        // Sharing an unanswered Yes/No item never consumes a refused answer.
-        // Keep it shared even when a reread uses the other rendering's key.
+        // A field can redraw as a native Yes/No choice on the same application.
         if (!task && value.kind === "question" && value.reusePrompt)
           task = (
             sql(`SELECT * FROM needs_you WHERE kind='question' AND reuse_prompt=1
@@ -1380,12 +1437,15 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           task = get(task.id)!;
         }
         if (task && !sameFormat(task, value)) {
-          if (compatibleYesNoQuestion(task, value)) {
+          if (
+            (explicit && compatibleYesNoFormat(task, value)) ||
+            compatibleYesNoQuestion(task, value)
+          ) {
             // Native choices validate both renderings. Never downgrade them to text.
             if (value.input === "boolean") {
               sql(
-                "UPDATE needs_you SET input='boolean',options_json=?,prompt=? WHERE id=?",
-              ).run(JSON.stringify(value.options), value.prompt, task.id);
+                "UPDATE needs_you SET input='boolean',options_json=? WHERE id=?",
+              ).run(JSON.stringify(value.options), task.id);
               task = get(task.id)!;
             }
           } else

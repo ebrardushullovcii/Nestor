@@ -2086,6 +2086,7 @@ export const ApplicationQuestionInputConstraintsSchema = z.object({
 
 export const ApplicationAttemptQuestionSchema = z.object({
   currentFieldBinding: CurrentApplicationFieldBindingSchema.optional(),
+  existingQuestionId: z.number().int().positive().optional(),
   askReason: ApplicationQuestionAskReasonSchema.optional(),
   id: NonEmptyStringSchema,
   prompt: NonEmptyStringSchema,

@@ -1275,21 +1275,24 @@ export function collectApplyDocumentSnapshot(
 
       return hint;
     };
-    const referencedText = (element: Element): string => {
+    const referencedLabels = (element: Element): Element[] => {
       const root = element.getRootNode();
-      if (!(root instanceof Document || root instanceof ShadowRoot)) return "";
+      if (!(root instanceof Document || root instanceof ShadowRoot)) return [];
       return (element.getAttribute("aria-labelledby") ?? "")
         .split(/\s+/u)
         .filter(Boolean)
         .map((id) => root.getElementById(id))
         .filter(
-          (label) =>
-            label !== element || !element.matches(selectors.listboxTriggers),
-        )
+          (label): label is HTMLElement =>
+            !!label &&
+            (label !== element || !element.matches(selectors.listboxTriggers)),
+        );
+    };
+    const referencedText = (element: Element): string =>
+      referencedLabels(element)
         .map((label) => labelText(label))
         .join(" ")
         .trim();
-    };
     const directLabel = (element: Element, triggerText?: string): string => {
       const aria = cleanLabel(element.getAttribute("aria-label") ?? "");
       const kind = choiceKind(element);
@@ -1312,10 +1315,17 @@ export function collectApplyDocumentSnapshot(
           .join(" ");
       const text =
         (kind === "radio" && nativeLabel(true)) ||
-        referencedText(element) ||
+        (kind === "radio"
+          ? referencedLabels(element)
+              .map((label) => labelText(label, radioShortcut(element, label)))
+              .join(" ")
+              .trim()
+          : referencedText(element)) ||
         (triggerText === undefined &&
           kind === "radio" &&
-          (element.matches("[role='radio']") ? labelText(element) : "")) ||
+          (element.matches("[role='radio']")
+            ? labelText(element, radioShortcut(element, element))
+            : "")) ||
         (triggerText === undefined && aria) ||
         nativeLabel(false);
       if (text) return text;
@@ -1399,6 +1409,10 @@ export function collectApplyDocumentSnapshot(
         ? group.getAttribute("aria-label")?.trim() || referencedText(group)
         : "";
     };
+    const sectionAction =
+      "a[href], button, input, select, textarea, [role='button'], [role='link'], [role='status'], [role='alert'], [aria-live], [aria-busy='true']";
+    const plainSectionTitle = (element: Element) =>
+      !element.matches(sectionAction) && !element.querySelector(sectionAction);
     const sectionPath = (element: Element): string[] => {
       const names: string[] = [];
       for (
@@ -1419,13 +1433,20 @@ export function collectApplyDocumentSnapshot(
                 "section, form, [role='group'], [role='radiogroup'], [role='region']",
               )
             ? parent.getAttribute("aria-label")?.trim() ||
-              referencedText(parent) ||
+              referencedLabels(parent)
+                .filter(plainSectionTitle)
+                .map((label) => labelText(label))
+                .join(" ")
+                .trim() ||
               labelText(
                 Array.from(
                   parent.querySelectorAll(
                     ":scope > h1, :scope > h2, :scope > h3",
                   ),
-                ).find(isElementVisible) ?? null,
+                ).find(
+                  (heading) =>
+                    isElementVisible(heading) && plainSectionTitle(heading),
+                ) ?? null,
               )
             : "";
         if (name && !names.includes(name)) names.unshift(name);
@@ -1479,7 +1500,14 @@ export function collectApplyDocumentSnapshot(
     const semanticGroup = "fieldset, [role='group'], [role='radiogroup']";
     const nativeName = (element: Element): string =>
       element instanceof HTMLInputElement ? element.name : "";
-    const ownedChoices = new Map<Element, { label: string; key: string }>();
+    const ownedChoices = new Map<
+      Element,
+      {
+        label: string;
+        key: string;
+        peers: Element[];
+      }
+    >();
     const fieldsByBox = new Map<Element, Element[]>();
     const indexes = new Map(elements.map((element, index) => [element, index]));
     const namedRadios = new Map<string, HTMLInputElement[]>();
@@ -1503,16 +1531,42 @@ export function collectApplyDocumentSnapshot(
       group.push(element);
       namedRadios.set(key, group);
     }
-    const leadingBadge = (label: HTMLLabelElement) => {
-      const [badge, caption] = Array.from(label.children).filter(
-        (child) => !child.matches("input, svg, [hidden], [aria-hidden='true']"),
-      );
-      return badge && caption?.textContent?.trim() ? badge : undefined;
+    const leadingBadge = (label: Element) => {
+      let wrapper = label;
+      for (;;) {
+        const [first, caption, ...rest] = Array.from(wrapper.children).filter(
+          (child) => !child.matches("input, svg, [hidden]"),
+        );
+        if (!first) return undefined;
+        const text = Array.from(wrapper.childNodes).filter(
+          (node) => node instanceof Text && node.textContent?.trim(),
+        );
+        if (
+          text.some(
+            (node) =>
+              node.compareDocumentPosition(first) &
+              Node.DOCUMENT_POSITION_FOLLOWING,
+          )
+        )
+          return undefined;
+        if (!caption && !text.length && first.matches("div, span")) {
+          wrapper = first;
+          continue;
+        }
+        return !rest.length &&
+          (caption?.textContent?.trim() || text.length) &&
+          first.matches("span, div, kbd, b, strong, small")
+          ? first
+          : undefined;
+      }
     };
-    const radioShortcut = (
-      radio: HTMLInputElement,
-      label: HTMLLabelElement,
-    ) => {
+    const optionLabels = (radio: Element) => [
+      ...referencedLabels(radio),
+      ...(radio instanceof HTMLInputElement
+        ? Array.from(radio.labels ?? [])
+        : [radio]),
+    ];
+    const radioShortcut = (radio: Element, label: Element) => {
       const badge = leadingBadge(label);
       const key = badge?.textContent?.trim();
       if (!badge || !key) return undefined;
@@ -1528,25 +1582,33 @@ export function collectApplyDocumentSnapshot(
         return badge;
       // Unmarked shortcut badges are also identifiable by their sequence
       // across every option, including controls with semantic native values.
-      const peers = namedRadios.get(`${scopeKeyFor(radio)}:name:${radio.name}`);
+      const peers =
+        ownedChoiceGroup(radio)?.peers ??
+        namedRadios.get(`${scopeKeyFor(radio)}:name:${nativeName(radio)}`);
+      const numeric = /^[1-9]$/u.test(key);
       if (
         peers &&
+        peers.includes(radio) &&
         peers.length > 1 &&
+        peers.length <= (numeric ? 9 : 26) &&
         peers.every((peer, index) => {
-          const shortcut = String.fromCharCode(97 + index);
-          return Array.from(peer.labels ?? []).some((peerLabel) => {
-            const prefix = leadingBadge(peerLabel);
-            return (
-              prefix?.matches("span") && prefix.textContent?.trim() === shortcut
-            );
-          });
+          const shortcut = numeric
+            ? String(index + 1)
+            : String.fromCharCode(97 + index);
+          return optionLabels(peer).some(
+            (peerLabel) =>
+              leadingBadge(peerLabel)?.textContent?.trim() === shortcut,
+          );
         }) &&
-        badge.matches("span")
+        key ===
+          (numeric
+            ? String(peers.indexOf(radio) + 1)
+            : String.fromCharCode(97 + peers.indexOf(radio)))
       )
         return badge;
       return undefined;
     };
-    const precedingQuestion = (branch: Element, peers: Element[]): string => {
+    const precedingQuestionNode = (branch: Element, peers: Element[]) => {
       for (
         let node = branch.previousSibling;
         node;
@@ -1554,7 +1616,7 @@ export function collectApplyDocumentSnapshot(
       ) {
         if (node instanceof Text) {
           const text = node.data.replace(/\s+/gu, " ").trim();
-          if (text) return text;
+          if (text && text !== "*") return node;
         }
         if (!(node instanceof HTMLElement)) continue;
         // An option's separate label can precede its input. It still names
@@ -1569,6 +1631,7 @@ export function collectApplyDocumentSnapshot(
         )
           break;
         if (
+          !plainSectionTitle(node) ||
           node.matches(
             "script, style, template, [aria-hidden='true'], [aria-live], [role='alert'], [role='status']",
           ) ||
@@ -1577,9 +1640,17 @@ export function collectApplyDocumentSnapshot(
         )
           continue;
         const text = node.innerText.replace(/\s+/gu, " ").trim();
-        if (text) return text;
+        if (text && text !== "*") return node;
       }
-      return "";
+      return null;
+    };
+    const precedingQuestion = (branch: Element, peers: Element[]) => {
+      const node = precedingQuestionNode(branch, peers);
+      return (
+        node instanceof HTMLElement ? node.innerText : (node?.textContent ?? "")
+      )
+        .replace(/\s+/gu, " ")
+        .trim();
     };
     const rowQuestion = (element: Element): string => {
       // Some forms put a shared title in an ordinary wrapper above several
@@ -1614,9 +1685,13 @@ export function collectApplyDocumentSnapshot(
       if (kind !== "radio" && kind !== "checkbox") return;
       const scope = scopeKeyFor(element);
       const name = nativeName(element);
-      const radioKey = kind === "radio" && name ? `${scope}:name:${name}` : "";
-      const radioCount = namedRadios.get(radioKey)?.length ?? 0;
       const nearestGroup = element.closest(semanticGroup);
+      const semanticRadioGroup = nearestGroup?.matches("[role='radiogroup']");
+      const radioKey =
+        kind === "radio" && name && !semanticRadioGroup
+          ? `${scope}:name:${name}`
+          : "";
+      const radioCount = namedRadios.get(radioKey)?.length ?? 0;
       const boundary = element.closest(
         "form, [role='form'], dialog, [role='dialog']",
       );
@@ -1636,7 +1711,9 @@ export function collectApplyDocumentSnapshot(
               choiceKind(peer) !== kind ||
               scopeKeyFor(peer) !== scope ||
               peer.closest(semanticGroup) !== nearestGroup ||
-              (kind === "radio" && nativeName(peer) !== name),
+              (kind === "radio" &&
+                !semanticRadioGroup &&
+                nativeName(peer) !== name),
           )
         )
           break;
@@ -1669,7 +1746,7 @@ export function collectApplyDocumentSnapshot(
           choiceList = { box, peers, key, semantic };
           continue;
         }
-        const group = { label, key };
+        const group = { label, key, peers };
         for (const peer of peers) ownedChoices.set(peer, group);
         return group;
       }
@@ -1677,7 +1754,7 @@ export function collectApplyDocumentSnapshot(
         const { box, peers, key, semantic } = choiceList;
         const label = box === boundary ? "" : precedingQuestion(box, peers);
         if (!label && !semantic) return;
-        const group = { label, key };
+        const group = { label, key, peers };
         for (const peer of peers) ownedChoices.set(peer, group);
         return group;
       }
@@ -1786,13 +1863,22 @@ export function collectApplyDocumentSnapshot(
     // own widget. Help text further away is never read as a failure.
     const readUpload = (input: HTMLInputElement): RawApplyUpload => {
       const rendered = (node: Element | null): node is HTMLElement =>
-        node instanceof HTMLElement && node.getClientRects().length > 0;
-      const described = ["aria-describedby", "aria-errormessage"]
-        .flatMap((name) => (input.getAttribute(name) ?? "").split(/\s+/u))
-        .filter(Boolean)
-        .map((id) => document.getElementById(id))
-        .filter(rendered)
-        .map((node) => node.innerText.trim())
+        node instanceof HTMLElement && isElementVisible(node);
+      const uploadDescription = (attribute: string) => {
+        const root = input.getRootNode();
+        if (!(root instanceof Document || root instanceof ShadowRoot))
+          return "";
+        return (input.getAttribute(attribute) ?? "")
+          .split(/\s+/u)
+          .filter(Boolean)
+          .map((id) => root.getElementById(id))
+          .filter(rendered)
+          .map((node) => node.innerText.trim())
+          .filter(Boolean)
+          .join("\n");
+      };
+      const error = uploadDescription("aria-errormessage");
+      const described = [uploadDescription("aria-describedby"), error]
         .filter(Boolean)
         .join("\n");
       let box: HTMLElement | null = null;
@@ -1820,7 +1906,8 @@ export function collectApplyDocumentSnapshot(
       }));
       const firstFile = inputFiles[0];
       return {
-        described: described,
+        described,
+        ...(error ? { error } : {}),
         ariaInvalid: input.getAttribute("aria-invalid") === "true",
         nearby: (box?.innerText ?? "")
           .replace(/[ \t]+/gu, " ")
@@ -1850,37 +1937,89 @@ export function collectApplyDocumentSnapshot(
           : {}),
       };
     };
-    // A question's title can say it is required when its control doesn't
-    // (Ashby marks the title with a "required" class and leaves its pickers
-    // bare): the nearest box with a title and no other field.
-    const titledRequired = (element: Element): boolean => {
-      const opensList = element.matches(selectors.listboxTriggers);
+    const generatedRequiredMark = (element: Element) =>
+      ["::before", "::after"].some((pseudo) =>
+        getComputedStyle(element, pseudo)
+          .content.trim()
+          .replace(/^["']|["']$/gu, "")
+          .includes("*"),
+      );
+    const isRequiredAsterisk = (element: Element | null) =>
+      !!element &&
+      element.textContent?.trim() === "*" &&
+      element.getClientRects().length > 0 &&
+      element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+    const requiredTitle = (title: Element) =>
+      title.getAttribute("aria-required") === "true" ||
+      title.matches("[class*='required' i]") ||
+      generatedRequiredMark(title) ||
+      /\*\s*$/u.test(title.textContent ?? "") ||
+      Array.from(title.children).some(isRequiredAsterisk) ||
+      isRequiredAsterisk(title.nextElementSibling) ||
+      isRequiredAsterisk(title.previousElementSibling);
+    // Inspect the question's own wrappers, without inheriting a marker
+    // from a neighboring field or another choice group.
+    const titledRequired = (
+      element: Element,
+      choicePeers?: Element[],
+    ): boolean => {
+      const group = element.closest(semanticGroup);
+      if (group?.getAttribute("aria-required") === "true") return true;
+      const titles = [
+        ...referencedLabels(element),
+        ...(element instanceof HTMLInputElement ||
+        element instanceof HTMLSelectElement ||
+        element instanceof HTMLTextAreaElement
+          ? Array.from(element.labels ?? [])
+          : []),
+      ];
+      if (titles.some(requiredTitle)) return true;
+      const peers = choicePeers ?? [element];
+      const opensList =
+        element.matches(selectors.listboxTriggers) ||
+        element.matches("[role='combobox']");
       for (
         let box = element.parentElement, depth = 0;
-        box && box !== document.body && depth < 4;
+        box && !box.matches("body, html, form, [role='form']") && depth < 5;
         box = box.parentElement, depth += 1
       ) {
-        const title = box.querySelector(
-          "label, legend, [class*='question-title' i]",
-        );
-        if (!title) continue;
-        const alone = Array.from(
-          box.querySelectorAll(
-            opensList
-              ? selectors.controls
-              : "input:not([type='hidden']), select, textarea",
-          ),
-        ).every(
+        const otherField = fieldsIn(box).some(
           (field) =>
-            field === element || (opensList && !isElementVisible(field)),
+            !peers.includes(field) &&
+            !field.matches("input[type='hidden']") &&
+            !(opensList && !isElementVisible(field)),
         );
-        return (
-          alone &&
-          (/\*\s*$/u.test(title.textContent ?? "") ||
-            box.querySelector(
-              "[aria-required='true'], label[class*='required' i], [class*='question-title'][class*='required' i]",
-            ) !== null)
+        if (otherField) break;
+        if (
+          box.getAttribute("aria-required") === "true" ||
+          generatedRequiredMark(box) ||
+          (box.matches("label") && requiredTitle(box))
+        )
+          return true;
+        const first = Array.from(box.children).find((child) =>
+          child.contains(peers[0]!),
         );
+        const title = first ? precedingQuestionNode(first, peers) : null;
+        if (title instanceof Element && requiredTitle(title)) return true;
+        const labels = Array.from(
+          box.querySelectorAll(
+            ":scope > :is(label, legend, h1, h2, h3, h4, h5, h6, [role='heading'], [class*='question-title' i])",
+          ),
+        ).filter(
+          (label) =>
+            !(label instanceof HTMLLabelElement) ||
+            !label.control ||
+            label.control === element ||
+            (opensList &&
+              box.contains(label.control) &&
+              !isElementVisible(label.control)),
+        );
+        if (
+          labels.some(requiredTitle) ||
+          Array.from(box.children).some(isRequiredAsterisk) ||
+          referencedLabels(box).some(requiredTitle)
+        )
+          return true;
       }
       return false;
     };
@@ -2071,11 +2210,8 @@ export function collectApplyDocumentSnapshot(
         required:
           Boolean(input?.required ?? textarea?.required ?? select?.required) ||
           element.getAttribute("aria-required") === "true" ||
-          (["radio", "checkbox"].includes(choiceKind(element)) &&
-            element.closest(semanticGroup)?.getAttribute("aria-required") ===
-              "true") ||
           (listboxTrigger && /\*\s*$/u.test(label)) ||
-          titledRequired(element),
+          titledRequired(element, choice?.peers),
         invalid:
           element.getAttribute("aria-invalid") === "true" ||
           Boolean(

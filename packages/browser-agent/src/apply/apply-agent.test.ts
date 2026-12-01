@@ -94,8 +94,22 @@ function hands(source: RawApplyPage): ApplyPageHands {
     chooseOption: (_ref, option) =>
       Promise.resolve({ ok: true, observedValue: option }),
     setToggle: () => Promise.resolve({ ok: true, observedValue: "checked" }),
-    uploadFile: (_ref, file) =>
-      Promise.resolve({ ok: true, observedValue: file.name }),
+    uploadFile: (ref, file) => {
+      const control = source.controls.find(
+        (entry) =>
+          (entry.ref ?? `c${entry.index}`) === ref &&
+          entry.inputType === "file",
+      );
+      if (control)
+        control.upload = {
+          described: "",
+          nearby: "",
+          shown: true,
+          inputFiles: [{ name: file.name, size: file.bytes.byteLength }],
+          fileName: file.name,
+        };
+      return Promise.resolve({ ok: true, observedValue: file.name });
+    },
     clickAction: () => Promise.resolve({ ok: true, observedValue: "clicked" }),
     followLink: () =>
       Promise.resolve({ ok: true, url: "https://apply.example.test/form" }),
@@ -326,7 +340,7 @@ test.each([
     expect(prompt).toContain("a missing record is not that basis");
     expect(prompt).toContain("never from total career years");
     expect(prompt).toContain(
-      "A skill listing alone establishes neither years of hands-on production experience nor production team-workflow use.",
+      "An undated entry in a general Skills list establishes neither a duration nor production or team-workflow use.",
     );
     expect(prompt).toContain(
       "On-call rotations (including 24/7), shift schedules, weekend work and regular travel ask for a personal schedule commitment.",
@@ -453,18 +467,72 @@ test.each([
     expect(prompt).toContain(mode);
     expect(prompt).toContain("Original imported resume");
     expect(prompt).toContain("8 years of platform engineering");
-    expect(prompt).toContain("Selected resume being sent");
+    expect(prompt).toContain(
+      "Selected tailored resume attachment for this job",
+    );
     expect(prompt).toContain("Optimizely and A/B testing");
     expect(prompt).toContain('"source":"tailored_export"');
     expect(prompt).toContain(`"level":"${level}"`);
     expect(prompt).toContain(
-      "Ground every factual claim in form answers in the applicant record.",
+      "Ground every personal claim on the form only in the applicant record: saved Profile, original imported resume, and saved answers.",
     );
     expect(prompt).toContain(
-      "A technology, rounded duration or other detail that appears only in the selected resume belongs to that document.",
+      "A skill, tool, product or duration shown only in the selected tailored attachment belongs to that PDF.",
+    );
+    expect(prompt).toContain(
+      "An undated entry in a general Skills list establishes neither a duration nor production or team-workflow use.",
+    );
+    expect(prompt).toContain(
+      "For live coding without AI assistance, pair programming, or take-home constraints, use an explicit saved Profile preference or saved answer",
+    );
+    expect(prompt).toContain(
+      "the link opens a blank employer form in their own browser",
     );
   },
 );
+
+test("an open shared Needs you question is shown with its bindings and can be linked by a live ref", async () => {
+  const prompt = "Can you do the coding exercise without assistance?";
+  const input = config(
+    page({ controls: [{ ...nameControl(), label: prompt }] }),
+    {
+      openNeedsYouQuestions: [
+        {
+          id: 42,
+          prompt: "Are you comfortable with an unassisted coding exercise?",
+          input: "text",
+          options: [],
+          siteOrigin: "https://apply.example.test",
+          applications: [
+            { id: 3, jobId: 5, title: "Developer", company: "Example" },
+          ],
+        },
+      ],
+    },
+  );
+  const client = model([
+    {
+      name: "finish",
+      args: {
+        reason: "Your interview-format preference is needed.",
+        forPerson: [{ ref: "c0", existingQuestionId: 42 }],
+      },
+    },
+  ]);
+  const result = await runApplyAgent(input, client);
+  const messages = vi.mocked(client.chatWithTools).mock.calls[0][0];
+  const jobFacts = messages.find(({ content }) =>
+    String(content).startsWith("Facts for this application"),
+  );
+  expect(String(jobFacts?.content)).toContain(
+    JSON.stringify(input.openNeedsYouQuestions),
+  );
+  expect(result.pauses[0]?.question).toMatchObject({
+    prompt,
+    existingQuestionId: 42,
+    currentFieldBinding: { pageUrl: input.application.startingUrl },
+  });
+});
 
 test("the apply model gets the pay range's tax basis and estimates the other basis itself", async () => {
   const input = config(page());
@@ -3264,6 +3332,177 @@ test("keeps only the latest review entry for redrawn radio groups and file contr
   expect(result.reviewFilled).toMatchObject([{ answer: { value: "Later" } }]);
   expect(result.reviewAttachments).toMatchObject([{ fileName: "second.pdf" }]);
 });
+
+test("keeps both radio answers when two unnumbered steps reuse a route and group ordinal", async () => {
+  const radios = (question: string, labels: string[]) =>
+    labels.map(
+      (label, index): RawApplyControl => ({
+        ...nameControl(),
+        index,
+        inputType: "radio",
+        id: `radio-${index}`,
+        name: "answer",
+        label,
+        value: label,
+        groupLabel: question,
+        checked: index === 0,
+        choiceGroupKey: "application:choice:0",
+      }),
+    );
+  const source = page({
+    url: "https://apply.example.test/apply",
+    controls: radios("What is your work authorization status?", [
+      "Sponsorship required",
+      "Authorized",
+    ]),
+  });
+  const input = config(source);
+  input.hands.clickElement = () => {
+    source.controls = radios("When can you start?", ["Immediately", "Later"]);
+    return Promise.resolve({ ok: true, observedValue: "clicked" });
+  };
+  const result = await runApplyAgent(
+    input,
+    model([{ name: "click", args: { ref: "a0" } }, done]),
+  );
+  expect(
+    result.reviewFilled?.map(({ label, answer }) => [label, answer.value]),
+  ).toEqual([
+    ["What is your work authorization status?", "Sponsorship required"],
+    ["When can you start?", "Immediately"],
+  ]);
+});
+
+test("omits unlabeled backing inputs and keeps a location picker’s label when it opens", async () => {
+  const picker: RawApplyControl = {
+    ...nameControl(),
+    id: "location",
+    name: "location",
+    label: "Current location",
+    role: "combobox",
+    selectedOptionLabel: "Paris",
+    value: "Paris",
+  };
+  const source = page({
+    controls: [
+      picker,
+      {
+        ...nameControl(),
+        index: 1,
+        label: "",
+        placeholder: "",
+        visible: false,
+        value: "Yes",
+      },
+    ],
+  });
+  const input = config(source);
+  input.hands.clickElement = () => {
+    picker.ref = "c5";
+    picker.label = picker.placeholder = "Start typing...";
+    picker.value = picker.selectedOptionLabel = "Lyon";
+    return Promise.resolve({ ok: true, observedValue: "clicked" });
+  };
+  const result = await runApplyAgent(
+    input,
+    model([{ name: "click", args: { ref: "a0" } }, done]),
+  );
+  expect(result.reviewFilled).toMatchObject([
+    { ref: "c5", label: "Current location", answer: { value: "Lyon" } },
+  ]);
+});
+
+test.each([
+  "visible filename",
+  "accepted",
+  "rejected",
+  "different file",
+  "cleared",
+  "browser failure",
+  "validation error",
+] as const)(
+  "reconciles the same uploaded resume across routes when the later observation is %s",
+  async (state) => {
+    const source = page({
+      url: "https://apply.example.test/apply/cv",
+      controls: [
+        {
+          ...nameControl(),
+          inputType: "file",
+          label: "Resume",
+          name: "resume",
+        },
+      ],
+    });
+    const input = config(source);
+    const fileName = "tailored-cv.pdf";
+    input.sources.documents = [
+      {
+        id: "resume",
+        fileName,
+        label: "Tailored resume",
+        kind: "resume",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(new Uint8Array([1])),
+      },
+    ];
+    const nativeUpload = input.hands.uploadFile;
+    input.hands.clickElement = () => {
+      source.url = "https://apply.example.test/apply";
+      source.controls = [
+        {
+          ...nameControl(),
+          index: 3,
+          inputType: "file",
+          label: "Your CV",
+          name: "resume",
+        },
+      ];
+      return Promise.resolve({ ok: true, observedValue: "clicked" });
+    };
+    input.hands.uploadFile = (ref, file) => {
+      if (ref === "c0") return nativeUpload(ref, file);
+      source.controls[0].upload = {
+        described: "",
+        nearby:
+          state === "visible filename"
+            ? `Attached: ${fileName}`
+            : "account-cv.pdf",
+        shown: false,
+        inputFiles: [],
+        ...(state === "accepted" || state === "rejected"
+          ? { network: state, selectedFileName: fileName }
+          : {}),
+        ...(state === "different file" ? { fileName: "account-cv.pdf" } : {}),
+        ...(state === "validation error"
+          ? { fileName, error: "Security verification blocked the upload." }
+          : {}),
+      };
+      if (state === "browser failure") {
+        source.controls[0].upload.fileName = "account-cv.pdf";
+        return Promise.resolve({
+          ok: false,
+          error: "The file would not attach.",
+        });
+      }
+      return Promise.resolve({ ok: true, observedValue: fileName });
+    };
+    const result = await runApplyAgent(
+      input,
+      model([
+        { name: "upload", args: { ref: "c0", documentId: "resume" } },
+        { name: "click", args: { ref: "a0" } },
+        { name: "upload", args: { ref: "c3", documentId: "resume" } },
+        done,
+      ]),
+    );
+    expect(result.reviewAttachments).toMatchObject(
+      state === "visible filename" || state === "accepted"
+        ? [{ fileName, controlLabel: "Your CV" }]
+        : [],
+    );
+  },
+);
 
 test("finish carries the employer's location quote through the Apply result", async () => {
   const employerPageLocation = {

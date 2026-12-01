@@ -32,6 +32,8 @@ let store: JobStore;
 let ids: number[];
 let openApplication: ReturnType<typeof vi.fn>;
 let receipt: ApplicationDetails["receipt"];
+let preparationDetail: ApplicationDetails["detail"];
+let attachments: NonNullable<ApplicationDetails["reviewCard"]>["attachments"];
 
 function job(n: number): FoundJob {
   return {
@@ -87,6 +89,8 @@ beforeEach(() => {
     Promise.resolve({ opened: true, retained: true }),
   );
   receipt = null;
+  preparationDetail = null;
+  attachments = [];
   Object.assign(window, {
     nestor: {
       jobs: { onChange },
@@ -102,7 +106,7 @@ beforeEach(() => {
               ? ({
                   application,
                   summary: null,
-                  detail: null,
+                  detail: preparationDetail,
                   resumeFileName: "Resume - Northfield.pdf",
                   reviewCard: {
                     siteLabel: "Northfield careers",
@@ -139,7 +143,7 @@ beforeEach(() => {
                         groundedIn: [],
                       },
                     ],
-                    attachments: [],
+                    attachments,
                     letter: null,
                     waitingOnYou: [],
                     preparedAt: new Date().toISOString(),
@@ -637,6 +641,13 @@ describe("Applications", () => {
   });
 
   it("opens or stops an application Apply has filled in, and shows what it wrote", async () => {
+    attachments = [
+      {
+        label: "Resume",
+        field: "Your CV",
+        fileName: "Resume - Northfield.pdf",
+      },
+    ];
     applyWrites(ids[1]!, "state = 'ready'");
     const list = renderScreen();
     fireEvent.click(
@@ -676,6 +687,24 @@ describe("Applications", () => {
     expect(
       within(detail).queryByRole("button", { name: "Open application" }),
     ).toBeNull();
+  });
+
+  it("shows the Ready preparation caveat without listing an unattached tailored resume", async () => {
+    preparationDetail =
+      "The employer kept the CV from your account. The tailored resume upload was blocked.";
+    applyWrites(ids[1]!, "state = 'ready'");
+    const list = renderScreen();
+    fireEvent.click(
+      await within(list).findByRole("button", { name: /^Northfield 2,/ }),
+    );
+    const detail = await screen.findByRole("region", {
+      name: "Application to Northfield 2",
+    });
+    expect(await within(detail).findByText(preparationDetail)).toBeTruthy();
+    expect(
+      within(detail).getByRole("button", { name: /^Send$/u }),
+    ).toBeTruthy();
+    expect(within(detail).queryByText("Resume - Northfield.pdf")).toBeNull();
   });
 });
 

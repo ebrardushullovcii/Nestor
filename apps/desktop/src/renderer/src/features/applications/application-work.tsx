@@ -107,6 +107,12 @@ export function ApplicationWork(props: {
         details={details}
         showStop={props.showStop}
       />
+      {details.application.state === "ready" &&
+      (details.detail || details.summary) ? (
+        <p className="whitespace-pre-line break-words text-sm text-foreground">
+          {details.detail || details.summary}
+        </p>
+      ) : null}
       <SentReview details={details} />
     </>
   );
@@ -558,7 +564,7 @@ const OUTCOME_LABEL = {
  * what the run recorded, and nothing here can change or send it.
  */
 function SentReview(props: { details: ApplicationDetails }) {
-  const { reviewCard: card, receipt, resumeFileName } = props.details;
+  const { reviewCard: card, receipt } = props.details;
   // Only what reached a form: before any page was filled (a run that could
   // not open the job's page) the resume alone was listed under "What Apply
   // filled in", beside "Nothing was sent".
@@ -567,12 +573,7 @@ function SentReview(props: { details: ApplicationDetails }) {
   // One line per file: a form that asks for the same PDF twice ("Resume"
   // and "Your CV") lists it once, under both of the form's names.
   const files: { fileName: string; labels: string[] }[] = [];
-  for (const [label, fileName] of [
-    ...(resumeFileName ? [["Resume", resumeFileName] as const] : []),
-    ...(card?.attachments ?? []).map(
-      (file) => [file.label, file.fileName] as const,
-    ),
-  ]) {
+  for (const { label, fileName } of card?.attachments ?? []) {
     const same = files.find((entry) => entry.fileName === fileName);
     if (!same) files.push({ fileName, labels: [label] });
     else if (!same.labels.includes(label)) same.labels.push(label);

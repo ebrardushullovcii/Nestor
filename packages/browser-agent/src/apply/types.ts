@@ -688,6 +688,19 @@ export type ApplyProposal =
     };
 
 export interface ApplyAgentConfig extends BrowserPermissionPolicy {
+  openNeedsYouQuestions?:
+    | ReadonlyArray<
+        Pick<NeedsYouTask, "id" | "prompt" | "input" | "options"> & {
+          siteOrigin: string;
+          applications: ReadonlyArray<{
+            id: number;
+            jobId: number;
+            title: string;
+            company: string;
+          }>;
+        }
+      >
+    | undefined;
   pendingQuestions?:
     | ReadonlyArray<
         Pick<

@@ -1192,6 +1192,139 @@ describe("reading the choices of lists the page draws itself", () => {
     }
   });
 
+  test("strips nested shortcut badges from complete letter or digit sequences only", async () => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(`<form>
+        <fieldset><legend>When can you start?</legend>
+          <label><input id="start-now" type="radio" value="aImmediately"><div><div><div>a</div><span>Immediately</span></div></div></label>
+          <label><input id="start-later" type="radio"><div><div><div>b</div><span>Later</span></div></div></label>
+        </fieldset>
+        <fieldset><legend>Pick a location</legend>
+          <label><input id="east" name="office" type="radio"><strong>1</strong><span>East</span></label>
+          <label><input id="west" name="office" type="radio"><small>2</small><span>West</span></label>
+        </fieldset>
+        <fieldset><legend>How long will it take?</legend>
+          <label><input id="weeks" name="duration" type="radio"><div><span>a</span><span>few weeks</span></div></label>
+          <label><input id="months" name="duration" type="radio"><div><span>a</span><span>few months</span></div></label>
+        </fieldset>
+        <fieldset><legend>How should we reach you?</legend>
+          <label><input id="write" name="contact" type="radio"><div><kbd>W</kbd><span>Write</span></div></label>
+          <label><input id="call" name="contact" type="radio" aria-keyshortcuts="C"><span>C</span><span>Call</span></label>
+        </fieldset>
+        <div role="radiogroup" aria-label="Delivery window">
+          <label id="option-one"><input id="first-window" name="first-window" type="radio"><div><div>a</div><span>Morning</span></div></label>
+          <label id="option-two"><input id="second-window" name="second-window" type="radio"><div><div>b</div><span>Evening</span></div></label>
+        </div>
+      </form>`);
+      const snapshot = await readRawApplyPage(page);
+      expect(snapshot.controls.map(({ label }) => label)).toEqual([
+        "Immediately",
+        "Later",
+        "East",
+        "West",
+        "a few weeks",
+        "a few months",
+        "Write",
+        "Call",
+        "Morning",
+        "Evening",
+      ]);
+      expect(snapshot.controls[0]?.value).toBe("aImmediately");
+      expect(snapshot.controls[0]?.choiceGroupKey).toBe(
+        snapshot.controls[1]?.choiceGroupKey,
+      );
+      expect(snapshot.controls[8]?.choiceGroupKey).toBe(
+        snapshot.controls[9]?.choiceGroupKey,
+      );
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("reads generated, sibling and ARIA required markers without borrowing from neighboring fields", async () => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(`<style>
+        .marked::after { content: "*"; }
+        .leading::before { content: "* "; }
+      </style><form>
+        <div><label class="marked"><input id="consent" type="checkbox">I accept the terms.</label></div>
+        <div><p class="marked">Do you speak French?</p><div>
+          <label><input id="speak-yes" name="french" type="radio">Yes</label>
+          <label><input id="speak-no" name="french" type="radio">No</label>
+        </div></div>
+        <div><label for="email">Email</label><span aria-hidden="true">*</span><input id="email" type="email"></div>
+        <div><label for="phone">Phone <span aria-hidden="true">*</span></label><input id="phone" type="tel"></div>
+        <div class="leading"><label for="portfolio">Portfolio</label><input id="portfolio"></div>
+        <fieldset aria-required="true"><legend>Preferred hours</legend>
+          <label><input id="morning" name="hours" type="radio">Morning</label>
+          <label><input id="evening" name="hours" type="radio">Evening</label>
+        </fieldset>
+        <div role="radiogroup" aria-required="true" aria-label="Work location">
+          <div id="office" tabindex="0" role="radio" aria-checked="false">Office</div>
+          <div id="remote" tabindex="0" role="radio" aria-checked="false">Remote</div>
+        </div>
+        <fieldset><legend>Do you have a portfolio?</legend>
+          <label><input id="portfolio-yes" name="have-portfolio" type="radio">Yes</label>
+          <label><input id="portfolio-no" name="have-portfolio" type="radio">No</label>
+        </fieldset>
+        <div><label><input id="newsletter" type="checkbox">Send me updates.</label></div>
+      </form>`);
+      const snapshot = await readRawApplyPage(page);
+      expect(
+        snapshot.controls
+          .filter(({ required }) => required)
+          .map(({ id }) => id),
+      ).toEqual([
+        "consent",
+        "speak-yes",
+        "speak-no",
+        "email",
+        "phone",
+        "portfolio",
+        "morning",
+        "evening",
+        "office",
+        "remote",
+      ]);
+      expect(
+        snapshot.controls
+          .filter(({ required }) => !required)
+          .map(({ id }) => id),
+      ).toEqual(["portfolio-yes", "portfolio-no", "newsletter"]);
+    } finally {
+      await page.close();
+    }
+  });
+
+  test("does not use an OAuth promo or live status as a neighboring field’s question title", async () => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(`<form>
+        <section aria-labelledby="promo">
+          <div id="promo">
+            <h2>LinkedIn profile</h2>
+            <button type="button">Apply with LinkedIn</button>
+            <p>Authorize sharing of selected LinkedIn profile details to auto-complete this form.</p>
+            <a href="/help">Learn more</a>
+          </div>
+          <div role="status">Loading profile</div>
+          <div><label for="location">Current location</label><input id="location" role="combobox"></div>
+          <div><label for="phone">Phone number</label><input id="phone" type="tel"></div>
+        </section>
+      </form>`);
+      const { controls } = await readRawApplyPage(page);
+      expect(controls.find(({ id }) => id === "location")).toMatchObject({
+        label: "Current location",
+        groupLabel: "",
+        sectionPath: [],
+      });
+    } finally {
+      await page.close();
+    }
+  });
+
   test("reads a question wrapped around an otherwise unlabelled select", async () => {
     const page = await browser.newPage();
     await page.setContent(`

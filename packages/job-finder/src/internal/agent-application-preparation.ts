@@ -120,6 +120,9 @@ export interface AgentApplicationPreparationInput {
   >[0]["earlierAttachments"];
   earlierActivity?: Parameters<typeof runApplyAgent>[0]["earlierActivity"];
   pendingQuestions?: Parameters<typeof runApplyAgent>[0]["pendingQuestions"];
+  openNeedsYouQuestions?: Parameters<
+    typeof runApplyAgent
+  >[0]["openNeedsYouQuestions"];
   earlierAttemptProgress?: Parameters<
     typeof runApplyAgent
   >[0]["earlierAttemptProgress"];
@@ -665,6 +668,7 @@ export async function runAgentApplicationPreparation(
       ? { earlierActivity: input.earlierActivity }
       : {}),
     pendingQuestions: input.pendingQuestions,
+    openNeedsYouQuestions: input.openNeedsYouQuestions,
     earlierAttemptProgress: input.earlierAttemptProgress,
     uncertainSendObservations: input.uncertainSendObservations,
     priorWaitingSend: input.priorWaitingSend,
@@ -1003,6 +1007,7 @@ export function createApplyFormPreparer(input: {
   earlierAttachments?: AgentApplicationPreparationInput["earlierAttachments"];
   earlierActivity?: AgentApplicationPreparationInput["earlierActivity"];
   pendingQuestions?: AgentApplicationPreparationInput["pendingQuestions"];
+  openNeedsYouQuestions?: AgentApplicationPreparationInput["openNeedsYouQuestions"];
   earlierAttemptProgress?: AgentApplicationPreparationInput["earlierAttemptProgress"];
   uncertainSendObservations?: AgentApplicationPreparationInput["uncertainSendObservations"];
   priorWaitingSend?: AgentApplicationPreparationInput["priorWaitingSend"];
@@ -1110,6 +1115,7 @@ export function createApplyFormPreparer(input: {
             ? { earlierActivity: input.earlierActivity }
             : {}),
           pendingQuestions: input.pendingQuestions,
+          openNeedsYouQuestions: input.openNeedsYouQuestions,
           earlierAttemptProgress: input.earlierAttemptProgress,
           uncertainSendObservations: input.uncertainSendObservations,
           priorWaitingSend: input.priorWaitingSend,

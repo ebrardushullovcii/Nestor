@@ -2308,6 +2308,13 @@ test.each(["file", "text"] as const)(
     const upload = vi.fn(
       (_ref: string, file: { name: string; bytes: Uint8Array }) => {
         page.controls[0]!.value = file.name;
+        page.controls[0]!.upload = {
+          described: "",
+          nearby: "",
+          shown: true,
+          inputFiles: [{ name: file.name, size: file.bytes.byteLength }],
+          fileName: file.name,
+        };
         return Promise.resolve({ ok: true as const, observedValue: file.name });
       },
     );

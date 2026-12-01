@@ -60,6 +60,7 @@ import {
 } from "./apply-tools";
 import { buildCoverLetterRequest, isCoverLetterControl } from "./cover-letter";
 import { reviewFieldKey, screenKey } from "./form-replay";
+import { observedAttachmentState } from "./form-facts";
 import { questionLabel } from "./question-text";
 import {
   applicationModelFactsMessages,
@@ -176,6 +177,16 @@ async function runApplyAgentPrivate(
       string,
       ApplyAgentResult["attachments"][number]
     >();
+  const attemptedAttachments = new Map<
+    string,
+    {
+      entry: ApplyAgentResult["attachments"][number];
+      screen: string;
+      origin: string | null;
+      frame: string;
+      controlKey: string | undefined;
+    }
+  >();
   const fieldOwners = new Map<
     string,
     {
@@ -187,6 +198,19 @@ async function runApplyAgentPrivate(
   const observedFields = new Set<string>(),
     notes: string[] = [];
   const fieldKeys = new Map<string, string>();
+  const reviewLabels = new Map<string, string>();
+  const reviewLabel = (control: ApplyFormControl) => {
+    const ownLabel = normalizeFormQuestionPrompt(
+      control.label || control.placeholder,
+    );
+    return /^(?:start typing(?: to search)?|type to search|search)$/u.test(
+      ownLabel,
+    ) &&
+      (control.kind === "combobox" ||
+        ownLabel === normalizeFormQuestionPrompt(control.placeholder))
+      ? ""
+      : normalizeFormQuestionPrompt(questionLabel(control, ""));
+  };
   const identitiesFor = (control: ApplyFormControl): string[] => {
     const { kind, scopeKey, frame, formIndex } = control;
     const scope = JSON.stringify([kind, frame, scopeKey ?? formIndex]);
@@ -194,9 +218,11 @@ async function runApplyAgentPrivate(
     const grouped =
       kind === "radio" || control.answerControlType === "multi_choice";
     const [id, name] = JSON.parse(control.nativeIdentity ?? "[]") as string[];
-    const label = normalizeFormQuestionPrompt(questionLabel(control));
+    const label = reviewLabel(control);
     return [
-      ...(grouped && group ? [`${scope}|group:${group}`] : []),
+      ...(grouped && group && label
+        ? [`${scope}|group:${group}|label:${label}`]
+        : []),
       ...(!grouped && name ? [`${scope}|name:${name}`] : []),
       ...(!grouped && id ? [`${scope}|id:${id}`] : []),
       ...(label ? [`${scope}|label:${label}`] : []),
@@ -230,6 +256,51 @@ async function runApplyAgentPrivate(
       reviewFieldKey(observation, control);
     for (const identity of identities) fieldKeys.set(identity, key);
     return key;
+  };
+  const reconcileAttachments = (observation: ApplyFormObservation) => {
+    const current = screenKey(observation);
+    const fileControls = observation.controls.filter(
+      (control) => control.kind === "file",
+    );
+    const fields = new Map(
+      fileControls.map((control) => [
+        fieldKeyFor(observation, control),
+        control,
+      ]),
+    );
+    for (const [key, attempt] of attemptedAttachments) {
+      if (
+        attempt.origin !== observation.origin ||
+        (sendingForm && !reviewAttachments.has(key))
+      )
+        continue;
+      const currentScreen = attempt.screen === current;
+      const sameSlot =
+        !currentScreen && attempt.controlKey
+          ? fileControls.filter(
+              (control) => control.fileControlKey === attempt.controlKey,
+            )
+          : [];
+      const field =
+        fields.get(key) ?? (sameSlot.length === 1 ? sameSlot[0] : undefined);
+      const state = observedAttachmentState(
+        observation,
+        attempt.entry.fileName,
+        field,
+      );
+      if (
+        state === "rejected" ||
+        ((currentScreen || field?.upload?.fileName) && state !== "retained")
+      ) {
+        reviewAttachments.delete(key);
+        continue;
+      }
+      if (!currentScreen) continue;
+      reviewAttachments.set(key, {
+        ...attempt.entry,
+        ...(field ? { controlLabel: questionPrompt(field) } : {}),
+      });
+    }
   };
   const timeline = (input.earlierActivity ?? []).map((entry) => ({
     at: entry.at,
@@ -491,6 +562,7 @@ async function runApplyAgentPrivate(
     }
     occurrences.observe(next);
     receipts.observe(next);
+    reconcileAttachments(next);
     const recordsControl = (c: ApplyFormObservation["controls"][number]) =>
       isApplicantAnswerControl(c) &&
       (!sendingForm ||
@@ -499,7 +571,11 @@ async function runApplyAgentPrivate(
           (sendingForm.formIndex === undefined ||
             (c.formIndex === sendingForm.formIndex &&
               JSON.stringify(c.frame) === sendingForm.frame))));
-    const controls = next.controls.filter(recordsControl);
+    const controls = next.controls.filter(
+      (control) =>
+        recordsControl(control) &&
+        (control.visible || !!questionLabel(control, "")),
+    );
     const checkedFields = new Set(
       controls
         .filter((control) => control.checked)
@@ -516,15 +592,9 @@ async function runApplyAgentPrivate(
     for (const control of controls) {
       if (control.credentialRole) continue;
       const fieldKey = fieldKeyFor(next, control);
-      if (control.kind === "file") {
-        const attached = reviewAttachments.get(fieldKey);
-        if (attached)
-          reviewAttachments.set(fieldKey, {
-            ...attached,
-            controlLabel: questionPrompt(control),
-          });
-        continue;
-      }
+      if (control.kind === "file") continue;
+      if (reviewLabel(control))
+        reviewLabels.set(fieldKey, questionPrompt(control));
       if (control.kind === "checkbox" || control.kind === "radio") {
         if (!control.checked) {
           if (
@@ -543,18 +613,19 @@ async function runApplyAgentPrivate(
       }
       const value = observedControlValue(control, next.controls);
       const existing = reviewFilled.get(fieldKey);
+      const label = reviewLabels.get(fieldKey) ?? questionPrompt(control);
       if (existing?.answer.value === value) {
         reviewFilled.set(fieldKey, {
           ...existing,
           ref: control.ref,
-          label: questionPrompt(control),
+          label,
         });
         continue;
       }
       reviewFilled.set(fieldKey, {
         fieldKey,
         ref: control.ref,
-        label: questionPrompt(control),
+        label,
         control: control.kind,
         questionKind: control.questionKind,
         at: now().toISOString(),
@@ -692,10 +763,15 @@ async function runApplyAgentPrivate(
   // A dropdown draws its choices only while open, so the page read shows none.
   // A dropdown handed to the person carries the choices its list offers.
   const handedOptions = new Map<string, string[]>();
-  const handedControl = (item: ApplyPersonRequest) =>
-    typeof item === "string"
-      ? page?.controls.find((c) => c.ref === item || questionPrompt(c) === item)
-      : undefined;
+  const handedControl = (item: ApplyPersonRequest) => {
+    if (typeof item !== "string")
+      return "ref" in item
+        ? page?.controls.find((control) => control.ref === item.ref)
+        : undefined;
+    return page?.controls.find(
+      (control) => control.ref === item || questionPrompt(control) === item,
+    );
+  };
   const groupedControls = (refs: readonly string[]) =>
     page?.controls.filter((control) => refs.includes(control.ref)) ?? [];
   const groupedPicker = (controls: readonly ApplyFormControl[]) => {
@@ -732,6 +808,10 @@ async function runApplyAgentPrivate(
     const questions: ApplicationAttemptQuestion[] = [];
     const pendingPagePauses: typeof pauses = [];
     for (const [index, item] of forPerson.entries()) {
+      const existingQuestionId =
+        typeof item === "object" && "existingQuestionId" in item
+          ? item.existingQuestionId
+          : undefined;
       if (typeof item !== "string" && "refs" in item) {
         const observation = page;
         const members = groupedControls(item.refs);
@@ -804,6 +884,7 @@ async function runApplyAgentPrivate(
           : companions.map(({ label }) => label);
         questions.push({
           id: `group_${createHash("sha256").update(key).digest("hex").slice(0, 24)}`,
+          existingQuestionId,
           prompt: item.question,
           description: [...new Set(descriptions.filter(Boolean))].join("\n"),
           kind: (radioGroup ? first : picker)?.questionKind ?? "other",
@@ -824,21 +905,28 @@ async function runApplyAgentPrivate(
       const found = handedControl(item);
       const options = found && handedOptions.get(found.ref);
       const control = found && options ? { ...found, options } : found;
+      if (typeof item !== "string" && "ref" in item && !control)
+        return {
+          kind: "ok",
+          status: "failed",
+          content:
+            "The question ref is stale or missing. Observe the form again.",
+        };
+      const handoff =
+        typeof item !== "string" && "onPage" in item ? item : null;
       if (
-        typeof item !== "string" ||
+        handoff ||
         control?.credentialRole === "password" ||
         control?.credentialRole === "one_time_code"
       ) {
-        const kind =
-          typeof item !== "string"
-            ? item.onPage
-            : control?.credentialRole === "one_time_code"
-              ? "mfa"
-              : "sign_in";
-        const detail =
-          typeof item !== "string"
-            ? item.instructions
-            : "Enter the missing secret on the open website, then continue.";
+        const kind = handoff
+          ? handoff.onPage
+          : control?.credentialRole === "one_time_code"
+            ? "mfa"
+            : "sign_in";
+        const detail = handoff
+          ? handoff.instructions
+          : "Enter the missing secret on the open website, then continue.";
         pendingPagePauses.push({
           code: "page_blocked",
           summary: detail,
@@ -866,8 +954,8 @@ async function runApplyAgentPrivate(
         continue;
       }
       if (control) {
-        questions.push(
-          buildPendingQuestion({
+        questions.push({
+          ...buildPendingQuestion({
             control,
             observation: page!,
             siblings: page!.controls,
@@ -876,9 +964,11 @@ async function runApplyAgentPrivate(
             suggestion: null,
             reason,
           }),
-        );
+          existingQuestionId,
+        });
         continue;
       }
+      if (typeof item !== "string") continue;
       questions.push({
         id: `named_${createHash("sha256").update(`${input.application.applicationId}|${index}|${item}`).digest("hex").slice(0, 24)}`,
         prompt: item,
@@ -1036,8 +1126,31 @@ async function runApplyAgentPrivate(
           : outcome.attachment.controlLabel;
         const entry = { ...outcome.attachment, fieldKey };
         attachments.push(entry);
-        reviewAttachments.set(fieldKey, entry);
-        content = `Attached ${entry.fileName} to ${entry.controlLabel}.`;
+        const screen = screenKey(before);
+        const frame = JSON.stringify(control?.frame);
+        for (const [key, previous] of attemptedAttachments) {
+          if (
+            previous.screen !== screen &&
+            previous.origin === before.origin &&
+            previous.frame === frame &&
+            previous.entry.documentId === entry.documentId &&
+            previous.entry.fileName === entry.fileName
+          ) {
+            attemptedAttachments.delete(key);
+            reviewAttachments.delete(key);
+          }
+        }
+        attemptedAttachments.set(fieldKey, {
+          entry,
+          screen,
+          origin: before.origin,
+          frame,
+          controlKey: control?.fileControlKey,
+        });
+        reconcileAttachments(outcome.observation);
+        content = reviewAttachments.has(fieldKey)
+          ? `Attached ${entry.fileName} to ${entry.controlLabel}.`
+          : `The browser gave ${entry.fileName} to ${entry.controlLabel}. The page has not confirmed it is attached; inspect the returned upload facts.`;
         break;
       }
       case "ready_to_send": {
@@ -1843,6 +1956,7 @@ async function runApplyAgentPrivate(
       runConfig.sources,
       payDisclosed,
       runConfig.application.applicationRecordId,
+      runConfig.openNeedsYouQuestions,
     );
     const completeHistoryEnd = facts.completeHistory.at(-1);
     const stableLeadBreakpoints = [

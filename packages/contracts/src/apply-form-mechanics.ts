@@ -149,6 +149,8 @@ export interface RawApplyUpload {
   formAction?: string;
   /** Distinguishes an ARIA refusal from native file validation. */
   ariaInvalid?: boolean;
+  /** Visible error explicitly associated with the upload control. */
+  error?: string;
   /**
    * The site's server on the request that carried this file: a 2xx, a
    * refusal, or still waiting. Absent when no such request was seen, as on

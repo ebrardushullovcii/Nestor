@@ -7,6 +7,43 @@ export type UploadEvidenceOptions = {
 export const UPLOAD_REPAIR_QUESTION_ID = "upload_repair";
 export const STEP_HANDOVER_QUESTION_ID = "step_handover";
 type FileControl = ApplyFormObservation["controls"][number];
+
+/** Current evidence about the file for review, independent of finishing or sending. */
+export function observedAttachmentState(
+  observation: ApplyFormObservation,
+  fileName: string,
+  control: FileControl | undefined,
+): "retained" | "rejected" | "unconfirmed" {
+  const upload = control?.upload;
+  const sameName = (name: string | undefined) =>
+    name?.toLowerCase() === fileName.toLowerCase();
+  const network =
+    (sameName(upload?.selectedFileName ?? upload?.fileName)
+      ? upload?.network
+      : undefined) ??
+    observation.uploads?.filter((file) => sameName(file.fileName)).at(-1)
+      ?.network;
+  if (network === "rejected" || upload?.ariaInvalid || upload?.error)
+    return "rejected";
+  if (upload?.fileName && !sameName(upload.fileName)) return "unconfirmed";
+
+  const exactName = fileName.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const shownName = new RegExp(
+    `(?:^|[^\\p{L}\\p{N}_.-])${exactName}(?:$|[^\\p{L}\\p{N}_.-])`,
+    "iu",
+  );
+  if (
+    network === "accepted" ||
+    (network !== "pending" &&
+      network !== "unconfirmed" &&
+      (sameName(upload?.fileName) ||
+        upload?.inputFiles?.some((file) => sameName(file.name)))) ||
+    (upload && shownName.test(`${upload.described}\n${upload.nearby}`))
+  )
+    return "retained";
+  return "unconfirmed";
+}
+
 export type FileUploadProblem = {
   control: FileControl;
   state: "rejected" | "unconfirmed" | "uploading";

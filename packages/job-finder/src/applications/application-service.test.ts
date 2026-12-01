@@ -85,6 +85,8 @@ const preparation = vi.hoisted(() => ({
   >[],
   pendingQuestions:
     undefined as ApplicationPreparation.AgentApplicationPreparationInput["pendingQuestions"],
+  openNeedsYouQuestions:
+    undefined as ApplicationPreparation.AgentApplicationPreparationInput["openNeedsYouQuestions"],
   settledQuestionIds: [] as number[],
   /** The file field the run saw accepted on the form, if any. */
   attachedField: "Resume" as string | null,
@@ -114,6 +116,7 @@ vi.mock("../internal/agent-application-preparation", async (importOriginal) => {
       preparation.submitApplication = input.submitApplication;
       preparation.givenAnswers.push(input.reusableAnswers ?? []);
       preparation.pendingQuestions = input.pendingQuestions;
+      preparation.openNeedsYouQuestions = input.openNeedsYouQuestions;
       preparation.replays.push(input.replay ?? null);
       preparation.activities.push(input.earlierActivity ?? []);
       preparation.previousProgress = input.earlierAttemptProgress;
@@ -1731,6 +1734,120 @@ it("stores one grouped Needs you answer and gives the continuation its field con
   );
   expect(f.applications.needsYou.list().total).toBe(0);
 });
+
+it.each(["explicit", "concurrent"] as const)(
+  "shares a pending question across two postings (%s) and resumes both with one answer",
+  async (sharing) => {
+    const f = await setup(2, 2);
+    preparation.notReadyToSend = true;
+    preparation.givenAnswers.length = 0;
+    const prompt = "Are you comfortable doing an unassisted coding interview?";
+    const phrasedDifferently = "Would you do a coding interview without help?";
+    const paused = (
+      id: string,
+      wording: string,
+      existingQuestionId?: number,
+      textField = false,
+    ) =>
+      ApplyExecutionResultSchema.parse({
+        ...ready(),
+        state: "paused",
+        questions: [
+          {
+            id,
+            prompt: wording,
+            existingQuestionId,
+            answerControlType: textField ? "text" : "radio",
+            answerOptions: textField ? [] : ["Yes", "No"],
+            detectedAt: new Date().toISOString(),
+          },
+        ],
+      });
+    const queue = (ids: number[]) =>
+      f.applications.applyJobs({ selection: { ids } }, "autonomous_submit");
+    await f.service.start();
+    if (sharing === "concurrent") {
+      queue(f.ids);
+      await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+      expect(preparation.openNeedsYouQuestions).toEqual([]);
+    } else {
+      queue([f.ids[0]!]);
+      await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+    }
+    f.releases.shift()!(
+      paused("interview-a", prompt, undefined, sharing === "concurrent"),
+    );
+    await vi.waitFor(() =>
+      expect(f.applications.needsYou.list().total).toBe(1),
+    );
+    const task = f.applications.needsYou.list().rows[0]!;
+    if (sharing === "explicit") {
+      queue([f.ids[1]!]);
+      await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+      expect(preparation.openNeedsYouQuestions).toMatchObject([
+        {
+          id: task.id,
+          prompt,
+          input: "boolean",
+          applications: [{ jobId: f.ids[0] }],
+        },
+      ]);
+    }
+    const secondPrompt = sharing === "explicit" ? phrasedDifferently : prompt;
+    f.releases.shift()!(
+      paused(
+        "interview-b",
+        secondPrompt,
+        sharing === "explicit" ? task.id : undefined,
+      ),
+    );
+    await vi.waitFor(() =>
+      expect(
+        f.applications.needsYou.details(task.id)?.applications,
+      ).toHaveLength(2),
+    );
+    expect(f.applications.needsYou.list().total).toBe(1);
+    const [first, second] = f.applications.forJobs(f.ids);
+    const answer = { id: task.id, answer: "Yes", remember: false };
+    expect(f.applications.needsYou.answer(answer)).toEqual({
+      resolved: true,
+      queued: 2,
+    });
+    expect(f.applications.needsYou.answer(answer)).toEqual({
+      resolved: false,
+      queued: 0,
+    });
+    expect(
+      f.applications.needsYou.fieldAnswer(first!.id, "interview-a")?.answer,
+    ).toBe("Yes");
+    expect(
+      f.applications.needsYou.fieldAnswer(second!.id, "interview-b")?.answer,
+    ).toBe("Yes");
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(4));
+    expect(preparation.givenAnswers.slice(-2)).toEqual([
+      [expect.objectContaining({ question: prompt, answer: "Yes" })],
+      [expect.objectContaining({ question: secondPrompt, answer: "Yes" })],
+    ]);
+    f.releases.shift()!();
+    f.releases.shift()!();
+    await vi.waitFor(() =>
+      expect(f.applications.forJobs(f.ids)).toEqual([
+        expect.objectContaining({
+          jobId: f.ids[0],
+          state: "ready",
+          attempt: 2,
+        }),
+        expect.objectContaining({
+          jobId: f.ids[1],
+          state: "ready",
+          attempt: 2,
+        }),
+      ]),
+    );
+    expect(f.applications.needsYou.list().total).toBe(0);
+    expect(f.onError).not.toHaveBeenCalled();
+  },
+);
 
 it("tells a continue on the same page which files the attempt before it attached", async () => {
   const f = await setup(1);
