@@ -13,6 +13,7 @@ export const runTraceEnabled = (): boolean =>
 import { traceSafe } from "./trace-redaction.mjs";
 export { traceSafe };
 import {
+  auxiliaryVerificationTraceIsOmitted,
   holdVerificationTrace,
   verificationHistoryIsPrivate,
   verificationIsPrivate,
@@ -178,6 +179,12 @@ export function traceEvent(
 ): void {
   const dir = process.env.NESTOR_RUN_TRACE_DIR;
   if (!dir) return;
+  const isModelOrToolExchange =
+    event.startsWith("provider_") ||
+    event.startsWith("model_turn") ||
+    event === "tool_call" ||
+    event === "tool_call_started";
+  if (auxiliaryVerificationTraceIsOmitted() && !isModelOrToolExchange) return;
   try {
     const record: Record<string, unknown> = {
       ...(process.env.NESTOR_VERIFY_NET || process.env.NESTOR_VERIFY_AI
@@ -195,7 +202,10 @@ export function traceEvent(
       pid: process.pid,
       seq: ++sequence,
     };
-    if (verificationHistoryIsPrivate()) {
+    if (
+      (auxiliaryVerificationTraceIsOmitted() || verificationHistoryIsPrivate()) &&
+      isModelOrToolExchange
+    ) {
       writeTraceRecord(dir, redactVerificationTrace(record));
       return;
     }
@@ -204,11 +214,12 @@ export function traceEvent(
       const copy = cloneRecord(record);
       if (
         holdVerificationTrace((codeSeen) => {
-          const safe = verificationHistoryIsPrivate()
-            ? redactVerificationTrace(copy)
-            : codeSeen
-              ? withoutMailboxImages(copy)
-              : copy;
+          const safe =
+            verificationHistoryIsPrivate() && isModelOrToolExchange
+              ? redactVerificationTrace(copy)
+              : codeSeen
+                ? withoutMailboxImages(copy)
+                : copy;
           writeTraceRecord(dir, safe);
         })
       )
@@ -338,7 +349,7 @@ export function traceArtifact(
   options?: { mailboxPage?: boolean },
 ): string | null {
   const dir = process.env.NESTOR_RUN_TRACE_DIR;
-  if (!dir || verificationHistoryIsPrivate()) return null;
+  if (!dir || auxiliaryVerificationTraceIsOmitted()) return null;
   const relative = `${folder}/${Date.now()}-${process.pid}-${randomUUID()}.${suffix}`;
   const write = () => {
     try {
@@ -357,7 +368,7 @@ export function traceArtifact(
   if (
     options?.mailboxPage &&
     holdVerificationTrace((codeSeen) => {
-      if (!codeSeen && !verificationHistoryIsPrivate()) write();
+      if (!codeSeen) write();
     })
   )
     return relative;

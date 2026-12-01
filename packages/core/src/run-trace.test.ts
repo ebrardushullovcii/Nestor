@@ -622,7 +622,7 @@ test("private tab progress is immediate and its trace cannot retain mailbox data
     expect(traceLines(dir)).toHaveLength(6);
     expect(traceLines(dir).at(-1)).toMatchObject({
       event: "page_snapshot",
-      visibleText: "[verification history omitted]",
+      visibleText: "Employer confirmation",
     });
     const [progress] = traceLines(dir).filter(
       ({ event }) => event === "private_tool_progress",
@@ -740,7 +740,6 @@ test("verification trace keeps dispatch counts and model telemetry while droppin
       "provider_request",
       "provider_response",
       "provider_finished",
-      "page_snapshot",
       "tool_call_started",
       "model_turn_started",
     ]);
@@ -790,14 +789,8 @@ test("verification trace keeps dispatch counts and model telemetry while droppin
       durationMs: 124,
       usage: { inputTokens: 81, outputTokens: 24, reasoningTokens: 3 },
     });
-    expect(lines[5]).toMatchObject({
-      shot: null,
-      screenshot: omitted,
-      url: omitted,
-      body: omitted,
-    });
-    expect(lines[6]).toMatchObject({ name: "click", arguments: omitted });
-    expect(lines[7]).toMatchObject({
+    expect(lines[5]).toMatchObject({ name: "click", arguments: omitted });
+    expect(lines[6]).toMatchObject({
       request: { prompt: omitted, messages: omitted },
     });
     expect(JSON.stringify(lines)).not.toMatch(
