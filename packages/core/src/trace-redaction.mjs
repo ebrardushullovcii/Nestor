@@ -1,5 +1,8 @@
 import process from "node:process";
-import { redactVerificationText } from "./verification-privacy.mjs";
+import {
+  isVerificationBoxWrite,
+  redactVerificationText,
+} from "./verification-privacy.mjs";
 
 const OMITTED = "[secret omitted]";
 // A path step that hands whoever holds the link an account: activation,
@@ -153,18 +156,27 @@ export function traceSafe(value) {
       return { type: record.type, omitted: "private reasoning" };
     // A fill command naming a secret control must not record its value.
     const secretControl =
-      /password|one.time|verification.code|mfa|otp|token|csrf|sessionid/i.test(
+      /password|one.time|(?:verification|authentication|security|email(?:ed)?)\W+code|\d+[ -]character code|mfa|otp|token|csrf|sessionid/i.test(
         [
           record.name,
           record.label,
           record.autocomplete,
           record.credentialRole,
+          record.fieldKey != null ? record.groupLabel : undefined,
+          record.fieldKey != null ? record.hint : undefined,
+          typeof record.fieldKey === "string"
+            ? record.fieldKey.split("|").at(-1)
+            : undefined,
           record.type,
           record.kind,
         ]
           .filter((v) => typeof v === "string")
           .join(" "),
-      );
+      ) ||
+      (typeof record.fieldKey === "string" &&
+        typeof record.nativeValue === "string" &&
+        record.nativeValue.length === 1 &&
+        /enter (?:the|your) code/i.test(record.groupLabel ?? ""));
     return Object.fromEntries(
       Object.entries(record)
         .filter(([key, val]) => {
@@ -190,7 +202,9 @@ export function traceSafe(value) {
                 val.type,
               )
             )) ||
-          (secretControl && /^(?:value|text|answer)$/i.test(key)) ||
+          (secretControl && /^(?:value|nativeValue|text|answer)$/i.test(key)) ||
+          ((key === "text" || key === "key") &&
+            isVerificationBoxWrite(record.ref, val)) ||
           (record.name === "open_tab" && key === "arguments")
             ? "[secret omitted]"
             : visit(val),

@@ -100,6 +100,11 @@ export function ApplicationWork(props: {
 }) {
   const { details } = props;
   if (!details) return null;
+  const skipped = details.application.state === "skipped";
+  const detail =
+    details.detail ||
+    (skipped ? details.application.error : null) ||
+    details.summary;
   return (
     <>
       <ApplyActions
@@ -107,10 +112,9 @@ export function ApplicationWork(props: {
         details={details}
         showStop={props.showStop}
       />
-      {details.application.state === "ready" &&
-      (details.detail || details.summary) ? (
+      {(skipped || details.application.state === "ready") && detail ? (
         <p className="whitespace-pre-line break-words text-sm text-foreground">
-          {details.detail || details.summary}
+          {detail}
         </p>
       ) : null}
       <SentReview details={details} />
@@ -282,7 +286,7 @@ function ApplyActions(props: {
     ["ready", "needs_you", "failed", "stopped"].includes(application.state) &&
     !confirmedSent &&
     (receipt === null || receipt.outcome === "not_submitted");
-  const canSettle = !confirmedSent;
+  const canSettle = !confirmedSent && application.state !== "skipped";
   const canSend = !confirmedSent && application.state === "ready";
   // A failed run offers both ways on, as its row says ("Try again or apply
   // by hand") and as Shortlisted does.

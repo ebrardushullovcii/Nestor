@@ -1884,18 +1884,16 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       await closePage(row.id, row.attempt);
       return;
     }
-    if (result.skipReason) {
+    const skipReason = result.alreadyApplied?.evidence ?? result.skipReason;
+    if (skipReason) {
       // Stop or a new attempt may have taken the row meanwhile; the skip is
       // then theirs to decide. A row still this run's never stays running.
-      if (
-        !applications.skip(row.id, row.attempt, result.skipReason) &&
-        current(row)
-      )
+      if (!applications.skip(row.id, row.attempt, skipReason) && current(row))
         applications.finishPreparation({
           id: row.id,
           attempt: row.attempt,
           state: "failed",
-          error: result.skipReason,
+          error: skipReason,
         });
       await closePage(row.id, row.attempt);
       return;

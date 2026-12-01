@@ -108,6 +108,8 @@ test("writer input contains all applicant facts, pay answers and the complete re
   const seed = createSeed();
   seed.profile.baseResume.textContent =
     "A".repeat(8_000) + "RESUME_TAIL_SENTINEL";
+  const tailoredResume =
+    "I used a document assistant daily across three projects.";
   const calls: string[] = [];
   const dependencies = buildApplyLetterDependencies({
     aiClient: {
@@ -143,6 +145,7 @@ test("writer input contains all applicant facts, pay answers and the complete re
     documentManager: {},
     job: seed.savedJobs[0]!,
     profile: seed.profile,
+    resumeText: tailoredResume,
     reusableAnswers: [
       {
         id: "pay",
@@ -168,4 +171,27 @@ test("writer input contains all applicant facts, pay answers and the complete re
   expect(calls.join(" ")).toContain("RESUME_TAIL_SENTINEL");
   expect(calls[0]).not.toContain("extractionStatus");
   expect(calls[0]).toContain("Current applicant facts");
+  const [system, user] = JSON.parse(calls[0]!) as Array<{ content: string }>;
+  expect(system?.content).toContain(
+    "the saved Profile, original imported resume, and saved answers",
+  );
+  expect(system?.content).toContain(
+    "how often the person did something, which tools they used for particular work, and the dates or durations",
+  );
+  expect(system?.content).toContain(
+    "The selected tailored attachment is presentation context only",
+  );
+  const factsJson = user?.content
+    .split("\n")
+    .find((line) => line.startsWith("{"));
+  const facts = JSON.parse(factsJson ?? "{}") as {
+    applicant: { originalResume: { text: string }; savedAnswers: unknown[] };
+    attachedResumeContextOnly: string;
+  };
+  expect(facts.applicant.originalResume.text).toContain("RESUME_TAIL_SENTINEL");
+  expect(JSON.stringify(facts.applicant.savedAnswers)).toContain(
+    "PRIVATE_PAY_SENTINEL",
+  );
+  expect(JSON.stringify(facts.applicant)).not.toContain(tailoredResume);
+  expect(facts.attachedResumeContextOnly).toBe(tailoredResume);
 });

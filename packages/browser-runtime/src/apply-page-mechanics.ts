@@ -1158,6 +1158,7 @@ export function collectApplyDocumentSnapshot(
       ...(sectionRequired ? { sectionRequired } : {}),
     };
   };
+  const completedVerificationCodes = new Set<string>();
   const controls = ((elements: Element[]): RawApplyControl[] => {
     const isListboxPlaceholder = (text: string) =>
       /^(?:(?:please\s+)?(?:select|choose|pick)(?:\s+(?:one|an? (?:option|answer|value|item)))?)?[\s.…]*$/iu.test(
@@ -1534,7 +1535,7 @@ export function collectApplyDocumentSnapshot(
     const leadingBadge = (label: Element) => {
       let wrapper = label;
       for (;;) {
-        const [first, caption, ...rest] = Array.from(wrapper.children).filter(
+        const [first, ...captions] = Array.from(wrapper.children).filter(
           (child) => !child.matches("input, svg, [hidden]"),
         );
         if (!first) return undefined;
@@ -1549,12 +1550,12 @@ export function collectApplyDocumentSnapshot(
           )
         )
           return undefined;
-        if (!caption && !text.length && first.matches("div, span")) {
+        if (!captions.length && !text.length && first.matches("div, span")) {
           wrapper = first;
           continue;
         }
-        return !rest.length &&
-          (caption?.textContent?.trim() || text.length) &&
+        return (captions.some((caption) => caption.textContent?.trim()) ||
+          text.length) &&
           first.matches("span, div, kbd, b, strong, small")
           ? first
           : undefined;
@@ -1688,6 +1689,62 @@ export function collectApplyDocumentSnapshot(
       }
       return "";
     };
+    const codeBoxCandidate = (element: Element): element is HTMLInputElement =>
+      element instanceof HTMLInputElement &&
+      ["text", "tel", "number", "password"].includes(element.type) &&
+      (element.maxLength === 1 ||
+        /\b(?:character|digit)\s+\d+\s+of\s+\d+\b/iu.test(
+          element.getAttribute("aria-label") ?? referencedText(element),
+        ) ||
+        ["numeric", "decimal"].includes(element.inputMode));
+    const verificationPrompt =
+      /\b(?:otp|(?:verification|authentication|security|email|emailed|one[ -]?time)[ -]+(?:code|password)|\d+[ -]character code|enter (?:the|your) code)\b/iu;
+    const verificationBoxes = new Set<Element>();
+    for (const element of elements.filter(codeBoxCandidate)) {
+      if (verificationBoxes.has(element)) continue;
+      for (
+        let group = element.parentElement;
+        group && group !== document.body;
+        group = group.parentElement
+      ) {
+        const peers = fieldsIn(group).filter(
+          (field) => !field.matches("input[type='hidden']"),
+        );
+        if (peers.length < 2) continue;
+        if (
+          !peers.every(codeBoxCandidate) ||
+          Array.from(group.children).some((child) => {
+            const count = peers.filter((peer) => child.contains(peer)).length;
+            return count > 1 && count < peers.length;
+          })
+        )
+          break;
+        // Read the wrapper's own instructions without borrowing a different
+        // input group's heading from inside a larger form.
+        const wrapperPrompt = cloneLabel(group, (child) =>
+          peers.some((peer) => child.contains(peer)),
+        );
+        const prompt = [
+          group.getAttribute("aria-label"),
+          referencedText(group),
+          precedingQuestion(group, peers),
+          readLabelClone(wrapperPrompt),
+          ...peers.map(referencedText),
+        ].join(" ");
+        if (
+          verificationPrompt.test(prompt) ||
+          peers.some((peer) =>
+            peer.autocomplete.split(/\s+/u).includes("one-time-code"),
+          )
+        ) {
+          peers.forEach((peer) => verificationBoxes.add(peer));
+          const characters = peers.map((peer) => peer.value);
+          if (characters.every((character) => character.length === 1))
+            completedVerificationCodes.add(characters.join(""));
+          break;
+        }
+      }
+    }
     const ownedChoiceGroup = (element: Element) => {
       const known = ownedChoices.get(element);
       if (known) return known;
@@ -2091,6 +2148,7 @@ export function collectApplyDocumentSnapshot(
     return elements.map((element, index) => {
       const html = element as HTMLElement;
       const input = element instanceof HTMLInputElement ? element : null;
+      const verificationCodeBox = verificationBoxes.has(element);
       const phoneCallingCode = phoneCallingCodeFor(element);
       const nativePhoneCountry = nativePhoneCountryFor(element);
       const rowScopeKey = rowScopeKeyFor(element);
@@ -2239,6 +2297,7 @@ export function collectApplyDocumentSnapshot(
           element.getAttribute("aria-disabled") === "true",
         readOnly: Boolean(input?.readOnly ?? textarea?.readOnly),
         secretValuePresent: Boolean(input?.value),
+        ...(verificationCodeBox ? { verificationCodeBox: true } : {}),
         // A file input is almost always hidden behind a styled "Attach"
         // button (Lever, Greenhouse, Workday). Attaching works on the
         // hidden input, so it stays in the observation; without it the
@@ -2248,7 +2307,9 @@ export function collectApplyDocumentSnapshot(
           ((input?.type === "file" && !input.matches(":disabled")) ||
             painted(visibility)),
         value:
-          (challengeResponse ? "" : selectedTriggerValue) ??
+          (challengeResponse || verificationCodeBox
+            ? ""
+            : selectedTriggerValue) ??
           (redactCredentials &&
           (input?.type === "password" ||
             input?.autocomplete === "one-time-code" ||
@@ -2284,11 +2345,12 @@ export function collectApplyDocumentSnapshot(
               .map((option) => option.label.trim())
               .filter(Boolean)
           : customOptions(html),
-        selectedOptionLabel:
-          selectedTriggerValue ??
-          select?.selectedOptions.item(0)?.label.trim() ??
-          element.getAttribute("aria-valuetext")?.trim() ??
-          "",
+        selectedOptionLabel: verificationCodeBox
+          ? ""
+          : (selectedTriggerValue ??
+            select?.selectedOptions.item(0)?.label.trim() ??
+            element.getAttribute("aria-valuetext")?.trim() ??
+            ""),
         ...(input?.type === "file" ? { upload: readUpload(input) } : {}),
       };
     });
@@ -2435,7 +2497,9 @@ export function collectApplyDocumentSnapshot(
         }))(matching(selectors.clickables)),
     [],
   );
-  const bodyText = renderedText(document.body ?? document);
+  let bodyText = renderedText(document.body ?? document);
+  for (const code of completedVerificationCodes)
+    bodyText = bodyText.replaceAll(code, "[code omitted]");
   return {
     controls,
     actions,
@@ -2533,8 +2597,9 @@ async function readRawApplyPageOnce(page: Page): Promise<RawApplyPage> {
       if (!isVerificationCodeControl(control)) return control;
       if (control.value) {
         rememberVerificationSecret(control.value);
-        markPrivateTracePage(page);
       }
+      if (control.verificationCodeBox || control.value)
+        markPrivateTracePage(page);
       return {
         ...control,
         value: "",

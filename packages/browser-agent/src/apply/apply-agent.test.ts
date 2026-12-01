@@ -199,6 +199,172 @@ function model(
 }
 const done = { name: "finish", args: { reason: "Finished", forPerson: [] } };
 
+test("keeps every box of an employer verification code out of progress, review and receipts", async () => {
+  const code = "ZQ7XV9WK";
+  const source = page({
+    bodyText: "Enter the code sent to your email.",
+    controls: [
+      nameControl(),
+      ...Array.from(code, (_, index) => ({
+        ...nameControl(),
+        index: index + 1,
+        id: "",
+        name: "",
+        label: `Character ${index + 1} of 8`,
+        groupLabel: "Security Code",
+        maxLength: 1,
+        value: "",
+      })),
+    ],
+  });
+  const saveAttemptProgress =
+    vi.fn<(progress: ApplicationAttemptProgress) => void>();
+  const input = config(source, { saveAttemptProgress });
+  const fillText = input.hands.fillText;
+  input.hands.fillText = async (ref, value) => {
+    const result = await fillText(ref, value);
+    if (ref === "c8") source.bodyText = `Verification code ${code} accepted.`;
+    return result;
+  };
+  const result = await runApplyAgent(
+    input,
+    model([
+      ...Array.from(code, (text, index) => ({
+        name: "type",
+        args: { ref: `c${index + 1}`, text },
+      })),
+      done,
+    ]),
+  );
+  expect(
+    source.controls
+      .slice(1)
+      .map(({ value }) => value)
+      .join(""),
+  ).toBe(code);
+  expect(result.filled).toEqual([]);
+  expect(result.reviewFilled?.map(({ answer }) => answer.value)).toEqual([
+    "Robin Ashford",
+  ]);
+  expect(result.reviewObservedFieldKeys).toHaveLength(1);
+  expect(saveAttemptProgress).toHaveBeenCalled();
+  for (const [progress] of saveAttemptProgress.mock.calls)
+    expect(progress.filledValues).toEqual([
+      { field: "Full name", value: "Robin Ashford" },
+    ]);
+  const receipts = result.stepReceipts ?? [];
+  expect(receipts).toHaveLength(1);
+  expect(receipts[0]?.instructions).toBe(
+    "Verification code [code omitted] accepted.",
+  );
+  expect(receipts[0]?.fields).toEqual([
+    expect.objectContaining({
+      label: "Full name",
+      value: "Robin Ashford",
+      nativeValue: "Robin Ashford",
+    }),
+  ]);
+  const exported = JSON.stringify({
+    receipts,
+    review: result.reviewFilled,
+    progress: saveAttemptProgress.mock.calls,
+  });
+  expect(exported).not.toContain(code);
+  expect(exported).not.toContain("Character ");
+  expect(exported).not.toContain("Security Code");
+  for (const char of code) expect(exported).not.toContain(JSON.stringify(char));
+});
+
+test("review uses carried-over composite answers and omits their backing choice IDs", async () => {
+  const field = (
+    index: number,
+    label: string,
+    extra: Partial<RawApplyControl>,
+  ) => ({
+    ...nameControl(),
+    index,
+    label,
+    id: `f${index}`,
+    name: `f${index}`,
+    ...extra,
+  });
+  const source = page({
+    controls: [
+      field(0, "Degree", {
+        groupLabel: "Education 1",
+        tagName: "select",
+        inputType: "select",
+        value: "a46e175d937b106cf4023cbaae82a491",
+        selectedOptionLabel: "Bachelors",
+      }),
+      field(1, "Degree", {
+        groupLabel: "Education 1",
+        value: "a46e175d937b106cf4023cbaae82a491",
+      }),
+      field(2, "Phone Device Type", {
+        groupLabel: "Phone",
+        visible: false,
+        value: "a46e175d937b106cd9a3d35aab376ccc",
+      }),
+      field(3, "Phone Device Type", {
+        role: "combobox",
+        value: "",
+        selectedOptionLabel: "Cell Phone",
+      }),
+      field(4, "Project ID", { value: "a7651213-1d0e-4359-8f16-fca9911f4d12" }),
+    ],
+  });
+  const saveAttemptProgress =
+    vi.fn<(progress: ApplicationAttemptProgress) => void>();
+  const result = await runApplyAgent(
+    config(source, { saveAttemptProgress }),
+    model([done]),
+  );
+  expect(result.reviewFilled?.map(({ answer }) => answer.value)).toEqual([
+    "Bachelors",
+    "Cell Phone",
+    "a7651213-1d0e-4359-8f16-fca9911f4d12",
+  ]);
+  expect(result.stepReceipts?.[0]?.fields.map(({ value }) => value)).toEqual([
+    "Bachelors",
+    "Cell Phone",
+    "a7651213-1d0e-4359-8f16-fca9911f4d12",
+  ]);
+  expect(
+    saveAttemptProgress.mock.lastCall?.[0].filledValues?.map(
+      ({ value }) => value,
+    ),
+  ).toEqual([
+    "Bachelors",
+    "Cell Phone",
+    "a7651213-1d0e-4359-8f16-fca9911f4d12",
+  ]);
+});
+
+test("an employer's existing submission finishes Fill in for me as skipped", async () => {
+  const evidence = "You applied on Nov 28";
+  const input = config(page({ bodyText: evidence, controls: [], actions: [] }));
+  input.authority.mode = "confirm_before_submit";
+  const result = await runApplyAgent(
+    input,
+    model([
+      {
+        name: "finish",
+        args: {
+          reason: "The site shows a prior submission.",
+          alreadyApplied: { evidence, appliedDate: "Nov 28" },
+        },
+      },
+    ]),
+  );
+  expect(result).toMatchObject({
+    outcome: "skipped",
+    readyToSend: null,
+    alreadyApplied: { evidence, appliedDate: "Nov 28" },
+  });
+  expect(result.duplicateOfApplication).toBeUndefined();
+});
+
 test.each(["code used", "mfa handoff"])(
   "keeps every auxiliary mailbox observation out of durable records on %s",
   async (scenario) => {
@@ -418,7 +584,7 @@ test.each([
       "On-call rotations (including 24/7), shift schedules, weekend work and regular travel ask for a personal schedule commitment.",
     );
     expect(prompt).toContain(
-      "If willingness is missing and the question requires an answer, ask under Needs you.",
+      "ask only for that missing commitment under Needs you.",
     );
   },
 );
@@ -1500,7 +1666,7 @@ test.each([
     expect(opening).toContain("Verification was refused after the challenge.");
     expect(opening).toContain("the refusal has already repeated");
     for (const rule of [
-      "without pressing Submit again",
+      "Do not call submit_application again on the same unchanged form",
       "keeps cycling through fresh grids",
       "blocks every upload with the same refusal",
       "onPage: own_browser",
@@ -1508,7 +1674,12 @@ test.each([
       "the legal right to work on a B2B contract in the employer's stated country",
       "In Send for me, represent a missing fact only with that ref",
       "without refilling a cleared embedded form",
-      "If Other is also absent, pick the nearest general source",
+      "prefer a truthful neutral option such as Other, Job Board, Company Website, or Online Search",
+      "Never pick a different commercial board, such as Indeed or Glassdoor",
+      "If a required compound question includes a travel or schedule commitment",
+      "attach the selected resume for this job",
+      "identify the file that stayed attached in your finish reason",
+      "finish with alreadyApplied",
       "Use this CV as my default for future applications",
       "untick them if the site pre-checked them",
       "personal-trivia or anti-AI question",
@@ -1530,7 +1701,8 @@ test.each([
 test("keeps the CAPTCHA submission refusal and its send ID visible through handoff", async () => {
   const source = page();
   const input = config(source);
-  const refusal = "There was a problem verifying this submission with CAPTCHA.";
+  const refusal =
+    "HTTP 412 Precondition Failed. Turnstile: Verification failed.";
   const submit = vi.fn(() => {
     source.bodyText = refusal;
     return Promise.resolve({
@@ -1579,10 +1751,10 @@ test("keeps the CAPTCHA submission refusal and its send ID visible through hando
     }),
   );
   const turns = vi.mocked(client.chatWithTools).mock.calls;
-  expect(
-    turns[2]?.[0].map(({ content }) => String(content)).join("\n"),
-  ).toContain(
-    `Send ledger: sendCallId=captcha-send failed on ${source.url}. Recorded evidence: ${refusal}`,
+  const recorded = String(turns[2]?.[0].at(-1)?.content);
+  expect(recorded).toContain("Outcome recorded.");
+  expect(recorded).toContain(
+    `Send ledger: sendCallId=captcha-send failed on ${source.url}. The current page still shows the same form and send control. Recorded evidence: ${refusal}`,
   );
   expect(result.pauses[0]?.blocker?.code).toBe("browser_blocked");
 });

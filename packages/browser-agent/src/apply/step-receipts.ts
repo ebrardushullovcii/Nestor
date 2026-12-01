@@ -1,15 +1,70 @@
-import type {
-  ApplyStepReceipt,
-  ApplyStepReceiptField,
+import {
+  isVerificationCodeControl,
+  normalizeFormQuestionPrompt,
+  type ApplyStepReceipt,
+  type ApplyStepReceiptField,
 } from "@nestor/contracts";
 import { redactVerificationText } from "@nestor/core/run-trace";
 import { reviewFieldKey } from "./form-replay";
 import { questionPrompt } from "./policy-executor";
 import type { ApplyFormControl, ApplyFormObservation } from "./types";
 
-/** Navigation widgets remain available to the model and out of applicant answers. */
+/** Navigation and credential controls stay out of retained applicant answers. */
 export function isApplicantAnswerControl(control: ApplyFormControl): boolean {
-  return !control.pageChrome;
+  return (
+    !control.pageChrome &&
+    !control.credentialRole &&
+    !isVerificationCodeControl({
+      ...control,
+      autocomplete: "",
+      name: "",
+      id: "",
+    })
+  );
+}
+
+const opaqueChoiceId =
+  /^(?:[\da-f]{32}|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})$/iu;
+
+/** A composite choice can expose its machine ID in a second input. */
+export function isBackingChoiceControl(
+  control: ApplyFormControl,
+  controls: readonly ApplyFormControl[],
+): boolean {
+  if (
+    control.selectedOptionLabel ||
+    control.selectedItems?.length ||
+    !opaqueChoiceId.test(control.value.trim())
+  )
+    return false;
+  const label = normalizeFormQuestionPrompt(control.label);
+  const group = normalizeFormQuestionPrompt(control.groupLabel);
+  return controls.some((peer) => {
+    if (
+      peer === control ||
+      !peer.visible ||
+      !peer.answered ||
+      !["select", "combobox"].includes(peer.kind) ||
+      peer.scopeKey !== control.scopeKey ||
+      peer.formIndex !== control.formIndex ||
+      JSON.stringify(peer.frame) !== JSON.stringify(control.frame) ||
+      (peer.rowScopeKey &&
+        control.rowScopeKey &&
+        peer.rowScopeKey !== control.rowScopeKey)
+    )
+      return false;
+    const answer = observedControlValue(peer, controls).trim();
+    if (!answer || opaqueChoiceId.test(answer)) return false;
+    const peerLabel = normalizeFormQuestionPrompt(peer.label);
+    const peerGroup = normalizeFormQuestionPrompt(peer.groupLabel);
+    return (
+      (!!label &&
+        label === peerLabel &&
+        (!group || !peerGroup || group === peerGroup)) ||
+      (!!control.choiceGroupKey &&
+        control.choiceGroupKey === peer.choiceGroupKey)
+    );
+  });
 }
 
 /**
@@ -49,9 +104,9 @@ function receiptControls(observation: ApplyFormObservation) {
   for (const control of observation.controls) {
     if (
       !isApplicantAnswerControl(control) ||
+      isBackingChoiceControl(control, observation.controls) ||
       !control.visible ||
       control.disabled ||
-      control.credentialRole ||
       control.kind === "file" ||
       !control.answered ||
       ((control.kind === "radio" || control.kind === "checkbox") &&
@@ -202,7 +257,13 @@ export function createStepReceiptTracker(
         if (!firstSeen.has(fieldKey)) firstSeen.set(fieldKey, value);
       // A field first seen empty starts as empty: a later site fill is not unchanged.
       for (const control of observation.controls) {
-        if (!control.visible || control.disabled || control.kind === "file")
+        if (
+          !isApplicantAnswerControl(control) ||
+          isBackingChoiceControl(control, observation.controls) ||
+          !control.visible ||
+          control.disabled ||
+          control.kind === "file"
+        )
           continue;
         const fieldKey = reviewFieldKey(observation, control);
         if (!firstSeen.has(fieldKey)) firstSeen.set(fieldKey, "");
@@ -211,7 +272,7 @@ export function createStepReceiptTracker(
     /** Every write call, before it runs, including one the site then refuses. */
     wrote(observation: ApplyFormObservation | null, ref: string): void {
       const control = observation?.controls.find((entry) => entry.ref === ref);
-      if (observation && control)
+      if (observation && control && isApplicantAnswerControl(control))
         written.add(reviewFieldKey(observation, control));
     },
     /** A step Nestor confirmed it advanced, from the exact pre-press page. */

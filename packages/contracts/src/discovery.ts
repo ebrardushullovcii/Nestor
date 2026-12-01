@@ -6,7 +6,10 @@ import {
 import { ApplicationAnswerDependenciesSchema } from "./application-answer-dependencies";
 import { z } from "zod";
 import { ApplicationQuestionAskReasonSchema } from "./application-question-reason";
-import { ConsolidateQuestionIdsSchema } from "./apply-send-outcome";
+import {
+  ApplyAlreadyAppliedSchema,
+  ConsolidateQuestionIdsSchema,
+} from "./apply-send-outcome";
 
 import {
   ApplicationAttestationKindSchema,
@@ -2453,6 +2456,7 @@ export const ApplyExecutionResultSchema = z.object({
   formPath: optionalStoredField(z.array(ApplyFormPathStepSchema), []),
   stepReceipts: optionalStoredField(z.array(ApplyStepReceiptSchema), []),
   skipReason: optionalStoredField(z.string().min(1).nullable(), null),
+  alreadyApplied: ApplyAlreadyAppliedSchema.optional(),
   applyUsageTotals: optionalStoredField(
     ApplicationApplyUsageTotalsSchema.nullable(),
     null,

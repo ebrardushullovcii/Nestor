@@ -91,6 +91,8 @@ export interface RawApplyControl {
   value: string;
   /** Presence only; the value of a code field is never retained in a page read. */
   secretValuePresent?: boolean;
+  /** One of several inputs that share a verification-code prompt. */
+  verificationCodeBox?: boolean;
   checked: boolean;
   multiple: boolean;
   options: string[];
@@ -110,13 +112,22 @@ export function isVerificationCodeControl(
   control: Pick<
     RawApplyControl,
     "autocomplete" | "label" | "placeholder" | "name" | "id"
-  >,
+  > &
+    Partial<
+      Pick<RawApplyControl, "maxLength" | "groupLabel" | "verificationCodeBox">
+    >,
 ): boolean {
   return (
+    control.verificationCodeBox === true ||
     /(?:^|\s)one-time-code(?:\s|$)/iu.test(control.autocomplete) ||
     /\b(?:otp|(?:verification|authentication|security|email|emailed|one[ -]?time)[ -]+(?:code|password)|\d+[ -]character code)\b/iu.test(
       `${control.label} ${control.placeholder}`,
     ) ||
+    ((control.maxLength === 1 ||
+      /\b(?:character|digit)\s+\d+\s+of\s+\d+\b/iu.test(control.label)) &&
+      /\b(?:otp|(?:verification|authentication|security|email|emailed|one[ -]?time)[ -]+(?:code|password)|\d+[ -]character code|enter (?:the|your) code)\b/iu.test(
+        control.groupLabel ?? "",
+      )) ||
     /(?:^|[_\W])(?:otp|mfa|code|passcode)(?:\d|[_\W]|$)/iu.test(
       `${control.name} ${control.id}`,
     )

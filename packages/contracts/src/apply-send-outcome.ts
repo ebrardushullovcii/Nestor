@@ -1,4 +1,14 @@
 import { z } from "zod";
+
+/** A prior application to this posting observed on the employer's site. */
+export const ApplyAlreadyAppliedSchema = z
+  .object({
+    evidence: z.string().trim().min(1),
+    appliedDate: z.string().trim().min(1).optional(),
+  })
+  .strict();
+export type ApplyAlreadyApplied = z.infer<typeof ApplyAlreadyAppliedSchema>;
+
 /** A model decision about an already-issued send; this tool never presses anything. */
 export const ApplySendOutcomeDecisionSchema = z
   .object({

@@ -886,6 +886,44 @@ it("records a posting the model found already sent as not sent, with no Send and
   expect(f.applications.needsYou.list().total).toBe(0);
   expect(f.browser.releaseApplicationPageBinding).toHaveBeenCalledTimes(1);
 });
+
+it("retains employer evidence of a prior submission and keeps Fill in for me out of Ready", async () => {
+  const f = await setup(1);
+  const alreadyApplied = {
+    evidence: "You applied on Nov 28",
+    appliedDate: "Nov 28",
+  };
+  await f.service.start();
+  f.applications.applyJobs(
+    { selection: { ids: f.ids } },
+    "confirm_before_submit",
+  );
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  f.releases.shift()!({
+    ...ready(),
+    state: "cancelled",
+    detail: alreadyApplied.evidence,
+    alreadyApplied,
+  });
+  await vi.waitFor(() =>
+    expect(
+      f.applications.listApplications({ state: "skipped" }).rows,
+    ).toHaveLength(1),
+  );
+  const row = f.applications.listApplications().rows[0]!;
+  expect(row).toMatchObject({
+    state: "skipped",
+    error: alreadyApplied.evidence,
+    submittedAt: null,
+  });
+  expect(f.applications.getWork(row.id)?.execution).toMatchObject({
+    state: "cancelled",
+    alreadyApplied,
+  });
+  expect(f.applications.needsYou.list().total).toBe(0);
+  expect(await f.service.sendPrepared(row.id)).toBe(false);
+  expect(f.browser.releaseApplicationPageBinding).toHaveBeenCalledOnce();
+});
 afterEach(async () => {
   preparation.blocker = null;
   preparation.finalUrl = null;

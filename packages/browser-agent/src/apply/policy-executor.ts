@@ -343,24 +343,30 @@ function writeFacts(
   result: ApplyWriteResult,
   after?: ApplyFormObservation,
   ref?: string,
+  privateField = false,
 ): string {
   const control = after?.controls.find((entry) => entry.ref === ref);
-  const state =
-    control &&
-    control.credentialRole !== "password" &&
-    control.credentialRole !== "one_time_code"
-      ? {
-          ...result.controlState,
-          present: true,
-          value: control.value,
-          ...(control.kind === "checkbox" || control.kind === "radio"
-            ? { checked: control.checked }
-            : {}),
-          ...(control.selectedOptionLabel
-            ? { selectedOptions: [control.selectedOptionLabel] }
-            : {}),
-        }
-      : result.controlState;
+  if (
+    privateField ||
+    control?.credentialRole === "password" ||
+    control?.credentialRole === "one_time_code"
+  )
+    return control
+      ? ` Credential field ${control.answered ? "has a value" : "is empty"}.`
+      : "";
+  const state = control
+    ? {
+        ...result.controlState,
+        present: true,
+        value: control.value,
+        ...(control.kind === "checkbox" || control.kind === "radio"
+          ? { checked: control.checked }
+          : {}),
+        ...(control.selectedOptionLabel
+          ? { selectedOptions: [control.selectedOptionLabel] }
+          : {}),
+      }
+    : result.controlState;
   return (
     (state ? ` Control state: ${JSON.stringify(state)}.` : "") +
     (result.optionList
@@ -553,7 +559,7 @@ export async function executeApplyProposal(
     }
     config.signal?.throwIfAborted();
     if (control.credentialRole === "one_time_code")
-      rememberVerificationSecret(value);
+      rememberVerificationSecret(value, proposal.ref);
     const result =
       proposal.tool === "type"
         ? await config.hands.fillText(proposal.ref, value)
@@ -564,9 +570,17 @@ export async function executeApplyProposal(
     if (!result.ok)
       return {
         ...failed(
-          result.error +
-            writeFacts(result, after, proposal.ref) +
-            (result.offeredOptions?.length
+          (control.credentialRole === "one_time_code"
+            ? "The verification input did not accept the write."
+            : result.error) +
+            writeFacts(
+              result,
+              after,
+              proposal.ref,
+              control.credentialRole === "one_time_code",
+            ) +
+            (control.credentialRole !== "one_time_code" &&
+            result.offeredOptions?.length
               ? ` Offered options: ${JSON.stringify(result.offeredOptions)}.`
               : ""),
         ),
