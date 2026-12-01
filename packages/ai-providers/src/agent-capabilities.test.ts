@@ -959,7 +959,7 @@ describe("tool-using AI capabilities", () => {
     expect(result.notes.join(" ")).not.toContain("review");
   });
 
-  test("a render over the page target goes back to the writer with its page count", async () => {
+  test("overflow feedback describes page grouping and escalates after repeated retries", async () => {
     const achievements = [
       "Led the synthetic billing migration for four teams.",
       "Cut synthetic report time from two days to one hour.",
@@ -990,7 +990,7 @@ describe("tool-using AI capabilities", () => {
             .map((message) => String(message.content)),
         );
         // The writer tightens its own text after hearing the page count.
-        const shown = turn === 1 ? achievements : achievements.slice(0, 2);
+        const shown = turn < 4 ? achievements : achievements.slice(0, 2);
         return Promise.resolve({
           toolCalls: [
             composeCall(`compose_${turn}`, {
@@ -1038,14 +1038,24 @@ describe("tool-using AI capabilities", () => {
     });
     expect(payloads[0]?.lengthBudget).toEqual({
       targetPageCount: 2,
-      approximateWords: 720,
-      approximateBullets: 30,
+      approximateWords: 540,
+      approximateBullets: 23,
     });
     // Nothing is cut by our code: each render is the writer's own proposal.
-    expect(renderedBullets).toEqual([4, 2]);
-    expect(turn).toBe(2);
+    expect(renderedBullets).toEqual([4, 4, 4, 2]);
+    expect(turn).toBe(4);
     expect(toolResults.join(" ")).toContain(
       "It rendered to 3 pages; the target is 2. It runs about 8% of a page over: page 3 is 8% full and holds 4 lines of text.",
+    );
+    expect(toolResults[0]).toContain(
+      "Page-break grouping can move a whole bottom block",
+    );
+    expect(toolResults[0]).toContain(
+      "one decisive cut that frees comfortably more space",
+    );
+    expect(toolResults[0]).not.toContain("length retries");
+    expect(toolResults.join(" ")).toContain(
+      "still overflows after 2 length retries",
     );
     expect(
       (payloads[1]?.lastCheck as { pageCount?: number } | undefined)?.pageCount,

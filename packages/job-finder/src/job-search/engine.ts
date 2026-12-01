@@ -294,6 +294,9 @@ export function createListingSearchEngine(deps: {
               }
             : {}),
         }));
+      // The browser collector merges the fallback's cards and coverage. Keep
+      // the model's access reason alongside that merged result.
+      let blockedBy: SourceInventory["blockedBy"];
       const navigateFallback = async (
         portalUrl?: string,
       ): Promise<SourceInventory> => {
@@ -450,9 +453,14 @@ export function createListingSearchEngine(deps: {
           ? result.agentMetadata.phaseCompletionMode === "structured_finish" &&
             result.agentMetadata.incomplete === false
           : result.inventoryCompleteness === "complete";
-        const needsYou =
-          result.agentMetadata?.accessBlockerReason === "auth_required" ||
-          result.agentMetadata?.accessBlockerReason === "site_protection";
+        const accessReason = result.agentMetadata?.accessBlockerReason;
+        blockedBy =
+          accessReason === "auth_required"
+            ? "sign_in"
+            : accessReason === "site_protection"
+              ? "security_check"
+              : undefined;
+        const needsYou = blockedBy !== undefined;
         // A collection the model finished, without leaving the
         // person a step, is not repeated after a restart. One an
         // outage or error cut short continues from where it was,
@@ -489,12 +497,7 @@ export function createListingSearchEngine(deps: {
         }
         return inventory;
       };
-      if (
-        input.lane === "browser" &&
-        input.navigation?.read(target.startingUrl)
-      )
-        return navigateFallback();
-      return collectSource({
+      const collectInput: Parameters<typeof collectSource>[0] = {
         browserAccessAuthorized,
         source: { id: target.id, label: target.label, url: target.startingUrl },
         lane: input.lane,
@@ -515,7 +518,25 @@ export function createListingSearchEngine(deps: {
           await input.onCards?.(cards);
         },
         ...(input.lane === "browser" ? { navigateFallback } : {}),
-      });
+      };
+      const inventory = await (input.lane === "browser" &&
+      input.navigation?.read(target.startingUrl)
+        ? navigateFallback()
+        : collectSource(collectInput));
+      if (!blockedBy) return inventory;
+      // The source Needs you flow asks the person to sign in. A security
+      // check belongs in the search result, including on a linked index.
+      return blockedBy === "security_check"
+        ? {
+            ...inventory,
+            blockedBy,
+            needsYou: false,
+            notes: [
+              "A browser security check blocked the search.",
+              ...inventory.notes,
+            ],
+          }
+        : { ...inventory, blockedBy };
     },
     screenCards: (input) => {
       const goals = {
@@ -741,22 +762,23 @@ export function createListingSearchEngine(deps: {
                 job.listingDetailFetch?.outcome === "enriched" &&
                 job.requestedListingMatch?.same !== false,
             );
-          const needsYou = [
-            "auth_required",
-            "site_protection",
-            "manual_step_required",
-          ].includes(discovery.agentMetadata?.accessBlockerReason ?? "");
+          const accessReason = discovery.agentMetadata?.accessBlockerReason;
           if (
             !indexUrl &&
             !requestedListingRead &&
-            (!discovery.jobs.length || needsYou)
+            (!discovery.jobs.length || accessReason)
           )
             own.failures.push({
               url: card.url,
               reason:
                 discovery.warning ??
-                "The browser agent did not finish reading this vacancy.",
-              ...(needsYou ? { needsYou: true } : {}),
+                (accessReason === "site_protection"
+                  ? "A browser security check blocked this vacancy."
+                  : "The browser agent did not finish reading this vacancy."),
+              ...(accessReason === "auth_required" ||
+              accessReason === "manual_step_required"
+                ? { needsYou: true }
+                : {}),
             });
         } catch (error) {
           input.signal.throwIfAborted();

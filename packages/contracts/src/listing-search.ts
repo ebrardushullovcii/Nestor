@@ -65,6 +65,8 @@ export interface SourceInventory {
   emptyConfirmed?: boolean;
   notes: string[];
   needsYou?: boolean;
+  /** Access issue reported by the browser search agent after attempting it. */
+  blockedBy?: "sign_in" | "security_check";
   /** An observed HTTP 401/403 or explicit sign-in wall; browser reading may still resolve it. */
   accessBlocked?: boolean;
   /** The HTTP lane defers interaction to the separate browser queue. */

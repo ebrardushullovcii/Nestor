@@ -96,7 +96,8 @@ export function unscoredJobIds(
   return (
     sql(`SELECT j.id FROM jobs j
       WHERE (j.stage IN ('found','shortlisted','resume') OR
-        (j.stage='hidden' AND (j.hide_owner='age_retention' OR j.fit_score>=0)))
+        (j.stage='hidden' AND (j.hide_owner='age_retention' OR j.fit_score>=0)) OR
+        (j.stage='applied' AND j.fit_stale=1))
         AND j.hide_owner IS NOT 'closed_listing' AND ${filter}
       ORDER BY (${READY_FOR_FIT}) DESC, j.stage IN ('shortlisted','resume') DESC, j.fit_score DESC, j.found_at DESC LIMIT ?`).all(
       limit,
