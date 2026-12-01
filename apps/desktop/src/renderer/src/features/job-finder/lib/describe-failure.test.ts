@@ -85,6 +85,14 @@ it("names a failed listing site and reserves the internet sentence for an offlin
   expect(describeListingReadFailure(failure, { online: true })).not.toContain(
     "internet",
   );
+  expect(
+    describeListingReadFailure(failure, {
+      listingUrl: "https://[invalid-url",
+      online: true,
+    }),
+  ).toBe(
+    "Job Finder could not reach this job site. Open the listing in the browser and try again.",
+  );
 });
 
 describe("a file that moved or was deleted", () => {

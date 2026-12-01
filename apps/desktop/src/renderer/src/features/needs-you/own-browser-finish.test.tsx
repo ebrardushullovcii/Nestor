@@ -292,7 +292,7 @@ it("uses plural copy when Apply attached several files", async () => {
   expect(files.getByText("sam-sample-portfolio.pdf")).toBeTruthy();
 });
 
-it("describes the fallback approved resume truthfully when Apply attached no files", async () => {
+it("describes the prepared resume truthfully without claiming approval when Apply attached no files", async () => {
   const base = record();
   const pane = show(
     need(),
@@ -308,9 +308,10 @@ it("describes the fallback approved resume truthfully when Apply attached no fil
   );
   expect(
     pane.getByText(
-      "Your approved resume for this application. Drag it from the folder onto the form, or paste its path in the file picker.",
+      "The resume prepared for this application. Drag it from the folder onto the form, or paste its path in the file picker.",
     ),
   ).toBeTruthy();
+  expect(pane.queryByText(/approved resume/iu)).toBeNull();
   expect(pane.queryByText(/The same files? Apply attached/u)).toBeNull();
   expect(files.getByText("sam-sample-resume.pdf")).toBeTruthy();
   expect(files.getByText("Resume")).toBeTruthy();
@@ -332,16 +333,24 @@ it("describes the fallback approved resume truthfully when Apply attached no fil
   );
 });
 
-it("describes the fallback approved resume truthfully when reviewCard is missing", async () => {
+it("omits the answer sheet and explains truthfully when reviewCard is missing", async () => {
   const pane = show(need(), record({ reviewCard: null }));
   const files = within(
     await pane.findByRole("list", { name: "Files to attach" }),
   );
+  expect(pane.queryByRole("heading", { name: "Answer sheet" })).toBeNull();
+  expect(pane.queryByRole("button", { name: "Copy answer sheet" })).toBeNull();
   expect(
     pane.getByText(
-      "Your approved resume for this application. Drag it from the folder onto the form, or paste its path in the file picker.",
+      "Apply was blocked before filling any form fields, so there is no answer sheet yet. Fill the form in your browser and attach the resume file below.",
     ),
   ).toBeTruthy();
+  expect(
+    pane.getByText(
+      "The resume prepared for this application. Drag it from the folder onto the form, or paste its path in the file picker.",
+    ),
+  ).toBeTruthy();
+  expect(pane.queryByText(/approved resume/iu)).toBeNull();
   expect(pane.queryByText(/The same files? Apply attached/u)).toBeNull();
   expect(files.getByText("sam-sample-resume.pdf")).toBeTruthy();
   expect(files.getByRole("button", { name: /^Show in/u })).toBeTruthy();
@@ -352,7 +361,7 @@ it("describes the fallback approved resume truthfully when reviewCard is missing
   ).toBeTruthy();
 });
 
-it("distinguishes an unattached approved resume from files Apply attached", async () => {
+it("distinguishes an unattached prepared resume from files Apply attached", async () => {
   const base = record();
   const pane = show(
     need(),
@@ -374,12 +383,85 @@ it("distinguishes an unattached approved resume from files Apply attached", asyn
   );
   expect(
     pane.getByText(
-      "Your approved resume for this application and the file Apply attached. Drag a file from the folder onto the form, or paste its path in the file picker.",
+      "The resume prepared for this application and the file Apply attached. Drag a file from the folder onto the form, or paste its path in the file picker.",
     ),
   ).toBeTruthy();
+  expect(pane.queryByText(/approved resume/iu)).toBeNull();
   expect(pane.queryByText(/The same files? Apply attached/u)).toBeNull();
   expect(files.getByText("Resume · not attached by Apply")).toBeTruthy();
   expect(files.getByText("Portfolio · attached by Apply")).toBeTruthy();
+});
+
+it("omits the Answer sheet step when Apply was blocked before filling any answers or cover letter", async () => {
+  const base = record();
+  const pane = show(
+    need(),
+    record({
+      reviewCard: {
+        ...base.reviewCard!,
+        answers: [],
+        attachments: [],
+        letter: null,
+      },
+    }),
+  );
+  expect(
+    await pane.findByRole("heading", { name: "Attach this file" }),
+  ).toBeTruthy();
+  expect(pane.queryByRole("heading", { name: "Answer sheet" })).toBeNull();
+  expect(pane.queryByRole("button", { name: "Copy answer sheet" })).toBeNull();
+  expect(
+    pane.getByText(
+      "Apply was blocked before filling any form fields, so there is no answer sheet yet. Fill the form in your browser and attach the resume file below.",
+    ),
+  ).toBeTruthy();
+  expect(pane.queryByText(/The filled page stays in Nestor/u)).toBeNull();
+});
+
+it("renders quiet groundedIn provenance under answers without changing clipboard output", async () => {
+  const base = record();
+  const withProvenance = record({
+    reviewCard: {
+      ...base.reviewCard!,
+      answers: [
+        {
+          ...base.reviewCard!.answers[0]!,
+          groundedIn: ["your saved Profile", "your original resume"],
+        },
+        base.reviewCard!.answers[1]!,
+      ],
+    },
+  });
+  const pane = show(need(), withProvenance);
+  const answers = within(
+    await pane.findByRole("list", { name: "Prepared answers" }),
+  );
+  const nameRow = within(answers.getByText("Full name").closest("li")!);
+  expect(
+    nameRow.getByText("Based on your saved Profile · your original resume"),
+  ).toBeTruthy();
+  const authRow = within(
+    answers
+      .getByText("Are you legally authorized to work in the US?")
+      .closest("li")!,
+  );
+  expect(authRow.queryByText(/^Based on /u)).toBeNull();
+  fireEvent.click(
+    pane.getByRole("button", { name: "Copy answer to “Full name”" }),
+  );
+  await waitFor(() =>
+    expect(bridge.writeClipboardText).toHaveBeenCalledWith("Sam Sample"),
+  );
+  fireEvent.click(pane.getByRole("button", { name: "Copy answer sheet" }));
+  await waitFor(() =>
+    expect(bridge.writeClipboardText).toHaveBeenLastCalledWith(
+      [
+        "Full name\nSam Sample",
+        "Are you legally authorized to work in the US?\nYes",
+        "Resume file path\n/tmp/replica/resumes/sam-sample-resume.pdf",
+      ].join("\n\n"),
+    ),
+  );
 });
 
 it("says so when the resume file is no longer where Apply kept it", async () => {

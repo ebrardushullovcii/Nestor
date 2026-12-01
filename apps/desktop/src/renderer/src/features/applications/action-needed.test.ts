@@ -5,6 +5,7 @@ import {
   actionNeededText,
   actionSite,
   doneSoFar,
+  hostOf,
   sentStatus,
   taskAction,
 } from "./action-needed";
@@ -215,6 +216,25 @@ describe("the ACTION NEEDED line", () => {
     expect(action).not.toContain("Give your answer");
     expect(action).not.toContain("answer it here");
     expect(action).toContain("Press “Open application”");
+  });
+
+  it("handles malformed URLs in hostOf, actionSite, and taskAction without throwing", () => {
+    expect(hostOf("")).toBeNull();
+    expect(hostOf("not a url")).toBeNull();
+    expect(hostOf("https://[invalid")).toBeNull();
+    expect(
+      actionSite({ scope: { country: "", siteOrigin: "https://[invalid" } }, [
+        { company: "Acme Replica" },
+      ]),
+    ).toBe("Acme Replica");
+    expect(
+      taskAction({
+        kind: "sign_in",
+        prompt: "Sign in at https://[invalid/path to continue",
+        input: "text",
+        scope: { country: "", siteOrigin: "https://[invalid" },
+      }),
+    ).toBe("Sign in at the site to continue. Then press “Check again”.");
   });
 });
 
