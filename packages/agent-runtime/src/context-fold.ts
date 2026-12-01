@@ -37,16 +37,22 @@ function changes(message: AgentLoopMessage, rewrite: SupersededRewrite) {
 }
 
 /**
- * Folds superseded content in one batch, once that frees at least as many
- * characters as the fold makes the provider read again.
- *
- * A provider caches a request's leading prefix. Between folds the
- * conversation only grows at its end, so every request starts with the
- * previous request whole and is served from the cache. A fold rewrites
- * earlier messages, so whatever the previous request had already sent from
- * the first folded message on is read again, once. A fold that frees at
- * least that much is paid back by the next request, and every later request
- * stops resending what it freed.
+ * Once cumulative superseded content reaches this size, fold in one batch
+ * even when the retained tail is larger so stale page views cannot grow
+ * monotonically across long runs.
+ */
+const MAX_DEFERRED_SUPERSEDED_CHARS = 48_000;
+/**
+ * When multiple superseded views have accumulated, allow payback across
+ * this many remaining turns rather than requiring single-turn payback.
+ */
+const MULTI_REWRITE_PAYBACK_TURNS = 3;
+
+/**
+ * Folds superseded content in one batch once the savings outweigh the
+ * cache-rewrite cost (immediately on the next request, across a few turns
+ * once multiple superseded views accumulate, or once cumulative superseded
+ * content passes MAX_DEFERRED_SUPERSEDED_CHARS).
  *
  * Nothing is lost: each folded message is kept word for word in an archive
  * the model reads with read_context_history, and its receipt names it.
@@ -79,7 +85,13 @@ export function foldSupersededContent(
   const resent = preview
     .slice(first, Math.max(first, sentBefore))
     .reduce((sum, message) => sum + contextMessageChars(message), 0);
-  if (freed < resent) return null;
+  const worthFolding =
+    freed >= resent ||
+    freed >= MAX_DEFERRED_SUPERSEDED_CHARS ||
+    (valid.length >= 2 &&
+      freed > 0 &&
+      freed * MULTI_REWRITE_PAYBACK_TURNS >= resent);
+  if (!worthFolding) return null;
   const folded = [...messages];
   for (const rewrite of valid) {
     const message = messages[rewrite.index]!;

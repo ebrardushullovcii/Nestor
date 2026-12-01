@@ -16,6 +16,11 @@ WHEN OLD.url <> NEW.url BEGIN
   UPDATE needs_you SET resolved_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
   WHERE id IN (SELECT task_id FROM source_needs_you WHERE source_id = NEW.id) AND resolved_at IS NULL;
 END;
+CREATE TRIGGER IF NOT EXISTS source_access_healthy AFTER UPDATE OF health, sign_in_state ON job_sites
+WHEN NEW.health = 'healthy' OR NEW.sign_in_state = 'signed_in' BEGIN
+  UPDATE needs_you SET resolved_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+  WHERE id IN (SELECT task_id FROM source_needs_you WHERE source_id = NEW.id) AND resolved_at IS NULL;
+END;
 `;
 
 export function createSourceAccessStore(store: JobStore) {

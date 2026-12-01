@@ -16,8 +16,13 @@ import { expect, test, vi } from "vitest";
 import { createListingSearchEngine } from "./engine";
 import { createJobSearchRunner } from "./runner";
 
-test.each(["site_protection", "auth_required", undefined] as const)(
-  "search records the browser access result %s without confusing security checks with sign-ins",
+test.each([
+  "site_protection",
+  "auth_required",
+  "manual_step_required",
+  undefined,
+] as const)(
+  "search records the browser access result %s and only creates sign-in tickets for explicit auth_required",
   async (accessBlockerReason) => {
     const store = openJobStore(":memory:");
     const sites = createJobSitesStore(store);
@@ -25,9 +30,12 @@ test.each(["site_protection", "auth_required", undefined] as const)(
       text: "https://board.example.test/jobs",
     }).firstAddedId!;
     const securityCheck = accessBlockerReason === "site_protection";
+    const authRequired = accessBlockerReason === "auth_required";
     const reason = securityCheck
       ? "The browser remains on a bot verification page."
-      : "This job board requires an account.";
+      : authRequired
+        ? "This job board requires an account."
+        : "Stopped early after reading 18 listings on this site.";
     const at = "2026-12-01T10:00:00.000Z";
     const runAgentDiscovery = vi.fn(() =>
       Promise.resolve(
@@ -43,7 +51,9 @@ test.each(["site_protection", "auth_required", undefined] as const)(
             accessBlockerReason,
             phaseCompletionMode: securityCheck
               ? "blocked_site_protection"
-              : "blocked_auth",
+              : authRequired
+                ? "blocked_auth"
+                : "blocked_manual_step",
             phaseCompletionReason: reason,
           },
         }),
@@ -106,22 +116,26 @@ test.each(["site_protection", "auth_required", undefined] as const)(
         search.id,
         String(siteId),
       );
-      expect(result?.state).toBe(securityCheck ? "failed" : "needs_you");
+      expect(result?.state).toBe(authRequired ? "needs_you" : "failed");
       expect(result?.message).toContain(reason);
       expect(sites.get(siteId)).toMatchObject({
-        health: securityCheck ? "blocked" : "needs_sign_in",
-        signInState: securityCheck ? "unknown" : "required",
+        health: authRequired
+          ? "needs_sign_in"
+          : securityCheck
+            ? "blocked"
+            : "failed",
+        signInState: authRequired ? "required" : "unknown",
       });
       const tasks = createApplicationStore(store).needsYou.list({
         group: "sites",
       }).rows;
-      if (securityCheck) {
-        expect(tasks).toEqual([]);
-        expect(runner.status().search?.error).not.toContain("sign in");
-      } else {
+      if (authRequired) {
         expect(tasks).toMatchObject([
           { kind: "sign_in", source: { id: siteId } },
         ]);
+      } else {
+        expect(tasks).toEqual([]);
+        expect(runner.status().search?.error).not.toContain("sign in");
       }
     } finally {
       vi.unstubAllGlobals();

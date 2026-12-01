@@ -1079,6 +1079,7 @@ test.each([false, true])(
                 url: card("1").url,
                 reason: "Verification required",
                 needsYou: true,
+                blockedBy: "sign_in",
               },
             ],
           }
@@ -1311,6 +1312,7 @@ test("HTTP jobs stream while a browser site is waiting; retry rechecks only its 
             pagesRead: 1,
             complete: false,
             needsYou: true,
+            blockedBy: "sign_in",
             notes: ["Sign in."],
           };
     if (target.id === "2" && lane === "browser") return held.promise;
@@ -1584,6 +1586,7 @@ test.each(["mixed", "sign-in only", "one failed", "one readable"])(
           pagesRead: 1,
           complete: false,
           needsYou: true,
+          blockedBy: "sign_in",
           notes: ["Sign in to view jobs"],
         });
       return Promise.reject(Error("The site could not be reached"));
@@ -2511,6 +2514,7 @@ test("validated cards record successful access, while later auth evidence wins",
       cards: [],
       complete: false,
       needsYou: true,
+      blockedBy: "sign_in",
       pagesRead: 1,
       notes: [],
     }),
@@ -2551,13 +2555,15 @@ test.each([false, true])(
               url,
               reason: "Verification required",
               needsYou: true,
+              blockedBy: "sign_in",
             })),
           }
         : { jobs: cards.map(found), failures: [] };
     });
     await runner.retrySource(1);
-    await vi.waitFor(() => expect(sites.get(1)?.health).toBe("healthy"));
+    await vi.waitFor(() => expect(engine.readListings).toHaveBeenCalled());
     expect(access.pending(1)).toBe(true);
+    expect(sites.get(1)?.health).not.toBe("healthy");
     gate.resolve(undefined);
     await finished(runner);
     expect(access.pending(1)).toBe(blocked);
@@ -3682,6 +3688,7 @@ test("restarting a running search leaves settled partial and needs_you sources s
         cards: [],
         complete: false,
         needsYou: true,
+        blockedBy: "sign_in",
         pagesRead: 0,
         notes: ["Sign in to continue."],
       });
@@ -4367,4 +4374,165 @@ test("restarting while a running search already settled one source as partial wi
       reopened.close();
     }
   }
+});
+
+test("fresh searches start directly in the browser lane when job_sites.lane is persisted as 'browser'", async () => {
+  const { runner, engine, store, context } = setup();
+  const sites = createJobSitesStore(store);
+  const browserSiteId = sites.add({
+    text: "https://landing.example.test/jobs",
+  }).firstAddedId!;
+  const autoSiteId = sites.add({
+    text: "https://static.example.test/jobs",
+  }).firstAddedId!;
+  sites.record(browserSiteId, { lane: "browser" });
+  context.sources = sites.enabled().map(jobSiteTarget);
+
+  const lanesBySite = new Map<string, string[]>();
+  engine.collectSource.mockImplementation(({ target, lane }) => {
+    const list = lanesBySite.get(target.id) ?? [];
+    list.push(lane);
+    lanesBySite.set(target.id, list);
+    return Promise.resolve({
+      cards: [card(target.id)],
+      pagesRead: 1,
+      complete: true,
+      notes: [],
+    });
+  });
+
+  await runner.start({ postedWithin: "any" });
+  await finished(runner);
+
+  // Persisted browser-lane site skips HTTP entirely; auto-lane site tries HTTP first.
+  expect(lanesBySite.get(String(browserSiteId))).toEqual(["browser"]);
+  expect(lanesBySite.get(String(autoSiteId))).toEqual(["http"]);
+});
+
+test("source summary accounts for outside_window cards and reconciles persisted counts ahead of collector commentary", async () => {
+  const { runner, engine, store, context } = setup();
+  const sites = createJobSitesStore(store);
+  const siteId = sites.add({
+    text: "https://datadog.example.test/careers",
+  }).firstAddedId!;
+  context.sources = sites.enabled().map(jobSiteTarget);
+
+  const oldDate = new Date(Date.now() - 60 * 86_400_000).toISOString();
+  const recentDate = new Date(Date.now() - 2 * 86_400_000).toISOString();
+  const cards: ListingCard[] = [
+    {
+      ...card(String(siteId)),
+      url: "https://datadog.example.test/jobs/recent-1",
+      title: "Staff Software Engineer",
+      postedAt: recentDate,
+    },
+    {
+      ...card(String(siteId)),
+      url: "https://datadog.example.test/jobs/old-1",
+      title: "Old Engineer 1",
+      postedAt: oldDate,
+    },
+    {
+      ...card(String(siteId)),
+      url: "https://datadog.example.test/jobs/old-2",
+      title: "Old Engineer 2",
+      postedAt: oldDate,
+    },
+    {
+      ...card(String(siteId)),
+      url: "https://datadog.example.test/jobs/old-3",
+      title: "Old Engineer 3",
+      postedAt: oldDate,
+    },
+  ];
+  engine.collectSource.mockResolvedValue({
+    cards,
+    pagesRead: 1,
+    complete: true,
+    notes: ["Finished with 0 saved jobs on landing."],
+  });
+  engine.readListings.mockImplementation(({ cards: readCards }) =>
+    Promise.resolve({
+      jobs: readCards.map((c) => ({ ...found(c), postedAt: recentDate })),
+      failures: [],
+    }),
+  );
+
+  const started = await runner.start({ postedWithin: "month" });
+  await finished(runner);
+
+  const row = createSearchSourcesStore(store).get(started.id, String(siteId));
+  expect(row).toMatchObject({
+    state: "done",
+    cards: 4,
+    related: 1,
+    unrelated: 0,
+    seen: 0,
+    found: 1,
+    added: 1,
+  });
+  expect(row?.message).toContain(
+    "4 listings; 1 related; 0 unrelated; 0 already seen; 3 older than your 30-day filter.",
+  );
+  expect(row?.message).toContain("Persisted: 1 read; 1 added.");
+  expect(row?.message).toContain(
+    "Collector note: Finished with 0 saved jobs on landing.",
+  );
+});
+
+test("non-auth partial stop never creates a sign_in needs_you card, and open sign_in cards auto-resolve when a later search succeeds", async () => {
+  const { runner, engine, store, context } = setup();
+  const sites = createJobSitesStore(store);
+  const access = createSourceAccessStore(store);
+  const siteId = sites.add({
+    text: "https://board.example.test/openings",
+  }).firstAddedId!;
+  context.sources = sites.enabled().map(jobSiteTarget);
+
+  // 1) A partial/stopped-early run with needsYou=true but NO blockedBy='sign_in' must NOT create a sign_in card.
+  engine.collectSource.mockResolvedValueOnce({
+    cards: [card(String(siteId))],
+    pagesRead: 1,
+    complete: false,
+    needsYou: true,
+    notes: ["Stopped early after reading 18 listings on this site."],
+  });
+  const first = await runner.start({ postedWithin: "any" });
+  await finished(runner);
+  expect(
+    createSearchSourcesStore(store).get(first.id, String(siteId))?.state,
+  ).toBe("partial");
+  expect(access.pending(siteId)).toBe(false);
+  expect(sites.get(siteId)?.health).not.toBe("needs_sign_in");
+
+  // 2) An explicit auth_required / blockedBy='sign_in' creates a sign_in card.
+  engine.collectSource.mockResolvedValueOnce({
+    cards: [],
+    pagesRead: 0,
+    complete: false,
+    needsYou: true,
+    blockedBy: "sign_in",
+    notes: ["Sign in required to view postings."],
+  });
+  await runner.start({ postedWithin: "any" });
+  await finished(runner);
+  expect(access.pending(siteId)).toBe(true);
+  expect(sites.get(siteId)?.health).toBe("needs_sign_in");
+
+  // 3) A subsequent successful search auto-resolves the open sign_in card.
+  engine.collectSource.mockResolvedValueOnce({
+    cards: [
+      {
+        ...card(String(siteId)),
+        url: "https://board.example.test/openings/fresh-2",
+      },
+    ],
+    pagesRead: 1,
+    complete: true,
+    notes: [],
+  });
+  await runner.start({ postedWithin: "any" });
+  await finished(runner);
+  expect(access.pending(siteId)).toBe(false);
+  expect(sites.get(siteId)?.health).toBe("healthy");
 });

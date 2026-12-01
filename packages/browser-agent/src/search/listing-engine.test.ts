@@ -3464,3 +3464,49 @@ test("page_read keeps byte-identical system, textOnEveryPage, and linksOnEveryPa
     }
   }
 });
+
+test("readListings preserves card.closed=true as hiddenReason='Closed: ...' even when the metadata model returns closed=false", async () => {
+  const closedCard: ListingCard = {
+    ...card("Claims Software Engineer", "claims-8587"),
+    closed: true,
+  };
+  const result = await readListings({
+    client: {
+      chatWithTools: vi.fn(() =>
+        Promise.resolve({
+          content: JSON.stringify({
+            jobs: [
+              {
+                id: 0,
+                title: "Claims Software Engineer",
+                company: "Claims Co",
+                location: "Remote",
+                workModes: ["remote"],
+                sourceJobId: "8587",
+                employmentType: "Full-time",
+                seniority: null,
+                salaryText: null,
+                canonicalUrl: closedCard.url,
+                applyUrl: null,
+                closed: false,
+                isListing: true,
+                index: false,
+                fullListingRead: true,
+              },
+            ],
+          }),
+        }),
+      ),
+    },
+    readPage: () =>
+      Promise.resolve({
+        finalUrl: closedCard.url,
+        html: "<html><body><main><h1>Claims Software Engineer</h1><p>Build claims APIs. Application deadline: Nov 16.</p></main></body></html>",
+      }),
+    cards: [closedCard],
+  });
+
+  expect(result.failures).toEqual([]);
+  expect(result.jobs).toHaveLength(1);
+  expect(result.jobs[0]?.hiddenReason).toMatch(/^Closed:/);
+});

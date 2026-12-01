@@ -94,6 +94,13 @@ import { withWarmSearchCache } from "./warm-search-cache";
  * never from a scraper.
  */
 
+/**
+ * Operational working-context threshold for folding older turns into exact
+ * readable `read_context_history` archives. Decoupled from raw 1M-token model
+ * windows so long site checks and searches stay fast without losing history.
+ */
+const OPERATIONAL_COMPACTION_MAX_CHARS = 200_000;
+
 export interface JobSearchAgentInput {
   modelContextWindowTokens?: number | undefined;
   resultCache?: SearchResultCache;
@@ -590,7 +597,10 @@ async function runJobSearchAgentPrivate(
   const resumeUrl = config.resumeCheckpoint?.lastStableUrl ?? "";
   let lastCheckpointUrl = traceSafe(resumeUrl) === resumeUrl ? resumeUrl : "";
   let observationRevision = 0;
-  const views = createSearchViewDescriber();
+  const contextParts = createContextParts();
+  const views = createSearchViewDescriber({
+    storeHiddenControls: (text) => contextParts.store(text, 8192),
+  });
   const pageTools = createPageTools(
     {
       ...hands,
@@ -785,7 +795,7 @@ async function runJobSearchAgentPrivate(
       isSourceCheck
         ? `${savedCount()} sampled so far. Samples prove how the site works; they are not saved as results.`
         : config.inventoryOnly
-          ? `${savedCount()} saved so far from ${inspectedPageUrls.length} results ${inspectedPageUrls.length === 1 ? "view" : "views"} read in this run.`
+          ? `${savedCount()} listing card${savedCount() === 1 ? "" : "s"} collected so far from ${inspectedPageUrls.length} results ${inspectedPageUrls.length === 1 ? "view" : "views"} read in this run.`
           : `${savedCount()} saved so far.`,
     ];
     return lines.filter((line): line is string => line !== null).join("\n");
@@ -1228,7 +1238,6 @@ async function runJobSearchAgentPrivate(
     },
   };
 
-  const contextParts = createContextParts();
   const apiJson = new Map<string, unknown>();
   const pageApiTool: AgentLoopTool = {
     definition: {
@@ -1526,14 +1535,22 @@ async function runJobSearchAgentPrivate(
         const existing = known.has(jobKey(posting))
           ? collected.findIndex((job) => jobKey(job) === jobKey(posting))
           : -1;
+        const previous = existing >= 0 ? collected[existing] : undefined;
+        const nextPosting =
+          previous?.searchRejection?.category === "closed" &&
+          !posting.searchRejection
+            ? { ...posting, searchRejection: previous.searchRejection }
+            : posting;
         if (
           existing >= 0 &&
-          fullPostingText &&
-          collected[existing]?.listingDetailFetch?.outcome !== "enriched"
+          ((fullPostingText &&
+            previous?.listingDetailFetch?.outcome !== "enriched") ||
+            (closedReason &&
+              previous?.searchRejection?.category !== "closed"))
         ) {
-          collected[existing] = posting;
-          added.push(posting);
-        } else if (keep(posting)) added.push(posting);
+          collected[existing] = nextPosting;
+          added.push(nextPosting);
+        } else if (keep(nextPosting)) added.push(nextPosting);
       }
       const updatedWork = config.inventoryOnly && parsed.data.remainingWork;
       if (updatedWork) remainingWork = updatedWork;
@@ -1956,8 +1973,9 @@ async function runJobSearchAgentPrivate(
     // Browser operations and nested model requests know when their actual
     // connections go idle. Stop still aborts tools through the run signal.
     ceilings: { toolIdleTimeoutMs: Infinity },
-    compactionMaxChars: Math.floor(
-      (input.modelContextWindowTokens ?? 64_000) * 3.6 * 0.8,
+    compactionMaxChars: Math.min(
+      OPERATIONAL_COMPACTION_MAX_CHARS,
+      Math.floor((input.modelContextWindowTokens ?? 64_000) * 3.6 * 0.8),
     ),
     retainCompactedHistory: true,
     // Page views the model has acted past are folded to receipts at cheap

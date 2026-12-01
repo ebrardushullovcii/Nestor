@@ -94,7 +94,11 @@ export function createSearchPipeline(input: {
     merged?: number;
     alreadySaved?: number;
   }): void;
-  needsAccess(source: SourceWork, reason: string): void;
+  needsAccess(
+    source: SourceWork,
+    reason: string,
+    blockedBy?: SourceInventory["blockedBy"],
+  ): void;
   browser(
     source: SourceWork,
     work: (signal: AbortSignal) => Promise<void>,
@@ -232,18 +236,38 @@ export function createSearchPipeline(input: {
       const jobs = new Map<string, number>();
       const details = new Map<string, boolean>();
       const inWindowByCard = new Map<string, boolean>();
-      for (const job of result.jobs) {
+      const closedCardKeys = new Set(
+        cards
+          .filter((card) => card.closed)
+          .map((card) => `${card.sourceId}\n${card.url}`),
+      );
+      const closed = new Set(result.closed ?? []);
+      for (const rawJob of result.jobs) {
+        const urls = new Set([
+          rawJob.url,
+          ...(rawJob.listingCardEvidence
+            ? [rawJob.listingCardEvidence.url]
+            : []),
+          ...(rawJob.alternateUrls ?? []),
+        ]);
+        const markedClosed = [...urls].some(
+          (url) =>
+            closedCardKeys.has(`${rawJob.sourceId}\n${url}`) || closed.has(url),
+        );
+        const job: FoundJob =
+          markedClosed && !rawJob.hiddenReason?.startsWith("Closed:")
+            ? {
+                ...rawJob,
+                hiddenReason:
+                  "Closed: this vacancy is no longer accepting applications.",
+              }
+            : rawJob;
         const older = beforeCutoff(job.postedAt);
         if (older) olderJobs.push(job);
         else {
           currentJobs.push(job);
           jobs.set(job.sourceId, (jobs.get(job.sourceId) ?? 0) + 1);
         }
-        const urls = new Set([
-          job.url,
-          ...(job.listingCardEvidence ? [job.listingCardEvidence.url] : []),
-          ...(job.alternateUrls ?? []),
-        ]);
         for (const url of urls) {
           const key = `${job.sourceId}\n${url}`;
           inWindowByCard.set(key, !older || inWindowByCard.get(key) === true);
@@ -265,7 +289,6 @@ export function createSearchPipeline(input: {
       const failures = new Map(
         result.failures.map((failure) => [failure.url, failure]),
       );
-      const closed = new Set(result.closed ?? []);
       if (closed.size) deps.store.closeFoundUrls([...closed]);
       if (acknowledge)
         durable.acknowledgeCards(
@@ -300,6 +323,7 @@ export function createSearchPipeline(input: {
         for (const card of group) {
           if (olderCard(card)) {
             source.row.related--;
+            source.row.outsideWindow = (source.row.outsideWindow ?? 0) + 1;
             continue;
           }
           const full = quality(card);
@@ -319,6 +343,7 @@ export function createSearchPipeline(input: {
               input.needsAccess(
                 source,
                 `${source.target.label} (${card.url}): ${failure.reason}`,
+                failure.blockedBy,
               );
           }
         }
@@ -695,6 +720,7 @@ export function createSearchPipeline(input: {
           source.browserReads.delete(card.url);
           source.screened++;
           source.processed++;
+          source.row.outsideWindow = (source.row.outsideWindow ?? 0) + 1;
         }
         for (const id of new Set(excluded.map((card) => card.sourceId))) {
           const source = sources.get(id)!;
@@ -1027,6 +1053,7 @@ export function createSearchPipeline(input: {
       input.needsAccess(
         source,
         `${source.target.label} (${url}): ${inventory.notes.join(" ")}`,
+        inventory.blockedBy,
       );
     else if (failure !== null || !inventory?.complete) {
       const reason =
@@ -1098,6 +1125,8 @@ export function createSearchPipeline(input: {
         if (outcome === "seen") source.row.seen += total;
         if (outcome === "removed" || outcome === "related_removed")
           source.removed += total;
+        if (outcome === "outside_window")
+          source.row.outsideWindow = (source.row.outsideWindow ?? 0) + total;
       }
     },
     /**

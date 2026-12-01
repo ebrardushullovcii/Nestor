@@ -150,7 +150,7 @@ test.each(["autonomous_submit", "prepare_only"] as const)(
             const images = messages.filter(
               (message) => message.role === "tool" && message.images?.length,
             );
-            imageCount = images.length;
+            imageCount = Math.max(imageCount, images.length);
             const last = messages.findLast(
               (message) => message.role === "tool",
             )!;

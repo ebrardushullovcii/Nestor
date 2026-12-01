@@ -1550,6 +1550,7 @@ export async function readListings(
       if (
         !fields.fullListingRead &&
         !fields.closed &&
+        !read.card.closed &&
         input.lane !== "browser"
       ) {
         failures.push({
@@ -1575,7 +1576,7 @@ export async function readListings(
           ...(fields.applyUrl !== undefined
             ? { applyUrl: fields.applyUrl }
             : {}),
-          closed: fields.closed,
+          closed: Boolean(read.card.closed || fields.closed),
           fullListingRead: fields.fullListingRead,
           descriptionSupplement: fields.descriptionSupplement,
         },

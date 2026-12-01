@@ -15,7 +15,6 @@ import {
   type SourceDebugWorkerAttempt,
   type SourceInstructionArtifact,
 } from "@nestor/contracts";
-import { isExplicitSearchProbeDisproof } from "./source-instruction-evidence";
 import { normalizeText, uniqueStrings } from "./shared";
 import {
   DISCOVERY_READER_LOST_ERROR,
@@ -687,32 +686,129 @@ function decodeRoutePathname(pathname: string): string {
   }
 }
 
+const AUTH_OR_ACCOUNT_PATH_SEGMENTS = new Set([
+  "sign-up",
+  "signup",
+  "sign-in",
+  "signin",
+  "log-in",
+  "login",
+  "log-out",
+  "logout",
+  "register",
+  "registration",
+  "auth",
+  "oauth",
+  "sso",
+  "account",
+  "accounts",
+  "password",
+  "forgot-password",
+  "reset-password",
+  "verify-email",
+  "session",
+  "sessions",
+  "onboarding",
+]);
+
+const PAGINATION_QUERY_KEYS = new Set([
+  "page",
+  "p",
+  "pg",
+  "pagenumber",
+  "page_number",
+  "offset",
+  "cursor",
+]);
+
+function isAuthOrAccountRoutePath(pathname: string): boolean {
+  const segments = pathname
+    .split("/")
+    .map((segment) => segment.trim().toLowerCase())
+    .filter(Boolean);
+  return segments.some((segment) => AUTH_OR_ACCOUNT_PATH_SEGMENTS.has(segment));
+}
+
+function isAuthOrAccountRouteUrl(url: string): boolean {
+  const parsed = tryParseUrl(url);
+  if (!parsed) {
+    return false;
+  }
+  return isAuthOrAccountRoutePath(decodeRoutePathname(parsed.pathname));
+}
+
+function hasPlaceholderPaginationQuery(search: string): boolean {
+  if (!search) {
+    return false;
+  }
+
+  const params = new URLSearchParams(search);
+  for (const [rawKey, rawValue] of params.entries()) {
+    const value = rawValue.trim();
+    if (!value) {
+      continue;
+    }
+
+    // Angle-bracket or square-bracket placeholders on any query parameter
+    // (e.g. ?page=<N>, ?q=[query]) are documentation templates, not runnable URLs.
+    if (/^<[^>]+>$/.test(value) || /^\[[^\]]+\]$/.test(value)) {
+      return true;
+    }
+
+    const key = rawKey.toLowerCase();
+    if (!PAGINATION_QUERY_KEYS.has(key)) {
+      continue;
+    }
+
+    if (/^\d+$/.test(value)) {
+      continue;
+    }
+
+    if (
+      key === "p"
+        ? /^(?:n|x|#)$/i.test(value)
+        : /^(?:[a-z]|num|number|page|offset|cursor|#)$/i.test(value)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 function isBrokenOrTemplatedRoutePath(
   pathname: string,
   search: string,
 ): boolean {
-  const routeText = `${pathname}${search}`;
+  const normalizedSearch = search.toLowerCase();
+  const routeText = `${pathname}${normalizedSearch}`;
   return (
     /(^|\/)404($|\/)/.test(pathname) ||
     routeText.includes("not-found") ||
     /(^|\/)\{[^/]+\}($|\/)/.test(pathname) ||
     /(^|\/):[a-z0-9_-]+($|\/)/i.test(pathname) ||
     // A query placeholder ("?keywords=:keyword", "?q={query}") is a template.
-    /[?&][^=&]+=(?::|%3a|\{|%7b)/i.test(search)
+    /[?&][^=&]+=(?::|%3a|\{|%7b)/i.test(normalizedSearch) ||
+    hasPlaceholderPaginationQuery(search)
   );
 }
 
 function inferRouteKind(url: string): ReusableRouteKind {
   const parsed = tryParseUrl(url);
   const pathname = decodeRoutePathname(parsed?.pathname ?? "");
-  const search = (parsed?.search ?? "").toLowerCase();
+  const rawSearch = parsed?.search ?? "";
+  const search = rawSearch.toLowerCase();
   const normalized = normalizeText(`${pathname} ${search}`);
   const pathSegments = pathname.split("/").filter(Boolean);
   const leafSegment = pathSegments[pathSegments.length - 1] ?? "";
   const parentSegment = pathSegments[pathSegments.length - 2] ?? "";
 
-  if (isBrokenOrTemplatedRoutePath(pathname, search)) {
+  if (isBrokenOrTemplatedRoutePath(pathname, rawSearch)) {
     return "detail";
+  }
+
+  if (isAuthOrAccountRoutePath(pathname)) {
+    return "anchor";
   }
 
   if (
@@ -815,8 +911,7 @@ export function canonicalizeRouteForReuse(
   parsed.hash = "";
 
   const pathname = decodeRoutePathname(parsed.pathname);
-  const search = parsed.search.toLowerCase();
-  if (isBrokenOrTemplatedRoutePath(pathname, search)) {
+  if (isBrokenOrTemplatedRoutePath(pathname, parsed.search)) {
     return null;
   }
 
@@ -830,6 +925,10 @@ export function shouldKeepRouteForReuse(input: {
 }): boolean {
   if (input.url === input.targetStartingUrl) {
     return true;
+  }
+
+  if (isAuthOrAccountRouteUrl(input.url)) {
+    return false;
   }
 
   return (
@@ -895,22 +994,43 @@ function inferApplyPath(
   const combinedText = normalizeText(
     [
       ...(existing?.applyGuidance ?? []),
-      ...attempts.flatMap((attempt) => attempt.confirmedFacts),
+      ...attempts.flatMap((attempt) => [
+        ...attempt.confirmedFacts,
+        attempt.resultSummary,
+        ...attempt.visualEvidence.map((visual) => visual.summary),
+      ]),
     ].join(" "),
   );
 
   if (
     combinedText.includes("easy apply") ||
-    combinedText.includes("inline apply")
+    combinedText.includes("inline apply") ||
+    combinedText.includes("on site apply") ||
+    combinedText.includes("apply on the site") ||
+    combinedText.includes("apply on site") ||
+    combinedText.includes("in app apply") ||
+    combinedText.includes("built in apply")
   ) {
     return "easy_apply" as const;
   }
 
   if (
     combinedText.includes("redirect") ||
-    combinedText.includes("company site")
+    combinedText.includes("company site") ||
+    combinedText.includes("employer site") ||
+    combinedText.includes("employer s site") ||
+    combinedText.includes("external apply") ||
+    combinedText.includes("external site") ||
+    combinedText.includes("external ats") ||
+    combinedText.includes("external url") ||
+    combinedText.includes("off site")
   ) {
     return "external_redirect" as const;
+  }
+
+  const priorApplyPath = existing?.intelligence.apply.applyPath;
+  if (priorApplyPath && priorApplyPath !== "unknown") {
+    return priorApplyPath;
   }
 
   return "unknown" as const;
@@ -920,6 +1040,7 @@ export function buildSourceIntelligenceArtifact(input: {
   target: JobDiscoveryTarget;
   attempts: readonly SourceDebugWorkerAttempt[];
   currentArtifact: SourceInstructionArtifact | null;
+  verification?: SourceInstructionArtifact["verification"];
 }) {
   const routeLines = input.attempts.flatMap((attempt) => [
     ...attempt.confirmedFacts,
@@ -999,6 +1120,37 @@ export function buildSourceIntelligenceArtifact(input: {
       ...(attempt.blockerSummary ? [attempt.blockerSummary] : []),
     ]),
   );
+  const failureFingerprints = uniqueStrings(
+    input.attempts.flatMap((attempt) =>
+      attempt.outcome === "succeeded"
+        ? []
+        : [
+            ...(attempt.blockerSummary ? [attempt.blockerSummary] : []),
+            ...(attempt.completionReason &&
+            attempt.completionMode !== "structured_finish"
+              ? [attempt.completionReason]
+              : []),
+          ],
+    ),
+  );
+  const passedReplayAttempt = [...input.attempts]
+    .reverse()
+    .find(
+      (attempt) =>
+        attempt.phase === "replay_verification" &&
+        attempt.outcome === "succeeded",
+    );
+  const replayVerified =
+    input.verification?.outcome === "passed" || Boolean(passedReplayAttempt);
+  const verifiedAt =
+    (input.verification?.outcome === "passed"
+      ? input.verification.verifiedAt
+      : null) ??
+    (passedReplayAttempt
+      ? (passedReplayAttempt.completedAt ?? passedReplayAttempt.startedAt)
+      : null) ??
+    input.currentArtifact?.verification?.verifiedAt ??
+    null;
 
   return SourceIntelligenceArtifactSchema.parse({
     provider,
@@ -1059,10 +1211,11 @@ export function buildSourceIntelligenceArtifact(input: {
     reliability: {
       selectorFingerprints: stableControlNames,
       stableControlNames,
-      failureFingerprints: warnings,
-      verifiedAt: input.currentArtifact?.verification?.verifiedAt ?? null,
+      failureFingerprints,
+      verifiedAt,
       freshnessNotes: uniqueStrings([
-        ...(input.currentArtifact?.verification?.outcome === "passed"
+        ...(replayVerified ||
+        input.currentArtifact?.verification?.outcome === "passed"
           ? ["Replay verification succeeded."]
           : []),
         ...(input.currentArtifact?.intelligence.reliability.freshnessNotes ??
@@ -1279,7 +1432,6 @@ function resolveDeniedDiscoveryRoutes(
   ].flatMap((line) => {
     const normalizedLine = normalizeText(line);
     const lineDisprovesRoute =
-      isExplicitSearchProbeDisproof(line) ||
       normalizedLine.includes("returns 404") ||
       normalizedLine.includes("not a working search endpoint") ||
       normalizedLine.includes("broken route");
