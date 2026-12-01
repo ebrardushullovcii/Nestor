@@ -203,7 +203,7 @@ function renderScreen(route = "/job-finder/applications") {
 }
 
 describe("Applications", () => {
-  it("lets the person settle a submission the employer already recorded without sending", async () => {
+  it("shows the employer's prior submission evidence once and lets the person settle without sending", async () => {
     const jobId = ids[1]!;
     alreadyApplied = {
       evidence: "You applied on Nov 28",
@@ -215,6 +215,7 @@ describe("Applications", () => {
     );
     renderScreen(`/job-finder/applications?jobId=${jobId}`);
     await screen.findByText("You applied on Nov 28", { selector: "p" });
+    expect(screen.getAllByText("You applied on Nov 28")).toHaveLength(1);
     expect(screen.queryByRole("button", { name: /^Send$/i })).toBeNull();
     expect(screen.queryByText("Ready to send")).toBeNull();
     fireEvent.click(await screen.findByText("More actions…"));
@@ -245,6 +246,42 @@ describe("Applications", () => {
       screen.queryByRole("button", { name: "It went through" }),
     ).toBeNull();
   });
+
+  it.each([
+    {
+      label: "Already applied",
+      sql: "state = 'stopped', disposition = 'skipped', error = 'Already on file'",
+      expected: /Already applied, Checked [A-Z][a-z]{2} \d{1,2}(,|$)/,
+    },
+    {
+      label: "Posting closed",
+      sql: "state = 'stopped', posting_closed = 1, error = 'Posting closed'",
+      expected: /Posting closed, Closed [A-Z][a-z]{2} \d{1,2}(,|$)/,
+    },
+    {
+      label: "Blocked",
+      sql: "state = 'stopped', disposition = 'blocked', error = 'Blocked by site'",
+      expected: /Blocked, Blocked [A-Z][a-z]{2} \d{1,2}(,|$)/,
+    },
+    {
+      label: "Could not apply",
+      sql: "state = 'failed', error = 'Cooling limit active'",
+      expected: /Could not apply, Tried [A-Z][a-z]{2} \d{1,2}(,|$)/,
+    },
+  ])(
+    "uses terminal date copy instead of Applying since for $label rows",
+    async ({ sql, expected }) => {
+      applyWrites(ids[1]!, sql);
+      const list = renderScreen();
+      const row = await within(list).findByRole("button", {
+        name: /^Northfield 2,/,
+      });
+      await waitFor(() =>
+        expect(row.getAttribute("aria-label")).toMatch(expected),
+      );
+      expect(row.getAttribute("aria-label")).not.toContain("Applying since");
+    },
+  );
 
   it.each([
     {

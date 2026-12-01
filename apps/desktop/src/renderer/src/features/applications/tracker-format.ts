@@ -97,14 +97,32 @@ export function shownGroups(counts: TrackerStatusCounts) {
 
 /**
  * The date line under a row's status: "Applying since Nov 2" while Apply
- * works on it, "Tried Nov 2" once it could not finish, else "Since Nov 2".
+ * actively works on it, accurate terminal wording once work ended (such as
+ * "Tried Nov 2", "Checked Nov 2", "Closed Nov 2", "Blocked Nov 2"), else
+ * "Since Nov 2".
  */
 export function describeSince(
   row: Pick<TrackerRow, "status" | "work" | "statusAt">,
 ): string {
   const day = formatDate(row.statusAt);
   if (row.status !== "applying") return `Since ${day}`;
-  return row.work === "failed" ? `Tried ${day}` : `Applying since ${day}`;
+  switch (row.work) {
+    case "failed":
+    case "uncertain":
+      return `Tried ${day}`;
+    case "skipped":
+      return `Checked ${day}`;
+    case "closed":
+      return `Closed ${day}`;
+    case "blocked":
+      return `Blocked ${day}`;
+    case "stopped":
+      return `Stopped ${day}`;
+    case "submitted":
+      return `Applied ${day}`;
+    default:
+      return `Applying since ${day}`;
+  }
 }
 
 const WORK_LABEL: Record<ApplicationWorkState, string> = {

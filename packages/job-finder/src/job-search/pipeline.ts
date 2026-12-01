@@ -11,7 +11,10 @@ import { createCardWaves } from "./card-waves";
 import { abortable, concurrency } from "./async";
 import { createSearchSourcesStore } from "@nestor/db/job-store";
 import { traceEvent } from "@nestor/core/run-trace";
-import { getRejectedModelRequest } from "@nestor/ai-providers";
+import {
+  getAiProviderAccessFailure,
+  getRejectedModelRequest,
+} from "@nestor/ai-providers";
 
 /** Quick gathers smaller screening waves; acceptance never waits on screening. */
 const QUICK_REVIEW_INTERVAL = 100;
@@ -226,7 +229,8 @@ export function createSearchPipeline(input: {
             })),
         );
       for (const [id, group] of bySource) {
-        const source = sources.get(id)!;
+        const source = sources.get(id);
+        if (!source) continue;
         source.processed += group.length;
         source.row.found += jobs.get(id) ?? 0;
         for (const card of group) {
@@ -457,7 +461,8 @@ export function createSearchPipeline(input: {
         });
       } catch (error) {
         signal.throwIfAborted();
-        if (getRejectedModelRequest(error)) throw error;
+        if (getRejectedModelRequest(error) || getAiProviderAccessFailure(error))
+          throw error;
         const rest = group.filter((card) => !handled.has(card));
         result = {
           jobs: [],
@@ -526,8 +531,10 @@ export function createSearchPipeline(input: {
         deferred.set(card.sourceId, group);
       }
     for (const [id, group] of deferred) {
+      const source = sources.get(id);
+      if (!source) continue;
       durable.deferBrowserReads(input.searchId, group);
-      readInBrowser(sources.get(id)!, group);
+      readInBrowser(source, group);
     }
   };
   const readRelated = async (relatedCards: readonly ListingCard[]) => {
@@ -558,7 +565,8 @@ export function createSearchPipeline(input: {
       });
     } catch (error) {
       signal.throwIfAborted();
-      if (getRejectedModelRequest(error)) throw error;
+      if (getRejectedModelRequest(error) || getAiProviderAccessFailure(error))
+        throw error;
       const reason = error instanceof Error ? error.message : String(error);
       const rest = relatedCards.filter((card) => !handled.has(card));
       result = {
@@ -582,7 +590,8 @@ export function createSearchPipeline(input: {
       const cards: ListingCard[] = [];
       const deferred: ListingCard[] = [];
       for (const card of prepared.cards) {
-        const source = sources.get(card.sourceId)!;
+        const source = sources.get(card.sourceId);
+        if (!source) continue;
         if (source.browserReads.has(card.url)) {
           source.browserReads.delete(card.url);
           source.screened++;
@@ -590,14 +599,25 @@ export function createSearchPipeline(input: {
           deferred.push(card);
         } else cards.push(card);
       }
-      // Waves contain one source. Resume its queued browser reads directly.
-      if (deferred.length)
-        readInBrowser(sources.get(deferred[0]!.sourceId)!, deferred);
+      // Waves normally contain one source; group safely when resuming queued browser reads.
+      if (deferred.length) {
+        const deferredBySource = new Map<string, ListingCard[]>();
+        for (const card of deferred) {
+          const group = deferredBySource.get(card.sourceId) ?? [];
+          group.push(card);
+          deferredBySource.set(card.sourceId, group);
+        }
+        for (const [id, group] of deferredBySource) {
+          const source = sources.get(id);
+          if (source) readInBrowser(source, group);
+        }
+      }
       if (!cards.length) return;
       const { refreshUrls } = prepared;
       const touched = new Set(cards.map((card) => card.sourceId));
       for (const id of touched) {
-        const source = sources.get(id)!;
+        const source = sources.get(id);
+        if (!source) continue;
         if (!settledState(source.row.state)) {
           source.row.state = "searching";
           source.row.phase = "screening";
@@ -618,10 +638,12 @@ export function createSearchPipeline(input: {
         for (const card of fresh) {
           emitted.add(`${card.sourceId}\n${card.url}`);
           if (account) {
-            const source = sources.get(card.sourceId)!;
-            source.screened++;
-            source.row.related++;
-            input.write(source);
+            const source = sources.get(card.sourceId);
+            if (source) {
+              source.screened++;
+              source.row.related++;
+              input.write(source);
+            }
           }
         }
         if (fresh.length) queueReads(fresh, readRelated);
@@ -653,7 +675,8 @@ export function createSearchPipeline(input: {
       if (gone.size) deps.store.closeFoundUrls([...gone]);
       const failedSources = new Map<string, string>();
       for (const card of cards) {
-        const source = sources.get(card.sourceId)!;
+        const source = sources.get(card.sourceId);
+        if (!source) continue;
         const streamed = emitted.has(`${card.sourceId}\n${card.url}`);
         if (!streamed) source.screened++;
         if (related.has(`${card.sourceId}\n${card.url}`)) {
@@ -689,10 +712,11 @@ export function createSearchPipeline(input: {
       });
       for (const [id, reason] of failedSources)
         sources
-          .get(id)!
-          .readFailures.push(`Some listings could not be screened: ${reason}`);
+          .get(id)
+          ?.readFailures.push(`Some listings could not be screened: ${reason}`);
       for (const id of touched) {
-        const source = sources.get(id)!;
+        const source = sources.get(id);
+        if (!source) continue;
         if (!source.counted && !settledState(source.row.state))
           source.row.phase = "reading";
         input.write(source);
@@ -733,7 +757,12 @@ export function createSearchPipeline(input: {
       completed: null,
     };
     indexesInRun.set(key, index);
-    const source = sources.get(card.sourceId)!;
+    const source = sources.get(card.sourceId);
+    if (!source) {
+      index.completed = true;
+      finishRead(index.waiting.splice(0), { jobs: [], failures: [] }, true);
+      return;
+    }
     queueReads([card], async () => {
       const complete = (completed: boolean) => {
         index.completed = completed;
@@ -798,6 +827,8 @@ export function createSearchPipeline(input: {
     } catch (error) {
       signal.throwIfAborted();
       laneSignal.throwIfAborted();
+      if (getRejectedModelRequest(error) || getAiProviderAccessFailure(error))
+        throw error;
       failure = error instanceof Error ? error.message : String(error);
     }
     if (lane === "http" && (failure !== null || inventory?.requiresBrowser)) {

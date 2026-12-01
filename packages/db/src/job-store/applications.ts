@@ -946,6 +946,7 @@ export function createApplicationStore(store: JobStore) {
       id: number,
       attempt: number,
       receipt: SubmissionOutcomeRecord,
+      fallbackError?: string | null,
     ): boolean {
       receipt = SubmissionOutcomeRecordSchema.parse(receipt);
       return store.transaction(() => {
@@ -974,8 +975,16 @@ export function createApplicationStore(store: JobStore) {
                     "model_reported_send_without_prior_intent"
                 ? "failed"
                 : "ready";
+        const error =
+          state === "failed"
+            ? (receipt.evidence
+                .map((entry) => entry.summary.trim())
+                .find(Boolean) ??
+              (fallbackError?.trim() || null) ??
+              (receipt.browserAction?.detail?.trim() || null))
+            : null;
         sql(`UPDATE applications SET state = ?, submitted_at = ?, updated_at = ?,
-          submission_outcome_id = ?, submission_outcome_json = ?, error = NULL WHERE id = ?`).run(
+          submission_outcome_id = ?, submission_outcome_json = ?, error = ? WHERE id = ?`).run(
           state,
           receipt.outcome === "submitted"
             ? Date.parse(receipt.verifiedAt!)
@@ -983,6 +992,7 @@ export function createApplicationStore(store: JobStore) {
           Date.now(),
           receipt.id,
           JSON.stringify(receipt),
+          error,
           id,
         );
         if (state === "submitted") store.setStage([current.jobId], "applied");
@@ -1136,8 +1146,16 @@ export function createApplicationStore(store: JobStore) {
 
     listWorkInState(
       state: ApplicationRow["state"],
-      limit = 16,
+      limit: number | null = null,
     ): ApplicationRow[] {
+      if (limit === null || limit < 0) {
+        return (
+          sql(`SELECT ${COLUMNS} FROM applications a JOIN jobs j ON j.id = a.job_id
+          WHERE CASE WHEN a.posting_closed=1 THEN 'closed' ELSE a.state END = ? ORDER BY a.updated_at, a.id`).all(
+            state,
+          ) as Row[]
+        ).map(toRow);
+      }
       return (
         sql(`SELECT ${COLUMNS} FROM applications a JOIN jobs j ON j.id = a.job_id
         WHERE CASE WHEN a.posting_closed=1 THEN 'closed' ELSE a.state END = ? ORDER BY a.updated_at, a.id LIMIT ?`).all(

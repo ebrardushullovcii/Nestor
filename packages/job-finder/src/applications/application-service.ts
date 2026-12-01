@@ -1806,8 +1806,15 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       recordedSend &&
       recordedSend.browserAction?.reason !== "awaiting_email_verification"
     ) {
+      const sendFailureReason =
+        result.detail?.trim() || result.summary?.trim() || null;
       applications.beginSubmission(row.id, row.attempt);
-      applications.recordSubmission(row.id, row.attempt, recordedSend);
+      applications.recordSubmission(
+        row.id,
+        row.attempt,
+        recordedSend,
+        sendFailureReason,
+      );
       if (recordedSend.outcome === "submitted")
         await closePage(row.id, row.attempt);
       return;
@@ -1873,12 +1880,18 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       !retainedTechnicalFailure &&
       (result.state === "failed" || result.state === "unsupported")
     ) {
+      const nextState =
+        result.blocker?.code === "application_closed" ? "closed" : "failed";
+      const failureReason =
+        result.detail?.trim() ||
+        result.summary?.trim() ||
+        result.blocker?.summary?.trim() ||
+        (nextState === "failed" ? "The application could not finish." : null);
       applications.finishPreparation({
         id: row.id,
         attempt: row.attempt,
-        state:
-          result.blocker?.code === "application_closed" ? "closed" : "failed",
-        error: result.detail,
+        state: nextState,
+        ...(failureReason ? { error: failureReason } : {}),
       });
       await closePage(row.id, row.attempt);
       return;
@@ -2001,12 +2014,18 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       return;
     }
     if (result.state !== "ready") {
+      const nextState =
+        result.blocker?.code === "application_closed" ? "closed" : "failed";
+      const failureReason =
+        result.detail?.trim() ||
+        result.summary?.trim() ||
+        result.blocker?.summary?.trim() ||
+        (nextState === "failed" ? "The application could not finish." : null);
       applications.finishPreparation({
         id: row.id,
         attempt: row.attempt,
-        state:
-          result.blocker?.code === "application_closed" ? "closed" : "failed",
-        error: result.detail,
+        state: nextState,
+        ...(failureReason ? { error: failureReason } : {}),
       });
       await closePage(row.id, row.attempt);
       return;
@@ -2486,7 +2505,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       await deps.authorityRepository.recoverArmedSubmissionAttempts({
         now: new Date().toISOString(),
       });
-      for (const row of applications.listWorkInState("submitting")) {
+      for (const row of applications.listWorkInState("submitting", null)) {
         const outcomes =
           await deps.authorityRepository.listSubmissionOutcomeRecords({
             jobId: String(row.jobId),
@@ -2525,7 +2544,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       applications.recoverPreparation();
       applications.needsYou.reconcileSavedQuestions();
       for (const state of ["ready", "needs_you"] as const)
-        for (const row of applications.listWorkInState(state))
+        for (const row of applications.listWorkInState(state, null))
           waiting.set(row.id, row.attempt);
       unsubscribe = jobs.onChange((change) => {
         if (

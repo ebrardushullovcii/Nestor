@@ -26,6 +26,7 @@ import {
   applyResumeLanguage,
   collectResumeLanguageFields,
   hasUntranslatedResumeSourceProse,
+  tightenLocalizedResumeLanguage,
   writeResumeLanguage,
 } from "../internal/resume-workspace-language";
 import { looksLikeCleanRoleTitle } from "../internal/resume-workspace-structure";
@@ -688,14 +689,77 @@ export async function writeResume(
   const finalDraft = sanitized;
   // Translate any remaining source-language fields through the existing
   // whole-document translator. Same-language writes keep the one writer call.
-  const localized = hasUntranslatedResumeSourceProse(finalDraft, profile)
-    ? await writeResumeLanguage({
-        aiClient: deps.aiClient,
-        draft: finalDraft,
-        job,
+  let localized = finalDraft;
+  if (hasUntranslatedResumeSourceProse(finalDraft, profile)) {
+    localized = await writeResumeLanguage({
+      aiClient: deps.aiClient,
+      draft: finalDraft,
+      job,
+      ...(signal ? { signal } : {}),
+    });
+    // Localization (for example English -> German) can expand text past
+    // targetPageCount after createResumeDraft's earlier preview fit check.
+    // Re-run the PDF preview fit check on the localized draft and let the
+    // model tighten its own translated wording until it fits or stops shrinking.
+    const measureLocalized = async (candidate: ResumeDraft) => {
+      const rendered = await deps.documentManager.renderResumeArtifact({
         ...(signal ? { signal } : {}),
-      })
-    : finalDraft;
+        job,
+        profile,
+        renderDocument: buildResumeRenderDocument(profile, candidate),
+        templateId: candidate.templateId,
+        settings,
+      });
+      await deps.documentManager.discardResumeArtifact?.(rendered);
+      return rendered;
+    };
+    let rendered = await measureLocalized(localized);
+    while (
+      deps.aiClient.chatWithTools &&
+      rendered.pageCount !== null &&
+      rendered.pageCount !== undefined &&
+      rendered.pageCount > localized.targetPageCount
+    ) {
+      signal?.throwIfAborted();
+      const prevPages = rendered.pageCount;
+      const prevLines = rendered.lastPageLineCount ?? null;
+      const prevFill = rendered.lastPageFillRatio ?? null;
+      const tightened = await tightenLocalizedResumeLanguage({
+        aiClient: deps.aiClient,
+        draft: localized,
+        job,
+        pageCount: prevPages,
+        targetPageCount: localized.targetPageCount,
+        lastPageFillRatio: prevFill,
+        lastPageLineCount: prevLines,
+        ...(signal ? { signal } : {}),
+      });
+      if (!tightened.changed) break;
+      const nextRendered = await measureLocalized(tightened.draft);
+      const nextPages = nextRendered.pageCount ?? null;
+      const nextLines = nextRendered.lastPageLineCount ?? null;
+      const nextFill = nextRendered.lastPageFillRatio ?? null;
+      if (nextPages === null || nextPages <= localized.targetPageCount) {
+        localized = tightened.draft;
+        break;
+      }
+      const improved =
+        nextPages < prevPages ||
+        (nextPages === prevPages &&
+          ((typeof nextLines === "number" &&
+            typeof prevLines === "number" &&
+            nextLines < prevLines) ||
+            (typeof nextFill === "number" &&
+              typeof prevFill === "number" &&
+              nextFill < prevFill)));
+      if (!improved) {
+        if (nextPages <= prevPages) localized = tightened.draft;
+        break;
+      }
+      localized = tightened.draft;
+      rendered = nextRendered;
+    }
+  }
   return {
     ...localized,
     status: "draft",
