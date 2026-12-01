@@ -36,6 +36,8 @@ let preparationDetail: ApplicationDetails["detail"];
 let alreadyApplied: ApplicationDetails["alreadyApplied"];
 let attachments: NonNullable<ApplicationDetails["reviewCard"]>["attachments"];
 let emptyAnswers: boolean;
+let letter: NonNullable<ApplicationDetails["reviewCard"]>["letter"];
+let waitingOnYou: string[];
 
 function job(n: number): FoundJob {
   return {
@@ -95,6 +97,8 @@ beforeEach(() => {
   alreadyApplied = undefined;
   attachments = [];
   emptyAnswers = false;
+  letter = null;
+  waitingOnYou = [];
   Object.assign(window, {
     nestor: {
       jobs: { onChange },
@@ -152,8 +156,8 @@ beforeEach(() => {
                           },
                         ],
                     attachments,
-                    letter: null,
-                    waitingOnYou: [],
+                    letter,
+                    waitingOnYou,
                     preparedAt: new Date().toISOString(),
                   },
                   receipt,
@@ -237,6 +241,32 @@ describe("Applications", () => {
     });
     expect(window.nestor.jobFinder.sendApplication).not.toHaveBeenCalled();
   });
+
+  it.each([false, true])(
+    "shows a blocked form disclosure only when it holds filled content (letter: %s)",
+    async (hasLetter) => {
+      const jobId = ids[1]!;
+      const reason = "The employer needs a verification step.";
+      waitingOnYou = [reason, "Continue on the open employer page."];
+      emptyAnswers = true;
+      if (hasLetter) letter = { text: "My cover letter.", groundedIn: [] };
+      applyWrites(
+        jobId,
+        `state = 'stopped', disposition = 'blocked', error = '${reason}'`,
+      );
+      renderScreen(`/job-finder/applications?jobId=${jobId}`);
+      const detail = await screen.findByRole("region", {
+        name: "Application to Northfield 2",
+      });
+      await within(detail).findByText("Continue on the open employer page.");
+      expect(within(detail).getAllByText(reason)).toHaveLength(1);
+      if (hasLetter) {
+        expect(within(detail).getByText("My cover letter.")).toBeTruthy();
+      } else {
+        expect(within(detail).queryByText("What Apply filled in")).toBeNull();
+      }
+    },
+  );
 
   it("keeps Send and settle actions off a skipped duplicate of a local submission", async () => {
     const jobId = ids[1]!;

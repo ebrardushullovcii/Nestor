@@ -85,7 +85,19 @@ function resumedCollection(config: AgentConfig): string[] {
   ];
 }
 
-export function createJobSearchPrompts(config: AgentConfig): {
+export function postingWindowInstruction(
+  config: AgentConfig,
+  today: string,
+): string | null {
+  const window = config.promptContext.searchRequest?.postedWithin;
+  if (!window || window === "any") return null;
+  return `Today's UTC date is ${today}. Do not save or emit a card whose visible posting date is clearly outside postedWithin (${window === "week" ? 7 : 30} days). Exclude older cards from extract_jobs and save_jobs_from_data, including on mixed pages. Keep genuinely undated cards. Mention older cards only in the finish reason if relevant. Any count you report must match the cards saved.`;
+}
+
+export function createJobSearchPrompts(
+  config: AgentConfig,
+  today = new Date().toISOString().slice(0, 10),
+): {
   system: string;
   user: string;
 } {
@@ -108,6 +120,7 @@ export function createJobSearchPrompts(config: AgentConfig): {
         `Read ${config.requestedListing.url}. The current page is shown below.`,
       ].join("\n"),
     };
+  const postingWindow = postingWindowInstruction(config, today);
   if (config.inventoryOnly) {
     const thorough = promptContext.searchRequest?.depth === "thorough";
     const postedWithin = promptContext.searchRequest?.postedWithin ?? "any";
@@ -152,6 +165,7 @@ export function createJobSearchPrompts(config: AgentConfig): {
           ...(promptContext.siteInstructions ?? []),
         ].join("\n"),
         `Start at these observed source URLs:\n${config.startingUrls.join("\n")}`,
+        ...(postingWindow ? [postingWindow] : []),
         ...resumedCollection(config),
       ].join("\n\n"),
     };
@@ -221,7 +235,7 @@ export function createJobSearchPrompts(config: AgentConfig): {
     !packet && searchIntent
       ? `The person asked for: ${JSON.stringify(searchIntent)}. Interpret this request with their full profile in mind. ${selectivity === "best_matches" ? "Best matches only keeps the saved target roles, locations, and work modes as hard filters. This request may narrow them but cannot override them. If no job can satisfy both the request and those filters, save no jobs: do not fall back to the saved role when the person asked for a different role instead. Explain the conflict in your finish reason and tell the person which saved preference needs changing." : "It may narrow or redirect the saved target roles and defaults below."}`
       : null,
-    packet ? null : freshnessInstruction,
+    packet ? null : (postingWindow ?? freshnessInstruction),
     "",
     "About the person:",
     config.userProfile.headline

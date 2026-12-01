@@ -1,5 +1,4 @@
 import { resumeImportSavedAnswers } from "./resume-import-saved-answers";
-import { createConcurrencyLimiter } from "@nestor/core";
 import { ResumeImportStageUnreadError } from "@nestor/ai-providers";
 import {
   CandidateProfileSchema,
@@ -810,101 +809,6 @@ function branchStateFromVisionResolution(input: {
   };
 }
 
-const OPTIONAL_EVIDENCE_UNREAD_MESSAGE =
-  "Optional evidence could not be read. Read the resume again to retry; your profile details are saved.";
-
-// Background readers share the run's artifacts, but never hold this lock while asking the model.
-const deferredArtifactTransitions = new WeakMap<
-  ProfileContext,
-  Promise<void>
->();
-function withDeferredArtifactTransition<T>(
-  ctx: ProfileContext,
-  operation: () => Promise<T>,
-): Promise<T> {
-  const previous = deferredArtifactTransitions.get(ctx) ?? Promise.resolve();
-  const next = previous.then(operation, operation);
-  deferredArtifactTransitions.set(
-    ctx,
-    next.then(
-      () => undefined,
-      () => undefined,
-    ),
-  );
-  return next;
-}
-async function keepCurrentEvidenceArtifacts(
-  ctx: ProfileContext,
-  run: ResumeImportRun,
-  candidates: readonly ResumeImportFieldCandidate[],
-) {
-  const currentCandidates =
-    await ctx.repository.listResumeImportFieldCandidates({ runId: run.id });
-  const currentRun = (await ctx.repository.listResumeImportRuns()).find(
-    (entry) => entry.id === run.id,
-  );
-  const evidenceCandidates = currentCandidates.filter(
-    (candidate) => candidate.sourceKind === "model_shared_memory",
-  );
-  const mergedCandidates = [
-    ...new Map(
-      [...candidates, ...evidenceCandidates].map((candidate) => [
-        candidate.id,
-        candidate,
-      ]),
-    ).values(),
-  ];
-  const evidenceTiming =
-    currentRun?.timing?.textStages.filter(
-      (stage) => stage.stage === "shared_memory",
-    ) ?? [];
-  const mergedRun = ResumeImportRunSchema.parse({
-    ...run,
-    candidateCounts: countResumeImportCandidates(mergedCandidates),
-    warnings: uniqueStrings([
-      ...run.warnings,
-      ...(currentRun?.warnings.filter(
-        (warning) => warning === OPTIONAL_EVIDENCE_UNREAD_MESSAGE,
-      ) ?? []),
-    ]),
-    analysisCacheIdentity:
-      currentRun?.analysisCacheIdentity ?? run.analysisCacheIdentity,
-    ...(evidenceTiming.length > 0
-      ? {
-          timing: {
-            ...run.timing,
-            textStages: [
-              ...(run.timing?.textStages ?? []).filter(
-                (stage) => stage.stage !== "shared_memory",
-              ),
-              ...evidenceTiming,
-            ],
-          },
-        }
-      : {}),
-  });
-  return { run: mergedRun, candidates: mergedCandidates };
-}
-async function replaceDeferredVisionArtifacts(
-  ctx: ProfileContext,
-  input: Parameters<
-    ProfileContext["repository"]["replaceResumeImportRunArtifacts"]
-  >[0],
-) {
-  return withDeferredArtifactTransition(ctx, async () => {
-    const current = await keepCurrentEvidenceArtifacts(
-      ctx,
-      input.run,
-      input.fieldCandidates,
-    );
-    await ctx.repository.replaceResumeImportRunArtifacts({
-      ...input,
-      run: current.run,
-      fieldCandidates: current.candidates,
-    });
-  });
-}
-
 async function completeDeferredVisionBranch(input: {
   ctx: ProfileContext;
   promise: Promise<ResumeVisionBranchResult>;
@@ -994,7 +898,7 @@ async function completeDeferredVisionBranch(input: {
       },
     });
 
-    await replaceDeferredVisionArtifacts(ctx, {
+    await ctx.repository.replaceResumeImportRunArtifacts({
       run,
       documentBundles: [bundle],
       fieldCandidates: provisionalCandidates,
@@ -1034,7 +938,7 @@ async function completeDeferredVisionBranch(input: {
       runId,
       reconciledCandidates,
     );
-    await replaceDeferredVisionArtifacts(ctx, {
+    await ctx.repository.replaceResumeImportRunArtifacts({
       run,
       documentBundles: [bundle],
       fieldCandidates: reconciledCandidates,
@@ -1109,51 +1013,42 @@ async function completeDeferredVisionBranch(input: {
       },
     });
 
-    const finalizeVisionStage = (
-      candidates: readonly ResumeImportFieldCandidate[],
-    ) =>
-      withDeferredArtifactTransition(ctx, async () => {
-        const current = await keepCurrentEvidenceArtifacts(
-          ctx,
-          run,
+    const finalizeVisionStage = (candidates: ResumeImportFieldCandidate[]) => {
+      const heldCandidates = refreshSuggestions(
+        run.trigger,
+        holdChangedImportPreferences(
           candidates,
-        );
-        run = current.run;
-        const heldCandidates = refreshSuggestions(
-          run.trigger,
-          holdChangedImportPreferences(
-            current.candidates,
-            input.baselineProfile,
-            input.baselineSearchPreferences,
-            latestProfile,
-            latestSearchPreferences,
-          ),
           input.baselineProfile,
-        );
-        reconciledCandidates = heldCandidates;
-        run = ResumeImportRunSchema.parse({
-          ...run,
-          candidateCounts: countResumeImportCandidates(heldCandidates),
-        });
-        const merged = applyResolvedResumeImportCandidatesToWorkspace({
-          profile: latestProfile,
-          searchPreferences: latestSearchPreferences,
-          candidates: heldCandidates,
-          analysisProviderKind: run.analysisProviderKind,
-          analysisProviderLabel: run.analysisProviderLabel,
-          analysisWarnings: stageNotes,
-        });
-        return finalizeResumeImportRunAtRevision({
-          ctx,
-          expectedProfileRevision: latestProfileRevision,
-          profile: merged.profile,
-          searchPreferences: merged.searchPreferences,
-          run,
-          documentBundles: [bundle],
-          fieldCandidates: heldCandidates,
-          staleMode: "report_only",
-        });
+          input.baselineSearchPreferences,
+          latestProfile,
+          latestSearchPreferences,
+        ),
+        input.baselineProfile,
+      );
+      reconciledCandidates = heldCandidates;
+      run = ResumeImportRunSchema.parse({
+        ...run,
+        candidateCounts: countResumeImportCandidates(heldCandidates),
       });
+      const merged = applyResolvedResumeImportCandidatesToWorkspace({
+        profile: latestProfile,
+        searchPreferences: latestSearchPreferences,
+        candidates: heldCandidates,
+        analysisProviderKind: run.analysisProviderKind,
+        analysisProviderLabel: run.analysisProviderLabel,
+        analysisWarnings: stageNotes,
+      });
+      return finalizeResumeImportRunAtRevision({
+        ctx,
+        expectedProfileRevision: latestProfileRevision,
+        profile: merged.profile,
+        searchPreferences: merged.searchPreferences,
+        run,
+        documentBundles: [bundle],
+        fieldCandidates: heldCandidates,
+        staleMode: "report_only",
+      });
+    };
 
     let finalization = await finalizeVisionStage(reconciledCandidates);
 
@@ -1208,7 +1103,7 @@ async function completeDeferredVisionBranch(input: {
           adjudication: modelRolesFor(appliedTextStageRun).adjudication,
         },
       });
-      await replaceDeferredVisionArtifacts(ctx, {
+      await ctx.repository.replaceResumeImportRunArtifacts({
         run: supersededRun,
         documentBundles: [bundle],
         fieldCandidates: currentCandidates,
@@ -1240,7 +1135,7 @@ async function completeDeferredVisionBranch(input: {
     });
     const currentCandidates =
       await ctx.repository.listResumeImportFieldCandidates({ runId });
-    await replaceDeferredVisionArtifacts(ctx, {
+    await ctx.repository.replaceResumeImportRunArtifacts({
       run: failedRun,
       documentBundles: [bundle],
       fieldCandidates: currentCandidates,
@@ -1724,12 +1619,6 @@ async function runResumeImportWorkflowInProcess(
       fieldCandidates: [],
     });
 
-    const deferredEvidenceState: {
-      promise: Promise<{
-        settlement: PromiseSettledResult<ResumeImportStageExtractionResult>;
-        durationMs: number;
-      }> | null;
-    } = { promise: null };
     const textBranchPromise: Promise<ResumeImportBranchResult> =
       (async (): Promise<ResumeImportBranchResult> => {
         const literalCandidates = readsWithoutModel(ctx)
@@ -1739,78 +1628,30 @@ async function runResumeImportWorkflowInProcess(
           (typeof RESUME_IMPORT_STAGES)[number],
           number
         >();
-        // Core fields enter first. Optional evidence still runs as soon as a
-        // slot is free, without competing in the initial burst of model reads.
-        const stageLimiter = createConcurrencyLimiter(
-          readsWithoutModel(ctx) ? 4 : 3,
-        );
-        const stagePromises = RESUME_IMPORT_STAGES.map((stage) =>
-          stageLimiter.run(() => {
+        // All four sections use the same immutable bundle. Include evidence in
+        // the import so finalization and shutdown cover every text reader.
+        const stageSettlements = await Promise.allSettled(
+          RESUME_IMPORT_STAGES.map(async (stage) => {
             input.signal?.throwIfAborted();
-            const stageStartedAtMs = performance.now();
-            return Promise.resolve()
-              .then(async () => {
-                const stageInput = {
-                  stage,
-                  existingProfile: input.profile,
-                  existingSearchPreferences: input.searchPreferences,
-                  documentBundle: bundle,
-                  ...(input.signal ? { signal: input.signal } : {}),
-                };
-                const result = ResumeImportStageExtractionResultSchema.parse(
-                  await ctx.aiClient.extractResumeImportStage(stageInput),
-                );
-                if (result.stage !== stage)
-                  throw new Error(
-                    `The provider returned ${result.stage} instead of ${stage}.`,
-                  );
-                // An empty shared-memory read is a completed read: the resume
-                // simply holds nothing reusable to suggest. It used to trigger
-                // a second full read and then fail the stage, spending another
-                // model call to report the absence as an error.
-                return result;
-              })
-              .finally(() => {
-                stageDurations.set(
-                  stage,
-                  Math.max(0, Math.round(performance.now() - stageStartedAtMs)),
-                );
+            const started = performance.now();
+            try {
+              return await ctx.aiClient.extractResumeImportStage({
+                stage,
+                existingProfile: input.profile,
+                existingSearchPreferences: input.searchPreferences,
+                documentBundle: bundle,
+                ...(input.signal ? { signal: input.signal } : {}),
               });
+            } finally {
+              stageDurations.set(
+                stage,
+                Math.max(0, Math.round(performance.now() - started)),
+              );
+            }
           }),
         );
-        const evidenceIndex = RESUME_IMPORT_STAGES.indexOf("shared_memory");
-        const evidencePromise = stagePromises[evidenceIndex]!;
-        const evidence = observePromise(
-          evidencePromise.then(
-            (value) => ({ status: "fulfilled" as const, value }),
-            (reason: unknown) => ({ status: "rejected" as const, reason }),
-          ),
-        );
-        const coreStages = RESUME_IMPORT_STAGES.filter(
-          (stage) => stage !== "shared_memory",
-        );
-        const stageSettlements = await Promise.allSettled(
-          coreStages.map(
-            (stage) => stagePromises[RESUME_IMPORT_STAGES.indexOf(stage)]!,
-          ),
-        );
-        const evidenceSnapshot = readsWithoutModel(ctx)
-          ? { settled: true as const, value: await evidence.promise }
-          : evidence.getSnapshot();
-        const includedStages: ResumeImportExtractionStage[] = [...coreStages];
-        if (evidenceSnapshot.settled) {
-          includedStages.push("shared_memory");
-          stageSettlements.push(evidenceSnapshot.value);
-        } else {
-          deferredEvidenceState.promise = evidence.promise.then(
-            (settlement) => ({
-              settlement,
-              durationMs: stageDurations.get("shared_memory") ?? 0,
-            }),
-          );
-        }
         const stageOutcomes: ResumeImportStageExtractionOutcome[] =
-          includedStages.map((stage, index) => {
+          RESUME_IMPORT_STAGES.map((stage, index) => {
             const settlement = stageSettlements[index];
 
             if (!settlement) {
@@ -2293,9 +2134,7 @@ async function runResumeImportWorkflowInProcess(
     run = ResumeImportRunSchema.parse({
       ...run,
       status: hasBlockingReviewCandidates ? "review_ready" : "applied",
-      analysisCacheIdentity: deferredEvidenceState.promise
-        ? null
-        : analysisCacheIdentity,
+      analysisCacheIdentity,
       completedAt: new Date().toISOString(),
       warnings: analysisWarnings,
       candidateCounts,
@@ -2474,115 +2313,6 @@ async function runResumeImportWorkflowInProcess(
       });
     }
 
-    if (deferredEvidenceState.promise) {
-      ctx.activeResumeEvidenceRunIds.add(runId);
-      const evidenceWork: Promise<void> = waitForImport(
-        deferredEvidenceState.promise,
-        input.signal,
-      )
-        .then((evidence) =>
-          withDeferredArtifactTransition(ctx, async () => {
-            if (input.signal?.aborted) return;
-            const currentProfile = await ctx.repository.getProfile();
-            if (
-              !isSameStoredResumeDocument(
-                currentProfile.baseResume,
-                input.profile.baseResume,
-              )
-            )
-              return;
-            const currentRun = (
-              await ctx.repository.listResumeImportRuns()
-            ).find((entry) => entry.id === runId);
-            if (!currentRun || currentRun.status === "failed") return;
-            const currentCandidates =
-              await ctx.repository.listResumeImportFieldCandidates({ runId });
-            const currentPreferences =
-              await ctx.repository.getSearchPreferences();
-            const result =
-              evidence.settlement.status === "fulfilled"
-                ? ResumeImportStageExtractionResultSchema.parse(
-                    evidence.settlement.value,
-                  )
-                : null;
-            const addedCandidates = result
-              ? reconcileCandidates(
-                  currentProfile,
-                  currentPreferences,
-                  normalizeSharedMemoryCandidates(
-                    result.candidates.map((candidate, index) =>
-                      toCandidate(
-                        bundle,
-                        runId,
-                        "model_shared_memory",
-                        now,
-                        candidate,
-                        index,
-                      ),
-                    ),
-                  ),
-                  bundle,
-                  { readByModel: !readsWithoutModel(ctx) },
-                )
-              : [];
-            const candidates = [
-              ...currentCandidates,
-              ...addedCandidates.map((candidate) =>
-                candidate.resolution === "auto_applied"
-                  ? {
-                      ...candidate,
-                      resolution: "needs_review" as const,
-                      resolutionReason: "confirm_optional_import_suggestion",
-                      resolvedAt: null,
-                    }
-                  : candidate,
-              ),
-            ];
-            const warning = result ? null : OPTIONAL_EVIDENCE_UNREAD_MESSAGE;
-            const updatedRun = ResumeImportRunSchema.parse({
-              ...currentRun,
-              analysisCacheIdentity,
-              candidateCounts: countResumeImportCandidates(candidates),
-              warnings: uniqueStrings([
-                ...currentRun.warnings,
-                ...(warning ? [warning] : []),
-              ]),
-              timing: {
-                ...currentRun.timing,
-                textStages: [
-                  ...(currentRun.timing?.textStages ?? []),
-                  {
-                    stage: "shared_memory",
-                    status: result ? "completed" : "failed",
-                    durationMs: evidence.durationMs,
-                    candidateCount: result?.candidates.length ?? 0,
-                    providerKind: result?.analysisProviderKind ?? null,
-                    providerLabel: result?.analysisProviderLabel ?? null,
-                  },
-                ],
-              },
-            });
-            await ctx.repository.replaceResumeImportRunArtifacts({
-              run: updatedRun,
-              documentBundles: [bundle],
-              fieldCandidates: candidates,
-            });
-          }),
-        )
-        .catch((error: unknown) => {
-          if (!input.signal?.aborted)
-            console.error(
-              "Optional resume evidence could not be saved.",
-              error,
-            );
-        })
-        .finally(() => {
-          ctx.activeResumeEvidenceRunIds.delete(runId);
-          ctx.backgroundWork.delete(evidenceWork);
-          ctx.onResumeEvidenceFinished?.();
-        });
-      ctx.backgroundWork.add(evidenceWork);
-    }
     return {
       profile: finalization.profile,
       searchPreferences: finalization.searchPreferences,

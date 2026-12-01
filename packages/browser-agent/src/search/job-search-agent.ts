@@ -13,6 +13,7 @@ import {
   toJobSearchGoals,
 } from "@nestor/contracts";
 import {
+  createContextParts,
   parseToolArguments,
   runModelTurn,
   ModelTurnTimeoutError,
@@ -58,11 +59,13 @@ import type { AgentConfig, AgentProgress, AgentResult } from "../types";
 import type { SearchResultCache } from "./search-result-cache";
 import { readCachedSearchResult } from "./search-result-cache";
 import { collectRenderedInventory } from "./rendered-inventory";
+import { summarizeApiBody, readJsonPointer } from "./page-api-response";
 import { fingerprint } from "./listing-html";
 import { createSearchCatalogTools } from "./job-search-catalog-tools";
 import { normalizeExtractedJobSourceId, sanitizeUrl } from "./job-identity";
 import {
   createJobSearchPrompts,
+  postingWindowInstruction,
   describeRemoteHandling,
   LISTING_INDEX_GUIDANCE,
   searchSelectivity,
@@ -116,6 +119,7 @@ export function buildExtractionSelectionContext(
     category: string;
     reason: string;
   }>,
+  today = new Date().toISOString().slice(0, 10),
 ): string {
   if (config.requestedListing)
     return JSON.stringify({
@@ -123,10 +127,12 @@ export function buildExtractionSelectionContext(
       sourceInstructions: config.promptContext.siteInstructions ?? [],
       requestedListing: config.requestedListing,
     });
+  const postingWindow = postingWindowInstruction(config, today);
   if (config.inventoryOnly)
     return JSON.stringify({
+      ...(postingWindow ? { postingWindow } : {}),
       purpose:
-        "Collect all genuine vacancy cards. Keep the real listing URL, not a login redirect; a login link may carry its intended listing destination. Do not judge fit, score, seniority, place, hours or preferences. Full listing reads and role screening happen after this inventory.",
+        "Collect all genuine vacancy cards in the requested scope. Keep the real listing URL, not a login redirect; a login link may carry its intended listing destination. Do not judge fit, score, seniority, place, hours or preferences. Full listing reads and role screening happen after this inventory.",
       sourceInstructions: config.promptContext.siteInstructions ?? [],
     });
   const profile = config.userProfile;
@@ -143,6 +149,7 @@ export function buildExtractionSelectionContext(
     workModes: config.searchPreferences.workModes,
     goals: toJobSearchGoals(config.searchPreferences),
     request: config.promptContext.searchRequest,
+    ...(postingWindow ? { postingWindow } : {}),
     searchGuidance: {
       ...config.promptContext.searchGuidance,
       selectivity: searchSelectivity(config),
@@ -363,6 +370,7 @@ async function runJobSearchAgentPrivate(
       (() => intendedAccountEmail(config.userProfile)),
   });
   const now = input.now ?? (() => new Date());
+  const today = now().toISOString().slice(0, 10);
   const isSourceCheck = Boolean(config.promptContext.taskPacket);
   const siteLabel = config.promptContext.siteLabel;
   // Search and source-check turns are short navigation decisions. Each
@@ -920,6 +928,7 @@ async function runJobSearchAgentPrivate(
               url,
               ...rejection,
             })),
+            today,
           )
         : null;
       const stableExtractionSelectionKey = (() => {
@@ -1209,13 +1218,15 @@ async function runJobSearchAgentPrivate(
     },
   };
 
+  const contextParts = createContextParts();
+  const apiJson = new Map<string, unknown>();
   const pageApiTool: AgentLoopTool = {
     definition: {
       type: "function",
       function: {
         name: "read_page_api",
         description:
-          "Read a GET-only JSON, feed or text endpoint used by the current job site. This shares the browser session and returns the complete response. Use save_jobs_from_data to save listings you read here with their own URLs and complete descriptions.",
+          "Read a GET-only JSON, feed or text endpoint used by the current job site. This shares the browser session and returns small responses inline or a summary and lossless read_context_part handle for large ones. Use save_jobs_from_data to save listings you read here with their own URLs and complete descriptions.",
         parameters: {
           type: "object",
           properties: {
@@ -1260,6 +1271,34 @@ async function runJobSearchAgentPrivate(
         });
       const body = await response.text();
       if (response.ok()) recordListingRead(requestedUrl, body);
+      const totalBytes = Buffer.byteLength(body);
+      if (totalBytes > 32 * 1024) {
+        const id = contextParts.store(body, 8192);
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(body);
+          apiJson.set(id, parsed);
+        } catch {
+          // Feeds, text and error pages use the same exact reader.
+        }
+        return {
+          kind: "ok",
+          content: JSON.stringify({
+            url: requestedUrl,
+            status: response.status(),
+            statusText: response.statusText(),
+            contentType: response.headers()["content-type"] ?? null,
+            redirectLocation: response.headers().location ?? null,
+            totalBytes,
+            totalChars: body.length,
+            ...summarizeApiBody(body, parsed),
+            read_context_part: { id, offset: 0 },
+            instructions:
+              "Follow nextOffset for the exact response. In save_jobs_from_data, description may reference a JSON string in this snapshot using {id, pointer}.",
+          }),
+          progress: response.ok(),
+        };
+      }
       return {
         kind: "ok",
         content: [
@@ -1285,7 +1324,23 @@ async function runJobSearchAgentPrivate(
     title: z.string().trim().min(1),
     company: z.string().trim().min(1),
     location: z.string().trim().min(1),
-    description: z.string().trim().min(1),
+    description: z
+      .union([
+        z.string(),
+        z
+          .object({ id: z.string(), pointer: z.string() })
+          .transform((ref, ctx) => {
+            const value = readJsonPointer(apiJson.get(ref.id), ref.pointer);
+            if (typeof value === "string") return value;
+            ctx.addIssue({
+              code: "custom",
+              message:
+                "The description reference must point to a JSON string in a read_page_api snapshot.",
+            });
+            return z.NEVER;
+          }),
+      ])
+      .pipe(z.string().trim().min(1)),
     fullPostingText: z.boolean(),
     applicationUrl: z.string().url().nullable().optional(),
     workMode: z
@@ -1326,7 +1381,21 @@ async function runJobSearchAgentPrivate(
                   title: { type: "string", minLength: 1, pattern: "\\S" },
                   company: { type: "string", minLength: 1, pattern: "\\S" },
                   location: { type: "string", minLength: 1, pattern: "\\S" },
-                  description: { type: "string", minLength: 1, pattern: "\\S" },
+                  description: {
+                    anyOf: [
+                      { type: "string", minLength: 1, pattern: "\\S" },
+                      {
+                        type: "object",
+                        description:
+                          "Exact published description from a large read_page_api response. Supply the context id and a JSON Pointer such as /jobs/3/description.",
+                        properties: {
+                          id: { type: "string" },
+                          pointer: { type: "string" },
+                        },
+                        required: ["id", "pointer"],
+                      },
+                    ],
+                  },
                   fullPostingText: {
                     type: "boolean",
                     description:
@@ -1590,7 +1659,7 @@ async function runJobSearchAgentPrivate(
         onInspect: (job) => inspectedCatalog.set(jobKey(job), job),
       })
     : [];
-  const prompts = createJobSearchPrompts(config);
+  const prompts = createJobSearchPrompts(config, today);
   const mailboxFacts = await mailboxAccountFacts(hands);
   const reusableIndexNote =
     !isSourceCheck && !config.sourceCatalog
@@ -1819,6 +1888,7 @@ async function runJobSearchAgentPrivate(
       : undefined;
   const loop = await runAgentLoop({
     messages,
+    contextParts,
     model: stableLeadBreakpoints
       ? {
           chatWithTools: (messages, tools, options) =>

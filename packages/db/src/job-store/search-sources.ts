@@ -105,7 +105,8 @@ type CardOutcome =
   | "unrelated"
   | "seen"
   | "removed"
-  | "related_removed";
+  | "related_removed"
+  | "outside_window";
 export function createSearchSourcesStore(store: JobStore) {
   const { sql } = store;
   /** Drops a source's queued cards and where its collection had got to. */

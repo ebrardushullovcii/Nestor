@@ -41,6 +41,7 @@ export function isModelInputLimit(error: unknown): boolean {
 export function createContextParts() {
   const contents = new Map<string, ExactContextText>();
   const ids = new Map<string, string>();
+  const preferredPartChars = new Map<string, number>();
   const archive = createContextArchive();
   let messageIds = new WeakMap<
     AgentLoopMessage,
@@ -71,7 +72,10 @@ export function createContextParts() {
         kind: "ok",
         content: `Offset exceeds ${text.length} UTF-16 characters.`,
       };
-    const end = Math.min(text.length, offset + partChars);
+    const end = Math.min(
+      text.length,
+      offset + Math.min(partChars, preferredPartChars.get(id) ?? Infinity),
+    );
     return {
       kind: "ok",
       content: JSON.stringify({
@@ -141,9 +145,15 @@ export function createContextParts() {
     messages.reduce((n, message) => n + contextMessageChars(message) + 32, 0);
   return {
     tool,
+    store(text: string, pageChars: number): string {
+      const id = remember(text);
+      preferredPartChars.set(id, pageChars);
+      return id;
+    },
     dispose(): void {
       contents.clear();
       ids.clear();
+      preferredPartChars.clear();
       archive.clear();
       messageIds = new WeakMap();
     },

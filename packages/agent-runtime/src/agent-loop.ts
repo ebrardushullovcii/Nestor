@@ -173,6 +173,8 @@ export interface AgentLoopCeilings {
 export interface AgentLoopOptions extends RuntimeObservers {
   /** System prompt, opening messages, and anything a resumed run already had. */
   messages: AgentLoopMessage[];
+  /** Run-owned snapshots supplied by the host and disposed with the loop. */
+  contextParts?: ReturnType<typeof createContextParts>;
   model: AgentLoopModel;
   tools: AgentLoopTool[];
   /** What the run is on, in the person's words: "the careers site". */
@@ -423,7 +425,7 @@ export async function runAgentLoop(
     options.retainCompactedHistory || options.supersededContent
       ? createContextHistory(compactionMaxChars)
       : null;
-  const contextParts = createContextParts();
+  const contextParts = options.contextParts ?? createContextParts();
   const tools = [
     ...options.tools,
     ...(contextHistory ? [contextHistory.tool] : []),
