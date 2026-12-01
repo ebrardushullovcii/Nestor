@@ -3,6 +3,7 @@ import { useRef } from "react";
 import { useScrollEdgeFade } from "@renderer/components/ui/scroll-edge-fade";
 import { Tabs, TabsList, TabsTrigger } from "@renderer/components/ui/tabs";
 import {
+  countRequiredRemaining,
   formatSectionProgressLabel,
   getSectionProgressState,
   type ProfileSection,
@@ -22,17 +23,6 @@ interface ProfileSectionTabsProps {
   onSectionChange: (section: ProfileSection) => void;
   panelId: string;
   sections: readonly ProfileSectionDescriptor[];
-}
-
-function countRequiredRemaining(progress: SectionProgress): number {
-  if (getSectionProgressState(progress) !== "remaining") {
-    return 0;
-  }
-
-  return Math.max(
-    0,
-    (progress.required?.total ?? 0) - (progress.required?.filled ?? 0),
-  );
 }
 
 export function ProfileSectionTabs({

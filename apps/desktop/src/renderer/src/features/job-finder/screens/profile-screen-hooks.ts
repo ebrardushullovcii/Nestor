@@ -1282,6 +1282,7 @@ export function useProfileScreenForms(input: {
     preferencesForm,
     profileForm,
     sections,
+    enabledSiteCount: siteCounts.enabled,
     setValidationMessage,
     validationMessage,
   };

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { ProfileSetupState } from "@nestor/contracts";
 
+import { buildProfileSetupReadinessPresentation } from "./setup/profile-setup-screen-helpers";
 import type { PageStatusItem } from "../page-status-line";
 
 const PROFILE_SETUP_REMINDER_DISMISSED_KEY =
@@ -40,28 +41,38 @@ function readReminderDismissed(): boolean {
  * card above the tabs (ADR 0044). Hiding it lasts for the rest of the
  * session, as "Not now" did.
  */
-export function useProfileSetupStatusItem(props: {
-  currentStep: ProfileSetupState["currentStep"];
-  enabled: boolean;
-  isResumePending: boolean;
-  onResume: (step: ProfileSetupState["currentStep"]) => void;
-  pendingItemCount: number;
-}): PageStatusItem | null {
+export function useProfileSetupStatusItem(
+  props: {
+    currentStep: ProfileSetupState["currentStep"];
+    enabled: boolean;
+    fieldsToFill: number;
+    isResumePending: boolean;
+    onResume: (step: ProfileSetupState["currentStep"]) => void;
+  } & Parameters<typeof buildProfileSetupReadinessPresentation>[0],
+): PageStatusItem | null {
   const [isDismissed, setIsDismissed] = useState(readReminderDismissed);
 
   if (!props.enabled || isDismissed) {
     return null;
   }
 
-  const count = props.pendingItemCount;
+  const { remainingBlockerCount: count } =
+    buildProfileSetupReadinessPresentation(props);
   const step = PROFILE_SETUP_STEP_LABELS[props.currentStep];
   return {
     id: "profile-setup",
     tone: "info",
-    text:
+    text: [
       count > 0
-        ? `Setup in progress: ${count} item${count === 1 ? "" : "s"} still need${count === 1 ? "s" : ""} review. Continue from ${step}.`
-        : `Setup in progress. Continue from ${step}.`,
+        ? `Guided setup has ${count} required item${count === 1 ? "" : "s"} left.`
+        : "Setup in progress.",
+      ...(props.fieldsToFill && props.fieldsToFill !== count
+        ? [
+            `Profile tabs have ${props.fieldsToFill} field${props.fieldsToFill === 1 ? "" : "s"} to fill.`,
+          ]
+        : []),
+      `Continue from ${step}.`,
+    ].join(" "),
     action: {
       kind: "button",
       label: "Resume guided setup",

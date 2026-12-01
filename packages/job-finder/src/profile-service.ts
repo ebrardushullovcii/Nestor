@@ -82,7 +82,6 @@ export interface ProfileServiceOptions {
   hasRunJobSearch?: () => boolean;
   /** Jobs whose resume is approved, to tell which ones an edit sent back. */
   approvedResumeJobIds?: () => string[];
-  onResumeEvidenceFinished?: () => void;
   /** Called after the pause changes, so the host's browser and Apply follow it. */
   onActivityControlChanged?: (control: JobFinderActivityControl) => void;
   /**
@@ -131,14 +130,10 @@ export function createProfileService(options: ProfileServiceOptions) {
     ...(options.approvedResumeJobIds
       ? { approvedResumeJobIds: options.approvedResumeJobIds }
       : {}),
-    ...(options.onResumeEvidenceFinished
-      ? { onResumeEvidenceFinished: options.onResumeEvidenceFinished }
-      : {}),
     activeSourceDebugExecutionIdRef: { current: null },
     activeSourceDebugAbortControllerRef,
     activeSourceDebugPromiseRef,
     activeResumeVisionRunIds: new Set(),
-    activeResumeEvidenceRunIds: new Set(),
     backgroundWork: new Set(),
     saveJobSiteMetadata(targetId, updater) {
       return Promise.resolve().then(() => {

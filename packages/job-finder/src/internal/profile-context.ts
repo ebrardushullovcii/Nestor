@@ -39,10 +39,8 @@ export interface ProfileContext {
   activeSourceDebugAbortControllerRef: MutableRef<AbortController | null>;
   activeSourceDebugPromiseRef: MutableRef<Promise<unknown> | null>;
   activeResumeVisionRunIds: Set<string>;
-  activeResumeEvidenceRunIds: Set<string>;
   /** Late import branches still running, which stopping must wait for. */
   backgroundWork: Set<Promise<unknown>>;
-  onResumeEvidenceFinished?: () => void;
   saveJobSiteMetadata: (
     targetId: string,
     updater: (target: JobDiscoveryTarget) => JobDiscoveryTarget,

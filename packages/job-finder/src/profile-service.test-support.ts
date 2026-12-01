@@ -209,7 +209,6 @@ export function createProfileServiceHarness(
     aiClient?: JobFinderAiClient;
     visionProvider?: ResumeVisionProvider;
     documentManager?: ReturnType<typeof createDocumentManager>;
-    onResumeEvidenceFinished?: () => void;
     sourceAccess?: ProfileServiceOptions["sourceAccess"];
     onExplicitUserStart?: ProfileServiceOptions["onExplicitUserStart"];
     aiAccess?: ProfileServiceOptions["aiAccess"];
@@ -233,9 +232,6 @@ export function createProfileServiceHarness(
       ? { visionProvider: options.visionProvider }
       : {}),
     documentManager,
-    ...(options.onResumeEvidenceFinished
-      ? { onResumeEvidenceFinished: options.onResumeEvidenceFinished }
-      : {}),
     ...(options.sourceAccess ? { sourceAccess: options.sourceAccess } : {}),
     ...(options.onExplicitUserStart
       ? { onExplicitUserStart: options.onExplicitUserStart }

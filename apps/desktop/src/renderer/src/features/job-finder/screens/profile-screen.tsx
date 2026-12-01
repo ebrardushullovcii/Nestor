@@ -1,6 +1,7 @@
 import { getRunningResumeImportProgress } from "@renderer/features/job-finder/lib/profile-resume-panel-utils";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { evaluateProfileSetupReadiness } from "@nestor/contracts";
 import type {
   CandidateProfile,
   EditableSourceInstructionArtifact,
@@ -59,7 +60,10 @@ import {
   buildProfilePayload,
   buildSearchPreferencesPayload,
 } from "../lib/profile-editor";
-import type { ProfileSection } from "../lib/profile-screen-progress";
+import {
+  countRequiredRemaining,
+  type ProfileSection,
+} from "../lib/profile-screen-progress";
 import {
   buildCanonicalAwareProfilePayload,
   useProfileScreenForms,
@@ -215,6 +219,7 @@ export function ProfileScreen(props: {
     preferencesForm,
     profileForm,
     sections: pageSections,
+    enabledSiteCount,
     setValidationMessage,
     validationMessage,
   } = useProfileScreenForms({
@@ -411,7 +416,16 @@ export function ProfileScreen(props: {
     enabled: profileSetupState.status !== "completed",
     isResumePending: pendingActions.profileSetup,
     onResume: onResumeProfileSetup,
-    pendingItemCount: pendingSetupItems.length,
+    readiness: evaluateProfileSetupReadiness(
+      draftProfileResult.payload ?? profile,
+      draftSearchPreferencesResult.payload ?? searchPreferences,
+      enabledSiteCount,
+    ),
+    reviewItems: pendingSetupItems,
+    fieldsToFill: sections.reduce(
+      (sum, section) => sum + countRequiredRemaining(section.progress),
+      0,
+    ),
   });
   const profileStatusItems: PageStatusItem[] = [
     ...(setupStatusItem ? [setupStatusItem] : []),

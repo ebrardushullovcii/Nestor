@@ -502,166 +502,224 @@ test("missing source on discovered sub-index reports search_missing_source witho
   }
 });
 
-test("repeat search keeps source.seen aligned with searches.already_saved instead of counting cached unrelated cards as seen", async () => {
-  const store = openJobStore(":memory:");
-  stores.push(store);
-  const settings = JobSearchSettingsSchema.parse({
-    depth: "quick",
-    postedWithin: "month",
-  });
-  const target = JobDiscoveryTargetSchema.parse({
-    id: "board-1",
-    label: "Board One",
-    startingUrl: "https://board.example.test/jobs",
-  });
-  const savedCard: ListingCard = {
-    url: "https://board.example.test/jobs/eng-1",
-    title: "Senior Full-Stack Engineer",
-    text: "TypeScript and Node",
-    cardFingerprint: "fp-eng-1",
-    sourceId: target.id,
-    sourceLabel: target.label,
-  };
-  const unrelatedCard: ListingCard = {
-    url: "https://board.example.test/jobs/nurse-1",
-    title: "Registered Nurse",
-    text: "Hospital care",
-    cardFingerprint: "fp-nurse-1",
-    sourceId: target.id,
-    sourceLabel: target.label,
-  };
-  // Seed prior search history: one saved job and one cached unrelated card.
-  store.saveFoundJobs({
-    searchId: "prior-search",
-    jobs: [
-      {
-        title: savedCard.title,
-        company: "Acme",
-        location: "Remote",
-        workModes: ["remote"],
-        url: savedCard.url,
-        applyUrl: null,
-        sourceId: target.id,
-        sourceLabel: target.label,
-        sourceJobId: "eng-1",
-        postedAt: "2026-11-29T00:00:00.000Z",
-        salaryText: null,
-        salaryMin: null,
-        salaryMax: null,
-        salaryCurrency: null,
-        seniority: null,
-        employmentType: "Full-time",
-        summary: null,
-        description: "Full posting text.",
-        facts: { fullListingRead: true },
-      },
-    ],
-  });
-  store.rememberSeenCards([
-    {
-      url: unrelatedCard.url,
-      cardFingerprint: unrelatedCard.cardFingerprint,
-      roleGoalsKey: "roles",
-      verdict: "unrelated",
-    },
-  ]);
-
-  const search = store.searches.start(settings, 1);
-  const source = sourceWork(target, false);
-  createSearchSourcesStore(store).plan(search.id, target, false);
-  const context: JobSearchContext = {
-    profile: CandidateProfileSchema.parse({
-      id: "synthetic",
-      firstName: "Robin",
-      lastName: "Ashford",
-      fullName: "Robin Ashford",
-      headline: "Full-Stack Engineer",
+test.each(["month", "week", "any"] as const)(
+  "%s window counts current and undated sightings, including a newly dated repost",
+  async (postedWithin) => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const settings = JobSearchSettingsSchema.parse({
+      depth: "quick",
+      postedWithin,
+    });
+    const target = JobDiscoveryTargetSchema.parse({
+      id: "board-1",
+      label: "Board One",
+      startingUrl: "https://board.example.test/jobs",
+    });
+    const savedCard: ListingCard = {
+      url: "https://board.example.test/jobs/eng-1",
+      title: "Senior Full-Stack Engineer",
+      text: "TypeScript and Node",
+      cardFingerprint: "fp-eng-1",
+      sourceId: target.id,
+      sourceLabel: target.label,
+    };
+    const unrelatedCard: ListingCard = {
+      url: "https://board.example.test/jobs/nurse-1",
+      title: "Registered Nurse",
+      text: "Hospital care",
+      cardFingerprint: "fp-nurse-1",
+      sourceId: target.id,
+      sourceLabel: target.label,
+    };
+    const oldDate = new Date(Date.now() - 90 * 86_400_000).toISOString();
+    const makeCard = (id: string): ListingCard => ({
+      ...savedCard,
+      url: target.startingUrl + "/" + id,
+      sourceJobId: id,
+      title: id,
+    });
+    const storedOld = makeCard("stored-old");
+    const repost = {
+      ...makeCard("repost"),
+      postedAt: new Date().toISOString(),
+    };
+    const datedOld = { ...makeCard("card-old"), postedAt: oldDate };
+    const undated = makeCard("undated");
+    const oldOnDetail = makeCard("old-on-detail");
+    const job: FoundJob = {
+      title: savedCard.title,
+      company: "Acme",
+      location: "Remote",
+      workModes: ["remote"],
+      url: savedCard.url,
+      applyUrl: null,
+      sourceId: target.id,
+      sourceLabel: target.label,
+      sourceJobId: "eng-1",
+      postedAt: new Date().toISOString(),
+      salaryText: null,
+      salaryMin: null,
+      salaryMax: null,
+      salaryCurrency: null,
+      seniority: null,
+      employmentType: "Full-time",
       summary: null,
-      currentLocation: "United States",
-      yearsExperience: 8,
-      baseResume: {
-        id: "resume",
-        fileName: "synthetic.txt",
-        uploadedAt: "2026-11-30T00:00:00.000Z",
+      description: "Full posting text.",
+      facts: { fullListingRead: true },
+    };
+    store.saveFoundJobs({
+      searchId: "prior-search",
+      jobs: [
+        job,
+        ...[storedOld, repost].map((card) => ({
+          ...job,
+          title: card.title,
+          company: card.title,
+          url: card.url,
+          sourceJobId: card.sourceJobId!,
+          postedAt: oldDate,
+        })),
+      ],
+    });
+    store.rememberSeenCards([
+      {
+        url: unrelatedCard.url,
+        cardFingerprint: unrelatedCard.cardFingerprint,
+        roleGoalsKey: "roles",
+        verdict: "unrelated",
       },
-    }),
-    searchPreferences: JobSearchPreferencesSchema.parse({
-      targetRoles: ["Full-Stack Engineer"],
-      locations: ["United States"],
-      minimumSalaryUsd: null,
-      approvalMode: "review_before_submit",
-      tailoringMode: "balanced",
-    }),
-    sources: [target],
-    sourceInstructionArtifacts: [],
-  };
-  const deps: JobSearchRunnerDeps = {
-    store,
-    readContext: () => Promise.resolve(context),
-    engine: {
-      collectSource: vi.fn<JobSearchEngine["collectSource"]>(),
-      screenCards: vi.fn<JobSearchEngine["screenCards"]>((input) => {
-        const known = new Set(
-          input.knownUrls(input.cards.map((card) => card.url)),
-        );
-        const seen = new Set(
-          input
-            .seenCards(input.cards, "roles")
-            .filter((card) => card.verdict === "unrelated")
-            .map((card) => card.url),
-        );
-        const fresh = input.cards.filter(
-          (card) => !known.has(card.url) && !seen.has(card.url),
-        );
-        return Promise.resolve({
-          related: fresh,
-          seen: [],
-          skipped: input.cards.length - fresh.length,
-        });
+    ]);
+
+    const search = store.searches.start(settings, 1);
+    const source = sourceWork(target, false);
+    createSearchSourcesStore(store).plan(search.id, target, false);
+    const context: JobSearchContext = {
+      profile: CandidateProfileSchema.parse({
+        id: "synthetic",
+        firstName: "Robin",
+        lastName: "Ashford",
+        fullName: "Robin Ashford",
+        headline: "Full-Stack Engineer",
+        summary: null,
+        currentLocation: "United States",
+        yearsExperience: 8,
+        baseResume: {
+          id: "resume",
+          fileName: "synthetic.txt",
+          uploadedAt: "2026-11-30T00:00:00.000Z",
+        },
       }),
-      readListings: vi.fn<JobSearchEngine["readListings"]>(() =>
-        Promise.resolve({ jobs: [], failures: [] }),
-      ),
-      fitJobs: vi.fn<JobSearchEngine["fitJobs"]>(() => Promise.resolve([])),
-    },
-  };
-  let alreadySavedCount = 0;
-  const controller = new AbortController();
-  const fits = createFitQueue(
-    deps,
-    context,
-    controller.signal,
-    2,
-    () => {},
-    () => {},
-    settings,
-  );
-  const pipeline = createSearchPipeline({
-    deps,
-    context,
-    searchId: search.id,
-    settings,
-    signal: controller.signal,
-    fits,
-    sources: new Map([[target.id, source]]),
-    write: () => {},
-    settled: () => {},
-    count: (increments) => {
-      alreadySavedCount += increments.alreadySaved ?? 0;
-    },
-    needsAccess: () => {},
-    browser: () => {},
-  });
+      searchPreferences: JobSearchPreferencesSchema.parse({
+        targetRoles: ["Full-Stack Engineer"],
+        locations: ["United States"],
+        minimumSalaryUsd: null,
+        approvalMode: "review_before_submit",
+        tailoringMode: "balanced",
+      }),
+      sources: [target],
+      sourceInstructionArtifacts: [],
+    };
+    const deps: JobSearchRunnerDeps = {
+      store,
+      readContext: () => Promise.resolve(context),
+      engine: {
+        collectSource: vi.fn<JobSearchEngine["collectSource"]>(),
+        screenCards: vi.fn<JobSearchEngine["screenCards"]>((input) => {
+          const known = new Set(
+            input.knownUrls(input.cards.map((card) => card.url)),
+          );
+          const seen = new Set(
+            input
+              .seenCards(input.cards, "roles")
+              .filter((card) => card.verdict === "unrelated")
+              .map((card) => card.url),
+          );
+          const fresh = input.cards.filter(
+            (card) => !known.has(card.url) && !seen.has(card.url),
+          );
+          return Promise.resolve({
+            related: fresh,
+            seen: [],
+            skipped: input.cards.length - fresh.length,
+          });
+        }),
+        readListings: vi.fn<JobSearchEngine["readListings"]>(({ cards }) =>
+          Promise.resolve({
+            jobs: cards.map((card) => ({
+              ...job,
+              title: card.title,
+              company: card.title,
+              url: card.url,
+              sourceJobId: card.sourceJobId ?? null,
+              postedAt:
+                card.url === oldOnDetail.url
+                  ? oldDate
+                  : (card.postedAt ?? null),
+            })),
+            failures: [],
+          }),
+        ),
+        fitJobs: vi.fn<JobSearchEngine["fitJobs"]>(() => Promise.resolve([])),
+      },
+    };
+    let alreadySavedCount = 0;
+    let found = 0;
+    const controller = new AbortController();
+    const fits = createFitQueue(
+      deps,
+      context,
+      controller.signal,
+      2,
+      () => {},
+      () => {},
+      settings,
+    );
+    const pipeline = createSearchPipeline({
+      deps,
+      context,
+      searchId: search.id,
+      settings,
+      signal: controller.signal,
+      fits,
+      sources: new Map([[target.id, source]]),
+      write: () => {},
+      settled: () => {},
+      count: (increments) => {
+        alreadySavedCount += increments.alreadySaved ?? 0;
+        found += increments.found ?? 0;
+      },
+      needsAccess: () => {},
+      browser: () => {},
+    });
 
-  await pipeline.start();
-  await pipeline.accept(source, [savedCard, unrelatedCard]);
-  await pipeline.drain();
+    await pipeline.start();
+    await pipeline.accept(source, [
+      savedCard,
+      unrelatedCard,
+      storedOld,
+      repost,
+      datedOld,
+      undated,
+      oldOnDetail,
+    ]);
+    await pipeline.drain();
 
-  expect(alreadySavedCount).toBe(1);
-  expect(source.row.seen).toBe(1);
-  expect(source.row.unrelated).toBe(1);
-  expect(source.row.related).toBe(0);
-});
+    const any = postedWithin === "any";
+    expect(alreadySavedCount).toBe(any ? 3 : 2);
+    expect(source.row.seen).toBe(alreadySavedCount);
+    expect(source.row.unrelated).toBe(1);
+    expect(source.row.related).toBe(any ? 3 : 1);
+    expect(found).toBe(source.row.related);
+    expect(source.row.found).toBe(found);
+    expect(source.processed).toBe(7);
+    const restored = sourceWork(target, false);
+    pipeline.restore(restored);
+    expect(restored.row.related).toBe(source.row.related);
+    expect(restored.processed).toBe(7);
+    expect(store.countJobs({ stage: "hidden" })).toBe(any ? 0 : 1);
+  },
+);
 
 test.each([
   ["readListings billing error (HTTP 402)", "readListings", 402, "Insufficient balance"],

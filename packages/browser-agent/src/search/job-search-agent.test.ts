@@ -545,6 +545,117 @@ test("the model can page a public API and save all responses before reporting co
   expect(result.incomplete).toBe(false);
 });
 
+test.each(["array", "envelope"] as const)(
+  "pages the exact large API %s and saves a selected description by reference",
+  async (shape) => {
+    const url = "https://jobs.example.test/api";
+    const jobs = Array.from({ length: 6 }, (_, index) => ({
+      title: `Platform Engineer ${index}`,
+      canonicalUrl: `https://jobs.example.test/jobs/${index}`,
+      description: `Résumé ${index}\n`.repeat(950),
+    }));
+    const body = JSON.stringify(
+      shape === "array" ? jobs : { jobs, next: "?page=2" },
+      null,
+      2,
+    );
+    const page = {
+      url: () => url,
+      content: () => Promise.resolve("<main>Public API</main>"),
+      context: () => ({
+        request: {
+          get: () => Promise.resolve({
+            text: () => Promise.resolve(body),
+            ok: () => true,
+            status: () => 200,
+            statusText: () => "OK",
+            headers: () => ({ "content-type": "application/json" }),
+          }),
+        },
+      }),
+    } as unknown as Page;
+    const tail = jobs.at(-1)!;
+    let readBack = "";
+    let id = "";
+    let summary = "";
+    let turn = 0;
+    const result = await runJobSearchAgent({
+      page,
+      hands: hands({ current: rawPage() }),
+      config: config({ inventoryOnly: true }),
+      modelContextWindowTokens: 500_000,
+      jobExtractor: extractor,
+      llmClient: {
+        chatWithTools: (messages) => {
+          const last = messages.at(-1);
+          let name = "read_page_api";
+          let args: Record<string, unknown> = { url, reason: "Linked feed." };
+          if (last?.role === "tool" && turn === 1) {
+            summary = last.content;
+            const info = JSON.parse(summary) as { read_context_part: { id: string; offset: number } };
+            id = info.read_context_part.id;
+            name = "read_context_part";
+            args = info.read_context_part;
+          } else if (last?.role === "tool" && readBack.length < body.length) {
+            const part = JSON.parse(last.content) as { text: string; nextOffset: number | null };
+            readBack += part.text;
+            if (part.nextOffset !== null) {
+              name = "read_context_part";
+              args = { id, offset: part.nextOffset };
+            } else {
+              name = "save_jobs_from_data";
+              args = {
+                jobs: [
+                  {
+                    ...tail,
+                    company: "Example",
+                    location: "Remote",
+                    fullPostingText: true,
+                    description: {
+                      id,
+                      pointer:
+                        (shape === "array" ? "" : "/jobs") + "/5/description",
+                    },
+                  },
+                ],
+              };
+            }
+          } else if (turn > 0) {
+            name = "finish";
+            args = {
+              reason: "Read the selected posting.",
+              coverageComplete: true,
+              remainingWork: [],
+            };
+          }
+          return Promise.resolve({
+            toolCalls: [
+              {
+                id: `call_${++turn}`,
+                type: "function",
+                function: { name, arguments: JSON.stringify(args) },
+              },
+            ],
+          });
+        },
+      },
+    });
+    expect(summary.length).toBeLessThan(4000);
+    expect(JSON.parse(summary)).toMatchObject({
+      url,
+      status: 200,
+      itemCount: jobs.length,
+      totalChars: body.length,
+      totalBytes: Buffer.byteLength(body),
+      ...(shape === "envelope"
+        ? { keys: ["jobs", "next"], metadata: { next: "?page=2" } }
+        : {}),
+    });
+    expect(readBack).toBe(body);
+    expect(result.jobs[0]?.description).toBe(tail.description.trim());
+  },
+);
+
 function scripted(
   turns: Array<{ name: string; args?: Record<string, unknown> }>,
 ): LLMClient {
@@ -3823,6 +3934,7 @@ test("Thorough prompts prioritize Next page, postedWithin, and paywall-vs-direct
   );
   expect(nextPageIdx).toBeGreaterThan(-1);
   expect(postedWithinIdx).toBeGreaterThan(-1);
+  expect(thoroughWeek.user).toContain("Exclude older cards from extract_jobs and save_jobs_from_data");
   expect(paywallIdx).toBeGreaterThan(-1);
   expect(narrativeIdx).toBeGreaterThan(-1);
   expect(nextPageIdx).toBeLessThan(narrativeIdx);

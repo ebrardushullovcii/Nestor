@@ -678,5 +678,6 @@ describe("reading while an import's visual scan runs in the foreground", () => {
     );
     expect(during.latestResumeImportRun?.status).not.toBe("failed");
     await importing;
+    await service.stop();
   });
 });

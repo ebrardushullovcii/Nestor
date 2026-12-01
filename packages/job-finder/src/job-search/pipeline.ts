@@ -156,17 +156,18 @@ export function createSearchPipeline(input: {
     if (previouslySaved.size > before)
       input.count({ alreadySaved: previouslySaved.size - before });
   };
+  const startedAt = deps.store.searches.get(input.searchId)?.startedAt;
   const cutoff =
     settings.postedWithin === "any"
       ? null
-      : Date.now() - (settings.postedWithin === "week" ? 7 : 30) * 86_400_000;
-  const save = (jobs: FoundJob[]) => {
+      : (startedAt ? Date.parse(startedAt) : Date.now()) -
+        (settings.postedWithin === "week" ? 7 : 30) * 86_400_000;
+  const beforeCutoff = (postedAt: string | null | undefined) =>
+    cutoff !== null && !!postedAt && Date.parse(postedAt) < cutoff;
+  const save = (jobs: FoundJob[], inWindow: boolean) => {
     signal.throwIfAborted();
     const kept = jobs.map((job) =>
-      !job.hiddenReason &&
-      cutoff !== null &&
-      job.postedAt &&
-      Date.parse(job.postedAt) < cutoff
+      !job.hiddenReason && !inWindow
         ? {
             ...job,
             hideOwner: "age_retention" as const,
@@ -177,7 +178,7 @@ export function createSearchPipeline(input: {
           : job,
     );
     const saved = deps.store.saveFoundJobs({
-      searchId: input.searchId,
+      searchId: inWindow ? input.searchId : null,
       jobs: kept,
     });
     deps.store.closeFoundUrls(
@@ -185,12 +186,7 @@ export function createSearchPipeline(input: {
         .filter((job) => job.hiddenReason?.startsWith("Closed:"))
         .map((job) => job.url),
     );
-    input.count({
-      found: jobs.length,
-      added: saved.added.length,
-      merged: saved.merged.length,
-    });
-    countPreviouslySaved(saved.alreadySaved ?? []);
+
     // Only where each job was seen and its stage note: reading whole
     // listings back here cost a 900-site search half a second of main.
     const savedIds = [...saved.added, ...saved.hidden, ...saved.merged];
@@ -206,6 +202,13 @@ export function createSearchPipeline(input: {
       }
     }
     // Every sighting above is merged before a fit request gets its job id.
+    if (!inWindow) return;
+    input.count({
+      found: jobs.length,
+      added: saved.added.length,
+      merged: saved.merged.length,
+    });
+    countPreviouslySaved(saved.alreadySaved ?? []);
     input.fits.enqueue(
       savedIds.filter(
         (id) => !origins.get(id)?.stageNote?.startsWith("Closed:"),
@@ -218,7 +221,8 @@ export function createSearchPipeline(input: {
     acknowledge = true,
   ) =>
     deps.store.transaction(() => {
-      save(result.jobs);
+      const currentJobs: FoundJob[] = [];
+      const olderJobs: FoundJob[] = [];
       const bySource = new Map<string, ListingCard[]>();
       for (const card of cards) {
         const group = bySource.get(card.sourceId) ?? [];
@@ -227,8 +231,14 @@ export function createSearchPipeline(input: {
       }
       const jobs = new Map<string, number>();
       const details = new Map<string, boolean>();
+      const inWindowByCard = new Map<string, boolean>();
       for (const job of result.jobs) {
-        jobs.set(job.sourceId, (jobs.get(job.sourceId) ?? 0) + 1);
+        const older = beforeCutoff(job.postedAt);
+        if (older) olderJobs.push(job);
+        else {
+          currentJobs.push(job);
+          jobs.set(job.sourceId, (jobs.get(job.sourceId) ?? 0) + 1);
+        }
         const urls = new Set([
           job.url,
           ...(job.listingCardEvidence ? [job.listingCardEvidence.url] : []),
@@ -236,6 +246,7 @@ export function createSearchPipeline(input: {
         ]);
         for (const url of urls) {
           const key = `${job.sourceId}\n${url}`;
+          inWindowByCard.set(key, !older || inWindowByCard.get(key) === true);
           if (job.facts?.fullListingRead === true) details.set(key, true);
           else if (
             job.facts?.fullListingRead === false &&
@@ -245,6 +256,10 @@ export function createSearchPipeline(input: {
             details.set(key, false);
         }
       }
+      if (currentJobs.length) save(currentJobs, true);
+      if (olderJobs.length) save(olderJobs, false);
+      const olderCard = (card: ListingCard) =>
+        inWindowByCard.get(`${card.sourceId}\n${card.url}`) === false;
       const quality = (card: ListingCard) =>
         details.get(`${card.sourceId}\n${card.url}`);
       const failures = new Map(
@@ -259,16 +274,19 @@ export function createSearchPipeline(input: {
             .filter(
               (card) =>
                 sources.has(card.sourceId) &&
-                (quality(card) === true ||
+                (olderCard(card) ||
+                  quality(card) === true ||
                   (!failures.has(card.url) && quality(card) !== false)),
             )
             .map((card) => ({
               card,
-              outcome: closed.has(card.url)
-                ? "related_removed"
-                : quality(card) === true
-                  ? "related_full"
-                  : "related",
+              outcome: olderCard(card)
+                ? "outside_window"
+                : closed.has(card.url)
+                  ? "related_removed"
+                  : quality(card) === true
+                    ? "related_full"
+                    : "related",
             })),
         );
       for (const [id, group] of bySource) {
@@ -280,6 +298,10 @@ export function createSearchPipeline(input: {
         source.processed += group.length;
         source.row.found += jobs.get(id) ?? 0;
         for (const card of group) {
+          if (olderCard(card)) {
+            source.row.related--;
+            continue;
+          }
           const full = quality(card);
           if (full === true)
             source.row.fullReads = (source.row.fullReads ?? 0) + 1;
@@ -637,7 +659,50 @@ export function createSearchPipeline(input: {
   const waves = createCardWaves(
     signal,
     async (incomingCards) => {
-      const prepared = deps.store.prepareListingCards(incomingCards);
+      const knownListings = deps.store.knownListingsByUrl(
+        incomingCards.map((card) => card.url),
+      );
+      const inWindow: ListingCard[] = [];
+      const excluded: ListingCard[] = [];
+      for (const card of incomingCards) {
+        const stored = knownListings.get(card.url);
+        const observed = Date.parse(
+          card.postedAt ?? card.providerFacts?.postedAt ?? "",
+        );
+        const date = Number.isFinite(observed)
+          ? observed
+          : stored?.postedAtMs || undefined;
+        if (
+          cutoff !== null &&
+          date !== undefined &&
+          date < cutoff &&
+          sources.has(card.sourceId)
+        ) {
+          excluded.push(card);
+        } else {
+          inWindow.push(card);
+        }
+      }
+      if (excluded.length) {
+        deps.store.transaction(() =>
+          durable.acknowledgeCards(
+            input.searchId,
+            excluded.map((card) => ({ card, outcome: "outside_window" })),
+          ),
+        );
+        for (const card of excluded) {
+          const source = sources.get(card.sourceId)!;
+          source.browserReads.delete(card.url);
+          source.screened++;
+          source.processed++;
+        }
+        for (const id of new Set(excluded.map((card) => card.sourceId))) {
+          const source = sources.get(id)!;
+          input.write(source);
+          input.settled(source);
+        }
+      }
+      const prepared = deps.store.prepareListingCards(inWindow);
       const cards: ListingCard[] = [];
       const deferred: ListingCard[] = [];
       const missingPrepared = new Map<string, ListingCard[]>();
@@ -765,6 +830,7 @@ export function createSearchPipeline(input: {
       if (gone.size) deps.store.closeFoundUrls([...gone]);
       const failedSources = new Map<string, string>();
       const missingScreened = new Map<string, ListingCard[]>();
+      const previouslySeenIds: number[] = [];
       for (const card of cards) {
         const source = sources.get(card.sourceId);
         if (!source) {
@@ -784,13 +850,19 @@ export function createSearchPipeline(input: {
             source.row.failedReads++;
             failedSources.set(card.sourceId, failed.get(card.url)!);
           } else if (isUnrelated(card)) source.row.unrelated++;
-          else source.row.seen++;
+          else {
+            source.row.seen++;
+            const stored = knownListings.get(card.url);
+            if (stored && stored.foundBy !== input.searchId)
+              previouslySeenIds.push(stored.id);
+          }
         }
       }
       for (const [id, group] of missingScreened) {
         noteMissingSource("wave_screen_result", id, group.length, group);
       }
       deps.store.transaction(() => {
+        countPreviouslySaved(previouslySeenIds);
         durable.acknowledgeCards(
           input.searchId,
           cards
@@ -977,12 +1049,6 @@ export function createSearchPipeline(input: {
         source.urls.add(card.url);
         fresh.push(card);
       }
-      countPreviouslySaved(
-        deps.store.knownJobsBeforeSearch(
-          fresh.map((card) => card.url),
-          input.searchId,
-        ),
-      );
       const closed = fresh
         .filter((card) => card.closed)
         .map((card) => card.url);

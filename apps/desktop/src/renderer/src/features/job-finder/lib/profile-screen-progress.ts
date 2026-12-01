@@ -131,6 +131,13 @@ export function combineSectionProgress(
   );
 }
 
+export function countRequiredRemaining(progress: SectionProgress): number {
+  return Math.max(
+    0,
+    (progress.required?.total ?? 0) - (progress.required?.filled ?? 0),
+  );
+}
+
 /**
  * The accessible wording that accompanies a tab's bare remaining-count digit.
  *
@@ -151,10 +158,5 @@ export function formatSectionProgressLabel(
   section: ProfileSection,
   progress: SectionProgress,
 ): string {
-  const remaining = Math.max(
-    0,
-    (progress.required?.total ?? 0) - (progress.required?.filled ?? 0),
-  );
-
-  return `${remaining} to fill`;
+  return `${countRequiredRemaining(progress)} to fill`;
 }

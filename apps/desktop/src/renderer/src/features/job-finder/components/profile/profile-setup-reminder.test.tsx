@@ -17,14 +17,39 @@ function Harness(props: {
   currentStep?: ProfileSetupState["currentStep"];
   enabled?: boolean;
   onResume?: (step: ProfileSetupState["currentStep"]) => void;
-  pendingItemCount?: number;
+  ready?: boolean;
+  fieldsToFill?: number;
 }) {
   const item = useProfileSetupStatusItem({
     currentStep: props.currentStep ?? "essentials",
     enabled: props.enabled ?? true,
     isResumePending: false,
+    fieldsToFill: props.fieldsToFill ?? (props.ready ? 0 : 2),
     onResume: props.onResume ?? vi.fn(),
-    pendingItemCount: props.pendingItemCount ?? 16,
+    readiness: {
+      hasCoreIdentity: true,
+      hasContactPath: true,
+      hasMeaningfulBackground: true,
+      hasEligibilityPreferences: true,
+      hasWorkModePreference: true,
+      hasDiscoverySource: props.ready ?? false,
+      hasWorkEligibilityAnswers: props.ready ?? false,
+    },
+    reviewItems: [
+      {
+        status: "pending",
+        severity: "recommended",
+        target: {
+          domain: "work_eligibility",
+          key: "requiresVisaSponsorship",
+          recordId: null,
+        },
+        proposedValue: null,
+        sourceCandidateId: null,
+        sourceRunId: null,
+        sourceSnippet: null,
+      },
+    ],
   });
   return (
     <MemoryRouter>
@@ -39,7 +64,7 @@ describe("useProfileSetupStatusItem", () => {
     render(<Harness onResume={onResume} />);
 
     const text = screen.getByText(
-      "Setup in progress: 16 items still need review. Continue from your basics.",
+      "Guided setup has 2 required items left. Continue from your basics.",
     );
     expect(
       text.closest("[data-page-status-item]")?.getAttribute("data-tone"),
@@ -51,10 +76,19 @@ describe("useProfileSetupStatusItem", () => {
   });
 
   it("says only where to continue when nothing is waiting for review", () => {
-    render(<Harness currentStep="targeting" pendingItemCount={0} />);
+    render(<Harness currentStep="targeting" ready />);
 
     expect(
       screen.getByText("Setup in progress. Continue from your job targets."),
+    ).toBeTruthy();
+  });
+
+  it("names both totals when profile fields extend beyond guided setup", () => {
+    render(<Harness fieldsToFill={3} />);
+    expect(
+      screen.getByText(
+        "Guided setup has 2 required items left. Profile tabs have 3 fields to fill. Continue from your basics.",
+      ),
     ).toBeTruthy();
   });
 
@@ -71,13 +105,13 @@ describe("useProfileSetupStatusItem", () => {
 
     fireEvent.click(
       screen.getByRole("button", {
-        name: /^Hide for now: Setup in progress/,
+        name: /^Hide for now: Guided setup has/,
       }),
     );
-    expect(screen.queryByText(/Setup in progress/)).toBeNull();
+    expect(screen.queryByText(/Guided setup has/)).toBeNull();
 
     view.unmount();
     render(<Harness />);
-    expect(screen.queryByText(/Setup in progress/)).toBeNull();
+    expect(screen.queryByText(/Guided setup has/)).toBeNull();
   });
 });

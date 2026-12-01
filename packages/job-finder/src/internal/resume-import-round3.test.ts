@@ -497,124 +497,53 @@ test("proof review gives a plain achievement summary and its own reason", () => 
     /Title:|Claim:|Hero Metric:|Role Families:/,
   );
 });
-test.each([22000, 33000, 32000])(
-  "core profile finishes at %i ms while evidence takes 93000 ms",
-  async (coreMs) => {
-    vi.useFakeTimers();
-    try {
-      const ai = createAiClient();
-      let evidenceCalls = 0;
-      const evidenceFinished = vi.fn();
-      const { profileWork, repository } = createProfileServiceHarness({
-        onResumeEvidenceFinished: evidenceFinished,
-        aiClient: {
-          ...ai,
-          getStatus: () => ({ ...ai.getStatus(), kind: "openai_compatible" }),
-          extractResumeImportStage: async (input) => {
-            if (input.stage === "shared_memory") {
-              evidenceCalls += 1;
-              await new Promise((resolve) => setTimeout(resolve, 93000));
-              return {
-                stage: input.stage,
-                analysisProviderKind: "openai_compatible",
-                analysisProviderLabel: "Test",
-                candidates: [
-                  createStageCandidate({
-                    target: {
-                      section: "proof_point",
-                      key: "record",
-                      recordId: "proof_delayed",
-                    },
-                    label: "Achievement",
-                    value: {
-                      title: "Delivered work",
-                      claim: "Delivered work on time",
-                    },
-                    confidence: 0.95,
-                    overall: 0.95,
-                    sourceBlockIds: [bundle.blocks[0]!.id],
-                  }),
-                ],
-                notes: [],
-              };
-            }
-            await new Promise((resolve) => setTimeout(resolve, coreMs));
-            return {
-              stage: input.stage,
-              analysisProviderKind: "openai_compatible",
-              analysisProviderLabel: "Test",
-              candidates:
-                input.stage === "identity_summary"
-                  ? [
-                      createStageCandidate({
-                        target: {
-                          section: "identity",
-                          key: "fullName",
-                          recordId: null,
-                        },
-                        label: "Name",
-                        value: seed.profile.fullName,
-                        confidence: 0.95,
-                        overall: 0.95,
-                        sourceBlockIds: [bundle.blocks[0]!.id],
-                      }),
-                    ]
-                  : [],
-              notes: [],
-            };
-          },
-        },
-      });
-      let finished = false;
-      const result = profileWork
-        .runResumeImport({
-          baseResume: {
-            ...seed.profile.baseResume,
-            textContent: seed.profile.fullName,
-          },
-          documentBundle: { ...bundle, fullText: seed.profile.fullName },
-        })
-        .then((result) => {
-          finished = true;
-          return result;
-        });
-      await vi.advanceTimersByTimeAsync(0);
-      await vi.advanceTimersByTimeAsync(coreMs - 1);
-      expect(finished).toBe(false);
-      await vi.advanceTimersByTimeAsync(1);
-      const core = await result;
-      expect(core.latestResumeImportRun?.timing?.totalMs).toBeLessThanOrEqual(
-        coreMs,
-      );
-      expect(
-        core.latestResumeImportReviewCandidates.some(
-          (candidate) => candidate.target.section === "proof_point",
-        ),
-      ).toBe(false);
-      const savedProfile = await repository.getProfile();
-      // Optional evidence starts when a core slot becomes free; its own read
-      // still gets all 93 seconds and must be retained after completion.
-      await vi.advanceTimersByTimeAsync(93001);
-      await vi.advanceTimersByTimeAsync(0);
-      expect(evidenceCalls).toBe(1);
-      expect(
-        (
-          await repository.listResumeImportFieldCandidates({
-            runId: core.latestResumeImportRun!.id,
-          })
-        ).some(
-          (candidate) =>
-            candidate.target.section === "proof_point" &&
-            candidate.resolution === "needs_review",
-        ),
-      ).toBe(true);
-      expect(await repository.getProfile()).toEqual(savedProfile);
-      expect(evidenceFinished).toHaveBeenCalledOnce();
-    } finally {
-      vi.useRealTimers();
-    }
-  },
-);
+test("stopping the profile service cancels an outstanding shared-memory read before finalization", async () => {
+  const ai = createAiClient();
+  let evidenceStarted!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    evidenceStarted = resolve;
+  });
+  let evidenceAborted = false;
+  const { profileWork, repository, service } = createProfileServiceHarness({
+    aiClient: {
+      ...ai,
+      getStatus: () => ({ ...ai.getStatus(), kind: "openai_compatible" }),
+      extractResumeImportStage: async (input) => {
+        if (input.stage === "shared_memory") {
+          evidenceStarted();
+          await new Promise<void>((_, reject) =>
+            input.signal!.addEventListener(
+              "abort",
+              () => {
+                evidenceAborted = true;
+                reject(new DOMException("Resume import stopped.", "AbortError"));
+              },
+              { once: true },
+            ),
+          );
+        }
+        return ai.extractResumeImportStage(input);
+      },
+    },
+  });
+  const importing = profileWork.runResumeImport({
+    baseResume: {
+      ...seed.profile.baseResume,
+      textContent: seed.profile.fullName,
+    },
+    documentBundle: { ...bundle, fullText: seed.profile.fullName },
+  });
+  const cancelled = expect(importing).rejects.toThrow(
+    RESUME_IMPORT_CANCELLED_MESSAGE,
+  );
+  await entered;
+  expect((await repository.getLatestResumeImportRun())?.completedAt).toBeNull();
+  await service.stop();
+  await cancelled;
+  expect(evidenceAborted).toBe(true);
+  expect((await repository.getLatestResumeImportRun())?.status).toBe("failed");
+});
+
 test("an empty evidence stage completes without a second read", async () => {
   const ai = createAiClient();
   let evidenceCalls = 0;
@@ -744,7 +673,7 @@ test("evidence appears before a slow visual scan and survives its later save", a
     },
   });
   const sourceResumeId = seed.profile.baseResume.id;
-  const result = await profileWork.runResumeImport({
+  const importing = profileWork.runResumeImport({
     baseResume: {
       ...seed.profile.baseResume,
       textContent: seed.profile.fullName,
@@ -779,14 +708,13 @@ test("evidence appears before a slow visual scan and survives its later save", a
       ],
     },
   });
-  const runId = result.latestResumeImportRun!.id;
   releaseEvidence();
+  const result = await importing;
+  const runId = result.latestResumeImportRun!.id;
   await vi.waitFor(async () =>
     expect(
       (await repository.listResumeImportFieldCandidates({ runId })).some(
-        (candidate) =>
-          candidate.target.recordId === "proof_before_vision" &&
-          candidate.resolution === "needs_review",
+        (candidate) => candidate.target.recordId === "proof_before_vision",
       ),
     ).toBe(true),
   );
@@ -813,7 +741,7 @@ test("evidence appears before a slow visual scan and survives its later save", a
 });
 
 test.each([true, false])(
-  "admits core reads first and retains optional evidence (late: %s)",
+  "starts all text reads together and finalizes with their evidence (late: %s)",
   async (late) => {
     const ai = createAiClient();
     const stages = [
@@ -893,28 +821,29 @@ test.each([true, false])(
       },
       documentBundle: { ...bundle, fullText: seed.profile.fullName },
     });
-    await vi.waitFor(() =>
-      expect(started).toEqual(["identity_summary", "experience", "background"]),
-    );
-    expect(peak).toBe(3);
-    releases.get("background")!();
     await vi.waitFor(() => expect(started).toEqual([...stages]));
+    expect(peak).toBe(4);
+    releases.get("background")!();
     if (!late) {
       releases.get("shared_memory")!();
       await vi.waitFor(() => expect(active).toBe(2));
     }
     releases.get("identity_summary")!();
     releases.get("experience")!();
+    if (late) {
+      await vi.waitFor(() => expect(active).toBe(1));
+      expect(
+        (await repository.getLatestResumeImportRun())?.completedAt,
+      ).toBeNull();
+      releases.get("shared_memory")!();
+    }
     const result = await importing;
     expect(result.profile.fullName).toBe(seed.profile.fullName);
     expect(
       result.latestResumeImportRun?.timing?.textStages.map(
         (stage) => stage.stage,
       ),
-    ).toEqual(
-      late ? ["identity_summary", "experience", "background"] : [...stages],
-    );
-    if (late) releases.get("shared_memory")!();
+    ).toEqual([...stages]);
     await vi.waitFor(async () =>
       expect(
         (
@@ -930,7 +859,7 @@ test.each([true, false])(
           stage.stage === "shared_memory" && stage.status === "completed",
       ),
     ).toBe(true);
-    expect(peak).toBe(3);
+    expect(peak).toBe(4);
     expect(started).toHaveLength(4);
   },
 );

@@ -117,6 +117,14 @@ export function ApplicationWork(props: {
           {detail}
         </p>
       ) : null}
+      {details.application.state === "blocked" &&
+        details.reviewCard?.waitingOnYou
+          .filter((item) => item !== details.application.error)
+          .map((item) => (
+            <p key={item} className="text-sm text-foreground">
+              {item}
+            </p>
+          ))}
       <SentReview details={details} />
     </>
   );
@@ -575,11 +583,14 @@ function SentReview(props: { details: ApplicationDetails }) {
   // not open the job's page) the resume alone was listed under "What Apply
   // filled in", beside "Nothing was sent".
   if (!card && !receipt) return null;
+  const hasFilledContent = Boolean(
+    card?.answers.length || card?.attachments.length || card?.letter,
+  );
   if (
-    props.details.application.state === "skipped" &&
+    (props.details.application.state === "skipped" ||
+      props.details.application.state === "blocked") &&
     !receipt &&
-    !card?.answers.length &&
-    !card?.attachments.length
+    !hasFilledContent
   )
     return null;
   const sent = receipt?.outcome === "submitted";
@@ -672,7 +683,9 @@ function SentReview(props: { details: ApplicationDetails }) {
         </dl>
       ) : null}
 
-      {card && card.waitingOnYou.length > 0 ? (
+      {card &&
+      props.details.application.state !== "blocked" &&
+      card.waitingOnYou.length > 0 ? (
         // Body text with an amber marker: a run of amber prose read as a
         // warning banner, where amber only means "waiting on you".
         <ul className="grid gap-0.5 text-foreground">

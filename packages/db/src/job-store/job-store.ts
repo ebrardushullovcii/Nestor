@@ -131,7 +131,10 @@ export interface JobStore {
     cards: ListingCard[];
     refreshUrls: string[];
   };
-  knownJobsBeforeSearch(urls: readonly string[], searchId: string): number[];
+  /** Indexed sightings keyed by the caller's address, including normalized aliases. */
+  knownListingsByUrl(
+    urls: readonly string[],
+  ): Map<string, { id: number; foundBy: string | null; postedAtMs: number }>;
   /** Listing-card closure evidence can retire an existing Found job without another detail read. */
   closeFoundUrls(urls: readonly string[]): number;
   lookupSeenCards(
@@ -372,15 +375,21 @@ export function openJobStore(
     },
     prepareListingCards: (cards) =>
       transaction(() => prepareListingCards(sql, cards)),
-    knownJobsBeforeSearch(urls, searchId) {
-      if (!urls.length) return [];
-      return (
-        sql(`SELECT DISTINCT j.id FROM job_keys k JOIN jobs j ON j.id=k.job_id
-        WHERE k.key IN (SELECT value FROM json_each(?)) AND j.found_by IS NOT ?`).all(
-          JSON.stringify(urls.map((url) => `url:${normalizeUrl(url)}`)),
-          searchId,
-        ) as { id: number }[]
-      ).map((row) => row.id);
+    knownListingsByUrl(urls) {
+      const keys = [...new Set(urls)].map((url) => [
+        url,
+        `url:${normalizeUrl(url)}`,
+      ]);
+      const rows =
+        sql(`SELECT item.value ->> 0 AS url, j.id, j.found_by AS foundBy, j.posted_at AS postedAtMs
+        FROM json_each(?) item JOIN job_keys k ON k.key = (item.value ->> 1)
+        JOIN jobs j ON j.id = k.job_id`).all(JSON.stringify(keys)) as {
+          url: string;
+          id: number;
+          foundBy: string | null;
+          postedAtMs: number;
+        }[];
+      return new Map(rows.map((row) => [row.url, row]));
     },
 
     saveFoundJobs({ searchId, jobs }) {
