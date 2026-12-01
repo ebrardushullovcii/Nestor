@@ -2185,6 +2185,11 @@ function shouldMergeRecordCandidate(
     return false;
   }
 
+  // Proof-bank records wait for the person's review instead of auto-merging.
+  if (candidate.target.section === "proof_point") {
+    return false;
+  }
+
   // Roles and schools the person already has are theirs: one the import
   // reads that matches none of them may be a role they merged, split or
   // retitled, so it waits for review instead of landing beside the edited
