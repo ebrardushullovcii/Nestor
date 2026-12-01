@@ -33,6 +33,7 @@ let ids: number[];
 let openApplication: ReturnType<typeof vi.fn>;
 let receipt: ApplicationDetails["receipt"];
 let preparationDetail: ApplicationDetails["detail"];
+let alreadyApplied: ApplicationDetails["alreadyApplied"];
 let attachments: NonNullable<ApplicationDetails["reviewCard"]>["attachments"];
 
 function job(n: number): FoundJob {
@@ -90,6 +91,7 @@ beforeEach(() => {
   );
   receipt = null;
   preparationDetail = null;
+  alreadyApplied = undefined;
   attachments = [];
   Object.assign(window, {
     nestor: {
@@ -149,6 +151,7 @@ beforeEach(() => {
                     preparedAt: new Date().toISOString(),
                   },
                   receipt,
+                  ...(alreadyApplied ? { alreadyApplied } : {}),
                 } satisfies ApplicationDetails)
               : null,
           );
@@ -200,8 +203,12 @@ function renderScreen(route = "/job-finder/applications") {
 }
 
 describe("Applications", () => {
-  it("shows the employer's prior submission evidence without a Send action", async () => {
+  it("lets the person settle a submission the employer already recorded without sending", async () => {
     const jobId = ids[1]!;
+    alreadyApplied = {
+      evidence: "You applied on Nov 28",
+      appliedDate: "Nov 28",
+    };
     applyWrites(
       jobId,
       "state = 'stopped', disposition = 'skipped', error = 'You applied on Nov 28'",
@@ -210,6 +217,33 @@ describe("Applications", () => {
     await screen.findByText("You applied on Nov 28", { selector: "p" });
     expect(screen.queryByRole("button", { name: /^Send$/i })).toBeNull();
     expect(screen.queryByText("Ready to send")).toBeNull();
+    fireEvent.click(await screen.findByText("More actions…"));
+    fireEvent.click(screen.getByRole("button", { name: "It went through" }));
+    await screen.findByText("Moved to Applied");
+    expect(
+      window.nestor.jobFinder.reportApplicationSend,
+    ).toHaveBeenCalledExactlyOnceWith({
+      id: createApplicationStore(store).forJobs([jobId])[0]!.id,
+      sent: true,
+    });
+    expect(window.nestor.jobFinder.sendApplication).not.toHaveBeenCalled();
+  });
+
+  it("keeps Send and settle actions off a skipped duplicate of a local submission", async () => {
+    const jobId = ids[1]!;
+    const original = createApplicationStore(store).forJobs([ids[0]!])[0]!;
+    const reason = `Not sent: this posting was already sent as application ${original.id}.`;
+    applyWrites(
+      jobId,
+      `state = 'stopped', disposition = 'skipped', error = '${reason}'`,
+    );
+    renderScreen(`/job-finder/applications?jobId=${jobId}`);
+    await screen.findByText(reason, { selector: "p" });
+    expect(screen.queryByRole("button", { name: /^Send$/i })).toBeNull();
+    expect(screen.queryByText("More actions…")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "It went through" }),
+    ).toBeNull();
   });
 
   it.each([

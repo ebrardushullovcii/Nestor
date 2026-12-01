@@ -38,15 +38,12 @@ export function isBackingChoiceControl(
   )
     return false;
   const label = normalizeFormQuestionPrompt(control.label);
-  const group = normalizeFormQuestionPrompt(control.groupLabel);
   return controls.some((peer) => {
     if (
       peer === control ||
       !peer.visible ||
       !peer.answered ||
       !["select", "combobox"].includes(peer.kind) ||
-      peer.scopeKey !== control.scopeKey ||
-      peer.formIndex !== control.formIndex ||
       JSON.stringify(peer.frame) !== JSON.stringify(control.frame) ||
       (peer.rowScopeKey &&
         control.rowScopeKey &&
@@ -56,11 +53,8 @@ export function isBackingChoiceControl(
     const answer = observedControlValue(peer, controls).trim();
     if (!answer || opaqueChoiceId.test(answer)) return false;
     const peerLabel = normalizeFormQuestionPrompt(peer.label);
-    const peerGroup = normalizeFormQuestionPrompt(peer.groupLabel);
     return (
-      (!!label &&
-        label === peerLabel &&
-        (!group || !peerGroup || group === peerGroup)) ||
+      (!!label && label === peerLabel) ||
       (!!control.choiceGroupKey &&
         control.choiceGroupKey === peer.choiceGroupKey)
     );

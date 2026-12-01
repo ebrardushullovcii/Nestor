@@ -123,6 +123,9 @@ export async function executeApplicationStoreCommand(
         resumeFilePath: resume?.filePath ?? null,
         reviewCard: sendReview ?? work?.reviewCard ?? null,
         receipt,
+        ...(work?.execution.alreadyApplied
+          ? { alreadyApplied: work.execution.alreadyApplied }
+          : {}),
         ...(receipt?.outcome === "outcome_uncertain" &&
           sendProgress && {
             earlierSendForm: {

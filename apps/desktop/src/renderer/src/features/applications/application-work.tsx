@@ -286,7 +286,9 @@ function ApplyActions(props: {
     ["ready", "needs_you", "failed", "stopped"].includes(application.state) &&
     !confirmedSent &&
     (receipt === null || receipt.outcome === "not_submitted");
-  const canSettle = !confirmedSent && application.state !== "skipped";
+  const canSettle =
+    !confirmedSent &&
+    (application.state !== "skipped" || !!props.details.alreadyApplied);
   const canSend = !confirmedSent && application.state === "ready";
   // A failed run offers both ways on, as its row says ("Try again or apply
   // by hand") and as Shortlisted does.

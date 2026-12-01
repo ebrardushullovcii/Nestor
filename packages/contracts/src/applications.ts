@@ -11,7 +11,10 @@ import { CandidateAnswerKindSchema } from "./profile";
 import { IsoDateTimeSchema } from "./base";
 import { JobIdSchema, JobSelectionSchema } from "./jobs";
 import { ApplicationReviewCardSchema } from "./apply";
-import { ConsolidateQuestionIdsSchema } from "./apply-send-outcome";
+import {
+  ApplyAlreadyAppliedSchema,
+  ConsolidateQuestionIdsSchema,
+} from "./apply-send-outcome";
 import {
   ApplicationApplyModeSchema,
   SubmissionOutcomeRecordSchema,
@@ -137,6 +140,8 @@ export const ApplicationDetailsSchema = z.object({
   resumeFilePath: z.string().nullable().optional(),
   reviewCard: ApplicationReviewCardSchema.nullable(),
   receipt: SubmissionOutcomeRecordSchema.nullable(),
+  /** The employer site showed a prior submission for this posting. */
+  alreadyApplied: ApplyAlreadyAppliedSchema.optional(),
   /** Recorded form work from the earlier attempt that pressed an unconfirmed Send. */
   earlierSendForm: z
     .object({

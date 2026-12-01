@@ -128,7 +128,7 @@ export function isVerificationCodeControl(
       /\b(?:otp|(?:verification|authentication|security|email|emailed|one[ -]?time)[ -]+(?:code|password)|\d+[ -]character code|enter (?:the|your) code)\b/iu.test(
         control.groupLabel ?? "",
       )) ||
-    /(?:^|[_\W])(?:otp|mfa|code|passcode)(?:\d|[_\W]|$)/iu.test(
+    /(?:^|[_\W])(?:otp|mfa|passcode|(?:verification|authentication|auth|security|email(?:ed)?|one[ _-]?time)[ _-]?code|security[ _-]?input)(?:\d|[_\W]|$)/iu.test(
       `${control.name} ${control.id}`,
     )
   );

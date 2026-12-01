@@ -1,3 +1,4 @@
+import { buildCoverLetterRequest } from "@nestor/browser-agent";
 import { describe, expect, test } from "vitest";
 
 import { createSeed } from "../test-fixtures";
@@ -104,7 +105,7 @@ describe("application document writer context", () => {
   });
 });
 
-test("writer input contains all applicant facts, pay answers and the complete resume", async () => {
+test("the writer receives the original resume and saved answers without tailored prose", async () => {
   const seed = createSeed();
   seed.profile.baseResume.textContent =
     "A".repeat(8_000) + "RESUME_TAIL_SENTINEL";
@@ -145,7 +146,6 @@ test("writer input contains all applicant facts, pay answers and the complete re
     documentManager: {},
     job: seed.savedJobs[0]!,
     profile: seed.profile,
-    resumeText: tailoredResume,
     reusableAnswers: [
       {
         id: "pay",
@@ -159,16 +159,26 @@ test("writer input contains all applicant facts, pay answers and the complete re
     ],
     settings: seed.settings,
   })!;
+  const request = buildCoverLetterRequest({
+    sources: {
+      profile: seed.profile,
+      resumeText: tailoredResume,
+      posting: seed.savedJobs[0]!,
+      reusableAnswers: [],
+      documents: [],
+    },
+    preference: dependencies.preference,
+  });
   await dependencies.writeLetter({
+    ...request,
     purpose: "cover_letter",
-    prompt: "Write a letter",
-    groundedIn: [],
-    language: null,
     preference: dependencies.preference,
     priorText: null,
   });
   expect(calls.join(" ")).toContain("PRIVATE_PAY_SENTINEL");
   expect(calls.join(" ")).toContain("RESUME_TAIL_SENTINEL");
+  expect(calls.join(" ")).not.toContain(tailoredResume);
+  expect(calls.join(" ")).not.toContain("attachedResumeContextOnly");
   expect(calls[0]).not.toContain("extractionStatus");
   expect(calls[0]).toContain("Current applicant facts");
   const [system, user] = JSON.parse(calls[0]!) as Array<{ content: string }>;
@@ -178,20 +188,14 @@ test("writer input contains all applicant facts, pay answers and the complete re
   expect(system?.content).toContain(
     "how often the person did something, which tools they used for particular work, and the dates or durations",
   );
-  expect(system?.content).toContain(
-    "The selected tailored attachment is presentation context only",
-  );
   const factsJson = user?.content
     .split("\n")
-    .find((line) => line.startsWith("{"));
+    .find((line) => line.startsWith('{"applicant":'));
   const facts = JSON.parse(factsJson ?? "{}") as {
     applicant: { originalResume: { text: string }; savedAnswers: unknown[] };
-    attachedResumeContextOnly: string;
   };
   expect(facts.applicant.originalResume.text).toContain("RESUME_TAIL_SENTINEL");
   expect(JSON.stringify(facts.applicant.savedAnswers)).toContain(
     "PRIVATE_PAY_SENTINEL",
   );
-  expect(JSON.stringify(facts.applicant)).not.toContain(tailoredResume);
-  expect(facts.attachedResumeContextOnly).toBe(tailoredResume);
 });

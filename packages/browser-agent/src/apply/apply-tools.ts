@@ -371,8 +371,8 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
               description:
                 "The employer's site shows an existing submission for this posting. Quote its evidence and include the displayed application date if shown. Use this even when the local history has no application ID.",
               properties: {
-                evidence: { type: "string", minLength: 1 },
-                appliedDate: { type: "string", minLength: 1 },
+                evidence: { type: "string", minLength: 1, pattern: "\\S" },
+                appliedDate: { type: "string", minLength: 1, pattern: "\\S" },
               },
               required: ["evidence"],
               additionalProperties: false,

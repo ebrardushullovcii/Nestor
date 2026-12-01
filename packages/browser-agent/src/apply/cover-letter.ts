@@ -143,9 +143,6 @@ export function buildCoverLetterRequest(input: {
   const { sources, preference } = input;
   const language =
     preference.language ?? detectPostingLanguage(sources.posting.description);
-  const resumeText =
-    sources.resumeText ?? sources.profile.baseResume.textContent;
-
   // Review evidence is readable source facts; full writer input stays in the prompt.
   const profile = sources.profile;
   const groundedIn = [
@@ -180,14 +177,14 @@ export function buildCoverLetterRequest(input: {
     `Write a cover letter for ${sources.posting.title} at ${sources.posting.company}.`,
     "",
     "Rules:",
-    "- Ground claims about skills, experience, achievements and qualifications in the saved Profile, original imported resume or a relevant confirmed answer. Use the outgoing resume for context about how the person presents their experience. A technology, rounded duration or other detail that appears only in the outgoing resume belongs to that document. The posting describes the employer and role.",
+    "- Ground claims about skills, experience, achievements and qualifications in the saved Profile, original imported resume or a relevant confirmed answer. The posting describes the employer and role.",
     "- Attribute each result to an employer only when the applicant record makes that connection. Saved proof points by themselves name no employer.",
     "- You may explain interest in the advertised work, but never turn a job requirement into a claim that the person has done it. Leave unsupported candidate claims out.",
     "- Use only the current saved profile name and contact details, even if the resume or sample has older or rejected details. Include the current saved email when one exists. Omit a missing contact detail; never recover it from the resume.",
     "- Compare this role’s employment type, hours and location with the person’s goals and availability. Do not repeat an incompatible generic career goal or promise hours or relocation they have not agreed to. State known material limits plainly. Do not ask the employer to accommodate incompatible hours, location or employment type unless the person has agreed to that wording for this application. If the role needs a change of intent, flag it for the person rather than claiming that change.",
     "- No invented employers, dates, numbers, qualifications, or enthusiasm for things not in the posting.",
     "- Choose two or three supported examples and explain how each meets a stated need in the posting. Do not recap the full career or skills list.",
-    `- ${DOCUMENT_PROSE_GUIDANCE} Use the original imported resume and saved profile to clarify how facts and qualifiers relate when the outgoing resume uses compressed wording.`,
+    `- ${DOCUMENT_PROSE_GUIDANCE} Use the original imported resume and saved Profile to clarify how facts and qualifiers relate.`,
     "- Use the role dates and today’s date for any duration. If the dates do not establish it, omit the duration.",
     `- ${TONE_GUIDANCE[preference.tone]}`,
     `- ${LENGTH_GUIDANCE[preference.length]}`,
@@ -200,10 +197,6 @@ export function buildCoverLetterRequest(input: {
       : null,
     "",
     `Posting:\n${sources.posting.description}`,
-    "",
-    resumeText
-      ? `Resume going out with this application:\n${resumeText.trim()}`
-      : null,
     "",
     `Today: ${input.today ?? new Date().toISOString().slice(0, 10)}`,
     buildApplicationProfileGrounding(sources.profile, sources.reusableAnswers),

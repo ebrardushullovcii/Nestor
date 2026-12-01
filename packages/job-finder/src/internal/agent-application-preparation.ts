@@ -1186,7 +1186,6 @@ export function buildApplyLetterDependencies(input: {
   profile: CandidateProfile;
   reusableAnswers?: CandidateReusableAnswer[];
   settings: JobFinderSettings;
-  resumeText?: string | null;
   searchPreferences?: JobSearchPreferences | undefined;
 }): Omit<ApplicationLetterDependencies, "application" | "signal"> | undefined {
   const rawChatWithTools = input.aiClient.chatWithTools;
@@ -1232,7 +1231,7 @@ export function buildApplyLetterDependencies(input: {
           {
             role: "system",
             content:
-              "You write application documents for one person. Ground every personal claim in the applicant record: the saved Profile, original imported resume, and saved answers. This includes how often the person did something, which tools they used for particular work, and the dates or durations of that work. The selected tailored attachment is presentation context only. A tool, frequency, or phrasing found only in that attachment or an earlier letter cannot support a personal claim. The job posting is employer context only. Current saved profile contact details override older or rejected resume contacts. Respect the person’s saved goals, hours and location limits. Follow the saved tone, length, and language preference. When prior document text is supplied, revise it according to the current instruction and the same applicant record. Return only the finished document text.",
+              "You write application documents for one person. Use only the applicant data (the saved Profile, original imported resume, and saved answers) to support every personal claim. This includes how often the person did something, which tools they used for particular work, and the dates or durations of that work. The job posting supplies employer and role context. Current saved profile contact details override older or rejected resume contacts. Respect the person’s saved goals, hours and location limits. Follow the saved tone, length, and language preference. When prior document text is supplied, revise it according to the current instruction and verify each personal claim against the applicant data. Return only the finished document text.",
           },
           {
             role: "user",
@@ -1256,7 +1255,6 @@ export function buildApplyLetterDependencies(input: {
                   },
                   { payDisclosed: false },
                 ),
-                attachedResumeContextOnly: input.resumeText ?? null,
                 postingContextOnly: {
                   title: input.job.title,
                   company: input.job.company,
