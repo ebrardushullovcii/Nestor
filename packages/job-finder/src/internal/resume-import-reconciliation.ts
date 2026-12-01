@@ -2185,11 +2185,6 @@ function shouldMergeRecordCandidate(
     return false;
   }
 
-  // Proof-bank records wait for the person's review instead of auto-merging.
-  if (candidate.target.section === "proof_point") {
-    return false;
-  }
-
   // Roles and schools the person already has are theirs: one the import
   // reads that matches none of them may be a role they merged, split or
   // retitled, so it waits for review instead of landing beside the edited
@@ -2294,19 +2289,9 @@ function shouldMergeRecordCandidate(
         typeof value.language === "string" && value.language.trim().length > 0;
       return hasLanguage && overall >= 0.7 && hasSufficientEvidence(candidate);
     }
-    case "proof_point": {
-      const value = candidate.value;
-      const hasTitle =
-        typeof value.title === "string" && value.title.trim().length > 0;
-      const hasClaim =
-        typeof value.claim === "string" && value.claim.trim().length > 0;
-      return (
-        hasTitle &&
-        hasClaim &&
-        overall >= 0.88 &&
-        hasSufficientEvidence(candidate)
-      );
-    }
+    case "proof_point":
+      // Proof-bank records wait for the person's review instead of auto-merging.
+      return false;
     default:
       return false;
   }
