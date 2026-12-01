@@ -840,6 +840,166 @@ it("passes prior refusal evidence for the exact site origin across postings", as
   ]);
 });
 
+it("includes same-employer and same-origin submitted applications in prior site send outcomes", async () => {
+  const firstAt = "2026-12-01T08:00:00.000Z";
+  const secondAt = "2026-12-01T09:00:00.000Z";
+  const submittedReceipt = SubmissionOutcomeRecordSchema.parse({
+    id: "sent-88",
+    preflightId: "sent-88",
+    idempotencyKey: "sent-88",
+    authorityEnvelopeId: "envelope",
+    authorityRevision: 1,
+    runId: "run-88",
+    jobId: "880",
+    resultId: "result-88",
+    applicationRecordId: "application_88",
+    outcome: "submitted",
+    attemptedAt: firstAt,
+    verifiedAt: firstAt,
+    evidence: [
+      {
+        id: "sent-88-evidence",
+        kind: "employer_site_state",
+        observedAt: firstAt,
+        destination: {
+          origin: "https://boards.replica.test",
+          safePath: "/camunda/jobs/1",
+        },
+        artifactRefId: null,
+        summary: "Thank you for applying to Camunda.",
+      },
+    ],
+    retry: { eligible: false, blockReason: "submission_confirmed" },
+  });
+  const unrelatedSubmitted = SubmissionOutcomeRecordSchema.parse({
+    ...submittedReceipt,
+    id: "sent-99",
+    preflightId: "sent-99",
+    idempotencyKey: "sent-99",
+    jobId: "990",
+    applicationRecordId: "application_99",
+    evidence: [
+      {
+        id: "sent-99-evidence",
+        kind: "employer_site_state",
+        observedAt: firstAt,
+        destination: {
+          origin: "https://boards.replica.test",
+          safePath: "/otherco/jobs/9",
+        },
+        artifactRefId: null,
+        summary: "Thank you for applying to OtherCo.",
+      },
+    ],
+  });
+  const applications: CandidateApplicationHistory["applications"] = [
+    {
+      source: "applications",
+      id: 88,
+      jobId: 880,
+      mode: "autonomous_submit",
+      title: "Backend Engineer",
+      company: "Camunda Services GmbH",
+      location: "Remote",
+      state: "submitted",
+      attempt: 1,
+      queuedAt: firstAt,
+      updatedAt: firstAt,
+      submittedAt: firstAt,
+      error: null,
+      url: "https://boards.replica.test/camunda/jobs/1",
+      applyUrl: "https://boards.replica.test/camunda/jobs/1",
+      submissionOutcome: null,
+    },
+    {
+      source: "applications",
+      id: 115,
+      jobId: 1150,
+      mode: "autonomous_submit",
+      title: "Fullstack Engineer",
+      company: "Camunda",
+      location: "Remote",
+      state: "submitted",
+      attempt: 1,
+      queuedAt: secondAt,
+      updatedAt: secondAt,
+      submittedAt: secondAt,
+      error: null,
+      url: "https://careers.camunda.test/jobs/2",
+      applyUrl: "https://careers.camunda.test/jobs/2",
+      submissionOutcome: {
+        outcome: "submitted",
+        attemptedAt: secondAt,
+        verifiedAt: secondAt,
+        evidence: [
+          {
+            kind: "employer_site_state",
+            observedAt: secondAt,
+            destination: {
+              origin: "https://careers.camunda.test",
+              safePath: "/jobs/2",
+            },
+            summary: "Application received.",
+          },
+        ],
+      },
+    },
+    {
+      source: "applications",
+      id: 99,
+      jobId: 990,
+      mode: "autonomous_submit",
+      title: "Platform Engineer",
+      company: "OtherCo",
+      location: "Remote",
+      state: "submitted",
+      attempt: 1,
+      queuedAt: firstAt,
+      updatedAt: firstAt,
+      submittedAt: firstAt,
+      error: null,
+      url: "https://boards.replica.test/otherco/jobs/9",
+      applyUrl: "https://boards.replica.test/otherco/jobs/9",
+      submissionOutcome: null,
+    },
+  ];
+  const repository = {
+    listSubmissionOutcomeRecords: vi
+      .fn()
+      .mockResolvedValue([submittedReceipt, unrelatedSubmitted]),
+    getSubmissionPreflightRecord: vi.fn().mockResolvedValue(null),
+  };
+  expect(
+    await readPriorSiteSendOutcomes(repository, "https://boards.replica.test", {
+      applications,
+      company: "Camunda",
+    }),
+  ).toEqual([
+    {
+      outcome: "submitted",
+      attemptedAt: firstAt,
+      evidence: ["Thank you for applying to Camunda."],
+      applicationId: 88,
+      company: "Camunda Services GmbH",
+      title: "Backend Engineer",
+      submittedAt: firstAt,
+      postingUrl: "https://boards.replica.test/camunda/jobs/1",
+      state: "submitted",
+    },
+    {
+      outcome: "submitted",
+      attemptedAt: secondAt,
+      evidence: ["Application received."],
+      applicationId: 115,
+      company: "Camunda",
+      title: "Fullstack Engineer",
+      submittedAt: secondAt,
+      postingUrl: "https://careers.camunda.test/jobs/2",
+      state: "submitted",
+    },
+  ]);
+});
+
 it("records a model-reported closed posting as closed instead of failed", async () => {
   const f = await setup(1);
   await f.service.start();
@@ -3695,6 +3855,10 @@ it.each([
     observed: "https://apply.replica.test/verify/ExampleToken123",
     blockedPath: "/posting/apply",
   },
+  {
+    observed: "https://apply.replica.test/16934380/apply/cv",
+    blockedPath: "/posting/apply",
+  },
 ])(
   "keeps the failed send and opens $blockedPath for an own-browser handoff",
   async ({ observed, blockedPath }) => {
@@ -3758,6 +3922,40 @@ it.each([
     );
   },
 );
+
+it("falls back to the posting URL when own-browser handoff observes a redirected session ID on the same origin", async () => {
+  const applyUrl = "https://apply.replica.test/jobs/16981876-engineer";
+  const f = await setup(1, undefined, { applyUrl });
+  f.deps.authorityRepository = createSendGuards(f.jobs);
+  preparation.notReadyToSend = true;
+  preparation.finalUrl = "https://apply.replica.test/16934380/apply";
+  const instructions = "The site refused CV upload. Apply in your browser.";
+  preparation.blocker = {
+    code: "browser_blocked",
+    requiresPerson: true,
+    summary: instructions,
+    detail: instructions,
+    nextActionLabel: "Open in my browser",
+  };
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({
+      ...ready(),
+      state: "paused",
+      replay: { lastUrl: "https://apply.replica.test/16934380/apply/cv" },
+    }),
+  );
+  const row = f.applications.listApplications().rows[0]!;
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(row.id)?.state).toBe("blocked"),
+  );
+  expect(f.applications.needsYou.list().rows[0]).toMatchObject({
+    prompt: instructions,
+    blockedUrl: applyUrl,
+  });
+});
 
 it("keeps the recorded answer sheet when a failed send has an empty snapshot", async () => {
   const f = await setup(1);

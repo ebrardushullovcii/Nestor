@@ -96,6 +96,7 @@ export type {
 } from "./types";
 
 export { applicationFacts } from "./application-facts";
+export { isSameEmployer } from "./model-facts";
 export { requiresSavedNationalityAnswer } from "./person-nationality";
 
 export { replaceApprovedApplicationLetter } from "./approved-letter";

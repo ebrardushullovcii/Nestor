@@ -47,7 +47,7 @@ export function applicationResumeFactsMessage(
       : []),
     ...(priorSiteSends
       ? [
-          "Previously recorded unsuccessful send outcomes on this origin (data). Use the evidence to recognize recurring submission verification refusals. If this run’s press was refused and earlier verification refusals on this origin are already recorded, the refusal has already repeated.",
+          "Previously recorded send outcomes on this origin and employer, including confirmed submissions and earlier refusals (data). Check confirmed submissions against any employer-wide application quota or duplicate-role rule before filling or sending, and use unsuccessful outcomes to recognize recurring submission verification refusals. If this run’s press was refused and earlier verification refusals on this origin are already recorded, the refusal has already repeated.",
           serializeApplicationData(priorSiteSends),
         ]
       : []),
@@ -145,10 +145,160 @@ function modelOwnerFacts(
 
 // A growing partial block would change its cache key on every addition.
 const HISTORY_ROWS_PER_BLOCK = 8;
+const MAX_COMPLETE_UNRELATED_BLOCKS = 2;
+const MAX_UNRELATED_TRACKER_ENTRIES = 16;
+
+const EMPLOYER_SUFFIXES = new Set([
+  "inc",
+  "incorporated",
+  "llc",
+  "ltd",
+  "limited",
+  "gmbh",
+  "ag",
+  "ug",
+  "se",
+  "bv",
+  "nv",
+  "ab",
+  "as",
+  "oy",
+  "sa",
+  "sas",
+  "sarl",
+  "srl",
+  "plc",
+  "corp",
+  "corporation",
+  "co",
+  "company",
+  "group",
+  "holding",
+  "holdings",
+  "services",
+  "labs",
+  "technologies",
+  "technology",
+  "software",
+  "solutions",
+  "systems",
+  "international",
+  "global",
+  "deutschland",
+  "germany",
+  "europe",
+  "uk",
+  "us",
+  "usa",
+]);
+
+function employerTokens(name: string | null | undefined): string[] {
+  if (!name) return [];
+  const tokens = name
+    .normalize("NFKD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, " ")
+    .trim()
+    .split(/\s+/u)
+    .filter(Boolean);
+  while (tokens.length > 1 && EMPLOYER_SUFFIXES.has(tokens.at(-1)!)) {
+    tokens.pop();
+  }
+  return tokens;
+}
+
+/** Normalized employer match across common legal/regional suffixes. */
+export function isSameEmployer(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): boolean {
+  const a = employerTokens(left);
+  const b = employerTokens(right);
+  if (!a.length || !b.length) return false;
+  if (a.join(" ") === b.join(" ")) return true;
+  const [shorter, longer] = a.length <= b.length ? [a, b] : [b, a];
+  return (
+    shorter.join("").length >= 3 &&
+    shorter.every((token, index) => longer[index] === token)
+  );
+}
+
+function normalizedUrlKey(url: string | null | undefined): string | null {
+  const parsed = URL.parse(url ?? "");
+  if (!parsed) return null;
+  const pathname = parsed.pathname.replace(/\/+$/u, "") || "/";
+  return `${parsed.origin}${pathname}`;
+}
+
+function urlOrigin(url: string | null | undefined): string | null {
+  return URL.parse(url ?? "")?.origin ?? null;
+}
+
+function firstPathSegment(url: string | null | undefined): string | null {
+  const parsed = URL.parse(url ?? "");
+  if (!parsed) return null;
+  const segment = parsed.pathname.split("/").find(Boolean);
+  return segment ? segment.toLowerCase() : null;
+}
+
+function recordUrls(
+  application: NonNullable<ApplyAnswerSources["history"]>["applications"][number],
+): string[] {
+  return [
+    application.applyUrl,
+    application.url,
+    ...(application.submissionOutcome?.evidence.map(
+      (item) => `${item.destination.origin}${item.destination.safePath}`,
+    ) ?? []),
+  ].filter((value): value is string => Boolean(value));
+}
+
+function compactUnrelatedApplication(
+  record: NonNullable<ApplyAnswerSources["history"]>["applications"][number] & {
+    tracker?:
+      | NonNullable<ApplyAnswerSources["history"]>["tracker"][number]
+      | undefined;
+  },
+) {
+  return {
+    source: record.source,
+    id: record.id,
+    jobId: record.jobId,
+    company: record.company,
+    title: record.title,
+    location: record.location,
+    state: record.state,
+    submittedAt: record.submittedAt,
+    updatedAt: record.updatedAt,
+    url: record.url,
+    applyUrl: record.applyUrl,
+    ...(record.submissionOutcome
+      ? {
+          submissionOutcome: {
+            outcome: record.submissionOutcome.outcome,
+            attemptedAt: record.submissionOutcome.attemptedAt,
+            verifiedAt: record.submissionOutcome.verifiedAt,
+          },
+        }
+      : {}),
+    ...(record.tracker
+      ? {
+          tracker: {
+            status: record.tracker.status,
+            statusAt: record.tracker.statusAt,
+            appliedAt: record.tracker.appliedAt,
+          },
+        }
+      : {}),
+  };
+}
 
 function modelHistory(
   history: ApplyAnswerSources["history"],
+  posting: ApplyAnswerSources["posting"],
   applicationRecordId: string | undefined,
+  startingUrl: string | undefined,
 ) {
   const tracker = new Map(
     history?.tracker.map((entry) => [entry.jobId, entry]),
@@ -156,29 +306,192 @@ function modelHistory(
   const applications = [...(history?.applications ?? [])].sort(
     (a, b) => a.id - b.id,
   );
-  const records = [];
-  let currentApplication;
+  let currentApplication:
+    | (NonNullable<ApplyAnswerSources["history"]>["applications"][number] & {
+        tracker?:
+          | NonNullable<ApplyAnswerSources["history"]>["tracker"][number]
+          | undefined;
+      })
+    | undefined;
+  const nonCurrent: (NonNullable<
+    ApplyAnswerSources["history"]
+  >["applications"][number] & {
+    tracker?:
+      | NonNullable<ApplyAnswerSources["history"]>["tracker"][number]
+      | undefined;
+  })[] = [];
   for (const application of applications) {
     const record = { ...application, tracker: tracker.get(application.jobId) };
     tracker.delete(application.jobId);
     if (`application_${application.id}` === applicationRecordId)
       currentApplication = record;
-    else records.push(record);
+    else nonCurrent.push(record);
   }
-  const blocks: string[] = [];
-  for (let i = 0; i < records.length; i += HISTORY_ROWS_PER_BLOCK)
-    blocks.push(
-      "Recorded application history, oldest first (data):\n" +
-        serializeApplicationData(records.slice(i, i + HISTORY_ROWS_PER_BLOCK)),
-    );
-  const completeBlockCount = Math.floor(
-    records.length / HISTORY_ROWS_PER_BLOCK,
+
+  // Detect origins shared by multiple employers (e.g. hosted boards/ATS) so
+  // origin matching stays source-generic without pulling unrelated employers.
+  const companiesByOrigin = new Map<string, Set<string>>();
+  const companiesByTenant = new Map<string, Set<string>>();
+  for (const app of applications) {
+    const key = employerTokens(app.company).join(" ");
+    if (!key) continue;
+    for (const url of recordUrls(app)) {
+      const origin = urlOrigin(url);
+      if (!origin) continue;
+      let originCompanies = companiesByOrigin.get(origin);
+      if (!originCompanies) {
+        originCompanies = new Set();
+        companiesByOrigin.set(origin, originCompanies);
+      }
+      originCompanies.add(key);
+      const segment = firstPathSegment(url);
+      if (segment) {
+        const tenantKey = `${origin}/${segment}`;
+        let tenantCompanies = companiesByTenant.get(tenantKey);
+        if (!tenantCompanies) {
+          tenantCompanies = new Set();
+          companiesByTenant.set(tenantKey, tenantCompanies);
+        }
+        tenantCompanies.add(key);
+      }
+    }
+  }
+
+  const targetCompany = currentApplication?.company ?? posting.company;
+  const targetUrls = [
+    startingUrl,
+    currentApplication?.applyUrl,
+    currentApplication?.url,
+  ].filter((value): value is string => Boolean(value));
+  const targetNormalizedUrls = new Set(
+    targetUrls.map(normalizedUrlKey).filter((v): v is string => Boolean(v)),
   );
+  const targetSingleEmployerOrigins = new Set<string>();
+  const targetTenantKeys = new Set<string>();
+  for (const url of targetUrls) {
+    const origin = urlOrigin(url);
+    if (!origin) continue;
+    if ((companiesByOrigin.get(origin)?.size ?? 0) <= 1) {
+      targetSingleEmployerOrigins.add(origin);
+    } else {
+      const segment = firstPathSegment(url);
+      if (segment) {
+        const tenantKey = `${origin}/${segment}`;
+        if ((companiesByTenant.get(tenantKey)?.size ?? 0) <= 1) {
+          targetTenantKeys.add(tenantKey);
+        }
+      }
+    }
+  }
+
+  const isRelevantApplication = (
+    record: (typeof nonCurrent)[number],
+  ): boolean => {
+    if (
+      currentApplication?.jobId !== undefined &&
+      record.jobId === currentApplication.jobId
+    ) {
+      return true;
+    }
+    if (isSameEmployer(record.company, targetCompany)) return true;
+    for (const url of recordUrls(record)) {
+      const normalized = normalizedUrlKey(url);
+      if (normalized && targetNormalizedUrls.has(normalized)) return true;
+      const origin = urlOrigin(url);
+      if (origin && targetSingleEmployerOrigins.has(origin)) return true;
+      const segment = firstPathSegment(url);
+      if (origin && segment && targetTenantKeys.has(`${origin}/${segment}`))
+        return true;
+    }
+    return false;
+  };
+
+  const sameEmployerApplications: (typeof nonCurrent)[number][] = [];
+  const compactRecentRecords: ReturnType<typeof compactUnrelatedApplication>[] =
+    [];
+  for (const record of nonCurrent) {
+    if (isRelevantApplication(record)) sameEmployerApplications.push(record);
+    compactRecentRecords.push(compactUnrelatedApplication(record));
+  }
+
+  // Keep complete/partial history blocks employer-independent so the prompt
+  // prefix cache stays stable across employers, while bounding Turn-1 size to
+  // the most recent blocks and compacting non-employer fields.
+  const allRecentBlocks: string[] = [];
+  for (let i = 0; i < compactRecentRecords.length; i += HISTORY_ROWS_PER_BLOCK) {
+    allRecentBlocks.push(
+      "Recorded application history, oldest first (data):\n" +
+        serializeApplicationData(
+          compactRecentRecords.slice(i, i + HISTORY_ROWS_PER_BLOCK),
+        ),
+    );
+  }
+  const totalCompleteBlocks = Math.floor(
+    compactRecentRecords.length / HISTORY_ROWS_PER_BLOCK,
+  );
+  const firstKeptBlock = Math.max(
+    0,
+    totalCompleteBlocks - MAX_COMPLETE_UNRELATED_BLOCKS,
+  );
+  const omittedCount = firstKeptBlock * HISTORY_ROWS_PER_BLOCK;
+  const omittedApplications = compactRecentRecords.slice(0, omittedCount);
+
+  const remainingTracker = [...tracker.values()];
+  const sameEmployerTracker: typeof remainingTracker = [];
+  const unrelatedTracker: typeof remainingTracker = [];
+  for (const entry of remainingTracker) {
+    if (isSameEmployer(entry.company, targetCompany))
+      sameEmployerTracker.push(entry);
+    else unrelatedTracker.push(entry);
+  }
+  const keptUnrelatedTracker = unrelatedTracker
+    .slice(-MAX_UNRELATED_TRACKER_ENTRIES)
+    .map(({ source, jobId, title, company, status, statusAt, appliedAt }) => ({
+      source,
+      jobId,
+      title,
+      company,
+      status,
+      statusAt,
+      appliedAt,
+    }));
+  const omittedTrackerCount =
+    unrelatedTracker.length - keptUnrelatedTracker.length;
+
+  const sameEmployerHistory = [
+    ...sameEmployerApplications,
+    ...sameEmployerTracker,
+  ];
+  const unrelatedHistorySummary =
+    omittedCount > 0 || omittedTrackerCount > 0
+      ? {
+          ...(omittedCount > 0
+            ? {
+                omittedApplications: omittedCount,
+                omittedSubmittedApplications: omittedApplications.filter(
+                  (entry) =>
+                    entry.state === "submitted" ||
+                    entry.submissionOutcome?.outcome === "submitted",
+                ).length,
+                earliestOmittedUpdatedAt: omittedApplications[0]?.updatedAt,
+                latestOmittedUpdatedAt:
+                  omittedApplications.at(-1)?.updatedAt,
+              }
+            : {}),
+          ...(omittedTrackerCount > 0
+            ? { omittedTrackerEntries: omittedTrackerCount }
+            : {}),
+          note: "Full history for this application, posting, and employer/origin is already included in sameEmployerHistory. Older unrelated-employer records are summarized here to keep Turn-1 context compact; read_context_history / read_context_part can inspect archived earlier turns if ever needed.",
+        }
+      : undefined;
+
   return {
-    completeBlocks: blocks.slice(0, completeBlockCount),
-    partialBlock: blocks[completeBlockCount],
+    completeBlocks: allRecentBlocks.slice(firstKeptBlock, totalCompleteBlocks),
+    partialBlock: allRecentBlocks[totalCompleteBlocks],
     currentApplication,
-    otherTrackerHistory: [...tracker.values()],
+    sameEmployerHistory,
+    otherTrackerHistory: keptUnrelatedTracker,
+    unrelatedHistorySummary,
   };
 }
 
@@ -187,6 +500,7 @@ export function applicationModelFactsMessages(
   payDisclosed: boolean,
   applicationRecordId?: string,
   openNeedsYouQuestions?: ApplyAgentConfig["openNeedsYouQuestions"],
+  startingUrl?: string,
 ) {
   const reusableAnswers: ApplyAnswerSources["reusableAnswers"][number][] = [];
   const applicationAnswers: typeof reusableAnswers = [];
@@ -200,11 +514,18 @@ export function applicationModelFactsMessages(
     else reusableAnswers.push(answer);
   }
   const ownerFacts = modelOwnerFacts(sources, { payDisclosed });
-  const history = modelHistory(sources.history, applicationRecordId);
+  const history = modelHistory(
+    sources.history,
+    sources.posting,
+    applicationRecordId,
+    startingUrl,
+  );
   const jobFacts = {
     ...applicationJobFacts(sources, { payDisclosed }),
     currentApplication: history.currentApplication,
+    sameEmployerHistory: history.sameEmployerHistory,
     otherTrackerHistory: history.otherTrackerHistory,
+    unrelatedHistorySummary: history.unrelatedHistorySummary,
     savedAnswers: applicationSavedAnswers(applicationAnswers),
   };
   return {
@@ -218,7 +539,7 @@ export function applicationModelFactsMessages(
         serializeApplicationData(applicationSavedAnswers(reusableAnswers))
       : undefined,
     job:
-      "Facts for this application. Follow the person's taskGuidance when supplied. currentApplication is this run's own history. Any savedAnswers here are scoped to an application; read them alongside the person's saved-answer library. Each record gives its storedFactId:\n" +
+      "Facts for this application. Follow the person's taskGuidance when supplied. currentApplication is this run's own history. sameEmployerHistory holds full recorded applications and tracker entries for this employer, posting, or site origin — check confirmed submissions against any employer-wide quota or duplicate-role rule before filling or sending. Any savedAnswers here are scoped to an application; read them alongside the person's saved-answer library. Each record gives its storedFactId:\n" +
       serializeApplicationData(jobFacts) +
       (openNeedsYouQuestions?.length
         ? "\nOpen Needs you questions (openNeedsYouQuestions, data):\n" +

@@ -10,6 +10,7 @@ import { APP_AI_ACCESS, type AiAccessWatch } from "../internal/ai-access-watch";
 import {
   buildApplyFormObservation,
   fileUploadProblems,
+  isSameEmployer,
   questionPrompt,
   UPLOAD_REPAIR_QUESTION_ID,
   type ApplyAgentResult,
@@ -41,6 +42,7 @@ import {
   type ApplicationReviewCard,
   type ApplicationRow,
   type ApplyExecutionResult,
+  type CandidateApplicationHistory,
   type CandidateProfile,
   type JobDetail,
   type JobFinderSettings,
@@ -205,6 +207,18 @@ export const applicationIdentity = (id: number, attempt: number) => ({
   resultId: `application_${id}_attempt_${attempt}`,
 });
 
+export interface PriorSiteSendOutcome {
+  outcome: SubmissionOutcomeRecord["outcome"];
+  attemptedAt: string;
+  evidence: string[];
+  applicationId?: number;
+  company?: string;
+  title?: string;
+  submittedAt?: string | null;
+  postingUrl?: string;
+  state?: string;
+}
+
 /** Recorded site evidence is supplied as facts, without interpreting the site's words. */
 export async function readPriorSiteSendOutcomes(
   repository: Pick<
@@ -212,31 +226,164 @@ export async function readPriorSiteSendOutcomes(
     "listSubmissionOutcomeRecords" | "getSubmissionPreflightRecord"
   >,
   origin: string,
-) {
+  options?: {
+    applications?: readonly CandidateApplicationHistory["applications"][number][];
+    company?: string;
+  },
+): Promise<PriorSiteSendOutcome[]> {
   const outcomes = await repository.listSubmissionOutcomeRecords();
+  const knownApplications = options?.applications ?? [];
+  const byRecordId = new Map(
+    knownApplications.map((app) => [`application_${app.id}`, app]),
+  );
+  const byJobId = new Map(
+    knownApplications.map((app) => [String(app.jobId), app]),
+  );
+  // Track whether multiple distinct employers share this origin (e.g. a hosted
+  // job board/ATS) so unrelated employers' submitted rows aren't mixed into
+  // another employer's send history while origin-wide refusals still surface.
+  const distinctEmployersOnOrigin: string[] = [];
+  for (const app of knownApplications) {
+    const appOrigins = [
+      URL.parse(app.applyUrl ?? "")?.origin,
+      URL.parse(app.url)?.origin,
+      ...(app.submissionOutcome?.evidence.map(
+        (item) => item.destination.origin,
+      ) ?? []),
+    ];
+    if (!appOrigins.includes(origin)) continue;
+    if (
+      !distinctEmployersOnOrigin.some((existing) =>
+        isSameEmployer(existing, app.company),
+      )
+    ) {
+      distinctEmployersOnOrigin.push(app.company);
+    }
+  }
+  const multiEmployerOrigin = distinctEmployersOnOrigin.length > 1;
+  const matchedApplicationIds = new Set<number>();
+
   const history = await Promise.all(
-    outcomes.map(async (entry) => {
+    outcomes.map(async (entry): Promise<PriorSiteSendOutcome | null> => {
       const parsed = SubmissionOutcomeRecordSchema.safeParse(entry);
-      if (!parsed.success || parsed.data.outcome === "submitted") return null;
-      const { preflightId, outcome, attemptedAt, evidence, browserAction } =
-        parsed.data;
-      const summaries = evidence
-        .filter((item) => item.destination.origin === origin)
-        .map((item) => item.summary);
+      if (!parsed.success) return null;
+      const {
+        preflightId,
+        outcome,
+        attemptedAt,
+        verifiedAt,
+        evidence,
+        browserAction,
+        applicationRecordId,
+        jobId,
+      } = parsed.data;
+      const app =
+        byRecordId.get(applicationRecordId) ?? byJobId.get(jobId) ?? undefined;
+      const sameOriginEvidence = evidence.filter(
+        (item) => item.destination.origin === origin,
+      );
+      const summaries = sameOriginEvidence.map((item) => item.summary);
+      let preflightMatchesOrigin = false;
       if (
-        browserAction?.detail &&
+        (browserAction?.detail ||
+          (outcome === "submitted" && sameOriginEvidence.length === 0)) &&
         (await repository.getSubmissionPreflightRecord(preflightId))?.origin ===
           origin
-      )
-        summaries.push(browserAction.detail);
-      return summaries.length
-        ? { outcome, attemptedAt, evidence: uniqueStrings(summaries) }
-        : null;
+      ) {
+        preflightMatchesOrigin = true;
+        if (browserAction?.detail) summaries.push(browserAction.detail);
+      }
+      const matchesTargetCompany = Boolean(
+        options?.company && app && isSameEmployer(app.company, options.company),
+      );
+      const sameOriginMatch =
+        sameOriginEvidence.length > 0 || preflightMatchesOrigin;
+      if (outcome === "submitted") {
+        if (
+          options?.company &&
+          app &&
+          multiEmployerOrigin &&
+          !matchesTargetCompany
+        ) {
+          return null;
+        }
+        if (!sameOriginMatch && !matchesTargetCompany) return null;
+        if (matchesTargetCompany && summaries.length === 0) {
+          summaries.push(...evidence.map((item) => item.summary));
+          if (browserAction?.detail) summaries.push(browserAction.detail);
+        }
+      } else {
+        if (!sameOriginMatch || summaries.length === 0) return null;
+      }
+      if (app) matchedApplicationIds.add(app.id);
+      return {
+        outcome,
+        attemptedAt,
+        evidence: uniqueStrings(summaries),
+        ...(app
+          ? {
+              applicationId: app.id,
+              company: app.company,
+              title: app.title,
+              submittedAt:
+                app.submittedAt ??
+                (outcome === "submitted" ? (verifiedAt ?? attemptedAt) : null),
+              postingUrl: app.applyUrl ?? app.url,
+              state: app.state,
+            }
+          : outcome === "submitted" && verifiedAt
+            ? { submittedAt: verifiedAt }
+            : {}),
+      };
     }),
   );
-  return history
-    .filter((entry) => entry !== null)
-    .sort((a, b) => a.attemptedAt.localeCompare(b.attemptedAt));
+
+  const results = history.filter(
+    (entry): entry is PriorSiteSendOutcome => entry !== null,
+  );
+
+  // Also include confirmed submitted applications for the same employer (or
+  // single-employer origin) not already represented by a ledger record above.
+  for (const app of knownApplications) {
+    if (matchedApplicationIds.has(app.id)) continue;
+    const isSubmitted =
+      app.state === "submitted" ||
+      app.submissionOutcome?.outcome === "submitted";
+    if (!isSubmitted) continue;
+    const matchesCompany = Boolean(
+      options?.company && isSameEmployer(app.company, options.company),
+    );
+    const appOrigins = [
+      URL.parse(app.applyUrl ?? "")?.origin,
+      URL.parse(app.url)?.origin,
+      ...(app.submissionOutcome?.evidence.map(
+        (item) => item.destination.origin,
+      ) ?? []),
+    ];
+    const matchesOrigin = !multiEmployerOrigin && appOrigins.includes(origin);
+    if (!matchesCompany && !matchesOrigin) continue;
+    const evidenceSummaries = uniqueStrings(
+      app.submissionOutcome?.evidence.map((item) => item.summary) ?? [],
+    );
+    results.push({
+      outcome: "submitted",
+      attemptedAt:
+        app.submissionOutcome?.attemptedAt ?? app.submittedAt ?? app.updatedAt,
+      evidence: evidenceSummaries,
+      applicationId: app.id,
+      company: app.company,
+      title: app.title,
+      submittedAt:
+        app.submittedAt ??
+        app.submissionOutcome?.verifiedAt ??
+        app.submissionOutcome?.attemptedAt ??
+        null,
+      postingUrl: app.applyUrl ?? app.url,
+      state: app.state,
+    });
+  }
+
+  return results.sort((a, b) => a.attemptedAt.localeCompare(b.attemptedAt));
 }
 
 type SendLedger = Pick<SendGuards, "getSubmissionIdempotencyRecord"> & {
@@ -1386,7 +1533,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           uncertainSendObservations,
           priorWaitingSend,
           readPriorSiteSendOutcomes: (siteOrigin) =>
-            readPriorSiteSendOutcomes(deps.authorityRepository, siteOrigin),
+            readPriorSiteSendOutcomes(deps.authorityRepository, siteOrigin, {
+              applications: applications.history().applications,
+              company: job.company,
+            }),
           saveAttemptProgress: saveProgress,
           saveSendObservation: (sendCallId, observation) => {
             const previousSnapshot =
@@ -1997,13 +2147,46 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       };
       const observedUrl = prepared?.finalUrl ?? result.replay.lastUrl ?? target;
       const pageUrl = safePageUrl(observedUrl);
+      const isPublicEntryApplyUrl = (url: string): boolean => {
+        if (traceSafe(url) !== url) return false;
+        const candidate = URL.parse(url);
+        const posting = URL.parse(target);
+        if (!candidate) return false;
+        // Internal wizard sub-steps (e.g. /apply/cv) and verification endpoints
+        // depend on an in-flight tab session and fail when opened in a fresh
+        // browser; prefer the posting's public entry URL instead.
+        if (
+          /\/apply\/(?:cv|resume|upload|documents?|questions?|profile|personal|experience|education|review|summary|confirm|verify|submit|step(?:[-_/]?\d+)?)(?:\/|$)/iu.test(
+            candidate.pathname,
+          ) ||
+          /\/verify\/?$/iu.test(candidate.pathname)
+        ) {
+          return false;
+        }
+        // When staying on the same origin as the posting URL, reject redirected
+        // session/application paths whose numeric ID disagrees with the posting
+        // ID (e.g. .../16934380/apply/cv vs posting .../16981876-...).
+        if (posting && candidate.origin === posting.origin) {
+          const postingIds: string[] = posting.pathname.match(/\d{4,}/gu) ?? [];
+          const candidateIds: string[] =
+            candidate.pathname.match(/\d{4,}/gu) ?? [];
+          if (
+            postingIds.length > 0 &&
+            candidateIds.length > 0 &&
+            !postingIds.some((id) => candidateIds.includes(id))
+          ) {
+            return false;
+          }
+        }
+        return true;
+      };
       const publicApplyUrl = ownBrowser
         ? [
             snapshot?.observation.pageUrl,
             prepared?.finalUrl ?? result.replay.lastUrl,
           ]
             .map(safePageUrl)
-            .find((url) => url && traceSafe(url) === url)
+            .find((url): url is string => Boolean(url && isPublicEntryApplyUrl(url)))
         : null;
       jobs.transaction(() => {
         applications.needsYou.request({
