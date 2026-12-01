@@ -1,6 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
 import type { BrowserContext, Locator, Page } from "playwright";
-import { createHostQueue } from "./host-queue";
 import { createHttpPageReader } from "./http-page-reader";
 import { readRenderedPageHtml } from "./rendered-page-reader";
 import { choosePageOption } from "./choose-page-option";
@@ -17,34 +16,6 @@ function hits(log: ReturnType<typeof vi.spyOn>) {
       : [],
   );
 }
-test("host queues report the active total and per-host boundaries and keep queued work", async () => {
-  const log = vi.spyOn(console, "warn").mockImplementation(() => {}),
-    queue = createHostQueue({ limit: 2, perHost: 1 }),
-    signal = new AbortController().signal;
-  let release!: () => void;
-  const first = queue.run(
-    "a",
-    signal,
-    () =>
-      new Promise<void>((resolve) => {
-        release = resolve;
-      }),
-  );
-  await Promise.resolve();
-  const second = queue.run("a", signal, () => Promise.resolve("second"));
-  const third = queue.run("b", signal, () => Promise.resolve("third"));
-  const fourth = queue.run("c", signal, () => Promise.resolve("fourth"));
-  release();
-  expect(await Promise.all([first, second, third, fourth])).toEqual([
-    undefined,
-    "second",
-    "third",
-    "fourth",
-  ]);
-  expect(hits(log).map((hit) => hit.limit)).toEqual(
-    expect.arrayContaining(["host_queue_per_host", "host_queue_total"]),
-  );
-});
 test("an HTTP refusal waits for the site and asks again instead of handing the read to a browser", async () => {
   vi.useFakeTimers();
   const request = vi

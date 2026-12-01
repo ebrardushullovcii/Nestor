@@ -3465,26 +3465,39 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
       }
     },
     clickElement: async (ref, options): Promise<ApplyWriteResult> => {
-      const press = watchPagePress(page, options);
+      const closedShadow = /^s\d+$/u.test(ref);
+      const target = closedShadow
+        ? null
+        : (actionLocator(page, ref) ??
+          linkLocator(page, ref) ??
+          clickableLocator(page, ref) ??
+          controlLocator(page, ref));
+      const origin =
+        options?.applicationSend && target
+          ? await evaluatePresent(
+              target,
+              (element) => element.ownerDocument.location?.origin,
+              undefined,
+            ).catch(() => undefined)
+          : undefined;
+      const press = watchPagePress(
+        page,
+        options && origin && origin !== "null"
+          ? { ...options, applicationOrigin: origin }
+          : options,
+      );
       let result: ApplyWriteResult;
-      let target: Locator | null = null;
       try {
-        if (/^s\d+$/u.test(ref)) {
+        if (closedShadow) {
           result = await clickClosedShadowControl(page, ref);
         } else {
-          const locator =
-            actionLocator(page, ref) ??
-            linkLocator(page, ref) ??
-            clickableLocator(page, ref) ??
-            controlLocator(page, ref);
-          target = locator;
-          if (!locator)
+          if (!target)
             result = {
               ok: false,
               error: `There is nothing called ${ref} here.`,
             };
           else {
-            await clickAndSettle(page, locator);
+            await clickAndSettle(page, target);
             result = { ok: true, observedValue: "clicked" };
           }
         }

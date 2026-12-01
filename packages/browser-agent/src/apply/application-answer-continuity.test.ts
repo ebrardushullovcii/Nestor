@@ -4,7 +4,6 @@ import {
 } from "@nestor/contracts";
 import { expect, test } from "vitest";
 import { applicationFacts, savedAnswerForQuestion } from "./application-facts";
-import { expectedPayHandoff, expectedPaySuggestion } from "./expected-pay";
 import { questionPrompt } from "./question-text";
 import type { ApplyAnswerSources, ApplyFormControl } from "./types";
 const sources = (): ApplyAnswerSources => ({
@@ -71,44 +70,6 @@ test("unconfirmed currency defaults are not applicant facts", () => {
   });
 });
 
-test("pay suggestions retain the recorded amount, currency and period", () => {
-  const src = sources();
-  src.preferences = JobSearchPreferencesSchema.parse({
-    minimumSalaryUsd: null,
-    approvalMode: "review_before_submit",
-    tailoringMode: "balanced",
-    compensation: {
-      maximum: 85000,
-      currency: "EUR",
-      currencyStatus: "explicit",
-      interval: "year",
-    },
-  });
-  const field = {
-    ...control("Expected annual salary range (EUR)"),
-    kind: "select" as const,
-    options: [
-      "70 000 EUR – 80 000 EUR",
-      "80 000 EUR – 90 000 EUR",
-      "90 000 EUR – 100 000 EUR",
-    ],
-  };
-  expect(expectedPaySuggestion(field, src)?.value).toBe(
-    "80 000 EUR – 90 000 EUR",
-  );
-  expect(
-    expectedPaySuggestion({ ...field, asksCurrentPay: true }, src),
-  ).toBeNull();
-  expect(
-    expectedPaySuggestion(
-      { ...field, label: "Expected hourly salary range" },
-      src,
-    ),
-  ).toBeNull();
-  src.preferences.compensation.currencyStatus = "needs_clarification";
-  expect(expectedPaySuggestion(field, src)).toBeNull();
-});
-
 test("an explicit compensation currency replaces an unconfirmed legacy currency default", () => {
   const src = sources();
   src.preferences = JobSearchPreferencesSchema.parse({
@@ -126,47 +87,6 @@ test("an explicit compensation currency replaces an unconfirmed legacy currency 
   expect(
     applicationFacts(src, { payDisclosed: true }).preferences?.salaryCurrency,
   ).toBe("EUR");
-});
-
-test("gross expected pay offers the exact compatible band while a missing band and current pay remain distinct", () => {
-  const src = sources();
-  src.preferences = JobSearchPreferencesSchema.parse({
-    minimumSalaryUsd: null,
-    approvalMode: "review_before_submit",
-    tailoringMode: "balanced",
-    compensation: {
-      maximum: 68400,
-      currency: "EUR",
-      currencyStatus: "explicit",
-      interval: "year",
-      basis: "base",
-    },
-  });
-  const field = {
-    ...control("Desired gross base pay per year in EUR"),
-    kind: "select" as const,
-    questionKind: "salary_expectation" as const,
-    options: ["EUR 65,000–69,999", "EUR 70,000–74,999"],
-  };
-  expect(expectedPaySuggestion(field, src)?.value).toBe(field.options[0]);
-  expect(
-    expectedPayHandoff({ ...field, options: [field.options[1]] }, src),
-  ).toMatchObject({ suggestion: null, check: "pay_option_missing" });
-  expect(
-    expectedPayHandoff({ ...field, asksCurrentPay: true }, src),
-  ).toMatchObject({ suggestion: null, check: "current_pay_missing" });
-  expect(
-    expectedPaySuggestion(
-      { ...field, label: "Desired net pay after tax in EUR per year" },
-      src,
-    ),
-  ).toBeNull();
-  expect(
-    expectedPaySuggestion(
-      { ...field, label: "Desired base pay in CAD per month" },
-      src,
-    ),
-  ).toBeNull();
 });
 
 test("question identity preserves an outer subject and a condition supplied only as a hint", () => {

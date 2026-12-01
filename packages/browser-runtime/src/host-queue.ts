@@ -1,5 +1,5 @@
 import { AsyncResource } from "node:async_hooks";
-import { reportSelfLimitHit } from "@nestor/core";
+import { traceEvent } from "@nestor/core/run-trace";
 
 /**
  * Fair, bounded concurrency per host. Waiting and server cooldowns occupy no
@@ -81,19 +81,14 @@ export function createHostQueue(options: {
         hosts.set(key, host);
       }
       const group = host;
-      if (active >= limit())
-        reportSelfLimitHit({
-          limit: "host_queue_total",
-          kind: "concurrency",
-          value: limit(),
-          where: "browser-runtime/createHostQueue",
-        });
-      if (group.active >= options.perHost)
-        reportSelfLimitHit({
-          limit: "host_queue_per_host",
-          kind: "concurrency",
-          value: options.perHost,
-          where: "browser-runtime/createHostQueue",
+      const totalLimit = limit();
+      if (active >= totalLimit || group.active >= options.perHost)
+        traceEvent("host_queue_wait", {
+          kind: "queued",
+          totalLimit,
+          perHostLimit: options.perHost,
+          active,
+          hostActive: group.active,
         });
       return new Promise<T>((resolve, reject) => {
         let started = false,

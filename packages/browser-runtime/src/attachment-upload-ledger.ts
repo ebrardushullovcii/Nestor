@@ -6,6 +6,7 @@ import {
   installMutationResponseBodyObserver,
   inspectPageMutationResponse,
 } from "./mutation-response-body";
+import { mutationResponseSaysError } from "./mutation-response";
 
 /**
  * What the site's own server said about each file sent from a page.
@@ -24,8 +25,8 @@ import {
  *
  * Outcomes are ordered by when they completed. Only a carrier that got
  * through proves the file arrived, and only while no refusal came after it:
- * a carrier refusal stands until a later carrier succeeds, and a mention or
- * linked request that fails after the last good carrier refuses too. A
+ * a carrier refusal stands until a later carrier succeeds. After storage
+ * accepts the file, follow-up requests need their own upload refusal. A
  * mention or linked request that succeeds proves nothing (an autosave naming
  * the file, or a confirm after the storage refused it). A carrier got
  * through only when the shared mutation-response check judged it "accepted":
@@ -55,6 +56,8 @@ interface UploadRecord {
   /** Keys, ids and URLs a successful answer handed out. */
   tokens: string[];
   status: "pending" | "accepted" | "rejected" | "unconfirmed";
+  /** Body of a nominally successful follow-up that reported an error. */
+  refusalBody?: unknown;
   /** Held back by Nestor's own fence; the site never saw it. */
   blocked: boolean;
   /**
@@ -342,6 +345,8 @@ async function settle(page: Page, record: UploadRecord, response: Response) {
   const { judgment, body } = await inspectPageMutationResponse(page, response);
   if (judgment === "refused") {
     record.status = "rejected";
+    if (!record.carriesFile && record.httpStatus < 400)
+      record.refusalBody = body;
     return;
   }
   if (record.carriesFile && judgment !== "accepted") {
@@ -430,6 +435,30 @@ export function watchAttachmentUploads(page: Page): void {
   });
 }
 
+/** The shared response inspection also sees errors in unrelated mutations. */
+function refusesAttachment(body: unknown, name: string, depth = 0): boolean {
+  if (depth > 8) return false;
+  if (typeof body === "string")
+    return (
+      (body.toLowerCase().includes(name) ||
+        /\b(?:file upload|upload|attachment|resume|file type)\b/iu.test(
+          body,
+        )) &&
+      mutationResponseSaysError(body)
+    );
+  if (!body || typeof body !== "object") return false;
+  return Object.entries(body as Record<string, unknown>).some(([key, value]) => {
+    const uploadField =
+      /^(?:upload|uploaded|file|attachment|resume)(?:status|error|errors|errorCode|errorMessage|Result)?$/iu.test(
+        key.replace(/[-_]/gu, ""),
+      );
+    return (
+      (uploadField && mutationResponseSaysError({ [key]: value })) ||
+      refusesAttachment(value, name, depth + 1)
+    );
+  });
+}
+
 /** The server's word on one chosen file; the module comment has the rules. */
 function attachmentUploadEvidence(
   page: Page,
@@ -509,7 +538,14 @@ function attachmentUploadEvidence(
   const after = lastCarrier ? order(lastCarrier) : 0;
   if (
     group.some(
-      (record) => record.status === "rejected" && order(record) > after,
+      (record) =>
+        record.status === "rejected" &&
+        order(record) > after &&
+        (lastCarrier?.status !== "accepted" ||
+          record.httpStatus === undefined ||
+          record.httpStatus >= 400 ||
+          record.blocked ||
+          refusesAttachment(record.refusalBody, name)),
     )
   )
     return evidence("rejected");

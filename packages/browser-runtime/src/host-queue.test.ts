@@ -1,5 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { expect, test } from "vitest";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, test, vi } from "vitest";
 import { createHostQueue } from "./host-queue";
 function gate() {
   let release!: () => void;
@@ -131,4 +134,41 @@ test("queued work runs in the context of the caller that queued it, not the run 
     "listing-3",
     "listing-3",
   ]);
+});
+
+test("concurrency waits trace queued work without a cap intervention", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "nestor-host-queue-"));
+  vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
+  try {
+    const queue = createHostQueue({ limit: 1, perHost: 1 });
+    const signal = new AbortController().signal;
+    const first = gate();
+    const active = queue.run("jobs.example", signal, () => first.promise);
+    const waiting = queue.run("jobs.example", signal, () =>
+      Promise.resolve("done"),
+    );
+    first.release();
+    await active;
+    expect(await waiting).toBe("done");
+    const lines = await readFile(
+      join(dir, `events-${process.pid}.jsonl`),
+      "utf8",
+    );
+    expect(
+      lines
+        .trim()
+        .split("\n")
+        .map((line): unknown => JSON.parse(line)),
+    ).toEqual([
+      expect.objectContaining({
+        event: "host_queue_wait",
+        kind: "queued",
+        active: 1,
+        hostActive: 1,
+      }),
+    ]);
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(dir, { recursive: true, force: true });
+  }
 });

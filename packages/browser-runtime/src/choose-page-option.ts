@@ -88,9 +88,11 @@ export async function choosePageOption(
   const report: ListReport = (state, finished = false) => {
     latest = state;
     complete = finished;
+    if (finished) seen.clear();
     for (const option of state.options)
       seen.set(normalizeOptionLabel(option), option);
   };
+  let custom: { scope: Frame | Page; before: ListsBefore } | undefined;
   try {
     await requests.bound;
     const isNative = await evaluatePresent(
@@ -103,42 +105,53 @@ export async function choosePageOption(
       const innerSelect = locator.locator("select");
       if ((await innerSelect.count()) === 1) native = innerSelect;
     }
-    const before = native ? {} : await openListsBefore(locator);
-    const result = await (native
-      ? chooseNativeOption(native, label, progressAt, report)
-      : chooseCustomOption(page, locator, label, progressAt, report, before));
-    if (!native) {
-      // A list this call opened and did not choose from is closed again, so
-      // it does not lie over the next field.
-      if (!result.ok) await closeList(locator);
-      const scope = (await controlFrame(locator)) ?? page;
-      const list = await boundList(scope, locator, before);
+    let result: ApplyWriteResult;
+    if (native) {
+      result = await chooseNativeOption(native, label, progressAt, report);
+    } else {
+      custom = {
+        scope: (await controlFrame(locator)) ?? page,
+        before: await openListsBefore(locator),
+      };
+      result = await chooseCustomOption(
+        custom.scope,
+        locator,
+        label,
+        progressAt,
+        report,
+        custom.before,
+      );
+    }
+    if (custom) {
+      const list = await boundList(custom.scope, locator, custom.before, true);
+      if (!result.ok) await closeList(locator, list);
       const state = list ? await readList(list) : null;
       const expanded = await attribute(locator, "aria-expanded");
-      if (state)
-        report(
-          {
-            ...state,
-            visible: expanded === "false" ? false : state.visible,
-            loading:
-              state.loading ||
-              (await attribute(locator, "aria-busy")) === "true",
-          },
-          complete,
-        );
-      else
-        latest = {
-          ...latest,
-          visible: expanded === "true",
-          loading: (await attribute(locator, "aria-busy")) === "true",
-        };
+      latest = {
+        ...latest,
+        visible:
+          expanded === "false"
+            ? false
+            : (state?.visible ?? expanded === "true"),
+        loading:
+          (state?.loading ?? false) ||
+          (await attribute(locator, "aria-busy")) === "true",
+      };
     }
+    const controlState = await controlResultState(native ?? locator);
     const lookupFailure = requests.lookupFailure();
     return {
       ...(lookupFailure && !result.ok
         ? uncertain(`The picker lookup failed: ${lookupFailure}`)
-        : result),
-      controlState: await controlResultState(locator),
+        : custom && result.ok && !controlState.present
+          ? uncertain(
+              "The picker changed before its selection could be confirmed.",
+            )
+          : result),
+      controlState:
+        custom && result.ok && controlState.present
+          ? { ...controlState, selectedOptions: [result.observedValue] }
+          : controlState,
       optionList: {
         open: latest.visible,
         busy: latest.loading,
@@ -147,6 +160,15 @@ export async function choosePageOption(
       },
     };
   } catch (error) {
+    if (custom) {
+      const list = await boundList(
+        custom.scope,
+        locator,
+        custom.before,
+        true,
+      ).catch(() => null);
+      await closeList(locator, list);
+    }
     return {
       ok: false,
       error: describeBrowserError(
@@ -187,6 +209,7 @@ export async function readPageOptions(
   );
   if (native) return native.filter((text) => !PLACEHOLDER.test(text));
   const requests = watchControlRequests(page, locator);
+  let closeTarget: Locator | null = null;
   try {
     await requests.bound;
     const scope = (await controlFrame(locator)) ?? page;
@@ -204,12 +227,16 @@ export async function readPageOptions(
       nothing,
       requests.progressAt,
     );
+    closeTarget =
+      shown.kind === "settled"
+        ? shown.list
+        : await boundList(scope, locator, before, true);
     if (shown.kind !== "settled") return null;
     const read = await readWholeList(shown.list, nothing);
     return read.options.length ? read.options : null;
   } finally {
     requests.stop();
-    await closeList(locator);
+    await closeList(locator, closeTarget);
   }
 }
 
@@ -217,7 +244,27 @@ export async function readPageOptions(
  * Leaves the picker the way a person leaves one they gave up on: focus moves
  * away, which closes its list and drops unfinished search text.
  */
-async function closeList(locator: Locator): Promise<void> {
+async function closeList(
+  locator: Locator,
+  list?: Locator | null,
+): Promise<void> {
+  if (list && (await readList(list).catch(() => null))?.visible) {
+    await evaluatePresent(
+      locator,
+      (element) => {
+        element.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Escape",
+            code: "Escape",
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+          }),
+        );
+      },
+      undefined,
+    ).catch(() => undefined);
+  }
   await evaluatePresent(
     locator,
     (element) => {
@@ -361,7 +408,7 @@ export async function settleFieldLookup(
         open,
         busy,
         options: open ? (state?.options ?? []) : [],
-        complete: open && !busy && !failure,
+        complete: false,
       };
     }
     await pause(POLL_MS);
@@ -701,12 +748,13 @@ export async function readWholeList(
           const windowed = () =>
             rows.some(
               (option) =>
+                option.getAttribute("aria-setsize") === "-1" ||
                 Number(option.getAttribute("aria-setsize") ?? 0) > seen.size ||
                 Number(option.getAttribute("aria-posinset") ?? 0) > seen.size,
             );
           const done = (complete: boolean, found: string | null) => ({
             options: [...choices.values()],
-            complete: found !== null || (complete && !windowed()),
+            complete: found === null && complete && !windowed(),
             found,
           });
           let found = collect();
@@ -794,22 +842,28 @@ async function listFacts(locator: Locator): Promise<ListboxFacts[]> {
  * before the click or the keys.
  */
 export async function openListsBefore(locator: Locator): Promise<ListsBefore> {
+  const alreadyExpanded = (await attribute(locator, "aria-expanded")) === "true";
   return Object.fromEntries(
-    (await listFacts(locator)).map((list) => [list.mark, list.signature]),
+    (await listFacts(locator))
+      .filter(
+        (list) =>
+          !(alreadyExpanded && list.relation === "popup" && list.adjacent),
+      )
+      .map((list) => [list.mark, list.signature]),
   );
 }
 
 /**
  * The list this control names as its own (aria-controls or aria-owns, else
- * the list its active option sits in). A control that names none answers in
- * the list that floated open or changed since `before`, or the one open right
- * beside it (`pickLookupList`). A list of what the field already holds, or a
- * list belonging to another field, is never its lookup list.
+ * the list its active option sits in). For a selection, an unnamed popup
+ * must open during this interaction. Text lookups also track changes to
+ * the suggestions already visible beside the field.
  */
 async function boundList(
   scope: Frame | Page,
   locator: Locator,
   before: ListsBefore | null,
+  freshOnly = false,
 ): Promise<Locator | null> {
   const ids = (
     (await attribute(locator, "aria-controls")) ??
@@ -821,7 +875,7 @@ async function boundList(
     .filter(Boolean);
   if (ids.length === 1)
     return scope.locator(`[id="${ids[0]!.replace(/["\\]/gu, "\\$&")}"]`);
-  const mark = pickLookupList(await listFacts(locator), before);
+  const mark = pickLookupList(await listFacts(locator), before, freshOnly);
   return mark ? scope.locator(`[${LIST_MARK}="${mark}"]`) : null;
 }
 
@@ -833,7 +887,7 @@ async function openCustomList(
   const isOpen = async () => {
     const expanded = await attribute(locator, "aria-expanded");
     if (expanded === "true" || expanded === "false") return expanded === "true";
-    const list = await boundList(scope, locator, before);
+    const list = await boundList(scope, locator, before, true);
     return list !== null && (await readList(list))?.visible === true;
   };
 
@@ -919,12 +973,8 @@ async function pressRow(list: Locator, text: string): Promise<void> {
   );
 }
 
-/** What the control shows as chosen: its value, chips, or the list's marked row. */
-async function shownChoices(
-  list: Locator,
-  locator: Locator,
-  text: string,
-): Promise<string[]> {
+/** What the target renders independently of its popup's option rows. */
+async function shownChoices(locator: Locator, popupMark?: string | null) {
   const composite = (
     await locator.evaluateAll(collectCustomComboboxStates, [0])
   )[0]?.[1];
@@ -939,41 +989,55 @@ async function shownChoices(
             ...root.querySelectorAll<HTMLElement>(
               "[class*='multi-value__label'], [class*='multiValue'] [class*='label' i]",
             ),
-          ].map((chip) => chip.innerText)
+          ]
+            .filter(
+              (chip) =>
+                chip.getClientRects().length > 0 &&
+                !chip.closest('[hidden], [inert], [aria-hidden="true"]') &&
+                getComputedStyle(chip).visibility !== "hidden",
+            )
+            .map((chip) => chip.innerText)
         : [];
+      const editable =
+        !element.matches(":disabled, [readonly], [aria-readonly='true']") &&
+        (element instanceof HTMLInputElement ||
+          element instanceof HTMLTextAreaElement ||
+          (element as HTMLElement).isContentEditable);
       const value =
         element instanceof HTMLInputElement ||
         element instanceof HTMLTextAreaElement
           ? element.value
           : ((element as HTMLElement).innerText ?? element.textContent ?? "");
       return {
-        values: [...chips, element.getAttribute("aria-valuetext") ?? "", value],
-        listboxTrigger: element.matches(triggerSelector),
+        labels: [...chips, element.getAttribute("aria-valuetext") ?? ""],
+        value,
+        editable,
+        listboxTrigger:
+          element.matches(triggerSelector) ||
+          element.matches(
+            "[role='combobox']:not(input, textarea, [contenteditable='true'])",
+          ),
       };
     },
     APPLY_LISTBOX_TRIGGER_SELECTOR,
   );
-  // A list that stays open marks what it holds.
-  const marked = await list
-    .getByRole("option", { name: exactName(text), selected: true })
-    .count()
-    .catch(() => 0);
-  // A prompt that keeps its choices as items beside the search box.
   const held = own.listboxTrigger
     ? []
-    : (heldItems(await listFacts(locator)) ?? []);
-  return [
-    ...new Set(
-      [
-        composite?.selectedOptionLabel ?? "",
-        ...own.values,
-        ...held,
-        marked ? text : "",
-      ]
-        .map((value) => value.replace(/\s+/gu, " ").trim())
-        .filter(Boolean),
-    ),
-  ];
+    : (heldItems(
+        (await listFacts(locator)).filter((list) => list.mark !== popupMark),
+      ) ?? []);
+  const clean = (value: string) => value.replace(/\s+/gu, " ").trim();
+  return {
+    labels: [
+      ...new Set(
+        [composite?.selectedOptionLabel ?? "", ...own.labels, ...held]
+          .map(clean)
+          .filter(Boolean),
+      ),
+    ],
+    value: clean(own.value),
+    editable: own.editable,
+  };
 }
 
 /** Search queries only, never guesses at alternative answers. */
@@ -999,18 +1063,30 @@ async function selectRow(
   locator: Locator,
   text: string,
 ): Promise<ApplyWriteResult> {
+  const popupMark = await attribute(list, LIST_MARK).catch(() => null);
+  const before = await shownChoices(locator, popupMark);
   await pressRow(list, text);
   const wanted = normalizeOptionLabel(text);
-  // A picker may commit its choice a moment after the press; read until what
-  // it shows stops changing.
+  const matches = (value: string) => normalizeOptionLabel(value) === wanted;
+  let lookupCommitted = false;
+  const matchingChoice = (shown: Awaited<ReturnType<typeof shownChoices>>) =>
+    shown.labels.find(matches) ??
+    (matches(shown.value) &&
+    (!shown.editable || shown.value !== before.value || lookupCommitted)
+      ? shown.value
+      : undefined);
+  // A picker may commit a moment after the press. Search text alone does
+  // not prove that anything was selected.
   const pressedAt = Date.now();
-  let shown: string[] = [];
+  let shown = await shownChoices(locator, popupMark);
   let lastKey = "";
-  let stableSince = Date.now();
+  let stableSince = pressedAt;
   for (;;) {
-    shown = await shownChoices(list, locator, text);
-    const match = shown.find((value) => normalizeOptionLabel(value) === wanted);
-    if (match) return { ok: true, observedValue: match };
+    const popup = await readList(list);
+    lookupCommitted ||=
+      popup?.visible === false ||
+      (popup === null && (await list.count()) === 0);
+    if (matchingChoice(shown)) break;
     const key = JSON.stringify(shown);
     if (key !== lastKey) {
       lastKey = key;
@@ -1022,11 +1098,21 @@ async function selectRow(
     )
       break;
     await pause(POLL_MS);
+    shown = await shownChoices(locator, popupMark);
   }
+  await closeList(locator, list);
+  const retained = await shownChoices(locator, popupMark);
+  const match = matchingChoice(retained);
+  if (match) return { ok: true, observedValue: match };
+  const values = [
+    ...retained.labels,
+    ...(retained.value ? [retained.value] : []),
+  ];
+
   return {
     ok: false,
-    error: shown.length
-      ? `After "${text}" was pressed the picker shows ${shown.map((value) => `"${value}"`).join(", ")}, so "${text}" is not what it holds.`
+    error: values.length
+      ? `After "${text}" was pressed the picker shows ${values.map((value) => `"${value}"`).join(", ")}, so "${text}" is not what it holds.`
       : `"${text}" was pressed, but the picker shows no choice.`,
   };
 }
@@ -1058,7 +1144,7 @@ async function settle(
   let stableSince = Date.now();
   let bound = false;
   for (;;) {
-    const list = await boundList(scope, locator, before);
+    const list = await boundList(scope, locator, before, true);
     const state = list ? await readList(list) : null;
     if (list && state) {
       bound = true;
@@ -1093,7 +1179,6 @@ async function settle(
         (answersSearch ||
           Date.now() - Math.max(stableSince, networkProgress()) >= idleMs)
       ) {
-        report(state, true);
         return { kind: "settled", list, state };
       }
       if (
@@ -1124,7 +1209,7 @@ async function settle(
 }
 
 async function chooseCustomOption(
-  page: Page,
+  scope: Frame | Page,
   locator: Locator,
   label: string,
   networkProgress: () => number,
@@ -1137,8 +1222,15 @@ async function chooseCustomOption(
   if (
     selected &&
     normalizeOptionLabel(selected) === normalizeOptionLabel(label)
-  )
-    return { ok: true, observedValue: selected };
+  ) {
+    await closeList(locator, await boundList(scope, locator, before, true));
+    const retained = (await shownChoices(locator)).labels.find(
+      (value) => normalizeOptionLabel(value) === normalizeOptionLabel(label),
+    );
+    return retained
+      ? { ok: true, observedValue: retained }
+      : uncertain(`The picker did not keep "${label}" selected.`);
+  }
   const searchable = await evaluatePresent(
     locator,
     (element) =>
@@ -1147,7 +1239,7 @@ async function chooseCustomOption(
     undefined,
   );
   return chooseFromList(
-    page,
+    scope,
     locator,
     label,
     searchable,
@@ -1158,7 +1250,7 @@ async function chooseCustomOption(
 }
 
 async function chooseFromList(
-  page: Page,
+  scope: Frame | Page,
   locator: Locator,
   label: string,
   searchable: boolean,
@@ -1170,9 +1262,19 @@ async function chooseFromList(
   // Open it, type enough of the answer for the list to narrow to it, then
   // take the choice that says it. Typing first is what makes a list of two
   // hundred countries usable at all.
-  const scope = (await controlFrame(locator)) ?? page;
   await openCustomList(scope, locator, before);
   if (searchable) {
+    // Use an exact row the picker already offers before typing a query that
+    // might look identical to the committed value.
+    const list = await boundList(scope, locator, before, true);
+    const shown = list ? await readList(list) : null;
+    if (list && shown?.visible && !shown.loading) {
+      report(shown);
+      const exact = shown.options.find(
+        (option) => normalizeOptionLabel(option) === wanted,
+      );
+      if (exact) return selectRow(list, locator, exact);
+    }
     // Replacing identical search text otherwise produces no React change.
     // Clear this element first, without dismissing its list or parent modal.
     const typed = await evaluatePresent(
@@ -1199,17 +1301,10 @@ async function chooseFromList(
     report,
   );
   if (first.kind === "found") return selectRow(first.list, locator, first.text);
-  if (first.kind === "unbound") {
-    // No list says it belongs to this control. A list elsewhere on the page
-    // may still hold the choice, but its rows are not evidence of absence.
-    try {
-      return await selectRow(scope.locator("body"), locator, label.trim());
-    } catch {
-      return uncertain(
-        "The picker did not identify its option list, so its choices could not be confirmed.",
-      );
-    }
-  }
+  if (first.kind === "unbound")
+    return uncertain(
+      "The picker did not identify its option list, so its choices could not be confirmed.",
+    );
   const offered = new Map<string, string>();
   const collect = (options: readonly string[]) => {
     for (const option of options)
@@ -1225,7 +1320,7 @@ async function chooseFromList(
         noResults: false,
         options: read.options,
       },
-      read.complete && read.found === null,
+      !searchable && read.complete,
     );
     if (read.found) return selectRow(first.list, locator, read.found);
     collect(read.options);

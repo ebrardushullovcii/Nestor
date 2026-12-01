@@ -267,7 +267,7 @@ test.each(["slot_text", "linked_label", "new_shadow"] as const)(
     expect(await pending).toEqual({
       options: ["Before", "Kosovo"],
       found: "Kosovo",
-      complete: true,
+      complete: false,
     });
   },
 );

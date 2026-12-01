@@ -439,40 +439,93 @@ async function runApplyAgentPrivate(
     ...observation.controls,
   ];
   const isSameForm = (control: PressControl, original: PressControl) =>
-    control.scopeKey === original.scopeKey &&
+    // The page read gives fields a scope key. Buttons carry their form index.
+    (!control.scopeKey ||
+      !original.scopeKey ||
+      control.scopeKey === original.scopeKey) &&
     control.formIndex === original.formIndex &&
     JSON.stringify(control.frame) === JSON.stringify(original.frame);
   const isSendControl = (control: PressControl, original: PressControl) =>
     isSameForm(control, original) &&
     (control.ref === original.ref ||
       (original.label !== "" && control.label === original.label));
+  const verificationControl = (observation: ApplyFormObservation) =>
+    observation.controls.find(
+      (control) =>
+        control.visible &&
+        (control.credentialRole === "one_time_code" ||
+          control.verificationCodeBox),
+    );
+  const observedVerificationForm = (
+    observation: ApplyFormObservation,
+    press: RecordedSendPress,
+  ) => {
+    const code = verificationControl(observation);
+    return code &&
+      press.verificationForm &&
+      safePageUrl(observation.url) ===
+        safePageUrl(press.verificationForm.url) &&
+      isSameForm(code, press.verificationForm.control)
+      ? press.verificationForm
+      : undefined;
+  };
+  const bindVerificationForm = (
+    id: string,
+    observation: ApplyFormObservation,
+    code: ApplyFormControl | undefined,
+  ) => {
+    const press = pressedSends.get(id);
+    if (
+      press &&
+      !press.tabId &&
+      code &&
+      !auxiliaryTab(observation) &&
+      (code.frame?.origin ?? observation.origin) ===
+        (press.control.frame?.origin ?? URL.parse(press.url ?? "")?.origin)
+    )
+      press.verificationForm = { url: observation.url ?? null, control: code };
+  };
   const openSendForPress = (
     observation: ApplyFormObservation,
     ref: string,
-    outcome: "waiting" | "uncertain",
+    purpose: "continuation" | "uncertain",
   ) => {
     const tabId = auxiliaryTab(observation)?.id;
-    if (tabId && outcome === "waiting") return undefined;
+    if (tabId && purpose === "continuation") return undefined;
     const control = pressControls(observation).find(
       (entry) => entry.ref === ref,
     );
     if (!control) return undefined;
     return [...pressedSends].reverse().find(([id, press]) => {
-      if (sendDecisions.get(id) !== outcome || press.tabId !== tabId)
-        return false;
+      const outcome = sendDecisions.get(id);
+      if (press.tabId !== tabId) return false;
       const matchesForm = (form: {
         url: string | null;
         control: PressControl;
       }) =>
         safePageUrl(observation.url) === safePageUrl(form.url) &&
         isSameForm(control, form.control);
-      if (outcome === "waiting")
+      if (purpose === "continuation") {
+        if (outcome === "waiting")
+          return (
+            matchesForm(press) ||
+            (press.verificationForm !== undefined &&
+              matchesForm(press.verificationForm))
+          );
+        const verification =
+          outcome === "uncertain"
+            ? observedVerificationForm(observation, press)
+            : undefined;
         return (
-          matchesForm(press) ||
-          (press.verificationForm !== undefined &&
-            matchesForm(press.verificationForm))
+          verification &&
+          isSameForm(control, verification.control) &&
+          [...observation.actions, ...observation.clickables].some(
+            (action) => action.ref === ref,
+          )
         );
+      }
       return (
+        outcome === "uncertain" &&
         safePageUrl(observation.url) === safePageUrl(press.url) &&
         isSendControl(control, press.control)
       );
@@ -562,18 +615,31 @@ async function runApplyAgentPrivate(
   const recordedSends = new Set<string>();
   const unresolvedSendsFact = (): string => {
     const open = [...pressedSends].filter(([id]) => !recordedSends.has(id));
+    const verifying = [...sendDecisions].filter(([id, outcome]) => {
+      const press = pressedSends.get(id);
+      return (
+        press &&
+        (outcome === "waiting" ||
+          (outcome === "uncertain" &&
+            primaryObservation &&
+            observedVerificationForm(primaryObservation, press)))
+      );
+    });
     const uncertain = [...sendDecisions].filter(
-      ([id, outcome]) => outcome === "uncertain" && recordedSends.has(id),
+      ([id, outcome]) =>
+        outcome === "uncertain" &&
+        recordedSends.has(id) &&
+        !verifying.some(([verifyingId]) => verifyingId === id),
     );
     return [
-      ...[...sendDecisions]
-        .filter(
-          ([id, outcome]) => outcome === "waiting" && pressedSends.has(id),
-        )
-        .map(([id]) => {
-          const press = pressedSends.get(id)!;
-          return `Send ledger: sendCallId=${id} is waiting for verification on ${safePageUrl(press.verificationForm?.url ?? press.url) ?? "the application form"}. A verification or resubmit press on this form continues this same sendCallId. Record its outcome with that ID.`;
-        }),
+      ...verifying.map(([id, outcome]) => {
+        const press = pressedSends.get(id)!;
+        const status =
+          outcome === "waiting"
+            ? "is waiting for verification"
+            : "is uncertain with an open verification step";
+        return `Send ledger: sendCallId=${id} ${status} on ${safePageUrl(press.verificationForm?.url ?? press.url) ?? "the application form"}. A verification or resubmit press on this form continues this same sendCallId. Record its outcome with that ID.`;
+      }),
       ...(open.length
         ? [
             `Send ledger: these send calls have no outcome you recorded yet: ${open.map(([id, press]) => `sendCallId=${id} (pressed ${press.at} on ${safePageUrl(press.url) ?? "an unknown page"})`).join("; ")}. Record what each one did with record_send_outcome.`,
@@ -622,22 +688,12 @@ async function runApplyAgentPrivate(
     outcome: "confirmed" | "failed" | "uncertain" | "waiting",
     evidence?: string,
   ) => {
-    if (outcome === "waiting" && page && !auxiliaryTab(page)) {
-      const press = pressedSends.get(id);
-      const verificationControl = page.controls.find(
-        (control) =>
-          control.visible && control.credentialRole === "one_time_code",
+    if (outcome === "waiting" && primaryObservation)
+      bindVerificationForm(
+        id,
+        primaryObservation,
+        verificationControl(primaryObservation),
       );
-      if (
-        press &&
-        verificationControl &&
-        page.origin === URL.parse(press.url ?? "")?.origin
-      )
-        press.verificationForm = {
-          url: page.url ?? null,
-          control: verificationControl,
-        };
-    }
     if (outcome === "failed" && evidence !== undefined)
       failedSends.set(id, {
         pageUrl: safePageUrl(
@@ -653,6 +709,7 @@ async function runApplyAgentPrivate(
   let applicationClosed = false;
   let duplicateOfApplication: number | undefined;
   let alreadyApplied: ApplyAgentResult["alreadyApplied"];
+  let declined = false;
   let settledQuestionIds: number[] | undefined;
   let employerPageLocation: ApplyAgentResult["employerPageLocation"];
   let readyToSend: ApplyAgentResult["readyToSend"] = null;
@@ -667,44 +724,52 @@ async function runApplyAgentPrivate(
       label: "Application activity",
     });
   };
-  const observe = (next: ApplyFormObservation) => {
+  const observe = (next: ApplyFormObservation, afterSend?: string) => {
     const activeAuxiliary = auxiliaryTab(next);
     if (!activeAuxiliary) setAuxiliaryVerificationTraceOmitted(false);
     else if (isVerificationMailboxUrl(next.url))
       setAuxiliaryVerificationTraceOmitted(true);
-    setVerificationPagePrivate(
-      next.controls.some(
-        (control) =>
-          control.visible &&
-          (control.credentialRole === "one_time_code" ||
-            control.verificationCodeBox),
-      ),
-    );
+    const codeControl = verificationControl(next);
+    setVerificationPagePrivate(codeControl !== undefined);
     page = next;
     if (activeAuxiliary) return;
     seedRetainedAttachments(next);
     primaryObservation = next;
     const prior = input.priorWaitingSend;
     if (
+      codeControl &&
       prior &&
       !pressedSends.has(prior.sendCallId) &&
       safePageUrl(next.url) === prior.pageUrl &&
       next.origin
     ) {
-      const codeControl = next.controls.find(
-        (control) =>
-          control.visible && control.credentialRole === "one_time_code",
-      );
-      if (codeControl) {
-        pressedSends.set(prior.sendCallId, {
-          at: prior.pressedAt,
-          url: prior.pageUrl,
-          control: { ...codeControl, ref: "", label: "" },
-          verificationForm: { url: prior.pageUrl, control: codeControl },
-        });
-        recordedSends.add(prior.sendCallId);
-        updateSendOutcome(prior.sendCallId, "waiting");
-        watchSend(prior.sendCallId, codeControl.frame?.origin ?? next.origin);
+      pressedSends.set(prior.sendCallId, {
+        at: prior.pressedAt,
+        url: prior.pageUrl,
+        control: { ...codeControl, ref: "", label: "" },
+        verificationForm: { url: prior.pageUrl, control: codeControl },
+      });
+      recordedSends.add(prior.sendCallId);
+      updateSendOutcome(prior.sendCallId, "waiting");
+      watchSend(prior.sendCallId, codeControl.frame?.origin ?? next.origin);
+    }
+    if (afterSend) {
+      bindVerificationForm(afterSend, next, codeControl);
+    } else if (codeControl) {
+      // A verification field can appear after the first read. Bind a later
+      // read on the original form, or a redirected form seen just after Send.
+      const latestPress = [...pressedSends]
+        .reverse()
+        .find(([, press]) => !press.tabId);
+      if (latestPress) {
+        const [id, press] = latestPress;
+        const outcome = sendDecisions.get(id);
+        if (
+          (outcome === "waiting" || outcome === "uncertain") &&
+          safePageUrl(next.url) === safePageUrl(press.url) &&
+          isSameForm(codeControl, press.control)
+        )
+          bindVerificationForm(id, next, codeControl);
       }
     }
     occurrences.observe(next);
@@ -896,9 +961,9 @@ async function runApplyAgentPrivate(
     input.saveAttemptProgress(progress);
     lastSavedProgress = snapshot;
   };
-  const readPage = async () => {
+  const readPage = async (afterSend?: string) => {
     const next = await runConfig.hands.observe();
-    observe(next);
+    observe(next, afterSend);
     saveProgress(next);
     return next;
   };
@@ -1226,9 +1291,16 @@ async function runApplyAgentPrivate(
       const error = await reportFinishedSend(proposal.sendOutcome, callId);
       if (error) return { kind: "ok", status: "failed", content: error };
     }
+    const usedClick =
+      proposal.tool === "click" ? sendToolCalls.get(callId) : undefined;
+    if (usedClick)
+      return {
+        kind: "ok",
+        content: `This tool call already belongs to sendCallId=${usedClick}. Inspect the page and record its outcome on that sendCallId.\n\n${describeView(before)}`,
+      };
     if (
       proposal.tool === "click" &&
-      !openSendForPress(before, proposal.ref, "waiting")
+      !openSendForPress(before, proposal.ref, "continuation")
     ) {
       const uncertainSend = openSendForPress(before, proposal.ref, "uncertain");
       if (uncertainSend)
@@ -1245,8 +1317,11 @@ async function runApplyAgentPrivate(
       now,
       guardState,
       seenObservation: before,
-      openSendForClick: (observation, ref) =>
-        openSendForPress(observation, ref, "waiting"),
+      openSendForClick: (observation, ref) => {
+        const id = openSendForPress(observation, ref, "continuation");
+        if (id) sendToolCalls.set(callId, id);
+        return id;
+      },
     });
     if (outcome.kind === "finished") {
       await readHandedOptions(outcome.forPerson);
@@ -1256,13 +1331,19 @@ async function runApplyAgentPrivate(
         duplicateOfApplication = outcome.duplicateOfApplication;
         if (proposal.tool === "finish") {
           alreadyApplied = proposal.alreadyApplied;
+          declined = proposal.outcome === "declined";
           settledQuestionIds = proposal.settledQuestionIds;
           employerPageLocation = proposal.employerPageLocation;
         }
       }
       return result;
     }
-    observe(outcome.observation);
+    observe(
+      outcome.observation,
+      "openSendPress" in outcome
+        ? outcome.openSendPress?.sendCallId
+        : undefined,
+    );
     if ("openSendPress" in outcome && outcome.openSendPress) {
       const { sendCallId, requests } = outcome.openSendPress;
       saveAfterPress(sendCallId, "click", requests, outcome.observation);
@@ -1358,13 +1439,13 @@ async function runApplyAgentPrivate(
             kind: "ok",
             content: `This tool call already belongs to sendCallId=${usedSend}. Inspect the page and record its outcome on that sendCallId.\n\n${describeView(prePress)}`,
           };
-        const waitingSend = openSendForPress(
+        const continuingSend = openSendForPress(
           prePress,
           outcome.finalActionRef,
-          "waiting",
+          "continuation",
         );
-        if (waitingSend) {
-          sendToolCalls.set(callId, waitingSend);
+        if (continuingSend) {
+          sendToolCalls.set(callId, continuingSend);
           const result = await config.hands.clickElement(
             outcome.finalActionRef,
             {
@@ -1374,10 +1455,10 @@ async function runApplyAgentPrivate(
           let afterPress: ApplyFormObservation | null = null;
           let facts: ApplicationAfterPressObservation | undefined;
           try {
-            afterPress = await readPage();
+            afterPress = await readPage(continuingSend);
           } finally {
             facts = saveAfterPress(
-              waitingSend,
+              continuingSend,
               "submit_application",
               result.clickFacts?.requestsAfterClick ?? [],
               afterPress,
@@ -1387,7 +1468,7 @@ async function runApplyAgentPrivate(
             kind: "ok",
             status: result.ok ? "done" : "failed",
             progress: result.ok,
-            content: `Continued waiting sendCallId=${waitingSend}. Press result: ${result.ok ? result.observedValue : result.error}. After-press facts: ${JSON.stringify(facts)}. Inspect the page and record the outcome on that sendCallId.\n\n${page ? describeView(page) : "Page unavailable."}`,
+            content: `Continued sendCallId=${continuingSend}. Press result: ${result.ok ? result.observedValue : result.error}. After-press facts: ${JSON.stringify(facts)}. Inspect the page and record the outcome on that sendCallId.\n\n${page ? describeView(page) : "Page unavailable."}`,
           };
         }
         const sendPage = prePress.url?.split(/[?#]/u)[0];
@@ -1555,7 +1636,7 @@ async function runApplyAgentPrivate(
         }
         let afterPress: ApplyFormObservation | null = null;
         try {
-          afterPress = await readPage();
+          afterPress = await readPage(receipt.outcome ? sendCallId : undefined);
         } finally {
           if (!auxiliaryTab(prePress))
             saveAfterPress(
@@ -2443,15 +2524,17 @@ async function runApplyAgentPrivate(
             ? "skipped"
             : applicationClosed
               ? "closed"
-              : readyToSend
-                ? "ready_to_send"
-                : pauses.length
-                  ? "paused"
-                  : loop.finish?.stuck || loop.ending !== "finished"
-                    ? "stuck"
-                    : input.authority.mode === "confirm_before_submit"
-                      ? "awaiting_your_review"
-                      : "prepared"));
+              : declined
+                ? "declined"
+                : readyToSend
+                  ? "ready_to_send"
+                  : pauses.length
+                    ? "paused"
+                    : loop.finish?.stuck || loop.ending !== "finished"
+                      ? "stuck"
+                      : input.authority.mode === "confirm_before_submit"
+                        ? "awaiting_your_review"
+                        : "prepared"));
     traceEvent("apply_outcome", { outcome, pauses, notes });
     return {
       outcome,
@@ -2475,7 +2558,8 @@ async function runApplyAgentPrivate(
       timeline,
       modelTurns: timingRecord.snapshot().modelTurns,
       timing: timingRecord.snapshot(),
-      readyToSend: outcome === "skipped" ? null : readyToSend,
+      readyToSend:
+        outcome === "skipped" || outcome === "declined" ? null : readyToSend,
       questionContexts: occurrences.snapshot(),
       pickerAttempts: [],
       formPath: [],

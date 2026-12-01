@@ -11,6 +11,10 @@ import {
   rememberApplicationSubmitRequest,
 } from "./attachment-upload-ledger";
 import { withPageConnectionLiveness } from "./browser-navigation";
+import {
+  isGraphQlReadBody,
+  isTelemetryRequestUrl,
+} from "./application-read-request-policy";
 
 const SEND_NETWORK_QUIET_MS = 1_000;
 
@@ -30,6 +34,14 @@ function requestFacts(request: Request, url: URL): SubmissionActionRequest {
     failure: null,
     finalSubmit: false,
   };
+}
+
+function isFormMutation(request: Request, url: URL): boolean {
+  return (
+    ["POST", "PUT", "PATCH"].includes(request.method()) &&
+    !isTelemetryRequestUrl(url.href) &&
+    !isGraphQlReadBody(request.postData?.())
+  );
 }
 
 async function readResponseText(page: Page, response: Response) {
@@ -65,7 +77,13 @@ export function watchFormMutations(
     // The original click observer already accounts for requests it marked.
     // Mark a later response before a fresh page read can use it as upload evidence.
     if (!entry || isApplicationSubmitRequest(request)) return;
-    if (!entry.sourceAction) rememberApplicationSubmitRequest(request);
+    if (
+      !entry.sourceAction &&
+      isFormMutation(request, new URL(request.url()))
+    ) {
+      rememberApplicationSubmitRequest(request);
+      entry.finalSubmit = true;
+    }
     entry.status = response.status();
     pending.set(
       entry,
@@ -107,7 +125,7 @@ export function watchFormMutations(
 /** Observe a press without deciding what it means or changing its execution. */
 export function watchPagePress(
   page: Page,
-  options?: { applicationSend: boolean },
+  options?: { applicationSend: boolean; applicationOrigin?: string },
 ): { finish: () => Promise<ApplyClickFacts> } {
   const readPage = () => {
     try {
@@ -120,6 +138,7 @@ export function watchPagePress(
   const pageBefore = readPage();
   const requests: SubmissionActionRequest[] = [];
   const byRequest = new Map<Request, SubmissionActionRequest>();
+  const sendMutations = new Set<SubmissionActionRequest>();
   const responseReads: Promise<void>[] = [];
   // A page may have to finish a challenge request before it starts the form
   // POST. Keep observing through that activity, then wait for a quiet window.
@@ -150,6 +169,12 @@ export function watchPagePress(
       }
     }
     const entry = requestFacts(request, url);
+    if (
+      options?.applicationSend &&
+      url.origin === (options.applicationOrigin ?? pageBefore.origin) &&
+      isFormMutation(request, url)
+    )
+      sendMutations.add(entry);
     requests.push(entry);
     byRequest.set(request, entry);
     // A fetch may answer after the click settles. Keep that request's answer
@@ -229,6 +254,8 @@ export function watchPagePress(
         page.off("requestfailed", onFailure);
       }
       const pageAfter = readPage();
+      for (const entry of sendMutations)
+        entry.finalSubmit = entry.status !== null && entry.failure === null;
       return {
         pageBefore,
         pageAfter,

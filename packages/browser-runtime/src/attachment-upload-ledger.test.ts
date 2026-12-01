@@ -283,6 +283,98 @@ describe("the server's word on a resume Fill attached", () => {
   });
 });
 
+test.each([
+  {
+    name: "generic GraphQL error",
+    followUp: {
+      status: 200,
+      body: '{"errors":[{"message":"Could not load job questions"}]}',
+    },
+    network: "accepted",
+  },
+  {
+    name: "explicit attachment refusal",
+    followUp: {
+      status: 200,
+      body: '{"data":{"attachment":{"error":"File type unsupported"}}}',
+    },
+    network: "rejected",
+  },
+  { name: "HTTP refusal", followUp: { status: 422 }, network: "rejected" },
+  { name: "network failure", followUp: "drop", network: "rejected" },
+] as const)(
+  "after storage accepted an upload, a $name leaves it $network",
+  async ({ followUp, network }) => {
+    const storage = await startServer();
+    storage.answers.set("/storage", { status: 204 });
+    const site = await startServer(`<form>
+    <label for="resume">Resume</label><input id="resume" name="resume" type="file">
+    <span id="chip"></span>
+  </form><script>
+    resume.onchange = async () => {
+      const file = resume.files[0];
+      chip.textContent = file.name + " Replace";
+      const headers = { "content-type": "application/json" };
+      const presign = await fetch("/presign", {
+        method: "POST", headers, body: JSON.stringify({ fileName: file.name }),
+      }).then((response) => response.json());
+      const body = new FormData();
+      body.append("key", presign.key);
+      body.append("file", file);
+      await fetch(presign.url, { method: "POST", body });
+      await fetch("/graphql", {
+        method: "POST", headers, body: JSON.stringify({ variables: { key: presign.key } }),
+      }).catch(() => {});
+    };
+  </script>`);
+    site.answers.set("/presign", {
+      status: 200,
+      body: JSON.stringify({
+        url: storage.url + "/storage",
+        key: "uploads/test123",
+      }),
+    });
+    site.answers.set("/graphql", followUp);
+    const page = await browser.newPage();
+    pages.push(page);
+    const session = createPlaywrightApplyPageSession({ page });
+    await page.goto(`${site.url}/form`);
+    const control = (await session.readPage()).controls.find(
+      (entry) => entry.id === "resume",
+    )!;
+    await session.uploadFile(control.ref ?? `c${control.index}`, resumeFile());
+    await expect
+      .poll(
+        async () =>
+          (await session.readPage()).controls.find(
+            (entry) => entry.id === "resume",
+          )?.upload,
+      )
+      .toMatchObject({
+        fileName: resumeFile().name,
+        network,
+      });
+    const finalUpload = (await session.readPage()).controls.find(
+      (entry) => entry.id === "resume",
+    )?.upload;
+    expect(finalUpload?.requests).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          endpoint: new URL(storage.url).host + "/storage",
+          status: 204,
+        }),
+        expect.objectContaining({
+          endpoint: new URL(site.url).host + "/graphql",
+          status: typeof followUp === "string" ? null : followUp.status,
+        }),
+      ]),
+    );
+    expect(await page.locator("#chip").innerText()).toBe(
+      resumeFile().name + " Replace",
+    );
+  },
+);
+
 test("a form POST after the send press window keeps its refusal body out of the upload ledger", async () => {
   const site = await startServer(`${widget("/upload")}
     <button id="verify" hidden>Verify</button>
@@ -333,7 +425,7 @@ test("a form POST after the send press window keeps its refusal body out of the 
       path: "/candidates",
       status: 422,
       failure: null,
-      finalSubmit: false,
+      finalSubmit: true,
       responseText:
         '{"message":"Choose a valid work location","token":"[secret omitted]"}',
     },
