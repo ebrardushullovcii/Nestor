@@ -468,7 +468,11 @@ function toModelUse(
 }
 
 function nextActionFor(result: ApplyAgentResult): string {
-  if (result.applicationClosed || result.outcome === "skipped")
+  if (
+    result.applicationClosed ||
+    result.outcome === "skipped" ||
+    result.outcome === "declined"
+  )
     return "Find another job";
   const blocked = result.pauses.find((pause) => pause.blocker !== null);
   if (blocked?.blocker) {
@@ -887,11 +891,17 @@ export async function runAgentApplicationPreparation(
     (result.outcome === "skipped" ||
       authorityMode === "autonomous_submit" ||
       Boolean(result.employerPageLocation));
+  const declined =
+    (result.outcome === "declined" &&
+      result.readyToSend === null &&
+      questions.length === 0 &&
+      blocker === null) ||
+    declinedBlank;
   // A form worked to the end with nothing left for the person is ready for
   // them to read over and send. Recording it as "paused" put every finished
   // application in the Waiting-on-you count beside the ones that were stuck.
   const attemptState: ApplyExecutionResult["state"] =
-    result.outcome === "skipped" || declinedBlank
+    result.outcome === "skipped" || declined
       ? "cancelled"
       : blocker?.code === "application_closed"
         ? "failed"
@@ -908,7 +918,7 @@ export async function runAgentApplicationPreparation(
     state: attemptState,
     summary: result.alreadyApplied
       ? "Already applied"
-      : declinedBlank && result.outcome !== "skipped"
+      : declined && result.outcome !== "skipped"
         ? "Application not sent"
         : summaryFor(result),
     detail: result.alreadyApplied?.evidence ?? result.reason,
@@ -916,14 +926,14 @@ export async function runAgentApplicationPreparation(
     blocker,
     checkpoints: toCheckpoints(result, executionInput.job.id, startedAt),
     checkpointLabel:
-      declinedBlank && result.outcome !== "skipped"
+      declined && result.outcome !== "skipped"
         ? "Application not sent"
         : summaryFor(result),
     checkpointDetail: result.reason,
     checkpointUrls: [targetUrl, ...(result.finalUrl ? [result.finalUrl] : [])],
     lastUrl: result.finalUrl,
     now: now().toISOString(),
-    nextActionLabel: declinedBlank ? "Not sent" : nextActionFor(result),
+    nextActionLabel: declined ? "Not sent" : nextActionFor(result),
     externalWrites: toExternalWrites(result),
     modelUse: toModelUse(result, input, startedAt),
   });

@@ -198,3 +198,77 @@ test.each(["autonomous_submit", "confirm_before_submit"] as const)(
     expect(result.nextActionLabel).toBe("Not sent");
   },
 );
+
+test("explicit finish(outcome='declined') never returns state='ready' even after partial fills", async () => {
+  const executionInput = await makeExecutionInput("autonomous_submit");
+  const reason =
+    "Declined after step 1: employer requires mandatory Thai fluency.";
+  let calls = 0;
+  let typed = "";
+  const baseSession = sessionWithEmptyForm();
+  const session: ApplyPageSession = {
+    ...baseSession,
+    readPage: async () => {
+      const page = await baseSession.readPage();
+      return {
+        ...page,
+        controls: page.controls.map((control) => ({
+          ...control,
+          value: typed,
+        })),
+      };
+    },
+    fillText: (_ref, value) => {
+      typed = value;
+      return Promise.resolve({ ok: true, observedValue: value });
+    },
+  };
+  const result = await runAgentApplicationPreparation({
+    session,
+    executionInput,
+    llmClient: {
+      chatWithTools: () => {
+        calls += 1;
+        if (calls === 1) {
+          return Promise.resolve({
+            toolCalls: [
+              {
+                id: "call_type_1",
+                type: "function" as const,
+                function: {
+                  name: "type",
+                  arguments: JSON.stringify({
+                    ref: "c0",
+                    text: "Alex Rivera",
+                  }),
+                },
+              },
+            ],
+          });
+        }
+        return Promise.resolve({
+          toolCalls: [
+            {
+              id: `call_decline_${calls}`,
+              type: "function" as const,
+              function: {
+                name: "finish",
+                arguments: JSON.stringify({
+                  outcome: "declined",
+                  reason,
+                }),
+              },
+            },
+          ],
+        });
+      },
+    },
+    startedAt: "2026-11-08T10:00:00.000Z",
+    siteLabel: "Amity",
+    now: () => new Date("2026-11-08T10:01:00.000Z"),
+  });
+
+  expect(result.state).toBe("cancelled");
+  expect(result.detail).toBe(reason);
+  expect(result.nextActionLabel).toBe("Not sent");
+});
