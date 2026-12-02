@@ -2,6 +2,7 @@ import process from "node:process";
 import {
   isVerificationMailboxUrl,
   isVerificationBoxWrite,
+  redactRememberedTraceValues,
   redactVerificationText,
 } from "./verification-privacy.mjs";
 
@@ -108,7 +109,7 @@ export function traceSafe(value) {
         ? "[mailbox address omitted]"
         : redactLinkTokens(url),
     );
-    text = redactVerificationText(text);
+    text = redactRememberedTraceValues(redactVerificationText(text));
     for (const secret of secrets)
       text = text.replace(secret, "[secret omitted]");
     return (

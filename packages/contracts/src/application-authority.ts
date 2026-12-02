@@ -1212,6 +1212,14 @@ export const SubmissionBrowserActionDiagnosticsSchema = z
     requestsObservedDuringAction: z.number().int().nonnegative().optional(),
     /** Each request observed after the click; see the count above. */
     requestsAfterClick: z.array(SubmissionActionRequestSchema).optional(),
+    /** Identity of the observed email verification page, without its URL path or token. */
+    verificationForm: z
+      .object({
+        origin: ApplicationAuthorityCanonicalOriginSchema,
+        pathDigest: z.string().regex(/^[a-f0-9]{64}$/u),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 export type SubmissionBrowserActionDiagnostics = z.infer<

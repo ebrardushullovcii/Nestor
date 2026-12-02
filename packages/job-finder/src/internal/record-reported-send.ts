@@ -3,6 +3,7 @@ import type {
   ApplicationAuthorityEnvelope,
   ApplicationAutomationMode,
   ApplySendOutcomeDecision,
+  SubmissionBrowserActionDiagnostics,
 } from "@nestor/contracts";
 import {
   buildSubmissionPreflightRecord,
@@ -20,7 +21,10 @@ export async function recordReportedSend(input: {
   envelope: ApplicationAuthorityEnvelope | null;
   mode: ApplicationAutomationMode;
   resumeBytes: Uint8Array;
-  decision: ApplySendOutcomeDecision & { pageUrl: string };
+  decision: ApplySendOutcomeDecision & {
+    pageUrl: string;
+    verificationForm?: SubmissionBrowserActionDiagnostics["verificationForm"];
+  };
   remainingRunCapacity?: number;
   now: string;
 }) {
@@ -92,6 +96,9 @@ export async function recordReportedSend(input: {
           actionAttempted: false,
           actionIssued: false,
           actionCompleted: false,
+          ...(decision.verificationForm
+            ? { verificationForm: decision.verificationForm }
+            : {}),
         };
         if (decision.outcome === "confirmed")
           return {

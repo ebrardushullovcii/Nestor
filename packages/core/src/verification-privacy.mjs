@@ -11,6 +11,7 @@ export function withVerificationPrivacy(work) {
     omitAuxiliaryTrace: false,
     privateHistory: false,
     secrets: new Set(),
+    traceValues: new Map(),
     boxes: "",
     boxValues: new Map(),
     boxWrites: new Set(),
@@ -143,6 +144,23 @@ function redactRememberedSecrets(text, state) {
 }
 export function redactVerificationText(text) {
   return redactRememberedSecrets(text, contexts.getStore());
+}
+/** Vault metadata is available to the model but stays out of trace payloads. */
+export function rememberTraceValue(value) {
+  const values = activeStore()?.traceValues;
+  if (!value || !values || values.has(value)) return;
+  const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  values.set(
+    value,
+    new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, "gu"),
+  );
+}
+export function redactRememberedTraceValues(text) {
+  const values = contexts.getStore()?.traceValues;
+  if (!values?.size) return text;
+  for (const pattern of values.values())
+    text = text.replace(pattern, "[secret omitted]");
+  return text;
 }
 /** Page captures can finish after their originating run's scope has closed. */
 export function verificationTextRedactor() {

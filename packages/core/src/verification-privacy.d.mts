@@ -12,6 +12,8 @@ export function holdVerificationTrace(
 export function rememberVerificationSecret(value: string, ref?: string): void;
 export function isVerificationBoxWrite(ref: unknown, value: unknown): boolean;
 export function redactVerificationText(text: string): string;
+export function rememberTraceValue(value: string): void;
+export function redactRememberedTraceValues(text: string): string;
 export function verificationTextRedactor():
   | ((text: string) => string)
   | undefined;

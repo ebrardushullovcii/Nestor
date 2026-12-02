@@ -34,7 +34,7 @@ import {
   createSendGuards,
   openJobStore,
 } from "@nestor/db/job-store";
-import { traceEvent } from "@nestor/core/run-trace";
+import { traceApplyLifecycle, traceEvent } from "@nestor/core/run-trace";
 import type * as RunTrace from "@nestor/core/run-trace";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -75,6 +75,8 @@ const preparation = vi.hoisted(() => ({
     undefined as ApplicationPreparation.AgentApplicationPreparationInput["earlierAttemptProgress"],
   uncertainSendObservations:
     undefined as ApplicationPreparation.AgentApplicationPreparationInput["uncertainSendObservations"],
+  priorWaitingSend:
+    undefined as ApplicationPreparation.AgentApplicationPreparationInput["priorWaitingSend"],
   saveProgress:
     undefined as ApplicationPreparation.AgentApplicationPreparationInput["saveAttemptProgress"],
   saveSendObservation:
@@ -105,7 +107,11 @@ const preparation = vi.hoisted(() => ({
 // The run trace is evidence only; tests read what it was told to record.
 vi.mock("@nestor/core/run-trace", async (importOriginal) => {
   const actual = await importOriginal<typeof RunTrace>();
-  return { ...actual, traceEvent: vi.fn(actual.traceEvent) };
+  return {
+    ...actual,
+    traceApplyLifecycle: vi.fn(actual.traceApplyLifecycle),
+    traceEvent: vi.fn(actual.traceEvent),
+  };
 });
 vi.mock("../internal/agent-application-preparation", async (importOriginal) => {
   const actual = await importOriginal<typeof ApplicationPreparation>();
@@ -124,6 +130,7 @@ vi.mock("../internal/agent-application-preparation", async (importOriginal) => {
       preparation.activities.push(input.earlierActivity ?? []);
       preparation.previousProgress = input.earlierAttemptProgress;
       preparation.uncertainSendObservations = input.uncertainSendObservations;
+      preparation.priorWaitingSend = input.priorWaitingSend;
       preparation.saveProgress = input.saveAttemptProgress;
       preparation.saveSendObservation = input.saveSendObservation;
       preparation.histories.push(input.history);
@@ -482,6 +489,140 @@ it("a waiting emailed step resolves its one consumed send call after verificatio
       f.applications.listApplications().rows[0]!.id,
     )?.outcome,
   ).toBe("submitted");
+});
+
+it("reconnects an emailed verification handoff after restart and settles the original call", async () => {
+  const f = await setup(1, undefined, { onDisk: true });
+  const guards = createSendGuards(f.jobs);
+  f.deps.authorityRepository = guards;
+  preparation.notReadyToSend = true;
+  preparation.blocker = {
+    code: "multi_factor_required",
+    requiresPerson: true,
+    summary: "Find the emailed verification code.",
+    detail: "Enter the code on the open form.",
+    nextActionLabel: "Open the application",
+  };
+  vi.mocked(traceApplyLifecycle).mockClear();
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  const row = f.applications.listApplications().rows[0]!;
+  const origin = "https://replica.test";
+  const verificationForm = {
+    origin,
+    pathDigest: createHash("sha256").update("/verify/redirected").digest("hex"),
+  };
+  expect(
+    await preparation.recordSendOutcome!({
+      sendCallId: "email-step-on-redirect",
+      outcome: "waiting",
+      evidence: "The employer opened an emailed verification form.",
+      pageUrl: origin + "/form",
+      verificationForm,
+    }),
+  ).toMatchObject({ recorded: true });
+  const [original] = await guards.listSubmissionOutcomeRecords();
+  expect(original?.browserAction?.verificationForm).toEqual(verificationForm);
+  f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(row.id)?.state).toBe("needs_you"),
+  );
+  f.service.stop();
+  f.jobs.close();
+
+  const jobs = openJobStore(f.dbPath);
+  const applications = createApplicationStore(jobs);
+  const authorityRepository = createSendGuards(jobs);
+  const restarted = createApplicationService({
+    ...f.deps,
+    jobs,
+    applications,
+    authorityRepository,
+    browser: {
+      ...f.deps.browser,
+      hasApplicationPageBinding: (_source, key) =>
+        Promise.resolve(key === original!.resultId),
+    },
+  });
+  cleanups.unshift(() => {
+    restarted.stop();
+    jobs.close();
+  });
+  preparation.blocker = null;
+  const verificationUrl = origin + "/verify/redirected?request=synthetic";
+  f.browser.readApplicationPageBinding.mockResolvedValue({
+    ...f.personPage,
+    url: verificationUrl,
+  });
+  await restarted.start();
+  const [task] = applications.needsYou.list().rows;
+  expect(task?.kind).toBe("mfa");
+  await restarted.checkAccess(task!.id);
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  expect(f.browser.reloadApplicationPageBinding).not.toHaveBeenCalled();
+  expect(f.browser.transferApplicationPageBinding).toHaveBeenCalledExactlyOnceWith(
+    "target_site",
+    original!.resultId,
+    applicationIdentity(row.id, row.attempt + 1).resultId,
+  );
+  expect(f.execute.mock.calls[1]?.[1].startingUrl).toBe(verificationUrl);
+  expect(preparation.priorWaitingSend).toEqual({
+    sendCallId: original!.idempotencyKey,
+    pressedAt: original!.attemptedAt,
+    verificationForm,
+  });
+  const confirmation = {
+    sendCallId: original!.idempotencyKey,
+    outcome: "confirmed",
+    evidence: "The employer confirmed the application after verification.",
+    pageUrl: origin + "/thanks",
+  } as const;
+  expect(await preparation.recordSendOutcome!(confirmation)).toMatchObject({
+    recorded: true,
+    sendCallId: original!.idempotencyKey,
+  });
+  await preparation.recordSendOutcome!(confirmation);
+  f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(applications.getApplication(row.id)?.state).toBe("submitted"),
+  );
+  expect(await authorityRepository.listSubmissionArmedMarkers()).toHaveLength(
+    1,
+  );
+  expect(
+    await authorityRepository.listSubmissionIdempotencyRecords(),
+  ).toMatchObject([
+    {
+      idempotencyKey: original!.idempotencyKey,
+      status: "resolved",
+      outcome: "submitted",
+    },
+  ]);
+  expect(applications.getSubmissionReceipt(row.id)).toMatchObject({
+    idempotencyKey: original!.idempotencyKey,
+    authorityEnvelopeId: original!.authorityEnvelopeId,
+    resultId: original!.resultId,
+    outcome: "submitted",
+  });
+  expect(vi.mocked(traceApplyLifecycle).mock.calls).toEqual([
+    [
+      {
+        event: "verification_wait",
+        url: origin,
+        sendCallId: original!.idempotencyKey,
+        outcome: "waiting",
+      },
+    ],
+    [
+      {
+        event: "verification_resolved",
+        url: origin,
+        sendCallId: original!.idempotencyKey,
+        outcome: "confirmed",
+      },
+    ],
+  ]);
 });
 
 it("the model can reconcile an older recorded send call while a later attempt is open", async () => {

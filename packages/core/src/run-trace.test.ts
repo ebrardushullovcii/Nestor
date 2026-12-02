@@ -16,6 +16,7 @@ import {
   setVerificationPagePrivate,
   withVerificationPrivacy,
   setAuxiliaryVerificationTraceOmitted,
+  traceApplyLifecycle,
   tracePrivateToolProgress,
   withTraceScope,
   markVerificationPrivate,
@@ -35,6 +36,67 @@ const traceLines = (dir: string): Record<string, unknown>[] =>
         .filter(Boolean)
         .map((line) => JSON.parse(line) as Record<string, unknown>),
     );
+
+test("verification lifecycle records keep only origin, outcome and an opaque send reference", async () => {
+  const dir = mkdtempSync(
+    path.join(os.tmpdir(), "nestor-verification-lifecycle-"),
+  );
+  vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
+  const privateData = {
+    url: "https://some-user:some-password@apply.example.test/verify/925318?token=private-token",
+    sendCallId: "model-reported-925318",
+    mailboxSubject: "Email verification code 925318",
+    body: "Private message text",
+    cookie: "private-cookie",
+  };
+  try {
+    await withTraceScope({ runId: "application_1_attempt_2" }, () =>
+      withVerificationPrivacy(() => {
+        setAuxiliaryVerificationTraceOmitted(true);
+        traceApplyLifecycle({
+          ...privateData,
+          event: "verification_wait",
+          outcome: "waiting",
+        });
+        traceApplyLifecycle({
+          ...privateData,
+          event: "verification_wait",
+          outcome: "handed_off",
+        });
+        traceApplyLifecycle({
+          ...privateData,
+          event: "verification_resolved",
+          outcome: "confirmed",
+        });
+        return Promise.resolve();
+      }),
+    );
+    const lines = traceLines(dir);
+    const sendCallIdHash = lines[0]?.sendCallIdHash;
+    expect(sendCallIdHash).toMatch(/^[a-f0-9]{64}$/u);
+    expect(lines).toEqual(
+      [
+        ["verification_wait", "waiting"],
+        ["verification_wait", "handed_off"],
+        ["verification_resolved", "confirmed"],
+      ].map(([event, outcome]) => ({
+        event,
+        outcome,
+        sendCallIdHash,
+        origin: "https://apply.example.test",
+        runId: "application_1_attempt_2",
+        at: expect.any(String) as unknown,
+        pid: process.pid,
+        seq: expect.any(Number) as unknown,
+      })),
+    );
+    expect(JSON.stringify(lines)).not.toMatch(
+      /925318|some-user|some-password|private-token|private-cookie|Private message text/u,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("a mailbox window's evidence is written when the run ends with only the code it used masked, and other runs write at once", async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-mailbox-trace-"));

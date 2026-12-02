@@ -8,7 +8,7 @@ import {
 } from "@nestor/contracts";
 import { expect, test, vi } from "vitest";
 import { z } from "zod";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -443,7 +443,7 @@ test("removes hidden carried-over choice IDs from the review even when the picke
 test.each(["code used", "mfa handoff"])(
   "keeps every auxiliary mailbox observation out of durable records on %s",
   async (scenario) => {
-    const codes = ["MD7JK3RT", "QH5TW9PZ", "VX4SY8FG"];
+    const codes = ["684213", "QH5TW9PZ", "VX4SY8FG"];
     const formUrl = "https://apply.example.test/verify";
     const mailUrl = "https://mail.google.com/mail/u/0/";
     const messageUrl = mailUrl + "message/private-verification-thread";
@@ -522,6 +522,10 @@ test.each(["code used", "mfa handoff"])(
       { name: "open_tab", args: { url: mailUrl } },
       { name: "navigate", args: { url: messageUrl } },
       { name: "navigate", args: { url: mailUrl + "search/no-matching-code" } },
+      {
+        name: "record_verification_code_lookup",
+        args: { status: scenario === "code used" ? "matched" : "not_found" },
+      },
       ...(scenario === "code used"
         ? [
             { name: "switch_tab", args: { tabId: "form" } },
@@ -587,6 +591,22 @@ test.each(["code used", "mfa handoff"])(
       ...codes,
     ])
       expect(durable + trace).not.toContain(item);
+    const lookupEvents = trace
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter(({ event }) => event === "verification_code_lookup");
+    expect(lookupEvents).toEqual([
+      {
+        event: "verification_code_lookup",
+        at: expect.any(String) as unknown,
+        pid: process.pid,
+        seq: expect.any(Number) as unknown,
+        provider: "gmail",
+        status: scenario === "code used" ? "matched" : "not_found",
+        durationMs: expect.any(Number) as unknown,
+      },
+    ]);
     if (scenario === "code used") {
       expect(trace).toContain('"event":"page_snapshot"');
       expect(trace).toContain(
@@ -603,6 +623,89 @@ test.each(["code used", "mfa handoff"])(
     }
   },
 );
+
+test("vault traces retain the origin and status while omitting credential values and errors", async () => {
+  const username = "vault-user-4719@example.test";
+  const password = "synthetic-password-do-not-trace";
+  const token = "synthetic-token-do-not-trace";
+  const cookie = "synthetic-cookie-do-not-trace";
+  const credential = {
+    id: "vault-login",
+    username,
+    origin: "https://apply.example.test",
+    createdAt: "2026-09-14T10:00:00Z",
+    updatedAt: "2026-09-14T10:00:00Z",
+  };
+  const input = config(
+    page({
+      url: `https://apply.example.test/sign-in?token=${token}`,
+    }),
+  );
+  input.hands.listSavedCredentials = () =>
+    Promise.resolve({
+      available: true,
+      credentials: [credential],
+      message: null,
+    });
+  input.hands.fillSavedCredential = vi
+    .fn<NonNullable<ApplyPageHands["fillSavedCredential"]>>()
+    .mockResolvedValueOnce(true)
+    .mockRejectedValueOnce(
+      new Error(`Vault transport error: ${password} ${cookie}`),
+    );
+  const client = model([
+    { name: "list_saved_logins", args: {} },
+    {
+      name: "fill_saved_login",
+      args: { ref: "c0", credentialId: credential.id },
+    },
+    {
+      name: "fill_saved_login",
+      args: { ref: "c1", credentialId: credential.id },
+    },
+    done,
+  ]);
+  const dir = mkdtempSync(join(tmpdir(), "nestor-vault-trace-"));
+  const previous = process.env.NESTOR_RUN_TRACE_DIR;
+  process.env.NESTOR_RUN_TRACE_DIR = dir;
+  try {
+    await runApplyAgent(input, client);
+    expect(
+      JSON.stringify(vi.mocked(client.chatWithTools).mock.calls[1]?.[0]),
+    ).toContain(username);
+    const trace = readFileSync(
+      join(dir, `events-${process.pid}.jsonl`),
+      "utf8",
+    );
+    for (const value of [username, password, token, cookie])
+      expect(trace).not.toContain(value);
+    const vaultEvents = trace
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter(
+        ({ event }) => event === "vault_lookup" || event === "vault_fill",
+      );
+    expect(vaultEvents).toEqual(
+      [
+        ["vault_lookup", "matched"],
+        ["vault_fill", "filled"],
+        ["vault_fill", "error"],
+      ].map(([event, status]) => ({
+        event,
+        status,
+        origin: credential.origin,
+        at: expect.any(String) as unknown,
+        pid: process.pid,
+        seq: expect.any(Number) as unknown,
+      })),
+    );
+  } finally {
+    if (previous === undefined) delete process.env.NESTOR_RUN_TRACE_DIR;
+    else process.env.NESTOR_RUN_TRACE_DIR = previous;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("ordinary auxiliary tabs retain their tool and page traces", async () => {
   const source = page();
@@ -3677,95 +3780,106 @@ test("reports a validation exception before Send as a preparation failure", asyn
   expect(result.pauses).toEqual([]);
 });
 
-test("restores a waiting send on the retained verification form before the first model turn", async () => {
-  const pageUrl = "https://apply.example.test/verify";
-  const source = page({
-    url: pageUrl,
-    controls: [
+test.each(["bound page identity", "legacy page URL"])(
+  "restores a waiting send from its %s before the first model turn",
+  async (binding) => {
+    const origin = "https://apply.example.test";
+    const pageUrl = origin + "/verify";
+    const source = page({
+      url: pageUrl + "?request=synthetic",
+      controls: [
+        {
+          ...nameControl(),
+          id: "code",
+          name: "code",
+          label: "Verification code",
+          value: "",
+          autocomplete: "one-time-code",
+          formIndex: 0,
+          scopeKey: "r0form0",
+        },
+      ],
+      actions: [
+        {
+          index: 0,
+          label: "Verify",
+          visible: true,
+          disabled: false,
+          formIndex: 0,
+        },
+      ],
+    });
+    const submitApplication =
+      vi.fn<NonNullable<ApplyAgentConfig["submitApplication"]>>();
+    const saveSendObservation =
+      vi.fn<NonNullable<ApplyAgentConfig["saveSendObservation"]>>();
+    const prior = {
+      sendCallId: "waiting-from-previous-attempt",
+      pressedAt: "2026-09-14T10:00:00.000Z",
+      ...(binding === "bound page identity"
+        ? {
+            verificationForm: {
+              origin,
+              pathDigest: createHash("sha256").update("/verify").digest("hex"),
+            },
+          }
+        : { pageUrl }),
+    };
+    const input = config(source, {
+      priorWaitingSend: prior,
+      submitApplication,
+      saveSendObservation,
+      recordSendOutcome: () =>
+        Promise.resolve({ recorded: true, content: "Recorded" }),
+    });
+    input.hands.clickElement = vi.fn<ApplyPageHands["clickElement"]>(() => {
+      source.actions = [];
+      source.controls = [];
+      source.headings = [{ level: 1, text: "Application received" }];
+      return Promise.resolve({ ok: true, observedValue: "clicked" });
+    });
+    const client = model([
+      { name: "type", args: { ref: "c0", text: "123456" } },
       {
-        ...nameControl(),
-        id: "code",
-        name: "code",
-        label: "Verification code",
-        value: "",
-        autocomplete: "one-time-code",
-        formIndex: 0,
-        scopeKey: "r0form0",
+        name: "submit_application",
+        id: "verification-press",
+        args: { ref: "a0" },
       },
-    ],
-    actions: [
       {
-        index: 0,
-        label: "Verify",
-        visible: true,
-        disabled: false,
-        formIndex: 0,
+        name: "submit_application",
+        id: "verification-press",
+        args: { ref: "a0" },
       },
-    ],
-  });
-  const submitApplication =
-    vi.fn<NonNullable<ApplyAgentConfig["submitApplication"]>>();
-  const saveSendObservation =
-    vi.fn<NonNullable<ApplyAgentConfig["saveSendObservation"]>>();
-  const prior = {
-    sendCallId: "waiting-from-previous-attempt",
-    pressedAt: "2026-09-14T10:00:00.000Z",
-    pageUrl,
-  };
-  const input = config(source, {
-    priorWaitingSend: prior,
-    submitApplication,
-    saveSendObservation,
-    recordSendOutcome: () =>
-      Promise.resolve({ recorded: true, content: "Recorded" }),
-  });
-  input.hands.clickElement = vi.fn<ApplyPageHands["clickElement"]>(() => {
-    source.actions = [];
-    source.controls = [];
-    source.headings = [{ level: 1, text: "Application received" }];
-    return Promise.resolve({ ok: true, observedValue: "clicked" });
-  });
-  const client = model([
-    { name: "type", args: { ref: "c0", text: "123456" } },
-    {
-      name: "submit_application",
-      id: "verification-press",
-      args: { ref: "a0" },
-    },
-    {
-      name: "submit_application",
-      id: "verification-press",
-      args: { ref: "a0" },
-    },
-    {
-      name: "record_send_outcome",
-      args: {
-        sendCallId: prior.sendCallId,
-        outcome: "confirmed",
-        evidence: "Application received",
+      {
+        name: "record_send_outcome",
+        args: {
+          sendCallId: prior.sendCallId,
+          outcome: "confirmed",
+          evidence: "Application received",
+        },
       },
-    },
-    done,
-  ]);
-  expect((await runApplyAgent(input, client)).outcome).toBe("submitted");
-  expect(
-    JSON.stringify(vi.mocked(client.chatWithTools).mock.calls[0]?.[0]),
-  ).toContain(
-    `sendCallId=${prior.sendCallId} is waiting for verification on ${pageUrl}`,
-  );
-  expect(submitApplication).not.toHaveBeenCalled();
-  expect(input.hands.clickElement).toHaveBeenCalledWith("a0", {
-    applicationSend: true,
-  });
-  expect(input.hands.clickElement).toHaveBeenCalledOnce();
-  expect(saveSendObservation).toHaveBeenCalledWith(
-    prior.sendCallId,
-    expect.objectContaining({
-      tool: "submit_application",
-      headings: ["Application received"],
-    }),
-  );
-});
+      done,
+    ]);
+    expect((await runApplyAgent(input, client)).outcome).toBe("submitted");
+    expect(
+      JSON.stringify(vi.mocked(client.chatWithTools).mock.calls[0]?.[0]),
+    ).toContain(
+      `sendCallId=${prior.sendCallId} is waiting for verification on ${pageUrl}`,
+    );
+    expect(submitApplication).not.toHaveBeenCalled();
+    expect(input.hands.clickElement).toHaveBeenCalledWith("a0", {
+      applicationSend: true,
+    });
+    expect(input.hands.clickElement).toHaveBeenCalledOnce();
+    expect(saveSendObservation).toHaveBeenCalledWith(
+      prior.sendCallId,
+      expect.objectContaining({
+        tool: "submit_application",
+        headings: ["Application received"],
+      }),
+    );
+  },
+);
 
 test("records a waiting send and its redrawn verification press under the same call ID", async () => {
   const source = page();
@@ -3863,14 +3977,18 @@ test("records a waiting send and its redrawn verification press under the same c
   ]);
 });
 
-test.each(["click", "submit_application"])(
-  "a %s on an emailed-code form continues an uncertain send",
-  async (tool) => {
+test.each([
+  ["click", "uncertain", "https://apply.example.test"],
+  ["submit_application", "uncertain", "https://apply.example.test"],
+  ["submit_application", "waiting", "https://verify.example.test"],
+] as const)(
+  "a %s on an emailed-code form continues a send recorded as %s",
+  async (tool, outcome, verificationOrigin) => {
     const source = page();
     const submitApplication = vi.fn<
       NonNullable<ApplyAgentConfig["submitApplication"]>
     >(() => {
-      source.url = "https://apply.example.test/verify";
+      source.url = verificationOrigin + "/verify";
       source.actions = [
         {
           index: 0,
@@ -3932,7 +4050,7 @@ test.each(["click", "submit_application"])(
           name: "record_send_outcome",
           args: {
             sendCallId: "original-send",
-            outcome: "uncertain",
+            outcome,
             evidence: "The form has not shown a receipt.",
           },
         },
@@ -3952,6 +4070,17 @@ test.each(["click", "submit_application"])(
     );
     expect(result.outcome).toBe("submitted");
     expect(submitApplication).toHaveBeenCalledOnce();
+    if (outcome === "waiting")
+      expect(recordSendOutcome).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          sendCallId: "original-send",
+          verificationForm: {
+            origin: verificationOrigin,
+            pathDigest: createHash("sha256").update("/verify").digest("hex"),
+          },
+        }),
+      );
     expect(input.hands.clickElement).toHaveBeenCalledExactlyOnceWith("a4", {
       applicationSend: true,
     });
