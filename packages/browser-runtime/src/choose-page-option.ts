@@ -1,12 +1,11 @@
 import { reportSelfLimitHit } from "@nestor/core";
-import { traceSafe } from "@nestor/core/run-trace";
 import type { ApplyPickerOptions, ApplyWriteResult } from "@nestor/contracts";
 import {
   APPLY_CONTROL_SELECTOR,
   APPLY_LISTBOX_TRIGGER_SELECTOR,
   describeBrowserError,
 } from "@nestor/contracts";
-import type { Frame, Locator, Page, Request, Response } from "playwright";
+import type { Frame, Locator, Page } from "playwright";
 import { pressableLabel } from "./pressable-label";
 import { collectCustomComboboxStates } from "./custom-combobox-state";
 import {
@@ -23,6 +22,11 @@ import {
   evaluatePresent,
 } from "./present-control";
 import { controlResultState } from "./control-result-state";
+import {
+  watchControlRequests,
+  LOOKUP_REQUEST_MAX_AGE_MS,
+  type ControlRequests,
+} from "./control-requests";
 
 import { replaceFieldText } from "./replace-field-text";
 
@@ -92,7 +96,6 @@ export async function choosePageOption(
 ): Promise<ApplyWriteResult> {
   watchPageSelfLimits(page);
   const requests = watchControlRequests(page, locator);
-  const progressAt = requests.progressAt;
   let latest: ListState = {
     visible: false,
     loading: false,
@@ -110,7 +113,7 @@ export async function choosePageOption(
   };
   let custom: { scope: Frame | Page; before: ListsBefore } | undefined;
   try {
-    await requests.bound;
+    const frame = await requests.bound;
     const isNative = await evaluatePresent(
       locator,
       (element) => element.tagName === "SELECT",
@@ -123,17 +126,17 @@ export async function choosePageOption(
     }
     let result: ApplyWriteResult;
     if (native) {
-      result = await chooseNativeOption(native, label, progressAt, report);
+      result = await chooseNativeOption(native, label, requests, report);
     } else {
       custom = {
-        scope: (await controlFrame(locator)) ?? page,
+        scope: frame ?? page,
         before: await openListsBefore(locator),
       };
       result = await chooseCustomOption(
         custom.scope,
         locator,
         label,
-        progressAt,
+        requests,
         report,
         custom.before,
       );
@@ -285,8 +288,7 @@ export async function inspectPagePicker(
   }
   const requests = watchControlRequests(page, locator);
   try {
-    await requests.bound;
-    const scope = (await controlFrame(locator)) ?? page;
+    const scope = (await requests.bound) ?? page;
     let before = await openListsBefore(locator);
     const editable = await isEditablePicker(locator);
     const dismiss = async () => {
@@ -320,7 +322,7 @@ export async function inspectPagePicker(
         IDLE_MS,
         false,
         "",
-        requests.progressAt,
+        requests,
       );
       const failure = requests.lookupFailure();
       if (failure) throw new Error(`The picker lookup failed: ${failure}`);
@@ -407,96 +409,31 @@ async function closeList(
   }
 }
 
-/** What one control's own document is fetching. */
-export interface ControlRequests {
-  /** When that document's connection last moved; now while a request is open. */
-  progressAt: () => number;
-  /** Resolves once requests are attributed to the control's frame. */
-  bound: Promise<void>;
-  lookupFailure: () => string | null;
-  stop: () => void;
-}
-
-/**
- * Watches the requests the control's own document makes. Only that document
- * fetches its choices. Another frame's traffic, such as a challenge widget
- * that keeps polling, is not the list loading and would otherwise keep it
- * "busy" without end. Start it before the keys go in so the lookup they
- * trigger is seen.
- */
-export function watchControlRequests(
-  page: Page,
-  locator: Locator,
-): ControlRequests {
-  let lastNetworkProgress = Date.now();
-  const pending = new Set<Request>();
-  const failures = new Map<Request, string>();
-  let frame: Frame | null = null;
-  const fromControl = (request: Request) => {
-    if (!frame) return true;
-    try {
-      return request.frame() === frame;
-    } catch {
-      return false;
-    }
-  };
-  const requestStarted = (request: Request) => {
-    if (!fromControl(request)) return;
-    pending.add(request);
-    lastNetworkProgress = Date.now();
-  };
-  const networkProgress = (request: Request) => {
-    if (!pending.delete(request) && !fromControl(request)) return;
-    lastNetworkProgress = Date.now();
-  };
-  const response = (answer: Response) => {
-    if (fromControl(answer.request())) lastNetworkProgress = Date.now();
-  };
-  const requestFailed = (request: Request) => {
-    if (
-      pending.has(request) &&
-      ["fetch", "xhr"].includes(request.resourceType())
-    )
-      failures.set(
-        request,
-        String(traceSafe(request.failure()?.errorText ?? "Request failed")),
-      );
-    networkProgress(request);
-  };
-  page.on?.("request", requestStarted);
-  page.on?.("response", response);
-  page.on?.("requestfinished", networkProgress);
-  page.on?.("requestfailed", requestFailed);
-  const bound = controlFrame(locator)
-    .catch(() => null)
-    .then((owner) => {
-      frame = owner;
-      for (const request of pending)
-        if (!fromControl(request)) pending.delete(request);
-    });
+function lookupTiming(
+  requests: ControlRequests,
+  stableSince: number,
+  idleMs: number,
+  busy: boolean,
+) {
+  const now = Date.now();
+  const { pending, lastAt } = requests.activity();
+  const stableFor = now - stableSince;
+  const quietFor = pending ? 0 : now - Math.max(stableSince, lastAt);
+  // Network activity can postpone early settling. Only a change in the
+  // observed control/list can restart its idle window.
+  const quiet = quietFor >= STABLE_MS;
+  const domIdleMs = busy && !quiet ? LOOKUP_REQUEST_MAX_AGE_MS : IDLE_MS;
   return {
-    progressAt: () => (pending.size ? Date.now() : lastNetworkProgress),
-    bound,
-    lookupFailure: () => {
-      const errors = [...failures]
-        .filter(([request]) => fromControl(request))
-        .map(([, error]) => error);
-      return [...new Set(errors)].join("; ") || null;
-    },
-    stop: () => {
-      page.off?.("request", requestStarted);
-      page.off?.("response", response);
-      page.off?.("requestfinished", networkProgress);
-      page.off?.("requestfailed", requestFailed);
-    },
+    stableFor,
+    quiet,
+    idleAfter:
+      stableFor >= domIdleMs ? domIdleMs : quietFor >= idleMs ? idleMs : null,
   };
 }
 
 /**
- * After text goes into a field, waits for the field's own lookup to answer:
- * the requests from its document are done and its list has stopped changing
- * (the same idle and stability clocks the picker uses). Returns what the
- * list then offers, or nothing when the field names no list.
+ * After input, report what the field's lookup offered once its list settles.
+ * A replacement document or a detached field ends observation of that field.
  */
 export async function settleFieldLookup(
   page: Page,
@@ -504,11 +441,11 @@ export async function settleFieldLookup(
   requests: ControlRequests,
   before: ListsBefore,
 ): Promise<ApplyWriteResult["optionList"]> {
-  await requests.bound;
-  const scope = (await controlFrame(locator).catch(() => null)) ?? page;
+  const scope = (await requests.bound) ?? page;
   let lastKey: string | null = null;
   let stableSince = Date.now();
   for (;;) {
+    if (!(await requests.controlIsPresent())) return undefined;
     const list = await boundList(scope, locator, before).catch(() => null);
     const state = list ? await readList(list) : null;
     const expanded = await attribute(locator, "aria-expanded").catch(
@@ -522,13 +459,19 @@ export async function settleFieldLookup(
       lastKey = key;
       stableSince = Date.now();
     }
-    const quiet = Date.now() - Math.max(stableSince, requests.progressAt());
-    if ((!busy && quiet >= STABLE_MS) || quiet >= IDLE_MS) {
-      if (busy)
+    requests.checkPage();
+    const { quiet, idleAfter } = lookupTiming(
+      requests,
+      stableSince,
+      IDLE_MS,
+      busy,
+    );
+    if ((!busy && quiet) || idleAfter !== null) {
+      if (busy && idleAfter !== null)
         reportSelfLimitHit({
           limit: "field_lookup_idle",
           kind: "idle",
-          value: IDLE_MS,
+          value: idleAfter,
           where: "browser-runtime/settleFieldLookup",
         });
       const failure = requests.lookupFailure();
@@ -556,13 +499,14 @@ interface NativeState {
 async function chooseNativeOption(
   locator: Locator,
   label: string,
-  networkProgress: () => number,
+  requests: ControlRequests,
   report: ListReport,
 ): Promise<ApplyWriteResult> {
   const wanted = normalizeOptionLabel(label);
   let lastKey = "";
   let stableSince = Date.now();
   for (;;) {
+    requests.checkPage();
     const state = await evaluatePresent(
       locator,
       (element): NativeState => {
@@ -636,18 +580,20 @@ async function chooseNativeOption(
     }
     // A dependent list fills in after another answer; an empty or
     // placeholder-only list has not offered anything yet.
-    if (
-      !state.disabled &&
-      !state.busy &&
-      real.length > 0 &&
-      Date.now() - stableSince >= STABLE_MS
-    )
+    const busy = state.disabled || state.busy;
+    const { quiet, idleAfter } = lookupTiming(
+      requests,
+      stableSince,
+      IDLE_MS,
+      busy,
+    );
+    if (!busy && real.length > 0 && (quiet || idleAfter !== null))
       return missing(label, real);
-    if (Date.now() - Math.max(stableSince, networkProgress()) >= IDLE_MS) {
+    if (idleAfter !== null) {
       reportSelfLimitHit({
         limit: "native_option_idle",
         kind: "idle",
-        value: IDLE_MS,
+        value: idleAfter,
         where: "browser-runtime/chooseNativeOption",
       });
       return uncertain(
@@ -769,64 +715,60 @@ function withOptionReaders<Arg, Result>(
 }
 
 async function readList(list: Locator): Promise<ListState | null> {
-  if ((await list.count()) !== 1) return null;
-  const read = await list
-    .evaluate(
-      withOptionReaders(
-        (
-          element,
-          input: { loadingSource: string; rowSelector: string },
-          nodes,
-          label,
-          rowElements,
-          rowLabelFn,
-        ) => {
-          const loadingRow = new RegExp(input.loadingSource, "iu");
-          const html = element as HTMLElement;
-          // A search hides the rows it filters out; only drawn rows are offered.
-          const drawn = (node: Element) =>
-            node.getClientRects().length > 0 &&
-            !["hidden", "collapse"].includes(
-              getComputedStyle(node).visibility,
-            ) &&
-            getComputedStyle(node).opacity !== "0";
-          const descendants = nodes(element);
-          const rowNodes = rowElements(descendants, input.rowSelector, drawn);
-          const rows = rowNodes.map((option) => ({
-            text: rowLabelFn(option, label),
-            disabled:
-              option.closest("[aria-disabled='true'], [disabled]") !== null,
-            expandable:
-              option.getAttribute("aria-expanded") === "false" ||
-              option.querySelector("[aria-expanded='false']") !== null,
-          }));
-          return {
-            visible: drawn(html) || rows.length > 0,
-            // Skeleton rows, a spinner or a "Loading…" row: still fetching.
-            loading:
-              element.getAttribute("aria-busy") === "true" ||
-              descendants.some(
-                (node) =>
-                  node.matches("[aria-busy='true'], [role='progressbar']") &&
-                  drawn(node),
-              ) ||
-              rows.some(({ text }) => loadingRow.test(text)),
-            options: rows,
-            hasExpandableBranches: rows.some(
-              ({ expandable, disabled }) => expandable && !disabled,
-            ),
-            // An empty list says so in its menu, which may wrap the listbox.
-            menuText: (html.closest<HTMLElement>("[class*='menu' i]") ?? html)
-              .innerText,
-          };
-        },
-      ),
-      {
-        loadingSource: LOADING_ROW.source,
-        rowSelector: OPTION_ROW_SELECTOR,
+  const read = await evaluatePresent(
+    list,
+    withOptionReaders(
+      (
+        element,
+        input: { loadingSource: string; rowSelector: string },
+        nodes,
+        label,
+        rowElements,
+        rowLabelFn,
+      ) => {
+        const loadingRow = new RegExp(input.loadingSource, "iu");
+        const html = element as HTMLElement;
+        // A search hides the rows it filters out; only drawn rows are offered.
+        const drawn = (node: Element) =>
+          node.getClientRects().length > 0 &&
+          !["hidden", "collapse"].includes(getComputedStyle(node).visibility) &&
+          getComputedStyle(node).opacity !== "0";
+        const descendants = nodes(element);
+        const rowNodes = rowElements(descendants, input.rowSelector, drawn);
+        const rows = rowNodes.map((option) => ({
+          text: rowLabelFn(option, label),
+          disabled:
+            option.closest("[aria-disabled='true'], [disabled]") !== null,
+          expandable:
+            option.getAttribute("aria-expanded") === "false" ||
+            option.querySelector("[aria-expanded='false']") !== null,
+        }));
+        return {
+          visible: drawn(html) || rows.length > 0,
+          // Skeleton rows, a spinner or a "Loading…" row: still fetching.
+          loading:
+            element.getAttribute("aria-busy") === "true" ||
+            descendants.some(
+              (node) =>
+                node.matches("[aria-busy='true'], [role='progressbar']") &&
+                drawn(node),
+            ) ||
+            rows.some(({ text }) => loadingRow.test(text)),
+          options: rows,
+          hasExpandableBranches: rows.some(
+            ({ expandable, disabled }) => expandable && !disabled,
+          ),
+          // An empty list says so in its menu, which may wrap the listbox.
+          menuText: (html.closest<HTMLElement>("[class*='menu' i]") ?? html)
+            .innerText,
+        };
       },
-    )
-    .catch(() => null);
+    ),
+    {
+      loadingSource: LOADING_ROW.source,
+      rowSelector: OPTION_ROW_SELECTOR,
+    },
+  ).catch(() => null);
   if (!read) return null;
   const options = read.options
     .filter(({ text, disabled }) => !disabled && !PLACEHOLDER.test(text))
@@ -1035,13 +977,6 @@ export async function readWholeList(
       rowSelector: OPTION_ROW_SELECTOR,
     },
   );
-}
-
-async function controlFrame(locator: Locator): Promise<Frame | null> {
-  const handle = await presentControl(locator);
-  const frame = (await handle?.ownerFrame()) ?? null;
-  await handle?.dispose();
-  return frame;
 }
 
 /** One attribute of the observed control, never a wait for it to reappear. */
@@ -1584,8 +1519,8 @@ async function selectRow(
 /**
  * Waits for the list to show the choice or finish drawing without it. After a
  * search, rows that do not answer it may be the previous results still on
- * screen, so they count as settled after the list and its connection stop
- * changing. A search that leaves the list open and empty is "empty".
+ * screen, so give a pending lookup time to replace them. A search that
+ * leaves the list open and empty is "empty".
  */
 async function settle(
   scope: Frame | Page,
@@ -1594,8 +1529,8 @@ async function settle(
   wanted: string | null,
   idleMs: number,
   searched: boolean,
-  query = wanted ?? "",
-  networkProgress: () => number = () => 0,
+  query: string,
+  requests: ControlRequests,
   report: ListReport = () => undefined,
 ): Promise<
   | { kind: "found"; list: Locator; text: string }
@@ -1608,33 +1543,38 @@ async function settle(
   let stableSince = Date.now();
   let bound = false;
   for (;;) {
+    requests.checkPage();
     const list = await boundList(scope, locator, before, true);
     const state = list ? await readList(list) : null;
+    const busy =
+      (state?.loading ?? false) ||
+      (await attribute(locator, "aria-busy")) === "true";
+    const key = JSON.stringify({ state, busy });
+    if (key !== lastKey) {
+      lastKey = key;
+      stableSince = Date.now();
+    }
+    const { stableFor, quiet, idleAfter } = lookupTiming(
+      requests,
+      stableSince,
+      idleMs,
+      busy,
+    );
     if (list && state) {
       bound = true;
-      const busy =
-        state.loading || (await attribute(locator, "aria-busy")) === "true";
       report({ ...state, loading: busy });
       const text = state.options.find(
         (option) => normalizeOptionLabel(option) === wanted,
       );
       if (text && state.visible) return { kind: "found", list, text };
-      const key = JSON.stringify({ state, busy });
-      if (key !== lastKey) {
-        lastKey = key;
-        stableSince = Date.now();
-      }
-      const now = Date.now();
-      const stableFor = now - stableSince;
-      const quietFor = now - Math.max(stableSince, networkProgress());
       if (state.visible && !busy && stableFor >= STABLE_MS) {
         if (wanted === null) {
           // Visible choices can settle while unrelated requests in the same
           // frame are still active. Give empty lists time to populate.
           if (
             state.options.length > 0 ||
-            (stableFor >= EMPTY_PICKER_GRACE_MS && quietFor >= STABLE_MS) ||
-            stableFor >= idleMs
+            (stableFor >= EMPTY_PICKER_GRACE_MS && quiet) ||
+            idleAfter !== null
           ) {
             return { kind: "settled", list, state };
           }
@@ -1648,8 +1588,7 @@ async function settle(
             });
           if (
             (state.options.length > 0 || state.noResults) &&
-            ((answersSearch && (!searched || quietFor >= STABLE_MS)) ||
-              quietFor >= idleMs)
+            ((answersSearch && quiet) || idleAfter !== null)
           ) {
             return { kind: "settled", list, state };
           }
@@ -1661,21 +1600,15 @@ async function settle(
         !busy &&
         state.options.length === 0 &&
         stableFor >= STABLE_MS &&
-        quietFor >= idleMs
+        idleAfter !== null
       )
         return { kind: "empty" };
     }
-    if (!state && lastKey !== "null") {
-      lastKey = "null";
-      stableSince = Date.now();
-    }
-    const idleSince =
-      wanted === null ? stableSince : Math.max(stableSince, networkProgress());
-    if (Date.now() - idleSince >= idleMs) {
+    if (idleAfter !== null) {
       reportSelfLimitHit({
         limit: "custom_option_idle",
         kind: "idle",
-        value: idleMs,
+        value: idleAfter,
         where: "browser-runtime/settle",
       });
       return bound ? { kind: "unsettled" } : { kind: "unbound" };
@@ -1688,7 +1621,7 @@ async function chooseCustomOption(
   scope: Frame | Page,
   locator: Locator,
   label: string,
-  networkProgress: () => number,
+  requests: ControlRequests,
   report: ListReport,
   before: ListsBefore,
 ): Promise<ApplyWriteResult> {
@@ -1713,7 +1646,7 @@ async function chooseCustomOption(
     locator,
     label,
     searchable,
-    networkProgress,
+    requests,
     report,
     before,
   );
@@ -1850,7 +1783,7 @@ async function chooseFromList(
   locator: Locator,
   label: string,
   searchable: boolean,
-  networkProgress: () => number,
+  requests: ControlRequests,
   report: ListReport,
   before: ListsBefore,
 ): Promise<ApplyWriteResult> {
@@ -1903,7 +1836,7 @@ async function chooseFromList(
     hasSearch ? 1_200 : IDLE_MS,
     hasSearch,
     wanted,
-    networkProgress,
+    requests,
     report,
   );
   // Some searchable prompts (e.g. Enter-to-search hierarchical prompts) do not
@@ -1915,7 +1848,7 @@ async function chooseFromList(
       first,
       beforeSearchSignature,
       wanted,
-      networkProgress() >= searchStartedAt,
+      requests.activity().lastAt >= searchStartedAt,
     );
     if (shouldPressEnter && (await pressEnterForSearch(searchInput))) {
       first = await settle(
@@ -1926,7 +1859,7 @@ async function chooseFromList(
         IDLE_MS,
         true,
         wanted,
-        networkProgress,
+        requests,
         report,
       );
     } else if (first.kind === "unsettled" || first.kind === "unbound") {
@@ -1938,7 +1871,7 @@ async function chooseFromList(
         IDLE_MS,
         true,
         wanted,
-        networkProgress,
+        requests,
         report,
       );
     }
@@ -1998,7 +1931,7 @@ async function chooseFromList(
     3_000,
     false,
     wanted,
-    networkProgress,
+    requests,
     report,
   );
   if (listed.kind === "found")
@@ -2040,7 +1973,7 @@ async function chooseFromList(
         1_200,
         true,
         normalizeOptionLabel(query),
-        networkProgress,
+        requests,
         report,
       );
       if (
@@ -2048,7 +1981,7 @@ async function chooseFromList(
           searched,
           beforeShortSignature,
           normalizeOptionLabel(query),
-          networkProgress() >= shortStartedAt,
+          requests.activity().lastAt >= shortStartedAt,
         ) &&
         (await pressEnterForSearch(searchInput))
       ) {
@@ -2060,7 +1993,7 @@ async function chooseFromList(
           IDLE_MS,
           true,
           normalizeOptionLabel(query),
-          networkProgress,
+          requests,
           report,
         );
       }

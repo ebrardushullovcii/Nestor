@@ -43,9 +43,8 @@ import {
   openListsBefore,
   readPageOptions,
   settleFieldLookup,
-  watchControlRequests,
-  type ControlRequests,
 } from "./choose-page-option";
+import { watchControlRequests, type ControlRequests } from "./control-requests";
 import { withListboxesReader, type ListsBefore } from "./listbox-relation";
 import { collectCustomComboboxStates } from "./custom-combobox-state";
 import {
@@ -3003,6 +3002,8 @@ async function withFieldLookup(
 ): Promise<ApplyWriteResult> {
   if (!typed.ok) return typed;
   const optionList = await settleFieldLookup(page, locator, requests, before);
+  if (!(await requests.controlIsPresent()))
+    return { ...typed, controlState: { present: false } };
   const failure = requests.lookupFailure();
   return {
     ...(failure
@@ -3159,6 +3160,7 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
         const before = await openListsBefore(locator);
         const requests = watchControlRequests(page, locator);
         try {
+          await requests.bound;
           return await withFieldLookup(
             page,
             locator,
@@ -3228,6 +3230,7 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
         const before = await openListsBefore(locator);
         const requests = watchControlRequests(page, locator);
         try {
+          await requests.bound;
           return await withFieldLookup(
             page,
             locator,
@@ -3417,36 +3420,21 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
         // search on Enter): report the list it then shows, as typing does.
         const before = field ? await openListsBefore(field) : null;
         requests = field ? watchControlRequests(page, field) : null;
+        await requests?.bound;
         await withPageConnectionLiveness(page, async (signal) => {
-          let frame = page.mainFrame();
-          let navigation: Frame | undefined;
-          const onNavigation = (changed: Frame) => {
-            if (changed === frame || changed === page.mainFrame())
-              navigation = changed;
-          };
-          page.on("framenavigated", onNavigation);
-          try {
-            if (locator) {
-              const element = await presentControl(locator);
-              try {
-                frame = (await element.ownerFrame()) ?? frame;
-                await element.focus();
-                signal.throwIfAborted();
-                await page.keyboard.press(key);
-              } finally {
-                await element.dispose();
-              }
-            } else {
-              await page.keyboard.press(key);
+          if (locator) {
+            const element = await presentControl(locator);
+            try {
+              await element.focus();
+            } finally {
+              await element.dispose();
             }
-            if (navigation)
-              await navigation.waitForLoadState("domcontentloaded", {
-                timeout: 0,
-              });
-          } finally {
-            page.off("framenavigated", onNavigation);
           }
+          signal.throwIfAborted();
+          await page.keyboard.press(key);
         });
+        // Lookup observation ends at the original element. A key can
+        // replace its document, whose load state is for the next read.
         const pressed: ApplyWriteResult = { ok: true, observedValue: key };
         return field && requests && before
           ? await withFieldLookup(page, field, requests, before, pressed)
