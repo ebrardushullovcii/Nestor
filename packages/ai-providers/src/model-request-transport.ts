@@ -62,7 +62,7 @@ import {
   recordModelRequestUsage,
 } from "./model-usage-scope";
 
-export const DEFAULT_MODEL_IDLE_TIMEOUT_MS = 180_000;
+export const DEFAULT_MODEL_IDLE_TIMEOUT_MS = 300_000;
 export const DEFAULT_MODEL_RETRY_BASE_DELAY_MS = 1_000;
 export const DEFAULT_MODEL_RETRY_MAX_DELAY_MS = 20_000;
 
@@ -127,7 +127,7 @@ export interface PerformModelRequestInput extends ModelRequestResilienceOptions 
   apiMode: ModelApiMode;
   purpose?: string | undefined;
   onUsage?: ((usage: ModelRequestUsage) => void) | undefined;
-  /** Explicit operator setting only; no default absolute deadline. */
+  /** @deprecated Ignored per ADR 0079: working streams have no total timeout budget. */
   totalTimeoutMs?: number | undefined;
   signal?: AbortSignal | undefined;
   fetchImpl?: typeof fetch | undefined;
@@ -459,12 +459,21 @@ function foldChatCompletionsChunk(
       if (delta.content) emit?.({ type: "text_delta", text: delta.content });
     }
     // DeepSeek thinking mode streams its reasoning separately. It is private
-    // continuation for later tool turns, never shown to the person.
+    // continuation for later tool turns, never shown to the person. Other
+    // OpenAI-compatible gateways may stream reasoning under `reasoning` or
+    // `reasoning_text`.
     if (typeof delta.reasoning_content === "string") {
       state.reasoningContent += delta.reasoning_content;
       if (delta.reasoning_content) {
         emit?.({ type: "reasoning_delta", text: delta.reasoning_content });
       }
+    } else if (typeof delta.reasoning === "string" && delta.reasoning) {
+      emit?.({ type: "reasoning_delta", text: delta.reasoning });
+    } else if (
+      typeof delta.reasoning_text === "string" &&
+      delta.reasoning_text
+    ) {
+      emit?.({ type: "reasoning_delta", text: delta.reasoning_text });
     }
     const toolCalls: unknown[] = Array.isArray(delta.tool_calls)
       ? (delta.tool_calls as unknown[])
@@ -601,6 +610,18 @@ async function readStreamedPayload(
     toolCalls: Array<{ call_id: string; name: string; arguments: string }>;
   } = { completed: null, text: "", toolCalls: [] };
 
+  const emitWithActivity = (event: ModelStreamEvent) => {
+    const isProgressEvent =
+      event.type === "tool_call_started" ||
+      event.type === "tool_call_delta" ||
+      (event.type === "reasoning_delta" &&
+        (!progressOnly || event.text.trim().length > 0)) ||
+      (event.type === "text_delta" &&
+        (!progressOnly || event.text.trim().length > 0));
+    if (isProgressEvent) onActivity();
+    emit?.(event);
+  };
+
   const handleEvent = (data: string) => {
     if (data === "[DONE]") {
       sawDone = true;
@@ -614,11 +635,19 @@ async function readStreamedPayload(
     }
     if (isRecord(parsed)) {
       const delta = parsed.delta;
+      const eventType = typeof parsed.type === "string" ? parsed.type : "";
       const choices = Array.isArray(parsed.choices) ? parsed.choices : [];
       const hasText = (value: unknown) =>
         typeof value === "string" && value.trim().length > 0;
       if (
         hasText(delta) ||
+        (eventType.startsWith("response.reasoning") &&
+          (!progressOnly ||
+            hasText(delta) ||
+            eventType.endsWith(".added") ||
+            eventType.endsWith(".done"))) ||
+        eventType === "response.output_item.added" ||
+        eventType === "response.output_item.done" ||
         choices.some((choice: unknown) => {
           if (!isRecord(choice)) return false;
           const fragment = isRecord(choice.delta)
@@ -628,6 +657,8 @@ async function readStreamedPayload(
           return (
             hasText(fragment.content) ||
             hasText(fragment.reasoning_content) ||
+            hasText(fragment.reasoning) ||
+            hasText(fragment.reasoning_text) ||
             (Array.isArray(fragment.tool_calls) &&
               fragment.tool_calls.some((call: unknown) => {
                 if (!isRecord(call) || !isRecord(call.function)) return false;
@@ -647,7 +678,7 @@ async function readStreamedPayload(
       throw reportedError(errorMessage);
     }
     if (apiMode === "chat_completions") {
-      foldChatCompletionsChunk(parsed, chat, emit);
+      foldChatCompletionsChunk(parsed, chat, emitWithActivity);
       return;
     }
     if (!isRecord(parsed)) {
@@ -696,7 +727,8 @@ async function readStreamedPayload(
       typeof parsed.delta === "string"
     ) {
       responses.text += parsed.delta;
-      if (parsed.delta) emit?.({ type: "text_delta", text: parsed.delta });
+      if (parsed.delta)
+        emitWithActivity({ type: "text_delta", text: parsed.delta });
       return;
     }
     if (
@@ -705,7 +737,7 @@ async function readStreamedPayload(
       parsed.item.type === "function_call" &&
       typeof parsed.item.name === "string"
     ) {
-      emit?.({
+      emitWithActivity({
         type: "tool_call_started",
         index:
           typeof parsed.output_index === "number" ? parsed.output_index : 0,
@@ -714,7 +746,7 @@ async function readStreamedPayload(
       return;
     }
     if (type === "response.function_call_arguments.delta") {
-      emit?.({
+      emitWithActivity({
         type: "tool_call_delta",
         index:
           typeof parsed.output_index === "number" ? parsed.output_index : 0,
@@ -727,7 +759,7 @@ async function readStreamedPayload(
       typeof parsed.delta === "string" &&
       parsed.delta
     ) {
-      emit?.({ type: "reasoning_delta", text: parsed.delta });
+      emitWithActivity({ type: "reasoning_delta", text: parsed.delta });
       return;
     }
     if (type === "response.output_item.done" && isRecord(parsed.item)) {
@@ -765,7 +797,8 @@ async function readStreamedPayload(
       return;
     }
     if (line.startsWith(":")) {
-      return; // keepalive comment
+      if (!progressOnly) onActivity();
+      return; // keepalive / heartbeat comment
     }
     if (line.startsWith("data:")) {
       dataLines.push(line.slice(5).replace(/^ /, ""));
@@ -1141,11 +1174,6 @@ async function performModelRequestAttempts(
   const baseDelayMs =
     input.retryBaseDelayMs ?? DEFAULT_MODEL_RETRY_BASE_DELAY_MS;
   const maxDelayMs = input.retryMaxDelayMs ?? DEFAULT_MODEL_RETRY_MAX_DELAY_MS;
-  const startedAt = Date.now();
-  const deadline =
-    input.totalTimeoutMs === undefined
-      ? Infinity
-      : startedAt + input.totalTimeoutMs;
   // The Anthropic SDK sets its own stream flag; the body stays as built.
   const requestBody = JSON.stringify(
     streaming && input.apiMode !== "messages"
@@ -1177,24 +1205,17 @@ async function performModelRequestAttempts(
       const delay = Math.max(retryAt, route.retryAt) - Date.now();
       const waitForSlot = delay <= 0 && route.active >= route.capacity;
       if (delay <= 0 && !waitForSlot) break;
-      const remaining = deadline - Date.now();
-      if (remaining <= 0)
-        throw new ModelRequestTimeoutError("total", input.totalTimeoutMs!);
       const delayMs = waitForSlot ? 1_000 : delay;
       emit({ type: "waiting", delayMs });
       input.onStreamEvent?.({ type: "provider_wait", delayMs });
       await sleepWithAbort(
-        Math.min(delayMs, 1_000, remaining),
+        Math.min(delayMs, 1_000),
         input.signal,
         waitForSlot ? route.slotWaiters : undefined,
       );
     }
     if (input.signal?.aborted) {
       throw createAbortError();
-    }
-    const remainingMs = deadline - Date.now();
-    if (remainingMs <= 0) {
-      throw new ModelRequestTimeoutError("total", input.totalTimeoutMs!);
     }
 
     emit({ type: "attempt_started", attempt });
@@ -1258,14 +1279,8 @@ async function performModelRequestAttempts(
       observeTraceResponse(payload);
     };
     const attemptController = new AbortController();
-    let abortReason: "idle" | "total" | "caller" | null = null;
+    let abortReason: "idle" | "caller" | null = null;
     let idleTimer: ReturnType<typeof setTimeout> | null = null;
-    const totalTimer = Number.isFinite(remainingMs)
-      ? setTimeout(() => {
-          abortReason = abortReason ?? "total";
-          attemptController.abort();
-        }, remainingMs)
-      : undefined;
     const armIdle = () => {
       if (idleTimer) {
         clearTimeout(idleTimer);
@@ -1443,11 +1458,11 @@ async function performModelRequestAttempts(
           abortReason,
           durationMs: Date.now() - traceStarted,
         });
-      if (abortReason === "total" || abortReason === "idle")
+      if (abortReason === "idle")
         traceOurs(
           "packages/ai-providers/src/model-request-transport.ts:performModelRequestAttempts",
           "timed_out",
-          `${String(abortReason)} request liveness timeout`,
+          "idle request liveness timeout",
         );
       if (abortReason === "caller" || input.signal?.aborted) {
         outcome = "cancelled";
@@ -1455,11 +1470,9 @@ async function performModelRequestAttempts(
         throw createAbortError();
       }
       const normalized: unknown =
-        abortReason === "total"
-          ? new ModelRequestTimeoutError("total", input.totalTimeoutMs!)
-          : abortReason === "idle"
-            ? new ModelRequestTimeoutError("idle", idleTimeoutMs)
-            : error;
+        abortReason === "idle"
+          ? new ModelRequestTimeoutError("idle", idleTimeoutMs)
+          : error;
       failureKind =
         normalized instanceof ModelRequestHttpError
           ? "http_status"
@@ -1502,7 +1515,6 @@ async function performModelRequestAttempts(
       });
     } finally {
       releaseProviderSlot(route, generation, outcome === "completed");
-      clearTimeout(totalTimer);
       if (idleTimer) {
         clearTimeout(idleTimer);
       }

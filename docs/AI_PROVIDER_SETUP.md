@@ -256,14 +256,14 @@ NESTOR_AI_API_KEY=your-openai-key
 NESTOR_AI_BASE_URL=https://api.openai.com/v1
 NESTOR_AI_MODEL=gpt-6.2-sol
 NESTOR_AI_API_MODE=responses
-NESTOR_AI_REASONING_EFFORT=medium
-NESTOR_AI_AGENT_REASONING_EFFORT=medium
+NESTOR_AI_REASONING_EFFORT=high
+NESTOR_AI_AGENT_REASONING_EFFORT=high
 NESTOR_AI_AGGRESSIVE_MODEL=gpt-6.2-sol
 NESTOR_AI_AGGRESSIVE_API_MODE=responses
-NESTOR_AI_AGGRESSIVE_REASONING_EFFORT=medium
+NESTOR_AI_AGGRESSIVE_REASONING_EFFORT=high
 NESTOR_AI_VISION_MODEL=gpt-6.2-sol
 NESTOR_AI_VISION_API_MODE=responses
-NESTOR_AI_VISION_REASONING_EFFORT=medium
+NESTOR_AI_VISION_REASONING_EFFORT=high
 NESTOR_AI_ASSISTANT_MODEL=gpt-6.2-sol
 NESTOR_AI_ASSISTANT_API_MODE=responses
 ```
@@ -279,14 +279,14 @@ NESTOR_AI_API_KEY=your-anthropic-key
 NESTOR_AI_BASE_URL=https://api.anthropic.com/v1
 NESTOR_AI_MODEL=claude-opus-5-5
 NESTOR_AI_API_MODE=messages
-NESTOR_AI_REASONING_EFFORT=medium
-NESTOR_AI_AGENT_REASONING_EFFORT=medium
+NESTOR_AI_REASONING_EFFORT=high
+NESTOR_AI_AGENT_REASONING_EFFORT=high
 NESTOR_AI_AGGRESSIVE_MODEL=claude-opus-5-5
 NESTOR_AI_AGGRESSIVE_API_MODE=messages
-NESTOR_AI_AGGRESSIVE_REASONING_EFFORT=medium
+NESTOR_AI_AGGRESSIVE_REASONING_EFFORT=high
 NESTOR_AI_VISION_MODEL=claude-opus-5-5
 NESTOR_AI_VISION_API_MODE=messages
-NESTOR_AI_VISION_REASONING_EFFORT=medium
+NESTOR_AI_VISION_REASONING_EFFORT=high
 NESTOR_AI_ASSISTANT_MODEL=claude-opus-5-5
 NESTOR_AI_ASSISTANT_API_MODE=messages
 ```
@@ -365,31 +365,27 @@ browser vision) goes through one transport
 - Requests are streamed. On the Responses route the model is asked for
   reasoning summaries, whose events keep the connection visibly alive while
   it thinks; on Chat Completions the reasoning deltas do the same.
-- The idle clock (`NESTOR_AI_IDLE_TIMEOUT_MS`, default 180s without model
-  progress) retries a silent connection. Resume import stages use 30s without
-  progress unless explicitly configured. Text, tool arguments and reasoning
-  deltas keep a working stream alive; keepalives and whitespace do not.
-- Model requests, agent turns/tasks, checker calls and search source/run work
-  have no default absolute deadline. Optional operator settings
-  `NESTOR_AI_TIMEOUT_MS`, `NESTOR_AI_RESUME_TIMEOUT_MS`,
-  `NESTOR_AI_ASSISTANT_TIMEOUT_MS`, `NESTOR_RESUME_VISION_TIMEOUT_MS` and
-  `NESTOR_BROWSER_VISION_TIMEOUT_MS` still apply when explicitly set.
-  Stop cancels the request, including during reconnect backoff.
+- The idle clock (`NESTOR_AI_IDLE_TIMEOUT_MS`, default 300s of silence)
+  reconnects a genuinely silent connection. Text deltas, tool arguments,
+  reasoning deltas and SSE keepalive/heartbeat comments all reset the idle
+  timer so long high-effort reasoning streams are never cut short.
+- Model requests, resume imports, agent turns/tasks, checker calls and search
+  source/run work have no total time budget or fixed attempt cap (ADR 0079).
+  Stop cancels the request cleanly, including during reconnect backoff.
 - Retries continue until success or Stop for network errors, idle
   timeouts, streams the gateway closed before completing, and HTTP
-  408/409/425/429/5xx, with backoff from `NESTOR_AI_RETRY_BASE_DELAY_MS`
-  (default 1s) doubling to 20s. A provider's `Retry-After` or advised delay in
-  its capacity error body is waited in full, even when longer than 20s.
-  Calls sharing the same endpoint, credentials and model share the cooldown.
-  The screen says "Waiting for the AI provider" during this wait. Validation
-  errors (4xx), rejected credentials and exhausted account quota fail immediately
-  with the provider's message. `NESTOR_AI_MAX_ATTEMPTS` no longer limits work.
+  408/409/425/429/5xx, with exponential backoff doubling from 1s to 20s. A
+  provider's `Retry-After` or advised delay in its capacity error body is
+  waited in full, even when longer than 20s. Calls sharing the same endpoint,
+  credentials and model share the cooldown. The screen says "Waiting for the
+  AI provider" during this wait. Validation errors (4xx), rejected credentials
+  and exhausted account quota fail immediately with the provider's message.
 - `NESTOR_AI_STREAMING=0` sends plain JSON requests; use it only for a
   gateway that rejects `stream: true`, since it removes the liveness signal.
 
 When a call still fails, the error says "of silence" when the service went
-quiet, or "timed out after Ns" when an explicit operator timeout was reached. Resume writing and import
-report failure rather than silently substituting a rule-made result.
+quiet. Resume writing and import report failure rather than silently
+substituting a rule-made result.
 
 ## Verification
 
@@ -397,9 +393,7 @@ With a configured OpenCode Go key:
 
 1. confirm `GET https://opencode.ai/zen/go/v1/models` is reachable;
 2. run `pnpm validate:package ai-providers`;
-3. check the resolved route against the selected `deepseek-v4.1-flash` default (or an explicit override)
-   (or the explicit environment override); Settings has no model picker;
+3. check the resolved route against the selected `deepseek-v4.1-flash` default
+   (or an explicit environment override); Settings has no model picker;
 4. use synthetic candidate data for the first resume, vision, and tool-loop
-   smoke checks;
-5. preserve the application safety boundary: final submission authorization
-   stays false regardless of provider.
+   smoke checks.

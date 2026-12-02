@@ -346,3 +346,40 @@ test("presses Enter on a searchable prompt when typing alone leaves 'No Items.' 
     },
   );
 });
+
+test("option_not_offered reports matching phone country label preview without truncating offeredOptions", async () => {
+  await withPage(
+    `
+    <label for="phoneCountry">Phone country</label>
+    <select id="phoneCountry">
+      <option value="">Select...</option>
+      <option value="AL">Albania +355</option>
+      <option value="DE">Germany +49</option>
+      <option value="XK">Kosovo +383</option>
+      <option value="GB">United Kingdom +44</option>
+    </select>
+  `,
+    async (page) => {
+      const result = await choosePageOption(
+        page,
+        page.locator("#phoneCountry"),
+        "Kosovo",
+      );
+      expect(result).toMatchObject({
+        ok: false,
+        reason: "option_not_offered",
+        offeredOptions: [
+          "Albania +355",
+          "Germany +49",
+          "Kosovo +383",
+          "United Kingdom +44",
+        ],
+      });
+      if (!result.ok) {
+        expect(result.error).toContain(
+          'Matching offered labels: "Kosovo +383"',
+        );
+      }
+    },
+  );
+});

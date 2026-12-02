@@ -37,7 +37,7 @@ afterEach(() => {
 });
 
 test.each(["429", "timeout"] as const)(
-  "an explicit operator timeout ends Profile Assistant reconnects after %s",
+  "Stop ends Profile Assistant reconnects cleanly after %s without a total timeout cap",
   async (failure) => {
     vi.useFakeTimers();
     vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -58,26 +58,28 @@ test.each(["429", "timeout"] as const)(
     vi.stubGlobal("fetch", fetchMock);
     const client = createJobFinderAiClientFromEnvironment(
       createEnvironment({
-        NESTOR_AI_TIMEOUT_MS: "5000",
         NESTOR_AI_IDLE_TIMEOUT_MS: "1000",
         NESTOR_AI_RETRY_BASE_DELAY_MS: "1",
       }),
     );
+    const controller = new AbortController();
     const reply = client.reviseCandidateProfile({
       profile: createProfile(),
       searchPreferences: createPreferences(),
       context: { surface: "profile", section: "basics" },
       relevantReviewItems: [],
       request: "What does amber-review mean?",
+      signal: controller.signal,
     });
-    await vi.runAllTimersAsync();
-    expect((await reply).executionReceipt).toMatchObject({
-      fallbackUsed: true,
-      stopReason: "permanent_failure",
-    });
+    const rejection = expect(reply).rejects.toThrow(
+      "The Assistant stopped before it could finish this request",
+    );
+    await vi.advanceTimersByTimeAsync(5_000);
     expect(fetchMock.mock.calls.length).toBeGreaterThan(
       failure === "timeout" ? 2 : 5,
     );
+    controller.abort();
+    await rejection;
   },
 );
 
@@ -186,7 +188,7 @@ test("caller cancellation is preserved instead of becoming a successful extracti
 });
 
 test.each(["search_results", "job_detail"] as const)(
-  "honors configured timeout for %s extraction",
+  "reconnects silent %s extraction after idleTimeoutMs until cancelled by Stop",
   async (pageType) => {
     vi.useFakeTimers();
     const fetchMock = pendingFetch();
@@ -195,15 +197,22 @@ test.each(["search_results", "job_detail"] as const)(
       apiKey: "test-key",
       baseUrl: "https://example.test/v1",
       model: "configured-model",
-      requestTimeoutMs: 1000,
+      idleTimeoutMs: 1000,
+      retryBaseDelayMs: 1,
     });
-    const result = client.extractJobsFromPage({ ...extraction, pageType });
-    const rejection = expect(result).rejects.toThrow(
-      "Model request timed out after 1s",
-    );
-    await vi.advanceTimersByTimeAsync(1001);
+    const controller = new AbortController();
+    const result = client.extractJobsFromPage({
+      ...extraction,
+      pageType,
+      signal: controller.signal,
+    });
+    const rejection = expect(result).rejects.toMatchObject({
+      name: "AbortError",
+    });
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2);
+    controller.abort();
     await rejection;
-    expect(fetchMock).toHaveBeenCalledTimes(1);
   },
 );
 

@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApplySystemPrompt, describeObservation } from "./apply-prompts";
 import type { LLMClient } from "../agent/contracts";
-import { runApplyAgent } from "./apply-agent";
+import { resolveFinishForPerson, runApplyAgent } from "./apply-agent";
 import { buildApplyFormObservation } from "./page-hands";
 import { createApplyGuardState, executeApplyProposal } from "./policy-executor";
 import type { ApplyAgentConfig, ApplyPageHands } from "./types";
@@ -1494,17 +1494,60 @@ test("the Ready recap uses displayed radio text and omits navigation selections"
   expect(result.filled).toEqual([]);
 });
 
-test("needsPerson without forPerson does not invent a question", async () => {
-  const result = await runApplyAgent(
-    config(page()),
-    model([
-      {
-        name: "finish",
-        args: { reason: "Our tool failed", needsPerson: true },
+test("needsPerson without forPerson returns schema error so the model supplies a handoff item instead of dropping to failed", async () => {
+  const client = model([
+    {
+      name: "finish",
+      args: {
+        needsPerson: true,
+        stuck: false,
+        forPerson: [],
+        reason:
+          "All answers and the CV are still on the open page, so the remaining step is the verification challenge itself.",
       },
-    ]),
+    },
+    {
+      name: "finish",
+      args: {
+        needsPerson: true,
+        stuck: false,
+        forPerson: [
+          {
+            onPage: "captcha",
+            instructions:
+              "Complete the verification challenge on the open page and submit.",
+          },
+        ],
+        reason:
+          "All answers and the CV are still on the open page, so the remaining step is the verification challenge itself.",
+      },
+    },
+  ]);
+  const result = await runApplyAgent(config(page()), client);
+  const secondTurnMessages = JSON.stringify(
+    vi.mocked(client.chatWithTools).mock.calls[1]?.[0],
   );
-  expect(result.pauses).toEqual([]);
+  expect(secondTurnMessages).toContain(
+    "needsPerson: true requires at least one forPerson item",
+  );
+  expect(result.outcome).toBe("paused");
+  expect(result.pauses).toHaveLength(1);
+  expect(result.pauses[0]).toMatchObject({
+    code: "page_blocked",
+    blocker: {
+      code: "security_challenge",
+      requiresPerson: true,
+    },
+  });
+});
+
+test("resolveFinishForPerson preserves an explicit needsPerson handoff even if forPerson arrives empty", () => {
+  const reason =
+    "All answers and the CV are still on the open page, so the remaining step is the verification challenge itself.";
+  expect(resolveFinishForPerson([], true, reason)).toEqual([
+    { onPage: "other", instructions: reason },
+  ]);
+  expect(resolveFinishForPerson([], false, reason)).toEqual([]);
 });
 test("all saved answers reach the model with their original context and are never replayed", async () => {
   const source = page({
@@ -4900,4 +4943,195 @@ test("an explicit model toggle clears a pre-checked account default and replaces
     label: checkbox.label,
     answer: { value: "No", sourceId: "chosen.c0" },
   });
+});
+
+test("a non-structural option_not_offered on select does not cancel independent sibling calls in the same turn", async () => {
+  const source = page({
+    controls: [
+      {
+        ...nameControl(),
+        index: 0,
+        tagName: "select",
+        inputType: "select",
+        label: "Phone country code",
+        value: "",
+        options: ["Albania +355", "Germany +49", "Kosovo +383"],
+      },
+      {
+        ...nameControl(),
+        index: 1,
+        id: "f1",
+        name: "f1",
+        label: "City",
+        value: "",
+      },
+      {
+        ...nameControl(),
+        index: 2,
+        id: "f2",
+        name: "f2",
+        label: "Postal code",
+        value: "",
+      },
+    ],
+  });
+  const input = config(source);
+  input.hands.chooseOption = vi.fn<ApplyPageHands["chooseOption"]>(
+    (_ref, option) => {
+      if (option === "Kosovo") {
+        return Promise.resolve({
+          ok: false,
+          reason: "option_not_offered",
+          offeredOptions: ["Albania +355", "Germany +49", "Kosovo +383"],
+          error:
+            'The list did not offer "Kosovo". Matching offered labels: "Kosovo +383".',
+        });
+      }
+      source.controls[0].selectedOptionLabel = option;
+      source.controls[0].value = option;
+      return Promise.resolve({ ok: true, observedValue: option });
+    },
+  );
+  let turn = 0;
+  let capturedSecondTurn = "";
+  const client: LLMClient = {
+    chatWithTools: vi.fn<LLMClient["chatWithTools"]>(
+      async (messages, _tools, options) => {
+        await Promise.resolve();
+        expect(options?.parallelToolCalls).toBe(true);
+        turn += 1;
+        if (turn === 1) {
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: "call_select_miss",
+                type: "function" as const,
+                function: {
+                  name: "select",
+                  arguments: JSON.stringify({ ref: "c0", option: "Kosovo" }),
+                },
+              },
+              {
+                id: "call_type_city",
+                type: "function" as const,
+                function: {
+                  name: "type",
+                  arguments: JSON.stringify({ ref: "c1", text: "Pristina" }),
+                },
+              },
+              {
+                id: "call_type_postal",
+                type: "function" as const,
+                function: {
+                  name: "type",
+                  arguments: JSON.stringify({ ref: "c2", text: "10000" }),
+                },
+              },
+            ],
+          };
+        }
+        capturedSecondTurn = JSON.stringify(messages);
+        return {
+          content: "",
+          toolCalls: [
+            {
+              id: "call_finish",
+              type: "function" as const,
+              function: {
+                name: "finish",
+                arguments: JSON.stringify({ reason: "Filled", forPerson: [] }),
+              },
+            },
+          ],
+        };
+      },
+    ),
+  };
+  await runApplyAgent(input, client);
+  expect(source.controls[1].value).toBe("Pristina");
+  expect(source.controls[2].value).toBe("10000");
+  expect(capturedSecondTurn).toContain(
+    'Matching offered labels: \\"Kosovo +383\\"',
+  );
+  expect(capturedSecondTurn).not.toContain(
+    "This batch stopped before this call",
+  );
+});
+
+test("long append-only apply runs batch-trim superseded tool results while keeping the newest page view whole", async () => {
+  const source = page();
+  const input = config(source);
+  let step = 0;
+  input.hands.observe = () => {
+    step += 1;
+    const screen = Math.floor((step - 1) / 2);
+    return Promise.resolve(
+      buildApplyFormObservation(
+        {
+          ...source,
+          url: `https://apply.example.test/form/step-${screen}`,
+          bodyText: `Step ${screen} observation ${step}. ${"Detailed employer form copy. ".repeat(140)}`,
+        },
+        "2026-09-14T10:00:00.000Z",
+      ),
+    );
+  };
+  const requests: Array<Array<{ role: string; content: string }>> = [];
+  let turn = 0;
+  const client: LLMClient = {
+    chatWithTools: vi.fn<LLMClient["chatWithTools"]>(async (messages) => {
+      await Promise.resolve();
+      requests.push(
+        messages.map((message) => ({
+          role: message.role,
+          content: String(message.content),
+        })),
+      );
+      turn += 1;
+      return {
+        content: "",
+        appendOnlyHistory: true,
+        toolCalls: [
+          turn <= 12
+            ? {
+                id: `call_${turn}`,
+                type: "function" as const,
+                function: {
+                  name: "observe",
+                  arguments: "{}",
+                },
+              }
+            : {
+                id: "call_done",
+                type: "function" as const,
+                function: {
+                  name: "finish",
+                  arguments: JSON.stringify({
+                    reason: "Done",
+                    forPerson: [],
+                  }),
+                },
+              },
+        ],
+      };
+    }),
+  };
+  await runApplyAgent(input, client);
+  const finalMessages = requests.at(-1)!;
+  const toolMessages = finalMessages.filter((m) => m.role === "tool");
+  expect(toolMessages.length).toBe(12);
+  // Older superseded tool results were batch-trimmed.
+  expect(
+    toolMessages
+      .slice(0, 6)
+      .every((m) =>
+        m.content.includes("[Older answer shortened to save room."),
+      ),
+  ).toBe(true);
+  // The newest page observation remains completely whole with all live facts.
+  const newestTool = toolMessages.at(-1)!.content;
+  expect(newestTool).not.toContain("[Older answer shortened to save room.");
+  expect(newestTool).toContain("Fields:\n- c0 [text] · Full name");
+  expect(newestTool).toContain("Detailed employer form copy.");
 });

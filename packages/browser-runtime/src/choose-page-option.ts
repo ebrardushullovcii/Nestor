@@ -48,15 +48,28 @@ const LOADING_ROW = /^(?:loading|searching|fetching|please wait)\b/iu;
 const NO_RESULTS =
   /\bno (?:options|results|matches|items)(?: found| available)?\b|\b0 results\b/iu;
 
-const missing = (
-  label: string,
-  offeredOptions: string[],
-): ApplyWriteResult => ({
-  ok: false,
-  reason: "option_not_offered",
-  offeredOptions,
-  error: `The list did not offer "${label}".`,
-});
+const missing = (label: string, offeredOptions: string[]): ApplyWriteResult => {
+  const wanted = normalizeOptionLabel(label);
+  const matching = wanted
+    ? offeredOptions
+        .filter((option) => normalizeOptionLabel(option).includes(wanted))
+        .slice(0, 5)
+    : [];
+  const preview = (matching.length > 0 ? matching : offeredOptions.slice(0, 3))
+    .map((option) => JSON.stringify(option))
+    .join(", ");
+  const hint = preview
+    ? matching.length > 0
+      ? ` Matching offered labels: ${preview}.`
+      : ` Sample offered labels: ${preview}.`
+    : "";
+  return {
+    ok: false,
+    reason: "option_not_offered",
+    offeredOptions,
+    error: `The list did not offer "${label}".${hint}`,
+  };
+};
 
 /** The list could not prove what it offers; never evidence that a choice is absent. */
 const uncertain = (error: string): ApplyWriteResult => ({ ok: false, error });

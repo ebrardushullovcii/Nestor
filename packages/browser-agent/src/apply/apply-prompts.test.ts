@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { createApplySystemPrompt } from "./apply-prompts";
+import { createApplySystemPrompt, describeObservation } from "./apply-prompts";
+import { buildApplyFormObservation } from "./page-hands";
 import { applicationResumeFactsMessage } from "./model-facts";
 import type { ApplyAgentConfig } from "./types";
 
@@ -109,10 +110,10 @@ describe("createApplySystemPrompt", () => {
         'optional Yes/No consent for a separate feature (such as AI interview-recording or fraud-analysis software when "No" is offered) is not a required application agreement',
       );
       expect(prompt).toContain(
-        "company-wide submission cap or duplicate-role limit",
+        "company-wide submission cap, cooling-off period, or duplicate-role limit",
       );
       expect(prompt).toContain(
-        "stop honestly with finish and report the quota and prior sends",
+        'stop honestly by calling finish with outcome: "declined" and report the quota and prior sends',
       );
       expect(prompt).toContain(
         "Never cite a storedFactId whose saved value contradicts the option actually chosen",
@@ -228,4 +229,87 @@ describe("createApplySystemPrompt", () => {
       );
     },
   );
+
+  it.each(["autonomous_submit", "confirm_before_submit"] as const)(
+    "covers declined cap exits, fill_fields EEO ordering, workEligibility.willingToTravel, and CAPTCHA refusal handoffs (%s)",
+    (mode) => {
+      const prompt = createApplySystemPrompt(promptConfig(mode));
+      expect(prompt).toContain('calling finish with outcome: "declined"');
+      expect(prompt).toContain(
+        "Batch multi-field and multi-select updates via fill_fields rather than serial single-field calls",
+      );
+      expect(prompt).toContain("fill Hispanic/Latino before Race");
+      expect(prompt).toContain("workEligibility.willingToTravel");
+      expect(prompt).toContain(
+        "There was a problem verifying this submission with CAPTCHA",
+      );
+      expect(prompt).toContain(
+        "hand off immediately using finish with needsPerson: true and an appropriate forPerson item",
+      );
+      expect(prompt).toContain("onPage: own_browser");
+    },
+  );
+
+  it("surfaces a concise option format preview for long dropdowns without truncating choices", () => {
+    const options = [
+      "Afghanistan +93",
+      "Albania +355",
+      "Algeria +213",
+      "Austria +43",
+      "Belgium +32",
+      "Croatia +385",
+      "France +33",
+      "Germany +49",
+      "Kosovo +383",
+      "United Kingdom +44",
+    ];
+    const observation = buildApplyFormObservation(
+      {
+        url: "https://apply.example.test/form",
+        title: "Apply",
+        bodyText: "Apply",
+        controls: [
+          {
+            index: 0,
+            tagName: "select",
+            inputType: "select",
+            role: "",
+            id: "country_code",
+            name: "country_code",
+            label: "Phone country code",
+            groupLabel: "",
+            placeholder: "",
+            autocomplete: "",
+            required: true,
+            invalid: false,
+            validationMessage: "",
+            disabled: false,
+            readOnly: false,
+            visible: true,
+            value: "",
+            checked: false,
+            multiple: false,
+            options,
+            selectedOptionLabel: "",
+          },
+        ],
+        actions: [],
+        links: [],
+        headings: [],
+        clickables: [],
+        openedTabs: [],
+        loading: false,
+        validationErrors: [],
+        stepLabel: null,
+      },
+      "2026-12-02T10:00:00.000Z",
+    );
+    const rendered = describeObservation(observation);
+    expect(rendered).toContain(
+      'option preview (10 choices, e.g. "Afghanistan +93", "Albania +355", "Algeria +213")',
+    );
+    for (const option of options) {
+      expect(rendered).toContain(option);
+    }
+  });
 });

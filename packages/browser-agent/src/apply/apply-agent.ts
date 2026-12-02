@@ -34,6 +34,7 @@ import {
   type ApplicationAttemptQuestion,
   type ApplyPersonRequest,
   type ApplyFinishSendOutcome,
+  type ApplyWriteResult,
   type SubmissionFieldAction,
 } from "@nestor/contracts";
 import { withReasoningTask, type LLMClient } from "../agent/contracts";
@@ -48,6 +49,7 @@ import {
 } from "./application-facts";
 import {
   applyObservationView,
+  applyStepShape,
   createApplySystemPrompt,
   createApplyUserPrompt,
   describeObservation,
@@ -108,6 +110,31 @@ type SendMutationWatch = ReturnType<
   NonNullable<ApplyPageHands["watchFormMutations"]>
 > & { origin: string };
 
+const APPLY_STALE_TOOL_RESULT_CHARS = 1_200;
+const APPLY_STALE_TOOL_RESULT_KEEP_RECENT = 4;
+const APPLY_STALE_TOOL_RESULT_BATCH_SIZE = 6;
+const APPLY_MODEL_IDLE_TIMEOUT_MS = 300_000;
+
+/**
+ * Preserves an explicit needsPerson handoff even if forPerson arrives empty,
+ * so a verification or on-page handoff never silently degrades into failed.
+ */
+export function resolveFinishForPerson(
+  forPerson: readonly ApplyPersonRequest[],
+  needsPerson: boolean,
+  reason: string,
+): ApplyPersonRequest[] {
+  if (forPerson.length > 0) return [...forPerson];
+  if (!needsPerson) return [];
+  return [
+    {
+      onPage: "other",
+      instructions:
+        reason.trim() || "Complete the remaining step on the open page.",
+    },
+  ];
+}
+
 export async function runApplyAgent(
   input: ApplyAgentConfig,
   client: LLMClient,
@@ -129,6 +156,9 @@ async function runApplyAgentPrivate(
     : abort.signal;
   const documentCatalog = [...input.sources.documents];
   let activeFieldAction: SubmissionFieldAction | undefined;
+  let latestSelectResult: ApplyWriteResult | null = null;
+  const readLatestSelectResult = (): ApplyWriteResult | null =>
+    latestSelectResult;
   const withFieldAction = async <T>(
     action: SubmissionFieldAction,
     run: () => Promise<T>,
@@ -149,7 +179,11 @@ async function runApplyAgentPrivate(
       fillText: (...args) =>
         withFieldAction("type", () => hands.fillText(...args)),
       chooseOption: (...args) =>
-        withFieldAction("select", () => hands.chooseOption(...args)),
+        withFieldAction("select", async () => {
+          const result = await hands.chooseOption(...args);
+          latestSelectResult = result;
+          return result;
+        }),
       setToggle: (...args) =>
         withFieldAction("set_checkbox", () => hands.setToggle(...args)),
       uploadFile: (...args) =>
@@ -909,14 +943,43 @@ async function runApplyAgentPrivate(
   const views = createViewLedger();
   let appendOnlyHistory = false;
   let lastView: ApplyObservationView | undefined;
-  const describeView = (page: ApplyFormObservation, full = false): string => {
+  let fullViewInToolResult = false;
+  let toolResultsSinceFullView = 0;
+  let viewWrittenInTool = false;
+  const describeView = (
+    page: ApplyFormObservation,
+    full = false,
+    openingMessage = false,
+  ): string => {
     modelActivity.throwIfAborted();
+    if (!openingMessage) viewWrittenInTool = true;
     const view = applyObservationView(page);
     const previous = lastView;
+    const needsFullRefresh =
+      full ||
+      !previous ||
+      view.pageKey !== previous.pageKey ||
+      (fullViewInToolResult &&
+        toolResultsSinceFullView >= APPLY_STALE_TOOL_RESULT_KEEP_RECENT - 1);
     lastView = view;
-    return appendOnlyHistory
-      ? formatApplyObservationView(view, full ? undefined : previous)
-      : views.write(formatApplyObservationView(view), page);
+    if (!appendOnlyHistory) {
+      if (!openingMessage) {
+        fullViewInToolResult = true;
+        toolResultsSinceFullView = 0;
+      }
+      return views.write(formatApplyObservationView(view), page);
+    }
+    const rendered = formatApplyObservationView(
+      view,
+      needsFullRefresh ? undefined : previous,
+    );
+    if (needsFullRefresh) {
+      fullViewInToolResult = !openingMessage;
+      toolResultsSinceFullView = 0;
+    } else if (fullViewInToolResult) {
+      toolResultsSinceFullView += 1;
+    }
+    return rendered;
   };
   let lastSavedProgress = "";
   const investigations: NonNullable<
@@ -1089,10 +1152,16 @@ async function runApplyAgentPrivate(
     reason: string,
     stuck = false,
     forPerson: ApplyPersonRequest[] = [],
+    needsPersonRequested = false,
   ): AgentLoopToolOutcome => {
+    const effectiveForPerson = resolveFinishForPerson(
+      forPerson,
+      needsPersonRequested,
+      reason,
+    );
     const questions: ApplicationAttemptQuestion[] = [];
     const pendingPagePauses: typeof pauses = [];
-    for (const [index, item] of forPerson.entries()) {
+    for (const [index, item] of effectiveForPerson.entries()) {
       const existingQuestionId =
         typeof item === "object" && "existingQuestionId" in item
           ? item.existingQuestionId
@@ -1306,8 +1375,8 @@ async function runApplyAgentPrivate(
       finish: {
         reason,
         stuck,
-        needsPerson: forPerson.length > 0,
-        data: { forPerson },
+        needsPerson: needsPersonRequested || effectiveForPerson.length > 0,
+        data: { forPerson: effectiveForPerson },
       },
     };
   };
@@ -1379,6 +1448,7 @@ async function runApplyAgentPrivate(
     }
     if (!auxiliaryTab(before) && "ref" in proposal && proposal.ref)
       receipts.wrote(before, proposal.ref);
+    latestSelectResult = null;
     const outcome = await executeApplyProposal(proposal, before.signature, {
       config: runConfig,
       now,
@@ -1392,7 +1462,12 @@ async function runApplyAgentPrivate(
     });
     if (outcome.kind === "finished") {
       await readHandedOptions(outcome.forPerson);
-      const result = finish(outcome.reason, outcome.stuck, outcome.forPerson);
+      const result = finish(
+        outcome.reason,
+        outcome.stuck,
+        outcome.forPerson,
+        outcome.needsPerson,
+      );
       if (result.kind === "finish") {
         applicationClosed = outcome.applicationClosed === true;
         duplicateOfApplication = outcome.duplicateOfApplication;
@@ -1780,9 +1855,20 @@ async function runApplyAgentPrivate(
     if (!auxiliaryTab(outcome.observation) && uploadFacts.length)
       note(`Upload facts: ${JSON.stringify(uploadFacts)}`);
     saveProgress(page ?? outcome.observation);
+    const selectResult = readLatestSelectResult();
+    const nonStructuralOptionMiss =
+      proposal.tool === "select" &&
+      outcome.kind === "refused" &&
+      selectResult !== null &&
+      !selectResult.ok &&
+      selectResult.reason === "option_not_offered" &&
+      applyStepShape(before) === applyStepShape(outcome.observation);
     return {
       kind: "ok",
-      status: outcome.kind === "refused" ? "failed" : "done",
+      status:
+        outcome.kind === "refused" && (!includePage || !nonStructuralOptionMiss)
+          ? "failed"
+          : "done",
       progress: outcome.kind !== "refused",
       content: includePage
         ? `${content}\n\n${page ? describeView(page, proposal.tool === "observe") : "Page unavailable."}`
@@ -1795,7 +1881,7 @@ async function runApplyAgentPrivate(
     const initialPage = await readPage();
     initialOrigin = initialPage.origin;
     opening = [
-      describeView(initialPage),
+      describeView(initialPage, true, true),
       unresolvedSendsFact(),
       actionLineageFact(),
     ]
@@ -2499,6 +2585,7 @@ async function runApplyAgentPrivate(
                 auxiliaryTab(page)?.id ?? null,
               );
             let result: AgentLoopToolOutcome;
+            viewWrittenInTool = false;
             try {
               result = await tool.execute(raw, context);
             } finally {
@@ -2511,6 +2598,20 @@ async function runApplyAgentPrivate(
             }
             context.signal?.throwIfAborted();
             if (result.kind !== "ok") return result;
+            if (!viewWrittenInTool && fullViewInToolResult) {
+              toolResultsSinceFullView += 1;
+              if (
+                appendOnlyHistory &&
+                toolResultsSinceFullView >=
+                  APPLY_STALE_TOOL_RESULT_KEEP_RECENT &&
+                page
+              ) {
+                result = {
+                  ...result,
+                  content: `${result.content}\n\n${describeView(page, true)}`,
+                };
+              }
+            }
             for (const [sendCallId, watch] of sendWatches)
               await saveLateSendRequests(sendCallId, watch);
             const send = unresolvedSendsFact();
@@ -2536,12 +2637,19 @@ async function runApplyAgentPrivate(
           }),
       })),
       subjectLabel: input.siteLabel,
-      parallelToolCalls: false,
-      staleToolResultChars: null,
+      parallelToolCalls: true,
+      staleToolResultChars: APPLY_STALE_TOOL_RESULT_CHARS,
+      staleToolResultKeepRecent: APPLY_STALE_TOOL_RESULT_KEEP_RECENT,
+      staleToolResultBatchSize: APPLY_STALE_TOOL_RESULT_BATCH_SIZE,
+      ceilings: {
+        modelIdleTimeoutMs: APPLY_MODEL_IDLE_TIMEOUT_MS,
+      },
       retainCompactedHistory: true,
       supersededContent: (messages) => views.supersededContent(messages),
       onHistoryCompacted: () => {
         if (!appendOnlyHistory) return null;
+        fullViewInToolResult = false;
+        toolResultsSinceFullView = 0;
         // A recovery note and a full view can replace the archived messages
         // without reducing history length. Re-emit saved answers from opening.
         answerUpdates.length = 0;
