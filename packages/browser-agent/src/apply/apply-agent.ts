@@ -110,9 +110,6 @@ type SendMutationWatch = ReturnType<
   NonNullable<ApplyPageHands["watchFormMutations"]>
 > & { origin: string };
 
-const APPLY_STALE_TOOL_RESULT_CHARS = 1_200;
-const APPLY_STALE_TOOL_RESULT_KEEP_RECENT = 4;
-const APPLY_STALE_TOOL_RESULT_BATCH_SIZE = 6;
 const APPLY_MODEL_IDLE_TIMEOUT_MS = 300_000;
 
 /**
@@ -943,43 +940,20 @@ async function runApplyAgentPrivate(
   const views = createViewLedger();
   let appendOnlyHistory = false;
   let lastView: ApplyObservationView | undefined;
-  let fullViewInToolResult = false;
-  let toolResultsSinceFullView = 0;
-  let viewWrittenInTool = false;
-  const describeView = (
-    page: ApplyFormObservation,
-    full = false,
-    openingMessage = false,
-  ): string => {
+  const describeView = (page: ApplyFormObservation, full = false): string => {
     modelActivity.throwIfAborted();
-    if (!openingMessage) viewWrittenInTool = true;
     const view = applyObservationView(page);
     const previous = lastView;
     const needsFullRefresh =
-      full ||
-      !previous ||
-      view.pageKey !== previous.pageKey ||
-      (fullViewInToolResult &&
-        toolResultsSinceFullView >= APPLY_STALE_TOOL_RESULT_KEEP_RECENT - 1);
+      full || !previous || view.pageKey !== previous.pageKey;
     lastView = view;
     if (!appendOnlyHistory) {
-      if (!openingMessage) {
-        fullViewInToolResult = true;
-        toolResultsSinceFullView = 0;
-      }
       return views.write(formatApplyObservationView(view), page);
     }
-    const rendered = formatApplyObservationView(
+    return formatApplyObservationView(
       view,
       needsFullRefresh ? undefined : previous,
     );
-    if (needsFullRefresh) {
-      fullViewInToolResult = !openingMessage;
-      toolResultsSinceFullView = 0;
-    } else if (fullViewInToolResult) {
-      toolResultsSinceFullView += 1;
-    }
-    return rendered;
   };
   let lastSavedProgress = "";
   const investigations: NonNullable<
@@ -1881,7 +1855,7 @@ async function runApplyAgentPrivate(
     const initialPage = await readPage();
     initialOrigin = initialPage.origin;
     opening = [
-      describeView(initialPage, true, true),
+      describeView(initialPage, true),
       unresolvedSendsFact(),
       actionLineageFact(),
     ]
@@ -2585,7 +2559,6 @@ async function runApplyAgentPrivate(
                 auxiliaryTab(page)?.id ?? null,
               );
             let result: AgentLoopToolOutcome;
-            viewWrittenInTool = false;
             try {
               result = await tool.execute(raw, context);
             } finally {
@@ -2598,20 +2571,6 @@ async function runApplyAgentPrivate(
             }
             context.signal?.throwIfAborted();
             if (result.kind !== "ok") return result;
-            if (!viewWrittenInTool && fullViewInToolResult) {
-              toolResultsSinceFullView += 1;
-              if (
-                appendOnlyHistory &&
-                toolResultsSinceFullView >=
-                  APPLY_STALE_TOOL_RESULT_KEEP_RECENT &&
-                page
-              ) {
-                result = {
-                  ...result,
-                  content: `${result.content}\n\n${describeView(page, true)}`,
-                };
-              }
-            }
             for (const [sendCallId, watch] of sendWatches)
               await saveLateSendRequests(sendCallId, watch);
             const send = unresolvedSendsFact();
@@ -2638,9 +2597,8 @@ async function runApplyAgentPrivate(
       })),
       subjectLabel: input.siteLabel,
       parallelToolCalls: true,
-      staleToolResultChars: APPLY_STALE_TOOL_RESULT_CHARS,
-      staleToolResultKeepRecent: APPLY_STALE_TOOL_RESULT_KEEP_RECENT,
-      staleToolResultBatchSize: APPLY_STALE_TOOL_RESULT_BATCH_SIZE,
+      // Rewriting old results breaks the provider's cached prefix.
+      staleToolResultChars: null,
       ceilings: {
         modelIdleTimeoutMs: APPLY_MODEL_IDLE_TIMEOUT_MS,
       },
@@ -2648,8 +2606,6 @@ async function runApplyAgentPrivate(
       supersededContent: (messages) => views.supersededContent(messages),
       onHistoryCompacted: () => {
         if (!appendOnlyHistory) return null;
-        fullViewInToolResult = false;
-        toolResultsSinceFullView = 0;
         // A recovery note and a full view can replace the archived messages
         // without reducing history length. Re-emit saved answers from opening.
         answerUpdates.length = 0;

@@ -1,4 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  SubmissionIdempotencyRecordSchema,
+  SubmissionOutcomeRecordSchema,
+  type SubmissionOutcomeResolutionInput,
+} from "@nestor/contracts";
 
 const mocks = vi.hoisted(() => ({
   listApplications: vi.fn(),
@@ -11,10 +16,18 @@ const mocks = vi.hoisted(() => ({
   getWork: vi.fn(),
   getResumeArtifact: vi.fn(),
   getSubmissionReceipt: vi.fn(),
+  canResolveUncertainSend: vi.fn(),
+  resolveUncertainSend: vi.fn(),
   getAttemptProgress: vi.fn(),
   earlierAttemptProgress: vi.fn(),
   needDetails: vi.fn(),
   openExternal: vi.fn(),
+  getJob: vi.fn(),
+  getSubmissionOutcomeRecord: vi.fn(),
+  getSubmissionIdempotencyRecord: vi.fn(),
+  resolveSubmissionOutcome:
+    vi.fn<(input: SubmissionOutcomeResolutionInput) => Promise<unknown>>(),
+  releaseOwnedTabs: vi.fn(),
 }));
 vi.mock("electron", () => ({ shell: { openExternal: mocks.openExternal } }));
 vi.mock("../services/job-finder/application-store", () => ({
@@ -24,12 +37,23 @@ vi.mock("../services/job-finder/application-store", () => ({
     getWork: mocks.getWork,
     getResumeArtifact: mocks.getResumeArtifact,
     getSubmissionReceipt: mocks.getSubmissionReceipt,
+    canResolveUncertainSend: mocks.canResolveUncertainSend,
+    resolveUncertainSend: mocks.resolveUncertainSend,
     getAttemptProgress: mocks.getAttemptProgress,
     earlierAttemptProgress: mocks.earlierAttemptProgress,
     needsYou: { details: mocks.needDetails },
   }),
 }));
-vi.mock("../services/job-store", () => ({ getJobStore: vi.fn() }));
+vi.mock("../services/job-store", () => ({
+  getJobStore: () => ({ getJob: mocks.getJob }),
+}));
+vi.mock("../services/send-guards", () => ({
+  getSendGuards: () => ({
+    getSubmissionOutcomeRecord: mocks.getSubmissionOutcomeRecord,
+    getSubmissionIdempotencyRecord: mocks.getSubmissionIdempotencyRecord,
+    resolveSubmissionOutcome: mocks.resolveSubmissionOutcome,
+  }),
+}));
 vi.mock("../services/job-finder/test-api", () => ({
   isDesktopTestApiEnabled: () => false,
 }));
@@ -46,7 +70,7 @@ vi.mock("../services/browser/load-embedded-browser", () => ({
   loadEmbeddedBrowser: () => Promise.resolve({ command: mocks.browserCommand }),
 }));
 vi.mock("../services/browser/embedded-browser", () => ({
-  getEmbeddedBrowser: vi.fn(),
+  getEmbeddedBrowser: () => ({ releaseOwnedTabs: mocks.releaseOwnedTabs }),
 }));
 const runtime = vi.hoisted(() => ({ noteExplicitUserStart: vi.fn() }));
 vi.mock("../services/job-finder/runtime", () => ({
@@ -138,6 +162,139 @@ describe("application commands in main", () => {
       expect(mocks.reportSendByPerson).toHaveBeenCalledExactlyOnceWith(3, true);
       expect(mocks.sendPrepared).not.toHaveBeenCalled();
       expect(mocks.openApplication).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    {
+      sendReviewUrl: null,
+      applyUrl: "/posting/apply",
+      safePath: "/posting/apply",
+    },
+    {
+      sendReviewUrl: "/process/form?step=2",
+      applyUrl: "/posting/apply",
+      safePath: "/process/form",
+    },
+    { sendReviewUrl: null, applyUrl: null, safePath: "/posting" },
+  ])(
+    "settles a legacy uncertain send using $safePath without a work review card",
+    async ({ sendReviewUrl, applyUrl, safePath }) => {
+      const origin = "https://apply.example.test";
+      const at = "2026-11-01T00:00:00.000Z";
+      const lineage = {
+        preflightId: "preflight_1",
+        idempotencyKey: "send_1",
+        authorityEnvelopeId: "authority_1",
+        authorityRevision: 1,
+        runId: "application_run_3",
+        jobId: "12",
+        resultId: "application_3_attempt_1",
+        applicationRecordId: "application_3",
+      };
+      const receipt = SubmissionOutcomeRecordSchema.parse({
+        ...lineage,
+        id: "uncertain_1",
+        outcome: "outcome_uncertain",
+        attemptedAt: at,
+        verifiedAt: null,
+        evidence: [],
+        retry: { eligible: false, blockReason: "outcome_uncertain" },
+      });
+      const key = SubmissionIdempotencyRecordSchema.parse({
+        ...lineage,
+        id: "idempotency_1",
+        status: "outcome_uncertain",
+        revision: 4,
+        createdAt: at,
+        updatedAt: at,
+        armedAt: at,
+        outcomeId: receipt.id,
+        outcome: receipt.outcome,
+        revokedAt: null,
+      });
+      mocks.getApplication.mockReturnValue({
+        id: 3,
+        attempt: 1,
+        jobId: 12,
+        state: "uncertain",
+      });
+      mocks.getSubmissionReceipt.mockReturnValue(receipt);
+      mocks.getWork.mockReturnValue(null);
+      mocks.getAttemptProgress.mockReturnValue({
+        sends: [
+          {
+            sendCallId: "unrelated_send",
+            review: { pageUrl: origin + "/unrelated" },
+          },
+          ...(sendReviewUrl
+            ? [
+                {
+                  sendCallId: receipt.idempotencyKey,
+                  review: { pageUrl: origin + sendReviewUrl },
+                },
+              ]
+            : []),
+        ],
+      });
+      mocks.getJob.mockReturnValue({
+        url: origin + "/posting",
+        applyUrl: applyUrl && origin + applyUrl,
+      });
+      mocks.getSubmissionOutcomeRecord.mockResolvedValue(receipt);
+      mocks.getSubmissionIdempotencyRecord.mockResolvedValue(key);
+      mocks.canResolveUncertainSend.mockReturnValue(true);
+      mocks.resolveSubmissionOutcome.mockImplementation(
+        async (input: SubmissionOutcomeResolutionInput) => {
+          await Promise.resolve();
+          return {
+            status: "recorded",
+            outcome: input.outcome,
+            idempotency: {
+              ...key,
+              status: "resolved",
+              revision: 5,
+              outcome: input.outcome.outcome,
+              outcomeId: input.outcome.id,
+            },
+          };
+        },
+      );
+
+      await expect(
+        executeApplicationStoreCommand("resolve-uncertain-send", {
+          id: 3,
+          sent: false,
+        }),
+      ).resolves.toBe(true);
+      expect(mocks.resolveSubmissionOutcome).toHaveBeenCalledOnce();
+      const resolution = mocks.resolveSubmissionOutcome.mock.calls[0]?.[0];
+      if (!resolution) throw new Error("Expected the ledger resolution call.");
+      expect(resolution).toMatchObject({
+        expectedOutcomeId: receipt.id,
+        expectedIdempotencyRevision: 4,
+        outcome: {
+          ...lineage,
+          outcome: "not_submitted",
+          evidence: [
+            {
+              kind: "operator_confirmation",
+              destination: { origin, safePath },
+            },
+          ],
+          retry: { eligible: false, blockReason: "policy_decision" },
+        },
+      });
+      expect(mocks.resolveUncertainSend).toHaveBeenCalledExactlyOnceWith(
+        3,
+        resolution.outcome,
+      );
+      expect(mocks.releaseOwnedTabs).toHaveBeenCalledExactlyOnceWith(
+        receipt.resultId,
+        { finished: true },
+      );
+      expect(mocks.reportSendByPerson).not.toHaveBeenCalled();
+      expect(mocks.sendPrepared).not.toHaveBeenCalled();
     },
   );
   it.each(["site_login_required", "security_challenge"])(

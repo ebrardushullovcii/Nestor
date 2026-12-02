@@ -544,11 +544,11 @@ describe("Job Finder application authority service", () => {
       read: vi.fn<
         (applicationRecordId: string) => {
           receipt: typeof uncertainOutcome;
-          pageUrl: string;
+          destination: { origin: string; safePath: string } | null;
         }
       >(() => ({
         receipt: uncertainOutcome,
-        pageUrl: "https://jobs.example.com/apply?step=2",
+        destination: { origin: "https://jobs.example.com", safePath: "/apply" },
       })),
       canResolve: vi.fn(() => true),
       resolve: vi.fn(),
@@ -629,7 +629,7 @@ describe("Job Finder application authority service", () => {
     // A row whose saved receipt is not this exact uncertain send stays blocked.
     applicationSends.read.mockReturnValue({
       receipt: { ...uncertainOutcome, id: "outcome_other" },
-      pageUrl: "https://jobs.example.com/apply",
+      destination: { origin: "https://jobs.example.com", safePath: "/apply" },
     });
     resolve.mockClear();
     const blocked = await service.resolveSubmissionOutcome({
@@ -644,7 +644,7 @@ describe("Job Finder application authority service", () => {
     // before the authority record commits, so nothing is left half-done.
     applicationSends.read.mockReturnValue({
       receipt: uncertainOutcome,
-      pageUrl: "https://jobs.example.com/apply",
+      destination: { origin: "https://jobs.example.com", safePath: "/apply" },
     });
     applicationSends.canResolve.mockReturnValue(false);
     applicationSends.resolve.mockClear();

@@ -32,119 +32,173 @@ function promptConfig(
 }
 
 describe("createApplySystemPrompt", () => {
-  it.each(["autonomous_submit", "confirm_before_submit"] as const)(
-    "tells the model to verify auto-parsed dates and clear bogus end dates on current roles (%s)",
-    (mode) => {
-      const prompt = createApplySystemPrompt(promptConfig(mode));
-      expect(prompt).toContain(
-        "Verify auto-parsed work-history and education dates against the applicant's Profile",
-      );
-      expect(prompt).toContain(
-        "clear bogus end dates (such as today's date) on ongoing or current roles",
-      );
-      expect(prompt).toContain(
-        'select "Currently work here" or "Present" when offered',
-      );
-    },
-  );
+  describe.each([
+    "prepare_only",
+    "confirm_before_submit",
+    "autonomous_submit",
+  ] as const)("%s", (mode) => {
+    const prompt = createApplySystemPrompt(promptConfig(mode)).replace(
+      /\s+/gu,
+      " ",
+    );
 
-  it.each(["autonomous_submit", "confirm_before_submit"] as const)(
-    "clarifies that generic travel or relocation willingness does not establish a recurring office cadence (%s)",
-    (mode) => {
-      const prompt = createApplySystemPrompt(promptConfig(mode));
+    it("batches visible fields, preserves edit semantics and verifies parsed dates", () => {
       expect(prompt).toContain(
-        "generic travel or relocation willingness does not establish a recurring weekly or monthly in-office attendance cadence in another city or country unless explicitly recorded in the Profile or saved answers",
+        "On EVERY step including the first, batch ALL visible answerable fields and available files in ONE fill_fields",
       );
       expect(prompt).toContain(
-        "If a required compound question includes a travel or schedule commitment",
+        "searchable pickers, multi-selects, checkboxes, radios and uploads",
       );
-    },
-  );
+      expect(prompt).toContain("Hispanic/Latino before Race");
+      expect(prompt).toContain(
+        "while other failures (including an unchanged-page picker miss) keep it going",
+      );
+      expect(prompt).toContain(
+        "Use thenContinue for Next/Continue when all required fields are answered",
+      );
+      expect(prompt).toContain(
+        "In Send for me, read the fresh view then use submit_application",
+      );
+      expect(prompt).toContain(
+        'type replaces text, so skip ControlOrMeta+A. Pass text: "" to clear text or <input type="date">',
+      );
+      expect(prompt).toContain(
+        "Verify parsed work and education dates against Profile",
+      );
+      expect(prompt).toContain(
+        'Clear bogus end dates for ongoing roles and select "Currently work here" or "Present"',
+      );
+      expect(prompt).toContain(
+        "Leave optional exact dates empty when only years are known",
+      );
+      expect(prompt).toContain(
+        "without long optional tag loops when the resume already lists them",
+      );
+    });
 
-  it.each(["autonomous_submit", "confirm_before_submit"] as const)(
-    "hands off promptly after repeated upload refusals and keeps own_browser Answer sheet guidance honest (%s)",
-    (mode) => {
-      const prompt = createApplySystemPrompt(promptConfig(mode));
+    it("grounds form answers and asks only for missing commitments", () => {
       expect(prompt).toContain(
-        "clears or rejects the selected resume again after a second real attempt without progress",
+        "Check work mode and dates before claiming remote tenure",
       );
       expect(prompt).toContain(
-        "Hand off promptly instead of repeating identical uploads",
+        "Missing records do not establish No for a specific factual question",
       );
       expect(prompt).toContain(
-        "use the card’s copyable Answer sheet and selected resume file path only when you have actually filled answers or a letter on the form",
+        "Answer open-ended experience, technical and confidence questions from recorded skills and examples",
       );
       expect(prompt).toContain(
-        "use the card’s copyable Answer sheet and resume file path only when you have actually filled answers or a letter on the form",
+        "storedFactId is optional. Omit it for a different answer",
       );
+      expect(prompt).toContain("Read workEligibility.willingToTravel");
       expect(prompt).toContain(
-        "if blocked before filling fields (such as on an initial CV upload step), point them to the selected resume file path and say the form fields still need to be filled in their browser",
+        "Generic willingness to travel or relocate establishes neither office cadence nor international travel frequency and duration",
       );
-    },
-  );
+      expect(prompt).toContain("Ask only for the missing commitment");
+      expect(prompt).toContain(
+        "Keep reusable questions concise and employer-neutral",
+      );
+      expect(prompt).toContain("{ref, question}");
+    });
 
-  it.each(["autonomous_submit", "confirm_before_submit"] as const)(
-    "teaches type(ref, '') clearing, no redundant ControlOrMeta+A, and year-only date precision (%s)",
-    (mode) => {
-      const prompt = createApplySystemPrompt(promptConfig(mode));
+    it("uses live eligibility and saved history to decline, and records narrower locations", () => {
       expect(prompt).toContain(
-        'Pass text: "" (empty string) with type to clear an unwanted or bogus text or date field (including <input type="date">)',
+        "Distinguish country-restricted physical residence or physical presence from legal work authorization",
       );
       expect(prompt).toContain(
-        "already replaces any existing value in the field, so do not burn a separate ControlOrMeta+A turn",
+        "legal work authorization alone does not satisfy the physical-residence requirement",
       );
       expect(prompt).toContain(
-        'When the Profile only states years (such as 2017–2018) without month or day, clear (with type and text: "") or leave optional exact-date controls empty instead of keeping parser-invented Jan 1 or Dec 1 dates',
+        'For a known hard conflict (e.g. residence, authorization, language), call finish with outcome: "declined"',
       );
-    },
-  );
+      expect(prompt).toContain(
+        "Reassess and report material discrepancies between the live posting and stored listing",
+      );
+      expect(prompt).toContain(
+        "finish with employerPageLocation, even on decline or handoff",
+      );
+      expect(prompt).toContain(
+        'If confirmed sends exhaust an employer-wide cap, cooldown or duplicate-role limit, finish with outcome: "declined" and explain the limit and prior sends',
+      );
+    });
 
-  it.each(["autonomous_submit", "confirm_before_submit"] as const)(
-    "covers work-mode chronology, optional feature consent, employer quotas, honest storedFactId, and stale listings (%s)",
-    (mode) => {
-      const prompt = createApplySystemPrompt(promptConfig(mode));
+    it("applies saved terms, separates optional consent and derives concise pay answers", () => {
       expect(prompt).toContain(
-        'do not claim "fully remote since <year>" when an earlier role in that range is recorded as hybrid or onsite',
+        "Terms cover required agreements, including arbitration and required privacy",
+      );
+      expect(prompt).toContain("choose the offered opt-out or ask if none");
+      expect(prompt).toContain("Use saved consent for marketing");
+      expect(prompt).toContain(
+        "Choose No or leave optional feature consent (e.g. AI recording/fraud analysis) unless specifically authorized",
       );
       expect(prompt).toContain(
-        'optional Yes/No consent for a separate feature (such as AI interview-recording or fraud-analysis software when "No" is offered) is not a required application agreement',
+        "Use a clean number or range unless prose is requested",
       );
       expect(prompt).toContain(
-        "company-wide submission cap, cooling-off period, or duplicate-role limit",
+        "Put conversion math and estimates in groundedIn",
       );
+      expect(prompt).toContain("Annualize monthly pay × 12");
       expect(prompt).toContain(
-        'stop honestly by calling finish with outcome: "declined" and report the quota and prior sends',
+        "choose a consistent mid-to-upper target, starting at the midpoint unless an overlapping published band supports another anchor",
       );
-      expect(prompt).toContain(
-        "Never cite a storedFactId whose saved value contradicts the option actually chosen",
-      );
-      expect(prompt).toContain(
-        "If the live employer posting reveals materially different core requirements from the stored listing record",
-      );
-    },
-  );
+    });
 
-  it.each(["autonomous_submit", "confirm_before_submit"] as const)(
-    "aligns marketing consent with saved settings, keeps recruiter-visible salary answers concise, and requires truthful sign-in reporting (%s)",
-    (mode) => {
-      const prompt = createApplySystemPrompt(promptConfig(mode));
-      expect(prompt).not.toContain(
-        "Never accept all cookies, optional tracking or marketing consent.",
+    it("requires evidence before an own-browser handoff and reports only completed work", () => {
+      expect(prompt).toContain("Make a genuine attempt in Nestor's browser");
+      expect(prompt).toContain(
+        "highly confident server-side verification rejects Nestor's browser after a real attempt",
       );
       expect(prompt).toContain(
-        "for marketing or future-role contact consent, follow the person's saved declaration settings",
+        "explicit Turnstile, hCaptcha or DataDome rejection, or security refusals repeatedly wiping uploads after recovery attempts",
       );
       expect(prompt).toContain(
-        "Put ONLY the clean number or concise range in the employer-visible form field",
+        "A challenge or status code alone is insufficient",
+      );
+      expect(prompt).toContain("Stop unchanged retries/refills once confirmed");
+      expect(prompt).toContain(
+        "Without the selected CV after repeated failures, skip finishWhenReady and Send",
+      );
+      expect(prompt).toContain("onPage: captcha");
+      expect(prompt).toContain(
+        "For own_browser, finish with needsPerson: true and a forPerson item",
+      );
+      expect(prompt).toContain("opens the public form or posting apply URL");
+      expect(prompt).toContain(
+        "Give the selected resume file path and point to the copyable Answer sheet if answers or a letter were filled",
       );
       expect(prompt).toContain(
-        "put the conversion math and estimate note in groundedIn instead",
+        "Otherwise explain that the fields also need filling there",
       );
       expect(prompt).toContain(
-        "when the browser session was already authenticated before the run, state 'already signed in'",
+        'Say "already signed in" if the session was active',
       );
-    },
-  );
+    });
+
+    it("checks uncertain sends, reuses the same intent for email verification and respects the saved send choice", () => {
+      expect(prompt).toContain(
+        "Before another send after outcome_uncertain, check employer application history or mailbox",
+      );
+      expect(prompt).toContain(
+        "Use record_send_investigation even for an empty search",
+      );
+      expect(prompt).toContain(
+        "Read page and requests, then record_send_outcome by sendCallId",
+      );
+      expect(prompt).toContain(
+        "Read emailed codes in signed-in Gmail in a second tab, return and type the code",
+      );
+      expect(prompt).toContain(
+        "that observed code form continues the original sendCallId",
+      );
+      expect(prompt).toContain(
+        "Keep verification codes, mailbox URLs and message text out of reports, answers and evidence",
+      );
+      expect(prompt).toContain(
+        mode === "autonomous_submit"
+          ? "Send a complete form with submit_application"
+          : "leaving the final send to the person",
+      );
+    });
+  });
 
   it("compacts oversized priorSiteSends evidence and omits empty priorSiteSends in resume facts", () => {
     const empty = applicationResumeFactsMessage({}, "Opening view", {
@@ -168,87 +222,6 @@ describe("createApplySystemPrompt", () => {
     expect(filled).toContain("Verification refused.");
     expect(filled.length).toBeLessThan(2000);
   });
-
-  it.each(["autonomous_submit", "confirm_before_submit"] as const)(
-    "guides EEO decline-to-self-identify, Workday optional skills efficiency, and consistent salary derivation (%s)",
-    (mode) => {
-      const prompt = createApplySystemPrompt(promptConfig(mode));
-      expect(prompt).toContain(
-        "When voluntary self-identification (gender, ethnicity, veteran, disability) is enabled and a required demographic or equal-opportunity question has no recorded answer in Profile or saved answers",
-      );
-      expect(prompt).toContain(
-        'choose the form\'s decline/opt-out option ("I don\'t wish to answer", "Decline to self-identify", "Prefer not to say", or equivalent) if offered — only pause in Needs you if no decline or opt-out option is offered',
-      );
-      expect(prompt).toContain(
-        "For optional free-form skill-tag inputs (such as Workday's Skills widget), do not spend dozens of turns adding optional skill tags one by one",
-      );
-      expect(prompt).toContain(
-        "apply a consistent, realistic mid-to-upper target conversion matching the form's requested currency, period, and tax basis",
-      );
-      expect(prompt).toContain(
-        "rather than swinging arbitrarily between different numbers across applications",
-      );
-    },
-  );
-
-  it.each(["autonomous_submit", "confirm_before_submit"] as const)(
-    "guides employer-neutral {ref, question} phrasing, direct answers for recorded skills/tools, and consistent net-monthly salary conversion (%s)",
-    (mode) => {
-      const prompt = createApplySystemPrompt(promptConfig(mode));
-      expect(prompt).toContain("{ref, question}");
-      expect(prompt).toContain(
-        "Keep reusable forPerson questions concise and employer-neutral",
-      );
-      expect(prompt).toContain(
-        "Answer open-ended prose or confidence questions about tools, languages, or skills already recorded in the person's Profile, original imported resume, or saved answers",
-      );
-      expect(prompt).toContain(
-        "when converting a saved after-tax (net) monthly range into annual gross or net pay in EUR, GBP, or USD",
-      );
-    },
-  );
-
-  it.each(["autonomous_submit", "confirm_before_submit"] as const)(
-    "distinguishes country-restricted physical residence from legal work authorization consistently and answers resume-covered narratives directly (%s)",
-    (mode) => {
-      const prompt = createApplySystemPrompt(promptConfig(mode));
-      expect(prompt).toContain(
-        "Distinguish country-restricted physical residence or physical presence from legal work authorization, and apply the exact same decision rule consistently across applications.",
-      );
-      expect(prompt).toContain(
-        "If the live posting or form requires current physical residence or physical presence inside a restricted country and the person resides outside it, legal work authorization alone does not satisfy the physical-residence requirement",
-      );
-      expect(prompt).toContain(
-        "Absence is not a negative fact either — that rule applies to specific factual disclosures, boolean qualifications, or unrecorded personal preferences",
-      );
-      expect(prompt).toContain(
-        "when a question asks for an open-ended experience narrative, technical example, architecture/design story, or skills description on topics present in the person's Profile, original imported resume, or saved answers",
-      );
-      expect(prompt).toContain(
-        "write a grounded answer from the record instead of sending it to Needs you",
-      );
-    },
-  );
-
-  it.each(["autonomous_submit", "confirm_before_submit"] as const)(
-    "covers declined cap exits, fill_fields EEO ordering, workEligibility.willingToTravel, and CAPTCHA refusal handoffs (%s)",
-    (mode) => {
-      const prompt = createApplySystemPrompt(promptConfig(mode));
-      expect(prompt).toContain('calling finish with outcome: "declined"');
-      expect(prompt).toContain(
-        "Batch multi-field and multi-select updates via fill_fields rather than serial single-field calls",
-      );
-      expect(prompt).toContain("fill Hispanic/Latino before Race");
-      expect(prompt).toContain("workEligibility.willingToTravel");
-      expect(prompt).toContain(
-        "There was a problem verifying this submission with CAPTCHA",
-      );
-      expect(prompt).toContain(
-        "hand off immediately using finish with needsPerson: true and an appropriate forPerson item",
-      );
-      expect(prompt).toContain("onPage: own_browser");
-    },
-  );
 
   it("surfaces a concise option format preview for long dropdowns without truncating choices", () => {
     const options = [
