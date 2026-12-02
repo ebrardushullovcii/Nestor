@@ -75,6 +75,27 @@ answers were filled, the selected resume file path and a one-click link to the
 employer's form or posting apply URL. A Chrome extension or browser relay is a
 separate future phase.
 
+### Mechanical extraction effort (2026-12-02)
+
+A matched live benchmark on DeepSeek V4.1 Flash compared `high` versus `low`
+reasoning effort on mechanical discovery steps (`#611`):
+
+- `page_read` (9 detail pages, 47 field checks): `low` ran 2.11× faster on
+  average (2.42× faster p95) with 47/47 (100%) field completeness.
+- `extractJobsFromPage` without decision `selectionContext` (6 boards, 39 jobs,
+  8 distractors): `low` ran 1.48× faster on average (2.65× faster p95, cutting
+  worst-case latency from 114.6s to 43.2s) with 39/39 (100%) recall, 0
+  distractors, and 13/13 country expansion (vs 9/13 on `high`).
+- `listing_screen` (62 titles): `low` was slower (0.68×) with identical
+  accuracy, so it stays on `high`.
+
+Per the owner's 2026-12-02 direction, mechanical `page_read` and
+selection-context-free `extractJobsFromPage` default to `low` reasoning effort
+(overridable via `NESTOR_AI_PAGE_READ_REASONING_EFFORT`). All decision steps
+(`apply`, `resume_writer`, `fit_batch`, `site_check`, `search`,
+`listing_screen`, `extractJobsFromPage` with non-empty `selectionContext`,
+`claim_check`, and `resume_import`) remain at `high`.
+
 ### Superseded decisions
 
 This ADR supersedes every provision of ADRs 0012, 0013, 0020, 0024, 0027, 0039, 0041 and 0051 that withholds a tool by mode, vetoes, rewrites, caps, classifies or times out the model, restricts ordinary site writes through request windows, forces low effort, or hands the person a step the model can attempt. Those ADRs keep only what matches the six mechanics and Aggressive's protected behavior. Superseded, at least:
