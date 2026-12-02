@@ -206,4 +206,26 @@ describe("createApplySystemPrompt", () => {
       );
     },
   );
+
+  it.each(["autonomous_submit", "confirm_before_submit"] as const)(
+    "distinguishes country-restricted physical residence from legal work authorization consistently and answers resume-covered narratives directly (%s)",
+    (mode) => {
+      const prompt = createApplySystemPrompt(promptConfig(mode));
+      expect(prompt).toContain(
+        "Distinguish country-restricted physical residence or physical presence from legal work authorization, and apply the exact same decision rule consistently across applications.",
+      );
+      expect(prompt).toContain(
+        "If the live posting or form requires current physical residence or physical presence inside a restricted country and the person resides outside it, legal work authorization alone does not satisfy the physical-residence requirement",
+      );
+      expect(prompt).toContain(
+        "Absence is not a negative fact either — that rule applies to specific factual disclosures, boolean qualifications, or unrecorded personal preferences",
+      );
+      expect(prompt).toContain(
+        "when a question asks for an open-ended experience narrative, technical example, architecture/design story, or skills description on topics present in the person's Profile, original imported resume, or saved answers",
+      );
+      expect(prompt).toContain(
+        "write a grounded answer from the record instead of sending it to Needs you",
+      );
+    },
+  );
 });

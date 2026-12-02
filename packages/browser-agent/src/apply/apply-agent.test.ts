@@ -1403,6 +1403,61 @@ test("single-field { ref, question } and ref-prefixed plain strings bind the con
   }
 });
 
+test("strips combobox placeholder suffixes like ' — Select...' from extracted needs_you prompts", async () => {
+  const source = page({
+    controls: [
+      {
+        ...nameControl(),
+        ref: "c12",
+        index: 12,
+        tagName: "input",
+        inputType: "text",
+        role: "combobox",
+        label: "Select...",
+        groupLabel:
+          "Do you have professional working experience with Kubernetes?",
+        options: ["Yes", "No"],
+      },
+      {
+        ...nameControl(),
+        ref: "c13",
+        index: 13,
+        tagName: "input",
+        inputType: "text",
+        role: "combobox",
+        label: "Please select...",
+        groupLabel: "Have you led an engineering team?",
+        options: ["Yes", "No"],
+      },
+    ],
+  });
+  const result = await runApplyAgent(
+    config(source),
+    model([
+      {
+        name: "finish",
+        args: {
+          reason: "Needs your answers on two missing qualifications.",
+          needsPerson: true,
+          forPerson: [
+            "c12",
+            {
+              ref: "c13",
+              question: "Have you led an engineering team? — Please select...",
+            },
+          ],
+        },
+      },
+    ]),
+  );
+  const questions = result.pauses[0]?.questions ?? [];
+  expect(questions).toHaveLength(2);
+  expect(questions[0]?.prompt).toBe(
+    "Do you have professional working experience with Kubernetes?",
+  );
+  expect(questions[1]?.prompt).toBe("Have you led an engineering team?");
+});
+
 test("the Ready recap uses displayed radio text and omits navigation selections", async () => {
   const source = page({
     controls: [
