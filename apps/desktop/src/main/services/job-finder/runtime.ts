@@ -437,7 +437,7 @@ async function createJobFinderRuntime(
   const searchPreferencesStore = createPreferencesStore(store);
   let searchRunner: ReturnType<typeof createJobSearchRunner> | null = null;
   setJobSearchServiceFactory(() => {
-    searchRunner ??= createJobSearchRunner({
+    searchRunner = createJobSearchRunner({
       store,
       readRemoteCountsAsAnyLocation: () =>
         searchPreferencesStore.settings.read().aiBehavior?.jobSearch

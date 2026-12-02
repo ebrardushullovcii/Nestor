@@ -228,9 +228,14 @@ it("defaults to Best fit, shows the scores, and switches to Recent order", async
   await waitFor(() => expect(rowIds()).toEqual([high, low, unscored]));
 });
 
-it.each(["shortlisted", "resume"] as const)(
-  "counts and queues only eligible jobs in Apply to all on %s, and keeps individual retry",
-  async (stage) => {
+it.each([
+  { stage: "shortlisted", scope: "tab" },
+  { stage: "resume", scope: "tab" },
+  { stage: "shortlisted", scope: "selection" },
+  { stage: "resume", scope: "selection" },
+] as const)(
+  "queues only eligible jobs from the $stage $scope and keeps deliberate retries",
+  async ({ stage, scope }) => {
     const { added } = store.saveFoundJobs({
       searchId: null,
       jobs: [job(4), job(5)],
@@ -260,10 +265,12 @@ it.each(["shortlisted", "resume"] as const)(
       attempt.attempt,
       "Employer application cap reached.",
     );
-    applications.applyJobs({ selection: { ids: [active, sent] } });
+    applications.applyJobs({ selection: { ids: [active] } });
+    // A legacy sent record whose job is still in this tab.
     store
       .sql(
-        "UPDATE applications SET state='submitted', submitted_at=1 WHERE job_id=?",
+        `INSERT INTO applications (job_id, mode, state, queued_at, updated_at, submitted_at)
+         VALUES (?, 'confirm_before_submit', 'submitted', 1, 1, 1)`,
       )
       .run(sent);
     const applyJobs = vi.fn(
@@ -286,15 +293,42 @@ it.each(["shortlisted", "resume"] as const)(
         </ToastProvider>
       </MemoryRouter>,
     );
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Apply to all 2 jobs" }),
+    const list = await screen.findByRole("region", {
+      name: stage === "resume" ? "Approved resumes" : "Resumes to review",
+    });
+    const selectJob = (id: number) =>
+      within(list).getByRole("checkbox", {
+        name: `Select ${store.getJob(id)!.title}`,
+      });
+    const enterSelection = async () =>
+      fireEvent.click(await within(list).findByRole("button", { name: "Select" }));
+    const applySelected = () =>
+      fireEvent.click(
+        within(list).getByRole("button", { name: "Apply to 1 selected" }),
+      );
+    if (scope === "selection") {
+      await enterSelection();
+      fireEvent.click(
+        within(list).getByRole("button", { name: "Select all 5 matching" }),
+      );
+      fireEvent.click(selectJob(second));
+      applySelected();
+    } else {
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Apply to all 2 jobs" }),
+      );
+    }
+    await screen.findByText(
+      scope === "selection" ? "Applying to 1 job" : "Applying to 2 jobs",
     );
-    await waitFor(() =>
-      expect(applyJobs).toHaveBeenCalledWith({
-        selection: { filter: { stage, text: "" }, except: [] },
-        bulk: true,
-      }),
-    );
+    expect(applyJobs).toHaveBeenNthCalledWith(1, {
+      selection: {
+        filter: { stage, text: "" },
+        except: scope === "selection" ? [second] : [],
+      },
+      bulk: true,
+    });
+    expect(screen.queryByText(/(?:wasn’t|weren’t) queued/)).toBeNull();
     expect(
       applications
         .forJobs([blocked, active, sent, first, second])
@@ -304,20 +338,26 @@ it.each(["shortlisted", "resume"] as const)(
       [active, "queued"],
       [sent, "submitted"],
       [first, "queued"],
-      [second, "queued"],
+      ...(scope === "tab" ? [[second, "queued"]] : []),
     ]);
-    const title = store.getJob(blocked)!.title;
-    fireEvent.click(
-      await screen.findByRole("button", { name: new RegExp(`^${title},`) }),
-    );
-    const pane = await screen.findByRole("region", {
-      name: `Resume for ${title}`,
-    });
-    fireEvent.click(
-      within(pane).getByRole("button", { name: /^Apply$/ }),
-    );
+    if (scope === "selection") {
+      await enterSelection();
+      fireEvent.click(selectJob(blocked));
+      applySelected();
+    } else {
+      const title = store.getJob(blocked)!.title;
+      fireEvent.click(
+        await screen.findByRole("button", { name: new RegExp(`^${title},`) }),
+      );
+      const pane = await screen.findByRole("region", {
+        name: `Resume for ${title}`,
+      });
+      fireEvent.click(within(pane).getByRole("button", { name: /^Apply$/ }));
+    }
     await waitFor(() =>
-      expect(applyJobs).toHaveBeenCalledWith({ selection: { ids: [blocked] } }),
+      expect(applyJobs).toHaveBeenNthCalledWith(2, {
+        selection: { ids: [blocked] },
+      }),
     );
     expect(applications.forJobs([blocked])[0]?.state).toBe("queued");
   },

@@ -533,7 +533,7 @@ export function ShortlistedScreen() {
       try {
         const result = await window.nestor.jobFinder.applyJobs({
           selection: input,
-          ...(scope === "target" ? {} : { bulk: true }),
+          ...(scope === "target" && "ids" in input ? {} : { bulk: true }),
         });
         setSelection(NO_SELECTION);
         setApplySkips(result.skipped);

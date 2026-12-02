@@ -2181,6 +2181,68 @@ test("Fit reads confirmed sends and Apply skips across employer suffixes", async
 
 const LONG_LISTING = "Complete listing requirements. ".repeat(500);
 
+test.each(["finish", "stop", "suspend"] as const)(
+  "Apply history refreshes saved fit after the current pass unless interrupted (%s)",
+  async (outcome) => {
+    const { runner, store, engine } = setup();
+    const [applied, related] = seedBacklog(store, 2, LONG_LISTING) as [
+      number,
+      number,
+    ];
+    await runner.scoreUnscored();
+    store.setStage([applied], "shortlisted");
+    approveOriginalResumesForTests(store, [applied]);
+    const applications = createApplicationStore(store);
+    applications.applyJobs({ selection: { ids: [applied] } });
+    const attempt = applications.claimNext()!;
+    const [unrelated] = store.saveFoundJobs({
+      searchId: null,
+      jobs: [{ ...found(card("unrelated")), company: "Other Employer" }],
+    }).added;
+    engine.fitJobs.mockClear();
+    const model = scriptedFit(engine);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pass = runner.scoreUnscored();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(model.open.map(({ ids }) => ids)).toEqual([[unrelated]]);
+
+      const reason = "Employer application cap reached.";
+      expect(applications.skip(attempt.id, attempt.attempt, reason)).toBe(true);
+      expect(store.getJob(related)?.fitStale).toBe(true);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(engine.fitJobs).toHaveBeenCalledOnce();
+
+      if (outcome !== "finish") runner[outcome]();
+      model.answerAll();
+      await pass;
+      await vi.advanceTimersByTimeAsync(5000);
+
+      if (outcome === "finish") {
+        expect(model.open.map(({ ids }) => ids)).toEqual([[related]]);
+        expect(engine.fitJobs.mock.lastCall?.[0].jobs[0]).toMatchObject({
+          companyApplicationHistory: { priorStops: [{ reason }] },
+        });
+        model.answerAll();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(store.getJob(related)).toMatchObject({
+          fitScore: 70,
+          fitStale: false,
+        });
+      } else {
+        expect(engine.fitJobs).toHaveBeenCalledOnce();
+        expect(runner.status().fitRunning).toBe(false);
+        expect(store.getJob(related)).toMatchObject({
+          fitScore: 82,
+          fitStale: true,
+        });
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
 test("an employer page location fact persists and changes the next fit inputs", async () => {
   const { context, engine, runner, store } = setup();
   const id = seedBacklog(store, 1, "Build and maintain order APIs.")[0]!;

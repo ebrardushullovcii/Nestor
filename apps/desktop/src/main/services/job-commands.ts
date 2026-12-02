@@ -57,38 +57,38 @@ async function getSearchService(): Promise<JobSearchService> {
   if (!createSearchService) {
     throw new Error("Search could not start. Try again in a moment.");
   }
-  searchServicePending ??= createSearchService().then((service) => {
-    searchService = service;
-    // What main sends is checked here; the preload passes it through. A bad
-    // status is dropped with a warning rather than thrown into the runner.
-    service.onStatus((status) => {
-      const checked = JobSearchStatusSchema.safeParse(status);
-      if (checked.success)
-        broadcastToJobSubscribers(JOBS_SEARCH_STATUS_CHANNEL, checked.data);
-      else
-        console.warn(
-          "[Desktop] Dropped a malformed search status.",
-          checked.error,
-        );
-    });
-    return service;
-  });
+  const pending = (searchServicePending ??= createSearchService().then(
+    (service): JobSearchService => {
+      if (searchServicePending !== pending) return service;
+      searchService = service;
+      // What main sends is checked here; the preload passes it through. A bad
+      // status is dropped with a warning rather than thrown into the runner.
+      service.onStatus((status) => {
+        const checked = JobSearchStatusSchema.safeParse(status);
+        if (checked.success)
+          broadcastToJobSubscribers(JOBS_SEARCH_STATUS_CHANNEL, checked.data);
+        else
+          console.warn(
+            "[Desktop] Dropped a malformed search status.",
+            checked.error,
+          );
+      });
+      return service;
+    },
+  ));
   try {
-    return await searchServicePending;
+    return await pending;
   } catch (error) {
-    searchServicePending = null;
+    if (searchServicePending === pending) searchServicePending = null;
     throw error;
   }
 }
 
 /** Scores new jobs and saved jobs that are due for a refresh. */
-export function scoreUnscoredJobs(afterCurrent = false): void {
+export function scoreUnscoredJobs(): void {
   void getSearchService()
-    .then(async (service) => {
-      // A pass already running may have read its backlog before Apply's write.
-      const followUp = afterCurrent && service.status().fitRunning;
-      await service.scoreUnscored();
-      if (followUp) await service.scoreUnscored();
+    .then((service) => {
+      if (searchService === service) return service.scoreUnscored();
     })
     .catch((error: unknown) => {
       console.warn("[Desktop] Could not score saved jobs.", error);
@@ -147,7 +147,8 @@ export function registerJobRoutes(ipcMain: IpcMain): void {
     return found + shortlisted + resume + hidden > 0;
   };
   store.onChange((change) => {
-    if (change.cause === "application_fit") scoreUnscoredJobs(true);
+    if (!searchService && change.cause === "application_fit")
+      scoreUnscoredJobs();
     if (
       !searchService &&
       (change.cause === "profile" || change.cause === "settings") &&
@@ -182,9 +183,12 @@ export function registerJobRoutes(ipcMain: IpcMain): void {
 /** Reset everything: stops the search and starts the next one fresh. */
 export async function discardJobSearch(): Promise<void> {
   const pending = searchServicePending;
+  const current = searchService;
   searchService = null;
   searchServicePending = null;
-  (await pending?.catch(() => null))?.stop();
+  const service = current ?? (await pending?.catch(() => null));
+  service?.stop();
+  service?.suspend?.();
 }
 
 /** Quit interrupts execution, while preserving the search's durable queue. */
