@@ -1,4 +1,8 @@
-import { PROFILE_WORKFLOW_IMPORT_CHANNEL } from "@nestor/contracts";
+import {
+  PROFILE_WORKFLOW_CANCEL_SITE_CHECK_CHANNEL,
+  PROFILE_WORKFLOW_CHECK_SITE_CHANNEL,
+  PROFILE_WORKFLOW_IMPORT_CHANNEL,
+} from "@nestor/contracts";
 import { describe, expect, it, vi } from "vitest";
 
 import { createProfileWorkflowBridge } from "./profile-workflow";
@@ -60,4 +64,33 @@ describe("profile workflow resume import boundary", () => {
     await expect(bridge.importResume(vi.fn())).resolves.toEqual(result);
     void parked;
   });
+});
+
+it("sends Stop for the pending site request and keeps its lock until it drains", async () => {
+  const ipc = createIpc();
+  const bridge = createProfileWorkflowBridge(ipc as never);
+  let finish!: () => void;
+  ipc.invoke.mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  const checking = bridge.checkSite("7", vi.fn());
+  const [channel, payload] = ipc.invoke.mock.calls[0] as [
+    string,
+    { requestId: string },
+  ];
+  expect(channel).toBe(PROFILE_WORKFLOW_CHECK_SITE_CHANNEL);
+  bridge.cancelSiteCheck();
+  expect(ipc.send).toHaveBeenCalledExactlyOnceWith(
+    PROFILE_WORKFLOW_CANCEL_SITE_CHECK_CHANNEL,
+    payload.requestId,
+  );
+  await expect(bridge.checkSite("8", vi.fn())).rejects.toThrow(
+    "already running",
+  );
+  finish();
+  await checking;
+  bridge.cancelSiteCheck();
+  expect(ipc.send).toHaveBeenCalledTimes(1);
 });

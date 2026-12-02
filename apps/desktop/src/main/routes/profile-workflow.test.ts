@@ -1,5 +1,9 @@
+import { EventEmitter } from "node:events";
+import type { IpcMain } from "electron";
 import { describe, expect, it, vi } from "vitest";
 import {
+  PROFILE_WORKFLOW_CHECK_SITE_CHANNEL,
+  PROFILE_WORKFLOW_CANCEL_SITE_CHECK_CHANNEL,
   ProfileWorkflowCheckSiteInputSchema,
   ProfileWorkflowCommandSchema,
   type SourceInstructionArtifact,
@@ -7,8 +11,19 @@ import {
 } from "@nestor/contracts";
 
 vi.mock("../services/job-store", () => ({ getJobStore: vi.fn() }));
-const { describeResumeImport, describeSiteCheck, siteCheckOutcome } =
-  await import("./profile-workflow");
+vi.mock("../services/job-finder/runtime", () => ({
+  startJobFinderRuntime: vi.fn(),
+}));
+vi.mock("./profile-workflow-requests", () => ({
+  checkSiteForRequest: vi.fn(),
+}));
+const { checkSiteForRequest } = await import("./profile-workflow-requests");
+const {
+  describeResumeImport,
+  describeSiteCheck,
+  siteCheckOutcome,
+  registerProfileWorkflowRoutes,
+} = await import("./profile-workflow");
 
 const run = (state: string, extra: object = {}) =>
   ({
@@ -122,3 +137,44 @@ describe("describeResumeImport", () => {
     );
   });
 });
+
+it.each([
+  { windowMatches: true, requestId: "current", cancelled: true },
+  { windowMatches: false, requestId: "current", cancelled: false },
+  { windowMatches: true, requestId: "older", cancelled: false },
+])(
+  "routes an early Stop by sender and request id: %j",
+  async ({ windowMatches, requestId, cancelled }) => {
+    const handlers = new Map<
+      string,
+      (event: unknown, payload: unknown) => Promise<unknown>
+    >();
+    const ipc = Object.assign(new EventEmitter(), {
+      handle: (
+        key: string,
+        handler: (event: unknown, payload: unknown) => Promise<unknown>,
+      ) => handlers.set(key, handler),
+    });
+    registerProfileWorkflowRoutes(ipc as unknown as IpcMain);
+    const event = { sender: {} };
+    vi.mocked(checkSiteForRequest).mockRejectedValueOnce(
+      new Error("check ended"),
+    );
+    const checking = handlers.get(PROFILE_WORKFLOW_CHECK_SITE_CHANNEL)!(event, {
+      targetId: "7",
+      requestId: "current",
+    });
+    ipc.emit(
+      PROFILE_WORKFLOW_CANCEL_SITE_CHECK_CHANNEL,
+      windowMatches ? event : { sender: {} },
+      requestId,
+    );
+    await expect(checking).rejects.toThrow("check ended");
+    expect(vi.mocked(checkSiteForRequest).mock.lastCall?.[2].aborted).toBe(
+      cancelled,
+    );
+    expect(ipc.listenerCount(PROFILE_WORKFLOW_CANCEL_SITE_CHECK_CHANNEL)).toBe(
+      0,
+    );
+  },
+);

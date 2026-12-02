@@ -314,6 +314,7 @@ export function createJobSearchPrompts(
       ? [
           "",
           "This is a source check, not a job search. Sample postings only where they help prove how the site works.",
+          "Verify that you can open a job detail page and never click a control that starts or submits an application, including Apply, Apply Now, Easy Apply, or Submit.",
           packet.knownFacts.length > 0
             ? `Earlier observations, unverified:\n${packet.knownFacts.map((fact) => `- ${fact}`).join("\n")}`
             : null,

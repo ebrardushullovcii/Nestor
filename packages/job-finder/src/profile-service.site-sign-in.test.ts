@@ -4,11 +4,12 @@ import { createSourceDebugServiceHarness } from "./source-debug.test-support";
 import {
   createAgentAiClient,
   createAgentBrowserRuntime,
+  createSeed,
 } from "./profile-service.test-support";
 
 describe("a site check that meets a sign-in page", () => {
   test("keeps the browser session between site checks by default", async () => {
-    const browserRuntime = createAgentBrowserRuntime([]);
+    const browserRuntime = createAgentBrowserRuntime(createSeed().savedJobs);
     const closeSession = vi.spyOn(browserRuntime, "closeSession");
     const harness = createSourceDebugServiceHarness({
       aiClient: createAgentAiClient(),
@@ -50,7 +51,7 @@ describe("a site check that meets a sign-in page", () => {
 
     const signedIn = createSourceDebugServiceHarness({
       aiClient: createAgentAiClient(),
-      browserRuntime: createAgentBrowserRuntime([]),
+      browserRuntime: createAgentBrowserRuntime(createSeed().savedJobs),
       sourceAccess,
     });
     await signedIn.seeded;

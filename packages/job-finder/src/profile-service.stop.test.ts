@@ -4,6 +4,7 @@ import { describe, expect, test, vi } from "vitest";
 import { createTestBundle } from "./resume-import.test-support";
 import {
   createAiClient,
+  createAgentBrowserRuntime,
   createProfileServiceHarness,
   createSeed,
 } from "./profile-service.test-support";
@@ -60,6 +61,68 @@ describe("stopping profile work, as Reset everything does", () => {
       }),
     ).rejects.toThrow("Job Finder is closing.");
   });
+
+  test.each(["stop", "cancelSourceDebug"] as const)(
+    "%s drains the original site check after an overlap was refused",
+    async (method) => {
+      const runtime = createAgentBrowserRuntime([]);
+      const discover = vi
+        .fn(runtime.runAgentDiscovery!.bind(runtime))
+        .mockImplementation(
+          (_source, { signal }) =>
+            new Promise((_resolve, reject) => {
+              signal!.addEventListener(
+                "abort",
+                () => reject(new Error("Browser stopped")),
+                { once: true },
+              );
+            }),
+        );
+      const { service, repository, seeded, jobSites } =
+        createProfileServiceHarness({
+          browserRuntime: { ...runtime, runAgentDiscovery: discover },
+        });
+      await seeded;
+      const persist = repository.upsertSourceDebugRun.bind(repository);
+      let releaseWrite!: () => void;
+      const writePending = new Promise<void>((resolve) => {
+        releaseWrite = resolve;
+      });
+      const writing = vi.fn();
+      vi.spyOn(repository, "upsertSourceDebugRun").mockImplementation(
+        async (run) => {
+          if (run.state === "cancelled") {
+            writing();
+            await writePending;
+          }
+          await persist(run);
+        },
+      );
+
+      const first = service.runSourceDebug("1");
+      await vi.waitFor(() => expect(discover).toHaveBeenCalledOnce());
+      await expect(service.runSourceDebug("1")).rejects.toThrow(
+        "already in progress",
+      );
+      const runId = jobSites.get(1)!.lastDebugRunId!;
+      const drained = vi.fn();
+      const draining = (
+        method === "stop" ? service.stop() : service.cancelSourceDebug(runId)
+      ).then(drained);
+      try {
+        await vi.waitFor(() => expect(writing).toHaveBeenCalledOnce());
+        expect(discover.mock.calls[0]![1].signal?.aborted).toBe(true);
+        expect(drained).not.toHaveBeenCalled();
+      } finally {
+        releaseWrite();
+      }
+      await draining;
+      expect(await first).toMatchObject({ id: runId, state: "cancelled" });
+      expect(await service.getSourceDebugRun(runId)).toMatchObject({
+        state: "cancelled",
+      });
+    },
+  );
 
   test("Check site lets a browser the person closed open again", async () => {
     const onExplicitUserStart = vi.fn();

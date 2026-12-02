@@ -362,7 +362,7 @@ export function StoredProfileScreen() {
                   role="status"
                 >
                   {bulkCheck.stopping
-                    ? `Stopping after ${bulkCheck.currentLabel ?? "current site"} (${bulkCheck.completed}/${bulkCheck.total})…`
+                    ? `Stopping the check for ${bulkCheck.currentLabel ?? "this site"}…`
                     : `Checking ${Math.min(bulkCheck.completed + 1, bulkCheck.total)} of ${bulkCheck.total}: ${bulkCheck.currentLabel ?? "site"}${bulkCheck.currentMessage ? ` — ${bulkCheck.currentMessage}` : ""}`}
                 </span>
                 <Button

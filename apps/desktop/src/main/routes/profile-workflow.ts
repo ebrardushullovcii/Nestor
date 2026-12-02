@@ -1,5 +1,6 @@
-import type { IpcMain } from "electron";
+import type { IpcMain, IpcMainEvent } from "electron";
 import {
+  PROFILE_WORKFLOW_CANCEL_SITE_CHECK_CHANNEL,
   PROFILE_WORKFLOW_CHANNEL,
   PROFILE_WORKFLOW_CHECK_SITE_CHANNEL,
   PROFILE_WORKFLOW_IMPORT_CHANNEL,
@@ -197,21 +198,35 @@ export function registerProfileWorkflowRoutes(ipcMain: IpcMain): void {
     PROFILE_WORKFLOW_CHECK_SITE_CHANNEL,
     async (event, payload: unknown): Promise<ProfileSiteCheckResult> => {
       const input = ProfileWorkflowCheckSiteInputSchema.parse(payload);
-      const [{ checkSiteForRequest }, { startJobFinderRuntime }] =
-        await Promise.all([requests(), runtime()]);
-      const run = await checkSiteForRequest(event, {
-        targetId: input.targetId,
-        requestId: input.requestId,
-      });
-      const { repository } = await startJobFinderRuntime();
-      const siteInstructions =
-        await repository.listSourceInstructionArtifacts();
-      return {
-        state: await readState(),
-        message: describeSiteCheck(run),
-        siteInstructions,
-        outcome: siteCheckOutcome(run, siteInstructions),
+      const controller = new AbortController();
+      const cancel = (senderEvent: IpcMainEvent, requestId: unknown) => {
+        if (
+          senderEvent.sender === event.sender &&
+          requestId === input.requestId
+        )
+          controller.abort();
       };
+      // Stop can arrive while the runtime is still loading.
+      ipcMain.on(PROFILE_WORKFLOW_CANCEL_SITE_CHECK_CHANNEL, cancel);
+      try {
+        const [{ checkSiteForRequest }, { startJobFinderRuntime }] =
+          await Promise.all([requests(), runtime()]);
+        const run = await checkSiteForRequest(event, input, controller.signal);
+        const { repository } = await startJobFinderRuntime();
+        const siteInstructions =
+          await repository.listSourceInstructionArtifacts();
+        return {
+          state: await readState(),
+          message: describeSiteCheck(run),
+          siteInstructions,
+          outcome: siteCheckOutcome(run, siteInstructions),
+        };
+      } finally {
+        ipcMain.removeListener(
+          PROFILE_WORKFLOW_CANCEL_SITE_CHECK_CHANNEL,
+          cancel,
+        );
+      }
     },
   );
 }

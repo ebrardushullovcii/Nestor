@@ -11,13 +11,13 @@ import {
   SourceInstructionVerificationSchema,
   type AgentDebugFindings,
   type BrowserVisualEvidenceSummary,
-  type JobDiscoveryTarget,
   type SourceDebugProgressEvent,
   type SourceDebugPhase,
   type SourceDebugVisualFinding,
   type SourceInstructionArtifact,
   type SourceDebugWorkerAttempt,
 } from "@nestor/contracts";
+import { abortable } from "../job-search/async";
 import { runSequentialArtifactOrchestrator } from "../orchestrator";
 import {
   filterSourceDebugWarnings,
@@ -146,125 +146,44 @@ function buildSourceDebugVisualArtifacts(input: {
 export async function runSourceDebugWorkflow(
   ctx: ProfileContext,
   targetId: string,
-  signal?: AbortSignal,
-  options?: {
-    clearExistingInstructions?: boolean;
-    reviewInstructionId?: string | null;
-  },
+  executionSignal: AbortSignal,
+  reviewInstructionId: string | null,
   onProgress?: (event: SourceDebugProgressEvent) => void,
 ) {
-  if (ctx.activeSourceDebugAbortControllerRef.current) {
-    throw new Error(
-      "A source-debug run is already in progress. Cancel it before starting another run.",
-    );
-  }
-
-  const executionController = new AbortController();
-  ctx.activeSourceDebugAbortControllerRef.current = executionController;
-  const onExternalAbort = () => executionController.abort();
-  if (signal?.aborted) {
-    executionController.abort();
-  } else {
-    signal?.addEventListener("abort", onExternalAbort);
-  }
-  const executionSignal = executionController.signal;
-  const clearActiveController = () => {
-    signal?.removeEventListener("abort", onExternalAbort);
-    if (
-      ctx.activeSourceDebugAbortControllerRef.current === executionController
-    ) {
-      ctx.activeSourceDebugAbortControllerRef.current = null;
-    }
-  };
-
-  const [profile, searchPreferences] = await Promise.all([
+  const site = ctx.jobSites?.get(Number(targetId));
+  if (!site) throw new Error(`Unknown discovery target '${targetId}'.`);
+  const normalizedTarget = jobSiteTarget(site);
+  const [profile, searchPreferences, instructionArtifacts] = await Promise.all([
     ctx.repository.getProfile(),
     ctx.repository.getSearchPreferences(),
-  ]).catch((error: unknown) => {
-    clearActiveController();
-    throw error;
-  });
-  const site = ctx.jobSites?.get(Number(targetId));
-  const target = site ? jobSiteTarget(site) : null;
-
-  if (!target) {
-    clearActiveController();
-    throw new Error(`Unknown discovery target '${targetId}'.`);
-  }
+    ctx.repository.listSourceInstructionArtifacts(),
+  ]);
 
   const targetUrl = (() => {
     try {
-      return new URL(target.startingUrl);
+      return new URL(normalizedTarget.startingUrl);
     } catch {
       return null;
     }
   })();
 
   if (!targetUrl) {
-    clearActiveController();
     throw new Error(
-      `Target '${target.label}' does not have a valid starting URL.`,
+      `Target '${normalizedTarget.label}' does not have a valid starting URL.`,
     );
   }
 
-  const clearExistingInstructions =
-    options?.clearExistingInstructions !== false;
-  const instructionArtifacts = await ctx.repository
-    .listSourceInstructionArtifacts()
-    .catch((error: unknown) => {
-      clearActiveController();
-      throw error;
-    });
   const preservedRouteHintArtifact = resolveActiveSourceInstructionArtifact(
-    target,
+    normalizedTarget,
     instructionArtifacts,
   );
-  const normalizedTarget: JobDiscoveryTarget = clearExistingInstructions
-    ? {
-        ...target,
-        instructionStatus: "missing",
-        validatedInstructionId: null,
-        draftInstructionId: null,
-        lastVerifiedAt: null,
-        staleReason: null,
-      }
-    : target;
-  const reviewInstructionArtifact = options?.reviewInstructionId
-    ? (instructionArtifacts.find(
-        (artifact) =>
-          artifact.id === options.reviewInstructionId &&
-          artifact.targetId === normalizedTarget.id,
-      ) ?? null)
-    : null;
-
-  if (options?.reviewInstructionId && !reviewInstructionArtifact) {
-    clearActiveController();
-    throw new Error(
-      `Source instruction '${options.reviewInstructionId}' does not belong to target '${normalizedTarget.id}'.`,
-    );
-  }
-
-  if (clearExistingInstructions) {
-    await ctx.repository
-      .deleteSourceInstructionArtifactsForTarget(target.id)
-      .catch((error: unknown) => {
-        clearActiveController();
-        throw error;
-      });
-    await ctx
-      .saveJobSiteMetadata(target.id, (currentTarget) => ({
-        ...currentTarget,
-        instructionStatus: "missing",
-        validatedInstructionId: null,
-        draftInstructionId: null,
-        lastVerifiedAt: null,
-        staleReason: null,
-      }))
-      .catch((error: unknown) => {
-        clearActiveController();
-        throw error;
-      });
-  }
+  const reviewInstructionArtifact = instructionArtifacts.find(
+    (artifact) =>
+      artifact.id === reviewInstructionId &&
+      artifact.targetId === normalizedTarget.id,
+  );
+  if (reviewInstructionId !== null && !reviewInstructionArtifact)
+    throw new Error(`Unknown source instruction '${reviewInstructionId}'.`);
 
   const adapterKind = resolveAdapterKind(normalizedTarget);
   const adapter = discoveryAdapters[adapterKind];
@@ -300,39 +219,17 @@ export async function runSourceDebugWorkflow(
     finalSummary: null,
     attemptIds: [],
     phaseSummaries: [],
-    instructionArtifactId:
-      reviewInstructionArtifact?.id ??
-      normalizedTarget.draftInstructionId ??
-      normalizedTarget.validatedInstructionId ??
-      null,
+    instructionArtifactId: null,
   });
 
   ctx.activeSourceDebugExecutionIdRef.current = runId;
-  await ctx.persistSourceDebugRun(run).catch((error: unknown) => {
-    clearActiveController();
-    ctx.activeSourceDebugExecutionIdRef.current = null;
-    throw error;
-  });
-  await ctx
-    .saveJobSiteMetadata(normalizedTarget.id, (currentTarget) => ({
-      ...currentTarget,
-      lastDebugRunId: run.id,
-    }))
-    .catch((error: unknown) => {
-      clearActiveController();
-      ctx.activeSourceDebugExecutionIdRef.current = null;
-      throw error;
-    });
+  await ctx.persistSourceDebugRun(run);
 
   const attempts: SourceDebugWorkerAttempt[] = [];
   const internalRuntimeFailureAttemptIds = new Set<string>();
   const strategyFingerprints: string[] = [];
   let synthesizedInstruction: SourceInstructionArtifact | null =
-    reviewInstructionArtifact ??
-    resolveActiveSourceInstructionArtifact(
-      normalizedTarget,
-      instructionArtifacts,
-    );
+    reviewInstructionArtifact ?? null;
   let browserSetupMs: number | null = null;
   let finalizationMs: number | null = null;
   let finishedEarlyAfterUsefulDraft = false;
@@ -340,6 +237,11 @@ export async function runSourceDebugWorkflow(
     null;
 
   try {
+    await ctx.saveJobSiteMetadata(normalizedTarget.id, (currentTarget) => ({
+      ...currentTarget,
+      lastDebugRunId: run.id,
+    }));
+    executionSignal.throwIfAborted();
     const inferredSourceIntelligence = inferSourceIntelligenceFromTarget({
       target: normalizedTarget,
       currentArtifact: null,
@@ -397,6 +299,7 @@ export async function runSourceDebugWorkflow(
           publicProviderCheck.evidenceRefs,
         );
         await ctx.repository.upsertSourceDebugAttempt(attempt);
+        executionSignal.throwIfAborted();
         await ctx.repository.upsertSourceInstructionArtifact(instruction);
         await ctx.saveJobSiteMetadata(
           normalizedTarget.id,
@@ -455,32 +358,13 @@ export async function runSourceDebugWorkflow(
       await ctx.persistSourceDebugRun(run);
     }
 
-    const browserSetupStartedAtMs = Date.now();
-    emitProgress({
-      waitReason: "starting_browser",
-      message: `Starting or attaching the browser profile for ${normalizedTarget.label}.`,
-      currentUrl: normalizedTarget.startingUrl,
-    });
-    await ctx.openRunBrowserSession(adapterKind, {
-      purpose: "automation",
-      targetUrl: normalizedTarget.startingUrl,
-      targetId: normalizedTarget.id,
-    });
-    browserSetupMs = Date.now() - browserSetupStartedAtMs;
-    emitProgress({
-      waitReason: "attaching_browser",
-      message: `Browser ready for ${normalizedTarget.label}. Preparing the first debug phase.`,
-      currentUrl: normalizedTarget.startingUrl,
-    });
     await runSequentialArtifactOrchestrator<
       SourceDebugPhase,
       SourceDebugWorkerAttempt
     >({
       phases: sourceDebugPhases,
       beforePhase: async (phase) => {
-        if (executionSignal.aborted) {
-          throw new DOMException("Aborted", "AbortError");
-        }
+        executionSignal.throwIfAborted();
 
         run = SourceDebugRunRecordSchema.parse({
           ...run,
@@ -488,12 +372,6 @@ export async function runSourceDebugWorkflow(
           updatedAt: new Date().toISOString(),
         });
         await ctx.persistSourceDebugRun(run);
-        emitProgress({
-          phase,
-          waitReason: "waiting_on_ai",
-          message: `${formatStatusLabel(phase)} started. Waiting on AI to choose the next browser action.`,
-          currentUrl: normalizedTarget.startingUrl,
-        });
       },
       executePhase: async (phase, index) => {
         const phasePacket = buildSourceDebugPhasePacket(
@@ -521,7 +399,7 @@ export async function runSourceDebugWorkflow(
             (url) => url !== normalizedTarget.startingUrl,
           );
         const preservedRouteHintStartingUrls =
-          clearExistingInstructions && !currentRunHasDistinctRouteHint
+          !reviewInstructionArtifact && !currentRunHasDistinctRouteHint
             ? deriveSourceDebugStartingUrls(
                 normalizedTarget,
                 preservedRouteHintArtifact,
@@ -542,82 +420,103 @@ export async function runSourceDebugWorkflow(
         let lastProgressUrl: string | null = null;
         const phasePrimaryStartingUrl =
           phaseStartingUrls[0] ?? normalizedTarget.startingUrl;
-        const debugResult = await ctx.browserRuntime.runAgentDiscovery?.(
-          adapterKind,
-          {
-            browserPermissions: browserAgentPermissionsOf(
-              await ctx.repository.getSettings(),
-            ),
-            readIntendedAccountEmail: async () =>
-              intendedAccountEmail(await ctx.repository.getProfile()),
-            readBrowserPermissions: async () =>
-              browserAgentPermissionsOf(await ctx.repository.getSettings()),
-            userProfile: profile,
-            searchPreferences: {
-              targetRoles:
-                searchPreferences.targetRoles.length > 0
-                  ? searchPreferences.targetRoles
-                  : [DEFAULT_ROLE],
-              locations: searchPreferences.locations,
-            },
-            targetJobCount: getSourceDebugTargetJobCount(phase),
-            maxSteps: Infinity,
-            startingUrls: phaseStartingUrls,
-            siteLabel: `${normalizedTarget.label} ${formatStatusLabel(phase)}`,
-            navigationHostnames: uniqueStrings([
-              targetUrl.hostname,
-              ...phaseStartingUrls.map((url) => new URL(url).hostname),
-            ]),
-            siteInstructions: composeSourceDebugInstructions(
-              normalizedTarget,
-              adapter,
-              phase,
-              phaseInstructionArtifact,
-              phasePacket,
-            ),
-            toolUsageNotes: uniqueStrings([
-              ...adapter.toolUsageNotes,
-              "Prefer concise, high-confidence evidence over broad exploration.",
-              "Stop when the phase goal has been proven or blocked.",
-              ...(providerApiFailure
-                ? [
-                    `The public provider API at ${providerApiFailure.missingApiUrl} returned HTTP ${providerApiFailure.httpStatus}.`,
-                  ]
-                : []),
-            ]),
-            taskPacket: phasePacket,
-            relevantUrlSubstrings: adapter.relevantUrlSubstrings,
-            skipSessionValidation: true,
-            aiClient: ctx.aiClient,
-            signal: executionSignal,
-            onProgress: (progress) => {
-              const summary = summarizeAgentProgressForSourceDebug(
-                progress,
-                phase,
-              );
-              if (progress.currentUrl) lastProgressUrl = progress.currentUrl;
-              emitProgress({
-                phase,
-                waitReason: summary.waitReason,
-                message: summary.message,
-                currentUrl: progress.currentUrl,
-                stepCount: progress.stepCount,
-                jobsFound: progress.jobsFound,
-              });
-            },
-          },
-        );
-        if (!debugResult) {
+        // Discovery opens and navigates its own page with the run signal.
+        // A separate openSession here would navigate once without cancellation.
+        const setupStartedAt = Date.now();
+        emitProgress({
+          phase,
+          waitReason: "starting_browser",
+          message: `Opening ${normalizedTarget.label} for ${formatStatusLabel(phase)}.`,
+          currentUrl: phasePrimaryStartingUrl,
+        });
+        if (!ctx.browserRuntime.runAgentDiscovery) {
           throw new Error(
             "Browser runtime does not support agent discovery for source debugging.",
           );
         }
+        executionSignal.throwIfAborted();
+        const discovery = ctx.browserRuntime.runAgentDiscovery(adapterKind, {
+          browserPermissions: browserAgentPermissionsOf(
+            await ctx.repository.getSettings(),
+          ),
+          readIntendedAccountEmail: async () =>
+            intendedAccountEmail(await ctx.repository.getProfile()),
+          readBrowserPermissions: async () =>
+            browserAgentPermissionsOf(await ctx.repository.getSettings()),
+          userProfile: profile,
+          searchPreferences: {
+            targetRoles:
+              searchPreferences.targetRoles.length > 0
+                ? searchPreferences.targetRoles
+                : [DEFAULT_ROLE],
+            locations: searchPreferences.locations,
+          },
+          targetJobCount: getSourceDebugTargetJobCount(phase),
+          maxSteps: Infinity,
+          startingUrls: phaseStartingUrls,
+          siteLabel: `${normalizedTarget.label} ${formatStatusLabel(phase)}`,
+          navigationHostnames: uniqueStrings([
+            targetUrl.hostname,
+            ...phaseStartingUrls.map((url) => new URL(url).hostname),
+          ]),
+          siteInstructions: composeSourceDebugInstructions(
+            normalizedTarget,
+            adapter,
+            phase,
+            phaseInstructionArtifact,
+            phasePacket,
+          ),
+          toolUsageNotes: uniqueStrings([
+            ...adapter.toolUsageNotes,
+            "Prefer concise, high-confidence evidence over broad exploration.",
+            "Stop when the phase goal has been proven or blocked.",
+            ...(providerApiFailure
+              ? [
+                  `The public provider API at ${providerApiFailure.missingApiUrl} returned HTTP ${providerApiFailure.httpStatus}.`,
+                ]
+              : []),
+          ]),
+          taskPacket: phasePacket,
+          relevantUrlSubstrings: adapter.relevantUrlSubstrings,
+          skipSessionValidation: true,
+          aiClient: ctx.aiClient,
+          signal: executionSignal,
+          onProgress: (progress) => {
+            if (executionSignal.aborted) return;
+            if (index === 0 && browserSetupMs === null)
+              browserSetupMs = Date.now() - setupStartedAt;
+            const summary = summarizeAgentProgressForSourceDebug(
+              progress,
+              phase,
+            );
+            if (progress.currentUrl) lastProgressUrl = progress.currentUrl;
+            emitProgress({
+              phase,
+              waitReason: summary.waitReason,
+              message: summary.message,
+              currentUrl: progress.currentUrl,
+              stepCount: progress.stepCount,
+              jobsFound: progress.jobsFound,
+            });
+          },
+        });
+        // A host can still be attaching to Chrome before it has a page to close.
+        const debugResult = await abortable(discovery, executionSignal);
+        executionSignal.throwIfAborted();
         const internalRuntimeFailure = isInternalSourceDebugFailure(
           debugResult.warning,
         );
 
         const outcome = classifySourceDebugAttemptOutcome(debugResult, phase);
         const completion = resolveSourceDebugCompletion(debugResult);
+        const navigationFailure =
+          completion.completionMode === "runtime_failed" &&
+          describeSourceDebugOpenFailure(
+            debugResult.warning,
+            normalizedTarget.label,
+          );
+        if (navigationFailure)
+          throw new Error(navigationFailure.technicalDetails);
         const attemptId = `source_debug_attempt_${phase}_${Date.now()}`;
         if (internalRuntimeFailure) {
           internalRuntimeFailureAttemptIds.add(attemptId);
@@ -721,6 +620,10 @@ export async function runSourceDebugWorkflow(
               : [],
           ),
         );
+        const emptyReplaySummary =
+          phase === "replay_verification" && outcome === "exhausted_no_progress"
+            ? "Replay verification did not reproduce the expected path. No job cards were found."
+            : null;
         const phaseTiming = buildSourceDebugTimingSummary(
           progressEvents.filter((event) => event.phase === phase),
           debugResult.startedAt,
@@ -777,29 +680,31 @@ export async function runSourceDebugWorkflow(
                       completion.completionMode !== "forced_finish")
                   ? (completion.completionReason ??
                     "Source check ended before it could verify the site.")
-                  : null)),
-          resultSummary: debugFindings?.summary
-            ? debugFindings.summary
-            : phase === "replay_verification"
-              ? debugResult.jobs.length > 0
-                ? `Replay verification reached ${debugResult.jobs.length} job result${debugResult.jobs.length === 1 ? "" : "s"} again.`
-                : isInternalSourceDebugFailure(debugResult.warning)
-                  ? "Replay verification did not complete because the agent runtime failed."
-                  : (debugResult.warning ??
-                    "Replay verification did not reproduce the expected path.")
-              : phase === "apply_path_validation"
-                ? applyReadyCount > 0
-                  ? `Apply path validation confirmed reusable apply guidance on ${applyReadyCount} job${applyReadyCount === 1 ? "" : "s"} without submitting.`
+                  : emptyReplaySummary)),
+          resultSummary:
+            !emptyReplaySummary && debugFindings?.summary
+              ? debugFindings.summary
+              : phase === "replay_verification"
+                ? debugResult.jobs.length > 0
+                  ? `Replay verification reached ${debugResult.jobs.length} job result${debugResult.jobs.length === 1 ? "" : "s"} again.`
                   : isInternalSourceDebugFailure(debugResult.warning)
-                    ? "Apply path validation did not complete because the agent runtime failed."
+                    ? "Replay verification did not complete because the agent runtime failed."
                     : (debugResult.warning ??
-                      "Apply path validation did not confirm a reusable apply path.")
-                : debugResult.jobs.length > 0
-                  ? `${formatStatusLabel(phase)} found ${debugResult.jobs.length} credible job result${debugResult.jobs.length === 1 ? "" : "s"}.`
-                  : isInternalSourceDebugFailure(debugResult.warning)
-                    ? `${formatStatusLabel(phase)} did not complete because the agent runtime failed.`
-                    : (debugResult.warning ??
-                      `${formatStatusLabel(phase)} produced no reusable evidence.`),
+                      emptyReplaySummary ??
+                      "Replay verification did not reproduce the expected path.")
+                : phase === "apply_path_validation"
+                  ? applyReadyCount > 0
+                    ? `Apply path validation confirmed reusable apply guidance on ${applyReadyCount} job${applyReadyCount === 1 ? "" : "s"} without submitting.`
+                    : isInternalSourceDebugFailure(debugResult.warning)
+                      ? "Apply path validation did not complete because the agent runtime failed."
+                      : (debugResult.warning ??
+                        "Apply path validation did not confirm a reusable apply path.")
+                  : debugResult.jobs.length > 0
+                    ? `${formatStatusLabel(phase)} found ${debugResult.jobs.length} credible job result${debugResult.jobs.length === 1 ? "" : "s"}.`
+                    : isInternalSourceDebugFailure(debugResult.warning)
+                      ? `${formatStatusLabel(phase)} did not complete because the agent runtime failed.`
+                      : (debugResult.warning ??
+                        `${formatStatusLabel(phase)} produced no reusable evidence.`),
           confidenceScore:
             phase === "apply_path_validation"
               ? applyReadyCount > 0
@@ -919,16 +824,6 @@ export async function runSourceDebugWorkflow(
             }),
           });
           await ctx.persistSourceDebugRun(run);
-          await ctx.saveJobSiteMetadata(
-            normalizedTarget.id,
-            (currentTarget) => ({
-              ...currentTarget,
-              instructionStatus: currentTarget.validatedInstructionId
-                ? currentTarget.instructionStatus
-                : "missing",
-              lastDebugRunId: run.id,
-            }),
-          );
           return;
         }
 
@@ -939,57 +834,48 @@ export async function runSourceDebugWorkflow(
           phaseSummaries: [...run.phaseSummaries, phaseSummary],
         });
 
+        if (attempt.completionMode === "interrupted") {
+          await ctx.persistSourceDebugRun(run);
+          throw new DOMException("Aborted", "AbortError");
+        }
+
         if (
           phase !== "replay_verification" &&
           !internalRuntimeFailureAttemptIds.has(attempt.id)
         ) {
-          const nextSynthesizedInstruction =
-            synthesizeSourceInstructionArtifact(
-              normalizedTarget,
-              run,
-              attempts,
-              adapterKind,
-              null,
-              synthesizedInstruction ?? preservedRouteHintArtifact,
-              providerApiFailure?.missingApiUrl,
-            );
-          synthesizedInstruction = nextSynthesizedInstruction;
-
-          if (!reviewInstructionArtifact) {
-            run = SourceDebugRunRecordSchema.parse({
-              ...run,
-              instructionArtifactId: nextSynthesizedInstruction.id,
-            });
-            await ctx.repository.upsertSourceInstructionArtifact(
-              nextSynthesizedInstruction,
-            );
-            await ctx.saveJobSiteMetadata(
-              normalizedTarget.id,
-              (currentTarget) => ({
-                ...currentTarget,
-                draftInstructionId: nextSynthesizedInstruction.id,
-                instructionStatus: nextSynthesizedInstruction.status,
-                lastDebugRunId: run.id,
-              }),
-            );
-          }
+          synthesizedInstruction = synthesizeSourceInstructionArtifact(
+            normalizedTarget,
+            run,
+            attempts,
+            adapterKind,
+            null,
+            synthesizedInstruction ?? preservedRouteHintArtifact,
+            providerApiFailure?.missingApiUrl,
+          );
         }
 
         await ctx.persistSourceDebugRun(run);
       },
     });
 
+    executionSignal.throwIfAborted();
     if (run.state === "paused_manual") {
       return run;
     }
 
-    const onlyInternalRuntimeFailures =
-      attempts.length > 0 &&
-      attempts.every((attempt) => attempt.outcome !== "succeeded") &&
-      attempts.every((attempt) =>
-        internalRuntimeFailureAttemptIds.has(attempt.id),
-      );
-    if (onlyInternalRuntimeFailures) {
+    const replayAttempt = attempts.findLast(
+      (attempt) => attempt.phase === "replay_verification",
+    );
+    const agentUnavailable = replayAttempt
+      ? internalRuntimeFailureAttemptIds.has(replayAttempt.id)
+      : attempts.length > 0 &&
+        attempts.every((attempt) =>
+          internalRuntimeFailureAttemptIds.has(attempt.id),
+        );
+    if (
+      agentUnavailable ||
+      replayAttempt?.completionMode === "runtime_failed"
+    ) {
       const completedAt = new Date().toISOString();
       run = SourceDebugRunRecordSchema.parse({
         ...run,
@@ -997,8 +883,10 @@ export async function runSourceDebugWorkflow(
         updatedAt: completedAt,
         completedAt,
         activePhase: null,
-        finalSummary:
-          "Source check could not run because the agent service was unavailable. Existing saved guidance was left unchanged; retry this source when the service is available.",
+        finalSummary: agentUnavailable
+          ? "The agent service was unavailable. Retry this site check when the service is available."
+          : (replayAttempt?.blockerSummary ??
+            "Replay verification could not run."),
         timing: buildSourceDebugRunTimingSummary({
           events: progressEvents,
           run,
@@ -1021,9 +909,6 @@ export async function runSourceDebugWorkflow(
       return run;
     }
 
-    const replayAttempt = attempts.findLast(
-      (attempt) => attempt.phase === "replay_verification",
-    );
     const replayPassed = replayAttempt?.outcome === "succeeded";
     const replayFailed =
       !finishedEarlyAfterUsefulDraft &&
@@ -1053,23 +938,13 @@ export async function runSourceDebugWorkflow(
         preservedRouteHintArtifact,
       providerApiFailure?.missingApiUrl,
     );
-    const preserveExistingValidatedInstruction =
-      reviewInstructionArtifact?.status === "validated" &&
-      verification.outcome !== "passed";
-    const shouldCreateSuccessorArtifact = Boolean(reviewInstructionArtifact);
-    const instructionToPersist = shouldCreateSuccessorArtifact
-      ? SourceInstructionArtifactSchema.parse({
-          ...finalizedInstruction,
-          id: `source_instruction_${normalizedTarget.id}_${Date.now()}`,
-          status: preserveExistingValidatedInstruction
-            ? "draft"
-            : finalizedInstruction.status,
-          acceptedAt: preserveExistingValidatedInstruction
-            ? null
-            : finalizedInstruction.acceptedAt,
-          updatedAt: new Date().toISOString(),
-        })
-      : finalizedInstruction;
+    // A finished first check can leave guidance for review. An unverified
+    // replacement must never displace the guidance already used for this site.
+    const instructionToPersist =
+      normalizedTarget.validatedInstructionId &&
+      finalizedInstruction.status !== "validated"
+        ? null
+        : finalizedInstruction;
     const successfulAttemptCount = attempts.filter(
       (attempt) => attempt.outcome === "succeeded",
     ).length;
@@ -1081,29 +956,31 @@ export async function runSourceDebugWorkflow(
     });
     executionSignal.throwIfAborted();
     const finalizationStartedAtMs = Date.now();
-    await ctx.repository.upsertSourceInstructionArtifact(instructionToPersist);
+    if (instructionToPersist)
+      await ctx.repository.upsertSourceInstructionArtifact(
+        instructionToPersist,
+      );
     await ctx.saveJobSiteMetadata(
       normalizedTarget.id,
       (currentTarget) => ({
         ...currentTarget,
-        instructionStatus: preserveExistingValidatedInstruction
-          ? currentTarget.validatedInstructionId
-            ? "validated"
-            : instructionToPersist.status
-          : instructionToPersist.status,
-        draftInstructionId:
-          preserveExistingValidatedInstruction ||
-          instructionToPersist.status !== "validated"
-            ? instructionToPersist.id
-            : null,
-        validatedInstructionId:
-          instructionToPersist.status === "validated"
-            ? instructionToPersist.id
-            : currentTarget.validatedInstructionId,
+        ...(instructionToPersist
+          ? {
+              instructionStatus: instructionToPersist.status,
+              draftInstructionId:
+                instructionToPersist.status === "validated"
+                  ? null
+                  : instructionToPersist.id,
+              validatedInstructionId:
+                instructionToPersist.status === "validated"
+                  ? instructionToPersist.id
+                  : currentTarget.validatedInstructionId,
+              lastVerifiedAt: replayPassed
+                ? verification.verifiedAt
+                : currentTarget.lastVerifiedAt,
+            }
+          : {}),
         lastDebugRunId: run.id,
-        lastVerifiedAt: replayPassed
-          ? verification.verifiedAt
-          : currentTarget.lastVerifiedAt,
         staleReason: verification.reason,
       }),
       {
@@ -1112,7 +989,7 @@ export async function runSourceDebugWorkflow(
           : replayFailed
             ? { health: "failed" }
             : {}),
-        ...(instructionToPersist.intelligence.collection.preferredMethod ===
+        ...(instructionToPersist?.intelligence.collection.preferredMethod ===
         "browser"
           ? { lane: "browser" }
           : {}),
@@ -1135,7 +1012,7 @@ export async function runSourceDebugWorkflow(
         verification.reason ??
         verification.proofSummary ??
         "Source debug workflow completed.",
-      instructionArtifactId: instructionToPersist.id,
+      instructionArtifactId: instructionToPersist?.id ?? null,
       timing: buildSourceDebugRunTimingSummary({
         events: progressEvents,
         run,
@@ -1162,7 +1039,7 @@ export async function runSourceDebugWorkflow(
             runId: run.id,
             attemptId: `${run.id}_open_failure`,
             targetId: normalizedTarget.id,
-            phase: run.phases[0] ?? "access_auth_probe",
+            phase: run.activePhase ?? run.phases[0] ?? "access_auth_probe",
             kind: "note",
             label: "Technical details",
             capturedAt: completedAt,
@@ -1193,7 +1070,7 @@ export async function runSourceDebugWorkflow(
       }),
     });
     await ctx.persistSourceDebugRun(run);
-    if (openFailure || (interrupted && !executionSignal.aborted)) {
+    if (openFailure) {
       await ctx.saveJobSiteMetadata(
         normalizedTarget.id,
         (currentTarget) => ({
@@ -1206,9 +1083,6 @@ export async function runSourceDebugWorkflow(
     if (!interrupted && !openFailure) {
       throw error;
     }
-  } finally {
-    clearActiveController();
-    ctx.activeSourceDebugExecutionIdRef.current = null;
   }
 
   return run;

@@ -245,6 +245,9 @@ export function classifySourceDebugAttemptOutcome(
   ) {
     return "blocked_manual_step";
   }
+  if (phase === "replay_verification" && result.jobs.length === 0) {
+    return "exhausted_no_progress";
+  }
   if (
     completionMode === "structured_finish" &&
     !result.agentMetadata?.incomplete &&
@@ -253,9 +256,7 @@ export function classifySourceDebugAttemptOutcome(
     return "succeeded";
   }
   if (result.agentMetadata?.incomplete || completionMode !== "forced_finish") {
-    return phase === "replay_verification" && result.jobs.length === 0
-      ? "exhausted_no_progress"
-      : "partial";
+    return "partial";
   }
 
   const warning = result.warning ?? null;
@@ -268,9 +269,7 @@ export function classifySourceDebugAttemptOutcome(
   }
 
   if (result.jobs.length === 0) {
-    return phase === "replay_verification"
-      ? "exhausted_no_progress"
-      : "partial";
+    return "partial";
   }
 
   if (warning) {
