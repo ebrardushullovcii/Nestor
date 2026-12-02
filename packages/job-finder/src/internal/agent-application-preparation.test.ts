@@ -848,7 +848,7 @@ describe("agent application preparation seam", () => {
       ),
     ).toBe(true);
     expect(seenMessages.join("\n")).toContain(
-      "Do not follow the site header or navigate back to its home page or job listing",
+      "Keep the exact retained form on continuation.",
     );
     expect(seenMessages.join("\n")).toContain(
       "without returning to the listing or reloading it",
@@ -2749,7 +2749,7 @@ test("production preparation gives recorded interview history to the model with 
   expect(observed.join(" ")).toContain('"id":404');
   expect(observed.join(" ")).toContain("Engineering interview");
   expect(observed.join(" ")).toContain(
-    "Absence of a record is not a negative fact",
+    "Missing records do not establish No for a specific factual question",
   );
 });
 
