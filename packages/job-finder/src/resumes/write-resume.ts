@@ -29,7 +29,7 @@ import {
   tightenLocalizedResumeLanguage,
   writeResumeLanguage,
 } from "../internal/resume-workspace-language";
-import { looksLikeCleanRoleTitle } from "../internal/resume-workspace-structure";
+import { extractCleanRoleTitle } from "../internal/resume-workspace-structure";
 import type { JobFinderDocumentManager } from "../internal/workspace-service-contracts";
 
 /** What every resume is written from: the person's profile and settings. */
@@ -157,16 +157,29 @@ function headlineFor(
   profile: CandidateProfile,
 ): string | null | undefined {
   if (level !== "aggressive") return undefined;
-  // "Full-Stack Engineer (TypeScript) - Remote" leads as "Full-Stack Engineer".
-  const title = job.title
-    .replace(/\([^)]*\)|\[[^\]]*\]/gu, " ")
-    .split(/\s[-–—|]\s|,\s/u)[0]!
-    .replace(/\s+/gu, " ")
-    .trim();
-  if (looksLikeCleanRoleTitle(title)) {
+  const title = extractCleanRoleTitle(job.title, job);
+  if (title) {
     return title;
   }
   return ownHeadline(profile);
+}
+
+function extractDirectWriterHeadline(
+  draft: Parameters<typeof buildResumeDraftFromTailoredDraft>[0]["draft"],
+): string | undefined {
+  const raw = (draft as { headline?: unknown }).headline;
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  return trimmed || undefined;
+}
+
+function extractTranslatedWriterHeadline(
+  draft: Parameters<typeof buildResumeDraftFromTailoredDraft>[0]["draft"],
+): string | undefined {
+  const translated = draft.languagePresentation?.translations
+    .find((entry) => entry.id === "headline")
+    ?.text.trim();
+  return translated || undefined;
 }
 
 /**
@@ -196,6 +209,10 @@ export async function writeResume(
     templateId: ResumeDraft["templateId"],
   ) => {
     const at = now();
+    const resolvedHeadline =
+      extractDirectWriterHeadline(draft) ??
+      extractTranslatedWriterHeadline(draft) ??
+      headline;
     const assembled = buildResumeDraftFromTailoredDraft({
       job,
       profile,
@@ -203,7 +220,7 @@ export async function writeResume(
       draft,
       createdAt: at,
       generationMethod: "ai",
-      ...(headline !== undefined ? { headline } : {}),
+      ...(resolvedHeadline !== undefined ? { headline: resolvedHeadline } : {}),
     });
     return draft.languagePresentation
       ? applyResumeLanguage(

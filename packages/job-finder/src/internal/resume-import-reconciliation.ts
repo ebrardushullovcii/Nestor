@@ -153,9 +153,9 @@ function existingScalarValueForCandidate(
     case "contact.personalWebsiteUrl":
       return profile.personalWebsiteUrl;
     case "application_identity.preferredEmail":
-      return profile.applicationIdentity.preferredEmail;
+      return profile.applicationIdentity.preferredEmail ?? profile.email;
     case "application_identity.preferredPhone":
-      return profile.applicationIdentity.preferredPhone;
+      return profile.applicationIdentity.preferredPhone ?? profile.phone;
     case "narrative.professionalStory":
       return profile.narrative.professionalStory;
     case "narrative.nextChapterSummary":
@@ -235,6 +235,51 @@ function isPlaceholderScalarValue(
   }
 }
 
+function parseYearsExperienceValue(value: unknown): number | null {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value > 0 ? value : null;
+  }
+  if (typeof value === "string") {
+    const match =
+      /^\s*(\d+(?:\.\d+)?)\s*(?:\+|plus)?(?:\s*years?(?:\s+of\s+experience)?)?\s*$/i.exec(
+        value,
+      );
+    if (!match?.[1]) {
+      return null;
+    }
+    const parsed = Number.parseFloat(match[1]);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  }
+  return null;
+}
+
+function normalizeLocationForComparison(value: string): string {
+  return normalizeText(
+    value
+      .trim()
+      .replace(/^Address:\s*/i, "")
+      .replace(/\s*\([^)]*\)\s*$/u, "")
+      .trim(),
+  );
+}
+
+function normalizePhoneDigits(value: string): string {
+  return value.replace(/\D/gu, "");
+}
+
+function savedProfileLinkUrls(profile: CandidateProfile): Set<string> {
+  const urls = [
+    ...profile.links.map((entry) => entry.url),
+    profile.githubUrl,
+    profile.linkedinUrl,
+    profile.portfolioUrl,
+    profile.personalWebsiteUrl,
+  ]
+    .map((entry) => normalizeLinkForComparison(entry))
+    .filter((entry): entry is string => Boolean(entry));
+  return new Set(urls);
+}
+
 function scalarValueConflictsWithWorkspace(
   profile: CandidateProfile,
   searchPreferences: JobSearchPreferences,
@@ -254,7 +299,52 @@ function scalarValueConflictsWithWorkspace(
     return false;
   }
 
+  if (
+    candidate.target.section === "identity" &&
+    candidate.target.key === "yearsExperience"
+  ) {
+    const currentYears = parseYearsExperienceValue(currentValue);
+    const candidateYears = parseYearsExperienceValue(candidate.value);
+    if (currentYears !== null && candidateYears !== null) {
+      return currentYears !== candidateYears;
+    }
+  }
+
   if (typeof currentValue === "string" && typeof candidate.value === "string") {
+    if (
+      candidate.target.section === "contact" &&
+      [
+        "linkedinUrl",
+        "githubUrl",
+        "portfolioUrl",
+        "personalWebsiteUrl",
+      ].includes(candidate.target.key)
+    ) {
+      const currentLink = normalizeLinkForComparison(currentValue);
+      const candidateLink = normalizeLinkForComparison(candidate.value);
+      if (currentLink && candidateLink) {
+        return currentLink !== candidateLink;
+      }
+    }
+    if (
+      candidate.target.key === "phone" ||
+      candidate.target.key === "preferredPhone"
+    ) {
+      const currentDigits = normalizePhoneDigits(currentValue);
+      const candidateDigits = normalizePhoneDigits(candidate.value);
+      if (currentDigits && candidateDigits) {
+        return currentDigits !== candidateDigits;
+      }
+    }
+    if (
+      candidate.target.section === "location" &&
+      candidate.target.key === "currentLocation"
+    ) {
+      return (
+        normalizeLocationForComparison(currentValue) !==
+        normalizeLocationForComparison(candidate.value)
+      );
+    }
     return normalizeText(currentValue) !== normalizeText(candidate.value);
   }
 
@@ -290,6 +380,20 @@ function scalarValueMatchesWorkspace(
   searchPreferences: JobSearchPreferences,
   candidate: ResumeImportFieldCandidate,
 ): boolean {
+  if (
+    candidate.target.section === "application_identity" &&
+    candidate.target.key === "preferredLinkUrls"
+  ) {
+    const urls = toStringArray(candidate.value)
+      .map((entry) => normalizeLinkForComparison(entry))
+      .filter((entry): entry is string => Boolean(entry));
+    if (urls.length === 0) {
+      return false;
+    }
+    const savedLinks = savedProfileLinkUrls(profile);
+    return urls.every((url) => savedLinks.has(url));
+  }
+
   const currentValue = existingScalarValueForCandidate(
     profile,
     searchPreferences,
@@ -304,7 +408,62 @@ function scalarValueMatchesWorkspace(
     return false;
   }
 
+  if (
+    candidate.target.section === "identity" &&
+    candidate.target.key === "yearsExperience"
+  ) {
+    const currentYears = parseYearsExperienceValue(currentValue);
+    const candidateYears = parseYearsExperienceValue(candidate.value);
+    if (currentYears !== null && candidateYears !== null) {
+      return currentYears === candidateYears;
+    }
+  }
+
   if (typeof currentValue === "string" && typeof candidate.value === "string") {
+    if (
+      candidate.target.section === "contact" &&
+      [
+        "linkedinUrl",
+        "githubUrl",
+        "portfolioUrl",
+        "personalWebsiteUrl",
+      ].includes(candidate.target.key)
+    ) {
+      const currentLink = normalizeLinkForComparison(currentValue);
+      const candidateLink = normalizeLinkForComparison(candidate.value);
+      return Boolean(
+        currentLink && candidateLink && currentLink === candidateLink,
+      );
+    }
+    if (
+      candidate.target.key === "phone" ||
+      candidate.target.key === "preferredPhone"
+    ) {
+      const currentDigits = normalizePhoneDigits(currentValue);
+      const candidateDigits = normalizePhoneDigits(candidate.value);
+      if (currentDigits && candidateDigits) {
+        return currentDigits === candidateDigits;
+      }
+    }
+    if (
+      candidate.target.section === "location" &&
+      candidate.target.key === "currentLocation"
+    ) {
+      const normalizedCurrent = normalizeLocationForComparison(currentValue);
+      const normalizedCandidate = normalizeLocationForComparison(
+        candidate.value,
+      );
+      if (!normalizedCurrent || !normalizedCandidate) {
+        return false;
+      }
+      if (normalizedCurrent === normalizedCandidate) {
+        return true;
+      }
+      const savedCity = profile.currentCity
+        ? normalizeLocationForComparison(profile.currentCity)
+        : "";
+      return Boolean(savedCity && normalizedCandidate === savedCity);
+    }
     return normalizeText(currentValue) === normalizeText(candidate.value);
   }
 
@@ -1697,9 +1856,7 @@ function shouldAutoApplyPlaceholderReplacement(
       );
     case "identity.yearsExperience":
       return (
-        typeof candidate.value === "number" &&
-        candidate.value > 0 &&
-        overall >= 0.75
+        parseYearsExperienceValue(candidate.value) !== null && overall >= 0.75
       );
     case "location.currentLocation":
       return (
@@ -1944,6 +2101,58 @@ function recordDetailsAlreadySaved(
   });
 }
 
+function languageCandidateMatchesWorkspace(
+  profile: CandidateProfile,
+  candidate: ResumeImportFieldCandidate,
+): boolean {
+  if (profile.spokenLanguages.length === 0) {
+    return false;
+  }
+
+  if (isObject(candidate.value)) {
+    const language = recordFieldText(candidate.value, "language");
+    if (!language) {
+      return false;
+    }
+    const proficiency = recordFieldText(candidate.value, "proficiency");
+    return profile.spokenLanguages.some(
+      (saved) =>
+        normalizeText(saved.language) === language &&
+        (!proficiency ||
+          normalizeText(saved.proficiency ?? "") === proficiency),
+    );
+  }
+
+  const rawEntries = toStringArray(candidate.value).flatMap((entry) =>
+    entry
+      .split(/[,;/]+/u)
+      .map((part) => normalizeText(part.replace(/\([^)]*\)/gu, "").trim()))
+      .filter(Boolean),
+  );
+  if (rawEntries.length === 0) {
+    return false;
+  }
+  const savedLanguages = new Set(
+    profile.spokenLanguages
+      .map((entry) => normalizeText(entry.language))
+      .filter(Boolean),
+  );
+  return rawEntries.every((entry) => savedLanguages.has(entry));
+}
+
+function linkCandidateMatchesWorkspace(
+  profile: CandidateProfile,
+  candidate: ResumeImportFieldCandidate,
+): boolean {
+  const rawUrl = isObject(candidate.value)
+    ? candidate.value.url
+    : candidate.value;
+  const normalizedUrl = normalizeLinkForComparison(rawUrl);
+  return Boolean(
+    normalizedUrl && savedProfileLinkUrls(profile).has(normalizedUrl),
+  );
+}
+
 function recordCandidateMatchesWorkspace(
   profile: CandidateProfile,
   candidate: ResumeImportFieldCandidate,
@@ -1970,6 +2179,38 @@ function recordCandidateMatchesWorkspace(
       (record) =>
         areEquivalentEducationRecords(record, candidate.value) &&
         recordDetailsAlreadySaved(record, candidate.value),
+    );
+  }
+
+  if (candidate.target.section === "language") {
+    return languageCandidateMatchesWorkspace(profile, candidate);
+  }
+
+  if (candidate.target.section === "link") {
+    return linkCandidateMatchesWorkspace(profile, candidate);
+  }
+
+  if (candidate.target.section === "certification") {
+    const name = recordFieldText(candidate.value, "name");
+    return Boolean(
+      name &&
+      profile.certifications.some(
+        (record) =>
+          normalizeText(record.name ?? "") === name &&
+          recordDetailsAlreadySaved(record, candidate.value),
+      ),
+    );
+  }
+
+  if (candidate.target.section === "project") {
+    const name = recordFieldText(candidate.value, "name");
+    return Boolean(
+      name &&
+      profile.projects.some(
+        (record) =>
+          normalizeText(record.name ?? "") === name &&
+          recordDetailsAlreadySaved(record, candidate.value),
+      ),
     );
   }
 
@@ -2576,22 +2817,65 @@ function hasTextVisionMaterialConflict(
       sourceLabelForCandidate(candidate) === "Document text",
   );
   const normalizedValues = new Set(
-    relevantCandidates.map((candidate) =>
-      candidate.target.section === "identity" &&
-      candidate.target.key === "fullName" &&
-      typeof candidate.value === "string"
-        ? candidate.value
-            .normalize("NFKD")
-            .replace(/\p{M}/gu, "")
-            .toLocaleLowerCase()
-            .replace(/\s+/g, " ")
-            .trim()
-        : normalizeText(
-            candidate.valuePreview ??
-              buildValuePreview(candidate.value) ??
-              JSON.stringify(candidate.value),
-          ),
-    ),
+    relevantCandidates.map((candidate) => {
+      if (
+        candidate.target.section === "identity" &&
+        candidate.target.key === "fullName" &&
+        typeof candidate.value === "string"
+      ) {
+        return candidate.value
+          .normalize("NFKD")
+          .replace(/\p{M}/gu, "")
+          .toLocaleLowerCase()
+          .replace(/\s+/g, " ")
+          .trim();
+      }
+      if (
+        candidate.target.section === "identity" &&
+        candidate.target.key === "yearsExperience"
+      ) {
+        const years = parseYearsExperienceValue(candidate.value);
+        if (years !== null) {
+          return String(years);
+        }
+      }
+      if (
+        candidate.target.section === "location" &&
+        candidate.target.key === "currentLocation" &&
+        typeof candidate.value === "string"
+      ) {
+        return normalizeLocationForComparison(candidate.value);
+      }
+      if (
+        candidate.target.section === "contact" &&
+        [
+          "linkedinUrl",
+          "githubUrl",
+          "portfolioUrl",
+          "personalWebsiteUrl",
+        ].includes(candidate.target.key)
+      ) {
+        const normalizedLink = normalizeLinkForComparison(candidate.value);
+        if (normalizedLink) {
+          return normalizedLink;
+        }
+      }
+      if (
+        (candidate.target.key === "phone" ||
+          candidate.target.key === "preferredPhone") &&
+        typeof candidate.value === "string"
+      ) {
+        const digits = normalizePhoneDigits(candidate.value);
+        if (digits) {
+          return digits;
+        }
+      }
+      return normalizeText(
+        candidate.valuePreview ??
+          buildValuePreview(candidate.value) ??
+          JSON.stringify(candidate.value),
+      );
+    }),
   );
   return normalizedValues.size > 1;
 }
@@ -2807,6 +3091,123 @@ function isDuplicateLinkCandidate(
   );
 }
 
+/**
+ * Shared-memory and cross-stage candidates should not linger in `needs_review`
+ * when the exact value is already saved on `profile` or `auto_applied` in this
+ * same reconciliation run (for example `preferredLinkUrls` matching an
+ * auto-applied `contact.githubUrl`).
+ */
+function resolveCandidatesAlreadyAppliedInRun(
+  profile: CandidateProfile,
+  searchPreferences: JobSearchPreferences,
+  candidates: readonly ResumeImportFieldCandidate[],
+): ResumeImportFieldCandidate[] {
+  const savedLinks = savedProfileLinkUrls(profile);
+  const autoAppliedLinks = new Set<string>();
+  const autoAppliedEmails = new Set<string>();
+  const autoAppliedPhones = new Set<string>();
+
+  for (const candidate of candidates) {
+    if (candidate.resolution !== "auto_applied") {
+      continue;
+    }
+    if (
+      candidate.target.section === "contact" &&
+      [
+        "linkedinUrl",
+        "githubUrl",
+        "portfolioUrl",
+        "personalWebsiteUrl",
+      ].includes(candidate.target.key)
+    ) {
+      const normalized = normalizeLinkForComparison(candidate.value);
+      if (normalized) autoAppliedLinks.add(normalized);
+    } else if (candidate.target.section === "link") {
+      const rawUrl = isObject(candidate.value)
+        ? candidate.value.url
+        : candidate.value;
+      const normalized = normalizeLinkForComparison(rawUrl);
+      if (normalized) autoAppliedLinks.add(normalized);
+    } else if (
+      candidate.target.section === "contact" &&
+      candidate.target.key === "email" &&
+      typeof candidate.value === "string"
+    ) {
+      const normalized = normalizeText(candidate.value);
+      if (normalized) autoAppliedEmails.add(normalized);
+    } else if (
+      candidate.target.section === "contact" &&
+      candidate.target.key === "phone" &&
+      typeof candidate.value === "string"
+    ) {
+      const digits = normalizePhoneDigits(candidate.value);
+      if (digits) autoAppliedPhones.add(digits);
+    }
+  }
+
+  return candidates.map((candidate) => {
+    if (candidate.resolution !== "needs_review") {
+      return candidate;
+    }
+
+    if (
+      candidate.target.section === "application_identity" &&
+      candidate.target.key === "preferredLinkUrls"
+    ) {
+      const urls = toStringArray(candidate.value)
+        .map((entry) => normalizeLinkForComparison(entry))
+        .filter((entry): entry is string => Boolean(entry));
+      if (
+        urls.length > 0 &&
+        urls.every((url) => savedLinks.has(url) || autoAppliedLinks.has(url))
+      ) {
+        const allAlreadySaved = urls.every((url) => savedLinks.has(url));
+        return applyCandidateResolution(
+          profile,
+          searchPreferences,
+          candidate,
+          allAlreadySaved ? "rejected" : "auto_applied",
+          allAlreadySaved
+            ? "already_matches_workspace_value"
+            : "applied_into_empty_profile",
+        );
+      }
+    }
+
+    if (
+      candidate.target.section === "application_identity" &&
+      candidate.target.key === "preferredEmail" &&
+      typeof candidate.value === "string" &&
+      autoAppliedEmails.has(normalizeText(candidate.value))
+    ) {
+      return applyCandidateResolution(
+        profile,
+        searchPreferences,
+        candidate,
+        "auto_applied",
+        "applied_into_empty_profile",
+      );
+    }
+
+    if (
+      candidate.target.section === "application_identity" &&
+      candidate.target.key === "preferredPhone" &&
+      typeof candidate.value === "string" &&
+      autoAppliedPhones.has(normalizePhoneDigits(candidate.value))
+    ) {
+      return applyCandidateResolution(
+        profile,
+        searchPreferences,
+        candidate,
+        "auto_applied",
+        "applied_into_empty_profile",
+      );
+    }
+
+    return candidate;
+  });
+}
+
 export function reconcileCandidates(
   profile: CandidateProfile,
   searchPreferences: JobSearchPreferences,
@@ -2969,6 +3370,18 @@ export function reconcileCandidates(
       continue;
     }
 
+    if (candidateMatchesWorkspace(profile, searchPreferences, candidate)) {
+      resolved.push(
+        applyCandidateResolution(
+          profile,
+          searchPreferences,
+          candidate,
+          "rejected",
+        ),
+      );
+      continue;
+    }
+
     const identityConflict = identityConflicts.get(candidate.id);
     if (
       identityConflict &&
@@ -2984,18 +3397,6 @@ export function reconcileCandidates(
           candidate,
           "needs_review",
           `identity_mismatch_requires_review: ${identityConflict}`,
-        ),
-      );
-      continue;
-    }
-
-    if (candidateMatchesWorkspace(profile, searchPreferences, candidate)) {
-      resolved.push(
-        applyCandidateResolution(
-          profile,
-          searchPreferences,
-          candidate,
-          "rejected",
         ),
       );
       continue;
@@ -3143,7 +3544,11 @@ export function reconcileCandidates(
     ),
     bundle,
   );
-  const reconciled = promoted;
+  const reconciled = resolveCandidatesAlreadyAppliedInRun(
+    profile,
+    searchPreferences,
+    promoted,
+  );
   if (!differentPersonConflict) {
     return reconciled;
   }

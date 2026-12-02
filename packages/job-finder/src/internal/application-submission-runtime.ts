@@ -25,11 +25,11 @@ import {
 } from "./application-submission-preflight";
 import {
   runSyntheticApplicationSubmission,
+  type CurrentApplicationSubmissionPolicyFacts,
   type SyntheticSubmissionAuthorityRepository,
   type SyntheticSubmissionExecutorResult,
   type SyntheticSubmissionOrchestrationResult,
 } from "./application-submission-orchestrator";
-import type { CurrentApplicationSubmissionPolicyFacts } from "./application-submission-policy";
 
 /**
  * The browser capability required by this composition seam. It is deliberately

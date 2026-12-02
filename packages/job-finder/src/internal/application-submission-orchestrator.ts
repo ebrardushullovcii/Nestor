@@ -2,6 +2,7 @@ import type { SendGuards } from "@nestor/db/job-store";
 import {
   SubmissionArmedMarkerSchema,
   SubmissionOutcomeRecordSchema,
+  type ApplicationAuthorityDecisionPolicyIdentity,
   type ApplicationAutomationMode,
   type Sha256Hex,
   type SubmissionAnswerSnapshotIdentity,
@@ -15,12 +16,29 @@ import {
   type SubmissionPreflightRecord,
 } from "@nestor/contracts";
 
-import type {
-  AuthorizedApplicationSubmission,
-  BlockedApplicationSubmission,
-  CurrentApplicationSubmissionPolicyFacts,
-  SubmissionPolicyBlockReason,
-} from "./application-submission-policy";
+/**
+ * Policy and answer snapshot identities carried alongside a submission attempt.
+ * Legacy mandatoryStops stays empty under ADR 0079.
+ */
+export interface CurrentApplicationSubmissionPolicyFacts {
+  policy: ApplicationAuthorityDecisionPolicyIdentity | null;
+  answers: SubmissionAnswerSnapshotIdentity;
+  mandatoryStops: readonly { readonly code: string }[];
+}
+
+/** Exact immutable execution binding handed to the submission executor. */
+export interface AuthorizedApplicationSubmission {
+  status: "authorized";
+  mode: ApplicationAutomationMode;
+  preflightId: string;
+  idempotencyKey: string;
+  runId: string;
+  jobId: string;
+  resultId: string;
+  applicationRecordId: string;
+  authorityEnvelopeId: string;
+  authorityRevision: number;
+}
 
 /**
  * The authority methods required by this synthetic slice. Keeping this
@@ -113,6 +131,7 @@ export const syntheticSubmissionOrchestratorBlockReasons = [
   "authority_missing",
   "preflight_missing",
   "preflight_changed",
+  "origin_not_allowed",
   "idempotency_missing",
   "idempotency_lineage_mismatch",
   "execution_grant_missing",
@@ -126,11 +145,9 @@ export type SyntheticSubmissionOrchestratorBlockReason =
 
 export type SyntheticSubmissionBlockedResult = {
   status: "blocked";
-  reason:
-    | SubmissionPolicyBlockReason
-    | SyntheticSubmissionOrchestratorBlockReason;
+  reason: SyntheticSubmissionOrchestratorBlockReason;
   detail: string;
-  decision: BlockedApplicationSubmission | null;
+  decision: null;
   preflight: SubmissionPreflightRecord | null;
   idempotency: SubmissionIdempotencyRecord | null;
   executionGrant: SubmissionExecutionGrant | null;
@@ -217,11 +234,8 @@ async function withSubmissionTransition<T>(
 }
 
 function blockedResult(input: {
-  reason:
-    | SubmissionPolicyBlockReason
-    | SyntheticSubmissionOrchestratorBlockReason;
+  reason: SyntheticSubmissionOrchestratorBlockReason;
   detail: string;
-  decision?: BlockedApplicationSubmission | null;
   preflight?: SubmissionPreflightRecord | null;
   idempotency?: SubmissionIdempotencyRecord | null;
   executionGrant?: SubmissionExecutionGrant | null;
@@ -230,7 +244,7 @@ function blockedResult(input: {
     status: "blocked",
     reason: input.reason,
     detail: input.detail,
-    decision: input.decision ?? null,
+    decision: null,
     preflight: input.preflight ?? null,
     idempotency: input.idempotency ?? null,
     executionGrant: input.executionGrant ?? null,

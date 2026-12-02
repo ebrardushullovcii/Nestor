@@ -21,11 +21,14 @@ export async function recordReportedSend(input: {
   mode: ApplicationAutomationMode;
   resumeBytes: Uint8Array;
   decision: ApplySendOutcomeDecision & { pageUrl: string };
+  remainingRunCapacity?: number;
   now: string;
 }) {
   const { decision, now } = input;
   const destination = new URL(decision.pageUrl);
   const digest = createHash("sha256").update(decision.sendCallId).digest("hex");
+  const remainingRunCapacity =
+    input.remainingRunCapacity ?? input.envelope?.maxApplicationsPerRun ?? 0;
   const preflight = buildSubmissionPreflightRecord({
     id: `reported_${decision.sendCallId}`,
     idempotencyKey: decision.sendCallId,
@@ -42,7 +45,7 @@ export async function recordReportedSend(input: {
     },
     resumeBytes: input.resumeBytes,
     answers: { revision: 1, digest: "0".repeat(64) },
-    capacity: { remainingRunCapacity: 1 },
+    capacity: { remainingRunCapacity },
     createdAt: now,
   });
   return runSyntheticApplicationSubmission({
@@ -57,7 +60,7 @@ export async function recordReportedSend(input: {
       resumeSha256: preflight.resumeSha256,
       answers: preflight.answers,
       finalControl: preflight.finalControl,
-      remainingRunCapacity: 1,
+      remainingRunCapacity: preflight.remainingRunCapacityBefore,
       currentPolicyFacts: {
         policy: null,
         answers: preflight.answers,

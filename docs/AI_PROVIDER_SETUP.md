@@ -20,7 +20,13 @@ NESTOR_AI_BASE_URL=https://opencode.ai/zen/go/v1
 NESTOR_AI_MODEL=deepseek-v4.1-flash
 NESTOR_AI_API_MODE=chat_completions
 NESTOR_AI_REASONING_EFFORT=high
-NESTOR_AI_LISTING_SCREEN_REASONING_EFFORT=none
+# All Job Finder tasks (search, page read, fit, title screening, apply, resume
+# import) inherit NESTOR_AI_REASONING_EFFORT (high by default per ADR 0079)
+# unless explicitly overridden:
+# NESTOR_AI_FIT_REASONING_EFFORT=
+# NESTOR_AI_LISTING_SCREEN_REASONING_EFFORT=
+# NESTOR_AI_SEARCH_REASONING_EFFORT=
+# NESTOR_AI_PAGE_READ_REASONING_EFFORT=
 NESTOR_AI_AGGRESSIVE_MODEL=deepseek-v4.1-flash
 NESTOR_AI_AGGRESSIVE_API_MODE=chat_completions
 NESTOR_AI_AGGRESSIVE_REASONING_EFFORT=high
@@ -40,8 +46,8 @@ NESTOR_AI_VISION_REASONING_EFFORT=high
 # NESTOR_INTERVIEW_VISION_API_MODE=chat_completions
 ```
 
-Fit batches inherit the main reasoning effort to compare work eligibility, pay and role evidence.
-Title screens run without reasoning in the configuration above. A provider's HTTP 200 with incomplete
+Fit batches and title screens inherit `NESTOR_AI_REASONING_EFFORT` (`high` by default per ADR 0079)
+unless explicitly overridden. A provider's HTTP 200 with incomplete
 output is unfinished technical work, not a score or evidence of exhaustion.
 Valid fit rows are retained; incomplete rows stay unscored. **Retry fit** in Find
 jobs scores saved full listings without rereading sites; **Stop fit** sends no
@@ -215,16 +221,16 @@ What each line means:
 | `NESTOR_AI_BASE_URL`                     | The provider's API root. Vision, the assistant and Live Assistant use it too unless their own `_BASE_URL` is set. |
 | `NESTOR_AI_MODEL`                        | Model for text, tools, search, fit, screening, apply and resume work.                                             |
 | `NESTOR_AI_API_MODE`                     | Wire protocol: `chat_completions`, `responses` or `messages` (Anthropic).                                         |
-| `NESTOR_AI_REASONING_EFFORT`             | Main effort for tasks without a task-specific default or override, including Apply and resume work.               |
+| `NESTOR_AI_REASONING_EFFORT`             | Main effort for all Job Finder tasks unless a task-specific override is set (`high` by default per ADR 0079).     |
 | `NESTOR_AI_AGENT_REASONING_EFFORT`       | Effort for model requests that name no task.                                                                      |
 | `NESTOR_AI_AGGRESSIVE_*`                 | The separate aggressive resume-tailoring route (ADR 0019).                                                        |
 | `NESTOR_AI_VISION_*`                     | Resume and browser vision, and Live Assistant screenshots.                                                        |
 | `NESTOR_AI_ASSISTANT_MODEL`, `_API_MODE` | The Job Finder assistant sidebar.                                                                                 |
 
-Text and vision default to `high`. Search, page extraction, batch fit scoring,
-Apply, resume import and the Job Finder assistant inherit
-`NESTOR_AI_REASONING_EFFORT` unless a corresponding task or role override is
-set. Title screening defaults to `none`.
+Text and vision default to `high` per ADR 0079. All Job Finder tasks — search,
+page extraction, title screening, batch fit scoring, Apply, resume import and
+the Job Finder assistant — inherit `NESTOR_AI_REASONING_EFFORT` (`high` by
+default) unless a corresponding task or role override is explicitly set.
 
 Task efforts (`NESTOR_AI_FIT_REASONING_EFFORT` and the others above) and the
 narrow role overrides (`NESTOR_RESUME_VISION_*`, `NESTOR_BROWSER_VISION_*`,
@@ -235,9 +241,10 @@ one, make it name the same provider, or leave it unset to inherit.
 ### 1. OpenCode Go: DeepSeek V4.1 Flash (default)
 
 The block under "Production defaults and overrides" above, with the code's
-default efforts. The roles that block leaves unset (the assistant and the
-narrow overrides) already default to this route. To run it at another effort,
-change the `_REASONING_EFFORT` lines, for example to `high`.
+default `high` reasoning effort across all Job Finder tasks (ADR 0079). The
+roles that block leaves unset (the assistant and the narrow overrides) already
+default to this route. To run a task or role at another effort, explicitly set
+its `_REASONING_EFFORT` line.
 
 OpenCode Go caches prompt prefixes on its side; Job Finder sends its
 `x-opencode-session` header so a conversation stays on one upstream.

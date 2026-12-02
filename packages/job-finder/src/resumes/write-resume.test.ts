@@ -35,8 +35,48 @@ function profileWith(
 
 describe("resume headline alignment without keyword-table vetoes (ADR 0079)", () => {
   it.each([
-    ["Backend Engineer (Go) - Remote", "Principal Frontend Engineer", 12, "Backend Engineer"],
-    ["Senior Software Engineer", "Software Engineer", 2, "Senior Software Engineer"],
+    [
+      "Backend Engineer (Go) - Remote",
+      "Principal Frontend Engineer",
+      12,
+      "Backend Engineer",
+    ],
+    [
+      "Senior Software Engineer",
+      "Software Engineer",
+      2,
+      "Senior Software Engineer",
+    ],
+    [
+      "Langfuse - Senior Software Engineer, SDK",
+      "Full-Stack Engineer",
+      7,
+      "Senior Software Engineer, SDK",
+    ],
+    [
+      "Remote Senior Fullstack Engineer (m/f/d)",
+      "Full-Stack Engineer",
+      7,
+      "Senior Fullstack Engineer",
+    ],
+    [
+      "Hybrid - Staff Backend Engineer",
+      "Senior Backend Engineer",
+      9,
+      "Staff Backend Engineer",
+    ],
+    [
+      "On-site Senior Platform Engineer",
+      "Platform Engineer",
+      5,
+      "Senior Platform Engineer",
+    ],
+    [
+      "Freelance Frontend Engineer",
+      "Frontend Engineer",
+      6,
+      "Frontend Engineer",
+    ],
   ])(
     "aggressive leads with clean role title '%s' for a %s (%i years) without a keyword rank veto",
     async (jobTitle, ownTitle, years, expectedHeadline) => {
@@ -66,7 +106,8 @@ describe("resume headline alignment without keyword-table vetoes (ADR 0079)", ()
         employmentType: "Full-time",
         salary: { min: null, max: null, currency: null },
         summary: "Build reliable backend services.",
-        description: "Build reliable backend services across distributed teams.",
+        description:
+          "Build reliable backend services across distributed teams.",
         facts: {},
         fit: null,
         sightings: [],
@@ -119,6 +160,154 @@ describe("resume headline alignment without keyword-table vetoes (ADR 0079)", ()
       expect(written?.identity?.headline).toBe(expectedHeadline);
     },
   );
+
+  it("rejects bare product names and work-arrangement prefixes in looksLikeCleanRoleTitle", async () => {
+    const { extractCleanRoleTitle, looksLikeCleanRoleTitle } =
+      await import("../internal/resume-workspace-structure");
+    expect(looksLikeCleanRoleTitle("Langfuse")).toBe(false);
+    expect(looksLikeCleanRoleTitle("Remote Senior Fullstack Engineer")).toBe(
+      false,
+    );
+    expect(looksLikeCleanRoleTitle("Hybrid Staff Engineer")).toBe(false);
+    expect(looksLikeCleanRoleTitle("On-site Backend Engineer")).toBe(false);
+    expect(looksLikeCleanRoleTitle("Freelance Frontend Engineer")).toBe(false);
+    expect(looksLikeCleanRoleTitle("Senior Software Engineer, SDK")).toBe(true);
+    expect(looksLikeCleanRoleTitle("Senior Fullstack Engineer")).toBe(true);
+    expect(
+      extractCleanRoleTitle("ClickHouse Cloud - Senior Software Engineer", {
+        company: "ClickHouse",
+      }),
+    ).toBe("Senior Software Engineer");
+  });
+
+  it("preserves the writer model's returned headline instead of overwriting it", async () => {
+    const seed = createSeed();
+    const profile = profileWith(
+      "Full-Stack Engineer",
+      ["Full-Stack Engineer"],
+      7,
+    );
+    const job = JobDetailSchema.parse({
+      id: 502,
+      url: "https://employer.example.test/jobs/502",
+      applyUrl: "https://employer.example.test/jobs/502/apply",
+      title: "Langfuse - Senior Software Engineer, SDK",
+      company: "ClickHouse",
+      location: "Remote",
+      workModes: ["remote"],
+      stage: "shortlisted",
+      stageChangedAt: "2026-11-29T00:00:00.000Z",
+      stageNote: null,
+      salaryText: null,
+      fitScore: 88,
+      fitSummary: "Strong fit.",
+      searchId: null,
+      sourceLabel: "Employer",
+      sourceCount: 1,
+      seenAt: "2026-11-29T00:00:00.000Z",
+      postedAt: "2026-11-28T00:00:00.000Z",
+      foundAt: "2026-11-29T00:00:00.000Z",
+      seniority: "Senior",
+      employmentType: "Full-time",
+      salary: { min: null, max: null, currency: null },
+      summary: "Build TypeScript and Python SDKs.",
+      description: "Build TypeScript and Python SDKs for observability.",
+      facts: {},
+      fit: null,
+      sightings: [],
+    });
+    const template = ResumeTemplateDefinitionSchema.parse({
+      id: seed.settings.resumeTemplateId,
+      label: "Classic ATS",
+      description: "Clean single-column ATS resume",
+      density: "balanced",
+      applyEligible: true,
+    });
+
+    const createViaTranslation = vi.fn<JobFinderAiClient["createResumeDraft"]>(
+      (input) =>
+        Promise.resolve(
+          completeTailoredResumeDraft(
+            {
+              summary: profile.summary,
+              recommendedTemplateId: template.id,
+              languagePresentation: {
+                language: "English",
+                listingLanguage: "English",
+                translations: [
+                  { id: "headline", text: "Senior SDK & TypeScript Engineer" },
+                ],
+              },
+            },
+            input,
+          ),
+        ),
+    );
+    const fromTranslation = await writeResume(
+      {
+        aiClient: {
+          createResumeDraft: createViaTranslation,
+        } as unknown as JobFinderAiClient,
+        documentManager: {
+          listResumeTemplates: () => [template],
+          renderResumeArtifact: vi.fn() as never,
+          discardResumeArtifact: vi.fn() as never,
+        },
+      },
+      {
+        profile,
+        searchPreferences: seed.searchPreferences,
+        settings: seed.settings,
+        job,
+        level: "aggressive",
+      },
+    );
+    expect(fromTranslation?.identity?.headline).toBe(
+      "Senior SDK & TypeScript Engineer",
+    );
+
+    const createViaDirectHeadline = vi.fn<
+      JobFinderAiClient["createResumeDraft"]
+    >((input) =>
+      Promise.resolve({
+        ...completeTailoredResumeDraft(
+          {
+            summary: profile.summary,
+            recommendedTemplateId: template.id,
+            languagePresentation: {
+              language: "English",
+              listingLanguage: "English",
+              translations: [],
+            },
+          },
+          input,
+        ),
+        headline: "Senior Developer Tools Engineer",
+      }),
+    );
+    const fromDirect = await writeResume(
+      {
+        aiClient: {
+          createResumeDraft: createViaDirectHeadline,
+        } as unknown as JobFinderAiClient,
+        documentManager: {
+          listResumeTemplates: () => [template],
+          renderResumeArtifact: vi.fn() as never,
+          discardResumeArtifact: vi.fn() as never,
+        },
+      },
+      {
+        profile,
+        searchPreferences: seed.searchPreferences,
+        settings: seed.settings,
+        job,
+        level: "aggressive",
+      },
+    );
+    expect(fromDirect?.identity?.headline).toBe(
+      "Senior Developer Tools Engineer",
+    );
+  });
 });
 
 it.each(["Kenntnisse", "Compétences", "スキル"])(
@@ -383,7 +572,10 @@ it.each(["tailored", "aggressive"] as const)(
               listingLanguage: "German",
               translations: [
                 { id: "section_skills:label", text: "Kenntnisse" },
-                { id: "experience_exp_1:title", text: "Senior Produktentwickler" },
+                {
+                  id: "experience_exp_1:title",
+                  text: "Senior Produktentwickler",
+                },
               ],
             },
           },

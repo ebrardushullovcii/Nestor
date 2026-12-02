@@ -173,7 +173,12 @@ test.each(["conservative", "balanced", "aggressive"] as const)(
     expect(prompt).toContain(
       "supply a clean summary in the corresponding experienceEntries or projectEntries proposal",
     );
-    expect(prompt).toContain("use resumeHeadline as the title in the summary");
+    expect(prompt).toContain(
+      'refine it to a clean, authentic candidate role title by returning {"id":"headline","text":"..."}',
+    );
+    expect(prompt).not.toContain(
+      "Do not substitute the posting title for the supplied headline.",
+    );
     expect(prompt).toContain(
       "a Staff posting does not make a Senior candidate Staff",
     );
