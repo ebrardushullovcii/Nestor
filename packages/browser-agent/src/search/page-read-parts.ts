@@ -120,8 +120,93 @@ export function formatPagePart(
     .join("\n\n");
 }
 
-const MIN_PART_TEXT_CHARS = 1_500;
+const MIN_PART_TEXT_CHARS = 6_000;
 const LINKS_PER_PART = 60;
+const REPEATED_LINK_THRESHOLD = 3;
+const SHORT_TAG_LABEL_MAX_CHARS = 20;
+const TRACKING_QUERY_PARAMS = new Set([
+  "ref",
+  "source",
+  "src",
+  "trk",
+  "trackingid",
+]);
+const NON_LISTING_LINK_PATH_PATTERN =
+  /(?:^|\/)(?:tags?|categor(?:y|ies)|topics?|skills?|filters?|labels?|about|privacy|terms|contact|help|faq|blog|pricing|login|log-in|signin|sign-in|signup|sign-up|register|account|settings|rss|feed)(?:\/|$)/iu;
+
+function normalizedLinkKey(href: string): string {
+  try {
+    const parsed = new URL(href);
+    parsed.hash = "";
+    const pathname = parsed.pathname.replace(/\/+$/u, "") || "/";
+    const keptParams = [...parsed.searchParams.entries()]
+      .filter(([key]) => {
+        const lower = key.toLowerCase();
+        return !lower.startsWith("utm_") && !TRACKING_QUERY_PARAMS.has(lower);
+      })
+      .sort(([aKey, aVal], [bKey, bVal]) =>
+        aKey === bKey ? aVal.localeCompare(bVal) : aKey.localeCompare(bKey),
+      );
+    const search =
+      keptParams.length > 0
+        ? `?${new URLSearchParams(keptParams).toString()}`
+        : "";
+    return `${parsed.origin.toLowerCase()}${pathname.toLowerCase()}${search}`;
+  } catch {
+    return href.trim().toLowerCase();
+  }
+}
+
+function isNonListingPath(href: string): boolean {
+  try {
+    return NON_LISTING_LINK_PATH_PATTERN.test(new URL(href).pathname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Count distinct listing-like links for part sizing, discounting repeated
+ * tag/category/navigation links so tag-dense boards do not collapse into tiny
+ * chunks. Does not drop any links or text from the emitted parts.
+ */
+function countListingDensityLinks(
+  pageText: string,
+  links: readonly PageLink[],
+  pageUrl: string,
+): number {
+  const matched = linksInText(pageText, links, pageUrl);
+  if (matched.length === 0) return 0;
+
+  const urlCounts = new Map<string, number>();
+  const labelCounts = new Map<string, number>();
+  for (const link of links) {
+    if (!/^https?:\/\//iu.test(link.href) || samePageJump(link.href, pageUrl))
+      continue;
+    const urlKey = normalizedLinkKey(link.href);
+    urlCounts.set(urlKey, (urlCounts.get(urlKey) ?? 0) + 1);
+    const key = labelKey(link.label);
+    if (key) labelCounts.set(key, (labelCounts.get(key) ?? 0) + 1);
+  }
+
+  const seenNormalizedUrls = new Set<string>();
+  let count = 0;
+  for (const link of matched) {
+    const urlKey = normalizedLinkKey(link.href);
+    if (seenNormalizedUrls.has(urlKey)) continue;
+    seenNormalizedUrls.add(urlKey);
+
+    if ((urlCounts.get(urlKey) ?? 0) >= REPEATED_LINK_THRESHOLD) continue;
+    const key = labelKey(link.label);
+    if (!key) continue;
+    if ((labelCounts.get(key) ?? 0) >= REPEATED_LINK_THRESHOLD) continue;
+    if (!key.includes(" ") && key.length <= SHORT_TAG_LABEL_MAX_CHARS) continue;
+    if (isNonListingPath(link.href)) continue;
+
+    count += 1;
+  }
+  return count;
+}
 
 /** Keep the runtime's semantic HTML items whole when they fit in one read. */
 function splitLinkedPageText(text: string, size: number): string[] {
@@ -153,17 +238,17 @@ function splitLinkedPageText(text: string, size: number): string[] {
 }
 
 /**
- * How much text one part holds: about sixty of the page's own links' worth, so
- * a dense board fits the reader's batch while a
- * sparse page is read in few parts. Menus and tag links count as links too,
- * which only makes parts smaller.
+ * How much text one part holds: about sixty of the page's distinct
+ * listing-like links' worth, so a dense board fits the reader's batch while a
+ * tag-dense board with many repeated tag/category/nav links is still read in a
+ * small handful of coherent parts instead of tiny slivers.
  */
 export function partSizeFor(
   pageText: string,
   links: readonly PageLink[],
   pageUrl: string,
 ): number {
-  const matched = linksInText(pageText, links, pageUrl).length;
+  const matched = countListingDensityLinks(pageText, links, pageUrl);
   if (matched === 0) return PART_TEXT_CHARS;
   const perLink = pageText.length / matched;
   return Math.round(

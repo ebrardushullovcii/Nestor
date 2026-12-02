@@ -653,6 +653,135 @@ export function readInventoryHtml(
   };
 }
 
+const CHROME_CONTAINER_TAGS = new Set(["div", "ul", "ol", "section", "menu"]);
+const CHROME_ATTR_PATTERN =
+  /(?:^|[\s_-])(?:sidebar|sidenav|navbar|navmenu|drawer|hamburger|site-?nav|top-?nav|main-?nav|left-?nav|right-?nav|mobile-?menu|mega-?menu|nav-?bar|nav-?menu|side-?bar|side-?nav|footer-?links|site-?footer|site-?header|cookie-?banner|consent-?banner)(?:$|[\s_-])/iu;
+
+function textOfSkipping(
+  node: Node,
+  skipped: ReadonlySet<Element>,
+): string {
+  if (node.nodeName === "#text") return (node as Tree.TextNode).value;
+  if (!element(node) && !("childNodes" in node)) return "";
+  if (element(node) && (ignoredElement(node) || skipped.has(node))) return "";
+  if (element(node) && node.tagName === "img") return attr(node, "alt");
+  const inner =
+    "childNodes" in node
+      ? node.childNodes.map((child) => textOfSkipping(child, skipped)).join("")
+      : "";
+  return element(node) && blocks.has(node.tagName) ? `\n${inner}\n` : inner;
+}
+
+function isNonSemanticChromeContainer(
+  node: Element,
+  protectedAncestors: ReadonlySet<Node>,
+): boolean {
+  if (!CHROME_CONTAINER_TAGS.has(node.tagName)) return false;
+  if (protectedAncestors.has(node)) return false;
+  const subNodes = descendants(node).filter((child) => !excluded(child));
+  if (
+    subNodes.some(
+      (child) =>
+        child.tagName === "h1" ||
+        child.tagName === "main" ||
+        child.tagName === "article",
+    )
+  )
+    return false;
+  const nodeText = text(node);
+  if (!nodeText) return false;
+  const anchors = subNodes.filter((child) => child.tagName === "a");
+  const anchorCount = anchors.length;
+  const linkTextLen = anchors.reduce(
+    (sum, anchor) => sum + text(anchor).length,
+    0,
+  );
+  const nonLinkTextLen = Math.max(0, nodeText.length - linkTextLen);
+  const linkRatio = linkTextLen / nodeText.length;
+
+  const marker = [
+    attr(node, "id"),
+    attr(node, "class"),
+    attr(node, "data-testid"),
+  ].join(" ");
+  if (CHROME_ATTR_PATTERN.test(marker)) {
+    if (anchorCount >= 2 && (linkRatio >= 0.45 || nonLinkTextLen < 400)) {
+      return true;
+    }
+    if (anchorCount === 0 && nonLinkTextLen < 160) {
+      return true;
+    }
+  }
+  return (
+    anchorCount >= 6 &&
+    linkRatio >= 0.6 &&
+    nonLinkTextLen / anchorCount < 25
+  );
+}
+
+function collectNonSemanticChrome(
+  root: Element,
+  protectedAncestors: ReadonlySet<Node>,
+): Set<Element> {
+  const skipped = new Set<Element>();
+  const stack: Element[] = [];
+  const pushChildren = (parent: Node) => {
+    if (!("childNodes" in parent)) return;
+    for (let index = parent.childNodes.length - 1; index >= 0; index -= 1) {
+      const child = parent.childNodes[index];
+      if (child && element(child) && !ignoredElement(child)) stack.push(child);
+    }
+  };
+  pushChildren(root);
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (isNonSemanticChromeContainer(current, protectedAncestors)) {
+      skipped.add(current);
+      continue;
+    }
+    pushChildren(current);
+  }
+  return skipped;
+}
+
+function findHeadingFallbackRoot(
+  body: Element,
+  anchorHeading: Element | undefined,
+  skippedChrome: ReadonlySet<Element>,
+): Element {
+  if (!anchorHeading) return body;
+  const headingTextLen = text(anchorHeading).length;
+  const bodyCleanLen = clean(textOfSkipping(body, skippedChrome)).length;
+  if (bodyCleanLen <= headingTextLen) return body;
+  const minCaptureLen = Math.floor(bodyCleanLen * 0.6);
+
+  let current = anchorHeading.parentNode;
+  while (current && element(current) && current !== body) {
+    const candidateLen = clean(textOfSkipping(current, skippedChrome)).length;
+    if (candidateLen > headingTextLen && candidateLen >= minCaptureLen) {
+      return current;
+    }
+    current = current.parentNode;
+  }
+  return body;
+}
+
+function isInsideSkippedChrome(
+  node: Element,
+  skipped: ReadonlySet<Element>,
+): boolean {
+  if (skipped.size === 0) return false;
+  for (
+    let current: Node | undefined = node;
+    current;
+    current =
+      "parentNode" in current ? (current.parentNode ?? undefined) : undefined
+  ) {
+    if (element(current) && skipped.has(current)) return true;
+  }
+  return false;
+}
+
 /** Preserve the whole semantic listing, including requirements outside JSON-LD. */
 export function readListingHtml(
   html: string,
@@ -683,28 +812,63 @@ export function readListingHtml(
   const doc = parse(visibleHtml),
     nodes = descendants(doc).filter((node) => !excluded(node));
   const articles = nodes.filter((node) => node.tagName === "article");
+  const normalizedExpectedTitle = expectedTitle.trim().toLowerCase();
   const article = articles.find((node) =>
     descendants(node).some(
       (child) =>
         child.tagName === "h1" &&
-        text(child).toLowerCase() === expectedTitle.toLowerCase(),
+        text(child).toLowerCase() === normalizedExpectedTitle,
     ),
   );
-  const root =
+  const semanticRoot =
     article ??
     nodes.find(
       (node) => node.tagName === "main" || attr(node, "role") === "main",
     ) ??
-    (articles.length === 1 ? articles[0] : undefined) ??
-    nodes.find((node) => node.tagName === "body") ??
-    doc;
-  const rootNodes = descendants(root);
+    (articles.length === 1 ? articles[0] : undefined);
+  let root: Node = semanticRoot ?? doc;
+  let skippedChrome = new Set<Element>();
+  if (!semanticRoot) {
+    const body = nodes.find((node) => node.tagName === "body");
+    if (body) {
+      const bodyNodes = descendants(body).filter((node) => !excluded(node));
+      const h1s = bodyNodes.filter(
+        (node) => node.tagName === "h1" && text(node).length > 0,
+      );
+      const anchorHeading =
+        (normalizedExpectedTitle
+          ? h1s.find(
+              (node) => text(node).toLowerCase() === normalizedExpectedTitle,
+            ) ??
+            h1s.find((node) =>
+              text(node).toLowerCase().includes(normalizedExpectedTitle),
+            )
+          : undefined) ?? (h1s.length === 1 ? h1s[0] : undefined);
+      const protectedAncestors = new Set<Node>();
+      for (
+        let current: Node | undefined = anchorHeading;
+        current;
+        current =
+          "parentNode" in current ? (current.parentNode ?? undefined) : undefined
+      ) {
+        protectedAncestors.add(current);
+      }
+      skippedChrome = collectNonSemanticChrome(body, protectedAncestors);
+      root = findHeadingFallbackRoot(body, anchorHeading, skippedChrome);
+    }
+  }
+  const rootNodes = descendants(root).filter(
+    (node) => !excluded(node) && !isInsideSkippedChrome(node, skippedChrome),
+  );
   const detailHeading = rootNodes.some(
     (node) =>
       node.tagName === "h1" &&
-      text(node).toLowerCase() === expectedTitle.toLowerCase(),
+      text(node).toLowerCase() === normalizedExpectedTitle,
   );
-  const bodyText = text(root);
+  const bodyText =
+    skippedChrome.size > 0
+      ? clean(textOfSkipping(root, skippedChrome))
+      : text(root);
   return {
     text: /<\/?[a-z][^>]*>/iu.test(bodyText)
       ? htmlToPlainText(bodyText)

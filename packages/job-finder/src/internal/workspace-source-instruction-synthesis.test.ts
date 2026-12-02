@@ -192,4 +192,94 @@ describe("synthesizeSourceInstructionArtifact", () => {
       "Apply note: Clicking Apply opens an on-site application wizard.",
     );
   });
+
+  test("deduplicates unprefixed paraphrase pairs and consent markers while keeping replay wording", () => {
+    const target = createTarget();
+    const run = createRun(target.id);
+    const structureAttempt = SourceDebugWorkerAttemptSchema.parse({
+      id: "attempt_structure_paraphrase",
+      runId: run.id,
+      targetId: target.id,
+      phase: "site_structure_mapping",
+      startedAt: "2026-12-01T10:00:00.000Z",
+      completedAt: "2026-12-01T10:01:00.000Z",
+      outcome: "succeeded",
+      completionMode: "structured_finish",
+      strategyLabel: "Site Structure Mapping",
+      strategyFingerprint: "site_structure_mapping",
+      resultSummary: "Mapped listing cards and child detail frame.",
+      confirmedFacts: [
+        "Cards open in a new window when clicked from the listing.",
+        "A CookieYes consent banner appears late and can cover page controls.",
+        "The detail page content lives in a child frame.",
+        "Reliable control: Location filter dropdown updates listings inline.",
+      ],
+      phaseEvidence: {
+        warnings: [
+          "A CookieYes consent banner appears late and can cover page controls.",
+        ],
+      },
+    });
+    const replayAttempt = SourceDebugWorkerAttemptSchema.parse({
+      id: "attempt_replay_paraphrase",
+      runId: run.id,
+      targetId: target.id,
+      phase: "replay_verification",
+      startedAt: "2026-12-01T10:02:00.000Z",
+      completedAt: "2026-12-01T10:04:00.000Z",
+      outcome: "succeeded",
+      completionMode: "structured_finish",
+      strategyLabel: "Replay Verification",
+      strategyFingerprint: "replay_verification",
+      resultSummary: "Replay verified listing navigation and detail frame timing.",
+      confirmedFacts: [
+        "Card links are marked to open in a new window.",
+        "Consent banner (CookieYes) appears late on page load.",
+        "Detail content sometimes needs 2-3 seconds before the injected frame loads.",
+        "Reliable control: Location filter dropdown updates results inline.",
+        "Apply note: On-site application wizard requires a job-seeker account (or Google sign-in) before anything is submitted (/sign-up/job-seeker).",
+      ],
+      phaseEvidence: {
+        warnings: ["Consent banner (CookieYes) appears late on page load."],
+      },
+    });
+
+    const artifact = synthesizeSourceInstructionArtifact(
+      target,
+      run,
+      [structureAttempt, replayAttempt],
+      "target_site",
+      createVerification(run.id, "passed"),
+      null,
+    );
+
+    expect(artifact.navigationGuidance).toContain(
+      "Card links are marked to open in a new window.",
+    );
+    expect(artifact.navigationGuidance).not.toContain(
+      "Cards open in a new window when clicked from the listing.",
+    );
+    expect(artifact.navigationGuidance).toContain(
+      "Consent banner (CookieYes) appears late on page load.",
+    );
+    expect(artifact.navigationGuidance).not.toContain(
+      "A CookieYes consent banner appears late and can cover page controls.",
+    );
+    expect(artifact.navigationGuidance).toContain(
+      "Detail content sometimes needs 2-3 seconds before the injected frame loads.",
+    );
+    expect(artifact.navigationGuidance).not.toContain(
+      "The detail page content lives in a child frame.",
+    );
+    expect(artifact.searchGuidance).toEqual([
+      "Reliable control: Location filter dropdown updates results inline.",
+    ]);
+    expect(artifact.intelligence.apply.consentMarkers).toEqual([
+      "Consent banner (CookieYes) appears late on page load.",
+    ]);
+    expect(artifact.intelligence.apply.applyPath).toBe("unknown");
+    expect(artifact.intelligence.apply.authMarkers).toHaveLength(1);
+    expect(artifact.applyGuidance).toHaveLength(1);
+    expect(artifact.applyGuidance[0]).toContain("job-seeker account");
+  });
 });

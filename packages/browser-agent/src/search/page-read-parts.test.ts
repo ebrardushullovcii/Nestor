@@ -4,6 +4,7 @@ import {
   linksInText,
   mapWithLimit,
   pagePartsForReading,
+  partSizeFor,
   splitPageText,
 } from "./page-read-parts";
 
@@ -120,6 +121,95 @@ describe("reading a long results page in parts", () => {
     expect(found).toEqual([
       { label: "Senior Data Engineer", href: "https://x.test/jobs/1" },
     ]);
+  });
+
+  test("tag-dense boards with 10+ tag links per row keep part sizes >= 6,000 chars and preserve all text and links losslessly", () => {
+    const sharedTags = [
+      "JavaScript",
+      "TypeScript",
+      "React",
+      "Node",
+      "Cloud",
+      "Senior",
+      "Full Stack",
+      "Developer Tools",
+      "Remote Worldwide",
+      "Distributed Systems",
+    ];
+    const rowCount = 80;
+    const rows: string[] = [];
+    const links: Array<{ label: string; href: string }> = [
+      { label: "Log in", href: "https://jobs.example.test/login" },
+      { label: "Sign up", href: "https://jobs.example.test/sign-up" },
+      { label: "Pricing", href: "https://jobs.example.test/pricing" },
+      { label: "About", href: "https://jobs.example.test/about" },
+    ];
+    for (let index = 0; index < rowCount; index += 1) {
+      const uniqueTag = `Specialty Tag ${index}`;
+      const rowTags = [...sharedTags, uniqueTag];
+      rows.push(
+        [
+          `Senior Platform Engineer ${index}`,
+          `Employer ${index} — Worldwide Remote`,
+          `Posted ${index + 1}d ago`,
+          rowTags.join(" · "),
+        ].join("\n"),
+      );
+      links.push({
+        label: `Senior Platform Engineer ${index}`,
+        href: `https://jobs.example.test/listings/senior-platform-engineer-${index}`,
+      });
+      for (const tag of sharedTags) {
+        const slug = tag.toLowerCase().replace(/\s+/gu, "-");
+        links.push({
+          label: tag,
+          href: `https://jobs.example.test/tags/${slug}?utm_source=row-${index}`,
+        });
+      }
+      links.push({
+        label: uniqueTag,
+        href: `https://jobs.example.test/tags/specialty-${index}`,
+      });
+    }
+    const pageText = ["Log in", "Sign up", "Pricing", "About", ...rows].join(
+      "\n",
+    );
+    const size = partSizeFor(pageText, links, pageUrl);
+    expect(size).toBeGreaterThanOrEqual(6_000);
+
+    const parts = pagePartsForReading({ pageText, links, pageUrl });
+    // Full tag-dense board splits into a small handful of parts instead of 20+ slivers.
+    expect(parts.length).toBeLessThanOrEqual(4);
+    for (let index = 0; index < rowCount; index += 1) {
+      const hasRowAndLink = parts.some(
+        (part) =>
+          part.window.includes(`Senior Platform Engineer ${index}`) &&
+          part.window.includes(`Specialty Tag ${index}`) &&
+          part.text.includes(
+            `- Senior Platform Engineer ${index} → https://jobs.example.test/listings/senior-platform-engineer-${index}`,
+          ),
+      );
+      expect(hasRowAndLink).toBe(true);
+    }
+    // Tag links themselves remain preserved losslessly in emitted parts.
+    expect(
+      parts.some((part) =>
+        part.text.includes("→ https://jobs.example.test/tags/specialty-0"),
+      ),
+    ).toBe(true);
+  });
+
+  test("even extremely link-dense unique multi-word pages never shrink below 6,000 chars", () => {
+    const rows = Array.from(
+      { length: 250 },
+      (_, index) => `Compact Role ${index} at Co ${index}`,
+    );
+    const links = rows.map((_, index) => ({
+      label: `Compact Role ${index}`,
+      href: `https://jobs.example.test/openings/${index}`,
+    }));
+    const pageText = rows.join("\n");
+    expect(partSizeFor(pageText, links, pageUrl)).toBeGreaterThanOrEqual(6_000);
   });
 
   test("runs a bounded number of reads at once and keeps their order", async () => {

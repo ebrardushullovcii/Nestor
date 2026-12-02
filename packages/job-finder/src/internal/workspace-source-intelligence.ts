@@ -1041,6 +1041,231 @@ function inferPreferredCollectionMethod(
   return "fallback_search";
 }
 
+const GUIDANCE_NOTE_LABEL_PREFIX_PATTERN =
+  /^(navigation note|reliable control|filter note|apply note|detail note):/iu;
+
+const GUIDANCE_TOPIC_STOPWORDS = new Set([
+  "a",
+  "about",
+  "above",
+  "across",
+  "after",
+  "along",
+  "an",
+  "and",
+  "are",
+  "around",
+  "as",
+  "at",
+  "be",
+  "been",
+  "before",
+  "being",
+  "between",
+  "both",
+  "but",
+  "by",
+  "can",
+  "could",
+  "did",
+  "do",
+  "does",
+  "during",
+  "each",
+  "every",
+  "for",
+  "from",
+  "had",
+  "has",
+  "have",
+  "in",
+  "inside",
+  "into",
+  "is",
+  "it",
+  "its",
+  "just",
+  "may",
+  "might",
+  "more",
+  "most",
+  "need",
+  "needs",
+  "note",
+  "of",
+  "on",
+  "only",
+  "onto",
+  "or",
+  "other",
+  "over",
+  "should",
+  "some",
+  "sometimes",
+  "still",
+  "such",
+  "than",
+  "that",
+  "the",
+  "their",
+  "them",
+  "then",
+  "there",
+  "these",
+  "they",
+  "this",
+  "those",
+  "through",
+  "to",
+  "under",
+  "until",
+  "upon",
+  "very",
+  "was",
+  "were",
+  "when",
+  "where",
+  "which",
+  "while",
+  "will",
+  "with",
+  "within",
+  "would",
+]);
+
+function stemSimplePlural(word: string): string {
+  if (word.length > 4 && word.endsWith("ies")) {
+    return `${word.slice(0, -3)}y`;
+  }
+  if (word.length > 4 && /(?:ches|shes|xes|zes|ses)$/u.test(word)) {
+    return word.slice(0, -2);
+  }
+  if (
+    word.length > 3 &&
+    word.endsWith("s") &&
+    !word.endsWith("ss") &&
+    !word.endsWith("us") &&
+    !word.endsWith("is")
+  ) {
+    return word.slice(0, -1);
+  }
+  return word;
+}
+
+export function extractGuidanceNoteLabel(line: string): string | null {
+  const match = GUIDANCE_NOTE_LABEL_PREFIX_PATTERN.exec(line.trim());
+  return match ? match[1]!.toLowerCase() : null;
+}
+
+export function extractGuidanceTopicTokens(line: string): Set<string> {
+  const withoutLabel = line.replace(GUIDANCE_NOTE_LABEL_PREFIX_PATTERN, "");
+  const normalized = normalizeText(withoutLabel);
+  const tokens = new Set<string>();
+  for (const raw of normalized.split(/\s+/u)) {
+    if (
+      !raw ||
+      /^\d+$/u.test(raw) ||
+      raw.length < 3 ||
+      GUIDANCE_TOPIC_STOPWORDS.has(raw)
+    ) {
+      continue;
+    }
+    const stemmed = stemSimplePlural(raw);
+    if (stemmed.length >= 3 && !GUIDANCE_TOPIC_STOPWORDS.has(stemmed)) {
+      tokens.add(stemmed);
+    }
+  }
+  return tokens;
+}
+
+function areLabelsCompatibleForDedup(
+  leftLabel: string | null,
+  rightLabel: string | null,
+): boolean {
+  return (
+    leftLabel === rightLabel ||
+    (leftLabel === null && rightLabel === "navigation note") ||
+    (leftLabel === "navigation note" && rightLabel === null)
+  );
+}
+
+export function areNearDuplicateGuidanceLines(
+  earlier: string,
+  later: string,
+): boolean {
+  const leftLabel = extractGuidanceNoteLabel(earlier);
+  const rightLabel = extractGuidanceNoteLabel(later);
+  if (!areLabelsCompatibleForDedup(leftLabel, rightLabel)) {
+    return false;
+  }
+
+  const leftNormalized = normalizeText(
+    earlier.replace(GUIDANCE_NOTE_LABEL_PREFIX_PATTERN, ""),
+  );
+  const rightNormalized = normalizeText(
+    later.replace(GUIDANCE_NOTE_LABEL_PREFIX_PATTERN, ""),
+  );
+  if (!leftNormalized || !rightNormalized) {
+    return false;
+  }
+  if (leftNormalized === rightNormalized) {
+    return true;
+  }
+
+  const leftTokens = extractGuidanceTopicTokens(earlier);
+  const rightTokens = extractGuidanceTopicTokens(later);
+  if (leftTokens.size === 0 || rightTokens.size === 0) {
+    return false;
+  }
+
+  let sharedCount = 0;
+  for (const token of leftTokens) {
+    if (rightTokens.has(token)) {
+      sharedCount += 1;
+    }
+  }
+  if (sharedCount < 3) {
+    return false;
+  }
+
+  const minSize = Math.min(leftTokens.size, rightTokens.size);
+  const unionSize = leftTokens.size + rightTokens.size - sharedCount;
+  const overlapRatio = sharedCount / minSize;
+  const jaccard = sharedCount / unionSize;
+
+  return (
+    overlapRatio >= 0.5 ||
+    (sharedCount >= 4 && overlapRatio >= 0.4) ||
+    (sharedCount >= 3 && overlapRatio >= 0.45 && jaccard >= 0.3)
+  );
+}
+
+/**
+ * Deduplicate near-duplicate guidance or marker lines while preserving order.
+ * When an earlier line and a later line describe the same topic, the later
+ * wording (for example replay verification over an earlier draft phase) wins.
+ */
+export function deduplicateTopicLines(lines: readonly string[]): string[] {
+  const cleaned = lines
+    .map((line) => line.replace(/\s+/gu, " ").trim())
+    .filter((line) => normalizeText(line).length > 0);
+  const kept: string[] = [];
+  for (let index = 0; index < cleaned.length; index += 1) {
+    const candidate = cleaned[index]!;
+    let supersededByLater = false;
+    for (let later = index + 1; later < cleaned.length; later += 1) {
+      if (areNearDuplicateGuidanceLines(candidate, cleaned[later]!)) {
+        supersededByLater = true;
+        break;
+      }
+    }
+    if (!supersededByLater) {
+      kept.push(candidate);
+    }
+  }
+  return kept;
+}
+
 const APPLY_PATH_NEGATION_PATTERN =
   /\b(?:not|no|never|neither|nor|without|instead of|rather than|doesn t|does not|don t|do not|didn t|did not|isn t|is not|aren t|are not|won t|will not|cannot|can t|non)\b/i;
 
@@ -1079,9 +1304,65 @@ const EXTERNAL_APPLY_PATTERNS_APPLY_NOTES: readonly RegExp[] = [
   /\bredirect(?:s|ed|ing)?\b/gi,
 ];
 
+const AUTH_REDIRECT_CLAUSE_PATTERN =
+  /\bredirect(?:s|ed|ing)?\s+to\b[^.;!?\n]{0,45}\b(?:sign up|signup|sign in|signin|log in|login|register|registration|auth|account)\b/i;
+
+const AUTH_REQUIREMENT_PATTERNS: readonly RegExp[] = [
+  /\b(?:job seeker |candidate |user |site |platform )?account(?:\s+or\s+[^.;!?\n]{1,40})?\s+(?:is\s+)?(?:required|needed|necessary|mandatory)\b/gi,
+  /\b(?:requires?|needs?|demands?|must have|gated (?:by|behind)|blocked by|behind)\b[^.;!?\n]{0,40}\b(?:account|sign in|signin|sign up|signup|log in|login|registration|authentication|sso)\b/gi,
+  /\b(?:sign in|signin|sign up|signup|log in|login|creating an account|create an account|register(?:ing)?|registration|authentication)\s+(?:is\s+)?(?:required|needed|mandatory|necessary)\b/gi,
+  /\b(?:must|have to|need to)\s+(?:sign in|signin|sign up|signup|log in|login|create an account|register|authenticate)\b/gi,
+  /\b(?:login|log in|sign in|sign up|auth(?:entication)?|account)\s+(?:wall|gate|required)\b/gi,
+  /\b(?:redirects?|sends?\s+(?:you|the user|applicants?)|routes?|leads?|prompts?\s+for)\b[^.;!?\n]{0,45}\b(?:sign up|signup|sign in|signin|log in|login|register|registration)\b/gi,
+];
+
+const AUTH_PATH_IN_TEXT_PATTERN =
+  /(?:^|[\s(`"'[])\/(?:sign-up|signup|sign-in|signin|log-in|login|register|registration|auth|oauth|account)(?:\/[A-Za-z0-9._~-]+)*/iu;
+
+const CONSENT_MARKER_PATTERN =
+  /\bconsent\b|\bcookie(?:yes|bot|s)?\b[^.;!?\n]{0,30}\b(?:banner|modal|popup|dialog|overlay|notice|wall)\b/iu;
+
+const LISTING_MARKER_PATTERN =
+  /\b(?:card|cards|listing|listings|result list|results|pagination|load more|infinite scroll|detail (?:page|frame|view)|job (?:link|row|item|card))\b/iu;
+
+const QUESTION_SURFACE_HINT_PATTERN =
+  /\b(?:question|questions|screening|questionnaire|form fields?|work authorization|salary expectation|cover letter|motivation|custom prompts?|application steps?|wizard steps?)\b/iu;
+
+const RESUME_UPLOAD_HINT_PATTERN =
+  /\b(?:resume|cv)\b[^.;!?\n]{0,40}\b(?:upload|attach|file|pdf|docx|dropzone|input|field|import)\b|\b(?:upload|attach)\b[^.;!?\n]{0,40}\b(?:resume|cv)\b/iu;
+
+const STATIC_DETAIL_SUBSEGMENTS = new Set([
+  "view",
+  "detail",
+  "details",
+  "job",
+  "jobs",
+  "listing",
+  "listings",
+  "posting",
+  "postings",
+  "opening",
+  "openings",
+  "position",
+  "positions",
+  "role",
+  "roles",
+  "vacancy",
+  "vacancies",
+  "en",
+  "de",
+  "fr",
+  "es",
+  "pt",
+  "us",
+  "eu",
+  "uk",
+]);
+
 function hasAffirmativeApplyMatch(
   lines: readonly string[],
   patterns: readonly RegExp[],
+  options: { ignoreAuthOnlyRedirects?: boolean } = {},
 ): boolean {
   for (const line of lines) {
     if (!line.trim()) {
@@ -1092,6 +1373,16 @@ function hasAffirmativeApplyMatch(
     for (const rawClause of clauses) {
       const clause = normalizeText(rawClause);
       if (!clause) {
+        continue;
+      }
+
+      if (
+        options.ignoreAuthOnlyRedirects &&
+        AUTH_REDIRECT_CLAUSE_PATTERN.test(clause) &&
+        !/\b(?:company|employer|external|third party|ats|off site)\b/i.test(
+          clause,
+        )
+      ) {
         continue;
       }
 
@@ -1119,6 +1410,22 @@ function hasAffirmativeApplyMatch(
   return false;
 }
 
+function lineReportsAuthRequirement(
+  line: string,
+  includeApplyAuthPaths: boolean,
+): boolean {
+  if (hasAffirmativeApplyMatch([line], AUTH_REQUIREMENT_PATTERNS)) {
+    return true;
+  }
+  if (includeApplyAuthPaths && AUTH_PATH_IN_TEXT_PATTERN.test(line)) {
+    const normalized = normalizeText(line);
+    if (!APPLY_PATH_NEGATION_PATTERN.test(normalized)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function classifyApplyPathLines(
   lines: readonly string[],
   allowBareRedirect: boolean,
@@ -1137,6 +1444,7 @@ function classifyApplyPathLines(
       allowBareRedirect
         ? EXTERNAL_APPLY_PATTERNS_APPLY_NOTES
         : EXTERNAL_APPLY_PATTERNS_GENERAL,
+      { ignoreAuthOnlyRedirects: true },
     )
   ) {
     return "external_redirect";
@@ -1148,6 +1456,7 @@ function classifyApplyPathLines(
 function inferApplyPath(
   attempts: readonly SourceDebugWorkerAttempt[],
   existing: SourceInstructionArtifact | null,
+  authMarkers: readonly string[],
 ) {
   const succeededReplayAttempts = attempts.filter(
     (attempt) =>
@@ -1159,20 +1468,38 @@ function inferApplyPath(
     .flatMap((attempt) =>
       attempt.confirmedFacts.filter((fact) => /^apply note:/i.test(fact)),
     );
-  const fromReplayApplyNotes = classifyApplyPathLines(replayApplyNotes, true);
-  if (fromReplayApplyNotes) {
-    return fromReplayApplyNotes;
-  }
-
   const structuredApplyLines = [...attempts].reverse().flatMap((attempt) => [
     ...attempt.confirmedFacts.filter((fact) => /^apply note:/i.test(fact)),
     ...(attempt.phase === "apply_path_validation"
       ? [attempt.resultSummary, ...attempt.confirmedFacts]
       : []),
   ]);
-  const fromStructuredApply = classifyApplyPathLines(
-    structuredApplyLines,
-    true,
+  const requiresAuth =
+    authMarkers.length > 0 ||
+    replayApplyNotes.some((line) => lineReportsAuthRequirement(line, true)) ||
+    structuredApplyLines.some((line) => lineReportsAuthRequirement(line, true));
+
+  const resolveCandidate = (
+    candidate: "easy_apply" | "external_redirect" | null,
+  ): "easy_apply" | "external_redirect" | "unknown" | null => {
+    if (!candidate) {
+      return null;
+    }
+    if (candidate === "external_redirect") {
+      return "external_redirect";
+    }
+    return requiresAuth ? "unknown" : "easy_apply";
+  };
+
+  const fromReplayApplyNotes = resolveCandidate(
+    classifyApplyPathLines(replayApplyNotes, true),
+  );
+  if (fromReplayApplyNotes) {
+    return fromReplayApplyNotes;
+  }
+
+  const fromStructuredApply = resolveCandidate(
+    classifyApplyPathLines(structuredApplyLines, true),
   );
   if (fromStructuredApply) {
     return fromStructuredApply;
@@ -1183,17 +1510,15 @@ function inferApplyPath(
     attempt.resultSummary,
     ...attempt.visualEvidence.map((visual) => visual.summary),
   ]);
-  const fromGeneralAttempts = classifyApplyPathLines(
-    generalAttemptLines,
-    false,
+  const fromGeneralAttempts = resolveCandidate(
+    classifyApplyPathLines(generalAttemptLines, false),
   );
   if (fromGeneralAttempts) {
     return fromGeneralAttempts;
   }
 
-  const fromExistingGuidance = classifyApplyPathLines(
-    existing?.applyGuidance ?? [],
-    true,
+  const fromExistingGuidance = resolveCandidate(
+    classifyApplyPathLines(existing?.applyGuidance ?? [], true),
   );
   if (fromExistingGuidance) {
     return fromExistingGuidance;
@@ -1201,10 +1526,244 @@ function inferApplyPath(
 
   const priorApplyPath = existing?.intelligence.apply.applyPath;
   if (priorApplyPath && priorApplyPath !== "unknown") {
-    return priorApplyPath;
+    return priorApplyPath === "easy_apply" && requiresAuth
+      ? ("unknown" as const)
+      : priorApplyPath;
   }
 
   return "unknown" as const;
+}
+
+function normalizeDetailPatternPath(rawPath: string): string | null {
+  const cleaned = rawPath
+    .split(/[?#]/u)[0]!
+    .replace(/\/+$/u, "");
+  if (!cleaned.startsWith("/") || cleaned === "/") {
+    return null;
+  }
+  const normalizedSegments = cleaned
+    .split("/")
+    .filter(Boolean)
+    .map((segment) => {
+      if (/^<[^<>]+>$/u.test(segment)) {
+        return `{${segment.slice(1, -1).trim()}}`;
+      }
+      if (/^\{[^{}]+\}$/u.test(segment)) {
+        return `{${segment.slice(1, -1).trim()}}`;
+      }
+      if (/^:[A-Za-z0-9._-]+$/u.test(segment)) {
+        return `{${segment.slice(1)}}`;
+      }
+      return segment;
+    });
+  if (normalizedSegments.length < 2) {
+    return null;
+  }
+  const normalizedPath = `/${normalizedSegments.join("/")}`;
+  const lowerPath = normalizedPath.toLowerCase();
+  if (
+    isAuthOrAccountRoutePath(lowerPath) ||
+    isApplicationRoutePath(lowerPath) ||
+    /(^|\/)(?:404|not-found|search|filter|filters|api)(?:\/|$)/u.test(
+      lowerPath,
+    ) ||
+    /\.(?:json|xml|rss|txt|css|js|png|jpg|svg)$/iu.test(lowerPath)
+  ) {
+    return null;
+  }
+  return normalizedPath;
+}
+
+function detailPatternShapeKey(pattern: string): string {
+  return pattern
+    .replace(/\/+$/u, "")
+    .split("/")
+    .filter(Boolean)
+    .map((segment) =>
+      /^\{[^{}]+\}$/u.test(segment) ? "*" : segment.toLowerCase(),
+    )
+    .join("/");
+}
+
+function generalizeConcreteDetailPathname(pathname: string): string | null {
+  const segments = pathname.split("/").filter(Boolean);
+  if (segments.length < 2) {
+    return null;
+  }
+  const lowerPath = pathname.toLowerCase();
+  if (
+    isAuthOrAccountRoutePath(lowerPath) ||
+    isApplicationRoutePath(lowerPath) ||
+    /(^|\/)(?:404|not-found|search|filter|filters|api)(?:\/|$)/u.test(
+      lowerPath,
+    ) ||
+    /\.(?:json|xml|rss|txt|css|js|png|jpg|svg)$/iu.test(lowerPath)
+  ) {
+    return null;
+  }
+  let hasDynamic = false;
+  const generalized = segments.map((segment, index) => {
+    const lower = segment.toLowerCase();
+    const isNumericOrUuid =
+      /^\d+$/u.test(segment) ||
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(
+        segment,
+      ) ||
+      /^[0-9a-f]{8,}$/iu.test(segment);
+    if (isNumericOrUuid) {
+      hasDynamic = true;
+      return "{id}";
+    }
+    if (index === 0 || STATIC_DETAIL_SUBSEGMENTS.has(lower)) {
+      return segment;
+    }
+    hasDynamic = true;
+    return "{slug}";
+  });
+  return hasDynamic ? `/${generalized.join("/")}` : null;
+}
+
+function extractDetailRoutePatterns(input: {
+  target: JobDiscoveryTarget;
+  attempts: readonly SourceDebugWorkerAttempt[];
+  currentArtifact: SourceInstructionArtifact | null;
+}): SourceIntelligenceArtifact["collection"]["detailRoutePatterns"] {
+  const anchorUrl = tryParseUrl(input.target.startingUrl);
+  const byShape = new Map<
+    string,
+    { pattern: string; label: string; confidence: number; explicit: boolean }
+  >();
+
+  const register = (
+    pattern: string,
+    label: string,
+    confidence: number,
+    explicit: boolean,
+  ) => {
+    const shape = detailPatternShapeKey(pattern);
+    if (!shape) {
+      return;
+    }
+    const existing = byShape.get(shape);
+    if (!existing) {
+      byShape.set(shape, { pattern, label, confidence, explicit });
+      return;
+    }
+    if (explicit && !existing.explicit) {
+      byShape.set(shape, { pattern, label, confidence, explicit });
+    }
+  };
+
+  // 1. Explicit templated detail routes mentioned in confirmedFacts / summaries.
+  for (const attempt of input.attempts) {
+    const lines = [attempt.resultSummary, ...attempt.confirmedFacts];
+    for (const line of lines) {
+      const normalizedLine = normalizeText(line);
+      if (
+        !normalizedLine ||
+        normalizedLine.includes("returns 404") ||
+        normalizedLine.includes("broken route") ||
+        normalizedLine.includes("not a working")
+      ) {
+        continue;
+      }
+
+      // Raw absolute same-host URLs (preserved before URL percent-encoding).
+      for (const match of line.matchAll(
+        /https?:\/\/([A-Za-z0-9.-]+(?::\d+)?)(\/[^\s)\]>"']+)/giu,
+      )) {
+        const host = match[1]?.split(":")[0]?.toLowerCase() ?? "";
+        const rawPath = match[2] ?? "";
+        if (anchorUrl && host !== anchorUrl.hostname.toLowerCase()) {
+          continue;
+        }
+        if (!/[<>{}]|\/:[A-Za-z0-9._-]+/u.test(rawPath)) {
+          continue;
+        }
+        const cleanedRaw = rawPath.replace(/[.,;:!?)"']+$/u, "");
+        const pattern = normalizeDetailPatternPath(cleanedRaw);
+        if (pattern) {
+          register(pattern, "Observed detail route pattern", 0.9, true);
+        }
+      }
+
+      // Relative templated path patterns such as /at/<company-slug>/<job-slug> or /jobs/{id}.
+      for (const match of line.matchAll(
+        /(?:^|[\s(`"'[])(\/(?:[A-Za-z0-9._~-]+|<[A-Za-z0-9._-]+>|\{[A-Za-z0-9._-]+\}|:[A-Za-z0-9._-]+)(?:\/(?:[A-Za-z0-9._~-]+|<[A-Za-z0-9._-]+>|\{[A-Za-z0-9._-]+\}|:[A-Za-z0-9._-]+))+)/gu,
+      )) {
+        const rawPath = match[1] ?? "";
+        if (!/[<>{}]|\/:[A-Za-z0-9._-]+/u.test(rawPath)) {
+          continue;
+        }
+        const pattern = normalizeDetailPatternPath(rawPath);
+        if (pattern) {
+          register(pattern, "Observed detail route pattern", 0.9, true);
+        }
+      }
+    }
+  }
+
+  // 2. Concrete observed detail URLs in routeSignals and confirmedFacts.
+  const detailPhases = new Set([
+    "job_detail_validation",
+    "apply_path_validation",
+    "replay_verification",
+  ]);
+  for (const attempt of input.attempts) {
+    const urls = extractSameHostUrls(input.target, [
+      ...(attempt.phaseEvidence?.routeSignals ?? []),
+      ...attempt.confirmedFacts,
+    ]);
+    for (const url of urls) {
+      if (url === input.target.startingUrl) {
+        continue;
+      }
+      const parsed = tryParseUrl(url);
+      if (!parsed) {
+        continue;
+      }
+      const pathname = decodeRoutePathname(parsed.pathname);
+      if (
+        isBrokenOrTemplatedRoutePath(pathname, parsed.search) ||
+        isAuthOrAccountRoutePath(pathname) ||
+        isApplicationRoutePath(pathname)
+      ) {
+        continue;
+      }
+      const kind = inferRouteKind(url);
+      const segments = pathname.split("/").filter(Boolean);
+      const leaf = segments.at(-1) ?? "";
+      const looksLikeDynamicDetail =
+        kind === "detail" ||
+        (detailPhases.has(attempt.phase) &&
+          kind === "anchor" &&
+          segments.length >= 2 &&
+          (/^\d+$/u.test(leaf) || leaf.includes("-") || leaf.includes("_")));
+      if (!looksLikeDynamicDetail) {
+        continue;
+      }
+      const pattern = generalizeConcreteDetailPathname(parsed.pathname);
+      if (pattern) {
+        register(pattern, "Observed detail URL pattern", 0.82, false);
+      }
+    }
+  }
+
+  // 3. Retain non-redundant existing detail route patterns.
+  for (const existing of input.currentArtifact?.intelligence.collection
+    .detailRoutePatterns ?? []) {
+    register(existing.pattern, existing.label, existing.confidence, false);
+  }
+
+  return [...byShape.values()].map(({ pattern, label, confidence }) => ({
+    pattern,
+    label,
+    confidence,
+  }));
+}
+
+function stripGuidanceLabelPrefix(line: string): string {
+  return line.replace(GUIDANCE_NOTE_LABEL_PREFIX_PATTERN, "").trim();
 }
 
 export function buildSourceIntelligenceArtifact(input: {
@@ -1280,17 +1839,113 @@ export function buildSourceIntelligenceArtifact(input: {
     startingRoutes,
     input.currentArtifact,
   );
-  const stableControlNames = uniqueStrings(
-    input.attempts.flatMap(
-      (attempt) => attempt.phaseEvidence?.visibleControls ?? [],
+  const orderedAttempts = [
+    ...input.attempts.filter(
+      (attempt) => attempt.phase !== "replay_verification",
     ),
+    ...input.attempts.filter(
+      (attempt) => attempt.phase === "replay_verification",
+    ),
+  ];
+  const stableControlNames = deduplicateTopicLines([
+    ...orderedAttempts.flatMap((attempt) => [
+      ...(attempt.phaseEvidence?.visibleControls ?? []),
+      ...attempt.confirmedFacts
+        .filter((fact) => /^reliable control:/i.test(fact))
+        .map(stripGuidanceLabelPrefix),
+    ]),
+  ]);
+  const detailRoutePatterns = extractDetailRoutePatterns({
+    target: input.target,
+    attempts: orderedAttempts,
+    currentArtifact: input.currentArtifact,
+  });
+  const listingMarkers = deduplicateTopicLines([
+    ...(input.currentArtifact?.intelligence.collection.listingMarkers ?? []),
+    ...stableControlNames.filter((value) =>
+      /job|listing|result|card/i.test(value),
+    ),
+    ...orderedAttempts.flatMap((attempt) =>
+      attempt.confirmedFacts
+        .filter(
+          (fact) =>
+            !/^apply note:/i.test(fact) && LISTING_MARKER_PATTERN.test(fact),
+        )
+        .map(stripGuidanceLabelPrefix),
+    ),
+  ]);
+  const authMarkers = deduplicateTopicLines(
+    orderedAttempts.flatMap((attempt) => {
+      const markers: string[] = [];
+      if (attempt.outcome === "blocked_auth" && attempt.resultSummary.trim()) {
+        markers.push(attempt.resultSummary.trim());
+      }
+      const isApplyOrReplay =
+        attempt.phase === "apply_path_validation" ||
+        attempt.phase === "replay_verification";
+      if (
+        isApplyOrReplay &&
+        lineReportsAuthRequirement(attempt.resultSummary, true)
+      ) {
+        markers.push(attempt.resultSummary.trim());
+      }
+      for (const fact of attempt.confirmedFacts) {
+        const isApplyFact = /^apply note:/i.test(fact);
+        if (lineReportsAuthRequirement(fact, isApplyFact || isApplyOrReplay)) {
+          markers.push(stripGuidanceLabelPrefix(fact));
+        }
+      }
+      for (const warning of [
+        ...(attempt.phaseEvidence?.warnings ?? []),
+        ...(attempt.blockerSummary ? [attempt.blockerSummary] : []),
+      ]) {
+        if (lineReportsAuthRequirement(warning, false)) {
+          markers.push(stripGuidanceLabelPrefix(warning));
+        }
+      }
+      return markers;
+    }),
   );
-  const warnings = uniqueStrings(
-    input.attempts.flatMap((attempt) => [
-      ...(attempt.phaseEvidence?.warnings ?? []),
-      ...(attempt.blockerSummary ? [attempt.blockerSummary] : []),
+  const consentMarkers = deduplicateTopicLines(
+    orderedAttempts.flatMap((attempt) => [
+      ...(attempt.phaseEvidence?.warnings ?? []).filter((warning) =>
+        CONSENT_MARKER_PATTERN.test(warning),
+      ),
+      ...(attempt.blockerSummary &&
+      CONSENT_MARKER_PATTERN.test(attempt.blockerSummary)
+        ? [attempt.blockerSummary]
+        : []),
+      ...attempt.confirmedFacts
+        .filter((fact) => CONSENT_MARKER_PATTERN.test(fact))
+        .map(stripGuidanceLabelPrefix),
     ]),
   );
+  const questionSurfaceHints = deduplicateTopicLines([
+    ...(input.currentArtifact?.intelligence.apply.questionSurfaceHints ?? []),
+    ...orderedAttempts.flatMap((attempt) => [
+      ...attempt.confirmedFacts
+        .filter((fact) => QUESTION_SURFACE_HINT_PATTERN.test(fact))
+        .map(stripGuidanceLabelPrefix),
+      ...((attempt.phase === "apply_path_validation" ||
+        attempt.phase === "replay_verification") &&
+      QUESTION_SURFACE_HINT_PATTERN.test(attempt.resultSummary)
+        ? [attempt.resultSummary.trim()]
+        : []),
+    ]),
+  ]);
+  const resumeUploadHints = deduplicateTopicLines([
+    ...(input.currentArtifact?.intelligence.apply.resumeUploadHints ?? []),
+    ...orderedAttempts.flatMap((attempt) => [
+      ...attempt.confirmedFacts
+        .filter((fact) => RESUME_UPLOAD_HINT_PATTERN.test(fact))
+        .map(stripGuidanceLabelPrefix),
+      ...((attempt.phase === "apply_path_validation" ||
+        attempt.phase === "replay_verification") &&
+      RESUME_UPLOAD_HINT_PATTERN.test(attempt.resultSummary)
+        ? [attempt.resultSummary.trim()]
+        : []),
+    ]),
+  ]);
   const failureFingerprints = uniqueStrings(
     input.attempts.flatMap((attempt) =>
       attempt.outcome === "succeeded"
@@ -1345,39 +2000,19 @@ export function buildSourceIntelligenceArtifact(input: {
       ),
       startingRoutes,
       searchRouteTemplates,
-      detailRoutePatterns:
-        input.currentArtifact?.intelligence.collection.detailRoutePatterns ??
-        [],
-      listingMarkers: uniqueStrings([
-        ...stableControlNames.filter((value) =>
-          /job|listing|result|card/i.test(value),
-        ),
-        ...(input.currentArtifact?.intelligence.collection.listingMarkers ??
-          []),
-      ]),
+      detailRoutePatterns,
+      listingMarkers,
     },
     apply: {
-      applyPath: inferApplyPath(input.attempts, input.currentArtifact),
-      authMarkers: uniqueStrings(
-        input.attempts.flatMap((attempt) =>
-          attempt.outcome === "blocked_auth" ? [attempt.resultSummary] : [],
-        ),
+      applyPath: inferApplyPath(
+        input.attempts,
+        input.currentArtifact,
+        authMarkers,
       ),
-      consentMarkers: uniqueStrings(
-        warnings.filter((warning) => /consent/i.test(warning)),
-      ),
-      questionSurfaceHints: uniqueStrings(
-        input.attempts.flatMap((attempt) =>
-          attempt.confirmedFacts.filter((fact) =>
-            /question|screening/i.test(fact),
-          ),
-        ),
-      ),
-      resumeUploadHints: uniqueStrings(
-        input.attempts.flatMap((attempt) =>
-          attempt.confirmedFacts.filter((fact) => /resume upload/i.test(fact)),
-        ),
-      ),
+      authMarkers,
+      consentMarkers,
+      questionSurfaceHints,
+      resumeUploadHints,
     },
     reliability: {
       selectorFingerprints: stableControlNames,
