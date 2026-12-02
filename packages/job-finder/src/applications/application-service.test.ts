@@ -46,10 +46,12 @@ import { createSeed } from "../test-fixtures";
 import { seedResumeDraft } from "../internal/resume-workspace-structure";
 import { RESUME_WRITER_VERSION } from "../resumes/write-resume";
 import {
+  applicationIdentity,
   createApplicationService,
   jobFitFactsInstruction,
   PERSON_SEND_INSTRUCTION,
   readPriorSiteSendOutcomes,
+  UNCERTAIN_SEND_CHECK_INSTRUCTION,
   type ApplicationServiceDeps,
 } from "./application-service";
 import { describeFormQuestion, describeLegacyFormQuestion } from "./questions";
@@ -6437,4 +6439,157 @@ it("instructs reviewed Ready-to-Send runs not to mutate fields or optional check
   expect(PERSON_SEND_INSTRUCTION).toContain(
     "Send the exact form the person reviewed as it stands — DO NOT tick, untick, fill, or edit ANY field or optional checkbox unless the site reports a blocking validation error or requests a post-send verification code.",
   );
+});
+
+it("checkUncertainSend runs a verification-only AI pass, never replays a send, and settles confirmed/not_submitted/uncertain", async () => {
+  const f = await setup(3);
+  const guards = createSendGuards(f.jobs);
+  f.deps.authorityRepository = guards;
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+
+  // Wait for all 3 initial attempts to start, then make each one uncertain via the ledger.
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(3));
+  const [appConfirmed, appNotSent, appStillUncertain] =
+    f.applications.listApplications().rows;
+  expect(appConfirmed).toBeTruthy();
+  expect(appNotSent).toBeTruthy();
+  expect(appStillUncertain).toBeTruthy();
+
+  // Put all 3 into `uncertain` with recorded receipts (simulating unconfirmed sends).
+  for (const row of [appConfirmed!, appNotSent!, appStillUncertain!]) {
+    f.applications.beginSubmission(row.id, row.attempt);
+    const identity = applicationIdentity(row.id, row.attempt);
+    const receipt = SubmissionOutcomeRecordSchema.parse({
+      id: `uncertain_${row.id}`,
+      preflightId: `pre_${row.id}`,
+      idempotencyKey: `send_call_${row.id}`,
+      authorityEnvelopeId: `env_${row.id}`,
+      authorityRevision: 1,
+      ...identity,
+      jobId: String(row.jobId),
+      outcome: "outcome_uncertain",
+      attemptedAt: "2026-12-01T10:00:00.000Z",
+      verifiedAt: null,
+      evidence: [
+        {
+          id: `ev_${row.id}`,
+          kind: "employer_site_state",
+          observedAt: "2026-12-01T10:00:05.000Z",
+          destination: { origin: "https://replica.test", safePath: "/apply" },
+          artifactRefId: null,
+          summary: "Send pressed; receipt not confirmed.",
+        },
+      ],
+      retry: { eligible: false, blockReason: "outcome_uncertain" },
+    });
+    f.applications.recordSubmission(row.id, row.attempt, receipt);
+  }
+  while (f.releases.length) f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(f.applications.listApplications({ state: "uncertain" }).rows).toHaveLength(3),
+  );
+  const initialExecutions = f.execute.mock.calls.length;
+
+  // 1) Confirmed via Gmail / employer portal check -> moves to submitted/applied.
+  const confirmPromise = f.service.checkUncertainSend(appConfirmed!.id);
+  await vi.waitFor(() =>
+    expect(f.execute).toHaveBeenCalledTimes(initialExecutions + 1),
+  );
+  const confirmCall = f.execute.mock.calls.at(-1)![1]!;
+  expect(confirmCall.mode).toBe("prepare_only");
+  expect(confirmCall.submitAuthorized).toBe(false);
+  expect(confirmCall.instructions).toContain(UNCERTAIN_SEND_CHECK_INSTRUCTION);
+
+  // Even if the model tries submit_application during verification, it is strictly refused.
+  const refusedSubmit = await preparation.submitApplication!({
+    callId: "should-never-send",
+    actionRef: "submit",
+    actionLabel: "Submit Application",
+  });
+  expect(refusedSubmit.outcome).toBeNull();
+  expect(refusedSubmit.content).toContain("Verification-only check");
+  expect(f.authorizeSending).not.toHaveBeenCalled();
+
+  const confirmRecord = await preparation.recordSendOutcome!({
+    sendCallId: `send_call_${appConfirmed!.id}`,
+    outcome: "confirmed",
+    evidence: "Confirmation email in Gmail confirmed application receipt.",
+    pageUrl: "https://replica.test/applied",
+  });
+  expect(confirmRecord.recorded).toBe(true);
+  f.releases.shift()!();
+  const confirmResult = await confirmPromise;
+  expect(confirmResult).toEqual({
+    checked: true,
+    state: "submitted",
+    outcome: "submitted",
+    summary: "Confirmation email in Gmail confirmed application receipt.",
+  });
+  expect(f.applications.getApplication(appConfirmed!.id)?.state).toBe("submitted");
+  expect(f.jobs.getJob(appConfirmed!.jobId)?.stage).toBe("applied");
+
+  // Checking an already settled row returns checked: false without touching the browser.
+  expect(await f.service.checkUncertainSend(appConfirmed!.id)).toEqual({
+    checked: false,
+    state: "submitted",
+    outcome: "submitted",
+    summary: null,
+  });
+
+  // 2) Confirmed not submitted -> settles as failed / not_submitted with model evidence.
+  const notSentPromise = f.service.checkUncertainSend(appNotSent!.id);
+  await vi.waitFor(() =>
+    expect(f.execute).toHaveBeenCalledTimes(initialExecutions + 2),
+  );
+  await preparation.recordSendOutcome!({
+    sendCallId: `send_call_${appNotSent!.id}`,
+    outcome: "failed",
+    evidence: "Employer portal lists this role as an unsubmitted draft; no Gmail receipt.",
+    pageUrl: "https://replica.test/portal",
+  });
+  f.releases.shift()!();
+  const notSentResult = await notSentPromise;
+  expect(notSentResult).toEqual({
+    checked: true,
+    state: "failed",
+    outcome: "not_submitted",
+    summary:
+      "Employer portal lists this role as an unsubmitted draft; no Gmail receipt.",
+  });
+  expect(f.applications.getApplication(appNotSent!.id)?.state).toBe("failed");
+  expect(f.applications.getSubmissionReceipt(appNotSent!.id)?.outcome).toBe(
+    "not_submitted",
+  );
+
+  // 3) Still uncertain -> stays uncertain with updated findings.
+  const uncertainPromise = f.service.checkUncertainSend(appStillUncertain!.id);
+  await vi.waitFor(() =>
+    expect(f.execute).toHaveBeenCalledTimes(initialExecutions + 3),
+  );
+  await preparation.recordSendOutcome!({
+    sendCallId: `send_call_${appStillUncertain!.id}`,
+    outcome: "uncertain",
+    evidence: "Checked Gmail and employer site; no confirmation or draft status found yet.",
+    pageUrl: "https://replica.test/status",
+  });
+  f.releases.shift()!();
+  const uncertainResult = await uncertainPromise;
+  expect(uncertainResult).toEqual({
+    checked: true,
+    state: "uncertain",
+    outcome: "outcome_uncertain",
+    summary:
+      "Checked Gmail and employer site; no confirmation or draft status found yet.",
+  });
+  expect(f.applications.getApplication(appStillUncertain!.id)?.state).toBe(
+    "uncertain",
+  );
+  expect(
+    f.applications.getSubmissionReceipt(appStillUncertain!.id)?.evidence[0]
+      ?.summary,
+  ).toBe(
+    "Checked Gmail and employer site; no confirmation or draft status found yet.",
+  );
+  expect(f.authorizeSending).not.toHaveBeenCalled();
 });

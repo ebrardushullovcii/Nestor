@@ -1,4 +1,4 @@
-import { useMemo, useState, useRef, useCallback } from "react";
+import { useEffect, useMemo, useState, useRef, useCallback } from "react";
 import { FormSectionsSkeleton } from "@renderer/features/job-finder/components/route-skeleton";
 import {
   Navigate,
@@ -7,6 +7,8 @@ import {
   useSearchParams,
 } from "react-router-dom";
 import {
+  type JobSite,
+  type JobSitePage,
   type ProfileRecord,
   type ProfileRecordCollection,
   type CandidateProfile,
@@ -25,12 +27,102 @@ import { useStoredProfile, useProfileRecordPage } from "./use-stored-profile";
 import { editorProfile, profileEdits } from "./profile-edits";
 import { RecoveredProfileDraft } from "./recovered-profile-draft";
 import { getDefaultProfileRoute } from "@renderer/features/job-finder/lib/job-finder-utils";
-import { useProfileWorkflow } from "./use-profile-workflow";
+import {
+  useProfileWorkflow,
+  type BulkSiteCheckTarget,
+} from "./use-profile-workflow";
 import { ProfileLeaveGuard } from "./profile-leave-guard";
 import { resumeGuidedSetup } from "./guided-setup";
 
 const IMPORT_GUARD =
   "Save this step before importing or refreshing from a resume.";
+
+interface EnabledSitesSummary {
+  loading: boolean;
+  total: number;
+  unguided: readonly BulkSiteCheckTarget[];
+  blocked: readonly Pick<JobSite, "id" | "label" | "health">[];
+}
+
+const EMPTY_ENABLED_SITES: EnabledSitesSummary = {
+  loading: false,
+  total: 0,
+  unguided: [],
+  blocked: [],
+};
+
+/** Reads all enabled job sites (paged) while Profile › Job sites is open. */
+function useEnabledSitesSummary(active: boolean): EnabledSitesSummary {
+  const [summary, setSummary] =
+    useState<EnabledSitesSummary>(EMPTY_ENABLED_SITES);
+  const [revision, setRevision] = useState(0);
+
+  useEffect(() => {
+    if (!active) return undefined;
+    let live = true;
+    setSummary((current) => ({ ...current, loading: true }));
+    void (async () => {
+      try {
+        const rows: JobSite[] = [];
+        let cursor: string | null = null;
+        for (;;) {
+          const page: JobSitePage = await window.nestor.jobs.run("list_sites", {
+            text: "",
+            filter: "enabled",
+            limit: 100,
+            cursor,
+          });
+          rows.push(...page.rows);
+          if (!page.nextCursor || page.rows.length === 0) break;
+          cursor = page.nextCursor;
+        }
+        if (!live) return;
+        const enabled = rows.filter((site) => site.enabled);
+        const unguided = enabled
+          .filter((site) => site.instructionStatus !== "validated")
+          .map((site) => ({ id: String(site.id), label: site.label }));
+        const blocked = enabled
+          .filter(
+            (site) =>
+              site.health === "blocked" ||
+              site.health === "needs_sign_in" ||
+              site.health === "failed",
+          )
+          .map((site) => ({
+            id: site.id,
+            label: site.label,
+            health: site.health,
+          }));
+        setSummary({
+          loading: false,
+          total: enabled.length,
+          unguided,
+          blocked,
+        });
+      } catch {
+        if (live) setSummary((current) => ({ ...current, loading: false }));
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [active, revision]);
+
+  useEffect(() => {
+    if (!active) return undefined;
+    return window.nestor.jobs.onChange((change) => {
+      if (
+        change.cause === "sites" ||
+        change.cause === "profile" ||
+        change.cause === "profile_activity"
+      ) {
+        setRevision((value) => value + 1);
+      }
+    });
+  }, [active]);
+
+  return summary;
+}
 
 /** Reads are local to Profile; autosave commits only edited rows and fields. */
 export function StoredProfileScreen() {
@@ -48,6 +140,7 @@ export function StoredProfileScreen() {
       siteInstructions: section === "sources",
     }),
     setMessage = workflow.setMessage;
+  const enabledSites = useEnabledSitesSummary(section === "sources");
   const navigate = useNavigate();
   const location = useLocation();
   const ownWrites = useRef(
@@ -232,8 +325,80 @@ export function StoredProfileScreen() {
             { name: "Proof", page: proof },
           ]
         : [];
+  const bulkCheck = workflow.bulkSiteCheck;
+  const blockedNames = enabledSites.blocked
+    .slice(0, 3)
+    .map((site) => site.label)
+    .join(", ");
+  const blockedMore =
+    enabledSites.blocked.length > 3
+      ? ` +${enabledSites.blocked.length - 3} more`
+      : "";
+  const bulkSiteCheckBar =
+    section === "sources" && (enabledSites.total > 0 || bulkCheck) ? (
+      <section
+        aria-label="Bulk site check"
+        className="mb-4 grid gap-1.5 rounded-(--radius-panel) border border-(--surface-panel-border) px-3.5 py-2.5 text-sm"
+        data-bulk-site-check
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="min-w-0 flex-1 text-foreground">
+            {enabledSites.unguided.length > 0
+              ? `${enabledSites.unguided.length} of ${enabledSites.total} enabled ${enabledSites.total === 1 ? "site needs" : "sites need"} site guidance`
+              : `All ${enabledSites.total} enabled ${enabledSites.total === 1 ? "site has" : "sites have"} validated guidance`}
+            {enabledSites.blocked.length > 0 ? (
+              <span className="text-foreground-soft">
+                {` · ${enabledSites.blocked.length} blocked or need attention (${blockedNames}${blockedMore})`}
+              </span>
+            ) : null}
+          </p>
+          <div className="flex shrink-0 items-center gap-2">
+            {bulkCheck?.running ? (
+              <>
+                <span
+                  className="text-xs text-foreground-soft tabular-nums"
+                  role="status"
+                >
+                  {bulkCheck.stopping
+                    ? `Stopping after ${bulkCheck.currentLabel ?? "current site"} (${bulkCheck.completed}/${bulkCheck.total})…`
+                    : `Checking ${Math.min(bulkCheck.completed + 1, bulkCheck.total)} of ${bulkCheck.total}: ${bulkCheck.currentLabel ?? "site"}${bulkCheck.currentMessage ? ` — ${bulkCheck.currentMessage}` : ""}`}
+                </span>
+                <Button
+                  disabled={bulkCheck.stopping}
+                  onClick={workflow.stopBulkSiteCheck}
+                  size="toolbar"
+                  variant="outline"
+                >
+                  Stop
+                </Button>
+              </>
+            ) : (
+              <Button
+                disabled={enabledSites.loading || enabledSites.unguided.length === 0}
+                onClick={() =>
+                  void workflow.checkEnabledSites(enabledSites.unguided)
+                }
+                size="toolbar"
+                variant="outline"
+              >
+                Check all enabled sites
+              </Button>
+            )}
+          </div>
+        </div>
+        {bulkCheck && !bulkCheck.running && bulkCheck.failures.length > 0 ? (
+          <p className="text-xs text-foreground-soft" role="status">
+            {`Needs attention (${bulkCheck.failures.length}): ${bulkCheck.failures
+              .slice(0, 4)
+              .map((entry) => `${entry.label} (${entry.message})`)
+              .join("; ")}${bulkCheck.failures.length > 4 ? ` +${bulkCheck.failures.length - 4} more` : ""}`}
+          </p>
+        ) : null}
+      </section>
+    ) : null;
   const paging = (
     <>
+      {bulkSiteCheckBar}
       {pages
         .filter(
           ({ page }) =>

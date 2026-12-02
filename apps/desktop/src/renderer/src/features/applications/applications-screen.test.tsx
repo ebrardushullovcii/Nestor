@@ -471,7 +471,7 @@ describe("Applications", () => {
       expect(openApplication).not.toHaveBeenCalled();
       applyWrites(ids[1]!, "state='submitted',submitted_at=updated_at");
       finish(true);
-      await screen.findByText("Application sent");
+      await screen.findByText("Application sent.");
       expect(
         within(detail).queryByRole("button", { name: /^Send$/ }),
       ).toBeNull();
@@ -1468,5 +1468,84 @@ describe("the ACTION NEEDED line on an application", () => {
         "No application request or receipt was confirmed after the press. Nestor will not send it again automatically.",
       ),
     ).toBeTruthy();
+  });
+
+  it.each([
+    ["submitted", "Application sent."],
+    ["needs_you", "Action needed to finish sending."],
+    ["failed", "Send failed — check the details below."],
+    ["uncertain", "Send recorded; receipt is not confirmed yet."],
+    ["stopped", "Stopped before sending."],
+  ] as const)(
+    "shows state-aware post-Send toast for %s and clears it when switching to another application",
+    async (nextState, expectedTitle) => {
+      applyWrites(ids[0]!, "state='ready', mode='confirm_before_submit'");
+      applyWrites(ids[1]!, "state='ready', mode='confirm_before_submit'");
+      const send = vi.fn(() => {
+        applyWrites(
+          ids[1]!,
+          nextState === "submitted"
+            ? "state='submitted',submitted_at=updated_at"
+            : `state='${nextState}'`,
+        );
+        return Promise.resolve(nextState === "submitted");
+      });
+      Object.assign(window.nestor.jobFinder, { sendApplication: send });
+      const list = renderScreen();
+      fireEvent.click(
+        await within(list).findByRole("button", { name: /^Northfield 2,/ }),
+      );
+      const detail = await screen.findByRole("region", {
+        name: "Application to Northfield 2",
+      });
+      fireEvent.click(
+        await within(detail).findByRole("button", { name: /^Send$/ }),
+      );
+      await screen.findByText(expectedTitle);
+      expect(
+        screen.queryByText("The application has not been confirmed sent"),
+      ).toBeNull();
+
+      // Switching to another application immediately dismisses the prior job's send notice.
+      fireEvent.click(
+        within(list).getByRole("button", { name: /^Northfield 1,/ }),
+      );
+      await screen.findByRole("region", {
+        name: "Application to Northfield 1",
+      });
+      await waitFor(() =>
+        expect(screen.queryByText(expectedTitle)).toBeNull(),
+      );
+    },
+  );
+
+  it("offers Check with AI on an uncertain application without re-sending", async () => {
+    applyWrites(ids[1]!, "state='uncertain'");
+    const appId = createApplicationStore(store).forJobs([ids[1]!])[0]!.id;
+    const checkUncertainSend = vi.fn(() =>
+      Promise.resolve({
+        checked: true,
+        state: "submitted" as const,
+        outcome: "submitted" as const,
+        summary: "Confirmation email found in Gmail.",
+      }),
+    );
+    const sendApplication = vi.fn();
+    Object.assign(window.nestor.jobFinder, {
+      checkUncertainSend,
+      sendApplication,
+    });
+    renderScreen(`/job-finder/applications?jobId=${ids[1]!}`);
+    const detail = await screen.findByRole("region", {
+      name: "Application to Northfield 2",
+    });
+    fireEvent.click(
+      await within(detail).findByRole("button", { name: "Check with AI" }),
+    );
+    await waitFor(() =>
+      expect(checkUncertainSend).toHaveBeenCalledWith({ id: appId }),
+    );
+    await screen.findByText("Confirmed sent — moved to Applied.");
+    expect(sendApplication).not.toHaveBeenCalled();
   });
 });

@@ -79,6 +79,26 @@ function failureReason(message: string | null): string {
 }
 
 /**
+ * Explicit read-vs-kept summary for one searched site row so scanning many
+ * listings with zero matching jobs clearly shows what was read vs kept.
+ */
+export function describeSiteSummaryCounts(source: {
+  cards: number;
+  added: number;
+  hidden?: number;
+}): string {
+  return [
+    `${plural(source.cards, "listing")} read`,
+    source.added > 0
+      ? `${plural(source.added, "new job")} kept`
+      : "0 matching kept",
+    ...(source.hidden
+      ? [`${source.hidden.toLocaleString()} hidden for you`]
+      : []),
+  ].join(" · ");
+}
+
+/**
  * What a site's listings came to, in plain words: new ones that match your
  * search, ones that don't, ones found before, and pages it couldn't read.
  */
@@ -317,11 +337,7 @@ export function SiteResults(props: {
                         {siteDisplayName(source.label, source.url)}
                       </strong>{" "}
                       · {LABELS[source.state]} ·{" "}
-                      {plural(source.cards, "listing")} ·{" "}
-                      {plural(source.added, "new job")}
-                      {source.hidden
-                        ? ` · ${source.hidden} hidden for you`
-                        : ""}
+                      {describeSiteSummaryCounts(source)}
                     </span>
                   }
                   summaryClassName="h-auto min-h-8 w-full py-1 text-left"

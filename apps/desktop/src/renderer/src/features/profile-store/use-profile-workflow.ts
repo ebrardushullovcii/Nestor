@@ -20,6 +20,30 @@ type PendingKey =
   | `site:${string}`
   | `instruction:${string}`;
 
+export interface BulkSiteCheckTarget {
+  id: string;
+  label: string;
+}
+
+export interface BulkSiteCheckFailure {
+  id: string;
+  label: string;
+  message: string;
+}
+
+export interface BulkSiteCheckState {
+  running: boolean;
+  stopping: boolean;
+  total: number;
+  completed: number;
+  currentLabel: string | null;
+  currentMessage: string | null;
+  succeeded: number;
+  failed: number;
+  stopped: boolean;
+  failures: readonly BulkSiteCheckFailure[];
+}
+
 const REVIEW_ACTION_MESSAGES = {
   confirm: "Imported suggestion confirmed.",
   dismiss: "Review item dismissed for now.",
@@ -43,10 +67,15 @@ export function useProfileWorkflow(
   const [siteInstructions, setSiteInstructions] = useState<
     readonly SourceInstructionArtifact[]
   >([]);
+  const [bulkSiteCheck, setBulkSiteCheck] = useState<BulkSiteCheckState | null>(
+    null,
+  );
   const live = useRef(true);
   const reads = useRef(0);
   // An import waiting on its file picker, with no progress yet.
   const importWaiting = useRef(false);
+  const bulkRunning = useRef(false);
+  const bulkStopRequested = useRef(false);
 
   const apply = useCallback((result: ProfileWorkflowResult) => {
     if (!live.current) return;
@@ -97,6 +126,7 @@ export function useProfileWorkflow(
     });
     return () => {
       live.current = false;
+      bulkStopRequested.current = true;
       reads.current++;
       off();
       // Leaving while the file picker is open cancels it, so the next import
@@ -153,6 +183,131 @@ export function useProfileWorkflow(
     [apply, refresh],
   );
 
+  const stopBulkSiteCheck = useCallback(() => {
+    if (!bulkRunning.current) return;
+    bulkStopRequested.current = true;
+    setBulkSiteCheck((current) =>
+      current && current.running ? { ...current, stopping: true } : current,
+    );
+  }, []);
+
+  const checkEnabledSites = useCallback(
+    async (targets: readonly BulkSiteCheckTarget[]) => {
+      if (bulkRunning.current) return;
+      if (targets.length === 0) {
+        if (live.current)
+          setMessage("All enabled sites already have validated guidance.");
+        return;
+      }
+      bulkRunning.current = true;
+      bulkStopRequested.current = false;
+      let completed = 0;
+      let succeeded = 0;
+      let failed = 0;
+      const failures: BulkSiteCheckFailure[] = [];
+      if (live.current) {
+        setBulkSiteCheck({
+          running: true,
+          stopping: false,
+          total: targets.length,
+          completed: 0,
+          currentLabel: targets[0]!.label,
+          currentMessage: "Starting site check…",
+          succeeded: 0,
+          failed: 0,
+          stopped: false,
+          failures: [],
+        });
+      }
+      try {
+        for (const target of targets) {
+          if (bulkStopRequested.current || !live.current) break;
+          const pendingKey: PendingKey = `site:${target.id}`;
+          setPending((current) => new Set(current).add(pendingKey));
+          if (live.current) {
+            setBulkSiteCheck({
+              running: true,
+              stopping: bulkStopRequested.current,
+              total: targets.length,
+              completed,
+              currentLabel: target.label,
+              currentMessage: "Checking site…",
+              succeeded,
+              failed,
+              stopped: false,
+              failures: [...failures],
+            });
+          }
+          try {
+            const result = await window.nestor.profileWorkflow.checkSite(
+              target.id,
+              (progress) => {
+                if (!live.current) return;
+                setMessage(`${target.label}: ${progress.message}`);
+                setBulkSiteCheck((current) =>
+                  current && current.running
+                    ? { ...current, currentMessage: progress.message }
+                    : current,
+                );
+              },
+            );
+            reads.current++;
+            apply(result);
+            succeeded += 1;
+          } catch (reason: unknown) {
+            const detail = describeFailure(reason, {
+              action: `check ${target.label}`,
+            }).userMessage;
+            failures.push({
+              id: target.id,
+              label: target.label,
+              message: detail,
+            });
+            failed += 1;
+          } finally {
+            completed += 1;
+            if (live.current) {
+              setPending((current) => {
+                const next = new Set(current);
+                next.delete(pendingKey);
+                return next;
+              });
+            }
+          }
+        }
+        const stopped = bulkStopRequested.current;
+        if (live.current) {
+          setBulkSiteCheck({
+            running: false,
+            stopping: false,
+            total: targets.length,
+            completed,
+            currentLabel: null,
+            currentMessage: null,
+            succeeded,
+            failed,
+            stopped,
+            failures: [...failures],
+          });
+          setMessage(
+            stopped
+              ? `Stopped after checking ${completed} of ${targets.length} sites${failed > 0 ? ` (${failed} need attention)` : ""}.`
+              : failed > 0
+                ? `Checked ${completed} ${completed === 1 ? "site" : "sites"}: ${succeeded} updated, ${failed} need attention.`
+                : `Checked ${completed} enabled ${completed === 1 ? "site" : "sites"}.`,
+          );
+        }
+        void refresh();
+        void window.nestor.profileWorkflow
+          .run({ type: "list_site_instructions" })
+          .then(apply, () => undefined);
+      } finally {
+        bulkRunning.current = false;
+      }
+    },
+    [apply, refresh],
+  );
+
   const command = (input: ProfileWorkflowCommand) => () =>
     window.nestor.profileWorkflow.run(input);
 
@@ -163,6 +318,9 @@ export function useProfileWorkflow(
     setMessage,
     importProgress,
     siteInstructions,
+    bulkSiteCheck,
+    checkEnabledSites,
+    stopBulkSiteCheck,
     refresh,
     isPending: (key: PendingKey) => pending.has(key),
     importResume: (importOptions?: {

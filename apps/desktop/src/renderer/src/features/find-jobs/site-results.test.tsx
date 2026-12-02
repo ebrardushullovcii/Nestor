@@ -13,7 +13,12 @@ import {
   type JobSearchSourceQuery,
 } from "@nestor/contracts";
 import { createSearchSourcesStore, openJobStore } from "@nestor/db/job-store";
-import { describeCounts, siteDisplayName, SiteResults } from "./site-results";
+import {
+  describeCounts,
+  describeSiteSummaryCounts,
+  siteDisplayName,
+  SiteResults,
+} from "./site-results";
 
 afterEach(cleanup);
 test("900 source results page on demand and repeat totals distinguish listings from new jobs", async () => {
@@ -59,7 +64,7 @@ test("900 source results page on demand and repeat totals distinguish listings f
     await screen.findByText("1–25 of 900");
     expect(document.querySelectorAll("[data-site-result]")).toHaveLength(25);
     const first = document.querySelector<HTMLElement>("[data-site-result]")!;
-    expect(first.textContent).toContain("8 listings · 0 new jobs");
+    expect(first.textContent).toContain("8 listings read · 0 matching kept");
     expect(
       within(first).getByText(/0 new matches for your search/).textContent,
     ).toContain("8 found before");
@@ -300,5 +305,17 @@ test("site counts read in plain words", () => {
     }),
   ).toContain(
     "2 full postings read · 1 posting read in part · 1 page couldn’t be read",
+  );
+});
+
+test("site summary distinguishes listings read from matching jobs kept", () => {
+  expect(describeSiteSummaryCounts({ cards: 387, added: 0, hidden: 0 })).toBe(
+    "387 listings read · 0 matching kept",
+  );
+  expect(describeSiteSummaryCounts({ cards: 1, added: 1, hidden: 2 })).toBe(
+    "1 listing read · 1 new job kept · 2 hidden for you",
+  );
+  expect(describeSiteSummaryCounts({ cards: 300, added: 120, hidden: 0 })).toBe(
+    "300 listings read · 120 new jobs kept",
   );
 });

@@ -16,6 +16,7 @@ import type {
   OpenApplicationResult,
   ReportApplicationSendInput,
   ResolveUncertainSendInput,
+  CheckUncertainSendResult,
   ApplicationsForJobsInput,
   ApplyJobsInput,
   ApplyJobsQueueResult,
@@ -463,6 +464,11 @@ const desktopApi = {
         "job-finder:resolve-uncertain-send",
         input,
       ) as Promise<boolean>,
+    checkUncertainSend: (input: ApplicationTarget) =>
+      ipcRenderer.invoke(
+        "job-finder:check-uncertain-send",
+        input,
+      ) as Promise<CheckUncertainSendResult>,
     listNeedsYou: (input: NeedsYouListQuery = {}) =>
       ipcRenderer.invoke(
         "job-finder:list-needs-you",
