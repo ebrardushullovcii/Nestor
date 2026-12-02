@@ -115,7 +115,7 @@ export function isVerificationCodeControl(
   > &
     Partial<
       Pick<RawApplyControl, "maxLength" | "groupLabel" | "verificationCodeBox">
-    >,
+    > & { groupedShortInputs?: boolean },
 ): boolean {
   return (
     control.verificationCodeBox === true ||
@@ -124,6 +124,7 @@ export function isVerificationCodeControl(
       `${control.label} ${control.placeholder}`,
     ) ||
     ((control.maxLength === 1 ||
+      control.groupedShortInputs ||
       /\b(?:character|digit)\s+\d+\s+of\s+\d+\b/iu.test(control.label)) &&
       /\b(?:otp|(?:verification|authentication|security|email|emailed|one[ -]?time)[ -]+(?:code|password)|\d+[ -]character code|enter (?:the|your) code)\b/iu.test(
         control.groupLabel ?? "",

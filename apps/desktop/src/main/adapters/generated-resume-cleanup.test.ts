@@ -10,6 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test } from "vitest";
+import { createApplicationStore } from "@nestor/db/applications";
 import { createResumeStore, openJobStore } from "@nestor/db/job-store";
 import { createGeneratedResumeCleanup } from "./generated-resume-cleanup";
 
@@ -145,7 +146,13 @@ test("keeps the PDFs the job store's resumes and applications still point at", a
   try {
     await mkdir(directory, { recursive: true });
     const file = (name: string) => path.join(directory, name);
-    for (const name of ["approved.pdf", "undo.pdf", "sent.pdf", "stale.pdf"])
+    for (const name of [
+      "approved.pdf",
+      "undo.pdf",
+      "sent.pdf",
+      "historical.pdf",
+      "stale.pdf",
+    ])
       await writeFile(file(name), "synthetic");
     const { added } = store.saveFoundJobs({
       searchId: null,
@@ -197,6 +204,13 @@ test("keeps the PDFs the job store's resumes and applications still point at", a
          VALUES (?, 1, ?, 'digest')`,
       )
       .run(application, JSON.stringify({ filePath: file("sent.pdf") }));
+    const sha256 = "a".repeat(64);
+    store
+      .sql(
+        `INSERT INTO resume_pdf_assets (job_id, path, approved_at, sha256)
+      VALUES (?, ?, 1, ?)`,
+      )
+      .run(sentJob, file("historical.pdf"), sha256);
 
     // As at startup: the old library knows none of them.
     await createGeneratedResumeCleanup({
@@ -207,9 +221,13 @@ test("keeps the PDFs the job store's resumes and applications still point at", a
 
     expect((await readdir(directory)).sort()).toEqual([
       "approved.pdf",
+      "historical.pdf",
       "sent.pdf",
       "undo.pdf",
     ]);
+    expect(
+      createApplicationStore(store).resumePathsByHash(sentJob, sha256),
+    ).toEqual([file("historical.pdf")]);
   } finally {
     store.close();
     await rm(root, { recursive: true, force: true });

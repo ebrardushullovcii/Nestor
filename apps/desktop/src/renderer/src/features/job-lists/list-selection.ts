@@ -18,6 +18,8 @@ export interface ListSelection {
   anchor: number | null;
   /** Select mode with nothing ticked yet. */
   selecting?: boolean;
+  /** The first Select All selected only the loaded rows. */
+  loadedAll?: boolean;
 }
 
 export const NO_SELECTION: ListSelection = {
@@ -86,6 +88,7 @@ export function stepSelectAll(
     ids: new Set(rows.map((row) => row.id)),
     anchor: null,
     selecting: true,
+    loadedAll: true,
   };
 }
 

@@ -471,8 +471,8 @@ export function createApplicationStore(store: JobStore) {
         ...("ids" in selection ? [] : [JSON.stringify(selection.except)]),
       ];
       const bulkWhere = `${where} AND ${CAN_QUEUE_BULK_APPLICATION}`;
-      const matchingWhere = bulk && !selected ? bulkWhere : where;
-      // A job picked by name can be retried after a recorded stop.
+      const matchingWhere = bulk ? bulkWhere : where;
+      // An explicit retry can include a job with a recorded stop.
       const queueWhere = selected && !bulk ? where : bulkWhere;
       return store.transaction(() => {
         const count = (condition: string) =>
@@ -481,7 +481,8 @@ export function createApplicationStore(store: JobStore) {
               ...params,
             ) as { n: number }
           ).n;
-        const total = selected ? selected.length : count(matchingWhere);
+        const total =
+          selected && !bulk ? selected.length : count(matchingWhere);
         const ready = count(`${matchingWhere} AND ${HAS_READY_RESUME}`);
         const now = Date.now();
         const result = sql(
@@ -536,7 +537,7 @@ export function createApplicationStore(store: JobStore) {
             ...params,
             JSON.stringify(queuedJobIds),
           ) as ApplyJobSkip[];
-          if (selected) {
+          if (selected && !bulk) {
             const handled = new Set([
               ...queuedJobIds,
               ...skipped.map(({ jobId }) => jobId),
@@ -1617,7 +1618,11 @@ export function createApplicationStore(store: JobStore) {
             });
           }
         }
-        if (row) changed([row.job_id]);
+        if (row) {
+          if (input.state === "stopped" && nextError?.trim())
+            invalidateEmployerFits(store, getApplication(input.id)!.company);
+          changed([row.job_id]);
+        }
         return !!row;
       });
     },
@@ -1714,7 +1719,7 @@ function invalidateEmployerFits(store: JobStore, company: string): void {
 
   const { sql } = store;
   const companies = sql(
-    "SELECT DISTINCT company FROM jobs WHERE stage IN ('found', 'shortlisted')",
+    "SELECT DISTINCT company FROM jobs WHERE stage IN ('found', 'shortlisted', 'resume')",
   ).all() as { company: string }[];
   const matching = companies
     .filter((row) => normalizeEmployerKey(row.company) === key)
@@ -1723,7 +1728,7 @@ function invalidateEmployerFits(store: JobStore, company: string): void {
 
   const rows = sql(
     `UPDATE jobs SET fit_stale = 1
-     WHERE stage IN ('found', 'shortlisted')
+     WHERE stage IN ('found', 'shortlisted', 'resume')
        AND company IN (SELECT value FROM json_each(?))
      RETURNING id, stage`,
   ).all(JSON.stringify(matching)) as { id: number; stage: JobStage }[];

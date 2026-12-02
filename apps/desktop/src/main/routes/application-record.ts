@@ -236,9 +236,17 @@ export async function readApplicationRecord(
   const sendReview = progress?.sends?.find(
     (s) => s.sendCallId === receipt?.idempotencyKey,
   )?.review;
+  // Reporting a send settles the outcome, but cannot establish what an
+  // external browser submitted. Only a snapshot of this send can do that.
+  const reportedWithoutSnapshot =
+    sent &&
+    !sendReview &&
+    receipt?.evidence.some(({ kind }) => kind === "operator_confirmation");
   const reviewCard =
     sendReview ??
-    (sent && work?.attempt !== attempt ? null : (work?.reviewCard ?? null));
+    (reportedWithoutSnapshot || (sent && work?.attempt !== attempt)
+      ? null
+      : (work?.reviewCard ?? null));
   const sentResume = sent
     ? await resolveSentResume(store, application, receipt, attempt, reviewCard)
     : null;

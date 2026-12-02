@@ -508,6 +508,7 @@ function compareSendAttempts(
   b: SubmissionOutcomeRecord,
 ): number {
   return (
+    Number(b.outcome === "submitted") - Number(a.outcome === "submitted") ||
     Date.parse(b.attemptedAt) - Date.parse(a.attemptedAt) ||
     compareSendResolutions(a, b)
   );
@@ -536,7 +537,7 @@ export async function recordedSend(
         ["submitted", "outcome_uncertain"].includes(outcome.outcome),
     )
     .sort(compareSendAttempts);
-  return sends.find((s) => s.outcome === "submitted") ?? sends[0] ?? null;
+  return sends[0] ?? null;
 }
 
 /**

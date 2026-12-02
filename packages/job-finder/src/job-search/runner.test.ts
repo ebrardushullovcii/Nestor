@@ -2144,12 +2144,14 @@ test("Fit reads confirmed sends and Apply skips across employer suffixes", async
   expect(await runner.scoreUnscored()).toBe(1);
   expect(store.getJob(fresh)?.fitScore).toBe(82);
   expect(store.getJob(capped)?.fitScore).toBeNull();
+  const affected = [skipped, uncertain, capped];
+  for (const id of affected) expect(store.getJob(id)?.fitStale).toBe(true);
+  expect(store.getJob(sent)?.fitStale).toBe(false);
 
   engine.fitJobs.mockImplementationOnce(({ jobs }) => {
-    expect(jobs).toHaveLength(1);
-    expect(jobs[0]).toMatchObject({
-      id: capped,
-      companyApplicationHistory: {
+    expect(jobs.map(({ id }) => id).toSorted()).toEqual(affected.toSorted());
+    for (const job of jobs)
+      expect(job.companyApplicationHistory).toEqual({
         submittedCount: 1,
         submittedDates: [new Date(timestamp).toISOString()],
         priorStops: [
@@ -2158,25 +2160,26 @@ test("Fit reads confirmed sends and Apply skips across employer suffixes", async
             reason,
           },
         ],
-      },
-    });
-    return Promise.resolve([
-      {
-        id: capped,
+      });
+    return Promise.resolve(
+      jobs.map(({ id }) => ({
+        id,
         score: 27,
         summary:
           "Your API experience fits, but the company's limit is exhausted.",
         short: "API fit; company cap reached",
         reasons: [],
         gaps: [],
-      },
-    ]);
+      })),
+    );
   });
-  expect(await runner.scoreUnscored()).toBe(1);
-  expect(store.getJob(capped)).toMatchObject({
-    fitScore: 27,
-    fitShort: "API fit; company cap reached",
-  });
+  expect(await runner.scoreUnscored()).toBe(affected.length);
+  for (const id of affected)
+    expect(store.getJob(id)).toMatchObject({
+      fitScore: 27,
+      fitShort: "API fit; company cap reached",
+      fitStale: false,
+    });
 });
 
 const LONG_LISTING = "Complete listing requirements. ".repeat(500);
@@ -2185,15 +2188,15 @@ test.each(["finish", "stop", "suspend"] as const)(
   "Apply history refreshes saved fit after the current pass unless interrupted (%s)",
   async (outcome) => {
     const { runner, store, engine } = setup();
-    const [applied, related] = seedBacklog(store, 2, LONG_LISTING) as [
+    const [approved, related] = seedBacklog(store, 2, LONG_LISTING) as [
       number,
       number,
     ];
     await runner.scoreUnscored();
-    store.setStage([applied], "shortlisted");
-    approveOriginalResumesForTests(store, [applied]);
+    store.setStage([approved], "shortlisted");
+    approveOriginalResumesForTests(store, [approved]);
     const applications = createApplicationStore(store);
-    applications.applyJobs({ selection: { ids: [applied] } });
+    applications.applyJobs({ selection: { ids: [approved] } });
     const attempt = applications.claimNext()!;
     const [unrelated] = store.saveFoundJobs({
       searchId: null,
@@ -2209,6 +2212,10 @@ test.each(["finish", "stop", "suspend"] as const)(
 
       const reason = "Employer application cap reached.";
       expect(applications.skip(attempt.id, attempt.attempt, reason)).toBe(true);
+      expect(store.getJob(approved)).toMatchObject({
+        stage: "resume",
+        fitStale: true,
+      });
       expect(store.getJob(related)?.fitStale).toBe(true);
       await vi.advanceTimersByTimeAsync(5000);
       expect(engine.fitJobs).toHaveBeenCalledOnce();
@@ -2219,23 +2226,28 @@ test.each(["finish", "stop", "suspend"] as const)(
       await vi.advanceTimersByTimeAsync(5000);
 
       if (outcome === "finish") {
-        expect(model.open.map(({ ids }) => ids)).toEqual([[related]]);
-        expect(engine.fitJobs.mock.lastCall?.[0].jobs[0]).toMatchObject({
-          companyApplicationHistory: { priorStops: [{ reason }] },
-        });
+        expect(model.open.map(({ ids }) => ids)).toEqual([[approved, related]]);
+        expect(engine.fitJobs.mock.lastCall?.[0].jobs).toMatchObject(
+          [approved, related].map((id) => ({
+            id,
+            companyApplicationHistory: { priorStops: [{ reason }] },
+          })),
+        );
         model.answerAll();
         await vi.advanceTimersByTimeAsync(0);
-        expect(store.getJob(related)).toMatchObject({
-          fitScore: 70,
-          fitStale: false,
-        });
+        for (const id of [approved, related])
+          expect(store.getJob(id)).toMatchObject({
+            fitScore: 70,
+            fitStale: false,
+          });
       } else {
         expect(engine.fitJobs).toHaveBeenCalledOnce();
         expect(runner.status().fitRunning).toBe(false);
-        expect(store.getJob(related)).toMatchObject({
-          fitScore: 82,
-          fitStale: true,
-        });
+        for (const id of [approved, related])
+          expect(store.getJob(id)).toMatchObject({
+            fitScore: 82,
+            fitStale: true,
+          });
       }
     } finally {
       vi.useRealTimers();
