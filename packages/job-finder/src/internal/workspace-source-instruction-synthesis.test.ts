@@ -277,9 +277,50 @@ describe("synthesizeSourceInstructionArtifact", () => {
     expect(artifact.intelligence.apply.consentMarkers).toEqual([
       "Consent banner (CookieYes) appears late on page load.",
     ]);
-    expect(artifact.intelligence.apply.applyPath).toBe("unknown");
+    expect(artifact.intelligence.apply.applyPath).toBe("easy_apply");
     expect(artifact.intelligence.apply.authMarkers).toHaveLength(1);
+    expect(artifact.detailGuidance).toContain(
+      "Detail content sometimes needs 2-3 seconds before the injected frame loads.",
+    );
     expect(artifact.applyGuidance).toHaveLength(1);
     expect(artifact.applyGuidance[0]).toContain("job-seeker account");
+  });
+
+  test("populates detailGuidance from job_detail_validation observations and observed detailRoutePatterns", () => {
+    const target = createTarget();
+    const run = createRun(target.id);
+    const detailAttempt = SourceDebugWorkerAttemptSchema.parse({
+      id: "attempt_detail_guidance",
+      runId: run.id,
+      targetId: target.id,
+      phase: "job_detail_validation",
+      startedAt: "2026-12-01T10:01:00.000Z",
+      completedAt: "2026-12-01T10:02:00.000Z",
+      outcome: "succeeded",
+      completionMode: "structured_finish",
+      strategyLabel: "Job Detail Validation",
+      strategyFingerprint: "job_detail_validation",
+      resultSummary: "Full job requirements render directly in the main description panel.",
+      confirmedFacts: [
+        "Detail note: Job description and salary band render without clicking Read more.",
+      ],
+      phaseEvidence: {
+        routeSignals: ["https://board.example.test/jobs/90210"],
+      },
+    });
+
+    const artifact = synthesizeSourceInstructionArtifact(
+      target,
+      run,
+      [detailAttempt],
+      "target_site",
+      createVerification(run.id, "passed"),
+      null,
+    );
+
+    expect(artifact.detailGuidance).toContain(
+      "Detail note: Job description and salary band render without clicking Read more.",
+    );
+    expect(artifact.detailGuidance.join(" ")).toContain("/jobs/{id}");
   });
 });

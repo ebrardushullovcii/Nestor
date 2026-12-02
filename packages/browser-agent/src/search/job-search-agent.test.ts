@@ -657,6 +657,113 @@ test.each(["array", "envelope"] as const)(
   },
 );
 
+test("reads a ~103 KB read_page_api JSON response in 1-2 parts instead of 13 while still paging multi-hundred-KB payloads losslessly", async () => {
+  const runApiRead = async (jobCount: number, repeatCount: number) => {
+    const url = "https://jobs.example.test/api/search.json";
+    const jobs = Array.from({ length: jobCount }, (_, index) => ({
+      title: `Backend Engineer ${index}`,
+      canonicalUrl: `https://jobs.example.test/jobs/${index}`,
+      description: `Detailed role requirements ${index}.\n`.repeat(repeatCount),
+    }));
+    const body = JSON.stringify({ jobs, next: null });
+    const page = {
+      url: () => url,
+      content: () => Promise.resolve("<main>Public API</main>"),
+      context: () => ({
+        request: {
+          get: () =>
+            Promise.resolve({
+              text: () => Promise.resolve(body),
+              ok: () => true,
+              status: () => 200,
+              statusText: () => "OK",
+              headers: () => ({ "content-type": "application/json" }),
+            }),
+        },
+      }),
+    } as unknown as Page;
+
+    let readBack = "";
+    let readPartCalls = 0;
+    let id = "";
+    let turn = 0;
+    await runJobSearchAgent({
+      page,
+      hands: hands({ current: rawPage() }),
+      config: config({ inventoryOnly: true }),
+      modelContextWindowTokens: 500_000,
+      jobExtractor: extractor,
+      llmClient: {
+        chatWithTools: (messages) => {
+          const last = messages.at(-1);
+          let name = "read_page_api";
+          let args: Record<string, unknown> = {
+            url,
+            reason: "Read JSON listings feed.",
+          };
+          if (last?.role === "tool" && turn === 1) {
+            const info = JSON.parse(last.content) as {
+              read_context_part: { id: string; offset: number };
+            };
+            id = info.read_context_part.id;
+            name = "read_context_part";
+            args = info.read_context_part;
+            readPartCalls += 1;
+          } else if (last?.role === "tool" && readBack.length < body.length) {
+            const part = JSON.parse(last.content) as {
+              text: string;
+              nextOffset: number | null;
+            };
+            readBack += part.text;
+            if (part.nextOffset !== null) {
+              name = "read_context_part";
+              args = { id, offset: part.nextOffset };
+              readPartCalls += 1;
+            } else {
+              name = "finish";
+              args = {
+                reason: "Finished reading API snapshot.",
+                coverageComplete: true,
+                remainingWork: [],
+              };
+            }
+          } else if (turn > 0) {
+            name = "finish";
+            args = {
+              reason: "Done.",
+              coverageComplete: true,
+              remainingWork: [],
+            };
+          }
+          return Promise.resolve({
+            toolCalls: [
+              {
+                id: `call_${++turn}`,
+                type: "function",
+                function: { name, arguments: JSON.stringify(args) },
+              },
+            ],
+          });
+        },
+      },
+    });
+    return { body, readBack, readPartCalls };
+  };
+
+  // ~105 KB payload (matching real-site ~103 KB search.json feeds)
+  const medium = await runApiRead(20, 165);
+  expect(Buffer.byteLength(medium.body)).toBeGreaterThan(100_000);
+  expect(Buffer.byteLength(medium.body)).toBeLessThan(120_000);
+  expect(medium.readBack).toBe(medium.body);
+  expect(medium.readPartCalls).toBeLessThanOrEqual(2);
+
+  // ~260 KB payload still pages cleanly across multiple parts without truncation
+  const large = await runApiRead(40, 200);
+  expect(Buffer.byteLength(large.body)).toBeGreaterThan(240_000);
+  expect(large.readBack).toBe(large.body);
+  expect(large.readPartCalls).toBeGreaterThanOrEqual(3);
+});
+
 function scripted(
   turns: Array<{ name: string; args?: Record<string, unknown> }>,
 ): LLMClient {

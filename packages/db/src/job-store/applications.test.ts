@@ -3172,3 +3172,65 @@ it("recordSubmission persists the human-readable failure reason on model-observe
     error: "Employer rejected the application due to a 30-day cooling limit.",
   });
 });
+
+it("always persists a non-empty fallback error when transitioning an application to failed", () => {
+  const { jobs, applications } = open();
+  const ids = add(jobs, 3);
+  applications.applyJobs({ selection: { ids } });
+
+  // 1. recordSubmission -> failed with no evidence, blank fallbackError, and null detail
+  const row1 = applications.claimNext()!;
+  applications.beginSubmission(row1.id, row1.attempt);
+  const at = "2026-12-01T10:00:00.000Z";
+  const emptyReceipt = SubmissionOutcomeRecordSchema.parse({
+    id: "failed_empty_detail",
+    preflightId: "preflight_empty_detail",
+    idempotencyKey: "call_empty_detail",
+    authorityEnvelopeId: "env_empty_detail",
+    authorityRevision: 1,
+    jobId: String(row1.jobId),
+    applicationRecordId: `application_${row1.id}`,
+    runId: `application_run_${row1.id}`,
+    resultId: `application_${row1.id}_attempt_${row1.attempt}`,
+    outcome: "not_submitted",
+    attemptedAt: at,
+    verifiedAt: at,
+    evidence: [],
+    retry: { eligible: false, blockReason: "policy_decision" },
+    browserAction: {
+      reason: "model_observed_outcome",
+      requestsAfterClick: [],
+    },
+  });
+  expect(
+    applications.recordSubmission(row1.id, row1.attempt, emptyReceipt, "   "),
+  ).toBe(true);
+  expect(applications.getApplication(row1.id)).toMatchObject({
+    state: "failed",
+    error: "Application stopped with an unrecorded error before completion.",
+  });
+
+  // 2. finishPreparation -> failed with omitted error
+  const row2 = applications.claimNext()!;
+  expect(
+    applications.finishPreparation({
+      id: row2.id,
+      attempt: row2.attempt,
+      state: "failed",
+    }),
+  ).toBe(true);
+  expect(applications.getApplication(row2.id)).toMatchObject({
+    state: "failed",
+    error: "Application stopped with an unrecorded error before completion.",
+  });
+
+  // 3. failBeforeSubmission -> failed with whitespace-only reason
+  const row3 = applications.claimNext()!;
+  expect(
+    applications.failBeforeSubmission(row3.id, row3.attempt, "   "),
+  ).toBe(true);
+  expect(applications.getApplication(row3.id)).toMatchObject({
+    state: "failed",
+    error: "Application stopped with an unrecorded error before completion.",
+  });
+});

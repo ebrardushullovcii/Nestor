@@ -1271,8 +1271,9 @@ const APPLY_PATH_NEGATION_PATTERN =
 
 const ON_SITE_APPLY_PATTERNS: readonly RegExp[] = [
   /\beasy apply\b/gi,
+  /\bquick apply\b/gi,
   /\binline (?:apply|application)\b/gi,
-  /\bon site (?:apply|application|wizard|form|portal|flow)\b/gi,
+  /\bon site (?:\d+ step |multi step )?(?:quick )?(?:apply|application|wizard|form|portal|flow)\b/gi,
   /\bapply on (?:the )?site\b/gi,
   /\bin (?:app|platform|site) (?:apply|application|wizard|form|portal)\b/gi,
   /\bbuilt in (?:apply|application|wizard|form|portal)\b/gi,
@@ -1280,8 +1281,8 @@ const ON_SITE_APPLY_PATTERNS: readonly RegExp[] = [
   /\bhosted (?:apply|application|wizard|form|portal)\b/gi,
   /\bsame (?:site|host|domain) (?:apply|application|wizard|form|portal)\b/gi,
   /\bstays? on site\b/gi,
-  /\b(?:\d+ step|multi step) application(?: wizard| form| flow)?\b/gi,
-  /\bapplication wizard\b/gi,
+  /\b(?:\d+ step|multi step) (?:quick )?(?:apply|application)(?: wizard| form| flow)?\b/gi,
+  /\b(?:quick apply|application) wizard\b/gi,
 ];
 
 const EXTERNAL_APPLY_PATTERNS_GENERAL: readonly RegExp[] = [
@@ -1456,7 +1457,6 @@ function classifyApplyPathLines(
 function inferApplyPath(
   attempts: readonly SourceDebugWorkerAttempt[],
   existing: SourceInstructionArtifact | null,
-  authMarkers: readonly string[],
 ) {
   const succeededReplayAttempts = attempts.filter(
     (attempt) =>
@@ -1474,33 +1474,17 @@ function inferApplyPath(
       ? [attempt.resultSummary, ...attempt.confirmedFacts]
       : []),
   ]);
-  const requiresAuth =
-    authMarkers.length > 0 ||
-    replayApplyNotes.some((line) => lineReportsAuthRequirement(line, true)) ||
-    structuredApplyLines.some((line) => lineReportsAuthRequirement(line, true));
 
-  const resolveCandidate = (
-    candidate: "easy_apply" | "external_redirect" | null,
-  ): "easy_apply" | "external_redirect" | "unknown" | null => {
-    if (!candidate) {
-      return null;
-    }
-    if (candidate === "external_redirect") {
-      return "external_redirect";
-    }
-    return requiresAuth ? "unknown" : "easy_apply";
-  };
-
-  const fromReplayApplyNotes = resolveCandidate(
-    classifyApplyPathLines(replayApplyNotes, true),
-  );
+  // Preserve an explicitly confirmed on-site apply / Quick Apply wizard as
+  // "easy_apply" even when authMarkers also report an account requirement;
+  // downstream apply needs BOTH facts. Sign-up-only walls without an observed
+  // on-site or external path still classify as null -> "unknown".
+  const fromReplayApplyNotes = classifyApplyPathLines(replayApplyNotes, true);
   if (fromReplayApplyNotes) {
     return fromReplayApplyNotes;
   }
 
-  const fromStructuredApply = resolveCandidate(
-    classifyApplyPathLines(structuredApplyLines, true),
-  );
+  const fromStructuredApply = classifyApplyPathLines(structuredApplyLines, true);
   if (fromStructuredApply) {
     return fromStructuredApply;
   }
@@ -1510,15 +1494,17 @@ function inferApplyPath(
     attempt.resultSummary,
     ...attempt.visualEvidence.map((visual) => visual.summary),
   ]);
-  const fromGeneralAttempts = resolveCandidate(
-    classifyApplyPathLines(generalAttemptLines, false),
+  const fromGeneralAttempts = classifyApplyPathLines(
+    generalAttemptLines,
+    false,
   );
   if (fromGeneralAttempts) {
     return fromGeneralAttempts;
   }
 
-  const fromExistingGuidance = resolveCandidate(
-    classifyApplyPathLines(existing?.applyGuidance ?? [], true),
+  const fromExistingGuidance = classifyApplyPathLines(
+    existing?.applyGuidance ?? [],
+    true,
   );
   if (fromExistingGuidance) {
     return fromExistingGuidance;
@@ -1526,9 +1512,7 @@ function inferApplyPath(
 
   const priorApplyPath = existing?.intelligence.apply.applyPath;
   if (priorApplyPath && priorApplyPath !== "unknown") {
-    return priorApplyPath === "easy_apply" && requiresAuth
-      ? ("unknown" as const)
-      : priorApplyPath;
+    return priorApplyPath;
   }
 
   return "unknown" as const;
@@ -1733,12 +1717,19 @@ function extractDetailRoutePatterns(input: {
       const kind = inferRouteKind(url);
       const segments = pathname.split("/").filter(Boolean);
       const leaf = segments.at(-1) ?? "";
+      const hasDynamicLeaf =
+        /^\d+$/u.test(leaf) || leaf.includes("-") || leaf.includes("_");
       const looksLikeDynamicDetail =
         kind === "detail" ||
+        (attempt.phase === "job_detail_validation" &&
+          segments.length >= 2 &&
+          hasDynamicLeaf &&
+          kind !== "search" &&
+          kind !== "apply") ||
         (detailPhases.has(attempt.phase) &&
           kind === "anchor" &&
           segments.length >= 2 &&
-          (/^\d+$/u.test(leaf) || leaf.includes("-") || leaf.includes("_")));
+          hasDynamicLeaf);
       if (!looksLikeDynamicDetail) {
         continue;
       }
@@ -1766,13 +1757,442 @@ function stripGuidanceLabelPrefix(line: string): string {
   return line.replace(GUIDANCE_NOTE_LABEL_PREFIX_PATTERN, "").trim();
 }
 
+function matchesObservedDetailPattern(
+  pathname: string,
+  detailRoutePatterns: readonly { pattern: string }[],
+): boolean {
+  const pathSegments = pathname
+    .replace(/\/+$/u, "")
+    .split("/")
+    .filter(Boolean);
+  if (pathSegments.length < 2) {
+    return false;
+  }
+  return detailRoutePatterns.some(({ pattern }) => {
+    const patternSegments = pattern
+      .replace(/\/+$/u, "")
+      .split("/")
+      .filter(Boolean);
+    if (patternSegments.length !== pathSegments.length) {
+      return false;
+    }
+    return patternSegments.every(
+      (segment, index) =>
+        /^\{[^{}]+\}$/u.test(segment) ||
+        segment.toLowerCase() === pathSegments[index]!.toLowerCase(),
+    );
+  });
+}
+
+function inferObservedRouteKindFromContext(input: {
+  url: string;
+  targetStartingUrl: string;
+  attemptPhase?: SourceDebugWorkerAttempt["phase"];
+  contextLine?: string;
+  existingRouteKinds: ReadonlyMap<string, ReusableRouteKind>;
+  detailRoutePatterns: readonly { pattern: string }[];
+}): ReusableRouteKind | null {
+  const parsed = tryParseUrl(input.url);
+  if (!parsed) {
+    return null;
+  }
+  const pathname = decodeRoutePathname(parsed.pathname);
+  if (
+    input.url !== input.targetStartingUrl &&
+    matchesObservedDetailPattern(pathname, input.detailRoutePatterns)
+  ) {
+    return "detail";
+  }
+
+  const existingKind = input.existingRouteKinds.get(input.url);
+  if (existingKind && existingKind !== "anchor") {
+    return existingKind;
+  }
+
+  const contextLine = input.contextLine?.trim() ?? "";
+  if (contextLine) {
+    if (
+      input.url !== input.targetStartingUrl &&
+      (/^(?:detail note):/iu.test(contextLine) ||
+        /\b(?:job detail|detail page|detail route|detail url|posting page|vacancy page)\b/iu.test(
+          contextLine,
+        ))
+    ) {
+      return "detail";
+    }
+    if (
+      /^filter note:/iu.test(contextLine) ||
+      /\b(?:search (?:route|page|endpoint|url)|filter(?:ed)? (?:route|page|url|results))\b/iu.test(
+        contextLine,
+      )
+    ) {
+      return "search";
+    }
+    if (
+      /\b(?:start(?:ing)? (?:future )?discovery|listing (?:route|page|url)|jobs? index|careers? page|board index)\b/iu.test(
+        contextLine,
+      )
+    ) {
+      return "listing";
+    }
+    if (
+      /^apply note:/iu.test(contextLine) ||
+      /\b(?:apply (?:route|page|url|form|wizard))\b/iu.test(contextLine)
+    ) {
+      return "apply";
+    }
+  }
+
+  if (input.url !== input.targetStartingUrl && input.attemptPhase) {
+    const segments = pathname.split("/").filter(Boolean);
+    const leaf = segments.at(-1) ?? "";
+    if (
+      input.attemptPhase === "job_detail_validation" &&
+      segments.length >= 2 &&
+      !isAuthOrAccountRoutePath(pathname) &&
+      !isApplicationRoutePath(pathname) &&
+      (/^\d+$/u.test(leaf) || leaf.includes("-") || leaf.includes("_"))
+    ) {
+      return "detail";
+    }
+    if (
+      input.attemptPhase === "search_filter_probe" &&
+      parsed.search.length > 1
+    ) {
+      return "search";
+    }
+  }
+
+  return null;
+}
+
+const MAX_CONCISE_CONTROL_NAME_CHARS = 80;
+const CONTROL_ROLE_PREFIX_PATTERN =
+  /^(button|input|combobox|checkbox|radio|select|dropdown|toggle|switch|tab|link|textbox|searchbox|listbox|menu|menuitem)\s*:\s*(.+)$/iu;
+const CONTROL_ROLE_SUFFIX_PATTERN =
+  /^(.+?)\s+(button|input|combobox|checkbox|radio|select|dropdown|toggle|switch|tab|link|textbox|searchbox|listbox|filter|field|control)$/iu;
+const CONTROL_ACTION_VERB_SPLIT_PATTERN =
+  /\s+(?:filters?|updates?|opens?|triggers?|fetches?|loads?|submits?|allows?|works?|requires?|applies?|clears?|resets?|sorts?|navigates?|redirects?|displays?|shows?|renders?|uses?|is|are|can|will|should)\b/iu;
+
+function trimConciseControlLabel(raw: string): string | null {
+  const cleaned = raw
+    .replace(/\([^)]*[#.[][^)]*\)/gu, "")
+    .replace(/\s+/gu, " ")
+    .replace(/^[\s"'`•-]+|[\s"'`.,;:!?-]+$/gu, "")
+    .trim();
+  if (
+    cleaned.length < 2 ||
+    cleaned.length > MAX_CONCISE_CONTROL_NAME_CHARS ||
+    /^https?:\/\//iu.test(cleaned) ||
+    cleaned.startsWith("/") ||
+    /[.!?]\s+\S/u.test(cleaned)
+  ) {
+    return null;
+  }
+  return cleaned;
+}
+
+function extractConciseControlNames(
+  attempts: readonly SourceDebugWorkerAttempt[],
+): string[] {
+  const rawEntries = attempts.flatMap((attempt) => [
+    ...(attempt.phaseEvidence?.visibleControls ?? []),
+    ...attempt.confirmedFacts
+      .filter((fact) => /^reliable control:/i.test(fact))
+      .map(stripGuidanceLabelPrefix),
+  ]);
+
+  const names: string[] = [];
+  const seen = new Set<string>();
+  const pushName = (candidate: string | null) => {
+    if (!candidate) {
+      return;
+    }
+    const key = candidate.toLowerCase();
+    if (seen.has(key)) {
+      return;
+    }
+    seen.add(key);
+    names.push(candidate);
+  };
+
+  for (const entry of rawEntries) {
+    const normalized = entry.replace(/\s+/gu, " ").trim();
+    if (!normalized) {
+      continue;
+    }
+
+    const typedMatch = CONTROL_ROLE_PREFIX_PATTERN.exec(normalized);
+    if (typedMatch) {
+      pushName(trimConciseControlLabel(typedMatch[2] ?? ""));
+      continue;
+    }
+
+    const quotedLabels = [...normalized.matchAll(/["']([^"']{2,60})["']/gu)]
+      .map((match) => match[1]?.trim() ?? "")
+      .filter(
+        (label) =>
+          Boolean(label) &&
+          !/^(?:https?:\/\/|\/|[.#[])/iu.test(label) &&
+          !/[={};]/u.test(label),
+      );
+    const hasSentenceProse =
+      normalized.length > MAX_CONCISE_CONTROL_NAME_CHARS ||
+      /[.!?]\s+\S/u.test(normalized) ||
+      /[;—]| - /u.test(normalized) ||
+      CONTROL_ACTION_VERB_SPLIT_PATTERN.test(normalized);
+
+    if (!hasSentenceProse) {
+      pushName(trimConciseControlLabel(normalized));
+      continue;
+    }
+
+    let extractedAny = false;
+    for (const label of quotedLabels) {
+      const concise = trimConciseControlLabel(label);
+      if (concise) {
+        pushName(concise);
+        extractedAny = true;
+      }
+    }
+
+    const leadClause = normalized.split(/[;.\n—]| - /u)[0]?.trim() ?? "";
+    const subjectPart = leadClause
+      .split(CONTROL_ACTION_VERB_SPLIT_PATTERN)[0]
+      ?.replace(/^(?:use|click|select|toggle|open|type in|enter)\s+(?:the\s+)?/iu, "")
+      .trim();
+    if (subjectPart && subjectPart.length <= MAX_CONCISE_CONTROL_NAME_CHARS) {
+      const parts = subjectPart
+        .split(/\s+and\s+/iu)
+        .map((part) => part.trim())
+        .filter(Boolean);
+      if (
+        parts.length > 1 &&
+        parts.every((part) => CONTROL_ROLE_SUFFIX_PATTERN.test(part))
+      ) {
+        for (const part of parts) {
+          const concise = trimConciseControlLabel(part);
+          if (concise) {
+            pushName(concise);
+            extractedAny = true;
+          }
+        }
+      } else if (!extractedAny || CONTROL_ROLE_SUFFIX_PATTERN.test(subjectPart)) {
+        const concise = trimConciseControlLabel(subjectPart);
+        if (concise) {
+          pushName(concise);
+        }
+      }
+    }
+  }
+
+  return names;
+}
+
+function extractSelectorFingerprints(input: {
+  attempts: readonly SourceDebugWorkerAttempt[];
+  stableControlNames: readonly string[];
+  detailRoutePatterns: readonly { pattern: string }[];
+  startingRoutes: readonly { url: string; kind: ReusableRouteKind }[];
+  targetStartingUrl: string;
+}): string[] {
+  const fingerprints: string[] = [];
+  const seen = new Set<string>();
+  const push = (raw: string | null | undefined) => {
+    const cleaned = raw?.replace(/\s+/gu, " ").trim() ?? "";
+    if (!cleaned || cleaned.length > 100) {
+      return;
+    }
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) {
+      return;
+    }
+    seen.add(key);
+    fingerprints.push(cleaned);
+  };
+
+  const inspectLines = input.attempts.flatMap((attempt) => [
+    ...(attempt.phaseEvidence?.visibleControls ?? []),
+    ...attempt.confirmedFacts,
+  ]);
+
+  for (const rawLine of inspectLines) {
+    const line = rawLine.trim();
+    if (!line) {
+      continue;
+    }
+
+    // 1. Explicit typed control fingerprints such as `button:Show all`.
+    const typedMatch = CONTROL_ROLE_PREFIX_PATTERN.exec(line);
+    if (typedMatch) {
+      const role = typedMatch[1]!.toLowerCase();
+      const label = trimConciseControlLabel(typedMatch[2] ?? "");
+      if (label) {
+        push(`${role}:${label}`);
+      }
+    }
+
+    // 2. Concrete CSS / DOM / ARIA attribute selectors (e.g. `[data-testid="job-card"]`, `button[aria-label="Apply"]`).
+    for (const match of line.matchAll(
+      /(?:[a-z][a-z0-9-]*)?\[(?:data-[a-z0-9-]+|aria-[a-z0-9-]+|role|name|type|id|placeholder)(?:[~|^$*]?=(?:"[^"\n]{1,60}"|'[^'\n]{1,60}'|[^\s\]"'`]{1,60}))?\]/giu,
+    )) {
+      push(match[0]);
+    }
+
+    // 3. Explicit ARIA/test-id attribute assignments like `role="combobox"` or `aria-label="Location"`.
+    for (const match of line.matchAll(
+      /\b(?:role|aria-label|data-testid|data-test|data-cy)=(?:"[^"\n]{1,60}"|'[^'\n]{1,60}')/giu,
+    )) {
+      push(match[0]);
+    }
+
+    // 4. ID selectors in explicit selector contexts (parens, backticks, or tag#id).
+    for (const match of line.matchAll(
+      /(?:^|[\s(`])((?:[a-z][a-z0-9-]*)?#[a-z][a-z0-9_-]{1,50})(?=$|[\s)`.,;:])/giu,
+    )) {
+      push(match[1]);
+    }
+
+    // 5. Backtick-quoted class or compound selectors like `.job-card` or `input.search-field`.
+    for (const match of line.matchAll(
+      /`((?:[a-z][a-z0-9-]*)?\.[a-z][a-z0-9_-]{1,50}(?:\.[a-z][a-z0-9_-]{1,50})*)`/giu,
+    )) {
+      push(match[1]);
+    }
+
+    // 6. Explicit API / JSON endpoint paths mentioned in search/filter facts.
+    for (const match of line.matchAll(
+      /(?:^|[\s(`"'[])(\/[a-z0-9._~/-]*\.(?:json|xml|rss)(?:\?[a-z0-9._~=&%-]+)?)/giu,
+    )) {
+      push(`route:${match[1]}`);
+    }
+  }
+
+  // 7. Concise typed control-role fingerprints derived from stableControlNames.
+  for (const control of input.stableControlNames) {
+    const roleMatch = CONTROL_ROLE_SUFFIX_PATTERN.exec(control);
+    if (roleMatch) {
+      const label = roleMatch[1]!.trim();
+      const role = roleMatch[2]!.toLowerCase();
+      if (label.length >= 2) {
+        push(`${role}:${label}`);
+      }
+    }
+  }
+
+  // 8. Observed detail and non-root starting/search route fingerprints.
+  for (const detailPattern of input.detailRoutePatterns) {
+    push(`route:${detailPattern.pattern}`);
+  }
+  const startingParsed = tryParseUrl(input.targetStartingUrl);
+  for (const route of input.startingRoutes) {
+    if (route.url === input.targetStartingUrl && route.kind === "anchor") {
+      continue;
+    }
+    const parsed = tryParseUrl(route.url);
+    if (!parsed) {
+      continue;
+    }
+    if (
+      startingParsed &&
+      parsed.pathname === startingParsed.pathname &&
+      !parsed.search
+    ) {
+      continue;
+    }
+    if (parsed.pathname !== "/" || parsed.search) {
+      push(`route:${parsed.pathname}${parsed.search}`);
+    }
+  }
+
+  return fingerprints;
+}
+
+const DETAIL_GUIDANCE_OBSERVATION_PATTERN =
+  /\b(?:detail (?:page|view|url|route|frame|content|section|pane|pattern)|job detail|job description|child frame|injected frame|iframe|canonical (?:url|link)|\/<[^<>]+>|\/\{[^{}]+\})\b/iu;
+
+export function buildDetailGuidanceFromEvidence(input: {
+  attempts: readonly SourceDebugWorkerAttempt[];
+  intelligence: Pick<SourceIntelligenceArtifact, "collection">;
+  explicitDetailGuidance?: readonly string[];
+}): string[] {
+  const orderedAttempts = [
+    ...input.attempts.filter(
+      (attempt) => attempt.phase !== "replay_verification",
+    ),
+    ...input.attempts.filter(
+      (attempt) => attempt.phase === "replay_verification",
+    ),
+  ];
+
+  const detailLines: string[] = [...(input.explicitDetailGuidance ?? [])];
+
+  for (const attempt of orderedAttempts) {
+    const isDetailPhase = attempt.phase === "job_detail_validation";
+    const candidates = [
+      ...(isDetailPhase ? [attempt.resultSummary] : []),
+      ...attempt.confirmedFacts,
+    ];
+    for (const rawLine of candidates) {
+      const line = rawLine.trim();
+      if (!line) {
+        continue;
+      }
+      if (/^(?:apply note|reliable control|filter note):/iu.test(line)) {
+        continue;
+      }
+      if (
+        isDetailPhase ||
+        /^detail note:/iu.test(line) ||
+        DETAIL_GUIDANCE_OBSERVATION_PATTERN.test(line)
+      ) {
+        detailLines.push(line);
+      }
+    }
+  }
+
+  const patterns = input.intelligence.collection.detailRoutePatterns.map(
+    (entry) => entry.pattern,
+  );
+  if (patterns.length > 0) {
+    const joined = detailLines.join(" ").toLowerCase();
+    const missingPatterns = patterns.filter((pattern) => {
+      const normalizedPattern = pattern.toLowerCase();
+      const angleVariant = normalizedPattern.replace(/\{([^{}]+)\}/gu, "<$1>");
+      return (
+        !joined.includes(normalizedPattern) && !joined.includes(angleVariant)
+      );
+    });
+    if (missingPatterns.length > 0) {
+      detailLines.push(
+        `Detail note: Job detail pages follow observed route ${missingPatterns.length === 1 ? "pattern" : "patterns"} ${missingPatterns.join(", ")}.`,
+      );
+    }
+  }
+
+  return deduplicateTopicLines(detailLines);
+}
+
 export function buildSourceIntelligenceArtifact(input: {
   target: JobDiscoveryTarget;
   attempts: readonly SourceDebugWorkerAttempt[];
   currentArtifact: SourceInstructionArtifact | null;
   verification?: SourceInstructionArtifact["verification"];
 }) {
-  const routeLines = input.attempts.flatMap((attempt) => [
+  const orderedAttempts = [
+    ...input.attempts.filter(
+      (attempt) => attempt.phase !== "replay_verification",
+    ),
+    ...input.attempts.filter(
+      (attempt) => attempt.phase === "replay_verification",
+    ),
+  ];
+  const detailRoutePatterns = extractDetailRoutePatterns({
+    target: input.target,
+    attempts: orderedAttempts,
+    currentArtifact: input.currentArtifact,
+  });
+  const routeLines = orderedAttempts.flatMap((attempt) => [
     ...attempt.confirmedFacts,
     ...(attempt.phaseEvidence?.routeSignals ?? []),
   ]);
@@ -1781,11 +2201,79 @@ export function buildSourceIntelligenceArtifact(input: {
   const provider =
     input.currentArtifact?.intelligence.provider ??
     detectProvider(input.target, discoveredUrls);
+
+  const existingRouteKinds = new Map<string, ReusableRouteKind>();
+  for (const route of input.currentArtifact?.intelligence.collection
+    .startingRoutes ?? []) {
+    const normalizedUrl = canonicalizeRouteForReuse(route.url, anchorUrl);
+    if (normalizedUrl) {
+      existingRouteKinds.set(normalizedUrl, route.kind);
+    }
+  }
+
+  // Prefer observed attempt phase/context and detailRoutePatterns over URL-keyword heuristics.
+  const observedUrlEntries: Array<{
+    url: string;
+    attemptPhase: SourceDebugWorkerAttempt["phase"];
+    contextLine?: string;
+  }> = [];
+  for (const attempt of orderedAttempts) {
+    for (const fact of attempt.confirmedFacts) {
+      for (const url of extractSameHostUrls(input.target, [fact])) {
+        observedUrlEntries.push({
+          url,
+          attemptPhase: attempt.phase,
+          contextLine: fact,
+        });
+      }
+    }
+    for (const signal of attempt.phaseEvidence?.routeSignals ?? []) {
+      for (const url of extractSameHostUrls(input.target, [signal])) {
+        observedUrlEntries.push({
+          url,
+          attemptPhase: attempt.phase,
+        });
+      }
+    }
+  }
+  const observedRouteKindByUrl = new Map<string, ReusableRouteKind>();
+  for (const entry of observedUrlEntries) {
+    const normalizedUrl = canonicalizeRouteForReuse(entry.url, anchorUrl);
+    if (!normalizedUrl) {
+      continue;
+    }
+    const observedKind = inferObservedRouteKindFromContext({
+      url: normalizedUrl,
+      targetStartingUrl: input.target.startingUrl,
+      attemptPhase: entry.attemptPhase,
+      ...(entry.contextLine ? { contextLine: entry.contextLine } : {}),
+      existingRouteKinds,
+      detailRoutePatterns,
+    });
+    if (observedKind) {
+      observedRouteKindByUrl.set(normalizedUrl, observedKind);
+    }
+  }
+
+  const normalizedStartingUrl = canonicalizeRouteForReuse(
+    input.target.startingUrl,
+    anchorUrl,
+  );
+  const startingUrlPreferredKind =
+    (normalizedStartingUrl
+      ? (observedRouteKindByUrl.get(normalizedStartingUrl) ??
+        existingRouteKinds.get(normalizedStartingUrl) ??
+        null)
+      : null) ?? null;
+
   const startingRoutes = uniqueRoutes([
     {
       url: input.target.startingUrl,
       label: "Starting URL",
-      kind: inferRouteKind(input.target.startingUrl),
+      kind: resolveRouteKindForReuse(
+        input.target.startingUrl,
+        startingUrlPreferredKind,
+      ),
       confidence: 0.6,
     },
     ...(
@@ -1796,9 +2284,11 @@ export function buildSourceIntelligenceArtifact(input: {
         return [];
       }
 
+      const preferredKind =
+        observedRouteKindByUrl.get(normalizedUrl) ?? route.kind;
       const normalizedKind = resolveRouteKindForReuse(
         normalizedUrl,
-        route.kind,
+        preferredKind,
       );
       return shouldKeepRouteForReuse({
         url: normalizedUrl,
@@ -1814,7 +2304,15 @@ export function buildSourceIntelligenceArtifact(input: {
         return [];
       }
 
-      const kind = inferRouteKind(normalizedUrl);
+      const preferredKind =
+        observedRouteKindByUrl.get(normalizedUrl) ??
+        inferObservedRouteKindFromContext({
+          url: normalizedUrl,
+          targetStartingUrl: input.target.startingUrl,
+          existingRouteKinds,
+          detailRoutePatterns,
+        });
+      const kind = resolveRouteKindForReuse(normalizedUrl, preferredKind);
       return shouldKeepRouteForReuse({
         url: normalizedUrl,
         kind,
@@ -1839,26 +2337,13 @@ export function buildSourceIntelligenceArtifact(input: {
     startingRoutes,
     input.currentArtifact,
   );
-  const orderedAttempts = [
-    ...input.attempts.filter(
-      (attempt) => attempt.phase !== "replay_verification",
-    ),
-    ...input.attempts.filter(
-      (attempt) => attempt.phase === "replay_verification",
-    ),
-  ];
-  const stableControlNames = deduplicateTopicLines([
-    ...orderedAttempts.flatMap((attempt) => [
-      ...(attempt.phaseEvidence?.visibleControls ?? []),
-      ...attempt.confirmedFacts
-        .filter((fact) => /^reliable control:/i.test(fact))
-        .map(stripGuidanceLabelPrefix),
-    ]),
-  ]);
-  const detailRoutePatterns = extractDetailRoutePatterns({
-    target: input.target,
+  const stableControlNames = extractConciseControlNames(orderedAttempts);
+  const selectorFingerprints = extractSelectorFingerprints({
     attempts: orderedAttempts,
-    currentArtifact: input.currentArtifact,
+    stableControlNames,
+    detailRoutePatterns,
+    startingRoutes,
+    targetStartingUrl: input.target.startingUrl,
   });
   const listingMarkers = deduplicateTopicLines([
     ...(input.currentArtifact?.intelligence.collection.listingMarkers ?? []),
@@ -2004,18 +2489,14 @@ export function buildSourceIntelligenceArtifact(input: {
       listingMarkers,
     },
     apply: {
-      applyPath: inferApplyPath(
-        input.attempts,
-        input.currentArtifact,
-        authMarkers,
-      ),
+      applyPath: inferApplyPath(input.attempts, input.currentArtifact),
       authMarkers,
       consentMarkers,
       questionSurfaceHints,
       resumeUploadHints,
     },
     reliability: {
-      selectorFingerprints: stableControlNames,
+      selectorFingerprints,
       stableControlNames,
       failureFingerprints,
       verifiedAt,

@@ -155,3 +155,50 @@ test("a text-rich page is never a challenge page, and a sparse one still is", ()
     ),
   ).toBe(false);
 });
+
+test("strips inline and encoded link stylesheet, meta, noscript, template, and style tags from listing text", () => {
+  const html = `<html><body><main><article>
+    <link rel="stylesheet" href="https://cdn.example.test/job.css">
+    <meta name="robots" content="index,follow">
+    <noscript><link rel="stylesheet" href="https://cdn.example.test/noscript.css">Enable JS</noscript>
+    <template><style>.hidden { display: none; }</style><p>Template placeholder</p></template>
+    <h1>Senior Platform Engineer</h1>
+    <p>&lt;link rel="stylesheet" href="https://cdn.example.test/inline.css" /&gt;Own our distributed compute platform.</p>
+    <p>&amp;lt;link rel="stylesheet" href="https://cdn.example.test/double.css"&amp;gt;Build resilient Go and TypeScript services.</p>
+  </article></main></body></html>`;
+
+  const result = readListingHtml(html, "Senior Platform Engineer");
+  expect(result.detailHeading).toBe(true);
+  expect(result.text).toContain("Senior Platform Engineer");
+  expect(result.text).toContain("Own our distributed compute platform.");
+  expect(result.text).toContain("Build resilient Go and TypeScript services.");
+  expect(result.text).not.toContain("<link");
+  expect(result.text).not.toContain("stylesheet");
+  expect(result.text).not.toContain("Enable JS");
+  expect(result.text).not.toContain("Template placeholder");
+});
+
+test("excludes promotional and ad-banner blocks while preserving legitimate job description text", () => {
+  const html = `<html><body><main>
+    <div class="promo-banner">
+      <p>Upgrade to Accelerator Pro for faster applications</p>
+      <a href="/pricing">Try Pro</a>
+    </div>
+    <div class="tw-bg-black tw-text-white">
+      <a href="/pro">BLACK FRIDAY -69% on first month! Unlock 10x more remote jobs</a>
+    </div>
+    <article>
+      <h1>Staff Backend Engineer</h1>
+      <p>Keep our checkout pipeline fast during Black Friday traffic spikes and seasonal peaks.</p>
+      <p>Perks include competitive salary and employee discounts on partner products.</p>
+    </article>
+  </main></body></html>`;
+
+  const result = readListingHtml(html, "Staff Backend Engineer");
+  expect(result.detailHeading).toBe(true);
+  expect(result.text).toContain("Staff Backend Engineer");
+  expect(result.text).toContain("Black Friday traffic spikes");
+  expect(result.text).toContain("employee discounts on partner products");
+  expect(result.text).not.toContain("BLACK FRIDAY -69%");
+  expect(result.text).not.toContain("Accelerator Pro");
+});

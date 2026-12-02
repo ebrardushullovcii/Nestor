@@ -1691,7 +1691,7 @@ describe("buildSourceIntelligenceArtifact route filtering and reliability", () =
     expect(searchUrls).toEqual(["https://board.example.test/jobs/search"]);
   });
 
-  test("populates structured detailRoutePatterns, controls, markers, hints, and authMarkers from attempt facts and refuses easy_apply when account is required", () => {
+  test("populates structured detailRoutePatterns, concise controls, distinct selectorFingerprints, markers, hints, and preserves easy_apply alongside authMarkers", () => {
     const target = JobDiscoveryTargetSchema.parse({
       id: "target_structured_intel",
       label: "Structured Intel Board",
@@ -1791,11 +1791,21 @@ describe("buildSourceIntelligenceArtifact route filtering and reliability", () =
       intelligence.collection.detailRoutePatterns.map((entry) => entry.pattern),
     ).toEqual(["/at/{company-slug}/{job-slug}", "/jobs/{id}"]);
     expect(intelligence.collection.listingMarkers.length).toBeGreaterThan(0);
-    expect(intelligence.reliability.stableControlNames).toContain(
-      "Keyword search input and Remote toggle filter listings.",
-    );
-    expect(intelligence.reliability.selectorFingerprints).toEqual(
+    expect(intelligence.reliability.stableControlNames).toEqual([
+      "Keyword search input",
+      "Remote toggle",
+    ]);
+    expect(intelligence.reliability.selectorFingerprints).not.toEqual(
       intelligence.reliability.stableControlNames,
+    );
+    expect(intelligence.reliability.selectorFingerprints).toContain(
+      "input:Keyword search",
+    );
+    expect(intelligence.reliability.selectorFingerprints).toContain(
+      "toggle:Remote",
+    );
+    expect(intelligence.reliability.selectorFingerprints).toContain(
+      "route:/at/{company-slug}/{job-slug}",
     );
     expect(intelligence.apply.consentMarkers).toEqual([
       "Consent banner (CookieYes) appears late on page load.",
@@ -1803,7 +1813,166 @@ describe("buildSourceIntelligenceArtifact route filtering and reliability", () =
     expect(intelligence.apply.questionSurfaceHints.length).toBeGreaterThan(0);
     expect(intelligence.apply.resumeUploadHints.length).toBeGreaterThan(0);
     expect(intelligence.apply.authMarkers.length).toBeGreaterThan(0);
-    expect(intelligence.apply.applyPath).toBe("unknown");
+    expect(intelligence.apply.applyPath).toBe("easy_apply");
+  });
+
+  test("keeps stableControlNames concise and selectorFingerprints structural rather than copying long guidance paragraphs", () => {
+    const target = JobDiscoveryTargetSchema.parse({
+      id: "target_concise_controls",
+      label: "Concise Controls Board",
+      startingUrl: "https://board.example.test/jobs",
+      enabled: true,
+      adapterKind: "auto",
+      customInstructions: null,
+      instructionStatus: "draft",
+      validatedInstructionId: null,
+      draftInstructionId: null,
+      lastDebugRunId: null,
+      lastVerifiedAt: null,
+      staleReason: null,
+    });
+
+    const longGuidance =
+      'Reliable control: Use the "Location" dropdown (#location-filter) and "Remote only" toggle with [data-testid="remote-switch"]; clicking "Load more" fetches 20 additional cards from /jobs/search.json without reloading the whole page.';
+    const attempt = SourceDebugWorkerAttemptSchema.parse({
+      id: "attempt_concise",
+      runId: "run_concise",
+      targetId: target.id,
+      phase: "site_structure_mapping",
+      startedAt: "2026-12-01T10:00:00.000Z",
+      completedAt: "2026-12-01T10:01:00.000Z",
+      outcome: "succeeded",
+      completionMode: "structured_finish",
+      strategyLabel: "Site Structure Mapping",
+      strategyFingerprint: "site_structure_mapping",
+      resultSummary: "Observed controls and JSON search endpoint.",
+      confirmedFacts: [
+        longGuidance,
+        "Apply note: 5-step on-site Quick Apply wizard requires creating a candidate account (/sign-up/job-seeker).",
+      ],
+      phaseEvidence: {
+        visibleControls: ['button:Show all', 'role="combobox"'],
+      },
+    });
+
+    const intelligence = buildSourceIntelligenceArtifact({
+      target,
+      attempts: [attempt],
+      currentArtifact: null,
+    });
+
+    expect(intelligence.reliability.stableControlNames).toContain("Show all");
+    expect(intelligence.reliability.stableControlNames).toContain("Location");
+    expect(intelligence.reliability.stableControlNames).toContain("Remote only");
+    expect(intelligence.reliability.stableControlNames).toContain("Load more");
+    for (const control of intelligence.reliability.stableControlNames) {
+      expect(control.length).toBeLessThanOrEqual(80);
+    }
+    expect(intelligence.reliability.selectorFingerprints).toContain(
+      "button:Show all",
+    );
+    expect(intelligence.reliability.selectorFingerprints).toContain(
+      "#location-filter",
+    );
+    expect(intelligence.reliability.selectorFingerprints).toContain(
+      '[data-testid="remote-switch"]',
+    );
+    expect(intelligence.reliability.selectorFingerprints).toContain(
+      'role="combobox"',
+    );
+    expect(intelligence.reliability.selectorFingerprints).toContain(
+      "route:/jobs/search.json",
+    );
+    expect(intelligence.reliability.selectorFingerprints).not.toContain(
+      longGuidance.replace(/^Reliable control:\s*/i, ""),
+    );
+    expect(intelligence.apply.applyPath).toBe("easy_apply");
+    expect(intelligence.apply.authMarkers.length).toBeGreaterThan(0);
+  });
+
+  test("prefers observed attempt phase, model-reported route role, and detailRoutePatterns over URL-keyword heuristics", () => {
+    const target = JobDiscoveryTargetSchema.parse({
+      id: "target_observed_routes",
+      label: "Observed Routes Board",
+      startingUrl: "https://acme.example.test/",
+      enabled: true,
+      adapterKind: "auto",
+      customInstructions: null,
+      instructionStatus: "draft",
+      validatedInstructionId: null,
+      draftInstructionId: null,
+      lastDebugRunId: null,
+      lastVerifiedAt: null,
+      staleReason: null,
+    });
+
+    const mappingAttempt = SourceDebugWorkerAttemptSchema.parse({
+      id: "attempt_map_routes",
+      runId: "run_routes",
+      targetId: target.id,
+      phase: "site_structure_mapping",
+      startedAt: "2026-12-01T10:00:00.000Z",
+      completedAt: "2026-12-01T10:01:00.000Z",
+      outcome: "succeeded",
+      completionMode: "structured_finish",
+      strategyLabel: "Site Structure Mapping",
+      strategyFingerprint: "site_structure_mapping",
+      resultSummary: "Mapped non-English/custom listing route and detail URLs.",
+      confirmedFacts: [
+        "Navigation note: Start future discovery from https://acme.example.test/en/open-roles as the listing page.",
+        "Filter note: https://acme.example.test/en/open-roles?remote=true filters remote roles.",
+      ],
+    });
+
+    const detailAttempt = SourceDebugWorkerAttemptSchema.parse({
+      id: "attempt_detail_routes",
+      runId: "run_routes",
+      targetId: target.id,
+      phase: "job_detail_validation",
+      startedAt: "2026-12-01T10:01:00.000Z",
+      completedAt: "2026-12-01T10:02:00.000Z",
+      outcome: "succeeded",
+      completionMode: "structured_finish",
+      strategyLabel: "Job Detail Validation",
+      strategyFingerprint: "job_detail_validation",
+      resultSummary: "Confirmed full job description on detail page.",
+      confirmedFacts: [
+        "Detail note: Opening a posting loads https://acme.example.test/careers/senior-backend-42 with full requirements.",
+      ],
+      phaseEvidence: {
+        routeSignals: [
+          "https://acme.example.test/careers/senior-backend-42",
+        ],
+      },
+    });
+
+    const intelligence = buildSourceIntelligenceArtifact({
+      target,
+      attempts: [mappingAttempt, detailAttempt],
+      currentArtifact: null,
+    });
+
+    expect(
+      intelligence.collection.startingRoutes.map((route) => ({
+        url: route.url,
+        kind: route.kind,
+      })),
+    ).toEqual([
+      { url: "https://acme.example.test/", kind: "anchor" },
+      { url: "https://acme.example.test/en/open-roles", kind: "listing" },
+      {
+        url: "https://acme.example.test/en/open-roles?remote=true",
+        kind: "search",
+      },
+    ]);
+    expect(
+      intelligence.collection.startingRoutes.some((route) =>
+        route.url.includes("senior-backend-42"),
+      ),
+    ).toBe(false);
+    expect(
+      intelligence.collection.detailRoutePatterns.map((entry) => entry.pattern),
+    ).toContain("/careers/{slug}");
   });
 
   test("does not treat a same-site sign-up redirect as external_redirect, but preserves confirmed external_redirect even when authMarkers exist", () => {

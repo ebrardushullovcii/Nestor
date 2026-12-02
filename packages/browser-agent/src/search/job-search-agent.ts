@@ -101,6 +101,15 @@ import { withWarmSearchCache } from "./warm-search-cache";
  */
 const OPERATIONAL_COMPACTION_MAX_CHARS = 450_000;
 
+/**
+ * Preferred UTF-16 character chunk size for lossless `read_context_part`
+ * snapshots (such as large `read_page_api` responses and hidden-control dumps).
+ * Sized so ~100 KB API responses read in 1-2 turns instead of 13 while
+ * `createContextParts` still clamps to the active model window and halves on
+ * provider input-limit recovery.
+ */
+const SEARCH_CONTEXT_PART_CHARS = 112_000;
+
 export interface JobSearchAgentInput {
   modelContextWindowTokens?: number | undefined;
   resultCache?: SearchResultCache;
@@ -713,7 +722,8 @@ async function runJobSearchAgentPrivate(
   let observationRevision = 0;
   const contextParts = createContextParts();
   const views = createSearchViewDescriber({
-    storeHiddenControls: (text) => contextParts.store(text, 8192),
+    storeHiddenControls: (text) =>
+      contextParts.store(text, SEARCH_CONTEXT_PART_CHARS),
   });
   const pageTools = createPageTools(
     {
@@ -1415,7 +1425,7 @@ async function runJobSearchAgentPrivate(
       if (response.ok()) recordListingRead(requestedUrl, body);
       const totalBytes = Buffer.byteLength(body);
       if (totalBytes > 32 * 1024) {
-        const id = contextParts.store(body, 8192);
+        const id = contextParts.store(body, SEARCH_CONTEXT_PART_CHARS);
         let parsed: unknown;
         try {
           parsed = JSON.parse(body);
