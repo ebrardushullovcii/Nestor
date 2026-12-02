@@ -1,4 +1,5 @@
 import { useSitePage } from "@renderer/features/job-lists/use-site-page";
+import { ListReadError } from "@renderer/features/job-lists/list-read-error";
 import { canRetrySavedResumeImport } from "@nestor/contracts";
 import { getRunningResumeImportProgress } from "@renderer/features/job-finder/lib/profile-resume-panel-utils";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -398,7 +399,8 @@ export function ProfileSetupScreen(props: {
   // Canonical readiness derivation: every visible setup count reads this one
   // presentation model, so the summary card and sticky footer cannot diverge
   // when a canonical blocker and a pending review item coexist.
-  const enabledSites = useSitePage({ limit: 1 }).enabledTotal;
+  const sites = useSitePage({ limit: 1 });
+  const { enabledTotal: enabledSites, loaded: sitesLoaded } = sites;
   const pathReadiness = useMemo(
     () =>
       evaluateProfileSetupReadiness(
@@ -416,7 +418,8 @@ export function ProfileSetupScreen(props: {
       }),
     [draftAwareReviewItems, pathReadiness],
   );
-  const canFinishSetup = readinessPresentation.remainingBlockerCount === 0;
+  const canFinishSetup =
+    sitesLoaded && readinessPresentation.remainingBlockerCount === 0;
   // Named, not counted: the stepper chips already carry the per-step review
   // counts, so the footer states what is missing in words, and says which
   // step to open when it is not the one on screen.
@@ -427,12 +430,14 @@ export function ProfileSetupScreen(props: {
         ? ""
         : ` (${formatProfileSetupStepLabel(step)} step)`;
     return [
-      ...readinessPresentation.blockers.map(
-        (blocker) =>
-          `${getProfileSetupReadinessBlockerLabel(blocker.id)}${whereToGo(
-            getProfileSetupReadinessBlockerStep(blocker.id),
-          )}`,
-      ),
+      ...readinessPresentation.blockers
+        .filter((blocker) => sitesLoaded || blocker.id !== "discovery_source")
+        .map(
+          (blocker) =>
+            `${getProfileSetupReadinessBlockerLabel(blocker.id)}${whereToGo(
+              getProfileSetupReadinessBlockerStep(blocker.id),
+            )}`,
+        ),
       ...draftAwareReviewItems
         .filter(
           (item) =>
@@ -451,6 +456,7 @@ export function ProfileSetupScreen(props: {
     draftAwareReviewItems,
     profileSetupState.currentStep,
     readinessPresentation,
+    sitesLoaded,
   ]);
 
   const reviewQueue = (
@@ -585,6 +591,16 @@ export function ProfileSetupScreen(props: {
               unreadImportSteps={unreadImportSteps}
             />
           )}
+
+          {!sitesLoaded && sites.error !== null ? (
+            <ListReadError
+              error={sites.error}
+              inline
+              inlineText="Couldn’t read your job sites. Try again to check whether setup can finish."
+              onRetry={sites.refresh}
+              what="Job sites"
+            />
+          ) : null}
 
           {/* Setup opens on the first step that needs the person, so what
               the last import left behind is said here, on every step, not

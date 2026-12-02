@@ -291,3 +291,100 @@ test("captureModelPageImage masks Greenhouse security_code inputs by name, id, h
     await browser.close();
   }
 });
+
+test.each([
+  {
+    name: "fieldset legend",
+    markup:
+      "<fieldset><legend>Security Code</legend><div>{boxes}</div></fieldset>",
+  },
+  {
+    name: "aria-labelledby",
+    markup:
+      '<div role="group" aria-labelledby="verification-title"><h2 id="verification-title">Enter the code</h2><div>{boxes}</div></div>',
+    attribute: 'inputmode="numeric"',
+  },
+  {
+    name: "paragraph",
+    markup:
+      "<section><p>Enter the 8-character code to confirm your email.</p><div>{boxes}</div></section>",
+  },
+  {
+    name: "wrapping label",
+    markup: "<label>Enter the code<div>{boxes}</div></label>",
+  },
+  {
+    name: "label bound to the first box",
+    markup:
+      '<section><label for="slot-0">Security code</label><div>{boxes}</div></section>',
+  },
+  {
+    name: "div prompt",
+    markup:
+      '<section><div class="label">Security code</div><div>{boxes}</div></section>',
+  },
+  {
+    name: "span prompt",
+    markup:
+      "<section><span>Enter the 8-character code</span><div>{boxes}</div></section>",
+  },
+  {
+    name: "nested heading",
+    markup:
+      "<section><header><h2>Security code</h2></header><div>{boxes}</div></section>",
+  },
+  {
+    name: "preceding prompt in a mixed form",
+    markup:
+      '<label>Email <input type="email"></label><p>Enter the 8-character code</p><div class="boxes">{boxes}</div>',
+  },
+  {
+    name: "autocomplete group in a short-only form",
+    markup: '<div class="boxes">{boxes}</div>',
+    autocomplete: true,
+  },
+])(
+  "omits segmented code traces and masks only the eight image fields for $name",
+  async ({ markup, attribute = 'maxlength="1"', autocomplete }) => {
+    const browser = await chromium.launch({ headless: true });
+    const dir = mkdtempSync(
+      path.join(os.tmpdir(), "nestor-segmented-code-trace-"),
+    );
+    vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
+    try {
+      const context = await browser.newContext();
+      const page = await context.newPage();
+      const code = "12734965";
+      const inputs = Array.from(
+        code,
+        (character, index) =>
+          `<input id="slot-${index}" ${attribute} value="${character}" ${autocomplete && index === 0 ? 'autocomplete="one-time-code"' : ""}>`,
+      ).join("");
+      await page.setContent(`<form>
+      <label>Middle initial <input maxlength="1" value="J"></label>
+      ${markup.replace("{boxes}", inputs)}
+      <div><h2>Available weekdays</h2><input inputmode="numeric" maxlength="1" value="1"><input inputmode="numeric" maxlength="1" value="5"></div>
+    </form>`);
+      const capture = vi.fn<TracePageCapture>(() =>
+        Promise.resolve(new Uint8Array([1, 2, 3])),
+      );
+      bindTracePage(page, "segmented-code", capture);
+      await traceFinalPage(page);
+      expect(capture).not.toHaveBeenCalled();
+      const file = readdirSync(dir).find((name) => name.endsWith(".jsonl"))!;
+      expect(readFileSync(path.join(dir, file), "utf8")).toContain(
+        '"omitted":"verification privacy"',
+      );
+      await captureModelPageImage(page);
+      const expected = await Promise.all(
+        Array.from(code, (_, index) =>
+          page.locator(`#slot-${index}`).boundingBox(),
+        ),
+      );
+      expect(capture.mock.calls[0]?.[1].masks).toEqual(expected);
+    } finally {
+      await browser.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);

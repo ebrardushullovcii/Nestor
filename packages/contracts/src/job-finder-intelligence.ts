@@ -440,7 +440,17 @@ export const EMPLOYER_SUFFIXES: ReadonlySet<string> = new Set([
  * variants. Empty means the label is too ambiguous to associate with a send.
  */
 export function normalizeEmployerKey(value: string): string {
-  const normalized = normalizeCompanyName(value.normalize("NFKC"));
+  const normalized = normalizeCompanyName(
+    value
+      .normalize("NFKC")
+      .replace(
+        /(?<![\p{L}\p{N}])[a-z](?:\s*\.\s*[a-z])+\.?(?![\p{L}\p{N}])/giu,
+        (abbreviation) => {
+          const suffix = abbreviation.replace(/[.\s]/gu, "").toLowerCase();
+          return EMPLOYER_SUFFIXES.has(suffix) ? suffix : abbreviation;
+        },
+      ),
+  );
   const tokens = normalized.split(" ");
   while (tokens.length > 1 && EMPLOYER_SUFFIXES.has(tokens.at(-1)!)) {
     tokens.pop();

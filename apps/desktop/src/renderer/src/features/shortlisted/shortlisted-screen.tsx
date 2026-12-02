@@ -202,7 +202,9 @@ export function ShortlistedScreen() {
         bulkReadyTotal -
           bulkReadyRows.filter((row) => selection.ids.has(row.id)).length,
       )
-    : readySelected;
+    : selection.loadedAll || selection.ids.size > 1
+      ? bulkReadyRows.filter((row) => selection.ids.has(row.id)).length
+      : readySelected;
   const readyToApply = selectedCount > 0 ? applySelected : bulkReadyTotal;
   const notReadyToApprove = selectedCount - readySelected;
 
@@ -528,12 +530,17 @@ export function ShortlistedScreen() {
               }
             : target();
       if (!input || ("ids" in input && input.ids.length === 0)) return;
+      const bulk =
+        scope !== "target" ||
+        !("ids" in input) ||
+        input.ids.length > 1 ||
+        latest.current.selection.loadedAll;
       setApplySkips([]);
       setBusy("apply");
       try {
         const result = await window.nestor.jobFinder.applyJobs({
           selection: input,
-          ...(scope === "target" && "ids" in input ? {} : { bulk: true }),
+          ...(bulk ? { bulk: true } : {}),
         });
         setSelection(NO_SELECTION);
         setApplySkips(result.skipped);

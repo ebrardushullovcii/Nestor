@@ -25,10 +25,20 @@ import {
   sanitizeEmployerLabel,
   sanitizeObservedEmployerLabel,
   normalizeCompanyName,
+  normalizeEmployerKey,
 } from "./job-finder-intelligence";
 
 const now = "2026-08-15T10:00:00.000Z";
 const hash = (char: string) => char.repeat(64);
+
+it("matches dotted legal suffixes without collapsing unrelated dotted names", () => {
+  expect(normalizeEmployerKey("Acme L.L.C.")).toBe(
+    normalizeEmployerKey("Acme LLC"),
+  );
+  expect(normalizeEmployerKey("Acme L. L. C.")).toBe("acme");
+  expect(normalizeEmployerKey("Acme L.T.D. Europe")).toBe("acme");
+  expect(normalizeEmployerKey("Acme X.Y.")).toBe("acme x y");
+});
 
 const validGroupedDecisionInput = () => ({
   id: "decision-1",

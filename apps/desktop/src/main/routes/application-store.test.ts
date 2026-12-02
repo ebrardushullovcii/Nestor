@@ -419,6 +419,66 @@ describe("application commands in main", () => {
       );
     });
 
+    it.each([false, true])(
+      "uses only a matching send snapshot after an operator confirmation (snapshot=%s)",
+      async (hasSnapshot) => {
+        const pdf = await writePdf(attachment.fileName, "prepared PDF");
+        const receipt = SubmissionOutcomeRecordSchema.parse(
+          mocks.getSubmissionReceipt(),
+        );
+        mocks.getSubmissionReceipt.mockReturnValue({
+          ...receipt,
+          resultId: "application_5_attempt_2",
+          evidence: [{ ...receipt.evidence[0]!, kind: "operator_confirmation" }],
+        });
+        const review = {
+          siteLabel: "Replica",
+          preparedAt: at,
+          answers: [
+            {
+              question: "Location",
+              answer: "Berlin",
+              source: "Profile",
+              written: false,
+            },
+          ],
+          attachments: [{ ...attachment, savedSha256: pdf.sha256 }],
+        };
+        mocks.resumePathsByHash.mockReturnValue([pdf.filePath]);
+        mocks.getWork.mockReturnValue({
+          attempt: 2,
+          execution: {},
+          reviewCard: review,
+        });
+        mocks.getResumeArtifact.mockReturnValue({
+          ...pdf,
+          fileName: attachment.fileName,
+        });
+        mocks.getAttemptProgress.mockReturnValue({
+          sends: [
+            {
+              sendCallId: hasSnapshot
+                ? receipt.idempotencyKey
+                : "different-press",
+              review,
+            },
+          ],
+        });
+
+        await expect(
+          executeApplicationStoreCommand("get-application-details", target),
+        ).resolves.toMatchObject({
+          reviewCard: hasSnapshot ? { answers: review.answers } : null,
+          sentResume: {
+            provenance: hasSnapshot
+              ? "verified_sent_pdf"
+              : "archived_attachment_unconfirmed",
+            available: true,
+          },
+        });
+      },
+    );
+
     it("returns unavailable with filename and text when no digest was recorded", async () => {
       const archive = await writePdf(attachment.fileName, "legacy bytes");
       mocks.getResumeArtifact.mockReturnValue({

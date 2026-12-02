@@ -408,6 +408,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
       return (
         sql(
           `SELECT pdf_path AS path FROM resumes WHERE pdf_path IS NOT NULL
+           UNION SELECT path FROM resume_pdf_assets
            UNION SELECT json_extract(before_json, '$.pdf_path') FROM resume_changes
              WHERE undone_at IS NULL AND json_extract(before_json, '$.pdf_path') IS NOT NULL
            UNION SELECT json_extract(previous_json, '$.pdfPath') FROM resumes

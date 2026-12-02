@@ -4083,11 +4083,33 @@ it("recovers interrupted preparation, settles an interrupted send from its saved
 });
 
 it.each([
-  { reported: "confirmed", outcome: "submitted", state: "submitted" },
-  { reported: "failed", outcome: "not_submitted", state: "failed" },
+  {
+    reported: "confirmed",
+    outcome: "submitted",
+    state: "submitted",
+    later: null,
+  },
+  {
+    reported: "failed",
+    outcome: "not_submitted",
+    state: "failed",
+    later: null,
+  },
+  {
+    reported: "confirmed",
+    outcome: "submitted",
+    state: "submitted",
+    later: "failed",
+  },
+  {
+    reported: "confirmed",
+    outcome: "submitted",
+    state: "submitted",
+    later: "uncertain",
+  },
 ] as const)(
-  "restores the $outcome revision of a submitting application with two receipts for one press",
-  async ({ reported, outcome, state }) => {
+  "restores the $outcome revision of a submitting application (later press: $later)",
+  async ({ reported, outcome, state, later }) => {
     const f = await setup(1, undefined, { onDisk: true });
     const guards = createSendGuards(f.jobs);
     f.deps.authorityRepository = guards;
@@ -4125,6 +4147,25 @@ it.each([
         idempotencyKey: original!.idempotencyKey,
       },
     ]);
+    if (later) {
+      await vi.waitFor(() =>
+        expect(Date.now()).toBeGreaterThan(Date.parse(original!.attemptedAt)),
+      );
+      expect(
+        await preparation.recordSendOutcome!({
+          sendCallId: "later-press",
+          outcome: later,
+          evidence: "A later press did not confirm a send.",
+          pageUrl,
+        }),
+      ).toMatchObject({ recorded: true });
+      const latest = (await guards.listSubmissionOutcomeRecords()).at(-1)!;
+      expect(latest.idempotencyKey).not.toBe(original!.idempotencyKey);
+      expect(latest.attemptedAt > original!.attemptedAt).toBe(true);
+      expect(latest.outcome).toBe(
+        later === "failed" ? "not_submitted" : "outcome_uncertain",
+      );
+    }
     expect(f.applications.getApplication(row.id)?.state).toBe("submitting");
     f.service.stop();
     f.jobs.close();
@@ -4144,6 +4185,8 @@ it.each([
     await restarted.start();
     expect(applications.getApplication(row.id)?.state).toBe(state);
     expect(applications.getSubmissionReceipt(row.id)?.id).toBe(receipts[1]?.id);
+    if (state === "submitted")
+      expect(jobs.getJob(row.jobId)?.stage).toBe("applied");
     expect(f.execute).toHaveBeenCalledOnce();
   },
 );

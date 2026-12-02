@@ -233,6 +233,8 @@ it.each([
   { stage: "resume", scope: "tab" },
   { stage: "shortlisted", scope: "selection" },
   { stage: "resume", scope: "selection" },
+  { stage: "shortlisted", scope: "explicit" },
+  { stage: "resume", scope: "explicit" },
 ] as const)(
   "queues only eligible jobs from the $stage $scope and keeps deliberate retries",
   async ({ stage, scope }) => {
@@ -306,7 +308,12 @@ it.each([
       fireEvent.click(
         within(list).getByRole("button", { name: "Apply to 1 selected" }),
       );
-    if (scope === "selection") {
+    if (scope === "explicit") {
+      await enterSelection();
+      for (const id of [blocked, active, sent, first])
+        fireEvent.click(selectJob(id));
+      applySelected();
+    } else if (scope === "selection") {
       await enterSelection();
       fireEvent.click(
         within(list).getByRole("button", { name: "Select all 5 matching" }),
@@ -319,13 +326,16 @@ it.each([
       );
     }
     await screen.findByText(
-      scope === "selection" ? "Applying to 1 job" : "Applying to 2 jobs",
+      scope === "tab" ? "Applying to 2 jobs" : "Applying to 1 job",
     );
     expect(applyJobs).toHaveBeenNthCalledWith(1, {
-      selection: {
-        filter: { stage, text: "" },
-        except: scope === "selection" ? [second] : [],
-      },
+      selection:
+        scope === "explicit"
+          ? { ids: [blocked, active, sent, first] }
+          : {
+              filter: { stage, text: "" },
+              except: scope === "selection" ? [second] : [],
+            },
       bulk: true,
     });
     expect(screen.queryByText(/(?:wasn’t|weren’t) queued/)).toBeNull();
@@ -340,7 +350,7 @@ it.each([
       [first, "queued"],
       ...(scope === "tab" ? [[second, "queued"]] : []),
     ]);
-    if (scope === "selection") {
+    if (scope !== "tab") {
       await enterSelection();
       fireEvent.click(selectJob(blocked));
       applySelected();
@@ -421,49 +431,87 @@ it("opens the next job when the open one leaves the tab, and nothing when the ta
   );
 });
 
-it("applies the jobs on this page of Approved, next to all and the ticked ones", async () => {
-  // A page holds fifty: with fifty-five approved, this page is fewer than all.
-  ({ added: ids } = store.saveFoundJobs({
-    searchId: null,
-    jobs: Array.from({ length: 52 }, (_, index) => job(index + 4)),
-  }));
-  const every = store
-    .sql("SELECT id FROM jobs ORDER BY id")
-    .all()
-    .map((row) => (row as { id: number }).id);
-  store.setStage(every, "shortlisted");
-  approveOriginalResumesForTests(store, every);
-  const applications = createApplicationStore(store);
-  const applyJobs = vi.fn(
-    (input: Parameters<typeof applications.applyJobs>[0]) =>
-      Promise.resolve(applications.applyJobs(input)),
-  );
-  Object.assign(window.nestor, {
-    jobFinder: {
-      applyJobs,
-      applicationsForJobs: () => Promise.resolve([]),
-      onApplicationsChange: () => () => undefined,
-    },
-  });
-  render(
-    <MemoryRouter>
-      <ToastProvider>
-        <ShortlistedScreen />
-      </ToastProvider>
-    </MemoryRouter>,
-  );
-  fireEvent.click(await screen.findByRole("button", { name: "Approved 55" }));
-  expect(
-    await screen.findByRole("button", { name: "Apply to all 55 jobs" }),
-  ).toBeTruthy();
-  fireEvent.click(
-    screen.getByRole("button", { name: "Apply to the 50 jobs on this page" }),
-  );
-  await screen.findByText("Applying to 50 jobs");
-  const sent = applyJobs.mock.calls[0]![0];
-  expect(sent).toMatchObject({ bulk: true });
-  expect("ids" in sent.selection && sent.selection.ids).toHaveLength(50);
-});
+it.each(["page button", "first Select All"])(
+  "applies only eligible jobs on this page of Approved via %s",
+  async (scope) => {
+    // A page holds fifty: with fifty-five approved, this page is fewer than all.
+    ({ added: ids } = store.saveFoundJobs({
+      searchId: null,
+      jobs: Array.from({ length: 52 }, (_, index) => job(index + 4)),
+    }));
+    const every = store
+      .sql("SELECT id FROM jobs ORDER BY id")
+      .all()
+      .map((row) => (row as { id: number }).id);
+    store.setStage(every, "shortlisted");
+    approveOriginalResumesForTests(store, every);
+    const applications = createApplicationStore(store);
+    const [blocked, active] = createResumeCommandReads(store, () => [])
+      .list({ stage: "resume", limit: 2 })
+      .rows.map(({ id }) => id) as [number, number];
+    applications.applyJobs({ selection: { ids: [blocked] } });
+    const attempt = applications.claimNext()!;
+    applications.skip(
+      attempt.id,
+      attempt.attempt,
+      "Employer application cap reached.",
+    );
+    applications.applyJobs({ selection: { ids: [active] } });
+    const applyJobs = vi.fn(
+      (input: Parameters<typeof applications.applyJobs>[0]) =>
+        Promise.resolve(applications.applyJobs(input)),
+    );
+    Object.assign(window.nestor, {
+      jobFinder: {
+        applyJobs,
+        applicationsForJobs: () => Promise.resolve([]),
+        onApplicationsChange: () => () => undefined,
+      },
+    });
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <ShortlistedScreen />
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Approved 55" }));
+    expect(
+      await screen.findByRole("button", { name: "Apply to all 53 jobs" }),
+    ).toBeTruthy();
+    if (scope === "first Select All") {
+      const list = screen.getByRole("region", { name: "Approved resumes" });
+      fireEvent.click(within(list).getByRole("button", { name: "Select" }));
+      fireEvent.click(
+        within(list).getByRole("checkbox", {
+          name: "Select all 50 shown jobs",
+        }),
+      );
+      fireEvent.click(
+        within(list).getByRole("button", { name: "Apply to 48 selected" }),
+      );
+    } else {
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Apply to the 48 jobs on this page",
+        }),
+      );
+    }
+    await screen.findByText("Applying to 48 jobs");
+    const sent = applyJobs.mock.calls[0]![0];
+    expect(sent).toMatchObject({ bulk: true });
+    expect("ids" in sent.selection && sent.selection.ids).toHaveLength(
+      scope === "first Select All" ? 50 : 48,
+    );
+    expect(applications.forJobs([blocked, active])).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ jobId: blocked, state: "skipped" }),
+        expect.objectContaining({ jobId: active, state: "queued" }),
+      ]),
+    );
+    expect(screen.queryByText(/(?:wasn’t|weren’t) queued/)).toBeNull();
+  },
+);
 
 it("opens on Approved when nothing waits for review, and an empty tab offers the next step", async () => {
   approveOriginalResumesForTests(store, ids);

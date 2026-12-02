@@ -387,6 +387,43 @@ test("a failed site check when finishing setup shows an inline error and can be 
   );
 });
 
+test("cold setup distinguishes an unreadable site list from zero enabled sites", async () => {
+  createProfileStore(store).patch({
+    fields: { "workEligibility.requiresVisaSponsorship": false },
+    lists: { "workEligibility.authorizedWorkCountries": ["Germany"] },
+  });
+  state.profileSetupState.currentStep = "extras";
+  const jobs = window.nestor.jobs;
+  const run = jobs.run.bind(jobs);
+  let refuse = true;
+  vi.spyOn(jobs, "run").mockImplementation((name, input) => {
+    if (name === "list_sites" && refuse)
+      return Promise.reject(new Error("Unexpected site read"));
+    return run(name, input);
+  });
+  renderSetup();
+
+  const finish = await screen.findByRole("button", {
+    name: "Finish setup and find jobs",
+  });
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "Couldn’t read your job sites",
+  );
+  expect(finish.hasAttribute("disabled")).toBe(true);
+  expect(screen.queryByText(/add a job site/i)).toBeNull();
+
+  refuse = false;
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByText(/add a job site/i)).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(finish.hasAttribute("disabled")).toBe(true);
+
+  act(() => {
+    createJobSitesStore(store).add({ text: "https://jobs.example.test" });
+  });
+  await waitFor(() => expect(finish.hasAttribute("disabled")).toBe(false));
+});
+
 test("a failed first read shows the framed read error under the page header, then recovers", async () => {
   const jobs = (window as unknown as { nestor: { jobs: DesktopJobsBridge } })
     .nestor.jobs;

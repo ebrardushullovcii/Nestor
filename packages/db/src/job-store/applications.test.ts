@@ -3192,8 +3192,8 @@ it("Fit groups history by exact employer keys and omits junk labels and unconfir
   );
 });
 
-it.each(["submit", "ledger", "person", "skip"] as const)(
-  "queues only found and shortlisted fits for the normalized employer after %s",
+it.each(["submit", "ledger", "person", "skip", "stop preparation"] as const)(
+  "queues found, shortlisted and approved fits for the normalized employer after %s",
   (outcome) => {
     const { jobs, applications } = open();
     const ids = add(jobs, 6);
@@ -3206,7 +3206,7 @@ it.each(["submit", "ledger", "person", "skip"] as const)(
       number,
     ];
     const companies = [
-      "Camunda Services GmbH",
+      "Camunda Services G.M.B.H.",
       "Camunda",
       "CAMUNDA Europe Ltd.",
       "Camunda",
@@ -3242,9 +3242,19 @@ it.each(["submit", "ledger", "person", "skip"] as const)(
     });
     const at = "2026-12-01T10:00:00.000Z";
     const reason = "This employer accepts only three applications in 60 days.";
+    const stopped = outcome === "skip" || outcome === "stop preparation";
     if (outcome === "skip") {
       expect(applications.skip(row.id, row.attempt, reason)).toBe(true);
       expect(applications.skip(row.id, row.attempt, reason)).toBe(false);
+    } else if (outcome === "stop preparation") {
+      const stop = {
+        id: row.id,
+        attempt: row.attempt,
+        state: "stopped",
+        error: reason,
+      } as const;
+      expect(applications.finishPreparation(stop)).toBe(true);
+      expect(applications.finishPreparation(stop)).toBe(false);
     } else {
       const receipt = SubmissionOutcomeRecordSchema.parse({
         id: "employer-cap-receipt",
@@ -3287,30 +3297,36 @@ it.each(["submit", "ledger", "person", "skip"] as const)(
         expect(applications.reportSendByPerson(row.id, receipt)).toBe(true);
       }
     }
-    expect(jobs.unscoredJobIds(10, { includeBackground: false })).toEqual([
-      shortlisted,
+    const invalidated = [
       found,
-    ]);
-    for (const id of [found, shortlisted])
+      shortlisted,
+      approved,
+      ...(stopped ? [original] : []),
+    ];
+    expect(
+      new Set(jobs.unscoredJobIds(10, { includeBackground: false })),
+    ).toEqual(new Set(invalidated));
+    for (const id of invalidated)
       expect(jobs.getJob(id)).toMatchObject({
         fitScore: 52,
         fitSummary: "Earlier fit",
         fitStale: true,
       });
-    for (const id of [hidden, approved, unrelated])
+    for (const id of [hidden, unrelated])
       expect(jobs.getJob(id)?.fitStale).toBe(false);
     expect(changes).toHaveLength(1);
-    expect(changes[0]?.stages.toSorted()).toEqual(["found", "shortlisted"]);
-    expect(changes[0]?.ids?.toSorted((a, b) => a - b)).toEqual([
-      found,
-      shortlisted,
+    expect(changes[0]?.stages.toSorted()).toEqual([
+      "found",
+      "resume",
+      "shortlisted",
     ]);
+    expect(new Set(changes[0]?.ids)).toEqual(new Set(invalidated));
     const facts = readFitCompanyApplicationHistory(jobs, ["Camunda"]).get(
       "camunda",
     );
-    expect(facts?.submittedDates).toEqual(outcome === "skip" ? [] : [at]);
+    expect(facts?.submittedDates).toEqual(stopped ? [] : [at]);
     expect(facts?.priorStops.map((stop) => stop.reason)).toEqual(
-      outcome === "skip" ? [reason] : [],
+      stopped ? [reason] : [],
     );
   },
 );
@@ -3393,7 +3409,7 @@ it.each(["filter", "page"] as const)(
       bulk: true,
     });
     expect(result.queuedJobIds.toSorted((a, b) => a - b)).toEqual(eligible);
-    if (scope === "filter") expect(result.skipped).toEqual([]);
+    expect(result).toMatchObject({ unchanged: 0, notReady: 0, skipped: [] });
     expect(
       applications
         .forJobs([skipped, legacy, active, submitted])

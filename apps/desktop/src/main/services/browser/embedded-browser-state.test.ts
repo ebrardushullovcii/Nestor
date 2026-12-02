@@ -2,8 +2,10 @@ import { app } from "electron";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { browserUserAgent } from "./browser-navigation";
 import { EmbeddedBrowser } from "./embedded-browser";
-import type { Browser, Page } from "playwright";
+import { chromium, type Browser, type Page } from "playwright";
+import { isVerificationCodeControl } from "@nestor/contracts";
 import { createStubBrowserSessionRuntime } from "@nestor/browser-runtime";
+import type { readVisibleVerificationInputs } from "@nestor/browser-runtime/apply-page";
 import { withEmbeddedBrowserActivity } from "./embedded-browser-runtime";
 import type { ViewRect } from "./embedded-browser-layout";
 
@@ -178,7 +180,7 @@ function makeContents(id: string) {
       framesInSubtree: [
         {
           url: `https://jobs.example/${id}`,
-          executeJavaScript: vi.fn<() => Promise<unknown>>(() =>
+          executeJavaScript: vi.fn<(source: string) => Promise<unknown>>(() =>
             Promise.resolve([]),
           ),
         },
@@ -300,6 +302,83 @@ describe("overlay snapshots", () => {
     expect(await browser.captureActivePage()).toEqual({ dataUrl: null });
     expect(contents.capturePage).toHaveBeenCalledOnce();
   });
+
+  test.each([
+    {
+      name: "fieldset legend",
+      markup:
+        "<fieldset><legend>Security code</legend><div>{boxes}</div></fieldset>",
+    },
+    {
+      name: "label bound to the first box",
+      markup:
+        '<section><label for="slot-0">Security code</label><div>{boxes}</div></section>',
+    },
+    {
+      name: "div prompt",
+      markup:
+        '<section><div class="label">Security code</div><div>{boxes}</div></section>',
+    },
+    {
+      name: "span prompt",
+      markup:
+        "<section><span>Enter the 8-character code</span><div>{boxes}</div></section>",
+    },
+    {
+      name: "nested heading",
+      markup:
+        "<section><header><h2>Security code</h2></header><div>{boxes}</div></section>",
+    },
+    {
+      name: "preceding prompt in a mixed form",
+      markup:
+        '<label>Email <input type="email"></label><p>Enter the 8-character code</p><div class="boxes">{boxes}</div>',
+    },
+    {
+      name: "autocomplete group in a short-only form",
+      markup: '<div class="boxes">{boxes}</div>',
+      autocomplete: true,
+    },
+  ])(
+    "recognizes all eight code boxes and skips native overlay pixels for $name",
+    async ({ markup, autocomplete }) => {
+      const { browser, contents } = visiblePage();
+      const chromiumBrowser = await chromium.launch({ headless: true });
+      try {
+        const page = await chromiumBrowser.newPage();
+        const code = "ZQ7XV9WK";
+        const inputs = Array.from(
+          code,
+          (character, index) =>
+            `<input id="slot-${index}" maxlength="1" value="${character}" ${autocomplete && index === 0 ? 'autocomplete="one-time-code"' : ""}>`,
+        ).join("");
+        await page.setContent(`<form>
+        <label>Middle initial <input maxlength="1" value="J"></label>
+        ${markup.replace("{boxes}", inputs)}
+        <div><h2>Available weekdays</h2><input maxlength="1" value="1"><input maxlength="1" value="5"></div>
+      </form>`);
+        const inspect =
+          contents.mainFrame.framesInSubtree[0]!.executeJavaScript;
+        inspect.mockImplementation((source) => page.evaluate(source));
+        expect(await browser.captureActivePage()).toEqual({ dataUrl: null });
+        expect(contents.capturePage).not.toHaveBeenCalled();
+        const fields = await page.evaluate<
+          ReturnType<typeof readVisibleVerificationInputs>
+        >(inspect.mock.lastCall![0]);
+        expect(
+          fields.filter(isVerificationCodeControl).map(({ id }) => id),
+        ).toEqual(Array.from(code, (_, index) => `slot-${index}`));
+        await page.setContent(
+          '<label>Middle initial <input maxlength="1" value="J"></label>',
+        );
+        expect((await browser.captureActivePage()).dataUrl).toMatch(
+          /^data:image\/jpeg/u,
+        );
+      } finally {
+        await chromiumBrowser.close();
+      }
+    },
+  );
 
   test("still returns a JPEG for ordinary pages", async () => {
     const { browser } = visiblePage();

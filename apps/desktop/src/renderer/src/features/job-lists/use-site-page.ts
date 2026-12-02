@@ -14,7 +14,7 @@ const EMPTY: JobSitePage = {
 export function useSitePage(query: Omit<JobSiteListQuery, "cursor"> = {}) {
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
   const [pageIndex, setPageIndex] = useState(0);
-  const [page, setPage] = useState(EMPTY);
+  const [page, setPage] = useState<JobSitePage | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
@@ -68,14 +68,15 @@ export function useSitePage(query: Omit<JobSiteListQuery, "cursor"> = {}) {
     [],
   );
   return {
-    ...page,
+    ...(page ?? EMPTY),
+    loaded: page !== null,
     loading,
     error,
     pageIndex,
     refresh,
     previous: () => setPageIndex((index) => Math.max(0, index - 1)),
     next: () => {
-      if (!page.nextCursor) return;
+      if (!page?.nextCursor) return;
       setCursors((old) => [...old.slice(0, pageIndex + 1), page.nextCursor]);
       setPageIndex((index) => index + 1);
     },

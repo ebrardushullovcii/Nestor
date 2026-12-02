@@ -13,6 +13,7 @@ import {
   configureTraceCapture,
   tracePage,
   pageTraceIsPrivate,
+  verificationInputMasks,
   type TracePageCapture,
 } from "./trace-page";
 import { reportSelfLimitHit } from "@nestor/core";
@@ -2324,9 +2325,11 @@ export function createBrowserAgentRuntime(
   ) {
     const normalizedRequest = BrowserVisualSnapshotRequestSchema.parse(request);
     const viewportSize = page.viewportSize();
+    const masks = await verificationInputMasks(page);
     const screenshotBuffer = await page.screenshot({
       type: "png",
       animations: "disabled",
+      ...(masks.length > 0 ? { mask: masks } : {}),
       timeout: 0,
       fullPage: normalizedRequest.mode === "full_page",
       ...(normalizedRequest.mode === "region" && normalizedRequest.region
