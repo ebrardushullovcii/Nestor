@@ -8,7 +8,10 @@ import {
   setAuxiliaryVerificationTraceOmitted,
 } from "@nestor/core/run-trace";
 import type { Page } from "playwright";
-import { withNavigationLiveness } from "./browser-navigation";
+import {
+  PAGE_CONNECTION_IDLE_MS,
+  withNavigationLiveness,
+} from "./browser-navigation";
 import { markPrivateTracePage } from "./trace-page";
 
 const sessions = new WeakMap<Page, ApplyRawPageHands>();
@@ -364,14 +367,12 @@ export function withTaskPageTabs(
           } else if (origin !== "https://mail.google.com") {
             result = { status: "unknown" };
           } else {
-            await withNavigationLiveness(probe, () =>
-              probe!
-                .locator(
-                  '[aria-label*="Google Account"], a[href*="SignOutOptions"], [data-authuser][data-email]',
-                )
-                .first()
-                .waitFor({ state: "attached", timeout: 0 }),
-            );
+            await probe
+              .locator(
+                '[aria-label*="Google Account"], a[href*="SignOutOptions"], [data-authuser][data-email]',
+              )
+              .first()
+              .waitFor({ state: "attached", timeout: PAGE_CONNECTION_IDLE_MS });
             const email = await probe.evaluate(() => {
               const account = document.querySelector(
                 '[aria-label*="Google Account"], a[href*="SignOutOptions"], [data-authuser][data-email]',

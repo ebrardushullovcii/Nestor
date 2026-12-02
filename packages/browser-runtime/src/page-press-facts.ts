@@ -6,17 +6,48 @@ import type {
 import { traceSafe } from "@nestor/core/run-trace";
 import type { Page, Request, Response } from "playwright";
 import { readPageMutationResponseText } from "./mutation-response-body";
-import {
-  isApplicationSubmitRequest,
-  rememberApplicationSubmitRequest,
-} from "./attachment-upload-ledger";
-import { withPageConnectionLiveness } from "./browser-navigation";
+import { rememberApplicationSubmitRequest } from "./attachment-upload-ledger";
+import { hasUnboundedOrNoBody } from "./network-response-shape";
+import { PAGE_CONNECTION_IDLE_MS } from "./browser-navigation";
 import {
   isGraphQlReadBody,
   isTelemetryRequestUrl,
 } from "./application-read-request-policy";
 
 const SEND_NETWORK_QUIET_MS = 1_000;
+// The live press owns its responses until finish. The form watcher can still
+// report an answer arriving afterwards, even for a request the press started.
+const activeSendRequests = new WeakSet<Request>();
+
+function canCarryAction(request: Request): boolean {
+  return ["fetch", "xhr", "document", "other"].includes(request.resourceType());
+}
+
+/** Keep whatever evidence arrived before the window ended or the person stopped. */
+async function waitForEvidence(
+  page: Page,
+  ready: Promise<unknown>,
+  waitMs: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted || page.isClosed?.()) return;
+  let end!: () => void;
+  const stopped = new Promise<void>((resolve) => {
+    end = resolve;
+  });
+  const timer = setTimeout(end, waitMs);
+  page.on("close", end);
+  page.on("crash", end);
+  signal?.addEventListener("abort", end, { once: true });
+  try {
+    await Promise.race([ready, stopped]);
+  } finally {
+    clearTimeout(timer);
+    page.off("close", end);
+    page.off("crash", end);
+    signal?.removeEventListener("abort", end);
+  }
+}
 
 function requestUrl(request: Request): URL | null {
   const url = URL.parse(request.url());
@@ -62,7 +93,7 @@ export function watchFormMutations(
     if (
       url?.origin !== origin ||
       !["POST", "PUT", "PATCH", "DELETE"].includes(request.method()) ||
-      !["fetch", "xhr", "document", "other"].includes(request.resourceType()) ||
+      !canCarryAction(request) ||
       !isCurrent()
     )
       return;
@@ -76,15 +107,25 @@ export function watchFormMutations(
     const entry = formRequests.get(request);
     // The original click observer already accounts for requests it marked.
     // Mark a later response before a fresh page read can use it as upload evidence.
-    if (!entry || isApplicationSubmitRequest(request)) return;
+    if (!entry || activeSendRequests.has(request)) return;
+    const status = response.status();
+    const skipBody = hasUnboundedOrNoBody(
+      status,
+      response.headers()["content-type"],
+    );
     if (
+      (!skipBody || status === 204 || status === 205) &&
       !entry.sourceAction &&
       isFormMutation(request, new URL(request.url()))
     ) {
       rememberApplicationSubmitRequest(request);
       entry.finalSubmit = true;
     }
-    entry.status = response.status();
+    entry.status = status;
+    if (skipBody) {
+      pending.set(entry, Promise.resolve());
+      return;
+    }
     pending.set(
       entry,
       readResponseText(page, response)
@@ -112,11 +153,12 @@ export function watchFormMutations(
       const batch = [...pending];
       pending.clear();
       if (batch.length && !page.isClosed())
-        await withPageConnectionLiveness(
+        await waitForEvidence(
           page,
-          () => Promise.all(batch.map(([, read]) => read)),
+          Promise.all(batch.map(([, read]) => read)),
+          PAGE_CONNECTION_IDLE_MS,
           signal,
-        ).catch(() => undefined);
+        );
       return batch.map(([entry]) => ({ ...entry }));
     },
   };
@@ -126,7 +168,7 @@ export function watchFormMutations(
 export function watchPagePress(
   page: Page,
   options?: { applicationSend: boolean; applicationOrigin?: string },
-): { finish: () => Promise<ApplyClickFacts> } {
+): { finish: (signal?: AbortSignal) => Promise<ApplyClickFacts> } {
   const readPage = () => {
     try {
       const url = new URL(page.url());
@@ -139,119 +181,131 @@ export function watchPagePress(
   const requests: SubmissionActionRequest[] = [];
   const byRequest = new Map<Request, SubmissionActionRequest>();
   const sendMutations = new Set<SubmissionActionRequest>();
-  const responseReads: Promise<void>[] = [];
-  // A page may have to finish a challenge request before it starts the form
-  // POST. Keep observing through that activity, then wait for a quiet window.
   const inFlight = new Set<Request>();
-  let networkChanged = () => {};
-  const readResponse = async (
-    entry: SubmissionActionRequest,
-    response: Response | null,
-  ) => {
-    if (!response) return;
-    entry.status = response.status();
-    if (entry.status >= 400)
-      entry.responseText = await readResponseText(page, response);
+  const readingError = new Set<Request>();
+  let changed = () => {};
+  const openingRequests = new Set<Request>();
+  let openingUntil = Infinity;
+  let followupsUntil = Infinity;
+  const complete = (request: Request) => {
+    if (openingRequests.delete(request))
+      followupsUntil = Date.now() + SEND_NETWORK_QUIET_MS;
+    if (inFlight.delete(request)) changed();
   };
   const onRequest = (request: Request) => {
     const url = requestUrl(request);
     if (!url) return;
-    const method = request.method();
-    const mutation = !["GET", "HEAD", "OPTIONS"].includes(method);
-    if (options?.applicationSend) {
-      if (mutation) rememberApplicationSubmitRequest(request);
-      if (
-        mutation ||
-        ["fetch", "xhr", "document"].includes(request.resourceType())
-      ) {
-        inFlight.add(request);
-        networkChanged();
-      }
-    }
     const entry = requestFacts(request, url);
-    if (
-      options?.applicationSend &&
-      url.origin === (options.applicationOrigin ?? pageBefore.origin) &&
-      isFormMutation(request, url)
-    )
-      sendMutations.add(entry);
     requests.push(entry);
     byRequest.set(request, entry);
-    // A fetch may answer after the click settles. Keep that request's answer
-    // in the result too; response headers alone do not include its reason.
-    if (mutation)
-      responseReads.push(
-        request
-          .response()
-          .then((response) => readResponse(entry, response))
-          .catch(() => {
-            /* An unreadable response has only its status/failure. */
-          }),
-      );
+    if (!canCarryAction(request)) return;
+    const mutation = !["GET", "HEAD", "OPTIONS"].includes(entry.method);
+    if (options?.applicationSend && mutation) {
+      activeSendRequests.add(request);
+      rememberApplicationSubmitRequest(request);
+      if (
+        url.origin === (options.applicationOrigin ?? pageBefore.origin) &&
+        isFormMutation(request, url)
+      )
+        sendMutations.add(entry);
+    }
+    // Requests from the press can unlock a follow-up POST. Give those
+    // initial requests a quiet window after completion. Later polls and
+    // their replies cannot keep opening new observation windows.
+    const now = Date.now();
+    const opening = options?.applicationSend && now < openingUntil;
+    if (opening) openingRequests.add(request);
+    if (
+      opening ||
+      (mutation && (openingRequests.size > 0 || now < followupsUntil))
+    ) {
+      inFlight.add(request);
+      changed();
+    }
   };
   const onResponse = (response: Response) => {
-    const entry = byRequest.get(response.request());
+    const request = response.request();
+    const entry = byRequest.get(request);
     if (!entry) return;
-    entry.status = response.status();
+    const status = response.status();
+    entry.status = status;
+    if (!canCarryAction(request)) return;
+    if (hasUnboundedOrNoBody(status, response.headers()["content-type"])) {
+      if (status !== 204 && status !== 205) sendMutations.delete(entry);
+      complete(request);
+    } else if (
+      status >= 400 &&
+      !["GET", "HEAD", "OPTIONS"].includes(entry.method)
+    ) {
+      readingError.add(request);
+      void readResponseText(page, response)
+        .then(
+          (text) => {
+            entry.responseText = text;
+          },
+          () => {
+            /* Only the status is known. */
+          },
+        )
+        .finally(() => {
+          readingError.delete(request);
+          complete(request);
+        });
+    } else if (!options?.applicationSend) {
+      complete(request);
+    }
   };
   const onFailure = (request: Request) => {
     const entry = byRequest.get(request);
     if (entry) entry.failure = request.failure()?.errorText ?? "failed";
+    complete(request);
   };
   const onFinished = (request: Request) => {
-    if (inFlight.delete(request)) networkChanged();
+    if (!readingError.has(request)) complete(request);
   };
   page.on("request", onRequest);
   page.on("response", onResponse);
   page.on("requestfailed", onFailure);
-  if (options?.applicationSend) {
-    page.on("requestfinished", onFinished);
-    page.on("requestfailed", onFinished);
-  }
+  page.on("requestfinished", onFinished);
   return {
-    finish: async () => {
+    finish: async (signal) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const send = options?.applicationSend;
+      openingUntil = followupsUntil = Date.now() + SEND_NETWORK_QUIET_MS;
+      // An ordinary click only collects outstanding writes already observed.
+      if (!send) page.off("request", onRequest);
       try {
-        if (options?.applicationSend) {
-          let stopWaiting = () => {};
-          await withPageConnectionLiveness(
+        if (send || inFlight.size) {
+          const settled = new Promise<void>((resolve) => {
+            changed = () => {
+              clearTimeout(timer);
+              if (inFlight.size) return;
+              if (send)
+                timer = setTimeout(
+                  resolve,
+                  Math.max(0, followupsUntil - Date.now()),
+                );
+              else resolve();
+            };
+            changed();
+          });
+          await waitForEvidence(
             page,
-            (signal) =>
-              new Promise<void>((resolve) => {
-                let timer: ReturnType<typeof setTimeout> | undefined;
-                const stop = () => {
-                  clearTimeout(timer);
-                  signal.removeEventListener("abort", stop);
-                  networkChanged = () => {};
-                  resolve();
-                };
-                stopWaiting = stop;
-                networkChanged = () => {
-                  clearTimeout(timer);
-                  if (inFlight.size === 0)
-                    timer = setTimeout(stop, SEND_NETWORK_QUIET_MS);
-                };
-                signal.addEventListener("abort", stop, { once: true });
-                networkChanged();
-              }),
-          )
-            .catch(() => undefined)
-            .finally(() => stopWaiting());
+            settled,
+            send ? PAGE_CONNECTION_IDLE_MS : SEND_NETWORK_QUIET_MS,
+            signal,
+          );
         }
       } finally {
+        clearTimeout(timer);
+        changed = () => {};
         page.off("request", onRequest);
-        if (options?.applicationSend) {
-          page.off("requestfinished", onFinished);
-          page.off("requestfailed", onFinished);
-        }
-      }
-      try {
-        if (responseReads.length)
-          await withPageConnectionLiveness(page, () =>
-            Promise.all(responseReads),
-          ).catch(() => undefined);
-      } finally {
         page.off("response", onResponse);
         page.off("requestfailed", onFailure);
+        page.off("requestfinished", onFinished);
+        if (send)
+          for (const request of byRequest.keys())
+            activeSendRequests.delete(request);
       }
       const pageAfter = readPage();
       for (const entry of sendMutations)
@@ -262,7 +316,7 @@ export function watchPagePress(
         urlChanged:
           pageBefore.origin !== pageAfter.origin ||
           pageBefore.safePath !== pageAfter.safePath,
-        requestsAfterClick: requests,
+        requestsAfterClick: requests.map((entry) => ({ ...entry })),
       };
     },
   };

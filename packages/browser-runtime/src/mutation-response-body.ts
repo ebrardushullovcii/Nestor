@@ -1,5 +1,6 @@
 import { getPrepareOnlyRequestPermit } from "./playwright-application-flow";
 import type { Page, Request as PageRequest, Response } from "playwright";
+import { hasUnboundedOrNoBody } from "./network-response-shape";
 import { inspectMutationResponse } from "./mutation-response";
 
 interface ObservedMutationResponse {
@@ -78,6 +79,19 @@ export function installMutationResponseBodyObserver(): void {
     const response = await fetch(resource, init);
     if (entry) {
       entry.status = response.status;
+      // This function is installed directly in the page. Cloning an open
+      // stream tees it forever even when our Node-side observation ends.
+      const type = response.headers
+        .get("content-type")
+        ?.split(";", 1)[0]
+        ?.trim()
+        .toLowerCase();
+      if (
+        !response.body ||
+        type === "text/event-stream" ||
+        type === "multipart/x-mixed-replace"
+      )
+        return response;
       const copy = response.clone();
       void (async () => {
         const reader = copy.body?.getReader();
@@ -180,6 +194,10 @@ export async function readPageMutationResponseText(
   page: Page,
   response: Response,
 ) {
+  if (
+    hasUnboundedOrNoBody(response.status(), response.headers()["content-type"])
+  )
+    throw new Error("No finite response body");
   let token = requestTokens.get(response);
   if (!token) {
     token = `${Date.now()}-${Math.random()}`;

@@ -62,7 +62,8 @@ test("a never-settling durable form capture cannot hold application completion",
 
 test("real response progress keeps a long read alive without a total deadline", async () => {
   vi.useFakeTimers();
-  const browserPage = page();
+  const frame = {};
+  const browserPage = Object.assign(page(), { mainFrame: () => frame });
   let complete!: (value: string) => void;
   const result = withBrowserReadLiveness(
     browserPage,
@@ -73,7 +74,11 @@ test("real response progress keeps a long read alive without a total deadline", 
   );
   for (let index = 0; index < 5; index++) {
     await vi.advanceTimersByTimeAsync(10_000);
-    browserPage.emit("response", {});
+    browserPage.emit("response", {
+      request: () => ({ isNavigationRequest: () => true, frame: () => frame }),
+      status: () => 200,
+      headers: () => ({ "content-type": "text/html" }),
+    });
   }
   complete("read completed after 50 seconds of progress");
   await expect(result).resolves.toContain("50 seconds");

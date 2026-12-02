@@ -1,3 +1,4 @@
+import { withNavigationLiveness } from "./browser-navigation";
 import { withBrowserReadLiveness } from "./browser-read-liveness";
 import { createHash } from "node:crypto";
 import {
@@ -743,8 +744,9 @@ export async function executeExactlyOneFinalAction(
     rememberIssuedAction(page, key);
     rememberTaskSendPage(formPage, page);
     const press = watchPagePress(page, { applicationSend: true });
+    let closing: Promise<void> | undefined;
     const stopAction = () => {
-      void page.close().catch(() => undefined);
+      closing = page.close().catch(() => undefined);
     };
     input.signal?.addEventListener("abort", stopAction, { once: true });
     let actionCompleted = false,
@@ -753,11 +755,20 @@ export async function executeExactlyOneFinalAction(
       if (finalActionTargets.get(page)?.targets.length) {
         const result = await createPlaywrightApplyPageMechanics(
           page,
+          input.signal,
         ).clickElement(control.identity.ref);
         if (!result.ok) throw new Error(result.error);
       } else {
-        await clickPresent(
-          page.locator(APPLICATION_FINAL_CONTROL_SELECTOR).nth(control.ordinal),
+        await withNavigationLiveness(
+          page,
+          (signal) =>
+            clickPresent(
+              page
+                .locator(APPLICATION_FINAL_CONTROL_SELECTOR)
+                .nth(control.ordinal),
+              signal,
+            ),
+          input.signal,
         );
       }
       actionCompleted = true;
@@ -767,12 +778,14 @@ export async function executeExactlyOneFinalAction(
     const privatePage = pageTraceIsPrivate(page);
     let siteMessage = "";
     const pressFacts = await press
-      .finish()
+      .finish(input.signal)
       .then(async (facts) => {
-        if (!privatePage) {
+        if (!privatePage && !input.signal?.aborted) {
           try {
-            siteMessage = await withBrowserReadLiveness(page, () =>
-              readVisibleText(page.locator("body")),
+            siteMessage = await withBrowserReadLiveness(
+              page,
+              () => readVisibleText(page.locator("body")),
+              input.signal,
             );
           } catch {
             /* Navigation/read failure is returned as uncertainty. */
@@ -782,6 +795,7 @@ export async function executeExactlyOneFinalAction(
       })
       .finally(() => {
         input.signal?.removeEventListener("abort", stopAction);
+        return closing;
       });
     const pageAfter = readSafePageUrl(page.url());
     if (actionError && !privatePage)

@@ -90,7 +90,7 @@ test("saved answers are accepted only after an exact readback", async () => {
   const h = setup(snapshot);
   expect(await restorePreparedForm({ ...h, snapshot, files: [] })).toBe(h.page);
   expect(h.fill).toHaveBeenCalledWith("Synthetic answer", {
-    timeout: 0,
+    timeout: 15_000,
     force: true,
   });
   expect(h.close).not.toHaveBeenCalled();
@@ -102,4 +102,26 @@ test("saved answers are accepted only after an exact readback", async () => {
     await restorePreparedForm({ ...changed, snapshot, files: [] }),
   ).toBeNull();
   expect(changed.close).toHaveBeenCalledOnce();
+});
+
+test("a stalled reopen closes its recovery tab and releases the caller", async () => {
+  vi.useFakeTimers();
+  try {
+    const h = setup(snapshot);
+    h.goto.mockImplementation(() => new Promise(() => {}));
+    const onFailure = vi.fn();
+    const restore = restorePreparedForm({
+      ...h,
+      snapshot,
+      files: [],
+      onFailure,
+    });
+    await vi.advanceTimersByTimeAsync(15_001);
+    await expect(restore).resolves.toBeNull();
+    expect(h.fill).not.toHaveBeenCalled();
+    expect(h.close).toHaveBeenCalledOnce();
+    expect(onFailure).toHaveBeenCalledWith("reopen_failed");
+  } finally {
+    vi.useRealTimers();
+  }
 });
