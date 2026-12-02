@@ -189,4 +189,21 @@ describe("createApplySystemPrompt", () => {
       );
     },
   );
+
+  it.each(["autonomous_submit", "confirm_before_submit"] as const)(
+    "guides employer-neutral {ref, question} phrasing, direct answers for recorded skills/tools, and consistent net-monthly salary conversion (%s)",
+    (mode) => {
+      const prompt = createApplySystemPrompt(promptConfig(mode));
+      expect(prompt).toContain("{ref, question}");
+      expect(prompt).toContain(
+        "Keep reusable forPerson questions concise and employer-neutral",
+      );
+      expect(prompt).toContain(
+        "Answer open-ended prose or confidence questions about tools, languages, or skills already recorded in the person's Profile, original imported resume, or saved answers",
+      );
+      expect(prompt).toContain(
+        "when converting a saved after-tax (net) monthly range into annual gross or net pay in EUR, GBP, or USD",
+      );
+    },
+  );
 });

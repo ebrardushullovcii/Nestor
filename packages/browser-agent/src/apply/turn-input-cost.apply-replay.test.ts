@@ -353,6 +353,12 @@ test("bounds large unrelated application history on Turn 1 while preserving full
     (messages.partialHistory?.length ?? 0);
   expect(historyBytes).toBeLessThan(12_000);
   const jobData = messageData<{
+    alreadySentToEmployer: Array<{
+      applicationId: number;
+      title: string;
+      submittedAt: string | null;
+      sameTitle: boolean;
+    }>;
     currentApplication: { id: number };
     sameEmployerHistory: Array<{
       id: number;
@@ -366,6 +372,14 @@ test("bounds large unrelated application history on Turn 1 while preserving full
       note: string;
     };
   }>(messages.job);
+  expect(jobData.alreadySentToEmployer).toEqual([
+    {
+      applicationId: 5,
+      title: "Backend Engineer",
+      submittedAt: "2026-12-01T08:00:00Z",
+      sameTitle: false,
+    },
+  ]);
   expect(jobData.currentApplication.id).toBe(200);
   expect(jobData.sameEmployerHistory).toHaveLength(1);
   expect(jobData.sameEmployerHistory[0]).toMatchObject({
@@ -382,6 +396,120 @@ test("bounds large unrelated application history on Turn 1 while preserving full
   expect(jobData.unrelatedHistorySummary.note).toContain(
     "read_context_history",
   );
+});
+
+test("surfaces alreadySentToEmployer with sameTitle=true first and excludes non-submitted rows", () => {
+  const input = sources();
+  input.posting.company = "FICO";
+  input.posting.title = "Software Engineer";
+  const at = "2026-12-01T10:00:00Z";
+  const messages = applicationModelFactsMessages(
+    {
+      ...input,
+      history: {
+        applications: [
+          {
+            source: "applications",
+            id: 11,
+            jobId: 101,
+            mode: "autonomous_submit",
+            title: "Platform Engineer",
+            company: "FICO",
+            location: "Remote",
+            state: "submitted",
+            attempt: 1,
+            queuedAt: at,
+            updatedAt: at,
+            submittedAt: "2026-11-28T09:00:00Z",
+            error: null,
+            url: "https://fico.example.test/jobs/1",
+            applyUrl: null,
+            submissionOutcome: null,
+          },
+          {
+            source: "applications",
+            id: 12,
+            jobId: 102,
+            mode: "autonomous_submit",
+            title: "Software Engineer",
+            company: "FICO",
+            location: "Remote",
+            state: "failed",
+            attempt: 1,
+            queuedAt: at,
+            updatedAt: at,
+            submittedAt: null,
+            error: "Timed out",
+            url: "https://fico.example.test/jobs/2",
+            applyUrl: null,
+            submissionOutcome: null,
+          },
+          {
+            source: "applications",
+            id: 13,
+            jobId: 103,
+            mode: "autonomous_submit",
+            title: "Software Engineer",
+            company: "FICO Inc.",
+            location: "Remote",
+            state: "submitted",
+            attempt: 1,
+            queuedAt: at,
+            updatedAt: at,
+            submittedAt: "2026-11-30T12:00:00Z",
+            error: null,
+            url: "https://fico.example.test/jobs/3",
+            applyUrl: null,
+            submissionOutcome: null,
+          },
+          {
+            source: "applications",
+            id: 14,
+            jobId: 104,
+            mode: "autonomous_submit",
+            title: "Software Engineer",
+            company: "FICO",
+            location: "Remote",
+            state: "running",
+            attempt: 1,
+            queuedAt: at,
+            updatedAt: at,
+            submittedAt: null,
+            error: null,
+            url: "https://fico.example.test/jobs/4",
+            applyUrl: null,
+            submissionOutcome: null,
+          },
+        ],
+        tracker: [],
+      },
+    },
+    true,
+    "application_14",
+  );
+  expect(messages.job).toContain("alreadySentToEmployer");
+  const jobData = messageData<{
+    alreadySentToEmployer: Array<{
+      applicationId: number;
+      title: string;
+      submittedAt: string | null;
+      sameTitle: boolean;
+    }>;
+  }>(messages.job);
+  expect(jobData.alreadySentToEmployer).toEqual([
+    {
+      applicationId: 13,
+      title: "Software Engineer",
+      submittedAt: "2026-11-30T12:00:00Z",
+      sameTitle: true,
+    },
+    {
+      applicationId: 11,
+      title: "Platform Engineer",
+      submittedAt: "2026-11-28T09:00:00Z",
+      sameTitle: false,
+    },
+  ]);
 });
 
 // 24 visible controls and a 13k-character body, matching the real form's sizes.

@@ -1352,6 +1352,57 @@ test("a grouped radio question records its displayed choices and one description
   });
 });
 
+test("single-field { ref, question } and ref-prefixed plain strings bind the control, read options, and never leak the ref", async () => {
+  for (const item of [
+    {
+      ref: "c156",
+      question: "Do you have an active government security clearance?",
+    },
+    "c156 — Do you have an active government security clearance?",
+    "c156: Do you have an active government security clearance?",
+  ] as const) {
+    const source = page({
+      controls: [
+        {
+          ...nameControl(),
+          ref: "c156",
+          index: 156,
+          tagName: "button",
+          inputType: "select",
+          role: "combobox",
+          label: "Select One",
+          groupLabel: "Required regulatory question on this application form",
+          options: [],
+        },
+      ],
+    });
+    const input = config(source);
+    input.hands.readOptions = vi.fn().mockResolvedValue(["Yes", "No"]);
+    const result = await runApplyAgent(
+      input,
+      model([
+        {
+          name: "finish",
+          args: {
+            reason: "Needs your answer on the required clearance question.",
+            needsPerson: true,
+            forPerson: [item],
+          },
+        },
+      ]),
+    );
+    expect(input.hands.readOptions).toHaveBeenCalledWith("c156");
+    const question = result.pauses[0]?.question;
+    expect(question).toMatchObject({
+      prompt: "Do you have an active government security clearance?",
+      answerControlType: "single_choice",
+      answerOptions: ["Yes", "No"],
+    });
+    expect(question?.id).not.toMatch(/^named_/u);
+    expect(question?.prompt).not.toContain("c156");
+  }
+});
+
 test("the Ready recap uses displayed radio text and omits navigation selections", async () => {
   const source = page({
     controls: [

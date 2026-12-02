@@ -37,10 +37,20 @@ export const ApplyPersonRequestSchema = z.union([
   z
     .object({
       ref: z.string().min(1),
-      existingQuestionId: z.number().int().positive(),
+      question: z.string().trim().min(1).optional(),
+      existingQuestionId: z.number().int().positive().optional(),
       consolidateQuestionIds: ConsolidateQuestionIdsSchema.optional(),
     })
-    .strict(),
+    .strict()
+    .refine(
+      (item) =>
+        item.consolidateQuestionIds === undefined ||
+        item.existingQuestionId !== undefined,
+      {
+        path: ["consolidateQuestionIds"],
+        message: "Name the surviving existingQuestionId.",
+      },
+    ),
   z
     .object({
       refs: z.array(z.string().min(1)).min(2),

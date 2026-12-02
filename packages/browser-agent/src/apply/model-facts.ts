@@ -272,7 +272,9 @@ function firstPathSegment(url: string | null | undefined): string | null {
 }
 
 function recordUrls(
-  application: NonNullable<ApplyAnswerSources["history"]>["applications"][number],
+  application: NonNullable<
+    ApplyAnswerSources["history"]
+  >["applications"][number],
 ): string[] {
   return [
     application.applyUrl,
@@ -324,6 +326,15 @@ function compactUnrelatedApplication(
         }
       : {}),
   };
+}
+
+function normalizeJobTitle(title: string | null | undefined): string {
+  return (title ?? "")
+    .normalize("NFKD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, " ")
+    .trim();
 }
 
 function modelHistory(
@@ -450,7 +461,11 @@ function modelHistory(
   // prefix cache stays stable across employers, while bounding Turn-1 size to
   // the most recent blocks and compacting non-employer fields.
   const allRecentBlocks: string[] = [];
-  for (let i = 0; i < compactRecentRecords.length; i += HISTORY_ROWS_PER_BLOCK) {
+  for (
+    let i = 0;
+    i < compactRecentRecords.length;
+    i += HISTORY_ROWS_PER_BLOCK
+  ) {
     allRecentBlocks.push(
       "Recorded application history, oldest first (data):\n" +
         serializeApplicationData(
@@ -502,6 +517,32 @@ function modelHistory(
   const omittedTrackerCount =
     unrelatedTracker.length - keptUnrelatedTracker.length;
 
+  const targetTitleKey = normalizeJobTitle(
+    currentApplication?.title ?? posting.title,
+  );
+  const alreadySentToEmployer = sameEmployerApplications
+    .filter(
+      (record) =>
+        record.state === "submitted" ||
+        record.submissionOutcome?.outcome === "submitted",
+    )
+    .map((record) => ({
+      applicationId: record.id,
+      title: record.title,
+      submittedAt:
+        record.submittedAt ??
+        record.submissionOutcome?.verifiedAt ??
+        record.submissionOutcome?.attemptedAt ??
+        null,
+      sameTitle:
+        targetTitleKey.length > 0 &&
+        normalizeJobTitle(record.title) === targetTitleKey,
+    }))
+    .sort((left, right) => {
+      if (left.sameTitle !== right.sameTitle) return left.sameTitle ? -1 : 1;
+      return left.applicationId - right.applicationId;
+    });
+
   const sameEmployerHistory = [
     ...sameEmployerApplications,
     ...sameEmployerTracker,
@@ -518,8 +559,7 @@ function modelHistory(
                     entry.submissionOutcome?.outcome === "submitted",
                 ).length,
                 earliestOmittedUpdatedAt: omittedApplications[0]?.updatedAt,
-                latestOmittedUpdatedAt:
-                  omittedApplications.at(-1)?.updatedAt,
+                latestOmittedUpdatedAt: omittedApplications.at(-1)?.updatedAt,
               }
             : {}),
           ...(omittedTrackerCount > 0
@@ -532,6 +572,7 @@ function modelHistory(
   return {
     completeBlocks: allRecentBlocks.slice(firstKeptBlock, totalCompleteBlocks),
     partialBlock: allRecentBlocks[totalCompleteBlocks],
+    alreadySentToEmployer,
     currentApplication,
     sameEmployerHistory,
     otherTrackerHistory: keptUnrelatedTracker,
@@ -566,6 +607,7 @@ export function applicationModelFactsMessages(
   );
   const jobFacts = {
     ...applicationJobFacts(sources, { payDisclosed }),
+    alreadySentToEmployer: history.alreadySentToEmployer,
     currentApplication: history.currentApplication,
     sameEmployerHistory: history.sameEmployerHistory,
     otherTrackerHistory: history.otherTrackerHistory,
@@ -583,7 +625,7 @@ export function applicationModelFactsMessages(
         serializeApplicationData(applicationSavedAnswers(reusableAnswers))
       : undefined,
     job:
-      "Facts for this application. Follow the person's taskGuidance when supplied. currentApplication is this run's own history. sameEmployerHistory holds full recorded applications and tracker entries for this employer, posting, or site origin — check confirmed submissions against any employer-wide quota or duplicate-role rule before filling or sending. Any savedAnswers here are scoped to an application; read them alongside the person's saved-answer library. Each record gives its storedFactId:\n" +
+      "Facts for this application. Follow the person's taskGuidance when supplied. alreadySentToEmployer (when present) lists prior confirmed submissions to this employer — check sameTitle entries immediately before filling or sending so you do not submit a duplicate posting (finish with duplicateOfApplication when it is the same posting). currentApplication is this run's own history. sameEmployerHistory holds full recorded applications and tracker entries for this employer, posting, or site origin — check confirmed submissions against any employer-wide quota or duplicate-role rule before filling or sending. Any savedAnswers here are scoped to an application; read them alongside the person's saved-answer library. Each record gives its storedFactId:\n" +
       serializeApplicationData(jobFacts) +
       (openNeedsYouQuestions?.length
         ? "\nOpen Needs you questions (openNeedsYouQuestions, data):\n" +

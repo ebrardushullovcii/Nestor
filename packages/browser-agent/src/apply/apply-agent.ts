@@ -993,15 +993,50 @@ async function runApplyAgentPrivate(
   // A dropdown draws its choices only while open, so the page read shows none.
   // A dropdown handed to the person carries the choices its list offers.
   const handedOptions = new Map<string, string[]>();
-  const handedControl = (item: ApplyPersonRequest) => {
-    if (typeof item !== "string")
-      return "ref" in item
-        ? page?.controls.find((control) => control.ref === item.ref)
-        : undefined;
-    return page?.controls.find(
+  const stripObservedRefPrefix = (text: string, ref: string): string => {
+    const escaped = ref.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+    return text
+      .replace(new RegExp(`^${escaped}(?:\\s*[:—–]\\s*|\\s+-\\s+)`, "su"), "")
+      .trim();
+  };
+  const resolveHandedControl = (
+    item: ApplyPersonRequest,
+  ): { control: ApplyFormControl | undefined; prompt?: string } => {
+    if (typeof item !== "string") {
+      if (!("ref" in item)) return { control: undefined };
+      const control = page?.controls.find((entry) => entry.ref === item.ref);
+      const cleaned =
+        typeof item.question === "string"
+          ? stripObservedRefPrefix(item.question.trim(), item.ref)
+          : "";
+      return {
+        control,
+        ...(cleaned ? { prompt: cleaned } : {}),
+      };
+    }
+    const exact = page?.controls.find(
       (control) => control.ref === item || questionPrompt(control) === item,
     );
+    if (exact) return { control: exact };
+    const trimmed = item.trim();
+    const prefixed = /^([a-z][a-z0-9_-]*)(?:\s*[:—–]\s*|\s+-\s+)(.*)$/su.exec(
+      trimmed,
+    );
+    if (prefixed) {
+      const [, ref, rest] = prefixed;
+      const matched = page?.controls.find((control) => control.ref === ref);
+      if (matched) {
+        const cleaned = rest?.trim();
+        return {
+          control: matched,
+          ...(cleaned ? { prompt: cleaned } : {}),
+        };
+      }
+    }
+    return { control: undefined };
   };
+  const handedControl = (item: ApplyPersonRequest) =>
+    resolveHandedControl(item).control;
   const groupedControls = (refs: readonly string[]) =>
     page?.controls.filter((control) => refs.includes(control.ref)) ?? [];
   const groupedPicker = (controls: readonly ApplyFormControl[]) => {
@@ -1137,7 +1172,8 @@ async function runApplyAgentPrivate(
         });
         continue;
       }
-      const found = handedControl(item);
+      const resolved = resolveHandedControl(item);
+      const found = resolved.control;
       const options = found && handedOptions.get(found.ref);
       const control = found && options ? { ...found, options } : found;
       if (typeof item !== "string" && "ref" in item && !control)
@@ -1189,16 +1225,27 @@ async function runApplyAgentPrivate(
         continue;
       }
       if (control) {
+        const built = buildPendingQuestion({
+          control,
+          observation: page!,
+          siblings: page!.controls,
+          jobId: input.application.jobId,
+          detectedAt: now().toISOString(),
+          suggestion: null,
+          reason,
+        });
+        const customPrompt = resolved.prompt?.trim();
+        const originalPrompt = built.prompt.trim();
         questions.push({
-          ...buildPendingQuestion({
-            control,
-            observation: page!,
-            siblings: page!.controls,
-            jobId: input.application.jobId,
-            detectedAt: now().toISOString(),
-            suggestion: null,
-            reason,
-          }),
+          ...built,
+          ...(customPrompt
+            ? {
+                prompt: customPrompt,
+                ...(originalPrompt && originalPrompt !== customPrompt
+                  ? { description: originalPrompt }
+                  : {}),
+              }
+            : {}),
           existingQuestionId,
           consolidateQuestionIds,
         });

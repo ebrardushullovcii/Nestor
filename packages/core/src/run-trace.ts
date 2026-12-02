@@ -1,6 +1,6 @@
 // Main-process only. Deliberately not exported by the renderer-safe core entry.
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { setSelfLimitObserver } from "./self-limit";
@@ -15,11 +15,343 @@ export { traceSafe };
 import {
   auxiliaryVerificationTraceIsOmitted,
   holdVerificationTrace,
+  isVerificationMailboxUrl,
+  redactVerificationText,
   verificationHistoryIsPrivate,
   verificationIsPrivate,
+  verificationTextRedactor,
 } from "./verification-privacy.mjs";
 
 const verificationOmitted = "[verification history omitted]";
+const TRACE_URL_RE = /\bhttps?:\/\/[^\s"'<>\\`]+/giu;
+const VERIFICATION_CONTROL_RE =
+  /password|one[-_. ]?time|(?:verification|authentication|auth|security|email(?:ed)?)[-_.\s]+code|security[-_.]?input|\d+[ -]character code|mfa|otp|passcode/iu;
+
+interface MailboxHistoryTracker {
+  callIds: Set<string>;
+  messageHashes: Set<string>;
+}
+const mailboxTrackers = new WeakMap<
+  (text: string) => string,
+  MailboxHistoryTracker
+>();
+
+function getMailboxTracker(): MailboxHistoryTracker | null {
+  const key = verificationTextRedactor();
+  if (!key) return null;
+  let tracker = mailboxTrackers.get(key);
+  if (!tracker) {
+    tracker = { callIds: new Set(), messageHashes: new Set() };
+    mailboxTrackers.set(key, tracker);
+  }
+  return tracker;
+}
+
+function hashSnippet(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+function isMailboxText(text: string): boolean {
+  // An employer page observation can list an inactive mailbox tab in its
+  // "Task tabs:" header; traceSafe still scrubs that URL, while the active
+  // employer page itself stays readable.
+  const withoutTabList = text.replace(/^Task tabs:[^\n]*$/gmu, "");
+  if (/\bPage:\s*\[mailbox address omitted\]/iu.test(withoutTabList))
+    return true;
+  const urls = withoutTabList.match(TRACE_URL_RE) ?? [];
+  return urls.some((url) => isVerificationMailboxUrl(url));
+}
+
+function containsMailboxUrl(value: unknown): boolean {
+  if (typeof value === "string") return isMailboxText(value);
+  if (Array.isArray(value)) return value.some(containsMailboxUrl);
+  if (!value || typeof value !== "object" || value instanceof Error)
+    return false;
+  return Object.values(value).some(containsMailboxUrl);
+}
+
+function collectMailboxExchangeRefs(
+  value: unknown,
+  tracker: MailboxHistoryTracker,
+): void {
+  if (!value || typeof value !== "object") return;
+  if (Array.isArray(value)) {
+    for (const item of value) collectMailboxExchangeRefs(item, tracker);
+    return;
+  }
+  const obj = value as Record<string, unknown>;
+  for (const key of ["toolCallId", "callId", "call_id", "tool_use_id"]) {
+    if (typeof obj[key] === "string" && obj[key]) tracker.callIds.add(obj[key]);
+  }
+  if (
+    (obj.type === "tool_use" || obj.type === "function") &&
+    typeof obj.id === "string" &&
+    obj.id
+  ) {
+    tracker.callIds.add(obj.id);
+  }
+  for (const listKey of ["tool_calls", "toolCalls"]) {
+    const calls = obj[listKey];
+    if (Array.isArray(calls)) {
+      for (const call of calls) {
+        if (
+          call &&
+          typeof call === "object" &&
+          typeof (call as Record<string, unknown>).id === "string"
+        ) {
+          const id = (call as Record<string, unknown>).id as string;
+          if (id) tracker.callIds.add(id);
+        }
+      }
+    }
+  }
+  for (const textKey of ["content", "text", "result"]) {
+    if (typeof obj[textKey] === "string") {
+      const trimmed = obj[textKey].trim();
+      if (trimmed.length >= 8) tracker.messageHashes.add(hashSnippet(trimmed));
+    }
+  }
+  for (const child of Object.values(obj)) {
+    if (child && typeof child === "object")
+      collectMailboxExchangeRefs(child, tracker);
+  }
+}
+
+function recordOmittedMailboxExchange(
+  record: Record<string, unknown>,
+  tracker: MailboxHistoryTracker | null,
+): void {
+  if (!tracker) return;
+  if (
+    (record.event === "tool_call" || record.event === "tool_call_started") &&
+    typeof record.id === "string" &&
+    record.id
+  ) {
+    tracker.callIds.add(record.id);
+  }
+  collectMailboxExchangeRefs(record, tracker);
+}
+
+function scrubVerificationValue(value: unknown, stripImages: boolean): unknown {
+  if (typeof value === "string") {
+    if (stripImages && /^data:image\//u.test(value))
+      return "[image omitted: code used]";
+    if (/^\s*[[{]/u.test(value)) {
+      try {
+        const parsed: unknown = JSON.parse(value);
+        const cleaned = scrubVerificationValue(parsed, stripImages);
+        return JSON.stringify(parsed) === JSON.stringify(cleaned)
+          ? redactVerificationText(value)
+          : JSON.stringify(cleaned);
+      } catch {
+        /* prose */
+      }
+    }
+    return redactVerificationText(value);
+  }
+  if (Array.isArray(value))
+    return value.map((item) => scrubVerificationValue(item, stripImages));
+  if (!value || typeof value !== "object" || value instanceof Error)
+    return value;
+  const record = value as Record<string, unknown>;
+  const controlText = [
+    record.name,
+    record.label,
+    record.field,
+    record.fieldName,
+    record.control,
+    record.controlName,
+    record.controlLabel,
+    record.ref,
+    record.id,
+    record.placeholder,
+    record.autocomplete,
+    record.credentialRole,
+    record.fieldKey,
+    record.groupLabel,
+    record.hint,
+    record.type,
+    record.kind,
+  ]
+    .filter((entry): entry is string => typeof entry === "string")
+    .join(" ");
+  const isVerificationControl = VERIFICATION_CONTROL_RE.test(controlText);
+  return Object.fromEntries(
+    Object.entries(record).map(([key, item]) => [
+      key,
+      isVerificationControl &&
+      /^(?:value|nativeValue|text|answer|key|keys|input)$/iu.test(key) &&
+      item !== null &&
+      item !== undefined &&
+      item !== ""
+        ? "[code omitted]"
+        : scrubVerificationValue(item, stripImages),
+    ]),
+  );
+}
+
+function messageReferencesOmittedMailbox(
+  item: unknown,
+  tracker: MailboxHistoryTracker | null,
+): boolean {
+  if (typeof item === "string") {
+    if (isMailboxText(item)) return true;
+    const trimmed = item.trim();
+    return (
+      trimmed.length >= 8 &&
+      (tracker?.messageHashes.has(hashSnippet(trimmed)) ?? false)
+    );
+  }
+  if (!item || typeof item !== "object") return false;
+  if (Array.isArray(item))
+    return item.some((entry) =>
+      messageReferencesOmittedMailbox(entry, tracker),
+    );
+  const obj = item as Record<string, unknown>;
+  for (const key of ["tool_call_id", "tool_use_id", "call_id", "id"]) {
+    const idValue = obj[key];
+    if (typeof idValue === "string" && tracker?.callIds.has(idValue))
+      return true;
+  }
+  if (obj.mailboxPage === true) return true;
+  if (
+    typeof obj.content === "string" &&
+    (isMailboxText(obj.content) ||
+      (obj.content.trim().length >= 8 &&
+        (tracker?.messageHashes.has(hashSnippet(obj.content.trim())) ?? false)))
+  )
+    return true;
+  if (
+    typeof obj.text === "string" &&
+    (isMailboxText(obj.text) ||
+      (obj.text.trim().length >= 8 &&
+        (tracker?.messageHashes.has(hashSnippet(obj.text.trim())) ?? false)))
+  )
+    return true;
+  if (containsMailboxUrl(obj)) return true;
+  for (const nestedKey of ["tool_calls", "toolCalls", "content"]) {
+    const nested = obj[nestedKey];
+    if (
+      Array.isArray(nested) &&
+      nested.some((entry) => messageReferencesOmittedMailbox(entry, tracker))
+    )
+      return true;
+  }
+  return false;
+}
+
+function scrubPostMailboxRequest(
+  request: unknown,
+  tracker: MailboxHistoryTracker | null,
+  stripImages: boolean,
+): unknown {
+  if (typeof request === "string") {
+    return { payload: verificationOmitted };
+  }
+  if (!request || typeof request !== "object" || Array.isArray(request)) {
+    return scrubVerificationValue(request, stripImages);
+  }
+  const obj = request as Record<string, unknown>;
+  const cleaned: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(obj)) {
+    if (key === "prompt" && typeof value === "string") {
+      cleaned[key] = verificationOmitted;
+    } else if (
+      (key === "messages" || key === "input") &&
+      Array.isArray(value)
+    ) {
+      cleaned[key] = value.map((entry) => {
+        if (!messageReferencesOmittedMailbox(entry, tracker)) {
+          return scrubVerificationValue(entry, stripImages);
+        }
+        if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+          const entryObj = entry as Record<string, unknown>;
+          return {
+            ...(typeof entryObj.role === "string"
+              ? { role: entryObj.role }
+              : {}),
+            ...(typeof entryObj.type === "string"
+              ? { type: entryObj.type }
+              : {}),
+            content: verificationOmitted,
+          };
+        }
+        return verificationOmitted;
+      });
+    } else {
+      cleaned[key] = scrubVerificationValue(value, stripImages);
+    }
+  }
+  return cleaned;
+}
+
+function scrubPostVerificationEvent(
+  record: Record<string, unknown>,
+  isModelOrToolExchange: boolean,
+  tracker: MailboxHistoryTracker | null,
+  codeSeen: boolean,
+): Record<string, unknown> {
+  if (record.mailboxPage === true) {
+    return codeSeen || verificationHistoryIsPrivate()
+      ? withoutMailboxImages(record)
+      : record;
+  }
+  const historyPrivate = verificationHistoryIsPrivate();
+  const stripImages = codeSeen || historyPrivate;
+  if (!isModelOrToolExchange) {
+    return scrubVerificationValue(
+      codeSeen ? withoutMailboxImages(record) : record,
+      stripImages,
+    ) as Record<string, unknown>;
+  }
+  const eventCallId =
+    typeof record.toolCallId === "string"
+      ? record.toolCallId
+      : (record.event === "tool_call" ||
+            record.event === "tool_call_started") &&
+          typeof record.id === "string"
+        ? record.id
+        : null;
+  if (eventCallId && tracker?.callIds.has(eventCallId)) {
+    return redactVerificationTrace(record);
+  }
+  if (!historyPrivate) {
+    return scrubVerificationValue(
+      codeSeen ? withoutMailboxImages(record) : record,
+      codeSeen,
+    ) as Record<string, unknown>;
+  }
+  if (
+    record.event === "provider_request" ||
+    record.event === "model_turn_started" ||
+    record.event === "model_turn"
+  ) {
+    const cleaned: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(record)) {
+      if (key === "request") {
+        cleaned[key] = scrubPostMailboxRequest(value, tracker, stripImages);
+      } else if (
+        (key === "url" || key === "endpoint") &&
+        typeof value === "string" &&
+        isVerificationMailboxUrl(value)
+      ) {
+        cleaned[key] = verificationOmitted;
+      } else if (key === "response" && containsMailboxUrl(value)) {
+        cleaned[key] = {
+          ...redactVerificationTrace(traceRecord(value), "exchange"),
+          payload: verificationOmitted,
+        };
+      } else {
+        cleaned[key] = scrubVerificationValue(value, stripImages);
+      }
+    }
+    return cleaned;
+  }
+  if (containsMailboxUrl(record)) {
+    return redactVerificationTrace(record);
+  }
+  return scrubVerificationValue(record, stripImages) as Record<string, unknown>;
+}
 const traceLabels = new Set([
   "event",
   "id",
@@ -202,10 +534,16 @@ export function traceEvent(
       pid: process.pid,
       seq: ++sequence,
     };
+    const tracker = getMailboxTracker();
     if (
-      (auxiliaryVerificationTraceIsOmitted() || verificationHistoryIsPrivate()) &&
-      isModelOrToolExchange
+      event === "tool_call_started" &&
+      (record.name === "open_tab" || record.name === "navigate") &&
+      containsMailboxUrl(record.arguments)
     ) {
+      recordOmittedMailboxExchange(record, tracker);
+    }
+    if (auxiliaryVerificationTraceIsOmitted() && isModelOrToolExchange) {
+      recordOmittedMailboxExchange(record, tracker);
       writeTraceRecord(dir, redactVerificationTrace(record));
       return;
     }
@@ -214,16 +552,23 @@ export function traceEvent(
       const copy = cloneRecord(record);
       if (
         holdVerificationTrace((codeSeen) => {
-          const safe =
-            verificationHistoryIsPrivate() && isModelOrToolExchange
-              ? redactVerificationTrace(copy)
-              : codeSeen
-                ? withoutMailboxImages(copy)
-                : copy;
+          const safe = scrubPostVerificationEvent(
+            copy,
+            isModelOrToolExchange,
+            tracker,
+            codeSeen,
+          );
           writeTraceRecord(dir, safe);
         })
       )
         return;
+    }
+    if (verificationHistoryIsPrivate() && isModelOrToolExchange) {
+      writeTraceRecord(
+        dir,
+        scrubPostVerificationEvent(record, true, tracker, true),
+      );
+      return;
     }
     writeTraceRecord(dir, record);
   } catch (error) {

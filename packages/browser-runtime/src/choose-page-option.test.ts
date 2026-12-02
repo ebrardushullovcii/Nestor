@@ -159,3 +159,51 @@ test.each([
     );
   },
 );
+
+test("a custom combobox whose DOM value clears right after selection does not report fabricated selectedOptions", async () => {
+  await withPage(
+    `
+    <div class="select__control">
+      <div class="select__value-container">
+        <span class="select__placeholder">Select a country</span>
+        <input id="country" role="combobox" aria-controls="options" aria-expanded="false">
+      </div>
+    </div>
+    <div id="options" role="listbox" hidden></div>
+    <script>
+      const input = document.getElementById("country");
+      const list = document.getElementById("options");
+      const open = () => {
+        input.setAttribute("aria-expanded", "true");
+        list.hidden = false;
+        list.innerHTML = '<div role="option">Kosovo +383</div>';
+        list.firstChild.onmousedown = (event) => event.preventDefault();
+        list.firstChild.onclick = () => {
+          list.hidden = true;
+          input.setAttribute("aria-expanded", "false");
+          // Simulate an uncommitted custom picker that closes the popup while
+          // keeping typed search text momentarily, then clears on blur/render.
+          input.value = "Kosovo +383";
+        };
+      };
+      input.onfocus = open;
+      input.oninput = open;
+      input.onblur = () => {
+        setTimeout(() => {
+          input.value = "";
+        }, 0);
+      };
+    </script>
+  `,
+    async (page) => {
+      const result = await choosePageOption(
+        page,
+        page.getByRole("combobox"),
+        "Kosovo +383",
+      );
+      expect(result.ok).toBe(false);
+      expect(result.controlState).toEqual({ present: true, value: "" });
+      expect(result.controlState?.selectedOptions).toBeUndefined();
+    },
+  );
+});

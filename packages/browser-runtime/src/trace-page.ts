@@ -68,7 +68,7 @@ export function bindTracePage(
 }
 
 const SECRET_FIELDS =
-  'input[type="password"],input[name*="password" i],input[autocomplete*="password" i],input[autocomplete="one-time-code"],input[name*="otp" i],input[name*="mfa" i],input[name*="token" i],input[name*="verification" i],input[name="code" i],input[name="passcode" i]';
+  'input[type="password"],input[name*="password" i],input[autocomplete*="password" i],input[autocomplete="one-time-code"],input[name*="otp" i],input[name*="mfa" i],input[name*="token" i],input[name*="verification" i],input[name*="security_code" i],input[id*="security_code" i],input[name*="security-code" i],input[id*="security-code" i],input[aria-label*="security code" i],input[name="code" i],input[name="passcode" i]';
 
 /** A click can reveal verification before the agent reads the next form. */
 async function hasVisibleVerificationInput(page: Page): Promise<boolean> {

@@ -13,7 +13,14 @@ import { chromium, type Page } from "playwright";
 import { withVerificationPrivacy } from "@nestor/core/run-trace";
 import { createPlaywrightApplyPageMechanics } from "./apply-page-mechanics";
 import { activeTaskPage } from "./task-page-tabs";
-import { bindTracePage, tracePageHands, traceFinalPage } from "./trace-page";
+import {
+  bindTracePage,
+  captureModelPageImage,
+  configureTraceCapture,
+  tracePageHands,
+  traceFinalPage,
+  type TracePageCapture,
+} from "./trace-page";
 
 afterEach(() => vi.unstubAllEnvs());
 test("tracing off preserves the original hands and performs no browser work", () => {
@@ -26,7 +33,9 @@ test("action capture uses the exact native-owned Page, masks secrets and never w
   vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
   try {
     const secretBox = { x: 10, y: 20, width: 100, height: 25 };
-    const native = vi.fn(() => Promise.resolve(new Uint8Array([1, 2, 3])));
+    const native = vi.fn<TracePageCapture>(() =>
+      Promise.resolve(new Uint8Array([1, 2, 3])),
+    );
     const screenshot = vi.fn(() => {
       throw Error("This screenshot path must never run");
     });
@@ -253,5 +262,32 @@ test("mailbox and OTP snapshots stay private while employer confirmation capture
   } finally {
     await browser.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("captureModelPageImage masks Greenhouse security_code inputs by name, id, hyphenated name, and aria-label", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await page.setContent(`
+      <form>
+        <input name="security_code" value="482910" style="width:80px;height:24px">
+        <input id="gh_security_code_0" value="A7B9C2D4" style="width:80px;height:24px">
+        <input name="applicant-security-code" value="123456" style="width:80px;height:24px">
+        <input aria-label="Enter security code" value="999888" style="width:80px;height:24px">
+        <input name="first_name" value="Robin" style="width:80px;height:24px">
+      </form>
+    `);
+    const native = vi.fn<TracePageCapture>(() =>
+      Promise.resolve(new Uint8Array([1, 2, 3])),
+    );
+    configureTraceCapture(context, native);
+    await captureModelPageImage(page);
+    expect(native).toHaveBeenCalledTimes(1);
+    const call = native.mock.calls[0]?.[1];
+    expect(call?.masks).toHaveLength(4);
+  } finally {
+    await browser.close();
   }
 });

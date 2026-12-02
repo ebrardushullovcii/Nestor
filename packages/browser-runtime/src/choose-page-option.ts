@@ -122,8 +122,12 @@ export async function choosePageOption(
         custom.before,
       );
     }
+    let popupMark: string | null = null;
     if (custom) {
       const list = await boundList(custom.scope, locator, custom.before, true);
+      popupMark = list
+        ? await attribute(list, LIST_MARK).catch(() => null)
+        : null;
       if (!result.ok) await closeList(locator, list);
       const state = list ? await readList(list) : null;
       const expanded = await attribute(locator, "aria-expanded");
@@ -140,6 +144,15 @@ export async function choosePageOption(
     }
     const controlState = await controlResultState(native ?? locator);
     const lookupFailure = requests.lookupFailure();
+    const committedCustomOption =
+      custom && result.ok && controlState.present
+        ? await verifyCustomCommittedOption(
+            locator,
+            controlState,
+            result.observedValue,
+            popupMark,
+          )
+        : null;
     return {
       ...(lookupFailure && !result.ok
         ? uncertain(`The picker lookup failed: ${lookupFailure}`)
@@ -147,10 +160,14 @@ export async function choosePageOption(
           ? uncertain(
               "The picker changed before its selection could be confirmed.",
             )
-          : result),
+          : custom && result.ok && !committedCustomOption
+            ? uncertain(
+                "The option was clicked in the list, but the field still appears empty/uncommitted; verify or select it again before submitting.",
+              )
+            : result),
       controlState:
-        custom && result.ok && controlState.present
-          ? { ...controlState, selectedOptions: [result.observedValue] }
+        custom && result.ok && controlState.present && committedCustomOption
+          ? { ...controlState, selectedOptions: [committedCustomOption] }
           : controlState,
       optionList: {
         open: latest.visible,
@@ -186,6 +203,39 @@ export async function choosePageOption(
   } finally {
     requests.stop();
   }
+}
+
+/**
+ * Confirms that a custom combobox's live DOM state still reflects the selected
+ * option after the popup interaction settles. Never fabricates selectedOptions
+ * when the control reads empty or uncommitted.
+ */
+async function verifyCustomCommittedOption(
+  locator: Locator,
+  controlState: NonNullable<ApplyWriteResult["controlState"]>,
+  observedValue: string,
+  popupMark: string | null,
+): Promise<string | null> {
+  const wanted = normalizeOptionLabel(observedValue);
+  const existingSelected = controlState.selectedOptions?.find(
+    (option) => normalizeOptionLabel(option) === wanted,
+  );
+  if (existingSelected) return existingSelected;
+  const domValue = (controlState.value ?? "").trim();
+  if (domValue && normalizeOptionLabel(domValue) === wanted) {
+    return domValue;
+  }
+  const shown = await shownChoices(locator, popupMark).catch(() => null);
+  if (!shown) return null;
+  const matchedLabel = shown.labels.find(
+    (item) => normalizeOptionLabel(item) === wanted,
+  );
+  if (matchedLabel) return matchedLabel;
+  const shownValue = shown.value.trim();
+  if (shownValue && normalizeOptionLabel(shownValue) === wanted) {
+    return shownValue;
+  }
+  return null;
 }
 
 /**
@@ -585,10 +635,7 @@ function optionRowElements(
  * Own label of an option/treeitem/checkbox row without concatenating nested
  * child tree groups. Self-contained for browser eval.
  */
-function optionRowLabel(
-  node: Element,
-  labelFn: typeof pressableLabel,
-): string {
+function optionRowLabel(node: Element, labelFn: typeof pressableLabel): string {
   if (node instanceof HTMLInputElement) {
     const aria = node.getAttribute("aria-label")?.trim();
     if (aria) return aria;
@@ -659,7 +706,9 @@ async function readList(list: Locator): Promise<ListState | null> {
           // A search hides the rows it filters out; only drawn rows are offered.
           const drawn = (node: Element) =>
             node.getClientRects().length > 0 &&
-            !["hidden", "collapse"].includes(getComputedStyle(node).visibility) &&
+            !["hidden", "collapse"].includes(
+              getComputedStyle(node).visibility,
+            ) &&
             getComputedStyle(node).opacity !== "0";
           const descendants = nodes(element);
           const rowNodes = rowElements(descendants, input.rowSelector, drawn);
@@ -939,7 +988,8 @@ async function listFacts(locator: Locator): Promise<ListboxFacts[]> {
  * before the click or the keys.
  */
 export async function openListsBefore(locator: Locator): Promise<ListsBefore> {
-  const alreadyExpanded = (await attribute(locator, "aria-expanded")) === "true";
+  const alreadyExpanded =
+    (await attribute(locator, "aria-expanded")) === "true";
   return Object.fromEntries(
     (await listFacts(locator))
       .filter(
@@ -1000,9 +1050,9 @@ async function findStructuredPopup(
       ].filter((container) => {
         if (container === element || container.contains(element)) return false;
         if (!shown(container) || !isFloating(container)) return false;
-        const hasAriaRows = [...container.querySelectorAll(input.rowSelector)].some(
-          shown,
-        );
+        const hasAriaRows = [
+          ...container.querySelectorAll(input.rowSelector),
+        ].some(shown);
         if (hasAriaRows) return true;
         return [
           ...container.querySelectorAll(
@@ -1235,7 +1285,9 @@ async function expandCollapsedBranches(
             value.normalize("NFKC").replace(/\s+/gu, " ").trim().toLowerCase();
           const drawn = (node: Element) =>
             node.getClientRects().length > 0 &&
-            !["hidden", "collapse"].includes(getComputedStyle(node).visibility) &&
+            !["hidden", "collapse"].includes(
+              getComputedStyle(node).visibility,
+            ) &&
             getComputedStyle(node).opacity !== "0";
           const descendants = nodes(element);
           const rows = rowElements(descendants, input.rowSelector, drawn);
@@ -1294,7 +1346,7 @@ async function shownChoices(locator: Locator, popupMark?: string | null) {
       const inPopup = (node: Element) =>
         Boolean(
           input.popupMark &&
-            node.closest(`[${input.markAttr}="${input.popupMark}"]`),
+          node.closest(`[${input.markAttr}="${input.popupMark}"]`),
         );
       const visible = (node: Element) =>
         node.getClientRects().length > 0 &&
