@@ -3234,3 +3234,135 @@ it("always persists a non-empty fallback error when transitioning an application
     error: "Application stopped with an unrecorded error before completion.",
   });
 });
+
+it("records the live applied requisition URL without breaking existing job_keys, persists resume_pdf_assets on send, and strips Select placeholder suffixes on needs_you requests", () => {
+  const { jobs, applications } = open();
+  const deadReqUrl =
+    "https://crowdstrike.wd5.example.test/en-US/careers/job/Remote/Senior-Engineer_R30939";
+  const liveReqUrl =
+    "https://crowdstrike.wd5.example.test/en-US/careers/job/Remote/Senior-Engineer_R30940/apply";
+  const [jobId] = jobs.saveFoundJobs({
+    searchId: "s1",
+    jobs: [
+      {
+        title: "Senior Engineer",
+        company: "CrowdStrike",
+        location: "Remote",
+        workModes: ["remote"],
+        url: "https://board.example.test/jobs/crowdstrike-senior",
+        applyUrl: deadReqUrl,
+        sourceId: "board",
+        sourceLabel: "Board",
+        sourceJobId: "cs-1",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "Build security platforms.",
+      },
+    ],
+  }).added;
+  approveOriginalResumesForTests(jobs, [jobId!]);
+  applications.applyJobs({ selection: { ids: [jobId!] } });
+  const row = applications.claimNext()!;
+
+  // Strip trailing " — Select..." placeholder suffix when requesting a needs_you question.
+  const asked = applications.needsYou.request({
+    applicationId: row.id,
+    attempt: row.attempt,
+    fieldKey: "work_country",
+    kind: "question",
+    key: "work_country",
+    scope: {},
+    prompt: "Country of residence — Select...",
+    input: "choice",
+    options: ["Albania", "Germany"],
+  });
+  expect(asked.status).toBe("needs_you");
+  if (asked.status === "needs_you") {
+    expect(asked.task.prompt).toBe("Country of residence");
+    applications.needsYou.answer({
+      id: asked.task.id,
+      answer: "Albania",
+      remember: false,
+    });
+  }
+
+  const attempt2 = applications.claimNext()!;
+  const pdfSha = "c".repeat(64);
+  const pdfPath = "/profile/documents/resumes/generated/tailored-cs.pdf";
+  expect(
+    applications.setResumeArtifact(
+      attempt2.id,
+      attempt2.attempt,
+      {
+        id: "resume_art_cs",
+        jobId: String(jobId),
+        source: "tailored_export",
+        sourceDocumentId: null,
+        exportArtifactId: "exp_cs",
+        fileName: "tailored-cs.pdf",
+        filePath: pdfPath,
+        sha256: pdfSha,
+        approvedAt: null,
+        level: "tailored",
+      },
+      "digest-cs",
+    ),
+  ).toBe(true);
+
+  expect(applications.beginSubmission(attempt2.id, attempt2.attempt)).toBe(
+    true,
+  );
+  const at = "2026-12-01T12:00:00.000Z";
+  const receipt = SubmissionOutcomeRecordSchema.parse({
+    id: "outcome_cs_live",
+    preflightId: "preflight_cs_live",
+    idempotencyKey: "call_cs_live",
+    authorityEnvelopeId: "env_cs",
+    authorityRevision: 1,
+    jobId: String(jobId),
+    applicationRecordId: `application_${attempt2.id}`,
+    runId: `application_run_${attempt2.id}`,
+    resultId: `application_${attempt2.id}_attempt_${attempt2.attempt}`,
+    outcome: "submitted",
+    attemptedAt: at,
+    verifiedAt: at,
+    evidence: [
+      {
+        id: "ev_cs_live",
+        kind: "employer_site_state",
+        observedAt: at,
+        destination: {
+          origin: "https://crowdstrike.wd5.example.test",
+          safePath: "/en-US/careers/job/Remote/Senior-Engineer_R30940/apply",
+        },
+        artifactRefId: null,
+        summary: "Thank you for applying to R30940.",
+      },
+    ],
+    retry: { eligible: false, blockReason: "submission_confirmed" },
+  });
+
+  expect(
+    applications.recordSubmission(attempt2.id, attempt2.attempt, receipt),
+  ).toBe(true);
+
+  // jobs.apply_url updated to the live requisition URL, while old + new keys are both kept!
+  expect(jobs.getJob(jobId!)?.applyUrl).toBe(liveReqUrl);
+  expect(jobs.findKnownUrls([deadReqUrl, liveReqUrl])).toEqual([
+    deadReqUrl,
+    liveReqUrl,
+  ]);
+
+  // Uploaded tailored resume PDF asset persisted in resume_pdf_assets!
+  expect(
+    jobs
+      .sql("SELECT path, sha256 FROM resume_pdf_assets WHERE job_id = ?")
+      .get(jobId!),
+  ).toEqual({ path: pdfPath, sha256: pdfSha });
+});

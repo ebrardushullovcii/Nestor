@@ -378,6 +378,143 @@ CREATE TABLE IF NOT EXISTS resume_pdf_assets (
 `;
 
 /**
+ * Source-generic SQL predicate matching non-posting login/auth/error/blog URLs
+ * that must not be stored as `apply_url` or `job_keys` dedupe keys.
+ */
+function nonPostingUrlSql(expr: string): string {
+  return `EXISTS (
+    WITH raw(v) AS (
+      SELECT lower(trim(${expr}))
+    ),
+    no_scheme(v) AS (
+      SELECT CASE
+        WHEN v LIKE 'https://%' THEN substr(v, 9)
+        WHEN v LIKE 'http://%' THEN substr(v, 8)
+        ELSE v
+      END
+      FROM raw
+      WHERE v LIKE 'http://%' OR v LIKE 'https://%' OR instr(v, '://') = 0
+    ),
+    no_hash(v) AS (
+      SELECT CASE WHEN instr(v, '#') > 0 THEN substr(v, 1, instr(v, '#') - 1) ELSE v END
+      FROM no_scheme
+    ),
+    split(host, raw_path, query_amp) AS (
+      SELECT
+        CASE
+          WHEN instr(v, '/') > 0 AND (instr(v, '?') = 0 OR instr(v, '/') < instr(v, '?'))
+            THEN substr(v, 1, instr(v, '/') - 1)
+          WHEN instr(v, '?') > 0
+            THEN substr(v, 1, instr(v, '?') - 1)
+          ELSE v
+        END,
+        CASE
+          WHEN instr(v, '/') > 0 AND (instr(v, '?') = 0 OR instr(v, '/') < instr(v, '?'))
+            THEN CASE
+              WHEN instr(v, '?') > 0 THEN substr(v, instr(v, '/') + 1, instr(v, '?') - instr(v, '/') - 1)
+              ELSE substr(v, instr(v, '/') + 1)
+            END
+          ELSE ''
+        END,
+        CASE
+          WHEN instr(v, '?') > 0 THEN '&' || substr(v, instr(v, '?') + 1) || '&'
+          ELSE ''
+        END
+      FROM no_hash
+    ),
+    parts(host, path_seg, query_amp) AS (
+      SELECT
+        host,
+        CASE
+          WHEN trim(raw_path, '/') = '' THEN '/'
+          ELSE '/' || trim(raw_path, '/') || '/'
+        END,
+        query_amp
+      FROM split
+    )
+    SELECT 1 FROM parts
+    WHERE path_seg LIKE '%/oops/%'
+       OR path_seg LIKE '%/404/%'
+       OR path_seg LIKE '%/404.html/%'
+       OR path_seg LIKE '%/not-found/%'
+       OR path_seg LIKE '%/not_found/%'
+       OR path_seg LIKE '%/page-not-found/%'
+       OR path_seg LIKE '%/job-not-found/%'
+       OR path_seg LIKE '%/blog/%'
+       OR path_seg LIKE '%/login/%'
+       OR path_seg LIKE '%/log-in/%'
+       OR path_seg LIKE '%/log_in/%'
+       OR path_seg LIKE '%/signin/%'
+       OR path_seg LIKE '%/sign-in/%'
+       OR path_seg LIKE '%/sign_in/%'
+       OR path_seg LIKE '%/signup/%'
+       OR path_seg LIKE '%/sign-up/%'
+       OR path_seg LIKE '%/sign_up/%'
+       OR path_seg LIKE '%/logout/%'
+       OR path_seg LIKE '%/log-out/%'
+       OR path_seg LIKE '%/oauth/%'
+       OR path_seg LIKE '/auth/%'
+       OR path_seg = '/register/'
+       OR path_seg LIKE '%/account/register/%'
+       OR path_seg LIKE '%/account/login/%'
+       OR path_seg LIKE '%/account/signin/%'
+       OR path_seg LIKE '%/account/signup/%'
+       OR path_seg LIKE '%/auth/register/%'
+       OR path_seg LIKE '%/users/register/%'
+       OR path_seg LIKE '%/user/register/%'
+       OR path_seg LIKE '%/session/new/%'
+       OR path_seg LIKE '%/sessions/new/%'
+       OR query_amp LIKE '%&not_found=true&%'
+       OR query_amp LIKE '%&not_found=1&%'
+       OR query_amp LIKE '%&notfound=true&%'
+       OR query_amp LIKE '%&notfound=1&%'
+       OR (
+         (
+           host LIKE 'account.%'
+           OR host LIKE 'accounts.%'
+           OR host LIKE 'auth.%'
+           OR host LIKE 'login.%'
+           OR host LIKE 'signin.%'
+           OR host LIKE 'sso.%'
+         )
+         AND (
+           path_seg = '/'
+           OR query_amp LIKE '%&continue=%'
+           OR query_amp LIKE '%&redirect=%'
+           OR query_amp LIKE '%&redirect_uri=%'
+           OR query_amp LIKE '%&redirect_url=%'
+           OR query_amp LIKE '%&return_to=%'
+           OR query_amp LIKE '%&returnto=%'
+           OR query_amp LIKE '%&next=%'
+           OR query_amp LIKE '%&destination=%'
+           OR query_amp LIKE '%&callback=%'
+           OR query_amp LIKE '%&service=%'
+           OR path_seg LIKE '%/authorize/%'
+           OR path_seg LIKE '%/authenticate/%'
+           OR path_seg LIKE '%/servicelogin/%'
+         )
+       )
+  )`;
+}
+
+/** SQL expression stripping trailing " — Select..." / " - Select..." combobox placeholder suffixes. */
+function stripSelectSuffixSql(expr: string): string {
+  const trimmed = `rtrim(${expr})`;
+  const lowered = `lower(${trimmed})`;
+  return `rtrim(
+    CASE
+      WHEN ${lowered} LIKE '% — select...' OR ${lowered} LIKE '% – select...' OR ${lowered} LIKE '% - select...'
+        THEN substr(${trimmed}, 1, length(${trimmed}) - 12)
+      WHEN ${lowered} LIKE '% — select…' OR ${lowered} LIKE '% – select…' OR ${lowered} LIKE '% - select…'
+        THEN substr(${trimmed}, 1, length(${trimmed}) - 10)
+      WHEN ${lowered} LIKE '% — select' OR ${lowered} LIKE '% – select' OR ${lowered} LIKE '% - select'
+        THEN substr(${trimmed}, 1, length(${trimmed}) - 9)
+      ELSE ${trimmed}
+    END
+  )`;
+}
+
+/**
  * Idempotent startup reconciliation for pre-fix rows that contradict current
  * invariants. Runs inside `openJobStore`'s `BEGIN IMMEDIATE` transaction after
  * all tables, added columns, and triggers exist, and touches only rows matching
@@ -591,6 +728,229 @@ CREATE TRIGGER application_needs_you_dedupe_update AFTER UPDATE OF task_id ON ap
     AND field_key <> NEW.field_key;
 END;
 
+-- 6a. Clear generic non-posting login/auth/error/blog apply_url values back to NULL
+-- and drop their junk url:/alias: job_keys without touching valid job urls.
+UPDATE jobs
+SET apply_url = NULL
+WHERE apply_url IS NOT NULL
+  AND ${nonPostingUrlSql("apply_url")};
+
+UPDATE job_sightings
+SET apply_url = NULL
+WHERE apply_url IS NOT NULL
+  AND ${nonPostingUrlSql("apply_url")};
+
+DELETE FROM job_keys
+WHERE (
+    (key >= 'url:' AND key < 'url;')
+    OR (key >= 'alias:' AND key < 'alias;')
+  )
+  AND ${nonPostingUrlSql("CASE WHEN key LIKE 'alias:%' THEN substr(key, 7) ELSE substr(key, 5) END")}
+  AND NOT EXISTS (
+    SELECT 1 FROM jobs j
+    WHERE j.id = job_keys.job_id
+      AND lower(trim(CASE
+        WHEN lower(trim(j.url)) LIKE 'https://%' THEN substr(trim(j.url), 9)
+        WHEN lower(trim(j.url)) LIKE 'http://%' THEN substr(trim(j.url), 8)
+        ELSE trim(j.url)
+      END, '/')) = lower(trim(
+        CASE WHEN job_keys.key LIKE 'alias:%' THEN substr(job_keys.key, 7) ELSE substr(job_keys.key, 5) END,
+        '/'
+      ))
+  );
+
+-- 6b. Rebuild legacy mixed-case / trailing-/application url: and alias: job_keys
+-- to match canonical normalizeUrl (lowercased host + prefix segments + hex UUID leaf,
+-- preserving case on opaque short leaf tokens). Higher-progress jobs claim collisions.
+WITH RECURSIVE
+raw_keys(old_key, job_id, prefix, rest, stage_rank) AS (
+  SELECT
+    k.key,
+    k.job_id,
+    CASE WHEN k.key LIKE 'alias:%' THEN 'alias:' ELSE 'url:' END,
+    CASE WHEN k.key LIKE 'alias:%' THEN substr(k.key, 7) ELSE substr(k.key, 5) END,
+    CASE j.stage
+      WHEN 'applied' THEN 5
+      WHEN 'resume' THEN 4
+      WHEN 'shortlisted' THEN 3
+      WHEN 'found' THEN 2
+      ELSE CASE WHEN j.hide_owner = 'person' OR j.hide_owner IS NULL THEN 1 ELSE 0 END
+    END
+  FROM job_keys k
+  JOIN jobs j ON j.id = k.job_id
+  WHERE (k.key >= 'url:' AND k.key < 'url;')
+     OR (k.key >= 'alias:' AND k.key < 'alias;')
+),
+no_hash(old_key, job_id, prefix, body, stage_rank) AS (
+  SELECT
+    old_key,
+    job_id,
+    prefix,
+    CASE WHEN instr(rest, '#') > 0 THEN substr(rest, 1, instr(rest, '#') - 1) ELSE rest END,
+    stage_rank
+  FROM raw_keys
+),
+split_q(old_key, job_id, prefix, base, query, stage_rank) AS (
+  SELECT
+    old_key,
+    job_id,
+    prefix,
+    rtrim(
+      CASE WHEN instr(body, '?') > 0 THEN substr(body, 1, instr(body, '?') - 1) ELSE body END,
+      '/'
+    ),
+    CASE WHEN instr(body, '?') > 0 THEN substr(body, instr(body, '?')) ELSE '' END,
+    stage_rank
+  FROM no_hash
+),
+stripped(old_key, job_id, prefix, base, query, stage_rank) AS (
+  SELECT
+    old_key,
+    job_id,
+    prefix,
+    CASE
+      WHEN lower(base) LIKE '%/application'
+        AND (length(base) - length(replace(base, '/', ''))) >= 3
+      THEN rtrim(substr(base, 1, length(base) - 12), '/')
+      ELSE base
+    END,
+    query,
+    stage_rank
+  FROM split_q
+),
+walk(old_key, job_id, prefix, head, tail, query, stage_rank) AS (
+  SELECT old_key, job_id, prefix, '', base, query, stage_rank
+  FROM stripped
+  UNION ALL
+  SELECT
+    old_key,
+    job_id,
+    prefix,
+    head || lower(substr(tail, 1, instr(tail, '/'))),
+    substr(tail, instr(tail, '/') + 1),
+    query,
+    stage_rank
+  FROM walk
+  WHERE instr(tail, '/') > 0
+),
+rebuilt(old_key, norm_key, job_id, stage_rank) AS (
+  SELECT
+    old_key,
+    prefix || (
+      CASE
+        WHEN head = '' THEN lower(tail) || '/'
+        WHEN (
+          (length(tail) = 32 AND lower(tail) NOT GLOB '*[^0-9a-f]*')
+          OR (
+            length(tail) = 36
+            AND substr(tail, 9, 1) = '-'
+            AND substr(tail, 14, 1) = '-'
+            AND substr(tail, 19, 1) = '-'
+            AND substr(tail, 24, 1) = '-'
+            AND lower(replace(tail, '-', '')) NOT GLOB '*[^0-9a-f]*'
+          )
+        )
+        THEN head || lower(tail)
+        ELSE head || tail
+      END
+    ) || query,
+    job_id,
+    stage_rank
+  FROM walk
+  WHERE instr(tail, '/') = 0
+)
+INSERT OR IGNORE INTO job_keys (key, job_id)
+SELECT norm_key, job_id
+FROM rebuilt
+WHERE norm_key <> old_key
+ORDER BY stage_rank DESC, job_id ASC;
+
+WITH RECURSIVE
+raw_keys(old_key, job_id, prefix, rest) AS (
+  SELECT
+    k.key,
+    k.job_id,
+    CASE WHEN k.key LIKE 'alias:%' THEN 'alias:' ELSE 'url:' END,
+    CASE WHEN k.key LIKE 'alias:%' THEN substr(k.key, 7) ELSE substr(k.key, 5) END
+  FROM job_keys k
+  WHERE (k.key >= 'url:' AND k.key < 'url;')
+     OR (k.key >= 'alias:' AND k.key < 'alias;')
+),
+no_hash(old_key, job_id, prefix, body) AS (
+  SELECT
+    old_key,
+    job_id,
+    prefix,
+    CASE WHEN instr(rest, '#') > 0 THEN substr(rest, 1, instr(rest, '#') - 1) ELSE rest END
+  FROM raw_keys
+),
+split_q(old_key, job_id, prefix, base, query) AS (
+  SELECT
+    old_key,
+    job_id,
+    prefix,
+    rtrim(
+      CASE WHEN instr(body, '?') > 0 THEN substr(body, 1, instr(body, '?') - 1) ELSE body END,
+      '/'
+    ),
+    CASE WHEN instr(body, '?') > 0 THEN substr(body, instr(body, '?')) ELSE '' END
+  FROM no_hash
+),
+stripped(old_key, job_id, prefix, base, query) AS (
+  SELECT
+    old_key,
+    job_id,
+    prefix,
+    CASE
+      WHEN lower(base) LIKE '%/application'
+        AND (length(base) - length(replace(base, '/', ''))) >= 3
+      THEN rtrim(substr(base, 1, length(base) - 12), '/')
+      ELSE base
+    END,
+    query
+  FROM split_q
+),
+walk(old_key, job_id, prefix, head, tail, query) AS (
+  SELECT old_key, job_id, prefix, '', base, query
+  FROM stripped
+  UNION ALL
+  SELECT
+    old_key,
+    job_id,
+    prefix,
+    head || lower(substr(tail, 1, instr(tail, '/'))),
+    substr(tail, instr(tail, '/') + 1),
+    query
+  FROM walk
+  WHERE instr(tail, '/') > 0
+),
+rebuilt(old_key, norm_key) AS (
+  SELECT
+    old_key,
+    prefix || (
+      CASE
+        WHEN head = '' THEN lower(tail) || '/'
+        WHEN (
+          (length(tail) = 32 AND lower(tail) NOT GLOB '*[^0-9a-f]*')
+          OR (
+            length(tail) = 36
+            AND substr(tail, 9, 1) = '-'
+            AND substr(tail, 14, 1) = '-'
+            AND substr(tail, 19, 1) = '-'
+            AND substr(tail, 24, 1) = '-'
+            AND lower(replace(tail, '-', '')) NOT GLOB '*[^0-9a-f]*'
+          )
+        )
+        THEN head || lower(tail)
+        ELSE head || tail
+      END
+    ) || query
+  FROM walk
+  WHERE instr(tail, '/') = 0
+)
+DELETE FROM job_keys
+WHERE key IN (SELECT old_key FROM rebuilt WHERE norm_key <> old_key);
+
 -- 6. Retire legacy pre-PR-#578 duplicate jobs rows in found/shortlisted/resume
 -- that have no application of their own when their normalized url/apply_url
 -- matches another job that already has an application row.
@@ -695,11 +1055,377 @@ WHERE stage IN ('found', 'shortlisted', 'resume')
 UPDATE job_stage_counts
 SET n = (SELECT COUNT(*) FROM jobs WHERE jobs.stage = job_stage_counts.stage);
 
--- 7. Backfill legacy failed applications that were recorded with a NULL or blank error.
+-- 7. Backfill legacy failed and stopped applications that were recorded with a NULL or blank error.
+-- Never touch needs_you rows (needs_you keeps error = NULL).
 UPDATE applications
 SET error = 'Application stopped with an unrecorded error before completion.'
 WHERE state = 'failed'
   AND (error IS NULL OR trim(error) = '');
+
+UPDATE applications
+SET error = CASE
+      WHEN posting_closed = 1 THEN 'Closed: this vacancy is no longer accepting applications.'
+      ELSE 'Stopped before submitting (reason not recorded in earlier build).'
+    END
+WHERE state = 'stopped'
+  AND (error IS NULL OR trim(error) = '');
+
+-- 8a. Deduplicate exact same-preflight duplicate 'submitted' rows in send_outcomes,
+-- keeping the earliest/most complete verified row and repointing references first.
+WITH ranked_submitted AS (
+  SELECT
+    id,
+    job_id,
+    value,
+    COALESCE(
+      NULLIF(json_extract(value, '$.preflightId'), ''),
+      NULLIF(json_extract(value, '$.idempotencyKey'), '')
+    ) AS grp_key,
+    ROW_NUMBER() OVER (
+      PARTITION BY
+        job_id,
+        COALESCE(
+          NULLIF(json_extract(value, '$.preflightId'), ''),
+          NULLIF(json_extract(value, '$.idempotencyKey'), '')
+        )
+      ORDER BY
+        CASE WHEN NULLIF(trim(json_extract(value, '$.verifiedAt')), '') IS NOT NULL THEN 0 ELSE 1 END ASC,
+        CASE WHEN COALESCE(json_array_length(value, '$.evidence'), 0) > 0 THEN 0 ELSE 1 END ASC,
+        COALESCE(json_extract(value, '$.verifiedAt'), json_extract(value, '$.attemptedAt'), '') ASC,
+        COALESCE(json_array_length(value, '$.evidence'), 0) DESC,
+        id ASC
+    ) AS rn
+  FROM send_outcomes
+  WHERE json_valid(value)
+    AND json_extract(value, '$.outcome') = 'submitted'
+    AND COALESCE(
+      NULLIF(json_extract(value, '$.preflightId'), ''),
+      NULLIF(json_extract(value, '$.idempotencyKey'), '')
+    ) IS NOT NULL
+),
+losers AS (
+  SELECT l.id AS loser_id, w.id AS winner_id, w.value AS winner_value
+  FROM ranked_submitted l
+  JOIN ranked_submitted w
+    ON w.job_id = l.job_id
+   AND w.grp_key = l.grp_key
+   AND w.rn = 1
+  WHERE l.rn > 1
+)
+UPDATE applications
+SET submission_outcome_id = (SELECT winner_id FROM losers WHERE loser_id = applications.submission_outcome_id),
+    submission_outcome_json = (SELECT winner_value FROM losers WHERE loser_id = applications.submission_outcome_id)
+WHERE submission_outcome_id IN (SELECT loser_id FROM losers)
+  AND NOT EXISTS (
+    SELECT 1 FROM applications other
+    WHERE other.submission_outcome_id = (SELECT winner_id FROM losers WHERE loser_id = applications.submission_outcome_id)
+      AND other.id <> applications.id
+  );
+
+WITH ranked_submitted AS (
+  SELECT
+    id,
+    job_id,
+    value,
+    COALESCE(
+      NULLIF(json_extract(value, '$.preflightId'), ''),
+      NULLIF(json_extract(value, '$.idempotencyKey'), '')
+    ) AS grp_key,
+    ROW_NUMBER() OVER (
+      PARTITION BY
+        job_id,
+        COALESCE(
+          NULLIF(json_extract(value, '$.preflightId'), ''),
+          NULLIF(json_extract(value, '$.idempotencyKey'), '')
+        )
+      ORDER BY
+        CASE WHEN NULLIF(trim(json_extract(value, '$.verifiedAt')), '') IS NOT NULL THEN 0 ELSE 1 END ASC,
+        CASE WHEN COALESCE(json_array_length(value, '$.evidence'), 0) > 0 THEN 0 ELSE 1 END ASC,
+        COALESCE(json_extract(value, '$.verifiedAt'), json_extract(value, '$.attemptedAt'), '') ASC,
+        COALESCE(json_array_length(value, '$.evidence'), 0) DESC,
+        id ASC
+    ) AS rn
+  FROM send_outcomes
+  WHERE json_valid(value)
+    AND json_extract(value, '$.outcome') = 'submitted'
+    AND COALESCE(
+      NULLIF(json_extract(value, '$.preflightId'), ''),
+      NULLIF(json_extract(value, '$.idempotencyKey'), '')
+    ) IS NOT NULL
+),
+losers AS (
+  SELECT l.id AS loser_id, w.id AS winner_id
+  FROM ranked_submitted l
+  JOIN ranked_submitted w
+    ON w.job_id = l.job_id
+   AND w.grp_key = l.grp_key
+   AND w.rn = 1
+  WHERE l.rn > 1
+)
+UPDATE send_keys
+SET value = json_set(
+      value,
+      '$.outcomeId',
+      (SELECT winner_id FROM losers WHERE loser_id = json_extract(send_keys.value, '$.outcomeId'))
+    )
+WHERE json_valid(value)
+  AND json_extract(value, '$.outcome') = 'submitted'
+  AND json_extract(value, '$.outcomeId') IN (SELECT loser_id FROM losers);
+
+WITH ranked_submitted AS (
+  SELECT
+    id,
+    ROW_NUMBER() OVER (
+      PARTITION BY
+        job_id,
+        COALESCE(
+          NULLIF(json_extract(value, '$.preflightId'), ''),
+          NULLIF(json_extract(value, '$.idempotencyKey'), '')
+        )
+      ORDER BY
+        CASE WHEN NULLIF(trim(json_extract(value, '$.verifiedAt')), '') IS NOT NULL THEN 0 ELSE 1 END ASC,
+        CASE WHEN COALESCE(json_array_length(value, '$.evidence'), 0) > 0 THEN 0 ELSE 1 END ASC,
+        COALESCE(json_extract(value, '$.verifiedAt'), json_extract(value, '$.attemptedAt'), '') ASC,
+        COALESCE(json_array_length(value, '$.evidence'), 0) DESC,
+        id ASC
+    ) AS rn
+  FROM send_outcomes
+  WHERE json_valid(value)
+    AND json_extract(value, '$.outcome') = 'submitted'
+    AND COALESCE(
+      NULLIF(json_extract(value, '$.preflightId'), ''),
+      NULLIF(json_extract(value, '$.idempotencyKey'), '')
+    ) IS NOT NULL
+)
+DELETE FROM send_outcomes
+WHERE id IN (SELECT id FROM ranked_submitted WHERE rn > 1);
+
+-- 8b. Keep future 'submitted' writes to send_outcomes idempotent per (job_id, preflightId/idempotencyKey, outcome).
+DROP TRIGGER IF EXISTS send_outcomes_dedupe_submitted_insert;
+CREATE TRIGGER send_outcomes_dedupe_submitted_insert
+AFTER INSERT ON send_outcomes
+WHEN json_valid(NEW.value)
+  AND json_extract(NEW.value, '$.outcome') = 'submitted'
+  AND (
+    NULLIF(json_extract(NEW.value, '$.preflightId'), '') IS NOT NULL
+    OR NULLIF(json_extract(NEW.value, '$.idempotencyKey'), '') IS NOT NULL
+  )
+BEGIN
+  DELETE FROM send_outcomes
+  WHERE id <> NEW.id
+    AND job_id = NEW.job_id
+    AND json_valid(value)
+    AND json_extract(value, '$.outcome') = 'submitted'
+    AND (
+      (
+        NULLIF(json_extract(NEW.value, '$.preflightId'), '') IS NOT NULL
+        AND json_extract(value, '$.preflightId') = json_extract(NEW.value, '$.preflightId')
+      )
+      OR (
+        NULLIF(json_extract(NEW.value, '$.idempotencyKey'), '') IS NOT NULL
+        AND json_extract(value, '$.idempotencyKey') = json_extract(NEW.value, '$.idempotencyKey')
+      )
+    );
+END;
+
+DROP TRIGGER IF EXISTS send_outcomes_dedupe_submitted_update;
+CREATE TRIGGER send_outcomes_dedupe_submitted_update
+AFTER UPDATE OF value ON send_outcomes
+WHEN json_valid(NEW.value)
+  AND json_extract(NEW.value, '$.outcome') = 'submitted'
+  AND (
+    NULLIF(json_extract(NEW.value, '$.preflightId'), '') IS NOT NULL
+    OR NULLIF(json_extract(NEW.value, '$.idempotencyKey'), '') IS NOT NULL
+  )
+BEGIN
+  DELETE FROM send_outcomes
+  WHERE id <> NEW.id
+    AND job_id = NEW.job_id
+    AND json_valid(value)
+    AND json_extract(value, '$.outcome') = 'submitted'
+    AND (
+      (
+        NULLIF(json_extract(NEW.value, '$.preflightId'), '') IS NOT NULL
+        AND json_extract(value, '$.preflightId') = json_extract(NEW.value, '$.preflightId')
+      )
+      OR (
+        NULLIF(json_extract(NEW.value, '$.idempotencyKey'), '') IS NOT NULL
+        AND json_extract(value, '$.idempotencyKey') = json_extract(NEW.value, '$.idempotencyKey')
+      )
+    );
+END;
+
+-- 8c. Reconcile applications stuck in 'uncertain' when send_outcomes already holds
+-- a confirmed 'submitted' outcome (and send_keys has not revised that preflight back
+-- to outcome_uncertain/not_submitted). Never touches genuinely unsettled uncertain rows.
+WITH confirmed_outcomes AS (
+  SELECT
+    a.id AS app_id,
+    so.id AS outcome_id,
+    so.value AS outcome_json,
+    ROW_NUMBER() OVER (
+      PARTITION BY a.id
+      ORDER BY
+        COALESCE(json_extract(so.value, '$.verifiedAt'), json_extract(so.value, '$.attemptedAt'), '') DESC,
+        so.id DESC
+    ) AS rn
+  FROM applications a
+  JOIN send_outcomes so
+    ON so.job_id = CAST(a.job_id AS TEXT)
+  WHERE a.state = 'uncertain'
+    AND json_valid(so.value)
+    AND json_extract(so.value, '$.outcome') = 'submitted'
+    AND NULLIF(trim(json_extract(so.value, '$.verifiedAt')), '') IS NOT NULL
+    AND (
+      json_extract(so.value, '$.applicationRecordId') IS NULL
+      OR json_extract(so.value, '$.applicationRecordId') = 'application_' || a.id
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM send_keys sk
+      WHERE json_valid(sk.value)
+        AND (
+          (NULLIF(json_extract(so.value, '$.preflightId'), '') IS NOT NULL AND sk.preflight_id = json_extract(so.value, '$.preflightId'))
+          OR (NULLIF(json_extract(so.value, '$.idempotencyKey'), '') IS NOT NULL AND sk.idempotency_key = json_extract(so.value, '$.idempotencyKey'))
+        )
+        AND json_extract(sk.value, '$.outcome') IN ('outcome_uncertain', 'not_submitted')
+    )
+),
+best_confirmed AS (
+  SELECT app_id, outcome_id, outcome_json
+  FROM confirmed_outcomes
+  WHERE rn = 1
+)
+UPDATE applications
+SET state = 'submitted',
+    submitted_at = COALESCE(
+      submitted_at,
+      CAST(unixepoch(json_extract((SELECT outcome_json FROM best_confirmed WHERE app_id = applications.id), '$.verifiedAt'), 'subsec') * 1000 AS INTEGER),
+      CAST(unixepoch(json_extract((SELECT outcome_json FROM best_confirmed WHERE app_id = applications.id), '$.attemptedAt'), 'subsec') * 1000 AS INTEGER),
+      updated_at
+    ),
+    submission_outcome_id = CASE
+      WHEN NOT EXISTS (
+        SELECT 1 FROM applications other
+        WHERE other.submission_outcome_id = (SELECT outcome_id FROM best_confirmed WHERE app_id = applications.id)
+          AND other.id <> applications.id
+      )
+      THEN (SELECT outcome_id FROM best_confirmed WHERE app_id = applications.id)
+      ELSE submission_outcome_id
+    END,
+    submission_outcome_json = (SELECT outcome_json FROM best_confirmed WHERE app_id = applications.id),
+    error = NULL,
+    updated_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+WHERE id IN (SELECT app_id FROM best_confirmed);
+
+UPDATE tracker
+SET status = 'applied',
+    applied_at = COALESCE(
+      applied_at,
+      (SELECT COALESCE(a.submitted_at, a.updated_at) FROM applications a WHERE a.job_id = tracker.job_id AND a.state = 'submitted')
+    ),
+    status_at = COALESCE(
+      (SELECT COALESCE(a.submitted_at, a.updated_at) FROM applications a WHERE a.job_id = tracker.job_id AND a.state = 'submitted'),
+      status_at
+    )
+WHERE status IN ('applying', 'not_sent', 'withdrawn')
+  AND applied_at IS NULL
+  AND EXISTS (
+    SELECT 1 FROM applications a
+    WHERE a.job_id = tracker.job_id
+      AND a.state = 'submitted'
+  );
+
+-- 9. Backfill resume_pdf_assets rows for submitted applications that recorded a resume artifact.
+INSERT OR IGNORE INTO resume_pdf_assets (job_id, path, approved_at, sha256)
+SELECT
+  a.job_id,
+  json_extract(d.resume_artifact_json, '$.filePath'),
+  COALESCE(
+    CASE
+      WHEN NULLIF(trim(json_extract(d.resume_artifact_json, '$.approvedAt')), '') IS NOT NULL
+      THEN CAST(unixepoch(json_extract(d.resume_artifact_json, '$.approvedAt'), 'subsec') * 1000 AS INTEGER)
+    END,
+    r.approved_at,
+    a.submitted_at,
+    a.updated_at
+  ),
+  json_extract(d.resume_artifact_json, '$.sha256')
+FROM applications a
+JOIN application_details d ON d.application_id = a.id
+LEFT JOIN resumes r ON r.job_id = a.job_id
+WHERE a.state = 'submitted'
+  AND json_valid(d.resume_artifact_json)
+  AND NULLIF(trim(json_extract(d.resume_artifact_json, '$.filePath')), '') IS NOT NULL
+  AND NULLIF(trim(json_extract(d.resume_artifact_json, '$.sha256')), '') IS NOT NULL;
+
+-- 10. Strip trailing " — Select..." / " - Select..." combobox placeholder suffixes
+-- from existing open needs_you.prompt rows (and open question_context_json prompts).
+UPDATE needs_you
+SET prompt = ${stripSelectSuffixSql("prompt")},
+    prompt_key = CASE
+      WHEN prompt_key LIKE '% select' AND length(prompt_key) > 7
+      THEN rtrim(substr(prompt_key, 1, length(prompt_key) - 7))
+      ELSE prompt_key
+    END
+WHERE resolved_at IS NULL
+  AND ${stripSelectSuffixSql("prompt")} <> prompt
+  AND trim(${stripSelectSuffixSql("prompt")}) <> '';
+
+UPDATE application_needs_you
+SET question_context_json = json_set(
+      question_context_json,
+      '$.prompt',
+      ${stripSelectSuffixSql("json_extract(question_context_json, '$.prompt')")}
+    )
+WHERE question_context_json IS NOT NULL
+  AND json_valid(question_context_json)
+  AND json_extract(question_context_json, '$.prompt') IS NOT NULL
+  AND EXISTS (
+    SELECT 1 FROM needs_you t
+    WHERE t.id = application_needs_you.task_id
+      AND t.resolved_at IS NULL
+  )
+  AND ${stripSelectSuffixSql("json_extract(question_context_json, '$.prompt')")} <> json_extract(question_context_json, '$.prompt')
+  AND trim(${stripSelectSuffixSql("json_extract(question_context_json, '$.prompt')")}) <> '';
+
+-- 11. Clear stale resumes.state = 'failed' rows for jobs that are already stage = 'applied'
+-- without losing any saved draft/PDF/approval data.
+UPDATE resumes
+SET state = 'ready',
+    error = NULL,
+    updated_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+WHERE state = 'failed'
+  AND EXISTS (
+    SELECT 1 FROM jobs j
+    WHERE j.id = resumes.job_id
+      AND j.stage = 'applied'
+  )
+  AND (
+    draft_json IS NOT NULL
+    OR pdf_path IS NOT NULL
+    OR approved_at IS NOT NULL
+    OR previous_json IS NOT NULL
+    OR level = 'original'
+  );
+
+DELETE FROM resumes
+WHERE state = 'failed'
+  AND draft_json IS NULL
+  AND pdf_path IS NULL
+  AND approved_at IS NULL
+  AND previous_json IS NULL
+  AND level <> 'original'
+  AND EXISTS (
+    SELECT 1 FROM jobs j
+    WHERE j.id = resumes.job_id
+      AND j.stage = 'applied'
+  );
+
+-- Final parity sync for stage and tracker count tables.
+UPDATE job_stage_counts
+SET n = (SELECT COUNT(*) FROM jobs WHERE jobs.stage = job_stage_counts.stage);
+UPDATE tracker_counts
+SET n = (SELECT COUNT(*) FROM tracker WHERE tracker.status = tracker_counts.status);
 `;
 
 /**
