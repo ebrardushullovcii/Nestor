@@ -1652,6 +1652,53 @@ async function chooseCustomOption(
   );
 }
 
+function guardPickerEnter(input: Element): AbortController {
+  const controller = new AbortController();
+  if (!(input instanceof HTMLInputElement) || !input.form) return controller;
+  const form = input.form;
+  const preventImplicitSubmit = (event: Event) => {
+    const target = event.target;
+    if (event.type === "submit") {
+      if (target === form) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+      return;
+    }
+    if (
+      !(
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLButtonElement
+      ) ||
+      target.form !== form
+    )
+      return;
+    // Chromium implicitly submits a text field after its Enter line break.
+    if (event instanceof InputEvent && event.inputType === "insertLineBreak") {
+      event.preventDefault();
+    }
+    // A keydown handler can also move focus directly to a submit button.
+    if (
+      event instanceof MouseEvent &&
+      event.isTrusted &&
+      event.detail === 0 &&
+      (target.type === "submit" || target.type === "image")
+    ) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  };
+  // A picker may replace its input or use a form-associated field outside the form.
+  const tree = form.getRootNode();
+  // Capture before existing document listeners, or inside the form's shadow root.
+  const root = tree instanceof Document ? window : tree;
+  const options = { capture: true, signal: controller.signal };
+  root.addEventListener("beforeinput", preventImplicitSubmit, options);
+  root.addEventListener("click", preventImplicitSubmit, options);
+  root.addEventListener("submit", preventImplicitSubmit, options);
+  return controller;
+}
+
 async function pressEnterForSearch(searchInput: Locator): Promise<boolean> {
   const activeDescendant = await attribute(
     searchInput,
@@ -1661,10 +1708,18 @@ async function pressEnterForSearch(searchInput: Locator): Promise<boolean> {
   const element = await presentControl(searchInput).catch(() => null);
   if (!element) return false;
   try {
-    await element.press("Enter", { timeout: 0 });
+    const guard = await element.evaluateHandle(guardPickerEnter);
+    try {
+      await element.press("Enter", { timeout: 0 });
+    } finally {
+      await guard
+        .evaluate((controller) => controller.abort())
+        .catch(() => undefined)
+        .finally(() => guard.dispose().catch(() => undefined));
+    }
     return true;
   } finally {
-    await element.dispose();
+    await element.dispose().catch(() => undefined);
   }
 }
 

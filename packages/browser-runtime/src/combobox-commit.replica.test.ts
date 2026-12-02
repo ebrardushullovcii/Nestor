@@ -11,6 +11,126 @@ afterAll(async () => {
   await browser.close();
 });
 
+test.each([
+  { label: "Design", enterSearch: false, behavior: "picker" },
+  { label: "Engineering", enterSearch: true, behavior: "picker" },
+  { label: "Design", enterSearch: false, behavior: "replacement" },
+  { label: "Design", enterSearch: false, behavior: "submitter" },
+  { label: "Engineering", enterSearch: true, behavior: "requestSubmit" },
+  { label: "Engineering", enterSearch: true, behavior: "readOnly" },
+])(
+  "searching for $label ($behavior) delivers Enter without submitting the application",
+  async ({ label, enterSearch, behavior }) => {
+    const page = await browser.newPage();
+    const origin = "http://127.0.0.1";
+    const queries: (string | null)[] = [];
+    const posts: string[] = [];
+    try {
+      await page.route(`${origin}/submit`, (route) => {
+        posts.push(route.request().method());
+        return route.fulfill({ status: 204 });
+      });
+      await page.route(`${origin}/choices?*`, (route) => {
+        const query = new URL(route.request().url()).searchParams.get("q");
+        queries.push(query);
+        return route.fulfill({
+          json: ["Engineering"].filter((name) => name === query),
+        });
+      });
+      await page.route(`${origin}/apply`, (route) =>
+        route.fulfill({
+          contentType: "text/html",
+          body: `<form action="/submit" method="post">
+          <input role="combobox" aria-controls="choices">
+          <input type="hidden" name="department">
+          <div id="choices" role="listbox"><div role="option">Design Operations</div></div>
+          ${behavior === "readOnly" ? "" : '<button type="submit">Submit Application</button>'}
+        </form>
+        <script>
+          const input = document.querySelector('input');
+          const list = document.querySelector('[role=listbox]');
+          const behavior = ${JSON.stringify(behavior)};
+          window.submits = 0;
+          document.addEventListener('submit', () => window.submits++, true);
+          window.enterEvents = [];
+          for (const type of ['keydown', 'keypress', 'keyup']) {
+            document.addEventListener(type, event => {
+              if (event.key === 'Enter' && event.isTrusted && !event.defaultPrevented)
+                window.enterEvents.push([type, event.target.tagName]);
+            });
+          }
+          input.addEventListener('keydown', function onSearchEnter(event) {
+            if (event.key !== 'Enter') return;
+            input.removeEventListener('keydown', onSearchEnter);
+            if (behavior === 'replacement') {
+              const replacement = input.cloneNode();
+              input.replaceWith(replacement);
+              replacement.focus();
+            }
+            if (behavior === 'submitter') document.querySelector('button').focus();
+            if (behavior === 'requestSubmit') input.form.requestSubmit();
+            if (behavior === 'readOnly') {
+              input.readOnly = true;
+              input.addEventListener('keyup', () => { input.readOnly = false; }, { once: true });
+            }
+          });
+          if (${enterSearch}) input.onkeydown = async event => {
+            if (event.key !== 'Enter') return;
+            const response = await fetch('/choices?q=' + encodeURIComponent(input.value));
+            for (const name of await response.json()) {
+              const row = document.createElement('div');
+              row.setAttribute('role', 'option');
+              row.textContent = name;
+              row.onclick = () => {
+                input.value = name;
+                input.form.elements.department.value = name;
+                list.hidden = true;
+              };
+              list.replaceChildren(row);
+            }
+          };
+        </script>`,
+        }),
+      );
+      await page.goto(`${origin}/apply`);
+      const input = page.getByRole("combobox");
+      const result = await choosePageOption(page, input, label);
+      const focusedTag = behavior === "submitter" ? "BUTTON" : "INPUT";
+      expect(await page.evaluate("window.enterEvents")).toEqual([
+        ["keydown", "INPUT"],
+        ["keypress", focusedTag],
+        ["keyup", focusedTag],
+      ]);
+      expect(await page.evaluate("window.submits")).toBe(0);
+      expect(posts).toEqual([]);
+      expect(queries).toEqual(enterSearch ? [label] : []);
+      expect(result).toMatchObject(
+        enterSearch
+          ? { ok: true, observedValue: label, controlState: { value: label } }
+          : {
+              ok: false,
+              reason: "option_not_offered",
+              offeredOptions: ["Design Operations"],
+            },
+      );
+      expect(await page.locator("[name=department]").inputValue()).toBe(
+        enterSearch ? label : "",
+      );
+
+      // An ordinary Enter on the same input can still submit after selection.
+      await Promise.all([
+        page.waitForResponse(`${origin}/submit`),
+        input.press("Enter"),
+      ]);
+      expect(await page.evaluate("window.submits")).toBe(1);
+      expect(posts).toEqual(["POST"]);
+    } finally {
+      await page.close();
+    }
+  },
+  30_000,
+);
+
 // Search text is cleared on commit, while the rendered value may abbreviate
 // the menu label. This is the observed public phone/experience widget shape.
 function picker(label: string, value: string, invalid = false) {
