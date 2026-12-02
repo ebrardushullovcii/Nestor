@@ -16,6 +16,7 @@ import {
   SubmissionOutcomeRecordSchema,
   ApplyJobsInputSchema,
   JobSelectionSchema,
+  normalizeEmployerKey,
   type JobSelectionInput,
   type CandidateAnswerKind,
   type CandidateApplicationHistory,
@@ -1593,6 +1594,64 @@ export function createSavedAnswersStore(store: JobStore) {
   };
 }
 export type SavedAnswersStore = ReturnType<typeof createSavedAnswersStore>;
+
+/** Confirmed sends and reasons from stopped attempts for the employers in a fit batch. */
+export function readFitCompanyApplicationHistory(
+  store: JobStore,
+  companies: readonly string[],
+) {
+  const names = new Set(companies.map(normalizeEmployerKey).filter(Boolean));
+  const history = new Map<
+    string,
+    {
+      submittedCount: number;
+      submittedDates: string[];
+      priorStops: { updatedAt: string; reason: string }[];
+    }
+  >();
+  if (!names.size) return history;
+
+  const rows = store
+    .sql(
+      `SELECT j.company, a.state, a.submitted_at, a.updated_at,
+            CASE WHEN a.state='stopped' AND a.posting_closed=0 THEN a.error END AS stop_reason
+       FROM applications a JOIN jobs j ON j.id=a.job_id
+       WHERE a.state='submitted' OR a.submitted_at IS NOT NULL
+          OR (a.state='stopped' AND a.posting_closed=0 AND a.error IS NOT NULL)
+       ORDER BY a.updated_at DESC, a.id DESC`,
+    )
+    .all() as {
+    company: string;
+    state: string;
+    submitted_at: number | null;
+    updated_at: number;
+    stop_reason: string | null;
+  }[];
+  for (const row of rows) {
+    const name = normalizeEmployerKey(row.company);
+    if (!names.has(name)) continue;
+    const reason = row.stop_reason?.trim();
+    const sent = row.state === "submitted" || row.submitted_at !== null;
+    if (!sent && !reason) continue;
+    const facts = history.get(name) ?? {
+      submittedCount: 0,
+      submittedDates: [],
+      priorStops: [],
+    };
+    history.set(name, facts);
+    if (sent) {
+      facts.submittedCount++;
+      if (row.submitted_at !== null)
+        facts.submittedDates.push(toIso(row.submitted_at));
+    } else if (
+      reason &&
+      !facts.priorStops.some((stop) => stop.reason === reason)
+    ) {
+      facts.priorStops.push({ updatedAt: toIso(row.updated_at), reason });
+    }
+  }
+  return history;
+}
 
 /** Search needs only confirmed, global country-list mappings, not saved answer text. */
 export function readSavedCountryOptionFallbacks(

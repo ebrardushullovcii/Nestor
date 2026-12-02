@@ -1,6 +1,8 @@
 import { abortable } from "./async";
+import { normalizeEmployerKey } from "@nestor/contracts";
 import { reportSelfLimitHit } from "@nestor/core";
 import { runTraceEnabled, withTraceScope } from "@nestor/core/run-trace";
+import { readFitCompanyApplicationHistory } from "@nestor/db/applications";
 import {
   fitContextFingerprint,
   fitContextInput,
@@ -215,8 +217,19 @@ export function createFitQueue(
       }
       const key = fitContextFingerprint(current, settings?.note);
       lastPrefix = { revision, key };
+      const companyHistory = readFitCompanyApplicationHistory(
+        deps.store,
+        jobs.map(({ company }) => company),
+      );
       const fingerprints = new Map(
-        jobs.map((job) => [job.id, fitInputFingerprint(key, job)]),
+        jobs.map((job) => [
+          job.id,
+          fitInputFingerprint(
+            key,
+            job,
+            companyHistory.get(normalizeEmployerKey(job.company)),
+          ),
+        ]),
       );
       const answered = new Set<number>();
       // A stored answer for these exact inputs is the judgment; a stale flag
@@ -252,6 +265,8 @@ export function createFitQueue(
         updates: Awaited<ReturnType<typeof deps.engine.fitJobs>>,
       ) => {
         requests.signal.throwIfAborted();
+        const newUpdates = updates.filter(({ id }) => !answered.has(id));
+        if (!newUpdates.length) return;
         // Keep a paid answer until the edits settle. If the final inputs
         // match, including after a reverted edit, it can still be reused.
         let latest: JobSearchContext;
@@ -262,14 +277,26 @@ export function createFitQueue(
         } while (requests.paused);
         requests.signal.throwIfAborted();
         const latestKey = fitContextFingerprint(latest, settings?.note);
-        const valid = updates.flatMap((update) => {
+        const currentJobs = newUpdates.map((update) => ({
+          update,
+          job: deps.store.getJob(update.id),
+        }));
+        const latestHistory = readFitCompanyApplicationHistory(
+          deps.store,
+          currentJobs.flatMap(({ job }) => (job ? [job.company] : [])),
+        );
+        const valid = currentJobs.flatMap(({ update, job }) => {
           if (answered.has(update.id)) return [];
-          const job = deps.store.getJob(update.id);
           const fingerprint = fingerprints.get(update.id);
           if (
             !job ||
             !fingerprint ||
-            fingerprint !== fitInputFingerprint(latestKey, job)
+            fingerprint !==
+              fitInputFingerprint(
+                latestKey,
+                job,
+                latestHistory.get(normalizeEmployerKey(job.company)),
+              )
           ) {
             deferred = true;
             return [];
@@ -285,7 +312,16 @@ export function createFitQueue(
       try {
         const request = abortable(
           deps.engine.fitJobs({
-            jobs: asked.map((job) => ({ ...job, fit: null })),
+            jobs: asked.map((job) => {
+              const facts = companyHistory.get(
+                normalizeEmployerKey(job.company),
+              );
+              return {
+                ...job,
+                fit: null,
+                ...(facts ? { companyApplicationHistory: facts } : {}),
+              };
+            }),
             context: current,
             signal: requests.signal,
             onBatch: (fits) => persist([...fits]),

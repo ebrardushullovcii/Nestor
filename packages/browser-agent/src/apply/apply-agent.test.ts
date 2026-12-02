@@ -729,21 +729,21 @@ test.each([
       "Keep personal entries; ask about conflicts unless asked to change them",
     );
     expect(prompt).toContain(
-      "is a country-specific permit condition for that country",
-    );
-    expect(prompt).toContain("use each fact's saved date where provided");
-    expect(prompt).toContain(
-      "Answer for exactly the countries it names. If it refers to where the job is posted, use the locations in the employer's posting or form.",
+      "saved answers about right to work, visas or sponsorship take precedence over general authorization lists or sponsorship flags for the countries and arrangements they cover",
     );
     expect(prompt).toContain(
-      "For a question that covers several countries, evaluate each country using its own facts.",
+      "For conflicting facts of the same scope, use their recorded dates when available",
     );
     expect(prompt).toContain(
-      "any offered location, every location, or a selected location",
+      "Read each question's country scope separately. For the countries where the job is posted, use the employer's form or posting.",
     );
     expect(prompt).toContain(
-      "Answer questions about where the person currently lives from residence facts",
+      "For a multi-country question, apply each country's facts",
     );
+    expect(prompt).toContain(
+      "choose the answer for the scope asked (any, all or one selected location)",
+    );
+    expect(prompt).toContain("Use residence facts for where they live");
     expect(prompt).toContain(
       "Permission to work in a country does not establish residence there.",
     );
@@ -1998,7 +1998,7 @@ test.each([
       "security refusals repeatedly wiping uploads after recovery attempts",
       "onPage: own_browser",
       "opens the public form or posting apply URL",
-      "the legal right to work on a B2B contract in the employer's stated country",
+      "For legal B2B or contractor work inside a named country, use authorization for that arrangement in that country.",
       "In Send for me, answers resume the run: avoid asking them to enter the answer or press Send",
       "Stop unchanged retries/refills once confirmed",
       "Job Board, Online Job Board or Other, then an appropriate Company Website or Search Engine",
@@ -2015,10 +2015,10 @@ test.each([
       'finish with outcome: "declined"',
       "Generic willingness to travel or relocate establishes neither office cadence nor international travel frequency and duration",
       "Cite a known, consistent exchange rate or ask",
-      "First establish what work arrangement the employer actually offers",
-      "Region-limited remote work still requires an eligible work location",
-      "only when the employer allows work from there",
-      "A current-residence requirement asks where the person already lives",
+      "First establish the employer's work arrangement, allowed locations, current-residence requirements and authorization rules",
+      "Region-limited remote requires an eligible location",
+      "Home-country remote permission applies only if the employer allows work from there",
+      "Current residence is where the person already lives",
       "A company-wide refusal or a rejected new press leaves the earlier call uncertain",
       "check employer application history or mailbox",
       "rejection as failed on its sendCallId",

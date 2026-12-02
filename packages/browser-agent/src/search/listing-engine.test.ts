@@ -1257,7 +1257,7 @@ test("judges merged unscored jobs once, retaining low scores and all three expla
     "no existing authorization in any offered country",
   );
   expect(fitSystem.content).toContain(
-    "score it in the Step 5 review band (50-60, well below fresh open roles and never mid-70s or worth-applying)",
+    "Score a stale listing or multi-month/prior-year repost without recent refresh 50–60, below Good and fresh open roles.",
   );
   const fit = {
     id: 1,

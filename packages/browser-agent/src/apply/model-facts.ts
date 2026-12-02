@@ -1,3 +1,4 @@
+import { EMPLOYER_SUFFIXES } from "@nestor/contracts";
 import {
   applicationJobFacts,
   applicationOwnerFacts,
@@ -176,50 +177,6 @@ function modelOwnerFacts(
 const HISTORY_ROWS_PER_BLOCK = 8;
 const MAX_COMPLETE_UNRELATED_BLOCKS = 2;
 const MAX_UNRELATED_TRACKER_ENTRIES = 16;
-
-const EMPLOYER_SUFFIXES = new Set([
-  "inc",
-  "incorporated",
-  "llc",
-  "ltd",
-  "limited",
-  "gmbh",
-  "ag",
-  "ug",
-  "se",
-  "bv",
-  "nv",
-  "ab",
-  "as",
-  "oy",
-  "sa",
-  "sas",
-  "sarl",
-  "srl",
-  "plc",
-  "corp",
-  "corporation",
-  "co",
-  "company",
-  "group",
-  "holding",
-  "holdings",
-  "services",
-  "labs",
-  "technologies",
-  "technology",
-  "software",
-  "solutions",
-  "systems",
-  "international",
-  "global",
-  "deutschland",
-  "germany",
-  "europe",
-  "uk",
-  "us",
-  "usa",
-]);
 
 function employerTokens(name: string | null | undefined): string[] {
   if (!name) return [];

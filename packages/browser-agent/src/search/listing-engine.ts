@@ -1698,7 +1698,21 @@ const FIT_WORK_ELIGIBILITY = buildFitEligibilityInstructions(
   JOB_FIT_BANDS.stretch,
 );
 
-const FIT_INSTRUCTION = `${FIT_WORK_ELIGIBILITY} When goals.compensation.minimum is set, read published pay separately for EACH listing before scoring. Return pay:{minimum:number|null,maximum:number|null,currency:ISO-code|null,interval:hour|day|week|month|year|null,basis:base|total_ote|null,quote:verbatim own-listing pay passage}. A fixed amount supplies both bounds. Ordinary wages/salary are base; distinguish OTE. Keep absent bounds, interval and basis null. If the currency is unstated or the symbol is ambiguous, infer the posting country's local currency when the posting makes that the natural reading, and state the assumption in the preferences reason. Keep currency null if still unclear. Never infer working hours or use another listing's pay. Copy the whole pay range and interval in quote; use empty quote when absent. Non-pay mandatory requirements belong in h; pay is checked separately. A range reaching the inclusive floor is not below-floor. Missing or incomparable pay is uncertainty, not a known low offer. Judge each job independently from its own complete listing and confirmed candidate evidence; other listings are never evidence. Compare concrete duties and essential requirements with specific saved experience, projects, certifications and resume facts before scoring. Distinguish required from preferred qualifications and learnable tools. A preferred, nice-to-have or bonus qualification is not a requirement, and a requirement the listing states as alternatives (X, Y or Z) is met by any one of them: never describe a missing preferred item or one unmet alternative as a required gap. Missing evidence is not a proven lack of ability; explicit contradictory facts are a conflict. Do not invent exclusions, requirements, proficiency, or years of specialty experience; cite actual role/project evidence instead of total yearsExperience. Explain the decisive match or gap addressed as you/your; never let w contradict why. A card, title-only result or stub with no concrete duties cannot establish a strong or worth-applying match, even if an older record labels its read complete. State what is unverified when evidence is thin. Repeated page blocks appear once; reconstruct array descriptions using zero-based descriptionBlocks references and append matching descriptionEndings. Use ageDays, olderThanPostedWithin, assessmentDate, postedWithin, postedAt and listing dates to judge freshness: a stale posting or multi-month/prior-year repost with no recent refresh is clearly stale—score it in the Step 5 review band (50-60, well below fresh open roles and never mid-70s or worth-applying), reserving 0 for explicitly closed roles, and explain staleness in why and w. Weigh actual working language (not page UI language), salary below floor, mandatory language, incompatible hours, or required moves in the score. Prefer roles reachable from current location and preferred work mode over relocation/onsite. Compare core daily work against the person's request and explicit exclusions; welcome transferable stacks for broad requests; assess seniority from scope, not title alone. Distinguish schedule overlap from mandatory residency. If goals.remoteCountsAsAnyLocation is false, remote alone does not match a preferred place—assess against saved places and treat a different place as a preferences conflict; otherwise reachable remote matches preferred places. This setting is about preferences only and never removes hiring or residency restrictions. Structured profile edits take priority over the resume. Judge explicit mandatory requirements in h (met|conflict|unknown|not_requested). A saved minimum pay is a floor: compare on the same basis, interval and currency; if currencies differ, use a reasonable approximate exchange rate and state the rate and converted amount as estimates in the preferences reason. Keep the pay object in the listing's currency, with its original bounds and verbatim quote. goals.compensation.taxBasis says if saved pay is before or after tax (listings usually mean before); when they differ, estimate the saved figure on the listing's basis yourself and say so. A fully stated range entirely below that floor conflicts; pay is unknown when absent, incomparable, or the uncertainty in the estimate could change whether the floor is met. Explicit non-negotiable requirements cannot be outweighed by attractive duties. Genuinely neutral unknowns — such as missing or incomparable pay or unstated terms on an otherwise reachable role — must remain explicit uncertainties, not automatic below-Good limits; judge their significance alongside actual work and evidence. Scores: ${JOB_FIT_BANDS.strong}-100 strong realistic choice, ${JOB_FIT_BANDS.good}-${JOB_FIT_BANDS.strong - 1} worth applying, ${JOB_FIT_BANDS.stretch}-${JOB_FIT_BANDS.good - 1} stretch or material tradeoff, 0-${JOB_FIT_BANDS.stretch - 1} poor choice or explicit blocker. Use judgment, never a fixed formula. Return {"fits":[{"id":123,"e":{"status":"compatible|review|blocked","quote":"verbatim scope quote","kind":"location kind","countries":"ISO country codes"},"s":score,"why":"short overall reason","w":"about 5 words and ${FIT_SHORT_MAX} chars: comparison first, then material caveat after semicolon, e.g. UI overlap; Go not listed, or Stack fits; EU permit required","r":{"status":"strong|related|stretch|unrelated|unknown","reason":"role reason"},"p":{"status":"aligned|mixed|conflict|unknown","reason":"preferences reason"},"c":{"status":"strong|partial|unknown","reason":"candidate evidence"},"h":{"status":"met|conflict|unknown|not_requested","reason":"mandatory requirements reason"},"pay":{"minimum":null,"maximum":null,"currency":null,"interval":null,"basis":null,"quote":""}}]}. Replace null pay examples with published own-listing facts when present. On repair, fix only the named contract issues. Include every id once. Keep why to one concise sentence naming the decisive work comparison and any hard employer country/permit mismatch or caveat; keep w concise and factual; keep each dimension reason under 20 words without filler. A high score needs demonstrated core work. Use 0-100 consistently without grading on a curve.`;
+const FIT_INSTRUCTION = `${FIT_WORK_ELIGIBILITY}
+
+Judge each listing independently using its full description and confirmed candidate facts. Reconstruct array descriptions from zero-based descriptionBlocks references and append matching descriptionEndings. Compare concrete duties and essential requirements with saved roles, projects, certifications and resume facts. Structured profile edits take precedence. Infer seniority from scope and support specialty experience with role or project evidence, not total yearsExperience. Distinguish learnable skills and preferred or bonus qualifications from requirements. Any listed alternative meets an either-or requirement. Never report a missing preference or one unmet alternative as a required gap. Missing evidence is uncertainty. Explicit contradictory facts are conflicts. Never invent exclusions, requirements, skills or experience. A card, title-only result or stub without duties can't establish Good or Strong even if marked complete. Explain missing evidence.
+
+Compare core daily work to the request and explicit exclusions. Welcome transferable stacks for broad requests. Weigh actual working language (independent of page UI), mandatory language, incompatible hours, schedule overlap, required moves and work mode. Prefer reachable locations and preferred work modes. If goals.remoteCountsAsAnyLocation is false, assess remote against preferred places and report a different place as a preferences conflict. Otherwise reachable remote matches preferred places. Hiring and residency rules still apply.
+
+Use ageDays, olderThanPostedWithin, assessmentDate, postedWithin, postedAt and listing dates to judge freshness. Score a stale listing or multi-month/prior-year repost without recent refresh 50–60, below Good and fresh open roles. Explain staleness in why and w. Reserve 0 for explicitly closed roles.
+
+When goals.compensation.minimum is set, read each listing's own published pay. Report its original range, ISO currency, interval, base vs OTE, and verbatim quote of the full range and interval. A fixed amount gives both bounds. Ordinary wages are base. Leave unknown fields null and absent quotes empty. For omitted or ambiguous currency, infer local currency if the posting supports it and disclose the assumption in p. Never infer hours. Compare the inclusive floor on the same interval, currency, pay basis and goals.compensation.taxBasis (typically gross for listings). Estimate cross-currency rates and converted amounts or the equivalent tax basis where needed and explain estimates in p. A fully stated range entirely below the floor conflicts. Missing or incomparable pay and estimates that could cross the floor are unknown. Non-pay mandatory requirements belong in h. Explicit non-negotiable conflicts outweigh attractive work. Explain neutral unknowns on otherwise reachable jobs and weigh their significance without an automatic score penalty.
+
+Use companyApplicationHistory when supplied. Its submittedCount and submittedDates describe recorded confirmed sends for this employer. priorStops contains dated reasons from skipped or stopped attempts. Compare the history with the employer's stated limit or the recorded reason. When a company-wide cap is exhausted or a cooldown still applies, score 0–${JOB_FIT_BANDS.stretch - 1} (Poor / Blocker) and name the cap or cooldown in both why and w. A count alone or an attempt stopped for another reason does not establish a cap. Consider whether a dated restriction still applies.
+
+Scores: ${JOB_FIT_BANDS.strong}–100 Strong, realistic choice with demonstrated core work. ${JOB_FIT_BANDS.good}–${JOB_FIT_BANDS.strong - 1} Good, worth applying. ${JOB_FIT_BANDS.stretch}–${JOB_FIT_BANDS.good - 1} Stretch, material tradeoff. 0–${JOB_FIT_BANDS.stretch - 1} Poor, explicit blocker or poor choice. Use judgment across 0–100 without a formula or curve.
+
+Return {"fits":[{"id":123,"e":{"status":"compatible|review|blocked","quote":"verbatim scope quote","kind":"onsite|hybrid|country_remote|broader_remote|offered_list|unknown","countries":"ISO country codes"},"s":score,"why":"short overall reason","w":"brief comparison; material caveat","r":{"status":"strong|related|stretch|unrelated|unknown","reason":"role reason"},"p":{"status":"aligned|mixed|conflict|unknown","reason":"preferences reason"},"c":{"status":"strong|partial|unknown","reason":"candidate evidence"},"h":{"status":"met|conflict|unknown|not_requested","reason":"mandatory requirements reason"},"pay":{"minimum":null,"maximum":null,"currency":null,"interval":"hour|day|week|month|year or null","basis":"base|total_ote or null","quote":""}}]}. Include every id once. On repair, fix only named contract issues. Address the person as you/your. In why, give one sentence with the decisive work comparison and material blocker or caveat. Keep w consistent, about five words and ${FIT_SHORT_MAX} chars, with the comparison first and a semicolon before the caveat. Keep each dimension reason under 20 words.`;
 
 /**
  * Deterministically orders plain object keys recursively so prompt-cache
@@ -1830,9 +1844,21 @@ function listingAgeFacts(
   };
 }
 
+type ListingFitJob = JobDetail & {
+  companyApplicationHistory?: {
+    submittedCount: number;
+    submittedDates: readonly string[];
+    priorStops: readonly { updatedAt: string; reason: string }[];
+  };
+};
+
 /** Caller passes merged rows with no fit. One complete judgment, reused by shortlist and resume writing. */
 export async function fitJobs(
-  input: ListingEngineModel & SearchFitInput & { assessmentDate?: string },
+  input: ListingEngineModel &
+    Omit<SearchFitInput, "jobs"> & {
+      jobs: readonly ListingFitJob[];
+      assessmentDate?: string;
+    },
 ): Promise<JobFitUpdate[]> {
   const { resume, workEligibility, ...career } = buildListingFitPerson(
     input.profile,
@@ -1840,8 +1866,8 @@ export async function fitJobs(
   // A resume often survives changes to the structured profile. Cache it
   // separately, then cache the full stable profile/goals evidence with
   // deterministic nested key ordering. Per-search fields (assessmentDate,
-  // request, postedWithin) travel strictly after this shared prefix so prompt
-  // caches stay hot across searches and background fit.
+  // request, postedWithin) and per-listing company history travel after the
+  // shared prefix so prompt caches stay hot across searches and background fit.
   const compactResume = compactFacts(resume);
   const compactRest = canonicalizeStableValue(
     compactFacts({ ...career, workEligibility }),
@@ -1889,7 +1915,7 @@ export async function fitJobs(
     ),
     6,
     async (batch) => {
-      const judge = async (batch: JobDetail[]) => {
+      const judge = async (batch: ListingFitJob[]) => {
         const { descriptionEndings, listings: withSharedEndings } =
           shareDescriptionEndings(
             batch.map((job) => ({
@@ -1911,6 +1937,7 @@ export async function fitJobs(
               ),
               fullListingRead: job.facts.fullListingRead ?? null,
               employerPageLocation: job.facts.employerPageLocation,
+              companyApplicationHistory: job.companyApplicationHistory,
               description: withoutRepeatedBlocks(job.description),
             })),
           );

@@ -23,7 +23,6 @@ import {
 } from "@nestor/browser-runtime";
 import {
   toJobSearchGoals,
-  type JobDetail,
   type JobDiscoveryTarget,
   type JobFitUpdate,
   type JobSearchSettings,
@@ -115,7 +114,7 @@ export interface JobSearchEngine {
     onUsage?: (usage: ModelTokenUsage) => void;
     request?: string;
     postedWithin?: "week" | "month" | "any";
-    jobs: readonly JobDetail[];
+    jobs: Parameters<typeof fitJobs>[0]["jobs"];
     context: JobSearchContext;
     signal: AbortSignal;
   }): Promise<JobFitUpdate[]>;

@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createApplicationStore,
   createSavedAnswersStore,
+  readFitCompanyApplicationHistory,
   readSavedApplicationAnswers,
   readSavedCountryOptionFallbacks,
   readSavedFitAnswers,
@@ -3113,6 +3114,78 @@ it("history includes all application records and tracker interviews with provena
         title: "Platform interview",
         body: "Met the team",
       }),
+    ]),
+  );
+});
+
+it("Fit groups history by exact employer keys and omits junk labels and unconfirmed outcomes", () => {
+  const { jobs } = open();
+  const at = "2026-11-23T12:00:00.000Z";
+  const time = Date.parse(at);
+  const capReason = "The employer allows one application per 90 days.";
+  const junk = [
+    "Remote",
+    "Remote, Inc.",
+    "Unknown",
+    "AI",
+    "A.I.",
+    "Privacy Policy",
+    "Senior DevOps Engineer",
+    "12d",
+  ];
+  const historyRows = [
+    { company: "Camunda Services GmbH", state: "submitted" },
+    { company: "Camunda Ltd.", state: "stopped", reason: capReason },
+    { company: "Camunda", state: "uncertain", reason: "Send unconfirmed" },
+    { company: "Camunda", state: "failed", reason: "Site unavailable" },
+    {
+      company: "Camunda",
+      state: "stopped",
+      reason: "That posting closed",
+      closed: true,
+    },
+    { company: "Camunda Academy", state: "submitted" },
+    { company: "Stripe, Inc.", state: "submitted", closed: true },
+    ...junk.map((company) => ({ company, state: "submitted" })),
+  ];
+  const ids = add(jobs, historyRows.length, "found");
+  const setCompany = jobs.sql("UPDATE jobs SET company=? WHERE id=?");
+  const insert = jobs.sql(
+    `INSERT INTO applications (job_id, mode, state, queued_at, updated_at, submitted_at, error, posting_closed)
+     VALUES (?, 'confirm_before_submit', ?, ?, ?, ?, ?, ?)`,
+  );
+  historyRows.forEach(({ company, state, reason, closed }, index) => {
+    const id = ids[index]!;
+    setCompany.run(company, id);
+    insert.run(
+      id,
+      state,
+      time,
+      time,
+      state === "submitted" ? time : null,
+      reason ?? null,
+      closed ? 1 : 0,
+    );
+  });
+
+  expect(
+    readFitCompanyApplicationHistory(jobs, [
+      "Camunda",
+      "Camunda Europe",
+      "Stripe",
+      ...junk,
+    ]),
+  ).toEqual(
+    new Map([
+      [
+        "camunda",
+        {
+          submittedCount: 1,
+          submittedDates: [at],
+          priorStops: [{ updatedAt: at, reason: capReason }],
+        },
+      ],
+      ["stripe", { submittedCount: 1, submittedDates: [at], priorStops: [] }],
     ]),
   );
 });
