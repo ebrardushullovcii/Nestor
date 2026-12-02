@@ -139,6 +139,54 @@ describe("the ACTION NEEDED line", () => {
     expect(bare).not.toMatch(/drive|password|signed in/iu);
   });
 
+  it("uses a crisp summary without repeating the prompt when promptInBody is true", () => {
+    const longPrompt =
+      "Complete the CAPTCHA verification on the Firstup application page in the browser. Once the challenge is solved and the form is accessible, return here and check again.";
+    const captcha = {
+      kind: "captcha" as const,
+      prompt: longPrompt,
+      input: "text" as const,
+      scope: { country: "", siteOrigin: "https://job-boards.greenhouse.io" },
+    };
+    const action = taskAction(captcha, { promptInBody: true });
+    expect(action).toBe(
+      "Complete the CAPTCHA in the browser, then press “Check again”.",
+    );
+    expect(action).not.toContain(longPrompt);
+
+    expect(
+      taskAction(
+        {
+          kind: "sign_in",
+          prompt: "Sign in to continue.",
+          input: "text",
+          scope: { country: "", siteOrigin: "https://accounts.google.com" },
+        },
+        {
+          promptInBody: true,
+          accessDetail:
+            "Review the Google access request yourself before continuing.",
+        },
+      ),
+    ).toBe(
+      "Sign in on the site in the browser. Review the Google access request yourself before continuing. Then press “Check again”.",
+    );
+
+    expect(
+      taskAction(
+        {
+          kind: "mfa",
+          prompt: "Enter the 6-digit code sent to your phone.",
+          input: "text",
+          scope: { country: "", siteOrigin: "https://jobs.example.test" },
+        },
+        { promptInBody: true },
+      ),
+    ).toBe(
+      "Enter the verification code in the browser, then press “Check again”.",
+    );
+  });
+
   it("names the form's own control for a step handed to the person", () => {
     expect(
       taskAction({

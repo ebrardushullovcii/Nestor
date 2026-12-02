@@ -243,13 +243,20 @@ export function tracePrivateToolProgress(
 ): void {
   const dir = process.env.NESTOR_RUN_TRACE_DIR;
   if (!dir) return;
-  const runId = scope.getStore()?.runId;
+  const store = scope.getStore();
+  const runId = store?.runId;
+  const applicationKey = store?.applicationKey;
   writeTraceRecord(dir, {
     event: "private_tool_progress",
     name,
     phase,
     tabId,
     ...(typeof runId === "string" ? { runId } : {}),
+    ...(typeof applicationKey === "string" &&
+    /^[a-z0-9][a-z0-9_.:/-]*$/iu.test(applicationKey) &&
+    !applicationKey.includes("://")
+      ? { applicationKey }
+      : {}),
     at: new Date().toISOString(),
     pid: process.pid,
     seq: ++sequence,

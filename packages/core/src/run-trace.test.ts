@@ -985,3 +985,63 @@ test("isVerificationMailboxUrl recognizes common webmail hosts and path mailboxe
     );
   }
 });
+
+test("tracePrivateToolProgress includes safe applicationKey from active trace scope while omitting private fields", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-private-appkey-"));
+  vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
+  try {
+    await withVerificationPrivacy(async () => {
+      setAuxiliaryVerificationTraceOmitted(true);
+      withTraceScope(
+        {
+          runId: "application_42_attempt_1",
+          applicationKey: "application_42_attempt_1",
+          subject: "Private OTP 994411",
+        },
+        () => {
+          tracePrivateToolProgress("wait", "start", "tab2");
+          tracePrivateToolProgress("wait", "finish", "tab2");
+        },
+      );
+      withTraceScope(
+        {
+          runId: "application_43_attempt_1",
+          applicationKey: "https://mail.google.com/mail/u/0/#inbox",
+        },
+        () => tracePrivateToolProgress("read_page", "start", "tab3"),
+      );
+      return Promise.resolve();
+    });
+
+    const lines = traceLines(dir);
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toMatchObject({
+      event: "private_tool_progress",
+      name: "wait",
+      phase: "start",
+      tabId: "tab2",
+      runId: "application_42_attempt_1",
+      applicationKey: "application_42_attempt_1",
+    });
+    expect(Object.keys(lines[0] ?? {}).sort()).toEqual([
+      "applicationKey",
+      "at",
+      "event",
+      "name",
+      "phase",
+      "pid",
+      "runId",
+      "seq",
+      "tabId",
+    ]);
+    // URL-like applicationKey values are never written to private progress traces.
+    expect(lines[2]).toMatchObject({
+      event: "private_tool_progress",
+      runId: "application_43_attempt_1",
+    });
+    expect(lines[2]).not.toHaveProperty("applicationKey");
+    expect(JSON.stringify(lines)).not.toMatch(/994411|mail\.google\.com/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

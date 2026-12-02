@@ -12,7 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createCanvas } from "@napi-rs/canvas";
-import { generatePack, generateRound } from "./pack.mjs";
+import { attemptTiming, generatePack, generateRound } from "./pack.mjs";
 import { forEachLine, readLineAt } from "./trace.mjs";
 import { closeSync, openSync } from "node:fs";
 
@@ -1022,6 +1022,290 @@ test("concurrent applications in a shared trace compute active minutes strictly 
       readFileSync(path.join(out103, "pack.md"), "utf8"),
       /Active minutes: 3\.00\. Wall minutes: 7\.25\./,
     );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("attemptTiming computes interval union for overlapping spans and parallel searches never exceed wallMinutes", async () => {
+  // Overlapping parallel spans: [0, 5], [1, 7], [2, 4] merge to [0, 7] (7m), plus [8, 9.7] (1.7m) = 8.7m active vs 9.7m wall.
+  const union = attemptTiming([
+    { first: "2026-12-01T10:00:00.000Z", last: "2026-12-01T10:05:00.000Z" },
+    { first: "2026-12-01T10:01:00.000Z", last: "2026-12-01T10:07:00.000Z" },
+    { first: "2026-12-01T10:02:00.000Z", last: "2026-12-01T10:04:00.000Z" },
+    { first: "2026-12-01T10:08:00.000Z", last: "2026-12-01T10:09:42.000Z" },
+  ]);
+  assert.ok(union);
+  assert.ok(Math.abs(union.minutes - 8.7) < 1e-6);
+  assert.ok(Math.abs(union.wallMinutes - 9.7) < 1e-6);
+  assert.ok(union.minutes <= union.wallMinutes);
+
+  const root = mkdtempSync(path.join(os.tmpdir(), "nestor-pack-search-union-"));
+  try {
+    const data = path.join(root, "profile");
+    mkdirSync(data);
+    writeFileSync(
+      path.join(data, "nestor-profile-provenance.json"),
+      JSON.stringify({ kind: "synthetic" }),
+    );
+    const db = new DatabaseSync(path.join(data, "job-finder.sqlite"));
+    db.exec(`CREATE TABLE searches(id TEXT,state TEXT,settings_json TEXT,started_at INTEGER,finished_at INTEGER,sources_total INTEGER,sources_done INTEGER,found INTEGER,added INTEGER,merged INTEGER,already_saved INTEGER,scored INTEGER,error TEXT);
+      INSERT INTO searches VALUES('search_par','done','{}',${Date.parse("2026-12-01T11:00:00.000Z")},${Date.parse("2026-12-01T11:10:00.000Z")},3,3,3,3,0,0,3,NULL);
+      CREATE TABLE search_sources(search_id TEXT,source_id TEXT,label TEXT,state TEXT,lane TEXT,phase TEXT,url TEXT,cards INTEGER,related INTEGER,unrelated INTEGER,seen INTEGER,found INTEGER,hidden INTEGER,added INTEGER,failed_reads INTEGER,message TEXT);
+      INSERT INTO search_sources VALUES('search_par','s1','a.test','done','http',NULL,'https://a.test',1,1,0,0,1,0,1,0,NULL);
+      INSERT INTO search_sources VALUES('search_par','s2','b.test','done','http',NULL,'https://b.test',1,1,0,0,1,0,1,0,NULL);
+      INSERT INTO search_sources VALUES('search_par','s3','c.test','done','http',NULL,'https://c.test',1,1,0,0,1,0,1,0,NULL);`);
+    db.close();
+    const trace = path.join(root, "trace");
+    mkdirSync(trace);
+    const events = [
+      // App launched 60 minutes before the search began; must not inflate Active minutes.
+      {
+        event: "run_header",
+        at: "2026-12-01T10:00:00.000Z",
+        pid: 7001,
+        network: "live",
+        ai: "live",
+        build: { head: "searchhead" },
+      },
+      {
+        event: "search_page_fetched",
+        at: "2026-12-01T11:00:00.000Z",
+        pid: 7001,
+        sourceId: "s1",
+        status: 200,
+      },
+      {
+        event: "search_page_fetched",
+        at: "2026-12-01T11:06:00.000Z",
+        pid: 7001,
+        sourceId: "s1",
+        status: 200,
+      },
+      {
+        event: "search_page_fetched",
+        at: "2026-12-01T11:01:00.000Z",
+        pid: 7001,
+        sourceId: "s2",
+        status: 200,
+      },
+      {
+        event: "search_page_fetched",
+        at: "2026-12-01T11:08:00.000Z",
+        pid: 7001,
+        sourceId: "s2",
+        status: 200,
+      },
+      {
+        event: "search_page_fetched",
+        at: "2026-12-01T11:02:00.000Z",
+        pid: 7001,
+        sourceId: "s3",
+        status: 200,
+      },
+      {
+        event: "search_page_fetched",
+        at: "2026-12-01T11:09:00.000Z",
+        pid: 7001,
+        sourceId: "s3",
+        status: 200,
+      },
+    ];
+    writeFileSync(
+      path.join(trace, "events-7001.jsonl"),
+      events.map((e) => JSON.stringify(e)).join("\n"),
+    );
+    const out = path.join(root, "search-pack");
+    const manifest = await generatePack({
+      out,
+      trace,
+      data,
+      kind: "search",
+      search: "search_par",
+      state: {},
+    });
+    assert.equal(manifest.minutes, 9);
+    assert.equal(manifest.wallMinutes, 10);
+    assert.ok(manifest.minutes <= manifest.wallMinutes);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("concurrent packs exclude foreign runId/private_tool_progress events and unrelated run_headers", async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "nestor-pack-scoping-"));
+  try {
+    const data = path.join(root, "profile");
+    mkdirSync(data);
+    writeFileSync(
+      path.join(data, "nestor-profile-provenance.json"),
+      JSON.stringify({ kind: "synthetic" }),
+    );
+    const db = new DatabaseSync(path.join(data, "job-finder.sqlite"));
+    db.exec(`CREATE TABLE applications(id INTEGER,job_id INTEGER,attempt INTEGER,mode TEXT,state TEXT,error TEXT,submission_outcome_json TEXT,queued_at INTEGER,updated_at INTEGER);
+      INSERT INTO applications VALUES(201,11,1,'autonomous_submit','submitted',NULL,NULL,${Date.parse("2026-12-01T14:00:00.000Z")},${Date.parse("2026-12-01T14:05:00.000Z")});
+      INSERT INTO applications VALUES(202,22,1,'autonomous_submit','submitted',NULL,NULL,${Date.parse("2026-12-01T14:00:30.000Z")},${Date.parse("2026-12-01T14:05:30.000Z")});`);
+    db.close();
+    const trace = path.join(root, "trace");
+    mkdirSync(trace);
+    const eventsA = [
+      {
+        event: "run_header",
+        at: "2026-12-01T13:59:00.000Z",
+        pid: 4101,
+        network: "live",
+        ai: "live",
+        build: { head: "aaaa1111" },
+      },
+      {
+        event: "application_requested",
+        at: "2026-12-01T14:00:00.000Z",
+        pid: 4101,
+        input: { selection: { ids: [11] } },
+        instruction: "autonomous_submit",
+      },
+      {
+        event: "tool_call",
+        at: "2026-12-01T14:01:00.000Z",
+        pid: 4101,
+        runId: "application_201_attempt_1",
+        applicationKey: "application_201_attempt_1",
+        name: "observe",
+        result: "app-a-observe",
+      },
+      // Legacy private_tool_progress without applicationKey (only runId).
+      {
+        event: "private_tool_progress",
+        at: "2026-12-01T14:02:00.000Z",
+        pid: 4101,
+        runId: "application_201_attempt_1",
+        name: "read_page",
+        phase: "start",
+        tabId: "tab-a",
+      },
+      // New private_tool_progress with both runId and applicationKey.
+      {
+        event: "private_tool_progress",
+        at: "2026-12-01T14:02:10.000Z",
+        pid: 4101,
+        runId: "application_201_attempt_1",
+        applicationKey: "application_201_attempt_1",
+        name: "read_page",
+        phase: "finish",
+        tabId: "tab-a",
+      },
+    ];
+    const eventsB = [
+      {
+        event: "run_header",
+        at: "2026-12-01T13:59:30.000Z",
+        pid: 4202,
+        network: "live",
+        ai: "live",
+        build: { head: "bbbb2222" },
+      },
+      {
+        event: "tool_call",
+        at: "2026-12-01T14:01:30.000Z",
+        pid: 4202,
+        runId: "application_202_attempt_1",
+        applicationKey: "application_202_attempt_1",
+        name: "fill_fields",
+        result: "app-b-fill",
+      },
+      // Foreign private_tool_progress even in the SAME pid must not leak across runId.
+      {
+        event: "private_tool_progress",
+        at: "2026-12-01T14:02:30.000Z",
+        pid: 4202,
+        runId: "application_203_attempt_1",
+        name: "wait",
+        phase: "start",
+        tabId: "tab-foreign",
+      },
+      {
+        event: "tool_call",
+        at: "2026-12-01T14:04:30.000Z",
+        pid: 4202,
+        runId: "application_202_attempt_1",
+        applicationKey: "application_202_attempt_1",
+        name: "submit_application",
+        result: "app-b-submitted",
+      },
+      // Later run_header after application 202 finished must not leak into pack 202.
+      {
+        event: "run_header",
+        at: "2026-12-01T14:10:00.000Z",
+        pid: 4202,
+        network: "live",
+        ai: "live",
+        build: { head: "cccc3333" },
+      },
+    ];
+    writeFileSync(
+      path.join(trace, "events-4101.jsonl"),
+      eventsA.map((e) => JSON.stringify(e)).join("\n"),
+    );
+    writeFileSync(
+      path.join(trace, "events-4202.jsonl"),
+      eventsB.map((e) => JSON.stringify(e)).join("\n"),
+    );
+
+    const outB = path.join(root, "pack-202");
+    const manifestB = await generatePack({
+      out: outB,
+      trace,
+      data,
+      kind: "apply",
+      application: "202",
+      state: {},
+    });
+    const traceB = readFileSync(path.join(outB, "trace.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.equal(manifestB.header.build.head, "bbbb2222");
+    assert.deepEqual(
+      traceB.filter((e) => e.event === "run_header").map((e) => e.build.head),
+      ["bbbb2222"],
+    );
+    assert.equal(
+      traceB.filter((e) => e.event === "private_tool_progress").length,
+      0,
+    );
+    assert.equal(
+      traceB.filter((e) => e.event === "application_requested").length,
+      0,
+    );
+    assert.ok(!JSON.stringify(traceB).includes("application_201_attempt_1"));
+    assert.ok(!JSON.stringify(traceB).includes("application_203_attempt_1"));
+    assert.ok(!JSON.stringify(traceB).includes("aaaa1111"));
+    assert.ok(!JSON.stringify(traceB).includes("cccc3333"));
+
+    const outA = path.join(root, "pack-201");
+    const manifestA = await generatePack({
+      out: outA,
+      trace,
+      data,
+      kind: "apply",
+      application: "201",
+      state: {},
+    });
+    const traceA = readFileSync(path.join(outA, "trace.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.equal(manifestA.header.build.head, "aaaa1111");
+    assert.deepEqual(
+      traceA.filter((e) => e.event === "run_header").map((e) => e.build.head),
+      ["aaaa1111"],
+    );
+    assert.equal(
+      traceA.filter((e) => e.event === "private_tool_progress").length,
+      2,
+    );
+    assert.ok(!JSON.stringify(traceA).includes("application_202_attempt_1"));
+    assert.ok(!JSON.stringify(traceA).includes("bbbb2222"));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

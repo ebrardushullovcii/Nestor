@@ -110,6 +110,10 @@ function taskActionLine(
   const line = {
     site: actionSite(details.task, details.applications),
     action: taskAction(details.task, {
+      promptInBody:
+        details.task.kind !== "question" &&
+        !details.task.blockedUrl &&
+        Boolean(details.task.prompt.trim()),
       accessDetail: record?.accessDetail ?? null,
       unconfirmedSend: record?.receipt?.outcome === "outcome_uncertain",
     }),
@@ -680,9 +684,11 @@ export function TaskPane(props: {
                       ? "Continue on the site"
                       : "Complete verification"}
               </h2>
-              <p className="whitespace-pre-wrap text-sm text-foreground-soft">
-                {task.prompt}
-              </p>
+              {task.prompt.trim() ? (
+                <p className="whitespace-pre-wrap text-sm text-foreground-soft">
+                  {task.prompt}
+                </p>
+              ) : null}
               {task.kind !== "other" ? (
                 <p className="text-sm text-foreground-muted">
                   Finish this step in the browser. Waiting applications continue
@@ -692,47 +698,54 @@ export function TaskPane(props: {
               {task.scope.siteOrigin ? (
                 <p className="break-all text-sm">{task.scope.siteOrigin}</p>
               ) : null}
-              <Button
-                disabled={busy}
-                onClick={() => void act(() => openInNestor(false))}
-              >
-                {task.kind === "other" ? "Open in Nestor" : "Open in browser"}
-              </Button>
-              <Button
-                variant="outline"
-                disabled={busy}
-                onClick={() =>
-                  void act(async () => {
-                    if (await window.nestor.needsYou.run("check_need", { id }))
-                      onResolved(
-                        id,
-                        "The browser step is complete. Applications continue.",
-                      );
-                    else {
-                      const now = await window.nestor.needsYou.run("get_need", {
-                        id,
-                      });
-                      if (!now)
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  disabled={busy}
+                  onClick={() => void act(() => openInNestor(false))}
+                >
+                  {task.kind === "other" ? "Open in Nestor" : "Open in browser"}
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() =>
+                    void act(async () => {
+                      if (
+                        await window.nestor.needsYou.run("check_need", { id })
+                      )
                         onResolved(
                           id,
                           "The browser step is complete. Applications continue.",
                         );
-                      else
-                        setStatus(
-                          now.applications.some((application) =>
-                            ["queued", "running"].includes(application.state),
-                          )
-                            ? task.kind === "other"
-                              ? "Job Finder is checking where the application can continue."
-                              : "Job Finder is checking the application with your browser sign-in. This item stays until access is confirmed."
-                            : "The page is still waiting. Finish the browser step, then check again.",
+                      else {
+                        const now = await window.nestor.needsYou.run(
+                          "get_need",
+                          {
+                            id,
+                          },
                         );
-                    }
-                  })
-                }
-              >
-                Check again
-              </Button>
+                        if (!now)
+                          onResolved(
+                            id,
+                            "The browser step is complete. Applications continue.",
+                          );
+                        else
+                          setStatus(
+                            now.applications.some((application) =>
+                              ["queued", "running"].includes(application.state),
+                            )
+                              ? task.kind === "other"
+                                ? "Job Finder is checking where the application can continue."
+                                : "Job Finder is checking the application with your browser sign-in. This item stays until access is confirmed."
+                              : "The page is still waiting. Finish the browser step, then check again.",
+                          );
+                      }
+                    })
+                  }
+                >
+                  Check again
+                </Button>
+              </div>
             </>
           )}
         </div>

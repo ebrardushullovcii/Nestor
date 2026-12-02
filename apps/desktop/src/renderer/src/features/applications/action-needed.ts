@@ -73,6 +73,8 @@ export function taskAction(
   options: {
     /** The line sits on the application, not in Needs you beside the item. */
     onApplication?: boolean;
+    /** The full handoff prompt is already shown directly below this line. */
+    promptInBody?: boolean;
     accessDetail?: string | null;
     unconfirmedSend?: boolean;
   } = {},
@@ -104,6 +106,20 @@ export function taskAction(
     if (task.input === "file")
       return `Choose the file for ${quoted(prompt)}${options.onApplication ? here : ""}.`;
     return `Give your answer to ${quoted(prompt)}${options.onApplication ? here : ""}.`;
+  }
+  const summary =
+    task.kind === "captcha"
+      ? "Complete the CAPTCHA in the browser"
+      : task.kind === "mfa"
+        ? "Enter the verification code in the browser"
+        : task.kind === "sign_in"
+          ? "Sign in on the site in the browser"
+          : "Finish this step on the site in the browser";
+  if (options.promptInBody) {
+    const detail = accessDetail ? sentence(accessDetail) : "";
+    if (detail && detail !== sentence(prompt))
+      return `${summary}. ${detail} Then press “Check again”${options.onApplication ? here : ""}.`;
+    return `${summary}, then press “Check again”${options.onApplication ? here : ""}.`;
   }
   const reason = [sentence(prompt), accessDetail ? sentence(accessDetail) : ""]
     .filter((part, index, parts) => part && parts.indexOf(part) === index)

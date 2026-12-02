@@ -694,8 +694,10 @@ it("leads a site sign-in with the site and recorded step, and says when the reco
   });
   show();
   expect(await leadLine()).toBe(
-    "ACTION NEEDED — jobs.example.test: Sign in first. Then press “Check again”. Done so far: nothing is recorded on the form yet. Sent: no application send recorded.",
+    "ACTION NEEDED — jobs.example.test: Sign in on the site in the browser, then press “Check again”. Done so far: nothing is recorded on the form yet. Sent: no application send recorded.",
   );
+  const pane = document.getElementById("list-detail")!;
+  expect(pane.textContent?.match(/Sign in first/gu)).toHaveLength(1);
   expect(
     screen.getByRole("heading", { name: "Sign in to continue" }),
   ).toBeTruthy();
@@ -1786,4 +1788,143 @@ it("keeps the AI account's card live through the store and says nothing else wai
     ).toBeNull(),
   );
   expect(await screen.findByText("You're all caught up")).toBeTruthy();
+});
+
+it("renders multi-sentence CAPTCHA handoff instructions once and keeps Open in browser beside Check again", async () => {
+  const handoff =
+    "A CAPTCHA challenge on Firstup's Greenhouse page stopped submission after Nestor filled the form. Open the page in Nestor's browser, solve the CAPTCHA, and confirm the form is ready. Then press Check again.";
+  applications.needsYou.request({
+    applicationId: claimed[0]!.id,
+    attempt: claimed[0]!.attempt,
+    fieldKey: "site_access",
+    key: "captcha:firstup",
+    kind: "captcha",
+    scope: { siteOrigin: "https://job-boards.greenhouse.io" },
+    prompt: handoff,
+    input: "text",
+    options: [],
+  });
+  Object.assign(window.nestor, {
+    jobFinder: {
+      getApplicationDetails: ({ id }: { id: number }) => recordOf(id, null),
+    },
+  });
+  show();
+  const line = await leadLine();
+  expect(line).toBe(
+    "ACTION NEEDED — job-boards.greenhouse.io: Complete the CAPTCHA in the browser, then press “Check again”. Done so far: nothing is recorded on the form yet. Sent: no application send recorded.",
+  );
+  expect(line).not.toContain(handoff);
+  const pane = document.getElementById("list-detail")!;
+  // Verbatim handoff paragraph appears strictly once across the entire pane.
+  expect(pane.textContent?.split(handoff)).toHaveLength(2);
+  const openBtn = within(pane).getByRole("button", { name: "Open in browser" });
+  const checkBtn = within(pane).getByRole("button", { name: "Check again" });
+  expect(openBtn.parentElement).toBe(checkBtn.parentElement);
+});
+
+it("surfaces unsettled uncertain sends in Needs you and settles them without resending", async () => {
+  const uncertainRows = [
+    {
+      id: 81,
+      jobId: 401,
+      mode: "autonomous_submit" as const,
+      title: "Senior Frontend Engineer",
+      company: "Northstar Labs",
+      location: "Remote",
+      state: "uncertain" as const,
+      attempt: 1,
+      queuedAt: "2026-12-01T09:00:00.000Z",
+      updatedAt: "2026-12-01T09:05:00.000Z",
+      submittedAt: null,
+      error: "Send was pressed without site confirmation.",
+    },
+    {
+      id: 82,
+      jobId: 402,
+      mode: "autonomous_submit" as const,
+      title: "Staff Platform Engineer",
+      company: "Harbor Systems",
+      location: "Berlin",
+      state: "uncertain" as const,
+      attempt: 2,
+      queuedAt: "2026-12-01T10:00:00.000Z",
+      updatedAt: "2026-12-01T10:05:00.000Z",
+      submittedAt: null,
+      error: null,
+    },
+  ];
+  let remaining = [...uncertainRows];
+  const listApplications = vi.fn((query?: { state?: string; limit?: number }) =>
+    Promise.resolve({
+      rows: query?.state === "uncertain" ? remaining : [],
+      nextCursor: null,
+    }),
+  );
+  const resolveUncertainSend = vi.fn(
+    ({ id }: { id: number; sent: boolean }) => {
+      remaining = remaining.filter((row) => row.id !== id);
+      return Promise.resolve(true);
+    },
+  );
+  const sendApplication = vi.fn(() => Promise.resolve(true));
+  Object.assign(window.nestor, {
+    jobFinder: {
+      listApplications,
+      resolveUncertainSend,
+      sendApplication,
+    },
+  });
+  show();
+
+  const card = await screen.findByRole("region", {
+    name: "Check uncertain sends",
+  });
+  expect(listApplications).toHaveBeenCalledWith({
+    state: "uncertain",
+    limit: 20,
+  });
+  expect(within(card).getByText("Check uncertain sends (2)")).toBeTruthy();
+  expect(
+    within(card).getByText("Northstar Labs · Senior Frontend Engineer"),
+  ).toBeTruthy();
+  expect(
+    within(card).getByText("Harbor Systems · Staff Platform Engineer"),
+  ).toBeTruthy();
+  expect(screen.getByText("Nothing else needs you")).toBeTruthy();
+  expect(screen.queryByText("You're all caught up")).toBeNull();
+
+  const firstItem = card.querySelector('[data-uncertain-application-id="81"]')!;
+  expect(
+    within(firstItem as HTMLElement).getByRole("button", {
+      name: "Open in Applications",
+    }),
+  ).toBeTruthy();
+  fireEvent.click(
+    within(firstItem as HTMLElement).getByRole("button", { name: "Sent" }),
+  );
+  await waitFor(() =>
+    expect(resolveUncertainSend).toHaveBeenCalledWith({ id: 81, sent: true }),
+  );
+  await waitFor(() =>
+    expect(
+      within(card).queryByText("Northstar Labs · Senior Frontend Engineer"),
+    ).toBeNull(),
+  );
+
+  const secondItem = card.querySelector(
+    '[data-uncertain-application-id="82"]',
+  )!;
+  fireEvent.click(
+    within(secondItem as HTMLElement).getByRole("button", { name: "Not sent" }),
+  );
+  await waitFor(() =>
+    expect(resolveUncertainSend).toHaveBeenCalledWith({ id: 82, sent: false }),
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("region", { name: "Check uncertain sends" }),
+    ).toBeNull(),
+  );
+  expect(sendApplication).not.toHaveBeenCalled();
 });
