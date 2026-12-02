@@ -8,17 +8,24 @@ export const LISTING_FIT_SCORER_VERSION = 19;
 const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
-export function fitContextInput(context: JobSearchContext, request = "") {
-  const p = context.profile;
+export function fitWireContext(context: JobSearchContext) {
   return {
-    scorerVersion: LISTING_FIT_SCORER_VERSION,
-    person: buildListingFitPerson(p),
+    profile: context.profile,
     goals: toJobSearchGoals({
       ...context.searchPreferences,
       remoteCountsAsAnyLocation: context.remoteCountsAsAnyLocation ?? true,
     }),
     countryOptionFallbacks: context.countryOptionFallbacks ?? [],
     savedAnswers: context.savedAnswers ?? [],
+  };
+}
+
+export function fitContextInput(context: JobSearchContext, request = "") {
+  const { profile, ...evidence } = fitWireContext(context);
+  return {
+    scorerVersion: LISTING_FIT_SCORER_VERSION,
+    person: buildListingFitPerson(profile),
+    ...evidence,
     request,
   };
 }

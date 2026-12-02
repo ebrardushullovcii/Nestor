@@ -2328,7 +2328,7 @@ test.each(["matching", "mismatched"] as const)(
         ids.map(() => false),
       );
     } else {
-      expect(engine.fitJobs).toHaveBeenCalledOnce();
+      expect(engine.fitJobs).toHaveBeenCalledTimes(2);
       expect(asked[0]).toBe(visible);
       expect(asked.slice(1, 3).toSorted((a, b) => a - b)).toEqual(
         [shortlisted!, ready!].toSorted((a, b) => a - b),
@@ -2720,7 +2720,7 @@ test("fit queues share a prefix after the first completed response and rewarm af
   let time = 0;
   const requests = createFitRequests(controller.signal, () => time);
   const model = scriptedFit(engine);
-  const createQueue = () =>
+  const createQueue = (note: string) =>
     createFitQueue(
       { store, engine, readContext: () => Promise.resolve(context) },
       context,
@@ -2728,12 +2728,12 @@ test("fit queues share a prefix after the first completed response and rewarm af
       6,
       () => {},
       () => {},
-      undefined,
+      JobSearchSettingsSchema.parse({ note, postedWithin: "any" }),
       undefined,
       requests,
     );
-  const first = createQueue();
-  const second = createQueue();
+  const first = createQueue("Focus on backend roles");
+  const second = createQueue("Explore database roles");
   const runWave = async (start: number, warmed: boolean) => {
     first.enqueue(ids.slice(start, start + 50));
     second.enqueue(ids.slice(start + 50, start + 90));
@@ -2767,6 +2767,108 @@ test("fit queues share a prefix after the first completed response and rewarm af
     expect(model.repeats()).toEqual([]);
   } finally {
     controller.abort();
+  }
+});
+
+test("a new search note keeps the wire prefix warm and changes the score's input fingerprint", async () => {
+  const traceDir = mkdtempSync(path.join(tmpdir(), "nestor-fit-batch-trace-"));
+  const previousTraceDir = process.env.NESTOR_RUN_TRACE_DIR;
+  process.env.NESTOR_RUN_TRACE_DIR = traceDir;
+  const { context, engine, store } = setup();
+  const [id] = seedBacklog(store, 1, "Complete listing: requires SQL.");
+  const controller = new AbortController();
+  let time = 100;
+  const requests = createFitRequests(controller.signal, () => time);
+  const errors = vi.fn();
+
+  engine.fitJobs.mockImplementation(({ jobs, onUsage }) => {
+    time += 300;
+    onUsage?.({
+      inputTokens: 100,
+      cachedInputTokens: 60,
+      outputTokens: 7,
+      reasoningTokens: 5,
+    });
+    onUsage?.({
+      inputTokens: 25,
+      cachedInputTokens: 15,
+      outputTokens: 3,
+      reasoningTokens: 2,
+    });
+    return Promise.resolve(
+      jobs.map(({ id }) => ({
+        id,
+        score: 80,
+        summary: "Fit",
+        reasons: [],
+        gaps: [],
+      })),
+    );
+  });
+
+  try {
+    const notes = ["Focus on backend work", "Consider data engineering"];
+    const fingerprints = [];
+    for (const note of notes) {
+      const queue = createFitQueue(
+        { store, engine, readContext: () => Promise.resolve(context) },
+        context,
+        controller.signal,
+        6,
+        () => {},
+        errors,
+        JobSearchSettingsSchema.parse({ note, postedWithin: "any" }),
+        undefined,
+        requests,
+      );
+      queue.enqueue([id!]);
+      time += 75;
+      await queue.drain();
+      const job = store.getJob(id!)!;
+      expect(job.fit?.inputFingerprint).toBe(
+        fitInputFingerprint(fitContextFingerprint(context, note), job),
+      );
+      fingerprints.push(job.fit?.inputFingerprint);
+      store.sql("UPDATE jobs SET fit_stale=1 WHERE id=?").run(id!);
+    }
+    expect(errors).not.toHaveBeenCalled();
+    expect(engine.fitJobs.mock.calls.map(([input]) => input.request)).toEqual(
+      notes,
+    );
+    expect(new Set(fingerprints).size).toBe(2);
+
+    const events = readFileSync(
+      path.join(traceDir, `events-${process.pid}.jsonl`),
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter(({ event }) => event === "fit_batch_completed");
+    expect(events).toHaveLength(2);
+    for (const [index, event] of events.entries()) {
+      const { at, pid, seq, ...batch } = event;
+      expect(at).toEqual(expect.any(String));
+      expect(pid).toBe(process.pid);
+      expect(seq).toEqual(expect.any(Number));
+      expect(batch).toEqual({
+        event: "fit_batch_completed",
+        batchSize: 1,
+        lane: "priority",
+        queueWaitMs: 75,
+        concurrencyLimit: index === 0 ? 1 : 6,
+        prefixWarm: index > 0,
+        inputTokens: 125,
+        cachedInputTokens: 75,
+        reasoningTokens: 7,
+        durationMs: 300,
+      });
+    }
+  } finally {
+    controller.abort();
+    if (previousTraceDir === undefined) delete process.env.NESTOR_RUN_TRACE_DIR;
+    else process.env.NESTOR_RUN_TRACE_DIR = previousTraceDir;
+    rmSync(traceDir, { recursive: true, force: true });
   }
 });
 
@@ -4060,6 +4162,98 @@ test("an active search scores newly found jobs without letting background scorer
   expect(store.unscoredJobIds(20)).toEqual([]);
 });
 
+test("warm background Fit uses four slots, keeps urgent batches separate, and yields dispatch to Search", async () => {
+  const { runner, engine, context, store } = setup();
+  context.sources = context.sources.slice(0, 1);
+  const { fingerprint, scoringFingerprint } = fitContextFingerprints(context);
+  store.syncFitContext(fingerprint, scoringFingerprint);
+  const ids = seedBacklog(store, 100, LONG_LISTING);
+  store.setFit(
+    ids.map((id) => ({
+      id,
+      score: 90,
+      summary: "Earlier fit",
+      reasons: [],
+      gaps: [],
+    })),
+  );
+  store.sql("UPDATE jobs SET fit_stale=3 WHERE stage='found'").run();
+  const open: { ids: number[]; answer: () => void }[] = [];
+  const sent: number[] = [];
+  const chatWithTools = vi.fn<NonNullable<JobFinderAiClient["chatWithTools"]>>(
+    async (messages, _tools, options) => {
+      expect(options?.reasoningTask).toBe("fit_batch");
+      const { listings } = JSON.parse(messages[1]!.content) as {
+        listings: { id: number }[];
+      };
+      const ids = listings.map(({ id }) => id);
+      sent.push(...ids);
+      const gate = deferred<void>();
+      open.push({ ids, answer: () => gate.resolve(undefined) });
+      await gate.promise;
+      return {
+        content: JSON.stringify({
+          fits: ids.map((id) => ({
+            id,
+            s: 70,
+            why: "Scripted judgment",
+            r: ["related", "Synthetic role"],
+            p: ["aligned", "Synthetic preferences"],
+            c: ["partial", "Synthetic experience"],
+          })),
+        }),
+      };
+    },
+  );
+  const listingEngine = createListingSearchEngine({
+    aiClient: { ...createDeterministicJobFinderAiClient(), chatWithTools },
+    browserRuntime: {},
+  });
+  engine.fitJobs.mockImplementation((input) => listingEngine.fitJobs(input));
+  const answerAll = () => {
+    for (const call of open.splice(0)) call.answer();
+  };
+  const reading = deferred<void>();
+  engine.collectSource.mockImplementation(async () => {
+    await reading.promise;
+    return { cards: [], pagesRead: 1, complete: true, notes: [] };
+  });
+
+  const background = runner.scoreUnscored();
+  await vi.waitFor(() => expect(open).toHaveLength(1));
+  answerAll();
+  await vi.waitFor(() => expect(open).toHaveLength(4));
+  const dispatchedIds = new Set(sent);
+  const visible = ids.find((id) => !dispatchedIds.has(id))!;
+  runner.prioritizeFit([visible]);
+  await vi.waitFor(() => expect(open).toHaveLength(5));
+  expect(open[4]!.ids).toEqual([visible]);
+  await yieldTurn();
+  expect(open).toHaveLength(5);
+
+  await runner.start({ postedWithin: "any" });
+  await background;
+  const dispatched = engine.fitJobs.mock.calls.length;
+  answerAll();
+  await vi.waitFor(() => expect(store.getJob(visible)?.fitStale).toBe(false));
+  await runner.scoreUnscored();
+  expect(runner.isActive()).toBe(true);
+  expect(engine.fitJobs).toHaveBeenCalledTimes(dispatched);
+  expect(store.unscoredJobIds(ids.length).length).toBeGreaterThan(0);
+
+  reading.resolve(undefined);
+  await finished(runner);
+  const resumed = runner.scoreUnscored();
+  await vi.waitFor(() => expect(open).toHaveLength(4));
+  await vi.waitFor(() => {
+    answerAll();
+    expect(store.unscoredJobIds(ids.length)).toEqual([]);
+  });
+  await resumed;
+  expect(store.unscoredJobIds(ids.length)).toEqual([]);
+  expect(sent.toSorted((a, b) => a - b)).toEqual(ids.toSorted((a, b) => a - b));
+});
+
 test("persistent HTTP 429 detail reads automatically continue at retryAfterMs, survive unrelated searches, and recover across runner restarts", async () => {
   const traceDir = mkdtempSync(path.join(tmpdir(), "nestor-429-trace-"));
   const previousTraceDir = process.env.NESTOR_RUN_TRACE_DIR;
@@ -4216,7 +4410,7 @@ test("persistent HTTP 429 detail reads automatically continue at retryAfterMs, s
   }
 });
 
-test("background fit_stale=3 drain runs serialized, backs off cleanly on provider HTTP 429, traces backpressure, and finishes every remaining row", async () => {
+test("a background Fit 429 waits for Retry-After and outstanding batches, then probes one slot before ramping up", async () => {
   const traceDir = mkdtempSync(path.join(tmpdir(), "nestor-fit429-trace-"));
   const previousTraceDir = process.env.NESTOR_RUN_TRACE_DIR;
   process.env.NESTOR_RUN_TRACE_DIR = traceDir;
@@ -4231,8 +4425,7 @@ test("background fit_stale=3 drain runs serialized, backs off cleanly on provide
       concurrency: { fit: 6 },
     });
     runners.push(runner);
-    // Establish initial scorer context, then seed 60 scored rows (2 batches of 48 + 12)
-    // and bump the scorer version so all 60 found rows become background fit_stale = 3.
+    // Eight batches of 48 become background work after the scorer update.
     const initial = fitContextFingerprints(context);
     store.syncFitContext(
       `${initial.fingerprint}:prev`,
@@ -4240,7 +4433,7 @@ test("background fit_stale=3 drain runs serialized, backs off cleanly on provide
     );
     const ids = seedBacklog(
       store,
-      60,
+      384,
       "Complete listing: build distributed backend services in TypeScript.",
     );
     store.setFit(
@@ -4254,21 +4447,23 @@ test("background fit_stale=3 drain runs serialized, backs off cleanly on provide
     );
     store.syncFitContext(initial.fingerprint, initial.scoringFingerprint);
     expect(store.unscoredJobIds(100, { includeBackground: false })).toEqual([]);
-    expect(store.unscoredJobIds(100, { includeBackground: true })).toHaveLength(
-      60,
-    );
+    expect(
+      store.unscoredJobIds(ids.length, { includeBackground: true }),
+    ).toHaveLength(ids.length);
 
     let activeCalls = 0;
     let maxActiveCalls = 0;
     let callNumber = 0;
+    const rejectWave = deferred<void>();
+    const completeWave = deferred<void>();
+    const completeProbe = deferred<void>();
     engine.fitJobs.mockImplementation(async ({ jobs }) => {
       activeCalls++;
       maxActiveCalls = Math.max(maxActiveCalls, activeCalls);
-      callNumber++;
+      const call = ++callNumber;
       try {
-        // Yield a microtask so any concurrent dispatch would overlap here.
-        await Promise.resolve();
-        if (callNumber === 2) {
+        if (call === 2) {
+          await rejectWave.promise;
           throw new AggregateError(
             [
               new ModelRequestHttpError(
@@ -4280,6 +4475,8 @@ test("background fit_stale=3 drain runs serialized, backs off cleanly on provide
             "Workspace concurrency limit reached",
           );
         }
+        if (call >= 3 && call <= 5) await completeWave.promise;
+        if (call === 6) await completeProbe.promise;
         return jobs.map((job) => ({
           id: job.id,
           score: 84,
@@ -4293,23 +4490,29 @@ test("background fit_stale=3 drain runs serialized, backs off cleanly on provide
     });
 
     const drainPromise = runner.scoreUnscored();
-    // Wait until batch 1 completes (48 rows) and batch 2 hits the 429 and enters backoff.
-    await vi.waitFor(() => expect(callNumber).toBe(2));
-    expect(store.unscoredJobIds(100, { includeBackground: true })).toHaveLength(
-      12,
-    );
-    // Still inside the 2,500ms Retry-After pause — must not fire batch 3 early.
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(callNumber).toBe(2);
-    expect(runner.status().fitError).toBeNull();
+    await vi.waitFor(() => expect(callNumber).toBe(5));
+    expect(maxActiveCalls).toBe(4);
+    rejectWave.resolve(undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(
+      store.unscoredJobIds(ids.length, { includeBackground: true }),
+    ).toHaveLength(336);
 
-    // Advance past Retry-After: background drain resumes and finishes all 12 remaining rows.
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(callNumber).toBe(5);
+    expect(runner.status().fitError).toBeNull();
     await vi.advanceTimersByTimeAsync(600);
-    const totalScored = await drainPromise;
-    expect(totalScored).toBe(60);
-    expect(callNumber).toBe(3);
-    // Background fit_stale=3 batches stayed strictly serialized (concurrency 1) despite fit concurrency=6.
-    expect(maxActiveCalls).toBe(1);
+    expect(callNumber).toBe(5);
+    expect(activeCalls).toBe(3);
+
+    completeWave.resolve(undefined);
+    await vi.waitFor(() => expect(callNumber).toBe(6));
+    expect(activeCalls).toBe(1);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(callNumber).toBe(6);
+    completeProbe.resolve(undefined);
+    expect(await drainPromise).toBe(ids.length);
+    expect(callNumber).toBe(9);
     expect(store.unscoredJobIds(100, { includeBackground: true })).toEqual([]);
     expect(runner.status().fitError).toBeNull();
 
@@ -4329,8 +4532,18 @@ test("background fit_stale=3 drain runs serialized, backs off cleanly on provide
       attempt: 1,
       delayMs: 2_500,
       retryAfterMs: 2_500,
-      remainingCount: 12,
+      remainingCount: 336,
     });
+    const batches = traceEvents.filter(
+      ({ event }) => event === "fit_batch_completed",
+    );
+    expect(batches).toHaveLength(8);
+    expect(batches.map(({ lane }) => lane)).toEqual(
+      Array(8).fill("background"),
+    );
+    expect(batches.map(({ concurrencyLimit }) => concurrencyLimit)).toEqual([
+      1, 4, 4, 4, 1, 4, 4, 4,
+    ]);
   } finally {
     vi.useRealTimers();
     if (previousTraceDir === undefined) delete process.env.NESTOR_RUN_TRACE_DIR;

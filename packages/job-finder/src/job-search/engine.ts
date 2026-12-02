@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { followBoardApplyLinks } from "./follow-apply-links";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { withTraceScope } from "@nestor/core/run-trace";
+import { fitWireContext } from "./fit-input";
 import {
   collectSource,
   screenCards,
@@ -112,6 +113,7 @@ export interface JobSearchEngine {
     onBatch?: (fits: readonly JobFitUpdate[]) => Promise<void>;
     onStreamEvent?: (event: ModelStreamEvent) => void;
     onUsage?: (usage: ModelTokenUsage) => void;
+    prefixWarm?: boolean;
     request?: string;
     postedWithin?: "week" | "month" | "any";
     jobs: Parameters<typeof fitJobs>[0]["jobs"];
@@ -836,18 +838,7 @@ export function createListingSearchEngine(deps: {
               onUsage(usage, stage);
               input.onUsage?.(usage);
             },
-            profile: input.context.profile,
-            ...(input.context.countryOptionFallbacks?.length
-              ? { countryOptionFallbacks: input.context.countryOptionFallbacks }
-              : {}),
-            ...(input.context.savedAnswers?.length
-              ? { savedAnswers: input.context.savedAnswers }
-              : {}),
-            goals: toJobSearchGoals({
-              ...input.context.searchPreferences,
-              remoteCountsAsAnyLocation:
-                input.context.remoteCountsAsAnyLocation,
-            }),
+            ...fitWireContext(input.context),
           }),
       ),
   };

@@ -70,6 +70,7 @@ interface ActiveSearch {
 const SOURCE_WRITE_GATHER_MS = 200;
 const PROFILE_FIT_QUIET_MS = 10_000;
 const MAX_TIMEOUT_MS = 2_147_483_647;
+const BACKGROUND_FIT_IDLE_CONCURRENCY = 4;
 const BACKGROUND_FIT_INITIAL_BACKOFF_MS = 2_000;
 const BACKGROUND_FIT_MAX_BACKOFF_MS = 60_000;
 
@@ -1654,10 +1655,8 @@ export function createJobSearchRunner(
               let needsAnotherPass = false;
               let backgroundRateLimitAttempts = 0;
 
-              // Drain interactive/visible/shortlisted/unscored rows at normal
-              // concurrency, while keeping background fit_stale=3 rows strictly
-              // serialized (concurrency 1) with adaptive provider-429 backoff.
-              // Never caps or drops work, and never starves interactive scoring.
+              // Search takes over dispatch at begin(). Between searches, give
+              // the warmed background lane a bounded share of Fit's slots.
               while (
                 !controller.signal.aborted &&
                 !fitRequestRejected &&
@@ -1692,7 +1691,8 @@ export function createJobSearchRunner(
                   passController.signal,
                   normalConcurrency,
                   (count) => {
-                    if (count > 0) backgroundRateLimitAttempts = 0;
+                    if (count > 0 && !passController.signal.aborted)
+                      backgroundRateLimitAttempts = 0;
                     totalScored += count;
                     notify();
                   },
@@ -1719,7 +1719,10 @@ export function createJobSearchRunner(
                   sentFits,
                   {
                     backgroundIds,
-                    backgroundLimit: 1,
+                    backgroundLimit: () =>
+                      backgroundRateLimitAttempts > 0 || providerWaits.size > 0
+                        ? 1
+                        : BACKGROUND_FIT_IDLE_CONCURRENCY,
                   },
                 );
                 recoveryQueue = fits;
