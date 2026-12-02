@@ -698,37 +698,35 @@ test.each([
   (mode) => {
     const input = config(page());
     input.authority.mode = mode;
-    const prompt = createApplySystemPrompt(input);
+    const prompt = createApplySystemPrompt(input).replace(/\s+/gu, " ");
     expect(prompt).toContain(
-      "Reuse it with a different employer only if it states a fact about the person that still applies.",
+      "Reuse saved answers when the original question, options and site establish a fact that still applies",
     );
     expect(prompt).toContain(
-      "Read listingDiscovery and the path you took to this form.",
+      "Answer application-source questions from listingDiscovery and the route taken",
     );
     expect(prompt).toContain(
-      "Job Board, Online Job Board, or Other before falling back to Company Website or Search Engine (including Google)",
-    );
-    expect(prompt).toContain("Report the route and the option you chose.");
-    expect(prompt).toContain(
-      "For a question asking for a story, use a relevant recorded project",
+      "Job Board, Online Job Board or Other, then an appropriate Company Website or Search Engine",
     );
     expect(prompt).toContain(
-      "answer the parts the record supports without inventing an incident",
+      "Report the route, option and any approximation yourself",
     );
     expect(prompt).toContain(
-      "keep usage frequency, employer attribution, specific tasks, and verification or review practices within what the applicant record states",
+      "Use a recorded project or achievement for a story",
+    );
+    expect(prompt).toContain("Answer supported parts");
+    expect(prompt).toContain(
+      "Tie tools, tasks, frequency and verification practices to the recorded role",
+    );
+    expect(prompt).toContain("Claims found only in a tailored PDF stay there");
+    expect(prompt).toContain(
+      "a documented example of what they checked for verification",
     );
     expect(prompt).toContain(
-      "Do not infer frequency from the posting or repeat a frequency claim found only in a tailored resume.",
+      "Clear unsupported earlier automated values using action history",
     );
     expect(prompt).toContain(
-      "use a documented project or example that shows what they checked",
-    );
-    expect(prompt).toContain(
-      "An earlier automated value for a fact still missing from the record, especially one listed in openNeedsYouQuestions, has no confirmation from the person",
-    );
-    expect(prompt).toContain(
-      "Preserve unrelated values genuinely entered by the person",
+      "Keep personal entries; ask about conflicts unless asked to change them",
     );
     expect(prompt).toContain(
       "is a country-specific permit condition for that country",
@@ -750,22 +748,24 @@ test.each([
       "Permission to work in a country does not establish residence there.",
     );
     expect(prompt).toContain(
-      "Leave an optional field you have no fact for empty",
+      "Leave unknown optional fields empty unless the site insists",
     );
     expect(prompt).toContain(
-      "a tool, product, practice, design choice, event or work detail it does not state",
-    );
-    expect(prompt).toContain("a missing record is not that basis");
-    expect(prompt).toContain("never from total career years");
-    expect(prompt).toContain(
-      "An undated entry in a general Skills list establishes neither a duration nor production or team-workflow use.",
+      "Ground personal claims in Profile, the original imported resume and relevant confirmed answers",
     );
     expect(prompt).toContain(
-      "On-call rotations (including 24/7), shift schedules, weekend work and regular travel ask for a personal schedule commitment.",
+      "Missing records do not establish No for a specific factual question",
     );
     expect(prompt).toContain(
-      "ask only for that missing commitment under Needs you.",
+      "Calculate technology years only from dated roles/projects explicitly tied to it",
     );
+    expect(prompt).toContain(
+      "Undated skills establish neither duration nor production/team use",
+    );
+    expect(prompt).toContain(
+      "Answer Yes to on-call, shifts, weekends, travel or recurring office attendance only when every commitment is supported",
+    );
+    expect(prompt).toContain("Ask only for the missing commitment");
   },
 );
 
@@ -811,10 +811,7 @@ test.each([
       "prefer using that identity over creating a separate password account",
     );
     expect(prompt).toContain(
-      "Reserve onPage for a separate observed step that genuinely requires the person on the site",
-    );
-    expect(prompt).toContain(
-      "use that handoff even when a saved answer shows what they would choose.",
+      "Use onPage for a separate site action, even with a saved answer",
     );
     const call = vi.mocked(client.chatWithTools).mock.calls[0];
     expect(JSON.stringify(call[0])).toContain("synthetic@example.test");
@@ -879,7 +876,10 @@ test.each([
     const client = model([done]);
     await runApplyAgent(input, client);
     const messages = vi.mocked(client.chatWithTools).mock.calls[0][0];
-    const prompt = messages.map((message) => message.content).join("\n");
+    const prompt = messages
+      .map((message) => message.content)
+      .join(" ")
+      .replace(/\s+/gu, " ");
     expect(prompt).not.toContain("approvalMode");
     expect(prompt).not.toContain("humanReviewRequired");
     expect(prompt).toContain(mode);
@@ -892,19 +892,17 @@ test.each([
     expect(prompt).toContain('"source":"tailored_export"');
     expect(prompt).toContain(`"level":"${level}"`);
     expect(prompt).toContain(
-      "Ground every personal claim on the form only in the applicant record: saved Profile, original imported resume, and saved answers.",
+      "Ground personal claims in Profile, the original imported resume and relevant confirmed answers",
+    );
+    expect(prompt).toContain("Claims found only in a tailored PDF stay there");
+    expect(prompt).toContain(
+      "Undated skills establish neither duration nor production/team use",
     );
     expect(prompt).toContain(
-      "A skill, tool, product or duration shown only in the selected tailored attachment belongs to that PDF.",
+      "Use an explicit saved preference for interview formats such as unaided live coding, pairing or take-home constraints",
     );
     expect(prompt).toContain(
-      "An undated entry in a general Skills list establishes neither a duration nor production or team-workflow use.",
-    );
-    expect(prompt).toContain(
-      "For live coding without AI assistance, pair programming, or take-home constraints, use an explicit saved Profile preference or saved answer",
-    );
-    expect(prompt).toContain(
-      "the link opens a blank employer form in their own browser",
+      "The card opens the public form or posting apply URL in their own browser. Say that form opens blank",
     );
   },
 );
@@ -975,14 +973,14 @@ test("the apply model gets the pay range's tax basis and estimates the other bas
       taxBasis: "after_tax",
     },
   });
-  const system = createApplySystemPrompt(input);
+  const system = createApplySystemPrompt(input).replace(/\s+/gu, " ");
   expect(system).toContain(
-    "preferences.compensation.taxBasis says whether those figures are before tax (gross) or after tax (net)",
+    "Read preferences.compensation.taxBasis or a saved answer for gross/net",
   );
   expect(system).toContain(
-    "estimate the figure on the field's basis yourself from the employer's country",
+    "Estimate tax conversions with local taxes and contributions",
   );
-  expect(system).toContain("call a tax-basis conversion your estimate");
+  expect(system).toContain("Put conversion math and estimates in groundedIn");
   expect(system).not.toContain("otherwise ask for it under Needs you");
   const client = model([done]);
   await runApplyAgent(input, client);
@@ -1000,7 +998,7 @@ test("the apply model gets the saved date of birth, postal address and citizensh
     citizenshipCountries: ["Examplestan", "Samplia"],
   };
   expect(createApplySystemPrompt(input)).toContain(
-    "the saved citizenship, date of birth and postal address are the person's own facts",
+    "Use recorded citizenship, birth date and postal address",
   );
   const client = model([done]);
   await runApplyAgent(input, client);
@@ -1984,7 +1982,7 @@ test.each([
       "https://apply.example.test",
     );
     const [messages] = vi.mocked(client.chatWithTools).mock.calls[0];
-    const system = String(messages[0]?.content);
+    const system = String(messages[0]?.content).replace(/\s+/gu, " ");
     const opening = String(messages.at(-1)?.content);
     expect(opening).toContain('"sendCallId":"original-call"');
     expect(opening).toContain('"headings":["Application form"]');
@@ -1995,37 +1993,36 @@ test.each([
     expect(opening).toContain("Verification was refused after the challenge.");
     expect(opening).toContain("the refusal has already repeated");
     for (const rule of [
-      "Do not call submit_application again on the same unchanged form",
-      "keeps cycling through fresh grids",
-      "blocks every upload with the same refusal",
+      "call or send again on the same unchanged rejected form",
+      "a puzzle that keeps repeating after a real attempt",
+      "security refusals repeatedly wiping uploads after recovery attempts",
       "onPage: own_browser",
-      "observed public application form",
+      "opens the public form or posting apply URL",
       "the legal right to work on a B2B contract in the employer's stated country",
-      "In Send for me, represent a missing fact only with that ref",
-      "without refilling a cleared embedded form",
-      "Job Board, Online Job Board, or Other before falling back to Company Website or Search Engine (including Google)",
-      "Never pick a different commercial board, such as Indeed or Glassdoor",
-      "If a required compound question includes a travel or schedule commitment",
-      "Replace a carried-over CV with the selected resume for this job",
-      "so Send would use no CV or a stale profile CV, leave finishWhenReady out",
-      "use the card’s copyable Answer sheet and selected resume file path",
-      "finish with alreadyApplied",
-      "Use this CV as my default for future applications",
-      "untick them if the site pre-checked them",
-      "personal-trivia or anti-AI question",
-      "preserve +<countryCode>",
-      "always include employerPageLocation",
-      "finish with outcome: declined",
-      "Answer Yes to recurring international travel only when the record explicitly supports the frequency and duration",
-      "Do not invent an exchange rate",
+      "In Send for me, answers resume the run: avoid asking them to enter the answer or press Send",
+      "Stop unchanged retries/refills once confirmed",
+      "Job Board, Online Job Board or Other, then an appropriate Company Website or Search Engine",
+      "Avoid unrelated boards",
+      "Ask only for the missing commitment",
+      "Replace any carried-over resume with the selected one",
+      "Without the selected CV after repeated failures, skip finishWhenReady and Send",
+      "Give the selected resume file path and point to the copyable Answer sheet",
+      "use alreadyApplied and quote it",
+      "Untick optional changes like making this CV the account default",
+      "anti-AI or personal trivia",
+      "preserving +<countryCode>",
+      "finish with employerPageLocation, even on decline or handoff",
+      'finish with outcome: "declined"',
+      "Generic willingness to travel or relocate establishes neither office cadence nor international travel frequency and duration",
+      "Cite a known, consistent exchange rate or ask",
       "First establish what work arrangement the employer actually offers",
       "Region-limited remote work still requires an eligible work location",
       "only when the employer allows work from there",
       "A current-residence requirement asks where the person already lives",
-      'citing "other roles"',
-      "check the employer site or mailbox and account for that open call",
-      "record failed on that sendCallId",
-      "any new Send press uses submit_application",
+      "A company-wide refusal or a rejected new press leaves the earlier call uncertain",
+      "check employer application history or mailbox",
+      "rejection as failed on its sendCallId",
+      "Any possible send, including a mail client's application Send, uses submit_application",
     ])
       expect(system).toContain(rule);
   },
@@ -3348,11 +3345,11 @@ test.each([
     expect(request).toContain("tracker");
     expect(request).toContain("31");
     const prompt = createApplySystemPrompt(input);
-    expect(prompt).toContain("Absence of a record is not a negative fact");
-    expect(prompt).toContain("record uncertain and quote both");
     expect(prompt).toContain(
-      "mail client's Send button for an application email",
+      "Missing records do not establish No for a specific factual question",
     );
+    expect(prompt).toContain("record uncertain and quote both");
+    expect(prompt).toContain("mail client's application Send");
   },
 );
 
@@ -5059,7 +5056,7 @@ test("a non-structural option_not_offered on select does not cancel independent 
   );
 });
 
-test("long append-only apply runs batch-trim superseded tool results while keeping the newest page view whole", async () => {
+test("long append-only apply runs preserve the request prefix across former fold cycles", async () => {
   const source = page();
   const input = config(source);
   let step = 0;
@@ -5077,17 +5074,12 @@ test("long append-only apply runs batch-trim superseded tool results while keepi
       ),
     );
   };
-  const requests: Array<Array<{ role: string; content: string }>> = [];
+  const requests: Array<Parameters<LLMClient["chatWithTools"]>[0]> = [];
   let turn = 0;
   const client: LLMClient = {
     chatWithTools: vi.fn<LLMClient["chatWithTools"]>(async (messages) => {
       await Promise.resolve();
-      requests.push(
-        messages.map((message) => ({
-          role: message.role,
-          content: String(message.content),
-        })),
-      );
+      requests.push(structuredClone(messages));
       turn += 1;
       return {
         content: "",
@@ -5121,17 +5113,12 @@ test("long append-only apply runs batch-trim superseded tool results while keepi
   const finalMessages = requests.at(-1)!;
   const toolMessages = finalMessages.filter((m) => m.role === "tool");
   expect(toolMessages.length).toBe(12);
-  // Older superseded tool results were batch-trimmed.
-  expect(
-    toolMessages
-      .slice(0, 6)
-      .every((m) =>
-        m.content.includes("[Older answer shortened to save room."),
-      ),
-  ).toBe(true);
-  // The newest page observation remains completely whole with all live facts.
+  expect(requests).toHaveLength(13);
+  for (let turn = 1; turn < requests.length; turn += 1) {
+    const previous = requests[turn - 1];
+    expect(requests[turn]?.slice(0, previous.length)).toEqual(previous);
+  }
   const newestTool = toolMessages.at(-1)!.content;
-  expect(newestTool).not.toContain("[Older answer shortened to save room.");
   expect(newestTool).toContain("Fields:\n- c0 [text] · Full name");
   expect(newestTool).toContain("Detailed employer form copy.");
 });

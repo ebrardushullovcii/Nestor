@@ -17,7 +17,9 @@ import {
   RevokeApplicationAuthorityEnvelopeInputSchema,
   ResolveSubmissionOutcomeInputSchema,
   ResolveSubmissionOutcomeResultSchema,
+  SubmissionEvidenceDestinationSchema,
   SubmissionOutcomeRecordSchema,
+  type SubmissionEvidenceDestination,
   type SubmissionOutcomeRecord,
   serializeApprovedApplicationAnswerSnapshotForDigest,
   serializeApplicationAuthorityDecisionPolicyForDigest,
@@ -43,6 +45,7 @@ import {
 } from "@nestor/contracts";
 import { readSavedApplicationAnswers } from "@nestor/db/applications";
 import { readProfileWithRevision, type SendGuards } from "@nestor/db/job-store";
+import { applicationIdentity } from "@nestor/job-finder/applications";
 import { getJobStore } from "../job-store";
 import { getSendGuards } from "../send-guards";
 import { getApplicationStore } from "./application-store";
@@ -127,13 +130,13 @@ export interface CreateJobFinderApplicationAuthorityServiceOptions {
   releaseApplicationPage?: (resultId: string) => void;
   /**
    * The store's own record of a send, by the outcome's application id: the
-   * receipt it saved and the form it sent from. Resolution is written back
-   * to the same row.
+   * receipt it saved and the best persisted address for the employer site.
+   * Resolution is written back to the same row.
    */
   applicationSends?: {
     read(applicationRecordId: string): {
       receipt: SubmissionOutcomeRecord | null;
-      pageUrl: string | null;
+      destination: SubmissionEvidenceDestination | null;
     } | null;
     /** Whether `outcome` is the word on this exact uncertain send. */
     canResolve(
@@ -772,21 +775,13 @@ export function createJobFinderApplicationAuthorityService(
           });
         }
 
-        // The store's application row is the send's own record: the receipt
-        // it kept must be this exact uncertain outcome, and its form says
-        // where the send went.
+        // Only the exact uncertain receipt kept by this application can be
+        // settled. The persisted destination describes the operator evidence.
         const sent = options.applicationSends?.read(
           uncertainOutcome.applicationRecordId,
         );
         const receipt = sent?.receipt ?? null;
-        const destination = (() => {
-          try {
-            const url = sent?.pageUrl ? new URL(sent.pageUrl) : null;
-            return url ? { origin: url.origin, safePath: url.pathname } : null;
-          } catch {
-            return null;
-          }
-        })();
+        const destination = sent?.destination ?? null;
         const idempotency = await repository.getSubmissionIdempotencyRecord(
           uncertainOutcome.idempotencyKey,
         );
@@ -883,6 +878,16 @@ function storeApplicationId(applicationRecordId: string): number | null {
   return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
+function evidenceDestination(pageUrl: string | null | undefined) {
+  if (!pageUrl || !URL.canParse(pageUrl)) return null;
+  const { origin, pathname } = new URL(pageUrl);
+  const parsed = SubmissionEvidenceDestinationSchema.safeParse({
+    origin,
+    safePath: pathname,
+  });
+  return parsed.success ? parsed.data : null;
+}
+
 let defaultService: JobFinderApplicationAuthorityService | null = null;
 
 export function getJobFinderApplicationAuthorityService(): JobFinderApplicationAuthorityService {
@@ -895,9 +900,35 @@ export function getJobFinderApplicationAuthorityService(): JobFinderApplicationA
         const id = storeApplicationId(applicationRecordId);
         if (id === null) return null;
         const applications = getApplicationStore();
+        const row = applications.getApplication(id);
+        if (!row) return null;
+        const receipt = applications.getSubmissionReceipt(id);
+        const sendProgress = receipt
+          ? applicationIdentity(id, row.attempt).resultId === receipt.resultId
+            ? applications.getAttemptProgress(id, row.attempt)
+            : applications
+                .earlierAttemptProgress(id, row.attempt)
+                .find(
+                  ({ attempt }) =>
+                    applicationIdentity(id, attempt).resultId ===
+                    receipt.resultId,
+                )
+          : undefined;
+        const sendReview = sendProgress?.sends?.find(
+          ({ sendCallId }) => sendCallId === receipt?.idempotencyKey,
+        )?.review;
+        const destination =
+          evidenceDestination(sendReview?.pageUrl) ??
+          receipt?.evidence[0]?.destination ??
+          evidenceDestination(applications.getWork(id)?.reviewCard?.pageUrl);
+        if (destination) return { receipt, destination };
+
+        // Legacy autonomous sends can have a receipt without a review card.
+        const job = getJobStore().getJob(row.jobId);
         return {
-          receipt: applications.getSubmissionReceipt(id),
-          pageUrl: applications.getWork(id)?.reviewCard?.pageUrl ?? null,
+          receipt,
+          destination:
+            evidenceDestination(job?.applyUrl) ?? evidenceDestination(job?.url),
         };
       },
       canResolve: (applicationRecordId, outcome) => {

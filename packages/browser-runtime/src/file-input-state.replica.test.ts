@@ -186,7 +186,7 @@ test("a continued application reattaches a missing file and can correct the site
       {
         chatWithTools: (messages) => {
           expect(messages[0]?.content).toContain(
-            "clear the redundant site-filled copy",
+            "Clear parser errors and redundant URLs.",
           );
           const call = (name: string, args: object) => {
             decisions.push(name);

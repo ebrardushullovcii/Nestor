@@ -154,6 +154,20 @@ See [ADR 0003](adr/0003-live-assistant-live-session-architecture.md) and [ADR 00
 
 See [ADR 0010](adr/0010-opencode-go-mixed-text-and-vision-routing.md) for configured text/vision routing and [ADR 0009](adr/0009-luna-high-default-and-capability-contracts.md) for the contract-first AI boundary that remains in force.
 
+## Proven Architectural Tradeoffs
+
+### Append-only apply history for prompt caching
+
+#478 made apply history append-only on prefix-cached routes. A live Workday
+application at FICO (application 221, 2026-12-02) re-verified the tradeoff. Three
+folds of old tool results invalidated the cached prefix and accounted for 38.9%
+of the run's uncached tokens. One fold caused a 25.95-second re-prefill stall.
+Cache hits fell from 97.8% on the earlier append-only Workday baseline to 95.3%,
+and uncached tokens and latency per call rose.
+
+Keep `staleToolResultChars: null` for Apply. Reduce input and turns with a concise
+prompt, `parallelToolCalls: true`, and one `fill_fields` batch per visible step.
+
 ## Known Debt
 
 - `browser-runtime` depends on `@nestor/browser-agent` at runtime:

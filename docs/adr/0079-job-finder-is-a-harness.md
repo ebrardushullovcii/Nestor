@@ -59,6 +59,22 @@ Legal agreements: accept required ones such as arbitration; my permissions cover
 
 The terms setting covers required site and application agreements, including arbitration. These instructions and browser capabilities apply across every mode, including Aggressive; its tailoring behavior is unchanged. A mailbox account identity is a run-start fact from this browser session, never an access gate.
 
+### Anti-bot ATS boundary (2026-12-02)
+
+The owner directed Apply to make a genuine attempt in Nestor's embedded browser
+on ATSes with anti-bot verification, including Lever, JOIN, Recruitee, Workable
+and SmartRecruiters. The model uses the observed site behavior to decide whether
+it can continue. Before handing off to the person's own browser, the model needs
+high confidence that server-side verification is rejecting Electron. Evidence
+includes an explicit Turnstile, hCaptcha or DataDome rejection on submission,
+or a security refusal that repeatedly wipes uploads after real attempts.
+
+Once the rejection is established, stop repeated retries and hand off to the
+person's own Chrome through Needs you. Include the copyable answer sheet when
+answers were filled, the selected resume file path and a one-click link to the
+employer's form or posting apply URL. A Chrome extension or browser relay is a
+separate future phase.
+
 ### Superseded decisions
 
 This ADR supersedes every provision of ADRs 0012, 0013, 0020, 0024, 0027, 0039, 0041 and 0051 that withholds a tool by mode, vetoes, rewrites, caps, classifies or times out the model, restricts ordinary site writes through request windows, forces low effort, or hands the person a step the model can attempt. Those ADRs keep only what matches the six mechanics and Aggressive's protected behavior. Superseded, at least:
