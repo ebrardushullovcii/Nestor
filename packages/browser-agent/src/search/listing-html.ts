@@ -18,6 +18,12 @@ const ignored = new Set([
   "dialog",
   "template",
   "noscript",
+  "svg",
+  "canvas",
+  "object",
+  "embed",
+  "audio",
+  "video",
 ]);
 const blocks = new Set([
   "p",
@@ -61,7 +67,8 @@ function descendants(node: Node): Element[] {
 function textOf(node: Node): string {
   if (node.nodeName === "#text") return (node as Tree.TextNode).value;
   if (!element(node) && !("childNodes" in node)) return "";
-  if (element(node) && ignoredElement(node)) return "";
+  if (element(node) && (ignoredElement(node) || node.tagName === "iframe"))
+    return "";
   if (element(node) && node.tagName === "img") return attr(node, "alt");
   const text = "childNodes" in node ? node.childNodes.map(textOf).join("") : "";
   return element(node) && blocks.has(node.tagName) ? `\n${text}\n` : text;
@@ -660,7 +667,9 @@ export function readInventoryHtml(
 const CHROME_CONTAINER_TAGS = new Set(["div", "ul", "ol", "section", "menu"]);
 const PROMO_CONTAINER_TAGS = new Set(["div", "section", "p", "a"]);
 const CHROME_ATTR_PATTERN =
-  /(?:^|[\s_-])(?:sidebar|sidenav|navbar|navmenu|drawer|hamburger|site-?nav|top-?nav|main-?nav|left-?nav|right-?nav|mobile-?menu|mega-?menu|nav-?bar|nav-?menu|side-?bar|side-?nav|footer-?links|site-?footer|site-?header|cookie-?banner|consent-?banner)(?:$|[\s_-])/iu;
+  /(?:^|[\s_-])(?:sidebar|sidenav|navbar|navmenu|drawer|hamburger|site-?nav|top-?nav|main-?nav|left-?nav|right-?nav|mobile-?menu|mega-?menu|nav-?bar|nav-?menu|side-?bar|side-?nav|footer-?links|site-?footer|site-?header|cookie-?banner|consent-?banner|onetrust|cookiebot)(?:$|[\s_-])/iu;
+const APPLY_ACTION_LABEL_PATTERN =
+  /\b(?:apply|bewerben|postuler|solicitar|応募する)\b/iu;
 const PROMO_BANNER_ATTR_PATTERN =
   /(?:^|[\s_-])(?:ad-?banner|banner-?ad|ads?-?box|ads?-?slot|ads?-?container|ads?-?wrapper|advertisement|sponsored-?(?:banner|box|card|block|post|slot)|promo(?:-?(?:banner|bar|box|card|strip|block|alert|cta|modal|notice))?|announcement(?:-?(?:banner|bar|box|strip))?|sale-?banner|discount-?banner|upsell(?:-?(?:banner|box|card))?|marketing-?banner|newsletter-?(?:banner|box|signup)|cta-?banner|campaign-?banner|top-?banner|flash-?sale)(?:$|[\s_-])/iu;
 const PROMO_OFFER_TEXT_PATTERN =
@@ -692,7 +701,11 @@ function textOfSkipping(
 ): string {
   if (node.nodeName === "#text") return (node as Tree.TextNode).value;
   if (!element(node) && !("childNodes" in node)) return "";
-  if (element(node) && (ignoredElement(node) || skipped.has(node))) return "";
+  if (
+    element(node) &&
+    (ignoredElement(node) || node.tagName === "iframe" || skipped.has(node))
+  )
+    return "";
   if (element(node) && node.tagName === "img") return attr(node, "alt");
   const inner =
     "childNodes" in node
@@ -715,7 +728,12 @@ function isNonSemanticChromeContainer(
       (child) =>
         child.tagName === "h1" ||
         child.tagName === "main" ||
-        child.tagName === "article",
+        child.tagName === "article" ||
+        child.tagName === "iframe" ||
+        ((child.tagName === "a" || child.tagName === "button") &&
+          APPLY_ACTION_LABEL_PATTERN.test(
+            attr(child, "aria-label") || text(child),
+          )),
     )
   )
     return false;
@@ -850,9 +868,28 @@ export function readListingHtml(
   // for published facts and links, but avoid parsing large hydration payloads
   // into a second tree just to discard them while reading the listing body.
   let hasApplicationScript = false;
+  // Keep <iframe>, <svg>, <canvas>, and media elements for parse5 so
+  // self-closing tags (<svg/>) and comments (<!-- <svg> -->) are always parsed
+  // by the HTML5 parser (ignored/textOf still skip their text, while <iframe>
+  // keeps hasInteractiveContent true). Strip comments and self-closing tags
+  // first before discarding large script/style/noscript/template blobs.
   const visibleHtml = html
+    .replace(/<!--[\s\S]*?-->/gu, " ")
     .replace(
-      /<(script|style|noscript|template)\b([^>]*)>[\s\S]*?<\/\1\s*>/giu,
+      /<(script|style|noscript|template)(?:(?=[\s/])((?:[^>"']|"[^"]*"|'[^']*')*?))?\/>/giu,
+      (_match, tag: string, attributes?: string) => {
+        if (
+          tag.toLowerCase() === "script" &&
+          !/\btype\s*=\s*["']?application\/ld\+json(?:["'\s]|$)/iu.test(
+            attributes ?? "",
+          )
+        )
+          hasApplicationScript = true;
+        return " ";
+      },
+    )
+    .replace(
+      /<(script|style|noscript|template)(?=[\s/>])([^>]*)>[\s\S]*?<\/\1\s*>/giu,
       (_match, tag: string, attributes: string) => {
         if (
           tag.toLowerCase() === "script" &&
@@ -864,7 +901,7 @@ export function readListingHtml(
         return " ";
       },
     )
-    .replace(/<(?:link|meta)\b[^>]*\/?>/giu, " ");
+    .replace(/<(?:link|meta)(?=[\s/>])[^>]*\/?>/giu, " ");
   const doc = parse(visibleHtml),
     nodes = descendants(doc).filter((node) => !excluded(node));
   const articles = nodes.filter((node) => node.tagName === "article");
@@ -936,4 +973,142 @@ export function readListingHtml(
     detailHeading,
     renderSuggested: !detailHeading && hasApplicationScript,
   };
+}
+
+const PAGE_NOISE_IGNORED_TAGS = new Set([
+  "script",
+  "style",
+  "link",
+  "meta",
+  "template",
+  "noscript",
+  "svg",
+  "canvas",
+  "iframe",
+  "object",
+  "embed",
+  "audio",
+  "video",
+]);
+
+const COOKIE_CONSENT_ATTR_PATTERN =
+  /(?:^|[\s_-])(?:onetrust|cookiebot|cookie-?(?:banner|consent|modal|overlay)|consent-?(?:banner|modal|overlay))(?:$|[\s_-])/iu;
+
+function isHiddenOrNoiseNode(node: Element): boolean {
+  if (PAGE_NOISE_IGNORED_TAGS.has(node.tagName)) return true;
+  // A closed <dialog> is hidden by default in HTML; preserve <dialog open>.
+  if (node.tagName === "dialog" && !node.attrs.some((a) => a.name === "open")) {
+    return true;
+  }
+  if (
+    node.attrs.some((a) => a.name === "hidden") ||
+    attr(node, "aria-hidden") === "true" ||
+    /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important\s*)?(?:;|$)/iu.test(
+      attr(node, "style"),
+    )
+  ) {
+    return true;
+  }
+  const marker = [
+    attr(node, "id"),
+    attr(node, "class"),
+    attr(node, "data-testid"),
+    attr(node, "aria-label"),
+  ].join(" ");
+  if (COOKIE_CONSENT_ATTR_PATTERN.test(marker)) {
+    const subNodes = descendants(node);
+    const hasProtectedContent = subNodes.some(
+      (child) =>
+        child.tagName === "h1" ||
+        child.tagName === "main" ||
+        child.tagName === "article" ||
+        child.tagName === "input" ||
+        child.tagName === "select" ||
+        child.tagName === "textarea" ||
+        ((child.tagName === "a" || child.tagName === "button") &&
+          APPLY_ACTION_LABEL_PATTERN.test(
+            attr(child, "aria-label") || text(child),
+          )),
+    );
+    if (!hasProtectedContent && text(node).length < 500) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function pageTextWithoutNoiseOf(node: Node): string {
+  if (node.nodeName === "#text") return (node as Tree.TextNode).value;
+  if (!element(node) && !("childNodes" in node)) return "";
+  if (element(node) && isHiddenOrNoiseNode(node)) return "";
+  if (element(node) && node.tagName === "img") return attr(node, "alt");
+  const inner =
+    "childNodes" in node
+      ? node.childNodes.map(pageTextWithoutNoiseOf).join("")
+      : "";
+  if (element(node) && node.tagName === "li") return `\n• ${inner}\n`;
+  if (element(node) && node.tagName === "br") return "\n";
+  return element(node) && blocks.has(node.tagName) ? `\n${inner}\n` : inner;
+}
+
+/**
+ * Readable full-page text for page_read: preserves page title, site name,
+ * headings, job content, sidebars with hiring rules, and ordinary navigation
+ * (which sharePageText factors out across pages), while stripping hidden DOM,
+ * inline SVGs/media, and unambiguous cookie-consent overlays without deleting
+ * containers that hold apply controls, forms, or job text.
+ */
+export function readCleanPageText(html: string): string {
+  if (!html) return "";
+  // Strip comments and self-closing script/style/noscript/template tags first;
+  // parse5 handles <svg/>, <svg>...</svg>, <canvas>, and <dialog open> cleanly.
+  const preStripped = html
+    .replace(/<!--[\s\S]*?-->/gu, " ")
+    .replace(
+      /<(?:script|style|noscript|template)(?:(?=[\s/])(?:[^>"']|"[^"]*"|'[^']*')*?)?\/>/giu,
+      " ",
+    )
+    .replace(
+      /<(script|style|noscript|template)(?=[\s/>])[^>]*>[\s\S]*?<\/\1\s*>/giu,
+      " ",
+    );
+  const doc = parse(preStripped);
+  const allNodes = descendants(doc);
+  const isInsideIgnoredTag = (node: Element): boolean => {
+    let parent: Node | undefined =
+      "parentNode" in node ? (node.parentNode ?? undefined) : undefined;
+    while (parent) {
+      if (element(parent) && PAGE_NOISE_IGNORED_TAGS.has(parent.tagName)) {
+        return true;
+      }
+      parent =
+        "parentNode" in parent ? (parent.parentNode ?? undefined) : undefined;
+    }
+    return false;
+  };
+  const titleNode = allNodes.find(
+    (node) => node.tagName === "title" && !isInsideIgnoredTag(node),
+  );
+  const title = titleNode
+    ? clean(pageTextWithoutNoiseOf(titleNode)).replace(/\s+/gu, " ").trim()
+    : "";
+  const siteNameMeta = allNodes.find(
+    (node) =>
+      node.tagName === "meta" &&
+      (attr(node, "property").toLowerCase() === "og:site_name" ||
+        attr(node, "name").toLowerCase() === "og:site_name") &&
+      attr(node, "content").trim().length > 0,
+  );
+  const siteName = siteNameMeta
+    ? attr(siteNameMeta, "content").replace(/\s+/gu, " ").trim()
+    : "";
+  const body = allNodes.find((node) => node.tagName === "body") ?? doc;
+  const bodyText = clean(pageTextWithoutNoiseOf(body));
+  return [
+    title ? `Page title: ${title}` : null,
+    siteName ? `Site name: ${siteName}` : null,
+    bodyText || null,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }

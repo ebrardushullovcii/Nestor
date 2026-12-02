@@ -41,6 +41,9 @@ import {
 
 /** Resumes written at once; it drops toward two when the AI says it is busy. */
 const MAX_WRITERS = 6;
+/** Background resume concurrency while a job search is actively running. */
+const MAX_WRITERS_DURING_SEARCH = 1;
+const SEARCH_RECHECK_MS = 5_000;
 const AUTOMATIC_START_DELAY_MS = 1_500;
 /** How long a write the AI turned away waits before the queue tries again. */
 const BUSY_RETRY_MS = 30_000;
@@ -80,6 +83,8 @@ export interface ResumeServiceDeps extends ResumeWriterDeps {
   browserRuntime?: Pick<BrowserSessionRuntime, "runAgentDiscovery">;
   /** Whether the AI account lets calls through; the app's own by default. */
   aiAccess?: AiAccessWatch;
+  /** Optional live check for whether a job search is actively running (not parked). */
+  isSearchActive?: () => boolean;
 }
 
 export type ResumeView = ResumeCommandOutputs["get_resume"];
@@ -115,10 +120,30 @@ export function createResumeService(deps: ResumeServiceDeps) {
   });
   let stopped = true;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let searchRecheckTimer: ReturnType<typeof setTimeout> | null = null;
   let unsubscribe: (() => void) | null = null;
   let stopWatchingAccess: (() => void) | null = null;
   let waitingForProfile = false;
   let profileRevision = 0;
+  let activeAutoWriters = 0;
+  const autoInFlight = new Set<number>();
+
+  // A parked search keeps state='running' in the store with a non-null error
+  // message while waiting for the person or account recovery; only an active
+  // (non-parked) search should throttle background resume writers.
+  const isSearchRunning = () => {
+    if (deps.isSearchActive) return deps.isSearchActive();
+    const latest = store.searches.latest();
+    return latest?.state === "running" && !latest.error;
+  };
+  const scheduleSearchRecheck = () => {
+    if (stopped || searchRecheckTimer || retryTimer) return;
+    searchRecheckTimer = setTimeout(() => {
+      searchRecheckTimer = null;
+      if (!retryTimer) pump();
+    }, SEARCH_RECHECK_MS);
+    searchRecheckTimer.unref();
+  };
 
   const requireJob = (jobId: number) => {
     const job = store.getJob(jobId);
@@ -126,11 +151,32 @@ export function createResumeService(deps: ResumeServiceDeps) {
     return job;
   };
 
-  async function write(jobId: number, controller: AbortController) {
+  async function write(
+    jobId: number,
+    controller: AbortController,
+    immediate: boolean,
+  ) {
     const release = await writers.acquire();
     const { signal } = controller;
+    let countedAsAuto = false;
+    let deferredForSearch = false;
     try {
       if (stopped || signal.aborted) return;
+      // Re-check after acquiring a limiter slot: a job queued before a search
+      // started must not bypass the active-search concurrency cap when it
+      // acquires a slot while the search is now running.
+      if (
+        !immediate &&
+        isSearchRunning() &&
+        activeAutoWriters >= MAX_WRITERS_DURING_SEARCH
+      ) {
+        deferredForSearch = true;
+        return;
+      }
+      if (!immediate) {
+        activeAutoWriters += 1;
+        countedAsAuto = true;
+      }
       const readAtRevision = profileRevision;
       const inputs = await deps.readInputs();
       if (
@@ -164,6 +210,7 @@ export function createResumeService(deps: ResumeServiceDeps) {
           job,
           level,
           signal,
+          ...(immediate ? { bypassPrefixWarm: true } : {}),
         });
         if (
           stopped ||
@@ -186,24 +233,34 @@ export function createResumeService(deps: ResumeServiceDeps) {
           (isAiProviderRateLimited(error) || isAiServiceBusy(error))
         ) {
           writers.recordOverload();
-          resumes.requeue(jobId);
+          if (searchRecheckTimer) {
+            clearTimeout(searchRecheckTimer);
+            searchRecheckTimer = null;
+          }
           retryTimer ??= setTimeout(() => {
             retryTimer = null;
             pump();
           }, BUSY_RETRY_MS);
+          resumes.requeue(jobId);
         } else {
           resumes.failWriting(jobId, describeFailure(error));
         }
       }
     } finally {
+      if (countedAsAuto) activeAutoWriters -= 1;
+      autoInFlight.delete(jobId);
       if (!stopped && signal.aborted) resumes.requeue(jobId);
       release();
       running.delete(jobId);
-      if (!retryTimer && !waitingForProfile) pump();
+      if (deferredForSearch) {
+        if (!retryTimer) scheduleSearchRecheck();
+      } else if (!retryTimer && !waitingForProfile) {
+        pump();
+      }
     }
   }
 
-  function launch(jobId: number) {
+  function launch(jobId: number, immediate = false) {
     scheduled.delete(jobId);
     if (
       stopped ||
@@ -212,11 +269,22 @@ export function createResumeService(deps: ResumeServiceDeps) {
       store.getJob(jobId)?.stage !== "shortlisted"
     )
       return;
+    // Keep background resume writing from starving an active search on the
+    // shared provider route; explicit user-triggered writes still start now.
+    if (
+      !immediate &&
+      isSearchRunning() &&
+      autoInFlight.size >= MAX_WRITERS_DURING_SEARCH
+    ) {
+      scheduleSearchRecheck();
+      return;
+    }
     const controller = new AbortController();
     running.set(jobId, controller);
+    if (!immediate) autoInFlight.add(jobId);
     void withModelProviderProgress(
       (waiting) => resumes.setProviderWaiting(jobId, waiting),
-      () => write(jobId, controller),
+      () => write(jobId, controller, immediate),
     );
   }
 
@@ -235,22 +303,41 @@ export function createResumeService(deps: ResumeServiceDeps) {
       ) {
         access.letCallsThrough();
         clearTimeout(scheduled.get(immediateId));
-        launch(immediateId);
+        launch(immediateId, true);
       }
       return;
     }
+    if (retryTimer) {
+      if (
+        immediateId !== undefined &&
+        !running.has(immediateId) &&
+        !rejectedRequests.has(immediateId)
+      ) {
+        clearTimeout(scheduled.get(immediateId));
+        launch(immediateId, true);
+      }
+      return;
+    }
+    const searchActive = isSearchRunning();
+    let deferredForSearch = false;
     for (const jobId of resumes.listUnwritten(50, rejectedRequests)) {
       if (running.has(jobId)) continue;
       if (jobId === immediateId) {
         clearTimeout(scheduled.get(jobId));
-        launch(jobId);
+        launch(jobId, true);
+      } else if (
+        searchActive &&
+        autoInFlight.size + scheduled.size >= MAX_WRITERS_DURING_SEARCH
+      ) {
+        deferredForSearch = true;
       } else if (!scheduled.has(jobId)) {
         scheduled.set(
           jobId,
-          setTimeout(() => launch(jobId), AUTOMATIC_START_DELAY_MS),
+          setTimeout(() => launch(jobId, false), AUTOMATIC_START_DELAY_MS),
         );
       }
     }
+    if (deferredForSearch) scheduleSearchRecheck();
   }
 
   /** A job moved off Shortlisted mid-write stops writing; it resumes if it comes back. */
@@ -381,6 +468,8 @@ export function createResumeService(deps: ResumeServiceDeps) {
       stopWatchingAccess = null;
       if (retryTimer) clearTimeout(retryTimer);
       retryTimer = null;
+      if (searchRecheckTimer) clearTimeout(searchRecheckTimer);
+      searchRecheckTimer = null;
       for (const timer of scheduled.values()) clearTimeout(timer);
       scheduled.clear();
       for (const controller of running.values()) controller.abort();

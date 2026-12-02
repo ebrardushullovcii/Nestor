@@ -200,3 +200,81 @@ it("preserves complete large page text including middle requirements", () => {
   expect(long).not.toContain("[Page text excerpt: middle omitted]");
   expect(long).toContain("End requirements");
 });
+
+it("strips SVG/media/comment noise without swallowing svg-icon custom elements or real apply links", () => {
+  const html = `<html><body>
+    <!-- <a href="/comment-link">Comment Link</a> -->
+    <script>const html = '<a href="/script-link">Script Link</a>';</script>
+    <template><a href="/template-link">Template Link</a></template>
+    <svg-icon name="badge"></svg-icon>
+    <p>EU residency required.</p>
+    <a href="/hidden/apply">Apply Directly</a>
+    <a href="/jobs?page=2" data-hidden="true">Next Page</a>
+    <svg><title>vector-icon-arrow</title><a href="/svg-link">SVG</a></svg>
+    <a href="/jobs/42">Senior Engineer</a>
+    <p>Build reliable systems.</p>
+  </body></html>`;
+
+  expect(htmlToPlainText(html)).not.toContain("vector-icon-arrow");
+  expect(htmlToPlainText(html)).toContain("EU residency required.");
+  expect(listingPageText(html)).not.toContain("vector-icon-arrow");
+  expect(listingPageText(html)).toContain("EU residency required.");
+  expect(listingPageText(html)).toContain("Build reliable systems.");
+  expect(listingPageLinks(html, "https://jobs.example.test/")).toEqual([
+    { label: "Apply Directly", url: "https://jobs.example.test/hidden/apply" },
+    { label: "Next Page", url: "https://jobs.example.test/jobs?page=2" },
+    { label: "Senior Engineer", url: "https://jobs.example.test/jobs/42" },
+  ]);
+});
+
+it("does not swallow text or links between self-closing <svg/> or commented <!-- <svg> --> and a later </svg>", () => {
+  const html = `<html><body>
+    <svg/>
+    <p>Swiss work permit required.</p>
+    <a href="/apply/ch-1">Apply for Zurich role</a>
+    <svg><title>decorative-icon</title></svg>
+    <!-- <svg> -->
+    <p>Hybrid two days per week.</p>
+    <a href="/apply/ch-2">Apply for Bern role</a>
+    </svg>
+  </body></html>`;
+
+  expect(htmlToPlainText(html)).toContain("Swiss work permit required.");
+  expect(htmlToPlainText(html)).toContain("Hybrid two days per week.");
+  expect(htmlToPlainText(html)).not.toContain("decorative-icon");
+
+  expect(listingPageText(html)).toContain("Swiss work permit required.");
+  expect(listingPageText(html)).toContain("Hybrid two days per week.");
+  expect(listingPageText(html)).not.toContain("decorative-icon");
+
+  expect(listingPageLinks(html, "https://jobs.example.test/")).toEqual([
+    {
+      label: "Apply for Zurich role",
+      url: "https://jobs.example.test/apply/ch-1",
+    },
+    {
+      label: "Apply for Bern role",
+      url: "https://jobs.example.test/apply/ch-2",
+    },
+  ]);
+});
+
+it("does not treat <svg> inside quoted attributes as an opening tag", () => {
+  const html = `<html><body>
+    <span data-tooltip="<svg>">Badge</span>
+    <p>German residency required.</p>
+    <a href="/apply/de-1">Apply for Berlin role</a>
+    <svg><title>decorative-badge</title></svg>
+  </body></html>`;
+
+  expect(htmlToPlainText(html)).toContain("German residency required.");
+  expect(htmlToPlainText(html)).not.toContain("decorative-badge");
+  expect(listingPageText(html)).toContain("German residency required.");
+  expect(listingPageText(html)).not.toContain("decorative-badge");
+  expect(listingPageLinks(html, "https://jobs.example.test/")).toEqual([
+    {
+      label: "Apply for Berlin role",
+      url: "https://jobs.example.test/apply/de-1",
+    },
+  ]);
+});

@@ -279,9 +279,14 @@ test("Stop settles a parked search's rows and keeps its queue until a fresh sear
       },
     }),
   );
+  expect(runner.isActive()).toBe(false);
   const started = await runner.start({ postedWithin: "any" });
   await settledStatus(runner, (status) => !!status.parked);
+  // A search parked on provider refusal is no longer actively running.
+  expect(runner.status().search?.state).toBe("running");
+  expect(runner.isActive()).toBe(false);
   runner.stop();
+  expect(runner.isActive()).toBe(false);
   expect(runner.status().search?.state).toBe("stopped");
   expect(runner.status().parked ?? null).toBeNull();
   const sources = createSearchSourcesStore(store);

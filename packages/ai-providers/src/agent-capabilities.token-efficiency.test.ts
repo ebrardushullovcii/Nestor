@@ -349,3 +349,146 @@ test("a rendered check ends the writer; a refused proposal's result names the is
     expect(check).not.toHaveProperty(field);
   expect(JSON.stringify(check)).not.toContain(draft.fullText);
 });
+
+test("concurrent resume writers warm the shared opening prefix before fanning out and pass stableSystem", async () => {
+  const resume = "Maintained a synthetic migration ledger for café orders.";
+  const request = requestWithResume(resume);
+  let releaseFirst!: () => void;
+  const firstInFlight = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  let inFlight = 0;
+  let maxConcurrentDuringWarm = 0;
+  const seenStableSystems: Array<string | undefined> = [];
+  const seenStableLeads: Array<string | undefined> = [];
+  const chatWithTools = vi.fn<AgentCapableJobFinderAiClient["chatWithTools"]>(
+    async (_messages, _tools, options) => {
+      seenStableSystems.push(options?.stableSystem);
+      seenStableLeads.push(options?.stableLead);
+      inFlight += 1;
+      maxConcurrentDuringWarm = Math.max(maxConcurrentDuringWarm, inFlight);
+      if (seenStableSystems.length === 1) {
+        await firstInFlight;
+      }
+      inFlight -= 1;
+      return {
+        toolCalls: [
+          {
+            id: `compose_${seenStableSystems.length}`,
+            type: "function" as const,
+            function: {
+              name: "compose_resume_proposal",
+              arguments: JSON.stringify({
+                proposal: {
+                  summary: { text: resume, evidenceRefs: ["baseResume:text"] },
+                },
+              }),
+            },
+          },
+        ],
+      };
+    },
+  );
+  const client = { ...createDeterministicJobFinderAiClient(), chatWithTools };
+  const first = runResumeGenerationAgentTask({
+    client,
+    request: { ...request, job: { ...request.job, title: "Role A" } },
+    substantivePrompt: "Write the synthetic resume.",
+  });
+  const second = runResumeGenerationAgentTask({
+    client,
+    request: { ...request, job: { ...request.job, title: "Role B" } },
+    substantivePrompt: "Write the synthetic resume.",
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  // Sibling waits for the lead opening turn to warm the shared prefix cache.
+  expect(chatWithTools).toHaveBeenCalledTimes(1);
+  expect(maxConcurrentDuringWarm).toBe(1);
+  releaseFirst();
+  await Promise.all([first, second]);
+  expect(chatWithTools).toHaveBeenCalledTimes(2);
+  expect(seenStableSystems[0]).toBeTruthy();
+  expect(seenStableSystems[0]).toBe(seenStableSystems[1]);
+  expect(seenStableLeads[0]).toBeTruthy();
+  expect(seenStableLeads[0]).toBe(seenStableLeads[1]);
+});
+
+test("explicit bypassPrefixWarm skips cache warming and slow leads never stall followers beyond the bounded wait", async () => {
+  const resume = "Maintained a synthetic migration ledger for café orders.";
+  const request = requestWithResume(resume);
+  let releaseFirst!: () => void;
+  const firstInFlight = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  let calls = 0;
+  const chatWithTools = vi.fn<AgentCapableJobFinderAiClient["chatWithTools"]>(
+    async () => {
+      const current = ++calls;
+      if (current === 1) {
+        await firstInFlight;
+      }
+      return {
+        toolCalls: [
+          {
+            id: `compose_${current}`,
+            type: "function" as const,
+            function: {
+              name: "compose_resume_proposal",
+              arguments: JSON.stringify({
+                proposal: {
+                  summary: { text: resume, evidenceRefs: ["baseResume:text"] },
+                },
+              }),
+            },
+          },
+        ],
+      };
+    },
+  );
+  const client = { ...createDeterministicJobFinderAiClient(), chatWithTools };
+
+  vi.useFakeTimers();
+  try {
+    const first = runResumeGenerationAgentTask({
+      client,
+      request: { ...request, job: { ...request.job, title: "Lead Role" } },
+      substantivePrompt: "Write the synthetic resume.",
+    });
+    const manualExplicit = runResumeGenerationAgentTask({
+      client,
+      request: {
+        ...request,
+        bypassPrefixWarm: true,
+        job: { ...request.job, title: "Manual Rewrite Role" },
+      },
+      substantivePrompt: "Write the synthetic resume.",
+    });
+    const queuedFollower = runResumeGenerationAgentTask({
+      client,
+      request: { ...request, job: { ...request.job, title: "Follower Role" } },
+      substantivePrompt: "Write the synthetic resume.",
+    });
+
+    await vi.advanceTimersByTimeAsync(20);
+    // Lead + explicit bypass started immediately; automatic follower waits.
+    expect(chatWithTools).toHaveBeenCalledTimes(2);
+    await expect(manualExplicit).resolves.toMatchObject({
+      summary: resume,
+    });
+
+    // Once the bounded wait (10s) elapses, the follower proceeds even though
+    // the lead is still in flight, without triggering an idle timeout error.
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(chatWithTools).toHaveBeenCalledTimes(3);
+    await expect(queuedFollower).resolves.toMatchObject({
+      summary: resume,
+    });
+
+    releaseFirst();
+    await expect(first).resolves.toMatchObject({
+      summary: resume,
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});

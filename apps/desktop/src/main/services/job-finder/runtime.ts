@@ -435,55 +435,55 @@ async function createJobFinderRuntime(
   });
   const jobSites = createJobSitesStore(store);
   const searchPreferencesStore = createPreferencesStore(store);
-  setJobSearchServiceFactory(() =>
-    Promise.resolve(
-      createJobSearchRunner({
-        store,
-        readRemoteCountsAsAnyLocation: () =>
-          searchPreferencesStore.settings.read().aiBehavior?.jobSearch
-            .remoteCountsAsAnyLocation ?? true,
+  let searchRunner: ReturnType<typeof createJobSearchRunner> | null = null;
+  setJobSearchServiceFactory(() => {
+    searchRunner ??= createJobSearchRunner({
+      store,
+      readRemoteCountsAsAnyLocation: () =>
+        searchPreferencesStore.settings.read().aiBehavior?.jobSearch
+          .remoteCountsAsAnyLocation ?? true,
+      browserPages: () => currentSpeedLimits().searchPages,
+      fitRequests: () => currentSpeedLimits().fitRequests,
+      onExplicitStart: noteExplicitUserStart,
+      engine: createListingSearchEngine({
+        browserRuntime,
+        aiClient,
         browserPages: () => currentSpeedLimits().searchPages,
-        fitRequests: () => currentSpeedLimits().fitRequests,
-        onExplicitStart: noteExplicitUserStart,
-        engine: createListingSearchEngine({
-          browserRuntime,
-          aiClient,
-          browserPages: () => currentSpeedLimits().searchPages,
-        }),
-        readContext: async () => {
-          const [
-            profile,
-            searchPreferences,
-            sourceInstructionArtifacts,
-            settings,
-          ] = await Promise.all([
-            repository.getProfile(),
-            repository.getSearchPreferences(),
-            repository.listSourceInstructionArtifacts(),
-            repository.getSettings(),
-          ]);
-          return {
-            profile,
-            searchPreferences,
-            sources: jobSites.enabled().map(jobSiteTarget),
-            sourceInstructionArtifacts,
-            countryOptionFallbacks: readSavedCountryOptionFallbacks(
-              store,
-              profile.currentCountry,
-            ),
-            savedAnswers: readSavedFitAnswers(store),
-            browserPermissions: browserAgentPermissionsOf(settings),
-            readIntendedAccountEmail: async () =>
-              intendedAccountEmail(await repository.getProfile()),
-            readBrowserPermissions: () =>
-              browserAgentPermissionsOf(searchPreferencesStore.settings.read()),
-            remoteCountsAsAnyLocation:
-              settings.aiBehavior?.jobSearch.remoteCountsAsAnyLocation ?? true,
-          };
-        },
       }),
-    ),
-  );
+      readContext: async () => {
+        const [
+          profile,
+          searchPreferences,
+          sourceInstructionArtifacts,
+          settings,
+        ] = await Promise.all([
+          repository.getProfile(),
+          repository.getSearchPreferences(),
+          repository.listSourceInstructionArtifacts(),
+          repository.getSettings(),
+        ]);
+        return {
+          profile,
+          searchPreferences,
+          sources: jobSites.enabled().map(jobSiteTarget),
+          sourceInstructionArtifacts,
+          countryOptionFallbacks: readSavedCountryOptionFallbacks(
+            store,
+            profile.currentCountry,
+          ),
+          savedAnswers: readSavedFitAnswers(store),
+          browserPermissions: browserAgentPermissionsOf(settings),
+          readIntendedAccountEmail: async () =>
+            intendedAccountEmail(await repository.getProfile()),
+          readBrowserPermissions: () =>
+            browserAgentPermissionsOf(searchPreferencesStore.settings.read()),
+          remoteCountsAsAnyLocation:
+            settings.aiBehavior?.jobSearch.remoteCountsAsAnyLocation ?? true,
+        };
+      },
+    });
+    return Promise.resolve(searchRunner);
+  });
   const resumeDraftProcessor = createResumeDraftProcessor();
   const resumes = createResumeStore(store);
   const documentManager = createLocalJobFinderDocumentManager({
@@ -518,6 +518,7 @@ async function createJobFinderRuntime(
     documentManager,
     browserRuntime,
     repository,
+    isSearchActive: () => searchRunner?.isActive() ?? false,
   });
   let markRuntimeReady!: () => void;
   const runtimeReady = new Promise<void>((resolve) => {

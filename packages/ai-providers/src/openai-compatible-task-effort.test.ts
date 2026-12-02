@@ -237,7 +237,7 @@ const claimInput = {
 };
 
 test.each(["high", "medium"])(
-  "every task inherits main effort %s without forced low/none overrides",
+  "decision tasks inherit main effort %s while mechanical page_read defaults to low",
   async (effort) => {
     const requests = captureEfforts();
     const client = createJobFinderAiClientFromEnvironment(
@@ -287,7 +287,7 @@ test.each(["high", "medium"])(
       effort, // claim check
       effort, // resume writer
       "high", // untagged turn
-      effort, // page extraction
+      "low", // mechanical page extraction (page_read default)
       effort, // batch scoring
       effort, // resume claim check
       effort, // individual fit assessment
@@ -442,22 +442,97 @@ test("card and detail extraction use the page-read default and its override", as
     }
   }
   expect(requests.map((request) => request.effort)).toEqual([
-    "high",
-    "high",
+    "low",
+    "low",
     "medium",
     "medium",
   ]);
 });
 
-test("resolveTaskReasoningEffortsFromEnvironment has zero forced low/none fallbacks and honors explicit env overrides", () => {
-  expect(resolveTaskReasoningEffortsFromEnvironment({})).toEqual({});
+test("extractJobsFromPage uses low page_read effort only for mechanical extraction and keeps search effort when selectionContext is present", async () => {
+  const requests = captureEfforts();
+  const defaultClient = createJobFinderAiClientFromEnvironment(
+    createEnvironment(ownerEnvironment),
+  );
+  await defaultClient.extractJobsFromPage({
+    pageText: "Analyst at Northwind",
+    pageUrl: "https://jobs.example.test/search",
+    pageType: "search_results",
+    maxJobs: 5,
+  });
+  await defaultClient.extractJobsFromPage({
+    pageText: "Analyst at Northwind",
+    pageUrl: "https://jobs.example.test/search",
+    pageType: "search_results",
+    maxJobs: 5,
+    selectionContext: "   ",
+  });
+  await defaultClient.extractJobsFromPage({
+    pageText: "Analyst at Northwind",
+    pageUrl: "https://jobs.example.test/search",
+    pageType: "search_results",
+    maxJobs: 5,
+    selectionContext: JSON.stringify({
+      purpose: "Keep matching postings in the requested scope.",
+      goals: { targetRoles: ["Data Analyst"] },
+    }),
+  });
+  await defaultClient.extractJobsFromPage({
+    pageText: "Analyst at Northwind",
+    pageUrl: "https://jobs.example.test/job/1",
+    pageType: "job_detail",
+    maxJobs: 1,
+    selectionContext: JSON.stringify({
+      requestedListing: { url: "https://jobs.example.test/job/1" },
+    }),
+  });
+
+  const overriddenClient = createJobFinderAiClientFromEnvironment(
+    createEnvironment({
+      ...ownerEnvironment,
+      NESTOR_AI_SEARCH_REASONING_EFFORT: "medium",
+      NESTOR_AI_PAGE_READ_REASONING_EFFORT: "none",
+    }),
+  );
+  await overriddenClient.extractJobsFromPage({
+    pageText: "Analyst at Northwind",
+    pageUrl: "https://jobs.example.test/search",
+    pageType: "search_results",
+    maxJobs: 5,
+  });
+  await overriddenClient.extractJobsFromPage({
+    pageText: "Analyst at Northwind",
+    pageUrl: "https://jobs.example.test/search",
+    pageType: "search_results",
+    maxJobs: 5,
+    selectionContext: JSON.stringify({
+      purpose: "Keep matching postings.",
+    }),
+  });
+
+  expect(requests.map((request) => request.effort)).toEqual([
+    "low", // mechanical extraction without selectionContext
+    "low", // whitespace-only selectionContext stays mechanical
+    "high", // goal-filtering search extraction keeps search effort
+    "high", // requestedListing detail extraction keeps search effort
+    "none", // honors NESTOR_AI_PAGE_READ_REASONING_EFFORT
+    "medium", // honors NESTOR_AI_SEARCH_REASONING_EFFORT
+  ]);
+});
+
+test("resolveTaskReasoningEffortsFromEnvironment defaults mechanical page_read to low and honors explicit env overrides", () => {
+  expect(resolveTaskReasoningEffortsFromEnvironment({})).toEqual({
+    page_read: "low",
+  });
   expect(
     resolveTaskReasoningEffortsFromEnvironment({
+      NESTOR_AI_PAGE_READ_REASONING_EFFORT: "high",
       NESTOR_AI_RESUME_IMPORT_REASONING_EFFORT: "medium",
       NESTOR_AI_FIT_REASONING_EFFORT: "low",
       NESTOR_AI_LISTING_SCREEN_REASONING_EFFORT: "none",
     }),
   ).toEqual({
+    page_read: "high",
     resume_import: "medium",
     fit_batch: "low",
     listing_screen: "none",

@@ -670,9 +670,15 @@ const TASK_REASONING_EFFORT_SETTINGS: Record<
     fallback: null,
   },
   search: { env: "NESTOR_AI_SEARCH_REASONING_EFFORT", fallback: null },
-  page_read: { env: "NESTOR_AI_PAGE_READ_REASONING_EFFORT", fallback: null },
+  // Mechanical page extraction (extractJobsFromPage + listing-engine page_read):
+  // matched DeepSeek V4.1 Flash benchmark showed 2.11x avg / 2.42x p95 speedup
+  // on page_read (47/47 fields) and 1.48x avg / 2.65x p95 speedup on
+  // extractJobsFromPage (39/39 recall) with zero quality regression. Still
+  // overridable via NESTOR_AI_PAGE_READ_REASONING_EFFORT.
+  page_read: { env: "NESTOR_AI_PAGE_READ_REASONING_EFFORT", fallback: "low" },
   fit_batch: { env: "NESTOR_AI_FIT_REASONING_EFFORT", fallback: null },
   // Which job-board listings are worth keeping, from title and place only.
+  // Kept on main effort: benchmark showed low was 0.68x (no speedup over high).
   listing_screen: {
     env: "NESTOR_AI_LISTING_SCREEN_REASONING_EFFORT",
     fallback: null,

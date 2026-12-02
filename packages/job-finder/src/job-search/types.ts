@@ -75,6 +75,8 @@ export interface JobSearchRunner {
   /** Reads the rest of one site, or of every site the last search left partial. */
   keepReading(id?: number): Promise<JobSearchRecord>;
   status(): JobSearchStatus;
+  /** True only while a search run is actively executing (false when idle, stopped, or parked). */
+  isActive(): boolean;
   /** Coalesced to at most four notifications per second. */
   onStatus(listener: (status: JobSearchStatus) => void): () => void;
   /** Starts the quiet period if an edit initialized the runner. */

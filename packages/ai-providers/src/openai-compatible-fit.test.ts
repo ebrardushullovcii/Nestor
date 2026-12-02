@@ -1198,3 +1198,72 @@ test("a full fit request keeps current evidence and goals while excluding saved 
     mock.restore();
   }
 });
+
+test("buildJobFitJudgingRequest keeps canonical jobColumns order regardless of which batch row carries optional fields", () => {
+  const withOptionals = {
+    ...createJobPosting(),
+    producingPageUrl: "https://board.example.test/search?page=1",
+    postedAt: "2026-09-01T00:00:00.000Z",
+  };
+  const withoutOptionals = {
+    ...createJobPosting(),
+    producingPageUrl: undefined,
+    postedAt: null,
+  };
+  const batchA = buildJobFitJudgingRequest({
+    assessmentDate: "2026-10-21",
+    postedWithin: "month",
+    profile: createProfile(),
+    searchPreferences: createPreferences(),
+    jobs: [
+      { jobId: "0", posting: withOptionals },
+      { jobId: "1", posting: withoutOptionals },
+    ],
+  });
+  const batchB = buildJobFitJudgingRequest({
+    assessmentDate: "2026-10-21",
+    postedWithin: "month",
+    profile: createProfile(),
+    searchPreferences: createPreferences(),
+    jobs: [
+      { jobId: "0", posting: withoutOptionals },
+      { jobId: "1", posting: withOptionals },
+    ],
+  });
+  expect(batchA.jobColumns).toEqual(batchB.jobColumns);
+  expect(JSON.stringify({ person: batchA.person, goals: batchA.goals })).toBe(
+    JSON.stringify({ person: batchB.person, goals: batchB.goals }),
+  );
+});
+
+test("buildJobFitJudgingRequest serializes valid Dates, nullifies invalid Dates, and replaces circular references with [Circular] so JSON.stringify succeeds", () => {
+  const createdAt = new Date("2026-10-15T12:30:00.000Z");
+  const invalidDate = new Date("invalid");
+  const cyclicRecord: Record<string, unknown> = {
+    label: "cycle-root",
+    badDate: invalidDate,
+  };
+  cyclicRecord.self = cyclicRecord;
+
+  const profile = createProfile();
+  const profileWithDatesAndCycle = {
+    ...profile,
+    workEligibility: {
+      ...profile.workEligibility,
+      availableStartDate: createdAt as unknown as string,
+      securityClearance: cyclicRecord as unknown as string,
+    },
+  };
+
+  const built = buildJobFitJudgingRequest({
+    assessmentDate: "2026-10-21",
+    profile: profileWithDatesAndCycle,
+    searchPreferences: createPreferences(),
+    jobs: [{ jobId: "0", posting: createJobPosting() }],
+  });
+
+  const serialized = JSON.stringify(built);
+  expect(serialized).toContain("2026-10-15T12:30:00.000Z");
+  expect(serialized).toContain('"badDate":null');
+  expect(serialized).toContain('"self":"[Circular]"');
+});
