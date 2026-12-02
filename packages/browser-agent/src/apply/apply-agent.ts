@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   traceEvent,
+  traceApplyLifecycle,
   traceSafe,
   tracePrivateToolProgress,
   setAuxiliaryVerificationTraceOmitted,
@@ -42,6 +43,10 @@ import { createVisualPageTools } from "../visual-page-tools";
 import { createKeyboardTools } from "../keyboard-tools";
 import { createViewLedger } from "../superseded-views";
 import { createApplyTiming } from "./apply-timing";
+import {
+  createVerificationLookupTrace,
+  traceApplyVault,
+} from "./apply-access-trace";
 import { createApplyModelActivity } from "./model-activity";
 import {
   applicationSavedAnswers,
@@ -462,6 +467,21 @@ async function runApplyAgentPrivate(
     url?.split(/[?#]/u)[0] ?? null;
   const auxiliaryTab = (observation: ApplyFormObservation | null) =>
     observation?.tabs?.find((tab) => tab.active && !tab.primary);
+  const verificationLookup = createVerificationLookupTrace(() =>
+    auxiliaryTab(page),
+  );
+  const vaultHands = traceApplyVault(config.hands, () => page);
+  const verificationFormIdentity = (url: string | null | undefined) => {
+    const parsed = URL.parse(url ?? "");
+    return parsed && ["http:", "https:"].includes(parsed.protocol)
+      ? {
+          origin: parsed.origin,
+          pathDigest: createHash("sha256")
+            .update(parsed.pathname)
+            .digest("hex"),
+        }
+      : undefined;
+  };
   let primaryObservation: ApplyFormObservation | null = null;
   const pressControls = (observation: ApplyFormObservation): PressControl[] => [
     ...observation.actions,
@@ -516,6 +536,34 @@ async function runApplyAgentPrivate(
     )
       press.verificationForm = { url: observation.url ?? null, control: code };
   };
+  const restoreVerificationPress = (
+    id: string,
+    at: string,
+    observation: ApplyFormObservation,
+    code: ApplyFormControl,
+  ) => {
+    const url = observation.url ?? null;
+    pressedSends.set(id, {
+      at,
+      url,
+      control: { ...code, ref: "", label: "" },
+      verificationForm: { url, control: code },
+    });
+    if (observation.origin)
+      watchSend(id, code.frame?.origin ?? observation.origin);
+  };
+  const verificationFormForReport = (id: string) => {
+    const press = pressedSends.get(id);
+    if (press?.tabId) return undefined;
+    // An explicit waiting report can bind the observed primary form after a redirect.
+    const code = primaryObservation && verificationControl(primaryObservation);
+    if (primaryObservation && code) {
+      const url = primaryObservation.url ?? null;
+      if (press) press.verificationForm = { url, control: code };
+      return verificationFormIdentity(url);
+    }
+    return verificationFormIdentity(press?.verificationForm?.url);
+  };
   const openSendForPress = (
     observation: ApplyFormObservation,
     ref: string,
@@ -538,11 +586,7 @@ async function runApplyAgentPrivate(
         isSameForm(control, form.control);
       if (purpose === "continuation") {
         if (outcome === "waiting")
-          return (
-            matchesForm(press) ||
-            (press.verificationForm !== undefined &&
-              matchesForm(press.verificationForm))
-          );
+          return matchesForm(press.verificationForm ?? press);
         const verification =
           outcome === "uncertain"
             ? observedVerificationForm(observation, press)
@@ -719,12 +763,16 @@ async function runApplyAgentPrivate(
     outcome: "confirmed" | "failed" | "uncertain" | "waiting",
     evidence?: string,
   ) => {
-    if (outcome === "waiting" && primaryObservation)
-      bindVerificationForm(
-        id,
-        primaryObservation,
-        verificationControl(primaryObservation),
-      );
+    if (outcome === "waiting" && primaryObservation && !pressedSends.has(id)) {
+      const code = verificationControl(primaryObservation);
+      if (code)
+        restoreVerificationPress(
+          id,
+          now().toISOString(),
+          primaryObservation,
+          code,
+        );
+    }
     if (outcome === "failed" && evidence !== undefined)
       failedSends.set(id, {
         pageUrl: safePageUrl(
@@ -757,6 +805,7 @@ async function runApplyAgentPrivate(
   };
   const observe = (next: ApplyFormObservation, afterSend?: string) => {
     const activeAuxiliary = auxiliaryTab(next);
+    verificationLookup.observe(activeAuxiliary);
     if (!activeAuxiliary) setAuxiliaryVerificationTraceOmitted(false);
     else if (isVerificationMailboxUrl(next.url))
       setAuxiliaryVerificationTraceOmitted(true);
@@ -767,22 +816,27 @@ async function runApplyAgentPrivate(
     seedRetainedAttachments(next);
     primaryObservation = next;
     const prior = input.priorWaitingSend;
+    const formIdentity = prior?.verificationForm
+      ? verificationFormIdentity(next.url)
+      : undefined;
     if (
       codeControl &&
       prior &&
       !pressedSends.has(prior.sendCallId) &&
-      safePageUrl(next.url) === prior.pageUrl &&
+      (prior.verificationForm
+        ? formIdentity?.origin === prior.verificationForm.origin &&
+          formIdentity.pathDigest === prior.verificationForm.pathDigest
+        : safePageUrl(next.url) === prior.pageUrl) &&
       next.origin
     ) {
-      pressedSends.set(prior.sendCallId, {
-        at: prior.pressedAt,
-        url: prior.pageUrl,
-        control: { ...codeControl, ref: "", label: "" },
-        verificationForm: { url: prior.pageUrl, control: codeControl },
-      });
+      restoreVerificationPress(
+        prior.sendCallId,
+        prior.pressedAt,
+        next,
+        codeControl,
+      );
       recordedSends.add(prior.sendCallId);
       updateSendOutcome(prior.sendCallId, "waiting");
-      watchSend(prior.sendCallId, codeControl.frame?.origin ?? next.origin);
     }
     if (afterSend) {
       bindVerificationForm(afterSend, next, codeControl);
@@ -1371,6 +1425,9 @@ async function runApplyAgentPrivate(
       // The destination is the page the send was pressed on, such as the
       // mailbox, not the form tab finish returns to.
       pageUrl: pressedSends.get(sendCallId)?.url ?? page?.url ?? null,
+      ...(report.outcome === "waiting"
+        ? { verificationForm: verificationFormForReport(sendCallId) }
+        : {}),
     });
     if (!result.recorded) return result.content;
     const recordedCallId = result.sendCallId ?? sendCallId;
@@ -1907,7 +1964,10 @@ async function runApplyAgentPrivate(
       describeView,
     ),
   );
-  domainTools.push(...createAccountCredentialTools(config.hands));
+  domainTools.push(
+    verificationLookup.tool,
+    ...createAccountCredentialTools(vaultHands),
+  );
   domainTools.push({
     definition: FILL_FIELDS_TOOL_DEFINITION,
     execute: async (raw, context) =>
@@ -2346,6 +2406,13 @@ async function runApplyAgentPrivate(
         evidence: redactVerificationText(parsed.data.evidence),
         pageUrl:
           pressedSends.get(parsed.data.sendCallId)?.url ?? page?.url ?? null,
+        ...(parsed.data.outcome === "waiting"
+          ? {
+              verificationForm: verificationFormForReport(
+                parsed.data.sendCallId,
+              ),
+            }
+          : {}),
       });
       let refusal = "";
       if (result.recorded) {
@@ -2386,7 +2453,7 @@ async function runApplyAgentPrivate(
     execute: async () => ({
       kind: "ok",
       content: JSON.stringify(
-        (await config.hands.listSavedCredentials?.()) ?? {
+        (await vaultHands.listSavedCredentials?.()) ?? {
           available: false,
           credentials: [],
           message: "Login metadata is unavailable in this browser.",
@@ -2419,7 +2486,7 @@ async function runApplyAgentPrivate(
           status: "failed",
           content: "fill_saved_login requires ref and credentialId strings.",
         };
-      const ok = await config.hands.fillSavedCredential?.(
+      const ok = await vaultHands.fillSavedCredential?.(
         args.ref,
         args.credentialId,
       );
@@ -2432,7 +2499,7 @@ async function runApplyAgentPrivate(
   });
   try {
     const signInSessions = await signInSessionFacts(config.hands);
-    const drafts = await accountDraftFacts(config.hands);
+    const drafts = await accountDraftFacts(vaultHands);
     const priorSiteSendOutcomes = initialOrigin
       ? await config.readPriorSiteSendOutcomes?.(initialOrigin)
       : undefined;
@@ -2560,7 +2627,17 @@ async function runApplyAgentPrivate(
               );
             let result: AgentLoopToolOutcome;
             try {
-              result = await tool.execute(raw, context);
+              result =
+                name === "open_tab" &&
+                (verificationIsPrivate() ||
+                  [...sendDecisions.values()].includes("waiting"))
+                  ? await verificationLookup.open(
+                      parseToolArguments(raw).url,
+                      () => tool.execute(raw, context),
+                      (opened) =>
+                        opened.kind === "ok" && opened.status === "failed",
+                    )
+                  : await tool.execute(raw, context);
             } finally {
               if (privateStep || verificationIsPrivate())
                 tracePrivateToolProgress(
@@ -2642,6 +2719,19 @@ async function runApplyAgentPrivate(
     });
     const waitingForVerification =
       [...sendDecisions.values()].at(-1) === "waiting";
+    if (
+      waitingForVerification &&
+      pauses.some(({ blocker }) => blocker?.code === "multi_factor_required")
+    ) {
+      const sendCallId = [...sendDecisions.keys()].at(-1)!;
+      const press = pressedSends.get(sendCallId);
+      traceApplyLifecycle({
+        event: "verification_wait",
+        url: press?.verificationForm?.url ?? press?.url ?? null,
+        sendCallId,
+        outcome: "handed_off",
+      });
+    }
     // A step the model handed to the person outranks a send the site did not
     // confirm: the ledger keeps that send, and the run waits on the person.
     const outcome: ApplyAgentResult["outcome"] =

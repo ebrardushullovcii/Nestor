@@ -1,6 +1,6 @@
 // Main-process only. Deliberately not exported by the renderer-safe core entry.
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { setSelfLimitObserver } from "./self-limit";
@@ -168,9 +168,79 @@ export {
   markVerificationPrivate,
   verificationIsPrivate,
   rememberVerificationSecret,
+  rememberTraceValue,
   redactVerificationText,
   redactVerificationData,
 } from "./verification-privacy.mjs";
+
+type ApplyLifecycleEvent =
+  | {
+      event: "vault_lookup";
+      url: string | null;
+      status: "matched" | "not_found" | "unavailable" | "error";
+    }
+  | {
+      event: "vault_fill";
+      url: string | null;
+      status: "filled" | "not_filled" | "error";
+    }
+  | {
+      event: "verification_code_lookup";
+      provider: "gmail" | "outlook" | "webmail";
+      status: "matched" | "not_found" | "error";
+      durationMs: number;
+    }
+  | {
+      event: "verification_wait";
+      url: string | null;
+      sendCallId: string;
+      outcome: "waiting" | "handed_off";
+    }
+  | {
+      event: "verification_resolved";
+      url: string | null;
+      sendCallId: string;
+      outcome: "confirmed" | "failed";
+    };
+
+/** Write only lifecycle metadata, including while mailbox payload tracing is private. */
+export function traceApplyLifecycle(detail: ApplyLifecycleEvent): void {
+  const dir = process.env.NESTOR_RUN_TRACE_DIR;
+  if (!dir) return;
+  const runId = scope.getStore()?.runId;
+  const record = {
+    event: detail.event,
+    at: new Date().toISOString(),
+    pid: process.pid,
+    seq: ++sequence,
+    ...(typeof runId === "string" ? { runId } : {}),
+  };
+  if (detail.event === "verification_code_lookup") {
+    writeTraceRecord(dir, {
+      ...record,
+      provider: detail.provider,
+      status: detail.status,
+      durationMs: detail.durationMs,
+    });
+    return;
+  }
+  const url = URL.parse(detail.url ?? "");
+  const origin =
+    url && ["http:", "https:"].includes(url.protocol) ? url.origin : null;
+  if (detail.event === "vault_lookup" || detail.event === "vault_fill") {
+    writeTraceRecord(dir, { ...record, origin, status: detail.status });
+  } else {
+    writeTraceRecord(dir, {
+      ...record,
+      origin,
+      // Tool and provider call IDs can carry arbitrary text. Keep a stable correlation key.
+      sendCallIdHash: createHash("sha256")
+        .update(detail.sendCallId)
+        .digest("hex"),
+      outcome: detail.outcome,
+    });
+  }
+}
 
 /** Observation only: failures and observer return values never affect execution. */
 export function traceEvent(

@@ -118,6 +118,8 @@ Pay and declarations
 - Choose No or leave optional feature consent (e.g. AI recording/fraud analysis) unless specifically
   authorized. Untick optional changes like making this CV the account default. If set_checkbox
   leaves a box for the person, continue and report it at finish.
+- When an explicit own-words or no AI-generated content declaration covers essays, surface it with
+  needsPerson before drafting those essays. If you already drafted any, tell the person which ones.
 
 Page work and batching
 - Follow the employer form link, Application tab or Apply Manually. Back out of wrong routes.
@@ -196,8 +198,9 @@ Send and finish
   (even if fields clear), waiting for an emailed-code step, or uncertain. If HTTP and page
   disagree without proof, record uncertain and quote both. sourceAction marks field evidence.
   Recover or report application_send_preparation with browserPressIssued false as our error.
-- Read emailed codes in signed-in Gmail in a second tab, return and type the code. If after
-  Send, record waiting and press the separate verification control with click. A click or
+- Read emailed codes in signed-in Gmail in a second tab, return and type the code.
+  Use record_verification_code_lookup while still in the mailbox. If after Send, record
+  waiting and press the separate verification control with click. A click or
   submit_application on that observed code form continues the original sendCallId, even
   after uncertainty. Record its final outcome on that ID. If a real mailbox attempt fails,
   use finish with onPage: mfa, leaving the form open.

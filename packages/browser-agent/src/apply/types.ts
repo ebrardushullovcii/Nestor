@@ -752,7 +752,14 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
     | undefined;
   /** A waiting intent on the exact primary form retained from an earlier attempt. */
   priorWaitingSend?:
-    | { sendCallId: string; pageUrl: string; pressedAt: string }
+    | {
+        sendCallId: string;
+        pressedAt: string;
+        pageUrl?: string;
+        verificationForm?: NonNullable<
+          SubmissionOutcomeRecord["browserAction"]
+        >["verificationForm"];
+      }
     | undefined;
   readPriorSiteSendOutcomes?:
     | ((origin: string) => Promise<
@@ -789,6 +796,9 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
   recordSendOutcome?: (
     decision: ApplySendOutcomeDecision & {
       pageUrl: string | null;
+      verificationForm?: NonNullable<
+        SubmissionOutcomeRecord["browserAction"]
+      >["verificationForm"];
       /** The call ID identifies the finish report because no send ID was given. */
       inferSendCallId?: true;
     },

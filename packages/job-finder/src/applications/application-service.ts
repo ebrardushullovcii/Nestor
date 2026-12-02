@@ -62,7 +62,12 @@ import {
   type JobStore,
   type SendGuards,
 } from "@nestor/db/job-store";
-import { traceEvent, traceSafe, withTraceScope } from "@nestor/core/run-trace";
+import {
+  traceApplyLifecycle,
+  traceEvent,
+  traceSafe,
+  withTraceScope,
+} from "@nestor/core/run-trace";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
@@ -202,6 +207,43 @@ export const applicationIdentity = (id: number, attempt: number) => ({
   runId: `application_run_${id}`,
   resultId: `application_${id}_attempt_${attempt}`,
 });
+
+function traceVerificationOutcome(
+  receipt: SubmissionOutcomeRecord,
+  previous?: SubmissionOutcomeRecord,
+) {
+  const waiting =
+    receipt.browserAction?.reason === "awaiting_email_verification";
+  const verification =
+    receipt.browserAction?.verificationForm ??
+    previous?.browserAction?.verificationForm;
+  const url =
+    verification?.origin ??
+    (waiting
+      ? receipt.evidence[0]?.destination.origin
+      : previous?.evidence[0]?.destination.origin) ??
+    null;
+  const sendCallId = receipt.idempotencyKey;
+  if (waiting) {
+    traceApplyLifecycle({
+      event: "verification_wait",
+      url,
+      sendCallId,
+      outcome: "waiting",
+    });
+  } else if (
+    (verification ||
+      previous?.browserAction?.reason === "awaiting_email_verification") &&
+    (receipt.outcome === "submitted" || receipt.outcome === "not_submitted")
+  ) {
+    traceApplyLifecycle({
+      event: "verification_resolved",
+      url,
+      sendCallId,
+      outcome: receipt.outcome === "submitted" ? "confirmed" : "failed",
+    });
+  }
+}
 
 export interface PriorSiteSendOutcome {
   outcome: SubmissionOutcomeRecord["outcome"];
@@ -1186,7 +1228,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               identity.resultId,
             )
           )?.url ?? startingUrl;
-      const reenterForAccess = previous?.accessRecheck && !siteStep;
+      const reenterForAccess =
+        previous?.accessRecheck &&
+        !siteStep &&
+        receipt?.browserAction?.reason !== "awaiting_email_verification";
       if (transferred && reenterForAccess)
         await browser.reloadApplicationPageBinding?.(
           "target_site",
@@ -1287,20 +1332,30 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const waitingSendIds = new Set(
       waitingSends.map((send) => send.idempotencyKey),
     );
-    const priorWaitingReceipt = keptPage
-      ? waitingSends.find((send) => snapshotFor(send) !== undefined)
-      : undefined;
+    const priorWaitingReceipt = keptPage ? waitingSends[0] : undefined;
     const waitingProgress = priorWaitingReceipt
       ? progressForSend(priorWaitingReceipt.idempotencyKey)
       : undefined;
-    const priorWaitingSend =
-      priorWaitingReceipt && waitingProgress
-        ? {
-            sendCallId: priorWaitingReceipt.idempotencyKey,
-            pageUrl: waitingProgress.pageUrl,
-            pressedAt: priorWaitingReceipt.attemptedAt,
-          }
-        : undefined;
+    const waitingDestination = priorWaitingReceipt?.evidence[0]?.destination;
+    const legacyWaitingUrl =
+      waitingProgress?.pageUrl ??
+      (waitingDestination
+        ? waitingDestination.origin + waitingDestination.safePath
+        : undefined);
+    const priorWaitingSend = priorWaitingReceipt
+      ? {
+          sendCallId: priorWaitingReceipt.idempotencyKey,
+          pressedAt: priorWaitingReceipt.attemptedAt,
+          ...(priorWaitingReceipt.browserAction?.verificationForm
+            ? {
+                verificationForm:
+                  priorWaitingReceipt.browserAction.verificationForm,
+              }
+            : legacyWaitingUrl
+              ? { pageUrl: legacyWaitingUrl }
+              : {}),
+        }
+      : undefined;
     const sendFacts = ({
       review,
       ...snapshot
@@ -1811,10 +1866,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                       : "The model report could not be recorded.",
                 };
               retainSend(receipt);
-              if (decision.outcome === "waiting")
+              if (decision.outcome === "waiting") {
                 applications.recordUnsettledSend(row.id, row.attempt, receipt);
+                traceVerificationOutcome(receipt);
+              }
               return {
                 recorded: true,
+                sendCallId: receipt.idempotencyKey,
                 content: `Recorded ${decision.outcome}: ${decision.evidence}. No browser action was issued; the original send had no prior intent.`,
               };
             }
@@ -1848,7 +1906,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                 previous.outcome === outcome &&
                 (previous.browserAction?.reason === reason ||
                   previous.browserAction?.reason ===
-                    "model_reported_send_without_prior_intent"))
+                    "model_reported_send_without_prior_intent") &&
+                (!decision.verificationForm ||
+                  (previous.browserAction?.verificationForm?.origin ===
+                    decision.verificationForm.origin &&
+                    previous.browserAction.verificationForm.pathDigest ===
+                      decision.verificationForm.pathDigest)))
             ) {
               retainSend(previous);
               return {
@@ -1896,7 +1959,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                       ? "policy_decision"
                       : "outcome_uncertain",
               },
-              browserAction: { ...previous.browserAction, reason },
+              browserAction: {
+                ...previous.browserAction,
+                reason,
+                ...(decision.verificationForm
+                  ? { verificationForm: decision.verificationForm }
+                  : {}),
+              },
             });
             const recorded = await repository.resolveSubmissionOutcome({
               expectedOutcomeId: previous.id,
@@ -1915,6 +1984,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             retainSend(receipt);
             if (decision.outcome === "waiting")
               applications.recordUnsettledSend(row.id, row.attempt, receipt);
+            if (recorded.status === "recorded")
+              traceVerificationOutcome(receipt, previous);
             return {
               recorded: true,
               sendCallId: receipt.idempotencyKey,
@@ -3469,6 +3540,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                       }
                       checkedReceipt = receipt;
                       checkedSummary = decision.evidence;
+                      if (recorded.status === "recorded")
+                        traceVerificationOutcome(receipt, previous);
                       return {
                         recorded: true,
                         sendCallId: receipt.idempotencyKey,

@@ -187,6 +187,9 @@ describe("createApplySystemPrompt", () => {
         "Read emailed codes in signed-in Gmail in a second tab, return and type the code",
       );
       expect(prompt).toContain(
+        "Use record_verification_code_lookup while still in the mailbox",
+      );
+      expect(prompt).toContain(
         "that observed code form continues the original sendCallId",
       );
       expect(prompt).toContain(
@@ -196,6 +199,12 @@ describe("createApplySystemPrompt", () => {
         mode === "autonomous_submit"
           ? "Send a complete form with submit_application"
           : "leaving the final send to the person",
+      );
+    });
+
+    it("surfaces an own-words declaration before drafting its essays", () => {
+      expect(prompt).toContain(
+        "When an explicit own-words or no AI-generated content declaration covers essays, surface it with needsPerson before drafting those essays. If you already drafted any, tell the person which ones.",
       );
     });
   });
