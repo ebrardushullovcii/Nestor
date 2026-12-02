@@ -60,15 +60,19 @@ export function createApplyProgressGuard(limit = 120) {
           )
         : null;
       const ref = typeof args.ref === "string" ? args.ref : null;
-      const refs = Array.isArray(args.refs)
-        ? (args.refs as unknown[]).map((item) =>
-            typeof item === "string"
-              ? observedRefs?.has(item.trim())
-                ? item.trim()
-                : "unobserved target"
-              : item,
-          )
-        : undefined;
+      let refs: string[] | undefined;
+      if (Array.isArray(args.refs)) {
+        const observedBatchRefs = new Set(
+          page?.controls.map((entry) => entry.ref),
+        );
+        const targets = (args.refs as unknown[])
+          .filter((item): item is string => typeof item === "string")
+          .map((item) => item.trim())
+          .map((item) =>
+            observedBatchRefs.has(item) ? item : "unobserved target",
+          );
+        refs = [...new Set(targets)].sort();
+      }
       const action = JSON.stringify([
         name,
         ref ? (observedRefs?.has(ref) ? ref : "unobserved target") : null,

@@ -2,6 +2,7 @@ import { reportSelfLimitHit } from "@nestor/core";
 import { traceSafe } from "@nestor/core/run-trace";
 import type { ApplyPickerOptions, ApplyWriteResult } from "@nestor/contracts";
 import {
+  APPLY_CONTROL_SELECTOR,
   APPLY_LISTBOX_TRIGGER_SELECTOR,
   describeBrowserError,
 } from "@nestor/contracts";
@@ -31,6 +32,8 @@ import { watchPageSelfLimits } from "./self-limit-page";
 const IDLE_MS = 5_000;
 /** A list unchanged this long, and not loading, has finished drawing. */
 const STABLE_MS = 700;
+/** An empty picker may still be waiting to start its initial lookup. */
+const EMPTY_PICKER_GRACE_MS = 1_200;
 const POLL_MS = 150;
 /** Names a list found beside its control, so later reads find the same one. */
 const LIST_MARK = "data-nestor-option-list";
@@ -1212,7 +1215,7 @@ async function openCustomList(
       if (node.matches("[role='combobox']")) return "ArrowDown";
       if (
         node.matches(
-          "button[type='button'][aria-haspopup='listbox'], input[type='button'][aria-haspopup='listbox']",
+          "button[type='button'][aria-haspopup='listbox' i], input[type='button'][aria-haspopup='listbox' i]",
         )
       )
         return "Space";
@@ -1609,49 +1612,56 @@ async function settle(
     const state = list ? await readList(list) : null;
     if (list && state) {
       bound = true;
-      report({
-        ...state,
-        loading:
-          state.loading || (await attribute(locator, "aria-busy")) === "true",
-      });
+      const busy =
+        state.loading || (await attribute(locator, "aria-busy")) === "true";
+      report({ ...state, loading: busy });
       const text = state.options.find(
         (option) => normalizeOptionLabel(option) === wanted,
       );
       if (text && state.visible) return { kind: "found", list, text };
-      const busy =
-        state.loading || (await attribute(locator, "aria-busy")) === "true";
       const key = JSON.stringify({ state, busy });
       if (key !== lastKey) {
         lastKey = key;
         stableSince = Date.now();
       }
-      const answersSearch =
-        !searched ||
-        state.noResults ||
-        state.options.some((text) => {
-          const option = normalizeOptionLabel(text);
-          return option.includes(query) || query.includes(option);
-        });
-      const quietSince = Math.max(stableSince, networkProgress());
-      if (
-        state.visible &&
-        !busy &&
-        (wanted === null || state.options.length > 0 || state.noResults) &&
-        Date.now() - stableSince >= STABLE_MS &&
-        ((answersSearch &&
-          ((!searched && wanted !== null) ||
-            Date.now() - quietSince >= STABLE_MS)) ||
-          Date.now() - quietSince >= idleMs)
-      ) {
-        return { kind: "settled", list, state };
+      const now = Date.now();
+      const stableFor = now - stableSince;
+      const quietFor = now - Math.max(stableSince, networkProgress());
+      if (state.visible && !busy && stableFor >= STABLE_MS) {
+        if (wanted === null) {
+          // Visible choices can settle while unrelated requests in the same
+          // frame are still active. Give empty lists time to populate.
+          if (
+            state.options.length > 0 ||
+            (stableFor >= EMPTY_PICKER_GRACE_MS && quietFor >= STABLE_MS) ||
+            stableFor >= idleMs
+          ) {
+            return { kind: "settled", list, state };
+          }
+        } else {
+          const answersSearch =
+            !searched ||
+            state.noResults ||
+            state.options.some((text) => {
+              const option = normalizeOptionLabel(text);
+              return option.includes(query) || query.includes(option);
+            });
+          if (
+            (state.options.length > 0 || state.noResults) &&
+            ((answersSearch && (!searched || quietFor >= STABLE_MS)) ||
+              quietFor >= idleMs)
+          ) {
+            return { kind: "settled", list, state };
+          }
+        }
       }
       if (
         searched &&
         state.visible &&
         !busy &&
         state.options.length === 0 &&
-        Date.now() - stableSince >= STABLE_MS &&
-        Date.now() - Math.max(stableSince, networkProgress()) >= idleMs
+        stableFor >= STABLE_MS &&
+        quietFor >= idleMs
       )
         return { kind: "empty" };
     }
@@ -1659,7 +1669,9 @@ async function settle(
       lastKey = "null";
       stableSince = Date.now();
     }
-    if (Date.now() - Math.max(stableSince, networkProgress()) >= idleMs) {
+    const idleSince =
+      wanted === null ? stableSince : Math.max(stableSince, networkProgress());
+    if (Date.now() - idleSince >= idleMs) {
       reportSelfLimitHit({
         limit: "custom_option_idle",
         kind: "idle",
@@ -1733,31 +1745,61 @@ async function findPopupSearchInput(
   try {
     if (!popup) return null;
     const mark = await popup
-      .evaluate((element, control) => {
-        if (!(element instanceof Element)) return null;
-        const ancestor = element.closest(
-          "[role='dialog'], [role='menu'], [class*='popup' i], [class*='menu' i], [class*='popover' i]",
-        );
-        // A dialog or menu holding the trigger can be the entire form. Only
-        // search inside the list itself when this ancestor also holds the trigger.
-        const container =
-          ancestor && !ancestor.contains(control) ? ancestor : element;
-        const input = [
-          ...container.querySelectorAll(
-            "input[type='search'], input[type='text'], input:not([type])",
-          ),
-        ].find(
-          (node) =>
-            node.getClientRects().length > 0 &&
-            !node.matches(":disabled, [readonly], [aria-readonly='true']"),
-        );
-        if (!input) return null;
-        const mark =
-          input.getAttribute("data-nestor-popup-search") ||
-          Math.random().toString(36).slice(2);
-        input.setAttribute("data-nestor-popup-search", mark);
-        return mark;
-      }, trigger)
+      .evaluate(
+        (element, { control, controlSelector }) => {
+          if (!(element instanceof Element)) return null;
+          const ancestor = element.closest(
+            "dialog, [role='dialog'], [role='menu'], [popover], [class*='popup' i], [class*='menu' i], [class*='popover' i]",
+          );
+          const searchInputs = (container: Element) =>
+            [
+              ...container.querySelectorAll(
+                "input[type='search'], input[type='text'], input:not([type])",
+              ),
+            ].filter(
+              (node) =>
+                node !== control &&
+                node.getClientRects().length > 0 &&
+                !node.matches(":disabled, [readonly], [aria-readonly='true']"),
+            );
+          let [input] = searchInputs(element);
+          if (ancestor && !ancestor.contains(control)) {
+            [input] = searchInputs(ancestor);
+          } else if (
+            !input &&
+            ancestor &&
+            !ancestor.matches("form, dialog, [role='dialog']")
+          ) {
+            // An inline popup may wrap the trigger and its search field. An
+            // ancestor containing other form fields is too broad to search.
+            const [search, ...others] = searchInputs(ancestor);
+            if (
+              search &&
+              others.length === 0 &&
+              ![...ancestor.querySelectorAll(controlSelector)].some(
+                (node) =>
+                  node !== search &&
+                  node !== control &&
+                  !control.contains(node) &&
+                  !element.contains(node) &&
+                  node.getClientRects().length > 0,
+              )
+            ) {
+              input = search;
+            }
+          }
+          if (!input) return null;
+          const mark =
+            input.getAttribute("data-nestor-popup-search") ||
+            Math.random().toString(36).slice(2);
+          input.setAttribute("data-nestor-popup-search", mark);
+          return mark;
+        },
+        {
+          control: trigger,
+          controlSelector: `${APPLY_CONTROL_SELECTOR}, [role='switch']`,
+        },
+      )
       .catch(() => null);
     return mark
       ? ((await popup.ownerFrame()) ?? list.page()).locator(

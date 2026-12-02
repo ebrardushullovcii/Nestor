@@ -1,6 +1,13 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
+  createApplyGuardState,
+  createApplyPageHands,
+  executeApplyProposal,
+  type ApplyAgentConfig,
+} from "@nestor/browser-agent";
+import { CandidateProfileSchema } from "@nestor/contracts";
+import {
   chromium,
   type Browser,
   type BrowserContext,
@@ -158,6 +165,117 @@ test("same-tab account navigation completes without waiting for a popup", async 
     });
     await session.closeAccountWindow();
     expect(page.isClosed()).toBe(false);
+  } finally {
+    await context.close();
+  }
+});
+
+test("closing a preserved popup during picker inspection leaves the opener's matching refs unread", async () => {
+  const context = await browser.newContext();
+  try {
+    const pickers = (surface: string) => `
+      <select aria-label="${surface} region"><option>North</option></select>
+      <select aria-label="${surface} department"><option>${surface} choice</option></select>
+    `;
+    const page = await context.newPage();
+    await page.goto(base);
+    await page.setContent(`
+      ${pickers("Application")}
+      <button onclick="window.open('/login')">Continue to account</button>
+    `);
+    const session = accountSession(page);
+    const action = (await session.readPage()).actions.find(
+      (entry) => entry.label === "Continue to account",
+    )!;
+    const popupPromise = page.waitForEvent("popup");
+    expect(await session.clickElement(action.ref!)).toMatchObject({ ok: true });
+    const popup = await popupPromise;
+    const tab = (await session.readPage()).openedTabs[0]!;
+    expect(await session.adoptOpenedTab!(tab.index)).toMatchObject({
+      ok: true,
+    });
+    await popup.setContent(pickers("Account"));
+
+    const hands = createApplyPageHands(session);
+    const observed = await hands.observe();
+    expect(observed.accountWindow).toEqual({
+      origin: base,
+      pathname: "/login",
+    });
+    const refs = observed.controls.map((control) => control.ref);
+    const inspect = hands.inspectPicker!;
+    hands.inspectPicker = async (ref) => {
+      const result = await inspect(ref);
+      if (ref === refs[0]) await popup.close();
+      return result;
+    };
+    const config: ApplyAgentConfig = {
+      hands,
+      authority: {
+        mode: "prepare_only",
+        submitAuthorized: false,
+        preApprovedAttestationKinds: [],
+        salaryDisclosure: "pause_for_user",
+        allowedOrigins: [],
+      },
+      sources: {
+        profile: CandidateProfileSchema.parse({
+          id: "replica",
+          fullName: "Alex Example",
+          yearsExperience: 0,
+          baseResume: {
+            id: "replica",
+            fileName: "replica.txt",
+            uploadedAt: "2026-01-01T00:00:00Z",
+          },
+        }),
+        resumeText: null,
+        posting: {
+          title: "Engineer",
+          company: "Replica",
+          location: "",
+          description: "",
+        },
+        reusableAnswers: [],
+        documents: [],
+      },
+      application: {
+        jobId: "replica",
+        applicationId: "replica",
+        startingUrl: base,
+      },
+      siteLabel: "Replica",
+    };
+    const outcome = await executeApplyProposal(
+      { tool: "inspect_pickers", refs },
+      observed.signature,
+      { config, now: () => new Date(), guardState: createApplyGuardState() },
+    );
+    expect(outcome.kind).toBe("read");
+    if (outcome.kind !== "read") throw new Error("Expected a picker report.");
+    expect(JSON.parse(outcome.text)).toEqual({
+      pickers: [
+        {
+          ref: refs[0],
+          label: "Account region",
+          options: ["North"],
+          searchable: false,
+          totalCount: 1,
+        },
+        {
+          ref: refs[1],
+          label: "Account department",
+          error: expect.stringContaining(
+            "Stale page: the account window changed; observe again.",
+          ) as unknown,
+        },
+      ],
+    });
+    expect(outcome.observation.accountWindow).toBeUndefined();
+    expect(outcome.observation.controls.map((control) => control.ref)).toEqual(
+      refs,
+    );
+    expect((await inspect(refs[1]!)).options).toEqual(["Application choice"]);
   } finally {
     await context.close();
   }

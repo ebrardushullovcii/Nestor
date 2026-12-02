@@ -3283,6 +3283,9 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
       const isPicker = await evaluatePresent(
         locator,
         (element) =>
+          !element.matches(
+            "input[type='checkbox'], input[type='radio'], input[type='file'], [role='checkbox'], [role='radio'], [role='switch']",
+          ) &&
           element.matches(
             "select, [role='combobox'], [aria-haspopup='listbox' i], [aria-autocomplete='list' i], [aria-autocomplete='both' i], [aria-controls], [aria-owns]",
           ),

@@ -6,7 +6,9 @@ import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { CandidateProfileSchema } from "@nestor/contracts";
 import {
+  createApplyGuardState,
   createApplyPageHands,
+  executeApplyProposal,
   runApplyAgent,
   type ApplyAgentConfig,
   type ApplyFormObservation,
@@ -190,6 +192,31 @@ test("a dropdown's choices are read for the person without choosing one", async 
   }
 }, 30_000);
 
+test("inspecting a disclosure checkbox leaves it unchecked and its disclosure closed", async () => {
+  const page = await openPage();
+  try {
+    await page.setContent(`
+      <input id="disclosure" type="checkbox" aria-label="Show questions" aria-controls="extra"
+        onclick="this.dataset.clicked = 'yes'; document.getElementById('extra').hidden = !this.checked">
+      <div id="extra" hidden>Extra questions</div>
+    `);
+    const raw = createPlaywrightApplyPageMechanics(page);
+    const control = (await raw.readPage()).controls.find(
+      (entry) => entry.id === "disclosure",
+    )!;
+    await expect(raw.inspectPicker!(control.ref!)).rejects.toThrow(
+      "This control does not identify a picker.",
+    );
+    expect(await page.locator("#disclosure").isChecked()).toBe(false);
+    expect(
+      await page.locator("#disclosure").getAttribute("data-clicked"),
+    ).toBeNull();
+    expect(await page.locator("#extra").isVisible()).toBe(false);
+  } finally {
+    await page.close();
+  }
+}, 10_000);
+
 function agentConfig(
   page: Page,
   url: string,
@@ -252,6 +279,79 @@ function agentConfig(
     },
   };
 }
+
+test("a picker batch settles while same-frame requests are pending and waits for delayed options", async () => {
+  const page = await openPage();
+  try {
+    const url = `${base}/self-id/apply/1`;
+    await page.goto(url);
+    const pending: string[] = [];
+    await page.route("**/picker-poll/*", (route) => {
+      pending.push(new URL(route.request().url()).pathname);
+      // Simulate the page's long-poll request remaining open during the batch.
+    });
+    await page.setContent(`
+      <button type="button" aria-label="Immediate picker" aria-haspopup="listbox" aria-controls="first" aria-expanded="false">Choose</button>
+      <div id="first" role="listbox" style="min-height: 1px" hidden></div>
+      <button type="button" aria-label="Delayed picker" aria-haspopup="listbox" aria-controls="second" aria-expanded="false">Choose</button>
+      <div id="second" role="listbox" style="min-height: 1px" hidden></div>
+      <script>
+        for (const button of document.querySelectorAll('button')) {
+          const list = document.getElementById(button.getAttribute('aria-controls'));
+          button.onclick = () => {
+            button.setAttribute('aria-expanded', 'true');
+            list.hidden = false;
+            void fetch('/picker-poll/' + list.id);
+            const populate = () => {
+              list.innerHTML = '<div role="option">' + list.id + ' choice</div>';
+            };
+            if (list.id === 'second') setTimeout(populate, 950);
+            else populate();
+          };
+          button.onkeydown = (event) => {
+            if (event.key === 'Escape') {
+              list.hidden = true;
+              button.setAttribute('aria-expanded', 'false');
+            }
+          };
+        }
+      </script>
+    `);
+    const { config, hands } = agentConfig(page, url);
+    const observed = await hands.observe();
+    const refs = observed.controls.map((control) => control.ref);
+    const start = performance.now();
+    const outcome = await executeApplyProposal(
+      { tool: "inspect_pickers", refs },
+      observed.signature,
+      { config, now: () => new Date(), guardState: createApplyGuardState() },
+    );
+    expect(performance.now() - start).toBeLessThan(5_000);
+    expect(pending).toEqual(["/picker-poll/first", "/picker-poll/second"]);
+    expect(outcome.kind).toBe("read");
+    expect(outcome.kind === "read" && JSON.parse(outcome.text)).toEqual({
+      pickers: [
+        {
+          ref: refs[0],
+          label: "Immediate picker",
+          options: ["first choice"],
+          searchable: false,
+          totalCount: 1,
+        },
+        {
+          ref: refs[1],
+          label: "Delayed picker",
+          options: ["second choice"],
+          searchable: false,
+          totalCount: 1,
+        },
+      ],
+    });
+    expect(await page.getByRole("listbox").count()).toBe(0);
+  } finally {
+    await page.close();
+  }
+}, 10_000);
 
 test("one tool turn reads nine closed pickers and one batch fills six of them", async () => {
   const page = await openPage();

@@ -85,14 +85,16 @@ test("distinct supported options do not count as repetitions", () => {
   expect(guard.stuck).toBe(false);
 });
 
-test("distinct observed inspect_pickers batches do not trip stuck, while repeated or invented refs do", () => {
+test("distinct observed inspect_pickers batches do not trip stuck, while invented refs do", () => {
   const guard = createApplyProgressGuard(3);
   const current = page();
   const refs = current.controls.slice(0, 4).map((control) => control.ref);
   for (const ref of refs) {
-    guard.start("inspect_pickers", JSON.stringify({ refs: [ref] }), current)(
+    guard.start(
+      "inspect_pickers",
+      JSON.stringify({ refs: [ref] }),
       current,
-    );
+    )(current);
   }
   expect(guard.stuck).toBe(false);
   for (let n = 0; n < 3; n++) {
@@ -104,3 +106,24 @@ test("distinct observed inspect_pickers batches do not trip stuck, while repeate
   }
   expect(guard.stuck).toBe(true);
 });
+
+test.each([false, true])(
+  "equivalent inspect_pickers batches count as repeats (reordered or duplicated: %s)",
+  (reordered) => {
+    const guard = createApplyProgressGuard(3);
+    const current = page();
+    const [first, second] = current.controls.map((control) => control.ref);
+    const batch = [first, second];
+    const calls = reordered
+      ? [batch, [second, ` ${first} `, second], [first, 42, second, first]]
+      : [batch, batch, batch];
+    for (const [index, refs] of calls.entries()) {
+      guard.start(
+        "inspect_pickers",
+        JSON.stringify({ refs }),
+        current,
+      )(current);
+      expect(guard.stuck).toBe(index === 2);
+    }
+  },
+);

@@ -347,6 +347,82 @@ test("presses Enter on a searchable prompt when typing alone leaves 'No Items.' 
   );
 });
 
+test("a picker searches the sibling input inside its inline menu", async () => {
+  await withPage(
+    `
+    <div class="select-menu">
+      <button id="trigger" type="button" aria-haspopup="ListBox" aria-expanded="false" aria-controls="list">Choose</button>
+      <input id="search" type="search" aria-label="Search departments" hidden>
+      <div id="list" role="listbox" hidden><div role="option">Engineering</div></div>
+    </div>
+    <script>
+      const trigger = document.getElementById('trigger');
+      const search = document.getElementById('search');
+      const list = document.getElementById('list');
+      const open = (visible) => {
+        trigger.setAttribute('aria-expanded', String(visible));
+        search.hidden = list.hidden = !visible;
+      };
+      trigger.onkeydown = (event) => {
+        if (event.key === ' ') open(true);
+      };
+      search.oninput = () => {
+        search.dataset.query = search.value;
+        if (search.value !== 'Design') return;
+        const row = list.firstElementChild;
+        row.textContent = 'Design';
+        row.onclick = () => {
+          trigger.textContent = row.textContent;
+          open(false);
+        };
+      };
+    </script>
+    `,
+    async (page) => {
+      expect(
+        await choosePageOption(page, page.locator("#trigger"), "Design"),
+      ).toMatchObject({ ok: true, observedValue: "Design" });
+      expect(await page.locator("#search").getAttribute("data-query")).toBe(
+        "Design",
+      );
+      expect(await page.getByRole("listbox").count()).toBe(0);
+    },
+  );
+});
+
+test("a picker leaves an adjacent text field in the application dialog untouched", async () => {
+  await withPage(
+    `
+    <form role="dialog">
+      <input id="name" aria-label="Name" value="Alex Example" oninput="this.dataset.edited = 'yes'">
+      <button id="trigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="list">Choose</button>
+      <div id="list" role="listbox" hidden><div role="option">Engineering</div></div>
+    </form>
+    <script>
+      const trigger = document.getElementById('trigger');
+      const list = document.getElementById('list');
+      trigger.onclick = () => {
+        list.hidden = false;
+        trigger.setAttribute('aria-expanded', 'true');
+      };
+      trigger.onkeydown = (event) => {
+        if (event.key !== 'Escape') return;
+        list.hidden = true;
+        trigger.setAttribute('aria-expanded', 'false');
+      };
+    </script>
+    `,
+    async (page) => {
+      expect(
+        await choosePageOption(page, page.locator("#trigger"), "Design"),
+      ).toMatchObject({ ok: false, offeredOptions: ["Engineering"] });
+      const name = page.locator("#name");
+      expect(await name.inputValue()).toBe("Alex Example");
+      expect(await name.getAttribute("data-edited")).toBeNull();
+    },
+  );
+});
+
 test("option_not_offered reports matching phone country label preview without truncating offeredOptions", async () => {
   await withPage(
     `
