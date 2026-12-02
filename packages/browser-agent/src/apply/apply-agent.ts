@@ -999,6 +999,26 @@ async function runApplyAgentPrivate(
       .replace(new RegExp(`^${escaped}(?:\\s*[:—–]\\s*|\\s+-\\s+)`, "su"), "")
       .trim();
   };
+  const cleanNeedsYouPrompt = (text: string): string => {
+    const trimmed = text.trim();
+    if (!trimmed) return "";
+    let current = trimmed;
+    for (;;) {
+      const next = current
+        .replace(
+          /\s*[—–-]\s*(?:please\s+)?(?:select|choose)(?:\s+(?:one|an?\s+option|from\s+the\s+list))?(?:\s*(?:\.\.\.|…))?\s*$/iu,
+          "",
+        )
+        .replace(
+          /\s+(?:please\s+)?(?:select|choose)(?:\s+(?:one|an?\s+option))?\s*(?:\.\.\.|…)\s*$/iu,
+          "",
+        )
+        .trim();
+      if (!next || next === current) break;
+      current = next;
+    }
+    return current;
+  };
   const resolveHandedControl = (
     item: ApplyPersonRequest,
   ): { control: ApplyFormControl | undefined; prompt?: string } => {
@@ -1149,13 +1169,15 @@ async function runApplyAgentPrivate(
             ? (handedOptions.get(picker.ref) ?? picker.options)
             : [];
         const descriptions = members.length
-          ? members.map(questionPrompt)
-          : companions.map(({ label }) => label);
+          ? members.map((control) =>
+              cleanNeedsYouPrompt(questionPrompt(control)),
+            )
+          : companions.map(({ label }) => cleanNeedsYouPrompt(label));
         questions.push({
           id: `group_${createHash("sha256").update(key).digest("hex").slice(0, 24)}`,
           existingQuestionId,
           consolidateQuestionIds,
-          prompt: item.question,
+          prompt: cleanNeedsYouPrompt(item.question),
           description: [...new Set(descriptions.filter(Boolean))].join("\n"),
           kind: (radioGroup ? first : picker)?.questionKind ?? "other",
           answerControlType: radioGroup
@@ -1234,17 +1256,15 @@ async function runApplyAgentPrivate(
           suggestion: null,
           reason,
         });
-        const customPrompt = resolved.prompt?.trim();
-        const originalPrompt = built.prompt.trim();
+        const customPrompt = resolved.prompt
+          ? cleanNeedsYouPrompt(resolved.prompt)
+          : "";
+        const originalPrompt = cleanNeedsYouPrompt(built.prompt);
         questions.push({
           ...built,
-          ...(customPrompt
-            ? {
-                prompt: customPrompt,
-                ...(originalPrompt && originalPrompt !== customPrompt
-                  ? { description: originalPrompt }
-                  : {}),
-              }
+          prompt: customPrompt || originalPrompt,
+          ...(customPrompt && originalPrompt && originalPrompt !== customPrompt
+            ? { description: originalPrompt }
             : {}),
           existingQuestionId,
           consolidateQuestionIds,
@@ -1254,7 +1274,7 @@ async function runApplyAgentPrivate(
       if (typeof item !== "string") continue;
       questions.push({
         id: `named_${createHash("sha256").update(`${input.application.applicationId}|${index}|${item}`).digest("hex").slice(0, 24)}`,
-        prompt: item,
+        prompt: cleanNeedsYouPrompt(item),
         kind: "other",
         answerControlType: "text",
         isRequired: true,

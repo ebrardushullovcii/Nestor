@@ -36,7 +36,13 @@ export async function evaluatePresent<Arg, Result>(
 type Point = { x: number; y: number };
 type ClickTarget =
   | { offset: Point; position: Point; framed: boolean }
-  | { error: string; covered?: true; noPoint?: true };
+  | {
+      error: string;
+      covered?: true;
+      dismissiblePopup?: true;
+      framed?: boolean;
+      noPoint?: true;
+    };
 
 /** Find a point for the press, or describe the element receiving it. */
 function readClickTarget(target: Node, offset?: Point): ClickTarget {
@@ -88,7 +94,60 @@ function readClickTarget(target: Node, offset?: Point): ClickTarget {
         : covering.id
           ? `<${covering.localName} id="${covering.id}">`
           : `<${covering.localName}>`;
-      return { error: `The click point is covered by ${name}.`, covered: true };
+      const isFullViewport = (r: DOMRect) =>
+        r.width >= innerWidth * 0.85 && r.height >= innerHeight * 0.85;
+      const isPopoverOpen = (el: Element) => {
+        try {
+          return el.matches(":popover-open");
+        } catch {
+          return false;
+        }
+      };
+      let dismissiblePopup = false;
+      if (
+        !hit.closest(
+          "dialog[open], [role='dialog'][aria-modal='true'], [role='alertdialog']",
+        )
+      ) {
+        let popupRoot: Element | null = null;
+        let blockedByLandmarkOrBackdrop = false;
+        for (
+          let at: Element | null = hit;
+          at && at !== document.body && at !== document.documentElement;
+          at = at.parentElement
+        ) {
+          const style = getComputedStyle(at);
+          const floating =
+            style.position === "fixed" ||
+            style.position === "absolute" ||
+            isPopoverOpen(at) ||
+            at.matches(
+              "[role='listbox'], [role='menu'], [role='tree'], [role='tooltip']",
+            );
+          if (!popupRoot && at.matches("header, footer, nav, aside")) {
+            blockedByLandmarkOrBackdrop = true;
+            break;
+          }
+          if (floating) {
+            const r = at.getBoundingClientRect();
+            const blocksPointer = style.pointerEvents !== "none";
+            if (blocksPointer && isFullViewport(r)) {
+              blockedByLandmarkOrBackdrop = true;
+              break;
+            }
+            if (!popupRoot && blocksPointer) {
+              popupRoot = at;
+            }
+          }
+        }
+        dismissiblePopup = popupRoot !== null && !blockedByLandmarkOrBackdrop;
+      }
+      return {
+        error: `The click point is covered by ${name}.`,
+        covered: true,
+        ...(dismissiblePopup ? { dismissiblePopup: true as const } : {}),
+        framed: window !== window.top,
+      };
     }
   }
   const relative = { x: point.x - box.left, y: point.y - box.top };
@@ -133,12 +192,190 @@ async function inspectClickTarget(
         x: pageX - hostBox.x,
         y: pageY - hostBox.y,
       });
-      if ("error" in hit) return hit;
+      if ("error" in hit) {
+        return {
+          error: hit.error,
+          ...(hit.covered ? { covered: true as const } : {}),
+          ...(hit.noPoint ? { noPoint: true as const } : {}),
+        };
+      }
     } finally {
       await host.dispose();
     }
   }
   return target;
+}
+
+async function blurAndEscapeActive(element: ElementHandle): Promise<void> {
+  await element.evaluate(async (node) => {
+    const target = node as Element;
+    const roots: Array<Document | ShadowRoot> = [document];
+    const ownRoot = target.getRootNode();
+    if (ownRoot instanceof ShadowRoot) roots.push(ownRoot);
+    let acted = false;
+    for (const root of roots) {
+      const active = root.activeElement;
+      if (
+        active instanceof HTMLElement &&
+        active !== target &&
+        !target.contains(active) &&
+        active !== document.body &&
+        active !== document.documentElement
+      ) {
+        active.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "Escape",
+            code: "Escape",
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+          }),
+        );
+        active.blur();
+        acted = true;
+      }
+    }
+    if (!acted) {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          code: "Escape",
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+        }),
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  });
+}
+
+async function findNeutralBackgroundPoint(
+  element: ElementHandle,
+): Promise<Point | null> {
+  return element.evaluate((node) => {
+    const target = node as Element;
+    const rect = Array.from(target.getClientRects()).find(
+      (r) =>
+        Math.max(r.left, 0) < Math.min(r.right, innerWidth) &&
+        Math.max(r.top, 0) < Math.min(r.bottom, innerHeight),
+    );
+    if (!rect) return null;
+    const cx = (Math.max(rect.left, 0) + Math.min(rect.right, innerWidth)) / 2;
+    const cy = (Math.max(rect.top, 0) + Math.min(rect.bottom, innerHeight)) / 2;
+    const hit = document.elementFromPoint(cx, cy);
+    if (!hit || hit === target || target.contains(hit)) return null;
+
+    const isFullViewport = (r: DOMRect) =>
+      r.width >= innerWidth * 0.85 && r.height >= innerHeight * 0.85;
+    let popupRoot: Element = hit;
+    for (
+      let at: Element | null = hit;
+      at && at !== document.body && at !== document.documentElement;
+      at = at.parentElement
+    ) {
+      const style = getComputedStyle(at);
+      if (style.pointerEvents === "none") continue;
+      const r = at.getBoundingClientRect();
+      if (isFullViewport(r)) break;
+      if (
+        style.position === "fixed" ||
+        style.position === "absolute" ||
+        at.matches(
+          "[role='listbox'], [role='menu'], [role='tree'], [role='tooltip'], [role='dialog']",
+        )
+      ) {
+        popupRoot = at;
+      }
+    }
+    const popupRect = popupRoot.getBoundingClientRect();
+    const insidePopup = (x: number, y: number) =>
+      x >= popupRect.left - 2 &&
+      x <= popupRect.right + 2 &&
+      y >= popupRect.top - 2 &&
+      y <= popupRect.bottom + 2;
+    const interactiveSelector =
+      "a, button, input, select, textarea, label, summary, details, [role='button'], [role='link'], [role='checkbox'], [role='radio'], [role='switch'], [role='tab'], [role='menuitem'], [role='option'], [role='combobox'], [role='listbox'], [role='dialog'], [role='alertdialog'], dialog, aside, [contenteditable='true'], [onclick], [tabindex]";
+    const candidates: Array<{ x: number; y: number }> = [
+      { x: popupRect.left - 16, y: popupRect.top + 8 },
+      { x: popupRect.right + 16, y: popupRect.top + 8 },
+      { x: popupRect.left + 8, y: popupRect.top - 16 },
+      { x: popupRect.left + 8, y: popupRect.bottom + 16 },
+      { x: 8, y: 8 },
+      { x: innerWidth - 8, y: 8 },
+      { x: 8, y: innerHeight / 2 },
+      { x: innerWidth - 8, y: innerHeight / 2 },
+      { x: innerWidth / 2, y: 8 },
+      { x: 8, y: innerHeight - 8 },
+      { x: innerWidth - 8, y: innerHeight - 8 },
+    ];
+    for (const point of candidates) {
+      if (
+        point.x < 4 ||
+        point.x > innerWidth - 4 ||
+        point.y < 4 ||
+        point.y > innerHeight - 4 ||
+        insidePopup(point.x, point.y)
+      ) {
+        continue;
+      }
+      const bg = document.elementFromPoint(point.x, point.y);
+      if (!bg) continue;
+      if (
+        bg === popupRoot ||
+        popupRoot.contains(bg) ||
+        bg === target ||
+        target.contains(bg)
+      ) {
+        continue;
+      }
+      if (bg.closest(interactiveSelector)) continue;
+      if (getComputedStyle(bg).cursor === "pointer") continue;
+      return point;
+    }
+    return null;
+  });
+}
+
+async function clickNeutralBackground(
+  element: ElementHandle,
+  point: Point,
+  framed: boolean,
+): Promise<void> {
+  const frame = await element.ownerFrame().catch(() => null);
+  const page = frame?.page();
+  if (!framed && page && typeof page.mouse?.click === "function") {
+    await page.mouse.click(point.x, point.y);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    return;
+  }
+  await element.evaluate(async (_node, pt: Point) => {
+    const bg = document.elementFromPoint(pt.x, pt.y);
+    if (!bg) return;
+    const mouse = {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      view: window,
+      clientX: pt.x,
+      clientY: pt.y,
+      button: 0,
+    };
+    const pointer = {
+      ...mouse,
+      pointerId: 1,
+      pointerType: "mouse",
+      isPrimary: true,
+    };
+    bg.dispatchEvent(
+      new PointerEvent("pointerdown", { ...pointer, buttons: 1 }),
+    );
+    bg.dispatchEvent(new MouseEvent("mousedown", { ...mouse, buttons: 1 }));
+    bg.dispatchEvent(new PointerEvent("pointerup", pointer));
+    bg.dispatchEvent(new MouseEvent("mouseup", mouse));
+    bg.dispatchEvent(new MouseEvent("click", { ...mouse, detail: 1 }));
+    await new Promise((resolve) => setTimeout(resolve, 120));
+  }, point);
 }
 
 async function comboboxTrigger(element: ElementHandle) {
@@ -187,6 +424,31 @@ export async function clickPresent(locator: Locator): Promise<void> {
       await element.dispose();
       element = await presentControl(locator);
       target = await inspectClickTarget(element);
+    }
+    if ("error" in target && target.covered && target.dismissiblePopup) {
+      // An unrelated open popup/listbox (such as a sibling field's "No Items."
+      // menu) can cover an adjacent control. Dismiss it by blurring/escaping
+      // focus first, and if still open, clicking a safe neutral background
+      // point outside the popup.
+      await blurAndEscapeActive(element);
+      await element.dispose();
+      element = await presentControl(locator);
+      target = await inspectClickTarget(element);
+      if ("error" in target && target.covered && target.dismissiblePopup) {
+        const neutral = await findNeutralBackgroundPoint(element).catch(
+          () => null,
+        );
+        if (neutral) {
+          await clickNeutralBackground(
+            element,
+            neutral,
+            Boolean(target.framed),
+          );
+          await element.dispose();
+          element = await presentControl(locator);
+          target = await inspectClickTarget(element);
+        }
+      }
     }
     if ("error" in target && target.noPoint) {
       // A combobox can draw a visible trigger around a zero-area input.

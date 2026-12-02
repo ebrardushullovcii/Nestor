@@ -207,3 +207,142 @@ test("a custom combobox whose DOM value clears right after selection does not re
     },
   );
 });
+
+test("dismisses a covering 'No Items.' sibling popup before clicking an adjacent picker", async () => {
+  await withPage(
+    `
+    <style>
+      body { margin: 0; padding: 40px; min-height: 500px; }
+      .field { position: relative; margin-bottom: 12px; }
+      #school, #degree { width: 240px; height: 32px; display: block; }
+      #schoolPopup {
+        position: absolute;
+        left: 40px;
+        top: 72px;
+        width: 240px;
+        height: 60px;
+        background: white;
+        border: 1px solid #ccc;
+        z-index: 10;
+      }
+      #degreeList {
+        position: absolute;
+        left: 40px;
+        top: 120px;
+        width: 240px;
+        background: white;
+        border: 1px solid #ccc;
+        z-index: 20;
+      }
+    </style>
+    <div class="field">
+      <input id="school" role="combobox" aria-label="School" value="Unknown School">
+    </div>
+    <div class="field">
+      <button id="degree" aria-haspopup="listbox" aria-controls="degreeList" aria-expanded="false">Select One</button>
+    </div>
+    <div id="schoolPopup" role="listbox" aria-label="No Items.">No Items.</div>
+    <div id="degreeList" role="listbox" hidden>
+      <div role="option">Bachelor's Degree</div>
+      <div role="option">Master's Degree</div>
+    </div>
+    <script>
+      const school = document.getElementById("school");
+      const schoolPopup = document.getElementById("schoolPopup");
+      const degree = document.getElementById("degree");
+      const degreeList = document.getElementById("degreeList");
+      school.focus();
+      // Simulate Workday's "No Items." popup ignoring Escape/blur and closing
+      // only when the user clicks outside the popup container.
+      document.addEventListener("mousedown", (event) => {
+        if (!schoolPopup.contains(event.target) && event.target !== school) {
+          schoolPopup.hidden = true;
+        }
+      });
+      degree.onclick = () => {
+        degree.setAttribute("aria-expanded", "true");
+        degreeList.hidden = false;
+      };
+      for (const row of degreeList.querySelectorAll("[role=option]")) {
+        row.onclick = () => {
+          degree.textContent = row.textContent;
+          degreeList.hidden = true;
+          degree.setAttribute("aria-expanded", "false");
+        };
+      }
+    </script>
+  `,
+    async (page) => {
+      const result = await choosePageOption(
+        page,
+        page.locator("#degree"),
+        "Bachelor's Degree",
+      );
+      expect(result).toMatchObject({
+        ok: true,
+        observedValue: "Bachelor's Degree",
+        controlState: { value: "Bachelor's Degree" },
+      });
+      expect(await page.locator("#schoolPopup").isVisible()).toBe(false);
+    },
+  );
+});
+
+test("presses Enter on a searchable prompt when typing alone leaves 'No Items.' or unchanged options", async () => {
+  await withPage(
+    `
+    <div class="prompt-shell" data-prompt="true">
+      <input id="fieldOfStudy" role="combobox" aria-label="Field of Study" aria-controls="studyList" aria-expanded="true">
+      <div id="studyList" role="listbox" aria-label="No Items.">No Items.</div>
+    </div>
+    <script>
+      const input = document.getElementById("fieldOfStudy");
+      const list = document.getElementById("studyList");
+      window.enterCount = 0;
+      const catalog = ["Computer Science", "Software Engineering", "Mathematics"];
+      // Typing alone does not filter; pressing Enter triggers server-side search.
+      input.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter") return;
+        event.preventDefault();
+        window.enterCount++;
+        const query = input.value.trim().toLowerCase();
+        list.setAttribute("aria-busy", "true");
+        setTimeout(() => {
+          list.removeAttribute("aria-busy");
+          list.replaceChildren();
+          const matches = catalog.filter((item) => item.toLowerCase().includes(query));
+          if (!matches.length) {
+            list.textContent = "No Items.";
+            return;
+          }
+          for (const item of matches) {
+            const row = document.createElement("div");
+            row.setAttribute("role", "option");
+            row.textContent = item;
+            row.onmousedown = (e) => e.preventDefault();
+            row.onclick = () => {
+              input.value = item;
+              list.hidden = true;
+              input.setAttribute("aria-expanded", "false");
+            };
+            list.appendChild(row);
+          }
+        }, 120);
+      });
+    </script>
+  `,
+    async (page) => {
+      const result = await choosePageOption(
+        page,
+        page.locator("#fieldOfStudy"),
+        "Computer Science",
+      );
+      expect(result).toMatchObject({
+        ok: true,
+        observedValue: "Computer Science",
+        controlState: { value: "Computer Science" },
+      });
+      expect(await page.evaluate("window.enterCount")).toBe(1);
+    },
+  );
+});

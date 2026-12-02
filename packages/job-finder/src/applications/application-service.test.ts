@@ -6432,3 +6432,9 @@ it("keeps send_outcomes.id on a single _model_<uuid> suffix across repeated mode
   const modelSuffixes = receipt.id.match(/_model_[0-9a-f-]{36}/gu) ?? [];
   expect(modelSuffixes).toHaveLength(1);
 });
+
+it("instructs reviewed Ready-to-Send runs not to mutate fields or optional checkboxes before submitting", () => {
+  expect(PERSON_SEND_INSTRUCTION).toContain(
+    "Send the exact form the person reviewed as it stands — DO NOT tick, untick, fill, or edit ANY field or optional checkbox unless the site reports a blocking validation error or requests a post-send verification code.",
+  );
+});

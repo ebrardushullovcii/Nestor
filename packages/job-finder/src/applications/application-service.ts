@@ -529,7 +529,7 @@ export async function followRecordedSends(
  * page as it is now, restoring what they reviewed if the page lost it.
  */
 export const PERSON_SEND_INSTRUCTION =
-  "The person reviewed this filled application in Job Finder and pressed Send. Send it now, once, with submit_application on the form's own final send control as it is on the page. If the page was reloaded, closed or lost answers, first restore the answers and files from the earlier application state (they are what the person reviewed), then send. Read the send ledger facts first: a send to this posting that is already confirmed or uncertain is not sent again without checking the site.";
+  "The person reviewed this filled application in Job Finder and pressed Send. Send the exact form the person reviewed as it stands — DO NOT tick, untick, fill, or edit ANY field or optional checkbox unless the site reports a blocking validation error or requests a post-send verification code. Send it now, once, with submit_application on the form's own final send control as it is on the page. If the page was reloaded, closed or lost answers, first restore only the exact answers and files from the earlier application state (they are what the person reviewed), then send. Read the send ledger facts first: a send to this posting that is already confirmed or uncertain is not sent again without checking the site.";
 
 /**
  * An apply link that is not a web page, told to the run as a fact. No tab

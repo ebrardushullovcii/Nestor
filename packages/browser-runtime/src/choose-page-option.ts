@@ -1547,13 +1547,15 @@ async function settle(
           const option = normalizeOptionLabel(text);
           return option.includes(query) || query.includes(option);
         });
+      const quietSince = Math.max(stableSince, networkProgress());
       if (
         state.visible &&
         !busy &&
         (state.options.length > 0 || state.noResults) &&
         Date.now() - stableSince >= STABLE_MS &&
-        (answersSearch ||
-          Date.now() - Math.max(stableSince, networkProgress()) >= idleMs)
+        ((answersSearch &&
+          (!searched || Date.now() - quietSince >= STABLE_MS)) ||
+          Date.now() - quietSince >= idleMs)
       ) {
         return { kind: "settled", list, state };
       }
@@ -1672,6 +1674,39 @@ async function findPopupSearchInput(list: Locator): Promise<Locator | null> {
     : null;
 }
 
+function needsEnterForSearch(
+  result: Awaited<ReturnType<typeof settle>>,
+  beforeSignature: string | null,
+  normalizedQuery: string,
+  hadNetworkProgress: boolean,
+): boolean {
+  if (result.kind === "found") return false;
+  if (result.kind === "unbound" || result.kind === "empty") return true;
+  if (result.kind !== "settled") return false;
+  if (
+    beforeSignature !== null &&
+    JSON.stringify(result.state.options) === beforeSignature
+  ) {
+    return true;
+  }
+  if (result.state.noResults) {
+    return (
+      !hadNetworkProgress &&
+      (beforeSignature === null || beforeSignature === "[]")
+    );
+  }
+  if (beforeSignature === null && !hadNetworkProgress) {
+    const matchesQuery = result.state.options.some((text) => {
+      const option = normalizeOptionLabel(text);
+      return (
+        option.includes(normalizedQuery) || normalizedQuery.includes(option)
+      );
+    });
+    if (!matchesQuery) return true;
+  }
+  return false;
+}
+
 async function chooseFromList(
   scope: Frame | Page,
   locator: Locator,
@@ -1693,6 +1728,7 @@ async function chooseFromList(
   }
   const hasSearch = searchInput !== null;
   let beforeSearchSignature: string | null = null;
+  let searchStartedAt = Date.now();
   if (hasSearch && searchInput) {
     // Use an exact row the picker already offers before typing a query that
     // might look identical to the committed value.
@@ -1717,6 +1753,7 @@ async function chooseFromList(
           : (element.textContent ?? ""),
       undefined,
     );
+    searchStartedAt = Date.now();
     if (typed === label) await replaceFieldText(searchInput, "");
     await replaceFieldText(searchInput, label);
   }
@@ -1732,16 +1769,17 @@ async function chooseFromList(
     report,
   );
   // Some searchable prompts (e.g. Enter-to-search hierarchical prompts) do not
-  // filter or open until Enter is pressed. Only press Enter when typing left
-  // the popup unopened or unchanged and no active option is highlighted.
+  // filter or search until Enter is pressed, leaving the popup unopened, empty,
+  // showing "No Items.", or holding unchanged options. Press Enter once when
+  // typing alone did not filter and no active option is highlighted.
   if (hasSearch && searchInput && first.kind !== "found") {
-    const unchanged =
-      first.kind === "unbound" ||
-      (first.kind === "settled" &&
-        !first.state.noResults &&
-        beforeSearchSignature !== null &&
-        JSON.stringify(first.state.options) === beforeSearchSignature);
-    if (unchanged && (await pressEnterForSearch(searchInput))) {
+    const shouldPressEnter = needsEnterForSearch(
+      first,
+      beforeSearchSignature,
+      wanted,
+      networkProgress() >= searchStartedAt,
+    );
+    if (shouldPressEnter && (await pressEnterForSearch(searchInput))) {
       first = await settle(
         scope,
         locator,
@@ -1840,6 +1878,15 @@ async function chooseFromList(
   // Only the model may decide whether a returned row means the same thing.
   if (offered.size === 0 && searchInput) {
     for (const query of shorterSearches(label)) {
+      const beforeShortList = await boundList(scope, locator, before, true);
+      const beforeShortState = beforeShortList
+        ? await readList(beforeShortList)
+        : null;
+      const beforeShortSignature =
+        beforeShortState?.visible && !beforeShortState.loading
+          ? JSON.stringify(beforeShortState.options)
+          : null;
+      const shortStartedAt = Date.now();
       await replaceFieldText(searchInput, query);
       let searched = await settle(
         scope,
@@ -1853,7 +1900,12 @@ async function chooseFromList(
         report,
       );
       if (
-        searched.kind === "unbound" &&
+        needsEnterForSearch(
+          searched,
+          beforeShortSignature,
+          normalizeOptionLabel(query),
+          networkProgress() >= shortStartedAt,
+        ) &&
         (await pressEnterForSearch(searchInput))
       ) {
         searched = await settle(
