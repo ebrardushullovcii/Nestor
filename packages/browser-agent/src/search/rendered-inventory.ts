@@ -3,6 +3,8 @@ import type { Page } from "playwright";
 import type { ApplyPageHands } from "../apply/types";
 import { readInventoryHtml } from "./listing-html";
 
+const LISTING_UPDATE_IDLE_MS = 10_000;
+
 /** The same observed pagination labels used by the HTTP inventory reader. */
 export const moreListingsLabel = (label: string): boolean =>
   /^(?:(?:load|show|view|see)\s+(?:\d+\s+)?more(?:\s+(?:jobs|roles|positions|vacancies|opportunities|results))?|more\s+(?:jobs|roles|positions|vacancies|opportunities|results)|next(?:\s+(?:page|results|jobs|positions|vacancies))?)(?:\s*[→›»]+)?$/iu.test(
@@ -41,6 +43,8 @@ export async function collectRenderedInventory(input: {
     input.signal?.throwIfAborted();
     const observation = await input.hands.observe();
     const url = input.page.url();
+    visited.add(url);
+    pending.delete(url);
     const html = await input.page.content();
     const inventory = readInventoryHtml(html, url, input.source);
     if (observation.blocker || observation.loading)
@@ -50,8 +54,6 @@ export async function collectRenderedInventory(input: {
         ? partial("The next page has no readable vacancy cards.")
         : null;
     pagesRead++;
-    visited.add(url);
-    pending.delete(url);
     // Directory sections are indexes read for their own postings, like pages.
     for (const next of [...inventory.next, ...inventory.directories])
       if (!visited.has(next) && input.allowUrl(next)) pending.add(next);
@@ -90,6 +92,7 @@ export async function collectRenderedInventory(input: {
       const before = JSON.stringify(
         inventory.cards.map(({ url, text }) => [url, text]),
       );
+      const idleSince = performance.now();
       let changed = false;
       while (true) {
         input.signal?.throwIfAborted();
@@ -103,7 +106,7 @@ export async function collectRenderedInventory(input: {
           (action) => action.visible && moreListingsLabel(action.label),
         );
         if (
-          (!next.needsInteraction && !moreStillPresent) ||
+          (!view.loading && !next.needsInteraction && !moreStillPresent) ||
           JSON.stringify(next.cards.map(({ url, text }) => [url, text])) !==
             before
         ) {
@@ -124,6 +127,7 @@ export async function collectRenderedInventory(input: {
             );
           break;
         }
+        if (performance.now() - idleSince >= LISTING_UPDATE_IDLE_MS) break;
         await input.hands.wait(500);
       }
       if (!changed) {
@@ -139,6 +143,9 @@ export async function collectRenderedInventory(input: {
       const outcome = await input.hands.navigate(next);
       if (!outcome.ok)
         return partial("The observed next page could not be opened.");
+      // The next observation may land at a different canonical address.
+      pending.delete(next);
+      visited.add(next);
       continue;
     }
     return {

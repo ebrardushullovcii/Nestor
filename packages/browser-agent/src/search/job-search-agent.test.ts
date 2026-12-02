@@ -15,7 +15,7 @@ import type { JobExtractor, LLMClient } from "../agent/contracts";
 import { buildApplyFormObservation } from "../apply/page-hands";
 import type { ApplyPageHands } from "../apply/types";
 import type { AgentConfig } from "../types";
-import type { Page } from "playwright";
+import type { APIRequestContext, APIResponse, Page } from "playwright";
 import {
   buildExtractionSelectionContext,
   computeSearchCompactionMaxChars,
@@ -500,20 +500,21 @@ test("a save from page data that does not say whether it holds the full posting 
   expect(result.jobs).toHaveLength(0);
 });
 
-test("the model can page a public API and save all responses before reporting coverage", async () => {
+test("the model saves distinct hash-routed postings from a paginated API", async () => {
   const pages = {
     current: rawPage({
       bodyText: "Public API: https://jobs.example.test/api/jobs?page=1",
     }),
   };
-  const jobs = [1, 2].map((id) => ({
-    canonicalUrl: `https://jobs.example.test/jobs/${id}`,
+  const jobs = [51, 52].map((id) => ({
+    canonicalUrl: `https://jobs.example.test/#/jobs/${id}`,
     title: `Platform Engineer ${id}`,
     company: `Employer ${id}`,
     location: "Remote",
     description: `Own complete description ${id}`,
     fullPostingText: true,
   }));
+  const dispose = vi.fn(() => Promise.resolve());
   const get = vi.fn((url: string) => {
     const id = Number(new URL(url).searchParams.get("page"));
     return Promise.resolve({
@@ -528,6 +529,7 @@ test("the model can page a public API and save all responses before reporting co
       statusText: () => "OK",
       headers: () => ({ "content-type": "application/json" }),
       ok: () => true,
+      dispose,
     });
   });
   const page = {
@@ -592,6 +594,10 @@ test("the model can page a public API and save all responses before reporting co
   expect(result.jobs.map((job) => job.description)).toEqual(
     jobs.map((job) => job.description),
   );
+  expect(result.jobs.map((job) => job.canonicalUrl)).toEqual(
+    jobs.map((job) => job.canonicalUrl),
+  );
+  expect(dispose).toHaveBeenCalledTimes(2);
   expect(apiSummaries).toHaveLength(2);
   for (const [index, summary] of apiSummaries.entries()) {
     expect(summary.postingCollections).toEqual([
@@ -602,6 +608,122 @@ test("the model can page a public API and save all responses before reporting co
     expect(JSON.parse(summary.body)).toMatchObject({ jobs: [jobs[index]] });
   }
   expect(result.incomplete).toBe(false);
+});
+
+describe("page API request lifecycle", () => {
+  type Get = (
+    url: string,
+    options?: Parameters<APIRequestContext["get"]>[1],
+  ) => Promise<Pick<APIResponse<unknown>, "text" | "dispose">>;
+  const endpoint = "https://jobs.example.test/api/jobs";
+  const modelTurns = [
+    {
+      name: "read_page_api",
+      args: { url: endpoint, reason: "Read the observed job feed." },
+    },
+    { name: "finish", args: { reason: "Inspected the feed response." } },
+  ];
+
+  function readApi(get: Get, signal?: AbortSignal) {
+    const pages = { current: rawPage() };
+    const page = {
+      url: () => pages.current.url!,
+      context: () => ({ request: { get } }),
+    } as unknown as Page;
+    const model = scripted(modelTurns);
+    const answers: string[] = [];
+    const running = runJobSearchAgent({
+      page,
+      hands: hands(pages),
+      config: config(),
+      ...(signal ? { signal } : {}),
+      llmClient: {
+        chatWithTools: (...args) => {
+          const last = args[0].at(-1);
+          if (last?.role === "tool") answers.push(last.content);
+          return model.chatWithTools(...args);
+        },
+      },
+      jobExtractor: extractor,
+    });
+    return { running, answers };
+  }
+
+  test("Stop aborts the in-flight Playwright GET", async () => {
+    const controller = new AbortController();
+    const cancelled = vi.fn();
+    const get = vi.fn<Get>((_url, options) => {
+      const signal = options?.signal;
+      return new Promise((_resolve, reject) => {
+        signal?.addEventListener(
+          "abort",
+          () => {
+            cancelled();
+            reject(new DOMException("Aborted", "AbortError"));
+          },
+          { once: true },
+        );
+      });
+    });
+    const { running } = readApi(get, controller.signal);
+    await vi.waitFor(() => expect(get).toHaveBeenCalledOnce());
+    controller.abort();
+    expect((await running).phaseCompletionMode).toBe("interrupted");
+    expect(get.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    expect(cancelled).toHaveBeenCalledOnce();
+  });
+
+  test("a silent endpoint times out and the next model turn gets the failure", async () => {
+    vi.useFakeTimers();
+    try {
+      const get = vi.fn<Get>((_url, options) =>
+        new Promise((_resolve, reject) => {
+          if (options?.timeout) {
+            setTimeout(() => {
+              const error = new Error("Request timed out");
+              error.name = "TimeoutError";
+              reject(error);
+            }, options.timeout);
+          }
+        }),
+      );
+      const { running, answers } = readApi(get);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(get.mock.calls[0]?.[1]?.timeout).toBe(30_000);
+      await running;
+      expect(answers[0]).toContain(
+        "did not return a complete response within 30 seconds",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test.each(["stop", "error"] as const)(
+    "disposes a response on body read %s",
+    async (failure) => {
+      const controller = new AbortController();
+      const text = vi.fn(() =>
+        failure === "stop"
+          ? new Promise<string>(() => undefined)
+          : Promise.reject(new Error("Could not read buffered body")),
+      );
+      const dispose = vi.fn(() =>
+        Promise.reject(new Error("Response already gone")),
+      );
+      const get: Get = () => Promise.resolve({ text, dispose });
+      const { running, answers } = readApi(get, controller.signal);
+      if (failure === "stop") {
+        await vi.waitFor(() => expect(text).toHaveBeenCalledOnce());
+        controller.abort();
+        expect((await running).phaseCompletionMode).toBe("interrupted");
+      } else {
+        await running;
+        expect(answers[0]).toContain("The page API request failed.");
+      }
+      await vi.waitFor(() => expect(dispose).toHaveBeenCalledOnce());
+    },
+  );
 });
 
 test.each(["array", "envelope"] as const)(
@@ -631,6 +753,7 @@ test.each(["array", "envelope"] as const)(
             status: () => 200,
             statusText: () => "OK",
             headers: () => ({ "content-type": "application/json" }),
+            dispose: () => Promise.resolve(),
           }),
         },
       }),
@@ -750,6 +873,7 @@ test("reads a ~103 KB read_page_api JSON response in 1-2 parts instead of 13 whi
               status: () => 200,
               statusText: () => "OK",
               headers: () => ({ "content-type": "application/json" }),
+              dispose: () => Promise.resolve(),
             }),
         },
       }),
@@ -1767,6 +1891,7 @@ describe("job search agent", () => {
           statusText: () => "OK",
           headers: () => ({ "content-type": "application/json" }),
           ok: () => true,
+          dispose: () => Promise.resolve(),
         });
       },
     );
@@ -3003,6 +3128,56 @@ describe("reading pages for less", () => {
     expect(reader.mock.calls[1]?.[0].excludedCanonicalUrls).toHaveLength(60);
   });
 
+  test.each([false, true])("keeps the first sixty postings when continuation fails (retry: %s)", async (retry) => {
+    const page = longBoard(61);
+    page.links = [];
+    const postings = Array.from({ length: 61 }, (_, index) =>
+      posting(`Platform Engineer ${index}`, `Employer ${index}`, String(index)),
+    );
+    const firstBatch = postings.slice(0, 60);
+    const reader = vi.fn<JobExtractor["extractJobsFromPage"]>()
+      .mockResolvedValueOnce(firstBatch)
+      .mockRejectedValueOnce(new Error("The continuation connection failed"))
+      .mockResolvedValueOnce(postings.slice(60));
+    const extract = { name: "extract_jobs", args: { pageType: "search_results" } };
+    const model = scripted([
+      extract,
+      ...(retry ? [extract] : []),
+      { name: "finish", args: { reason: "Finished the source read." } },
+    ]);
+    const answers: string[] = [];
+    const onCheckpoint = vi.fn<(checkpoint: BrowserAgentRunCheckpoint) => Promise<void>>(() => Promise.resolve());
+    const result = await runJobSearchAgent({
+      hands: hands({ current: page }),
+      config: config({ retainAllFound: true, onCheckpoint }),
+      llmClient: {
+        chatWithTools: (...args) => {
+          const last = args[0].at(-1);
+          if (last?.role === "tool") answers.push(last.content);
+          return model.chatWithTools(...args);
+        },
+      },
+      jobExtractor: { extractJobsFromPage: reader },
+    });
+    expect(answers[0]).toContain("Saved 60 new postings");
+    expect(answers[0]).toContain("1 part of this page could not be read: The continuation connection failed");
+    const checkpoint = onCheckpoint.mock.calls[0]?.[0];
+    expect(checkpoint?.collectedJobs.map((job) => job.canonicalUrl)).toEqual(
+      firstBatch.map((job) => job.canonicalUrl),
+    );
+    expect(checkpoint).toMatchObject({
+      unreadPages: [{ url: page.url, parts: 1 }],
+    });
+    expect(result.jobs.map((job) => job.canonicalUrl)).toEqual(
+      (retry ? postings : firstBatch).map((job) => job.canonicalUrl),
+    );
+    expect(result.incomplete).toBe(!retry);
+    expect(reader).toHaveBeenCalledTimes(retry ? 3 : 2);
+    for (const [call] of reader.mock.calls.slice(1)) {
+      expect(call.excludedCanonicalUrls).toEqual(firstBatch.map((job) => job.canonicalUrl));
+    }
+  });
+
   test("only actual output truncation splits a dense part, without a two-level ceiling", async () => {
     const reader = linkReader();
     let cutoffs = 0;
@@ -3578,6 +3753,7 @@ test("the search model can save complete listings read from JSON without rendere
             statusText: () => "OK",
             headers: () => ({ "content-type": "application/json" }),
             ok: () => true,
+            dispose: () => Promise.resolve(),
           }),
         ),
       },
@@ -4528,7 +4704,7 @@ test.each(["below threshold", "threshold crossed", "reconnect"] as const)(
   },
 );
 
-test("folds consumed large read_context_part and read_page_api payloads on reconnect without triggering compaction cascades", async () => {
+test.each(["reconnect", "ordinary Search"] as const)("folds consumed large API payloads during %s without triggering full history compaction", async (mode) => {
   // Unit check: keeps the newest turn's active part intact while folding older consumed chunks.
   const olderChunk = JSON.stringify({
     id: "context-1",
@@ -4624,7 +4800,8 @@ test("folds consumed large read_context_part and read_page_api payloads on recon
   let partReads = 0;
   let maxRequestChars = 0;
   let sawCompactionSummary = false;
-  let sawConsumedFoldReceipt = false;
+  let firstFoldAfterParts: number | undefined;
+  let readBack = "";
   const stalledAfterParts = new Set<number>();
 
   const pageState = {
@@ -4645,6 +4822,7 @@ test("folds consumed large read_context_part and read_page_api payloads on recon
             statusText: () => "OK",
             headers: () => ({ "content-type": "application/json" }),
             text: () => Promise.resolve(largeFeed),
+            dispose: () => Promise.resolve(),
           }),
       },
     }),
@@ -4676,10 +4854,10 @@ test("folds consumed large read_context_part and read_page_api payloads on recon
             m.content.includes("Consumed read_context_part payload folded"),
           )
         ) {
-          sawConsumedFoldReceipt = true;
+          firstFoldAfterParts ??= partReads;
         }
         if (
-          (partReads === 3 || partReads === 5) &&
+          mode === "reconnect" && (partReads === 3 || partReads === 5) &&
           !stalledAfterParts.has(partReads)
         ) {
           stalledAfterParts.add(partReads);
@@ -4718,8 +4896,10 @@ test("folds consumed large read_context_part and read_page_api payloads on recon
           }
         } else if (lastTool && lastTool.content.startsWith("{")) {
           const part = JSON.parse(lastTool.content) as {
+            text: string;
             nextOffset: number | null;
           };
+          readBack += part.text;
           nextOffset = part.nextOffset;
         }
 
@@ -4760,9 +4940,10 @@ test("folds consumed large read_context_part and read_page_api payloads on recon
   });
 
   expect(partReads).toBeGreaterThanOrEqual(5);
-  expect(sawConsumedFoldReceipt).toBe(true);
+  expect(firstFoldAfterParts).toBe(mode === "reconnect" ? 3 : 4);
   expect(sawCompactionSummary).toBe(false);
   expect(maxRequestChars).toBeLessThan(380_000);
+  expect(readBack).toBe(largeFeed);
 });
 
 test("buildExtractionSelectionContext serializes keys deterministically for stable prompt-cache prefixes", () => {

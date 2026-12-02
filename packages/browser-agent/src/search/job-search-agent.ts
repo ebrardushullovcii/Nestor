@@ -35,7 +35,7 @@ import {
   type JobPosting,
   type SourceDebugPhaseCompletionMode,
 } from "@nestor/contracts";
-import type { APIResponse, Page } from "playwright";
+import type { APIRequestContext, APIResponse, Page } from "playwright";
 
 import { isAllowedUrl } from "../allowlist";
 import {
@@ -111,6 +111,7 @@ const DEFAULT_SEARCH_CONTEXT_WINDOW_TOKENS = 64_000;
 const SEARCH_COMPACTION_CHARS_PER_TOKEN = 3.8;
 const SEARCH_COMPACTION_WINDOW_RATIO = 0.85;
 const SEARCH_SUPERSEDED_CONTENT_BATCH_CHARS = 256_000;
+const PAGE_API_RESPONSE_TIMEOUT_MS = 30_000;
 
 export function computeSearchCompactionMaxChars(
   modelContextWindowTokens?: number,
@@ -691,6 +692,61 @@ async function readWithLiveness<T>(
   }
 }
 
+/** Playwright buffers the network body during GET. Stop also ends the wait
+ * for the buffered body to be transferred back to the client. */
+async function readBufferedApiBody(
+  response: APIResponse<unknown>,
+  signal?: AbortSignal,
+) {
+  if (!signal) return response.text();
+  signal.throwIfAborted();
+  let abort: (() => void) | undefined;
+  try {
+    const stopped = new Promise<never>((_resolve, reject) => {
+      abort = () => {
+        const reason: unknown = signal.reason;
+        reject(
+          reason instanceof Error ? reason : new DOMException("Aborted", "AbortError"),
+        );
+      };
+      signal.addEventListener("abort", abort, { once: true });
+    });
+    return await Promise.race([stopped, response.text()]);
+  } finally {
+    if (abort) signal.removeEventListener("abort", abort);
+  }
+}
+
+async function readPageApi(
+  request: APIRequestContext,
+  url: string,
+  signal?: AbortSignal,
+) {
+  const response = await request.get(url, {
+    headers: { accept: "application/json, text/plain, text/html;q=0.8" },
+    timeout: PAGE_API_RESPONSE_TIMEOUT_MS,
+    maxRedirects: 0,
+    ...(signal ? { signal } : {}),
+  });
+  try {
+    const body = await readBufferedApiBody(response, signal);
+    const headers = response.headers();
+    return {
+      body,
+      ok: response.ok(),
+      metadata: {
+        url,
+        status: response.status(),
+        statusText: response.statusText(),
+        contentType: headers["content-type"] ?? null,
+        redirectLocation: headers.location ?? null,
+      },
+    };
+  } finally {
+    await response.dispose().catch(() => undefined);
+  }
+}
+
 const STATIC_ASSET_LINK_PATTERN =
   /\.(?:avif|gif|ico|jpe?g|png|svg|webp|css|js|mjs|woff2?|ttf|eot|mp[34]|webm)(?:$)/iu;
 
@@ -956,9 +1012,9 @@ async function runJobSearchAgentPrivate(
     category: "unreadable";
     reason: string;
   }> = [];
-  // What each part of a results page gave, by its exact text: reading the
-  // same words again cannot find anything new, so it is not paid for twice.
-  const pageReadCache = new Map<string, ExtractedJobs>();
+  type PagePartRead = { jobs: ExtractedJobs; failures: string[] };
+  // Cache completed parts and retain each partial batch for any later retry.
+  const pageReadCache = new Map<string, PagePartRead>();
   // Different filter routes can show identical cards. Reuse only exact text
   // and absolute link evidence, with every returned posting linked there.
   const linkedPartReads = new Map<string, ExtractedJobs>();
@@ -1450,7 +1506,12 @@ async function runJobSearchAgentPrivate(
               readFailures: [],
               rereadOnly: false,
             }
-          : await readResultsPage(observation, pageText, read))();
+          : await readResultsPage(
+              observation,
+              pageText,
+              read,
+              context.signal,
+            ))();
       const unread = pageRead.unreadParts;
       if (unread > 0) pendingPageReads.set(observation.url, unread);
       else pendingPageReads.delete(observation.url);
@@ -1669,7 +1730,11 @@ async function runJobSearchAgentPrivate(
       },
     },
     failureKind: "browser",
-    execute: async (raw) => {
+    describeError: (error) =>
+      error instanceof Error && error.name === "TimeoutError"
+        ? `The endpoint did not return a complete response within ${PAGE_API_RESPONSE_TIMEOUT_MS / 1000} seconds.`
+        : "The page API request failed.",
+    execute: async (raw, { signal }) => {
       if (!input.page) {
         return {
           kind: "ok",
@@ -1689,15 +1754,12 @@ async function runJobSearchAgentPrivate(
         return { kind: "ok", content: "Only HTTP GET endpoints can be read." };
       }
       const requestedUrl = target.href;
-      const response: APIResponse = await input.page
-        .context()
-        .request.get(requestedUrl, {
-          headers: { accept: "application/json, text/plain, text/html;q=0.8" },
-          timeout: 0,
-          maxRedirects: 0,
-        });
-      const body = await response.text();
-      const ok = response.ok();
+      const { body, ok, metadata } = await readPageApi(
+        input.page.context().request,
+        requestedUrl,
+        signal,
+      );
+      signal?.throwIfAborted();
       if (ok) recordListingRead(requestedUrl, body);
       const totalBytes = Buffer.byteLength(body);
       let parsed: unknown;
@@ -1710,13 +1772,6 @@ async function runJobSearchAgentPrivate(
       const postingGuidance = postingCollections.length
         ? "postingCollections lists JSON Pointers and counts of possible posting records. An empty pointer refers to the root. Read the records and use save_jobs_from_data for relevant postings before falling back to DOM browsing or extract_jobs. If you skip the collection, include this endpoint URL and the reason in finish.reason."
         : "";
-      const metadata = {
-        url: requestedUrl,
-        status: response.status(),
-        statusText: response.statusText(),
-        contentType: response.headers()["content-type"] ?? null,
-        redirectLocation: response.headers().location ?? null,
-      };
       if (totalBytes > 32 * 1024) {
         const id = contextParts.store(body, SEARCH_CONTEXT_PART_CHARS);
         if (parsed !== undefined) apiJson.set(id, parsed);
@@ -2359,6 +2414,11 @@ async function runJobSearchAgentPrivate(
               : []),
         ]
       : undefined;
+  const supersededContent = (messages: readonly AgentLoopMessage[]) =>
+    mergeSupersededRewrites(
+      views.supersededContent(messages),
+      supersededConsumedSearchPayloads(messages),
+    );
   const loop = await runAgentLoop({
     messages,
     contextParts,
@@ -2422,23 +2482,13 @@ async function runJobSearchAgentPrivate(
       input.modelContextWindowTokens,
     ),
     retainCompactedHistory: true,
-    // Batch superseded views in ordinary Search so cached turns can append
-    // until the next fold. Reconnect can also fold consumed API payloads.
+    // Batch superseded views and consumed API payloads in ordinary Search so
+    // cached turns can append until the next fold.
     ...(isSourceCheck
       ? {}
       : { supersededContentBatchChars: SEARCH_SUPERSEDED_CONTENT_BATCH_CHARS }),
-    supersededContent: (messages) =>
-      isSourceCheck
-        ? mergeSupersededRewrites(
-            views.supersededContent(messages),
-            supersededConsumedSearchPayloads(messages),
-          )
-        : views.supersededContent(messages),
-    supersededContentOnReconnect: (messages) =>
-      mergeSupersededRewrites(
-        views.supersededContent(messages),
-        supersededConsumedSearchPayloads(messages),
-      ),
+    supersededContent,
+    supersededContentOnReconnect: supersededContent,
     onHistoryCompacted: (retained) =>
       views.restoreContext(retained, pageTools.state.observation),
     onStep: ({ step, note }) => {
@@ -2478,9 +2528,8 @@ async function runJobSearchAgentPrivate(
 
   /**
    * A results page read in parts, a few at once, so every listing on it is
-   * read (see page-read-parts). A part read before with the same text gives
-   * back what it gave then. A part that fails to read is reported; only when
-   * every part fails does the read fail.
+   * read (see page-read-parts). Reuse completed parts and resume incomplete
+   * parts from the postings they already returned.
    */
   async function readResultsPage(
     observation: ApplyFormObservation,
@@ -2490,6 +2539,7 @@ async function runJobSearchAgentPrivate(
       maxJobs: number,
       excludedCanonicalUrls?: readonly string[],
     ) => Promise<ExtractedJobs>,
+    signal?: AbortSignal,
   ): Promise<{
     found: ExtractedJobs;
     unreadParts: number;
@@ -2502,10 +2552,11 @@ async function runJobSearchAgentPrivate(
     const readPart = async (part: {
       text: string;
       window: string;
-    }): Promise<ExtractedJobs> => {
+    }): Promise<PagePartRead> => {
+      signal?.throwIfAborted();
       const key = fingerprint([pageUrl, part.text]);
       const cached = pageReadCache.get(key);
-      if (cached) return cached;
+      if (cached && !cached.failures.length) return cached;
       const partLinks = linksInText(part.window, links, pageUrl);
       const linkedKey =
         partLinks.length > 0
@@ -2517,59 +2568,78 @@ async function runJobSearchAgentPrivate(
           : null;
       const linkedRead = linkedKey ? linkedPartReads.get(linkedKey) : undefined;
       if (linkedRead) {
-        pageReadCache.set(key, linkedRead);
-        return linkedRead;
+        const result = { jobs: linkedRead, failures: [] };
+        pageReadCache.set(key, result);
+        return result;
       }
       freshReads += 1;
-      let jobs: ExtractedJobs = [];
-      const returned = new Set<string>();
+      const jobs = [...(cached?.jobs ?? [])];
+      const failures: string[] = [];
+      const returned = new Set(jobs.map((job) => job.canonicalUrl));
+      const append = (batch: ExtractedJobs) => {
+        for (const job of batch) {
+          if (returned.has(job.canonicalUrl)) continue;
+          returned.add(job.canonicalUrl);
+          jobs.push(job);
+        }
+      };
       try {
         for (;;) {
           const batch = await read(part.text, PART_MAX_JOBS, [...returned]);
-          const fresh = batch.filter((job) => !returned.has(job.canonicalUrl));
-          jobs.push(...fresh);
-          for (const job of fresh) returned.add(job.canonicalUrl);
+          const count = jobs.length;
+          append(batch);
           if (batch.length < PART_MAX_JOBS) break;
-          if (!fresh.length)
+          if (jobs.length === count)
             throw new Error(
               "The page reader repeated the same full batch. Read this page again to finish the remaining listings.",
             );
         }
       } catch (error) {
-        if (
-          !isModelOutputLimit(error) ||
-          part.window.length < PART_MIN_SPLIT_CHARS
-        )
+        signal?.throwIfAborted();
+        if (error instanceof DOMException && error.name === "AbortError")
           throw error;
-        const halves = pagePartsForReading({
-          pageText: part.window,
-          links,
-          pageUrl,
-          size: Math.ceil(part.window.length / 2),
-          inlineLinks: Boolean(hands.readLinkedText),
-        });
+        const halves =
+          isModelOutputLimit(error) &&
+          part.window.length >= PART_MIN_SPLIT_CHARS
+            ? pagePartsForReading({
+                pageText: part.window,
+                links,
+                pageUrl,
+                size: Math.ceil(part.window.length / 2),
+                inlineLinks: Boolean(hands.readLinkedText),
+              })
+            : [];
         if (
           halves.length < 2 ||
           halves.some((half) => half.window.length >= part.window.length)
-        )
-          throw error;
-        jobs = [];
-        for (const half of halves) jobs.push(...(await readPart(half)));
+        ) {
+          failures.push(
+            error instanceof Error ? error.message : String(error),
+          );
+        } else {
+          for (const half of halves) {
+            const child = await readPart(half);
+            append(child.jobs);
+            failures.push(...child.failures);
+          }
+        }
       }
       const contentKey = fingerprint([new URL(pageUrl).origin, part.text]);
-      if (!seenPartContent.has(contentKey)) {
+      if ((jobs.length || !failures.length) && !seenPartContent.has(contentKey)) {
         seenPartContent.add(contentKey);
         readContentRevision += 1;
       }
-      pageReadCache.set(key, jobs);
+      const result = { jobs, failures };
+      pageReadCache.set(key, result);
       if (
+        !failures.length &&
         linkedKey &&
         jobs.every((job) =>
           partLinks.some((link) => link.href === job.canonicalUrl),
         )
       )
         linkedPartReads.set(linkedKey, jobs);
-      return jobs;
+      return result;
     };
     const parts = pagePartsForReading({
       pageText: hands.readLinkedText
@@ -2582,23 +2652,27 @@ async function runJobSearchAgentPrivate(
     const settled = await mapWithLimit(parts, PAGE_READ_CONCURRENCY, (part) =>
       readPart(part),
     );
-    const failures = settled.flatMap((entry) =>
-      entry.status === "rejected" ? [entry.reason as unknown] : [],
-    );
-    const aborted = failures.find(
-      (reason) =>
-        (reason instanceof DOMException && reason.name === "AbortError") ||
-        input.signal?.aborted,
-    );
-    if (aborted !== undefined)
-      throw aborted instanceof Error
-        ? aborted
-        : new DOMException("The run was stopped.", "AbortError");
+    signal?.throwIfAborted();
+    const readFailures: string[] = [];
+    let unreadParts = 0;
     const seen = new Set<string>();
     const found: ExtractedJobs = [];
     for (const entry of settled) {
-      if (entry.status !== "fulfilled") continue;
-      for (const job of entry.value) {
+      if (entry.status === "rejected") {
+        const error: unknown = entry.reason;
+        if (error instanceof DOMException && error.name === "AbortError")
+          throw error;
+        unreadParts += 1;
+        readFailures.push(
+          error instanceof Error ? error.message : String(error),
+        );
+        continue;
+      }
+      if (entry.value.failures.length) {
+        unreadParts += 1;
+        readFailures.push(...entry.value.failures);
+      }
+      for (const job of entry.value.jobs) {
         const key = job.canonicalUrl
           ? `url:${job.canonicalUrl}`
           : `title:${job.title}\n${job.company}`;
@@ -2609,11 +2683,9 @@ async function runJobSearchAgentPrivate(
     }
     return {
       found,
-      unreadParts: failures.length,
-      readFailures: failures.map((error) =>
-        error instanceof Error ? error.message : String(error),
-      ),
-      rereadOnly: freshReads === 0 && failures.length === 0,
+      unreadParts,
+      readFailures,
+      rereadOnly: freshReads === 0 && unreadParts === 0,
     };
   }
 
