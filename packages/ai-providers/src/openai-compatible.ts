@@ -198,6 +198,9 @@ function parseConfiguredTimeoutMs(
   return parsedValue;
 }
 
+const SEARCH_SOCKET_IDLE_TIMEOUT_MS = 120_000;
+const SEARCH_MODEL_PROGRESS_IDLE_TIMEOUT_MS = 180_000;
+
 function normalizeTimeoutLikeError(
   error: unknown,
   timeoutMs: number | undefined,
@@ -1113,6 +1116,15 @@ export function createOpenAiCompatibleJobFinderAiClient(
           }),
           apiMode,
           ...resilience,
+          ...(options?.reasoningTask === "search"
+            ? {
+                idleTimeoutMs:
+                  resilience.idleTimeoutMs ?? SEARCH_SOCKET_IDLE_TIMEOUT_MS,
+                modelProgressIdleTimeoutMs:
+                  validatedOptions.searchModelProgressIdleTimeoutMs ??
+                  SEARCH_MODEL_PROGRESS_IDLE_TIMEOUT_MS,
+              }
+            : {}),
           signal: options?.signal,
           onStreamEvent: options?.onStreamEvent,
           connection: options?.connection,
@@ -1301,6 +1313,9 @@ export function createJobFinderAiClientFromEnvironment(
   // Liveness and retry knobs shared by every model route (see ADR 0020).
   const parsedResilience = {
     idleTimeoutMs: parseConfiguredTimeoutMs(env.NESTOR_AI_IDLE_TIMEOUT_MS),
+    searchModelProgressIdleTimeoutMs: parseConfiguredTimeoutMs(
+      env.NESTOR_AI_SEARCH_MODEL_PROGRESS_IDLE_TIMEOUT_MS,
+    ),
     streaming: parseConfiguredBoolean(env.NESTOR_AI_STREAMING),
     retryBaseDelayMs: parseConfiguredPositiveInteger(
       env.NESTOR_AI_RETRY_BASE_DELAY_MS,

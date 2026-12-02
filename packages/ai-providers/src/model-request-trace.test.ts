@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { runAgentLoop } from "@nestor/agent-runtime";
 import { performModelRequest } from "./model-request-transport";
-import { createOpenAiCompatibleJobFinderAiClient } from "./openai-compatible";
+import { createJobFinderAiClientFromEnvironment } from "./openai-compatible";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -80,9 +80,86 @@ test("transport records the effective streamed request and reported model withou
   }
 });
 
-test.each(["heartbeat", "silence", "stop"] as const)(
-  "Search records %s through the tool-calling transport",
-  async (scenario) => {
+const headers = { "content-type": "text/event-stream" };
+const done =
+  'data: {"choices":[{"delta":{"content":"Done"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
+const reasoning =
+  'data: {"choices":[{"delta":{"reasoning_content":"Thinking"}}]}\n\n';
+const heartbeat = ": keepalive\n\n";
+
+interface SearchConnectionScenario {
+  scenario: string;
+  chunks: readonly (readonly [number, string])[];
+  deltaTimes?: readonly [number, number];
+  heartbeatCount: number;
+  idle?: { at: number; reason: string };
+  progressOverride?: number;
+  stop?: boolean;
+}
+
+test.each<SearchConnectionScenario>([
+  {
+    scenario: "a progressing stream",
+    chunks: [
+      [20_000, ":"],
+      [90_000, " keepalive\n\n: second\n\n"],
+      [100_000, reasoning],
+      [205_000, done],
+    ],
+    deltaTimes: [100_000, 205_000],
+    heartbeatCount: 2,
+  },
+  {
+    scenario: "heartbeats before the first delta",
+    chunks: [
+      [30_000, heartbeat],
+      [110_000, heartbeat],
+      [170_000, heartbeat],
+    ],
+    heartbeatCount: 3,
+    idle: { at: 180_000, reason: "no_model_progress" },
+  },
+  {
+    scenario: "heartbeats after model deltas",
+    chunks: [
+      [35_000, reasoning],
+      [70_000, reasoning],
+      [140_000, heartbeat],
+      [240_000, heartbeat],
+    ],
+    deltaTimes: [35_000, 70_000],
+    heartbeatCount: 2,
+    idle: { at: 250_000, reason: "no_model_progress" },
+  },
+  {
+    scenario: "socket silence",
+    chunks: [],
+    heartbeatCount: 0,
+    idle: { at: 120_000, reason: "socket_silence" },
+  },
+  {
+    scenario: "the configured progress interval",
+    chunks: [[100_000, heartbeat]],
+    heartbeatCount: 1,
+    progressOverride: 150_000,
+    idle: { at: 150_000, reason: "no_model_progress" },
+  },
+  {
+    scenario: "Stop",
+    chunks: [[100, heartbeat]],
+    heartbeatCount: 1,
+    stop: true,
+  },
+])(
+  "Search transport records $scenario",
+  async ({
+    chunks,
+    deltaTimes,
+    heartbeatCount,
+    idle,
+    progressOverride,
+    stop,
+  }) => {
     vi.useFakeTimers();
     const dir = mkdtempSync(
       path.join(os.tmpdir(), "nestor-search-connection-"),
@@ -90,9 +167,6 @@ test.each(["heartbeat", "silence", "stop"] as const)(
     vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
     const controller = new AbortController();
     const encoder = new TextEncoder();
-    const done =
-      'data: {"choices":[{"delta":{"content":"Done"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
-    const headers = { "content-type": "text/event-stream" };
     let stream!: ReadableStreamDefaultController<Uint8Array>;
     const cancelled = vi.fn();
     const fetch = vi
@@ -113,18 +187,24 @@ test.each(["heartbeat", "silence", "stop"] as const)(
       .mockImplementationOnce(() =>
         Promise.resolve(new Response(done, { headers })),
       );
-    const idleTimeoutMs = 300_000;
-    const model = createOpenAiCompatibleJobFinderAiClient({
-      baseUrl: "https://provider.invalid/v1",
-      apiKey: "SYNTHETIC_TOKEN",
-      model: "fixture",
-      apiMode: "chat_completions",
-      idleTimeoutMs,
+    const client = createJobFinderAiClientFromEnvironment({
+      NESTOR_AI_BASE_URL: "https://provider.invalid/v1",
+      NESTOR_AI_API_KEY: "SYNTHETIC_TOKEN",
+      NESTOR_AI_MODEL: "fixture",
+      NESTOR_AI_API_MODE: "chat_completions",
+      NESTOR_AI_SEARCH_MODEL_PROGRESS_IDLE_TIMEOUT_MS:
+        progressOverride?.toString(),
     });
     try {
       const pending = runAgentLoop({
         messages: [{ role: "user", content: "SYNTHETIC_SEARCH_PROMPT" }],
-        model,
+        model: {
+          chatWithTools: (messages, tools, options) =>
+            client.chatWithTools!(messages, tools, {
+              ...options,
+              reasoningTask: "search",
+            }),
+        },
         tools: [],
         subjectLabel: "search",
         signal: controller.signal,
@@ -137,31 +217,23 @@ test.each(["heartbeat", "silence", "stop"] as const)(
           }),
       });
       await vi.advanceTimersByTimeAsync(0);
-      const headersAt = Date.now();
-      let firstByteAt: number | null = null;
-      let deltaAt: number | null = null;
-      if (scenario === "heartbeat") {
-        await vi.advanceTimersByTimeAsync(200_000);
-        firstByteAt = Date.now();
-        stream.enqueue(encoder.encode(":"));
-        await vi.advanceTimersByTimeAsync(100_000);
-        stream.enqueue(
-          encoder.encode(" SYNTHETIC_HEARTBEAT\r\n\r\n: second\n\n"),
-        );
-        await vi.advanceTimersByTimeAsync(200_000);
-        expect(fetch).toHaveBeenCalledTimes(1);
-        expect(cancelled).not.toHaveBeenCalled();
-        deltaAt = Date.now();
-        stream.enqueue(encoder.encode(done));
-      } else if (scenario === "stop") {
-        await vi.advanceTimersByTimeAsync(100);
-        controller.abort(); // stop_search aborts the active search signal.
+      const startedAt = Date.now();
+      let elapsed = 0;
+      for (const [at, chunk] of chunks) {
+        await vi.advanceTimersByTimeAsync(at - elapsed);
+        stream.enqueue(encoder.encode(chunk));
+        elapsed = at;
       }
-      await vi.advanceTimersByTimeAsync(idleTimeoutMs);
-      expect((await pending).ending).toBe(
-        scenario === "stop" ? "aborted" : "finished",
-      );
-      expect(fetch).toHaveBeenCalledTimes(scenario === "silence" ? 2 : 1);
+      if (idle) {
+        await vi.advanceTimersByTimeAsync(idle.at - elapsed - 1);
+        expect(fetch).toHaveBeenCalledOnce();
+        expect(cancelled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      if (stop) controller.abort();
+      await vi.advanceTimersByTimeAsync(0);
+      expect((await pending).ending).toBe(stop ? "aborted" : "finished");
+      expect(fetch).toHaveBeenCalledTimes(idle ? 2 : 1);
       expect(cancelled).toHaveBeenCalledOnce();
 
       const events = readdirSync(dir)
@@ -173,24 +245,27 @@ test.each(["heartbeat", "silence", "stop"] as const)(
         (event) => event.event === "provider_connection",
       );
       expect(connections[0]).toMatchObject({
-        headersReceivedAtMs: headersAt,
-        firstByteAtMs: firstByteAt,
-        lastByteAtMs: deltaAt,
-        firstModelDeltaAtMs: deltaAt,
-        heartbeatCount: scenario === "heartbeat" ? 2 : 0,
-        abortOrigin:
-          scenario === "silence"
-            ? "transport_idle"
-            : scenario === "stop"
-              ? "caller_stop"
-              : null,
+        headersReceivedAtMs: startedAt,
+        firstByteAtMs: chunks.length ? startedAt + chunks[0]![0] : null,
+        lastByteAtMs: chunks.length ? startedAt + chunks.at(-1)![0] : null,
+        firstModelDeltaAtMs: deltaTimes ? startedAt + deltaTimes[0] : null,
+        lastModelDeltaAtMs: deltaTimes ? startedAt + deltaTimes[1] : null,
+        maxInterDeltaMs: deltaTimes ? deltaTimes[1] - deltaTimes[0] : null,
+        socketIdleMs: 120_000,
+        modelProgressIdleMs: progressOverride ?? 180_000,
+        heartbeatCount,
+        abortOrigin: idle ? "transport_idle" : stop ? "caller_stop" : null,
+        idleReason: idle?.reason ?? null,
       });
       const reconnects = events.filter(
         (event) => event.event === "model_turn_reconnect",
       );
-      if (scenario === "silence") {
+      if (idle) {
         expect(reconnects).toEqual([
-          expect.objectContaining({ abortOrigin: "transport_idle" }),
+          expect.objectContaining({
+            abortOrigin: "transport_idle",
+            idleReason: idle.reason,
+          }),
         ]);
         expect(connections[1]).toMatchObject({ abortOrigin: null });
       } else {

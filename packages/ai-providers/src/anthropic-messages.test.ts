@@ -882,6 +882,58 @@ describe("Messages agent turns through the client", () => {
     });
   });
 
+  test("Messages pings, signatures and whitespace do not reset the progress timer", async () => {
+    vi.useFakeTimers();
+    try {
+      const fixture = await sse({
+        content: [{ type: "thinking", thinking: " \n", signature: "sig" }],
+        stop_reason: "end_turn",
+      }).text();
+      const initial = fixture.slice(
+        0,
+        fixture.indexOf("event: content_block_stop"),
+      );
+      const heartbeat =
+        'event: ping\ndata: {"type":"ping"}\n\nevent: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}}\n\n';
+      const encoder = new TextEncoder();
+      let stream!: ReadableStreamDefaultController<Uint8Array>;
+      const fetchImpl = vi.fn().mockResolvedValue(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              stream = controller;
+              stream.enqueue(encoder.encode(initial));
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+      );
+      const pending = performModelRequest({
+        url: "https://api.anthropic.com/v1/messages",
+        apiMode: "messages",
+        headers: { "x-api-key": "test" },
+        body: { model: "claude-opus-5-5", messages: [], max_tokens: 4000 },
+        idleTimeoutMs: 120_000,
+        modelProgressIdleTimeoutMs: 180_000,
+        fetchImpl,
+        connection: { onTransportManaged: vi.fn(), recoverOnIdle: true },
+      });
+      const check = expect(pending).rejects.toMatchObject({
+        origin: "transport_idle",
+        idleReason: "no_model_progress",
+      });
+      for (let tick = 0; tick < 2; tick++) {
+        await vi.advanceTimersByTimeAsync(60_000);
+        stream.enqueue(encoder.encode(heartbeat));
+      }
+      await vi.advanceTimersByTimeAsync(60_000);
+      await check;
+      expect(fetchImpl).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("a JSON task with a schema sends it as structured output", async () => {
     const script = scriptFetch([
       sse({

@@ -365,10 +365,15 @@ browser vision) goes through one transport
 - Requests are streamed. On the Responses route the model is asked for
   reasoning summaries, whose events keep the connection visibly alive while
   it thinks; on Chat Completions the reasoning deltas do the same.
-- The idle clock (`NESTOR_AI_IDLE_TIMEOUT_MS`, default 300s of silence)
-  reconnects a genuinely silent connection. Text deltas, tool arguments,
-  reasoning deltas and SSE keepalive/heartbeat comments all reset the idle
-  timer so long high-effort reasoning streams are never cut short.
+- The socket idle clock (`NESTOR_AI_IDLE_TIMEOUT_MS`, default 120s for
+  Search turns and 300s for other calls) reconnects when no response bytes
+  arrive. SSE keepalive comments count as socket activity.
+- After a successful Search SSE response opens, a separate 180s timer
+  reconnects if it sees no model progress. Non-whitespace text, reasoning
+  and tool argument deltas and the start of a tool call reset this timer.
+  Tune the interval with `NESTOR_AI_SEARCH_MODEL_PROGRESS_IDLE_TIMEOUT_MS`.
+  The provider connection trace records both idle intervals and the timing
+  of response bytes and model deltas. Provider backoff runs between attempts.
 - Model requests, resume imports, agent turns/tasks, checker calls and search
   source/run work have no total time budget or fixed attempt cap (ADR 0079).
   Stop cancels the request cleanly, including during reconnect backoff.

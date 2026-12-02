@@ -665,9 +665,8 @@ function apiKeyFromHeaders(headers: Record<string, string>): string {
 }
 
 /**
- * One streamed attempt through the SDK. Retries, idle and operator
- * deadlines stay in model-request-transport, so the SDK's own retries are
- * off and its request timeout never ends a working stream first.
+ * One streamed attempt through the SDK. The transport owns retries and idle
+ * detection. SDK retries are disabled.
  */
 export async function streamMessagesAttempt(input: {
   url: string;
@@ -675,8 +674,6 @@ export async function streamMessagesAttempt(input: {
   body: Record<string, unknown>;
   fetchImpl: typeof fetch;
   signal: AbortSignal;
-  onActivity: () => void;
-  progressOnly: boolean;
   emit?: ((event: ModelTurnStreamEvent) => void) | undefined;
   observeUsage: (payload: unknown) => void;
 }): Promise<{ payload: ChatCompletionsPayload; message: BetaMessage }> {
@@ -719,14 +716,12 @@ export async function streamMessagesAttempt(input: {
       const next = await Promise.race([events.next(), aborted]);
       if (next.done) break;
       const event = next.value;
-      if (!input.progressOnly) input.onActivity();
       if (event.type === "message_start" || event.type === "message_delta") {
         observe();
         continue;
       }
       if (event.type === "content_block_start") {
         if (event.content_block.type === "tool_use") {
-          input.onActivity();
           input.emit?.({
             type: "tool_call_started",
             index: event.index,
@@ -738,16 +733,14 @@ export async function streamMessagesAttempt(input: {
       if (event.type !== "content_block_delta") continue;
       const delta = event.delta;
       if (delta.type === "text_delta" && delta.text) {
-        input.onActivity();
         input.emit?.({ type: "text_delta", text: delta.text });
       } else if (delta.type === "thinking_delta" && delta.thinking) {
-        input.onActivity();
         input.emit?.({ type: "reasoning_delta", text: delta.thinking });
-      } else if (delta.type === "input_json_delta" && delta.partial_json) {
-        input.onActivity();
+      } else if (
+        delta.type === "input_json_delta" &&
+        delta.partial_json.trim()
+      ) {
         input.emit?.({ type: "tool_call_delta", index: event.index });
-      } else if (delta.type === "signature_delta") {
-        input.onActivity();
       }
     }
     const message = await Promise.race([stream.finalMessage(), aborted]);

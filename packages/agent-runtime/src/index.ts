@@ -13,8 +13,10 @@ export type {
 
 export {
   DEFAULT_MODEL_IDLE_TIMEOUT_MS,
+  isModelStreamProgress,
   runModelTurn,
   ModelTurnTimeoutError,
+  type ModelIdleReason,
   type ModelTurnConnection,
   type ModelTurnStreamEvent,
 } from "./model-turn";

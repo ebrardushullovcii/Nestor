@@ -149,3 +149,46 @@ test("folds a large superseded observation once deferred superseded bytes hit th
   expect(folded).not.toBeNull();
   expect(folded?.[1]?.content).toContain("read_context_history archive 1");
 });
+
+test("a fixed batch waits for the combined wire size of superseded views and screenshots", () => {
+  const picture = {
+    label: "Screen",
+    dataUrl: `data:image/png;base64,${"a".repeat(139_000)}`,
+  };
+  const messages: AgentLoopMessage[] = [
+    { role: "user", content: '"\n'.repeat(30_000) },
+    {
+      role: "tool",
+      toolCallId: "screen",
+      content: "Screen",
+      images: [picture],
+    },
+  ];
+  const rewrites = [
+    { index: 0, content: "Earlier observation" },
+    { index: 1, content: "Earlier screenshot", dropImages: true },
+  ];
+  const archived: AgentLoopMessage[][] = [];
+  const store = (batch: AgentLoopMessage[]) => {
+    archived.push(batch);
+    return `context-${archived.length}`;
+  };
+  expect(
+    foldSupersededContent(messages, rewrites.slice(0, 1), store, 0, 256_000),
+  ).toBeNull();
+  expect(archived).toHaveLength(0);
+  const folded = foldSupersededContent(
+    messages,
+    rewrites,
+    store,
+    messages.length,
+    256_000,
+  );
+  expect(archived).toEqual(messages.map((message) => [message]));
+  expect(folded?.[1]).toEqual({
+    role: "tool",
+    toolCallId: "screen",
+    content:
+      'Earlier screenshot [Exact earlier message: read_context_part({"id":"context-2","offset":0}).]',
+  });
+});

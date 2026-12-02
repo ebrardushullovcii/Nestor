@@ -510,36 +510,54 @@ test("the model can page a public API and save all responses before reporting co
     content: () => Promise.resolve("<main><p>Public jobs API</p></main>"),
     context: () => ({ request: { get } }),
   } as unknown as Page;
+  const model = scripted([
+    {
+      name: "read_page_api",
+      args: {
+        url: "https://jobs.example.test/api/jobs?page=1",
+        reason: "The page links the API",
+      },
+    },
+    { name: "save_jobs_from_data", args: { jobs: [jobs[0]] } },
+    {
+      name: "read_page_api",
+      args: {
+        url: "https://jobs.example.test/api/jobs?page=2",
+        reason: "The API's next link",
+      },
+    },
+    { name: "save_jobs_from_data", args: { jobs: [jobs[1]] } },
+    {
+      name: "finish",
+      args: {
+        reason: "Both API pages read; next is null.",
+        coverageComplete: true,
+        remainingWork: [],
+      },
+    },
+  ]);
+  const apiSummaries: Array<{
+    body: string;
+    instructions: string;
+    postingCollections: unknown;
+  }> = [];
   const result = await runJobSearchAgent({
     page,
     hands: hands(pages),
     config: config({ inventoryOnly: true }),
-    llmClient: scripted([
-      {
-        name: "read_page_api",
-        args: {
-          url: "https://jobs.example.test/api/jobs?page=1",
-          reason: "The page links the API",
-        },
+    llmClient: {
+      chatWithTools: (messages, tools, options) => {
+        const last = messages.at(-1);
+        if (
+          last?.role === "tool" &&
+          ["call_1", "call_3"].includes(last.toolCallId)
+        )
+          apiSummaries.push(
+            JSON.parse(last.content) as (typeof apiSummaries)[number],
+          );
+        return model.chatWithTools(messages, tools, options);
       },
-      { name: "save_jobs_from_data", args: { jobs: [jobs[0]] } },
-      {
-        name: "read_page_api",
-        args: {
-          url: "https://jobs.example.test/api/jobs?page=2",
-          reason: "The API's next link",
-        },
-      },
-      { name: "save_jobs_from_data", args: { jobs: [jobs[1]] } },
-      {
-        name: "finish",
-        args: {
-          reason: "Both API pages read; next is null.",
-          coverageComplete: true,
-          remainingWork: [],
-        },
-      },
-    ]),
+    },
     jobExtractor: extractor,
   });
   expect(get.mock.calls.map(([url]) => url)).toEqual([
@@ -549,6 +567,15 @@ test("the model can page a public API and save all responses before reporting co
   expect(result.jobs.map((job) => job.description)).toEqual(
     jobs.map((job) => job.description),
   );
+  expect(apiSummaries).toHaveLength(2);
+  for (const [index, summary] of apiSummaries.entries()) {
+    expect(summary.postingCollections).toEqual([
+      { pointer: "/jobs", recordCount: 1 },
+    ]);
+    expect(summary.instructions).toContain("save_jobs_from_data");
+    expect(summary.instructions).toContain("finish.reason");
+    expect(JSON.parse(summary.body)).toMatchObject({ jobs: [jobs[index]] });
+  }
   expect(result.incomplete).toBe(false);
 });
 
@@ -562,7 +589,9 @@ test.each(["array", "envelope"] as const)(
       description: `Résumé ${index}\n`.repeat(950),
     }));
     const body = JSON.stringify(
-      shape === "array" ? jobs : { jobs, next: "?page=2" },
+      shape === "array"
+        ? jobs
+        : { "vacancies/~current": jobs, next: "?page=2" },
       null,
       2,
     );
@@ -621,7 +650,8 @@ test.each(["array", "envelope"] as const)(
                     description: {
                       id,
                       pointer:
-                        (shape === "array" ? "" : "/jobs") + "/5/description",
+                        (shape === "array" ? "" : "/vacancies~1~0current") +
+                        "/5/description",
                     },
                   },
                 ],
@@ -652,12 +682,23 @@ test.each(["array", "envelope"] as const)(
       url,
       status: 200,
       itemCount: jobs.length,
+      postingCollections: [
+        {
+          pointer: shape === "array" ? "" : "/vacancies~1~0current",
+          recordCount: jobs.length,
+        },
+      ],
       totalChars: body.length,
       totalBytes: Buffer.byteLength(body),
       ...(shape === "envelope"
-        ? { keys: ["jobs", "next"], metadata: { next: "?page=2" } }
+        ? {
+            keys: ["vacancies/~current", "next"],
+            metadata: { next: "?page=2" },
+          }
         : {}),
     });
+    const { instructions } = JSON.parse(summary) as { instructions: string };
+    expect(instructions).toContain("using {id, pointer}");
     expect(readBack).toBe(body);
     expect(result.jobs[0]?.description).toBe(tail.description.trim());
   },
@@ -3595,7 +3636,7 @@ test("search offers vault preparation and completes the observed Google sign-in 
         : signInStep === 2
           ? rawPage({
               url: "https://accounts.google.com/signin/oauth/consent",
-              bodyText: `${email} � Share your name and email`,
+              bodyText: `${email} \uFFFD Share your name and email`,
               actions: [
                 {
                   index: 0,
@@ -4311,11 +4352,13 @@ test("drives compactionMaxChars dynamically from the active model context window
   expect(maxCharsSmall).toBeLessThan(260_000);
 });
 
-test.each([false, true])(
-  "Search preserves page and screenshot history until a reconnect (idle: %s)",
-  async (idle) => {
-    const beforeText = `Old page ${"Alpha listings. ".repeat(7_000)}`;
-    const afterText = `Current page ${"Beta listings. ".repeat(7_000)}`;
+test.each(["below threshold", "threshold crossed", "reconnect"] as const)(
+  "Search page and screenshot history when %s",
+  async (scenario) => {
+    const idle = scenario === "reconnect";
+    const threshold = scenario === "threshold crossed";
+    const beforeText = `Old page ${"Alpha listings. ".repeat(4_000)}`;
+    const afterText = `Current page ${"Beta listings. ".repeat(4_000)}`;
     const nextUrl = "https://jobs.example.test/results/page/2";
     const pages = { current: rawPage({ bodyText: beforeText }) };
     const browser = hands(pages);
@@ -4326,7 +4369,7 @@ test.each([false, true])(
     browser.navigate = navigate;
     const olderImage = {
       label: "Previous page",
-      dataUrl: `data:image/png;base64,${"A".repeat(260_000)}`,
+      dataUrl: `data:image/png;base64,${"A".repeat(threshold ? 150_000 : 100_000)}`,
     };
     const currentImage = {
       label: "Current page",
@@ -4363,23 +4406,29 @@ test.each([false, true])(
             expect(options?.connection?.recoverOnIdle).toBe(true);
             throw new ModelTurnTimeoutError("idle", "transport_idle");
           }
-          if (idle && seen.length === 5) {
+          if ((threshold && seen.length === 4) || (idle && seen.length === 5)) {
             const receipt = messages.find(
               (message) =>
                 message.role === "tool" && message.toolCallId === "call_1",
             );
-            const archive = Number(
-              receipt?.content.match(/archive (\d+)/u)?.[1],
-            );
-            expect(archive).toBeGreaterThan(0);
+            const readArgs = threshold
+              ? receipt?.content.match(/read_context_part\((\{[^}]+\})\)/u)?.[1]
+              : JSON.stringify({
+                  archive: Number(
+                    receipt?.content.match(/archive (\d+)/u)?.[1],
+                  ),
+                });
+            expect(readArgs).toBeDefined();
             return {
               toolCalls: [
                 {
                   id: "read_previous_screenshot",
                   type: "function",
                   function: {
-                    name: "read_context_history",
-                    arguments: JSON.stringify({ archive }),
+                    name: threshold
+                      ? "read_context_part"
+                      : "read_context_history",
+                    arguments: readArgs!,
                   },
                 },
               ],
@@ -4400,9 +4449,10 @@ test.each([false, true])(
       revision: 2,
     });
     for (let i = 1; i < 4; i++) {
+      if (threshold && i === 2) continue;
       expect(seen[i]?.slice(0, seen[i - 1]?.length)).toEqual(seen[i - 1]);
     }
-    const oldView = seen[3]?.find((message) =>
+    const oldView = seen[1]?.find((message) =>
       message.content.includes(beforeText),
     );
     const newView = seen[3]?.find((message) =>
@@ -4411,34 +4461,45 @@ test.each([false, true])(
     expect(oldView).toBeDefined();
     expect(newView).toBeDefined();
     expect(seen[3]).toContainEqual(
-      expect.objectContaining({ images: [olderImage] }),
-    );
-    expect(seen[3]).toContainEqual(
       expect.objectContaining({ images: [currentImage] }),
     );
-    if (!idle) {
+    if (!idle && !threshold) {
+      expect(seen[3]).toContainEqual(oldView);
+      expect(seen[3]).toContainEqual(
+        expect.objectContaining({ images: [olderImage] }),
+      );
       expect(seen).toHaveLength(4);
       return;
     }
-    const reconnected = seen[4];
-    expect(reconnected).not.toContainEqual(oldView);
-    expect(reconnected).toContainEqual(newView);
-    expect(reconnected).not.toContainEqual(
+    const foldedIndex = threshold ? 3 : 4;
+    const folded = seen[foldedIndex];
+    expect(folded).not.toContainEqual(oldView);
+    expect(folded).toContainEqual(newView);
+    expect(folded).not.toContainEqual(
       expect.objectContaining({ images: [olderImage] }),
     );
-    expect(reconnected).toContainEqual(
+    expect(folded).toContainEqual(
       expect.objectContaining({ images: [currentImage] }),
     );
     expect(
-      reconnected.some((message) =>
-        message.content.includes("since replaced by"),
-      ),
+      folded.some((message) => message.content.includes("since replaced by")),
     ).toBe(true);
-    expect(seen[5]?.slice(0, reconnected.length)).toEqual(reconnected);
-    expect(seen[5]?.at(-1)).toMatchObject({
+    expect(seen[foldedIndex + 1]?.slice(0, folded.length)).toEqual(folded);
+    const recovered = seen[foldedIndex + 1]?.at(-1);
+    expect(recovered).toMatchObject({
       role: "tool",
       images: [olderImage],
     });
+    if (threshold) {
+      const original = seen[1]?.find(
+        (message) => message.role === "tool" && message.toolCallId === "call_1",
+      );
+      const { text } = JSON.parse(recovered!.content) as { text: string };
+      expect(JSON.parse(text)).toEqual({
+        ...original,
+        images: [olderImage.label],
+      });
+    }
   },
 );
 
@@ -4460,6 +4521,14 @@ test("folds consumed large read_context_part and read_page_api payloads on recon
     nextOffset: 224_000,
     text: "y".repeat(112_000),
   });
+  const apiCollections = [{ pointer: "/data/~0jobs", recordCount: 34 }];
+  const apiSummary = JSON.stringify({
+    url: "https://jobs.example.test/api/jobs.json",
+    status: 200,
+    postingCollections: apiCollections,
+    read_context_part: { id: "context-2", offset: 0 },
+    sampleText: "x".repeat(8_000),
+  });
   const rewrites = supersededConsumedSearchPayloads([
     { role: "system", content: "system" },
     { role: "user", content: "start" },
@@ -4467,6 +4536,11 @@ test("folds consumed large read_context_part and read_page_api payloads on recon
       role: "assistant",
       content: "",
       toolCalls: [
+        {
+          id: "call-api-summary",
+          type: "function",
+          function: { name: "read_page_api", arguments: "{}" },
+        },
         {
           id: "call-part-0",
           type: "function",
@@ -4478,6 +4552,7 @@ test("folds consumed large read_context_part and read_page_api payloads on recon
       ],
     },
     { role: "tool", toolCallId: "call-part-0", content: olderChunk },
+    { role: "tool", toolCallId: "call-api-summary", content: apiSummary },
     {
       role: "assistant",
       content: "",
@@ -4494,11 +4569,15 @@ test("folds consumed large read_context_part and read_page_api payloads on recon
     },
     { role: "tool", toolCallId: "call-part-1", content: activeChunk },
   ]);
-  expect(rewrites).toHaveLength(1);
+  expect(rewrites).toHaveLength(2);
   expect(rewrites[0]?.index).toBe(3);
   expect(rewrites[0]?.content).toContain('id="context-1"');
   expect(rewrites[0]?.content).toContain("chars 0..112000 of 336000");
   expect(rewrites[0]?.content).toContain("nextOffset=112000");
+  expect(JSON.parse(rewrites[1].content.split("\n")[0])).toMatchObject({
+    postingCollections: apiCollections,
+    read_context_part: { id: "context-2", offset: 0 },
+  });
 
   // Integration check: reading a 600 KB API feed across 6 sequential ~112 KB
   // read_context_part calls on a 196K-token model folds consumed chunks cleanly

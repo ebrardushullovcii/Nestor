@@ -4,9 +4,26 @@ export type ModelTurnStreamEvent =
   | { type: "text_delta"; text: string }
   | { type: "reasoning_delta"; text: string }
   | { type: "tool_call_started"; index: number; name: string }
+  /** Provider adapters emit this only for a non-whitespace argument delta. */
   | { type: "tool_call_delta"; index: number };
 
 export const DEFAULT_MODEL_IDLE_TIMEOUT_MS = 300_000;
+
+export type ModelIdleReason = "socket_silence" | "no_model_progress";
+
+export function isModelStreamProgress(event: ModelTurnStreamEvent): boolean {
+  switch (event.type) {
+    case "tool_call_started":
+      return event.name.trim().length > 0;
+    case "tool_call_delta":
+      return true;
+    case "text_delta":
+    case "reasoning_delta":
+      return event.text.trim().length > 0;
+    default:
+      return false;
+  }
+}
 
 /** The transport sees raw connection activity before the model stream does. */
 export interface ModelTurnConnection {
@@ -19,6 +36,7 @@ export class ModelTurnTimeoutError extends Error {
   constructor(
     readonly kind: "idle",
     readonly origin: "outer_idle" | "transport_idle" = "outer_idle",
+    readonly idleReason?: ModelIdleReason,
   ) {
     super("The AI connection stopped responding. Try again to continue.");
     this.name = "ModelTurnTimeoutError";
@@ -83,7 +101,11 @@ export async function runModelTurn<T>(
           if (controller.signal.aborted) return;
           if (!transportManaged) {
             if (event.type === "provider_wait") clearTimeout(idleTimer);
-            else resetIdle();
+            else if (
+              event.type === "attempt_started" ||
+              isModelStreamProgress(event)
+            )
+              resetIdle();
           }
           options.onStreamEvent?.(event);
         },
