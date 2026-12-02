@@ -94,6 +94,14 @@ type SavedLookup = {
   proof_entry_ids_json: string;
 };
 
+const SELECT_PLACEHOLDER_SUFFIX = /\s+(?:[—–-])\s+select(?:\.{3}|…)?\s*$/iu;
+
+/** Strips trailing combobox placeholder suffixes like " — Select..." from question prompts. */
+function stripSelectPlaceholderSuffix(prompt: string): string {
+  const stripped = prompt.replace(SELECT_PLACEHOLDER_SUFFIX, "").trim();
+  return stripped || prompt;
+}
+
 /** Conflicting answers to one meaning are a person decision, never a latest-row guess. */
 function uniquePromptAnswer<T extends { prompt: string; answer: string }>(
   rows: readonly T[],
@@ -1334,7 +1342,9 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     ): RequestNeedsYouResult {
       const value = RequestNeedsYouInputSchema.parse(input);
       if (value.kind === "question")
-        value.prompt = cleanFormQuestionPrompt(value.prompt) || value.prompt;
+        value.prompt = stripSelectPlaceholderSuffix(
+          cleanFormQuestionPrompt(value.prompt) || value.prompt,
+        );
       return store.transaction(() => {
         const application = sql(
           "SELECT state, attempt FROM applications WHERE id = ?",

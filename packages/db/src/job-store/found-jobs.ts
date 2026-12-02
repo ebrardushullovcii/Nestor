@@ -91,13 +91,154 @@ function siteOf(url: string): string {
   }
 }
 
+const NON_POSTING_ERROR_SEGMENTS = new Set([
+  "oops",
+  "404",
+  "404.html",
+  "not-found",
+  "not_found",
+  "page-not-found",
+  "job-not-found",
+]);
+
+const NON_POSTING_AUTH_SEGMENTS = new Set([
+  "login",
+  "log-in",
+  "log_in",
+  "signin",
+  "sign-in",
+  "sign_in",
+  "signup",
+  "sign-up",
+  "sign_up",
+  "logout",
+  "log-out",
+  "oauth",
+]);
+
+const NON_POSTING_AUTH_PAIRS = new Set([
+  "account/register",
+  "account/login",
+  "account/signin",
+  "account/signup",
+  "auth/register",
+  "users/register",
+  "user/register",
+  "session/new",
+  "sessions/new",
+]);
+
+const NON_POSTING_AUTH_HOST_PREFIXES = [
+  "account.",
+  "accounts.",
+  "auth.",
+  "login.",
+  "signin.",
+  "sso.",
+];
+
+const NON_POSTING_REDIRECT_PARAMS = new Set([
+  "continue",
+  "redirect",
+  "redirect_uri",
+  "redirect_url",
+  "return_to",
+  "returnto",
+  "next",
+  "destination",
+  "callback",
+  "service",
+]);
+
+const NON_POSTING_AUTH_HOST_SEGMENTS = new Set([
+  "authorize",
+  "authenticate",
+  "servicelogin",
+]);
+
+/**
+ * Source-generic check for non-posting URLs that boards or redirects emit as
+ * apply links: generic login/auth/account redirects, error/not-found pages, and
+ * blog articles. These must never be stored as `apply_url` or used as canonical
+ * `job_keys` dedupe keys.
+ */
+export function isNonPostingApplyUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value.trim());
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return false;
+    }
+    const host = parsed.hostname.toLowerCase();
+    const segments = parsed.pathname
+      .toLowerCase()
+      .split("/")
+      .filter(Boolean);
+    if (segments.some((segment) => NON_POSTING_ERROR_SEGMENTS.has(segment))) {
+      return true;
+    }
+    if (segments.includes("blog")) {
+      return true;
+    }
+    if (segments.some((segment) => NON_POSTING_AUTH_SEGMENTS.has(segment))) {
+      return true;
+    }
+    if (segments[0] === "auth") {
+      return true;
+    }
+    if (segments[0] === "register" && segments.length <= 2) {
+      return true;
+    }
+    if (
+      segments.length >= 2 &&
+      NON_POSTING_AUTH_PAIRS.has(segments.slice(-2).join("/"))
+    ) {
+      return true;
+    }
+    let hasRedirectParam = false;
+    for (const [rawKey, rawVal] of parsed.searchParams.entries()) {
+      const key = rawKey.toLowerCase();
+      const val = rawVal.trim().toLowerCase();
+      if (
+        (key === "not_found" || key === "notfound") &&
+        (val === "true" || val === "1")
+      ) {
+        return true;
+      }
+      if (NON_POSTING_REDIRECT_PARAMS.has(key)) {
+        hasRedirectParam = true;
+      }
+    }
+    if (
+      NON_POSTING_AUTH_HOST_PREFIXES.some((prefix) => host.startsWith(prefix)) &&
+      (segments.length === 0 ||
+        hasRedirectParam ||
+        segments.some((segment) => NON_POSTING_AUTH_HOST_SEGMENTS.has(segment)))
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/** Drops generic non-posting auth/error/blog links so they are never saved as `apply_url`. */
+export function sanitizeApplyUrl(
+  value: string | null | undefined,
+): string | null {
+  const trimmed = value?.trim();
+  if (!trimmed) return null;
+  return isNonPostingApplyUrl(trimmed) ? null : trimmed;
+}
+
 /**
  * An apply link identifies a job only when it points at one form, not at a
- * careers home page that every job of the employer shares. Tracking
- * parameters name the board that sent the person, not the form.
+ * careers home page or a generic login/error/blog page that every job shares.
+ * Tracking parameters name the board that sent the person, not the form.
  */
-function isSpecificApplyUrl(url: string): boolean {
+export function isSpecificApplyUrl(url: string): boolean {
   try {
+    if (isNonPostingApplyUrl(url)) return false;
     const parsed = withoutTracking(url);
     return (
       parsed.search.length > 1 ||
@@ -168,7 +309,7 @@ function employerName(value: string): string {
   return words.join(" ");
 }
 
-function sameEmployer(left: string, right: string): boolean {
+export function sameEmployer(left: string, right: string): boolean {
   const [a, b] = [normalizeText(left), normalizeText(right)];
   if (!a || !b || UNSTATED.has(a) || UNSTATED.has(b) || a === b) return true;
   return employerName(left) === employerName(right);
@@ -414,8 +555,9 @@ export function writeFoundJobs(
   );
 
   for (const job of jobs) {
+    const applyUrl = sanitizeApplyUrl(job.applyUrl);
     const fullRead = job.facts?.fullListingRead === true ? 1 : 0;
-    const keys = keysOf(job);
+    const keys = keysOf({ ...job, applyUrl });
     let match: KeyMatch | undefined;
     const otherMatches = new Set<number>();
     for (const key of keys.strong) {
@@ -516,7 +658,7 @@ export function writeFoundJobs(
           searchId,
           job.sourceLabel,
           job.url,
-          job.applyUrl,
+          applyUrl,
         ).lastInsertRowid,
       );
       insertDetails.run(
@@ -545,7 +687,7 @@ export function writeFoundJobs(
       keys.site,
       job.sourceId,
       job.sourceLabel,
-      job.applyUrl,
+      applyUrl,
       now,
       fullRead,
     );
@@ -573,7 +715,7 @@ export function writeFoundJobs(
         if (
           previous.apply_url &&
           normalizeUrl(previous.apply_url) !==
-            normalizeUrl(job.applyUrl ?? job.url)
+            normalizeUrl(applyUrl ?? job.url)
         ) {
           // An obsolete application link must not keep binding other postings
           // to this row after its own page corrected it.
@@ -597,7 +739,7 @@ export function writeFoundJobs(
           job.location,
           workModes,
           job.salaryText,
-          job.applyUrl,
+          applyUrl,
           id,
         );
         sql(
@@ -617,8 +759,8 @@ export function writeFoundJobs(
           employerApplyTarget(stored.url, stored.apply_url) === null
           ? 1
           : 0,
-        job.applyUrl,
-        job.applyUrl,
+        applyUrl,
+        applyUrl,
         workModes,
         id,
         id,

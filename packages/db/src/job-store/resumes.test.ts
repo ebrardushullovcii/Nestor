@@ -110,8 +110,71 @@ it("rebases relocated /tmp/.../documents/resumes/... PDF paths at startup and re
     expect(
       store.sql("SELECT pdf_path FROM resumes WHERE job_id = 1").get(),
     ).toEqual({ pdf_path: activePdf });
+
+    // Also verify legacy /tmp/nestor-verify-... paths inside application_details.resume_artifact_json
+    // are re-homed cleanly without breaking JSON parsing.
+    const flatTmpPdf = "/tmp/nestor-verify-flat-run/resume-1.pdf";
+    expect(rebaseResumePdfPath(flatTmpPdf, profileDir)).toBe(activePdf);
+
+    store
+      .sql(
+        `INSERT INTO applications(id,job_id,mode,state,attempt,queued_at,updated_at)
+         VALUES(10,1,'autonomous_submit','submitted',1,100,100)`,
+      )
+      .run();
+    store
+      .sql(
+        `INSERT INTO application_details(application_id,attempt,resume_artifact_json,profile_digest)
+         VALUES(10,1,?,'digest')`,
+      )
+      .run(
+        JSON.stringify({
+          id: "art-1",
+          jobId: "1",
+          source: "tailored_export",
+          fileName: "resume-1.pdf",
+          filePath: flatTmpPdf,
+          sha256: sha,
+          approvedAt: null,
+        }),
+      );
+    store.close();
+    stores.pop();
+
+    const reopened = openJobStore(dbPath);
+    stores.push(reopened);
+    createResumeStore(reopened);
+    const updatedRow = reopened
+      .sql(
+        "SELECT resume_artifact_json FROM application_details WHERE application_id = 10",
+      )
+      .get() as { resume_artifact_json: string };
+    expect(JSON.parse(updatedRow.resume_artifact_json)).toMatchObject({
+      filePath: activePdf,
+      sha256: sha,
+    });
   } finally {
     for (const store of stores.splice(0)) store.close();
     rmSync(profileDir, { recursive: true, force: true });
   }
+});
+
+it("does not mark an already-applied job's resume as failed via failWriting", () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const resumes = createResumeStore(store);
+  store
+    .sql(
+      `INSERT INTO jobs(id,stage,stage_at,title,company,location,found_at,seen_at,source_label,url)
+       VALUES(1,'applied',1,'Engineer','Northfield','Remote',1,1,'Board','https://synthetic.test/jobs/1')`,
+    )
+    .run();
+  store
+    .sql(
+      `INSERT INTO resumes(job_id,level,state,updated_at) VALUES(1,'tailored','writing',100)`,
+    )
+    .run();
+  resumes.failWriting(1, "Insufficient credits");
+  expect(resumes.get(1)?.state).toBe("writing");
+  expect(resumes.get(1)?.error).toBeNull();
 });

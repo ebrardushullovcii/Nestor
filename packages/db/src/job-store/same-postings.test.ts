@@ -452,8 +452,9 @@ it("lets a job go of listings a shared board page joined to it, so each is read 
   expect(job.sightings.map((sighting) => sighting.url)).toEqual([
     circuitHub.url,
   ]);
-  // The link its own listing gave, not the one another listing wrote over it.
-  expect(job.applyUrl).toBe(circuitHub.applyUrl);
+  // The tangled listing's link was cleared, and circuitHub's own /blog/ apply link
+  // is rejected as a generic non-posting URL rather than stored as apply_url.
+  expect(job.applyUrl).toBeNull();
   // A job whose listings are one per board is left alone.
   expect(store.getJob(zen)?.sightings).toHaveLength(3);
   expect(
@@ -658,4 +659,215 @@ it("merges via alternateUrls even without listingCardEvidence and bridges two pr
     merged: [],
     keptApart: [],
   });
+});
+
+it("rejects generic login/auth/error/blog apply URLs at save time and clears legacy ones on merge", () => {
+  const store = open();
+  const junkUrls = [
+    "https://account.board.test/continue?continue=https://board.test/jobs/1",
+    "https://accounts.board.test/signin?redirect=/apply",
+    "https://auth.employer.test/authorize?return_to=/jobs/2",
+    "https://login.employer.test/?next=/careers",
+    "https://board.test/oops",
+    "https://board.test/404",
+    "https://board.test/not-found",
+    "https://board.test/jobs/role?not_found=true",
+    "https://board.test/login",
+    "https://board.test/sign-in",
+    "https://board.test/blog/how-to-apply",
+  ];
+  const saved = store.saveFoundJobs({
+    searchId: "s1",
+    jobs: junkUrls.map((junk, idx) =>
+      posting({
+        title: `Engineer ${idx}`,
+        company: `Employer ${idx}`,
+        url: `https://board.test/jobs/valid-role-${idx}`,
+        applyUrl: junk,
+        sourceId: "board",
+      }),
+    ),
+  });
+  expect(saved.added).toHaveLength(junkUrls.length);
+  for (const id of saved.added) {
+    const job = store.getJob(id)!;
+    expect(job.url).toMatch(/^https:\/\/board\.test\/jobs\/valid-role-/);
+    expect(job.applyUrl).toBeNull();
+  }
+  expect(store.findKnownUrls(junkUrls)).toEqual([]);
+
+  // Seed legacy junk apply_url + junk job_keys directly and verify mergeSamePostings cleans them
+  // without touching valid job urls.
+  const targetId = saved.added[0]!;
+  store
+    .sql("UPDATE jobs SET apply_url = ? WHERE id = ?")
+    .run("https://account.board.test/?continue=/jobs/1", targetId);
+  store
+    .sql("INSERT OR IGNORE INTO job_keys (key, job_id) VALUES (?, ?)")
+    .run("url:account.board.test/?continue=/jobs/1", targetId);
+  store.mergeSamePostings();
+  expect(store.getJob(targetId)?.applyUrl).toBeNull();
+  expect(store.getJob(targetId)?.url).toBe(
+    "https://board.test/jobs/valid-role-0",
+  );
+  expect(
+    store.findKnownUrls(["https://account.board.test/?continue=/jobs/1"]),
+  ).toEqual([]);
+});
+
+it("rebuilds mixed-case job_keys and merges exact canonical-URL duplicate pairs preserving stage rank and ledger records", () => {
+  const store = open();
+  const uuid = "e6924f60-a1b2-4c3d-9e8f-1234567890ab";
+  const now = Date.now();
+  const insertRawJob = (input: {
+    stage: string;
+    title: string;
+    company: string;
+    url: string;
+    applyUrl?: string | null;
+  }) => {
+    const id = (
+      store
+        .sql(
+          `INSERT INTO jobs (stage, stage_at, title, company, location, found_at, seen_at, source_label, url, apply_url)
+           VALUES (?, ?, ?, ?, 'Remote', ?, ?, 'Board', ?, ?) RETURNING id`,
+        )
+        .get(
+          input.stage,
+          now,
+          input.title,
+          input.company,
+          now,
+          now,
+          input.url,
+          input.applyUrl ?? null,
+        ) as { id: number }
+    ).id;
+    store
+      .sql("INSERT INTO job_details (job_id, description) VALUES (?, 'Listing')")
+      .run(id);
+    return id;
+  };
+
+  // Pair 1: Already-applied Job (mixed-case ElevenLabs) vs active duplicate in stage='resume'
+  // that has its own resumes row (no application) on the exact same Ashby posting.
+  const appliedId = insertRawJob({
+    stage: "applied",
+    title: "Staff Software Engineer",
+    company: "ElevenLabs",
+    url: `https://jobs.ashbyhq.test/ElevenLabs/${uuid}`,
+  });
+  const dupResumeId = insertRawJob({
+    stage: "resume",
+    title: "Staff Software Engineer",
+    company: "ElevenLabs",
+    url: `https://jobs.ashbyhq.test/elevenlabs/${uuid}/application`,
+  });
+  store
+    .sql("INSERT INTO job_keys (key, job_id) VALUES (?, ?), (?, ?)")
+    .run(
+      `url:jobs.ashbyhq.test/ElevenLabs/${uuid}`,
+      appliedId,
+      `url:jobs.ashbyhq.test/elevenlabs/${uuid}`,
+      dupResumeId,
+    );
+  store
+    .sql(
+      `INSERT INTO resumes (job_id, level, state, updated_at, approved_at)
+       VALUES (?, 'tailored', 'ready', ?, ?), (?, 'tailored', 'ready', ?, ?)`,
+    )
+    .run(appliedId, now, now, dupResumeId, now, now);
+  store
+    .sql(
+      `INSERT INTO applications (job_id, mode, state, attempt, queued_at, updated_at, submitted_at)
+       VALUES (?, 'autonomous_submit', 'submitted', 1, ?, ?, ?)`,
+    )
+    .run(appliedId, now, now, now);
+
+  // Pair 2: Unapplied exact ATS duplicate pair (shortlisted vs found, mixed case)
+  const foundId = insertRawJob({
+    stage: "found",
+    title: "Backend Engineer",
+    company: "Checkly",
+    url: `https://jobs.ashbyhq.test/Checkly/${uuid.toUpperCase()}`,
+  });
+  const shortlistedId = insertRawJob({
+    stage: "shortlisted",
+    title: "Backend Engineer",
+    company: "Checkly",
+    url: `https://jobs.ashbyhq.test/checkly/${uuid}/application?utm_source=feed`,
+  });
+
+  // Pair 3: Both have their own applications -> MUST stay apart so no application/tracker is lost.
+  const appA = insertRawJob({
+    stage: "applied",
+    title: "Infra Engineer",
+    company: "Acme",
+    url: "https://jobs.ashbyhq.test/Acme/11111111-1111-1111-1111-111111111111",
+  });
+  const appB = insertRawJob({
+    stage: "resume",
+    title: "Infra Engineer",
+    company: "Acme",
+    url: "https://jobs.ashbyhq.test/acme/11111111-1111-1111-1111-111111111111/application",
+  });
+  store
+    .sql(
+      `INSERT INTO applications (job_id, mode, state, attempt, queued_at, updated_at, submitted_at)
+       VALUES (?, 'autonomous_submit', 'submitted', 1, ?, ?, ?), (?, 'autonomous_submit', 'queued', 1, ?, ?, NULL)`,
+    )
+    .run(appA, now, now, now, appB, now, now);
+
+  const report = store.mergeSamePostings();
+  expect(report.merged).toEqual(
+    expect.arrayContaining([
+      { kept: appliedId, merged: dupResumeId },
+      { kept: shortlistedId, merged: foundId },
+    ]),
+  );
+  expect(report.keptApart).toHaveLength(1);
+  expect(report.keptApart[0]?.ids).toEqual([appA, appB]);
+  expect(report.keptApart[0]?.tables).toEqual(
+    expect.arrayContaining(["applications", "tracker"]),
+  );
+
+  expect(store.getJob(dupResumeId)).toBeNull();
+  expect(store.getJob(appliedId)?.stage).toBe("applied");
+  expect(store.getJob(foundId)).toBeNull();
+  expect(store.getJob(shortlistedId)?.stage).toBe("shortlisted");
+  expect(store.getJob(appA)).not.toBeNull();
+  expect(store.getJob(appB)).not.toBeNull();
+
+  // Stage counts and tracker counts stay in exact parity.
+  const actualStageCounts = store
+    .sql("SELECT stage, COUNT(*) AS n FROM jobs GROUP BY stage ORDER BY stage")
+    .all();
+  const storedStageCounts = store
+    .sql("SELECT stage, n FROM job_stage_counts WHERE n > 0 ORDER BY stage")
+    .all();
+  expect(storedStageCounts).toEqual(actualStageCounts);
+
+  const actualTrackerCounts = store
+    .sql(
+      "SELECT status, COUNT(*) AS n FROM tracker GROUP BY status ORDER BY status",
+    )
+    .all();
+  const storedTrackerCounts = store
+    .sql("SELECT status, n FROM tracker_counts WHERE n > 0 ORDER BY status")
+    .all();
+  expect(storedTrackerCounts).toEqual(actualTrackerCounts);
+
+  // Mixed-case key was rebuilt to canonical lowercase form.
+  expect(
+    store
+      .sql("SELECT key, job_id FROM job_keys WHERE job_id = ? AND key LIKE 'url:%'")
+      .all(appliedId),
+  ).toEqual([{ key: `url:jobs.ashbyhq.test/elevenlabs/${uuid}`, job_id: appliedId }]);
+
+  // Idempotent on second run.
+  const secondReport = store.mergeSamePostings();
+  expect(secondReport.untangled).toEqual([]);
+  expect(secondReport.merged).toEqual([]);
+  expect(secondReport.keptApart).toHaveLength(1);
+  expect(secondReport.keptApart[0]?.ids).toEqual([appA, appB]);
 });

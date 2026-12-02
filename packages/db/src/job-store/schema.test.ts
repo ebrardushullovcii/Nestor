@@ -1333,4 +1333,500 @@ describe("legacy state startup reconciliation", () => {
       }
     });
   });
+
+  it("reconciles W197 legacy hygiene idempotently: junk apply_urls, mixed-case job_keys, duplicate send_outcomes, uncertain-vs-submitted ledger, stopped errors, needs_you suffixes, and stale failed resumes on applied jobs", () => {
+    withFile((file) => {
+      const store = openJobStore(file);
+      const now = Date.now();
+      const uuid = "e6924f60-a1b2-4c3d-9e8f-1234567890ab";
+
+      const insertJob = (input: {
+        stage: string;
+        title: string;
+        company: string;
+        url: string;
+        applyUrl?: string | null;
+      }) =>
+        (
+          store
+            .sql(
+              `INSERT INTO jobs (stage, stage_at, title, company, location, found_at, seen_at, source_label, url, apply_url)
+               VALUES (?, ?, ?, ?, 'Remote', ?, ?, 'Board', ?, ?) RETURNING id`,
+            )
+            .get(
+              input.stage,
+              now,
+              input.title,
+              input.company,
+              now,
+              now,
+              input.url,
+              input.applyUrl ?? null,
+            ) as { id: number }
+        ).id;
+
+      // 1. Junk apply_url + junk job_keys vs valid apply_url + mixed-case job_keys
+      const junkJobId = insertJob({
+        stage: "found",
+        title: "Product Engineer",
+        company: "Northwind",
+        url: "https://board.example.test/jobs/product-1",
+        applyUrl: "https://account.board.example.test/v3/signin?continue=/apply",
+      });
+      const oopsJobId = insertJob({
+        stage: "found",
+        title: "Design Engineer",
+        company: "Northwind",
+        url: "https://board.example.test/jobs/design-2",
+        applyUrl: "https://board.example.test/oops",
+      });
+      const validJobId = insertJob({
+        stage: "applied",
+        title: "Staff Software Engineer",
+        company: "ElevenLabs",
+        url: `https://jobs.ashbyhq.test/ElevenLabs/${uuid}`,
+        applyUrl: `https://jobs.ashbyhq.test/ElevenLabs/${uuid}/application`,
+      });
+      const shortCaseJobId = insertJob({
+        stage: "found",
+        title: "QA Engineer",
+        company: "Contoso",
+        url: "https://board.example.test/jobs/ABC",
+      });
+      store
+        .sql(
+          `INSERT OR IGNORE INTO job_keys (key, job_id) VALUES
+            ('url:account.board.example.test/v3/signin?continue=/apply', ?),
+            ('url:board.example.test/oops', ?),
+            ('url:jobs.ashbyhq.test/ElevenLabs/${uuid.toUpperCase()}/application', ?),
+            ('url:board.example.test/jobs/ABC', ?)`,
+        )
+        .run(junkJobId, oopsJobId, validJobId, shortCaseJobId);
+
+      // 2. Uncertain app with confirmed submitted row in send_outcomes (must reconcile -> submitted/applied!)
+      const uncertainWithConfirmJobId = insertJob({
+        stage: "resume",
+        title: "Backend Engineer",
+        company: "Stripe",
+        url: "https://employer.example.test/jobs/backend-1919",
+      });
+      const uncertainConfirmAppId = (
+        store
+          .sql(
+            `INSERT INTO applications (job_id, mode, state, attempt, queued_at, updated_at, error)
+             VALUES (?, 'autonomous_submit', 'uncertain', 1, ?, ?, 'Could not confirm') RETURNING id`,
+          )
+          .get(uncertainWithConfirmJobId, now, now) as { id: number }
+      ).id;
+      const confirmedAt = "2026-11-28T10:15:00.000Z";
+      const confirmedLaterAt = "2026-11-28T10:17:00.000Z";
+      const outcomeEarly = {
+        id: "outcome_1919_early",
+        preflightId: "preflight_1919",
+        idempotencyKey: "key_1919",
+        authorityEnvelopeId: "env_1",
+        authorityRevision: 1,
+        runId: `application_run_${uncertainConfirmAppId}`,
+        jobId: String(uncertainWithConfirmJobId),
+        resultId: `application_${uncertainConfirmAppId}_attempt_1`,
+        applicationRecordId: `application_${uncertainConfirmAppId}`,
+        outcome: "submitted",
+        attemptedAt: "2026-11-28T10:14:00.000Z",
+        verifiedAt: confirmedAt,
+        evidence: [
+          {
+            id: "ev_1",
+            kind: "employer_site_state",
+            observedAt: confirmedAt,
+            destination: {
+              origin: "https://employer.example.test",
+              safePath: "/jobs/backend-1919/confirmation",
+            },
+            artifactRefId: null,
+            summary: "Application received.",
+          },
+        ],
+        retry: { eligible: false, blockReason: "submission_confirmed" },
+      };
+      const outcomeDupLater = {
+        ...outcomeEarly,
+        id: "outcome_1919_dup_later",
+        verifiedAt: confirmedLaterAt,
+      };
+      // Drop dedupe trigger temporarily to simulate pre-fix duplicate submitted rows in send_outcomes.
+      store.sql("DROP TRIGGER IF EXISTS send_outcomes_dedupe_submitted_insert").run();
+      store
+        .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?), (?, ?, ?)")
+        .run(
+          outcomeEarly.id,
+          String(uncertainWithConfirmJobId),
+          JSON.stringify(outcomeEarly),
+          outcomeDupLater.id,
+          String(uncertainWithConfirmJobId),
+          JSON.stringify(outcomeDupLater),
+        );
+      store
+        .sql(
+          `INSERT INTO send_keys (id, idempotency_key, preflight_id, value)
+           VALUES ('sk_1919', 'key_1919', 'preflight_1919', ?)`,
+        )
+        .run(
+          JSON.stringify({
+            id: "sk_1919",
+            idempotencyKey: "key_1919",
+            preflightId: "preflight_1919",
+            outcomeId: outcomeDupLater.id,
+            outcome: "submitted",
+          }),
+        );
+
+      // 3. Genuinely unsettled uncertain app (NO submitted row in send_outcomes -> MUST stay uncertain!)
+      const genuinelyUncertainJobId = insertJob({
+        stage: "resume",
+        title: "Security Engineer",
+        company: "Cloudflare",
+        url: "https://employer.example.test/jobs/sec-1",
+      });
+      const genuinelyUncertainAppId = (
+        store
+          .sql(
+            `INSERT INTO applications (job_id, mode, state, attempt, queued_at, updated_at, error)
+             VALUES (?, 'autonomous_submit', 'uncertain', 1, ?, ?, 'Check the site') RETURNING id`,
+          )
+          .get(genuinelyUncertainJobId, now, now) as { id: number }
+      ).id;
+      store
+        .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+        .run(
+          "outcome_sec_uncertain",
+          String(genuinelyUncertainJobId),
+          JSON.stringify({
+            id: "outcome_sec_uncertain",
+            preflightId: "preflight_sec",
+            idempotencyKey: "key_sec",
+            jobId: String(genuinelyUncertainJobId),
+            applicationRecordId: `application_${genuinelyUncertainAppId}`,
+            outcome: "outcome_uncertain",
+            attemptedAt: confirmedAt,
+            verifiedAt: null,
+            evidence: [],
+          }),
+        );
+
+      // 4. Explicitly revised uncertain app (send_keys says outcome_uncertain -> MUST stay uncertain!)
+      const revisedUncertainJobId = insertJob({
+        stage: "shortlisted",
+        title: "Data Engineer",
+        company: "Databricks",
+        url: "https://employer.example.test/jobs/data-revised",
+      });
+      const revisedUncertainAppId = (
+        store
+          .sql(
+            `INSERT INTO applications (job_id, mode, state, attempt, queued_at, updated_at)
+             VALUES (?, 'autonomous_submit', 'uncertain', 1, ?, ?) RETURNING id`,
+          )
+          .get(revisedUncertainJobId, now, now) as { id: number }
+      ).id;
+      store
+        .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+        .run(
+          "outcome_revised_old_sub",
+          String(revisedUncertainJobId),
+          JSON.stringify({
+            ...outcomeEarly,
+            id: "outcome_revised_old_sub",
+            preflightId: "preflight_revised",
+            idempotencyKey: "key_revised",
+            jobId: String(revisedUncertainJobId),
+            applicationRecordId: `application_${revisedUncertainAppId}`,
+          }),
+        );
+      store
+        .sql(
+          `INSERT INTO send_keys (id, idempotency_key, preflight_id, value)
+           VALUES ('sk_revised', 'key_revised', 'preflight_revised', ?)`,
+        )
+        .run(
+          JSON.stringify({
+            id: "sk_revised",
+            idempotencyKey: "key_revised",
+            preflightId: "preflight_revised",
+            outcomeId: "outcome_revised_uncertain",
+            outcome: "outcome_uncertain",
+          }),
+        );
+
+      // 5. Stopped app with NULL error vs needs_you app with NULL error (needs_you MUST keep error = NULL!)
+      const stoppedJobId = insertJob({
+        stage: "resume",
+        title: "Frontend Engineer",
+        company: "Linear",
+        url: "https://employer.example.test/jobs/fe-1",
+      });
+      const stoppedAppId = (
+        store
+          .sql(
+            `INSERT INTO applications (job_id, mode, state, attempt, queued_at, updated_at, error)
+             VALUES (?, 'autonomous_submit', 'stopped', 1, ?, ?, NULL) RETURNING id`,
+          )
+          .get(stoppedJobId, now, now) as { id: number }
+      ).id;
+      const needsYouJobId = insertJob({
+        stage: "resume",
+        title: "Mobile Engineer",
+        company: "Linear",
+        url: "https://employer.example.test/jobs/mob-1",
+      });
+      const needsYouAppId = (
+        store
+          .sql(
+            `INSERT INTO applications (job_id, mode, state, attempt, queued_at, updated_at, error)
+             VALUES (?, 'autonomous_submit', 'needs_you', 1, ?, ?, NULL) RETURNING id`,
+          )
+          .get(needsYouJobId, now, now) as { id: number }
+      ).id;
+
+      // 6. Open needs_you task with trailing " — Select..." and " - Select..." suffixes
+      const selectTask1 = (
+        store
+          .sql(
+            `INSERT INTO needs_you (kind, answer_key, country, site_origin, prompt, prompt_key, input, options_json, opened_at)
+             VALUES ('question', 'gender_q', '', 'https://employer.example.test', 'Gender — Select...', 'gender select', 'choice', '["Male","Female"]', ?) RETURNING id`,
+          )
+          .get(now) as { id: number }
+      ).id;
+      const selectTask2 = (
+        store
+          .sql(
+            `INSERT INTO needs_you (kind, answer_key, country, site_origin, prompt, prompt_key, input, options_json, opened_at)
+             VALUES ('question', 'country_q', '', 'https://employer.example.test', 'Country of residence - Select...', 'country of residence select', 'choice', '["US","UK"]', ?) RETURNING id`,
+          )
+          .get(now) as { id: number }
+      ).id;
+
+      // 7. Stale resumes.state = 'failed' on already-applied jobs (one with draft, one empty stub)
+      const appliedEmptyFailedResumeJobId = insertJob({
+        stage: "applied",
+        title: "Systems Engineer",
+        company: "Oxide",
+        url: "https://employer.example.test/jobs/sys-3412",
+      });
+      store
+        .sql(
+          `INSERT INTO resumes (job_id, level, state, updated_at, error, draft_json)
+           VALUES (?, 'tailored', 'failed', ?, 'Insufficient credits', '{"id":"draft-1"}'),
+                  (?, 'tailored', 'failed', ?, 'Insufficient credits', NULL)`,
+        )
+        .run(validJobId, now, appliedEmptyFailedResumeJobId, now);
+
+      // 8. Submitted application with resume_artifact_json missing its resume_pdf_assets row
+      const pdfSha = "b".repeat(64);
+      const validAppId = (
+        store
+          .sql(
+            `INSERT INTO applications (job_id, mode, state, attempt, queued_at, updated_at, submitted_at)
+             VALUES (?, 'autonomous_submit', 'submitted', 1, ?, ?, ?) RETURNING id`,
+          )
+          .get(validJobId, now, now, now) as { id: number }
+      ).id;
+      store
+        .sql(
+          `INSERT INTO application_details (application_id, attempt, resume_artifact_json, profile_digest)
+           VALUES (?, 1, ?, 'digest')`,
+        )
+        .run(
+          validAppId,
+          JSON.stringify({
+            id: "art_1",
+            jobId: String(validJobId),
+            source: "tailored_export",
+            fileName: "resume.pdf",
+            filePath: "/data/documents/resumes/generated/resume-valid.pdf",
+            sha256: pdfSha,
+            approvedAt: null,
+          }),
+        );
+
+      store.close();
+
+      for (const pass of [1, 2]) {
+        const reopened = openJobStore(file);
+        try {
+          // 1. Junk apply_url cleared, valid url preserved, mixed-case job_keys rebuilt
+          expect(
+            reopened
+              .sql("SELECT url, apply_url FROM jobs WHERE id = ?")
+              .get(junkJobId),
+          ).toEqual({
+            url: "https://board.example.test/jobs/product-1",
+            apply_url: null,
+          });
+          expect(
+            reopened
+              .sql("SELECT url, apply_url FROM jobs WHERE id = ?")
+              .get(oopsJobId),
+          ).toEqual({
+            url: "https://board.example.test/jobs/design-2",
+            apply_url: null,
+          });
+          expect(
+            reopened
+              .sql("SELECT key FROM job_keys WHERE job_id IN (?, ?)")
+              .all(junkJobId, oopsJobId),
+          ).toEqual([]);
+          expect(
+            reopened
+              .sql("SELECT key FROM job_keys WHERE job_id = ?")
+              .all(validJobId),
+          ).toEqual([{ key: `url:jobs.ashbyhq.test/elevenlabs/${uuid}` }]);
+          expect(
+            reopened
+              .sql("SELECT key FROM job_keys WHERE job_id = ?")
+              .all(shortCaseJobId),
+          ).toEqual([{ key: "url:board.example.test/jobs/ABC" }]);
+
+          // 2. Duplicate submitted rows collapsed to the earliest verified row & references updated
+          expect(
+            reopened
+              .sql("SELECT id FROM send_outcomes WHERE job_id = ?")
+              .all(String(uncertainWithConfirmJobId)),
+          ).toEqual([
+            {
+              id: pass === 1 ? outcomeEarly.id : "outcome_1919_retry_write",
+            },
+          ]);
+          if (pass === 1) {
+            expect(
+              reopened
+                .sql("SELECT json_extract(value, '$.outcomeId') AS oid FROM send_keys WHERE id = 'sk_1919'")
+                .get(),
+            ).toEqual({ oid: outcomeEarly.id });
+
+            // Trigger keeps future same-preflight submitted inserts idempotent (1 row)
+            reopened
+              .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+              .run(
+                "outcome_1919_retry_write",
+                String(uncertainWithConfirmJobId),
+                JSON.stringify({ ...outcomeEarly, id: "outcome_1919_retry_write" }),
+              );
+            expect(
+              reopened
+                .sql("SELECT id FROM send_outcomes WHERE job_id = ?")
+                .all(String(uncertainWithConfirmJobId)),
+            ).toEqual([{ id: "outcome_1919_retry_write" }]);
+          }
+
+          // 3. Uncertain app with confirmed submitted outcome reconciled -> submitted/applied
+          expect(
+            reopened
+              .sql("SELECT state, error FROM applications WHERE id = ?")
+              .get(uncertainConfirmAppId),
+          ).toEqual({ state: "submitted", error: null });
+          expect(
+            reopened
+              .sql("SELECT stage FROM jobs WHERE id = ?")
+              .get(uncertainWithConfirmJobId),
+          ).toEqual({ stage: "applied" });
+          expect(
+            reopened
+              .sql("SELECT status FROM tracker WHERE job_id = ?")
+              .get(uncertainWithConfirmJobId),
+          ).toEqual({ status: "applied" });
+
+          // 4. Genuinely uncertain & explicitly revised uncertain apps untouched!
+          expect(
+            reopened
+              .sql("SELECT state FROM applications WHERE id = ?")
+              .get(genuinelyUncertainAppId),
+          ).toEqual({ state: "uncertain" });
+          expect(
+            reopened
+              .sql("SELECT state FROM applications WHERE id = ?")
+              .get(revisedUncertainAppId),
+          ).toEqual({ state: "uncertain" });
+
+          // 5. Stopped blank error backfilled; needs_you error stays NULL!
+          expect(
+            reopened
+              .sql("SELECT error FROM applications WHERE id = ?")
+              .get(stoppedAppId),
+          ).toEqual({
+            error:
+              "Stopped before submitting (reason not recorded in earlier build).",
+          });
+          expect(
+            reopened
+              .sql("SELECT error FROM applications WHERE id = ?")
+              .get(needsYouAppId),
+          ).toEqual({ error: null });
+
+          // 6. Open needs_you prompts stripped of " — Select..." / " - Select..."
+          expect(
+            reopened
+              .sql("SELECT prompt, prompt_key FROM needs_you WHERE id = ?")
+              .get(selectTask1),
+          ).toEqual({ prompt: "Gender", prompt_key: "gender" });
+          expect(
+            reopened
+              .sql("SELECT prompt, prompt_key FROM needs_you WHERE id = ?")
+              .get(selectTask2),
+          ).toEqual({
+            prompt: "Country of residence",
+            prompt_key: "country of residence",
+          });
+
+          // 7. Stale failed resumes on already-applied jobs cleaned without losing draft data
+          expect(
+            reopened
+              .sql("SELECT state, error, draft_json FROM resumes WHERE job_id = ?")
+              .get(validJobId),
+          ).toEqual({
+            state: "ready",
+            error: null,
+            draft_json: '{"id":"draft-1"}',
+          });
+          expect(
+            reopened
+              .sql("SELECT * FROM resumes WHERE job_id = ?")
+              .get(appliedEmptyFailedResumeJobId),
+          ).toBeUndefined();
+
+          // 8. Backfilled resume_pdf_assets row for submitted application
+          expect(
+            reopened
+              .sql("SELECT path, sha256 FROM resume_pdf_assets WHERE job_id = ?")
+              .get(validJobId),
+          ).toEqual({
+            path: "/data/documents/resumes/generated/resume-valid.pdf",
+            sha256: pdfSha,
+          });
+
+          // Parity check for job_stage_counts and tracker_counts
+          expect(
+            reopened
+              .sql("SELECT stage, n FROM job_stage_counts WHERE n > 0 ORDER BY stage")
+              .all(),
+          ).toEqual(
+            reopened
+              .sql("SELECT stage, COUNT(*) AS n FROM jobs GROUP BY stage ORDER BY stage")
+              .all(),
+          );
+          expect(
+            reopened
+              .sql("SELECT status, n FROM tracker_counts WHERE n > 0 ORDER BY status")
+              .all(),
+          ).toEqual(
+            reopened
+              .sql("SELECT status, COUNT(*) AS n FROM tracker GROUP BY status ORDER BY status")
+              .all(),
+          );
+          expect(pass).toBeGreaterThan(0);
+        } finally {
+          reopened.close();
+        }
+      }
+    });
+  });
 });

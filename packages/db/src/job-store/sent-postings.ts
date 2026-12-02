@@ -1,4 +1,8 @@
-import { normalizeUrl, roleRangeEnd } from "./found-jobs";
+import {
+  isNonPostingApplyUrl,
+  normalizeUrl,
+  roleRangeEnd,
+} from "./found-jobs";
 import type { Statements } from "./statements";
 
 interface SentRecord {
@@ -34,7 +38,7 @@ function recordPages(record: SentRecord): string[] {
     if (receipt.kind === "final" && receipt.url) pages.push(receipt.url);
   const review = parse(record.review) as { pageUrl?: string } | null;
   if (review?.pageUrl) pages.push(review.pageUrl);
-  return pages;
+  return pages.filter((page) => !isNonPostingApplyUrl(page));
 }
 
 /** A normalized URL's host and path segments. */
@@ -68,7 +72,17 @@ export function sentPages(sql: Statements, id: number): Set<string> {
      FROM applications a LEFT JOIN application_details d ON d.application_id = a.id
      WHERE a.job_id = ? AND a.state = 'submitted'`,
   ).all(id) as unknown as SentRecord[];
-  return new Set(records.flatMap(recordPages).map(normalizeUrl));
+  const ledgerOutcomes = sql(
+    `SELECT value AS outcome FROM send_outcomes
+     WHERE job_id = ? AND json_valid(value) AND json_extract(value, '$.outcome') = 'submitted'`,
+  ).all(String(id)) as { outcome: string }[];
+  const pages = [
+    ...records.flatMap(recordPages),
+    ...ledgerOutcomes.flatMap((row) =>
+      recordPages({ outcome: row.outcome, execution: null, review: null }),
+    ),
+  ];
+  return new Set(pages.map(normalizeUrl));
 }
 
 /** Whether one of these pages lies at or under this employer posting. */
