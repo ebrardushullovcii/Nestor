@@ -17,13 +17,17 @@ import {
   inferSourceIntelligenceFromTarget,
 } from "./workspace-source-intelligence";
 
-export type PublicProviderSourceCheckResult = {
+type VerifiedPublicProviderSourceCheck = {
   artifact: SourceInstructionArtifact;
   attempt: SourceDebugWorkerAttempt;
   evidenceRefs: SourceDebugEvidenceRef[];
   proofSummary: string;
   jobCount: number;
 };
+
+type PublicProviderSourceCheckResult =
+  | VerifiedPublicProviderSourceCheck
+  | { missingApiUrl: string; httpStatus: 404 | 410 };
 
 function resolveProviderApplyPath(
   jobs: Awaited<ReturnType<typeof collectPublicProviderJobs>>["jobs"],
@@ -75,6 +79,13 @@ export async function runPublicProviderSourceCheck(input: {
     source: input.source,
     ...(input.signal ? { signal: input.signal } : {}),
   });
+
+  if (collection.httpStatus === 404 || collection.httpStatus === 410) {
+    return {
+      missingApiUrl: provider.publicApiUrlTemplate,
+      httpStatus: collection.httpStatus,
+    };
+  }
 
   if (collection.warning || collection.jobs.length === 0) {
     return null;

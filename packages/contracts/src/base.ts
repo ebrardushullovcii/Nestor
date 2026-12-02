@@ -494,6 +494,7 @@ export const SourceIntelligenceProviderKeySchema = z.enum(
 
 export const sourceIntelligenceApiAvailabilityValues = [
   "available",
+  "unavailable",
   "unconfirmed",
   "not_supported",
 ] as const;

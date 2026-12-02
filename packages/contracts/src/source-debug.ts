@@ -46,6 +46,7 @@ export const SourceDebugPhaseEvidenceSchema = z.object({
   visibleControls: z.array(NonEmptyStringSchema).default([]),
   successfulInteractions: z.array(NonEmptyStringSchema).default([]),
   routeSignals: z.array(NonEmptyStringSchema).default([]),
+  listingPageUrls: z.array(UrlStringSchema).optional(),
   attemptedControls: z.array(NonEmptyStringSchema).default([]),
   warnings: z.array(NonEmptyStringSchema).default([]),
   visualFindings: z.array(SourceDebugVisualFindingSchema).default([]),
@@ -309,10 +310,15 @@ export type SourceIntelligenceRoutePattern = z.infer<
   typeof SourceIntelligenceRoutePatternSchema
 >;
 
+const SourceIntelligenceCollectionMethodSchema = z.enum([
+  ...JobDiscoveryCollectionMethodSchema.options,
+  "browser",
+]);
+
 export const SourceIntelligenceCollectionStrategySchema = z.object({
   preferredMethod:
-    JobDiscoveryCollectionMethodSchema.default("fallback_search"),
-  rankedMethods: z.array(JobDiscoveryCollectionMethodSchema).default([]),
+    SourceIntelligenceCollectionMethodSchema.default("fallback_search"),
+  rankedMethods: z.array(SourceIntelligenceCollectionMethodSchema).default([]),
   startingRoutes: z.array(SourceIntelligenceRouteSchema).default([]),
   searchRouteTemplates: z.array(SourceIntelligenceRouteSchema).default([]),
   detailRoutePatterns: z.array(SourceIntelligenceRoutePatternSchema).default([]),

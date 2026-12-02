@@ -15,6 +15,10 @@ import {
   type SourceDebugWorkerAttempt,
   type SourceInstructionArtifact,
 } from "@nestor/contracts";
+import {
+  isRuntimeStopNotice,
+  isSourceDebugRunDiagnostic,
+} from "./source-instruction-evidence";
 import { normalizeText, uniqueStrings } from "./shared";
 import {
   DISCOVERY_READER_LOST_ERROR,
@@ -941,7 +945,12 @@ export function canonicalizeRouteForReuse(
   anchorUrl: URL | null,
 ): string | null {
   const parsed = tryParseUrl(value);
-  if (!parsed) {
+  if (
+    !parsed ||
+    !["http:", "https:"].includes(parsed.protocol) ||
+    parsed.username ||
+    parsed.password
+  ) {
     return null;
   }
 
@@ -2478,7 +2487,7 @@ export function buildDetailGuidanceFromEvidence(input: {
     ];
     for (const rawLine of candidates) {
       const line = rawLine.trim();
-      if (!line) {
+      if (!line || isSourceDebugRunDiagnostic(line, attempt)) {
         continue;
       }
       if (/^(?:apply note|reliable control|filter note):/iu.test(line)) {
@@ -2521,6 +2530,7 @@ export function buildSourceIntelligenceArtifact(input: {
   attempts: readonly SourceDebugWorkerAttempt[];
   currentArtifact: SourceInstructionArtifact | null;
   verification?: SourceInstructionArtifact["verification"];
+  missingProviderApiUrl?: string;
 }) {
   const orderedAttempts = [
     ...input.attempts.filter(
@@ -2529,7 +2539,15 @@ export function buildSourceIntelligenceArtifact(input: {
     ...input.attempts.filter(
       (attempt) => attempt.phase === "replay_verification",
     ),
-  ];
+  ].map((attempt) => ({
+    ...attempt,
+    resultSummary: isSourceDebugRunDiagnostic(attempt.resultSummary, attempt)
+      ? ""
+      : attempt.resultSummary,
+    confirmedFacts: attempt.confirmedFacts.filter(
+      (line) => !isSourceDebugRunDiagnostic(line, attempt),
+    ),
+  }));
   const detailRoutePatterns = extractDetailRoutePatterns({
     target: input.target,
     attempts: orderedAttempts,
@@ -2541,14 +2559,59 @@ export function buildSourceIntelligenceArtifact(input: {
   ]);
   const discoveredUrls = extractSameHostUrls(input.target, routeLines);
   const anchorUrl = tryParseUrl(input.target.startingUrl);
+  const detectedProvider = detectProvider(input.target, discoveredUrls);
+  const knownProvider =
+    input.currentArtifact?.intelligence.provider ?? detectedProvider;
   const provider =
-    input.currentArtifact?.intelligence.provider ??
-    detectProvider(input.target, discoveredUrls);
+    detectedProvider &&
+    input.missingProviderApiUrl === detectedProvider.publicApiUrlTemplate
+      ? { ...detectedProvider, apiAvailability: "unavailable" as const }
+      : knownProvider;
+  const apiUnavailable = provider?.apiAvailability === "unavailable";
+  const passedReplayAttempt = orderedAttempts.findLast(
+    (attempt) =>
+      attempt.phase === "replay_verification" &&
+      attempt.outcome === "succeeded",
+  );
 
+  // A page that supplied postings can be reused even if the browser followed
+  // a link or redirect to a different host. URLs mentioned in prose still
+  // follow the existing same-host route rules.
+  const observedListingUrls = apiUnavailable
+    ? [
+        ...(passedReplayAttempt?.phaseEvidence?.listingPageUrls ?? []),
+        ...orderedAttempts.flatMap((attempt) =>
+          attempt.outcome === "succeeded"
+            ? (attempt.phaseEvidence?.listingPageUrls ?? [])
+            : [],
+        ),
+      ]
+    : [];
+  const observedListingRoutes = uniqueRoutes(
+    observedListingUrls.flatMap((value) => {
+      const url = canonicalizeRouteForReuse(value, null);
+      return url &&
+        shouldKeepRouteForReuse({
+          url,
+          kind: "listing",
+          targetStartingUrl: input.target.startingUrl,
+        })
+        ? [
+            {
+              url,
+              kind: "listing",
+              label: "Observed listing route",
+              confidence: 0.9,
+            },
+          ]
+        : [];
+    }),
+  );
+  const routeAnchor = apiUnavailable ? null : anchorUrl;
   const existingRouteKinds = new Map<string, ReusableRouteKind>();
   for (const route of input.currentArtifact?.intelligence.collection
     .startingRoutes ?? []) {
-    const normalizedUrl = canonicalizeRouteForReuse(route.url, anchorUrl);
+    const normalizedUrl = canonicalizeRouteForReuse(route.url, routeAnchor);
     if (normalizedUrl) {
       existingRouteKinds.set(normalizedUrl, route.kind);
     }
@@ -2609,7 +2672,21 @@ export function buildSourceIntelligenceArtifact(input: {
         null)
       : null) ?? null;
 
+  const missingProviderRoute = provider?.publicApiUrlTemplate
+    ? canonicalizeRouteForReuse(provider.publicApiUrlTemplate, null)
+    : null;
+  const replayListingUrls =
+    passedReplayAttempt?.phaseEvidence?.listingPageUrls ?? [];
+  const replayUsedDifferentEntry =
+    apiUnavailable &&
+    normalizedStartingUrl !== null &&
+    replayListingUrls.length > 0 &&
+    !replayListingUrls.some(
+      (url) => canonicalizeRouteForReuse(url, anchorUrl) === normalizedStartingUrl,
+    ) &&
+    observedListingRoutes.length > 0;
   const startingRoutes = uniqueRoutes([
+    ...observedListingRoutes,
     {
       url: input.target.startingUrl,
       label: "Starting URL",
@@ -2622,7 +2699,7 @@ export function buildSourceIntelligenceArtifact(input: {
     ...(
       input.currentArtifact?.intelligence.collection.startingRoutes ?? []
     ).flatMap((route) => {
-      const normalizedUrl = canonicalizeRouteForReuse(route.url, anchorUrl);
+      const normalizedUrl = canonicalizeRouteForReuse(route.url, routeAnchor);
       if (!normalizedUrl) {
         return [];
       }
@@ -2671,15 +2748,26 @@ export function buildSourceIntelligenceArtifact(input: {
           ]
         : [];
     }),
-  ]);
+  ]).filter((route) => {
+    if (!apiUnavailable) return true;
+    const url = canonicalizeRouteForReuse(route.url, null);
+    return (
+      (missingProviderRoute === null || url !== missingProviderRoute) &&
+      (!replayUsedDifferentEntry || url !== normalizedStartingUrl)
+    );
+  });
   const searchRouteTemplates = uniqueRoutes(
     startingRoutes.filter((route) => route.kind === "search"),
   );
-  const preferredMethod = inferPreferredCollectionMethod(
-    provider,
-    startingRoutes,
-    input.currentArtifact,
-  );
+  const preferredMethod: SourceIntelligenceArtifact["collection"]["preferredMethod"] =
+    input.currentArtifact?.intelligence.overrides.forceMethod ??
+    (apiUnavailable && passedReplayAttempt
+      ? "browser"
+      : inferPreferredCollectionMethod(
+          provider,
+          startingRoutes,
+          input.currentArtifact,
+        ));
   const stableControlNames = extractConciseControlNames(orderedAttempts);
   const selectorFingerprints = extractSelectorFingerprints({
     attempts: orderedAttempts,
@@ -2689,7 +2777,9 @@ export function buildSourceIntelligenceArtifact(input: {
     targetStartingUrl: input.target.startingUrl,
   });
   const listingMarkers = deduplicateTopicLines([
-    ...(input.currentArtifact?.intelligence.collection.listingMarkers ?? []),
+    ...(
+      input.currentArtifact?.intelligence.collection.listingMarkers ?? []
+    ).filter((line) => !isRuntimeStopNotice(line)),
     ...stableControlNames.filter((value) =>
       /job|listing|result|card/i.test(value),
     ),
@@ -2797,13 +2887,6 @@ export function buildSourceIntelligenceArtifact(input: {
           ],
     ),
   );
-  const passedReplayAttempt = [...input.attempts]
-    .reverse()
-    .find(
-      (attempt) =>
-        attempt.phase === "replay_verification" &&
-        attempt.outcome === "succeeded",
-    );
   const replayVerified =
     input.verification?.outcome === "passed" || Boolean(passedReplayAttempt);
   const verifiedAt =
@@ -2833,7 +2916,10 @@ export function buildSourceIntelligenceArtifact(input: {
             : null,
           "fallback_search",
         ].filter(
-          (value): value is JobDiscoveryCollectionMethod => value !== null,
+          (
+            value,
+          ): value is SourceIntelligenceArtifact["collection"]["preferredMethod"] =>
+            value !== null,
         ),
       ),
       startingRoutes,
@@ -2951,6 +3037,9 @@ export function buildDiscoveryStartingUrls(
   const anchorUrl = tryParseUrl(target.startingUrl);
   const normalizeRoute = (url: string) =>
     canonicalizeRouteForReuse(url, anchorUrl);
+  const verifiedBrowserFallback =
+    artifact.intelligence.collection.preferredMethod === "browser" &&
+    artifact.intelligence.provider?.apiAvailability === "unavailable";
   const deniedRoutes = resolveDeniedDiscoveryRoutes(artifact, anchorUrl);
   const isDeniedRoute = (url: string | null) =>
     url != null && deniedRoutes.some((deniedRoute) => deniedRoute === url);
@@ -2989,7 +3078,10 @@ export function buildDiscoveryStartingUrls(
     });
   const learnedStartingRoutes =
     artifact.intelligence.collection.startingRoutes.flatMap((route) => {
-      const normalized = normalizeRoute(route.url);
+      const normalized = canonicalizeRouteForReuse(
+        route.url,
+        verifiedBrowserFallback ? null : anchorUrl,
+      );
       const kind = normalized
         ? resolveRouteKindForReuse(normalized, route.kind)
         : null;
@@ -3017,7 +3109,7 @@ export function buildDiscoveryStartingUrls(
   // The search agent types the person's search into the site itself; no
   // rule picks a keyword for it (ADR 0041).
   const routes = uniqueStrings(
-    (preferredMethod === "careers_page"
+    (preferredMethod === "careers_page" || preferredMethod === "browser"
       ? [
           ...overrideRoutes,
           ...learnedStartingRoutes,
@@ -3654,6 +3746,7 @@ export async function collectPublicProviderJobs(input: {
   jobs: JobPosting[];
   warning: string | null;
   pagesCovered?: number;
+  httpStatus?: number;
 }> {
   const provider = input.artifact.intelligence.provider;
   if (!provider || provider.apiAvailability !== "available") {
@@ -3799,6 +3892,9 @@ export async function collectPublicProviderJobs(input: {
       jobs: [],
       pagesCovered,
       warning: describeProviderFailure(error),
+      ...(error instanceof ProviderApiStatusError
+        ? { httpStatus: error.status }
+        : {}),
     };
   }
 }

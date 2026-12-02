@@ -182,12 +182,17 @@ export function deriveSourceDebugStartingUrls(
   } catch {
     return [target.startingUrl];
   }
-  const collection = instructionArtifact?.intelligence.collection;
+  const intelligence = instructionArtifact?.intelligence;
+  const collection = intelligence?.collection;
+  const routeAnchor =
+    intelligence?.provider?.apiAvailability === "unavailable"
+      ? null
+      : targetUrl;
   const routes = [
     ...(collection?.startingRoutes ?? []),
     ...(collection?.searchRouteTemplates ?? []),
   ].flatMap((route) => {
-    const url = canonicalizeRouteForReuse(route.url, targetUrl);
+    const url = canonicalizeRouteForReuse(route.url, routeAnchor);
     return url
       ? [{ url, kind: resolveRouteKindForReuse(url, route.kind) }]
       : [];
@@ -240,8 +245,17 @@ export function classifySourceDebugAttemptOutcome(
   ) {
     return "blocked_manual_step";
   }
-  if (completionMode === "structured_finish") {
-    return result.warning ? "partial" : "succeeded";
+  if (
+    completionMode === "structured_finish" &&
+    !result.agentMetadata?.incomplete &&
+    !result.warning
+  ) {
+    return "succeeded";
+  }
+  if (result.agentMetadata?.incomplete || completionMode !== "forced_finish") {
+    return phase === "replay_verification" && result.jobs.length === 0
+      ? "exhausted_no_progress"
+      : "partial";
   }
 
   const warning = result.warning ?? null;
@@ -300,7 +314,7 @@ export function resolveSourceDebugCompletion(
     };
   }
 
-  if (warning) {
+  if (warning || metadata?.incomplete) {
     return {
       completionMode:
         result.jobs.length > 0
