@@ -715,6 +715,77 @@ it("rejects generic login/auth/error/blog apply URLs at save time and clears leg
   ).toEqual([]);
 });
 
+it.each([
+  [
+    "Isar Aerospace SE",
+    "isaraerospace",
+    "https://job-boards.eu.greenhouse.test/isaraerospace/jobs/4999579101",
+  ],
+  [
+    "EPAM Systems",
+    "EPAM",
+    "https://careers.epam.test/en/vacancy/lead-full-stack-python-software-engineer",
+  ],
+  [
+    "Aleph Alpha Research GmbH",
+    "Alephalpha",
+    "https://jobs.ashbyhq.test/alephalpha/2faca6ec-69bd-4e04-b055-05f24ddf0f4d/application",
+  ],
+])(
+  "joins %s and %s only when their employer form identifies the same posting",
+  (company, alternateCompany, target) => {
+    const first = posting({ company, applyUrl: target });
+    const second = posting({
+      company: alternateCompany,
+      url: "https://otherboard.test/jobs/staff-engineer",
+      sourceId: "otherboard",
+      applyUrl: `${target}?utm_source=otherboard`,
+    });
+    const legacy = open();
+    const [kept, merged] = savedSeparately(legacy, [
+      { ...first, applyUrl: null },
+      { ...second, applyUrl: null },
+    ]);
+    for (const [id, applyUrl] of [
+      [kept, first.applyUrl],
+      [merged, second.applyUrl],
+    ]) {
+      legacy
+        .sql("UPDATE jobs SET apply_url = ? WHERE id = ?")
+        .run(applyUrl!, id!);
+    }
+    expect(legacy.mergeSamePostings().merged).toEqual([{ kept, merged }]);
+
+    const store = open();
+    const result = store.saveFoundJobs({
+      searchId: null,
+      jobs: [first, second],
+    });
+    expect(result.added).toHaveLength(1);
+    expect(result.merged).toEqual(result.added);
+  },
+);
+
+it.each([
+  "https://employer.test/#careers",
+  "mailto:careers@employer.test?subject=Application",
+])("keeps separate openings with the same shared apply link %s", (applyUrl) => {
+  const store = open();
+  const result = store.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      posting({ title: "Backend Engineer", applyUrl }),
+      posting({
+        title: "Platform Engineer",
+        url: "https://otherboard.test/jobs/platform",
+        applyUrl,
+      }),
+    ],
+  });
+  expect(result.added).toHaveLength(2);
+  expect(store.mergeSamePostings().merged).toEqual([]);
+});
+
 it("rebuilds mixed-case job_keys and merges exact canonical-URL duplicate pairs preserving stage rank and ledger records", () => {
   const store = open();
   const uuid = "e6924f60-a1b2-4c3d-9e8f-1234567890ab";

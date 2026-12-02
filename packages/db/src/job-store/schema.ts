@@ -32,6 +32,7 @@ import { PREPARED_FORMS_SCHEMA } from "./prepared-forms";
 import type { DatabaseSync } from "node:sqlite";
 
 import { JOB_SITES_SCHEMA } from "./job-sites";
+import { isSpecificApplyUrl, normalizeUrl } from "./found-jobs";
 import { TRACKER_SCHEMA, TRACKER_TABLE } from "./tracker-schema";
 import { APPLICATION_SCHEMA } from "./application-schema";
 import { SEEN_CARDS_SCHEMA } from "./seen-cards";
@@ -1014,106 +1015,48 @@ WHERE key IN (SELECT old_key FROM rebuilt WHERE norm_key <> old_key);
 `;
 
 const RECONCILE_DUPLICATE_JOBS_SQL = `
--- 6. Retire legacy pre-PR-#578 duplicate jobs rows in found/shortlisted/resume
--- that have no application of their own when their normalized url/apply_url
--- matches another job that already has an application row.
+-- 6. Retire active duplicates while keeping their application history.
+-- A legacy duplicate with no application can also follow an in-flight posting.
 WITH raw_urls(job_id, raw_url) AS (
-  SELECT id, url FROM jobs WHERE url IS NOT NULL AND trim(url) <> ''
+  SELECT id, url FROM jobs
   UNION ALL
-  SELECT id, apply_url FROM jobs WHERE apply_url IS NOT NULL AND trim(apply_url) <> ''
+  SELECT id, apply_url FROM jobs WHERE apply_url IS NOT NULL
   UNION ALL
-  SELECT job_id, url FROM job_sightings WHERE url IS NOT NULL AND trim(url) <> ''
+  SELECT job_id, url FROM job_sightings
   UNION ALL
-  SELECT job_id, apply_url FROM job_sightings WHERE apply_url IS NOT NULL AND trim(apply_url) <> ''
+  SELECT job_id, apply_url FROM job_sightings WHERE apply_url IS NOT NULL
 ),
-step1(job_id, u) AS (
-  SELECT
-    job_id,
-    CASE
-      WHEN lower(trim(raw_url)) LIKE 'https://%' THEN substr(lower(trim(raw_url)), 9)
-      WHEN lower(trim(raw_url)) LIKE 'http://%' THEN substr(lower(trim(raw_url)), 8)
-      ELSE lower(trim(raw_url))
-    END
+posting_keys(job_id, norm_url) AS MATERIALIZED (
+  SELECT DISTINCT job_id, job_posting_key(raw_url)
   FROM raw_urls
 ),
-step2(job_id, u) AS (
-  SELECT
-    job_id,
-    CASE WHEN instr(u, '#') > 0 THEN substr(u, 1, instr(u, '#') - 1) ELSE u END
-  FROM step1
-),
-step3(job_id, u) AS (
-  SELECT
-    job_id,
-    CASE
-      WHEN instr(u, '?') > 0
-        AND u NOT LIKE '%?gh_jid=%' AND u NOT LIKE '%&gh_jid=%'
-        AND u NOT LIKE '%?job_id=%' AND u NOT LIKE '%&job_id=%'
-        AND u NOT LIKE '%?jobid=%' AND u NOT LIKE '%&jobid=%'
-        AND u NOT LIKE '%?jid=%' AND u NOT LIKE '%&jid=%'
-        AND u NOT LIKE '%?id=%' AND u NOT LIKE '%&id=%'
-        AND u NOT LIKE '%?posting=%' AND u NOT LIKE '%&posting=%'
-        AND u NOT LIKE '%?vacancy=%' AND u NOT LIKE '%&vacancy=%'
-        AND u NOT LIKE '%?req=%' AND u NOT LIKE '%&req=%'
-        AND u NOT LIKE '%?reqid=%' AND u NOT LIKE '%&reqid=%'
-        AND u NOT LIKE '%?position=%' AND u NOT LIKE '%&position=%'
-        AND u NOT LIKE '%?opening=%' AND u NOT LIKE '%&opening=%'
-      THEN substr(u, 1, instr(u, '?') - 1)
-      ELSE u
-    END
-  FROM step2
-),
-step4(job_id, u) AS (
-  SELECT
-    job_id,
-    rtrim(
-      CASE
-        WHEN rtrim(u, '/') LIKE '%/application'
-          AND instr(substr(rtrim(u, '/'), instr(rtrim(u, '/'), '/') + 1), '/') > 0
-        THEN substr(rtrim(u, '/'), 1, length(rtrim(u, '/')) - 12)
-        ELSE rtrim(u, '/')
-      END,
-      '/'
-    )
-  FROM step3
-),
-posting_keys(job_id, norm_url) AS (
-  SELECT DISTINCT job_id, u
-  FROM step4
-  WHERE u <> ''
-    AND (
-      instr(u, '?') > 0
-      OR (
-        instr(u, '/') > 0
-        AND instr(substr(u, instr(u, '/') + 1), '/') > 0
-      )
-    )
-),
-applied_keys(job_id, norm_url) AS (
-  SELECT pk.job_id, pk.norm_url
-  FROM posting_keys pk
-  WHERE EXISTS (
-    SELECT 1 FROM applications a
-    WHERE a.job_id = pk.job_id
-  )
+duplicates(job_id, already_applied) AS (
+  SELECT candidate.job_id, max(existing_app.state = 'submitted')
+  FROM applications existing_app
+  JOIN posting_keys existing_key ON existing_key.job_id = existing_app.job_id
+  JOIN posting_keys candidate ON candidate.norm_url = existing_key.norm_url
+  JOIN jobs ON jobs.id = candidate.job_id
+  WHERE candidate.job_id <> existing_app.job_id
+    AND jobs.stage IN ('found', 'shortlisted', 'resume')
+  GROUP BY candidate.job_id
 )
 UPDATE jobs
 SET stage = 'hidden',
     hide_owner = 'closed_listing',
     stage_at = CAST(unixepoch('subsec') * 1000 AS INTEGER),
-    stage_note = 'Duplicate of an existing application posting.'
-WHERE stage IN ('found', 'shortlisted', 'resume')
+    stage_note = CASE WHEN duplicates.already_applied
+      THEN 'Duplicate of an existing applied posting.'
+      ELSE 'Duplicate of an existing application posting.'
+    END
+FROM duplicates
+WHERE jobs.id = duplicates.job_id
   AND NOT EXISTS (
     SELECT 1 FROM applications own_app
     WHERE own_app.job_id = jobs.id
-  )
-  AND EXISTS (
-    SELECT 1
-    FROM posting_keys candidate_key
-    JOIN applied_keys existing_key
-      ON existing_key.norm_url = candidate_key.norm_url
-     AND existing_key.job_id <> jobs.id
-    WHERE candidate_key.job_id = jobs.id
+      AND (
+        NOT duplicates.already_applied
+        OR own_app.state IN ('submitted', 'submitting', 'uncertain', 'running', 'queued', 'ready', 'needs_you')
+      )
   );
 `;
 
@@ -1465,7 +1408,14 @@ export function reconcileLegacyJobStore(db: DatabaseSync): void {
     db.exec(RECONCILE_JUNK_APPLY_URLS_SQL);
     if (tableHasRows(db, "job_keys"))
       db.exec(RECONCILE_MIXED_CASE_JOB_KEYS_SQL);
-    if (hasApplications) db.exec(RECONCILE_DUPLICATE_JOBS_SQL);
+    if (hasApplications) {
+      db.function("job_posting_key", { deterministic: true }, (url) =>
+        typeof url === "string" && isSpecificApplyUrl(url)
+          ? normalizeUrl(url)
+          : null,
+      );
+      db.exec(RECONCILE_DUPLICATE_JOBS_SQL);
+    }
   }
   if (hasApplications) db.exec(RECONCILE_APP_ERRORS_AND_ASSETS_SQL);
   if (hasSendOutcomes) {

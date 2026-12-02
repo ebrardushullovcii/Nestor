@@ -241,8 +241,9 @@ export function isSpecificApplyUrl(url: string): boolean {
     if (isNonPostingApplyUrl(url)) return false;
     const parsed = withoutTracking(url);
     return (
-      parsed.search.length > 1 ||
-      parsed.pathname.split("/").filter(Boolean).length >= 2
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      (parsed.search.length > 1 ||
+        parsed.pathname.split("/").filter(Boolean).length >= 2)
     );
   } catch {
     return false;
@@ -303,9 +304,17 @@ const LEGAL_FORMS = new Set([
   "ug",
 ]);
 
-function employerName(value: string): string {
+const EMPLOYER_DESCRIPTORS = new Set(["research", "systems", "technologies"]);
+
+function employerName(value: string, stripDescriptors = false): string {
   const words = normalizeText(value).split(" ").filter(Boolean);
-  while (words.length > 1 && LEGAL_FORMS.has(words.at(-1)!)) words.pop();
+  while (
+    words.length > 1 &&
+    (LEGAL_FORMS.has(words.at(-1)!) ||
+      (stripDescriptors && EMPLOYER_DESCRIPTORS.has(words.at(-1)!)))
+  ) {
+    words.pop();
+  }
   return words.join(" ");
 }
 
@@ -313,6 +322,17 @@ export function sameEmployer(left: string, right: string): boolean {
   const [a, b] = [normalizeText(left), normalizeText(right)];
   if (!a || !b || UNSTATED.has(a) || UNSTATED.has(b) || a === b) return true;
   return employerName(left) === employerName(right);
+}
+
+/** Employer spellings on listings already linked to the same specific form. */
+export function compatibleApplyTargetEmployer(
+  left: string,
+  right: string,
+): boolean {
+  if (sameEmployer(left, right)) return true;
+  const a = employerName(left, true).replace(/[^\p{L}\p{N}]/gu, "");
+  const b = employerName(right, true).replace(/[^\p{L}\p{N}]/gu, "");
+  return a !== "" && a === b;
 }
 
 /** The end of a role prefix's key range: "|" is followed by "}". */
@@ -565,12 +585,13 @@ export function writeFoundJobs(
         | (KeyMatch & { company: string })
         | undefined;
       if (!found) continue;
-      // An external apply destination or a board's repeated number can
-      // represent multiple employers, for example a shared application portal.
+      // A board's repeated number can represent multiple employers.
+      if (key.startsWith("id:") && !sameEmployer(found.company, job.company))
+        continue;
       if (
-        (key.startsWith("id:") ||
-          (keys.target && key === `url:${keys.target}`)) &&
-        !sameEmployer(found.company, job.company)
+        keys.target &&
+        key === `url:${keys.target}` &&
+        !compatibleApplyTargetEmployer(found.company, job.company)
       )
         continue;
       if (!match) match = found;
@@ -617,7 +638,7 @@ export function writeFoundJobs(
       const others = new Set<number>(
         sentThroughPosting(sql, keys.role, keys.target),
       );
-      if (holder && sameEmployer(holder.company, job.company))
+      if (holder && compatibleApplyTargetEmployer(holder.company, job.company))
         others.add(holder.job_id);
       for (const other of others) {
         if (!match) match = jobMatch.get(other) as KeyMatch;
