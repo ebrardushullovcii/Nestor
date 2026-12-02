@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { afterEach, expect, test, vi } from "vitest";
 import type { BrowserContext, Locator, Page } from "playwright";
 import { createHttpPageReader } from "./http-page-reader";
@@ -111,6 +112,7 @@ test("active navigation can continue past 20 seconds with connection progress", 
 function pickerLocator(
   evaluate: () => Promise<unknown>,
   selectOption = vi.fn(() => Promise.resolve()),
+  frame = {},
 ): Locator {
   return {
     evaluate,
@@ -122,11 +124,20 @@ function pickerLocator(
             .fn()
             .mockResolvedValueOnce(true)
             .mockImplementation(evaluate),
+          ownerFrame: () => Promise.resolve(frame),
           selectOption,
           dispose: () => Promise.resolve(),
         },
       ]),
   } as unknown as Locator;
+}
+
+function pickerPage() {
+  const events = new EventEmitter();
+  const page = Object.assign(events, {
+    isClosed: () => false,
+  }) as unknown as Page;
+  return { page, events };
 }
 
 test("a silent native picker reports idle instead of inventing an absent option", async () => {
@@ -138,7 +149,7 @@ test("a silent native picker reports idle instead of inventing an absent option"
     .mockResolvedValue({ disabled: false, busy: true, options: [] });
   const input = pickerLocator(evaluate);
   const pending = choosePageOption(
-    { on: () => {} } as unknown as Page,
+    pickerPage().page,
     input,
     "Not available yet",
   );
@@ -165,57 +176,73 @@ test("page console forwarding attaches once and uses the shared structured event
   expect(hits(log)).toMatchObject([{ limit: "test", value: 1 }]);
 });
 
-test.each(["state", "connection"])(
-  "a native picker keeps progressing through %s beyond its former total clock",
-  async (kind) => {
-    vi.useFakeTimers();
-    const started = Date.now();
-    const selected = vi.fn(() => Promise.resolve());
-    const evaluate = vi
-      .fn()
-      .mockResolvedValueOnce(true)
-      .mockImplementation(() =>
-        Promise.resolve({
-          disabled: false,
-          busy: true,
-          options: [
-            {
-              text:
-                kind === "state"
-                  ? `Loading page ${Math.floor((Date.now() - started) / 1000)}`
-                  : "Loading",
-              value: "",
-              disabled: true,
-            },
-          ],
-        }),
-      );
-    const input = pickerLocator(evaluate, selected);
-    selected.mockImplementation(() => {
-      evaluate.mockResolvedValue("Wanted");
-      return Promise.resolve();
-    });
-    const listeners = new Map<string, (event?: unknown) => void>();
-    const page = {
-      on: (name: string, listener: (event?: unknown) => void) => {
-        listeners.set(name, listener);
-      },
-      off: (name: string) => listeners.delete(name),
-    } as unknown as Page;
-    const pending = choosePageOption(page, input, "Wanted");
-    for (let i = 0; i < 3; i++) {
-      await vi.advanceTimersByTimeAsync(4_000);
-      if (kind === "connection")
-        listeners.get("response")?.({ request: () => ({ frame: () => null }) });
-    }
-    expect(selected).not.toHaveBeenCalled();
-    evaluate.mockResolvedValue({
-      disabled: false,
-      busy: false,
-      options: [{ text: "Wanted", value: "wanted", disabled: false }],
-    });
-    await vi.advanceTimersByTimeAsync(500);
-    expect(await pending).toMatchObject({ ok: true, observedValue: "Wanted" });
-    expect(selected).toHaveBeenCalledWith({ index: 0 }, { force: true });
-  },
-);
+test("a native picker keeps progressing through DOM changes beyond its former total clock", async () => {
+  vi.useFakeTimers();
+  const started = Date.now();
+  const selected = vi.fn(() => Promise.resolve());
+  const evaluate = vi
+    .fn()
+    .mockResolvedValueOnce(true)
+    .mockImplementation(() =>
+      Promise.resolve({
+        disabled: false,
+        busy: true,
+        options: [
+          {
+            text: `Loading page ${Math.floor((Date.now() - started) / 1000)}`,
+            value: "",
+            disabled: true,
+          },
+        ],
+      }),
+    );
+  const input = pickerLocator(evaluate, selected);
+  selected.mockImplementation(() => {
+    evaluate.mockResolvedValue("Wanted");
+    return Promise.resolve();
+  });
+  const pending = choosePageOption(pickerPage().page, input, "Wanted");
+  await vi.advanceTimersByTimeAsync(12_000);
+  expect(selected).not.toHaveBeenCalled();
+  evaluate.mockResolvedValue({
+    disabled: false,
+    busy: false,
+    options: [{ text: "Wanted", value: "wanted", disabled: false }],
+  });
+  await vi.advanceTimersByTimeAsync(500);
+  expect(await pending).toMatchObject({ ok: true, observedValue: "Wanted" });
+  expect(selected).toHaveBeenCalledWith({ index: 0 }, { force: true });
+});
+
+test("an unchanged native picker reports idle while its frame keeps polling", async () => {
+  vi.useFakeTimers();
+  const log = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const selected = vi.fn(() => Promise.resolve());
+  const frame = {};
+  const evaluate = vi
+    .fn()
+    .mockResolvedValueOnce(true)
+    .mockResolvedValue({ disabled: false, busy: true, options: [] });
+  const { page, events } = pickerPage();
+  const settled = vi.fn();
+  const pending = choosePageOption(
+    page,
+    pickerLocator(evaluate, selected, frame),
+    "Wanted",
+  ).then(settled);
+  await vi.advanceTimersByTimeAsync(0);
+  for (let i = 0; i < 10; i++) {
+    const request = { resourceType: () => "fetch", frame: () => frame };
+    events.emit("request", request);
+    await vi.advanceTimersByTimeAsync(450);
+    events.emit("requestfinished", request);
+    await vi.advanceTimersByTimeAsync(550);
+  }
+  await vi.advanceTimersByTimeAsync(200);
+  expect(settled).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
+  expect(selected).not.toHaveBeenCalled();
+  expect(hits(log)).toContainEqual(
+    expect.objectContaining({ limit: "native_option_idle", value: 10_000 }),
+  );
+  await pending;
+});
