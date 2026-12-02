@@ -2041,4 +2041,170 @@ describe("buildSourceIntelligenceArtifact route filtering and reliability", () =
     expect(externalWithAuthIntel.apply.authMarkers.length).toBeGreaterThan(0);
     expect(externalWithAuthIntel.apply.applyPath).toBe("external_redirect");
   });
+
+  test("trims trailing punctuation from detailRoutePatterns, prunes broad hub/category prefixes, and keeps non-apply notes out of questionSurfaceHints", () => {
+    const target = JobDiscoveryTargetSchema.parse({
+      id: "target_site_check_hygiene",
+      label: "Hygiene Board",
+      startingUrl: "https://board.example.test/jobs",
+      enabled: true,
+      adapterKind: "auto",
+      customInstructions: null,
+      instructionStatus: "draft",
+      validatedInstructionId: null,
+      draftInstructionId: null,
+      lastDebugRunId: null,
+      lastVerifiedAt: null,
+      staleReason: null,
+    });
+
+    const structureAttempt = SourceDebugWorkerAttemptSchema.parse({
+      id: "attempt_hygiene_map",
+      runId: "run_hygiene",
+      targetId: target.id,
+      phase: "site_structure_mapping",
+      startedAt: "2026-12-01T10:00:00.000Z",
+      completedAt: "2026-12-01T10:01:00.000Z",
+      outcome: "succeeded",
+      completionMode: "structured_finish",
+      strategyLabel: "Site Structure Mapping",
+      strategyFingerprint: "site_structure_mapping",
+      resultSummary:
+        "Mapped category pages at /jobs/<category>, company hubs at /at/<company-slug>, and detail pages at /at/<company-slug>/<job-slug>.",
+      confirmedFacts: [
+        "Navigation note: Category pages live at /categories/<slug>, filter form fields update listing results, and footer FAQ questions link to /help.",
+        "Filter note: Location hub routes use /locations/<slug> and /jobs/<location>.",
+        "Detail note: Job detail pages use /offers/:id., /jobs/{slug}, and https://board.example.test/at/<company-slug>/<job-slug>).",
+        "Detail note: Job description mentions work authorization and salary expectations in the body.",
+      ],
+      phaseEvidence: {
+        routeSignals: [
+          "https://board.example.test/jobs",
+          "https://board.example.test/jobs/remote-jobs",
+          "https://board.example.test/jobs/software-engineering",
+          "https://board.example.test/at/acme-corp",
+          "https://board.example.test/categories/frontend-dev",
+          "https://board.example.test/at/acme-corp/senior-frontend-engineer",
+        ],
+      },
+    });
+
+    const applyAttempt = SourceDebugWorkerAttemptSchema.parse({
+      id: "attempt_hygiene_apply",
+      runId: "run_hygiene",
+      targetId: target.id,
+      phase: "apply_path_validation",
+      startedAt: "2026-12-01T10:01:00.000Z",
+      completedAt: "2026-12-01T10:02:00.000Z",
+      outcome: "succeeded",
+      completionMode: "structured_finish",
+      strategyLabel: "Apply Path Validation",
+      strategyFingerprint: "apply_path_validation",
+      resultSummary:
+        "On-site application wizard shows screening questions for work authorization and salary expectations.",
+      confirmedFacts: [
+        "Navigation note: Clicking Back returns to the listing grid with filter form fields.",
+        "Apply note: Step 2 of the apply form asks a custom motivation prompt and cover letter field.",
+      ],
+    });
+
+    const priorArtifact = SourceInstructionArtifactSchema.parse({
+      id: "artifact_prior_dirty",
+      targetId: target.id,
+      status: "draft",
+      createdAt: "2026-11-30T10:00:00.000Z",
+      updatedAt: "2026-11-30T10:00:00.000Z",
+      acceptedAt: null,
+      basedOnRunId: "run_prior_dirty",
+      basedOnAttemptIds: ["attempt_prior_dirty"],
+      notes: "Prior draft with dirty patterns.",
+      navigationGuidance: [],
+      searchGuidance: [],
+      detailGuidance: [],
+      applyGuidance: [],
+      warnings: [],
+      versionInfo: {
+        promptProfileVersion: "v1",
+        toolsetVersion: "v1",
+        adapterVersion: "v1",
+        appSchemaVersion: "v1",
+      },
+      intelligence: {
+        provider: null,
+        collection: {
+          preferredMethod: "careers_page",
+          rankedMethods: ["careers_page", "fallback_search"],
+          startingRoutes: [],
+          searchRouteTemplates: [],
+          detailRoutePatterns: [
+            {
+              pattern: "/vacancies/{id.}.",
+              label: "Legacy dirty pattern",
+              confidence: 0.8,
+            },
+            {
+              pattern: "/categories/{slug}",
+              label: "Legacy hub pattern",
+              confidence: 0.7,
+            },
+          ],
+          listingMarkers: [],
+        },
+        apply: {
+          applyPath: "easy_apply",
+          authMarkers: [],
+          consentMarkers: [],
+          questionSurfaceHints: [
+            "Filter form fields update listing cards on the results page.",
+          ],
+          resumeUploadHints: [],
+        },
+        reliability: {
+          selectorFingerprints: [],
+          stableControlNames: [],
+          failureFingerprints: [],
+          verifiedAt: null,
+          freshnessNotes: [],
+        },
+        overrides: {
+          forceMethod: null,
+          deniedRoutePatterns: [],
+          extraStartingRoutes: [],
+        },
+      },
+      verification: null,
+    });
+
+    const intelligence = buildSourceIntelligenceArtifact({
+      target,
+      attempts: [structureAttempt, applyAttempt],
+      currentArtifact: priorArtifact,
+    });
+
+    const patterns = intelligence.collection.detailRoutePatterns.map(
+      (entry) => entry.pattern,
+    );
+    expect(patterns).toContain("/at/{company-slug}/{job-slug}");
+    expect(patterns).toContain("/offers/{id}");
+    expect(patterns).toContain("/vacancies/{id}");
+    // No trailing punctuation on any detail route pattern.
+    for (const pattern of patterns) {
+      expect(pattern).not.toMatch(/[.,;:!?)\]"']$/u);
+      expect(pattern).not.toContain("{id.}");
+    }
+    // Broad listing/hub/category route prefixes are excluded when specific detail patterns exist.
+    expect(patterns).not.toContain("/at/{company-slug}");
+    expect(patterns).not.toContain("/at/{slug}");
+    expect(patterns).not.toContain("/jobs/{category}");
+    expect(patterns).not.toContain("/jobs/{location}");
+    expect(patterns).not.toContain("/jobs/{slug}");
+    expect(patterns).not.toContain("/categories/{slug}");
+    expect(patterns).not.toContain("/locations/{slug}");
+
+    // questionSurfaceHints only holds application-question/form surface guidance.
+    expect(intelligence.apply.questionSurfaceHints).toEqual([
+      "Step 2 of the apply form asks a custom motivation prompt and cover letter field.",
+      "On-site application wizard shows screening questions for work authorization and salary expectations.",
+    ]);
+  });
 });

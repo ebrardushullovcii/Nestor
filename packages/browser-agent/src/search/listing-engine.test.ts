@@ -3510,3 +3510,64 @@ test("readListings preserves card.closed=true as hiddenReason='Closed: ...' even
   expect(result.jobs).toHaveLength(1);
   expect(result.jobs[0]?.hiddenReason).toMatch(/^Closed:/);
 });
+
+test("page_read passes resolvedLandingUrl and redirect facts so non-posting login, error, or blog URLs are not recorded as applyUrl", async () => {
+  const requested = card("Frontend Engineer", "fe-redirect");
+  const redirectedLogin = "https://accounts.example.test/sign-in?next=%2Fapply";
+  let seenSystemPrompt = "";
+  let seenListing: Record<string, unknown> | undefined;
+
+  const result = await readListings({
+    cards: [requested],
+    client: {
+      chatWithTools: vi.fn<LLMClient["chatWithTools"]>((messages) => {
+        seenSystemPrompt = String(messages[0]?.content ?? "");
+        const payload = JSON.parse(String(messages[1]?.content ?? "{}")) as {
+          listings: Array<Record<string, unknown>>;
+        };
+        seenListing = payload.listings[0];
+        return Promise.resolve({
+          content: JSON.stringify({
+            jobs: [
+              {
+                id: 0,
+                title: requested.title,
+                company: "Example Co",
+                location: "Remote",
+                workModes: ["remote"],
+                sourceJobId: null,
+                employmentType: null,
+                seniority: null,
+                salaryText: null,
+                canonicalUrl: requested.url,
+                applyUrl: null,
+                closed: false,
+                isListing: true,
+                index: false,
+                fullListingRead: true,
+              },
+            ],
+          }),
+        });
+      }),
+    },
+    readPage: () =>
+      Promise.resolve({
+        finalUrl: redirectedLogin,
+        html: "<html><body><main><h1>Frontend Engineer</h1><p>Build web apps. Sign in to apply.</p><a href='https://accounts.example.test/sign-in'>Sign in</a><a href='https://employer.example/blog/culture'>Engineering blog</a></main></body></html>",
+      }),
+  });
+
+  expect(seenListing).toMatchObject({
+    url: requested.url,
+    finalUrl: redirectedLogin,
+    resolvedLandingUrl: redirectedLogin,
+    redirectedFromRequestedUrl: true,
+  });
+  expect(seenSystemPrompt).toContain("resolvedLandingUrl");
+  expect(seenSystemPrompt).toContain(
+    "never record a generic login/account portal, error/unavailable page, blog/news/editorial article, homepage, navigation link, or help article as applyUrl",
+  );
+  expect(result.jobs).toHaveLength(1);
+  expect(result.jobs[0]?.applyUrl).toBeNull();
+});

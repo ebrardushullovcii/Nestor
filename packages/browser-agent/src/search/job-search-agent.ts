@@ -23,6 +23,7 @@ import {
   type AgentLoopFinish,
   type AgentLoopMessage,
   type AgentLoopTool,
+  type SupersededRewrite,
 } from "@nestor/agent-runtime";
 import {
   AgentDebugFindingsSchema,
@@ -95,11 +96,176 @@ import { withWarmSearchCache } from "./warm-search-cache";
  */
 
 /**
- * Operational working-context threshold for folding older turns into exact
- * readable `read_context_history` archives. Decoupled from raw 1M-token model
- * windows so long site checks and searches stay fast without losing history.
+ * Dynamic working-context threshold for folding older turns into exact
+ * readable `read_context_history` archives: ~85% of the active model's
+ * context window (e.g. ~633K chars for a 196K-token model), with a safe 64K
+ * fallback when the window is unknown (ADR 0079: never cap far below the
+ * model's actual window).
  */
-const OPERATIONAL_COMPACTION_MAX_CHARS = 450_000;
+const DEFAULT_SEARCH_CONTEXT_WINDOW_TOKENS = 64_000;
+const SEARCH_COMPACTION_CHARS_PER_TOKEN = 3.8;
+const SEARCH_COMPACTION_WINDOW_RATIO = 0.85;
+
+export function computeSearchCompactionMaxChars(
+  modelContextWindowTokens?: number,
+): number {
+  const windowTokens =
+    typeof modelContextWindowTokens === "number" &&
+    Number.isFinite(modelContextWindowTokens) &&
+    modelContextWindowTokens > 0
+      ? modelContextWindowTokens
+      : DEFAULT_SEARCH_CONTEXT_WINDOW_TOKENS;
+  return Math.max(
+    1,
+    Math.floor(
+      windowTokens *
+        SEARCH_COMPACTION_CHARS_PER_TOKEN *
+        SEARCH_COMPACTION_WINDOW_RATIO,
+    ),
+  );
+}
+
+/**
+ * Minimum size for folding an already-consumed `read_context_part` or
+ * `read_page_api` raw tool result from an earlier turn into a compact receipt
+ * while keeping the current turn's active part and small summaries intact.
+ */
+const CONSUMED_PAYLOAD_FOLD_MIN_CHARS = 8_000;
+const CONSUMED_API_FOLD_MARKER = "[Consumed read_page_api payload folded";
+
+export function supersededConsumedSearchPayloads(
+  messages: readonly AgentLoopMessage[],
+): SupersededRewrite[] {
+  let lastAssistantIndex = -1;
+  const toolNameByCallId = new Map<string, string>();
+  for (let index = 0; index < messages.length; index += 1) {
+    const message = messages[index];
+    if (message?.role !== "assistant") continue;
+    lastAssistantIndex = index;
+    for (const call of message.toolCalls ?? []) {
+      toolNameByCallId.set(call.id, call.function.name);
+    }
+  }
+  if (lastAssistantIndex <= 0) return [];
+
+  const rewrites: SupersededRewrite[] = [];
+  for (let index = 0; index < lastAssistantIndex; index += 1) {
+    const message = messages[index];
+    if (
+      message?.role !== "tool" ||
+      message.content.length < CONSUMED_PAYLOAD_FOLD_MIN_CHARS
+    ) {
+      continue;
+    }
+    const toolName = toolNameByCallId.get(message.toolCallId);
+    if (toolName === "read_context_part") {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(message.content);
+      } catch {
+        continue;
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        continue;
+      }
+      const chunk = parsed as Record<string, unknown>;
+      if (
+        typeof chunk.id !== "string" ||
+        typeof chunk.offset !== "number" ||
+        typeof chunk.end !== "number" ||
+        typeof chunk.totalChars !== "number" ||
+        typeof chunk.text !== "string"
+      ) {
+        continue;
+      }
+      const nextOffset =
+        typeof chunk.nextOffset === "number"
+          ? String(chunk.nextOffset)
+          : "null";
+      rewrites.push({
+        index,
+        content: `[Consumed read_context_part payload folded: id=${JSON.stringify(chunk.id)}, chars ${chunk.offset}..${chunk.end} of ${chunk.totalChars}, nextOffset=${nextOffset}. Re-read with read_context_part if needed.]`,
+      });
+      continue;
+    }
+    if (
+      toolName === "read_page_api" &&
+      !message.content.includes(CONSUMED_API_FOLD_MARKER)
+    ) {
+      if (message.content.startsWith("GET ")) {
+        const lines = message.content.split("\n");
+        const headerLines: string[] = [];
+        for (const line of lines.slice(0, 3)) {
+          if (
+            headerLines.length === 0 ||
+            line.startsWith("Content type:") ||
+            line.startsWith("Redirect location:")
+          ) {
+            headerLines.push(line);
+          } else {
+            break;
+          }
+        }
+        rewrites.push({
+          index,
+          content: [
+            ...headerLines,
+            `${CONSUMED_API_FOLD_MARKER} (${message.content.length} chars raw response). Re-read with read_page_api if needed.]`,
+          ].join("\n"),
+        });
+        continue;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(message.content);
+      } catch {
+        parsed = null;
+      }
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const summary = parsed as Record<string, unknown>;
+        const compactSummary = Object.fromEntries(
+          [
+            "url",
+            "status",
+            "statusText",
+            "contentType",
+            "redirectLocation",
+            "totalBytes",
+            "totalChars",
+            "collection",
+            "itemCount",
+            "read_context_part",
+          ]
+            .filter((key) => summary[key] !== undefined)
+            .map((key) => [key, summary[key]]),
+        );
+        rewrites.push({
+          index,
+          content: `${JSON.stringify(compactSummary)}\n${CONSUMED_API_FOLD_MARKER} (${message.content.length} chars). Re-read with read_context_part or read_page_api if needed.]`,
+        });
+      } else {
+        rewrites.push({
+          index,
+          content: `${CONSUMED_API_FOLD_MARKER} (${message.content.length} chars raw response). Re-read with read_page_api if needed.]`,
+        });
+      }
+    }
+  }
+  return rewrites;
+}
+
+function mergeSupersededRewrites(
+  primary: readonly SupersededRewrite[],
+  extra: readonly SupersededRewrite[],
+): SupersededRewrite[] {
+  if (extra.length === 0) return [...primary];
+  if (primary.length === 0) return [...extra];
+  const seen = new Set(primary.map((entry) => entry.index));
+  return [
+    ...primary,
+    ...extra.filter((entry) => !seen.has(entry.index)),
+  ].sort((left, right) => left.index - right.index);
+}
 
 /**
  * Preferred UTF-16 character chunk size for lossless `read_context_part`
@@ -124,6 +290,65 @@ export interface JobSearchAgentInput {
   now?: () => Date;
 }
 
+const EXTRACTION_DYNAMIC_KEYS = new Set([
+  "requestedListing",
+  "pageDecisions",
+  "pageUrl",
+  "currentUrl",
+  "cards",
+  "pageText",
+]);
+const EXTRACTION_SITE_SCOPED_KEYS = new Set([
+  "request",
+  "sourceInstructions",
+  "siteLabel",
+  "startingUrl",
+  "sourceUrl",
+]);
+
+function canonicalizeSelectionValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeSelectionValue);
+  }
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, entry]) => entry !== undefined)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+      .map(([key, entry]) => [key, canonicalizeSelectionValue(entry)]);
+    return Object.fromEntries(entries);
+  }
+  return value;
+}
+
+function serializeOrderedSelectionContext(
+  raw: Record<string, unknown>,
+): string {
+  const byKey = (a: [string, unknown], b: [string, unknown]) =>
+    a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
+  const entries = Object.entries(raw).filter(([, value]) => value !== undefined);
+  const shared = entries
+    .filter(
+      ([key]) =>
+        !EXTRACTION_DYNAMIC_KEYS.has(key) &&
+        !EXTRACTION_SITE_SCOPED_KEYS.has(key),
+    )
+    .sort(byKey);
+  const siteScoped = entries
+    .filter(([key]) => EXTRACTION_SITE_SCOPED_KEYS.has(key))
+    .sort(byKey);
+  const dynamic = entries
+    .filter(([key]) => EXTRACTION_DYNAMIC_KEYS.has(key))
+    .sort(byKey);
+  return JSON.stringify(
+    Object.fromEntries(
+      [...shared, ...siteScoped, ...dynamic].map(([key, value]) => [
+        key,
+        canonicalizeSelectionValue(value),
+      ]),
+    ),
+  );
+}
+
 /**
  * What a page read needs to decide which postings to keep: the request, the
  * saved goals, work eligibility and source notes. Fit is judged afterwards
@@ -140,23 +365,23 @@ export function buildExtractionSelectionContext(
   today = new Date().toISOString().slice(0, 10),
 ): string {
   if (config.requestedListing)
-    return JSON.stringify({
-      purpose: `Read the requested vacancy and keep its identity through redirects. Do not assess fit. ${LISTING_INDEX_GUIDANCE}`,
+    return serializeOrderedSelectionContext({
+      purpose: `Read the requested vacancy and keep its identity through redirects. Never record a non-posting login, account, error, or blog/article URL as applicationUrl or canonicalUrl; return applicationUrl=null when no real application entry is observed. Do not assess fit. ${LISTING_INDEX_GUIDANCE}`,
       sourceInstructions: config.promptContext.siteInstructions ?? [],
       requestedListing: config.requestedListing,
     });
   const postingWindow = postingWindowInstruction(config, today);
   if (config.inventoryOnly)
-    return JSON.stringify({
+    return serializeOrderedSelectionContext({
       ...(postingWindow ? { postingWindow } : {}),
       purpose:
-        "Collect genuine vacancy cards in the requested scope. Keep the real listing URL, not a login redirect; a login link may carry its intended listing destination. Full listing reads, role screening and fit scoring happen after this inventory.",
+        "Collect genuine vacancy cards in the requested scope. Keep the real listing URL, not a login, account, error, or blog/article redirect; a login link may carry its intended listing destination. Full listing reads, role screening and fit scoring happen after this inventory.",
       person: wherePersonCanWork(config),
       eligibilityGuidance: SEARCH_ELIGIBILITY_GUIDANCE,
       sourceInstructions: config.promptContext.siteInstructions ?? [],
     });
   const profile = config.userProfile;
-  return JSON.stringify({
+  return serializeOrderedSelectionContext({
     person: {
       headline: profile.headline,
       currentLocation: profile.currentLocation,
@@ -1082,33 +1307,22 @@ async function runJobSearchAgentPrivate(
           if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
             return selectionContext;
           }
-          const dynamicKeys = new Set([
-            "requestedListing",
-            "pageDecisions",
-            "pageUrl",
-            "currentUrl",
-            "cards",
-            "pageText",
-          ]);
-          const siteScopedKeys = new Set([
-            "request",
-            "sourceInstructions",
-            "siteLabel",
-            "startingUrl",
-            "sourceUrl",
-          ]);
           const byKey = (a: [string, unknown], b: [string, unknown]) =>
             a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
           const entries = Object.entries(parsed as Record<string, unknown>);
           const sharedEntries = entries
             .filter(
-              ([key]) => !dynamicKeys.has(key) && !siteScopedKeys.has(key),
+              ([key]) =>
+                !EXTRACTION_DYNAMIC_KEYS.has(key) &&
+                !EXTRACTION_SITE_SCOPED_KEYS.has(key),
             )
             .sort(byKey);
           const siteEntries = entries
-            .filter(([key]) => siteScopedKeys.has(key))
+            .filter(([key]) => EXTRACTION_SITE_SCOPED_KEYS.has(key))
             .sort(byKey);
-          const stableEntries = [...sharedEntries, ...siteEntries];
+          const stableEntries = [...sharedEntries, ...siteEntries].map(
+            ([key, value]) => [key, canonicalizeSelectionValue(value)],
+          );
           return stableEntries.length > 0
             ? JSON.stringify(Object.fromEntries(stableEntries))
             : undefined;
@@ -2118,14 +2332,18 @@ async function runJobSearchAgentPrivate(
     // Browser operations and nested model requests know when their actual
     // connections go idle. Stop still aborts tools through the run signal.
     ceilings: { toolIdleTimeoutMs: Infinity },
-    compactionMaxChars: Math.min(
-      OPERATIONAL_COMPACTION_MAX_CHARS,
-      Math.floor((input.modelContextWindowTokens ?? 64_000) * 3.6 * 0.8),
+    compactionMaxChars: computeSearchCompactionMaxChars(
+      input.modelContextWindowTokens,
     ),
     retainCompactedHistory: true,
-    // Page views the model has acted past are folded to receipts at cheap
-    // moments; each stays readable word for word with read_context_history.
-    supersededContent: (messages) => views.supersededContent(messages),
+    // Page views and consumed large read_page_api/read_context_part payloads
+    // from older turns are folded to receipts at cheap moments; each stays
+    // readable word for word with read_context_history.
+    supersededContent: (messages) =>
+      mergeSupersededRewrites(
+        views.supersededContent(messages),
+        supersededConsumedSearchPayloads(messages),
+      ),
     onHistoryCompacted: (retained) =>
       views.restoreContext(retained, pageTools.state.observation),
     onStep: ({ step, note }) => {

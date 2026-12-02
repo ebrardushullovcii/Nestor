@@ -1,6 +1,10 @@
 import { CandidateProfileSchema, JobDetailSchema } from "@nestor/contracts";
 import { expect, test, vi } from "vitest";
 import type { LLMClient } from "../agent/contracts";
+import {
+  APPLICATION_ELIGIBILITY_INSTRUCTIONS,
+  SHARED_WORK_ELIGIBILITY_RULES,
+} from "../apply/eligibility-instructions";
 import { fitJobs } from "./listing-engine";
 
 const profile = CandidateProfileSchema.parse({
@@ -383,7 +387,7 @@ test("fit gets saved eligibility facts and is told to weigh location evidence by
     "Genuinely neutral unknowns — such as missing or incomparable pay or unstated terms on an otherwise reachable role — must remain explicit uncertainties, not automatic below-Good limits",
   );
   expect(messages[0].content).toContain(
-    "When the person's home country is excluded, they hold no existing work authorization in any offered relocation country, AND the listing does not confirm visa sponsorship, keep e.status review (eligibility_unconfirmed) and score it clearly below confirmed home-country-open Strong roles (in the 60-72 review range, never in the Strong band or mid-80s)",
+    "Only when an offered country is in preferredRelocationRegions and sponsorship/authorization is genuinely unstated (no residence, existing-authorization, or no-sponsorship rule), keep e.status review (eligibility_unconfirmed) and score clearly below confirmed home-country-open Strong roles (in the 60-72 review range, never in the Strong band or mid-80s).",
   );
   expect(messages[0].content).toContain(
     "score it in the Step 5 review band (50-60, well below fresh open roles and never mid-70s or worth-applying)",
@@ -391,6 +395,102 @@ test("fit gets saved eligibility facts and is told to weigh location evidence by
   expect(messages[0].content).not.toContain(
     "Do not assume an old or undated role is closed.",
   );
+});
+
+test("fit scoring and Apply share the exact same unified eligibility decision rules and surface hard mismatches in why/w", async () => {
+  const chatWithTools = vi.fn<LLMClient["chatWithTools"]>(() =>
+    Promise.resolve({
+      content: JSON.stringify({
+        fits: [
+          {
+            id: 1,
+            s: 28,
+            why: "Matches TypeScript stack, but requires EU residence and work permit you do not hold.",
+            w: "Stack fits; EU permit required",
+            r: ["strong", "TypeScript duties match"],
+            p: ["conflict", "EU-only remote"],
+            c: ["strong", "Direct evidence"],
+            h: ["conflict", "Requires EU work permit"],
+            e: ["blocked", "Must reside in EU", "country_remote", "EU"],
+          },
+        ],
+      }),
+    }),
+  );
+  await fitJobs({
+    client: { chatWithTools },
+    profile,
+    jobs: [job],
+    goals: { targetRoles: [], locations: [] },
+  });
+  const fitSystemPrompt = chatWithTools.mock.calls[0]?.[0]?.[0]?.content ?? "";
+  for (const sharedRule of SHARED_WORK_ELIGIBILITY_RULES) {
+    expect(APPLICATION_ELIGIBILITY_INSTRUCTIONS).toContain(sharedRule);
+    expect(fitSystemPrompt).toContain(sharedRule);
+  }
+  expect(fitSystemPrompt).toContain(
+    "State any hard employer country, residence, or permit mismatch concisely as a fact in both why and w.",
+  );
+});
+
+test("fit batches emit byte-identical stable prompt prefixes regardless of caller property insertion order", async () => {
+  const requests: Parameters<LLMClient["chatWithTools"]>[] = [];
+  const client: LLMClient = {
+    chatWithTools: (...args) => {
+      requests.push(args);
+      return Promise.resolve({
+        content: JSON.stringify({
+          fits: [
+            {
+              id: 1,
+              s: 88,
+              why: "Matching work",
+              w: "Matching work",
+              r: ["strong", "Direct work"],
+              p: ["aligned", "Remote"],
+              c: ["strong", "Evidence"],
+              e: ["compatible", "Worldwide remote", "broader_remote", ""],
+            },
+          ],
+        }),
+      });
+    },
+  };
+  await fitJobs({
+    client,
+    profile: {
+      ...profile,
+      baseResume: { ...profile.baseResume, textContent: "Synthetic CV" },
+    },
+    goals: {
+      targetRoles: ["Software Engineer"],
+      locations: ["Europe"],
+      remoteCountsAsAnyLocation: true,
+    },
+    savedAnswers: [{ question: "US work auth?", answer: "Yes" }],
+    jobs: [job],
+    assessmentDate: "2026-12-02",
+  });
+  await fitJobs({
+    client,
+    profile: {
+      ...profile,
+      baseResume: { ...profile.baseResume, textContent: "Synthetic CV" },
+    },
+    goals: {
+      remoteCountsAsAnyLocation: true,
+      locations: ["Europe"],
+      targetRoles: ["Software Engineer"],
+    },
+    savedAnswers: [{ answer: "Yes", question: "US work auth?" }],
+    jobs: [job],
+    assessmentDate: "2026-12-02",
+  });
+
+  expect(requests[0]?.[0]?.[0]?.content).toBe(requests[1]?.[0]?.[0]?.content);
+  expect(requests[0]?.[2]?.stableLead).toBe(requests[1]?.[2]?.stableLead);
+  expect(requests[0]?.[2]?.stableLeadEnd).toBe(requests[1]?.[2]?.stableLeadEnd);
+  expect(requests[0]?.[0]?.[1]?.content).toBe(requests[1]?.[0]?.[1]?.content);
 });
 
 test("different fit batches retain the exact context prefix and response schema", async () => {

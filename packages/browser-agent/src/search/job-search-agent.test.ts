@@ -15,8 +15,10 @@ import type { AgentConfig } from "../types";
 import type { Page } from "playwright";
 import {
   buildExtractionSelectionContext,
+  computeSearchCompactionMaxChars,
   runJobSearchAgent,
   summarizeObservedPageDates,
+  supersededConsumedSearchPayloads,
 } from "./job-search-agent";
 import { createSearchResultCache } from "./search-result-cache";
 import {
@@ -4159,40 +4161,50 @@ test("extractJobsFromPage warms the cache with the lead part before fanning out 
   expect(result.jobs.length).toBeGreaterThanOrEqual(2);
 });
 
-test("caps operational compaction threshold on 1M-token models while keeping earlier turns readable via read_context_history", async () => {
-  let step = 0;
-  let sawArchiveNotice = false;
-  let maxRequestChars = 0;
-  const pageState = {
+test("drives compactionMaxChars dynamically from the active model context window without a hardcoded 450k cap", async () => {
+  expect(computeSearchCompactionMaxChars(196_000)).toBeGreaterThanOrEqual(
+    620_000,
+  );
+  expect(computeSearchCompactionMaxChars(196_000)).toBeLessThanOrEqual(650_000);
+  expect(computeSearchCompactionMaxChars(undefined)).toBe(206_720);
+  expect(computeSearchCompactionMaxChars(64_000)).toBe(206_720);
+
+  // On a 196K-token model, a ~520k-char search stays uncompacted (no premature
+  // cache-busting rewrite at 450k).
+  let step196 = 0;
+  let sawArchive196 = false;
+  let maxChars196 = 0;
+  const pageState196 = {
     current: rawPage({
       url: "https://jobs.example.test/page/0",
       bodyText: `Page 0 ${"content ".repeat(4_000)}`,
     }),
   };
-  const h = hands(pageState);
-  h.readText = () => Promise.resolve(`Read ${step} ${"details ".repeat(5_000)}`);
+  const hands196 = hands(pageState196);
+  hands196.readText = () =>
+    Promise.resolve(`Read ${step196} ${"details ".repeat(5_000)}`);
 
   await runJobSearchAgent({
-    hands: h,
+    hands: hands196,
     config: config({ inventoryOnly: true }),
-    modelContextWindowTokens: 1_000_000,
+    modelContextWindowTokens: 196_000,
     jobExtractor: {
       extractJobsFromPage: vi.fn(() => Promise.resolve([])),
     },
     llmClient: {
       chatWithTools: (messages) => {
         const chars = messages.reduce((sum, m) => sum + m.content.length, 0);
-        maxRequestChars = Math.max(maxRequestChars, chars);
+        maxChars196 = Math.max(maxChars196, chars);
         if (messages.some((m) => m.content.includes("read_context_history"))) {
-          sawArchiveNotice = true;
+          sawArchive196 = true;
         }
-        step += 1;
-        if (step <= 18) {
+        step196 += 1;
+        if (step196 <= 12) {
           return Promise.resolve({
             content: "",
             toolCalls: [
               {
-                id: `call-${step}`,
+                id: `call-196-${step196}`,
                 type: "function" as const,
                 function: {
                   name: "read_text",
@@ -4206,7 +4218,7 @@ test("caps operational compaction threshold on 1M-token models while keeping ear
           content: "",
           toolCalls: [
             {
-              id: `call-finish`,
+              id: "call-196-finish",
               type: "function" as const,
               function: {
                 name: "finish",
@@ -4222,10 +4234,340 @@ test("caps operational compaction threshold on 1M-token models while keeping ear
     },
   });
 
-  // Operational compaction fires well below a 1M-token raw window (~2.88M chars),
-  // moving older turns to exact readable read_context_history archives.
-  expect(sawArchiveNotice).toBe(true);
-  expect(maxRequestChars).toBeLessThan(600_000);
+  expect(maxChars196).toBeGreaterThan(450_000);
+  expect(maxChars196).toBeLessThan(computeSearchCompactionMaxChars(196_000));
+  expect(sawArchive196).toBe(false);
+
+  // When a run actually exceeds its model's ~85% dynamic window, compaction
+  // moves older turns into exact readable read_context_history archives.
+  let stepSmall = 0;
+  let sawArchiveSmall = false;
+  let maxCharsSmall = 0;
+  const pageStateSmall = {
+    current: rawPage({
+      url: "https://jobs.example.test/page/0",
+      bodyText: `Page 0 ${"content ".repeat(4_000)}`,
+    }),
+  };
+  const handsSmall = hands(pageStateSmall);
+  handsSmall.readText = () =>
+    Promise.resolve(`Read ${stepSmall} ${"details ".repeat(5_000)}`);
+
+  await runJobSearchAgent({
+    hands: handsSmall,
+    config: config({ inventoryOnly: true }),
+    modelContextWindowTokens: 64_000,
+    jobExtractor: {
+      extractJobsFromPage: vi.fn(() => Promise.resolve([])),
+    },
+    llmClient: {
+      chatWithTools: (messages) => {
+        const chars = messages.reduce((sum, m) => sum + m.content.length, 0);
+        maxCharsSmall = Math.max(maxCharsSmall, chars);
+        if (messages.some((m) => m.content.includes("read_context_history"))) {
+          sawArchiveSmall = true;
+        }
+        stepSmall += 1;
+        if (stepSmall <= 8) {
+          return Promise.resolve({
+            content: "",
+            toolCalls: [
+              {
+                id: `call-small-${stepSmall}`,
+                type: "function" as const,
+                function: {
+                  name: "read_text",
+                  arguments: JSON.stringify({ pageType: "search_results" }),
+                },
+              },
+            ],
+          });
+        }
+        return Promise.resolve({
+          content: "",
+          toolCalls: [
+            {
+              id: "call-small-finish",
+              type: "function" as const,
+              function: {
+                name: "finish",
+                arguments: JSON.stringify({
+                  reason: "Completed check.",
+                  coverageComplete: true,
+                }),
+              },
+            },
+          ],
+        });
+      },
+    },
+  });
+
+  expect(sawArchiveSmall).toBe(true);
+  expect(maxCharsSmall).toBeLessThan(260_000);
+});
+
+test("folds consumed large read_context_part and read_page_api payloads from older turns without triggering compaction cascades", async () => {
+  // Unit check: keeps the newest turn's active part intact while folding older consumed chunks.
+  const olderChunk = JSON.stringify({
+    id: "context-1",
+    offset: 0,
+    end: 112_000,
+    totalChars: 336_000,
+    nextOffset: 112_000,
+    text: "x".repeat(112_000),
+  });
+  const activeChunk = JSON.stringify({
+    id: "context-1",
+    offset: 112_000,
+    end: 224_000,
+    totalChars: 336_000,
+    nextOffset: 224_000,
+    text: "y".repeat(112_000),
+  });
+  const rewrites = supersededConsumedSearchPayloads([
+    { role: "system", content: "system" },
+    { role: "user", content: "start" },
+    {
+      role: "assistant",
+      content: "",
+      toolCalls: [
+        {
+          id: "call-part-0",
+          type: "function",
+          function: {
+            name: "read_context_part",
+            arguments: JSON.stringify({ id: "context-1", offset: 0 }),
+          },
+        },
+      ],
+    },
+    { role: "tool", toolCallId: "call-part-0", content: olderChunk },
+    {
+      role: "assistant",
+      content: "",
+      toolCalls: [
+        {
+          id: "call-part-1",
+          type: "function",
+          function: {
+            name: "read_context_part",
+            arguments: JSON.stringify({ id: "context-1", offset: 112_000 }),
+          },
+        },
+      ],
+    },
+    { role: "tool", toolCallId: "call-part-1", content: activeChunk },
+  ]);
+  expect(rewrites).toHaveLength(1);
+  expect(rewrites[0]?.index).toBe(3);
+  expect(rewrites[0]?.content).toContain('id="context-1"');
+  expect(rewrites[0]?.content).toContain("chars 0..112000 of 336000");
+  expect(rewrites[0]?.content).toContain("nextOffset=112000");
+
+  // Integration check: reading a 600 KB API feed across 6 sequential ~112 KB
+  // read_context_part calls on a 196K-token model folds consumed chunks cleanly
+  // and never triggers full conversation compaction.
+  const largeFeed = JSON.stringify({
+    jobs: Array.from({ length: 120 }, (_, i) => ({
+      id: `job-${i}`,
+      url: `https://jobs.example.test/job/${i}`,
+      title: `Engineer ${i}`,
+      company: "Example Co",
+      location: "Remote",
+      description: `Detailed role description ${i} ${"stack ".repeat(820)}`,
+    })),
+  });
+  expect(largeFeed.length).toBeGreaterThan(550_000);
+
+  let apiId: string | null = null;
+  let nextOffset: number | null = 0;
+  let partReads = 0;
+  let maxRequestChars = 0;
+  let sawCompactionSummary = false;
+  let sawConsumedFoldReceipt = false;
+
+  const pageState = {
+    current: rawPage({
+      url: "https://jobs.example.test/",
+      bodyText: "API-backed board.",
+    }),
+  };
+  const h = hands(pageState);
+  const fakePage = {
+    url: () => "https://jobs.example.test/",
+    context: () => ({
+      request: {
+        get: () =>
+          Promise.resolve({
+            ok: () => true,
+            status: () => 200,
+            statusText: () => "OK",
+            headers: () => ({ "content-type": "application/json" }),
+            text: () => Promise.resolve(largeFeed),
+          }),
+      },
+    }),
+  } as unknown as Page;
+
+  await runJobSearchAgent({
+    hands: h,
+    page: fakePage,
+    config: config({ inventoryOnly: true }),
+    modelContextWindowTokens: 196_000,
+    jobExtractor: {
+      extractJobsFromPage: vi.fn(() => Promise.resolve([])),
+    },
+    llmClient: {
+      chatWithTools: (messages) => {
+        const chars = messages.reduce((sum, m) => sum + m.content.length, 0);
+        maxRequestChars = Math.max(maxRequestChars, chars);
+        if (
+          messages.some((m) =>
+            m.content.includes(
+              "Earlier turns were moved to exact context-history archives",
+            ),
+          )
+        ) {
+          sawCompactionSummary = true;
+        }
+        if (
+          messages.some((m) =>
+            m.content.includes("Consumed read_context_part payload folded"),
+          )
+        ) {
+          sawConsumedFoldReceipt = true;
+        }
+        const lastTool = [...messages]
+          .reverse()
+          .find((m) => m.role === "tool");
+        if (!apiId) {
+          if (lastTool) {
+            const summary = JSON.parse(lastTool.content) as {
+              read_context_part?: { id: string; offset: number };
+            };
+            if (summary.read_context_part) {
+              apiId = summary.read_context_part.id;
+              nextOffset = summary.read_context_part.offset;
+            }
+          }
+          if (!apiId) {
+            return Promise.resolve({
+              content: "",
+              toolCalls: [
+                {
+                  id: "call-api",
+                  type: "function" as const,
+                  function: {
+                    name: "read_page_api",
+                    arguments: JSON.stringify({
+                      url: "https://jobs.example.test/api/jobs.json",
+                      reason: "Read full job feed.",
+                    }),
+                  },
+                },
+              ],
+            });
+          }
+        } else if (lastTool && lastTool.content.startsWith("{")) {
+          const part = JSON.parse(lastTool.content) as {
+            nextOffset: number | null;
+          };
+          nextOffset = part.nextOffset;
+        }
+
+        if (nextOffset !== null) {
+          partReads += 1;
+          return Promise.resolve({
+            content: "",
+            toolCalls: [
+              {
+                id: `call-part-${partReads}`,
+                type: "function" as const,
+                function: {
+                  name: "read_context_part",
+                  arguments: JSON.stringify({ id: apiId, offset: nextOffset }),
+                },
+              },
+            ],
+          });
+        }
+        return Promise.resolve({
+          content: "",
+          toolCalls: [
+            {
+              id: "call-finish-api",
+              type: "function" as const,
+              function: {
+                name: "finish",
+                arguments: JSON.stringify({
+                  reason: "Finished reading API feed.",
+                  coverageComplete: true,
+                }),
+              },
+            },
+          ],
+        });
+      },
+    },
+  });
+
+  expect(partReads).toBeGreaterThanOrEqual(5);
+  expect(sawConsumedFoldReceipt).toBe(true);
+  expect(sawCompactionSummary).toBe(false);
+  expect(maxRequestChars).toBeLessThan(260_000);
+});
+
+test("buildExtractionSelectionContext serializes keys deterministically for stable prompt-cache prefixes", () => {
+  const base = config();
+  const reordered: AgentConfig = {
+    ...base,
+    searchPreferences: {
+      workModes: ["remote"],
+      locations: [...(base.searchPreferences.locations ?? [])],
+      targetRoles: [...(base.searchPreferences.targetRoles ?? [])],
+    },
+    promptContext: {
+      ...base.promptContext,
+      searchGuidance: {
+        remoteCountsAsAnyLocation: true,
+        selectivity: "balanced",
+      },
+    },
+  };
+  const sameOrder: AgentConfig = {
+    ...base,
+    searchPreferences: {
+      targetRoles: [...(base.searchPreferences.targetRoles ?? [])],
+      locations: [...(base.searchPreferences.locations ?? [])],
+      workModes: ["remote"],
+    },
+    promptContext: {
+      ...base.promptContext,
+      searchGuidance: {
+        selectivity: "balanced",
+        remoteCountsAsAnyLocation: true,
+      },
+    },
+  };
+
+  const first = buildExtractionSelectionContext(
+    sameOrder,
+    [{ url: "https://jobs.example.test/1", category: "role", reason: "skip" }],
+    "2026-12-02",
+  );
+  const second = buildExtractionSelectionContext(
+    reordered,
+    [{ url: "https://jobs.example.test/1", category: "role", reason: "skip" }],
+    "2026-12-02",
+  );
+  expect(first).toBe(second);
+  // Shared search-wide keys precede site-scoped keys and dynamic pageDecisions.
+  const keys = Object.keys(JSON.parse(first) as Record<string, unknown>);
+  expect(keys.indexOf("person")).toBeLessThan(keys.indexOf("sourceInstructions"));
+  expect(keys.indexOf("sourceInstructions")).toBeLessThan(
+    keys.indexOf("pageDecisions"),
+  );
 });
 
 test("avoids premature compaction cache thrashing during normal ~300k-char searches", async () => {
