@@ -71,10 +71,11 @@ test("key-only product routes select DeepSeek with high effort and fast title sc
     "apply",
     "claim_check",
     "listing_read",
+    "page_read",
   ] as const)
     await client.chatWithTools!([], [], { reasoningTask, jsonOutput: true });
   expect(requests.map((r) => r.model)).toEqual(
-    Array(6).fill("deepseek-v4.1-flash"),
+    Array(7).fill("deepseek-v4.1-flash"),
   );
   expect(requests.every((r) => r.url.endsWith("/chat/completions"))).toBe(true);
   expect(requests.map((r) => r.reasoning_effort)).toEqual([
@@ -84,6 +85,7 @@ test("key-only product routes select DeepSeek with high effort and fast title sc
     "high",
     "high",
     "high",
+    "low",
   ]);
   const override = createJobFinderAiClientFromEnvironment({
     ...env,

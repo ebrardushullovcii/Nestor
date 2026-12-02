@@ -192,6 +192,7 @@ export async function writeResume(
     job: JobDetail;
     level: ResumeLevel;
     signal?: AbortSignal;
+    bypassPrefixWarm?: boolean;
   },
 ): Promise<ResumeDraft | null> {
   if (input.level === "original") return null;
@@ -247,6 +248,7 @@ export async function writeResume(
   );
   const written = await deps.aiClient.createResumeDraft({
     ...(signal ? { signal } : {}),
+    ...(input.bypassPrefixWarm ? { bypassPrefixWarm: true } : {}),
     profile,
     searchPreferences,
     settings,

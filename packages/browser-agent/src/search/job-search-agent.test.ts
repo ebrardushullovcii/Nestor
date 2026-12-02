@@ -16,6 +16,7 @@ import type { Page } from "playwright";
 import {
   buildExtractionSelectionContext,
   computeSearchCompactionMaxChars,
+  detailReadText,
   runJobSearchAgent,
   summarizeObservedPageDates,
   supersededConsumedSearchPayloads,
@@ -4764,4 +4765,108 @@ test("extract_jobs surfaces per-page observed date-range facts when postedWithin
         ) && content.includes("2 outside the 30-day window (0 within)."),
     ),
   ).toBe(true);
+});
+
+test("detailReadText preserves non-empty fragments (including non-English/numeric anchors and SPA routes) and distinct labels on the same URL while skipping bare # and exact duplicates", () => {
+  const pageUrl = "https://jobs.example.test/careers/role-42";
+  const observation = {
+    url: pageUrl,
+    title: "Senior Platform Engineer",
+    observedAt: "2026-10-21T00:00:00.000Z",
+    signature: "sig",
+    bodyTextExcerpt: "Build distributed services.",
+    controls: [],
+    actions: [],
+    clickables: [],
+    headings: [],
+    alerts: [],
+    openedTabs: [],
+    links: [
+      {
+        ref: "l1",
+        label: "Bewerben",
+        href: `${pageUrl}#bewerbung`,
+        visible: true,
+        destination: "page" as const,
+        opensNewWindow: false,
+        origin: "https://jobs.example.test",
+      },
+      {
+        ref: "l2",
+        label: "Empty hash",
+        href: `${pageUrl}#`,
+        visible: true,
+        destination: "page" as const,
+        opensNewWindow: false,
+        origin: "https://jobs.example.test",
+      },
+      {
+        ref: "l3",
+        label: "Apply SPA Route",
+        href: `${pageUrl}#/apply/42`,
+        visible: true,
+        destination: "page" as const,
+        opensNewWindow: false,
+        origin: "https://jobs.example.test",
+      },
+      {
+        ref: "l4",
+        label: "Candidate Form",
+        href: `${pageUrl}#candidate-form`,
+        visible: true,
+        destination: "page" as const,
+        opensNewWindow: false,
+        origin: "https://jobs.example.test",
+      },
+      {
+        ref: "l4b",
+        label: "Role Section 42",
+        href: `${pageUrl}#42`,
+        visible: true,
+        destination: "page" as const,
+        opensNewWindow: false,
+        origin: "https://jobs.example.test",
+      },
+      {
+        ref: "l5",
+        label: "Senior Platform Engineer",
+        href: "https://ats.example.test/apply/42",
+        visible: true,
+        destination: "page" as const,
+        opensNewWindow: false,
+        origin: "https://ats.example.test",
+      },
+      {
+        ref: "l6",
+        label: "Apply now",
+        href: "https://ats.example.test/apply/42",
+        visible: true,
+        destination: "page" as const,
+        opensNewWindow: false,
+        origin: "https://ats.example.test",
+      },
+      {
+        ref: "l7",
+        label: "apply   now",
+        href: "https://ats.example.test/apply/42",
+        visible: true,
+        destination: "page" as const,
+        opensNewWindow: false,
+        origin: "https://ats.example.test",
+      },
+    ],
+  } as unknown as Parameters<typeof detailReadText>[0];
+
+  const text = detailReadText(observation, "Build distributed services.");
+  expect(text).toContain(`- Bewerben → ${pageUrl}#bewerbung`);
+  expect(text).toContain(`- Apply SPA Route → ${pageUrl}#/apply/42`);
+  expect(text).toContain(`- Candidate Form → ${pageUrl}#candidate-form`);
+  expect(text).toContain(`- Role Section 42 → ${pageUrl}#42`);
+  expect(text).toContain(
+    "- Senior Platform Engineer → https://ats.example.test/apply/42",
+  );
+  expect(text).toContain("- Apply now → https://ats.example.test/apply/42");
+  expect(text).not.toContain("Empty hash");
+  // Exact duplicate (case/whitespace-insensitive) is omitted.
+  expect(text.match(/https:\/\/ats\.example\.test\/apply\/42/g)).toHaveLength(2);
 });

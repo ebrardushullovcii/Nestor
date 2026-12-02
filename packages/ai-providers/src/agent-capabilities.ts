@@ -317,6 +317,119 @@ function jsonSafe(value: unknown): unknown {
   return JSON.parse(JSON.stringify(value)) as unknown;
 }
 
+function canonicalizeStableJson(
+  value: unknown,
+  seen: WeakSet<object> = new WeakSet(),
+): unknown {
+  if (value instanceof Date) {
+    return Number.isFinite(value.getTime()) ? value.toISOString() : null;
+  }
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return "[Circular]";
+    seen.add(value);
+    try {
+      return value.map((entry) => canonicalizeStableJson(entry, seen));
+    } finally {
+      seen.delete(value);
+    }
+  }
+  if (value && typeof value === "object") {
+    if (seen.has(value)) return "[Circular]";
+    seen.add(value);
+    try {
+      const entries = Object.entries(value as Record<string, unknown>)
+        .filter(([, entry]) => entry !== undefined)
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+        .map(([key, entry]) => [key, canonicalizeStableJson(entry, seen)]);
+      return Object.fromEntries(entries);
+    } finally {
+      seen.delete(value);
+    }
+  }
+  return value;
+}
+
+const OPENING_PREFIX_MAX_WAIT_MS = 10_000;
+type PrefixWarmWave = { ready: Promise<void>; active: number };
+const openingPrefixWaves = new WeakMap<object, Map<string, PrefixWarmWave>>();
+
+/**
+ * Gives the provider one completed opening turn to populate its prompt cache
+ * before parallel sibling tasks with the same shared prefix fan out. Applied
+ * only on turn 1 (opening `[system, user]`), emits `provider_wait` while
+ * queued so `runModelTurn` never triggers a false idle timeout, and bounds the
+ * wait so a retrying or slow lead never stalls followers indefinitely.
+ */
+async function withWarmOpeningPrefix<T>(
+  client: object,
+  key: string,
+  options: {
+    signal?: AbortSignal | undefined;
+    onStreamEvent?: Parameters<AgentTaskModel["chat"]>[0]["onStreamEvent"];
+    maxWaitMs?: number | undefined;
+  },
+  send: () => Promise<T>,
+): Promise<T> {
+  const { signal, onStreamEvent } = options;
+  signal?.throwIfAborted();
+  let waves = openingPrefixWaves.get(client);
+  if (!waves) {
+    waves = new Map();
+    openingPrefixWaves.set(client, waves);
+  }
+  const first = waves.get(key);
+  let release: (() => void) | undefined;
+  const wave = first ?? {
+    ready: new Promise<void>((resolve) => {
+      release = resolve;
+    }),
+    active: 0,
+  };
+  if (!first) waves.set(key, wave);
+  wave.active += 1;
+  try {
+    if (first) {
+      const waitMs = options.maxWaitMs ?? OPENING_PREFIX_MAX_WAIT_MS;
+      onStreamEvent?.({ type: "provider_wait", delayMs: waitMs });
+      let waitTimer: ReturnType<typeof setTimeout> | undefined;
+      let onAbort: (() => void) | undefined;
+      try {
+        const racers: Array<Promise<void>> = [
+          wave.ready,
+          new Promise<void>((resolve) => {
+            waitTimer = setTimeout(resolve, waitMs);
+            waitTimer.unref?.();
+          }),
+        ];
+        if (signal) {
+          racers.push(
+            new Promise<never>((_resolve, reject) => {
+              onAbort = () =>
+                reject(
+                  signal.reason instanceof Error
+                    ? signal.reason
+                    : new DOMException("Aborted", "AbortError"),
+                );
+              signal.addEventListener("abort", onAbort, { once: true });
+            }),
+          );
+        }
+        await Promise.race(racers);
+      } finally {
+        if (waitTimer) clearTimeout(waitTimer);
+        if (onAbort && signal) signal.removeEventListener("abort", onAbort);
+      }
+      signal?.throwIfAborted();
+      onStreamEvent?.({ type: "attempt_started", attempt: 0 });
+      return await send();
+    }
+    return await send();
+  } finally {
+    release?.();
+    if (--wave.active === 0) waves.delete(key);
+  }
+}
+
 function createModelAdapter(
   client: AgentCapableJobFinderAiClient,
   conversationKey?: string,
@@ -324,8 +437,10 @@ function createModelAdapter(
     contentToToolCalls?: (content: string) => ToolCall[] | null;
     preventRuntimeRetries?: boolean;
     reasoningTask?: ModelReasoningTask;
+    stableSystem?: string;
     stableLead?: string;
     stableLeadEnd?: string;
+    warmOpeningPrefix?: boolean;
   },
 ): AgentTaskModel {
   const status = client.getStatus();
@@ -334,43 +449,69 @@ function createModelAdapter(
     reasoningEffort: null,
     async chat(input) {
       try {
-        const response = await client.chatWithTools(
-          input.messages.map((message) => {
-            if (message.role === "tool") {
-              return {
-                role: "tool" as const,
-                toolCallId: message.toolCallId ?? "missing_tool_call_id",
-                content: message.content,
-              };
-            }
-            if (message.role === "assistant") {
-              return {
-                role: "assistant" as const,
-                content: message.content,
-                ...(message.toolCalls ? { toolCalls: message.toolCalls } : {}),
-                ...(message.continuation
-                  ? { continuation: message.continuation }
-                  : {}),
-              };
-            }
-            return { role: message.role, content: message.content };
-          }),
-          [...input.tools],
-          {
-            ...(input.signal ? { signal: input.signal } : {}),
-            ...(input.onStreamEvent
-              ? { onStreamEvent: input.onStreamEvent }
-              : {}),
-            ...(conversationKey ? { conversationKey } : {}),
-            ...(options?.stableLead ? { stableLead: options.stableLead } : {}),
-            ...(options?.stableLeadEnd
-              ? { stableLeadEnd: options.stableLeadEnd }
-              : {}),
-            ...(options?.reasoningTask
-              ? { reasoningTask: options.reasoningTask }
-              : {}),
-          },
-        );
+        const send = () =>
+          client.chatWithTools(
+            input.messages.map((message) => {
+              if (message.role === "tool") {
+                return {
+                  role: "tool" as const,
+                  toolCallId: message.toolCallId ?? "missing_tool_call_id",
+                  content: message.content,
+                };
+              }
+              if (message.role === "assistant") {
+                return {
+                  role: "assistant" as const,
+                  content: message.content,
+                  ...(message.toolCalls ? { toolCalls: message.toolCalls } : {}),
+                  ...(message.continuation
+                    ? { continuation: message.continuation }
+                    : {}),
+                };
+              }
+              return { role: message.role, content: message.content };
+            }),
+            [...input.tools],
+            {
+              ...(input.signal ? { signal: input.signal } : {}),
+              ...(input.onStreamEvent
+                ? { onStreamEvent: input.onStreamEvent }
+                : {}),
+              ...(conversationKey ? { conversationKey } : {}),
+              ...(options?.stableSystem
+                ? { stableSystem: options.stableSystem }
+                : {}),
+              ...(options?.stableLead
+                ? { stableLead: options.stableLead }
+                : {}),
+              ...(options?.stableLeadEnd
+                ? { stableLeadEnd: options.stableLeadEnd }
+                : {}),
+              ...(options?.reasoningTask
+                ? { reasoningTask: options.reasoningTask }
+                : {}),
+            },
+          );
+        const isOpeningTurn =
+          options?.warmOpeningPrefix === true &&
+          input.messages.length === 2 &&
+          input.messages[0]?.role === "system" &&
+          input.messages[1]?.role === "user";
+        const response = isOpeningTurn
+          ? await withWarmOpeningPrefix(
+              client,
+              JSON.stringify([
+                conversationKey ?? "",
+                options?.stableSystem ?? input.messages[0]?.content ?? "",
+                options?.stableLead ?? "",
+              ]),
+              {
+                signal: input.signal,
+                onStreamEvent: input.onStreamEvent,
+              },
+              send,
+            )
+          : await send();
         if (
           (!response.toolCalls || response.toolCalls.length === 0) &&
           response.content &&
@@ -895,27 +1036,29 @@ export async function runResumeGenerationAgentTask(input: {
     ...jobSpecificPayload
   } = groundedResumePayload;
   // What is the same for every job comes first: the candidate's evidence,
-  // profile, goals and settings. Requests in a batch then share that prefix,
-  // which the AI service can reuse instead of reading it again each time.
-  const sharedResumeContext = {
-    groundingEvidence: {
-      ...groundedEvidence,
-      items: groundedEvidence.items.map((item) =>
-        item.id === "baseResume:text" && baseResumeText !== undefined
-          ? { ...item, text: baseResumeText }
-          : item,
-      ),
-    },
-    ...(baseResumeText === undefined
-      ? {}
-      : { baseResumeEvidenceRef: "baseResume:text" }),
-    candidateProfile,
-    searchPreferences: withoutLegacyApprovalSettings(searchPreferences),
-    settings: {
-      resumeFormat: input.request.settings.resumeFormat,
-      fontPreset: input.request.settings.fontPreset,
-    },
-  };
+  // profile, goals and settings. Canonicalizing nested object keys keeps the
+  // opening prefix byte-identical across jobs regardless of caller key order.
+  const sharedResumeContext = canonicalizeStableJson(
+    jsonSafe({
+      groundingEvidence: {
+        ...groundedEvidence,
+        items: groundedEvidence.items.map((item) =>
+          item.id === "baseResume:text" && baseResumeText !== undefined
+            ? { ...item, text: baseResumeText }
+            : item,
+        ),
+      },
+      ...(baseResumeText === undefined
+        ? {}
+        : { baseResumeEvidenceRef: "baseResume:text" }),
+      candidateProfile,
+      searchPreferences: withoutLegacyApprovalSettings(searchPreferences),
+      settings: {
+        resumeFormat: input.request.settings.resumeFormat,
+        fontPreset: input.request.settings.fontPreset,
+      },
+    }),
+  ) as Record<string, unknown>;
   const jobResumeContext = {
     resumeHeadline:
       input.request.resumeHeadline ?? input.request.profile.headline,
@@ -948,44 +1091,48 @@ export async function runResumeGenerationAgentTask(input: {
   const templateOptions = (input.request.availableTemplates ?? [])
     .filter((template) => template.applyEligible !== false)
     .map((template) => ({ id: template.id, label: template.label }));
-  const resumePresentation = () => ({
-    ...(targetLanguage === undefined ? {} : { targetLanguage }),
-    targetPageCount: input.request.targetPageCount ?? 2,
-    lengthBudget: resumeLengthBudget({
+  const resumePresentation = () =>
+    canonicalizeStableJson({
+      ...(targetLanguage === undefined ? {} : { targetLanguage }),
       targetPageCount: input.request.targetPageCount ?? 2,
-      density: input.request.availableTemplates?.find(
-        (template) => template.id === selectedTemplateId,
-      )?.density,
-    }),
-    templateSelection: {
-      personTemplateId,
-      selectedTemplateId,
-      selectionLocked: input.request.templateSelectionLocked === true,
-      availableTemplates: templateOptions,
-    },
-  });
+      lengthBudget: resumeLengthBudget({
+        targetPageCount: input.request.targetPageCount ?? 2,
+        density: input.request.availableTemplates?.find(
+          (template) => template.id === selectedTemplateId,
+        )?.density,
+      }),
+      templateSelection: {
+        personTemplateId,
+        selectedTemplateId,
+        selectionLocked: input.request.templateSelectionLocked === true,
+        availableTemplates: templateOptions,
+      },
+    }) as Record<string, unknown>;
   const openingReferences = referenceLanguageFields(
     languageFields,
-    sharedResumeContext.groundingEvidence.items,
+    (sharedResumeContext.groundingEvidence as {
+      items: readonly { id: string; text: string }[];
+    }).items,
   )?.referenced;
   const stableLeadEnd =
     `,${JSON.stringify(resumePresentation()).slice(1, -1)}` +
     (openingReferences?.length
       ? `,"languageFields":${JSON.stringify(openingReferences).slice(0, -1)}`
       : "");
+  const systemPrompt = [
+    input.substantivePrompt,
+    "baseResumeEvidenceRef and candidateProfile.baseResume.textContentEvidenceRef point to groundingEvidence item IDs. Read that item's complete text as the referenced resume source. The evidence IDs and selected base resume are unchanged; a distinct profile base resume is included separately. A languageFields entry that has evidenceRef instead of text has exactly the text of that groundingEvidence item. candidateProfile lists the saved records by id; their wording is in groundingEvidence.",
+    "Everything you need is in the task payload. Write the complete proposal in one compose_resume_proposal call; do not call any other tool first.",
+    "Return the summary or accomplishments the resume should show, including saved wording explicitly when it already fits. An empty proposal contains no writer output and must be repaired; the app does not create a fallback resume in its place.",
+    "Target targetPageCount on your FIRST compose_resume_proposal call using lengthBudget so the draft lands on target without an overflow revision turn. Budget for the entire rendered layout: header, 2-3 line summary, skills block, section headings, every visible role/project/education header with spacing, and keep-together page-break blocks (which push an entire bottom block such as Education onto an extra page when the last target page is packed). Aim for roughly lengthBudget.approximateLinesPerPage lines per page, keep bullets concise (1-2 lines, roughly 16-22 words each), stay within lengthBudget.approximateBullets total bullets (following lengthBudget.approximateBulletsPerRole), and omit lower-priority older bullets rather than crowding the final page.",
+    "compose_resume_proposal renders the resume, checks every line against the evidence and ends the task when the render fits targetPageCount; when it runs longer you get the page count back to tighten the proposal yourself. Write each line so the evidence backs it. Never invent missing candidate facts, dates, or chronology. Aggressive person confirmations are deliberate review decisions for the person, not defects for you to erase or confirm.",
+    "templateSelection.personTemplateId is the resume template the person chose in Settings › Resume look. Treat it as their instruction: render with it, so every application they send uses the look they picked. Pass a different templateId to compose_resume_proposal only when the person asks for another template, and only when templateSelection.selectionLocked is false; fitting the page target is done by tightening the text, not by switching templates.",
+    "The runtime preserves identity, chronology, selected strategy, and the final typed resume shape. Your job is to do the actual job-targeted writing within the mode-specific instructions above.",
+  ].join(" ");
   const result = await runAgentTask({
     taskId: `resume_generation_${Date.now()}`,
     capability: "resume_generation",
-    systemPrompt: [
-      input.substantivePrompt,
-      "baseResumeEvidenceRef and candidateProfile.baseResume.textContentEvidenceRef point to groundingEvidence item IDs. Read that item's complete text as the referenced resume source. The evidence IDs and selected base resume are unchanged; a distinct profile base resume is included separately. A languageFields entry that has evidenceRef instead of text has exactly the text of that groundingEvidence item. candidateProfile lists the saved records by id; their wording is in groundingEvidence.",
-      "Everything you need is in the task payload. Write the complete proposal in one compose_resume_proposal call; do not call any other tool first.",
-      "Return the summary or accomplishments the resume should show, including saved wording explicitly when it already fits. An empty proposal contains no writer output and must be repaired; the app does not create a fallback resume in its place.",
-      "Target targetPageCount on your FIRST compose_resume_proposal call using lengthBudget so the draft lands on target without an overflow revision turn. Budget for the entire rendered layout: header, 2-3 line summary, skills block, section headings, every visible role/project/education header with spacing, and keep-together page-break blocks (which push an entire bottom block such as Education onto an extra page when the last target page is packed). Aim for roughly lengthBudget.approximateLinesPerPage lines per page, keep bullets concise (1-2 lines, roughly 16-22 words each), stay within lengthBudget.approximateBullets total bullets (following lengthBudget.approximateBulletsPerRole), and omit lower-priority older bullets rather than crowding the final page.",
-      "compose_resume_proposal renders the resume, checks every line against the evidence and ends the task when the render fits targetPageCount; when it runs longer you get the page count back to tighten the proposal yourself. Write each line so the evidence backs it. Never invent missing candidate facts, dates, or chronology. Aggressive person confirmations are deliberate review decisions for the person, not defects for you to erase or confirm.",
-      "templateSelection.personTemplateId is the resume template the person chose in Settings › Resume look. Treat it as their instruction: render with it, so every application they send uses the look they picked. Pass a different templateId to compose_resume_proposal only when the person asks for another template, and only when templateSelection.selectionLocked is false; fitting the page target is done by tightening the text, not by switching templates.",
-      "The runtime preserves identity, chronology, selected strategy, and the final typed resume shape. Your job is to do the actual job-targeted writing within the mode-specific instructions above.",
-    ].join(" "),
+    systemPrompt,
     state: input.request,
     initialDraft: {} as Record<string, unknown>,
     model: createModelAdapter(
@@ -994,8 +1141,10 @@ export async function runResumeGenerationAgentTask(input: {
       {
         preventRuntimeRetries: true,
         reasoningTask: "resume_writer",
-        stableLead: JSON.stringify(jsonSafe(sharedResumeContext)).slice(0, -1),
+        stableSystem: systemPrompt,
+        stableLead: JSON.stringify(sharedResumeContext).slice(0, -1),
         stableLeadEnd,
+        warmOpeningPrefix: input.request.bypassPrefixWarm !== true,
         contentToToolCalls(content) {
           try {
             const proposal = JSON.parse(content) as unknown;
@@ -1175,7 +1324,9 @@ export async function runResumeGenerationAgentTask(input: {
     buildContext: ({ draft, validationIssues }) => {
       const fields = referenceLanguageFields(
         currentLanguageFields,
-        sharedResumeContext.groundingEvidence.items,
+        (sharedResumeContext.groundingEvidence as {
+          items: readonly { id: string; text: string }[];
+        }).items,
       );
       return compactOpenAiCompatibleUserPayload({
         operation: "createResumeDraft",

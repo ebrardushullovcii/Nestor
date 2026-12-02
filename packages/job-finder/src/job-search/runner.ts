@@ -1582,6 +1582,8 @@ export function createJobSearchRunner(
       active = null;
     },
     status,
+    isActive: () =>
+      Boolean(active && !active.controller.signal.aborted && !parked),
     onStatus(listener) {
       listeners.add(listener);
       notify();

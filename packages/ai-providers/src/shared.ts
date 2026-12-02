@@ -385,6 +385,8 @@ export interface CreateResumeDraftInput extends TailorResumeInput {
   resumeHeadline?: string | null;
   /** Workspace replacement/shutdown cancels obsolete writers; ordinary batch Stop does not. */
   signal?: AbortSignal;
+  /** Skip waiting for a background sibling to warm the shared prompt prefix (e.g. explicit manual rewrites). */
+  bypassPrefixWarm?: boolean;
   availableTemplates?: readonly ResumeTemplateDefinition[];
   selectedTemplateId?: string | null;
   templateSelectionLocked?: boolean;

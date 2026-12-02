@@ -9,7 +9,14 @@ import {
   normalizeCompositeTitle,
   normalizeTitleCompanyPair,
 } from "./deterministic/job-extraction";
-import { createEnvironment, mockJsonFetch } from "./test-fixtures";
+import {
+  createEnvironment,
+  createJobPosting,
+  createPreferences,
+  createProfile,
+  createSettings,
+  mockJsonFetch,
+} from "./test-fixtures";
 
 type CapturedRequestBody = {
   messages?: Array<{ content: string }>;
@@ -1395,6 +1402,91 @@ test("extractJobsFromPage produces byte-identical stable prefixes ahead of the c
     expect(second!.user[0]?.text).not.toContain("beta");
     expect(first!.user[1]?.prompt_cache_breakpoint).toBeUndefined();
     expect(second!.user[1]?.prompt_cache_breakpoint).toBeUndefined();
+  } finally {
+    fetchMock.mockRestore();
+  }
+});
+
+test("createResumeDraft forwards abort signal to fetch and bypassPrefixWarm starts immediately without waiting behind a lead", async () => {
+  const client = createOpenAiCompatibleJobFinderAiClient({
+    apiKey: "scripted-model",
+    baseUrl: "http://127.0.0.1:1/v1",
+    model: "scripted-model",
+    streaming: false,
+  });
+  let leadAborted = false;
+  const fetchMock = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation((_url, init) => {
+      const body = JSON.parse(
+        typeof init?.body === "string" ? init.body : "{}",
+      ) as {
+        messages?: Array<{ content?: string }>;
+      };
+      const isLead = JSON.stringify(body).includes("Lead Vacancy");
+      if (isLead) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              leadAborted = true;
+              reject(new DOMException("Aborted", "AbortError"));
+            },
+            { once: true },
+          );
+        });
+      }
+      return Promise.resolve(
+        Response.json({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  summary: {
+                    text: "Built reliable distributed platforms.",
+                    evidenceRefs: ["profile:summary"],
+                  },
+                }),
+              },
+            },
+          ],
+        }),
+      );
+    });
+  try {
+    const baseInput = {
+      profile: createProfile(),
+      searchPreferences: createPreferences(),
+      settings: createSettings(),
+      resumeText: null,
+    };
+    const leadController = new AbortController();
+    const lead = client.createResumeDraft({
+      ...baseInput,
+      job: { ...createJobPosting(), title: "Lead Vacancy" },
+      signal: leadController.signal,
+    });
+    const manual = client.createResumeDraft({
+      ...baseInput,
+      bypassPrefixWarm: true,
+      job: { ...createJobPosting(), title: "Manual Rewrite Vacancy" },
+    });
+    const sibling = client.createResumeDraft({
+      ...baseInput,
+      job: { ...createJobPosting(), title: "Sibling Vacancy" },
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Lead + manual bypass both hit fetch; automatic sibling waits for lead.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await expect(manual).resolves.toBeTruthy();
+
+    // Aborting the lead cancels its fetch via forwarded signal and unblocks the sibling.
+    leadController.abort();
+    await expect(lead).rejects.toThrow();
+    expect(leadAborted).toBe(true);
+    await expect(sibling).resolves.toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   } finally {
     fetchMock.mockRestore();
   }

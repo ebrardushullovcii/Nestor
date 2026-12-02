@@ -481,6 +481,40 @@ export function computeListingAgeFacts(
   };
 }
 
+function canonicalizeStableValue<T>(
+  value: T,
+  seen: WeakSet<object> = new WeakSet(),
+): T {
+  if (value instanceof Date) {
+    return (Number.isFinite(value.getTime()) ? value.toISOString() : null) as T;
+  }
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return "[Circular]" as T;
+    seen.add(value);
+    try {
+      return value.map((entry: unknown) =>
+        canonicalizeStableValue(entry, seen),
+      ) as T;
+    } finally {
+      seen.delete(value);
+    }
+  }
+  if (value && typeof value === "object") {
+    if (seen.has(value)) return "[Circular]" as T;
+    seen.add(value);
+    try {
+      const entries = Object.entries(value as Record<string, unknown>)
+        .filter(([, entry]) => entry !== undefined)
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+        .map(([key, entry]) => [key, canonicalizeStableValue(entry, seen)]);
+      return Object.fromEntries(entries) as T;
+    } finally {
+      seen.delete(value);
+    }
+  }
+  return value;
+}
+
 export function buildJobFitAssessmentPayload(
   input: Omit<AssessJobFitInput, "signal">,
 ) {
@@ -496,8 +530,8 @@ export function buildJobFitAssessmentPayload(
   // The person and their goals lead and the listing comes last, so reads of
   // different listings share a prefix the AI service can reuse.
   return {
-    profile: buildFullFitPerson(profile),
-    searchPreferences: compactGoals(searchPreferences),
+    profile: canonicalizeStableValue(buildFullFitPerson(profile)),
+    searchPreferences: canonicalizeStableValue(compactGoals(searchPreferences)),
     ...rest,
     // SavedJob callers also carry prior sightings and assessment history.
     // The full fit read needs the current listing, not discovery diagnostics.
@@ -563,8 +597,8 @@ export function buildJobFitJudgingPayload(input: {
   jobs: ReadonlyArray<{ jobId: string; posting: JobPosting }>;
 }) {
   return {
-    person: compactPerson(input.profile),
-    goals: compactGoals(input.searchPreferences),
+    person: canonicalizeStableValue(compactPerson(input.profile)),
+    goals: canonicalizeStableValue(compactGoals(input.searchPreferences)),
     assessmentDate: input.assessmentDate,
     ...(input.postedWithin ? { postedWithin: input.postedWithin } : {}),
     jobs: input.jobs.map((job) =>
@@ -578,18 +612,51 @@ export function buildJobFitJudgingPayload(input: {
   };
 }
 
-/** Lossless wire representation: repeated field names travel once per batch. */
+const CANONICAL_JOB_FIT_COLUMNS = [
+  "jobId",
+  "title",
+  "company",
+  "location",
+  "canonicalUrl",
+  "producingPageUrl",
+  "source",
+  "workMode",
+  "seniority",
+  "employmentType",
+  "salaryText",
+  "postedAt",
+  "postedAtText",
+  "ageDays",
+  "olderThanPostedWithin",
+  "keySkills",
+  "detailQuality",
+  "responsibilities",
+  "requirements",
+  "preferredQualifications",
+  "description",
+  "evidenceOmitted",
+] as const;
+
+/** Lossless wire representation: repeated field names travel once per batch in canonical order. */
 export function buildJobFitJudgingRequest(
   input: Parameters<typeof buildJobFitJudgingPayload>[0],
 ) {
   const { jobs, ...context } = buildJobFitJudgingPayload(input);
-  const columnSet = new Set<keyof (typeof jobs)[number]>();
+  const presentKeys = new Set<string>();
   for (const job of jobs) {
-    for (const key of Object.keys(job) as Array<keyof (typeof jobs)[number]>) {
-      columnSet.add(key);
+    for (const key of Object.keys(job)) {
+      presentKeys.add(key);
     }
   }
-  const jobColumns = [...columnSet];
+  const jobColumns = [
+    ...CANONICAL_JOB_FIT_COLUMNS.filter((col) => presentKeys.has(col)),
+    ...[...presentKeys]
+      .filter(
+        (key) =>
+          !(CANONICAL_JOB_FIT_COLUMNS as readonly string[]).includes(key),
+      )
+      .sort(),
+  ] as Array<keyof (typeof jobs)[number]>;
   return {
     ...context,
     jobColumns,

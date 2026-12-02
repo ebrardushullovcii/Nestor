@@ -1,7 +1,11 @@
 import { expect, test } from "vitest";
 
 import { blockedByCheck } from "./bot-check";
-import { readInventoryHtml, readListingHtml } from "./listing-html";
+import {
+  readCleanPageText,
+  readInventoryHtml,
+  readListingHtml,
+} from "./listing-html";
 
 const source = { id: "board", label: "Board" };
 const url = "https://board.example.test/jobs";
@@ -201,4 +205,96 @@ test("excludes promotional and ad-banner blocks while preserving legitimate job 
   expect(result.text).toContain("employee discounts on partner products");
   expect(result.text).not.toContain("BLACK FRIDAY -69%");
   expect(result.text).not.toContain("Accelerator Pro");
+});
+
+test("preserves hasInteractiveContent on iframe-backed job boards while omitting iframe fallback text", () => {
+  const html = `<!doctype html><html><body><main>
+    <p>Explore our open engineering roles below.</p>
+    <iframe src="https://boards.greenhouse.io/embed/job_board?for=northwind">
+      Your browser does not support embedded frames.
+    </iframe>
+  </main></body></html>`;
+
+  const result = readListingHtml(html, "");
+  expect(result.hasInteractiveContent).toBe(true);
+  expect(result.text).toContain("Explore our open engineering roles below.");
+  expect(result.text).not.toContain("does not support embedded frames");
+});
+
+test("preserves custom elements like svg-icon and hiring or apply blocks while stripping inline SVG and cookie consent chrome", () => {
+  const html = `<!doctype html><html><head>
+    <title>Staff Backend Engineer | Northwind</title>
+    <meta property="og:site_name" content="Northwind Careers">
+  </head><body>
+    <div id="onetrust-consent-sdk" class="cookie-consent-modal">
+      <p>We use cookies and telemetry trackers.</p><button>Accept All</button>
+    </div>
+    <div hidden><p>Hidden modal fallback text</p></div>
+    <div style="display:none"><p>Display none telemetry payload</p></div>
+    <main><article>
+      <h1>Staff Backend Engineer</h1>
+      <svg-icon name="globe"></svg-icon>
+      <p>EU residency and C1 English are required for this role.</p>
+      <svg viewBox="0 0 24 24"><title>icon-badge-verified</title><path d="M0 0"/></svg>
+      <p>Design distributed TypeScript and PostgreSQL services across Europe.</p>
+      <div class="privacy-notice"><p>Applicants must reside in Germany or Austria for tax compliance.</p></div>
+      <div class="share-buttons"><a href="/apply/staff-backend">Apply Now</a></div>
+    </article></main>
+  </body></html>`;
+
+  const listing = readListingHtml(html, "Staff Backend Engineer");
+  expect(listing.detailHeading).toBe(true);
+  expect(listing.text).toContain("Staff Backend Engineer");
+  expect(listing.text).toContain("EU residency and C1 English are required");
+  expect(listing.text).toContain("distributed TypeScript and PostgreSQL");
+  expect(listing.text).toContain("reside in Germany or Austria");
+  expect(listing.text).toContain("Apply Now");
+  expect(listing.text).not.toContain("icon-badge-verified");
+  expect(listing.text).not.toContain("telemetry trackers");
+  expect(listing.text).not.toContain("Hidden modal fallback");
+  expect(listing.text).not.toContain("Display none telemetry");
+
+  const pageText = readCleanPageText(html);
+  expect(pageText).toContain("Page title: Staff Backend Engineer | Northwind");
+  expect(pageText).toContain("Site name: Northwind Careers");
+  expect(pageText).toContain("EU residency and C1 English are required");
+  expect(pageText).toContain("distributed TypeScript and PostgreSQL");
+  expect(pageText).toContain("reside in Germany or Austria");
+  expect(pageText).toContain("Apply Now");
+  expect(pageText).not.toContain("icon-badge-verified");
+  expect(pageText).not.toContain("telemetry trackers");
+  expect(pageText).not.toContain("Hidden modal fallback");
+  expect(pageText).not.toContain("Display none telemetry");
+});
+
+test("preserves job text after self-closing <svg/>, commented <!-- <svg> -->, and inside <dialog open>", () => {
+  const html = `<!doctype html><html><head><title>Principal Engineer</title></head><body><main><article>
+    <h1>Principal Engineer</h1>
+    <svg/>
+    <p>Residency in Germany is required.</p>
+    <a href="/apply/principal">Apply directly</a>
+    <svg viewBox="0 0 24 24"><title>svg-title-noise</title><path d="M0 0"/></svg>
+    <!-- <svg> -->
+    <p>Remote within EU time zones.</p>
+    </svg>
+    <dialog open><p>Open job details dialog: TypeScript and Rust required.</p></dialog>
+    <dialog><p>Closed modal content should stay hidden.</p></dialog>
+  </article></main></body></html>`;
+
+  const listing = readListingHtml(html, "Principal Engineer");
+  expect(listing.text).toContain("Residency in Germany is required.");
+  expect(listing.text).toContain("Apply directly");
+  expect(listing.text).toContain("Remote within EU time zones.");
+  expect(listing.text).not.toContain("svg-title-noise");
+
+  const pageText = readCleanPageText(html);
+  expect(pageText).toContain("Page title: Principal Engineer");
+  expect(pageText).toContain("Residency in Germany is required.");
+  expect(pageText).toContain("Apply directly");
+  expect(pageText).toContain("Remote within EU time zones.");
+  expect(pageText).toContain(
+    "Open job details dialog: TypeScript and Rust required.",
+  );
+  expect(pageText).not.toContain("Closed modal content should stay hidden.");
+  expect(pageText).not.toContain("svg-title-noise");
 });

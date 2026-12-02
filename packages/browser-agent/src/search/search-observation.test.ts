@@ -377,3 +377,26 @@ test("earlier views fold to receipts; the newest and its full base stay whole", 
       .sort(),
   ).toEqual([1, 2, 3, 4]);
 });
+
+test("searchViewOf preserves off-viewport or visible:false links, actions, and clickables instead of dropping route evidence", () => {
+  const page = resultsPage(2);
+  page.links.push({
+    ...listing(99, "l99"),
+    visible: false,
+  });
+  page.actions = [
+    { ref: "a0", label: "Next page", kind: "other", visible: true, disabled: false, inForm: true },
+    { ref: "a1", label: "Below-the-fold Apply", kind: "other", visible: false, disabled: false, inForm: true },
+  ] as unknown as typeof page.actions;
+  page.clickables = [
+    { ref: "k0", label: "Load more roles", role: "button", visible: false, disabled: false },
+  ] as unknown as typeof page.clickables;
+  const view = searchViewOf(page) as unknown as {
+    links: Array<{ ref: string }>;
+    actions: Array<{ ref: string }>;
+    clickables: Array<{ ref: string }>;
+  };
+  expect(view.links.map((entry) => entry.ref)).toEqual(["l0", "l1", "l99"]);
+  expect(view.actions.map((entry) => entry.ref)).toEqual(["a0", "a1"]);
+  expect(view.clickables.map((entry) => entry.ref)).toEqual(["k0"]);
+});

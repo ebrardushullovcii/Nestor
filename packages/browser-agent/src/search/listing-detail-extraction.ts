@@ -1,3 +1,8 @@
+import {
+  parse,
+  parseFragment,
+  type DefaultTreeAdapterTypes as Tree,
+} from "parse5";
 import type {
   ExtractedListingDetail,
   ExtractListingDetailInput,
@@ -314,10 +319,6 @@ function readDirectApplyUrl(node: JsonRecord): string | null {
   return directApply === true && url ? url : null;
 }
 
-const ANCHOR_PATTERN = /<a\b([^>]*?)>([\s\S]*?)<\/a\s*>/giu;
-const HREF_PATTERN = /\bhref\s*=\s*["']([^"']+)["']/iu;
-const ARIA_LABEL_PATTERN = /\baria-label\s*=\s*["']([^"']+)["']/iu;
-
 function scoreTitleMatch(
   candidate: string | null,
   expected: string | null | undefined,
@@ -421,56 +422,199 @@ export function listingPageText(html: string): string {
 const RECENT_PAGE_TEXT = 8;
 const recentPageText: { html: string; text: string }[] = [];
 
+const NON_TEXT_HTML_TAGS = new Set([
+  "script",
+  "style",
+  "noscript",
+  "template",
+  "svg",
+  "canvas",
+  "iframe",
+  "object",
+  "audio",
+  "video",
+  "embed",
+]);
+
+const CHROME_HTML_TAGS = new Set(["nav", "aside", "footer"]);
+
+const BLOCK_HTML_TAGS = new Set([
+  "p",
+  "div",
+  "ul",
+  "ol",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "tr",
+  "section",
+  "article",
+  "blockquote",
+  "dd",
+  "dt",
+]);
+
+function isElementNode(node: Tree.Node): node is Tree.Element {
+  return "tagName" in node && typeof node.tagName === "string";
+}
+
+function isTextNode(node: Tree.Node): node is Tree.TextNode {
+  return node.nodeName === "#text" && "value" in node;
+}
+
+function childNodesOf(node: Tree.Node): readonly Tree.Node[] {
+  return "childNodes" in node && Array.isArray(node.childNodes)
+    ? node.childNodes
+    : [];
+}
+
+function elementAttr(element: Tree.Element, name: string): string | null {
+  const lower = name.toLowerCase();
+  const attr = element.attrs.find((entry) => entry.name.toLowerCase() === lower);
+  return attr ? attr.value : null;
+}
+
+function hasElementAttr(element: Tree.Element, name: string): boolean {
+  const lower = name.toLowerCase();
+  return element.attrs.some((entry) => entry.name.toLowerCase() === lower);
+}
+
+function findFirstElement(
+  root: Tree.Node,
+  predicate: (el: Tree.Element) => boolean,
+  skipNonText = true,
+): Tree.Element | null {
+  const stack: Tree.Node[] = [...childNodesOf(root)].reverse();
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (!node || !isElementNode(node)) continue;
+    const tag = node.tagName.toLowerCase();
+    if (skipNonText && NON_TEXT_HTML_TAGS.has(tag)) continue;
+    if (predicate(node)) return node;
+    const children = childNodesOf(node);
+    for (let i = children.length - 1; i >= 0; i--) {
+      const child = children[i];
+      if (child) stack.push(child);
+    }
+  }
+  return null;
+}
+
+function renderHtmlNodeText(
+  root: Tree.Node,
+  { stripPageChrome = false, parseEmbeddedHtmlInText = false } = {},
+): string {
+  const parts: string[] = [];
+  const walk = (node: Tree.Node, embeddedDepth = 0): void => {
+    if (isTextNode(node)) {
+      if (
+        parseEmbeddedHtmlInText &&
+        embeddedDepth === 0 &&
+        /<[a-z!/]/iu.test(node.value)
+      ) {
+        const embedded = parseFragment(node.value);
+        walk(embedded, 1);
+      } else {
+        parts.push(node.value);
+      }
+      return;
+    }
+    if (isElementNode(node)) {
+      const tag = node.tagName.toLowerCase();
+      if (NON_TEXT_HTML_TAGS.has(tag)) return;
+      if (
+        stripPageChrome &&
+        (CHROME_HTML_TAGS.has(tag) ||
+          (tag === "dialog" && !hasElementAttr(node, "open")))
+      ) {
+        return;
+      }
+      if (tag === "br") {
+        parts.push("\n");
+        return;
+      }
+      if (tag === "li") {
+        parts.push("\n• ");
+        for (const child of childNodesOf(node)) walk(child, embeddedDepth);
+        parts.push("\n\n");
+        return;
+      }
+      if (tag === "td" || tag === "th") {
+        parts.push(" ");
+        for (const child of childNodesOf(node)) walk(child, embeddedDepth);
+        parts.push(" ");
+        return;
+      }
+      const isBlock = BLOCK_HTML_TAGS.has(tag);
+      if (isBlock) {
+        parts.push("\n");
+      } else {
+        parts.push(" ");
+      }
+      for (const child of childNodesOf(node)) walk(child, embeddedDepth);
+      if (isBlock) {
+        parts.push("\n\n");
+      } else {
+        parts.push(" ");
+      }
+      return;
+    }
+    for (const child of childNodesOf(node)) walk(child, embeddedDepth);
+  };
+  walk(root);
+  return normalizePlainText(parts.join(""));
+}
+
+function normalizePlainText(value: string): string {
+  return value
+    .replace(/\u00a0/gu, " ")
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/gu, " ").trim())
+    .join("\n")
+    .replace(/\n{3,}/gu, "\n\n")
+    .trim();
+}
+
 function convertListingPageText(html: string): string {
-  const stripped = html
-    .replace(/<script\b[\s\S]*?<\/script\s*>/giu, " ")
-    .replace(/<style\b[\s\S]*?<\/style\s*>/giu, " ")
-    .replace(/<noscript\b[\s\S]*?<\/noscript\s*>/giu, " ");
-  const withoutTemplates = stripped.replace(
-    /<template\b[\s\S]*?<\/template\s*>/giu,
-    " ",
+  const document = parse(html);
+  const titleNode = findFirstElement(
+    document,
+    (el) => el.tagName.toLowerCase() === "title",
   );
-  const content =
-    withoutTemplates.match(/<body\b[^>]*>([\s\S]*?)<\/body\s*>/iu)?.[1] ??
-    withoutTemplates;
-  const title = collapseWhitespace(
-    decodeHtmlEntities(
-      html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/iu)?.[1] ?? "",
-    ),
+  const title = titleNode ? collapseWhitespace(renderHtmlNodeText(titleNode)) : "";
+  const siteName = readMetaContent(document, "og:site_name");
+  const bodyNode = findFirstElement(
+    document,
+    (el) => el.tagName.toLowerCase() === "body",
   );
-  const siteName = readMetaContent(html, "og:site_name");
   const text = [
     title ? `Page title: ${title}` : null,
     siteName ? `Site name: ${siteName}` : null,
-    htmlToPlainText(content),
+    renderHtmlNodeText(bodyNode ?? document),
   ]
     .filter(Boolean)
     .join("\n\n");
   return text;
 }
 
-function readMetaContent(html: string, property: string): string | null {
-  const escaped = property.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  const patterns = [
-    new RegExp(
-      `<meta\\b[^>]*(?:property|name)\\s*=\\s*["']${escaped}["'][^>]*content\\s*=\\s*["']([^"']*)["']`,
-      "iu",
-    ),
-    new RegExp(
-      `<meta\\b[^>]*content\\s*=\\s*["']([^"']*)["'][^>]*(?:property|name)\\s*=\\s*["']${escaped}["']`,
-      "iu",
-    ),
-  ];
-  for (const pattern of patterns) {
-    const match = html.match(pattern);
-    if (match?.[1]) {
-      const value = collapseWhitespace(decodeHtmlEntities(match[1]));
-      if (value) {
-        return value;
-      }
-    }
-  }
-  return null;
+function readMetaContent(
+  document: Tree.Document,
+  property: string,
+): string | null {
+  const target = property.toLowerCase();
+  const metaNode = findFirstElement(document, (el) => {
+    if (el.tagName.toLowerCase() !== "meta") return false;
+    const prop = elementAttr(el, "property")?.toLowerCase();
+    const name = elementAttr(el, "name")?.toLowerCase();
+    return prop === target || name === target;
+  });
+  const content = metaNode ? elementAttr(metaNode, "content") : null;
+  if (!content) return null;
+  const value = collapseWhitespace(content);
+  return value || null;
 }
 
 // ---------------------------------------------------------------------------
@@ -681,42 +825,13 @@ export function htmlToPlainText(
   if (!html) {
     return "";
   }
-  // A description that is already plain text (no tags) still needs entities
-  // decoded and whitespace settled; the same pipeline handles both.
-  const decodedHtml = decodeHtmlEntities(html);
-  const content = stripPageChrome
-    ? decodedHtml.replace(
-        /<(nav|aside|footer|dialog)\b[^>]*>[\s\S]*?<\/\1\s*>/giu,
-        " ",
-      )
-    : decodedHtml;
-  const withBreaks = content
-    .replace(/<script\b[\s\S]*?<\/script\s*>/giu, " ")
-    .replace(/<style\b[\s\S]*?<\/style\s*>/giu, " ")
-    .replace(/<noscript\b[\s\S]*?<\/noscript\s*>/giu, " ")
-    .replace(/<template\b[\s\S]*?<\/template\s*>/giu, " ")
-    .replace(/<!--[\s\S]*?-->/gu, " ")
-    .replace(/<\s*br\s*\/?>/giu, "\n")
-    .replace(/<\s*li\b[^>]*>/giu, "\n• ")
-    .replace(
-      /<\s*\/\s*(?:p|div|li|ul|ol|h[1-6]|tr|section|article|blockquote|dd|dt)\s*>/giu,
-      "\n\n",
-    )
-    .replace(
-      /<\s*(?:p|div|h[1-6]|tr|section|article|blockquote|dd|dt)\b[^>]*>/giu,
-      "\n",
-    )
-    .replace(/<\s*t[dh]\b[^>]*>/giu, " ")
-    .replace(/<\/?[a-z][\w:-]*(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>/giu, " ")
-    .replace(/<!doctype\b[^>]*>/giu, " ");
-  const decoded = decodeHtmlEntities(withBreaks);
-  return decoded
-    .replace(/\u00a0/gu, " ")
-    .split("\n")
-    .map((line) => line.replace(/[ \t]+/gu, " ").trim())
-    .join("\n")
-    .replace(/\n{3,}/gu, "\n\n")
-    .trim();
+  const tree = /<(?:!doctype|html|head|body)\b/iu.test(html)
+    ? parse(html)
+    : parseFragment(html);
+  return renderHtmlNodeText(tree, {
+    stripPageChrome,
+    parseEmbeddedHtmlInText: true,
+  });
 }
 
 function collapseWhitespace(value: string): string {
@@ -730,32 +845,37 @@ export function listingPageLinks(
 ): Array<{ label: string; url: string }> {
   const links: Array<{ label: string; url: string }> = [];
   const seen = new Set<string>();
-  ANCHOR_PATTERN.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = ANCHOR_PATTERN.exec(html)) !== null) {
-    const attributes = match[1] ?? "";
-    const href = HREF_PATTERN.exec(attributes)?.[1];
-    if (!href || decodeHtmlEntities(href).trim().startsWith("#")) continue;
-    try {
-      const url = new URL(decodeHtmlEntities(href), baseUrl);
-      if (url.protocol !== "http:" && url.protocol !== "https:") continue;
-      if (
-        /\.(?:avif|gif|ico|jpe?g|png|svg|webp|css|js|mjs|woff2?|ttf|eot|mp[34]|webm)(?:$)/iu.test(
-          url.pathname,
-        )
-      )
-        continue;
-      if (seen.has(url.toString())) continue;
-      seen.add(url.toString());
-      const label =
-        collapseWhitespace(htmlToPlainText(match[2] ?? "")) ||
-        collapseWhitespace(
-          decodeHtmlEntities(ARIA_LABEL_PATTERN.exec(attributes)?.[1] ?? ""),
-        );
-      links.push({ label, url: url.toString() });
-    } catch {
-      /* An invalid destination cannot be handed to the model. */
+  const document = parse(html);
+  const visit = (node: Tree.Node): void => {
+    if (isElementNode(node)) {
+      const tag = node.tagName.toLowerCase();
+      if (NON_TEXT_HTML_TAGS.has(tag)) return;
+      if (tag === "a") {
+        const href = elementAttr(node, "href")?.trim();
+        if (href && !href.startsWith("#")) {
+          try {
+            const url = new URL(href, baseUrl);
+            if (
+              (url.protocol === "http:" || url.protocol === "https:") &&
+              !/\.(?:avif|gif|ico|jpe?g|png|svg|webp|css|js|mjs|woff2?|ttf|eot|mp[34]|webm)(?:$)/iu.test(
+                url.pathname,
+              ) &&
+              !seen.has(url.toString())
+            ) {
+              seen.add(url.toString());
+              const label =
+                collapseWhitespace(renderHtmlNodeText(node)) ||
+                collapseWhitespace(elementAttr(node, "aria-label") ?? "");
+              links.push({ label, url: url.toString() });
+            }
+          } catch {
+            /* An invalid destination cannot be handed to the model. */
+          }
+        }
+      }
     }
-  }
+    for (const child of childNodesOf(node)) visit(child);
+  };
+  visit(document);
   return links;
 }

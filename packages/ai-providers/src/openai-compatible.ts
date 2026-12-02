@@ -290,6 +290,9 @@ export function createOpenAiCompatibleJobFinderAiClient(
 
   // Give the provider one completed request to write its prompt cache before
   // parallel fan-out requests with the same prefix run (matches #563).
+  // Bounded so a retrying or stalled lead never stalls followers indefinitely,
+  // and emits provider_wait so caller idle timers never time out while queued.
+  const WARM_CACHE_MAX_WAIT_MS = 10_000;
   const extractionCacheWaves = new Map<
     string,
     { ready: Promise<void>; active: number }
@@ -298,6 +301,10 @@ export function createOpenAiCompatibleJobFinderAiClient(
     key: string,
     signal: AbortSignal | undefined,
     send: () => Promise<T>,
+    options?: {
+      onStreamEvent?: ChatWithToolsOptions["onStreamEvent"];
+      maxWaitMs?: number;
+    },
   ): Promise<T> {
     signal?.throwIfAborted();
     const first = extractionCacheWaves.get(key);
@@ -312,11 +319,20 @@ export function createOpenAiCompatibleJobFinderAiClient(
     wave.active++;
     try {
       if (first) {
-        if (signal) {
-          let onAbort: (() => void) | undefined;
-          try {
-            await Promise.race([
-              wave.ready,
+        const waitMs = options?.maxWaitMs ?? WARM_CACHE_MAX_WAIT_MS;
+        options?.onStreamEvent?.({ type: "provider_wait", delayMs: waitMs });
+        let waitTimer: ReturnType<typeof setTimeout> | undefined;
+        let onAbort: (() => void) | undefined;
+        try {
+          const racers: Array<Promise<void>> = [
+            wave.ready,
+            new Promise<void>((resolve) => {
+              waitTimer = setTimeout(resolve, waitMs);
+              waitTimer.unref?.();
+            }),
+          ];
+          if (signal) {
+            racers.push(
               new Promise<never>((_resolve, reject) => {
                 onAbort = () =>
                   reject(
@@ -326,14 +342,15 @@ export function createOpenAiCompatibleJobFinderAiClient(
                   );
                 signal.addEventListener("abort", onAbort, { once: true });
               }),
-            ]);
-          } finally {
-            if (onAbort) signal.removeEventListener("abort", onAbort);
+            );
           }
-        } else {
-          await wave.ready;
+          await Promise.race(racers);
+        } finally {
+          if (waitTimer) clearTimeout(waitTimer);
+          if (onAbort && signal) signal.removeEventListener("abort", onAbort);
         }
         signal?.throwIfAborted();
+        options?.onStreamEvent?.({ type: "attempt_started", attempt: 0 });
         return await send();
       }
       return await send();
@@ -569,21 +586,31 @@ export function createOpenAiCompatibleJobFinderAiClient(
     async createResumeDraft(input) {
       const request = buildGroundedResumeRewriteModelPayload(input);
       const { baseResumeText, groundingEvidence } = request;
-      const payload = await fetchModelJson(
-        "createResumeDraft",
-        buildResumeRewriteProposalPrompt(input.searchPreferences.tailoringMode),
-        request,
-        {
-          timeoutMs: validatedOptions?.requestTimeoutMs,
-          conversationKey: modelConversationKeys.resumeWriting(input.profile),
-          promptCache: {
-            stableLead: JSON.stringify({
-              baseResumeText,
-              groundingEvidence,
-            }).slice(0, -1),
-          },
-        },
+      const systemPrompt = buildResumeRewriteProposalPrompt(
+        input.searchPreferences.tailoringMode,
       );
+      const stableLead = JSON.stringify({
+        baseResumeText,
+        groundingEvidence,
+      }).slice(0, -1);
+      const conversationKey = modelConversationKeys.resumeWriting(input.profile);
+      const send = () =>
+        fetchModelJson("createResumeDraft", systemPrompt, request, {
+          timeoutMs: validatedOptions?.requestTimeoutMs,
+          ...(input.signal ? { signal: input.signal } : {}),
+          conversationKey,
+          promptCache: {
+            stableSystem: systemPrompt,
+            stableLead,
+          },
+        });
+      const payload = input.bypassPrefixWarm
+        ? await send()
+        : await withWarmExtractionCache(
+            JSON.stringify([conversationKey, systemPrompt, stableLead]),
+            input.signal,
+            send,
+          );
       return completeTailoredResumeDraft(payload, input);
     },
     async reviseResumeDraft(input) {
@@ -664,19 +691,25 @@ export function createOpenAiCompatibleJobFinderAiClient(
     async tailorResume(input) {
       const request = buildGroundedResumeRewriteModelPayload(input);
       const { baseResumeText, groundingEvidence } = request;
-      const payload = await fetchModelJson(
-        "tailorResume",
-        buildResumeRewriteProposalPrompt(input.searchPreferences.tailoringMode),
-        request,
-        {
-          conversationKey: modelConversationKeys.resumeWriting(input.profile),
-          promptCache: {
-            stableLead: JSON.stringify({
-              baseResumeText,
-              groundingEvidence,
-            }).slice(0, -1),
-          },
-        },
+      const systemPrompt = buildResumeRewriteProposalPrompt(
+        input.searchPreferences.tailoringMode,
+      );
+      const stableLead = JSON.stringify({
+        baseResumeText,
+        groundingEvidence,
+      }).slice(0, -1);
+      const conversationKey = modelConversationKeys.resumeWriting(input.profile);
+      const payload = await withWarmExtractionCache(
+        JSON.stringify([conversationKey, systemPrompt, stableLead]),
+        undefined,
+        () =>
+          fetchModelJson("tailorResume", systemPrompt, request, {
+            conversationKey,
+            promptCache: {
+              stableSystem: systemPrompt,
+              stableLead,
+            },
+          }),
       );
       return completeTailoredResumeDraft(payload, {
         profile: input.profile,
@@ -690,33 +723,39 @@ export function createOpenAiCompatibleJobFinderAiClient(
       const { signal, background, ...assessmentInput } = input;
       const request = buildJobFitAssessmentPayload(assessmentInput);
       const { profile, searchPreferences } = request;
-      const payload = await fetchModelJson(
-        "assessJobFit",
-        [
-          "You assess how well a job fits the person whose profile is given.",
-          buildFitEvidenceInstructions(),
-          buildFitScoringInstructions(),
-          "Return JSON only.",
-          "Give 1-3 reasons and up to 3 gaps.",
-          "Keep explanations specific to the provided profile and job.",
-          "Include requirements for every explicit language and level, enrollment or availability window, education, portfolio, experience, and named tool in the full listing. Compare each with the profile; absence is missing or unknown, never support. A conflict needs explicit contradictory evidence. Use assessmentDate for availability windows.",
-          "Each requirement has id, category (skill, experience, seniority, location, work_mode, work_authorization, domain), label, importance (required, preferred, inferred), status (supported, partial, missing, unknown, conflict), jobEvidence (quote from the listing), resumeEvidence (array of {sourceKind: profile_skill, experience, project, or profile; sourceId: string or null; label; detail}), and explanation. Use skill for languages and tools, experience for education, enrollment, availability and portfolio. Keep required country restrictions separate from remote work mode.",
-          'Also return your verdict: recommendation (strong_fit, apply_with_original, review_before_applying, or skip); role ("exact" when it is the kind of work the person is looking for, "adjacent" for related work they could credibly do, "conflict" for a different occupation or a level far from theirs, "unknown"); roleExplanation (one plain sentence to the person); preferences ("aligned", "mixed", "conflict", "unknown", or "not_configured" against the saved goals for place, work mode, level, employment type and pay); preferencesExplanation (one sentence); and locationReach ("in_area", "remote_preferred", "outside_area", or "unknown"); listingClosed (true only when the listing itself says it is closed, filled or no longer accepting applications) with listingClosedEvidence quoting those words. Your score and recommendation stand as the assessment; nothing recomputes them.',
-        ].join(" "),
-        request,
-        {
-          conversationKey: modelConversationKeys.listingReading(input.profile),
-          promptCache: {
-            stableLead: JSON.stringify({ profile, searchPreferences }).slice(
-              0,
-              -1,
+      const systemPrompt = [
+        "You assess how well a job fits the person whose profile is given.",
+        buildFitEvidenceInstructions(),
+        buildFitScoringInstructions(),
+        "Return JSON only.",
+        "Give 1-3 reasons and up to 3 gaps.",
+        "Keep explanations specific to the provided profile and job.",
+        "Include requirements for every explicit language and level, enrollment or availability window, education, portfolio, experience, and named tool in the full listing. Compare each with the profile; absence is missing or unknown, never support. A conflict needs explicit contradictory evidence. Use assessmentDate for availability windows.",
+        "Each requirement has id, category (skill, experience, seniority, location, work_mode, work_authorization, domain), label, importance (required, preferred, inferred), status (supported, partial, missing, unknown, conflict), jobEvidence (quote from the listing), resumeEvidence (array of {sourceKind: profile_skill, experience, project, or profile; sourceId: string or null; label; detail}), and explanation. Use skill for languages and tools, experience for education, enrollment, availability and portfolio. Keep required country restrictions separate from remote work mode.",
+        'Also return your verdict: recommendation (strong_fit, apply_with_original, review_before_applying, or skip); role ("exact" when it is the kind of work the person is looking for, "adjacent" for related work they could credibly do, "conflict" for a different occupation or a level far from theirs, "unknown"); roleExplanation (one plain sentence to the person); preferences ("aligned", "mixed", "conflict", "unknown", or "not_configured" against the saved goals for place, work mode, level, employment type and pay); preferencesExplanation (one sentence); and locationReach ("in_area", "remote_preferred", "outside_area", or "unknown"); listingClosed (true only when the listing itself says it is closed, filled or no longer accepting applications) with listingClosedEvidence quoting those words. Your score and recommendation stand as the assessment; nothing recomputes them.',
+      ].join(" ");
+      const stableLead = JSON.stringify({ profile, searchPreferences }).slice(
+        0,
+        -1,
+      );
+      const conversationKey = modelConversationKeys.listingReading(
+        input.profile,
+      );
+      const payload = await withWarmExtractionCache(
+        JSON.stringify([conversationKey, systemPrompt, stableLead]),
+        signal,
+        () =>
+          fetchModelJson("assessJobFit", systemPrompt, request, {
+            conversationKey,
+            promptCache: {
+              stableSystem: systemPrompt,
+              stableLead,
+            },
+            ...(signal ? { signal } : {}),
+            reasoningEffort: reasoningEffortFor(
+              background ? "fit_batch" : "listing_read",
             ),
-          },
-          ...(signal ? { signal } : {}),
-          reasoningEffort: reasoningEffortFor(
-            background ? "fit_batch" : "listing_read",
-          ),
-        },
+          }),
       );
       return JobFitAssessmentSchema.parse(payload);
     },
@@ -739,21 +778,25 @@ export function createOpenAiCompatibleJobFinderAiClient(
         });
       const request = buildJobFitJudgingRequest({ ...rest, jobs });
       const { person, goals } = request;
-      const payload = await fetchModelJson(
-        "judgeJobFits",
-        buildJobFitJudgingPrompt(structured),
-        request,
-        {
-          conversationKey: modelConversationKeys.fitJudging(input.profile),
-          promptCache: {
-            stableLead: JSON.stringify({ person, goals }).slice(0, -1),
-          },
-          ...(signal ? { signal } : {}),
-          reasoningEffort: reasoningEffortFor("fit_batch"),
-          ...(structured
-            ? { jsonSchema: buildJobFitJudgingResponseSchema() }
-            : {}),
-        },
+      const systemPrompt = buildJobFitJudgingPrompt(structured);
+      const stableLead = JSON.stringify({ person, goals }).slice(0, -1);
+      const conversationKey = modelConversationKeys.fitJudging(input.profile);
+      const payload = await withWarmExtractionCache(
+        JSON.stringify([conversationKey, systemPrompt, stableLead]),
+        signal,
+        () =>
+          fetchModelJson("judgeJobFits", systemPrompt, request, {
+            conversationKey,
+            promptCache: {
+              stableSystem: systemPrompt,
+              stableLead,
+            },
+            ...(signal ? { signal } : {}),
+            reasoningEffort: reasoningEffortFor("fit_batch"),
+            ...(structured
+              ? { jsonSchema: buildJobFitJudgingResponseSchema() }
+              : {}),
+          }),
       );
       const jobIds = new Map(
         jobs.map((job, index) => [job.jobId, rest.jobs[index]!.jobId]),
@@ -895,6 +938,17 @@ export function createOpenAiCompatibleJobFinderAiClient(
       const conversationKey = modelConversationKeys.jobPageExtraction(
         input.pageType,
       );
+      // Only pure mechanical page extraction (without goal-matching,
+      // eligibility, closure, or requested-vacancy decisions in
+      // selectionContext) uses the page_read effort ("low" default).
+      // Calls carrying selectionContext make real search/relevance decisions
+      // and stay on search effort ("high" default).
+      const hasDecisionSelectionContext = Boolean(
+        input.selectionContext?.trim(),
+      );
+      const extractionReasoningEffort = hasDecisionSelectionContext
+        ? reasoningEffortFor("search")
+        : reasoningEffortFor("page_read");
       const sendExtraction = () =>
         fetchModelJson("extractJobsFromPage", systemPrompt, userPayload, {
           timeoutMs,
@@ -907,19 +961,28 @@ export function createOpenAiCompatibleJobFinderAiClient(
           ...(input.onStreamEvent
             ? { onStreamEvent: input.onStreamEvent }
             : {}),
-          reasoningEffort: reasoningEffortFor("page_read"),
+          reasoningEffort: extractionReasoningEffort,
         });
       const systemWaveKey = JSON.stringify([conversationKey, systemPrompt]);
       const leadWaveKey = stableLead
         ? JSON.stringify([conversationKey, systemPrompt, stableLead])
+        : undefined;
+      const warmOptions = input.onStreamEvent
+        ? { onStreamEvent: input.onStreamEvent }
         : undefined;
       const payload = await withWarmExtractionCache(
         systemWaveKey,
         input.signal,
         () =>
           leadWaveKey
-            ? withWarmExtractionCache(leadWaveKey, input.signal, sendExtraction)
+            ? withWarmExtractionCache(
+                leadWaveKey,
+                input.signal,
+                sendExtraction,
+                warmOptions,
+              )
             : sendExtraction(),
+        warmOptions,
       );
 
       return normalizeExtractedJobs({

@@ -159,7 +159,10 @@ test.each(["responses", "chat_completions"] as const)(
         `https://example.com/v1/${apiMode === "responses" ? "responses" : "chat/completions"}`,
       );
       expect(request.body.model).toBe("configured-route");
-      const effort = index === 1 ? "low" : "high";
+      // index 0: extractJobsFromPage (mechanical page_read defaults to low)
+      // index 1: untagged chatWithTools (agentReasoningEffort: low)
+      // index 2: assessJobFit (decision task inherits reasoningEffort: high)
+      const effort = index === 2 ? "high" : "low";
       expect(
         apiMode === "responses"
           ? request.body.reasoning

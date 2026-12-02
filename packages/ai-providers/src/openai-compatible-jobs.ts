@@ -83,6 +83,38 @@ const SITE_SCOPED_SELECTION_CONTEXT_KEYS = new Set([
   "sourceUrl",
 ]);
 
+function canonicalizeJsonValue(
+  value: unknown,
+  seen: WeakSet<object> = new WeakSet(),
+): unknown {
+  if (value instanceof Date) {
+    return Number.isFinite(value.getTime()) ? value.toISOString() : null;
+  }
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return "[Circular]";
+    seen.add(value);
+    try {
+      return value.map((entry) => canonicalizeJsonValue(entry, seen));
+    } finally {
+      seen.delete(value);
+    }
+  }
+  if (value && typeof value === "object") {
+    if (seen.has(value)) return "[Circular]";
+    seen.add(value);
+    try {
+      const entries = Object.entries(value as Record<string, unknown>)
+        .filter(([, entry]) => entry !== undefined)
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+        .map(([key, entry]) => [key, canonicalizeJsonValue(entry, seen)]);
+      return Object.fromEntries(entries);
+    } finally {
+      seen.delete(value);
+    }
+  }
+  return value;
+}
+
 /**
  * Reorders structured JSON selectionContext so search-wide shared fields lead,
  * followed by site-scoped instructions, strictly ahead of per-listing or
@@ -111,14 +143,17 @@ export function prepareExtractionSelectionContext(
           !DYNAMIC_SELECTION_CONTEXT_KEYS.has(key) &&
           !SITE_SCOPED_SELECTION_CONTEXT_KEYS.has(key),
       )
-      .sort(byKey);
+      .sort(byKey)
+      .map(([key, value]) => [key, canonicalizeJsonValue(value)] as const);
     const siteEntries = entries
       .filter(([key]) => SITE_SCOPED_SELECTION_CONTEXT_KEYS.has(key))
-      .sort(byKey);
+      .sort(byKey)
+      .map(([key, value]) => [key, canonicalizeJsonValue(value)] as const);
     const stableEntries = [...sharedEntries, ...siteEntries];
-    const dynamicEntries = entries.filter(([key]) =>
-      DYNAMIC_SELECTION_CONTEXT_KEYS.has(key),
-    );
+    const dynamicEntries = entries
+      .filter(([key]) => DYNAMIC_SELECTION_CONTEXT_KEYS.has(key))
+      .sort(byKey)
+      .map(([key, value]) => [key, canonicalizeJsonValue(value)] as const);
     if (stableEntries.length === 0) {
       return { selectionContext, wholeContextStable: false };
     }

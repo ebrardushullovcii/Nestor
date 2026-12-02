@@ -36,6 +36,7 @@ import type { BrowserAgentReasoningTask, LLMClient } from "../agent/contracts";
 import {
   fingerprint,
   listingSignInRequired,
+  readCleanPageText,
   readInventoryHtml,
   readListingHtml,
 } from "./listing-html";
@@ -1591,7 +1592,7 @@ export async function readListings(
   };
   const preparedUncertain: PreparedRead[] = uncertain.map((read) => {
     const pageText = withoutRepeatedBlocks(
-      read.page.visibleText ?? listingPageText(read.page.html),
+      read.page.visibleText ?? readCleanPageText(read.page.html),
     );
     const description = withoutRepeatedBlocks(read.body.text);
     return {
@@ -1703,16 +1704,36 @@ const FIT_INSTRUCTION = `${FIT_WORK_ELIGIBILITY} When goals.compensation.minimum
  * Deterministically orders plain object keys recursively so prompt-cache
  * prefixes stay byte-identical regardless of caller property insertion order.
  */
-function canonicalizeStableValue(value: unknown): unknown {
+function canonicalizeStableValue(
+  value: unknown,
+  seen: WeakSet<object> = new WeakSet(),
+): unknown {
+  if (value instanceof Date) {
+    return Number.isFinite(value.getTime()) ? value.toISOString() : null;
+  }
   if (Array.isArray(value)) {
-    return value.map((entry: unknown) => canonicalizeStableValue(entry));
+    if (seen.has(value)) return "[Circular]";
+    seen.add(value);
+    try {
+      return value.map((entry: unknown) =>
+        canonicalizeStableValue(entry, seen),
+      );
+    } finally {
+      seen.delete(value);
+    }
   }
   if (value && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>)
-      .filter(([, entry]) => entry !== undefined)
-      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-      .map(([key, entry]) => [key, canonicalizeStableValue(entry)]);
-    return Object.fromEntries(entries);
+    if (seen.has(value)) return "[Circular]";
+    seen.add(value);
+    try {
+      const entries = Object.entries(value as Record<string, unknown>)
+        .filter(([, entry]) => entry !== undefined)
+        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
+        .map(([key, entry]) => [key, canonicalizeStableValue(entry, seen)]);
+      return Object.fromEntries(entries);
+    } finally {
+      seen.delete(value);
+    }
   }
   return value;
 }
