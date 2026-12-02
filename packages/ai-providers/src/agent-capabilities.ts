@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   AgentTaskNonRetryableProviderError,
   runAgentTask,
@@ -45,6 +46,7 @@ import {
   PROFILE_RESUME_APPROACH_VOCABULARY,
 } from "./shared";
 import { completeTailoredResumeDraft } from "./openai-compatible-shared";
+import { buildResumeTemplateLayoutFacts } from "./resume-writer-layout";
 import {
   buildGroundedResumeRewriteModelPayload,
   describeAggressiveResumeEditPolicy,
@@ -733,7 +735,7 @@ function referenceLanguageFields(
   fields: readonly { id: string; text: string }[] | undefined,
   evidence: readonly { id: string; text: string }[],
 ) {
-  if (!fields) return fields;
+  if (!fields) return undefined;
   const evidenceIdByText = new Map<string, string>();
   for (const item of evidence)
     if (!evidenceIdByText.has(item.text))
@@ -746,13 +748,45 @@ function referenceLanguageFields(
     if (evidenceRef) referenced.push({ id: field.id, evidenceRef });
     else literal.push(field);
   }
-  // The base render can rank bullets differently per job. Translations use
-  // field IDs, so the saved evidence references can keep a stable order.
-  referenced.sort((a, b) => {
-    if (a.id === b.id) return 0;
-    return a.id < b.id ? -1 : 1;
-  });
-  return { referenced, literal };
+  // The base render can rank fields differently per job. Translation targets
+  // are addressed by ID, so the prompt can keep a stable order.
+  return [
+    ...referenced.sort(compareLanguageFieldIds),
+    ...literal.sort(compareLanguageFieldIds),
+  ];
+}
+
+function compareLanguageFieldIds(a: { id: string }, b: { id: string }) {
+  return a.id === b.id ? 0 : a.id < b.id ? -1 : 1;
+}
+
+function languageFieldChanges(
+  opening: CreateResumeDraftInput["languageFields"],
+  current: NonNullable<CreateResumeDraftInput["languageFields"]>,
+) {
+  const openingById = new Map(opening?.map(({ id, text }) => [id, text]));
+  const currentIds = new Set(current.map(({ id }) => id));
+  const upsert = current.filter(({ id, text }) => openingById.get(id) !== text);
+  const removedIds = [...openingById.keys()].filter(
+    (id) => !currentIds.has(id),
+  );
+  return { upsert, removedIds };
+}
+
+function referenceLanguageFieldChanges(
+  opening: CreateResumeDraftInput["languageFields"],
+  current: CreateResumeDraftInput["languageFields"],
+  evidence: Parameters<typeof referenceLanguageFields>[1],
+) {
+  if (!current || opening === current) return undefined;
+  const { upsert, removedIds } = languageFieldChanges(opening, current);
+  if (!upsert.length && !removedIds.length) return undefined;
+  return {
+    ...(upsert.length
+      ? { upsert: referenceLanguageFields(upsert, evidence) }
+      : {}),
+    ...(removedIds.length ? { removedIds } : {}),
+  };
 }
 
 /**
@@ -794,6 +828,12 @@ export async function runResumeGenerationAgentTask(input: {
   let lastRenderResult: ToolResult | null = null;
   let proposalValidationIssues: AgentTaskValidationIssue[] = [];
   let currentLanguageFields = input.request.languageFields;
+  let lastComposedProposal:
+    | {
+        toolCallId: string;
+        proposal: Record<string, unknown>;
+      }
+    | undefined;
   // The newest proposal whose render needed no model repair. A run that ends
   // on its time or call budget keeps this checked draft instead of dropping
   // all of the AI's work.
@@ -826,11 +866,10 @@ export async function runResumeGenerationAgentTask(input: {
     return {
       summary: "The writing proposal needs repair before it can be rendered",
       validationIssues: proposalValidationIssues,
-      // The current languageFields go in the next task payload, once.
       value: {
         validationIssues: proposalValidationIssues,
         nextAction:
-          "Call compose_resume_proposal again with the complete corrected proposal. For translations, use each exact current languageFields ID at most once and omit unchanged fields. Do not invent candidate facts or bypass claim checks.",
+          "Call compose_resume_proposal again with the complete corrected proposal. For translations, use each current ID at most once and omit unchanged translations. Do not invent candidate facts or bypass claim checks.",
       },
       progressMade: false,
     };
@@ -952,7 +991,7 @@ export async function runResumeGenerationAgentTask(input: {
             ? ` The resume still overflows after ${overflowRetries} length retries. Make a larger cut than you made in the previous revisions so it fits on this attempt.`
             : "";
         return {
-          summary: `The proposal you just sent was applied; it is workingProposal in the task state, and lastCheck describes its render. It rendered to ${pageCount} pages; the target is ${targetPageCount}.${over} Page-break grouping can move a whole bottom block, such as Education or a role, onto an extra page even when that page looks nearly empty. Starting from workingProposal, make one decisive cut that frees comfortably more space than the reported overflow and leaves room for the whole block on the target pages. Remove several older or less relevant bullets, shorten lines that wrap, and trim lower-priority skills as needed.${repeated} Call compose_resume_proposal again with the complete revision, or call finish_task to keep this one.`,
+          summary: `Your proposal was applied. The task state's workingProposalRef points to that compose_resume_proposal call, and lastCheck describes its render. It rendered to ${pageCount} pages; the target is ${targetPageCount}.${over} Page-break grouping can move a whole bottom block, such as Education or a role, onto an extra page even when that page looks nearly empty. Starting from the applied proposal, make one decisive cut that frees comfortably more space than the reported overflow and leaves room for the whole block on the target pages. Remove several older or less relevant bullets, shorten lines that wrap, and trim lower-priority skills as needed.${repeated} Call compose_resume_proposal again with the complete revision, or call finish_task to keep this one.`,
           value: {
             selectedTemplateId,
             pageCount,
@@ -1108,25 +1147,45 @@ export async function runResumeGenerationAgentTask(input: {
         availableTemplates: templateOptions,
       },
     }) as Record<string, unknown>;
-  const openingReferences = referenceLanguageFields(
-    languageFields,
-    (sharedResumeContext.groundingEvidence as {
+  const openingEvidence = (
+    sharedResumeContext.groundingEvidence as {
       items: readonly { id: string; text: string }[];
-    }).items,
-  )?.referenced;
+    }
+  ).items;
+  const profileLanguageFields = (
+    input.request.profileLanguageFields ?? languageFields
+  )?.filter((field) => field.id !== "headline");
+  const openingLanguageFields = referenceLanguageFields(
+    profileLanguageFields,
+    openingEvidence,
+  );
+  const jobLanguageFieldChanges = referenceLanguageFieldChanges(
+    profileLanguageFields,
+    languageFields,
+    openingEvidence,
+  );
+  // Callers without a profile snapshot may supply job-specific literals.
+  const openingReferences = openingLanguageFields?.filter(
+    (field) => "evidenceRef" in field,
+  );
+  const stableLanguageSuffix = input.request.profileLanguageFields
+    ? JSON.stringify(openingLanguageFields)
+    : openingReferences?.length
+      ? JSON.stringify(openingReferences).slice(0, -1)
+      : null;
   const stableLeadEnd =
     `,${JSON.stringify(resumePresentation()).slice(1, -1)}` +
-    (openingReferences?.length
-      ? `,"languageFields":${JSON.stringify(openingReferences).slice(0, -1)}`
-      : "");
+    (stableLanguageSuffix ? `,"languageFields":${stableLanguageSuffix}` : "");
   const systemPrompt = [
     input.substantivePrompt,
     "baseResumeEvidenceRef and candidateProfile.baseResume.textContentEvidenceRef point to groundingEvidence item IDs. Read that item's complete text as the referenced resume source. The evidence IDs and selected base resume are unchanged; a distinct profile base resume is included separately. A languageFields entry that has evidenceRef instead of text has exactly the text of that groundingEvidence item. candidateProfile lists the saved records by id; their wording is in groundingEvidence.",
     "Everything you need is in the task payload. Write the complete proposal in one compose_resume_proposal call; do not call any other tool first.",
     "Return the summary or accomplishments the resume should show, including saved wording explicitly when it already fits. An empty proposal contains no writer output and must be repaired; the app does not create a fallback resume in its place.",
-    "Target targetPageCount on your FIRST compose_resume_proposal call using lengthBudget so the draft lands on target without an overflow revision turn. Budget for the entire rendered layout: header, 2-3 line summary, skills block, section headings, every visible role/project/education header with spacing, and keep-together page-break blocks (which push an entire bottom block such as Education onto an extra page when the last target page is packed). Aim for roughly lengthBudget.approximateLinesPerPage lines per page, keep bullets concise (1-2 lines, roughly 16-22 words each), stay within lengthBudget.approximateBullets total bullets (following lengthBudget.approximateBulletsPerRole), and omit lower-priority older bullets rather than crowding the final page.",
+    "Target targetPageCount on your first compose_resume_proposal call. Use templateLayout and its retained source line counts to budget for the header, wrapped skills, section and entry headings, retained prose, and spacing before writing new prose. Retained source counts describe the opening source draft before wrapping. Count lines you replace only once. Reserve room for the full heading and its first content line, which stay together at page breaks. On a two-page draft, leave about five body lines of spare room on the final page for wrapping and page breaks. Use lengthBudget as a rough guide and keep the strongest evidence with concise bullets and a short summary.",
     "compose_resume_proposal renders the resume, checks every line against the evidence and ends the task when the render fits targetPageCount; when it runs longer you get the page count back to tighten the proposal yourself. Write each line so the evidence backs it. Never invent missing candidate facts, dates, or chronology. Aggressive person confirmations are deliberate review decisions for the person, not defects for you to erase or confirm.",
     "templateSelection.personTemplateId is the resume template the person chose in Settings › Resume look. Treat it as their instruction: render with it, so every application they send uses the look they picked. Pass a different templateId to compose_resume_proposal only when the person asks for another template, and only when templateSelection.selectionLocked is false; fitting the page target is done by tightening the text, not by switching templates.",
+    "Translation targets start with languageFields. Apply jobLanguageFieldChanges for this posting, including its headline target, then apply the latest languageFieldChanges on revision. Each upsert replaces or adds entries by ID and removedIds removes entries. Apply each revision's changes to the opening job fields, keeping every ID it leaves unchanged.",
+    "On revision, workingProposalRef names the applied compose_resume_proposal call by tool call ID. Read its proposal argument from the recorded assistant call and apply any workingProposalChanges (set replaces whole top-level fields and removedKeys deletes them).",
     "The runtime preserves identity, chronology, selected strategy, and the final typed resume shape. Your job is to do the actual job-targeted writing within the mode-specific instructions above.",
   ].join(" ");
   const result = await runAgentTask({
@@ -1221,12 +1280,17 @@ export async function runResumeGenerationAgentTask(input: {
           if (parsed.templateId)
             selectTemplate(parsed.templateId, context.state);
           hasComposedProposal = true;
+          const sourceProposal = structuredClone(parsed.proposal);
           const rendered = await renderAndCheck(
             parsed.proposal,
             context.state,
             context.signal,
           );
           lastRenderResult = rendered;
+          lastComposedProposal = {
+            toolCallId: context.toolCallId,
+            proposal: sourceProposal,
+          };
           const nextDraft = rendered.draft ?? parsed.proposal;
           return {
             ...rendered,
@@ -1322,12 +1386,27 @@ export async function runResumeGenerationAgentTask(input: {
         : []),
     ],
     buildContext: ({ draft, validationIssues }) => {
-      const fields = referenceLanguageFields(
+      const fieldChanges = referenceLanguageFieldChanges(
+        languageFields,
         currentLanguageFields,
-        (sharedResumeContext.groundingEvidence as {
-          items: readonly { id: string; text: string }[];
-        }).items,
+        openingEvidence,
       );
+      const sourceProposal = lastComposedProposal?.proposal;
+      const proposalChanges =
+        sourceProposal && draft !== sourceProposal
+          ? {
+              set: Object.fromEntries(
+                Object.entries(draft).filter(
+                  ([key, value]) =>
+                    !Object.hasOwn(sourceProposal, key) ||
+                    !isDeepStrictEqual(value, sourceProposal[key]),
+                ),
+              ),
+              removedKeys: Object.keys(sourceProposal).filter(
+                (key) => !Object.hasOwn(draft, key),
+              ),
+            }
+          : undefined;
       return compactOpenAiCompatibleUserPayload({
         operation: "createResumeDraft",
         modelContextWindowTokens: 196_000,
@@ -1336,11 +1415,24 @@ export async function runResumeGenerationAgentTask(input: {
         userPayload: jsonSafe({
           ...sharedResumeContext,
           ...resumePresentation(),
-          ...(fields
-            ? { languageFields: [...fields.referenced, ...fields.literal] }
+          ...(openingLanguageFields
+            ? { languageFields: openingLanguageFields }
             : {}),
           ...jobResumeContext,
-          ...(hasComposedProposal ? { workingProposal: draft } : {}),
+          ...(jobLanguageFieldChanges && { jobLanguageFieldChanges }),
+          templateLayout: buildResumeTemplateLayoutFacts(
+            selectedTemplateId,
+            input.request.layoutSource,
+          ),
+          ...(lastComposedProposal && {
+            workingProposalRef: lastComposedProposal.toolCallId,
+          }),
+          ...(proposalChanges &&
+          (Object.keys(proposalChanges.set).length ||
+            proposalChanges.removedKeys.length)
+            ? { workingProposalChanges: proposalChanges }
+            : {}),
+          ...(fieldChanges && { languageFieldChanges: fieldChanges }),
           ...(hasComposedProposal
             ? {
                 lastCheck: {
@@ -1366,7 +1458,7 @@ export async function runResumeGenerationAgentTask(input: {
     // A proposal that fits still finishes immediately. Earlier proposals stay
     // in the history as the writer sent them: replaced by a placeholder note,
     // the writer concluded its proposals were never sent and kept resending
-    // the same length instead of cutting from workingProposal.
+    // the same length instead of cutting from the applied proposal.
   });
 
   // A stopped agent task is not model output. Keep the last draft that

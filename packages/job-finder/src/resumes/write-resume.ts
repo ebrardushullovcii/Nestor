@@ -246,6 +246,39 @@ export async function writeResume(
     ),
     settings.resumeTemplateId,
   );
+  // Source fields can also move between skill slots or use a shorter saved
+  // role summary based on the posting. Build the shared translation snapshot
+  // with the listing relevance inputs empty, then send this job's changes.
+  const profileOnlyJob = {
+    ...job,
+    title: "",
+    company: "",
+    location: "",
+    description: "",
+    summary: null,
+    keySkills: [],
+    responsibilities: [],
+    minimumQualifications: [],
+    preferredQualifications: [],
+  };
+  const profileLanguageDraft = buildResumeDraftFromTailoredDraft({
+    job,
+    profile,
+    templateId: settings.resumeTemplateId,
+    draft: completeTailoredResumeDraft(
+      {},
+      {
+        profile,
+        job: profileOnlyJob,
+        settings,
+        searchPreferences,
+        resumeText,
+      },
+    ),
+    createdAt: baseDraft.createdAt,
+    generationMethod: "ai",
+    headline: null,
+  });
   const written = await deps.aiClient.createResumeDraft({
     ...(signal ? { signal } : {}),
     ...(input.bypassPrefixWarm ? { bypassPrefixWarm: true } : {}),
@@ -260,7 +293,9 @@ export async function writeResume(
     templateSelectionLocked: false,
     language: null,
     languageFields: collectResumeLanguageFields(baseDraft),
+    profileLanguageFields: collectResumeLanguageFields(profileLanguageDraft),
     targetPageCount: baseDraft.targetPageCount,
+    layoutSource: buildResumeRenderDocument(profile, baseDraft),
     renderPreview: async ({ draft, templateId, signal: previewSignal }) => {
       const template = templates.find((entry) => entry.id === templateId);
       if (!template || !isResumeTemplateApplyEligible(template)) {
