@@ -48,6 +48,9 @@ import { toFilterSql, toIso } from "./job-list";
 import { createNeedsYouStore } from "./needs-you";
 import { HAS_READY_RESUME } from "./resumes";
 
+const FAILED_APPLICATION_FALLBACK_ERROR =
+  "Application stopped with an unrecorded error before completion.";
+
 export interface ApplicationWork {
   attempt: number;
   resumeArtifact: ApplicationResumeArtifact;
@@ -909,12 +912,14 @@ export function createApplicationStore(store: JobStore) {
 
     /** A failed check before any send retains the work and offers explicit retry. */
     failBeforeSubmission(id: number, attempt: number, reason: string): boolean {
+      const normalizedReason =
+        reason.trim() || FAILED_APPLICATION_FALLBACK_ERROR;
       return store.transaction(() => {
         const row =
           sql(`UPDATE applications SET state = 'failed', error = ?, updated_at = ?
           WHERE id = ? AND attempt = ? AND state IN ('running', 'ready')
           AND submitted_at IS NULL AND submission_outcome_json IS NULL RETURNING job_id`).get(
-            reason,
+            normalizedReason,
             Date.now(),
             id,
             attempt,
@@ -993,7 +998,8 @@ export function createApplicationStore(store: JobStore) {
                 .map((entry) => entry.summary.trim())
                 .find(Boolean) ??
               (fallbackError?.trim() || null) ??
-              (receipt.browserAction?.detail?.trim() || null))
+              (receipt.browserAction?.detail?.trim() || null) ??
+              FAILED_APPLICATION_FALLBACK_ERROR)
             : null;
         sql(`UPDATE applications SET state = ?, submitted_at = ?, updated_at = ?,
           submission_outcome_id = ?, submission_outcome_json = ?, error = ? WHERE id = ?`).run(
@@ -1295,6 +1301,11 @@ export function createApplicationStore(store: JobStore) {
     /** Preparation only. This API cannot mark an application sent or arm a send. */
     finishPreparation(input: ApplicationPreparationUpdate): boolean {
       input = ApplicationPreparationUpdateSchema.parse(input);
+      const nextState = input.state === "closed" ? "stopped" : input.state;
+      const nextError =
+        nextState === "failed"
+          ? (input.error?.trim() || FAILED_APPLICATION_FALLBACK_ERROR)
+          : (input.error ?? null);
       return store.transaction(() => {
         // An open file item keeps the form in Needs you, never Ready.
         const row = sql(
@@ -1305,9 +1316,9 @@ export function createApplicationStore(store: JobStore) {
            error = ?, updated_at = ?, posting_closed = ?
            WHERE id = ? AND attempt = ? AND (state = 'running' OR (? IN ('failed', 'closed') AND state = 'needs_you')) RETURNING job_id, state`,
         ).get(
-          input.state === "closed" ? "stopped" : input.state,
-          input.state === "closed" ? "stopped" : input.state,
-          input.error ?? null,
+          nextState,
+          nextState,
+          nextError,
           Date.now(),
           input.state === "closed" ? 1 : 0,
           input.id,

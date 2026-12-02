@@ -1136,4 +1136,201 @@ describe("legacy state startup reconciliation", () => {
       }
     });
   });
+
+  it("retires pre-PR-#578 duplicate jobs matching an existing application posting and backfills blank failed application errors idempotently", () => {
+    withFile((file) => {
+      const store = openJobStore(file);
+      const now = Date.now();
+
+      const insertJob = (input: {
+        stage: string;
+        title: string;
+        company: string;
+        url: string;
+        applyUrl?: string | null;
+      }) =>
+        (
+          store
+            .sql(
+              `INSERT INTO jobs (stage, stage_at, title, company, location, found_at, seen_at, source_label, url, apply_url)
+               VALUES (?, ?, ?, ?, 'Remote', ?, ?, 'Board', ?, ?)
+               RETURNING id`,
+            )
+            .get(
+              input.stage,
+              now,
+              input.title,
+              input.company,
+              now,
+              now,
+              input.url,
+              input.applyUrl ?? null,
+            ) as { id: number }
+        ).id;
+
+      // 1. Existing submitted Ashby posting + legacy duplicate in `found` via apply_url with /application & query/fragment
+      const appliedAshbyId = insertJob({
+        stage: "applied",
+        title: "Staff Software Engineer",
+        company: "ElevenLabs",
+        url: "https://jobs.ashbyhq.com/ElevenLabs/35813150-abcd-1234",
+      });
+      const dupFoundId = insertJob({
+        stage: "found",
+        title: "Staff Software Engineer",
+        company: "ElevenLabs",
+        url: "https://remotive.example.test/remote-jobs/dev/elevenlabs-1",
+        applyUrl:
+          "https://jobs.ashbyhq.com/elevenlabs/35813150-abcd-1234/application?utm_source=remotive#apply",
+      });
+
+      // 2. Existing needs_you posting with /application + legacy duplicate in `resume` without /application
+      const needsYouId = insertJob({
+        stage: "resume",
+        title: "Backend Engineer",
+        company: "Checkly",
+        url: "https://jobs.ashbyhq.com/checkly/e6924f60-9999/application",
+      });
+      const dupResumeId = insertJob({
+        stage: "resume",
+        title: "Backend Engineer",
+        company: "Checkly",
+        url: "https://jobs.ashbyhq.com/checkly/e6924f60-9999?ref=board",
+      });
+
+      // 3. Distinct roles sharing a careers page with different gh_jid query params (must NOT be retired!)
+      const ghAppliedId = insertJob({
+        stage: "applied",
+        title: "Platform Engineer",
+        company: "Northwind",
+        url: "https://northwind.example.test/careers?gh_jid=111",
+        applyUrl: "https://northwind.example.test/careers",
+      });
+      const ghDistinctFoundId = insertJob({
+        stage: "found",
+        title: "Frontend Engineer",
+        company: "Northwind",
+        url: "https://northwind.example.test/careers?gh_jid=222",
+        applyUrl: "https://northwind.example.test/careers",
+      });
+
+      // 4. Legacy failed applications with NULL, whitespace, and valid errors
+      const failedNullJobId = insertJob({
+        stage: "resume",
+        title: "Infra Engineer",
+        company: "Contoso",
+        url: "https://contoso.example.test/jobs/infra-1",
+      });
+      const failedBlankJobId = insertJob({
+        stage: "resume",
+        title: "Data Engineer",
+        company: "Contoso",
+        url: "https://contoso.example.test/jobs/data-2",
+      });
+      const failedRealJobId = insertJob({
+        stage: "resume",
+        title: "ML Engineer",
+        company: "Contoso",
+        url: "https://contoso.example.test/jobs/ml-3",
+      });
+
+      const insertApp = (
+        jobId: number,
+        state: string,
+        error: string | null,
+        submittedAt: number | null = null,
+      ) =>
+        (
+          store
+            .sql(
+              `INSERT INTO applications (job_id, state, mode, attempt, queued_at, updated_at, submitted_at, error)
+               VALUES (?, ?, 'autonomous_submit', 1, ?, ?, ?, ?)
+               RETURNING id`,
+            )
+            .get(jobId, state, now, now, submittedAt, error) as { id: number }
+        ).id;
+
+      insertApp(appliedAshbyId, "submitted", null, now);
+      insertApp(needsYouId, "needs_you", null);
+      insertApp(ghAppliedId, "submitted", null, now);
+      const failedNullAppId = insertApp(failedNullJobId, "failed", null);
+      const failedBlankAppId = insertApp(failedBlankJobId, "failed", "   ");
+      const failedRealAppId = insertApp(
+        failedRealJobId,
+        "failed",
+        "Employer form rejected upload.",
+      );
+      store.close();
+
+      // First reopen reconciles legacy rows; second reopen verifies idempotency.
+      for (const pass of [1, 2]) {
+        const reopened = openJobStore(file);
+        try {
+          for (const dupId of [dupFoundId, dupResumeId]) {
+            expect(
+              reopened
+                .sql("SELECT stage, hide_owner, stage_note FROM jobs WHERE id = ?")
+                .get(dupId),
+            ).toEqual({
+              stage: "hidden",
+              hide_owner: "closed_listing",
+              stage_note: "Duplicate of an existing application posting.",
+            });
+          }
+
+          // Existing applied/needs_you jobs and distinct query-id job stay intact.
+          expect(
+            reopened.sql("SELECT stage FROM jobs WHERE id = ?").get(appliedAshbyId),
+          ).toEqual({ stage: "applied" });
+          expect(
+            reopened.sql("SELECT stage FROM jobs WHERE id = ?").get(needsYouId),
+          ).toEqual({ stage: "resume" });
+          expect(
+            reopened
+              .sql("SELECT stage, stage_note FROM jobs WHERE id = ?")
+              .get(ghDistinctFoundId),
+          ).toEqual({ stage: "found", stage_note: null });
+
+          // job_stage_counts matches actual counts per stage.
+          const actualCounts = reopened
+            .sql(
+              "SELECT stage, COUNT(*) AS n FROM jobs GROUP BY stage ORDER BY stage",
+            )
+            .all() as { stage: string; n: number }[];
+          const storedCounts = reopened
+            .sql("SELECT stage, n FROM job_stage_counts WHERE n > 0 ORDER BY stage")
+            .all() as { stage: string; n: number }[];
+          expect(storedCounts).toEqual(actualCounts);
+
+          // Failed applications with NULL or blank error are backfilled; real error preserved.
+          expect(
+            reopened
+              .sql("SELECT error FROM applications WHERE id = ?")
+              .get(failedNullAppId),
+          ).toEqual({
+            error:
+              "Application stopped with an unrecorded error before completion.",
+          });
+          expect(
+            reopened
+              .sql("SELECT error FROM applications WHERE id = ?")
+              .get(failedBlankAppId),
+          ).toEqual({
+            error:
+              "Application stopped with an unrecorded error before completion.",
+          });
+          expect(
+            reopened
+              .sql("SELECT error FROM applications WHERE id = ?")
+              .get(failedRealAppId),
+          ).toEqual({
+            error: "Employer form rejected upload.",
+          });
+          expect(pass).toBeGreaterThan(0);
+        } finally {
+          reopened.close();
+        }
+      }
+    });
+  });
 });

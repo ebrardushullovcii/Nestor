@@ -8,6 +8,8 @@ type Element = Tree.Element;
 const ignored = new Set([
   "script",
   "style",
+  "link",
+  "meta",
   "nav",
   "header",
   "footer",
@@ -240,12 +242,14 @@ export function readInventoryHtml(
         continue;
       }
       if (!/^https?:/u.test(href)) continue;
-      const listingText = htmlToPlainText(
-        typeof job.content === "string"
-          ? job.content
-          : typeof job.description === "string"
-            ? job.description
-            : "",
+      const listingText = cleanListingText(
+        htmlToPlainText(
+          typeof job.content === "string"
+            ? job.content
+            : typeof job.description === "string"
+              ? job.description
+              : "",
+        ),
       );
       if (!listingText) continue;
       cards.set(href, {
@@ -654,8 +658,33 @@ export function readInventoryHtml(
 }
 
 const CHROME_CONTAINER_TAGS = new Set(["div", "ul", "ol", "section", "menu"]);
+const PROMO_CONTAINER_TAGS = new Set(["div", "section", "p", "a"]);
 const CHROME_ATTR_PATTERN =
   /(?:^|[\s_-])(?:sidebar|sidenav|navbar|navmenu|drawer|hamburger|site-?nav|top-?nav|main-?nav|left-?nav|right-?nav|mobile-?menu|mega-?menu|nav-?bar|nav-?menu|side-?bar|side-?nav|footer-?links|site-?footer|site-?header|cookie-?banner|consent-?banner)(?:$|[\s_-])/iu;
+const PROMO_BANNER_ATTR_PATTERN =
+  /(?:^|[\s_-])(?:ad-?banner|banner-?ad|ads?-?box|ads?-?slot|ads?-?container|ads?-?wrapper|advertisement|sponsored-?(?:banner|box|card|block|post|slot)|promo(?:-?(?:banner|bar|box|card|strip|block|alert|cta|modal|notice))?|announcement(?:-?(?:banner|bar|box|strip))?|sale-?banner|discount-?banner|upsell(?:-?(?:banner|box|card))?|marketing-?banner|newsletter-?(?:banner|box|signup)|cta-?banner|campaign-?banner|top-?banner|flash-?sale)(?:$|[\s_-])/iu;
+const PROMO_OFFER_TEXT_PATTERN =
+  /(?:\b(?:black friday|cyber monday|limited[- ]time offer|flash sale|special offer|promo code|coupon code)\b[^.\n]{0,80}(?:\d{1,2}\s*%\s*off|-\s*\d{1,2}\s*%|save\s+\d{1,2}\s*%|first month|discount|deal|subscribe|upgrade))|(?:\b(?:-\s*\d{1,2}\s*%|\d{1,2}\s*%\s*off)\b[^.\n]{0,60}\b(?:first month|subscription|membership|pro plan|upgrade|promo|sale|off your|black friday|cyber monday)\b)/iu;
+const STRAY_NON_CONTENT_TAG_PATTERN =
+  /<(script|style|noscript|template)\b[^>]*>[\s\S]*?<\/\1\s*>|<(?:link|meta)\b[^>]*\/?>|<\/?(?:link|meta|style|script|noscript|template)\b[^>]*>/giu;
+const ENCODED_NON_CONTENT_TAG_PATTERN =
+  /&lt;\s*\/?(?:link|meta|style|script|noscript|template)\b/iu;
+
+function cleanListingText(rawText: string): string {
+  let value = rawText;
+  if (
+    /<\/?[a-z][^>]*>/iu.test(value) ||
+    ENCODED_NON_CONTENT_TAG_PATTERN.test(value)
+  ) {
+    value = htmlToPlainText(value);
+  }
+  if (STRAY_NON_CONTENT_TAG_PATTERN.test(value)) {
+    STRAY_NON_CONTENT_TAG_PATTERN.lastIndex = 0;
+    value = clean(value.replace(STRAY_NON_CONTENT_TAG_PATTERN, " "));
+  }
+  STRAY_NON_CONTENT_TAG_PATTERN.lastIndex = 0;
+  return value;
+}
 
 function textOfSkipping(
   node: Node,
@@ -676,7 +705,9 @@ function isNonSemanticChromeContainer(
   node: Element,
   protectedAncestors: ReadonlySet<Node>,
 ): boolean {
-  if (!CHROME_CONTAINER_TAGS.has(node.tagName)) return false;
+  const isChromeContainer = CHROME_CONTAINER_TAGS.has(node.tagName);
+  const isPromoContainer = PROMO_CONTAINER_TAGS.has(node.tagName);
+  if (!isChromeContainer && !isPromoContainer) return false;
   if (protectedAncestors.has(node)) return false;
   const subNodes = descendants(node).filter((child) => !excluded(child));
   if (
@@ -691,11 +722,11 @@ function isNonSemanticChromeContainer(
   const nodeText = text(node);
   if (!nodeText) return false;
   const anchors = subNodes.filter((child) => child.tagName === "a");
-  const anchorCount = anchors.length;
-  const linkTextLen = anchors.reduce(
-    (sum, anchor) => sum + text(anchor).length,
-    0,
-  );
+  const anchorCount = anchors.length + (node.tagName === "a" ? 1 : 0);
+  const linkTextLen =
+    node.tagName === "a"
+      ? nodeText.length
+      : anchors.reduce((sum, anchor) => sum + text(anchor).length, 0);
   const nonLinkTextLen = Math.max(0, nodeText.length - linkTextLen);
   const linkRatio = linkTextLen / nodeText.length;
 
@@ -703,12 +734,35 @@ function isNonSemanticChromeContainer(
     attr(node, "id"),
     attr(node, "class"),
     attr(node, "data-testid"),
+    attr(node, "aria-label"),
   ].join(" ");
+  const hasPromoDataAttr = node.attrs.some((a) =>
+    /^data-(?:ad|ads|promo|sponsor|campaign)(?:$|[-_])/iu.test(a.name),
+  );
+  if (
+    isPromoContainer &&
+    nodeText.length < 500 &&
+    (PROMO_BANNER_ATTR_PATTERN.test(marker) || hasPromoDataAttr) &&
+    !/^(?:apply(?: now| for (?:this |the )?(?:job|role|position))?)$/iu.test(
+      nodeText,
+    )
+  ) {
+    return true;
+  }
+  if (
+    isPromoContainer &&
+    nodeText.length <= 280 &&
+    anchorCount >= 1 &&
+    PROMO_OFFER_TEXT_PATTERN.test(nodeText)
+  ) {
+    return true;
+  }
+  if (!isChromeContainer) return false;
   if (CHROME_ATTR_PATTERN.test(marker)) {
     if (anchorCount >= 2 && (linkRatio >= 0.45 || nonLinkTextLen < 400)) {
       return true;
     }
-    if (anchorCount === 0 && nonLinkTextLen < 160) {
+    if (anchorCount <= 1 && nonLinkTextLen < 160) {
       return true;
     }
   }
@@ -796,19 +850,21 @@ export function readListingHtml(
   // for published facts and links, but avoid parsing large hydration payloads
   // into a second tree just to discard them while reading the listing body.
   let hasApplicationScript = false;
-  const visibleHtml = html.replace(
-    /<(script|style)\b([^>]*)>[\s\S]*?<\/\1\s*>/giu,
-    (_match, tag: string, attributes: string) => {
-      if (
-        tag.toLowerCase() === "script" &&
-        !/\btype\s*=\s*["']?application\/ld\+json(?:["'\s]|$)/iu.test(
-          attributes,
+  const visibleHtml = html
+    .replace(
+      /<(script|style|noscript|template)\b([^>]*)>[\s\S]*?<\/\1\s*>/giu,
+      (_match, tag: string, attributes: string) => {
+        if (
+          tag.toLowerCase() === "script" &&
+          !/\btype\s*=\s*["']?application\/ld\+json(?:["'\s]|$)/iu.test(
+            attributes,
+          )
         )
-      )
-        hasApplicationScript = true;
-      return " ";
-    },
-  );
+          hasApplicationScript = true;
+        return " ";
+      },
+    )
+    .replace(/<(?:link|meta)\b[^>]*\/?>/giu, " ");
   const doc = parse(visibleHtml),
     nodes = descendants(doc).filter((node) => !excluded(node));
   const articles = nodes.filter((node) => node.tagName === "article");
@@ -828,33 +884,36 @@ export function readListingHtml(
     (articles.length === 1 ? articles[0] : undefined);
   let root: Node = semanticRoot ?? doc;
   let skippedChrome = new Set<Element>();
-  if (!semanticRoot) {
-    const body = nodes.find((node) => node.tagName === "body");
-    if (body) {
-      const bodyNodes = descendants(body).filter((node) => !excluded(node));
-      const h1s = bodyNodes.filter(
-        (node) => node.tagName === "h1" && text(node).length > 0,
-      );
-      const anchorHeading =
-        (normalizedExpectedTitle
-          ? h1s.find(
-              (node) => text(node).toLowerCase() === normalizedExpectedTitle,
-            ) ??
-            h1s.find((node) =>
-              text(node).toLowerCase().includes(normalizedExpectedTitle),
-            )
-          : undefined) ?? (h1s.length === 1 ? h1s[0] : undefined);
-      const protectedAncestors = new Set<Node>();
-      for (
-        let current: Node | undefined = anchorHeading;
-        current;
-        current =
-          "parentNode" in current ? (current.parentNode ?? undefined) : undefined
-      ) {
-        protectedAncestors.add(current);
-      }
-      skippedChrome = collectNonSemanticChrome(body, protectedAncestors);
-      root = findHeadingFallbackRoot(body, anchorHeading, skippedChrome);
+  const chromeScope =
+    semanticRoot ?? nodes.find((node) => node.tagName === "body");
+  if (chromeScope) {
+    const scopeNodes = descendants(chromeScope).filter(
+      (node) => !excluded(node),
+    );
+    const h1s = scopeNodes.filter(
+      (node) => node.tagName === "h1" && text(node).length > 0,
+    );
+    const anchorHeading =
+      (normalizedExpectedTitle
+        ? h1s.find(
+            (node) => text(node).toLowerCase() === normalizedExpectedTitle,
+          ) ??
+          h1s.find((node) =>
+            text(node).toLowerCase().includes(normalizedExpectedTitle),
+          )
+        : undefined) ?? (h1s.length === 1 ? h1s[0] : undefined);
+    const protectedAncestors = new Set<Node>();
+    for (
+      let current: Node | undefined = anchorHeading;
+      current;
+      current =
+        "parentNode" in current ? (current.parentNode ?? undefined) : undefined
+    ) {
+      protectedAncestors.add(current);
+    }
+    skippedChrome = collectNonSemanticChrome(chromeScope, protectedAncestors);
+    if (!semanticRoot) {
+      root = findHeadingFallbackRoot(chromeScope, anchorHeading, skippedChrome);
     }
   }
   const rootNodes = descendants(root).filter(
@@ -870,9 +929,7 @@ export function readListingHtml(
       ? clean(textOfSkipping(root, skippedChrome))
       : text(root);
   return {
-    text: /<\/?[a-z][^>]*>/iu.test(bodyText)
-      ? htmlToPlainText(bodyText)
-      : bodyText,
+    text: cleanListingText(bodyText),
     hasInteractiveContent: rootNodes.some((node) =>
       ["a", "button", "input", "select", "iframe"].includes(node.tagName),
     ),

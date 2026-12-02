@@ -14,6 +14,7 @@ import { normalizeText, uniqueStrings } from "./shared";
 import { buildSourceInstructionVersionInfo } from "./workspace-helpers";
 import {
   areNearDuplicateGuidanceLines,
+  buildDetailGuidanceFromEvidence,
   buildSourceIntelligenceArtifact,
   deduplicateTopicLines,
   extractGuidanceTopicTokens,
@@ -38,6 +39,8 @@ function fileCheckNotes(lines: readonly string[]): {
   for (const line of lines) {
     if (/^(?:reliable control|filter note):/iu.test(line)) {
       filed.search.push(line);
+    } else if (/^detail note:/iu.test(line)) {
+      filed.detail.push(line);
     } else if (/^apply note:/iu.test(line)) {
       filed.apply.push(line);
     } else {
@@ -250,7 +253,11 @@ export function synthesizeSourceInstructionArtifact(
   });
   const navigationGuidance = cleanLines(checkNotes.navigation);
   const searchGuidance = cleanLines(checkNotes.search);
-  const detailGuidance = cleanLines(checkNotes.detail);
+  const detailGuidance = buildDetailGuidanceFromEvidence({
+    attempts,
+    intelligence,
+    explicitDetailGuidance: cleanLines(checkNotes.detail),
+  });
   const baseApplyGuidance = cleanLines(checkNotes.apply);
   const missingAuthGuidance = intelligence.apply.authMarkers
     .filter((marker) => {
