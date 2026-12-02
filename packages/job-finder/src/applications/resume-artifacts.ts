@@ -75,15 +75,18 @@ export function applicationResumeText(document: ResumeRenderDocument): string {
       section.label,
       section.text,
       ...section.bullets.map((bullet) => bullet.text),
-      ...section.entries.flatMap((entry) => [
-        entry.title,
-        entry.subtitle,
-        entry.location,
-        entry.dateRange,
-        entry.heading,
-        entry.summary,
-        ...entry.bullets.map((bullet) => bullet.text),
-      ]),
+      ...section.entries.flatMap((entry) => {
+        const hasStructuredHeader = Boolean(
+          entry.title?.trim() || entry.subtitle?.trim(),
+        );
+        return [
+          ...(hasStructuredHeader
+            ? [entry.title, entry.subtitle, entry.location, entry.dateRange]
+            : [entry.heading]),
+          entry.summary,
+          ...entry.bullets.map((bullet) => bullet.text),
+        ];
+      }),
     ]),
   ]
     .filter((text): text is string => Boolean(text?.trim()))
