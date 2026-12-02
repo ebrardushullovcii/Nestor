@@ -837,27 +837,51 @@ test.each([true, false])(
     releases.get("experience")!();
     if (late) {
       await vi.waitFor(() => expect(active).toBe(1));
+      // Core import resolves immediately without waiting on slow shared_memory.
+      const result = await importing;
+      expect(result.profile.fullName).toBe(seed.profile.fullName);
+      expect(result.latestResumeImportRun?.completedAt).not.toBeNull();
       expect(
-        (await repository.getLatestResumeImportRun())?.completedAt,
-      ).toBeNull();
+        result.latestResumeImportRun?.timing?.textStages.map(
+          (stage) => stage.stage,
+        ),
+      ).toEqual(["identity_summary", "experience", "background"]);
+      expect(active).toBe(1);
       releases.get("shared_memory")!();
-    }
-    const result = await importing;
-    expect(result.profile.fullName).toBe(seed.profile.fullName);
-    expect(
-      result.latestResumeImportRun?.timing?.textStages.map(
-        (stage) => stage.stage,
-      ),
-    ).toEqual([...stages]);
-    await vi.waitFor(async () =>
+      await vi.waitFor(async () =>
+        expect(
+          (
+            await repository.listResumeImportFieldCandidates({
+              runId: result.latestResumeImportRun!.id,
+            })
+          ).some(
+            (candidate) => candidate.target.recordId === "queued_evidence",
+          ),
+        ).toBe(true),
+      );
+      await vi.waitFor(async () =>
+        expect(
+          (await repository.getLatestResumeImportRun())?.timing?.textStages.map(
+            (stage) => stage.stage,
+          ),
+        ).toEqual([...stages]),
+      );
+    } else {
+      const result = await importing;
+      expect(result.profile.fullName).toBe(seed.profile.fullName);
+      expect(
+        result.latestResumeImportRun?.timing?.textStages.map(
+          (stage) => stage.stage,
+        ),
+      ).toEqual([...stages]);
       expect(
         (
           await repository.listResumeImportFieldCandidates({
             runId: result.latestResumeImportRun!.id,
           })
         ).some((candidate) => candidate.target.recordId === "queued_evidence"),
-      ).toBe(true),
-    );
+      ).toBe(true);
+    }
     expect(
       (await repository.getLatestResumeImportRun())?.timing?.textStages.some(
         (stage) =>
@@ -868,6 +892,244 @@ test.each([true, false])(
     expect(started).toHaveLength(4);
   },
 );
+
+describe("background shared_memory enrichment", () => {
+  test("unblocks import when shared_memory is slow and merges its profile items in the background", async () => {
+    const ai = createAiClient();
+    let releaseSharedMemory!: () => void;
+    const sharedMemoryGate = new Promise<void>((resolve) => {
+      releaseSharedMemory = resolve;
+    });
+    const transitionSummary =
+      "Transitioned from frontend engineering into platform leadership.";
+    const resumeText = `${seed.profile.fullName}\n${transitionSummary}`;
+    const localBundle = createTestBundle({ fullText: resumeText });
+    const { profileWork, repository, service } = createProfileServiceHarness({
+      aiClient: {
+        ...ai,
+        getStatus: () => ({ ...ai.getStatus(), kind: "openai_compatible" }),
+        extractResumeImportStage: async (input) => {
+          if (input.stage === "shared_memory") {
+            await sharedMemoryGate;
+            return {
+              stage: "shared_memory",
+              analysisProviderKind: "openai_compatible",
+              analysisProviderLabel: "Test",
+              notes: [],
+              candidates: [
+                {
+                  ...createStageCandidate({
+                    target: {
+                      section: "narrative",
+                      key: "careerTransitionSummary",
+                      recordId: null,
+                    },
+                    label: "Career transition summary",
+                    value: transitionSummary,
+                    sourceBlockIds: [localBundle.blocks[0]!.id],
+                    confidence: 0.95,
+                    overall: 0.95,
+                  }),
+                  evidenceText: transitionSummary,
+                },
+              ],
+            };
+          }
+          return {
+            stage: input.stage,
+            analysisProviderKind: "openai_compatible",
+            analysisProviderLabel: "Test",
+            notes: [],
+            candidates:
+              input.stage === "identity_summary"
+                ? [
+                    createStageCandidate({
+                      target: {
+                        section: "identity",
+                        key: "fullName",
+                        recordId: null,
+                      },
+                      label: "Name",
+                      value: seed.profile.fullName,
+                      sourceBlockIds: [localBundle.blocks[0]!.id],
+                      confidence: 0.95,
+                      overall: 0.95,
+                    }),
+                  ]
+                : [],
+          };
+        },
+      },
+    });
+
+    const result = await profileWork.runResumeImport({
+      baseResume: {
+        ...seed.profile.baseResume,
+        textContent: resumeText,
+      },
+      documentBundle: localBundle,
+    });
+    expect(result.profile.fullName).toBe(seed.profile.fullName);
+    expect(result.resumeImportActive).toBe(false);
+    expect(result.profile.narrative.careerTransitionSummary).not.toBe(
+      transitionSummary,
+    );
+
+    // A concurrent profile edit while shared_memory is still running survives.
+    await repository.commitProfileUpdate((current) => ({
+      ...current,
+      headline: "Edited while shared_memory ran",
+    }));
+
+    releaseSharedMemory();
+
+    await vi.waitFor(async () =>
+      expect(
+        (await repository.getProfile()).narrative.careerTransitionSummary,
+      ).toBe(transitionSummary),
+    );
+    const updatedProfile = await repository.getProfile();
+    expect(updatedProfile.headline).toBe("Edited while shared_memory ran");
+    await service.stop();
+  });
+
+  test("stopping service aborts a deferred shared_memory stage cleanly without failing the applied import", async () => {
+    const ai = createAiClient();
+    let sharedMemoryAborted = false;
+    const { profileWork, repository, service } = createProfileServiceHarness({
+      aiClient: {
+        ...ai,
+        getStatus: () => ({ ...ai.getStatus(), kind: "openai_compatible" }),
+        extractResumeImportStage: async (input) => {
+          if (input.stage === "shared_memory") {
+            return await new Promise((_, reject) => {
+              input.signal?.addEventListener(
+                "abort",
+                () => {
+                  sharedMemoryAborted = true;
+                  reject(
+                    new DOMException("Resume import stopped.", "AbortError"),
+                  );
+                },
+                { once: true },
+              );
+            });
+          }
+          return {
+            stage: input.stage,
+            analysisProviderKind: "openai_compatible",
+            analysisProviderLabel: "Test",
+            notes: [],
+            candidates:
+              input.stage === "identity_summary"
+                ? [
+                    createStageCandidate({
+                      target: {
+                        section: "identity",
+                        key: "fullName",
+                        recordId: null,
+                      },
+                      label: "Name",
+                      value: seed.profile.fullName,
+                      sourceBlockIds: [bundle.blocks[0]!.id],
+                      confidence: 0.95,
+                      overall: 0.95,
+                    }),
+                  ]
+                : [],
+          };
+        },
+      },
+    });
+
+    const result = await profileWork.runResumeImport({
+      baseResume: {
+        ...seed.profile.baseResume,
+        textContent: seed.profile.fullName,
+      },
+      documentBundle: { ...bundle, fullText: seed.profile.fullName },
+    });
+    expect(result.latestResumeImportRun?.status).toBe("applied");
+
+    await expect(
+      Promise.race([
+        service.stop().then(() => "stopped"),
+        new Promise((resolve) =>
+          setTimeout(() => resolve("still waiting"), 1000),
+        ),
+      ]),
+    ).resolves.toBe("stopped");
+    expect(sharedMemoryAborted).toBe(true);
+    expect((await repository.getLatestResumeImportRun())?.status).toBe(
+      "applied",
+    );
+  });
+
+  test("a deferred shared_memory failure leaves the applied import intact and records stage status", async () => {
+    const ai = createAiClient();
+    let failSharedMemory!: (error: Error) => void;
+    const sharedMemoryGate = new Promise<never>((_, reject) => {
+      failSharedMemory = reject;
+    });
+    const { profileWork, repository, service } = createProfileServiceHarness({
+      aiClient: {
+        ...ai,
+        getStatus: () => ({ ...ai.getStatus(), kind: "openai_compatible" }),
+        extractResumeImportStage: async (input) => {
+          if (input.stage === "shared_memory") {
+            return await sharedMemoryGate;
+          }
+          return {
+            stage: input.stage,
+            analysisProviderKind: "openai_compatible",
+            analysisProviderLabel: "Test",
+            notes: [],
+            candidates:
+              input.stage === "identity_summary"
+                ? [
+                    createStageCandidate({
+                      target: {
+                        section: "identity",
+                        key: "fullName",
+                        recordId: null,
+                      },
+                      label: "Name",
+                      value: seed.profile.fullName,
+                      sourceBlockIds: [bundle.blocks[0]!.id],
+                      confidence: 0.95,
+                      overall: 0.95,
+                    }),
+                  ]
+                : [],
+          };
+        },
+      },
+    });
+
+    const result = await profileWork.runResumeImport({
+      baseResume: {
+        ...seed.profile.baseResume,
+        textContent: seed.profile.fullName,
+      },
+      documentBundle: { ...bundle, fullText: seed.profile.fullName },
+    });
+    expect(result.latestResumeImportRun?.status).toBe("applied");
+
+    failSharedMemory(new Error("shared_memory provider hiccup"));
+
+    await vi.waitFor(async () =>
+      expect(
+        (await repository.getLatestResumeImportRun())?.timing?.textStages.find(
+          (stage) => stage.stage === "shared_memory",
+        )?.status,
+      ).toBe("failed"),
+    );
+    expect((await repository.getLatestResumeImportRun())?.status).toBe(
+      "applied",
+    );
+    await service.stop();
+  });
+});
 
 describe("clean-text PDF vision skipping", () => {
   const cleanPdfText = [

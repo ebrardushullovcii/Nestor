@@ -508,11 +508,22 @@ function refreshSuggestions(
 
 type ResumeImportTrigger = ResumeImportRun["trigger"];
 
+const CORE_RESUME_IMPORT_STAGES = RESUME_IMPORT_STAGES.filter(
+  (stage): stage is Exclude<ResumeImportExtractionStage, "shared_memory"> =>
+    stage !== "shared_memory",
+);
+
+type ResumeImportMeasuredStageOutcome = {
+  outcome: ResumeImportStageExtractionOutcome;
+  durationMs: number;
+};
+
 type ResumeImportBranchResult =
   | {
       ok: true;
       literalCandidates: ResumeImportFieldCandidate[];
       stageCandidates: ResumeImportFieldCandidate[];
+      deferredSharedMemoryPromise: Promise<ResumeImportMeasuredStageOutcome> | null;
       providerKind: Extract<
         AiProviderKind,
         "deterministic" | "openai_compatible"
@@ -650,6 +661,137 @@ function removeVisionDeferredWarnings(warnings: readonly string[]): string[] {
         warning,
       ),
   );
+}
+
+function toTextStageTiming(
+  measured: ResumeImportMeasuredStageOutcome,
+): ResumeImportTextStageTiming {
+  const { outcome, durationMs } = measured;
+  return {
+    stage: outcome.stage,
+    status: outcome.ok ? "completed" : branchStatusForFailure(outcome.message),
+    providerKind: outcome.ok ? outcome.result.analysisProviderKind : null,
+    providerLabel: outcome.ok ? outcome.result.analysisProviderLabel : null,
+    durationMs,
+    primaryProviderMs: outcome.ok
+      ? (outcome.result.timing?.primaryProviderMs ?? null)
+      : null,
+    deterministicFallbackMs: outcome.ok
+      ? (outcome.result.timing?.deterministicFallbackMs ?? null)
+      : null,
+    candidateCount: outcome.ok ? outcome.result.candidates.length : 0,
+    fallbackKind: outcome.ok ? (outcome.result.fallback?.kind ?? null) : null,
+    fallbackReason: outcome.ok
+      ? (outcome.result.fallback?.reason ?? null)
+      : null,
+  };
+}
+
+function mergeTextStageTimings(
+  existing: readonly ResumeImportTextStageTiming[] | undefined,
+  incoming: readonly ResumeImportTextStageTiming[],
+): ResumeImportTextStageTiming[] {
+  const byStage = new Map<ResumeImportTextStage, ResumeImportTextStageTiming>();
+  for (const entry of existing ?? []) {
+    byStage.set(entry.stage, entry);
+  }
+  for (const entry of incoming) {
+    byStage.set(entry.stage, entry);
+  }
+  return RESUME_IMPORT_STAGES.flatMap((stage) => {
+    const entry = byStage.get(stage);
+    return entry ? [entry] : [];
+  });
+}
+
+async function readPersistedRunById(
+  ctx: ProfileContext,
+  runId: string,
+  sourceResumeId: string,
+): Promise<ResumeImportRun | null> {
+  const runs = await ctx.repository.listResumeImportRuns({ sourceResumeId });
+  return runs.find((entry) => entry.id === runId) ?? null;
+}
+
+async function runResumeImportStage(
+  ctx: ProfileContext,
+  input: ResumeImportWorkflowInput,
+  bundle: ResumeDocumentBundle,
+  stage: ResumeImportExtractionStage,
+): Promise<ResumeImportMeasuredStageOutcome> {
+  const started = performance.now();
+  try {
+    input.signal?.throwIfAborted();
+    const rawResult = await ctx.aiClient.extractResumeImportStage({
+      stage,
+      existingProfile: input.profile,
+      existingSearchPreferences: input.searchPreferences,
+      documentBundle: bundle,
+      ...(input.signal ? { signal: input.signal } : {}),
+    });
+    const parsedResult =
+      ResumeImportStageExtractionResultSchema.safeParse(rawResult);
+    if (!parsedResult.success) {
+      return {
+        outcome: resumeImportStageFailureOutcome(stage, parsedResult.error),
+        durationMs: Math.max(0, Math.round(performance.now() - started)),
+      };
+    }
+    if (parsedResult.data.stage !== stage) {
+      return {
+        outcome: resumeImportStageFailureOutcome(
+          stage,
+          new Error(
+            `The provider returned the ${parsedResult.data.stage} stage instead of ${stage}.`,
+          ),
+        ),
+        durationMs: Math.max(0, Math.round(performance.now() - started)),
+      };
+    }
+    return {
+      outcome: {
+        ok: true,
+        stage,
+        result: parsedResult.data,
+      },
+      durationMs: Math.max(0, Math.round(performance.now() - started)),
+    };
+  } catch (error) {
+    return {
+      outcome: resumeImportStageFailureOutcome(stage, error),
+      durationMs: Math.max(0, Math.round(performance.now() - started)),
+    };
+  }
+}
+
+function getSharedMemoryWithoutBlockingCoreCompletion(
+  observedSharedMemory: ReturnType<
+    typeof observePromise<ResumeImportMeasuredStageOutcome>
+  >,
+): Promise<PromiseSnapshot<ResumeImportMeasuredStageOutcome>> {
+  const current = observedSharedMemory.getSnapshot();
+  if (current.settled) {
+    return Promise.resolve(current);
+  }
+
+  let timer: NodeJS.Timeout | null = null;
+  const nextTickPromise = new Promise<{ settled: false }>((resolve) => {
+    timer = setTimeout(() => {
+      resolve({ settled: false });
+    }, 0);
+  });
+
+  return Promise.race([
+    observedSharedMemory.promise.then((value) => ({
+      settled: true as const,
+      value,
+    })),
+    nextTickPromise,
+  ]).finally(() => {
+    if (timer) {
+      clearTimeout(timer);
+    }
+  });
 }
 
 function getVisionBranchWithoutBlockingTextCompletion(
@@ -874,6 +1016,24 @@ async function completeDeferredVisionBranch(input: {
         ]),
       ),
     );
+    const persistedRunBeforeVision = await readPersistedRunById(
+      ctx,
+      runId,
+      bundle.sourceResumeId,
+    );
+    if (persistedRunBeforeVision?.timing) {
+      run = ResumeImportRunSchema.parse({
+        ...run,
+        timing: {
+          ...persistedRunBeforeVision.timing,
+          textStages: mergeTextStageTimings(
+            run.timing?.textStages,
+            persistedRunBeforeVision.timing.textStages,
+          ),
+        },
+      });
+    }
+
     // The text stage already settled this run. The visual scan's progress
     // lives on `modelRoles.vision`; the run keeps its settled status so a
     // snapshot read meanwhile never mistakes it for a text import that was
@@ -1147,6 +1307,215 @@ function scheduleDeferredVisionBranchCompletion(
     })
     .finally(() => {
       input.ctx.activeResumeVisionRunIds.delete(input.runId);
+      input.ctx.backgroundWork.delete(work);
+    });
+  input.ctx.backgroundWork.add(work);
+  return work;
+}
+
+function withSharedMemoryTiming(
+  targetRun: ResumeImportRun,
+  stageTiming: ResumeImportTextStageTiming,
+  extraWarnings: readonly string[],
+): ResumeImportRun {
+  const existingTiming = targetRun.timing;
+  return ResumeImportRunSchema.parse({
+    ...targetRun,
+    warnings: uniqueStrings([...targetRun.warnings, ...extraWarnings]),
+    ...(existingTiming
+      ? {
+          timing: {
+            ...existingTiming,
+            textStages: mergeTextStageTimings(existingTiming.textStages, [
+              stageTiming,
+            ]),
+          },
+        }
+      : {}),
+  });
+}
+
+async function completeDeferredSharedMemoryStage(input: {
+  ctx: ProfileContext;
+  promise: Promise<ResumeImportMeasuredStageOutcome>;
+  bundle: ResumeDocumentBundle;
+  run: ResumeImportRun;
+  runId: string;
+  now: string;
+  baselineProfile: CandidateProfile;
+  baselineSearchPreferences: JobSearchPreferences;
+  signal?: AbortSignal;
+}): Promise<void> {
+  const { ctx, promise, bundle, runId, now } = input;
+
+  try {
+    if (input.signal?.aborted) return;
+    const measured = await waitForImport(promise, input.signal);
+    if (input.signal?.aborted) return;
+
+    const stageTiming = toTextStageTiming(measured);
+    const persistedRun =
+      (await readPersistedRunById(ctx, runId, bundle.sourceResumeId)) ??
+      input.run;
+
+    if (!measured.outcome.ok) {
+      await ctx.repository.upsertResumeImportRun(
+        withSharedMemoryTiming(persistedRun, stageTiming, [
+          measured.outcome.diagnostic,
+        ]),
+      );
+      return;
+    }
+
+    const { result } = measured.outcome;
+    const stageFallbackWarnings = result.fallback
+      ? [
+          describeResumeImportStageFallback({
+            stage: "shared_memory",
+            kind: result.fallback.kind,
+            reason: result.fallback.reason,
+          }),
+        ]
+      : [];
+    const rawSharedMemoryCandidates = result.candidates.map(
+      (candidate, index) =>
+        toCandidate(bundle, runId, "model_shared_memory", now, candidate, index),
+    );
+
+    if (rawSharedMemoryCandidates.length === 0) {
+      await ctx.repository.upsertResumeImportRun(
+        withSharedMemoryTiming(persistedRun, stageTiming, stageFallbackWarnings),
+      );
+      return;
+    }
+
+    const attemptMerge = async (): Promise<"applied" | "stale" | "skipped"> => {
+      if (input.signal?.aborted) return "skipped";
+      const latestProfileState = await ctx.repository.getProfileWithRevision();
+      const latestProfile = CandidateProfileSchema.parse(
+        latestProfileState.profile,
+      );
+      const latestSearchPreferences =
+        await ctx.repository.getSearchPreferences();
+      const currentCandidates =
+        await ctx.repository.listResumeImportFieldCandidates({ runId });
+      const latestRun =
+        (await readPersistedRunById(ctx, runId, bundle.sourceResumeId)) ??
+        persistedRun;
+
+      if (
+        !isSameStoredResumeDocument(
+          latestProfile.baseResume,
+          input.baselineProfile.baseResume,
+        )
+      ) {
+        await ctx.repository.upsertResumeImportRun(
+          withSharedMemoryTiming(latestRun, stageTiming, stageFallbackWarnings),
+        );
+        return "skipped";
+      }
+
+      const normalizedSharedMemory = normalizeSharedMemoryCandidates(
+        rawSharedMemoryCandidates,
+      );
+      const reconciledSharedMemory = reconcileCandidates(
+        latestProfile,
+        latestSearchPreferences,
+        normalizedSharedMemory,
+        bundle,
+        { readByModel: !readsWithoutModel(ctx) },
+      );
+      const sharedMemoryIds = new Set(
+        reconciledSharedMemory.map((candidate) => candidate.id),
+      );
+      const nonSharedMemoryCurrent = currentCandidates.filter(
+        (candidate) => candidate.sourceKind !== "model_shared_memory",
+      );
+      const promotedSharedMemory = promoteGroundedSharedMemoryCandidates([
+        ...nonSharedMemoryCurrent,
+        ...reconciledSharedMemory,
+      ]).filter((candidate) => sharedMemoryIds.has(candidate.id));
+      const finalSharedMemory = refreshSuggestions(
+        latestRun.trigger,
+        holdChangedImportPreferences(
+          promotedSharedMemory,
+          input.baselineProfile,
+          input.baselineSearchPreferences,
+          latestProfile,
+          latestSearchPreferences,
+        ),
+        input.baselineProfile,
+      );
+      const mergedCandidates = [
+        ...nonSharedMemoryCurrent,
+        ...finalSharedMemory,
+      ];
+      const extraWarnings = uniqueStrings([
+        ...stageFallbackWarnings,
+        ...summarizeCandidateWarnings(finalSharedMemory),
+      ]);
+      const updatedRun = ResumeImportRunSchema.parse({
+        ...withSharedMemoryTiming(latestRun, stageTiming, extraWarnings),
+        status: hasBlockingResumeImportCandidates(mergedCandidates)
+          ? "review_ready"
+          : latestRun.status,
+        candidateCounts: countResumeImportCandidates(mergedCandidates),
+      });
+      const profileWarnings = uniqueStrings([
+        ...latestProfile.baseResume.analysisWarnings,
+        ...extraWarnings,
+      ]);
+      const mergedWorkspace = applyResolvedResumeImportCandidatesToWorkspace({
+        profile: latestProfile,
+        searchPreferences: latestSearchPreferences,
+        candidates: finalSharedMemory,
+        analysisProviderKind: updatedRun.analysisProviderKind,
+        analysisProviderLabel: updatedRun.analysisProviderLabel,
+        analysisWarnings: profileWarnings,
+      });
+
+      const finalization = await finalizeResumeImportRunAtRevision({
+        ctx,
+        expectedProfileRevision: latestProfileState.revision,
+        profile: mergedWorkspace.profile,
+        searchPreferences: mergedWorkspace.searchPreferences,
+        run: updatedRun,
+        documentBundles: [bundle],
+        fieldCandidates: mergedCandidates,
+        staleMode: "report_only",
+      });
+      return finalization.status;
+    };
+
+    let mergeStatus = await attemptMerge();
+    if (mergeStatus === "stale") {
+      mergeStatus = await attemptMerge();
+    }
+    if (mergeStatus === "stale" && !input.signal?.aborted) {
+      const latestRun =
+        (await readPersistedRunById(ctx, runId, bundle.sourceResumeId)) ??
+        persistedRun;
+      await ctx.repository.upsertResumeImportRun(
+        withSharedMemoryTiming(latestRun, stageTiming, stageFallbackWarnings),
+      );
+    }
+  } catch (error) {
+    if (input.signal?.aborted) return;
+    console.error("Deferred resume shared_memory stage failed.", error);
+  }
+}
+
+function scheduleDeferredSharedMemoryCompletion(
+  input: Parameters<typeof completeDeferredSharedMemoryStage>[0],
+): Promise<void> {
+  const work = completeDeferredSharedMemoryStage(input)
+    .catch((error: unknown) => {
+      console.error(
+        "Deferred resume shared_memory stage completion failed.",
+        error,
+      );
+    })
+    .finally(() => {
       input.ctx.backgroundWork.delete(work);
     });
   input.ctx.backgroundWork.add(work);
@@ -1706,100 +2075,31 @@ async function runResumeImportWorkflowInProcess(
         const literalCandidates = readsWithoutModel(ctx)
           ? extractLiteralCandidates(runId, bundle, now)
           : [];
-        const stageDurations = new Map<
-          (typeof RESUME_IMPORT_STAGES)[number],
-          number
-        >();
-        // All four sections use the same immutable bundle. Include evidence in
-        // the import so finalization and shutdown cover every text reader.
-        const stageSettlements = await Promise.allSettled(
-          RESUME_IMPORT_STAGES.map(async (stage) => {
-            input.signal?.throwIfAborted();
-            const started = performance.now();
-            try {
-              return await ctx.aiClient.extractResumeImportStage({
-                stage,
-                existingProfile: input.profile,
-                existingSearchPreferences: input.searchPreferences,
-                documentBundle: bundle,
-                ...(input.signal ? { signal: input.signal } : {}),
-              });
-            } finally {
-              stageDurations.set(
-                stage,
-                Math.max(0, Math.round(performance.now() - started)),
-              );
-            }
-          }),
+        // Start all four readers in parallel on the same immutable bundle, but
+        // unblock the import as soon as the three core profile stages finish.
+        // Optional `shared_memory` enrichment continues in the background when
+        // it outlasts the core stages (and merges immediately if already done).
+        const stagePromises = new Map(
+          RESUME_IMPORT_STAGES.map((stage) => [
+            stage,
+            runResumeImportStage(ctx, input, bundle, stage),
+          ]),
         );
-        const stageOutcomes: ResumeImportStageExtractionOutcome[] =
-          RESUME_IMPORT_STAGES.map((stage, index) => {
-            const settlement = stageSettlements[index];
-
-            if (!settlement) {
-              return resumeImportStageFailureOutcome(
-                stage,
-                new Error(
-                  "The extraction stage did not produce a settled result.",
-                ),
-              );
-            }
-
-            if (settlement.status === "rejected") {
-              return resumeImportStageFailureOutcome(stage, settlement.reason);
-            }
-
-            const parsedResult =
-              ResumeImportStageExtractionResultSchema.safeParse(
-                settlement.value,
-              );
-            if (!parsedResult.success) {
-              return resumeImportStageFailureOutcome(stage, parsedResult.error);
-            }
-
-            if (parsedResult.data.stage !== stage) {
-              return resumeImportStageFailureOutcome(
-                stage,
-                new Error(
-                  `The provider returned the ${parsedResult.data.stage} stage instead of ${stage}.`,
-                ),
-              );
-            }
-
-            return {
-              ok: true,
-              stage,
-              result: parsedResult.data,
-            };
-          });
-        textStageTimings = stageOutcomes.map(
-          (outcome): ResumeImportTextStageTiming => ({
-            stage: outcome.stage,
-            status: outcome.ok
-              ? "completed"
-              : branchStatusForFailure(outcome.message),
-            providerKind: outcome.ok
-              ? outcome.result.analysisProviderKind
-              : null,
-            providerLabel: outcome.ok
-              ? outcome.result.analysisProviderLabel
-              : null,
-            durationMs: stageDurations.get(outcome.stage) ?? 0,
-            primaryProviderMs: outcome.ok
-              ? (outcome.result.timing?.primaryProviderMs ?? null)
-              : null,
-            deterministicFallbackMs: outcome.ok
-              ? (outcome.result.timing?.deterministicFallbackMs ?? null)
-              : null,
-            candidateCount: outcome.ok ? outcome.result.candidates.length : 0,
-            fallbackKind: outcome.ok
-              ? (outcome.result.fallback?.kind ?? null)
-              : null,
-            fallbackReason: outcome.ok
-              ? (outcome.result.fallback?.reason ?? null)
-              : null,
-          }),
+        const observedSharedMemory = observePromise(
+          stagePromises.get("shared_memory")!,
         );
+        const coreMeasured = await Promise.all(
+          CORE_RESUME_IMPORT_STAGES.map((stage) => stagePromises.get(stage)!),
+        );
+        const sharedMemorySnapshot =
+          await getSharedMemoryWithoutBlockingCoreCompletion(
+            observedSharedMemory,
+          );
+        const settledMeasured = sharedMemorySnapshot.settled
+          ? [...coreMeasured, sharedMemorySnapshot.value]
+          : coreMeasured;
+        const stageOutcomes = settledMeasured.map((entry) => entry.outcome);
+        textStageTimings = settledMeasured.map(toTextStageTiming);
         const successfulStages = stageOutcomes.filter(
           (
             outcome,
@@ -1855,6 +2155,9 @@ async function runResumeImportWorkflowInProcess(
           ok: true as const,
           literalCandidates,
           stageCandidates,
+          deferredSharedMemoryPromise: sharedMemorySnapshot.settled
+            ? null
+            : observedSharedMemory.promise,
           providerKind:
             successfulStages.find(
               (entry) => entry.result.analysisProviderKind !== null,
@@ -1870,9 +2173,7 @@ async function runResumeImportWorkflowInProcess(
               const fellBack = successfulStages.filter(
                 ({ result }) => result.fallback,
               );
-              const modelStageCount = RESUME_IMPORT_STAGES.filter(
-                (stage) => stage !== "shared_memory",
-              ).length;
+              const modelStageCount = CORE_RESUME_IMPORT_STAGES.length;
               const first = fellBack[0]?.result.fallback;
               if (first && fellBack.length >= modelStageCount) {
                 return [
@@ -2362,6 +2663,20 @@ async function runResumeImportWorkflowInProcess(
           : "Unknown error",
       );
       run = atomicallyFinalizedRun;
+    }
+
+    if (textBranch.ok && textBranch.deferredSharedMemoryPromise) {
+      void scheduleDeferredSharedMemoryCompletion({
+        ctx,
+        promise: textBranch.deferredSharedMemoryPromise,
+        bundle,
+        run,
+        runId,
+        now,
+        baselineProfile: finalization.profile,
+        baselineSearchPreferences: finalization.searchPreferences,
+        ...(input.signal ? { signal: input.signal } : {}),
+      });
     }
 
     if (isDeferredVisionBranch(visionBranch) && canRunVision) {

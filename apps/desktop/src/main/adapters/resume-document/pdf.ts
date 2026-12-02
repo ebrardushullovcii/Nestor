@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises'
+import type * as PdfJsModule from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { type ResumeDocumentBundle } from '@nestor/contracts'
 import { extractPdfDocumentBundleWithMacOs } from '../resume-document-macos'
 import {
@@ -125,19 +126,64 @@ function groupTextItemsIntoLines(items: PdfTextItem[], pageHeight: number): PdfT
   return lines
 }
 
+const PDFJS_CANVAS_POLYFILL_WARNING_PATTERN =
+  /^Warning: (?:Cannot load "@napi-rs\/canvas"|Cannot polyfill `?(?:DOMMatrix|ImageData|Path2D)`?)/
+
+export function isPdfJsCanvasPolyfillWarning(args: readonly unknown[]): boolean {
+  const first = args[0]
+  return typeof first === 'string' && PDFJS_CANVAS_POLYFILL_WARNING_PATTERN.test(first)
+}
+
+export async function runWithPdfJsCanvasWarningsSilenced<T>(
+  operation: () => T | Promise<T>,
+): Promise<T> {
+  const originalWarn = console.warn
+  console.warn = (...args: unknown[]) => {
+    if (isPdfJsCanvasPolyfillWarning(args)) {
+      return
+    }
+    originalWarn.apply(console, args)
+  }
+  try {
+    return await operation()
+  } finally {
+    console.warn = originalWarn
+  }
+}
+
+let pdfJsModulePromise: Promise<typeof PdfJsModule> | null = null
+
+async function loadPdfJs(): Promise<typeof PdfJsModule> {
+  if (!pdfJsModulePromise) {
+    ensurePdfJsRuntimePolyfills()
+    // pdfjs-dist's legacy Node build probes optional `@napi-rs/canvas` polyfills
+    // at module-evaluation time and warns to stderr when canvas isn't present.
+    // We only extract text here and never render canvases.
+    pdfJsModulePromise = runWithPdfJsCanvasWarningsSilenced(async () => {
+      const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
+      configurePdfJsWorker(pdfjs)
+      return pdfjs
+    }).catch((error: unknown) => {
+      pdfJsModulePromise = null
+      throw error
+    })
+  }
+
+  return pdfJsModulePromise
+}
+
 export async function extractPdfDocumentBundleWithPdfJs(
   filePath: string,
   input: ExtractResumeDocumentInput,
   request: ResumeParserWorkerRequest,
 ): Promise<ResumeDocumentBundle> {
-  ensurePdfJsRuntimePolyfills()
-  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
-  configurePdfJsWorker(pdfjs)
+  const pdfjs = await loadPdfJs()
   const rawBytes = await readFile(filePath)
   const loadingTask = pdfjs.getDocument({
     data: new Uint8Array(rawBytes),
     useWorkerFetch: false,
     isEvalSupported: false,
+    verbosity: pdfjs.VerbosityLevel.ERRORS,
   })
   const document = await loadingTask.promise
   const pages: ResumeDocumentBundle['pages'] = []
@@ -360,14 +406,13 @@ export async function extractMacOsPdfDocumentBundle(
 }
 
 export async function getPdfPageCount(filePath: string): Promise<number> {
-  ensurePdfJsRuntimePolyfills()
-  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
-  configurePdfJsWorker(pdfjs)
+  const pdfjs = await loadPdfJs()
   const rawBytes = await readFile(filePath)
   const loadingTask = pdfjs.getDocument({
     data: new Uint8Array(rawBytes),
     useWorkerFetch: false,
     isEvalSupported: false,
+    verbosity: pdfjs.VerbosityLevel.ERRORS,
   })
   const document = await loadingTask.promise
 
@@ -386,10 +431,13 @@ export async function inspectPdfLayout(filePath: string): Promise<{
   /** Lines of text on the last page: what a writer over its target cuts. */
   lastPageLineCount: number
 }> {
-  ensurePdfJsRuntimePolyfills()
-  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
-  configurePdfJsWorker(pdfjs)
-  const task = pdfjs.getDocument({ data: new Uint8Array(await readFile(filePath)), useWorkerFetch: false, isEvalSupported: false })
+  const pdfjs = await loadPdfJs()
+  const task = pdfjs.getDocument({
+    data: new Uint8Array(await readFile(filePath)),
+    useWorkerFetch: false,
+    isEvalSupported: false,
+    verbosity: pdfjs.VerbosityLevel.ERRORS,
+  })
   const document = await task.promise
   try {
     const page = await document.getPage(document.numPages)

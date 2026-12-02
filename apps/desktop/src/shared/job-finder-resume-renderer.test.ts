@@ -200,3 +200,72 @@ it.each(listLocalResumeTemplates().map((template) => template.id))(
     );
   },
 );
+
+describe("@media print pagination and entry headers", () => {
+  it("applies break-after: avoid to .entry-summary under @media print and labels entry summaries", () => {
+    const withExperience = structuredClone(document);
+    withExperience.sections[3]!.entries.push({
+      id: "role_cxo",
+      title: "Chief Experience Officer",
+      subtitle: "AutomatedPros",
+      location: "Remote",
+      dateRange: "Jan 2023 – Present",
+      startDate: "2023-01",
+      endDate: null,
+      isCurrent: true,
+      heading:
+        "Chief Experience Officer — AutomatedPros · Remote · Jan 2023 – Present",
+      summary:
+        "Led customer experience and onboarding workflows across product and support teams.",
+      bullets: [
+        { id: "b1", text: "Cut onboarding time by 35%." },
+        { id: "b2", text: "Expanded enterprise retention to 94%." },
+      ],
+    });
+
+    const html = renderResumeTemplateHtml({
+      renderDocument: withExperience,
+      settings,
+      templateId: "classic_ats",
+    });
+
+    expect(html).toContain(
+      '<p class="entry-summary">Led customer experience and onboarding workflows across product and support teams.</p>',
+    );
+    const printMediaMatch = /@media print\s*\{([\s\S]*?)\n\s*\}/u.exec(html);
+    expect(printMediaMatch).not.toBeNull();
+    expect(printMediaMatch![1]).toMatch(
+      /\.entry-summary\s*\{[^}]*break-after:\s*avoid;\s*page-break-after:\s*avoid;/u,
+    );
+  });
+
+  it("emits each entry header once when both structured fields and heading are populated", () => {
+    const withExperience = structuredClone(document);
+    withExperience.sections[3]!.entries.push({
+      id: "role_single_header",
+      title: "Chief Experience Officer",
+      subtitle: "AutomatedPros",
+      location: "Remote",
+      dateRange: "Jan 2023 – Present",
+      startDate: "2023-01",
+      endDate: null,
+      isCurrent: true,
+      heading:
+        "Chief Experience Officer — AutomatedPros · Remote · Jan 2023 – Present",
+      summary: "Led product operations.",
+      bullets: [{ id: "b1", text: "Shipped self-serve onboarding." }],
+    });
+
+    const html = renderResumeTemplateHtml({
+      renderDocument: withExperience,
+      settings,
+      templateId: "classic_ats",
+    });
+
+    const bodyHtml = html.split("<body")[1] ?? "";
+    expect(bodyHtml.match(/Chief Experience Officer/gu)).toHaveLength(1);
+    expect(bodyHtml.match(/AutomatedPros/gu)).toHaveLength(1);
+    expect(bodyHtml.match(/Jan 2023 – Present/gu)).toHaveLength(1);
+    expect(bodyHtml.match(/<h4\b/gu)).toHaveLength(1);
+  });
+});

@@ -195,11 +195,13 @@ function buildProfileSectionProgress(
           record.companyName,
           record.startDate,
         ]);
+  // Guided Setup allows completing without selecting workModes, so only target
+  // roles / job families are required here; workModes stays optional in
+  // preferencesOverall to avoid contradicting "Core setup is ready".
   const preferencesRequired = [
     input.targetRoles.length > 0 || input.jobFamilies.length > 0
       ? "targets"
       : "",
-    input.workModes,
   ];
 
   const basicsOverall = countFilledFields([
