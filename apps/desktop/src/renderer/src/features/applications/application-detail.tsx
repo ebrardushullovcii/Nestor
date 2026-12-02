@@ -131,6 +131,7 @@ export function useSetStatus() {
     selection: TrackerSelectionInput,
     status: Exclude<TrackerStatus, "applying">,
   ) => {
+    if (status === "not_sent") return;
     try {
       const result = await window.nestor.tracker.run("set_status", {
         selection,
@@ -231,8 +232,9 @@ export function ApplicationDetail(props: {
   const effectiveWork = work
     ? effectiveApplicationWorkState(work)
     : effectiveApplicationWorkState({ state: row.work, error: row.workError });
+  const applyOwned = row.status === "applying" || row.status === "not_sent";
   const status = describeStatus(
-    row.status === "applying"
+    applyOwned
       ? { status: row.status, work: effectiveWork, workError: row.workError }
       : row,
   );
@@ -355,7 +357,7 @@ export function ApplicationDetail(props: {
           </Button>
         </div>
 
-        {row.status === "applying" ? (
+        {applyOwned ? (
           <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1">
             {/* Stop rides on Apply's status line, quiet, so the forward
                 actions below keep one row. */}
@@ -418,7 +420,7 @@ export function ApplicationDetail(props: {
         <ApplicationWork
           applyUrl={applicationPageUrl(job)}
           details={work}
-          showStop={row.status !== "applying"}
+          showStop={!applyOwned}
         />
 
         <Disclosure
@@ -550,7 +552,7 @@ export function ApplicationDetail(props: {
  */
 function StageStatus(props: {
   status: TrackerStatus;
-  onChange: (status: Exclude<TrackerStatus, "applying">) => void;
+  onChange: (status: Exclude<TrackerStatus, "applying" | "not_sent">) => void;
 }) {
   const closed = CLOSED_TRACKER_STATUSES.includes(props.status);
   const at = OPEN_STATUSES.indexOf(props.status);
@@ -571,7 +573,10 @@ function StageStatus(props: {
           id={id}
           onChange={(event) =>
             props.onChange(
-              event.target.value as Exclude<TrackerStatus, "applying">,
+              event.target.value as Exclude<
+                TrackerStatus,
+                "applying" | "not_sent"
+              >,
             )
           }
           value={props.status}

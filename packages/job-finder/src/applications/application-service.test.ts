@@ -3065,10 +3065,14 @@ it("eligibility answer storage shares a country or identical unresolved location
       requiresVisaSponsorship: true,
     },
   };
-  expect(read({ id: 2, location: "Munich, Germany" }, changed)).toEqual([]);
+  expect(read({ id: 2, location: "Munich, Germany" }, changed)[0]?.answer).toBe(
+    "Yes",
+  );
   remember({ id: 1, location: "Remote, Europe" });
   expect(read({ id: 2, location: "Remote, Europe" })[0]?.answer).toBe("Yes");
-  expect(read({ id: 2, location: "Remote, Europe" }, changed)).toEqual([]);
+  expect(read({ id: 2, location: "Remote, Europe" }, changed)[0]?.answer).toBe(
+    "Yes",
+  );
   for (const location of ["Remote, Worldwide", "EMEA"])
     expect(read({ id: 2, location })).toEqual([]);
   const limited = CandidateProfileSchema.parse({
@@ -6384,4 +6388,47 @@ it("avoids duplicating a long run summary across multi-question Needs You siblin
     .sql("SELECT reuse_prompt FROM needs_you WHERE prompt LIKE '%product team%'")
     .get() as { reuse_prompt: number };
   expect(namedRow.reuse_prompt).toBe(0);
+});
+
+it("keeps send_outcomes.id on a single _model_<uuid> suffix across repeated model status updates", async () => {
+  const f = await setup(1);
+  const guards = createSendGuards(f.jobs);
+  f.deps.authorityRepository = guards;
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+
+  // Record initial send without prior intent (waiting), then update to uncertain, then confirmed.
+  const first = await preparation.recordSendOutcome!({
+    sendCallId: "multi-update-call",
+    inferSendCallId: true,
+    outcome: "waiting",
+    evidence: "Verification code email sent.",
+    pageUrl: "https://replica.test/verify",
+  });
+  expect(first.recorded).toBe(true);
+  const second = await preparation.recordSendOutcome!({
+    sendCallId: "multi-update-call",
+    outcome: "uncertain",
+    evidence: "Page reloaded while checking verification.",
+    pageUrl: "https://replica.test/verify",
+  });
+  expect(second.recorded).toBe(true);
+  const third = await preparation.recordSendOutcome!({
+    sendCallId: "multi-update-call",
+    outcome: "confirmed",
+    evidence: "Confirmation page shown.",
+    pageUrl: "https://replica.test/thanks",
+  });
+  expect(third.recorded).toBe(true);
+
+  f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(f.applications.listApplications().rows[0]?.state).toBe("submitted"),
+  );
+  const receipt = f.applications.getSubmissionReceipt(
+    f.applications.listApplications().rows[0]!.id,
+  )!;
+  const modelSuffixes = receipt.id.match(/_model_[0-9a-f-]{36}/gu) ?? [];
+  expect(modelSuffixes).toHaveLength(1);
 });

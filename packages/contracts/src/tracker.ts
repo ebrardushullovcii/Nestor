@@ -6,12 +6,14 @@ import { ApplicationWorkStateSchema } from "./applications";
 import { JobIdSchema, type JobDetail } from "./jobs";
 
 /**
- * Where an application stands. `applying` covers everything before it is
- * sent (Apply's own work state says which step); the rest is the hiring
- * side, set by the person or, for `applied`, by the send itself.
+ * Where an application stands. `applying` covers in-flight work before it is
+ * sent (Apply's own work state says which step); `not_sent` covers unsent
+ * terminal outcomes (failed, stopped, posting closed, or skipped); the rest
+ * is the hiring side, set by the person or, for `applied`, by the send itself.
  */
 export const trackerStatusValues = [
   "applying",
+  "not_sent",
   "applied",
   "replied",
   "assessment",
@@ -32,15 +34,11 @@ export const CLOSED_TRACKER_STATUSES: readonly TrackerStatus[] = [
 ];
 
 /**
- * What a list can filter and count by: every status, plus `not_sent`, an
- * application Apply could not finish (its status is still `applying`, but
- * nothing is in flight and nothing was sent). `applying` then counts and
- * lists only the ones still in flight.
+ * What a list can filter and count by: every persisted tracker status
+ * (`applying` counts only in-flight applications; `not_sent` counts unsent
+ * terminal ones).
  */
-export const trackerFilterStatusValues = [
-  ...trackerStatusValues,
-  "not_sent",
-] as const;
+export const trackerFilterStatusValues = [...trackerStatusValues] as const;
 export const TrackerFilterStatusSchema = z.enum(trackerFilterStatusValues);
 export type TrackerFilterStatus = z.infer<typeof TrackerFilterStatusSchema>;
 
@@ -48,6 +46,7 @@ export type TrackerStatusCounts = Record<TrackerFilterStatus, number>;
 
 export const TRACKER_STATUS_LABEL: Record<TrackerStatus, string> = {
   applying: "Applying",
+  not_sent: "Not sent",
   applied: "Applied",
   replied: "Heard back",
   assessment: "Assessment",
@@ -118,7 +117,7 @@ export const TrackerRowSchema = z.object({
   location: z.string(),
   status: TrackerStatusSchema,
   statusAt: z.string(),
-  /** Apply's step while `applying`; null once sent or when added by hand. */
+  /** Apply's step while `applying` or `not_sent`; null once sent or when added by hand. */
   work: ApplicationWorkStateSchema.nullable(),
   workError: z.string().nullable(),
   appliedAt: z.string().nullable(),
@@ -245,7 +244,7 @@ export const TRACKER_COMMANDS = {
   list_applications: {
     effect: "read",
     description:
-      "One page of applications with their status (applying, applied, replied, assessment, interview, offer, rejected, withdrawn, no_reply), Apply's step while applying, tags and the next interview or reminder. Filter by statuses, tag, text, due follow-ups or applications quiet for some days.",
+      "One page of applications with their status (applying, not_sent, applied, replied, assessment, interview, offer, rejected, withdrawn, no_reply), Apply's step while applying or not_sent, tags and the next interview or reminder. Filter by statuses, tag, text, due follow-ups or applications quiet for some days.",
     input: TrackerListQuerySchema,
   },
   get_application: {
@@ -261,7 +260,7 @@ export const TRACKER_COMMANDS = {
     input: z
       .object({
         selection: TrackerSelectionSchema,
-        status: TrackerStatusSchema.exclude(["applying"]),
+        status: TrackerStatusSchema.exclude(["applying", "not_sent"]),
       })
       .strict(),
   },

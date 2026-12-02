@@ -107,7 +107,11 @@ describe("applications tracker", () => {
     );
     expect(
       notSent.rows.find((row) => row.id === ids[0]!),
-    ).toMatchObject({ work: "failed", workError: "Page did not load" });
+    ).toMatchObject({
+      status: "not_sent",
+      work: "failed",
+      workError: "Page did not load",
+    });
     expect(notSent.rows.find((row) => row.id === ids[2]!)?.work).toBe("closed");
     expect(tracker.list().total).toBe(5);
     expect(
@@ -121,6 +125,17 @@ describe("applications tracker", () => {
         .rows.map((row) => row.id)
         .sort(),
     ).toEqual([...ids].sort());
+
+    // Resuming a failed/stopped application moves tracker.status back from 'not_sent' to 'applying'.
+    store
+      .sql("UPDATE applications SET state = 'queued', error = NULL WHERE job_id = ?")
+      .run(ids[0]!);
+    expect(tracker.getRow(ids[0]!)?.status).toBe("applying");
+    expect(tracker.counts()).toMatchObject({ applying: 2, not_sent: 3 });
+
+    // setStatus ignores unsent 'not_sent' rows just like 'applying' rows.
+    expect(tracker.setStatus([ids[1]!], "withdrawn").changed).toBe(0);
+    expect(tracker.getRow(ids[1]!)?.status).toBe("not_sent");
   });
 
   it("moves applications on with Undo and keeps the history", () => {

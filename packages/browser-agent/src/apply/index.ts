@@ -41,11 +41,6 @@ export {
   readStepPosition,
 } from "./page-hands";
 export {
-  attemptKey,
-  judgeBlockedAttempt,
-  type BlockedAttemptJudgement,
-} from "./blocked-attempts";
-export {
   buildPendingQuestion,
   createApplyGuardState,
   executeApplyProposal,

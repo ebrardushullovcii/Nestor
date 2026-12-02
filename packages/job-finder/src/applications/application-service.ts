@@ -1848,11 +1848,15 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             }
             const at = new Date().toISOString();
             const destination = new URL(decision.pageUrl ?? job.url);
+            const baseOutcomeId = previous.id.replace(
+              /(?:_model_[0-9a-f-]+)+$/iu,
+              "",
+            );
             const receipt = SubmissionOutcomeRecordSchema.parse({
               ...previous,
               id: inferredSend
                 ? reportOutcomeId
-                : `${previous.id}_model_${randomUUID()}`,
+                : `${baseOutcomeId || previous.id}_model_${randomUUID()}`,
               outcome,
               verifiedAt:
                 decision.outcome === "uncertain" ||

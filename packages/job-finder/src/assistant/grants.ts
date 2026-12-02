@@ -158,7 +158,7 @@ export function modeForGrant(
   action: AssistantGrantAction,
   savedMode: ApplicationAutomationMode,
 ): ApplicationAutomationMode {
-  if (action === "prepare") return "prepare_only";
+  if (action === "prepare") return "confirm_before_submit";
   if (action === "prepare_and_send") return "autonomous_submit";
   return savedMode;
 }

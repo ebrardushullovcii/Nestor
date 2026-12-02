@@ -107,7 +107,8 @@ export function describeSince(
     Partial<Pick<TrackerRow, "workError">>,
 ): string {
   const day = formatDate(row.statusAt);
-  if (row.status !== "applying") return `Since ${day}`;
+  if (row.status !== "applying" && row.status !== "not_sent")
+    return `Since ${day}`;
   const work = effectiveApplicationWorkState({
     state: row.work,
     error: row.workError,
@@ -127,7 +128,9 @@ export function describeSince(
     case "submitted":
       return `Applied ${day}`;
     default:
-      return `Applying since ${day}`;
+      return row.status === "not_sent"
+        ? `Not sent ${day}`
+        : `Applying since ${day}`;
   }
 }
 
@@ -172,13 +175,18 @@ export function describeStatus(
   label: string;
   tone: BadgeTone;
 } {
-  if (row.status === "applying") {
-    const work =
-      effectiveApplicationWorkState({
-        state: row.work,
-        error: row.workError,
-      }) ?? "queued";
-    return { label: WORK_LABEL[work], tone: APPLICATION_WORK_TONE[work] };
+  if (row.status === "applying" || row.status === "not_sent") {
+    const work = effectiveApplicationWorkState({
+      state: row.work,
+      error: row.workError,
+    });
+    if (work) {
+      return { label: WORK_LABEL[work], tone: APPLICATION_WORK_TONE[work] };
+    }
+    if (row.status === "not_sent") {
+      return { label: TRACKER_STATUS_LABEL.not_sent, tone: "warning" };
+    }
+    return { label: WORK_LABEL.queued, tone: APPLICATION_WORK_TONE.queued };
   }
   const tone: BadgeTone =
     row.status === "offer"
@@ -245,13 +253,13 @@ export function describeNext(
       ),
       act: true,
     };
-  if (row.status === "applying") {
-    const work =
-      effectiveApplicationWorkState({
-        state: row.work,
-        error: row.workError,
-      }) ?? "queued";
-    return WORK_NEXT[work];
+  if (row.status === "applying" || row.status === "not_sent") {
+    const work = effectiveApplicationWorkState({
+      state: row.work,
+      error: row.workError,
+    });
+    if (work) return WORK_NEXT[work];
+    return row.status === "not_sent" ? null : WORK_NEXT.queued;
   }
   if (row.status === "applied")
     return { text: "Waiting for a reply", act: false };

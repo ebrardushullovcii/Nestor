@@ -29,8 +29,10 @@ import { PREPARED_FORMS_SCHEMA } from "./prepared-forms";
  * `schema.test.ts` holds every column released files have and fails when one
  * goes missing or a new one isn't listed below.
  */
+import type { DatabaseSync } from "node:sqlite";
+
 import { JOB_SITES_SCHEMA } from "./job-sites";
-import { TRACKER_SCHEMA } from "./tracker-schema";
+import { TRACKER_SCHEMA, TRACKER_TABLE } from "./tracker-schema";
 import { APPLICATION_SCHEMA } from "./application-schema";
 import { SEEN_CARDS_SCHEMA } from "./seen-cards";
 import { LISTING_CARD_EVIDENCE_SCHEMA } from "./listing-card-evidence";
@@ -534,21 +536,29 @@ WHERE resolved_at IS NULL
         AND (s.health = 'healthy' OR s.sign_in_state = 'signed_in')
     )
   );
--- 4. Legacy tracker rows still marked 'applying' for stopped or closed-posting applications.
+-- 4. Legacy tracker rows for never-sent stopped, failed, closed, or skipped applications
+-- (including rows previously moved to 'withdrawn' with applied_at IS NULL or 'failed' left in 'applying').
 UPDATE tracker
-SET status = 'withdrawn',
+SET status = 'not_sent',
     status_at = COALESCE(
       (SELECT a.updated_at FROM applications a WHERE a.job_id = tracker.job_id),
       status_at
     )
-WHERE status = 'applying'
+WHERE status IN ('applying', 'withdrawn')
   AND applied_at IS NULL
   AND EXISTS (
     SELECT 1 FROM applications a
     WHERE a.job_id = tracker.job_id
       AND a.submitted_at IS NULL
-      AND (a.state = 'stopped' OR a.posting_closed = 1)
+      AND (
+        (a.state = 'failed' AND a.disposition IS NULL)
+        OR a.state = 'stopped'
+        OR a.posting_closed = 1
+        OR a.disposition = 'skipped'
+      )
   );
+UPDATE tracker_counts
+SET n = (SELECT COUNT(*) FROM tracker WHERE tracker.status = tracker_counts.status);
 
 -- 5. Deduplicate (application_id, task_id) rows in application_needs_you,
 -- keeping the newest attempt (and deterministic field_key tie-break), and
@@ -581,6 +591,45 @@ CREATE TRIGGER application_needs_you_dedupe_update AFTER UPDATE OF task_id ON ap
     AND field_key <> NEW.field_key;
 END;
 `;
+
+/**
+ * Idempotently widens `tracker.status` CHECK constraint on existing databases
+ * to include `'not_sent'`, preserving all rows inside a transaction. Indexes,
+ * triggers and `tracker_counts` are recreated/resynced by `JOB_STORE_SCHEMA`.
+ */
+export function migrateTrackerStatuses(db: DatabaseSync): void {
+  const table = db
+    .prepare(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tracker'",
+    )
+    .get() as { sql: string } | undefined;
+  if (!table || table.sql.includes("'not_sent'")) return;
+  const ownTransaction = !db.isTransaction;
+  if (ownTransaction) {
+    db.exec("PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE");
+  }
+  try {
+    const columns =
+      "job_id, status, status_at, status_change_id, applied_at, next_at, next_title";
+    db.exec(`
+      ${TRACKER_TABLE.replace("IF NOT EXISTS tracker", "tracker_expanded")}
+      INSERT INTO tracker_expanded (${columns}) SELECT ${columns} FROM tracker;
+      PRAGMA legacy_alter_table = ON;
+      DROP TABLE tracker;
+      ALTER TABLE tracker_expanded RENAME TO tracker;
+      PRAGMA legacy_alter_table = OFF;
+    `);
+    if (ownTransaction) {
+      db.exec("COMMIT; PRAGMA foreign_keys = ON");
+    }
+  } catch (error) {
+    if (ownTransaction) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      db.exec("PRAGMA foreign_keys = ON");
+    }
+    throw error;
+  }
+}
 
 export const JOB_STORE_SCHEMA: readonly string[] = [
   JOBS,

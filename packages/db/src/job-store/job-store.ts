@@ -37,6 +37,7 @@ import {
   JOB_STORE_ADDED_COLUMNS,
   JOB_STORE_KEPT_FROM_VERSION,
   JOB_STORE_SCHEMA,
+  migrateTrackerStatuses,
   type AddedColumn,
 } from "./schema";
 import { createSearches, type JobSearches } from "./searches";
@@ -303,6 +304,7 @@ export function openJobStore(
     // Columns first: a new index in the schema may cover a new column.
     addMissingColumns(db, JOB_STORE_ADDED_COLUMNS);
     migrateNeedsYouKinds(db);
+    migrateTrackerStatuses(db);
     for (const ddl of JOB_STORE_SCHEMA) db.exec(ddl);
     if (found.version < JOB_STORE_KEPT_FROM_VERSION)
       db.exec(`PRAGMA user_version = ${JOB_STORE_KEPT_FROM_VERSION}`);

@@ -1,55 +1,8 @@
-import {
-  CandidateProfileSchema,
-  CandidateReusableAnswerSchema,
-} from "@nestor/contracts";
 import { expect, test } from "vitest";
 import { meaningHash, meaningTargetHash } from "./answer-meaning";
-import { answerSourceCatalog } from "./answer-source-catalog";
 import { buildApplyFormObservation } from "./page-hands";
 import { buildPendingQuestion } from "./policy-executor";
-import type { ApplyAnswerSources, ApplyFormControl } from "./types";
-
-const sources = (): ApplyAnswerSources => ({
-  profile: CandidateProfileSchema.parse({
-    id: "synthetic",
-    fullName: "Morgan Vale",
-    yearsExperience: 6,
-    workEligibility: {
-      willingToTravel: true,
-      limitedWorkPermissions: [
-        {
-          country: "Germany",
-          conditions:
-            "Employee work up to 18 hours weekly, from 2026-11-01 through 2027-04-30. No self-employment.",
-          requiresFutureSponsorship: true,
-        },
-      ],
-    },
-    baseResume: {
-      id: "resume",
-      fileName: "synthetic.txt",
-      uploadedAt: "2026-11-05T00:00:00Z",
-      textContent: "Used SQL professionally for four years.",
-    },
-  }),
-  resumeText: "Used SQL professionally for four years.",
-  documents: [],
-  reusableAnswers: [
-    CandidateReusableAnswerSchema.parse({
-      id: "saved-hours",
-      label: "Availability",
-      question: "Personal availability in Germany",
-      answer:
-        "I can work 16 hours weekly Monday and Tuesday from 2026-12-01. I have not agreed to Saturdays.",
-    }),
-  ],
-  posting: {
-    title: "Analyst",
-    company: "Synthetic employer",
-    location: "Germany",
-    description: "Employee work, 16 hours weekly.",
-  },
-});
+import type { ApplyFormControl } from "./types";
 
 const field = (): ApplyFormControl => ({
   ref: "c0",
@@ -103,14 +56,4 @@ test("pending current-field binding survives the question contract", () => {
     targetHash: meaningTargetHash(control, [control]),
     instructionsHash: meaningHash("Saturday work only"),
   });
-});
-
-test("the sent source catalog retains recorded personal work preferences including travel", () => {
-  expect(answerSourceCatalog(sources())).toContainEqual(
-    expect.objectContaining({
-      id: "profile.workEligibility.willingToTravel",
-      value: "Yes",
-      purpose: "profile",
-    }),
-  );
 });

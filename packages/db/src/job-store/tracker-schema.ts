@@ -1,14 +1,7 @@
-/**
- * The Applications tracker, beside Apply's `applications` table: where each
- * application stands after it is sent, its replies, interviews, reminders,
- * notes and tags. Apply's table keeps the work state; triggers here only add
- * a tracker row when Apply queues a job and keep its sent state in sync.
- */
-export const TRACKER_SCHEMA = `
-CREATE TABLE IF NOT EXISTS tracker (
+export const TRACKER_TABLE = `CREATE TABLE IF NOT EXISTS tracker (
   job_id INTEGER PRIMARY KEY REFERENCES jobs (id) ON DELETE CASCADE,
   status TEXT NOT NULL CHECK (status IN (
-    'applying', 'applied', 'replied', 'assessment', 'interview', 'offer',
+    'applying', 'not_sent', 'applied', 'replied', 'assessment', 'interview', 'offer',
     'rejected', 'withdrawn', 'no_reply'
   )),
   status_at INTEGER NOT NULL,
@@ -17,7 +10,16 @@ CREATE TABLE IF NOT EXISTS tracker (
   -- The soonest open interview or reminder, kept by the event triggers.
   next_at INTEGER,
   next_title TEXT
-);
+);`;
+
+/**
+ * The Applications tracker, beside Apply's `applications` table: where each
+ * application stands after it is sent, its replies, interviews, reminders,
+ * notes and tags. Apply's table keeps the work state; triggers here only add
+ * a tracker row when Apply queues a job and keep its sent/not-sent state in sync.
+ */
+export const TRACKER_SCHEMA = `
+${TRACKER_TABLE}
 CREATE INDEX IF NOT EXISTS tracker_by_status ON tracker (status, status_at DESC, job_id DESC);
 CREATE INDEX IF NOT EXISTS tracker_by_recent ON tracker (status_at DESC, job_id DESC);
 CREATE INDEX IF NOT EXISTS tracker_by_applied ON tracker (applied_at DESC, job_id DESC);
@@ -34,7 +36,7 @@ CREATE TABLE IF NOT EXISTS tracker_counts (
   n INTEGER NOT NULL
 ) WITHOUT ROWID;
 INSERT OR IGNORE INTO tracker_counts (status, n) VALUES
-  ('applying', 0), ('applied', 0), ('replied', 0), ('assessment', 0),
+  ('applying', 0), ('not_sent', 0), ('applied', 0), ('replied', 0), ('assessment', 0),
   ('interview', 0), ('offer', 0), ('rejected', 0), ('withdrawn', 0), ('no_reply', 0);
 CREATE TRIGGER IF NOT EXISTS tracker_count_insert AFTER INSERT ON tracker BEGIN
   UPDATE tracker_counts SET n = n + 1 WHERE status = NEW.status;
@@ -91,28 +93,78 @@ CREATE TABLE IF NOT EXISTS tracker_views (
   sort TEXT NOT NULL
 );
 
--- Apply queued the job: it is being applied to.
-CREATE TRIGGER IF NOT EXISTS tracker_on_queue AFTER INSERT ON applications BEGIN
+-- Apply queued the job: it is being applied to (or already not_sent on direct terminal insert).
+DROP TRIGGER IF EXISTS tracker_on_queue;
+CREATE TRIGGER tracker_on_queue AFTER INSERT ON applications BEGIN
   INSERT OR IGNORE INTO tracker (job_id, status, status_at)
-  VALUES (NEW.job_id, 'applying', NEW.queued_at);
+  VALUES (
+    NEW.job_id,
+    CASE
+      WHEN NEW.submitted_at IS NULL AND (
+        (NEW.state = 'failed' AND NEW.disposition IS NULL)
+        OR NEW.state = 'stopped'
+        OR NEW.posting_closed = 1
+        OR NEW.disposition = 'skipped'
+      ) THEN 'not_sent'
+      ELSE 'applying'
+    END,
+    NEW.queued_at
+  );
+END;
+-- Apply stopped, failed, closed or skipped without sending: move unsent row to 'not_sent'.
+DROP TRIGGER IF EXISTS tracker_on_not_sent;
+CREATE TRIGGER tracker_on_not_sent AFTER UPDATE OF state, posting_closed, disposition ON applications
+WHEN NEW.submitted_at IS NULL AND (
+  (NEW.state = 'failed' AND NEW.disposition IS NULL)
+  OR NEW.state = 'stopped'
+  OR NEW.posting_closed = 1
+  OR NEW.disposition = 'skipped'
+) BEGIN
+  UPDATE tracker SET status = 'not_sent', status_at = NEW.updated_at
+  WHERE job_id = NEW.job_id AND status = 'applying' AND applied_at IS NULL;
+END;
+-- Apply resumed or retried an unsent application: move 'not_sent' back to 'applying'.
+DROP TRIGGER IF EXISTS tracker_on_resume;
+CREATE TRIGGER tracker_on_resume AFTER UPDATE OF state, posting_closed, disposition ON applications
+WHEN NEW.submitted_at IS NULL
+  AND NEW.posting_closed = 0
+  AND COALESCE(NEW.disposition, '') <> 'skipped'
+  AND (
+    NEW.state IN ('queued', 'running', 'needs_you', 'ready', 'submitting', 'uncertain')
+    OR (NEW.state = 'failed' AND NEW.disposition = 'blocked')
+  )
+BEGIN
+  UPDATE tracker SET status = 'applying', status_at = NEW.updated_at
+  WHERE job_id = NEW.job_id AND status = 'not_sent' AND applied_at IS NULL;
 END;
 -- Apply sent it: the application is out and the job leaves Shortlisted.
-CREATE TRIGGER IF NOT EXISTS tracker_on_submit AFTER UPDATE OF state ON applications
+DROP TRIGGER IF EXISTS tracker_on_submit;
+CREATE TRIGGER tracker_on_submit AFTER UPDATE OF state ON applications
 WHEN NEW.state = 'submitted' AND OLD.state <> 'submitted' BEGIN
   INSERT OR IGNORE INTO tracker (job_id, status, status_at)
   VALUES (NEW.job_id, 'applying', NEW.updated_at);
   UPDATE tracker SET status = 'applied', status_at = COALESCE(NEW.submitted_at, NEW.updated_at),
     applied_at = COALESCE(NEW.submitted_at, NEW.updated_at)
-  WHERE job_id = NEW.job_id AND status = 'applying';
+  WHERE job_id = NEW.job_id AND status IN ('applying', 'not_sent');
   UPDATE jobs SET stage = 'applied', stage_at = COALESCE(NEW.submitted_at, NEW.updated_at)
   WHERE id = NEW.job_id AND stage <> 'applied';
 END;
 
-CREATE TRIGGER IF NOT EXISTS tracker_on_revised_submission AFTER UPDATE OF state ON applications
+DROP TRIGGER IF EXISTS tracker_on_revised_submission;
+CREATE TRIGGER tracker_on_revised_submission AFTER UPDATE OF state ON applications
 WHEN OLD.state = 'submitted' AND NEW.state <> 'submitted' AND NOT EXISTS (
   SELECT 1 FROM applications WHERE job_id = NEW.job_id AND state = 'submitted'
 ) BEGIN
-  UPDATE tracker SET status = 'applying', applied_at = NULL,
+  UPDATE tracker SET
+    status = CASE
+      WHEN (NEW.state = 'failed' AND NEW.disposition IS NULL)
+        OR NEW.state = 'stopped'
+        OR NEW.posting_closed = 1
+        OR NEW.disposition = 'skipped'
+      THEN 'not_sent'
+      ELSE 'applying'
+    END,
+    applied_at = NULL,
     status_at = NEW.updated_at, status_change_id = NULL
   WHERE job_id = NEW.job_id AND status = 'applied';
   UPDATE jobs SET stage = 'shortlisted', stage_at = NEW.updated_at

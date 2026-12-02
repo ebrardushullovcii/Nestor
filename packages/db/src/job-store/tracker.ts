@@ -57,8 +57,8 @@ type EventRecord = {
 
 const ROW_COLUMNS = `t.job_id, j.title, j.company, j.location, t.status, t.status_at,
   t.applied_at, t.next_at, t.next_title,
-  CASE WHEN t.status = 'applying' THEN CASE WHEN a.posting_closed=1 THEN 'closed' ELSE COALESCE(a.disposition,a.state) END END AS work,
-  CASE WHEN t.status = 'applying' THEN a.error END AS work_error`;
+  CASE WHEN t.status IN ('applying', 'not_sent') THEN CASE WHEN a.posting_closed=1 THEN 'closed' ELSE COALESCE(a.disposition,a.state) END END AS work,
+  CASE WHEN t.status IN ('applying', 'not_sent') THEN a.error END AS work_error`;
 
 /**
  * Each order is an indexed column or expression, then `job_id`, so a page
@@ -110,8 +110,8 @@ function toFilterSql(filter: TrackerFilter, now: number) {
   const clauses: string[] = [];
   const params: SQLInputValue[] = [];
   if (filter.statuses.length > 0) {
-    // `applying` is the ones still in flight; `not_sent` the ones Apply
-    // could not finish (status still `applying`, nothing sent).
+    // `applying` is in flight; `not_sent` is a real persisted status (with
+    // NOT_SENT fallback safety for any legacy unmigrated row).
     const plain = filter.statuses.filter(
       (status) => status !== "applying" && status !== "not_sent",
     );
@@ -123,7 +123,9 @@ function toFilterSql(filter: TrackerFilter, now: number) {
     if (filter.statuses.includes("applying"))
       any.push(`(t.status = 'applying' AND NOT ${NOT_SENT})`);
     if (filter.statuses.includes("not_sent"))
-      any.push(`(t.status = 'applying' AND ${NOT_SENT})`);
+      any.push(
+        `(t.status = 'not_sent' OR (t.status = 'applying' AND ${NOT_SENT}))`,
+      );
     clauses.push(`(${any.join(" OR ")})`);
   }
   if (filter.tag) {
@@ -177,13 +179,13 @@ export function createTrackerStore(store: JobStore) {
       n: number;
     }[])
       result[row.status] = row.n;
-    // Not sent and not in flight: counted apart from Applying.
-    const { n: notSent } = sql(
+    // Safety fallback for any unmigrated 'applying' row whose application is not_sent.
+    const { n: legacyNotSent } = sql(
       `SELECT count(*) AS n FROM tracker t
        WHERE t.status = 'applying' AND ${NOT_SENT}`,
     ).get() as { n: number };
-    result.not_sent = notSent;
-    result.applying = Math.max(0, result.applying - notSent);
+    result.not_sent += legacyNotSent;
+    result.applying = Math.max(0, result.applying - legacyNotSent);
     return result;
   };
 
@@ -344,7 +346,7 @@ export function createTrackerStore(store: JobStore) {
         const current = sql(
           `SELECT job_id, status, status_at FROM tracker
            WHERE job_id IN (SELECT value FROM json_each(?))
-             AND status <> 'applying' AND status <> ?`,
+             AND status NOT IN ('applying', 'not_sent') AND status <> ?`,
         ).all(JSON.stringify(ids), status) as {
           job_id: number;
           status: TrackerStatus;

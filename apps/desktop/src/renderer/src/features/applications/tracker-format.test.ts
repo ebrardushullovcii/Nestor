@@ -112,4 +112,49 @@ describe("tracker-format unified declined application state", () => {
       expect(getAttemptLabel("ready", workError)).toBe("Ready to send");
     }
   });
+
+  it("formats persisted not_sent tracker rows truthfully", () => {
+    expect(
+      describeStatus({
+        status: "not_sent",
+        work: "failed",
+        workError: "Page did not load",
+      }),
+    ).toEqual({
+      label: "Could not apply",
+      tone: "critical",
+    });
+    expect(
+      describeSince({
+        status: "not_sent",
+        work: "failed",
+        workError: "Page did not load",
+        statusAt: "2026-12-01T10:00:00.000Z",
+      }),
+    ).toMatch(/^Tried /u);
+    expect(
+      describeNext({
+        status: "not_sent",
+        work: "failed",
+        workError: "Page did not load",
+        nextAt: null,
+        nextTitle: null,
+      }),
+    ).toEqual({
+      text: "Try again or apply by hand",
+      act: true,
+    });
+    expect(describeStatus({ status: "not_sent", work: null })).toEqual({
+      label: "Not sent",
+      tone: "warning",
+    });
+    expect(
+      describeNext({
+        status: "not_sent",
+        work: null,
+        nextAt: null,
+        nextTitle: null,
+      }),
+    ).toBeNull();
+  });
 });
