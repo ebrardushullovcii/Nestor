@@ -43,6 +43,7 @@ import {
   type ApplyExecutionResult,
   type CandidateApplicationHistory,
   type CandidateProfile,
+  type CheckUncertainSendResult,
   type JobDetail,
   type JobFinderSettings,
   type JobSearchPreferences,
@@ -532,6 +533,14 @@ export const PERSON_SEND_INSTRUCTION =
   "The person reviewed this filled application in Job Finder and pressed Send. Send the exact form the person reviewed as it stands — DO NOT tick, untick, fill, or edit ANY field or optional checkbox unless the site reports a blocking validation error or requests a post-send verification code. Send it now, once, with submit_application on the form's own final send control as it is on the page. If the page was reloaded, closed or lost answers, first restore only the exact answers and files from the earlier application state (they are what the person reviewed), then send. Read the send ledger facts first: a send to this posting that is already confirmed or uncertain is not sent again without checking the site.";
 
 /**
+ * Instructions for a verification-only AI check on an uncertain send (ADR 0079).
+ * The model inspects the employer page/portal and signed-in mailbox (e.g. Gmail
+ * in a second tab) and settles the existing sendCallId without re-submitting.
+ */
+export const UNCERTAIN_SEND_CHECK_INSTRUCTION =
+  "Verification-only receipt check for an uncertain send. DO NOT fill out, submit, or re-send this application. Inspect the retained application page (if open), the employer's site or candidate portal / applied list, and the person's signed-in mailbox (open Gmail in a second tab at https://mail.google.com/mail/u/0/ to look for a confirmation email for this employer and role). Use record_send_investigation to record what you checked (with no mailbox queries, subjects, message text, or verification codes in evidence). Then call record_send_outcome for the uncertain sendCallId: 'confirmed' only if you observe explicit proof on the employer site or in the mailbox that this specific posting was received; 'failed' if the employer site or mailbox confirms it was not submitted; or 'uncertain' if receipt still cannot be determined. Finish with a concise summary of what you found.";
+
+/**
  * An apply link that is not a web page, told to the run as a fact. No tab
  * opens a mailto: link, so the run starts on the listing; the address,
  * subject and text the link carries are the model's to apply with, from the
@@ -623,6 +632,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
   const watchClosely = (id: number) =>
     watchPlan.set(id, { next: 0, closeUntil: Date.now() + WATCH_CLOSE_FOR_MS });
   const opening = new Map<number, Promise<OpenApplicationResult>>();
+  const checkingUncertain = new Map<number, Promise<CheckUncertainSendResult>>();
+  const uncertainCheckControllers = new Map<number, AbortController>();
   // Read at each pump, so a Speed change applies to the next application.
   const capacity = () =>
     applicationPreparationConcurrency(
@@ -728,7 +739,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       applications.submissionRefused(
         row.id,
         row.attempt,
-        reason ?? "The form is ready for your click.",
+        reason ?? "The form is ready — review it and press Send.",
       );
     const state = applications.getApplication(row.id)?.state;
     // An open file item kept it in Needs you; the person's page stays watched.
@@ -2550,6 +2561,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     });
     if (!applications.reportSendByPerson(id, receipt)) return false;
     active.get(id)?.abort();
+    uncertainCheckControllers.get(id)?.abort();
     for (const controller of personSends.get(id) ?? []) controller.abort();
     await closePage(id, row.attempt);
     return true;
@@ -2949,6 +2961,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       if (timer) clearInterval(timer);
       timer = null;
       for (const controller of active.values()) controller.abort();
+      for (const controller of uncertainCheckControllers.values())
+        controller.abort();
       for (const controllers of personSends.values())
         for (const controller of controllers) controller.abort();
     },
@@ -3030,6 +3044,15 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         ? reportSendByPerson(id, sent)
         : Promise.resolve(false);
     },
+    checkUncertainSend(id: number): Promise<CheckUncertainSendResult> {
+      const pending = checkingUncertain.get(id);
+      if (pending) return pending;
+      const operation = runCheckUncertainSend(id).finally(() => {
+        checkingUncertain.delete(id);
+      });
+      checkingUncertain.set(id, operation);
+      return operation;
+    },
     async stopApplication(id: number): Promise<boolean> {
       const row = applications.getApplication(id);
       if (!row || !applications.stop(id)) return false;
@@ -3094,6 +3117,458 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     if (!url) return { opened: false, retained: false };
     await browser.openSession("target_site", { targetUrl: url });
     return { opened: true, retained: false };
+  }
+
+  async function resolveResumeArtifactForCheck(
+    row: ApplicationRow,
+    profile: CandidateProfile,
+  ): Promise<ApplicationResumeArtifact | null> {
+    const existing =
+      applications.getWork(row.id)?.resumeArtifact ??
+      applications.getResumeArtifact(row.id);
+    if (existing) return existing;
+    const resume = resumes.get(row.jobId);
+    const filePath = resume?.pdfPath ?? profile.baseResume.storagePath;
+    if (!filePath) return null;
+    let digest: string | null = resume?.pdfSha256?.toLowerCase() ?? null;
+    if (!digest) {
+      try {
+        const bytes = await readFile(filePath);
+        digest = createHash("sha256").update(bytes).digest("hex");
+      } catch {
+        digest = null;
+      }
+    }
+    return ApplicationResumeArtifactSchema.parse({
+      id: `resume_${row.jobId}_${digest ?? "check"}`,
+      jobId: String(row.jobId),
+      source: resume?.pdfPath ? "tailored_export" : "original_upload",
+      sourceDocumentId: resume?.pdfPath ? null : profile.baseResume.id,
+      exportArtifactId: null,
+      fileName: basename(filePath),
+      filePath,
+      ...(digest ? { sha256: digest } : {}),
+      approvedAt: resume?.approvedAt ?? null,
+      level: resume?.level ?? "original",
+    });
+  }
+
+  /**
+   * Verification-only AI pass for an uncertain send (ADR 0079).
+   * Inspects the retained page / employer portal and signed-in mailbox (e.g.
+   * Gmail in a second tab) and settles the send ledger + row without ever
+   * re-submitting the application.
+   */
+  async function runCheckUncertainSend(
+    id: number,
+  ): Promise<CheckUncertainSendResult> {
+    const row = applications.getApplication(id);
+    if (!row || row.state !== "uncertain") {
+      return {
+        checked: false,
+        state: row?.state ?? null,
+        outcome: row
+          ? (applications.getSubmissionReceipt(id)?.outcome ?? null)
+          : null,
+        summary: null,
+      };
+    }
+    const job = jobs.getJob(row.jobId);
+    if (!job) {
+      return {
+        checked: false,
+        state: row.state,
+        outcome: applications.getSubmissionReceipt(id)?.outcome ?? null,
+        summary: null,
+      };
+    }
+    if (!browserReady && deps.waitForBrowserReady) {
+      await deps.waitForBrowserReady();
+      browserReady = true;
+    }
+    const {
+      profile,
+      settings,
+      searchPreferences,
+      sourceInstructionArtifacts = [],
+    } = await deps.readInputs();
+    const artifact = await resolveResumeArtifactForCheck(row, profile);
+    if (!artifact) {
+      return {
+        checked: false,
+        state: row.state,
+        outcome: applications.getSubmissionReceipt(id)?.outcome ?? null,
+        summary:
+          "No resume file is available to open the verification session.",
+      };
+    }
+    const identity = applicationIdentity(row.id, row.attempt);
+    const work = applications.getWork(row.id);
+    const previousReceipt = applications.getSubmissionReceipt(row.id);
+    const target = applicationPageUrl(job);
+    const origin = new URL(target).origin;
+    const allowedOrigins = new Set([origin, new URL(job.url).origin]);
+    const hadRetainedPage = Boolean(
+      await browser
+        .hasApplicationPageBinding?.("target_site", identity.resultId)
+        .catch(() => false),
+    );
+    const retainedUrl = hadRetainedPage
+      ? (
+          await browser
+            .readApplicationPageBinding?.("target_site", identity.resultId)
+            .catch(() => null)
+        )?.url
+      : undefined;
+    const startingUrl = retainedUrl ?? work?.reviewCard?.pageUrl ?? target;
+    const readSendHistory = async () =>
+      currentSendOutcomes(
+        deps.authorityRepository,
+        await deps.authorityRepository.listSubmissionOutcomeRecords({
+          jobId: String(row.jobId),
+        }),
+      );
+    const previousSends = await readSendHistory();
+    const earlierSend = previousSends
+      .flatMap((entry) => {
+        const parsed = SubmissionOutcomeRecordSchema.safeParse(entry);
+        return parsed.success &&
+          parsed.data.applicationRecordId === identity.applicationRecordId &&
+          parsed.data.outcome === "outcome_uncertain"
+          ? [parsed.data]
+          : [];
+      })
+      .sort((a, b) => b.attemptedAt.localeCompare(a.attemptedAt));
+    if (
+      previousReceipt?.outcome === "outcome_uncertain" &&
+      !earlierSend.some(
+        (send) => send.idempotencyKey === previousReceipt.idempotencyKey,
+      )
+    ) {
+      earlierSend.unshift(previousReceipt);
+    }
+    const currentProgress = applications.getAttemptProgress(row.id, row.attempt);
+    const allAttemptProgress = [
+      ...applications.earlierAttemptProgress(row.id, row.attempt),
+      ...(currentProgress ? [currentProgress] : []),
+    ];
+    const snapshotFor = (send: SubmissionOutcomeRecord) =>
+      allAttemptProgress
+        .findLast(({ sends }) =>
+          sends?.some(({ sendCallId }) => sendCallId === send.idempotencyKey),
+        )
+        ?.sends?.find(({ sendCallId }) => sendCallId === send.idempotencyKey);
+    const uncertainSendObservations = earlierSend.flatMap((send) => {
+      const snapshot = snapshotFor(send);
+      if (!snapshot) return [];
+      const { review: snapshotReview, ...rest } = snapshot;
+      return [
+        {
+          ...rest,
+          filledValues: snapshotReview.answers.map(({ question, answer }) => ({
+            field: question,
+            value: answer,
+          })),
+        },
+      ];
+    });
+    const instructions = [
+      ...instructionsFor(job, sourceInstructionArtifacts),
+      UNCERTAIN_SEND_CHECK_INSTRUCTION,
+    ];
+    if (earlierSend.length > 0) {
+      for (const send of earlierSend) {
+        instructions.push(
+          `Send ledger: a send to this posting at ${send.attemptedAt} is ${send.outcome} (sendCallId=${send.idempotencyKey}). This is recorded history, not permission to replay it. Inspect the employer site and the person's signed-in mailbox for confirmation of this posting, record what you checked with record_send_investigation, and call record_send_outcome with sendCallId=${send.idempotencyKey}.`,
+        );
+      }
+    } else {
+      instructions.push(
+        `Send ledger: an earlier send attempt for this posting (sendCallId=check_${identity.resultId}) was interrupted before a receipt was recorded. Inspect the employer site and the person's signed-in mailbox for confirmation of this posting, record what you checked with record_send_investigation, and call record_send_outcome.`,
+      );
+    }
+    const behavior = AiBehaviorPreferenceSchema.parse(
+      settings.aiBehavior ?? {},
+    ).applying;
+    const facts: Omit<ExecuteApplicationFlowInput, "prepareApplicationForm"> = {
+      instructions,
+      job: {
+        ...toResumeJob(job),
+        applicationUrl: isWebPageUrl(job.applyUrl) ? job.applyUrl : null,
+      },
+      listingDiscovery: listingDiscovery(job),
+      profile,
+      settings,
+      resumeArtifact: artifact,
+      applicationAttachments: [],
+      mode: "prepare_only",
+      applyAutomationMode: "confirm_before_submit",
+      submitAuthorized: false,
+      applicationPageBindingKey: identity.resultId,
+      restorableByRefill: false,
+      idempotencyKey: `${identity.resultId}_check_${randomUUID()}`,
+      startingUrl,
+      accountCreationAuthorized: false,
+      readIntendedAccountEmail: async () =>
+        intendedAccountEmail((await deps.readInputs()).profile),
+      readBrowserPermissions: async () =>
+        browserAgentPermissionsOf((await deps.readInputs()).settings),
+      applyAllowedOrigins: [...allowedOrigins],
+      preApprovedAttestationKinds: behavior.preApprovedDeclarations,
+      salaryDisclosure: settings.salaryDisclosure ?? "pause_for_user",
+      authorizeReviewedApplicationOrigin: (nextOrigin) => {
+        allowedOrigins.add(nextOrigin);
+        applications.recordOrigin(row.id, nextOrigin);
+        return Promise.resolve(true);
+      },
+    };
+    let checkedReceipt: SubmissionOutcomeRecord | null = null;
+    let checkedSummary: string | null = null;
+    const controller = new AbortController();
+    uncertainCheckControllers.set(id, controller);
+    const { signal } = controller;
+    const usageRecorder = createModelUsageRecorder();
+    try {
+      const result = await withTraceScope(
+        { runId: `${identity.resultId}_check` },
+        () =>
+          usageRecorder.run(() =>
+            browser.executeApplicationFlow(
+              "target_site",
+              {
+                ...facts,
+                prepareApplicationForm: createApplyFormPreparer({
+                  history: applications.history(),
+                  executionInput: facts,
+                  applicationRecordId: identity.applicationRecordId,
+                  searchPreferences,
+                  aiClient: deps.aiClient,
+                  envelope: null,
+                  siteLabel: job.company,
+                  uncertainSendObservations,
+                  readPriorSiteSendOutcomes: (siteOrigin) =>
+                    readPriorSiteSendOutcomes(
+                      deps.authorityRepository,
+                      siteOrigin,
+                      {
+                        applications: applications.history().applications,
+                        company: job.company,
+                      },
+                    ),
+                  // Verification-only: never replay or execute a submission press.
+                  submitApplication: () =>
+                    Promise.resolve({
+                      outcome: null,
+                      content:
+                        "Verification-only check: do not re-submit this application. Inspect the employer site and the person's signed-in mailbox for confirmation of the earlier send, then call record_send_investigation and record_send_outcome for the uncertain sendCallId.",
+                    }),
+                  recordSendOutcome: async (decision) => {
+                    signal.throwIfAborted();
+                    const repository = deps.authorityRepository;
+                    const reportedKey = `model_report_${identity.applicationRecordId}_${decision.sendCallId}`;
+                    let ledger =
+                      (await repository.getSubmissionIdempotencyRecord(
+                        decision.sendCallId,
+                      )) ??
+                      (await repository.getSubmissionIdempotencyRecord(
+                        reportedKey,
+                      ));
+                    if (!ledger && (decision.inferSendCallId || earlierSend.length === 1)) {
+                      const history = await readSendHistory();
+                      const unsettled = history.filter(
+                        (send) =>
+                          send.runId === identity.runId &&
+                          send.outcome === "outcome_uncertain",
+                      );
+                      if (unsettled.length === 1) {
+                        ledger =
+                          await repository.getSubmissionIdempotencyRecord(
+                            unsettled[0]!.idempotencyKey,
+                          );
+                      }
+                    }
+                    const previous = ledger?.outcomeId
+                      ? await repository.getSubmissionOutcomeRecord(
+                          ledger.outcomeId,
+                        )
+                      : null;
+                    const outcome =
+                      decision.outcome === "confirmed"
+                        ? "submitted"
+                        : decision.outcome === "failed"
+                          ? "not_submitted"
+                          : "outcome_uncertain";
+                    const at = new Date().toISOString();
+                    const destination = new URL(decision.pageUrl ?? job.url);
+                    const evidenceEntry = {
+                      id: `model_${randomUUID()}`,
+                      kind: "employer_site_state" as const,
+                      observedAt: at,
+                      destination: {
+                        origin: destination.origin,
+                        safePath: destination.pathname,
+                      },
+                      artifactRefId: null,
+                      summary: decision.evidence,
+                    };
+                    if (ledger && previous) {
+                      if (
+                        previous.applicationRecordId !==
+                          identity.applicationRecordId ||
+                        previous.jobId !== String(row.jobId)
+                      ) {
+                        return {
+                          recorded: false,
+                          content:
+                            "No send with that call ID belongs to this application. Read the send ledger facts.",
+                        };
+                      }
+                      const baseOutcomeId = previous.id.replace(
+                        /(?:_model_[0-9a-f-]+)+$/iu,
+                        "",
+                      );
+                      const receipt = SubmissionOutcomeRecordSchema.parse({
+                        ...previous,
+                        id: `${baseOutcomeId || previous.id}_model_${randomUUID()}`,
+                        outcome,
+                        verifiedAt:
+                          outcome === "outcome_uncertain" ? null : at,
+                        evidence: [evidenceEntry],
+                        retry: {
+                          eligible: false,
+                          blockReason:
+                            outcome === "submitted"
+                              ? "submission_confirmed"
+                              : outcome === "not_submitted"
+                                ? "policy_decision"
+                                : "outcome_uncertain",
+                        },
+                        browserAction: {
+                          ...previous.browserAction,
+                          reason: "model_observed_outcome",
+                        },
+                      });
+                      const recorded =
+                        await repository.resolveSubmissionOutcome({
+                          expectedOutcomeId: previous.id,
+                          expectedIdempotencyRevision: ledger.revision,
+                          revisedAt: at,
+                          outcome: receipt,
+                        });
+                      if (
+                        recorded.status !== "recorded" &&
+                        recorded.status !== "duplicate"
+                      ) {
+                        return {
+                          recorded: false,
+                          content: `The ledger update returned ${recorded.status}; read its current state before deciding again.`,
+                        };
+                      }
+                      checkedReceipt = receipt;
+                      checkedSummary = decision.evidence;
+                      return {
+                        recorded: true,
+                        sendCallId: receipt.idempotencyKey,
+                        content: `Recorded ${decision.outcome} for sendCallId=${receipt.idempotencyKey}: ${decision.evidence}. No send was replayed.`,
+                      };
+                    }
+                    const baseReceipt =
+                      previousReceipt?.outcome === "outcome_uncertain"
+                        ? previousReceipt
+                        : null;
+                    const fallbackKey =
+                      baseReceipt?.idempotencyKey ??
+                      `model_check_${identity.resultId}`;
+                    const receipt = SubmissionOutcomeRecordSchema.parse({
+                      id: baseReceipt
+                        ? `${baseReceipt.id.replace(/(?:_model_[0-9a-f-]+)+$/iu, "")}_model_${randomUUID()}`
+                        : `${fallbackKey}_model_${randomUUID()}`,
+                      preflightId: baseReceipt?.preflightId ?? fallbackKey,
+                      idempotencyKey: fallbackKey,
+                      authorityEnvelopeId:
+                        baseReceipt?.authorityEnvelopeId ?? fallbackKey,
+                      authorityRevision: baseReceipt?.authorityRevision ?? 1,
+                      ...identity,
+                      jobId: String(row.jobId),
+                      outcome,
+                      attemptedAt: baseReceipt?.attemptedAt ?? at,
+                      verifiedAt: outcome === "outcome_uncertain" ? null : at,
+                      evidence: [evidenceEntry],
+                      retry: {
+                        eligible: false,
+                        blockReason:
+                          outcome === "submitted"
+                            ? "submission_confirmed"
+                            : outcome === "not_submitted"
+                              ? "policy_decision"
+                              : "outcome_uncertain",
+                      },
+                      browserAction: {
+                        ...(baseReceipt?.browserAction ?? {}),
+                        reason: "model_observed_outcome",
+                      },
+                    });
+                    checkedReceipt = receipt;
+                    checkedSummary = decision.evidence;
+                    return {
+                      recorded: true,
+                      sendCallId: receipt.idempotencyKey,
+                      content: `Recorded ${decision.outcome} for sendCallId=${receipt.idempotencyKey}: ${decision.evidence}. No send was replayed.`,
+                    };
+                  },
+                }),
+              },
+              { signal },
+            ),
+          ),
+      );
+      const recordedSummary = checkedSummary as string | null;
+      const summary =
+        recordedSummary?.trim() ||
+        result.detail?.trim() ||
+        result.summary?.trim() ||
+        null;
+      const receiptToRecord = checkedReceipt as SubmissionOutcomeRecord | null;
+      if (receiptToRecord) {
+        jobs.transaction(() => {
+          const latest = applications.getApplication(id);
+          if (!latest || latest.state !== "uncertain") return;
+          if (
+            applications.beginSubmission(id, latest.attempt, {
+              newSendDecision: true,
+            })
+          ) {
+            applications.recordSubmission(
+              id,
+              latest.attempt,
+              receiptToRecord,
+              summary,
+            );
+          }
+        });
+      }
+      const finalRow = applications.getApplication(id);
+      const settled =
+        receiptToRecord?.outcome === "submitted" ||
+        receiptToRecord?.outcome === "not_submitted";
+      if (settled || !hadRetainedPage) {
+        await closePage(id, row.attempt).catch(onError);
+      }
+      return {
+        checked: true,
+        state: finalRow?.state ?? null,
+        outcome:
+          receiptToRecord?.outcome ??
+          (finalRow
+            ? (applications.getSubmissionReceipt(id)?.outcome ?? null)
+            : null),
+        summary,
+      };
+    } finally {
+      if (uncertainCheckControllers.get(id) === controller) {
+        uncertainCheckControllers.delete(id);
+      }
+    }
   }
 }
 

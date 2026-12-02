@@ -122,6 +122,18 @@ export const ResolveUncertainSendInputSchema = z
 export type ResolveUncertainSendInput = z.infer<
   typeof ResolveUncertainSendInputSchema
 >;
+/** Outcome of an AI verification-only check on an uncertain send (never re-submits). */
+export const CheckUncertainSendResultSchema = z.object({
+  checked: z.boolean(),
+  state: ApplicationWorkStateSchema.nullable(),
+  outcome: z
+    .enum(["submitted", "not_submitted", "outcome_uncertain"])
+    .nullable(),
+  summary: z.string().nullable(),
+});
+export type CheckUncertainSendResult = z.infer<
+  typeof CheckUncertainSendResultSchema
+>;
 export const ApplicationsForJobsInputSchema = z
   .object({ jobIds: z.array(JobIdSchema).max(200) })
   .strict();

@@ -1,0 +1,155 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { createMemoryRouter, RouterProvider } from "react-router-dom";
+import {
+  createJobSitesStore,
+  openJobStore,
+  type JobStore,
+} from "@nestor/db/job-store";
+import { createJobCommandRunner } from "@nestor/job-finder/job-commands";
+import type {
+  JobCommandName,
+  ProfileWorkflowResult,
+} from "@nestor/contracts";
+import { ToastProvider } from "@renderer/components/ui/toast";
+import { StoredProfileScreen } from "./stored-profile-screen";
+
+let store: JobStore;
+
+const WORKFLOW_RESULT: ProfileWorkflowResult = {
+  state: {
+    profileSetupState: {
+      status: "completed",
+      currentStep: "essentials",
+      completedAt: "2026-12-01T00:00:00.000Z",
+      lastResumedAt: null,
+      reviewItems: [],
+    },
+    latestResumeImportRun: null,
+    latestResumeImportReviewCandidates: [],
+    resumeImportActive: false,
+  },
+  siteInstructions: [],
+  message: null,
+};
+
+beforeEach(() => {
+  store = openJobStore(":memory:");
+  Element.prototype.scrollIntoView = vi.fn();
+  window.scrollTo = vi.fn();
+});
+
+afterEach(() => {
+  cleanup();
+  store.close();
+});
+
+test("Job sites section summarizes unguided and blocked sites and runs Check all enabled sites over unguided sites only", async () => {
+  const sites = createJobSitesStore(store);
+  sites.add({
+    text: [
+      "https://validated.example.test/jobs",
+      "https://missing-a.example.test/jobs",
+      "https://blocked-b.example.test/jobs",
+      "https://disabled-c.example.test/jobs",
+    ].join("\n"),
+  });
+  const rows = sites.list({ text: "", filter: "all", limit: 25 }).rows;
+  const validated = rows.find((r) => r.url.includes("validated"))!;
+  const missingA = rows.find((r) => r.url.includes("missing-a"))!;
+  const blockedB = rows.find((r) => r.url.includes("blocked-b"))!;
+  const disabledC = rows.find((r) => r.url.includes("disabled-c"))!;
+  sites.record(validated.id, {
+    health: "healthy",
+    instructionStatus: "validated",
+    validatedInstructionId: "inst-1",
+  });
+  sites.record(missingA.id, {
+    health: "healthy",
+    instructionStatus: "missing",
+  });
+  sites.record(blockedB.id, {
+    health: "blocked",
+    instructionStatus: "missing",
+  });
+  sites.update({ id: disabledC.id, enabled: false });
+
+  const checkedIds: string[] = [];
+  const runJobCommand = createJobCommandRunner({ store });
+  Object.defineProperty(window, "nestor", {
+    configurable: true,
+    value: {
+      jobs: {
+        run: (name: JobCommandName, input: unknown) =>
+          runJobCommand(name, input),
+        onChange: (listener: Parameters<JobStore["onChange"]>[0]) =>
+          store.onChange(listener),
+      },
+      profileWorkflow: {
+        run: vi.fn(() => Promise.resolve(WORKFLOW_RESULT)),
+        importResume: vi.fn(() => new Promise(() => undefined)),
+        cancelImportResume: vi.fn(),
+        checkSite: vi.fn((targetId: string) => {
+          checkedIds.push(targetId);
+          sites.record(Number(targetId), {
+            health: "healthy",
+            instructionStatus: "validated",
+            validatedInstructionId: `inst-${targetId}`,
+          });
+          return Promise.resolve({
+            ...WORKFLOW_RESULT,
+            message: `Checked site ${targetId}.`,
+          });
+        }),
+      },
+    },
+  });
+
+  const router = createMemoryRouter(
+    [
+      {
+        path: "/job-finder/profile",
+        element: <StoredProfileScreen />,
+      },
+    ],
+    { initialEntries: ["/job-finder/profile?section=sources"] },
+  );
+
+  render(
+    <ToastProvider>
+      <RouterProvider router={router} />
+    </ToastProvider>,
+  );
+
+  const bar = await screen.findByRole("region", { name: "Bulk site check" });
+  await waitFor(() =>
+    expect(bar.textContent).toContain(
+      "2 of 3 enabled sites need site guidance",
+    ),
+  );
+  expect(bar.textContent).toContain("1 blocked or need attention");
+  expect(bar.textContent).toContain(blockedB.label);
+
+  fireEvent.click(
+    within(bar).getByRole("button", { name: "Check all enabled sites" }),
+  );
+
+  await waitFor(() =>
+    expect([...checkedIds].sort()).toEqual(
+      [String(missingA.id), String(blockedB.id)].sort(),
+    ),
+  );
+  await waitFor(() =>
+    expect(bar.textContent).toContain(
+      "All 3 enabled sites have validated guidance",
+    ),
+  );
+});

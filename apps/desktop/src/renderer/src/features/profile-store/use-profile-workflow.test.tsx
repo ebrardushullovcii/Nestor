@@ -140,3 +140,99 @@ test("a burst of changes while a read runs costs one more read, not one each", a
   });
   expect(run).toHaveBeenCalledTimes(2);
 });
+
+test("checkEnabledSites runs sequentially, tracks failures, and respects stopBulkSiteCheck", async () => {
+  const resolvers: (() => void)[] = [];
+  const checked: string[] = [];
+  install({
+    checkSite: (targetId, onProgress) => {
+      checked.push(targetId);
+      onProgress({
+        runId: `run-${targetId}`,
+        targetId,
+        phase: "site_structure_mapping",
+        waitReason: "waiting_on_page",
+        timestamp: "2026-12-01T10:00:00.000Z",
+        elapsedMs: 100,
+        lastActivityAt: "2026-12-01T10:00:00.000Z",
+        message: `Scanning ${targetId}`,
+        technicalDetail: null,
+        currentUrl: null,
+        stepCount: 1,
+        jobsFound: 0,
+      });
+      if (targetId === "2") {
+        return Promise.reject(new Error("Site blocked by CAPTCHA"));
+      }
+      return new Promise((resolve) => {
+        resolvers.push(() => resolve(result("essentials")));
+      });
+    },
+  });
+
+  const { result: hook } = renderHook(() => useProfileWorkflow());
+  await waitFor(() => expect(hook.current.state).not.toBeNull());
+
+  const runPromise = hook.current.checkEnabledSites([
+    { id: "1", label: "Site One" },
+    { id: "2", label: "Site Two" },
+    { id: "3", label: "Site Three" },
+  ]);
+
+  await waitFor(() =>
+    expect(hook.current.bulkSiteCheck).toMatchObject({
+      running: true,
+      total: 3,
+      completed: 0,
+      currentLabel: "Site One",
+      currentMessage: "Scanning 1",
+    }),
+  );
+  expect(checked).toEqual(["1"]);
+
+  // Request stop while Site One is still in flight — Site Two and Site Three must not start.
+  act(() => {
+    hook.current.stopBulkSiteCheck();
+  });
+  expect(hook.current.bulkSiteCheck?.stopping).toBe(true);
+
+  await act(async () => {
+    resolvers.shift()?.();
+    await runPromise;
+  });
+
+  expect(checked).toEqual(["1"]);
+  expect(hook.current.bulkSiteCheck).toMatchObject({
+    running: false,
+    stopped: true,
+    completed: 1,
+    succeeded: 1,
+    failed: 0,
+  });
+
+  // Running again without stopping checks all three and records Site Two's failure.
+  const secondRun = hook.current.checkEnabledSites([
+    { id: "1", label: "Site One" },
+    { id: "2", label: "Site Two" },
+    { id: "3", label: "Site Three" },
+  ]);
+  await waitFor(() => expect(checked).toEqual(["1", "1"]));
+  await act(async () => {
+    resolvers.shift()?.();
+    await Promise.resolve();
+  });
+  await waitFor(() => expect(checked).toEqual(["1", "1", "2", "3"]));
+  await act(async () => {
+    resolvers.shift()?.();
+    await secondRun;
+  });
+  expect(hook.current.bulkSiteCheck).toMatchObject({
+    running: false,
+    stopped: false,
+    completed: 3,
+    succeeded: 2,
+    failed: 1,
+  });
+  expect(hook.current.bulkSiteCheck?.failures).toHaveLength(1);
+  expect(hook.current.bulkSiteCheck?.failures[0]?.label).toBe("Site Two");
+});

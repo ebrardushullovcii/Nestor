@@ -7,7 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Sparkles } from "lucide-react";
 import type {
   ApplicationRow,
   NeedsYouCounts,
@@ -316,7 +316,26 @@ function UncertainSendsCard(props: {
     id: number;
     sent: boolean;
   } | null>(null);
+  const [checkingId, setCheckingId] = useState<number | null>(null);
+  const [checkingAll, setCheckingAll] = useState<{
+    completed: number;
+    total: number;
+    stopping: boolean;
+  } | null>(null);
+  const [findings, setFindings] = useState<Readonly<Record<number, string>>>(
+    {},
+  );
+  const stopAllRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stopAllRef.current = true;
+    };
+  }, []);
   const label = `${props.rows.length}${props.more ? "+" : ""}`;
+  const busy = settling !== null || checkingId !== null || checkingAll !== null;
 
   async function settle(id: number, sent: boolean) {
     const resolve =
@@ -351,7 +370,152 @@ function UncertainSendsCard(props: {
     } catch (error) {
       showToast({ title: describeError(error), tone: "warning" });
     } finally {
-      setSettling(null);
+      if (mountedRef.current) setSettling(null);
+    }
+  }
+
+  async function checkOneWithAi(
+    id: number,
+    options: { silentToast?: boolean } = {},
+  ): Promise<"submitted" | "not_submitted" | "uncertain" | "skipped" | "error"> {
+    const check = window.nestor.jobFinder?.checkUncertainSend;
+    if (typeof check !== "function") {
+      if (!options.silentToast) {
+        showToast({
+          title: "Could not check this application right now.",
+          tone: "warning",
+        });
+      }
+      return "error";
+    }
+    setCheckingId(id);
+    try {
+      const result = await check({ id });
+      if (!result.checked) {
+        if (!options.silentToast) {
+          showToast({
+            title:
+              "This application had already moved on. Check it in Applications.",
+            tone: "warning",
+          });
+        }
+        props.onRefresh();
+        return "skipped";
+      }
+      if (result.outcome === "submitted") {
+        props.onSettled(id);
+        if (mountedRef.current) {
+          setFindings((prev) => {
+            const next = { ...prev };
+            delete next[id];
+            return next;
+          });
+        }
+        if (!options.silentToast) {
+          showToast({
+            title: "Confirmed sent — moved to Applied.",
+            ...(result.summary ? { description: result.summary } : {}),
+            tone: "success",
+          });
+        }
+        props.onRefresh();
+        return "submitted";
+      }
+      if (result.outcome === "not_submitted") {
+        props.onSettled(id);
+        if (mountedRef.current) {
+          setFindings((prev) => {
+            const next = { ...prev };
+            delete next[id];
+            return next;
+          });
+        }
+        if (!options.silentToast) {
+          showToast({
+            title: "Confirmed not sent.",
+            ...(result.summary ? { description: result.summary } : {}),
+            tone: "success",
+          });
+        }
+        props.onRefresh();
+        return "not_submitted";
+      }
+      if (mountedRef.current && result.summary) {
+        setFindings((prev) => ({ ...prev, [id]: result.summary! }));
+      }
+      if (!options.silentToast) {
+        showToast({
+          title: "Still uncertain after checking.",
+          description:
+            result.summary ??
+            "Check your email or the employer site, then mark it below.",
+          tone: "warning",
+        });
+      }
+      props.onRefresh();
+      return "uncertain";
+    } catch (error) {
+      if (!options.silentToast) {
+        showToast({ title: describeError(error), tone: "warning" });
+      }
+      return "error";
+    } finally {
+      if (mountedRef.current) setCheckingId(null);
+    }
+  }
+
+  async function checkAllWithAi() {
+    const check = window.nestor.jobFinder?.checkUncertainSend;
+    if (typeof check !== "function") {
+      showToast({
+        title: "Could not check uncertain sends right now.",
+        tone: "warning",
+      });
+      return;
+    }
+    const targets = [...props.rows];
+    if (targets.length === 0) return;
+    stopAllRef.current = false;
+    setCheckingAll({ completed: 0, total: targets.length, stopping: false });
+    let confirmedSent = 0;
+    let confirmedNotSent = 0;
+    let stillUncertain = 0;
+    let failed = 0;
+    let completed = 0;
+    try {
+      for (const row of targets) {
+        if (stopAllRef.current || !mountedRef.current) break;
+        const outcome = await checkOneWithAi(row.id, { silentToast: true });
+        completed += 1;
+        if (outcome === "submitted") confirmedSent += 1;
+        else if (outcome === "not_submitted") confirmedNotSent += 1;
+        else if (outcome === "uncertain") stillUncertain += 1;
+        else if (outcome === "error") failed += 1;
+        if (mountedRef.current) {
+          setCheckingAll((prev) =>
+            prev ? { ...prev, completed } : null,
+          );
+        }
+      }
+      if (!mountedRef.current) return;
+      const parts = [
+        confirmedSent > 0 ? `${confirmedSent} sent` : null,
+        confirmedNotSent > 0 ? `${confirmedNotSent} not sent` : null,
+        stillUncertain > 0 ? `${stillUncertain} still uncertain` : null,
+        failed > 0 ? `${failed} couldn't be checked` : null,
+      ].filter(Boolean);
+      showToast({
+        title: stopAllRef.current
+          ? `Stopped after checking ${completed} of ${targets.length} uncertain sends.`
+          : `Checked ${completed} uncertain ${completed === 1 ? "send" : "sends"}.`,
+        ...(parts.length > 0 ? { description: parts.join(" · ") } : {}),
+        tone:
+          stillUncertain > 0 || failed > 0 || stopAllRef.current
+            ? "warning"
+            : "success",
+      });
+    } finally {
+      if (mountedRef.current) setCheckingAll(null);
     }
   }
 
@@ -361,37 +525,100 @@ function UncertainSendsCard(props: {
       className="grid gap-2 rounded-(--radius-panel) border border-(--surface-panel-border) px-3 py-2.5"
       data-needs-uncertain
     >
-      <div className="grid gap-0.5">
-        <h2 className="text-sm font-medium text-foreground">
-          Check uncertain sends ({label})
-        </h2>
-        <p className="text-xs text-foreground-soft">
-          Nestor pressed send, but the site did not confirm receipt. Check the
-          employer site, then mark each one — Nestor will not send them again by
-          itself.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="grid min-w-0 flex-1 gap-0.5">
+          <h2 className="text-sm font-medium text-foreground">
+            Check uncertain sends ({label})
+          </h2>
+          <p className="text-xs text-foreground-soft">
+            Nestor pressed send, but the site did not confirm receipt. Let AI
+            check your email and the employer site, or mark each one — Nestor
+            will not send them again by itself.
+          </p>
+        </div>
+        {props.rows.length > 1 ? (
+          <div className="flex shrink-0 items-center gap-2">
+            {checkingAll ? (
+              <>
+                <span
+                  className="text-xs text-foreground-soft tabular-nums"
+                  role="status"
+                >
+                  {checkingAll.stopping
+                    ? `Stopping (${checkingAll.completed}/${checkingAll.total})…`
+                    : `Checking ${Math.min(checkingAll.completed + 1, checkingAll.total)} of ${checkingAll.total}…`}
+                </span>
+                <Button
+                  disabled={checkingAll.stopping}
+                  onClick={() => {
+                    stopAllRef.current = true;
+                    setCheckingAll((prev) =>
+                      prev ? { ...prev, stopping: true } : null,
+                    );
+                  }}
+                  size="toolbar"
+                  variant="ghost"
+                >
+                  Stop
+                </Button>
+              </>
+            ) : (
+              <Button
+                disabled={busy}
+                onClick={() => void checkAllWithAi()}
+                size="toolbar"
+                variant="outline"
+              >
+                <Sparkles aria-hidden />
+                Check all with AI
+              </Button>
+            )}
+          </div>
+        ) : null}
       </div>
-      <ul className="m-0 grid max-h-40 list-none divide-y divide-(--surface-panel-border) overflow-y-auto p-0">
+      <ul
+        className="m-0 flex max-h-[min(28rem,50vh)] list-none flex-col divide-y divide-(--surface-panel-border) overflow-y-auto p-0 pr-1"
+        data-uncertain-list
+      >
         {props.rows.map((row) => {
           const itemLabel = [row.company, row.title]
             .filter(Boolean)
             .join(" · ");
           const rowBusy = settling?.id === row.id;
+          const rowChecking = checkingId === row.id;
+          const finding = findings[row.id];
           return (
             <li
               key={row.id}
-              className="flex flex-wrap items-center justify-between gap-2 py-1.5 first:pt-0 last:pb-0"
+              className="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 py-2 first:pt-0 last:pb-0"
               data-uncertain-application-id={row.id}
             >
-              <span
-                className="min-w-0 flex-1 truncate text-sm text-foreground"
-                title={itemLabel}
-              >
-                {itemLabel}
-              </span>
+              <div className="grid min-w-0 flex-1 gap-0.5">
+                <span
+                  className="truncate text-sm text-foreground"
+                  title={itemLabel}
+                >
+                  {itemLabel}
+                </span>
+                {finding ? (
+                  <span className="text-xs text-foreground-soft">
+                    {finding}
+                  </span>
+                ) : null}
+              </div>
               <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                 <Button
-                  disabled={settling !== null}
+                  disabled={busy}
+                  onClick={() => void checkOneWithAi(row.id)}
+                  pending={rowChecking}
+                  size="toolbar"
+                  variant="outline"
+                >
+                  <Sparkles aria-hidden />
+                  Check with AI
+                </Button>
+                <Button
+                  disabled={busy}
                   onClick={() => props.onOpen(row.jobId)}
                   size="toolbar"
                   variant="ghost"
@@ -399,7 +626,7 @@ function UncertainSendsCard(props: {
                   Open in Applications
                 </Button>
                 <Button
-                  disabled={settling !== null}
+                  disabled={busy}
                   onClick={() => void settle(row.id, true)}
                   pending={rowBusy && settling.sent}
                   size="toolbar"
@@ -408,7 +635,7 @@ function UncertainSendsCard(props: {
                   Sent
                 </Button>
                 <Button
-                  disabled={settling !== null}
+                  disabled={busy}
                   onClick={() => void settle(row.id, false)}
                   pending={rowBusy && !settling.sent}
                   size="toolbar"

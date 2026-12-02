@@ -17,6 +17,7 @@ import {
   AnswerNeedsYouInputSchema,
   AnswerNeedsYouResultSchema,
   ResolveUncertainSendInputSchema,
+  CheckUncertainSendResultSchema,
   ReportApplicationSendInputSchema,
   OpenApplicationResultSchema,
   type ApplicationAutomationMode,
@@ -200,6 +201,15 @@ export async function executeApplicationStoreCommand(
         await (await getApplicationService()).reportSendByPerson(id, sent),
       );
     }
+    case "check-uncertain-send": {
+      await startJobFinderRuntime();
+      noteExplicitUserStart();
+      return CheckUncertainSendResultSchema.parse(
+        await (
+          await getApplicationService()
+        ).checkUncertainSend(ApplicationTargetSchema.parse(input).id),
+      );
+    }
     case "open-application": {
       await startJobFinderRuntime();
       noteExplicitUserStart();
@@ -233,6 +243,7 @@ export function registerApplicationStoreRoutes(ipcMain: IpcMain): void {
     "open-application",
     "report-application-send",
     "resolve-uncertain-send",
+    "check-uncertain-send",
     "list-needs-you",
     "answer-needs-you",
   ]) {

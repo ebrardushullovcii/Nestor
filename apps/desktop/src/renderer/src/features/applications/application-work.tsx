@@ -1,6 +1,7 @@
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import type {
   ApplicationDetails,
+  ApplicationWorkState,
   AssistantNeedsView,
   NeedsYouTask,
 } from "@nestor/contracts";
@@ -11,13 +12,14 @@ import {
   ExternalLink,
   RotateCcw,
   Send,
+  Sparkles,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { Button } from "@renderer/components/ui/button";
-import { useToast } from "@renderer/components/ui/toast";
+import { useToast, type ToastInput } from "@renderer/components/ui/toast";
 import { openUrlInJobFinderBrowser } from "@renderer/features/job-finder/components/open-outside-links";
 import { isUnfilledDeclinedApplication } from "@renderer/features/job-finder/lib/application-work-state";
 
@@ -51,8 +53,48 @@ function reviewAnswerText(answer: string): string {
   }
 }
 
+const SEND_TOAST_ID = "application-send-result";
+let activeSendToastScope: { applicationId: number; jobId: number } | null =
+  null;
+let viewedJobId: number | null = null;
+let viewedApplicationId: number | null = null;
+
+/** State-aware post-Send toast copy so every outcome reports what happened. */
+export function postSendToast(
+  state: ApplicationWorkState | null | undefined,
+): Omit<ToastInput, "id"> {
+  switch (state) {
+    case "submitted":
+      return { title: "Application sent.", tone: "success" };
+    case "needs_you":
+    case "blocked":
+      return {
+        title: "Action needed to finish sending.",
+        tone: "warning",
+      };
+    case "failed":
+      return {
+        title: "Send failed — check the details below.",
+        tone: "warning",
+      };
+    case "uncertain":
+      return {
+        title: "Send recorded; receipt is not confirmed yet.",
+        tone: "warning",
+      };
+    case "stopped":
+      return { title: "Stopped before sending." };
+    default:
+      return {
+        title: "The application has not been confirmed sent.",
+        tone: "warning",
+      };
+  }
+}
+
 /** Apply's own record of one job's application, kept current as Apply works. */
 export function useApplicationWork(jobId: number | null) {
+  const { dismissToast } = useToast();
   const [details, setDetails] = useState<ApplicationDetails | null>(null);
   const latest = useRef(jobId);
   latest.current = jobId;
@@ -70,9 +112,16 @@ export function useApplicationWork(jobId: number | null) {
   }, []);
 
   useEffect(() => {
+    if (jobId !== null) {
+      viewedJobId = jobId;
+      if (activeSendToastScope && activeSendToastScope.jobId !== jobId) {
+        dismissToast(SEND_TOAST_ID);
+        activeSendToastScope = null;
+      }
+    }
     setDetails(null);
     void load().catch(() => undefined);
-  }, [jobId, load]);
+  }, [dismissToast, jobId, load]);
 
   useEffect(
     () =>
@@ -108,7 +157,22 @@ export function ApplicationWork(props: {
   /** The job's application page, for Apply by hand after a failure. */
   applyUrl?: string | null;
 }) {
+  const { dismissToast } = useToast();
   const { details } = props;
+  const applicationId = details?.application.id ?? null;
+  const jobId = details?.application.jobId ?? null;
+  useEffect(() => {
+    if (applicationId === null || jobId === null) return;
+    viewedApplicationId = applicationId;
+    viewedJobId = jobId;
+    if (
+      activeSendToastScope &&
+      activeSendToastScope.applicationId !== applicationId
+    ) {
+      dismissToast(SEND_TOAST_ID);
+      activeSendToastScope = null;
+    }
+  }, [applicationId, dismissToast, jobId]);
   if (!details) return null;
   const skipped = details.application.state === "skipped";
   const stopped = details.application.state === "stopped";
@@ -296,7 +360,7 @@ function ApplyActions(props: {
   const { showToast } = useToast();
   const navigate = useNavigate();
   const [busy, setBusy] = useState<
-    "open" | "stop" | "retry" | "send" | "sent" | "not_sent" | null
+    "open" | "stop" | "retry" | "send" | "sent" | "not_sent" | "check_ai" | null
   >(null);
   const { application, receipt } = props.details;
   const confirmedSent = isConfirmedSent(props.details);
@@ -426,26 +490,81 @@ function ApplyActions(props: {
     }
   };
 
-  const send = async () => {
-    setBusy("send");
+  const checkWithAi = async () => {
+    const check = window.nestor.jobFinder?.checkUncertainSend;
+    if (typeof check !== "function") return;
+    setBusy("check_ai");
     try {
-      await window.nestor.jobFinder.sendApplication({ id: application.id });
-      const next = await window.nestor.jobFinder.getApplicationDetails({
-        id: application.id,
-      });
-      showToast(
-        next?.application.state === "submitted"
-          ? { title: "Application sent", tone: "success" }
-          : {
-              title:
-                next?.application.state === "uncertain"
-                  ? "Send recorded; receipt is unconfirmed"
-                  : "The application has not been confirmed sent",
-              tone: "warning",
-            },
-      );
+      const result = await check({ id: application.id });
+      if (!result.checked) {
+        showToast({ title: "It had already moved on.", tone: "warning" });
+      } else if (result.outcome === "submitted") {
+        showToast({
+          title: "Confirmed sent — moved to Applied.",
+          ...(result.summary ? { description: result.summary } : {}),
+          tone: "success",
+        });
+      } else if (result.outcome === "not_submitted") {
+        showToast({
+          title: "Confirmed not sent.",
+          ...(result.summary ? { description: result.summary } : {}),
+          tone: "success",
+        });
+      } else {
+        showToast({
+          title: "Still uncertain after checking.",
+          description:
+            result.summary ??
+            "Check your email or the employer site, then mark the outcome.",
+          tone: "warning",
+        });
+      }
     } catch (error) {
       showToast({ title: describeError(error), tone: "warning" });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const send = async () => {
+    const targetId = application.id;
+    const targetJobId = application.jobId;
+    setBusy("send");
+    try {
+      await window.nestor.jobFinder.sendApplication({ id: targetId });
+      const next = await window.nestor.jobFinder.getApplicationDetails({
+        id: targetId,
+      });
+      // Scope the post-Send notice to this application: if the person already
+      // moved to another job, never overlay this notice onto that job's view.
+      const stillSameSelection =
+        (viewedApplicationId === null || viewedApplicationId === targetId) &&
+        (viewedJobId === null || viewedJobId === targetJobId);
+      if (stillSameSelection) {
+        activeSendToastScope = {
+          applicationId: targetId,
+          jobId: targetJobId,
+        };
+        showToast({
+          id: SEND_TOAST_ID,
+          ...postSendToast(next?.application.state),
+        });
+      }
+    } catch (error) {
+      const stillSameSelection =
+        (viewedApplicationId === null || viewedApplicationId === targetId) &&
+        (viewedJobId === null || viewedJobId === targetJobId);
+      if (stillSameSelection) {
+        activeSendToastScope = {
+          applicationId: targetId,
+          jobId: targetJobId,
+        };
+        showToast({
+          id: SEND_TOAST_ID,
+          title: describeError(error),
+          tone: "warning",
+        });
+      }
     } finally {
       setBusy(null);
     }
@@ -491,11 +610,29 @@ function ApplyActions(props: {
         ) : null}
         {canSettle && application.state === "uncertain" ? (
           <>
+            {typeof window.nestor.jobFinder?.checkUncertainSend ===
+            "function" ? (
+              <Button
+                disabled={busy !== null}
+                onClick={() => void checkWithAi()}
+                pending={busy === "check_ai"}
+                size="toolbar"
+              >
+                <Sparkles aria-hidden />
+                Check with AI
+              </Button>
+            ) : null}
             <Button
               disabled={busy !== null}
               onClick={() => void settle(true)}
               pending={busy === "sent"}
               size="toolbar"
+              variant={
+                typeof window.nestor.jobFinder?.checkUncertainSend ===
+                "function"
+                  ? "outline"
+                  : "primary"
+              }
             >
               <Check aria-hidden />
               It went through

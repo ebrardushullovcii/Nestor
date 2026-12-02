@@ -1928,3 +1928,110 @@ it("surfaces unsettled uncertain sends in Needs you and settles them without res
   );
   expect(sendApplication).not.toHaveBeenCalled();
 });
+
+it("renders 5 uncertain sends without max-h-40 clipping and supports Check with AI and Check all with AI", async () => {
+  const rows = [
+    { id: 91, jobId: 591, company: "Acme", title: "Frontend Engineer" },
+    { id: 92, jobId: 592, company: "Beta", title: "Fullstack Engineer" },
+    { id: 93, jobId: 593, company: "Gamma", title: "Staff Engineer" },
+    { id: 94, jobId: 594, company: "Lodgify", title: "Senior React Engineer" },
+    { id: 95, jobId: 595, company: "epilot", title: "Principal Engineer" },
+  ].map((entry) => ({
+    ...entry,
+    mode: "autonomous_submit" as const,
+    location: "Remote",
+    state: "uncertain" as const,
+    attempt: 1,
+    queuedAt: "2026-12-01T10:00:00.000Z",
+    updatedAt: "2026-12-01T10:05:00.000Z",
+    submittedAt: null,
+    error: null,
+  }));
+  let remaining = [...rows];
+  const listApplications = vi.fn((query?: { state?: string; limit?: number }) =>
+    Promise.resolve({
+      rows: query?.state === "uncertain" ? remaining : [],
+      nextCursor: null,
+    }),
+  );
+  const checkUncertainSend = vi.fn(({ id }: { id: number }) => {
+    if (id === 94) {
+      remaining = remaining.filter((row) => row.id !== id);
+      return Promise.resolve({
+        checked: true,
+        state: "submitted" as const,
+        outcome: "submitted" as const,
+        summary: "Found Lodgify confirmation email in Gmail.",
+      });
+    }
+    if (id === 95) {
+      return Promise.resolve({
+        checked: true,
+        state: "uncertain" as const,
+        outcome: "outcome_uncertain" as const,
+        summary: "No confirmation email found for epilot yet.",
+      });
+    }
+    remaining = remaining.filter((row) => row.id !== id);
+    return Promise.resolve({
+      checked: true,
+      state: "failed" as const,
+      outcome: "not_submitted" as const,
+      summary: "Portal shows unsubmitted draft.",
+    });
+  });
+  const sendApplication = vi.fn(() => Promise.resolve(true));
+  Object.assign(window.nestor, {
+    jobFinder: {
+      listApplications,
+      resolveUncertainSend: vi.fn(() => Promise.resolve(true)),
+      checkUncertainSend,
+      sendApplication,
+    },
+  });
+  show();
+
+  const card = await screen.findByRole("region", {
+    name: "Check uncertain sends",
+  });
+  expect(within(card).getByText("Check uncertain sends (5)")).toBeTruthy();
+  const list = card.querySelector<HTMLElement>("[data-uncertain-list]")!;
+  expect(list.className).not.toContain("max-h-40");
+  expect(list.className).toContain("flex-col");
+  expect(list.className).toContain("overflow-y-auto");
+  expect(card.querySelectorAll("[data-uncertain-application-id]")).toHaveLength(
+    5,
+  );
+  expect(within(card).getByText("Lodgify · Senior React Engineer")).toBeTruthy();
+  expect(within(card).getByText("epilot · Principal Engineer")).toBeTruthy();
+
+  // Check single row (Lodgify) -> confirmed sent and removed.
+  const lodgifyItem = card.querySelector<HTMLElement>(
+    '[data-uncertain-application-id="94"]',
+  )!;
+  expect(lodgifyItem.className).toContain("shrink-0");
+  fireEvent.click(
+    within(lodgifyItem).getByRole("button", { name: "Check with AI" }),
+  );
+  await waitFor(() =>
+    expect(checkUncertainSend).toHaveBeenCalledWith({ id: 94 }),
+  );
+  await waitFor(() =>
+    expect(
+      within(card).queryByText("Lodgify · Senior React Engineer"),
+    ).toBeNull(),
+  );
+
+  // Check all remaining 4 rows -> 3 settled as not_submitted, epilot stays with inline finding.
+  fireEvent.click(
+    within(card).getByRole("button", { name: "Check all with AI" }),
+  );
+  await waitFor(() => expect(checkUncertainSend).toHaveBeenCalledTimes(5));
+  await waitFor(() =>
+    expect(
+      within(card).getByText("No confirmation email found for epilot yet."),
+    ).toBeTruthy(),
+  );
+  expect(within(card).getByText("Check uncertain sends (1)")).toBeTruthy();
+  expect(sendApplication).not.toHaveBeenCalled();
+});

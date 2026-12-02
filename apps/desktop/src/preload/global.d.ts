@@ -11,6 +11,7 @@ import type {
   OpenApplicationResult,
   ReportApplicationSendInput,
   ResolveUncertainSendInput,
+  CheckUncertainSendResult,
   ApplicationsForJobsInput,
   ApplicationDetails,
   NeedsYouListQuery,
@@ -199,6 +200,9 @@ declare global {
         resolveUncertainSend: (
           input: ResolveUncertainSendInput,
         ) => Promise<boolean>;
+        checkUncertainSend: (
+          input: ApplicationTarget,
+        ) => Promise<CheckUncertainSendResult>;
         listNeedsYou: (input?: NeedsYouListQuery) => Promise<NeedsYouPage>;
         answerNeedsYou: (
           input: AnswerNeedsYouInput,
