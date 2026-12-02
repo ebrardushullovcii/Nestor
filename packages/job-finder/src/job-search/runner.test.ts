@@ -2090,6 +2090,8 @@ test("Fit reads confirmed sends and Apply skips across employer suffixes", async
       url: `https://seed.example/company-history-${index}`,
     })),
   }).added as [number, number, number, number, number];
+  store.setStage([sent], "applied");
+  store.setStage([skipped, uncertain], "resume");
   store.setFit(
     [sent, skipped, uncertain].map((id) => ({
       id,

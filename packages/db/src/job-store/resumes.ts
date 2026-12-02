@@ -17,10 +17,27 @@ import {
 
 import type { JobStore } from "./job-store";
 import { toFilterSql } from "./job-list";
+import {
+  APPLICATION_NOT_SENT_BY_PERSON,
+  STOPPED_WITHOUT_RECORDED_REASON,
+} from "./application-schema";
 
 /** Apply takes a ready resume from either Shortlisted tab, including Original. */
 export const HAS_READY_RESUME = `j.stage IN ('shortlisted', 'resume') AND EXISTS (
   SELECT 1 FROM resumes r WHERE r.job_id = j.id AND r.state = 'ready')`;
+
+/**
+ * A bulk choice can start a new application or retry an ordinary failure or
+ * cancellation. Declines and legacy stops with a reason are retried by name.
+ */
+export const CAN_QUEUE_BULK_APPLICATION = `NOT EXISTS (
+  SELECT 1 FROM applications a WHERE a.job_id = j.id AND NOT (
+    a.submitted_at IS NULL AND a.disposition IS NULL AND a.posting_closed = 0
+    AND (a.state = 'failed' OR (a.state = 'stopped'
+      AND COALESCE(trim(a.error), '') IN (
+        '', '${STOPPED_WITHOUT_RECORDED_REASON}', '${APPLICATION_NOT_SENT_BY_PERSON}'
+      )))
+  ))`;
 
 type ResumeRow = {
   job_id: number;
@@ -184,7 +201,8 @@ export interface ResumeStore {
   /** The list rows' resume status, for the ids on screen. */
   statuses(ids: readonly number[]): Map<number, ResumeStatus>;
   /** Ready resumes matching the whole filter, including beyond the loaded page. */
-  countReady(filter: JobFilter): number;
+  countReady(filter: JobFilter, bulk?: boolean): number;
+  bulkApplyReadyIds(ids: readonly number[]): Set<number>;
   /** Each job's newest application Apply has not finished, for the ids on screen. */
   openApplications(ids: readonly number[]): Map<number, ShortlistedApplication>;
   get(jobId: number): StoredResume | null;
@@ -444,13 +462,22 @@ export function createResumeStore(store: JobStore): ResumeStore {
       );
     },
 
-    countReady(filter) {
+    countReady(filter, bulk = false) {
       const { where, params } = toFilterSql(filter);
+      const eligible = bulk ? `AND ${CAN_QUEUE_BULK_APPLICATION}` : "";
       return (
         sql(
-          `SELECT count(*) AS n FROM jobs j WHERE ${where} AND ${HAS_READY_RESUME}`,
+          `SELECT count(*) AS n FROM jobs j WHERE ${where} AND ${HAS_READY_RESUME} ${eligible}`,
         ).get(...params) as { n: number }
       ).n;
+    },
+
+    bulkApplyReadyIds(ids) {
+      const rows = sql(
+        `SELECT j.id FROM jobs j WHERE j.id IN (SELECT value FROM json_each(?))
+          AND ${HAS_READY_RESUME} AND ${CAN_QUEUE_BULK_APPLICATION}`,
+      ).all(JSON.stringify(ids)) as { id: number }[];
+      return new Set(rows.map((row) => row.id));
     },
 
     openApplications(ids) {

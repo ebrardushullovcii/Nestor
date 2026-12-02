@@ -190,13 +190,16 @@ export function createResumeCommandReads(
       const ids = page.rows.map((row) => row.id);
       const statuses = resumes.statuses(ids);
       const applications = resumes.openApplications(ids);
+      const bulkApplyReady = resumes.bulkApplyReadyIds(ids);
       return {
         ...page,
         readyResumeCount: resumes.countReady(query),
+        bulkApplyReadyCount: resumes.countReady(query, true),
         rows: page.rows.map((row) => ({
           ...row,
           resume: statuses.get(row.id) ?? null,
           application: applications.get(row.id) ?? null,
+          canApplyInBulk: bulkApplyReady.has(row.id),
         })),
       };
     },

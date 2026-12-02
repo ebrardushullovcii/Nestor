@@ -44,6 +44,7 @@ import {
 import type { SQLInputValue } from "node:sqlite";
 
 import type { JobStore } from "./job-store";
+import { APPLICATION_NOT_SENT_BY_PERSON } from "./application-schema";
 import {
   employerApplyTarget,
   isSpecificApplyUrl,
@@ -53,6 +54,7 @@ import { createProfileStore } from "./profile-store";
 import { toFilterSql, toIso } from "./job-list";
 import { createNeedsYouStore } from "./needs-you";
 import {
+  CAN_QUEUE_BULK_APPLICATION,
   HAS_READY_RESUME,
   profileDataDirectory,
   rebaseApplicationResumeArtifacts,
@@ -440,7 +442,10 @@ export function createApplicationStore(store: JobStore) {
         ...filter.params,
         ...("ids" in selection ? [] : [JSON.stringify(selection.except)]),
       ];
-      const readyWhere = `${where} AND ${HAS_READY_RESUME}`;
+      const bulkWhere = `${where} AND ${CAN_QUEUE_BULK_APPLICATION}`;
+      const matchingWhere = bulk && !selected ? bulkWhere : where;
+      // A job picked by name can be retried after a recorded stop.
+      const queueWhere = selected && !bulk ? where : bulkWhere;
       return store.transaction(() => {
         const count = (condition: string) =>
           (
@@ -448,21 +453,19 @@ export function createApplicationStore(store: JobStore) {
               ...params,
             ) as { n: number }
           ).n;
-        const ready = count(readyWhere);
+        const total = selected ? selected.length : count(matchingWhere);
+        const ready = count(`${matchingWhere} AND ${HAS_READY_RESUME}`);
         const now = Date.now();
-        // A job the person picked by name is their own intent: it comes
-        // back even after Apply left it unsent as already applied. Apply
-        // all, or ids that only stand for a filter, never undo that.
         const result = sql(
           `INSERT INTO applications (job_id, mode, state, queued_at, updated_at)
-           SELECT j.id, ?, 'queued', ?, ? FROM jobs j WHERE ${readyWhere}
+           SELECT j.id, ?, 'queued', ?, ? FROM jobs j
+           WHERE ${queueWhere} AND ${HAS_READY_RESUME}
            ON CONFLICT(job_id) DO UPDATE SET
              mode = excluded.mode, state = 'queued', queued_at = excluded.queued_at,
              updated_at = excluded.updated_at, error = NULL, disposition = NULL, posting_closed = 0
            WHERE applications.state IN ('stopped', 'failed')
-             AND (applications.disposition IS NULL OR ? = 1)
              AND applications.submitted_at IS NULL RETURNING id, job_id`,
-        ).all(mode, now, now, ...params, selected && !bulk ? 1 : 0) as {
+        ).all(mode, now, now, ...params) as {
           id: number;
           job_id: number;
         }[];
@@ -485,7 +488,6 @@ export function createApplicationStore(store: JobStore) {
         }
         const queued = result.length;
         const queuedJobIds = result.map((row) => row.job_id);
-        const total = selected ? selected.length : count(where);
         let skipped: ApplyJobSkip[] = [];
         if (queued < total) {
           skipped = sql(`SELECT j.id AS jobId, j.title, j.company,
@@ -501,7 +503,7 @@ export function createApplicationStore(store: JobStore) {
               FROM jobs j
               LEFT JOIN resumes r ON r.job_id = j.id
               LEFT JOIN applications a ON a.job_id = j.id
-              WHERE ${where} AND j.id NOT IN (SELECT value FROM json_each(?))
+              WHERE ${matchingWhere} AND j.id NOT IN (SELECT value FROM json_each(?))
               ORDER BY j.id`).all(
             ...params,
             JSON.stringify(queuedJobIds),
@@ -1139,6 +1141,7 @@ export function createApplicationStore(store: JobStore) {
             id,
             submittedAtMs ?? Date.now(),
           );
+          invalidateEmployerFits(store, current.company);
         }
         changed([current.jobId]);
         return true;
@@ -1198,6 +1201,7 @@ export function createApplicationStore(store: JobStore) {
             id,
             submittedAtMs ?? Date.now(),
           );
+          invalidateEmployerFits(store, current.company);
         }
         changed([current.jobId]);
         return true;
@@ -1280,7 +1284,7 @@ export function createApplicationStore(store: JobStore) {
           Date.now(),
           outcome.id,
           JSON.stringify(outcome),
-          sent ? null : "You reported that this application was not sent.",
+          sent ? null : APPLICATION_NOT_SENT_BY_PERSON,
           id,
         );
         if (sent) {
@@ -1292,6 +1296,7 @@ export function createApplicationStore(store: JobStore) {
             submittedAtMs ?? Date.now(),
           );
         }
+        invalidateEmployerFits(store, current.company);
         changed([current.jobId]);
         return true;
       });
@@ -1537,6 +1542,8 @@ export function createApplicationStore(store: JobStore) {
               Date.now(),
               task.task_id,
             );
+          if (reason.trim())
+            invalidateEmployerFits(store, getApplication(id)!.company);
           changed([row.job_id]);
         }
         return !!row;
@@ -1560,9 +1567,13 @@ export function createApplicationStore(store: JobStore) {
         const row = sql(
           `UPDATE applications SET state = 'stopped', updated_at = ?
            WHERE id = ? AND state IN ('queued', 'running', 'needs_you', 'ready')
-           RETURNING job_id`,
-        ).get(Date.now(), id) as { job_id: number } | undefined;
+           RETURNING job_id, error`,
+        ).get(Date.now(), id) as
+          | { job_id: number; error: string | null }
+          | undefined;
         if (row) {
+          if (row.error?.trim())
+            invalidateEmployerFits(store, getApplication(id)!.company);
           changed([row.job_id]);
         }
         return !!row;
@@ -1594,6 +1605,37 @@ export function createSavedAnswersStore(store: JobStore) {
   };
 }
 export type SavedAnswersStore = ReturnType<typeof createSavedAnswersStore>;
+
+/**
+ * Queue the employer's listings in the same transaction as the new history.
+ * Keep the model's previous score visible until it can judge the new facts.
+ */
+function invalidateEmployerFits(store: JobStore, company: string): void {
+  const key = normalizeEmployerKey(company);
+  if (!key) return;
+
+  const { sql } = store;
+  const companies = sql(
+    "SELECT DISTINCT company FROM jobs WHERE stage IN ('found', 'shortlisted')",
+  ).all() as { company: string }[];
+  const matching = companies
+    .filter((row) => normalizeEmployerKey(row.company) === key)
+    .map((row) => row.company);
+  if (!matching.length) return;
+
+  const rows = sql(
+    `UPDATE jobs SET fit_stale = 1
+     WHERE stage IN ('found', 'shortlisted')
+       AND company IN (SELECT value FROM json_each(?))
+     RETURNING id, stage`,
+  ).all(JSON.stringify(matching)) as { id: number; stage: JobStage }[];
+  store.notify({
+    cause: "application_fit",
+    stages: [...new Set(rows.map((row) => row.stage))],
+    ids: rows.length <= 200 ? rows.map((row) => row.id) : null,
+    searchId: null,
+  });
+}
 
 /** Confirmed sends and reasons from stopped attempts for the employers in a fit batch. */
 export function readFitCompanyApplicationHistory(

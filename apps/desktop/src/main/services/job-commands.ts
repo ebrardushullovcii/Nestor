@@ -82,9 +82,14 @@ async function getSearchService(): Promise<JobSearchService> {
 }
 
 /** Scores new jobs and saved jobs that are due for a refresh. */
-export function scoreUnscoredJobs(): void {
+export function scoreUnscoredJobs(afterCurrent = false): void {
   void getSearchService()
-    .then((service) => service.scoreUnscored())
+    .then(async (service) => {
+      // A pass already running may have read its backlog before Apply's write.
+      const followUp = afterCurrent && service.status().fitRunning;
+      await service.scoreUnscored();
+      if (followUp) await service.scoreUnscored();
+    })
     .catch((error: unknown) => {
       console.warn("[Desktop] Could not score saved jobs.", error);
     });
@@ -142,6 +147,7 @@ export function registerJobRoutes(ipcMain: IpcMain): void {
     return found + shortlisted + resume + hidden > 0;
   };
   store.onChange((change) => {
+    if (change.cause === "application_fit") scoreUnscoredJobs(true);
     if (
       !searchService &&
       (change.cause === "profile" || change.cause === "settings") &&

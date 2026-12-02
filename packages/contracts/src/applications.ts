@@ -24,9 +24,9 @@ export const ApplyJobsInputSchema = z
   .object({
     selection: JobSelectionSchema,
     /**
-     * The ids stand for a bulk choice ("Apply all", a filter the Assistant
-     * expanded), not jobs the person named: a job Apply left unsent as
-     * already applied stays that way.
+     * Marks a default bulk choice. Ids represent a group rather than jobs
+     * picked by name. A filter leaves already active, sent or blocked work
+     * out of the requested batch.
      */
     bulk: z.boolean().optional(),
   })

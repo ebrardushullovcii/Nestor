@@ -301,6 +301,7 @@ export const JobChangeSchema = z.object({
     "undo",
     "stage",
     "application",
+    "application_fit",
     "tracker",
     "resume",
     "sites",
