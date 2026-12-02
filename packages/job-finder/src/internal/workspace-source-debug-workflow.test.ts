@@ -123,6 +123,12 @@ test.each([
     warning: null,
   },
   {
+    label: "complete warning-free structured finish",
+    completionMode: "structured_finish",
+    incomplete: false,
+    warning: null,
+  },
+  {
     label: "structured finish with a warning",
     completionMode: "structured_finish",
     incomplete: false,
@@ -180,7 +186,10 @@ test.each([
       health: "failed",
       instructionStatus: "draft",
       staleReason:
-        warning ?? "Source check ended before it could verify the site.",
+        warning ??
+        (incomplete
+          ? "Source check ended before it could verify the site."
+          : "Replay verification did not reproduce the expected path. No job cards were found."),
     });
     const artifact = (await repository.listSourceInstructionArtifacts()).find(
       (candidate) => candidate.id === run.instructionArtifactId,

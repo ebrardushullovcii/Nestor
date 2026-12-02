@@ -209,13 +209,14 @@ async function readableDroppedResume(filePath: string): Promise<string> {
 export async function checkSiteForRequest(
   event: IpcMainInvokeEvent,
   input: { targetId: string; requestId: string | null },
+  signal: AbortSignal,
 ): Promise<SourceDebugRunRecord | null> {
   const { targetId, requestId } = input;
   const service = await getProfileService();
   try {
     return await service.runSourceDebug(
       targetId,
-      undefined,
+      signal,
       requestId
         ? (progressEvent) => {
             event.sender.send(

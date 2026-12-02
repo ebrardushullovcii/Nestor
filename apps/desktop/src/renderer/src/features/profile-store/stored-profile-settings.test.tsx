@@ -125,6 +125,7 @@ function profileScreen(section = "basics", analyzing = false) {
         Promise.resolve({ state, message: null, siteInstructions: [] }),
       importResume: () => new Promise(() => {}),
       cancelImportResume: () => {},
+      cancelSiteCheck: () => {},
       checkSite: () => new Promise(() => {}),
     } satisfies DesktopProfileWorkflowBridge,
   });

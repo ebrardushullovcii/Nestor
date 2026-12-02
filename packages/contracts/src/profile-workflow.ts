@@ -25,6 +25,8 @@ export const PROFILE_WORKFLOW_CHANNEL = "profile-workflow:run";
 export const PROFILE_WORKFLOW_IMPORT_CHANNEL = "profile-workflow:import-resume";
 export const PROFILE_WORKFLOW_CHECK_SITE_CHANNEL =
   "profile-workflow:check-site";
+export const PROFILE_WORKFLOW_CANCEL_SITE_CHECK_CHANNEL =
+  "profile-workflow:cancel-site-check";
 
 export const ProfileWorkflowCommandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("read") }).strict(),
@@ -105,6 +107,8 @@ export interface DesktopProfileWorkflowBridge {
   ): Promise<ProfileWorkflowResult>;
   /** Stops a picker, or with `stopProcessing` an import already reading. */
   cancelImportResume(stopProcessing?: boolean): void;
+  /** Stops this window's current check, including initial browser navigation. */
+  cancelSiteCheck(): void;
   checkSite(
     targetId: string,
     onProgress: (event: SourceDebugProgressEvent) => void,

@@ -90,6 +90,7 @@ beforeEach(() => {
     },
     importResume: () => new Promise(() => {}),
     cancelImportResume: () => {},
+    cancelSiteCheck: () => {},
     checkSite: () => new Promise(() => {}),
   };
   Object.assign(window, { nestor: { jobs, profileWorkflow } });

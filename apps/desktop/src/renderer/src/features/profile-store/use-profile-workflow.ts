@@ -46,7 +46,7 @@ export interface BulkSiteCheckState {
 export function describeBulkSiteCheck(check: BulkSiteCheckState): string {
   const count = check.counts;
   const progress = check.stopped
-    ? `Stopped after checking ${check.completed} of ${check.total} sites.`
+    ? `Stopped. ${check.total - count.skipped} of ${check.total} ${check.total === 1 ? "site" : "sites"} checked.`
     : `Checked ${check.completed} ${check.completed === 1 ? "site" : "sites"}.`;
   return `${progress} ${count.validated} validated · ${count.draft} draft · ${count.blocked} blocked · ${count.failed} failed · ${count.skipped} skipped`;
 }
@@ -191,8 +191,9 @@ export function useProfileWorkflow(
   );
 
   const stopBulkSiteCheck = useCallback(() => {
-    if (!bulkRunning.current) return;
+    if (!bulkRunning.current || bulkStopRequested.current) return;
     bulkStopRequested.current = true;
+    window.nestor.profileWorkflow.cancelSiteCheck();
     setBulkSiteCheck((current) =>
       current && current.running ? { ...current, stopping: true } : current,
     );

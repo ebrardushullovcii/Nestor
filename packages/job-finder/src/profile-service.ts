@@ -286,17 +286,6 @@ export function createProfileService(options: ProfileServiceOptions) {
     await landSetupState(nextProfile, nextPreferences, nextSetupState);
   }
 
-  function trackSourceCheck<T>(promise: Promise<T>): Promise<T> {
-    activeSourceDebugPromiseRef.current = promise;
-    void promise
-      .finally(() => {
-        if (activeSourceDebugPromiseRef.current === promise)
-          activeSourceDebugPromiseRef.current = null;
-      })
-      .catch(() => undefined);
-    return promise;
-  }
-
   /**
    * A person starting browser work. It refuses while work is paused: only an
    * explicit Resume, or the last step of a finished reset, lowers a pause.
@@ -378,35 +367,52 @@ export function createProfileService(options: ProfileServiceOptions) {
   function runSourceCheck(
     targetId: string,
     signal: AbortSignal | undefined,
-    checkOptions: {
-      clearExistingInstructions: boolean;
-      reviewInstructionId?: string | null;
-    },
+    reviewInstructionId: string | null,
     onProgress?: (event: SourceDebugProgressEvent) => void,
   ): Promise<SourceDebugRunRecord> {
-    return trackSourceCheck(
-      requireActivityEnabled()
-        .then(() =>
-          runSourceDebugWorkflow(
-            ctx,
-            targetId,
-            signal,
-            checkOptions,
-            onProgress,
-          ),
-        )
-        .then((run) => {
-          if (run.state === "paused_manual")
-            options.sourceAccess?.request(
-              Number(targetId),
-              run.manualPrerequisiteSummary ??
-                "Sign in to this site in the browser, then check it again.",
-            );
-          else if (run.state === "completed")
-            options.sourceAccess?.complete(Number(targetId));
-          return run;
-        }),
-    );
+    if (importStop.signal.aborted)
+      return Promise.reject(new Error("Job Finder is closing."));
+    if (activeSourceDebugAbortControllerRef.current)
+      return Promise.reject(
+        new Error(
+          "A source-debug run is already in progress. Cancel it before starting another run.",
+        ),
+      );
+
+    // Own the check from admission through its last write, including setup.
+    const controller = new AbortController();
+    activeSourceDebugAbortControllerRef.current = controller;
+    const executionSignal = signal
+      ? AbortSignal.any([signal, controller.signal])
+      : controller.signal;
+    const promise = requireActivityEnabled()
+      .then(() =>
+        runSourceDebugWorkflow(
+          ctx,
+          targetId,
+          executionSignal,
+          reviewInstructionId,
+          onProgress,
+        ),
+      )
+      .then((run) => {
+        if (run.state === "paused_manual")
+          options.sourceAccess?.request(
+            Number(targetId),
+            run.manualPrerequisiteSummary ??
+              "Sign in to this site in the browser, then check it again.",
+          );
+        else if (run.state === "completed")
+          options.sourceAccess?.complete(Number(targetId));
+        return run;
+      })
+      .finally(() => {
+        ctx.activeSourceDebugExecutionIdRef.current = null;
+        activeSourceDebugAbortControllerRef.current = null;
+        activeSourceDebugPromiseRef.current = null;
+      });
+    activeSourceDebugPromiseRef.current = promise;
+    return promise;
   }
 
   const service = {
@@ -752,31 +758,13 @@ export function createProfileService(options: ProfileServiceOptions) {
       targetId: string,
       signal?: AbortSignal,
       onProgress?: (event: SourceDebugProgressEvent) => void,
-    ) =>
-      runSourceCheck(
-        targetId,
-        signal,
-        { clearExistingInstructions: true },
-        onProgress,
-      ),
-    async verifySourceInstructions(
+    ) => runSourceCheck(targetId, signal, null, onProgress),
+    verifySourceInstructions: (
       targetId: string,
       instructionId: string,
       signal?: AbortSignal,
       onProgress?: (event: SourceDebugProgressEvent) => void,
-    ): Promise<SourceDebugRunRecord> {
-      const artifact = (await repository.listSourceInstructionArtifacts()).find(
-        (entry) => entry.id === instructionId && entry.targetId === targetId,
-      );
-      if (!artifact)
-        throw new Error(`Unknown source instruction '${instructionId}'.`);
-      return runSourceCheck(
-        targetId,
-        signal,
-        { clearExistingInstructions: false, reviewInstructionId: artifact.id },
-        onProgress,
-      );
-    },
+    ) => runSourceCheck(targetId, signal, instructionId, onProgress),
     /**
      * Stops a running site check and every resume import, late branches
      * included, and waits until none of them can write again. For app

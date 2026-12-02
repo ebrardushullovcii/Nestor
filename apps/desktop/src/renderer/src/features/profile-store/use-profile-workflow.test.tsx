@@ -142,9 +142,10 @@ test("a burst of changes while a read runs costs one more read, not one each", a
 });
 
 test("checkEnabledSites runs sequentially, tracks failures, and respects stopBulkSiteCheck", async () => {
-  const resolvers: (() => void)[] = [];
+  const resolvers: ((cancelled?: boolean) => void)[] = [];
   const checked: string[] = [];
   install({
+    cancelSiteCheck: () => resolvers.shift()?.(true),
     checkSite: (targetId, onProgress) => {
       checked.push(targetId);
       onProgress({
@@ -165,10 +166,14 @@ test("checkEnabledSites runs sequentially, tracks failures, and respects stopBul
         return Promise.reject(new Error("Site blocked by CAPTCHA"));
       }
       return new Promise((resolve) => {
-        resolvers.push(() =>
+        resolvers.push((cancelled) =>
           resolve({
             ...result("essentials"),
-            outcome: targetId === "1" ? "validated" : "draft",
+            outcome: cancelled
+              ? "skipped"
+              : targetId === "1"
+                ? "validated"
+                : "draft",
           }),
         );
       });
@@ -202,7 +207,6 @@ test("checkEnabledSites runs sequentially, tracks failures, and respects stopBul
   expect(hook.current.bulkSiteCheck?.stopping).toBe(true);
 
   await act(async () => {
-    resolvers.shift()?.();
     await runPromise;
   });
 
@@ -211,8 +215,9 @@ test("checkEnabledSites runs sequentially, tracks failures, and respects stopBul
     running: false,
     stopped: true,
     completed: 1,
-    counts: { validated: 1, draft: 0, blocked: 0, failed: 0, skipped: 2 },
+    counts: { validated: 0, draft: 0, blocked: 0, failed: 0, skipped: 3 },
   });
+  expect(hook.current.message).toContain("Stopped. 0 of 3 sites checked.");
 
   // Running again without stopping checks all three and records Site Two's failure.
   const secondRun = hook.current.checkEnabledSites([

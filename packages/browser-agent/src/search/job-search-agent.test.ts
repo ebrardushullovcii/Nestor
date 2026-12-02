@@ -67,6 +67,31 @@ test.each([
   },
 );
 
+test.each(["site_structure_mapping", "replay_verification"] as const)(
+  "%s verifies the job detail page without activating application controls",
+  (phase) => {
+    const { system } = createJobSearchPrompts(
+      config({
+        promptContext: {
+          siteLabel: "Jobs",
+          taskPacket: {
+            phase,
+            phaseGoal: "Check this site",
+            knownFacts: [],
+            avoidStrategyFingerprints: [],
+            successCriteria: [],
+            stopConditions: [],
+          },
+        },
+      }),
+    );
+    expect(system).toContain("open a job detail page");
+    expect(system).toContain(
+      "never click a control that starts or submits an application, including Apply, Apply Now, Easy Apply, or Submit",
+    );
+  },
+);
+
 test("a wide request and related roles reach browsing, extraction and off-site review", () => {
   const run = config({
     searchPreferences: {

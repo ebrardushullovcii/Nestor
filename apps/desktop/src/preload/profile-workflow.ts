@@ -1,5 +1,6 @@
 import type { IpcRenderer, IpcRendererEvent } from "electron";
 import {
+  PROFILE_WORKFLOW_CANCEL_SITE_CHECK_CHANNEL,
   PROFILE_WORKFLOW_CHANNEL,
   PROFILE_WORKFLOW_CHECK_SITE_CHANNEL,
   PROFILE_WORKFLOW_IMPORT_CHANNEL,
@@ -81,6 +82,13 @@ export function createProfileWorkflowBridge(
         ...(stopProcessing ? { stopProcessing: true } : {}),
       });
       importRequestId = null;
+    },
+    cancelSiteCheck() {
+      if (siteCheckRequestId)
+        ipc.send(
+          PROFILE_WORKFLOW_CANCEL_SITE_CHECK_CHANNEL,
+          siteCheckRequestId,
+        );
     },
     async checkSite(targetId, onProgress) {
       if (siteCheckRequestId)

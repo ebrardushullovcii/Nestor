@@ -69,13 +69,9 @@ describe("public provider source check fallback", () => {
       );
       const phaseLabels: string[] = [];
       const replayStartingUrls: string[] = [];
-      let openSessionCalls = 0;
+      const openSession = vi.spyOn(baseRuntime, "openSession");
       const browserRuntime: BrowserSessionRuntime = {
         ...baseRuntime,
-        openSession(source, options) {
-          openSessionCalls += 1;
-          return baseRuntime.openSession(source, options);
-        },
         runAgentDiscovery(source, options) {
           phaseLabels.push(options.siteLabel);
           if (options.taskPacket?.phase === "replay_verification") {
@@ -98,7 +94,7 @@ describe("public provider source check fallback", () => {
         "https://api.lever.co/v0/postings/fallback-board?mode=json",
       );
       expect(fetch.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
-      expect(openSessionCalls).toBe(1);
+      expect(openSession).not.toHaveBeenCalled();
       expect(
         phaseLabels.some((label) => /site structure mapping/i.test(label)),
       ).toBe(true);
