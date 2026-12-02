@@ -6,7 +6,7 @@ export type ModelTurnStreamEvent =
   | { type: "tool_call_started"; index: number; name: string }
   | { type: "tool_call_delta"; index: number };
 
-export const DEFAULT_MODEL_IDLE_TIMEOUT_MS = 180_000;
+export const DEFAULT_MODEL_IDLE_TIMEOUT_MS = 300_000;
 
 export class ModelTurnTimeoutError extends Error {
   constructor(readonly kind: "idle") {

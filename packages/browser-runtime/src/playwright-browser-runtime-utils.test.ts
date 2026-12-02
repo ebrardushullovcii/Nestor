@@ -19,6 +19,7 @@ import {
 } from "./playwright-browser-runtime-utils";
 import {
   createAgentChatWithToolsBridge,
+  createJobPageExtractorBridge,
   resolveAgentDiscoveryChatWithTools,
 } from "./playwright-browser-runtime";
 
@@ -346,6 +347,35 @@ describe("playwright browser runtime utils", () => {
     await bridge.chatWithTools(messages, tools, options);
 
     expect(chatWithTools).toHaveBeenCalledWith(messages, tools, options);
+  });
+
+  test("forwards onStreamEvent and excludedCanonicalUrls through the job extractor bridge", async () => {
+    const extractor = vi.fn(() => Promise.resolve([]));
+    const bridge = createJobPageExtractorBridge(extractor);
+    const signal = new AbortController().signal;
+    const onStreamEvent = vi.fn();
+
+    await bridge.extractJobsFromPage({
+      pageText: "Engineer at Acme",
+      pageUrl: "https://example.test/jobs",
+      pageType: "search_results",
+      maxJobs: 20,
+      excludedCanonicalUrls: ["https://example.test/jobs/already-seen"],
+      selectionContext: '{"targetRoles":["Engineer"]}',
+      signal,
+      onStreamEvent,
+    });
+
+    expect(extractor).toHaveBeenCalledWith({
+      pageText: "Engineer at Acme",
+      pageUrl: "https://example.test/jobs",
+      pageType: "search_results",
+      maxJobs: 20,
+      excludedCanonicalUrls: ["https://example.test/jobs/already-seen"],
+      selectionContext: '{"targetRoles":["Engineer"]}',
+      signal,
+      onStreamEvent,
+    });
   });
 
   test("keeps a rejecting tool-calling stub when the client cannot escalate", async () => {
