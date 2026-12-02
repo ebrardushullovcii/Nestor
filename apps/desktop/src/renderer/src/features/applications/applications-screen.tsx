@@ -685,7 +685,7 @@ export function ApplicationsScreen() {
                     onChange={(event) => {
                       const status = event.target.value as Exclude<
                         TrackerStatus,
-                        "applying"
+                        "applying" | "not_sent"
                       >;
                       if (!status) return;
                       const selection = target();

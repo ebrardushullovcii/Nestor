@@ -10,36 +10,6 @@ const normalize = (value: string) =>
     .trim();
 const contains = (quote: string, claim: string) =>
   ` ${normalize(quote)} `.includes(` ${normalize(claim)} `);
-/** Complete statements of intent only: no qualifications, history or named facts. */
-export function isPlainMotivationIntent(text: string): boolean {
-  const normalized = text
-    .trim()
-    .replace(/^I['’]m\b/iu, "I am")
-    .replace(/^I['’]d\b/iu, "I would");
-  const intent =
-    /^I (?:am (?:excited|interested|motivated) (?:about|in|by|to)|(?:would like|hope|want) to|would welcome) (.+)$/iu.exec(
-      normalized,
-    );
-  const body = intent?.[1];
-  if (!body) return false;
-  // Only connective words about future participation. No personal qualities,
-  // possession, qualifications, named entities, numbers or history fit here.
-  const words = new Set(
-    "a an the this that your opportunity chance role position team company work working join joining contribute contributing contribution help helping to in at on about with for and would welcome".split(
-      " ",
-    ),
-  );
-  const remainder = body
-    .replace(/[.,!]/gu, " ")
-    .toLowerCase()
-    .trim()
-    .split(/\s+/u);
-  return (
-    remainder.length > 0 &&
-    remainder.length <= 40 &&
-    remainder.every((word) => words.has(word))
-  );
-}
 
 /** A question naming one country carries its own jurisdiction across postings. */
 export function explicitApplicationCountry(question: string): string | null {

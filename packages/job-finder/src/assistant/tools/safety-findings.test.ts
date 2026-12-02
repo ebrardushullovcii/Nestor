@@ -210,9 +210,45 @@ describe("R3 assistant safety findings", () => {
     expect(navigate).toHaveBeenCalledWith(raw.url);
   });
 
-  it.each([false, true])(
-    "final send stays refused on a lent tab (application bound: %s)",
-    async (bound) => {
+  it("final send stays refused on an application-bound tab, while listing-page Apply now clicks work on an unbound tab", async () => {
+    // 1. Application-bound tab with applicationResultId: refuses final submit & Enter.
+    {
+      const ctx = world();
+      const raw = page();
+      raw.actions = [
+        {
+          index: 0,
+          label: "Submit application",
+          visible: true,
+          disabled: false,
+        },
+      ];
+      const tab = {
+        ...lease(raw),
+        applicationResultId: "application_1_attempt_1",
+      };
+      tab.isApplicationBound = () => Promise.resolve(true);
+      const click = vi.fn();
+      const key = vi.fn();
+      tab.hands.clickElement = click;
+      tab.hands.pressKey = key;
+      ctx.ports.browser = { visibleTab: () => null, lease: vi.fn() };
+      ctx.session.browserLease = () => Promise.resolve(tab);
+      for (const [name, input] of [
+        ["browser_click", { ref: "a0" }],
+        ["browser_press_key", { key: "Control+Enter" }],
+      ] as const) {
+        const result = await browserTools
+          .find((tool) => tool.name === name)!
+          .execute(input, ctx);
+        expect(result.status).toBe("refused");
+      }
+      expect(click).not.toHaveBeenCalled();
+      expect(key).not.toHaveBeenCalled();
+    }
+
+    // 2. Application-bound tab without applicationResultId: rejects writes.
+    {
       const ctx = world();
       const raw = page();
       raw.actions = [
@@ -224,30 +260,48 @@ describe("R3 assistant safety findings", () => {
         },
       ];
       const tab = lease(raw);
-      tab.isApplicationBound = () => Promise.resolve(bound);
-      const click = vi.fn();
-      const key = vi.fn();
-      tab.hands.clickElement = click;
-      tab.hands.pressKey = key;
+      tab.isApplicationBound = () => Promise.resolve(true);
       ctx.ports.browser = { visibleTab: () => null, lease: vi.fn() };
       ctx.session.browserLease = () => Promise.resolve(tab);
       for (const [name, input] of [
         ["browser_click", { ref: "a0" }],
         ["browser_press_key", { key: "Control+Enter" }],
       ] as const) {
-        const result = browserTools
-          .find((tool) => tool.name === name)!
-          .execute(input, ctx);
-        if (bound)
-          await expect(result).rejects.toThrow(
-            "This tab holds a prepared application",
-          );
-        else expect((await result).status).toBe("refused");
+        await expect(
+          browserTools
+            .find((tool) => tool.name === name)!
+            .execute(input, ctx),
+        ).rejects.toThrow("This tab holds a prepared application");
       }
-      expect(click).not.toHaveBeenCalled();
-      expect(key).not.toHaveBeenCalled();
-    },
-  );
+    }
+
+    // 3. Ordinary unbound listing tab: clicking "Apply now" is NOT blocked by keyword classification.
+    {
+      const ctx = world();
+      const raw = page();
+      raw.actions = [
+        {
+          index: 0,
+          label: "Apply now",
+          visible: true,
+          disabled: false,
+        },
+      ];
+      const tab = lease(raw);
+      tab.isApplicationBound = () => Promise.resolve(false);
+      const clickElement = vi.fn(() =>
+        Promise.resolve({ ok: true as const, observedValue: "Apply now" }),
+      );
+      tab.hands.clickElement = clickElement;
+      ctx.ports.browser = { visibleTab: () => null, lease: vi.fn() };
+      ctx.session.browserLease = () => Promise.resolve(tab);
+      const result = await browserTools
+        .find((tool) => tool.name === "browser_click")!
+        .execute({ ref: "a0" }, ctx);
+      expect(result.status).not.toBe("refused");
+      expect(clickElement).toHaveBeenCalledWith("a0");
+    }
+  });
 
   it.each(["ready", "stopped"] as const)(
     "reads a %s application's exact retained form without leasing, showing or focusing a tab",

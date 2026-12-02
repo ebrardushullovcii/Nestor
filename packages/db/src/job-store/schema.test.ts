@@ -970,12 +970,12 @@ describe("legacy state startup reconciliation", () => {
     });
   });
 
-  it("reconciles legacy applying tracker rows for stopped/closed apps, closed-note shortlisted jobs, and duplicate application_needs_you links", () => {
+  it("reconciles legacy tracker rows (including old CHECK without not_sent, withdrawn/applying never-sent, failed apps), closed-note shortlisted jobs, and duplicate application_needs_you links", () => {
     withFile((file) => {
       const store = openJobStore(file);
       const { added } = store.saveFoundJobs({
         searchId: null,
-        jobs: [foundJob(1), foundJob(2), foundJob(3), foundJob(4)],
+        jobs: [foundJob(1), foundJob(2), foundJob(3), foundJob(4), foundJob(5)],
       });
       store.setStage(added, "shortlisted");
 
@@ -984,9 +984,9 @@ describe("legacy state startup reconciliation", () => {
            (job_id, mode, state, attempt, queued_at, updated_at, submitted_at, posting_closed)
          VALUES (?, 'autonomous_submit', ?, 1, 100, 250, ?, ?) RETURNING id`,
       );
-      // 1. Stopped application whose tracker row was still 'applying'
+      // 1. Stopped application whose legacy tracker row was wrongly set to 'withdrawn' with applied_at IS NULL
       insertApp.get(added[0]!, "stopped", null, 0);
-      // 2. Closed-posting application whose tracker row was still 'applying'
+      // 2. Closed-posting application whose legacy tracker row was still 'applying'
       insertApp.get(added[1]!, "stopped", null, 1);
       // 3. Active queued application on attempt 2 (must remain tracker.status='applying')
       const activeAppId = (
@@ -1001,6 +1001,34 @@ describe("legacy state startup reconciliation", () => {
           "UPDATE jobs SET stage_note = 'Closed: position filled.' WHERE id = ?",
         )
         .run(added[3]!);
+      // 5. Failed unsent application left in 'applying'
+      insertApp.get(added[4]!, "failed", null, 0);
+
+      // Simulate a pre-W189 database: rebuild tracker table WITHOUT 'not_sent' in its CHECK constraint
+      // and seed legacy 'withdrawn' / 'applying' statuses.
+      store.db.exec(`
+        PRAGMA foreign_keys = OFF;
+        DROP TABLE tracker;
+        CREATE TABLE tracker (
+          job_id INTEGER PRIMARY KEY REFERENCES jobs (id) ON DELETE CASCADE,
+          status TEXT NOT NULL CHECK (status IN (
+            'applying', 'applied', 'replied', 'assessment', 'interview', 'offer',
+            'rejected', 'withdrawn', 'no_reply'
+          )),
+          status_at INTEGER NOT NULL,
+          status_change_id TEXT,
+          applied_at INTEGER,
+          next_at INTEGER,
+          next_title TEXT
+        );
+        DELETE FROM tracker_counts WHERE status = 'not_sent';
+        INSERT INTO tracker (job_id, status, status_at, applied_at) VALUES
+          (${added[0]!}, 'withdrawn', 250, NULL),
+          (${added[1]!}, 'applying', 100, NULL),
+          (${added[2]!}, 'applying', 100, NULL),
+          (${added[4]!}, 'applying', 100, NULL);
+        PRAGMA foreign_keys = ON;
+      `);
 
       // Seed a legacy duplicate (application_id, task_id) pair by dropping the trigger temporarily.
       const taskId = (
@@ -1028,12 +1056,12 @@ describe("legacy state startup reconciliation", () => {
           reopened
             .sql("SELECT status FROM tracker WHERE job_id = ?")
             .get(added[0]!),
-        ).toEqual({ status: "withdrawn" });
+        ).toEqual({ status: "not_sent" });
         expect(
           reopened
             .sql("SELECT status FROM tracker WHERE job_id = ?")
             .get(added[1]!),
-        ).toEqual({ status: "withdrawn" });
+        ).toEqual({ status: "not_sent" });
         expect(
           reopened
             .sql("SELECT status FROM tracker WHERE job_id = ?")
@@ -1041,11 +1069,19 @@ describe("legacy state startup reconciliation", () => {
         ).toEqual({ status: "applying" });
         expect(
           reopened
-            .sql("SELECT status, n FROM tracker_counts WHERE status IN ('applying', 'withdrawn') ORDER BY status")
+            .sql("SELECT status FROM tracker WHERE job_id = ?")
+            .get(added[4]!),
+        ).toEqual({ status: "not_sent" });
+        expect(
+          reopened
+            .sql(
+              "SELECT status, n FROM tracker_counts WHERE status IN ('applying', 'not_sent', 'withdrawn') ORDER BY status",
+            )
             .all(),
         ).toEqual([
           { status: "applying", n: 1 },
-          { status: "withdrawn", n: 2 },
+          { status: "not_sent", n: 3 },
+          { status: "withdrawn", n: 0 },
         ]);
 
         // Closed-note shortlisted job retired into hidden/closed_listing, preserving its Closed: note.

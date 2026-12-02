@@ -184,7 +184,7 @@ test("an explicit authorization country has a fingerprinted key across posting l
     ).toBe(false);
 });
 
-test("eligibility memory shares a resolved country only while recorded facts match", () => {
+test("eligibility memory shares a resolved country across unrelated workEligibility edits", () => {
   const question: FormQuestion = {
     prompt: "Are you authorized to work here?",
     kind: "work_authorization",
@@ -214,6 +214,7 @@ test("eligibility memory shares a resolved country only while recorded facts mat
       facts,
     ).key,
   ).toBe(one.key);
+  // Editing unrelated workEligibility fields keeps the country-scoped key intact.
   expect(
     describeFormQuestion(
       question,
@@ -222,10 +223,11 @@ test("eligibility memory shares a resolved country only while recorded facts mat
         workEligibility: {
           ...facts.workEligibility,
           requiresVisaSponsorship: true,
+          workAuthorizationInOwnWords: "EU citizen with unrestricted rights.",
         },
       },
     ).key,
-  ).not.toBe(one.key);
+  ).toBe(one.key);
   expect(
     describeFormQuestion(question, { id: 1, location: "Remote, Europe" }, facts)
       .key,
@@ -321,15 +323,16 @@ test("unknown-country legal questions share only the same nonempty location text
   expect(key(1, "Berlin, Germany")).not.toBe(key(2, "Paris, France"));
   expect(key(1, "Austin, TX")).toBe(key(2, "Seattle, WA"));
   expect(key(1, "Austin, TX")).not.toBe(key(2, "Toronto, ON"));
-  const conditional = {
+  const permitPrompt = {
     ...question,
     prompt: "Are you authorized under your limited permit until 2027-06-30?",
   };
+  // Prompt words alone never split country-scoped keys; only structural state does.
   expect(
-    describeFormQuestion(conditional, { id: 1, location: "Germany" }, profile)
+    describeFormQuestion(permitPrompt, { id: 1, location: "Germany" }, profile)
       .key,
-  ).not.toBe(
-    describeFormQuestion(conditional, { id: 2, location: "Germany" }, profile)
+  ).toBe(
+    describeFormQuestion(permitPrompt, { id: 2, location: "Germany" }, profile)
       .key,
   );
   expect(key(1, "Remote, Europe", { repeatedAtDifferentStep: true })).not.toBe(

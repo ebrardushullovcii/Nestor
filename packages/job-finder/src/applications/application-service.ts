@@ -713,6 +713,38 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     );
   }
 
+  function ensureNeedsYouSummary(
+    row: ApplicationRow,
+    fallback?: string | null,
+  ): void {
+    const latest = applications.getApplication(row.id);
+    if (latest?.state !== "needs_you" || latest.error?.trim()) return;
+    const rawSummary =
+      fallback?.trim() ||
+      applications.needsYou.accessForApplication(row.id)[0]?.prompt ||
+      applications.needsYou.openFactQuestions(row.id)[0]?.task.prompt ||
+      "";
+    const oneLine = rawSummary.replace(/\s+/gu, " ").trim();
+    if (!oneLine) return;
+    const concise =
+      oneLine.length <= 200 ? oneLine : `${oneLine.slice(0, 197).trimEnd()}…`;
+    jobs.transaction(() => {
+      const updated = jobs
+        .sql(
+          "UPDATE applications SET error = ? WHERE id = ? AND attempt = ? AND state = 'needs_you' AND (error IS NULL OR trim(error) = '')",
+        )
+        .run(concise, row.id, row.attempt);
+      if (Number(updated.changes) > 0) {
+        jobs.notify({
+          cause: "application",
+          stages: ["resume", "applied"],
+          ids: [row.jobId],
+          searchId: null,
+        });
+      }
+    });
+  }
+
   async function leaveForPerson(
     row: ApplicationRow,
     reason?: string,
@@ -732,7 +764,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       );
     const state = applications.getApplication(row.id)?.state;
     // An open file item kept it in Needs you; the person's page stays watched.
-    if (state === "needs_you") waiting.set(row.id, row.attempt);
+    if (state === "needs_you") {
+      ensureNeedsYouSummary(row, reason);
+      waiting.set(row.id, row.attempt);
+    }
     if (state !== "ready") return;
     const handoff = await browser.handApplicationPageToPerson?.(
       "target_site",
@@ -1848,11 +1883,15 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             }
             const at = new Date().toISOString();
             const destination = new URL(decision.pageUrl ?? job.url);
+            const baseOutcomeId = previous.id.replace(
+              /(?:_model_[0-9a-f-]+)+$/iu,
+              "",
+            );
             const receipt = SubmissionOutcomeRecordSchema.parse({
               ...previous,
               id: inferredSend
                 ? reportOutcomeId
-                : `${previous.id}_model_${randomUUID()}`,
+                : `${baseOutcomeId || previous.id}_model_${randomUUID()}`,
               outcome,
               verifiedAt:
                 decision.outcome === "uncertain" ||
@@ -2319,6 +2358,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     if (result.state === "paused")
       applications.needsYou.retainOpenFactQuestions(row.id, row.attempt);
     if (applications.getApplication(row.id)?.state === "needs_you") {
+      ensureNeedsYouSummary(
+        row,
+        step?.instructions ??
+          pendingBatch[0]?.prompt ??
+          result.blocker?.summary ??
+          result.summary ??
+          result.detail,
+      );
       waiting.set(row.id, row.attempt);
       if (applications.needsYou.accessForApplication(row.id).length)
         await showAccessPage(row);

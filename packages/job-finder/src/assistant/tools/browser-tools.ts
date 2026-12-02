@@ -135,7 +135,9 @@ function refuseFinalSend(
   tools: PageTools,
   name: string,
   args: Record<string, unknown>,
+  applicationBound: boolean,
 ): string | null {
+  if (!applicationBound) return null;
   const observation = tools.state.observation;
   if (!observation) return null;
   const ref = typeof args.ref === "string" ? args.ref : null;
@@ -179,6 +181,7 @@ function forwardedTool(name: string): AssistantToolDefinition | null {
     async execute(input, context) {
       const lease = await leaseFor(context);
       const tools = pageToolsFor(lease);
+      const applicationBound = (await lease.isApplicationBound()) === true;
       if (
         (name === "navigate" ||
           name === "go_back" ||
@@ -188,7 +191,7 @@ function forwardedTool(name: string): AssistantToolDefinition | null {
           name === "type" ||
           name === "select" ||
           name === "set_checkbox") &&
-        (await lease.isApplicationBound()) === true &&
+        applicationBound &&
         (!lease.applicationResultId ||
           ["navigate", "go_back", "follow_link"].includes(name))
       ) {
@@ -200,7 +203,7 @@ function forwardedTool(name: string): AssistantToolDefinition | null {
       if (name !== "observe" && !tools.state.observation) {
         await tools.observe();
       }
-      const refusal = refuseFinalSend(tools, name, input);
+      const refusal = refuseFinalSend(tools, name, input, applicationBound);
       if (refusal) {
         return { summary: refusal, status: "refused" };
       }

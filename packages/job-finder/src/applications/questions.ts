@@ -178,11 +178,11 @@ export function describeLegacyFormQuestion(
   };
 }
 
-/** Eligibility answers bind the jurisdiction and the current recorded facts. */
+/** Eligibility answers bind the jurisdiction and structural scope (no keyword regexes or fragile profile hashes). */
 export function eligibilityQuestionContext(
   question: FormQuestion,
   job: { id: number; location: string },
-  profile: Pick<CandidateProfile, "workEligibility">,
+  profile?: Pick<CandidateProfile, "workEligibility">,
 ) {
   if (
     question.kind !== "work_authorization" &&
@@ -192,18 +192,13 @@ export function eligibilityQuestionContext(
   const country =
     explicitApplicationCountry(question.prompt) ??
     resolveListingCountry(job.location);
-  const conditional =
+  const conditional = Boolean(
     question.repeatedAtDifferentStep ||
-    profile.workEligibility.limitedWorkPermissions?.length ||
-    /\b(?:permit|visa type|restrictions?|limited|permanent(?:ly)?|unrestricted|indefinite(?:ly)?|conditions?)\b/iu.test(
-      question.prompt,
-    );
+      profile?.workEligibility.limitedWorkPermissions?.length,
+  );
   return {
     kind: question.kind,
     country,
-    fingerprint: createHash("sha256")
-      .update(JSON.stringify(profile.workEligibility))
-      .digest("hex"),
     jobId:
       conditional || (!country && !normalize(job.location)) ? job.id : null,
   };
@@ -217,9 +212,7 @@ export function describeFormQuestion(
   const legacy = describeLegacyFormQuestion(question, job);
   if (!["work_authorization", "visa_sponsorship"].includes(question.kind))
     return legacy;
-  const eligibility = profile
-    ? eligibilityQuestionContext(question, job, profile)
-    : null;
+  const eligibility = eligibilityQuestionContext(question, job, profile);
   const country =
     eligibility?.country ??
     explicitApplicationCountry(question.prompt) ??
@@ -230,10 +223,9 @@ export function describeFormQuestion(
       : country
         ? `country ${country}`
         : `location ${normalize(job.location)}`;
-  const fingerprint = eligibility?.fingerprint ?? "unknown";
   return {
     ...legacy,
-    key: `question:${digest(`${normalize(question.prompt)}|${legacy.input}|${legacy.options.map(normalize).sort().join("|")}|${context}|eligibility ${fingerprint}`)}`,
+    key: `question:${digest(`${normalize(question.prompt)}|${legacy.input}|${legacy.options.map(normalize).sort().join("|")}|${context}`)}`,
     reusePrompt: false,
   };
 }

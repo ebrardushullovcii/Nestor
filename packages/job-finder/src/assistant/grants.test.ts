@@ -112,7 +112,7 @@ describe("decideUnderGrants", () => {
       savedMode: "autonomous_submit",
     });
     expect(decision?.allowed).toBe(false);
-    expect(decision?.mode).toBe("prepare_only");
+    expect(decision?.mode).toBe("confirm_before_submit");
   });
 
   it("blocks sending under 'use my saved mode' when that mode is Prepare for me", () => {

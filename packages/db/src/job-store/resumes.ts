@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import path from "node:path";
 import {
   ResumeDraftSchema,
   type JobFilter,
@@ -45,11 +47,59 @@ type PreviousResume = {
 };
 type StageStamp = { stage: JobStage; stage_at: number };
 const providerWaits = new WeakMap<JobStore, Set<number>>();
+const rebasedStores = new WeakSet<JobStore>();
+
+const RESUME_DOCS_MARKER = "/documents/resumes/";
+const RELATIVE_RESUME_DOCS_PREFIX = "documents/resumes/";
+
+function profileDataDirectory(store: JobStore): string | null {
+  const rows = store.sql("PRAGMA database_list").all() as {
+    name: string;
+    file: string;
+  }[];
+  const mainFile = rows.find((row) => row.name === "main")?.file;
+  return mainFile ? path.dirname(mainFile) : null;
+}
+
+/**
+ * Resolves a stored resume PDF path against the active profile data directory
+ * when it is relative or points to a relocated `/documents/resumes/...` path
+ * whose original location no longer exists on disk.
+ */
+export function rebaseResumePdfPath(
+  storedPath: string,
+  dataDir: string | null,
+): string {
+  if (!dataDir || !storedPath) return storedPath;
+  const normalized = storedPath.replaceAll("\\", "/");
+  let relativeSubpath: string | null = null;
+  let isRelative = false;
+  if (normalized.startsWith(RELATIVE_RESUME_DOCS_PREFIX)) {
+    relativeSubpath = normalized.slice(RELATIVE_RESUME_DOCS_PREFIX.length);
+    isRelative = true;
+  } else {
+    const markerIndex = normalized.lastIndexOf(RESUME_DOCS_MARKER);
+    if (markerIndex !== -1) {
+      relativeSubpath = normalized.slice(
+        markerIndex + RESUME_DOCS_MARKER.length,
+      );
+    }
+  }
+  if (!relativeSubpath) return storedPath;
+  const segments = relativeSubpath.split("/").filter(Boolean);
+  if (segments.length === 0 || segments.some((segment) => segment === "..")) {
+    return storedPath;
+  }
+  const rebased = path.join(dataDir, "documents", "resumes", ...segments);
+  if (isRelative) return rebased;
+  if (path.resolve(storedPath) === path.resolve(rebased)) return storedPath;
+  return !existsSync(storedPath) && existsSync(rebased) ? rebased : storedPath;
+}
 
 const iso = (ms: number | null) =>
   ms === null ? null : new Date(ms).toISOString();
 
-function toStoredResume(row: ResumeRow): StoredResume {
+function toStoredResume(row: ResumeRow, dataDir: string | null): StoredResume {
   const previous = row.previous_json
     ? (JSON.parse(row.previous_json) as PreviousResume)
     : null;
@@ -65,7 +115,7 @@ function toStoredResume(row: ResumeRow): StoredResume {
     updatedAt: new Date(row.updated_at).toISOString(),
     previousLevel: previous?.level ?? null,
     levelChangeId: previous?.changeId ?? null,
-    pdfPath: row.pdf_path,
+    pdfPath: row.pdf_path ? rebaseResumePdfPath(row.pdf_path, dataDir) : null,
     pdfSha256: row.pdf_sha256,
   };
 }
@@ -151,6 +201,51 @@ export interface ResumeStore {
 
 export function createResumeStore(store: JobStore): ResumeStore {
   const { sql } = store;
+  const dataDir = profileDataDirectory(store);
+  const toStored = (row: ResumeRow) => toStoredResume(row, dataDir);
+  if (dataDir && !rebasedStores.has(store)) {
+    rebasedStores.add(store);
+    const assetRows = sql(
+      "SELECT job_id, path, approved_at, sha256 FROM resume_pdf_assets",
+    ).all() as {
+      job_id: number;
+      path: string;
+      approved_at: number;
+      sha256: string;
+    }[];
+    const assetUpdates = assetRows
+      .map((row) => ({
+        row,
+        rebased: rebaseResumePdfPath(row.path, dataDir),
+      }))
+      .filter(({ row, rebased }) => rebased !== row.path);
+    const resumeRows = sql(
+      "SELECT job_id, pdf_path FROM resumes WHERE pdf_path IS NOT NULL",
+    ).all() as { job_id: number; pdf_path: string }[];
+    const resumeUpdates = resumeRows
+      .map((row) => ({
+        row,
+        rebased: rebaseResumePdfPath(row.pdf_path, dataDir),
+      }))
+      .filter(({ row, rebased }) => rebased !== row.pdf_path);
+    if (assetUpdates.length > 0 || resumeUpdates.length > 0) {
+      store.transaction(() => {
+        for (const { row, rebased } of assetUpdates) {
+          sql(
+            "INSERT OR REPLACE INTO resume_pdf_assets(job_id,path,approved_at,sha256) VALUES(?,?,?,?)",
+          ).run(row.job_id, rebased, row.approved_at, row.sha256);
+          sql(
+            "DELETE FROM resume_pdf_assets WHERE job_id = ? AND path = ? AND approved_at = ?",
+          ).run(row.job_id, row.path, row.approved_at);
+        }
+        for (const { row, rebased } of resumeUpdates) {
+          sql(
+            "UPDATE resumes SET pdf_path = ? WHERE job_id = ? AND pdf_path = ?",
+          ).run(rebased, row.job_id, row.pdf_path);
+        }
+      });
+    }
+  }
   let waiting = providerWaits.get(store);
   if (!waiting) {
     waiting = new Set();
@@ -208,16 +303,27 @@ export function createResumeStore(store: JobStore): ResumeStore {
       moveMarker(before.job_id),
       after.updated_at,
     );
-    return { ...toStoredResume(after), undoId };
+    return { ...toStored(after), undoId };
   };
 
   return {
     rememberPdfHash(jobId, sha256) {
+      const row = sql(
+        "SELECT pdf_path, approved_at FROM resumes WHERE job_id = ? AND pdf_path IS NOT NULL AND approved_at IS NOT NULL",
+      ).get(jobId) as { pdf_path: string; approved_at: number } | undefined;
+      if (!row) return;
+      const resolvedPath = rebaseResumePdfPath(row.pdf_path, dataDir);
+      if (resolvedPath !== row.pdf_path) {
+        sql("UPDATE resumes SET pdf_path = ? WHERE job_id = ? AND pdf_path = ?").run(
+          resolvedPath,
+          jobId,
+          row.pdf_path,
+        );
+      }
       sql(
         `INSERT OR IGNORE INTO resume_pdf_assets (job_id, path, approved_at, sha256)
-         SELECT job_id, pdf_path, approved_at, ? FROM resumes
-         WHERE job_id = ? AND pdf_path IS NOT NULL AND approved_at IS NOT NULL`,
-      ).run(sha256, jobId);
+         VALUES (?, ?, ?, ?)`,
+      ).run(jobId, resolvedPath, row.approved_at, sha256);
     },
     approvedJobIds() {
       return (
@@ -237,7 +343,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
            UNION SELECT json_extract(resume_artifact_json, '$.filePath') FROM application_details
              WHERE json_extract(resume_artifact_json, '$.filePath') IS NOT NULL`,
         ).all() as { path: string }[]
-      ).map((row) => row.path);
+      ).map((row) => rebaseResumePdfPath(row.path, dataDir));
     },
     applicationResumeFile(identity) {
       const row = sql(
@@ -248,7 +354,9 @@ export function createResumeStore(store: JobStore): ResumeStore {
            AND json_extract(resume_artifact_json, '$.sha256') IS NOT NULL
          LIMIT 1`,
       ).get(identity) as { path: string; sha256: string } | undefined;
-      return row ?? null;
+      return row
+        ? { ...row, path: rebaseResumePdfPath(row.path, dataDir) }
+        : null;
     },
     listUnwritten(limit, excludedIds = new Set()) {
       return (
@@ -330,7 +438,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
       const row = read(jobId);
       return row
         ? {
-            ...toStoredResume(row),
+            ...toStored(row),
             ...(row.state === "writing" && providerWaiting.has(jobId)
               ? { providerWaiting: true }
               : {}),
@@ -472,7 +580,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
             }
           | undefined;
         if (!change) throw new Error("That resume change no longer exists.");
-        if (change.undone_at !== null) return toStoredResume(row);
+        if (change.undone_at !== null) return toStored(row);
         if (
           row.updated_at !== change.expected_updated_at ||
           stageOf(jobId) !== change.after_stage ||
@@ -519,7 +627,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
           change.after_move_id,
         );
         changed(jobId, [change.before_stage, change.after_stage]);
-        return toStoredResume(require(jobId));
+        return toStored(require(jobId));
       });
     },
 
@@ -550,7 +658,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
              approved_at = NULL, pdf_path = NULL`,
         ).run(jobId, level, now, previous ? JSON.stringify(previous) : null);
         changed(jobId, stages);
-        return toStoredResume(require(jobId));
+        return toStored(require(jobId));
       });
     },
 
@@ -566,7 +674,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
           throw new ResumeChangedError(
             "This resume changed since that level change. Later edits were kept.",
           );
-        if (!row.previous_json) return toStoredResume(row);
+        if (!row.previous_json) return toStored(row);
         const previous = JSON.parse(row.previous_json) as PreviousResume;
         if (
           stageOf(jobId) !== previous.afterStage ||
@@ -597,7 +705,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
           stages.push("resume");
         }
         changed(jobId, stages);
-        return toStoredResume(require(jobId));
+        return toStored(require(jobId));
       });
     },
 
@@ -626,17 +734,20 @@ export function createResumeStore(store: JobStore): ResumeStore {
           throw new Error("This resume is still being written.");
         }
         if (row.approved_at !== null)
-          return { ...toStoredResume(row), undoId: null };
+          return { ...toStored(row), undoId: null };
         const beforeStage = stageStamp(jobId)!;
         const now = Math.max(Date.now(), row.updated_at + 1);
+        const resolvedPdfPath = pdfPath
+          ? rebaseResumePdfPath(pdfPath, dataDir)
+          : pdfPath;
         sql(
           `UPDATE resumes SET approved_at = ?, pdf_path = ?, previous_json = NULL, updated_at = ?
            WHERE job_id = ?`,
-        ).run(now, pdfPath, now, jobId);
-        if (pdfPath && sha256)
+        ).run(now, resolvedPdfPath, now, jobId);
+        if (resolvedPdfPath && sha256)
           sql(
             "INSERT OR REPLACE INTO resume_pdf_assets(job_id,path,approved_at,sha256) VALUES(?,?,?,?)",
-          ).run(jobId, pdfPath, now, sha256);
+          ).run(jobId, resolvedPdfPath, now, sha256);
         const stages: JobStage[] = ["shortlisted"];
         if (stageOf(jobId) === "shortlisted") {
           sql(
