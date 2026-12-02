@@ -1,8 +1,11 @@
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { expect, test } from "vitest";
-import { inspectPdfLayout } from "./pdf";
+import { expect, test, vi } from "vitest";
+import {
+  inspectPdfLayout,
+  runWithPdfJsCanvasWarningsSilenced,
+} from "./pdf";
 
 // A synthetic two-page PDF: page one is full; page two has one line at y.
 function pdf(y: number) {
@@ -45,5 +48,27 @@ test("measures the printed last page rather than the first or a word estimate", 
     );
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("silences pdfjs-dist optional canvas polyfill warnings without hiding unrelated warnings", async () => {
+  const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await runWithPdfJsCanvasWarningsSilenced(() => {
+      console.warn(
+        'Warning: Cannot load "@napi-rs/canvas" package: "Error: Cannot find module".',
+      );
+      console.warn("Warning: Cannot polyfill `ImageData`, rendering may be broken.");
+      console.warn("Warning: Cannot polyfill `Path2D`, rendering may be broken.");
+      console.warn("Warning: Cannot polyfill `DOMMatrix`, rendering may be broken.");
+      console.warn("Unrelated warning that should stay visible");
+    });
+
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy).toHaveBeenCalledWith(
+      "Unrelated warning that should stay visible",
+    );
+  } finally {
+    warnSpy.mockRestore();
   }
 });
