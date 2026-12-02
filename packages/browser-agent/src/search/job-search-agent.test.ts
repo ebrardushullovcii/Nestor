@@ -6,7 +6,10 @@ import {
   type RawApplyPage,
 } from "@nestor/contracts";
 import { describe, expect, test, vi } from "vitest";
-import { ModelOutputLimitError } from "@nestor/agent-runtime";
+import {
+  ModelOutputLimitError,
+  ModelTurnTimeoutError,
+} from "@nestor/agent-runtime";
 
 import type { JobExtractor, LLMClient } from "../agent/contracts";
 import { buildApplyFormObservation } from "../apply/page-hands";
@@ -4308,7 +4311,138 @@ test("drives compactionMaxChars dynamically from the active model context window
   expect(maxCharsSmall).toBeLessThan(260_000);
 });
 
-test("folds consumed large read_context_part and read_page_api payloads from older turns without triggering compaction cascades", async () => {
+test.each([false, true])(
+  "Search preserves page and screenshot history until a reconnect (idle: %s)",
+  async (idle) => {
+    const beforeText = `Old page ${"Alpha listings. ".repeat(7_000)}`;
+    const afterText = `Current page ${"Beta listings. ".repeat(7_000)}`;
+    const nextUrl = "https://jobs.example.test/results/page/2";
+    const pages = { current: rawPage({ bodyText: beforeText }) };
+    const browser = hands(pages);
+    const navigate = vi.fn<typeof browser.navigate>((url) => {
+      pages.current = rawPage({ url, bodyText: afterText });
+      return Promise.resolve({ ok: true, url });
+    });
+    browser.navigate = navigate;
+    const olderImage = {
+      label: "Previous page",
+      dataUrl: `data:image/png;base64,${"A".repeat(260_000)}`,
+    };
+    const currentImage = {
+      label: "Current page",
+      dataUrl: `data:image/png;base64,${"B".repeat(280_000)}`,
+    };
+    browser.screenshot = () =>
+      Promise.resolve({
+        ...(pages.current.url === nextUrl ? currentImage : olderImage),
+        bounds: { x: 0, y: 0, width: 800, height: 600 },
+        viewport: { width: 800, height: 600 },
+        frames: [],
+      });
+    const onCheckpoint =
+      vi.fn<(checkpoint: BrowserAgentRunCheckpoint) => void>();
+    const healthy = scripted([
+      { name: "screenshot" },
+      { name: "navigate", args: { url: nextUrl } },
+      { name: "screenshot" },
+      {
+        name: "finish",
+        args: { reason: "Read both pages", coverageComplete: true },
+      },
+    ]);
+    const seen: Parameters<LLMClient["chatWithTools"]>[0][] = [];
+    const result = await runJobSearchAgent({
+      hands: browser,
+      config: config({ inventoryOnly: true, onCheckpoint }),
+      modelContextWindowTokens: 196_000,
+      jobExtractor: extractor,
+      llmClient: {
+        chatWithTools: async (messages, tools, options) => {
+          seen.push(messages);
+          if (idle && seen.length === 4) {
+            expect(options?.connection?.recoverOnIdle).toBe(true);
+            throw new ModelTurnTimeoutError("idle", "transport_idle");
+          }
+          if (idle && seen.length === 5) {
+            const receipt = messages.find(
+              (message) =>
+                message.role === "tool" && message.toolCallId === "call_1",
+            );
+            const archive = Number(
+              receipt?.content.match(/archive (\d+)/u)?.[1],
+            );
+            expect(archive).toBeGreaterThan(0);
+            return {
+              toolCalls: [
+                {
+                  id: "read_previous_screenshot",
+                  type: "function",
+                  function: {
+                    name: "read_context_history",
+                    arguments: JSON.stringify({ archive }),
+                  },
+                },
+              ],
+            };
+          }
+          return {
+            ...(await healthy.chatWithTools(messages, tools, options)),
+            appendOnlyHistory: true,
+          };
+        },
+      },
+    });
+
+    expect(result.incomplete).toBe(false);
+    expect(navigate).toHaveBeenCalledOnce();
+    expect(onCheckpoint.mock.calls.at(-1)?.[0]).toMatchObject({
+      currentUrl: nextUrl,
+      revision: 2,
+    });
+    for (let i = 1; i < 4; i++) {
+      expect(seen[i]?.slice(0, seen[i - 1]?.length)).toEqual(seen[i - 1]);
+    }
+    const oldView = seen[3]?.find((message) =>
+      message.content.includes(beforeText),
+    );
+    const newView = seen[3]?.find((message) =>
+      message.content.includes(afterText),
+    );
+    expect(oldView).toBeDefined();
+    expect(newView).toBeDefined();
+    expect(seen[3]).toContainEqual(
+      expect.objectContaining({ images: [olderImage] }),
+    );
+    expect(seen[3]).toContainEqual(
+      expect.objectContaining({ images: [currentImage] }),
+    );
+    if (!idle) {
+      expect(seen).toHaveLength(4);
+      return;
+    }
+    const reconnected = seen[4];
+    expect(reconnected).not.toContainEqual(oldView);
+    expect(reconnected).toContainEqual(newView);
+    expect(reconnected).not.toContainEqual(
+      expect.objectContaining({ images: [olderImage] }),
+    );
+    expect(reconnected).toContainEqual(
+      expect.objectContaining({ images: [currentImage] }),
+    );
+    expect(
+      reconnected.some((message) =>
+        message.content.includes("since replaced by"),
+      ),
+    ).toBe(true);
+    expect(seen[5]?.slice(0, reconnected.length)).toEqual(reconnected);
+    expect(seen[5]?.at(-1)).toMatchObject({
+      role: "tool",
+      images: [olderImage],
+    });
+  },
+);
+
+test("folds consumed large read_context_part and read_page_api payloads on reconnect without triggering compaction cascades", async () => {
   // Unit check: keeps the newest turn's active part intact while folding older consumed chunks.
   const olderChunk = JSON.stringify({
     id: "context-1",
@@ -4387,6 +4521,7 @@ test("folds consumed large read_context_part and read_page_api payloads from old
   let maxRequestChars = 0;
   let sawCompactionSummary = false;
   let sawConsumedFoldReceipt = false;
+  const stalledAfterParts = new Set<number>();
 
   const pageState = {
     current: rawPage({
@@ -4439,9 +4574,16 @@ test("folds consumed large read_context_part and read_page_api payloads from old
         ) {
           sawConsumedFoldReceipt = true;
         }
-        const lastTool = [...messages]
-          .reverse()
-          .find((m) => m.role === "tool");
+        if (
+          (partReads === 3 || partReads === 5) &&
+          !stalledAfterParts.has(partReads)
+        ) {
+          stalledAfterParts.add(partReads);
+          return Promise.reject(
+            new ModelTurnTimeoutError("idle", "transport_idle"),
+          );
+        }
+        const lastTool = [...messages].reverse().find((m) => m.role === "tool");
         if (!apiId) {
           if (lastTool) {
             const summary = JSON.parse(lastTool.content) as {
@@ -4516,7 +4658,7 @@ test("folds consumed large read_context_part and read_page_api payloads from old
   expect(partReads).toBeGreaterThanOrEqual(5);
   expect(sawConsumedFoldReceipt).toBe(true);
   expect(sawCompactionSummary).toBe(false);
-  expect(maxRequestChars).toBeLessThan(260_000);
+  expect(maxRequestChars).toBeLessThan(380_000);
 });
 
 test("buildExtractionSelectionContext serializes keys deterministically for stable prompt-cache prefixes", () => {

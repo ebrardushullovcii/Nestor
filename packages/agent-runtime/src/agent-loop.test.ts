@@ -899,6 +899,35 @@ test.each(["browser", undefined] as const)(
 );
 
 describe("superseded page views", () => {
+  test("a cacheable Apply history stays append-only with superseded views", async () => {
+    const seen: AgentLoopMessage[][] = [];
+    const page = "Original page " + "listing ".repeat(15_000);
+    const result = await runAgentLoop({
+      messages: [{ role: "user", content: page }],
+      model: {
+        chatWithTools: (messages, _tools, options) => {
+          expect(options?.connection?.recoverOnIdle).toBeUndefined();
+          seen.push(messages);
+          return Promise.resolve({
+            appendOnlyHistory: true,
+            toolCalls: [seen.length === 1 ? call("look") : call("finish")],
+          });
+        },
+      },
+      tools: [
+        tool("look", () =>
+          Promise.resolve({ kind: "ok", content: "New page" }),
+        ),
+        finishTool,
+      ],
+      subjectLabel: "the application",
+      staleToolResultChars: null,
+      supersededContent: () => [{ index: 0, content: "Superseded page" }],
+    });
+    expect(result.ending).toBe("finished");
+    expect(seen[1]?.slice(0, seen[0]?.length)).toEqual(seen[0]);
+  });
+
   test("fold before the next request, and the model can read them back word for word", async () => {
     const seen: AgentLoopMessage[][] = [];
     let page = 0;

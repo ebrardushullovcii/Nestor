@@ -1,4 +1,5 @@
 import type { ModelImageInput } from "@nestor/contracts";
+import type { ModelTurnConnection } from "@nestor/agent-runtime";
 import {
   type ModelTokenUsage,
   type ModelRequestAttempt,
@@ -801,6 +802,7 @@ export interface ChatWithToolsOptions {
   conversationKey?: string;
   /** Normalized deltas while the answer streams (assistant sidebar). */
   onStreamEvent?: (event: ModelStreamEvent) => void;
+  connection?: ModelTurnConnection;
   /** Which work this turn belongs to; picks its reasoning effort. */
   reasoningTask?: ModelReasoningTask;
   /**

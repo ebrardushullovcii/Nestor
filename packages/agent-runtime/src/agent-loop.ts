@@ -29,6 +29,7 @@ import {
   DEFAULT_MODEL_IDLE_TIMEOUT_MS,
   ModelTurnTimeoutError,
   runModelTurn,
+  type ModelTurnConnection,
   type ModelTurnStreamEvent,
 } from "./model-turn";
 
@@ -90,6 +91,7 @@ export interface AgentLoopModel {
       signal?: AbortSignal;
       parallelToolCalls?: boolean;
       onStreamEvent?: (event: ModelTurnStreamEvent) => void;
+      connection?: ModelTurnConnection;
     },
   ) => Promise<{
     content?: string;
@@ -164,7 +166,7 @@ export interface AgentLoopCeilings {
   noProgressStepLimit?: number;
   /** @deprecated Ignored. Browser failures go back to the model. */
   browserFailureLimit?: number;
-  /** Silence between stream events; each event restarts this clock. */
+  /** Silence between stream events for a model without its own connection clock. */
   modelIdleTimeoutMs?: number;
   /** Silence in a tool that reports no progress. */
   toolIdleTimeoutMs?: number;
@@ -231,6 +233,8 @@ export interface AgentLoopOptions extends RuntimeObservers {
   supersededContent?: (
     messages: readonly AgentLoopMessage[],
   ) => readonly SupersededRewrite[];
+  /** Earlier messages the host can fold to exact archives after connection idle. */
+  supersededContentOnReconnect?: AgentLoopOptions["supersededContent"];
   /** Called for every attempted tool, including failures. */
   onToolTiming?: (step: { toolName: string; durationMs: number }) => void;
   signal?: AbortSignal;
@@ -422,7 +426,9 @@ export async function runAgentLoop(
   let messages: AgentLoopMessage[] = [...options.messages];
   const openingCount = messages.length;
   const contextHistory =
-    options.retainCompactedHistory || options.supersededContent
+    options.retainCompactedHistory ||
+    options.supersededContent ||
+    options.supersededContentOnReconnect
       ? createContextHistory(compactionMaxChars)
       : null;
   const contextParts = options.contextParts ?? createContextParts();
@@ -544,6 +550,9 @@ export async function runAgentLoop(
           {
             signal: options.signal,
             idleTimeoutMs: options.ceilings?.modelIdleTimeoutMs,
+            recoverOnTransportIdle: Boolean(
+              options.supersededContentOnReconnect,
+            ),
             onStreamEvent: (event) => {
               if (event.type === "provider_wait") {
                 if (!providerWaiting) void note("waiting for the AI provider");
@@ -576,6 +585,20 @@ export async function runAgentLoop(
           }
         }
         if (error instanceof ModelTurnTimeoutError && error.kind === "idle") {
+          const folded =
+            contextHistory && options.supersededContentOnReconnect
+              ? foldSupersededContent(
+                  messages,
+                  options.supersededContentOnReconnect(messages),
+                  (archived) => contextHistory.archive(archived),
+                  0, // The connection is already being rebuilt.
+                )
+              : null;
+          if (folded) messages = folded;
+          traceEvent("model_turn_reconnect", {
+            abortOrigin: error.origin,
+            foldedHistory: folded !== null,
+          });
           messages.push({
             role: "user",
             content:

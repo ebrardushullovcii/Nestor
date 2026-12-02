@@ -1,5 +1,5 @@
 import type { JobPosting, ModelTokenUsage, ModelRequestAttempt, ModelRequestUsage } from '@nestor/contracts'
-import type { AgentLoopToolDefinition, ModelTurnStreamEvent } from '@nestor/agent-runtime'
+import type { AgentLoopToolDefinition, ModelTurnConnection, ModelTurnStreamEvent } from '@nestor/agent-runtime'
 import type { AgentMessage, ToolCall } from '../types'
 
 export type AgentExtractorPageType = 'search_results' | 'job_detail'
@@ -23,6 +23,7 @@ export interface LLMClient {
       signal?: AbortSignal
       parallelToolCalls?: boolean
       onStreamEvent?: (event: ModelTurnStreamEvent) => void
+      connection?: ModelTurnConnection
       reasoningTask?: BrowserAgentReasoningTask
       /**
        * Which conversation this turn continues. A gateway that routes by it
