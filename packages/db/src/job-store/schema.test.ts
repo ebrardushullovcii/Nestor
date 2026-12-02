@@ -969,4 +969,135 @@ describe("legacy state startup reconciliation", () => {
       }
     });
   });
+
+  it("reconciles legacy applying tracker rows for stopped/closed apps, closed-note shortlisted jobs, and duplicate application_needs_you links", () => {
+    withFile((file) => {
+      const store = openJobStore(file);
+      const { added } = store.saveFoundJobs({
+        searchId: null,
+        jobs: [foundJob(1), foundJob(2), foundJob(3), foundJob(4)],
+      });
+      store.setStage(added, "shortlisted");
+
+      const insertApp = store.sql(
+        `INSERT INTO applications
+           (job_id, mode, state, attempt, queued_at, updated_at, submitted_at, posting_closed)
+         VALUES (?, 'autonomous_submit', ?, 1, 100, 250, ?, ?) RETURNING id`,
+      );
+      // 1. Stopped application whose tracker row was still 'applying'
+      insertApp.get(added[0]!, "stopped", null, 0);
+      // 2. Closed-posting application whose tracker row was still 'applying'
+      insertApp.get(added[1]!, "stopped", null, 1);
+      // 3. Active queued application on attempt 2 (must remain tracker.status='applying')
+      const activeAppId = (
+        insertApp.get(added[2]!, "queued", null, 0) as { id: number }
+      ).id;
+      store
+        .sql("UPDATE applications SET attempt = 2 WHERE id = ?")
+        .run(activeAppId);
+      // 4. Shortlisted job with closed stage_note and no application row (legacy closed listing like job 1289)
+      store
+        .sql(
+          "UPDATE jobs SET stage_note = 'Closed: position filled.' WHERE id = ?",
+        )
+        .run(added[3]!);
+
+      // Seed a legacy duplicate (application_id, task_id) pair by dropping the trigger temporarily.
+      const taskId = (
+        store
+          .sql(
+            `INSERT INTO needs_you
+               (kind, answer_key, country, site_origin, prompt, input, options_json, opened_at)
+             VALUES ('question', 'notice', '', 'https://board.example.test', 'Notice period?', 'text', '[]', 100)
+             RETURNING id`,
+          )
+          .get() as { id: number }
+      ).id;
+      store.sql("DROP TRIGGER application_needs_you_dedupe_insert").run();
+      store
+        .sql(
+          `INSERT INTO application_needs_you (application_id, attempt, field_key, task_id)
+           VALUES (?, 1, 'old_field', ?), (?, 2, 'new_field', ?)`,
+        )
+        .run(activeAppId, taskId, activeAppId, taskId);
+      store.close();
+
+      const reopened = openJobStore(file);
+      try {
+        expect(
+          reopened
+            .sql("SELECT status FROM tracker WHERE job_id = ?")
+            .get(added[0]!),
+        ).toEqual({ status: "withdrawn" });
+        expect(
+          reopened
+            .sql("SELECT status FROM tracker WHERE job_id = ?")
+            .get(added[1]!),
+        ).toEqual({ status: "withdrawn" });
+        expect(
+          reopened
+            .sql("SELECT status FROM tracker WHERE job_id = ?")
+            .get(added[2]!),
+        ).toEqual({ status: "applying" });
+        expect(
+          reopened
+            .sql("SELECT status, n FROM tracker_counts WHERE status IN ('applying', 'withdrawn') ORDER BY status")
+            .all(),
+        ).toEqual([
+          { status: "applying", n: 1 },
+          { status: "withdrawn", n: 2 },
+        ]);
+
+        // Closed-note shortlisted job retired into hidden/closed_listing, preserving its Closed: note.
+        expect(
+          reopened
+            .sql("SELECT stage, hide_owner, stage_note FROM jobs WHERE id = ?")
+            .get(added[3]!),
+        ).toEqual({
+          stage: "hidden",
+          hide_owner: "closed_listing",
+          stage_note: "Closed: position filled.",
+        });
+
+        // Duplicate (application_id, task_id) collapsed to the newest attempt while keeping the task open.
+        expect(
+          reopened
+            .sql(
+              "SELECT attempt, field_key, task_id FROM application_needs_you WHERE application_id = ?",
+            )
+            .all(activeAppId),
+        ).toEqual([{ attempt: 2, field_key: "new_field", task_id: taskId }]);
+        expect(
+          reopened
+            .sql("SELECT resolved_at FROM needs_you WHERE id = ?")
+            .get(taskId),
+        ).toEqual({ resolved_at: null });
+
+        // Future inserts with the same (application_id, task_id) stay deduplicated and keep the task open.
+        reopened
+          .sql("UPDATE applications SET attempt = 3 WHERE id = ?")
+          .run(activeAppId);
+        reopened
+          .sql(
+            `INSERT INTO application_needs_you (application_id, attempt, field_key, task_id)
+             VALUES (?, 3, 'redrawn_field', ?)`,
+          )
+          .run(activeAppId, taskId);
+        expect(
+          reopened
+            .sql(
+              "SELECT attempt, field_key, task_id FROM application_needs_you WHERE application_id = ?",
+            )
+            .all(activeAppId),
+        ).toEqual([{ attempt: 3, field_key: "redrawn_field", task_id: taskId }]);
+        expect(
+          reopened
+            .sql("SELECT resolved_at FROM needs_you WHERE id = ?")
+            .get(taskId),
+        ).toEqual({ resolved_at: null });
+      } finally {
+        reopened.close();
+      }
+    });
+  });
 });

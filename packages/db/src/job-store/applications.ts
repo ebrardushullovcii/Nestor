@@ -343,7 +343,11 @@ export function createApplicationStore(store: JobStore) {
           id: number;
           job_id: number;
         }[];
-        for (const { id } of result) {
+        for (const { id, job_id } of result) {
+          sql(
+            `UPDATE tracker SET status = 'applying', status_at = ?
+             WHERE job_id = ? AND status = 'withdrawn' AND applied_at IS NULL`,
+          ).run(now, job_id);
           if (instruction)
             sql(`INSERT INTO application_instructions (application_id, conversation_id, mode)
             VALUES (?, ?, ?) ON CONFLICT(application_id) DO UPDATE SET conversation_id = excluded.conversation_id, mode = excluded.mode`).run(
@@ -821,16 +825,23 @@ export function createApplicationStore(store: JobStore) {
     /** Only an explicit Try again / Apply again queues another preparation. */
     retryPreparation(id: number, attempt: number): boolean {
       return store.transaction(() => {
+        const now = Date.now();
         const row =
           sql(`UPDATE applications SET state='queued', review_refill=0,
           queued_at=?, updated_at=?, error=NULL, disposition=NULL, posting_closed=0
           WHERE id=? AND attempt=? AND state IN ('ready','needs_you','stopped','failed')
           AND submitted_at IS NULL
           AND COALESCE(json_extract(submission_outcome_json,'$.outcome'),'not_submitted')='not_submitted'
-          RETURNING job_id`).get(Date.now(), Date.now(), id, attempt) as
+          RETURNING job_id`).get(now, now, id, attempt) as
             | { job_id: number }
             | undefined;
-        if (row) changed([row.job_id]);
+        if (row) {
+          sql(
+            `UPDATE tracker SET status = 'applying', status_at = ?
+             WHERE job_id = ? AND status = 'withdrawn' AND applied_at IS NULL`,
+          ).run(now, row.job_id);
+          changed([row.job_id]);
+        }
         return !!row;
       });
     },

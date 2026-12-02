@@ -76,33 +76,45 @@ describe("applications tracker", () => {
     expect(tracker.counts()).toMatchObject({ applying: 1, applied: 1 });
   });
 
-  it("counts and lists an application Apply could not finish apart from Applying", () => {
-    const { store, tracker, ids } = sent(3);
+  it("counts and lists failed, stopped, closed, and skipped applications apart from Applying", () => {
+    const { store, tracker, ids } = sent(5);
     store
       .sql(
         "UPDATE applications SET state = 'failed', error = 'Page did not load' WHERE job_id = ?",
       )
       .run(ids[0]!);
-    // Stopped by the person is not a failure: it stays where it was.
     store
       .sql("UPDATE applications SET state = 'stopped' WHERE job_id = ?")
       .run(ids[1]!);
-    expect(tracker.counts()).toMatchObject({ applying: 2, not_sent: 1 });
+    store
+      .sql(
+        "UPDATE applications SET state = 'stopped', posting_closed = 1 WHERE job_id = ?",
+      )
+      .run(ids[2]!);
+    store
+      .sql(
+        "UPDATE applications SET state = 'stopped', disposition = 'skipped' WHERE job_id = ?",
+      )
+      .run(ids[3]!);
+    expect(tracker.counts()).toMatchObject({ applying: 1, not_sent: 4 });
+    expect(
+      tracker.list({ statuses: ["applying"] }).rows.map((row) => row.id),
+    ).toEqual([ids[4]!]);
+    const notSent = tracker.list({ statuses: ["not_sent"] });
+    expect(notSent.total).toBe(4);
+    expect(notSent.rows.map((row) => row.id).sort()).toEqual(
+      [ids[0]!, ids[1]!, ids[2]!, ids[3]!].sort(),
+    );
+    expect(
+      notSent.rows.find((row) => row.id === ids[0]!),
+    ).toMatchObject({ work: "failed", workError: "Page did not load" });
+    expect(notSent.rows.find((row) => row.id === ids[2]!)?.work).toBe("closed");
+    expect(tracker.list().total).toBe(5);
     expect(
       tracker
-        .list({ statuses: ["applying"] })
-        .rows.map((row) => row.id)
+        .selectedIds({ filter: { statuses: ["not_sent"] }, except: [] })
         .sort(),
-    ).toEqual([ids[1]!, ids[2]!].sort());
-    const notSent = tracker.list({ statuses: ["not_sent"] });
-    expect(
-      notSent.rows.map((row) => [row.id, row.work, row.workError]),
-    ).toEqual([[ids[0]!, "failed", "Page did not load"]]);
-    expect(notSent.total).toBe(1);
-    expect(tracker.list().total).toBe(3);
-    expect(
-      tracker.selectedIds({ filter: { statuses: ["not_sent"] }, except: [] }),
-    ).toEqual([ids[0]!]);
+    ).toEqual([ids[0]!, ids[1]!, ids[2]!, ids[3]!].sort());
     expect(
       tracker
         .list({ statuses: ["applying", "not_sent"] })

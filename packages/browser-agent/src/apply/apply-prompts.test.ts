@@ -167,4 +167,26 @@ describe("createApplySystemPrompt", () => {
     expect(filled).toContain("Verification refused.");
     expect(filled.length).toBeLessThan(2000);
   });
+
+  it.each(["autonomous_submit", "confirm_before_submit"] as const)(
+    "guides EEO decline-to-self-identify, Workday optional skills efficiency, and consistent salary derivation (%s)",
+    (mode) => {
+      const prompt = createApplySystemPrompt(promptConfig(mode));
+      expect(prompt).toContain(
+        "When voluntary self-identification (gender, ethnicity, veteran, disability) is enabled and a required demographic or equal-opportunity question has no recorded answer in Profile or saved answers",
+      );
+      expect(prompt).toContain(
+        'choose the form\'s decline/opt-out option ("I don\'t wish to answer", "Decline to self-identify", "Prefer not to say", or equivalent) if offered — only pause in Needs you if no decline or opt-out option is offered',
+      );
+      expect(prompt).toContain(
+        "For optional free-form skill-tag inputs (such as Workday's Skills widget), do not spend dozens of turns adding optional skill tags one by one",
+      );
+      expect(prompt).toContain(
+        "apply a consistent, realistic mid-to-upper target conversion matching the form's requested currency, period, and tax basis",
+      );
+      expect(prompt).toContain(
+        "rather than swinging arbitrarily between different numbers across applications",
+      );
+    },
+  );
 });

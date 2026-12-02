@@ -96,9 +96,15 @@ function toEvent(row: EventRecord): TrackerEvent {
 const parseTime = (value: string | null | undefined) =>
   value ? Date.parse(value) : null;
 
-/** A tracker row whose application Apply could not finish (one per job). */
+/** A tracker row whose application did not send and is no longer in flight (one per job). */
 const NOT_SENT = `EXISTS (SELECT 1 FROM applications f
-  WHERE f.job_id = t.job_id AND f.state = 'failed' AND f.disposition IS NULL)`;
+  WHERE f.job_id = t.job_id
+    AND (
+      (f.state = 'failed' AND f.disposition IS NULL)
+      OR f.state = 'stopped'
+      OR f.posting_closed = 1
+      OR f.disposition = 'skipped'
+    ))`;
 
 function toFilterSql(filter: TrackerFilter, now: number) {
   const clauses: string[] = [];

@@ -417,20 +417,41 @@ WHERE state = 'ready'
     )
   );
 
--- 2. Legacy closed-posting applications whose job is still shortlisted/resume.
+-- 2. Legacy closed-posting jobs still in shortlisted/resume (via posting_closed,
+-- closed stage_note, or closed-posting error without a submitted application).
 -- Matches job-store.ts closeFoundUrls convention (stage='hidden', hide_owner='closed_listing').
 UPDATE jobs
 SET stage = 'hidden',
     hide_owner = 'closed_listing',
     stage_at = CAST(unixepoch('subsec') * 1000 AS INTEGER),
-    stage_note = 'Closed: this vacancy is no longer accepting applications.'
+    stage_note = CASE
+      WHEN stage_note LIKE 'Closed:%' THEN stage_note
+      ELSE 'Closed: this vacancy is no longer accepting applications.'
+    END
 WHERE stage IN ('shortlisted', 'resume')
-  AND hide_owner IS NULL
-  AND EXISTS (
-    SELECT 1 FROM applications a
-    WHERE a.job_id = jobs.id
-      AND a.posting_closed = 1
-      AND a.submitted_at IS NULL
+  AND (hide_owner IS NULL OR hide_owner = 'closed_listing')
+  AND NOT EXISTS (
+    SELECT 1 FROM applications submitted_app
+    WHERE submitted_app.job_id = jobs.id
+      AND submitted_app.submitted_at IS NOT NULL
+  )
+  AND (
+    EXISTS (
+      SELECT 1 FROM applications a
+      WHERE a.job_id = jobs.id
+        AND a.submitted_at IS NULL
+        AND (
+          a.posting_closed = 1
+          OR a.error LIKE 'The posting is closed:%'
+        )
+    )
+    OR stage_note LIKE 'Closed:%'
+    OR EXISTS (
+      SELECT 1 FROM resumes r
+      WHERE r.job_id = jobs.id
+        AND r.state = 'failed'
+        AND r.error LIKE '%The posting is closed:%'
+    )
   );
 
 -- 3a. Reconcile job_sites wrongly marked 'needs_sign_in' solely from a legacy
@@ -513,6 +534,52 @@ WHERE resolved_at IS NULL
         AND (s.health = 'healthy' OR s.sign_in_state = 'signed_in')
     )
   );
+-- 4. Legacy tracker rows still marked 'applying' for stopped or closed-posting applications.
+UPDATE tracker
+SET status = 'withdrawn',
+    status_at = COALESCE(
+      (SELECT a.updated_at FROM applications a WHERE a.job_id = tracker.job_id),
+      status_at
+    )
+WHERE status = 'applying'
+  AND applied_at IS NULL
+  AND EXISTS (
+    SELECT 1 FROM applications a
+    WHERE a.job_id = tracker.job_id
+      AND a.submitted_at IS NULL
+      AND (a.state = 'stopped' OR a.posting_closed = 1)
+  );
+
+-- 5. Deduplicate (application_id, task_id) rows in application_needs_you,
+-- keeping the newest attempt (and deterministic field_key tie-break), and
+-- prevent future inserts or task consolidations from creating duplicates.
+DELETE FROM application_needs_you
+WHERE EXISTS (
+  SELECT 1 FROM application_needs_you newer
+  WHERE newer.application_id = application_needs_you.application_id
+    AND newer.task_id = application_needs_you.task_id
+    AND (
+      newer.attempt > application_needs_you.attempt
+      OR (
+        newer.attempt = application_needs_you.attempt
+        AND newer.field_key > application_needs_you.field_key
+      )
+    )
+);
+DROP TRIGGER IF EXISTS application_needs_you_dedupe_insert;
+CREATE TRIGGER application_needs_you_dedupe_insert AFTER INSERT ON application_needs_you BEGIN
+  DELETE FROM application_needs_you
+  WHERE application_id = NEW.application_id
+    AND task_id = NEW.task_id
+    AND field_key <> NEW.field_key;
+END;
+DROP TRIGGER IF EXISTS application_needs_you_dedupe_update;
+CREATE TRIGGER application_needs_you_dedupe_update AFTER UPDATE OF task_id ON application_needs_you BEGIN
+  DELETE FROM application_needs_you
+  WHERE application_id = NEW.application_id
+    AND task_id = NEW.task_id
+    AND field_key <> NEW.field_key;
+END;
 `;
 
 export const JOB_STORE_SCHEMA: readonly string[] = [

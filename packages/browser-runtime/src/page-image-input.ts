@@ -102,6 +102,64 @@ async function capturePageImage(
   };
 }
 
+const pointerPositions = new WeakMap<Page, { x: number; y: number }>();
+
+function pointerSteps(
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+  minSteps: number,
+  maxSteps: number,
+  pxPerStep: number,
+): number {
+  const distance = Math.hypot(to.x - from.x, to.y - from.y);
+  return Math.max(minSteps, Math.min(maxSteps, Math.round(distance / pxPerStep)));
+}
+
+/** Smooth multi-step pointer motion from the page's last position to target. */
+async function movePointerSmoothly(
+  page: Page,
+  target: { x: number; y: number },
+  options: {
+    minSteps: number;
+    maxSteps: number;
+    pxPerStep: number;
+    subtleArc?: boolean;
+  },
+): Promise<void> {
+  const from = pointerPositions.get(page) ?? { x: 0, y: 0 };
+  const dx = target.x - from.x;
+  const dy = target.y - from.y;
+  const distance = Math.hypot(dx, dy);
+  const totalSteps = pointerSteps(
+    from,
+    target,
+    options.minSteps,
+    options.maxSteps,
+    options.pxPerStep,
+  );
+  if (options.subtleArc && distance >= 20) {
+    // Gentle perpendicular offset (<= 4px) so drags interpolate smoothly without teleporting.
+    const arcOffset = Math.min(4, distance * 0.025);
+    const nx = -dy / distance;
+    const ny = dx / distance;
+    const midX = (from.x + target.x) / 2 + nx * arcOffset;
+    const midY = (from.y + target.y) / 2 + ny * arcOffset;
+    const firstHalf = Math.max(2, Math.ceil(totalSteps / 2));
+    const secondHalf = Math.max(2, totalSteps - firstHalf);
+    await withPageConnectionLiveness(page, () =>
+      page.mouse.move(midX, midY, { steps: firstHalf }),
+    );
+    await withPageConnectionLiveness(page, () =>
+      page.mouse.move(target.x, target.y, { steps: secondHalf }),
+    );
+  } else {
+    await withPageConnectionLiveness(page, () =>
+      page.mouse.move(target.x, target.y, { steps: totalSteps }),
+    );
+  }
+  pointerPositions.set(page, { x: target.x, y: target.y });
+}
+
 /** CDP input is routed by the browser's hit testing, including OOPIFs. */
 export async function pointerPage(
   page: Page,
@@ -109,19 +167,23 @@ export async function pointerPage(
 ): Promise<ApplyWriteResult> {
   const press = watchPagePress(page);
   try {
-    await withPageConnectionLiveness(page, () =>
-      page.mouse.move(input.x, input.y),
+    await movePointerSmoothly(
+      page,
+      { x: input.x, y: input.y },
+      { minSteps: 8, maxSteps: 25, pxPerStep: 25 },
     );
     if (input.action === "click")
       await withPageConnectionLiveness(page, () =>
-        page.mouse.click(input.x, input.y),
+        page.mouse.click(input.x, input.y, { delay: 35 }),
       );
     else {
       await withPageConnectionLiveness(page, () => page.mouse.down());
       try {
         if (input.action === "drag")
-          await withPageConnectionLiveness(page, () =>
-            page.mouse.move(input.endX!, input.endY!, { steps: 20 }),
+          await movePointerSmoothly(
+            page,
+            { x: input.endX!, y: input.endY! },
+            { minSteps: 16, maxSteps: 32, pxPerStep: 15, subtleArc: true },
           );
         if (input.durationMs) await page.waitForTimeout(input.durationMs);
       } finally {
