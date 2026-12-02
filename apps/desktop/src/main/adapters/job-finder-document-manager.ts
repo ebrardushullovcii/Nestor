@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { BrowserWindow } from "electron";
 import type { ResumeDraftProcessor } from "@nestor/contracts";
-import { createConcurrencyLimiter } from "@nestor/core";
 import type { JobFinderDocumentManager } from "@nestor/job-finder";
 import JSZip from "jszip";
 import { getApplicationDocumentLibrary } from "../services/job-finder/application-document-library-instance";
@@ -129,12 +128,16 @@ async function renderLetterDocx(text: string): Promise<Buffer> {
   });
 }
 
+export const DEFAULT_PDF_RENDER_CONCURRENCY = 6;
+
 interface CreateLocalJobFinderDocumentManagerOptions {
   renderResumeHtml?: ResumeDraftProcessor["render"];
   inspectPdf?: ResumeDraftProcessor["inspectPdf"];
   outputDirectory: string;
   retainedResumePaths?: () => Promise<readonly string[]>;
   previewTestMode?: "ok" | "fail_once";
+  /** Maximum simultaneous hidden BrowserWindow PDF prints; read fresh per render. */
+  maxConcurrentPdfRenders?: () => number;
 }
 
 function throwIfPreviewAborted(signal?: AbortSignal): void {
@@ -145,18 +148,83 @@ function throwIfPreviewAborted(signal?: AbortSignal): void {
   throw new DOMException("Resume preview was superseded.", "AbortError");
 }
 
-const pdfRendering = createConcurrencyLimiter(2);
+interface PdfRenderWaiter {
+  capacity: () => number;
+  resolve: () => void;
+}
+
+/**
+ * Shared Chromium print-to-PDF pool whose admission scales dynamically with
+ * the person's Speed setting (and parallel resume writing) instead of a fixed
+ * 2-slot cap.
+ */
+function createDynamicPdfRenderPool() {
+  let active = 0;
+  const waiting: PdfRenderWaiter[] = [];
+
+  function normalize(capacity: () => number): number {
+    const value = capacity();
+    return Number.isFinite(value)
+      ? Math.max(1, Math.floor(value))
+      : DEFAULT_PDF_RENDER_CONCURRENCY;
+  }
+
+  function wakeNext(): void {
+    while (waiting.length > 0) {
+      const next = waiting[0]!;
+      if (active >= normalize(next.capacity)) break;
+      waiting.shift();
+      active += 1;
+      next.resolve();
+    }
+  }
+
+  async function acquire(capacity: () => number): Promise<() => void> {
+    wakeNext();
+    if (waiting.length === 0 && active < normalize(capacity)) {
+      active += 1;
+    } else {
+      await new Promise<void>((resolve) => {
+        waiting.push({ capacity, resolve });
+      });
+    }
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      active -= 1;
+      wakeNext();
+    };
+  }
+
+  return {
+    async run<T>(
+      capacity: () => number,
+      operation: () => Promise<T>,
+    ): Promise<T> {
+      const release = await acquire(capacity);
+      try {
+        return await operation();
+      } finally {
+        release();
+      }
+    },
+  };
+}
+
+const pdfRendering = createDynamicPdfRenderPool();
 
 async function renderPdfFromHtml(
   html: string,
   htmlPath: string,
   targetPath: string,
+  maxConcurrentPdfRenders: () => number,
   signal?: AbortSignal,
   onQueueWait?: (milliseconds: number) => void,
 ): Promise<void> {
   throwIfPreviewAborted(signal);
   const queuedAt = performance.now();
-  await pdfRendering.run(async () => {
+  await pdfRendering.run(maxConcurrentPdfRenders, async () => {
     onQueueWait?.(performance.now() - queuedAt);
     throwIfPreviewAborted(signal);
     await mkdir(path.dirname(htmlPath), { recursive: true });
@@ -220,7 +288,7 @@ async function renderPdfFromHtml(
 }
 
 /** Best-effort measurements never hold the live preview for a slow print. */
-function createPreviewPageCounter() {
+function createPreviewPageCounter(maxConcurrentPdfRenders: () => number) {
   const counts = new Map<string, number>();
   let queue: Promise<unknown> = Promise.resolve();
 
@@ -262,6 +330,7 @@ function createPreviewPageCounter() {
           html,
           path.join(directory, "resume.html"),
           pdfPath,
+          maxConcurrentPdfRenders,
           controller.signal,
         );
         const pageCount = await getPdfPageCount(pdfPath);
@@ -302,8 +371,10 @@ function employerFacingFileBaseName(
 export function createLocalJobFinderDocumentManager(
   options: CreateLocalJobFinderDocumentManagerOptions,
 ): JobFinderDocumentManager {
+  const maxConcurrentPdfRenders =
+    options.maxConcurrentPdfRenders ?? (() => DEFAULT_PDF_RENDER_CONCURRENCY);
   let shouldFailNextPreview = options.previewTestMode === "fail_once";
-  const countPreviewPages = createPreviewPageCounter();
+  const countPreviewPages = createPreviewPageCounter(maxConcurrentPdfRenders);
   const cleanup = createGeneratedResumeCleanup({
     directory: options.outputDirectory,
     retainedPaths: options.retainedResumePaths ?? (() => Promise.resolve([])),
@@ -437,6 +508,7 @@ export function createLocalJobFinderDocumentManager(
         renderLetterHtml(input.text, input.profile.fullName ?? ""),
         htmlPath,
         pdfPath,
+        maxConcurrentPdfRenders,
       );
       try {
         await rm(htmlPath, { force: true });
@@ -557,6 +629,7 @@ export function createLocalJobFinderDocumentManager(
         html,
         htmlPath,
         pdfPath,
+        maxConcurrentPdfRenders,
         input.signal,
         input.onQueueWait,
       );
@@ -565,9 +638,10 @@ export function createLocalJobFinderDocumentManager(
       } catch {
         /* Retried by managed cleanup. */
       }
-      // Chromium's sandboxed renderer processes do layout/printing (at most
-      // two). HTML generation and PDF parsing/hash work use the document
-      // worker too, leaving main to coordinate files and approval writes.
+      // Chromium's sandboxed renderer processes do layout/printing (bounded by
+      // the configured speed/parallelism pool). HTML generation and PDF
+      // parsing/hash work use the document worker too, leaving main to
+      // coordinate files and approval writes.
       const { pageCount, lastPageFillRatio, lastPageLineCount, sha256 } =
         options.inspectPdf
           ? await options.inspectPdf(pdfPath)

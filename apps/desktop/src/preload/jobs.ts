@@ -27,12 +27,47 @@ export function createJobsBridge(ipc: {
       subscribed = null;
     });
   };
-  // Main checks what it sends; the bridge passes it through.
+  interface ChannelSubscription {
+    handler: Listener;
+    subscribers: Set<{ listener: (value: unknown) => void; active: boolean }>;
+  }
+  const channels = new Map<string, ChannelSubscription>();
+  // Main checks what it sends; the bridge multiplexes all renderer subscribers
+  // through one underlying IPC listener per channel so Electron's EventEmitter
+  // never hits MaxListenersExceededWarning when many views subscribe at once.
   const listen = <T>(channel: string, listener: (value: T) => void) => {
     subscribe();
-    const handler: Listener = (_event, payload) => listener(payload as T);
-    ipc.on(channel, handler);
-    return () => ipc.removeListener(channel, handler);
+    let entry = channels.get(channel);
+    if (!entry) {
+      const subscribers = new Set<{
+        listener: (value: unknown) => void;
+        active: boolean;
+      }>();
+      const handler: Listener = (_event, payload) => {
+        for (const subscriber of [...subscribers]) {
+          if (subscriber.active) subscriber.listener(payload);
+        }
+      };
+      entry = { handler, subscribers };
+      channels.set(channel, entry);
+      ipc.on(channel, handler);
+    }
+    const subscriber = {
+      listener: listener as (value: unknown) => void,
+      active: true,
+    };
+    entry.subscribers.add(subscriber);
+    return () => {
+      if (!subscriber.active) return;
+      subscriber.active = false;
+      const current = channels.get(channel);
+      if (!current) return;
+      current.subscribers.delete(subscriber);
+      if (current.subscribers.size === 0) {
+        channels.delete(channel);
+        ipc.removeListener(channel, current.handler);
+      }
+    };
   };
   return {
     run: (name, input) =>

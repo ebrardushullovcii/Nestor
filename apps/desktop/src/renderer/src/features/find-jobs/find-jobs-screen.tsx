@@ -742,8 +742,8 @@ export function FindJobsScreen() {
           <button
             // A link in a 20px line: its own box is 24px tall (2px above
             // and below the text), and the negative margin keeps the line
-            // at 20px; the summary line's padding keeps the box unclipped.
-            className="inline-block -my-0.5 rounded-(--radius-small) py-0.5 font-medium text-(--link) underline underline-offset-2 outline-none hover:text-(--link-hover) focus-ring"
+            // at 20px; the summary wrapper's padding keeps the box unclipped.
+            className="inline-block shrink-0 whitespace-nowrap -my-0.5 rounded-(--radius-small) py-0.5 font-medium text-(--link) underline underline-offset-2 outline-none hover:text-(--link-hover) focus-ring"
             onClick={() => chooseFloor(null)}
             type="button"
           >
@@ -752,17 +752,26 @@ export function FindJobsScreen() {
         </>
       ) : null}
       {status.fitRunning === false && checkingFit + recheckingFit > 0 ? (
-        <span role="status">
-          {` · ${plural(checkingFit + recheckingFit, "job")} waiting for a fit score`}
-        </span>
+        <>
+          {" · "}
+          <span className="inline-block" role="status">
+            {`${plural(checkingFit + recheckingFit, "job")} waiting for a fit score`}
+          </span>
+        </>
       ) : recheckingFit > 0 ? (
-        <span role="status">
-          {` · Re-checking fit for ${plural(recheckingFit, "job")}`}
-        </span>
+        <>
+          {" · "}
+          <span className="inline-block" role="status">
+            {`Re-checking fit for ${plural(recheckingFit, "job")}`}
+          </span>
+        </>
       ) : checkingFit > 0 ? (
-        <span role="status">
-          {` · Checking fit for ${checkingFit.toLocaleString()} more…`}
-        </span>
+        <>
+          {" · "}
+          <span className="inline-block" role="status">
+            {`Checking fit for ${checkingFit.toLocaleString()} more…`}
+          </span>
+        </>
       ) : null}
     </span>
   );
