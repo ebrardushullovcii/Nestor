@@ -1,6 +1,10 @@
 import type { BrowserContext, Page } from "playwright";
 import { createHash } from "node:crypto";
 import { allowPrepareOnlyRunNavigation } from "./playwright-application-flow";
+import {
+  PAGE_CONNECTION_IDLE_MS,
+  withNavigationLiveness,
+} from "./browser-navigation";
 import { withBrowserReadLiveness } from "./browser-read-liveness";
 import {
   PreparedFormSnapshotSchema,
@@ -243,10 +247,13 @@ export async function restorePreparedForm(input: {
     // This exact initial GET is ours, even when its path contains /apply.
     // Redirects remain guarded, and no later page navigation inherits it.
     allowPrepareOnlyRunNavigation(page, input.snapshot.url);
-    await page.goto(input.snapshot.url, {
-      waitUntil: "domcontentloaded",
-      timeout: 0,
-    });
+    const opened = page;
+    await withNavigationLiveness(opened, () =>
+      opened.goto(input.snapshot.url, {
+        waitUntil: "domcontentloaded",
+        timeout: 0,
+      }),
+    );
     const fresh = await capturePreparedForm(page);
     if (
       !fresh ||
@@ -280,22 +287,34 @@ export async function restorePreparedForm(input: {
           });
         }
         if (payloads.length)
-          await control.setInputFiles(payloads, { timeout: 0 });
+          await control.setInputFiles(payloads, {
+            timeout: PAGE_CONNECTION_IDLE_MS,
+          });
       } else if (field.type === "checkbox" || field.type === "radio") {
         // Restore only changed native checked state; never click a control.
-        await control.evaluate((element, checked) => {
-          const input = element as HTMLInputElement;
-          Object.getOwnPropertyDescriptor(
-            HTMLInputElement.prototype,
-            "checked",
-          )?.set?.call(input, checked);
-          input.dispatchEvent(new Event("input", { bubbles: true }));
-          input.dispatchEvent(new Event("change", { bubbles: true }));
-        }, field.checked);
+        await control.evaluate(
+          (element, checked) => {
+            const input = element as HTMLInputElement;
+            Object.getOwnPropertyDescriptor(
+              HTMLInputElement.prototype,
+              "checked",
+            )?.set?.call(input, checked);
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+            input.dispatchEvent(new Event("change", { bubbles: true }));
+          },
+          field.checked,
+          { timeout: PAGE_CONNECTION_IDLE_MS },
+        );
       } else if (field.type.startsWith("select")) {
-        await control.selectOption(field.selected, { timeout: 0, force: true });
+        await control.selectOption(field.selected, {
+          timeout: PAGE_CONNECTION_IDLE_MS,
+          force: true,
+        });
       } else {
-        await control.fill(field.value, { timeout: 0, force: true });
+        await control.fill(field.value, {
+          timeout: PAGE_CONNECTION_IDLE_MS,
+          force: true,
+        });
       }
     }
     input.onProgress?.("verifying");

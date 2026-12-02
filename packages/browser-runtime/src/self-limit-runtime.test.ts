@@ -68,9 +68,10 @@ test("rendered snapshots do not wait for semantic readiness on a continually cha
 
 test("active navigation can continue past 20 seconds with connection progress", async () => {
   vi.useFakeTimers();
-  const listeners = new Map<string, () => void>();
+  const listeners = new Map<string, (...args: unknown[]) => void>();
   let finish!: () => void;
   const close = vi.fn(() => Promise.resolve());
+  const mainFrame = {};
   const goto = vi.fn(
     () =>
       new Promise<null>((resolve) => {
@@ -81,20 +82,31 @@ test("active navigation can continue past 20 seconds with connection progress", 
     goto,
     content: () => Promise.resolve("Complete"),
     locator: () => ({ evaluate: () => Promise.resolve("Complete") }),
-    frames: () => [],
+    mainFrame: () => mainFrame,
+    frames: () => [mainFrame],
     url: () => "https://example.test",
     close,
-    on: (name: string, listener: () => void) => listeners.set(name, listener),
+    on: (name: string, listener: (...args: unknown[]) => void) =>
+      listeners.set(name, listener),
     off: (name: string) => listeners.delete(name),
   } as unknown as Page;
+  const documentResponse = {
+    status: () => 200,
+    headers: () => ({ "content-type": "text/html" }),
+    request: () => ({
+      isNavigationRequest: () => true,
+      resourceType: () => "document",
+      frame: () => mainFrame,
+    }),
+  };
   const pending = readRenderedPageHtml(
     { newPage: () => Promise.resolve(page) } as unknown as BrowserContext,
     page.url(),
   );
   await vi.advanceTimersByTimeAsync(10_000);
-  listeners.get("response")?.();
+  listeners.get("response")?.(documentResponse);
   await vi.advanceTimersByTimeAsync(10_000);
-  listeners.get("response")?.();
+  listeners.get("response")?.(documentResponse);
   await vi.advanceTimersByTimeAsync(5_000);
   expect(close).not.toHaveBeenCalled();
   expect(goto).toHaveBeenCalledWith(page.url(), {

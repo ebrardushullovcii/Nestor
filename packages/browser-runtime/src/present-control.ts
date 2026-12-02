@@ -403,7 +403,10 @@ async function comboboxTrigger(element: ElementHandle) {
  * view; if its click point is covered, centre it. Then check again and
  * report any remaining obstruction without waiting for it to clear.
  */
-export async function clickPresent(locator: Locator): Promise<void> {
+export async function clickPresent(
+  locator: Locator,
+  signal?: AbortSignal,
+): Promise<void> {
   let element = await presentControl(locator);
   try {
     let target = await inspectClickTarget(element);
@@ -430,6 +433,7 @@ export async function clickPresent(locator: Locator): Promise<void> {
       // menu) can cover an adjacent control. Dismiss it by blurring/escaping
       // focus first, and if still open, clicking a safe neutral background
       // point outside the popup.
+      signal?.throwIfAborted();
       await blurAndEscapeActive(element);
       await element.dispose();
       element = await presentControl(locator);
@@ -439,6 +443,7 @@ export async function clickPresent(locator: Locator): Promise<void> {
           () => null,
         );
         if (neutral) {
+          signal?.throwIfAborted();
           await clickNeutralBackground(
             element,
             neutral,
@@ -460,6 +465,7 @@ export async function clickPresent(locator: Locator): Promise<void> {
       }
     }
     if ("error" in target) throw new Error(target.error);
+    signal?.throwIfAborted();
     await element.click({
       timeout: 0,
       force: true,

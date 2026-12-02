@@ -846,28 +846,53 @@ async function resolveBrowserDebugPort(
   );
 }
 
+async function waitForBrowserConnection<T>(
+  connect: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (!signal) return connect();
+  signal.throwIfAborted();
+  let onAbort!: () => void;
+  const stopped = new Promise<never>((_, reject) => {
+    onAbort = () =>
+      reject(
+        signal.reason instanceof Error
+          ? signal.reason
+          : new Error("Stopped while attaching to Chrome."),
+      );
+  });
+  signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    return await Promise.race([connect(), stopped]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
 /** Recheck endpoint liveness before each reconnect; Stop interrupts backoff. */
 export async function attachToLiveDebugger<T>(input: {
   attach(): Promise<T>;
   endpointReady(): Promise<boolean>;
   signal: AbortSignal;
 }): Promise<T> {
-  let delayMs = 250;
-  for (;;) {
-    input.signal.throwIfAborted();
-    try {
-      return await input.attach();
-    } catch (cause) {
+  return waitForBrowserConnection(async () => {
+    let delayMs = 250;
+    for (;;) {
       input.signal.throwIfAborted();
-      if (!(await input.endpointReady()))
-        throw new Error(
-          "Chrome's debugging endpoint disappeared while attaching.",
-          { cause },
-        );
-      await waitForConnection(delayMs, undefined, { signal: input.signal });
-      delayMs = Math.min(4_000, delayMs * 2);
+      try {
+        return await input.attach();
+      } catch (cause) {
+        input.signal.throwIfAborted();
+        if (!(await input.endpointReady()))
+          throw new Error(
+            "Chrome's debugging endpoint disappeared while attaching.",
+            { cause },
+          );
+        await waitForConnection(delayMs, undefined, { signal: input.signal });
+        delayMs = Math.min(4_000, delayMs * 2);
+      }
     }
-  }
+  }, input.signal);
 }
 
 async function waitForDebuggerEndpoint(
@@ -936,6 +961,7 @@ async function navigatePageToTarget(input: {
   page: Page;
   targetUrl: string;
   timeout?: number;
+  signal?: AbortSignal;
   requireExactTarget?: boolean;
 }): Promise<boolean> {
   const alreadyAtTarget = input.requireExactTarget
@@ -946,11 +972,14 @@ async function navigatePageToTarget(input: {
   }
 
   allowPrepareOnlyRunNavigation(input.page, input.targetUrl);
-  await withNavigationLiveness(input.page, () =>
-    input.page.goto(input.targetUrl, {
-      waitUntil: "domcontentloaded",
-      ...(input.timeout !== undefined ? { timeout: 0 } : {}),
-    }),
+  await withNavigationLiveness(
+    input.page,
+    () =>
+      input.page.goto(input.targetUrl, {
+        waitUntil: "domcontentloaded",
+        ...(input.timeout !== undefined ? { timeout: 0 } : {}),
+      }),
+    input.signal,
   );
 
   return true;
@@ -1152,12 +1181,14 @@ async function prepareAutomationPageForTarget(
         page,
         targetUrl: options.targetUrl,
         ...(options.navigationTimeoutMs !== undefined ? { timeout: 0 } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
         ...(options.requireExactTarget !== undefined
           ? { requireExactTarget: options.requireExactTarget }
           : {}),
       });
       options.signal?.throwIfAborted();
     } catch (error) {
+      options.signal?.throwIfAborted();
       const timeoutReached =
         error instanceof Error && error.name === "TimeoutError";
       const targetOriginReached = (() => {
@@ -2056,7 +2087,15 @@ export function createBrowserAgentRuntime(
           const endpoint =
             (await getDebuggerWebSocketUrl(activeDebugPort)) ??
             `http://127.0.0.1:${activeDebugPort}`;
-          return chromium.connectOverCDP(endpoint, { timeout: 0 });
+          signal.throwIfAborted();
+          const connection = await chromium.connectOverCDP(endpoint);
+          // Playwright has no signal option. Release a late CDP attachment
+          // after Stop; closing this connection disconnects the transport.
+          if (signal.aborted) {
+            await connection.close();
+            signal.throwIfAborted();
+          }
+          return connection;
         },
       }),
     );
@@ -2070,13 +2109,15 @@ export function createBrowserAgentRuntime(
       return browserPromise;
     }
     if (browserPromise) {
+      const existing = browserPromise;
       try {
-        const browser = await browserPromise;
+        const browser = await waitForBrowserConnection(() => existing, signal);
 
         if (browser.isConnected()) {
           return browser;
         }
       } catch {
+        signal?.throwIfAborted();
         resetBrowserConnection();
       }
     }
@@ -2950,10 +2991,13 @@ export function createBrowserAgentRuntime(
           page = await context.newPage();
           await ensurePrepareOnlyMutationGuard(page, false);
           allowPrepareOnlyRunNavigation(page, applicationUrl);
-          await page.goto(applicationUrl, {
-            waitUntil: "domcontentloaded",
-            timeout: 0,
-          });
+          const opened = page;
+          await withNavigationLiveness(opened, () =>
+            opened.goto(applicationUrl, {
+              waitUntil: "domcontentloaded",
+              timeout: 0,
+            }),
+          );
           bindPreparedApplicationPage(pageBindingKey, page);
           await options.onApplicationPageRestored?.(pageBindingKey, page);
           return;
@@ -2967,10 +3011,13 @@ export function createBrowserAgentRuntime(
       }
       // Re-enter with GET; never replay a credential, challenge or application POST.
       allowPrepareOnlyRunNavigation(page, applicationUrl ?? page.url());
-      await page.goto(applicationUrl ?? page.url(), {
-        waitUntil: "domcontentloaded",
-        timeout: 0,
-      });
+      const bound = page;
+      await withNavigationLiveness(bound, () =>
+        bound.goto(applicationUrl ?? bound.url(), {
+          waitUntil: "domcontentloaded",
+          timeout: 0,
+        }),
+      );
     },
     async armApplicationFormAction(_source, input) {
       await rebindPreparedApplicationPage(input.pageBindingKey);
@@ -4108,7 +4155,10 @@ export function createBrowserAgentRuntime(
           }
         }
 
-        const searchMechanics = createPlaywrightApplyPageMechanics(page);
+        const searchMechanics = createPlaywrightApplyPageMechanics(
+          page,
+          agentOptions.signal,
+        );
         const fillCredential =
           (fill: AgentDiscoveryOptions["fillSavedCredential"]) =>
           async (ref: string, credentialId: string) => {

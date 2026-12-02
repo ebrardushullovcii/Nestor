@@ -806,7 +806,6 @@ describe("playwright browser runtime", () => {
       );
       expect(connectOverCDPMock).toHaveBeenCalledWith(
         `ws://127.0.0.1:${debugPort}/devtools/browser/test`,
-        { timeout: 0 },
       );
       expect(spawnMock.mock.calls[0]?.[1]).toContain(
         "--disable-session-crashed-bubble",
@@ -918,7 +917,6 @@ describe("playwright browser runtime", () => {
       expect(launchedChromeProcess.exitCode).toBe(0);
       expect(connectOverCDPMock).toHaveBeenCalledWith(
         `ws://127.0.0.1:${debugPort}/devtools/browser/test`,
-        { timeout: 0 },
       );
     } finally {
       await rm(userDataDir, { recursive: true, force: true });
@@ -4746,4 +4744,20 @@ test("Stop interrupts CDP attach backoff", async () => {
   ).rejects.toMatchObject({ name: "AbortError" });
   await pending;
   expect(attach).toHaveBeenCalledOnce();
+});
+
+test("Stop interrupts a pending CDP handshake without starting another attach", async () => {
+  const { attachToLiveDebugger } = await import("./playwright-browser-runtime");
+  const stop = new AbortController();
+  const attach = vi.fn(() => new Promise<never>(() => {}));
+  const endpointReady = vi.fn();
+  const result = attachToLiveDebugger({
+    attach,
+    endpointReady,
+    signal: stop.signal,
+  });
+  stop.abort(new Error("Stopped during handshake"));
+  await expect(result).rejects.toThrow("Stopped during handshake");
+  expect(attach).toHaveBeenCalledOnce();
+  expect(endpointReady).not.toHaveBeenCalled();
 });

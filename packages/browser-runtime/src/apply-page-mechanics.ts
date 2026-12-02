@@ -13,6 +13,7 @@ import { watchFormMutations, watchPagePress } from "./page-press-facts";
 import { waitForPageSettle } from "./wait-for-page-settle";
 import { withBrowserReadLiveness } from "./browser-read-liveness";
 import {
+  isMainDocumentRequest,
   withNavigationLiveness,
   withPageConnectionLiveness,
 } from "./browser-navigation";
@@ -75,7 +76,7 @@ import type {
   RawApplyPage,
 } from "@nestor/contracts";
 import { describeBrowserError, isPageReplacedError } from "@nestor/contracts";
-import type { Frame, Locator, Page } from "playwright";
+import type { Frame, Locator, Page, Request } from "playwright";
 import { readPageLinkedText } from "./page-linked-text";
 import { isVisibleFrame, readVisibleText } from "./visible-page-text";
 import { readPageMessages } from "./page-messages";
@@ -2724,9 +2725,9 @@ async function adoptApplyPopup(
       error:
         "An account window belongs to its original application and cannot be adopted.",
     };
-  await opened
-    .waitForLoadState("domcontentloaded", { timeout: 0 })
-    .catch(() => undefined);
+  await withNavigationLiveness(opened, () =>
+    opened.waitForLoadState("domcontentloaded", { timeout: 0 }),
+  ).catch(() => undefined);
   if (opened.isClosed())
     return { ok: false, error: "That tab is no longer open." };
   if (keepPopup) {
@@ -2974,18 +2975,41 @@ function describeWriteFailure(error: unknown, fallback: string): string {
  * the new page means the read that follows sees where the click went rather
  * than the document it destroyed on the way.
  */
-async function clickAndSettle(page: Page, locator: Locator): Promise<void> {
-  await withPageConnectionLiveness(page, async () => {
-    const interaction = await evaluatePresent(
-      locator,
-      readPressability,
-      undefined,
+async function clickAndSettle(
+  page: Page,
+  locator: Locator,
+  parent?: AbortSignal,
+): Promise<void> {
+  let navigating = false;
+  const started = (request: Request) => {
+    if (isMainDocumentRequest(page, request)) navigating = true;
+  };
+  page.on("request", started);
+  try {
+    await withNavigationLiveness(
+      page,
+      async (signal) => {
+        const interaction = await evaluatePresent(
+          locator,
+          readPressability,
+          undefined,
+        );
+        if (interaction.disabled) throw new Error("The control is disabled.");
+        if (interaction.inert) throw new Error("The control is inert.");
+        signal.throwIfAborted();
+        await clickPresent(locator, signal);
+        // Playwright waits for a click-initiated navigation to commit. Only
+        // that document needs settling; the old page may still be loading.
+        if (navigating) {
+          signal.throwIfAborted();
+          await page.waitForLoadState("domcontentloaded", { timeout: 0 });
+        }
+      },
+      parent,
     );
-    if (interaction.disabled) throw new Error("The control is disabled.");
-    if (interaction.inert) throw new Error("The control is inert.");
-    await clickPresent(locator);
-    await page.waitForLoadState("domcontentloaded", { timeout: 0 });
-  });
+  } finally {
+    page.off("request", started);
+  }
 }
 
 /**
@@ -3020,8 +3044,18 @@ async function withFieldLookup(
 /** The live-page implementation of the apply mechanics. */
 export function createPlaywrightApplyPageMechanics(
   page: Page,
+  signal?: AbortSignal,
 ): ApplyRawPageHands {
-  return withTaskPageTabs(page, createSinglePageMechanics);
+  const hands = withTaskPageTabs(page, createSinglePageMechanics);
+  if (!signal) return hands;
+  // Tabs are cached per page, while Stop belongs to the current run.
+  return {
+    ...hands,
+    clickElement(ref, options) {
+      const press = { applicationSend: false, ...options, signal };
+      return hands.clickElement(ref, press);
+    },
+  };
 }
 
 function createSinglePageMechanics(page: Page): ApplyRawPageHands {
@@ -3542,7 +3576,11 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
         };
       }
     },
-    clickElement: async (ref, options): Promise<ApplyWriteResult> => {
+    clickElement: async (
+      ref,
+      options?: { applicationSend: boolean; signal?: AbortSignal },
+    ): Promise<ApplyWriteResult> => {
+      options?.signal?.throwIfAborted();
       const closedShadow = /^s\d+$/u.test(ref);
       const target = closedShadow
         ? null
@@ -3552,10 +3590,15 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
           controlLocator(page, ref));
       const origin =
         options?.applicationSend && target
-          ? await evaluatePresent(
-              target,
-              (element) => element.ownerDocument.location?.origin,
-              undefined,
+          ? await withPageConnectionLiveness(
+              page,
+              () =>
+                evaluatePresent(
+                  target,
+                  (element) => element.ownerDocument.location?.origin,
+                  undefined,
+                ),
+              options.signal,
             ).catch(() => undefined)
           : undefined;
       const press = watchPagePress(
@@ -3575,7 +3618,7 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
               error: `There is nothing called ${ref} here.`,
             };
           else {
-            await clickAndSettle(page, target);
+            await clickAndSettle(page, target, options?.signal);
             result = { ok: true, observedValue: "clicked" };
           }
         }
@@ -3585,12 +3628,18 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
           error: describeWriteFailure(error, "That would not respond."),
         };
       }
+      const controlState = target
+        ? await withPageConnectionLiveness(
+            page,
+            () => controlResultState(target),
+            options?.signal,
+          ).catch(() => undefined)
+        : (result.controlState ?? { present: false });
+      const clickFacts = await press.finish(options?.signal);
       return {
         ...result,
-        controlState: target
-          ? await controlResultState(target)
-          : (result.controlState ?? { present: false }),
-        clickFacts: await press.finish(),
+        ...(controlState ? { controlState } : {}),
+        clickFacts,
       };
     },
     scroll: async (direction): Promise<ApplyWriteResult> => {
@@ -3656,7 +3705,7 @@ export function createPlaywrightApplyPageSession(input: {
 }) {
   const { page } = input;
   configureTaskPageOwner(page, input.onPage);
-  const mechanics = createPlaywrightApplyPageMechanics(page);
+  const mechanics = createPlaywrightApplyPageMechanics(page, input.signal);
   // Attempts already handed to the workflow layer. Each read hands out one
   // it has not seen, and the one that matters most first: the page trying to
   // open a tab or send the form is never hidden behind its own analytics.
@@ -3683,7 +3732,7 @@ export function createPlaywrightApplyPageSession(input: {
         grant,
         async () => {
           try {
-            return await clickAndSettle(page, locator);
+            return await clickAndSettle(page, locator, input.signal);
           } finally {
             await tracePage(page, "login_action");
           }
@@ -3825,12 +3874,13 @@ export function createPlaywrightApplyPageSession(input: {
       clickableLocator(page, ref),
     click: async (locator) => {
       try {
-        return await clickAndSettle(page, locator);
+        return await clickAndSettle(page, locator, input.signal);
       } finally {
         await tracePage(page, "account_action");
       }
     },
-    mechanics: createPlaywrightApplyPageMechanics,
+    mechanics: (child) =>
+      createPlaywrightApplyPageMechanics(child, input.signal),
     adoptOpenedTab: (index, keepPopup) =>
       adoptApplyPopup(activeTaskPage(page), index, keepPopup),
   });
