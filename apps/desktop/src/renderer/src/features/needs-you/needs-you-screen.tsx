@@ -218,7 +218,7 @@ function useReadyForms() {
           limit: 50,
         });
         const candidateRows = page.rows.filter(
-          (row) => !isUnfilledDeclinedApplication(row),
+          (row) => row.state === "ready" && !isUnfilledDeclinedApplication(row),
         );
         const getDetails = window.nestor.jobFinder.getApplicationDetails;
         const rows =
@@ -253,6 +253,176 @@ function useReadyForms() {
     };
   }, []);
   return ready;
+}
+
+/**
+ * Sends Nestor pressed without site confirmation. Surfaced here so they do
+ * not sit forgotten in Applications; settling them never sends anything.
+ */
+function useUncertainSends() {
+  const [uncertain, setUncertain] = useState<{
+    rows: ApplicationRow[];
+    more: boolean;
+  }>({ rows: [], more: false });
+  const readRef = useRef<() => Promise<void>>(() => Promise.resolve());
+  useEffect(() => {
+    let live = true;
+    const read = async () => {
+      const listApplications = window.nestor.jobFinder?.listApplications;
+      if (typeof listApplications !== "function") return;
+      try {
+        const page = await listApplications({
+          state: "uncertain",
+          limit: 20,
+        });
+        const rows = page.rows.filter((row) => row.state === "uncertain");
+        if (live) setUncertain({ rows, more: page.nextCursor !== null });
+      } catch {
+        /* Keep the last list; the next change reads again. */
+      }
+    };
+    readRef.current = read;
+    const unsubscribe = window.nestor.jobs.onChange((change) => {
+      if (change.cause === "application") void read();
+    });
+    void read();
+    return () => {
+      live = false;
+      readRef.current = () => Promise.resolve();
+      unsubscribe();
+    };
+  }, []);
+  const remove = useCallback((id: number) => {
+    setUncertain((previous) => ({
+      ...previous,
+      rows: previous.rows.filter((row) => row.id !== id),
+    }));
+  }, []);
+  const refresh = useCallback(() => {
+    void readRef.current();
+  }, []);
+  return { ...uncertain, remove, refresh };
+}
+
+function UncertainSendsCard(props: {
+  rows: readonly ApplicationRow[];
+  more: boolean;
+  onOpen: (jobId: number) => void;
+  onSettled: (id: number) => void;
+  onRefresh: () => void;
+}) {
+  const { showToast } = useToast();
+  const [settling, setSettling] = useState<{
+    id: number;
+    sent: boolean;
+  } | null>(null);
+  const label = `${props.rows.length}${props.more ? "+" : ""}`;
+
+  async function settle(id: number, sent: boolean) {
+    const resolve =
+      window.nestor.jobFinder?.resolveUncertainSend ??
+      window.nestor.jobFinder?.reportApplicationSend;
+    if (typeof resolve !== "function") {
+      showToast({
+        title: "Could not update this application right now.",
+        tone: "warning",
+      });
+      return;
+    }
+    setSettling({ id, sent });
+    try {
+      const done = await resolve({ id, sent });
+      if (done) {
+        props.onSettled(id);
+        showToast({
+          title: sent
+            ? "Moved to Applied."
+            : "Marked as not sent. Apply won't send it again by itself.",
+          tone: "success",
+        });
+      } else {
+        showToast({
+          title:
+            "This application had already moved on. Check it in Applications.",
+          tone: "warning",
+        });
+      }
+      props.onRefresh();
+    } catch (error) {
+      showToast({ title: describeError(error), tone: "warning" });
+    } finally {
+      setSettling(null);
+    }
+  }
+
+  return (
+    <section
+      aria-label="Check uncertain sends"
+      className="grid gap-2 rounded-(--radius-panel) border border-(--surface-panel-border) px-3 py-2.5"
+      data-needs-uncertain
+    >
+      <div className="grid gap-0.5">
+        <h2 className="text-sm font-medium text-foreground">
+          Check uncertain sends ({label})
+        </h2>
+        <p className="text-xs text-foreground-soft">
+          Nestor pressed send, but the site did not confirm receipt. Check the
+          employer site, then mark each one — Nestor will not send them again by
+          itself.
+        </p>
+      </div>
+      <ul className="m-0 grid max-h-40 list-none divide-y divide-(--surface-panel-border) overflow-y-auto p-0">
+        {props.rows.map((row) => {
+          const itemLabel = [row.company, row.title]
+            .filter(Boolean)
+            .join(" · ");
+          const rowBusy = settling?.id === row.id;
+          return (
+            <li
+              key={row.id}
+              className="flex flex-wrap items-center justify-between gap-2 py-1.5 first:pt-0 last:pb-0"
+              data-uncertain-application-id={row.id}
+            >
+              <span
+                className="min-w-0 flex-1 truncate text-sm text-foreground"
+                title={itemLabel}
+              >
+                {itemLabel}
+              </span>
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                <Button
+                  disabled={settling !== null}
+                  onClick={() => props.onOpen(row.jobId)}
+                  size="toolbar"
+                  variant="ghost"
+                >
+                  Open in Applications
+                </Button>
+                <Button
+                  disabled={settling !== null}
+                  onClick={() => void settle(row.id, true)}
+                  pending={rowBusy && settling.sent}
+                  size="toolbar"
+                  variant="outline"
+                >
+                  Sent
+                </Button>
+                <Button
+                  disabled={settling !== null}
+                  onClick={() => void settle(row.id, false)}
+                  pending={rowBusy && !settling.sent}
+                  size="toolbar"
+                  variant="outline"
+                >
+                  Not sent
+                </Button>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
 }
 
 /** A group's heading row: what the group is, how many, and its one action. */
@@ -462,6 +632,7 @@ export function NeedsYouScreen() {
   }, [sitesPending, sites.loading, sites.rows, loadMoreSites]);
   const siteCount = sites.nextCursor === null ? siteRows.length : sites.total;
   const ready = useReadyForms();
+  const uncertain = useUncertainSends();
   const { walk, checks } = useWorkThrough();
   const walkItem = currentWorkItem(walk);
   const walkThroughState = useRef(walk);
@@ -700,6 +871,8 @@ export function NeedsYouScreen() {
   };
   const readyCount = ready.rows.length;
   const readyLabel = `${readyCount}${ready.more ? "+" : ""}`;
+  const uncertainCount = uncertain.rows.length;
+  const uncertainLabel = `${uncertainCount}${uncertain.more ? "+" : ""}`;
   const walkSites = () =>
     workThrough.start(siteRows.map((row) => toWorkItem(row)));
   const sitesHeader = (inList: boolean) => (
@@ -749,6 +922,7 @@ export function NeedsYouScreen() {
           ? ` · ${(list.total + siteRows.length).toLocaleString()} to work through`
           : ""}
         {readyCount > 0 ? ` · ${readyLabel} ready to send` : ""}
+        {uncertainCount > 0 ? ` · ${uncertainLabel} uncertain` : ""}
       </span>
     ) : (
       <span className="tabular-nums">
@@ -891,6 +1065,17 @@ export function NeedsYouScreen() {
                 <AiAccountNeedItem key={need.id} need={need} />
               ))
             : null}
+          {tab === "tasks" && uncertainCount > 0 ? (
+            <UncertainSendsCard
+              more={uncertain.more}
+              onOpen={(jobId) =>
+                void navigateTo(`/job-finder/applications?jobId=${jobId}`)
+              }
+              onRefresh={uncertain.refresh}
+              onSettled={uncertain.remove}
+              rows={uncertain.rows}
+            />
+          ) : null}
           {tab === "tasks" && kind ? (
             <p className="flex items-center gap-2 text-sm text-foreground-soft">
               Showing {KIND_FILTER_LABEL[kind].toLowerCase()} only.
@@ -1144,12 +1329,16 @@ export function NeedsYouScreen() {
                     onClick: () => void navigateTo("/job-finder/applications"),
                   }}
                   detail={
-                    accountNeeds.length > 0
-                      ? "Your AI account, above, is the only thing waiting on you. Questions from forms and site sign-ins also wait here when they come up."
-                      : "When a form asks something your profile cannot answer, or a site needs you to sign in, it waits here. Applications keep running meanwhile."
+                    accountNeeds.length > 0 && uncertainCount > 0
+                      ? "Your AI account and uncertain sends, above, are the only things waiting on you. Questions from forms and site sign-ins also wait here when they come up."
+                      : accountNeeds.length > 0
+                        ? "Your AI account, above, is the only thing waiting on you. Questions from forms and site sign-ins also wait here when they come up."
+                        : uncertainCount > 0
+                          ? "Check the uncertain sends above. Questions from forms and site sign-ins also wait here when they come up."
+                          : "When a form asks something your profile cannot answer, or a site needs you to sign in, it waits here. Applications keep running meanwhile."
                   }
                   title={
-                    accountNeeds.length > 0
+                    accountNeeds.length > 0 || uncertainCount > 0
                       ? "Nothing else needs you"
                       : "You're all caught up"
                   }

@@ -217,6 +217,7 @@ export async function contactSheets(out, shots, prefix = "") {
 const BODY_FIELDS = ["request", "response", "result", "arguments"];
 const INDEX_FIELDS = [
   "id",
+  "runId",
   "modelTurnId",
   "toolCallId",
   "applicationKey",
@@ -334,16 +335,27 @@ const countBy = (items, key) => {
   return counts;
 };
 
-function attemptTiming(attempts) {
-  const spans = attempts.map(({ first, last }) => [
-    Date.parse(first),
-    Date.parse(last),
-  ]);
+export function attemptTiming(attempts) {
+  const spans = attempts
+    .map(({ first, last }) => [Date.parse(first), Date.parse(last)])
+    .filter(
+      ([first, last]) =>
+        Number.isFinite(first) && Number.isFinite(last) && last >= first,
+    )
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   if (!spans.length) return null;
-  const start = Math.min(...spans.map(([first]) => first));
-  const end = Math.max(...spans.map(([, last]) => last));
+  // Merge overlapping intervals so concurrent attempts/sources never sum above wall time.
+  const merged = [];
+  for (const [first, last] of spans) {
+    const prev = merged.at(-1);
+    if (prev && first <= prev[1]) prev[1] = Math.max(prev[1], last);
+    else merged.push([first, last]);
+  }
+  const start = merged[0][0];
+  const end = merged.at(-1)[1];
+  const activeMs = merged.reduce((ms, [first, last]) => ms + (last - first), 0);
   return {
-    minutes: spans.reduce((ms, [first, last]) => ms + last - first, 0) / 60000,
+    minutes: activeMs / 60000,
     wallMinutes: (end - start) / 60000,
   };
 }
@@ -606,32 +618,48 @@ async function writePack(options) {
     attemptPrefix
       ? String(key).startsWith(attemptPrefix)
       : key === applicationKey;
+  const ownRunId = (runId) =>
+    ownKey(runId) || (app != null && runId === `application_run_${app.id}`);
+  const searchIdSet = new Set(searches.map((s) => String(s.id)));
+  const isForeignSearchRunId = (runId) =>
+    /^application_/u.test(runId) ||
+    (searchIdSet.size > 0 &&
+      /^search_/u.test(runId) &&
+      !searchIdSet.has(runId));
   const inRun = (at) =>
     (!Number.isFinite(startMs) || at >= startMs) &&
     (!Number.isFinite(endMs) || at <= endMs);
-  const isRelevant = (e) => {
-    if (e.event === "run_header") return true;
+  const isRelevantEvent = (e) => {
+    if (e.event === "run_header") return false;
     // A driver command belongs to the run it started in; its bound key is
     // only the last one bound for screenshots.
     if (e.event === "operator_action" && e.source === "driver")
       return inRun(Date.parse(e.startedAt ?? e.at));
     if (e.event === "operator_action" && app && e.applicationKeys?.some(ownKey))
       return !Number.isFinite(endMs) || Date.parse(e.at) <= endMs;
-    if (
-      e.event === "application_requested" &&
-      app &&
-      e.sel?.includes(app.job_id)
-    )
-      return true;
-    if (e.applicationKey && applicationKey) return ownKey(e.applicationKey);
-    if (e.applicationKeys && applicationKey)
-      return e.applicationKeys.some(ownKey);
+    if (e.event === "application_requested" && app && Array.isArray(e.sel))
+      return e.sel.includes(app.job_id);
+    if (isApplicationPack && applicationKey) {
+      if (e.applicationKey && !ownKey(e.applicationKey)) return false;
+      if (e.applicationKeys && !e.applicationKeys.some(ownKey)) return false;
+      if (e.runId && !ownRunId(e.runId)) return false;
+      if (e.applicationKey || e.applicationKeys || e.runId) return true;
+    } else {
+      if (e.applicationKey && applicationKey) return ownKey(e.applicationKey);
+      if (e.applicationKeys && applicationKey)
+        return e.applicationKeys.some(ownKey);
+    }
     // A search and an application run side by side in one trace. Each
     // records its own key: an application its applicationKey, a search the
     // source it works on. A pack keeps only its own run's records.
     if (isApplicationPack && (e.sourceId != null || e.sourceIds?.length))
       return false;
-    if (kind === "search" && (e.applicationKey || e.applicationKeys?.length))
+    if (
+      kind === "search" &&
+      (e.applicationKey ||
+        e.applicationKeys?.length ||
+        (e.runId && isForeignSearchRunId(e.runId)))
+    )
       return false;
     // Retain settings history and header facts; unscoped activity belongs only
     // to this run's persisted time interval, never the whole session.
@@ -643,12 +671,12 @@ async function writePack(options) {
       (!Number.isFinite(endMs) || at <= endMs)
     );
   };
-  let relevant = windowed.filter(isRelevant);
+  let ownEvents = windowed.filter(isRelevantEvent);
   if (kind === "search" && Number.isFinite(endMs)) {
     // A model call, turn or tool call that began during the search belongs to
     // it, including the records of how it ended after the search stopped.
     const begun = new Set(
-      relevant
+      ownEvents
         .filter((e) =>
           [
             "provider_request",
@@ -658,11 +686,81 @@ async function writePack(options) {
         )
         .map((e) => e.id),
     );
-    const kept = new Set(relevant);
-    relevant = windowed.filter(
-      (e) => kept.has(e) || (e.id != null && begun.has(e.id)),
+    const kept = new Set(ownEvents);
+    ownEvents = windowed.filter(
+      (e) =>
+        e.event !== "run_header" &&
+        (kept.has(e) || (e.id != null && begun.has(e.id))),
     );
   }
+  // Scope run_header records to the process/run matching this pack's own events
+  // and exclude foreign headers or headers recorded after this run ended.
+  const ownPids = new Set(
+    ownEvents.map((e) => e.pid).filter((pid) => pid != null),
+  );
+  const ownRunIds = new Set(
+    ownEvents.map((e) => e.runId).filter((id) => typeof id === "string"),
+  );
+  const ownEventTimes = ownEvents
+    .filter((e) => e.at && !e.event.startsWith("settings_"))
+    .map((e) => Date.parse(e.at))
+    .filter(Number.isFinite);
+  const effStartMs = Number.isFinite(startMs)
+    ? ownEventTimes.length
+      ? Math.min(startMs, ownEventTimes[0])
+      : startMs
+    : ownEventTimes.length
+      ? ownEventTimes[0]
+      : NaN;
+  const effEndMs = Number.isFinite(endMs)
+    ? ownEventTimes.length
+      ? Math.max(endMs, ownEventTimes.at(-1))
+      : endMs
+    : ownEventTimes.length
+      ? ownEventTimes.at(-1)
+      : Infinity;
+  const candidateHeaders = windowed.filter((e) => {
+    if (e.event !== "run_header") return false;
+    if (isApplicationPack && applicationKey) {
+      if (e.applicationKey && !ownKey(e.applicationKey)) return false;
+      if (e.runId && !ownRunId(e.runId)) return false;
+    } else if (kind === "search") {
+      if (e.applicationKey || e.applicationKeys?.length) return false;
+      if (e.runId && isForeignSearchRunId(e.runId)) return false;
+    }
+    if (e.runId && ownRunIds.size > 0 && !ownRunIds.has(e.runId)) return false;
+    const at = Date.parse(e.at);
+    if (Number.isFinite(effEndMs) && Number.isFinite(at) && at > effEndMs)
+      return false;
+    return true;
+  });
+  const hasOwnPidHeader =
+    ownPids.size > 0 &&
+    candidateHeaders.some((h) => h.pid != null && ownPids.has(h.pid));
+  const pidMatchedHeaders =
+    ownPids.size === 0
+      ? candidateHeaders
+      : hasOwnPidHeader
+        ? candidateHeaders.filter((h) => h.pid == null || ownPids.has(h.pid))
+        : candidateHeaders.filter(
+            (h) =>
+              h.pid == null || /^events-driver-/u.test(traced.files[h.f] ?? ""),
+          );
+  let keptHeaders;
+  if (!Number.isFinite(effStartMs)) {
+    keptHeaders = pidMatchedHeaders;
+  } else {
+    let latestBefore = null;
+    const inWindow = [];
+    for (const h of pidMatchedHeaders) {
+      const at = Date.parse(h.at);
+      if (!Number.isFinite(at) || at >= effStartMs) inWindow.push(h);
+      else latestBefore = h;
+    }
+    keptHeaders = latestBefore ? [latestBefore, ...inWindow] : inWindow;
+  }
+  const relevantSet = new Set([...ownEvents, ...keptHeaders]);
+  let relevant = windowed.filter((e) => relevantSet.has(e));
   const databaseOnly = !trace || !traced.files.length;
 
   mkdirSync(out, { recursive: true, mode: 0o700 });
@@ -961,15 +1059,40 @@ async function writePack(options) {
       warnings.push(
         `MODEL: expected ${expected}; requested ${requestedModels.join(", ") || "unknown"}`,
       );
-    const first = relevant.find((e) => e.at)?.at;
-    const last = relevant.findLast((e) => e.at)?.at;
+    const activityEvents = relevant.filter(
+      (e) => e.event !== "run_header" && !e.event.startsWith("settings_"),
+    );
+    const first = (
+      activityEvents.find((e) => e.at) ?? relevant.find((e) => e.at)
+    )?.at;
+    const last = (
+      activityEvents.findLast((e) => e.at) ?? relevant.findLast((e) => e.at)
+    )?.at;
     const traceMinutes =
       first && last ? (Date.parse(last) - Date.parse(first)) / 60000 : null;
     const storedMinutes =
       Number.isFinite(startMs) && Number.isFinite(endMs)
         ? (endMs - startMs) / 60000
         : null;
-    const timing = attemptTiming(attempts);
+    const searchSpans =
+      kind === "search"
+        ? (() => {
+            const bySource = new Map();
+            for (const e of activityEvents) {
+              if (!e.at) continue;
+              const key = sourceKeyOf(e) ?? "__shared__";
+              const known = bySource.get(key);
+              if (known) known.last = e.at;
+              else bySource.set(key, { first: e.at, last: e.at });
+            }
+            return [...bySource.values()];
+          })()
+        : [];
+    const timing = isApplicationPack
+      ? attemptTiming(attempts)
+      : kind === "search"
+        ? attemptTiming(searchSpans)
+        : null;
     const stopEvent = ours.find((e) =>
       ["blocked", "timed_out", "asked_person"].includes(e.kind),
     );
@@ -1007,10 +1130,16 @@ async function writePack(options) {
           : "unknown"),
       minutes: isApplicationPack
         ? (timing?.minutes ?? null)
-        : (traceMinutes ?? storedMinutes),
+        : kind === "search"
+          ? (timing?.minutes ?? storedMinutes)
+          : (traceMinutes ?? storedMinutes),
       wallMinutes: isApplicationPack
         ? (timing?.wallMinutes ?? storedMinutes ?? null)
-        : (timing?.wallMinutes ?? storedMinutes ?? traceMinutes),
+        : kind === "search"
+          ? storedMinutes != null && timing?.wallMinutes != null
+            ? Math.max(storedMinutes, timing.wallMinutes)
+            : (storedMinutes ?? timing?.wallMinutes ?? traceMinutes)
+          : (storedMinutes ?? traceMinutes),
       searchWindow:
         kind === "search" && Number.isFinite(startMs)
           ? {
