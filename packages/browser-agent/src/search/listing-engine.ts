@@ -185,7 +185,7 @@ async function ask<Output, Input>(
    */
   leadText?: string,
   leadEnd?: string,
-  splitFitBatch = false,
+  fitBatch?: { canSplit: boolean; prefixWarm?: boolean },
 ): Promise<Output> {
   const recovery: Array<{ role: "user"; content: string }> = [];
   const parts = createContextParts();
@@ -212,7 +212,7 @@ async function ask<Output, Input>(
       );
       // Independent listings can stay fully visible in smaller requests.
       // Keep the exact reader for an individual listing that needs it.
-      if (splitFitBatch && modelMessages[1]?.content !== serializedData)
+      if (fitBatch?.canSplit && modelMessages[1]?.content !== serializedData)
         throw new Error("Fit batch input too long for the model window");
       let reply: Awaited<ReturnType<LLMClient["chatWithTools"]>>;
       try {
@@ -260,24 +260,33 @@ async function ask<Output, Input>(
               cachedEnd,
             ])
           : undefined;
-        reply = await withWarmSearchCache(
-          model.client,
-          model.signal,
-          systemKey,
-          () =>
-            fullKey
-              ? withWarmSearchCache(
-                  model.client,
-                  model.signal,
-                  fullKey,
-                  sendRequest,
-                )
-              : sendRequest(),
-        );
+        // The Fit queue already waited for this prefix to complete. Start
+        // warmed batches together if the full prefix still fits on the wire.
+        const prefixWarm =
+          fitBatch?.prefixWarm &&
+          cachedLead &&
+          cachedLead === leadText &&
+          (cachedEnd ?? "") === (leadEnd ?? "");
+        reply = prefixWarm
+          ? await sendRequest()
+          : await withWarmSearchCache(
+              model.client,
+              model.signal,
+              systemKey,
+              () =>
+                fullKey
+                  ? withWarmSearchCache(
+                      model.client,
+                      model.signal,
+                      fullKey,
+                      sendRequest,
+                    )
+                  : sendRequest(),
+            );
       } catch (error) {
         model.signal?.throwIfAborted();
         if (isModelInputLimit(error)) {
-          if (splitFitBatch) throw error;
+          if (fitBatch?.canSplit) throw error;
           parts.recover(
             Math.min(requestChars, JSON.stringify(modelMessages).length),
           );
@@ -1852,14 +1861,12 @@ type ListingFitJob = JobDetail & {
   };
 };
 
-/** Caller passes merged rows with no fit. One complete judgment, reused by shortlist and resume writing. */
-export async function fitJobs(
-  input: ListingEngineModel &
-    Omit<SearchFitInput, "jobs"> & {
-      jobs: readonly ListingFitJob[];
-      assessmentDate?: string;
-    },
-): Promise<JobFitUpdate[]> {
+type ListingFitPrefixInput = Pick<
+  SearchFitInput,
+  "profile" | "goals" | "countryOptionFallbacks" | "savedAnswers"
+>;
+
+function listingFitPrefix(input: ListingFitPrefixInput) {
   const { resume, workEligibility, ...career } = buildListingFitPerson(
     input.profile,
   );
@@ -1901,7 +1908,25 @@ export async function fitJobs(
     compactResume !== undefined
       ? JSON.stringify({ person: { resume: compactResume } }).slice(0, -2)
       : factPrefix;
-  const leadEnd = factPrefix.slice(lead.length);
+  return { stableContext, lead, leadEnd: factPrefix.slice(lead.length) };
+}
+
+/** Hash the exact stable user-message blocks supplied to the model client. */
+export function listingFitPrefixFingerprint(input: ListingFitPrefixInput) {
+  const { lead, leadEnd } = listingFitPrefix(input);
+  return fingerprint([lead, leadEnd]);
+}
+
+/** Caller passes merged rows with no fit. One complete judgment, reused by shortlist and resume writing. */
+export async function fitJobs(
+  input: ListingEngineModel &
+    Omit<SearchFitInput, "jobs"> & {
+      jobs: readonly ListingFitJob[];
+      assessmentDate?: string;
+      prefixWarm?: boolean;
+    },
+): Promise<JobFitUpdate[]> {
+  const { stableContext, lead, leadEnd } = listingFitPrefix(input);
   const assessmentDate =
     input.assessmentDate ?? new Date().toISOString().slice(0, 10);
   const output: JobFitUpdate[] = [];
@@ -1971,7 +1996,7 @@ export async function fitJobs(
           fitResponseSchema(),
           lead,
           leadEnd,
-          batch.length > 1,
+          { canSplit: batch.length > 1, prefixWarm: input.prefixWarm === true },
         ).catch((error: unknown) => {
           input.signal?.throwIfAborted();
           if (!(error instanceof SyntaxError) && !(error instanceof z.ZodError))
