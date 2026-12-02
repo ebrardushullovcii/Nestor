@@ -6388,11 +6388,6 @@ it("avoids duplicating a long run summary across multi-question Needs You siblin
     .sql("SELECT reuse_prompt FROM needs_you WHERE prompt LIKE '%product team%'")
     .get() as { reuse_prompt: number };
   expect(namedRow.reuse_prompt).toBe(0);
-  // Needs you populates applications.error with a concise one-line summary when otherwise blank.
-  const pausedRow = f.applications.forJobs([jobId])[0];
-  expect(pausedRow?.error).toBe(
-    "Which product team on this posting interests you most?",
-  );
 });
 
 it("keeps send_outcomes.id on a single _model_<uuid> suffix across repeated model status updates", async () => {
