@@ -2,6 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 import { createSeed } from "../test-fixtures";
 import { seedResumeDraft } from "../internal/resume-workspace-structure";
 import {
+  applicationResumeText,
   renderApplicationResume,
   renderReadyJobResume,
 } from "./resume-artifacts";
@@ -223,4 +224,64 @@ test("a ready resume nobody approved is rendered once, recorded as unapproved, a
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+describe("applicationResumeText entry headings", () => {
+  test("emits structured header fields once without duplicating heading, and falls back to heading when title and subtitle are empty", () => {
+    const text = applicationResumeText({
+      fullName: "Jamie Synthetic",
+      headline: "Staff Engineer",
+      location: "Berlin",
+      contactItems: [{ field: "email", text: "jamie@example.test" }],
+      sections: [
+        {
+          id: "experience",
+          kind: "experience",
+          label: "Experience",
+          text: null,
+          bullets: [],
+          entries: [
+            {
+              id: "role-structured",
+              title: "Senior Engineer",
+              subtitle: "Northwind Tools",
+              location: "Remote",
+              dateRange: "2022–2026",
+              startDate: "2022",
+              endDate: null,
+              isCurrent: true,
+              heading: "Senior Engineer — Northwind Tools · Remote · 2022–2026",
+              summary: "Led workflow architecture.",
+              bullets: [{ id: "b1", text: "Shipped reliable releases." }],
+            },
+            {
+              id: "role-heading-only",
+              title: null,
+              subtitle: "   ",
+              location: "Berlin",
+              dateRange: "2019–2021",
+              startDate: null,
+              endDate: null,
+              isCurrent: false,
+              heading: "Independent Consultant · Berlin · 2019–2021",
+              summary: null,
+              bullets: [],
+            },
+          ],
+        },
+      ],
+    });
+
+    const lines = text.split("\n");
+    expect(
+      lines.filter((line) => line.includes("Senior Engineer")),
+    ).toHaveLength(1);
+    expect(
+      lines.filter((line) => line.includes("Northwind Tools")),
+    ).toHaveLength(1);
+    expect(text).not.toContain(
+      "Senior Engineer — Northwind Tools · Remote · 2022–2026",
+    );
+    expect(lines).toContain("Independent Consultant · Berlin · 2019–2021");
+  });
 });

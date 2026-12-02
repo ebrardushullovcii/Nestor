@@ -791,7 +791,7 @@ test("verification trace keeps dispatch counts and model telemetry while droppin
     });
     expect(lines[5]).toMatchObject({ name: "click", arguments: omitted });
     expect(lines[6]).toMatchObject({
-      request: { prompt: omitted, messages: [omitted] },
+      request: { prompt: omitted, messages: omitted },
     });
     expect(JSON.stringify(lines)).not.toMatch(
       /487192|mail\.example\.test|Private mailbox snippet|mailbox\.png/u,
@@ -802,187 +802,143 @@ test("verification trace keeps dispatch counts and model telemetry while droppin
   }
 });
 
-test("post-mailbox employer actions stay readable while mailbox content and OTP codes are scrubbed", async () => {
+test("post-mailbox exchanges stay strictly omitted including URL-less wait outputs with emailed OTP codes", async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-post-mailbox-trace-"));
   vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
-  const numericOtp = "482910";
-  const alphaOtp = "A7B9C2D4";
+  const leakedOtp = "12519532";
+  const secondaryOtp = "84930217";
   const privateSubject = "Private Flight Confirmation XYZ";
   const mailUrl = "https://mail.google.com/mail/u/0/#inbox/msg123";
   const employerUrl = "https://job-boards.greenhouse.io/acme/jobs/42";
+  const omitted = "[verification history omitted]";
   try {
     await withVerificationPrivacy(async () => {
-      // 1. Employer page shows a verification code input.
-      setVerificationPagePrivate(true);
-      await Promise.resolve();
-      // 2. Open Gmail and read the email containing the OTP.
-      traceEvent("tool_call_started", {
-        id: "call-open-mail",
-        name: "open_tab",
-        arguments: JSON.stringify({ url: mailUrl }),
-      });
+      // 1. Visit mailbox during verification flow.
       setAuxiliaryVerificationTraceOmitted(true);
+      traceEvent("tool_call_started", {
+        id: "call-open-mail",
+        name: "open_tab",
+        arguments: JSON.stringify({ url: mailUrl }),
+      });
       traceEvent("tool_call", {
         id: "call-open-mail",
         name: "open_tab",
         arguments: JSON.stringify({ url: mailUrl }),
-        result: `Page: ${mailUrl}\n${privateSubject}\nYour security code is ${numericOtp}`,
+        result: `Page: ${mailUrl}\n${privateSubject}\nSecurity code for your application: ${leakedOtp}`,
       });
-      traceEvent("tool_call_started", {
-        id: "call-read-mail",
-        name: "read_text",
-        arguments: "{}",
-      });
-      traceEvent("tool_call", {
-        id: "call-read-mail",
-        name: "read_text",
-        arguments: "{}",
-        result: `${privateSubject}: use ${numericOtp} or ${alphaOtp}`,
-      });
-      traceEvent("provider_response", {
-        id: "req-mail",
-        response: {
-          choices: [
-            {
-              message: {
-                role: "assistant",
-                content: `Found code in ${privateSubject}`,
-                tool_calls: [{ id: "call-close-mail" }],
-              },
-            },
-          ],
-        },
-      });
-      // 3. Return to the employer form (still showing the security code input).
+
+      // 2. Leave mailbox tab and clear active verification page flag.
       setAuxiliaryVerificationTraceOmitted(false);
-      traceEvent("tool_call_started", {
-        id: "call-type-otp",
-        name: "type",
-        arguments: JSON.stringify({
-          ref: "c20",
-          field: "security_code",
-          text: numericOtp,
-        }),
-      });
-      rememberVerificationSecret(numericOtp, "c20");
-      traceEvent("tool_call", {
-        id: "call-type-otp",
-        name: "type",
-        arguments: JSON.stringify({
-          ref: "c20",
-          field: "security_code",
-          text: numericOtp,
-        }),
-        result: `Typed into security_code on ${employerUrl}`,
-      });
-      traceEvent("tool_call_started", {
-        id: "call-type-unremembered-otp",
-        name: "type",
-        arguments: JSON.stringify({
-          name: "security_code",
-          text: alphaOtp,
-        }),
-      });
-      traceEvent("tool_call", {
-        id: "call-click-submit",
-        name: "click",
-        arguments: JSON.stringify({ ref: "a12" }),
-        result: `Task tabs: [{"id":"tab0","url":"${employerUrl}","active":true},{"id":"tab1","url":"${mailUrl}","active":false}]\n\nPage: ${employerUrl}/confirmation\nThank you for applying to Acme!`,
-      });
-      // 4. Employer confirmation page has no verification input.
       setVerificationPagePrivate(false);
+
+      // 3. Regression: a URL-less wait tool result containing a Gmail inbox update with OTP codes.
+      traceEvent("tool_call_started", {
+        id: "call-wait-inbox",
+        name: "wait",
+        arguments: JSON.stringify({ ms: 3000 }),
+      });
+      traceEvent("tool_call", {
+        id: "call-wait-inbox",
+        name: "wait",
+        arguments: JSON.stringify({ ms: 3000 }),
+        result: `Completed wait.\n\nPage update: Inbox (2) — ${privateSubject} | Greenhouse: Security code for your application: ${leakedOtp} | Other code: ${secondaryOtp}`,
+        durationMs: 3005,
+      });
+
+      // 4. Subsequent model turns, provider exchanges, and tool calls quoting mailbox/OTP text.
       traceEvent("provider_request", {
-        id: "req-confirm",
+        id: "req-post-mail",
         request: {
           model: "provider/example-model",
           messages: [
             {
               role: "tool",
-              tool_call_id: "call-read-mail",
-              content: `${privateSubject}: use ${numericOtp}`,
+              tool_call_id: "call-wait-inbox",
+              content: `Completed wait.\n\nPage update: Security code for your application: ${leakedOtp}`,
             },
             {
               role: "assistant",
-              content: `Found code in ${privateSubject}`,
-            },
-            {
-              role: "tool",
-              tool_call_id: "call-click-submit",
-              content: `Page: ${employerUrl}/confirmation\nThank you for applying to Acme! (ref ${numericOtp})`,
+              content: `I see the security code ${leakedOtp} in the inbox.`,
             },
           ],
         },
       });
-      traceEvent("tool_call", {
-        id: "call-record-outcome",
-        name: "record_send_outcome",
-        arguments: JSON.stringify({
-          sendCallId: "send-1",
-          outcome: "confirmed",
-          evidence: "Thank you for applying to Acme!",
-        }),
-        result: "Recorded confirmed send outcome.",
+      traceEvent("model_turn", {
+        id: "turn-post-mail",
+        request: {
+          messages: [
+            {
+              role: "user",
+              content: `Enter ${leakedOtp} on ${employerUrl}`,
+            },
+          ],
+        },
+        response: {
+          content: `Typing ${leakedOtp} now.`,
+        },
+        durationMs: 412,
       });
       traceEvent("tool_call", {
-        id: "call-finish",
-        name: "finish",
-        arguments: JSON.stringify({
-          reason:
-            "Application submitted and confirmed on Acme confirmation page.",
-        }),
-        result: "Finished.",
+        id: "call-type-otp",
+        name: "type",
+        arguments: JSON.stringify({ ref: "c20", text: leakedOtp }),
+        result: `Typed into security_code on ${employerUrl}`,
       });
+      return Promise.resolve();
     });
 
     const lines = traceLines(dir);
     const raw = JSON.stringify(lines);
-    // (a) Mailbox content and URLs never appear.
+    // Strict privacy invariant: no OTP code, mailbox URL, or inbox snippet ever reaches JSONL.
+    expect(raw).not.toContain(leakedOtp);
+    expect(raw).not.toContain(secondaryOtp);
     expect(raw).not.toContain(privateSubject);
     expect(raw).not.toContain("mail.google.com");
-    // (b) OTP code values (both remembered and security_code-field typed) never appear.
-    expect(raw).not.toContain(numericOtp);
-    expect(raw).not.toContain(alphaOtp);
+    expect(raw).not.toContain("Security code for your application");
 
-    // Mailbox reads stayed omitted.
-    const mailRead = lines.find(
-      (line) => line.event === "tool_call" && line.id === "call-read-mail",
+    const waitCall = lines.find(
+      (line) => line.event === "tool_call" && line.id === "call-wait-inbox",
     );
-    expect(mailRead?.result).toBe("[verification history omitted]");
+    expect(waitCall).toMatchObject({
+      id: "call-wait-inbox",
+      name: "wait",
+      arguments: omitted,
+      result: omitted,
+      durationMs: 3005,
+    });
 
-    // (c) Non-secret post-mailbox employer actions & confirmation ARE preserved.
-    const clickSubmit = lines.find(
-      (line) => line.event === "tool_call" && line.id === "call-click-submit",
+    const providerReq = lines.find(
+      (line) =>
+        line.event === "provider_request" && line.id === "req-post-mail",
     );
-    expect(clickSubmit?.arguments).toBe('{"ref":"a12"}');
-    expect(String(clickSubmit?.result)).toContain(
-      "Thank you for applying to Acme!",
-    );
-    const confirmRequest = lines.find(
-      (line) => line.event === "provider_request" && line.id === "req-confirm",
-    ) as {
-      request?: { messages?: Array<{ role?: string; content?: string }> };
-    };
-    expect(confirmRequest?.request?.messages).toEqual([
-      { role: "tool", content: "[verification history omitted]" },
-      { role: "assistant", content: "[verification history omitted]" },
-      {
-        role: "tool",
-        tool_call_id: "call-click-submit",
-        content: `Page: ${employerUrl}/confirmation\nThank you for applying to Acme! (ref [code omitted])`,
+    expect(providerReq).toMatchObject({
+      id: "req-post-mail",
+      request: {
+        model: "provider/example-model",
+        messages: omitted,
+        payload: omitted,
       },
-    ]);
-    const outcomeCall = lines.find(
-      (line) => line.event === "tool_call" && line.id === "call-record-outcome",
+    });
+
+    const modelTurn = lines.find(
+      (line) => line.event === "model_turn" && line.id === "turn-post-mail",
     );
-    expect(String(outcomeCall?.arguments)).toContain(
-      "Thank you for applying to Acme!",
+    expect(modelTurn).toMatchObject({
+      id: "turn-post-mail",
+      durationMs: 412,
+      request: { messages: omitted, payload: omitted },
+      response: { content: omitted, payload: omitted },
+    });
+
+    const typeCall = lines.find(
+      (line) => line.event === "tool_call" && line.id === "call-type-otp",
     );
-    const finishCall = lines.find(
-      (line) => line.event === "tool_call" && line.id === "call-finish",
-    );
-    expect(String(finishCall?.arguments)).toContain(
-      "Application submitted and confirmed on Acme confirmation page.",
-    );
+    expect(typeCall).toMatchObject({
+      id: "call-type-otp",
+      name: "type",
+      arguments: omitted,
+      result: omitted,
+    });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

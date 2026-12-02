@@ -130,3 +130,70 @@ test("Word copies of the same approved text keep identical bytes across attempts
     vi.useRealTimers();
   }
 });
+
+test("Word resume emits structured entry header once without duplicating heading, and falls back to heading when title and subtitle are empty", async () => {
+  const outputDirectory = await mkdtemp(
+    path.join(tmpdir(), "nestor-resume-docx-heading-"),
+  );
+  const manager = createLocalJobFinderDocumentManager({ outputDirectory });
+  const result = await manager.renderResumeDocxArtifact!({
+    profile: { fullName: "Jamie Synthetic" } as never,
+    renderDocument: {
+      fullName: "Jamie Synthetic",
+      headline: "Staff Engineer",
+      location: "Berlin",
+      contactItems: [{ field: "email", text: "jamie@example.test" }],
+      sections: [
+        {
+          id: "experience",
+          kind: "experience",
+          label: "Experience",
+          text: null,
+          bullets: [],
+          entries: [
+            {
+              id: "role-structured",
+              title: "Senior Engineer",
+              subtitle: "Northwind Tools",
+              location: "Remote",
+              dateRange: "2022–2026",
+              startDate: "2022",
+              endDate: null,
+              isCurrent: true,
+              heading: "Senior Engineer — Northwind Tools · Remote · 2022–2026",
+              summary: "Led workflow architecture.",
+              bullets: [{ id: "b1", text: "Shipped reliable releases." }],
+            },
+            {
+              id: "role-heading-only",
+              title: null,
+              subtitle: "   ",
+              location: "Berlin",
+              dateRange: "2019–2021",
+              startDate: null,
+              endDate: null,
+              isCurrent: false,
+              heading: "Independent Consultant · Berlin · 2019–2021",
+              summary: null,
+              bullets: [],
+            },
+          ],
+        },
+      ],
+    },
+  });
+
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  const bytes = await readFile(result.storagePath);
+  const zip = await JSZip.loadAsync(bytes);
+  const xml = await zip.file("word/document.xml")!.async("string");
+  expect(xml).toContain(
+    "Senior Engineer | Northwind Tools | Remote | 2022–2026",
+  );
+  expect(xml).not.toContain(
+    "Senior Engineer — Northwind Tools · Remote · 2022–2026",
+  );
+  expect(xml.match(/Northwind Tools/gu)).toHaveLength(1);
+  expect(xml).toContain("Independent Consultant · Berlin · 2019–2021");
+});

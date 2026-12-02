@@ -545,14 +545,21 @@ export function createLocalJobFinderDocumentManager(
           section.label,
           section.text,
           ...section.bullets.map((bullet) => bullet.text),
-          ...section.entries.flatMap((entry) => [
-            [entry.title, entry.subtitle, entry.location, entry.dateRange]
-              .filter(Boolean)
-              .join(" | "),
-            entry.heading,
-            entry.summary,
-            ...entry.bullets.map((bullet) => bullet.text),
-          ]),
+          ...section.entries.flatMap((entry) => {
+            const hasStructuredHeader = Boolean(
+              entry.title?.trim() || entry.subtitle?.trim(),
+            );
+            return [
+              hasStructuredHeader
+                ? [entry.title, entry.subtitle, entry.location, entry.dateRange]
+                    .map((part) => part?.trim())
+                    .filter(Boolean)
+                    .join(" | ")
+                : entry.heading,
+              entry.summary,
+              ...entry.bullets.map((bullet) => bullet.text),
+            ];
+          }),
         ]),
       ]
         .filter((part) => part?.trim())
