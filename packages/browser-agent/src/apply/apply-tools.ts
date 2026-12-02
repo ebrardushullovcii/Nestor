@@ -20,6 +20,9 @@ const STORED_FACT_PARAMETER = {
     "Optional provenance: the id from the stored-fact catalog that informed this answer. You may format, calculate, combine and write answers without an exact source binding.",
 };
 const SettledQuestionIdsSchema = z.array(z.number().int().positive());
+const InspectPickersSchema = z.object({
+  refs: z.array(z.string().regex(/\S/u)).nonempty(),
+});
 const EmployerPageLocationSchema = z
   .object({
     pageUrl: z
@@ -54,6 +57,7 @@ export const APPLY_TOOL_NAMES = [
   "type_keys",
   "press_key",
   "observe",
+  "inspect_pickers",
   "read_text",
   "navigate",
   "follow_link",
@@ -96,6 +100,26 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
         description:
           "Look at the whole page: its address, headings, every visible field, every button, every link with where it goes, anything else clickable, tabs the page opened, and an excerpt of the text. Nothing is filtered — what a person could see, you can see. The first page view is supplied before your first turn. Use observe when that read failed or you need page facts beyond the fresh view returned by fill_fields.",
         parameters: { type: "object", properties: {} },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "inspect_pickers",
+        description:
+          "Read the choices offered by several dropdowns in one call. Opens and dismisses each picker in sequence without selecting anything. Returns each field's options, whether it is searchable, and the count when the list was read to the end.",
+        parameters: {
+          type: "object",
+          properties: {
+            refs: {
+              type: "array",
+              minItems: 1,
+              items: { type: "string", pattern: "\\S" },
+              description: "Observed dropdown control handles, such as c4.",
+            },
+          },
+          required: ["refs"],
+        },
       },
     },
     {
@@ -550,6 +574,21 @@ export function parseApplyProposal(
   switch (toolName) {
     case "observe":
       return { ok: true, proposal: { tool: "observe" } };
+    case "inspect_pickers": {
+      const parsed = InspectPickersSchema.safeParse(parsedArguments);
+      return parsed.success
+        ? {
+            ok: true,
+            proposal: {
+              tool: "inspect_pickers",
+              refs: parsed.data.refs.map((ref) => ref.trim()),
+            },
+          }
+        : {
+            ok: false,
+            error: "inspect_pickers needs a non-empty list of control refs.",
+          };
+    }
     case "read_text":
       return {
         ok: true,

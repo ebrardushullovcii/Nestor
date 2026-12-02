@@ -167,6 +167,14 @@ export function createApplyTiming(now: () => Date) {
       },
       readText: (ref) =>
         measure("read_text", "pageReadMs", () => hands.readText(ref)),
+      ...(hands.inspectPicker
+        ? {
+            inspectPicker: (ref: string) =>
+              measure("inspect_picker", "pageReadMs", () =>
+                hands.inspectPicker!(ref),
+              ),
+          }
+        : {}),
       ...(hands.checkAction
         ? {
             checkAction: (ref: string) =>

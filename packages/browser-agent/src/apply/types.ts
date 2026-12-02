@@ -381,6 +381,7 @@ export interface ApplyPageHands {
   typeKeys?: ApplyRawPageHands["typeKeys"];
   chooseOption: (ref: string, optionLabel: string) => Promise<ApplyWriteResult>;
   readOptions?: ApplyRawPageHands["readOptions"];
+  inspectPicker?: ApplyRawPageHands["inspectPicker"];
   setToggle: (ref: string, checked: boolean) => Promise<ApplyWriteResult>;
   uploadFile: (ref: string, file: ApplyUploadFile) => Promise<ApplyWriteResult>;
   clickAction: (ref: string) => Promise<ApplyWriteResult>;
@@ -652,6 +653,7 @@ export interface ApplyAgentResult {
  */
 export type ApplyProposal =
   | { tool: "observe" }
+  | { tool: "inspect_pickers"; refs: string[] }
   | { tool: "read_text"; ref?: string }
   | { tool: "navigate"; url: string; reason?: string }
   | { tool: "follow_link"; ref: string; reason?: string }

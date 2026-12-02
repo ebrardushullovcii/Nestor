@@ -33,6 +33,7 @@ export function withAccountWindowSession(input: {
   trackAccountFlowEntry(page);
   let child: Page | null = null;
   let childHands: ApplyRawPageHands | null = null;
+  let observedPopup: Page | null = null;
   let accountFlow = false;
   const opened = new Set<Page>();
   const keepPopup = (popup: Page) => {
@@ -61,9 +62,12 @@ export function withAccountWindowSession(input: {
     return childHands ?? session;
   };
   const read = async (): Promise<RawApplyPage> => {
-    const raw = await active().readPage();
-    if (!accountFlow && !child) return raw;
-    const url = new URL(raw.url ?? (child ?? page).url());
+    const hands = active();
+    const popup = child;
+    const raw = await hands.readPage();
+    observedPopup = popup;
+    if (!accountFlow && !popup) return raw;
+    const url = new URL(raw.url ?? (popup ?? page).url());
     return {
       ...raw,
       url: redactAccountUrl(raw.url),
@@ -73,7 +77,7 @@ export function withAccountWindowSession(input: {
       })),
       openedTabs: [],
       accountWindow: {
-        ...(child ? {} : { surface: "same_tab" as const }),
+        ...(popup ? {} : { surface: "same_tab" as const }),
         origin: url.origin,
         pathname: url.pathname,
       },
@@ -125,6 +129,16 @@ export function withAccountWindowSession(input: {
     typeKeys: (ref, text, options) => active().typeKeys!(ref, text, options),
     chooseOption: (ref, value) => active().chooseOption(ref, value),
     readOptions: async (ref) => (await active().readOptions?.(ref)) ?? null,
+    inspectPicker: async (ref) => {
+      const hands = active();
+      // The batch uses refs from one observation. Keep them bound to that
+      // window even when the opener and popup assign the same control refs.
+      if (child !== observedPopup)
+        throw new Error(
+          "Stale page: the account window changed; observe again.",
+        );
+      return hands.inspectPicker!(ref);
+    },
     setToggle: (ref, value) => active().setToggle(ref, value),
     uploadFile: (ref, file) => active().uploadFile(ref, file),
     clickElement: (ref, options) => active().clickElement(ref, options),
