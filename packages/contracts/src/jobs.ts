@@ -451,6 +451,8 @@ export const JobSearchSourceRowSchema = JobSearchSourceStateSchema.extend({
   lane: z.enum(["http", "browser"]).nullable(),
   phase: z.enum(["http", "browser", "screening", "reading"]).nullable(),
   cards: z.number().int().nonnegative(),
+  /** Listings merged into already-saved jobs. Absent on older search rows. */
+  merged: z.number().int().nonnegative().nullish(),
   related: z.number().int().nonnegative(),
   unrelated: z.number().int().nonnegative(),
   seen: z.number().int().nonnegative(),

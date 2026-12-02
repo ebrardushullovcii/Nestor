@@ -2,11 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import {
   ProfileWorkflowCheckSiteInputSchema,
   ProfileWorkflowCommandSchema,
+  type SourceInstructionArtifact,
   type SourceDebugRunRecord,
 } from "@nestor/contracts";
 
 vi.mock("../services/job-store", () => ({ getJobStore: vi.fn() }));
-const { describeResumeImport, describeSiteCheck } =
+const { describeResumeImport, describeSiteCheck, siteCheckOutcome } =
   await import("./profile-workflow");
 
 const run = (state: string, extra: object = {}) =>
@@ -17,6 +18,7 @@ const run = (state: string, extra: object = {}) =>
     updatedAt: "2026-10-26T12:00:00.000Z",
     finalSummary: null,
     manualPrerequisiteSummary: null,
+    phaseSummaries: [],
     ...extra,
   }) as unknown as SourceDebugRunRecord;
 
@@ -43,6 +45,38 @@ describe("profile workflow commands", () => {
         extra: 1,
       }).success,
     ).toBe(false);
+  });
+});
+
+describe("siteCheckOutcome", () => {
+  const completed = run("completed", { instructionArtifactId: "new" });
+  const artifact = (
+    status: SourceInstructionArtifact["status"],
+    basedOnRunId = completed.id,
+  ) => ({ id: "new", status, basedOnRunId }) as SourceInstructionArtifact;
+
+  it("uses the instruction saved by the current run", () => {
+    expect(siteCheckOutcome(completed, [artifact("validated")])).toBe(
+      "validated",
+    );
+    expect(siteCheckOutcome(completed, [artifact("draft")])).toBe("draft");
+    expect(siteCheckOutcome(completed, [artifact("validated", "older")])).toBe(
+      "skipped",
+    );
+  });
+
+  it("reports manual steps, recorded failures, and cancellations distinctly", () => {
+    expect(siteCheckOutcome(run("paused_manual"), [])).toBe("blocked");
+    expect(
+      siteCheckOutcome(
+        run("failed", {
+          phaseSummaries: [{ completionMode: "blocked_site_protection" }],
+        }),
+        [],
+      ),
+    ).toBe("blocked");
+    expect(siteCheckOutcome(run("failed"), [])).toBe("failed");
+    expect(siteCheckOutcome(run("cancelled"), [])).toBe("skipped");
   });
 });
 

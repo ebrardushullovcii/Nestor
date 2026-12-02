@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   EditableSourceInstructionArtifact,
+  ProfileSiteCheckOutcome,
   ProfileSetupReviewActionOptions,
   ProfileSetupState,
   ProfileWorkflowCommand,
@@ -25,10 +26,9 @@ export interface BulkSiteCheckTarget {
   label: string;
 }
 
-export interface BulkSiteCheckFailure {
-  id: string;
-  label: string;
-  message: string;
+interface BulkSiteCheckResult extends BulkSiteCheckTarget {
+  outcome: ProfileSiteCheckOutcome;
+  message: string | null;
 }
 
 export interface BulkSiteCheckState {
@@ -38,10 +38,17 @@ export interface BulkSiteCheckState {
   completed: number;
   currentLabel: string | null;
   currentMessage: string | null;
-  succeeded: number;
-  failed: number;
+  counts: Readonly<Record<ProfileSiteCheckOutcome, number>>;
   stopped: boolean;
-  failures: readonly BulkSiteCheckFailure[];
+  results: readonly BulkSiteCheckResult[];
+}
+
+export function describeBulkSiteCheck(check: BulkSiteCheckState): string {
+  const count = check.counts;
+  const progress = check.stopped
+    ? `Stopped after checking ${check.completed} of ${check.total} sites.`
+    : `Checked ${check.completed} ${check.completed === 1 ? "site" : "sites"}.`;
+  return `${progress} ${count.validated} validated · ${count.draft} draft · ${count.blocked} blocked · ${count.failed} failed · ${count.skipped} skipped`;
 }
 
 const REVIEW_ACTION_MESSAGES = {
@@ -202,9 +209,14 @@ export function useProfileWorkflow(
       bulkRunning.current = true;
       bulkStopRequested.current = false;
       let completed = 0;
-      let succeeded = 0;
-      let failed = 0;
-      const failures: BulkSiteCheckFailure[] = [];
+      const counts = {
+        validated: 0,
+        draft: 0,
+        blocked: 0,
+        failed: 0,
+        skipped: 0,
+      };
+      const results: BulkSiteCheckResult[] = [];
       if (live.current) {
         setBulkSiteCheck({
           running: true,
@@ -213,10 +225,9 @@ export function useProfileWorkflow(
           completed: 0,
           currentLabel: targets[0]!.label,
           currentMessage: "Starting site check…",
-          succeeded: 0,
-          failed: 0,
+          counts: { ...counts },
           stopped: false,
-          failures: [],
+          results: [],
         });
       }
       try {
@@ -232,10 +243,9 @@ export function useProfileWorkflow(
               completed,
               currentLabel: target.label,
               currentMessage: "Checking site…",
-              succeeded,
-              failed,
+              counts: { ...counts },
               stopped: false,
-              failures: [...failures],
+              results: [...results],
             });
           }
           try {
@@ -253,17 +263,18 @@ export function useProfileWorkflow(
             );
             reads.current++;
             apply(result);
-            succeeded += 1;
+            counts[result.outcome]++;
+            results.push({
+              ...target,
+              outcome: result.outcome,
+              message: result.message,
+            });
           } catch (reason: unknown) {
             const detail = describeFailure(reason, {
               action: `check ${target.label}`,
             }).userMessage;
-            failures.push({
-              id: target.id,
-              label: target.label,
-              message: detail,
-            });
-            failed += 1;
+            results.push({ ...target, outcome: "failed", message: detail });
+            counts.failed++;
           } finally {
             completed += 1;
             if (live.current) {
@@ -277,25 +288,20 @@ export function useProfileWorkflow(
         }
         const stopped = bulkStopRequested.current;
         if (live.current) {
-          setBulkSiteCheck({
+          counts.skipped += targets.length - completed;
+          const summary: BulkSiteCheckState = {
             running: false,
             stopping: false,
             total: targets.length,
             completed,
             currentLabel: null,
             currentMessage: null,
-            succeeded,
-            failed,
+            counts,
             stopped,
-            failures: [...failures],
-          });
-          setMessage(
-            stopped
-              ? `Stopped after checking ${completed} of ${targets.length} sites${failed > 0 ? ` (${failed} need attention)` : ""}.`
-              : failed > 0
-                ? `Checked ${completed} ${completed === 1 ? "site" : "sites"}: ${succeeded} updated, ${failed} need attention.`
-                : `Checked ${completed} enabled ${completed === 1 ? "site" : "sites"}.`,
-          );
+            results,
+          };
+          setBulkSiteCheck(summary);
+          setMessage(describeBulkSiteCheck(summary));
         }
         void refresh();
         void window.nestor.profileWorkflow

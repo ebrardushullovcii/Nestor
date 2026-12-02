@@ -81,6 +81,17 @@ export interface ProfileWorkflowResult {
   siteInstructions?: readonly SourceInstructionArtifact[];
 }
 
+export type ProfileSiteCheckOutcome =
+  | "validated"
+  | "draft"
+  | "blocked"
+  | "failed"
+  | "skipped";
+
+export interface ProfileSiteCheckResult extends ProfileWorkflowResult {
+  outcome: ProfileSiteCheckOutcome;
+}
+
 /** The renderer's bridge for Profile and guided setup. */
 export interface DesktopProfileWorkflowBridge {
   run(command: ProfileWorkflowCommand): Promise<ProfileWorkflowResult>;
@@ -97,5 +108,5 @@ export interface DesktopProfileWorkflowBridge {
   checkSite(
     targetId: string,
     onProgress: (event: SourceDebugProgressEvent) => void,
-  ): Promise<ProfileWorkflowResult>;
+  ): Promise<ProfileSiteCheckResult>;
 }

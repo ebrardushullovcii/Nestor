@@ -481,10 +481,17 @@ export function FindJobsScreen() {
   };
 
   // Finishing guided setup starts the first search, if none has run.
-  useEffect(() => {
-    if (status.loaded && takeFirstSearchRequest() && status.search === null)
+  useEffectWhileKeptRouteShown(() => {
+    if ((!status.loaded && !status.readFailed) || !takeFirstSearchRequest())
+      return;
+    if (status.readFailed) {
+      setSearchError(
+        "Couldn’t load search status. Press Search to start your search.",
+      );
+    } else if (status.search === null && siteTotal !== 0) {
       void startSearch(JobSearchSettingsSchema.parse({}));
-  }, [startSearch, status.loaded, status.search]);
+    }
+  }, [siteTotal, startSearch, status.loaded, status.readFailed, status.search]);
 
   const activate = useCallback((id: number) => {
     setActiveId(id);
@@ -791,7 +798,10 @@ export function FindJobsScreen() {
       <SearchPanel
         error={searchError}
         onRetry={paused?.retry ? () => void retrySearch() : undefined}
-        onStart={(settings) => void startSearch(settings)}
+        onStart={(settings) => {
+          takeFirstSearchRequest();
+          void startSearch(settings);
+        }}
         onSiteTotal={setSiteTotal}
         onStop={() => void window.nestor.jobs.run("stop_search", {})}
         siteTotal={siteTotal}

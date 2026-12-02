@@ -4,6 +4,7 @@ import {
   PROFILE_WORKFLOW_CHECK_SITE_CHANNEL,
   PROFILE_WORKFLOW_IMPORT_CHANNEL,
   type DesktopProfileWorkflowBridge,
+  type ProfileSiteCheckResult,
   type ProfileWorkflowResult,
 } from "@nestor/contracts";
 
@@ -25,15 +26,15 @@ export function createProfileWorkflowBridge(
   let importRequestId: string | null = null;
   let siteCheckRequestId: string | null = null;
 
-  async function withProgress<T>(
+  async function withProgress<T, Result>(
     channel: string,
     listener: (value: T) => void,
-    run: () => Promise<unknown>,
-  ): Promise<ProfileWorkflowResult> {
+    run: () => Promise<Result>,
+  ): Promise<Result> {
     const handler = (_event: IpcRendererEvent, value: T) => listener(value);
     ipc.on(channel, handler);
     try {
-      return (await run()) as ProfileWorkflowResult;
+      return await run();
     } finally {
       ipc.off(channel, handler);
     }
@@ -64,7 +65,7 @@ export function createProfileWorkflowBridge(
               requestId,
               ...(options?.retryInterrupted ? { retryInterrupted: true } : {}),
               ...(droppedFilePath ? { droppedFilePath } : {}),
-            }),
+            }) as Promise<ProfileWorkflowResult>,
         );
       } finally {
         if (importRequestId === requestId) importRequestId = null;
@@ -94,7 +95,7 @@ export function createProfileWorkflowBridge(
             ipc.invoke(PROFILE_WORKFLOW_CHECK_SITE_CHANNEL, {
               targetId,
               requestId,
-            }),
+            }) as Promise<ProfileSiteCheckResult>,
         );
       } finally {
         if (siteCheckRequestId === requestId) siteCheckRequestId = null;

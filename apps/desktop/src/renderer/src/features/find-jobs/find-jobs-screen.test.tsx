@@ -31,6 +31,7 @@ import {
 } from "@renderer/features/job-finder/lib/kept-route-visibility";
 
 import { FindJobsScreen } from "./find-jobs-screen";
+import { requestFirstSearch, takeFirstSearchRequest } from "./first-search";
 
 let store: JobStore;
 let ids: number[];
@@ -142,6 +143,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  takeFirstSearchRequest();
   window.localStorage.clear();
   store.close();
   vi.unstubAllGlobals();
@@ -354,6 +356,60 @@ function renderScreen() {
     </MemoryRouter>,
   );
 }
+
+it("starts the first search when the already-mounted Find jobs screen is shown and retries there", async () => {
+  searchStatus = { ...searchStatus, search: null };
+  const run = window.nestor.jobs.run.bind(window.nestor.jobs);
+  const start = vi
+    .fn<() => Promise<JobSearchStatus>>()
+    .mockRejectedValueOnce(
+      new Error("Search service is temporarily unavailable."),
+    )
+    .mockResolvedValue(searchStatus);
+  vi.spyOn(window.nestor.jobs, "run").mockImplementation((command, input) =>
+    command === "start_search" ? start() : run(command, input),
+  );
+  const visibility = createKeptRouteVisibility(false);
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <KeptRouteVisibilityContext.Provider value={visibility}>
+          <FindJobsScreen />
+        </KeptRouteVisibilityContext.Provider>
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  await screen.findByText("Supply Chain Analyst 1");
+  act(() => visibility.setHidden(true));
+  requestFirstSearch();
+  expect(start).not.toHaveBeenCalled();
+  act(() => visibility.setHidden(false));
+  expect(
+    await screen.findByText("Search service is temporarily unavailable."),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /^Search$/ }));
+  await waitFor(() => expect(start).toHaveBeenCalledTimes(2));
+  expect(
+    screen.queryByText("Search service is temporarily unavailable."),
+  ).toBeNull();
+});
+
+it("offers Search when the initial status read fails after setup", async () => {
+  const run = window.nestor.jobs.run.bind(window.nestor.jobs);
+  const start = vi.fn(() => Promise.resolve(searchStatus));
+  vi.spyOn(window.nestor.jobs, "run").mockImplementation((command, input) => {
+    if (command === "search_status")
+      return Promise.reject(new Error("Read failed"));
+    if (command === "start_search") return start();
+    return run(command, input);
+  });
+  requestFirstSearch();
+  renderScreen();
+  expect(await screen.findByText(/Couldn’t load search status/)).toBeTruthy();
+  expect(start).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: /^Search$/ }));
+  await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
+});
 
 it("counts every match before select all acts on a list counted past 1,000", async () => {
   const { added } = store.saveFoundJobs({

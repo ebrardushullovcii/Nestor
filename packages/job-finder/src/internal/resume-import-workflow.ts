@@ -28,6 +28,12 @@ export {
 } from "./resume-import-candidate-utils";
 import { applyResolvedResumeImportCandidatesToWorkspace } from "./resume-import-apply";
 import {
+  hasExplicitUserDecision,
+  holdConcurrentImportCandidates,
+  keepConcurrentImportEdits,
+  type ImportEditComparison,
+} from "./resume-import-concurrent-edits";
+import {
   countResumeImportCandidates,
   hasBlockingResumeImportCandidates,
   RESUME_IMPORT_STAGES,
@@ -837,17 +843,6 @@ function isDeferredVisionBranch(
   return !visionBranch.ok && "deferred" in visionBranch;
 }
 
-function hasExplicitUserDecision(
-  candidate: ResumeImportFieldCandidate,
-): boolean {
-  return Boolean(
-    candidate.resolvedAt &&
-    candidate.resolution !== "needs_review" &&
-    candidate.resolutionReason &&
-    /setup_|review_/.test(candidate.resolutionReason),
-  );
-}
-
 function mergeCurrentResolution(
   candidate: ResumeImportFieldCandidate,
   currentCandidate: ResumeImportFieldCandidate | undefined,
@@ -960,6 +955,7 @@ async function completeDeferredVisionBranch(input: {
   textCandidates: readonly ResumeImportFieldCandidate[];
   baselineProfile: CandidateProfile;
   baselineSearchPreferences: JobSearchPreferences;
+  textStageEdits: ImportEditComparison | null;
   visionTimeoutMs: number | null;
   /** A stopped import writes nothing more, even from this late branch. */
   signal?: AbortSignal;
@@ -971,6 +967,39 @@ async function completeDeferredVisionBranch(input: {
   // applied; the run must never regress to "failed" because of a lost race.
   const appliedTextStageRun = input.run;
   let run = input.run;
+  const settleSupersededVision = async (
+    candidates: readonly ResumeImportFieldCandidate[],
+  ) => {
+    const supersededRun = ResumeImportRunSchema.parse({
+      ...appliedTextStageRun,
+      warnings: uniqueStrings([
+        ...removeVisionDeferredWarnings(appliedTextStageRun.warnings),
+        RESUME_IMPORT_VISION_SUPERSEDED_MESSAGE,
+      ]),
+      errorMessage: null,
+      modelRoles: {
+        ...modelRolesFor(run),
+        vision: {
+          ...modelRolesFor(run).vision,
+          status: "skipped",
+          completedAt: new Date().toISOString(),
+          warning: RESUME_IMPORT_VISION_SUPERSEDED_MESSAGE,
+          errorMessage: null,
+          candidateCount: 0,
+        },
+        adjudication: modelRolesFor(appliedTextStageRun).adjudication,
+      },
+    });
+    await ctx.repository.replaceResumeImportRunArtifacts({
+      run: supersededRun,
+      documentBundles: [bundle],
+      fieldCandidates: await preserveLatestCandidateDecisions(
+        ctx,
+        runId,
+        candidates,
+      ),
+    });
+  };
 
   try {
     const visionBranch = await waitForImport(promise, input.signal);
@@ -985,6 +1014,15 @@ async function completeDeferredVisionBranch(input: {
     let latestProfile = CandidateProfileSchema.parse(
       latestProfileState.profile,
     );
+    if (
+      !isSameStoredResumeDocument(
+        latestProfile.baseResume,
+        input.baselineProfile.baseResume,
+      )
+    ) {
+      await settleSupersededVision(currentCandidates);
+      return;
+    }
     let latestProfileRevision = latestProfileState.revision;
     let latestSearchPreferences = await ctx.repository.getSearchPreferences();
     const currentTextCandidates = currentCandidates.filter(
@@ -1060,7 +1098,11 @@ async function completeDeferredVisionBranch(input: {
     await ctx.repository.replaceResumeImportRunArtifacts({
       run,
       documentBundles: [bundle],
-      fieldCandidates: provisionalCandidates,
+      fieldCandidates: await preserveLatestCandidateDecisions(
+        ctx,
+        runId,
+        provisionalCandidates,
+      ),
     });
 
     let reconciledCandidates = preserveCurrentCandidateDecisions(
@@ -1168,30 +1210,42 @@ async function completeDeferredVisionBranch(input: {
     });
 
     const finalizeVisionStage = (candidates: ResumeImportFieldCandidate[]) => {
-      const heldCandidates = refreshSuggestions(
-        run.trigger,
-        holdChangedImportPreferences(
-          candidates,
-          input.baselineProfile,
-          input.baselineSearchPreferences,
-          latestProfile,
-          latestSearchPreferences,
-        ),
-        input.baselineProfile,
+      const current = {
+        profile: latestProfile,
+        searchPreferences: latestSearchPreferences,
+      };
+      const edits: ImportEditComparison[] = [
+        {
+          before: {
+            profile: input.baselineProfile,
+            searchPreferences: input.baselineSearchPreferences,
+          },
+          after: current,
+        },
+      ];
+      if (input.textStageEdits) edits.push(input.textStageEdits);
+      const heldCandidates = holdConcurrentImportCandidates(
+        refreshSuggestions(run.trigger, candidates, input.baselineProfile),
+        edits,
       );
       reconciledCandidates = heldCandidates;
       run = ResumeImportRunSchema.parse({
         ...run,
+        status: hasBlockingResumeImportCandidates(heldCandidates)
+          ? "review_ready"
+          : "applied",
         candidateCounts: countResumeImportCandidates(heldCandidates),
       });
-      const merged = applyResolvedResumeImportCandidatesToWorkspace({
-        profile: latestProfile,
-        searchPreferences: latestSearchPreferences,
-        candidates: heldCandidates,
+      const imported = applyResolvedResumeImportCandidatesToWorkspace({
+        ...current,
+        candidates: heldCandidates.filter(
+          (candidate) => !hasExplicitUserDecision(candidate),
+        ),
         analysisProviderKind: run.analysisProviderKind,
         analysisProviderLabel: run.analysisProviderLabel,
         analysisWarnings,
       });
+      const merged = keepConcurrentImportEdits(imported, current, edits);
       return finalizeResumeImportRunAtRevision({
         ctx,
         expectedProfileRevision: latestProfileRevision,
@@ -1212,6 +1266,15 @@ async function completeDeferredVisionBranch(input: {
       // candidates against it (no further model calls), and try once more.
       const retryProfileState = await ctx.repository.getProfileWithRevision();
       latestProfile = CandidateProfileSchema.parse(retryProfileState.profile);
+      if (
+        !isSameStoredResumeDocument(
+          latestProfile.baseResume,
+          input.baselineProfile.baseResume,
+        )
+      ) {
+        await settleSupersededVision(currentCandidates);
+        return;
+      }
       latestProfileRevision = retryProfileState.revision;
       latestSearchPreferences = await ctx.repository.getSearchPreferences();
       reconciledCandidates = await preserveLatestCandidateDecisions(
@@ -1233,36 +1296,8 @@ async function completeDeferredVisionBranch(input: {
       finalization = await finalizeVisionStage(reconciledCandidates);
     }
 
-    if (finalization.status === "stale") {
-      // A genuine concurrent edit won twice. Restore the text stage's applied
-      // truth and its candidates, record why the visual refinements were not
-      // applied, and leave the user's edits untouched.
-      const supersededRun = ResumeImportRunSchema.parse({
-        ...appliedTextStageRun,
-        warnings: uniqueStrings([
-          ...removeVisionDeferredWarnings(appliedTextStageRun.warnings),
-          RESUME_IMPORT_VISION_SUPERSEDED_MESSAGE,
-        ]),
-        errorMessage: null,
-        modelRoles: {
-          ...modelRolesFor(run),
-          vision: {
-            ...modelRolesFor(run).vision,
-            status: "skipped",
-            completedAt: new Date().toISOString(),
-            warning: RESUME_IMPORT_VISION_SUPERSEDED_MESSAGE,
-            errorMessage: null,
-            candidateCount: 0,
-          },
-          adjudication: modelRolesFor(appliedTextStageRun).adjudication,
-        },
-      });
-      await ctx.repository.replaceResumeImportRunArtifacts({
-        run: supersededRun,
-        documentBundles: [bundle],
-        fieldCandidates: currentCandidates,
-      });
-    }
+    if (finalization.status === "stale")
+      await settleSupersededVision(currentCandidates);
   } catch (error) {
     if (input.signal?.aborted) return;
     const message = messageFromUnknownError(
@@ -2540,6 +2575,7 @@ async function runResumeImportWorkflowInProcess(
       finalization.status === "stale"
         ? await ctx.repository.getProfileWithRevision()
         : null;
+    let textStageEdits: ImportEditComparison | null = null;
     if (
       finalization.status === "stale" &&
       retryState &&
@@ -2586,26 +2622,32 @@ async function runResumeImportWorkflowInProcess(
           { readByModel: !readsWithoutModel(ctx) },
         ),
       );
-      reconciledCandidates = holdChangedImportPreferences(
+      const current = {
+        profile: retryProfile,
+        searchPreferences: retrySearchPreferences,
+      };
+      textStageEdits = { before: input, after: current };
+      reconciledCandidates = holdConcurrentImportCandidates(
         reconciledCandidates,
-        input.profile,
-        input.searchPreferences,
-        retryProfile,
-        retrySearchPreferences,
+        [textStageEdits],
       );
       reconciledCandidates = refreshSuggestions(
         input.trigger,
         reconciledCandidates,
         input.profile,
       );
-      const retryMerged = applyResolvedResumeImportCandidatesToWorkspace({
-        profile: retryProfile,
-        searchPreferences: retrySearchPreferences,
-        candidates: reconciledCandidates,
+      const retryImported = applyResolvedResumeImportCandidatesToWorkspace({
+        ...current,
+        candidates: reconciledCandidates.filter(
+          (candidate) => !hasExplicitUserDecision(candidate),
+        ),
         analysisProviderKind: run.analysisProviderKind,
         analysisProviderLabel: run.analysisProviderLabel,
         analysisWarnings,
       });
+      const retryMerged = keepConcurrentImportEdits(retryImported, current, [
+        textStageEdits,
+      ]);
       run = ResumeImportRunSchema.parse({
         ...run,
         status: hasBlockingResumeImportCandidates(reconciledCandidates)
@@ -2692,6 +2734,7 @@ async function runResumeImportWorkflowInProcess(
         textCandidates: provisionalCandidates.filter(
           (candidate) => candidate.sourceKind !== "vision_omni",
         ),
+        textStageEdits,
         visionTimeoutMs,
         ...(input.signal ? { signal: input.signal } : {}),
       });

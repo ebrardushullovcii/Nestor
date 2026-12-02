@@ -85,13 +85,19 @@ function failureReason(message: string | null): string {
 export function describeSiteSummaryCounts(source: {
   cards: number;
   added: number;
+  merged?: number | null | undefined;
+  related?: number;
   hidden?: number;
 }): string {
+  const merged = source.merged ?? 0;
+  const related = source.related ?? 0;
   return [
     `${plural(source.cards, "listing")} read`,
-    source.added > 0
-      ? `${plural(source.added, "new job")} kept`
-      : "0 matching kept",
+    ...(source.added > 0 ? [`${plural(source.added, "new job")} kept`] : []),
+    ...(merged > 0 ? [`${merged.toLocaleString()} matching updated`] : []),
+    ...(source.added === 0 && merged === 0
+      ? [related > 0 ? plural(related, "related listing") : "0 matching kept"]
+      : []),
     ...(source.hidden
       ? [`${source.hidden.toLocaleString()} hidden for you`]
       : []),
@@ -111,7 +117,7 @@ export function describeCounts(source: {
   partialReads?: number | null | undefined;
 }): string {
   return [
-    `${source.related.toLocaleString()} new ${source.related === 1 ? "match" : "matches"} for your search`,
+    `${source.related.toLocaleString()} ${source.related === 1 ? "match" : "matches"} for your search`,
     `${source.unrelated.toLocaleString()} not a match`,
     `${source.seen.toLocaleString()} found before`,
     ...(source.fullReads == null

@@ -17,10 +17,7 @@ import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import type { JobSearchEngine } from "./engine";
 import { createFitQueue } from "./fit-queue";
-import {
-  appendMergedCountToSourceMessage,
-  createSearchPipeline,
-} from "./pipeline";
+import { createSearchPipeline } from "./pipeline";
 import { createJobSearchRunner } from "./runner";
 import { sourceWork } from "./source-work";
 import type { JobSearchContext, JobSearchRunnerDeps } from "./types";
@@ -968,41 +965,6 @@ test("a listing explicitly marked closed by the search agent is never persisted 
   expect(store.getJob(hidden.id)?.stageNote).toMatch(/^Closed:/);
 });
 
-test("appendMergedCountToSourceMessage accounts for merged listings cleanly and idempotently", () => {
-  expect(
-    appendMergedCountToSourceMessage(
-      "24 listings; 8 related; 16 unrelated; 0 already seen. Persisted: 8 read; 0 added.",
-      8,
-    ),
-  ).toBe(
-    "24 listings; 8 related; 16 unrelated; 0 already seen. Persisted: 8 read; 0 added; 8 already saved/merged.",
-  );
-  expect(
-    appendMergedCountToSourceMessage(
-      "10 listings; 10 related; 0 unrelated; 0 already seen. Persisted: 10 read; 1 added; 1 hidden.",
-      8,
-    ),
-  ).toBe(
-    "10 listings; 10 related; 0 unrelated; 0 already seen. Persisted: 10 read; 1 added; 1 hidden; 8 already saved/merged.",
-  );
-  expect(
-    appendMergedCountToSourceMessage(
-      "24 listings; 8 related; 16 unrelated; 0 already seen. Persisted: 8 read; 0 added; 8 already saved/merged.",
-      8,
-    ),
-  ).toBe(
-    "24 listings; 8 related; 16 unrelated; 0 already seen. Persisted: 8 read; 0 added; 8 already saved/merged.",
-  );
-  expect(
-    appendMergedCountToSourceMessage(
-      "4 listings; 1 related; 3 unrelated; 0 already seen. Persisted: 1 read; 1 added.",
-      0,
-    ),
-  ).toBe(
-    "4 listings; 1 related; 3 unrelated; 0 already seen. Persisted: 1 read; 1 added.",
-  );
-});
-
 test("per-source search summary surfaces already saved/merged count when read listings merge into existing jobs", async () => {
   const store = openJobStore(":memory:");
   stores.push(store);
@@ -1163,6 +1125,7 @@ test("per-source search summary surfaces already saved/merged count when read li
   expect(row?.state).toBe("done");
   expect(row?.found).toBe(2);
   expect(row?.added).toBe(1);
+  expect(row?.merged).toBe(1);
   expect(row?.message).toContain(
     "Persisted: 2 read; 1 added; 1 already saved/merged.",
   );

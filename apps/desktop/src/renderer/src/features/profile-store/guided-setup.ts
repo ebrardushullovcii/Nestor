@@ -8,12 +8,8 @@ import {
   type ProfileSetupState,
   type ProfileSetupStep,
 } from "@nestor/contracts";
-import { requestFirstSearch } from "@renderer/features/find-jobs/first-search";
 import { isFinishBlockingReviewItem } from "@renderer/features/job-finder/components/profile/setup/profile-setup-screen-helpers";
-import {
-  clearProfileSetupJustFinished,
-  markProfileSetupJustFinished,
-} from "@renderer/pages/profile-setup-finished";
+import { JOB_FINDER_ROUTE_PATHS } from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
 import type { ProfileWorkflow } from "./use-profile-workflow";
 
 const SETUP_PATH = "/job-finder/profile/setup";
@@ -133,32 +129,17 @@ export function nextSetupState(input: {
 }
 
 /**
- * After the step's state saved: a finished setup goes to Find jobs (starting
- * the first search when none ran yet), "open Profile" goes to Profile, and
- * anything else stays in setup.
+ * After the step's state saved, Find jobs owns the first search. Other
+ * steps stay in setup unless the person chose to open Profile.
  */
-export async function handOffAfterSetupStep(input: {
+export function setupStepDestination(input: {
   state: ProfileSetupState;
   options: SetupStepOptions;
-  navigate: NavigateFunction;
   startedOnSetup: boolean;
-}): Promise<void> {
-  const { state, options, navigate } = input;
-  if (state.status === "completed") {
-    markProfileSetupJustFinished();
-    const [sites, search] = await Promise.all([
-      window.nestor.jobs.run("list_sites", { limit: 1 }),
-      window.nestor.jobs.run("search_status", {}),
-    ]);
-    if (sites.enabledTotal > 0 && !search.search) requestFirstSearch();
-    void navigate("/job-finder/discovery", { replace: true });
-    // The completed render has already chosen its redirect target.
-    setTimeout(clearProfileSetupJustFinished, 0);
-    return;
-  }
-  if (options.openProfile && options.finishSetup !== true) {
-    void navigate("/job-finder/profile");
-    return;
-  }
-  if (!input.startedOnSetup) void navigate(SETUP_PATH);
+}): string | null {
+  if (input.state.status === "completed")
+    return JOB_FINDER_ROUTE_PATHS.discovery;
+  if (input.options.openProfile && input.options.finishSetup !== true)
+    return JOB_FINDER_ROUTE_PATHS.profile;
+  return input.startedOnSetup ? null : SETUP_PATH;
 }

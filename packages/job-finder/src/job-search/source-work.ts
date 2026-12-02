@@ -95,6 +95,7 @@ export function sourceWork(
       partialReads: 0,
       found: 0,
       added: 0,
+      merged: 0,
       hidden: 0,
       message: null,
     },

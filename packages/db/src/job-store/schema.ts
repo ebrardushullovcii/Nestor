@@ -158,6 +158,7 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
   },
   { table: "search_sources", column: "full_reads", definition: "INTEGER" },
   { table: "search_sources", column: "partial_reads", definition: "INTEGER" },
+  { table: "search_sources", column: "merged", definition: "INTEGER" },
   { table: "fit_context", column: "scoring_fingerprint", definition: "TEXT" },
   // The person's work rule in their own words; empty in older files.
   {

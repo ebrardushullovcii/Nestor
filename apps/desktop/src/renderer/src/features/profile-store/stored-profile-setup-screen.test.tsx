@@ -21,10 +21,13 @@ import {
 import {
   createPreferencesStore,
   createProfileStore,
+  createJobSitesStore,
   openJobStore,
   type JobStore,
 } from "@nestor/db/job-store";
 import { createJobCommandRunner } from "@nestor/job-finder/job-commands";
+import { FindJobsScreen } from "@renderer/features/find-jobs/find-jobs-screen";
+import { takeFirstSearchRequest } from "@renderer/features/find-jobs/first-search";
 import { StoredProfileSetupScreen } from "./stored-profile-setup-screen";
 
 let store: JobStore;
@@ -106,6 +109,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  takeFirstSearchRequest();
   store.close();
   vi.unstubAllGlobals();
   Reflect.deleteProperty(Element.prototype, "scrollIntoView");
@@ -118,6 +122,7 @@ function renderSetup() {
         path: "/job-finder/profile/setup",
         element: <StoredProfileSetupScreen />,
       },
+      { path: "/job-finder/discovery", element: <FindJobsScreen /> },
       { path: "*", element: <p>Elsewhere</p> },
     ],
     { initialEntries: ["/job-finder/profile/setup"] },
@@ -125,6 +130,65 @@ function renderSetup() {
   render(<RouterProvider router={router} />);
   return router;
 }
+
+test("finishing saves setup before Find jobs attempts its first search and allows retry there", async () => {
+  // React Router constructs a Node Request with a jsdom AbortSignal.
+  const NativeRequest = globalThis.Request;
+  vi.stubGlobal(
+    "Request",
+    class extends NativeRequest {
+      constructor(input: RequestInfo | URL, init?: RequestInit) {
+        const options = { ...init };
+        delete options.signal;
+        super(input, options);
+      }
+    },
+  );
+  createProfileStore(store).patch({
+    fields: { "workEligibility.requiresVisaSponsorship": false },
+    lists: { "workEligibility.authorizedWorkCountries": ["Germany"] },
+  });
+  createJobSitesStore(store).add({
+    text: "https://synthetic.example.test/jobs",
+  });
+  const router = renderSetup();
+  const jobs = window.nestor.jobs;
+  const run = jobs.run.bind(jobs);
+  let attempts = 0;
+  vi.spyOn(jobs, "run").mockImplementation((name, input) => {
+    if (name !== "start_search") return run(name, input);
+    attempts++;
+    expect(state.profileSetupState.status).toBe("completed");
+    expect(router.state.location.pathname).toBe("/job-finder/discovery");
+    return attempts === 1
+      ? Promise.reject(new Error("Search service is temporarily unavailable."))
+      : run("search_status", {});
+  });
+  const headline = await screen.findByLabelText(/^Headline/u);
+  fireEvent.change(headline, { target: { value: "Senior Analyst" } });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Finish setup and find jobs" }),
+  );
+
+  await waitFor(() =>
+    expect(router.state.location.pathname).toBe("/job-finder/discovery"),
+  );
+  expect(
+    await screen.findByRole("heading", { name: "Find jobs" }),
+  ).toBeTruthy();
+  expect(
+    await screen.findByText("Search service is temporarily unavailable."),
+  ).toBeTruthy();
+  expect(createProfileStore(store).overview().fields.headline).toBe(
+    "Senior Analyst",
+  );
+  fireEvent.click(screen.getByRole("button", { name: /^Search$/ }));
+  await waitFor(() => expect(attempts).toBe(2));
+  expect(
+    screen.queryByText("Search service is temporarily unavailable."),
+  ).toBeNull();
+  expect(state.profileSetupState.status).toBe("completed");
+});
 
 test("a setup step saves only what changed, then the step reached", async () => {
   renderSetup();

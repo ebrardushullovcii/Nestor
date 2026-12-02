@@ -23,7 +23,7 @@ import { interruptedTextImportMessage } from "./resume-import-recovery";
 const RESUME_ID = "resume_vision_race";
 const VISION_HEADLINE = "Staff Platform Engineer";
 
-function createFreshStartSeed() {
+function createFreshStartSeed(): ReturnType<typeof createSeed> {
   const baseSeed = createSeed();
   return {
     ...baseSeed,
@@ -136,13 +136,16 @@ function createSlowVisionProvider(): ResumeVisionProvider {
   };
 }
 
-function createService(repository: JobFinderRepository) {
+function createService(
+  repository: JobFinderRepository,
+  visionProvider = createSlowVisionProvider(),
+) {
   return withProfileView(
     createProfileService({
       repository,
       browserRuntime: createBrowserRuntime(),
       aiClient: createTextStageAiClient(),
-      visionProvider: createSlowVisionProvider(),
+      visionProvider,
       documentManager: createDocumentManager(),
     }),
     repository,
@@ -340,6 +343,120 @@ describe("resume import foreground revision race", () => {
 });
 
 describe("resume import multi-stage revision race", () => {
+  test.each(["during text import", "after text import", "while saving vision"])(
+    "keeps cleared fields and deleted work history edited %s",
+    async (when) => {
+      const freshSeed = createFreshStartSeed();
+      const [experience] = createSeed().profile.experiences;
+      const seed = {
+        ...freshSeed,
+        profile: { ...freshSeed.profile, experiences: [experience!] },
+      };
+      const base = await createSeededRepository(seed);
+      const saveEdits = () =>
+        base.commitProfileUpdate((profile) => ({
+          ...profile,
+          email: null,
+          applicationIdentity: {
+            ...profile.applicationIdentity,
+            preferredEmail: null,
+          },
+          experiences: [],
+        }));
+      let finalizations = 0;
+      const repository: JobFinderRepository = {
+        ...base,
+        async finalizeResumeImportRun(input) {
+          finalizations++;
+          if (
+            (when === "during text import" && finalizations === 1) ||
+            (when === "while saving vision" && finalizations === 2)
+          )
+            expect((await saveEdits()).status).toBe("applied");
+          return base.finalizeResumeImportRun(input);
+        },
+      };
+      let resolveVision!: () => void;
+      const visionFinished = {
+        promise: new Promise<void>((resolve) => {
+          resolveVision = resolve;
+        }),
+        resolve: () => resolveVision(),
+      };
+      const vision = createSlowVisionProvider();
+      const profileWork = createService(repository, {
+        ...vision,
+        async extractResumeVision(input) {
+          await visionFinished.promise;
+          const result = await vision.extractResumeVision(input);
+          const evidence = result.candidates[0]!.visualEvidence!;
+          return {
+            ...result,
+            candidates: [
+              ...result.candidates,
+              {
+                ...createStageCandidate({
+                  target: { section: "contact", key: "email", recordId: null },
+                  label: "Email",
+                  value: "jamie@example.com",
+                  confidence: 0.99,
+                  recommendation: "auto_apply",
+                  overall: 0.99,
+                  sourceBlockIds: [],
+                }),
+                visualEvidence: evidence,
+              },
+              {
+                ...createStageCandidate({
+                  target: {
+                    section: "experience",
+                    key: "record",
+                    recordId: experience!.id,
+                  },
+                  label: "Work history",
+                  value: experience!,
+                  confidence: 0.99,
+                  recommendation: "auto_apply",
+                  overall: 0.99,
+                  sourceBlockIds: [],
+                }),
+                visualEvidence: evidence,
+              },
+            ],
+          };
+        },
+      });
+      try {
+        const snapshot = await runImport(profileWork, seed);
+        expect(snapshot.latestResumeImportRun?.modelRoles?.vision.status).toBe(
+          "running",
+        );
+        if (when === "after text import") {
+          expect(snapshot.profile.email).not.toBeNull();
+          expect(snapshot.profile.experiences).toHaveLength(1);
+          expect((await saveEdits()).status).toBe("applied");
+        }
+      } finally {
+        visionFinished.resolve();
+      }
+
+      await vi.waitFor(
+        async () => {
+          expect(
+            (await repository.getLatestResumeImportRun())?.modelRoles?.vision
+              .status,
+          ).toBe("completed");
+        },
+        { timeout: 1500, interval: 10 },
+      );
+      const profile = await repository.getProfile();
+      expect(profile.email).toBeNull();
+      expect(profile.applicationIdentity.preferredEmail).toBeNull();
+      expect(profile.experiences).toEqual([]);
+      expect(profile.headline).toBe(VISION_HEADLINE);
+    },
+  );
+
   test("applies deferred visual-scan refinements after an ordinary profile write advanced the revision", async () => {
     const seed = createFreshStartSeed();
     const repository = await createSeededRepository(seed);

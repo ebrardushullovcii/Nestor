@@ -165,7 +165,12 @@ test("checkEnabledSites runs sequentially, tracks failures, and respects stopBul
         return Promise.reject(new Error("Site blocked by CAPTCHA"));
       }
       return new Promise((resolve) => {
-        resolvers.push(() => resolve(result("essentials")));
+        resolvers.push(() =>
+          resolve({
+            ...result("essentials"),
+            outcome: targetId === "1" ? "validated" : "draft",
+          }),
+        );
       });
     },
   });
@@ -206,8 +211,7 @@ test("checkEnabledSites runs sequentially, tracks failures, and respects stopBul
     running: false,
     stopped: true,
     completed: 1,
-    succeeded: 1,
-    failed: 0,
+    counts: { validated: 1, draft: 0, blocked: 0, failed: 0, skipped: 2 },
   });
 
   // Running again without stopping checks all three and records Site Two's failure.
@@ -230,9 +234,14 @@ test("checkEnabledSites runs sequentially, tracks failures, and respects stopBul
     running: false,
     stopped: false,
     completed: 3,
-    succeeded: 2,
-    failed: 1,
+    counts: { validated: 1, draft: 1, blocked: 0, failed: 1, skipped: 0 },
   });
-  expect(hook.current.bulkSiteCheck?.failures).toHaveLength(1);
-  expect(hook.current.bulkSiteCheck?.failures[0]?.label).toBe("Site Two");
+  expect(hook.current.bulkSiteCheck?.results).toMatchObject([
+    { label: "Site One", outcome: "validated" },
+    { label: "Site Two", outcome: "failed" },
+    { label: "Site Three", outcome: "draft" },
+  ]);
+  expect(hook.current.message).toBe(
+    "Checked 3 sites. 1 validated · 1 draft · 0 blocked · 1 failed · 0 skipped",
+  );
 });

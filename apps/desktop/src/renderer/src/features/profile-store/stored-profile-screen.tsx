@@ -17,6 +17,7 @@ import {
 } from "@nestor/contracts";
 import { ProfileScreen } from "@renderer/features/job-finder/screens/profile-screen";
 import { Input } from "@renderer/components/ui/input";
+import { Disclosure } from "@renderer/components/ui/disclosure";
 import { LockedScreenLayout } from "@renderer/features/job-finder/components/locked-screen-layout";
 import { PageHeaderStack } from "@renderer/features/job-finder/components/page-header";
 import { Button } from "@renderer/components/ui/button";
@@ -28,6 +29,7 @@ import { editorProfile, profileEdits } from "./profile-edits";
 import { RecoveredProfileDraft } from "./recovered-profile-draft";
 import { getDefaultProfileRoute } from "@renderer/features/job-finder/lib/job-finder-utils";
 import {
+  describeBulkSiteCheck,
   useProfileWorkflow,
   type BulkSiteCheckTarget,
 } from "./use-profile-workflow";
@@ -386,13 +388,24 @@ export function StoredProfileScreen() {
             )}
           </div>
         </div>
-        {bulkCheck && !bulkCheck.running && bulkCheck.failures.length > 0 ? (
-          <p className="text-xs text-foreground-soft" role="status">
-            {`Needs attention (${bulkCheck.failures.length}): ${bulkCheck.failures
-              .slice(0, 4)
-              .map((entry) => `${entry.label} (${entry.message})`)
-              .join("; ")}${bulkCheck.failures.length > 4 ? ` +${bulkCheck.failures.length - 4} more` : ""}`}
-          </p>
+        {bulkCheck && !bulkCheck.running ? (
+          <>
+            <p className="text-foreground-soft" role="status">
+              {describeBulkSiteCheck(bulkCheck)}
+            </p>
+            {bulkCheck.results.length > 0 ? (
+              <Disclosure summary="Site check details">
+                <ul className="grid gap-1 text-xs text-foreground-soft">
+                  {bulkCheck.results.map((result) => (
+                    <li key={result.id}>
+                      {result.label} · {result.outcome}
+                      {result.message ? ` — ${result.message}` : ""}
+                    </li>
+                  ))}
+                </ul>
+              </Disclosure>
+            ) : null}
+          </>
         ) : null}
       </section>
     ) : null;
