@@ -10,7 +10,7 @@ import {
   ApplicationTargetSchema,
   ApplicationRowSchema,
   ApplicationsForJobsInputSchema,
-  ApplicationDetailsSchema,
+  ApplicationResumeActionResultSchema,
   ApplicationCommandResultSchema,
   NeedsYouListQuerySchema,
   NeedsYouPageSchema,
@@ -26,8 +26,8 @@ import {
   approveOriginalResumesForTests,
   seedTrackerDemo,
 } from "@nestor/db/job-store";
-import { applicationIdentity } from "@nestor/job-finder/applications";
-import type { IpcMain } from "electron";
+import { readApplicationRecord } from "./application-record";
+import { shell, type IpcMain } from "electron";
 
 import { getApplicationStore } from "../services/job-finder/application-store";
 import { getJobStore } from "../services/job-store";
@@ -88,60 +88,23 @@ export async function executeApplicationStoreCommand(
       return ApplicationRowSchema.array().parse(
         store.forJobs(ApplicationsForJobsInputSchema.parse(input).jobIds),
       );
-    case "get-application-details": {
+    case "get-application-details":
+    case "open-application-resume":
+    case "reveal-application-resume": {
       const { id } = ApplicationTargetSchema.parse(input);
-      const application = store.getApplication(id);
-      if (!application) return null;
-      const work = store.getWork(id);
-      const receipt = store.getSubmissionReceipt(id);
-      const sendProgress =
-        receipt && receipt.outcome !== "not_submitted"
-          ? applicationIdentity(id, application.attempt).resultId ===
-            receipt.resultId
-            ? store.getAttemptProgress(id, application.attempt)
-            : store
-                .earlierAttemptProgress(id, application.attempt)
-                .find(
-                  ({ attempt }) =>
-                    applicationIdentity(id, attempt).resultId ===
-                    receipt.resultId,
-                )
-          : undefined;
-      const sendReview = sendProgress?.sends?.find(
-        ({ sendCallId }) => sendCallId === receipt?.idempotencyKey,
-      )?.review;
-      // A later run's available resume can help someone finish a handoff. A
-      // send recap names its recorded attachments from the consumed press.
-      const resume =
-        sendReview && ["submitted", "uncertain"].includes(application.state)
-          ? null
-          : store.getResumeArtifact(id);
-      return ApplicationDetailsSchema.parse({
-        application,
-        summary: work?.execution.summary ?? null,
-        detail: work?.execution.detail ?? null,
-        resumeFileName: resume?.fileName ?? null,
-        resumeFilePath: resume?.filePath ?? null,
-        reviewCard: sendReview ?? work?.reviewCard ?? null,
-        receipt,
-        ...(work?.execution.alreadyApplied
-          ? { alreadyApplied: work.execution.alreadyApplied }
-          : {}),
-        ...(receipt?.outcome === "outcome_uncertain" &&
-          sendProgress && {
-            earlierSendForm: {
-              filledFieldCount:
-                sendReview?.answers.length ?? sendProgress.filledFields.length,
-              attachedFileNames: (
-                sendReview?.attachments ?? sendProgress.uploadedFiles
-              ).map(({ fileName }) => fileName),
-            },
-          }),
-        accessDetail:
-          work?.execution.blocker?.code === "site_login_required"
-            ? work.execution.blocker.detail
-            : null,
-      });
+      const record = await readApplicationRecord(store, id);
+      if (actionId === "get-application-details")
+        return record?.details ?? null;
+      if (!record?.filePath)
+        return ApplicationResumeActionResultSchema.parse("unavailable");
+      if (actionId === "reveal-application-resume") {
+        shell.showItemInFolder(record.filePath);
+        return ApplicationResumeActionResultSchema.parse("revealed");
+      }
+      const error = await shell.openPath(record.filePath);
+      return ApplicationResumeActionResultSchema.parse(
+        error ? "failed" : "opened",
+      );
     }
     case "stop-application":
       await startJobFinderRuntime();
@@ -237,6 +200,8 @@ export function registerApplicationStoreRoutes(ipcMain: IpcMain): void {
     "list-applications",
     "applications-for-jobs",
     "get-application-details",
+    "open-application-resume",
+    "reveal-application-resume",
     "stop-application",
     "send-application",
     "retry-application",

@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import {
   Check,
   CircleDot,
-  Copy,
   ExternalLink,
   FileText,
   FolderOpen,
@@ -15,6 +14,7 @@ import type {
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Disclosure } from "@renderer/components/ui/disclosure";
+import { CopyButton } from "@renderer/features/job-finder/components/copy-button";
 
 /** Controls where the person picks an option rather than typing. */
 const CHOICE_CONTROLS = new Set(["select", "combobox", "radio", "checkbox"]);
@@ -123,55 +123,6 @@ const SHOW_FILE_LABEL =
   typeof navigator !== "undefined" && /^Mac/u.test(navigator.platform)
     ? "Show in Finder"
     : "Show in folder";
-
-/** A Copy button that says so for a moment after it copied. */
-function CopyButton(props: {
-  text: string;
-  label?: string;
-  accessibleName: string;
-  disabled?: boolean;
-  variant?: "ghost" | "outline";
-  size?: "xs" | "compact";
-}) {
-  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(
-    () => () => {
-      if (timer.current) clearTimeout(timer.current);
-    },
-    [],
-  );
-  const label = props.label ?? "Copy";
-  return (
-    <Button
-      aria-label={
-        state === "copied"
-          ? `Copied ${props.accessibleName}`
-          : `${label} ${props.accessibleName}`
-      }
-      disabled={props.disabled}
-      onClick={() => {
-        void window.nestor.jobFinder
-          .writeClipboardText(props.text)
-          .then(() => setState("copied"))
-          .catch(() => setState("failed"))
-          .finally(() => {
-            if (timer.current) clearTimeout(timer.current);
-            timer.current = setTimeout(() => setState("idle"), 1600);
-          });
-      }}
-      size={props.size ?? "xs"}
-      variant={props.variant ?? "ghost"}
-    >
-      {state === "copied" ? <Check aria-hidden /> : <Copy aria-hidden />}
-      {state === "copied"
-        ? "Copied"
-        : state === "failed"
-          ? "Copy failed"
-          : label}
-    </Button>
-  );
-}
 
 function Step(props: {
   n: number;

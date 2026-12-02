@@ -27,6 +27,7 @@ const RELEASED_COLUMNS: Record<string, string> = {
   application_needs_you: "application_id attempt field_key task_id",
   answer_approvals: "id profile_id revision value",
   application_origins: "application_id origin",
+  application_resume_archive: "application_id attempt resume_artifact_json",
   applications:
     "id job_id mode state attempt queued_at updated_at submitted_at error submission_outcome_id submission_outcome_json",
   form_answer_undo: "id at items_json",

@@ -949,7 +949,11 @@ export const ApplicationReviewAttachmentSchema = z
     label: NonEmptyStringSchema,
     fileName: NonEmptyStringSchema,
     field: NonEmptyStringSchema,
-    /** Exact document carried by a verified non-final native step save. */
+    /** The catalog entry that supplied the attached bytes, when recorded. */
+    documentId: NonEmptyStringSchema.optional(),
+    /** The file was already on the form when this attempt started. */
+    retained: z.literal(true).optional(),
+    /** SHA-256 of the uploaded bytes, when recorded. */
     savedSha256: z
       .string()
       .regex(/^[a-f0-9]{64}$/u)

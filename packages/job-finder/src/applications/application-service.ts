@@ -1242,6 +1242,33 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       keptPage = Boolean(transferred) && !reenterForAccess;
       break;
     }
+    const earlierReview = previous?.reviewCard ?? null;
+    const retainedReview =
+      keptPage && previous && earlierReview
+        ? {
+            ...earlierReview,
+            attachments: earlierReview.attachments.map((file) => {
+              // Older cards recorded the catalog ID without a digest.
+              const prefix = "document_resume_";
+              const savedSha256 =
+                file.savedSha256 ??
+                (!file.retained && file.documentId?.startsWith(prefix)
+                  ? applications
+                      .findResumeArtifact(
+                        row.id,
+                        file.documentId.slice(prefix.length),
+                        previous.attempt,
+                      )
+                      ?.sha256?.toLowerCase()
+                  : undefined);
+              return {
+                ...file,
+                retained: true as const,
+                ...(savedSha256 ? { savedSha256 } : {}),
+              };
+            }),
+          }
+        : null;
     const origin = new URL(target).origin;
     const allowedOrigins = new Set([
       origin,
@@ -1617,9 +1644,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             reusableAnswers: letterAnswers,
           }),
           uploadsConfirmedByPerson: confirmedUploadFields(row),
-          earlierAttachments: keptPage
-            ? (previous?.reviewCard?.attachments ?? [])
-            : [],
+          earlierAttachments: retainedReview?.attachments ?? [],
           earlierActivity: previous?.execution.checkpoints ?? [],
           earlierAttemptProgress: earlierAttemptProgress.map(
             ({ sends, usage: _usage, ...progress }) => {
@@ -1734,9 +1759,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                     siteLabel: job.company,
                     preparedAt: runtimeInput.now,
                   });
-                  if (keptPage && previous?.reviewCard)
+                  if (retainedReview)
                     recorded.attachments = mergeApplyReviewCards(
-                      previous.reviewCard,
+                      retainedReview,
                       recorded,
                     )!.attachments;
                   sendSnapshots.set(sendCallId, {
@@ -2000,7 +2025,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               ["submitted", "uncertain"].includes(outcome.result.outcome)
                 ? outcome.reviewCard
                 : mergeApplyReviewCards(
-                    previous?.reviewCard ?? null,
+                    retainedReview ?? earlierReview,
                     outcome.reviewCard,
                     {
                       freshPreparation:

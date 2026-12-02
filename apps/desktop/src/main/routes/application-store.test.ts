@@ -1,4 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   SubmissionIdempotencyRecordSchema,
   SubmissionOutcomeRecordSchema,
@@ -15,6 +19,12 @@ const mocks = vi.hoisted(() => ({
   getApplication: vi.fn(),
   getWork: vi.fn(),
   getResumeArtifact: vi.fn(),
+  findResumeArtifact: vi.fn(),
+  getSendResumeHash: vi.fn(),
+  resumePathsByHash: vi.fn(),
+  resumePdfAssetsThrough: vi.fn(),
+  openPath: vi.fn(),
+  showItemInFolder: vi.fn(),
   getSubmissionReceipt: vi.fn(),
   canResolveUncertainSend: vi.fn(),
   resolveUncertainSend: vi.fn(),
@@ -29,13 +39,23 @@ const mocks = vi.hoisted(() => ({
     vi.fn<(input: SubmissionOutcomeResolutionInput) => Promise<unknown>>(),
   releaseOwnedTabs: vi.fn(),
 }));
-vi.mock("electron", () => ({ shell: { openExternal: mocks.openExternal } }));
+vi.mock("electron", () => ({
+  shell: {
+    openExternal: mocks.openExternal,
+    openPath: mocks.openPath,
+    showItemInFolder: mocks.showItemInFolder,
+  },
+}));
 vi.mock("../services/job-finder/application-store", () => ({
   getApplicationStore: () => ({
     listApplications: mocks.listApplications,
     getApplication: mocks.getApplication,
     getWork: mocks.getWork,
     getResumeArtifact: mocks.getResumeArtifact,
+    findResumeArtifact: mocks.findResumeArtifact,
+    getSendResumeHash: mocks.getSendResumeHash,
+    resumePathsByHash: mocks.resumePathsByHash,
+    resumePdfAssetsThrough: mocks.resumePdfAssetsThrough,
     getSubmissionReceipt: mocks.getSubmissionReceipt,
     canResolveUncertainSend: mocks.canResolveUncertainSend,
     resolveUncertainSend: mocks.resolveUncertainSend,
@@ -78,6 +98,8 @@ vi.mock("../services/job-finder/runtime", () => ({
   noteExplicitUserStart: runtime.noteExplicitUserStart,
 }));
 
+import { getApplicationStore } from "../services/job-finder/application-store";
+import { readApplicationRecord } from "./application-record";
 import { executeApplicationStoreCommand } from "./application-store";
 import { runNeedsYouCommand } from "./needs-you";
 
@@ -102,6 +124,404 @@ it("routes a blocked posting to the system browser or to its retained applicatio
 
 // The preload passes these calls through, so main is where they are checked.
 describe("application commands in main", () => {
+  describe("sent resume", () => {
+    const at = "2026-11-28T17:58:29.000Z";
+    const target = { id: 5 };
+    const attachment = {
+      label: "Your CV",
+      field: "Upload",
+      fileName: "resume.pdf",
+    };
+
+    function recordFiles(attachments: object[]) {
+      mocks.earlierAttemptProgress.mockReturnValue([
+        {
+          attempt: 1,
+          sends: [
+            {
+              sendCallId: "press",
+              review: { siteLabel: "Replica", preparedAt: at, attachments },
+            },
+          ],
+        },
+      ]);
+    }
+
+    async function writePdf(name: string, content: string) {
+      const directory = await mkdtemp(
+        path.join(tmpdir(), "nestor-sent-record-"),
+      );
+      onTestFinished(() => rm(directory, { recursive: true, force: true }));
+      const filePath = path.join(directory, name);
+      const bytes = Buffer.from("%PDF-1.4\n" + content);
+      await writeFile(filePath, bytes);
+      return {
+        filePath,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      };
+    }
+
+    beforeEach(() => {
+      mocks.getApplication.mockReturnValue({
+        id: 5,
+        jobId: 11,
+        mode: "autonomous_submit",
+        title: "Designer",
+        company: "Replica",
+        location: "Remote",
+        state: "submitted",
+        attempt: 2,
+        updatedAt: at,
+        queuedAt: at,
+        submittedAt: at,
+        error: null,
+      });
+      mocks.getWork.mockReturnValue(null);
+      mocks.getSubmissionReceipt.mockReturnValue({
+        id: "receipt",
+        preflightId: "preflight",
+        idempotencyKey: "press",
+        authorityEnvelopeId: "authority",
+        authorityRevision: 1,
+        runId: "application_run_5",
+        resultId: "application_5_attempt_1",
+        jobId: "11",
+        applicationRecordId: "application_5",
+        outcome: "submitted",
+        attemptedAt: at,
+        verifiedAt: at,
+        evidence: [
+          {
+            id: "confirmation",
+            kind: "employer_site_state",
+            observedAt: at,
+            destination: {
+              origin: "https://replica.test",
+              safePath: "/thanks",
+            },
+            artifactRefId: null,
+            summary: "Application received.",
+          },
+        ],
+        retry: { eligible: false, blockReason: "submission_confirmed" },
+      });
+      mocks.earlierAttemptProgress.mockReturnValue([]);
+      mocks.getResumeArtifact.mockReturnValue(null);
+      mocks.findResumeArtifact.mockReturnValue(null);
+      mocks.getSendResumeHash.mockReturnValue(null);
+      mocks.resumePathsByHash.mockReturnValue([]);
+      mocks.resumePdfAssetsThrough.mockReturnValue([]);
+      mocks.openPath.mockResolvedValue("");
+    });
+
+    it("verifies the retained upload against its own digest after the preparation resume was rewritten", async () => {
+      const uploaded = await writePdf(attachment.fileName, "original upload");
+      const prepared = await writePdf(
+        attachment.fileName,
+        "rewritten preparation",
+      );
+      const sent = {
+        id: "earlier",
+        fileName: attachment.fileName,
+        level: "tailored",
+        textContent: "Original resume text",
+        ...uploaded,
+      };
+      mocks.getResumeArtifact.mockReturnValue({
+        id: "later",
+        fileName: attachment.fileName,
+        level: "aggressive",
+        ...prepared,
+      });
+      mocks.getSendResumeHash.mockReturnValue(prepared.sha256);
+      mocks.findResumeArtifact.mockReturnValue(sent);
+      recordFiles([
+        { ...attachment, fileName: "unconfirmed.pdf", retained: true },
+        {
+          ...attachment,
+          documentId: "document_resume_earlier",
+          retained: true,
+          savedSha256: uploaded.sha256,
+        },
+      ]);
+
+      await expect(
+        executeApplicationStoreCommand("get-application-details", target),
+      ).resolves.toMatchObject({
+        sentResume: {
+          provenance: "verified_sent_pdf",
+          fileName: attachment.fileName,
+          available: true,
+          level: "tailored",
+          textContent: "Original resume text",
+        },
+        resumeFilePath: null,
+      });
+      expect(mocks.getResumeArtifact).toHaveBeenCalledWith(5, 1);
+      expect(mocks.findResumeArtifact).toHaveBeenCalledWith(
+        5,
+        "earlier",
+        1,
+        uploaded.sha256,
+      );
+      await expect(
+        executeApplicationStoreCommand("open-application-resume", target),
+      ).resolves.toBe("opened");
+      expect(mocks.openPath).toHaveBeenCalledExactlyOnceWith(
+        await realpath(uploaded.filePath),
+      );
+      await expect(
+        executeApplicationStoreCommand("reveal-application-resume", target),
+      ).resolves.toBe("revealed");
+      expect(mocks.showItemInFolder).toHaveBeenCalledExactlyOnceWith(
+        await realpath(uploaded.filePath),
+      );
+      await expect(
+        executeApplicationStoreCommand("open-application-resume", {
+          ...target,
+          path: prepared.filePath,
+        }),
+      ).rejects.toMatchObject({ name: "ZodError" });
+
+      await rm(uploaded.filePath);
+      await expect(
+        executeApplicationStoreCommand("open-application-resume", target),
+      ).resolves.toBe("unavailable");
+      expect(mocks.openPath).toHaveBeenCalledOnce();
+      await expect(
+        executeApplicationStoreCommand("get-application-details", target),
+      ).resolves.toMatchObject({
+        sentResume: {
+          provenance: "unavailable",
+          fileName: attachment.fileName,
+          available: false,
+          textContent: "Original resume text",
+        },
+      });
+    });
+
+    it.each([
+      { name: "no review card", files: null },
+      {
+        name: "no review PDF",
+        files: [{ ...attachment, fileName: "form.txt" }],
+      },
+      { name: "a filename-only attachment", files: [attachment] },
+    ])("finds a preflight-matched archive with $name", async ({ files }) => {
+      const archive = await writePdf(attachment.fileName, "preflight archive");
+      if (files) recordFiles(files);
+      mocks.getSendResumeHash.mockReturnValue(archive.sha256);
+      mocks.resumePathsByHash.mockReturnValue([archive.filePath]);
+
+      await expect(
+        executeApplicationStoreCommand("get-application-details", target),
+      ).resolves.toMatchObject({
+        receipt: { outcome: "submitted" },
+        reviewCard: files ? { attachments: files } : null,
+        sentResume: {
+          provenance: "archived_attachment_unconfirmed",
+          fileName: attachment.fileName,
+          available: true,
+          matchesPreflightHash: true,
+        },
+      });
+      expect(mocks.resumePathsByHash).toHaveBeenCalledWith(11, archive.sha256);
+      await expect(
+        executeApplicationStoreCommand("open-application-resume", target),
+      ).resolves.toBe("opened");
+      expect(mocks.openPath).toHaveBeenCalledExactlyOnceWith(
+        await realpath(archive.filePath),
+      );
+      await expect(
+        executeApplicationStoreCommand("reveal-application-resume", target),
+      ).resolves.toBe("revealed");
+      expect(mocks.showItemInFolder).toHaveBeenCalledExactlyOnceWith(
+        await realpath(archive.filePath),
+      );
+
+      // Check again when the action runs, since the file can change after rendering.
+      await writeFile(archive.filePath, "%PDF-1.4\nreplacement");
+      await expect(
+        executeApplicationStoreCommand("open-application-resume", target),
+      ).resolves.toBe("unavailable");
+      await expect(
+        executeApplicationStoreCommand("reveal-application-resume", target),
+      ).resolves.toBe("unavailable");
+      expect(mocks.openPath).toHaveBeenCalledOnce();
+      expect(mocks.showItemInFolder).toHaveBeenCalledOnce();
+    });
+
+    it("finds the receipt attempt's archived artifact without form progress or a preflight digest", async () => {
+      const archive = await writePdf(attachment.fileName, "attempt archive");
+      mocks.getResumeArtifact.mockImplementation(
+        (_: number, attempt: number) =>
+          attempt === 1
+            ? {
+                ...archive,
+                fileName: attachment.fileName,
+                level: "tailored",
+                textContent: "Saved text",
+              }
+            : null,
+      );
+
+      await expect(
+        executeApplicationStoreCommand("get-application-details", target),
+      ).resolves.toMatchObject({
+        reviewCard: null,
+        sentResume: {
+          provenance: "archived_attachment_unconfirmed",
+          fileName: attachment.fileName,
+          available: true,
+          matchesPreflightHash: false,
+          level: "tailored",
+          textContent: "Saved text",
+        },
+      });
+      expect(mocks.getResumeArtifact).toHaveBeenCalledExactlyOnceWith(5, 1);
+      await expect(
+        executeApplicationStoreCommand("open-application-resume", target),
+      ).resolves.toBe("opened");
+      expect(mocks.openPath).toHaveBeenCalledExactlyOnceWith(
+        await realpath(archive.filePath),
+      );
+    });
+
+    it("uses a matching historical job asset without a review card, attempt artifact or preflight digest", async () => {
+      const wrong = await writePdf("wrong.pdf", "wrong bytes");
+      const archive = await writePdf(attachment.fileName, "job archive");
+      mocks.resumePdfAssetsThrough.mockReturnValue([
+        { ...wrong, sha256: archive.sha256 },
+        archive,
+      ]);
+
+      await expect(
+        executeApplicationStoreCommand("get-application-details", target),
+      ).resolves.toMatchObject({
+        receipt: { outcome: "submitted" },
+        reviewCard: null,
+        sentResume: {
+          provenance: "archived_attachment_unconfirmed",
+          fileName: attachment.fileName,
+          available: true,
+          matchesPreflightHash: false,
+        },
+      });
+      expect(mocks.resumePdfAssetsThrough).toHaveBeenCalledExactlyOnceWith(
+        11,
+        Date.parse(at),
+      );
+      await expect(
+        executeApplicationStoreCommand("reveal-application-resume", target),
+      ).resolves.toBe("revealed");
+      expect(mocks.showItemInFolder).toHaveBeenCalledExactlyOnceWith(
+        await realpath(archive.filePath),
+      );
+    });
+
+    it("returns unavailable with filename and text when no digest was recorded", async () => {
+      const archive = await writePdf(attachment.fileName, "legacy bytes");
+      mocks.getResumeArtifact.mockReturnValue({
+        filePath: archive.filePath,
+        fileName: attachment.fileName,
+        textContent: "Recorded legacy text",
+      });
+
+      await expect(
+        executeApplicationStoreCommand("get-application-details", target),
+      ).resolves.toMatchObject({
+        receipt: { outcome: "submitted" },
+        reviewCard: null,
+        sentResume: {
+          provenance: "unavailable",
+          fileName: attachment.fileName,
+          available: false,
+          textContent: "Recorded legacy text",
+        },
+      });
+      await expect(
+        executeApplicationStoreCommand("open-application-resume", target),
+      ).resolves.toBe("unavailable");
+      expect(mocks.openPath).not.toHaveBeenCalled();
+    });
+
+    it("keeps mismatched preparation metadata out when no PDF matches the preflight digest", async () => {
+      const artifact = await writePdf("preparation.pdf", "wrong digest");
+      const preflightHash = createHash("sha256").update("sent PDF").digest("hex");
+      mocks.getResumeArtifact.mockReturnValue({
+        ...artifact,
+        fileName: "preparation.pdf",
+        level: "aggressive",
+        textContent: "Mismatched preparation text",
+      });
+      mocks.getSendResumeHash.mockReturnValue(preflightHash);
+      mocks.resumePathsByHash.mockReturnValue([artifact.filePath]);
+
+      await expect(
+        readApplicationRecord(getApplicationStore(), target.id),
+      ).resolves.toMatchObject({
+        filePath: null,
+        details: {
+          sentResume: {
+            provenance: "unavailable",
+            available: false,
+            fileName: null,
+            level: null,
+            textContent: null,
+          },
+        },
+      });
+      expect(mocks.resumePathsByHash).toHaveBeenCalledExactlyOnceWith(
+        11,
+        preflightHash,
+      );
+    });
+
+    it.each([undefined, "document_resume_earlier"])(
+      "keeps a later attempt's PDF out of a retained upload without a digest (%s)",
+      async (documentId) => {
+        const replacement = await writePdf(
+          attachment.fileName,
+          "later attempt",
+        );
+        mocks.getResumeArtifact.mockReturnValue({
+          ...replacement,
+          id: "earlier",
+          fileName: attachment.fileName,
+          level: "aggressive",
+          textContent: "Later preparation text",
+        });
+        mocks.getSendResumeHash.mockReturnValue(replacement.sha256);
+        mocks.resumePathsByHash.mockReturnValue([replacement.filePath]);
+        mocks.resumePdfAssetsThrough.mockReturnValue([replacement]);
+        recordFiles([{ ...attachment, documentId, retained: true }]);
+
+        await expect(
+          readApplicationRecord(getApplicationStore(), target.id),
+        ).resolves.toMatchObject({
+          filePath: null,
+          details: {
+            sentResume: {
+              provenance: "unavailable",
+              available: false,
+              fileName: attachment.fileName,
+              level: null,
+              textContent: null,
+            },
+          },
+        });
+        expect(mocks.getResumeArtifact).toHaveBeenCalledExactlyOnceWith(5, 1);
+        expect(mocks.findResumeArtifact).not.toHaveBeenCalled();
+        expect(mocks.resumePathsByHash).not.toHaveBeenCalled();
+        expect(mocks.resumePdfAssetsThrough).not.toHaveBeenCalled();
+        await expect(
+          executeApplicationStoreCommand("open-application-resume", target),
+        ).resolves.toBe("unavailable");
+        expect(mocks.openPath).not.toHaveBeenCalled();
+      },
+    );
+  });
+
   it("the Ready Send command calls only the existing ledgered send path", async () => {
     mocks.sendPrepared.mockResolvedValue(true);
     await expect(

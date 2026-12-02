@@ -9,6 +9,7 @@ import {
   type ApplicationListPage,
   type ApplicationRow,
   type ApplicationDetails,
+  type ApplicationResumeActionResult,
   type OpenApplicationResult,
 } from "./applications";
 
@@ -36,6 +37,16 @@ export const APPLICATION_COMMANDS = {
     effect: "read",
     description:
       "One Apply work id: progress, blocker, what was filled in or sent, attached resume and the site's actual submission receipt. A tracker status is not proof of sending.",
+    input: ApplicationTargetSchema,
+  },
+  open_application_resume: {
+    effect: "local_write",
+    description: "Open the archived PDF attached to this application work id in the default PDF viewer.",
+    input: ApplicationTargetSchema,
+  },
+  reveal_application_resume: {
+    effect: "local_write",
+    description: "Show the archived PDF attached to this application work id in its folder.",
     input: ApplicationTargetSchema,
   },
   open_application: {
@@ -67,6 +78,8 @@ export interface ApplicationCommandOutputs {
   list_application_work: ApplicationListPage;
   applications_for_jobs: ApplicationRow[];
   get_application_details: ApplicationDetails | null;
+  open_application_resume: ApplicationResumeActionResult;
+  reveal_application_resume: ApplicationResumeActionResult;
   open_application: OpenApplicationResult;
   stop_application: boolean;
   send_application: boolean;

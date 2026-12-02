@@ -216,22 +216,50 @@ export function createApplicationStore(store: JobStore) {
     return filePath === parsed.filePath ? parsed : { ...parsed, filePath };
   };
 
-  /** Persists the uploaded resume PDF's asset row on confirmed send. */
+  const getResumeArtifact = (
+    id: number,
+    attempt?: number,
+  ): ApplicationResumeArtifact | null => {
+    const current = sql(
+      "SELECT resume_artifact_json FROM application_details WHERE application_id = ? AND (? IS NULL OR attempt = ?)",
+    ).get(id, attempt ?? null, attempt ?? null);
+    const stored =
+      current ??
+      (attempt === undefined
+        ? undefined
+        : sql(
+            "SELECT resume_artifact_json FROM application_resume_archive WHERE application_id = ? AND attempt = ?",
+          ).get(id, attempt));
+    return stored
+      ? parseRebasedResumeArtifact(String(stored.resume_artifact_json))
+      : null;
+  };
+
+  // Keep the previous attempt's complete reference before replacing its work.
+  const archivePreviousResume = (id: number, attempt: number): void => {
+    sql(`INSERT OR IGNORE INTO application_resume_archive (application_id, attempt, resume_artifact_json)
+      SELECT application_id, attempt, resume_artifact_json FROM application_details
+      WHERE application_id = ? AND attempt < ?`).run(id, attempt);
+  };
+
+  /** Index the PDF associated with the receipt's attempt for hash lookup. */
   const persistSubmittedResumeAsset = (
     jobId: number,
     applicationId: number,
+    resultId: string,
     submittedAtMs: number,
   ): void => {
-    const detail = sql(
-      "SELECT resume_artifact_json FROM application_details WHERE application_id = ?",
-    ).get(applicationId) as { resume_artifact_json: string } | undefined;
-    if (!detail?.resume_artifact_json) return;
-    let parsed: ApplicationResumeArtifact;
+    const prefix = `application_${applicationId}_attempt_`;
+    if (!resultId.startsWith(prefix)) return;
+    const attempt = Number(resultId.slice(prefix.length));
+    if (!Number.isSafeInteger(attempt)) return;
+    let parsed: ApplicationResumeArtifact | null;
     try {
-      parsed = parseRebasedResumeArtifact(detail.resume_artifact_json);
+      parsed = getResumeArtifact(applicationId, attempt);
     } catch {
       return;
     }
+    if (!parsed) return;
     const sha256 = parsed.sha256?.trim();
     const filePath = parsed.filePath.trim();
     if (!sha256 || !filePath) return;
@@ -640,11 +668,76 @@ export function createApplicationStore(store: JobStore) {
         : null;
     },
 
-    getResumeArtifact(id: number): ApplicationResumeArtifact | null {
-      const row = sql(
-        "SELECT resume_artifact_json FROM application_details WHERE application_id = ?",
-      ).get(id) as { resume_artifact_json: string } | undefined;
-      return row ? parseRebasedResumeArtifact(row.resume_artifact_json) : null;
+    getResumeArtifact,
+
+    /** Find the catalog artifact that supplied a retained upload. */
+    findResumeArtifact(
+      id: number,
+      artifactId: string,
+      throughAttempt: number,
+      digest?: string,
+    ): ApplicationResumeArtifact | null {
+      const row = sql(`SELECT resume_artifact_json FROM (
+        SELECT attempt, resume_artifact_json FROM application_details WHERE application_id = ?
+        UNION ALL
+        SELECT attempt, resume_artifact_json FROM application_resume_archive WHERE application_id = ?
+      ) WHERE attempt <= ?
+        AND json_extract(resume_artifact_json, '$.id') = ?
+        AND (? IS NULL OR json_extract(resume_artifact_json, '$.sha256') = ? COLLATE NOCASE)
+      ORDER BY attempt DESC LIMIT 1`).get(
+        id,
+        id,
+        throughAttempt,
+        artifactId,
+        digest ?? null,
+        digest ?? null,
+      );
+      return row
+        ? parseRebasedResumeArtifact(String(row.resume_artifact_json))
+        : null;
+    },
+
+    /** Indexed reads of the selected send and historical PDF copies for this job. */
+    getSendResumeHash(receipt: SubmissionOutcomeRecord): string | null {
+      const row = sql(`SELECT json_extract(value, '$.resumeSha256') AS digest
+        FROM send_preflights WHERE id = ? AND idempotency_key = ?
+        AND json_extract(value, '$.jobId') = ?`).get(
+        receipt.preflightId,
+        receipt.idempotencyKey,
+        receipt.jobId,
+      );
+      return typeof row?.digest === "string" ? row.digest.toLowerCase() : null;
+    },
+
+    resumePathsByHash(jobId: number, digest: string): string[] {
+      return sql(`SELECT path FROM resume_pdf_assets WHERE job_id = ? AND sha256 = ? COLLATE NOCASE
+        UNION
+        SELECT json_extract(d.resume_artifact_json, '$.filePath') AS path
+        FROM applications a JOIN application_resume_archive d ON d.application_id = a.id
+        WHERE a.job_id = ? AND json_extract(d.resume_artifact_json, '$.sha256') = ? COLLATE NOCASE
+        UNION
+        SELECT json_extract(d.resume_artifact_json, '$.filePath') AS path
+        FROM applications a JOIN application_details d ON d.application_id = a.id
+        WHERE a.job_id = ? AND json_extract(d.resume_artifact_json, '$.sha256') = ? COLLATE NOCASE`)
+        .all(jobId, digest, jobId, digest, jobId, digest)
+        .map((row) => rebaseResumePdfPath(String(row.path), dataDir));
+    },
+
+    /** Job-level fallbacks without a send digest must predate or coincide with the press. */
+    resumePdfAssetsThrough(
+      jobId: number,
+      throughMs: number,
+    ): { filePath: string; sha256: string }[] {
+      const rows = sql(`SELECT path, sha256 FROM resume_pdf_assets
+        WHERE job_id = ? AND approved_at <= ?
+        ORDER BY approved_at DESC, path, sha256`).all(jobId, throughMs) as {
+        path: string;
+        sha256: string;
+      }[];
+      return rows.map((row) => ({
+        filePath: rebaseResumePdfPath(row.path, dataDir),
+        sha256: row.sha256.toLowerCase(),
+      }));
     },
 
     /** This survives crashes and is independent of a completed review card. */
@@ -703,6 +796,7 @@ export function createApplicationStore(store: JobStore) {
           return false;
         if (artifact.jobId !== String(row.jobId))
           throw new Error("The application resume belongs to another job.");
+        archivePreviousResume(id, attempt);
         sql(`INSERT INTO application_details (application_id, attempt, resume_artifact_json, profile_digest)
           VALUES (?, ?, ?, ?) ON CONFLICT(application_id) DO UPDATE SET attempt = excluded.attempt,
           resume_artifact_json = excluded.resume_artifact_json, execution_json = NULL,
@@ -769,6 +863,7 @@ export function createApplicationStore(store: JobStore) {
           return false;
         if (resumeArtifact.jobId !== String(current.jobId))
           throw new Error("The application resume belongs to another job.");
+        archivePreviousResume(id, work.attempt);
         sql(`INSERT INTO application_details
           (application_id, attempt, resume_artifact_json, execution_json, review_json, authority_envelope_id, profile_digest)
           VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(application_id) DO UPDATE SET
@@ -1139,6 +1234,7 @@ export function createApplicationStore(store: JobStore) {
           persistSubmittedResumeAsset(
             current.jobId,
             id,
+            receipt.resultId,
             submittedAtMs ?? Date.now(),
           );
           invalidateEmployerFits(store, current.company);
@@ -1199,6 +1295,7 @@ export function createApplicationStore(store: JobStore) {
           persistSubmittedResumeAsset(
             current.jobId,
             id,
+            receipt.resultId,
             submittedAtMs ?? Date.now(),
           );
           invalidateEmployerFits(store, current.company);
@@ -1293,6 +1390,7 @@ export function createApplicationStore(store: JobStore) {
           persistSubmittedResumeAsset(
             current.jobId,
             id,
+            outcome.resultId,
             submittedAtMs ?? Date.now(),
           );
         }
