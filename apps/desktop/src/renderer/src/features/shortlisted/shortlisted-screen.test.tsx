@@ -146,8 +146,12 @@ it("keeps a finished level change when its older queued command reply arrives la
       </ToastProvider>
     </MemoryRouter>,
   );
+  const title = store.getJob(id)!.title;
+  fireEvent.click(
+    await screen.findByRole("button", { name: new RegExp(`^${title},`) }),
+  );
   const detail = await screen.findByRole("region", {
-    name: `Resume for ${store.getJob(id)!.title}`,
+    name: `Resume for ${title}`,
   });
   fireEvent.click(within(detail).getByRole("button", { name: "Light" }));
   await waitFor(() => expect(finish).toBeDefined());
@@ -179,6 +183,185 @@ it("keeps a finished level change when its older queued command reply arrives la
   );
   expect(within(detail).queryByText("Waiting", { exact: true })).toBeNull();
 });
+
+it("defaults to Best fit, shows the scores, and switches to Recent order", async () => {
+  const [high, unscored, low] = ids as [number, number, number];
+  const setStageDate = store.sql("UPDATE jobs SET stage_at=? WHERE id=?");
+  ids.forEach((id, index) => setStageDate.run(index, id));
+  store.setFit([
+    { id: high, score: 78, summary: "Strong overlap", reasons: [], gaps: [] },
+    { id: low, score: 20, summary: "Employer cooldown", reasons: [], gaps: [] },
+  ]);
+  store.sql("UPDATE jobs SET fit_stale=1 WHERE id=?").run(low);
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <ShortlistedScreen />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  const highRow = await screen.findByRole("button", {
+    name: /^Instructional Designer 1, 78, Good fit/,
+  });
+  const lowRow = screen.getByRole("button", {
+    name: /^Instructional Designer 3, 20, Earlier score/,
+  });
+  expect(within(highRow).getByText("78")).toBeTruthy();
+  expect(within(lowRow).getByText("20")).toBeTruthy();
+  expect(within(lowRow).getByText("Earlier score")).toBeTruthy();
+  const rowIds = () =>
+    screen
+      .getAllByRole("button", { name: /^Instructional Designer \d,/ })
+      .map((row) =>
+        Number(
+          row.closest("[data-list-row-id]")?.getAttribute("data-list-row-id"),
+        ),
+      );
+  const sort = screen.getByRole<HTMLSelectElement>("combobox", {
+    name: "Sort shortlisted jobs",
+  });
+  expect(sort.value).toBe("best_fit");
+  expect(rowIds()).toEqual([high, low, unscored]);
+  fireEvent.change(sort, { target: { value: "recent" } });
+  await waitFor(() => expect(rowIds()).toEqual([low, unscored, high]));
+  fireEvent.change(sort, { target: { value: "best_fit" } });
+  await waitFor(() => expect(rowIds()).toEqual([high, low, unscored]));
+});
+
+it.each([
+  { stage: "shortlisted", scope: "tab" },
+  { stage: "resume", scope: "tab" },
+  { stage: "shortlisted", scope: "selection" },
+  { stage: "resume", scope: "selection" },
+] as const)(
+  "queues only eligible jobs from the $stage $scope and keeps deliberate retries",
+  async ({ stage, scope }) => {
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: [job(4), job(5)],
+    });
+    ids.push(...added);
+    store.setStage(ids, "shortlisted");
+    if (stage === "resume") approveOriginalResumesForTests(store, ids);
+    else {
+      const resumes = createResumeStore(store);
+      for (const id of ids) {
+        resumes.startWriting(id, "original");
+        resumes.finishWriting(id, null);
+      }
+    }
+    const [blocked, active, sent, first, second] = ids as [
+      number,
+      number,
+      number,
+      number,
+      number,
+    ];
+    const applications = createApplicationStore(store);
+    applications.applyJobs({ selection: { ids: [blocked] } });
+    const attempt = applications.claimNext()!;
+    applications.skip(
+      attempt.id,
+      attempt.attempt,
+      "Employer application cap reached.",
+    );
+    applications.applyJobs({ selection: { ids: [active] } });
+    // A legacy sent record whose job is still in this tab.
+    store
+      .sql(
+        `INSERT INTO applications (job_id, mode, state, queued_at, updated_at, submitted_at)
+         VALUES (?, 'confirm_before_submit', 'submitted', 1, 1, 1)`,
+      )
+      .run(sent);
+    const applyJobs = vi.fn(
+      (input: Parameters<typeof applications.applyJobs>[0]) =>
+        Promise.resolve(applications.applyJobs(input)),
+    );
+    Object.assign(window.nestor, {
+      jobFinder: {
+        applyJobs,
+        applicationsForJobs: () => Promise.resolve([]),
+        onApplicationsChange: () => () => undefined,
+      },
+    });
+    render(
+      <MemoryRouter
+        initialEntries={[stage === "resume" ? "/?tab=approved" : "/"]}
+      >
+        <ToastProvider>
+          <ShortlistedScreen />
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+    const list = await screen.findByRole("region", {
+      name: stage === "resume" ? "Approved resumes" : "Resumes to review",
+    });
+    const selectJob = (id: number) =>
+      within(list).getByRole("checkbox", {
+        name: `Select ${store.getJob(id)!.title}`,
+      });
+    const enterSelection = async () =>
+      fireEvent.click(await within(list).findByRole("button", { name: "Select" }));
+    const applySelected = () =>
+      fireEvent.click(
+        within(list).getByRole("button", { name: "Apply to 1 selected" }),
+      );
+    if (scope === "selection") {
+      await enterSelection();
+      fireEvent.click(
+        within(list).getByRole("button", { name: "Select all 5 matching" }),
+      );
+      fireEvent.click(selectJob(second));
+      applySelected();
+    } else {
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Apply to all 2 jobs" }),
+      );
+    }
+    await screen.findByText(
+      scope === "selection" ? "Applying to 1 job" : "Applying to 2 jobs",
+    );
+    expect(applyJobs).toHaveBeenNthCalledWith(1, {
+      selection: {
+        filter: { stage, text: "" },
+        except: scope === "selection" ? [second] : [],
+      },
+      bulk: true,
+    });
+    expect(screen.queryByText(/(?:wasn’t|weren’t) queued/)).toBeNull();
+    expect(
+      applications
+        .forJobs([blocked, active, sent, first, second])
+        .map((row) => [row.jobId, row.state]),
+    ).toEqual([
+      [blocked, "skipped"],
+      [active, "queued"],
+      [sent, "submitted"],
+      [first, "queued"],
+      ...(scope === "tab" ? [[second, "queued"]] : []),
+    ]);
+    if (scope === "selection") {
+      await enterSelection();
+      fireEvent.click(selectJob(blocked));
+      applySelected();
+    } else {
+      const title = store.getJob(blocked)!.title;
+      fireEvent.click(
+        await screen.findByRole("button", { name: new RegExp(`^${title},`) }),
+      );
+      const pane = await screen.findByRole("region", {
+        name: `Resume for ${title}`,
+      });
+      fireEvent.click(within(pane).getByRole("button", { name: /^Apply$/ }));
+    }
+    await waitFor(() =>
+      expect(applyJobs).toHaveBeenNthCalledWith(2, {
+        selection: { ids: [blocked] },
+      }),
+    );
+    expect(applications.forJobs([blocked])[0]?.state).toBe("queued");
+  },
+);
 
 it("names the filtered Approved jobs Apply will take and offers no empty batch", async () => {
   approveOriginalResumesForTests(store, ids.slice(0, 2));
@@ -391,7 +574,7 @@ it("says where Apply failed: the toast names the job, and Approved marks it with
   expect(within(pane).queryByRole("button", { name: "Apply" })).toBeNull();
   expect(
     await screen.findByRole("button", {
-      name: /^Instructional Designer 1, Could not apply/,
+      name: /^Instructional Designer 1,.*Could not apply$/,
     }),
   ).toBeTruthy();
 });
@@ -446,17 +629,18 @@ it("applies from To review with a written resume nobody approved: one job, the t
   expect(resumes.get(one)?.approvedAt).toBeNull();
   expect(store.getJob(one)?.stage).toBe("shortlisted");
 
-  // Apply to all of To review: the written one is queued, the one still
-  // being written stays here, and the toast says so.
-  fireEvent.click(screen.getByRole("button", { name: "Apply to all 2 jobs" }));
+  // The To review batch counts only the one still eligible to queue.
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Apply to 1 job" }),
+  );
   await screen.findByText("Applying to 1 job");
   expect(applyJobs.mock.calls[1]![0]).toEqual({
     selection: { filter: { stage: "shortlisted", text: "" }, except: [] },
+    bulk: true,
   });
-  fireEvent.click(await screen.findByText("2 jobs weren’t queued"));
-  expect(screen.getByText("Instructional Designer 1 at Acorn 1")).toBeTruthy();
+  fireEvent.click(await screen.findByText("1 job wasn’t queued"));
   expect(screen.getByText("Its resume is still being written.")).toBeTruthy();
-  expect(screen.getByText("This application is already queued.")).toBeTruthy();
+  expect(screen.queryByText("This application is already queued.")).toBeNull();
   expect(applications.forJobs([two])[0]?.state).toBe("queued");
   expect(applications.forJobs([writing])).toEqual([]);
 });

@@ -3190,6 +3190,219 @@ it("Fit groups history by exact employer keys and omits junk labels and unconfir
   );
 });
 
+it.each(["submit", "ledger", "person", "skip"] as const)(
+  "queues only found and shortlisted fits for the normalized employer after %s",
+  (outcome) => {
+    const { jobs, applications } = open();
+    const ids = add(jobs, 6);
+    const [original, found, shortlisted, hidden, approved, unrelated] = ids as [
+      number,
+      number,
+      number,
+      number,
+      number,
+      number,
+    ];
+    const companies = [
+      "Camunda Services GmbH",
+      "Camunda",
+      "CAMUNDA Europe Ltd.",
+      "Camunda",
+      "Camunda",
+      "Camunda Academy",
+    ];
+    companies.forEach((company, index) =>
+      jobs
+        .sql("UPDATE jobs SET company=? WHERE id=?")
+        .run(company, ids[index]!),
+    );
+    jobs.setStage([found, unrelated], "found");
+    jobs.setStage([shortlisted], "shortlisted");
+    jobs.setStage([hidden], "hidden");
+    jobs.setFit(
+      ids.map((id) => ({
+        id,
+        score: 52,
+        summary: "Earlier fit",
+        reasons: [],
+        gaps: [],
+      })),
+    );
+    applications.applyJobs({ selection: { ids: [original] } });
+    const row = applications.claimNext()!;
+    const changes: JobChange[] = [];
+    jobs.onChange((change) => {
+      if (change.cause === "application_fit") {
+        changes.push(change);
+        expect(jobs.db.isTransaction).toBe(false);
+        expect(jobs.getJob(shortlisted)?.fitStale).toBe(true);
+      }
+    });
+    const at = "2026-12-01T10:00:00.000Z";
+    const reason = "This employer accepts only three applications in 60 days.";
+    if (outcome === "skip") {
+      expect(applications.skip(row.id, row.attempt, reason)).toBe(true);
+      expect(applications.skip(row.id, row.attempt, reason)).toBe(false);
+    } else {
+      const receipt = SubmissionOutcomeRecordSchema.parse({
+        id: "employer-cap-receipt",
+        preflightId: "preflight",
+        idempotencyKey: "send",
+        authorityEnvelopeId: "permission",
+        authorityRevision: 1,
+        jobId: String(row.jobId),
+        applicationRecordId: `application_${row.id}`,
+        runId: `application_run_${row.id}`,
+        resultId: `application_${row.id}_attempt_${row.attempt}`,
+        outcome: "submitted",
+        attemptedAt: at,
+        verifiedAt: at,
+        evidence: [
+          {
+            id: "employer",
+            kind: "employer_site_state",
+            observedAt: at,
+            destination: {
+              origin: "https://jobs.example.test",
+              safePath: "/thanks",
+            },
+            artifactRefId: null,
+            summary: "The employer confirmed receipt.",
+          },
+        ],
+        retry: { eligible: false, blockReason: "submission_confirmed" },
+      });
+      if (outcome === "submit") {
+        applications.beginSubmission(row.id, row.attempt);
+        expect(
+          applications.recordSubmission(row.id, row.attempt, receipt),
+        ).toBe(true);
+      } else if (outcome === "ledger") {
+        expect(
+          applications.followSendLedger(row.id, row.attempt, receipt),
+        ).toBe(true);
+      } else {
+        expect(applications.reportSendByPerson(row.id, receipt)).toBe(true);
+      }
+    }
+    expect(jobs.unscoredJobIds(10, { includeBackground: false })).toEqual([
+      shortlisted,
+      found,
+    ]);
+    for (const id of [found, shortlisted])
+      expect(jobs.getJob(id)).toMatchObject({
+        fitScore: 52,
+        fitSummary: "Earlier fit",
+        fitStale: true,
+      });
+    for (const id of [hidden, approved, unrelated])
+      expect(jobs.getJob(id)?.fitStale).toBe(false);
+    expect(changes).toHaveLength(1);
+    expect(changes[0]?.stages.toSorted()).toEqual(["found", "shortlisted"]);
+    expect(changes[0]?.ids?.toSorted((a, b) => a - b)).toEqual([
+      found,
+      shortlisted,
+    ]);
+    const facts = readFitCompanyApplicationHistory(jobs, ["Camunda"]).get(
+      "camunda",
+    );
+    expect(facts?.submittedDates).toEqual(outcome === "skip" ? [] : [at]);
+    expect(facts?.priorStops.map((stop) => stop.reason)).toEqual(
+      outcome === "skip" ? [reason] : [],
+    );
+  },
+);
+
+it.each(["Remote, Inc.", "A.I."])(
+  "does not invalidate fit for the ambiguous employer %s",
+  (company) => {
+    const { jobs, applications } = open();
+    const [original, found] = add(jobs, 2) as [number, number];
+    jobs.sql("UPDATE jobs SET company=?").run(company);
+    jobs.setStage([found], "found");
+    jobs.setFit([{ id: found, score: 52, summary: "", reasons: [], gaps: [] }]);
+    applications.applyJobs({ selection: { ids: [original] } });
+    const row = applications.claimNext()!;
+    expect(
+      applications.skip(row.id, row.attempt, "Recorded eligibility blocker"),
+    ).toBe(true);
+    expect(jobs.getJob(found)?.fitStale).toBe(false);
+  },
+);
+
+it.each(["filter", "page"] as const)(
+  "keeps blocker-stopped, active and sent applications out of bulk Apply by %s",
+  (scope) => {
+    const { jobs, applications } = open();
+    const ids = add(jobs, 8);
+    const [
+      skipped,
+      legacy,
+      active,
+      submitted,
+      cancelled,
+      failed,
+      newJob,
+      reportedUnsent,
+    ] = ids as [number, number, number, number, number, number, number, number];
+    applications.applyJobs({ selection: { ids: [skipped] } });
+    const row = applications.claimNext()!;
+    expect(
+      applications.skip(row.id, row.attempt, "Employer cooldown applies."),
+    ).toBe(true);
+    const insert = jobs.sql(
+      `INSERT INTO applications
+       (job_id, mode, state, queued_at, updated_at, submitted_at, error, submission_outcome_id)
+       VALUES (?, 'confirm_before_submit', ?, 0, 0, ?, ?, ?)`,
+    );
+    insert.run(
+      legacy,
+      "stopped",
+      null,
+      "An employer-wide cap was reached.",
+      null,
+    );
+    insert.run(active, "ready", null, null, null);
+    insert.run(submitted, "submitted", 1, null, "submitted");
+    insert.run(
+      cancelled,
+      "stopped",
+      null,
+      "Stopped before submitting (reason not recorded in earlier build).",
+      null,
+    );
+    insert.run(failed, "failed", null, "The site did not load.", null);
+    insert.run(
+      reportedUnsent,
+      "stopped",
+      null,
+      "You reported that this application was not sent.",
+      "not-sent",
+    );
+
+    const resumes = createResumeStore(jobs);
+    const filter = JobFilterSchema.parse({ stage: "resume" });
+    const eligible = [cancelled, failed, newJob, reportedUnsent];
+    expect(resumes.countReady(filter)).toBe(ids.length);
+    expect(resumes.countReady(filter, true)).toBe(eligible.length);
+    expect(resumes.bulkApplyReadyIds(ids)).toEqual(new Set(eligible));
+    const result = applications.applyJobs({
+      selection: scope === "filter" ? { filter } : { ids },
+      bulk: true,
+    });
+    expect(result.queuedJobIds.toSorted((a, b) => a - b)).toEqual(eligible);
+    if (scope === "filter") expect(result.skipped).toEqual([]);
+    expect(
+      applications
+        .forJobs([skipped, legacy, active, submitted])
+        .map((item) => item.state),
+    ).toEqual(["skipped", "stopped", "ready", "submitted"]);
+    expect(
+      applications.applyJobs({ selection: { ids: [legacy] } }).queuedJobIds,
+    ).toEqual([legacy]);
+  },
+);
+
 it("listWorkInState returns all rows beyond 16 by default while honoring an explicit limit", () => {
   const { jobs, applications } = open();
   const ids = add(jobs, 19);

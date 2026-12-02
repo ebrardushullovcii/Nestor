@@ -34,7 +34,10 @@ import type { DatabaseSync } from "node:sqlite";
 import { JOB_SITES_SCHEMA } from "./job-sites";
 import { isSpecificApplyUrl, normalizeUrl } from "./found-jobs";
 import { TRACKER_SCHEMA, TRACKER_TABLE } from "./tracker-schema";
-import { APPLICATION_SCHEMA } from "./application-schema";
+import {
+  APPLICATION_SCHEMA,
+  STOPPED_WITHOUT_RECORDED_REASON,
+} from "./application-schema";
 import { SEEN_CARDS_SCHEMA } from "./seen-cards";
 import { LISTING_CARD_EVIDENCE_SCHEMA } from "./listing-card-evidence";
 
@@ -1072,7 +1075,7 @@ WHERE state = 'failed'
 UPDATE applications
 SET error = CASE
       WHEN posting_closed = 1 THEN 'Closed: this vacancy is no longer accepting applications.'
-      ELSE 'Stopped before submitting (reason not recorded in earlier build).'
+      ELSE '${STOPPED_WITHOUT_RECORDED_REASON}'
     END
 WHERE state = 'stopped'
   AND (error IS NULL OR trim(error) = '');

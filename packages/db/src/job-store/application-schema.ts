@@ -1,5 +1,10 @@
 import type { DatabaseSync } from "node:sqlite";
 
+export const STOPPED_WITHOUT_RECORDED_REASON =
+  "Stopped before submitting (reason not recorded in earlier build).";
+export const APPLICATION_NOT_SENT_BY_PERSON =
+  "You reported that this application was not sent.";
+
 const NEEDS_YOU_TABLE = `CREATE TABLE IF NOT EXISTS needs_you (
   ask_reason_json TEXT,
   blocked_url TEXT,

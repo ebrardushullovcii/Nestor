@@ -211,7 +211,7 @@ export function createJobSearchRunner(
     }
   };
   const scheduleFit = (delay = 300) => {
-    if (fitRequestRejected) return;
+    if (fitLifetime.signal.aborted || fitRequestRejected) return;
     if (continuation) clearTimeout(continuation);
     continuation = setTimeout(() => {
       continuation = null;
@@ -394,7 +394,11 @@ export function createJobSearchRunner(
       change.cause === "fit" &&
       change.ids?.length === 1 &&
       deps.store.getJobForFit(change.ids[0]!)?.facts.employerPageLocation;
-    if (change.cause === "saved_answers" || locationChanged) {
+    if (
+      change.cause === "saved_answers" ||
+      change.cause === "application_fit" ||
+      locationChanged
+    ) {
       if (recovery) {
         const pending = recovery;
         const continueFit = () => {
@@ -1621,6 +1625,7 @@ export function createJobSearchRunner(
       }
     },
     scoreUnscored(explicit = false) {
+      if (fitLifetime.signal.aborted) return Promise.resolve(0);
       if (recovery) return recovery.result;
       if (explicit && !parked?.requestRejected) fitRequestRejected = false;
       if (fitRequestRejected) return Promise.resolve(0);
@@ -1647,7 +1652,8 @@ export function createJobSearchRunner(
                 const before = liveFits.scored;
                 enqueueSavedFits(liveFits, contextChanged, false);
                 await liveFits.drain();
-                if (liveFits.needsAnotherPass) scheduleFit(5000);
+                if (liveFits.needsAnotherPass && !controller.signal.aborted)
+                  scheduleFit(5000);
                 return liveFits.scored - before;
               }
               // The last search's note was for that search only.
