@@ -161,6 +161,12 @@ function makeContents(id: string) {
     },
     getTitle: () => id,
     getURL: () => `https://jobs.example/${id}`,
+    capturePage: vi.fn(() =>
+      Promise.resolve({
+        isEmpty: () => false,
+        toJPEG: () => Buffer.from("synthetic screenshot"),
+      }),
+    ),
     isLoading: () => false,
     setBackgroundThrottling: vi.fn(),
     setUserAgent: vi.fn(),
@@ -171,8 +177,9 @@ function makeContents(id: string) {
     mainFrame: {
       framesInSubtree: [
         {
+          url: `https://jobs.example/${id}`,
           executeJavaScript: vi.fn<() => Promise<unknown>>(() =>
-            Promise.resolve(),
+            Promise.resolve([]),
           ),
         },
       ],
@@ -244,6 +251,63 @@ function stubPlatform(platform: NodeJS.Platform): void {
     Object.defineProperty(process, "platform", original);
   });
 }
+
+describe("overlay snapshots", () => {
+  function visiblePage() {
+    const { browser, pages } = makeBrowser();
+    Object.assign(browser, {
+      presentation: "peek",
+      viewport: { x: 0, y: 0, width: 960, height: 580, visible: true },
+    });
+    return { browser, contents: pages.get("failed")! };
+  }
+
+  test.each([
+    "https://mail.google.com/mail/u/1/",
+    "https://webmail.example.test/inbox",
+  ])("skips mailbox pixels on %s", async (url) => {
+    const { browser, contents } = visiblePage();
+    vi.spyOn(contents, "getURL").mockReturnValue(url);
+    expect(await browser.captureActivePage()).toEqual({ dataUrl: null });
+    expect(contents.capturePage).not.toHaveBeenCalled();
+  });
+
+  test("skips screenshots of verification inputs inside a frame", async () => {
+    const { browser, contents } = visiblePage();
+    const verificationFrame =
+      makeContents("verification").mainFrame.framesInSubtree[0]!;
+    verificationFrame.executeJavaScript.mockResolvedValue([
+      {
+        autocomplete: "one-time-code",
+        name: "",
+        id: "",
+        label: "",
+        placeholder: "",
+      },
+    ]);
+    contents.mainFrame.framesInSubtree.push(verificationFrame);
+    expect(await browser.captureActivePage()).toEqual({ dataUrl: null });
+    expect(contents.capturePage).not.toHaveBeenCalled();
+  });
+
+  test("discards pixels when a verification form appears during capture", async () => {
+    const { browser, contents } = visiblePage();
+    contents.mainFrame.framesInSubtree[0]!.executeJavaScript.mockResolvedValueOnce(
+      [],
+    ).mockResolvedValueOnce([
+      { autocomplete: "", name: "otp", id: "", label: "", placeholder: "" },
+    ]);
+    expect(await browser.captureActivePage()).toEqual({ dataUrl: null });
+    expect(contents.capturePage).toHaveBeenCalledOnce();
+  });
+
+  test("still returns a JPEG for ordinary pages", async () => {
+    const { browser } = visiblePage();
+    expect(await browser.captureActivePage()).toEqual({
+      dataUrl: `data:image/jpeg;base64,${Buffer.from("synthetic screenshot").toString("base64")}`,
+    });
+  });
+});
 
 describe("embedded browser tab state", () => {
   test("a native page read can finish beyond its former fixed deadline", async () => {

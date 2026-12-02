@@ -298,6 +298,67 @@ const openPage: DesktopBrowserState = {
   ],
 };
 
+it("offers Google sign-in on the welcome screen before cookie import", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const previous = window.nestor;
+  const peek = peekBridge({
+    ...openPage,
+    tabs: [{ ...openPage.tabs[0]!, url: "about:blank", title: "" }],
+  });
+  peek.browser.listImportSources.mockResolvedValue({
+    sources: [
+      {
+        id: "chrome-synthetic",
+        browser: "chrome",
+        browserLabel: "Chrome",
+        profileLabel: "Default",
+        supported: true,
+        note: null,
+      },
+    ],
+    note: null,
+  });
+  Object.defineProperty(window, "nestor", {
+    configurable: true,
+    value: { browser: peek.browser },
+  });
+  try {
+    render(<BrowserPeek />);
+    expect(
+      await screen.findByText("Cookie import skips Google sign-ins."),
+    ).toBeTruthy();
+    expect(
+      await screen.findByRole("button", { name: "Import cookies from Chrome" }),
+    ).toBeTruthy();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Sign in to Google here" }),
+    );
+    await waitFor(() =>
+      expect(peek.command).toHaveBeenCalledExactlyOnceWith({
+        type: "navigate",
+        url: "https://accounts.google.com/",
+      }),
+    );
+    expect(
+      screen.queryByRole("heading", { name: "Import browser cookies" }),
+    ).toBeNull();
+  } finally {
+    cleanup();
+    Object.defineProperty(window, "nestor", {
+      configurable: true,
+      value: previous,
+    });
+    vi.unstubAllGlobals();
+  }
+});
+
 it("offers a manual browser fallback without retrying or resuming verification", async () => {
   vi.stubGlobal(
     "ResizeObserver",

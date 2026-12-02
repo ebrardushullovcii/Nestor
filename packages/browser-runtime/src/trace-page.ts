@@ -70,37 +70,46 @@ export function bindTracePage(
 const SECRET_FIELDS =
   'input[type="password"],input[name*="password" i],input[autocomplete*="password" i],input[autocomplete="one-time-code"],input[name*="otp" i],input[name*="mfa" i],input[name*="token" i],input[name*="verification" i],input[name*="security_code" i],input[id*="security_code" i],input[name*="security-code" i],input[id*="security-code" i],input[aria-label*="security code" i],input[name="code" i],input[name="passcode" i]';
 
+/** Read only field metadata. The desktop also runs this in native page frames. */
+export function readVisibleVerificationInputs(elements?: Element[]) {
+  if (!elements) {
+    elements = [];
+    const collect = (root: Document | ShadowRoot) => {
+      elements!.push(...root.querySelectorAll("input:not([type='hidden'])"));
+      for (const element of root.querySelectorAll("*"))
+        if (element.shadowRoot) collect(element.shadowRoot);
+    };
+    collect(document);
+  }
+  return elements.flatMap((element) => {
+    if (
+      !(element instanceof HTMLInputElement) ||
+      element.getClientRects().length === 0 ||
+      getComputedStyle(element).visibility === "hidden"
+    )
+      return [];
+    return [
+      {
+        autocomplete: element.autocomplete,
+        name: element.name,
+        id: element.id,
+        label: [
+          element.getAttribute("aria-label"),
+          ...Array.from(element.labels ?? [], (label) => label.textContent),
+        ].join(" "),
+        placeholder: element.placeholder,
+      },
+    ];
+  });
+}
+
 /** A click can reveal verification before the agent reads the next form. */
 async function hasVisibleVerificationInput(page: Page): Promise<boolean> {
   for (const frame of page.frames()) {
     try {
       const inputs = await frame
         .locator("input:not([type='hidden'])")
-        .evaluateAll((elements) =>
-          elements.flatMap((element) => {
-            if (
-              !(element instanceof HTMLInputElement) ||
-              element.getClientRects().length === 0 ||
-              getComputedStyle(element).visibility === "hidden"
-            )
-              return [];
-            return [
-              {
-                autocomplete: element.autocomplete,
-                name: element.name,
-                id: element.id,
-                label: [
-                  element.getAttribute("aria-label"),
-                  ...Array.from(
-                    element.labels ?? [],
-                    (label) => label.textContent,
-                  ),
-                ].join(" "),
-                placeholder: element.placeholder,
-              },
-            ];
-          }),
-        );
+        .evaluateAll(readVisibleVerificationInputs);
       if (inputs.some(isVerificationCodeControl)) return true;
     } catch (error) {
       if (frame === page.mainFrame() || !isDetachedFrameError(frame, error))

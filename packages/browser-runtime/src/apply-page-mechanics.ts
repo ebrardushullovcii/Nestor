@@ -21,12 +21,17 @@ import {
   tracePage,
   setVerificationTracePage,
 } from "./trace-page";
-import { withTaskPageTabs, configureTaskPageOwner } from "./task-page-tabs";
+import {
+  activeTaskPage,
+  withTaskPageTabs,
+  configureTaskPageOwner,
+} from "./task-page-tabs";
 
 import { watchPageSelfLimits } from "./self-limit-page";
 import {
   trackAccountFlowEntry,
   readAccountFlowEntry,
+  redactAccountUrl,
 } from "./account-flow-entry";
 import { clickPreparedLoginAction } from "./application-login-action";
 import { attachFile } from "./file-attachment";
@@ -646,6 +651,8 @@ export function readApplySummaryRows(
   }
   return rows;
 }
+
+export { readVisibleVerificationInputs } from "./trace-page";
 
 export const APPLY_PAGE_SELECTORS = {
   controls: APPLY_CONTROL_SELECTOR,
@@ -2695,6 +2702,69 @@ async function listTaskOwnedPopups(root: Page): Promise<Page[]> {
   return owned;
 }
 
+async function adoptApplyPopup(
+  page: Page,
+  index: number,
+  keepPopup?: (popup: Page) => void,
+): Promise<ApplyNavigationResult> {
+  if (hasPrepareOnlyPreparedValues(page))
+    return {
+      ok: false,
+      error:
+        "This tab holds prepared application values; its form stays in this tab.",
+    };
+  const others = await listTaskOwnedPopups(page);
+  const opened = others[index];
+  if (!opened) {
+    return { ok: false, error: "That tab is no longer open." };
+  }
+  if (isClaimedAccountWindow(opened))
+    return {
+      ok: false,
+      error:
+        "An account window belongs to its original application and cannot be adopted.",
+    };
+  await opened
+    .waitForLoadState("domcontentloaded", { timeout: 0 })
+    .catch(() => undefined);
+  if (opened.isClosed())
+    return { ok: false, error: "That tab is no longer open." };
+  if (keepPopup) {
+    // A live opener is part of popup-based sign-in. Reopening its URL in
+    // the form tab destroys the callback channel and the form's state.
+    const hasOpener = await withBrowserReadLiveness(opened, () =>
+      opened.evaluate(() => window.opener !== null),
+    ).catch(() => true);
+    if (opened.isClosed())
+      return { ok: false, error: "That tab is no longer open." };
+    if (hasOpener) {
+      keepPopup(opened);
+      return { ok: true, url: redactAccountUrl(opened.url()) ?? "" };
+    }
+  }
+  const url = opened.url();
+  if (!/^https?:/iu.test(url)) {
+    await opened.close().catch(() => undefined);
+    return { ok: false, error: "That tab never loaded a web page." };
+  }
+  await opened.close().catch(() => undefined);
+  try {
+    allowPrepareOnlyRunNavigation(page, url);
+    await withNavigationLiveness(page, () =>
+      page.goto(url, {
+        waitUntil: "domcontentloaded",
+        timeout: 0,
+      }),
+    );
+    return { ok: true, url: page.url() };
+  } catch (error) {
+    return {
+      ok: false,
+      error: describeWriteFailure(error, "That page would not open here."),
+    };
+  }
+}
+
 /**
  * What a list the page draws itself is currently showing.
  *
@@ -3546,49 +3616,7 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
         };
       }
     },
-    adoptOpenedTab: async (index): Promise<ApplyNavigationResult> => {
-      if (hasPrepareOnlyPreparedValues(page))
-        return {
-          ok: false,
-          error:
-            "This tab holds prepared application values; its form stays in this tab.",
-        };
-      const others = await listTaskOwnedPopups(page);
-      const opened = others[index];
-      if (!opened) {
-        return { ok: false, error: "That tab is no longer open." };
-      }
-      if (isClaimedAccountWindow(opened))
-        return {
-          ok: false,
-          error:
-            "An account window belongs to its original application and cannot be adopted.",
-        };
-      await opened
-        .waitForLoadState("domcontentloaded", { timeout: 0 })
-        .catch(() => undefined);
-      const url = opened.url();
-      if (!/^https?:/iu.test(url)) {
-        await opened.close().catch(() => undefined);
-        return { ok: false, error: "That tab never loaded a web page." };
-      }
-      await opened.close().catch(() => undefined);
-      try {
-        allowPrepareOnlyRunNavigation(page, url);
-        await withNavigationLiveness(page, () =>
-          page.goto(url, {
-            waitUntil: "domcontentloaded",
-            timeout: 0,
-          }),
-        );
-        return { ok: true, url: page.url() };
-      } catch (error) {
-        return {
-          ok: false,
-          error: describeWriteFailure(error, "That page would not open here."),
-        };
-      }
-    },
+    adoptOpenedTab: (index) => adoptApplyPopup(page, index),
     readText: async (ref) => {
       if (!ref) {
         return (await readRawApplyPage(page)).bodyText;
@@ -3795,6 +3823,8 @@ export function createPlaywrightApplyPageSession(input: {
       }
     },
     mechanics: createPlaywrightApplyPageMechanics,
+    adoptOpenedTab: (index, keepPopup) =>
+      adoptApplyPopup(activeTaskPage(page), index, keepPopup),
   });
   return {
     ...accountWindowSession,

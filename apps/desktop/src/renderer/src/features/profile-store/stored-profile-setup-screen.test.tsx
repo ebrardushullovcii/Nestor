@@ -131,7 +131,7 @@ function renderSetup() {
   return router;
 }
 
-test("finishing saves setup before Find jobs attempts its first search and allows retry there", async () => {
+function stubRouterRequest() {
   // React Router constructs a Node Request with a jsdom AbortSignal.
   const NativeRequest = globalThis.Request;
   vi.stubGlobal(
@@ -144,6 +144,10 @@ test("finishing saves setup before Find jobs attempts its first search and allow
       }
     },
   );
+}
+
+test("finishing saves setup before Find jobs attempts its first search and allows retry there", async () => {
+  stubRouterRequest();
   createProfileStore(store).patch({
     fields: { "workEligibility.requiresVisaSponsorship": false },
     lists: { "workEligibility.authorizedWorkCountries": ["Germany"] },
@@ -203,6 +207,8 @@ test("a setup step saves only what changed, then the step reached", async () => 
   expect(createProfileStore(store).overview().fields.headline).toBe(
     "Senior Analyst",
   );
+  // The readiness panel reads a page of sites independently of step saves.
+  expect(calls).not.toContainEqual({ name: "list_sites", input: { limit: 1 } });
   const commits = calls.filter((call) => call.name === "commit_profile_edits");
   expect(commits).toHaveLength(1);
   expect(commits[0]!.input).toMatchObject({
@@ -331,6 +337,52 @@ test("setup remains editable while deferred vision is active and saves only the 
     expect(createProfileStore(store).overview().fields.portfolioUrl).toBe(
       "https://synthetic.example.test/",
     ),
+  );
+});
+
+test("a failed site check when finishing setup shows an inline error and can be retried", async () => {
+  stubRouterRequest();
+  const jobs = window.nestor.jobs;
+  const run = jobs.run.bind(jobs);
+  await run("add_sites", { text: "https://jobs.example.test" });
+  createProfileStore(store).patch({
+    fields: { "workEligibility.requiresVisaSponsorship": false },
+    lists: { "workEligibility.authorizedWorkCountries": ["Germany"] },
+  });
+  state.profileSetupState.currentStep = "extras";
+  let refused = false;
+  jobs.run = (name, input) => {
+    if (name === "list_sites" && Object.keys(input).length === 1 && !refused) {
+      refused = true;
+      return Promise.reject(
+        new Error(
+          "Error invoking remote method 'jobs:run': Error: Unexpected site read",
+        ),
+      );
+    }
+    return run(name, input);
+  };
+  const router = renderSetup();
+  const finish = await screen.findByRole("button", {
+    name: "Finish setup and find jobs",
+  });
+  await waitFor(() => {
+    expect(finish.hasAttribute("disabled")).toBe(false);
+    expect(finish.getAttribute("aria-disabled")).toBeNull();
+    expect(finish.isConnected).toBe(true);
+  });
+  fireEvent.click(finish);
+  await waitFor(() => expect(refused).toBe(true));
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "Could not check your job sites. Try finishing setup again.",
+  );
+  expect(state.profileSetupState.status).toBe("in_progress");
+  expect(state.profileSetupState.currentStep).toBe("extras");
+
+  fireEvent.click(finish);
+  await waitFor(() => expect(state.profileSetupState.status).toBe("completed"));
+  await waitFor(() =>
+    expect(router.state.location.pathname).toBe("/job-finder/discovery"),
   );
 });
 

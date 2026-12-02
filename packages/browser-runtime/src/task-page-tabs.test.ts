@@ -206,7 +206,7 @@ function createGmailProbeHarness(
     return Promise.resolve(probe);
   });
   const context = {
-    pages: () => [],
+    pages: vi.fn((): Pick<Page, "url">[] => []),
     cookies: vi.fn(() => Promise.resolve(cookies)),
     newPage,
   };
@@ -309,6 +309,34 @@ test("caches verified Gmail session across pages in the same browser context and
     ],
   });
   expect(harness.newPage).toHaveBeenCalledTimes(2);
+});
+
+test("uses the observed Gmail account index even when another account was cached", async () => {
+  const harness = createGmailProbeHarness([
+    { name: "SID", value: "same-session", domain: ".google.com", path: "/" },
+  ]);
+  const hands = harness.makeHands();
+  expect(await hands.readMailboxSession?.()).toEqual({
+    status: "signed_in",
+    accounts: [
+      { email: "person@gmail.com", url: "https://mail.google.com/mail/u/0/" },
+    ],
+  });
+  harness.setProbeHandler(() => ({
+    url: "https://mail.google.com/mail/u/1/?ui=2#search/synthetic",
+    email: "other@gmail.com",
+  }));
+  const existing = await harness.newPage();
+  harness.newPage.mockClear();
+  harness.context.pages.mockReturnValue([existing]);
+  expect(await hands.readMailboxSession?.()).toEqual({
+    status: "signed_in",
+    accounts: [
+      { email: "other@gmail.com", url: "https://mail.google.com/mail/u/1/" },
+    ],
+  });
+  expect(harness.newPage).not.toHaveBeenCalled();
+  expect(existing.close).not.toHaveBeenCalled();
 });
 
 test("coalesces concurrent Gmail session probes across parallel pages in one context", async () => {

@@ -30,6 +30,7 @@ interface MailboxSessionCacheEntry {
   inFlight:
     | {
         fingerprint: string | null;
+        existingMailboxUrl: string | null;
         promise: Promise<MailboxSessionResult>;
       }
     | undefined;
@@ -100,6 +101,12 @@ function cookieFingerprint(cookies: readonly SessionCookie[], scope: string) {
     hash.update("\n");
   }
   return hash.digest("hex");
+}
+
+function gmailMailboxUrl(url: string): string {
+  const { pathname } = new URL(url);
+  const accountPath = pathname.match(/^\/mail\/u\/\d+(?=\/|$)/u)?.[0];
+  return `https://mail.google.com${accountPath ?? "/mail"}/`;
 }
 
 function cloneMailboxSessionResult(
@@ -305,11 +312,22 @@ export function withTaskPageTabs(
             !activeProbePages.has(page) &&
             /^https:\/\/mail\.google\.com\//u.test(page.url()),
         );
+      const existingMailboxUrl = existing
+        ? gmailMailboxUrl(existing.url())
+        : null;
       const cookies = await Promise.resolve()
         .then(() => context.cookies(MAILBOX_COOKIE_URLS))
         .catch(() => []);
       const fingerprint = mailboxCookieFingerprint(cookies);
-      if (fingerprint !== null && cache.cached?.fingerprint === fingerprint) {
+      if (
+        fingerprint !== null &&
+        cache.cached?.fingerprint === fingerprint &&
+        (!existingMailboxUrl ||
+          (cache.cached.result.status === "signed_in" &&
+            cache.cached.result.accounts.some(
+              ({ url }) => url === existingMailboxUrl,
+            )))
+      ) {
         return cloneMailboxSessionResult(cache.cached.result);
       }
       if (cache.cached && cache.cached.fingerprint !== fingerprint) {
@@ -318,7 +336,10 @@ export function withTaskPageTabs(
       if (!existing && fingerprint === null) {
         return { status: "unknown" };
       }
-      if (cache.inFlight && cache.inFlight.fingerprint === fingerprint) {
+      if (
+        cache.inFlight?.fingerprint === fingerprint &&
+        cache.inFlight.existingMailboxUrl === existingMailboxUrl
+      ) {
         return cloneMailboxSessionResult(await cache.inFlight.promise);
       }
       const runProbe = async (): Promise<MailboxSessionResult> => {
@@ -367,9 +388,7 @@ export function withTaskPageTabs(
             result = email
               ? {
                   status: "signed_in",
-                  accounts: [
-                    { email, url: "https://mail.google.com/mail/u/0/" },
-                  ],
+                  accounts: [{ email, url: gmailMailboxUrl(probe.url()) }],
                 }
               : { status: "unknown" };
           }
@@ -394,7 +413,7 @@ export function withTaskPageTabs(
             await probe.close().catch(() => undefined);
         }
       };
-      const inFlight = { fingerprint, promise: runProbe() };
+      const inFlight = { fingerprint, existingMailboxUrl, promise: runProbe() };
       cache.inFlight = inFlight;
       try {
         return cloneMailboxSessionResult(await inFlight.promise);

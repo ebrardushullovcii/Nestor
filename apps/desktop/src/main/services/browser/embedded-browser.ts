@@ -1,4 +1,4 @@
-import { traceEvent } from "@nestor/core/run-trace";
+import { isVerificationMailboxUrl, traceEvent } from "@nestor/core/run-trace";
 import {
   createConnectionIdleTimeout,
   reportSelfLimitHit,
@@ -10,6 +10,7 @@ import {
   installPageMessageRecorderInPage,
   PAGE_MESSAGE_CONSOLE_PREFIX,
   pageMessageReadsAsFailure,
+  readVisibleVerificationInputs,
 } from "@nestor/browser-runtime/apply-page";
 import {
   MAX_LIVE_WAITING_FORMS,
@@ -38,6 +39,7 @@ import {
   EMBEDDED_BROWSER_MAX_WORKING_TABS,
   EMBEDDED_BROWSER_MAX_TOTAL_TABS,
   resolveBrowserAddress,
+  isVerificationCodeControl,
   type DesktopBrowserState,
   type DesktopBrowserAttention,
   type DesktopBrowserCommand,
@@ -73,6 +75,24 @@ import {
   isSameBrowserNavigation,
   normalizeBrowserNavigation,
 } from "./browser-navigation";
+
+const READ_VERIFICATION_INPUTS = `(${readVisibleVerificationInputs.toString()})()`;
+async function snapshotIsPrivate(contents: BrowserPage["contents"]) {
+  return (
+    isVerificationMailboxUrl(contents.getURL()) ||
+    (
+      await Promise.all(
+        contents.mainFrame.framesInSubtree.map(async (frame) => {
+          if (isVerificationMailboxUrl(frame.url)) return true;
+          const inputs = (await frame.executeJavaScript(
+            READ_VERIFICATION_INPUTS,
+          )) as ReturnType<typeof readVisibleVerificationInputs>;
+          return inputs.some(isVerificationCodeControl);
+        }),
+      )
+    ).some(Boolean)
+  );
+}
 
 export const EMBEDDED_BROWSER_PARTITION = "persist:nestor-browser";
 const MAX_TABS = EMBEDDED_BROWSER_MAX_WORKING_TABS;
@@ -2011,13 +2031,22 @@ export class EmbeddedBrowser {
       !page ||
       page.contents.isDestroyed() ||
       page.contents.getURL() === "about:blank" ||
+      isVerificationMailboxUrl(page.contents.getURL()) ||
       !this.viewport?.visible
     )
       return { dataUrl: null };
     try {
       await this.noteAutomationCommand(page.id, true, false);
+      const url = page.contents.getURL();
+      if (await snapshotIsPrivate(page.contents)) return { dataUrl: null };
       const image = await page.contents.capturePage();
-      if (image.isEmpty()) return { dataUrl: null };
+      if (
+        image.isEmpty() ||
+        (await snapshotIsPrivate(page.contents)) ||
+        page.contents.getURL() !== url ||
+        this.activeTabId !== page.id
+      )
+        return { dataUrl: null };
       return {
         dataUrl: `data:image/jpeg;base64,${image.toJPEG(82).toString("base64")}`,
       };
