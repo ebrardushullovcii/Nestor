@@ -54,3 +54,21 @@ test("repeat feed results omit saved URLs without merging different query IDs or
     "https://jobs.example.test/job?a=1&b=2",
   );
 });
+
+test.each(["#/jobs/", "#/vacancies/", "#!vacancy/"])(
+  "keeps a new %s hash route when another route is already saved",
+  async (route) => {
+    const oldUrl = `https://jobs.example.test/${route}51`;
+    const newUrl = `https://jobs.example.test/${route}52`;
+    const jobs = [{ canonicalUrl: oldUrl }, { canonicalUrl: newUrl }];
+    const lookup = () => Promise.resolve([oldUrl]);
+    expect(await onlyNewJobs(jobs, lookup)).toEqual([jobs[1]]);
+    const newItem = `[Page item 2]\nNew vacancy → ${newUrl}\n[End page item 2]`;
+    const result = await omitKnownListingItems(
+      `[Page item 1]\nSaved vacancy → ${oldUrl}\n[End page item 1]\n${newItem}`,
+      lookup,
+    );
+    expect(result.skippedUrls).toEqual([oldUrl]);
+    expect(result.text.trim()).toBe(newItem);
+  },
+);

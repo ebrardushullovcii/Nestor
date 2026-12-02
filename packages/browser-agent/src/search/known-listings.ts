@@ -1,10 +1,11 @@
 import type { KnownJobUrlLookup } from "@nestor/contracts";
+import { postingRouteHash } from "./job-identity";
 
-/** Preserve identity-bearing queries and path case; only fragments are local. */
+/** Preserve queries, path case and hash routes. Ordinary anchors are local. */
 export function postingUrlKey(url: string): string {
   try {
     const parsed = new URL(url);
-    parsed.hash = "";
+    parsed.hash = postingRouteHash(parsed);
     parsed.searchParams.sort();
     return parsed.href;
   } catch {

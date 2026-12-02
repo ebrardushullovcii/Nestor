@@ -34,4 +34,14 @@ describe("job identity", () => {
     );
     expect(sanitizeUrl(null)).toBeNull();
   });
+
+  test("keeps hash routes distinct when the extractor uses a path-derived ID", () => {
+    const urls = [51, 52].map((id) => `https://jobs.example.test/#/jobs/${id}`);
+    const ids = urls.map((canonicalUrl) => normalizeExtractedJobSourceId({
+      sourceJobId: "jobs_example_test",
+      canonicalUrl,
+    }).sourceJobId);
+    expect(new Set(ids).size).toBe(2);
+    expect(urls.map(sanitizeUrl)).toEqual(urls);
+  });
 });

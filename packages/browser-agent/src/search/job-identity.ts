@@ -4,7 +4,12 @@
  * this only gives the same listing reached twice the same id.
  */
 
-/** The page address without its query or fragment, for display and matching. */
+/** Hash routers use a slash or hashbang to distinguish routes from anchors. */
+export function postingRouteHash(url: URL): string {
+  return url.hash.startsWith("#/") || url.hash.startsWith("#!") ? url.hash : "";
+}
+
+/** The page address without its outer query or ordinary anchor. */
 export function sanitizeUrl(value: string | null | undefined): string | null {
   if (!value) {
     return null;
@@ -12,7 +17,7 @@ export function sanitizeUrl(value: string | null | undefined): string | null {
 
   try {
     const parsed = new URL(value);
-    return `${parsed.origin}${parsed.pathname}`;
+    return `${parsed.origin}${parsed.pathname}${postingRouteHash(parsed)}`;
   } catch {
     return value.split(/[?#]/, 1)[0] ?? value;
   }
@@ -60,6 +65,7 @@ function buildPathBasedGenericJobId(parsed: URL): string {
 export function buildGenericJobId(url: string): string {
   try {
     const parsed = new URL(url);
+    if (postingRouteHash(parsed)) return parsed.href;
     const pathSegments = parsed.pathname
       .split("/")
       .filter(Boolean)

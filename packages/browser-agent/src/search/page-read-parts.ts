@@ -1,4 +1,5 @@
 import { reportSelfLimitHit } from "@nestor/core";
+import { postingRouteHash } from "./job-identity";
 /**
  * A results page, cut into parts the page reader can read whole.
  *
@@ -32,6 +33,7 @@ function samePageJump(href: string, pageUrl: string): boolean {
   try {
     const link = new URL(href);
     const page = new URL(pageUrl);
+    if (postingRouteHash(link)) return false;
     link.hash = "";
     page.hash = "";
     return href.includes("#") && link.href === page.href;
@@ -137,7 +139,6 @@ const NON_LISTING_LINK_PATH_PATTERN =
 function normalizedLinkKey(href: string): string {
   try {
     const parsed = new URL(href);
-    parsed.hash = "";
     const pathname = parsed.pathname.replace(/\/+$/u, "") || "/";
     const keptParams = [...parsed.searchParams.entries()]
       .filter(([key]) => {
@@ -151,7 +152,7 @@ function normalizedLinkKey(href: string): string {
       keptParams.length > 0
         ? `?${new URLSearchParams(keptParams).toString()}`
         : "";
-    return `${parsed.origin.toLowerCase()}${pathname.toLowerCase()}${search}`;
+    return `${parsed.origin.toLowerCase()}${pathname.toLowerCase()}${search}${postingRouteHash(parsed)}`;
   } catch {
     return href.trim().toLowerCase();
   }

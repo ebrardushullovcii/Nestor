@@ -134,6 +134,73 @@ test("a temporarily disabled loading button is not completion evidence", async (
   expect(waits).toBe(4);
 });
 
+test("a redirect consumes the queued and canonical results URLs", async () => {
+  const input = setup("append");
+  const start = input.page.url();
+  const queued = `${start}?page=2`;
+  const landed = `${start}/page/2`;
+  let current = start;
+  const next = (url: string) => `<a rel="next" href="${url}">Next page</a>`;
+  input.page.url = () => current;
+  input.page.content = () => Promise.resolve(
+    current === start ? card(1) + next(queued) + next(landed) : card(2) + next(queued),
+  );
+  const navigate = vi.fn<ApplyPageHands["navigate"]>((url) => {
+    expect(current).toBe(start);
+    expect(url).toBe(queued);
+    current = landed;
+    return Promise.resolve({ ok: true, url: landed });
+  });
+  input.hands.navigate = navigate;
+  const onPage = vi.fn(() => Promise.resolve());
+  const result = await collectRenderedInventory({
+    ...input,
+    source: { id: "s", label: "Example" },
+    allowUrl: () => true,
+    onPage,
+  });
+  expect(navigate).toHaveBeenCalledOnce();
+  expect(result).toMatchObject({ complete: true, pagesRead: 2 });
+  expect(result?.cards).toHaveLength(2);
+  expect(onPage).toHaveBeenLastCalledWith(
+    [expect.objectContaining({ url: "https://example.test/vacancy/2" })],
+    { visitedUrls: [start, queued, landed], pendingUrls: [] },
+  );
+});
+
+test("an unchanged card batch with a stuck loading flag returns partial inventory", async () => {
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout"] });
+  try {
+    const input = setup("append", true);
+    const observe = input.hands.observe;
+    let clicked = false;
+    input.hands.clickElement = () => {
+      clicked = true;
+      return Promise.resolve({ ok: true, observedValue: "clicked" });
+    };
+    input.hands.observe = async () => ({ ...await observe(), loading: clicked });
+    input.hands.wait = vi.fn<ApplyPageHands["wait"]>(
+      (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    );
+    const onPage = vi.fn(() => Promise.resolve());
+    const running = collectRenderedInventory({
+      ...input,
+      source: { id: "s", label: "Example" },
+      allowUrl: () => true,
+      onPage,
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    const result = await running;
+    expect(result).toMatchObject({ complete: false, pagesRead: 1 });
+    expect(result?.cards).toHaveLength(1);
+    expect(result?.notes[0]).toContain("no new cards");
+    expect(onPage).toHaveBeenCalledOnce();
+    expect(input.hands.wait).toHaveBeenCalledTimes(20);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("cancellation after a saved batch preserves the callback rather than transcribing", async () => {
   const controller = new AbortController(),
     saved = vi.fn<(cards: ListingCard[]) => Promise<void>>(() => {

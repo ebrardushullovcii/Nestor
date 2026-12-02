@@ -37,6 +37,17 @@ function board(count: number) {
 }
 
 describe("reading a long results page in parts", () => {
+  test("includes hash-routed vacancies and skips ordinary same-page anchors", () => {
+    const links = [
+      { label: "Engineer", href: `${pageUrl}#/jobs/51` },
+      { label: "Designer", href: `${pageUrl}#/jobs/52` },
+      { label: "Skip to content", href: `${pageUrl}#content` },
+    ];
+    expect(linksInText("Engineer\nDesigner\nSkip to content", links, pageUrl)).toEqual(
+      links.slice(0, 2),
+    );
+  });
+
   test("keeps each semantic page item with its own text and inline URL without repeating a separate link list", () => {
     const items = Array.from({ length: 40 }, (_, index) => `[Page item ${index}]\nEmployer ${index}\nEngineer → https://jobs.example.test/jobs/${index}\n${"Visible card facts ".repeat(20)}\n[End page item ${index}]`);
     const parts = pagePartsForReading({ pageText: items.join("\n"), pageUrl, links: [], inlineLinks: true, size: 1000 });
