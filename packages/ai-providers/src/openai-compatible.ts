@@ -1115,6 +1115,7 @@ export function createOpenAiCompatibleJobFinderAiClient(
           ...resilience,
           signal: options?.signal,
           onStreamEvent: options?.onStreamEvent,
+          connection: options?.connection,
           onEvent: (event) => {
             if (event.type === "attempt_started")
               options?.onRequestAttempt?.({

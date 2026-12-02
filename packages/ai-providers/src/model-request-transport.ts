@@ -1,7 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { runTraceEnabled, traceEvent, traceOurs } from "@nestor/core/run-trace";
-import { ModelOutputLimitError } from "@nestor/agent-runtime";
-import type { ModelTurnStreamEvent } from "@nestor/agent-runtime";
+import {
+  DEFAULT_MODEL_IDLE_TIMEOUT_MS,
+  ModelOutputLimitError,
+  ModelTurnTimeoutError,
+  type ModelTurnConnection,
+  type ModelTurnStreamEvent,
+} from "@nestor/agent-runtime";
 /**
  * Resilient model request transport shared by every OpenAI-compatible call
  * Job Finder makes (text, tools, vision).
@@ -62,7 +67,7 @@ import {
   recordModelRequestUsage,
 } from "./model-usage-scope";
 
-export const DEFAULT_MODEL_IDLE_TIMEOUT_MS = 300_000;
+export { DEFAULT_MODEL_IDLE_TIMEOUT_MS };
 export const DEFAULT_MODEL_RETRY_BASE_DELAY_MS = 1_000;
 export const DEFAULT_MODEL_RETRY_MAX_DELAY_MS = 20_000;
 
@@ -106,7 +111,7 @@ export type ModelRequestEvent =
 export type ModelStreamEvent = ModelTurnStreamEvent;
 
 export interface ModelRequestResilienceOptions {
-  /** Longest gap without model progress before an attempt is presumed dead. */
+  /** Longest gap without connection activity before an attempt is presumed dead. */
   idleTimeoutMs?: number | undefined;
   /** Send `stream: true` and read server-sent events. Default true. */
   streaming?: boolean | undefined;
@@ -134,6 +139,7 @@ export interface PerformModelRequestInput extends ModelRequestResilienceOptions 
   onEvent?: ((event: ModelRequestEvent) => void) | undefined;
   /** Normalized deltas as a streamed answer arrives (see ModelStreamEvent). */
   onStreamEvent?: ((event: ModelStreamEvent) => void) | undefined;
+  connection?: ModelTurnConnection | undefined;
 }
 
 export class ModelRequestHttpError extends Error {
@@ -568,14 +574,12 @@ function buildChatPayloadFromStream(
 
 /**
  * Reads a server-sent-event body to completion and returns the normalized
- * payload. Every chunk resets the idle clock, unless `progressOnly` is set:
- * then only model progress does, because keepalives and JSON whitespace can
- * continue indefinitely after useful output has stopped.
+ * payload. The transport sees raw bytes separately from model progress.
  */
 async function readStreamedPayload(
   response: Response,
   apiMode: ModelApiMode,
-  onActivity: () => void,
+  activity: { bytes: (chunk: Uint8Array) => void; progress: () => void },
   signal: AbortSignal,
   emit?: (event: ModelStreamEvent) => void,
   observeUsage?: (payload: unknown) => void,
@@ -591,6 +595,7 @@ async function readStreamedPayload(
     void reader.cancel().catch(() => undefined);
   };
   signal.addEventListener("abort", cancelOnAbort, { once: true });
+  if (signal.aborted) cancelOnAbort();
   const decoder = new TextDecoder();
   let buffered = "";
   let dataLines: string[] = [];
@@ -618,7 +623,7 @@ async function readStreamedPayload(
         (!progressOnly || event.text.trim().length > 0)) ||
       (event.type === "text_delta" &&
         (!progressOnly || event.text.trim().length > 0));
-    if (isProgressEvent) onActivity();
+    if (isProgressEvent) activity.progress();
     emit?.(event);
   };
 
@@ -670,7 +675,7 @@ async function readStreamedPayload(
           );
         })
       )
-        onActivity();
+        activity.progress();
     }
     observeUsage?.(parsed);
     const errorMessage = readErrorMessage(parsed);
@@ -797,7 +802,6 @@ async function readStreamedPayload(
       return;
     }
     if (line.startsWith(":")) {
-      if (!progressOnly) onActivity();
       return; // keepalive / heartbeat comment
     }
     if (line.startsWith("data:")) {
@@ -813,7 +817,7 @@ async function readStreamedPayload(
         reachedEof = true;
         break;
       }
-      if (!progressOnly) onActivity();
+      activity.bytes(value);
       buffered += decoder.decode(value, { stream: true });
       let newlineIndex = buffered.indexOf("\n");
       while (newlineIndex >= 0 && !sawDone) {
@@ -896,7 +900,7 @@ async function readStreamedPayload(
 
 async function readTextWithActivity(
   response: Response,
-  onActivity: () => void,
+  activity: { bytes: (chunk: Uint8Array) => void; progress: () => void },
   signal: AbortSignal,
   progressOnly = false,
 ): Promise<string> {
@@ -909,6 +913,7 @@ async function readTextWithActivity(
     void reader.cancel().catch(() => undefined);
   };
   signal.addEventListener("abort", cancelOnAbort, { once: true });
+  if (signal.aborted) cancelOnAbort();
   const decoder = new TextDecoder();
   let text = "";
   try {
@@ -917,8 +922,9 @@ async function readTextWithActivity(
       if (done) {
         break;
       }
+      activity.bytes(value);
       const chunk = decoder.decode(value, { stream: true });
-      if (!progressOnly || chunk.trim()) onActivity();
+      if (progressOnly && chunk.trim()) activity.progress();
       text += chunk;
     }
     text += decoder.decode();
@@ -1197,6 +1203,7 @@ async function performModelRequestAttempts(
   };
 
   let retryAt = 0;
+  input.connection?.onTransportManaged();
 
   for (let attempt = 0; ; attempt += 1) {
     // A Retry-After deadline is a shared earliest start, not a release of
@@ -1279,22 +1286,66 @@ async function performModelRequestAttempts(
       observeTraceResponse(payload);
     };
     const attemptController = new AbortController();
-    let abortReason: "idle" | "caller" | null = null;
-    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    let abortOrigin: "transport_idle" | "caller_stop" | "outer_idle" | null =
+      null;
+    let headersReceivedAtMs: number | null = null;
+    let firstByteAtMs: number | null = null;
+    let lastByteAtMs: number | null = null;
+    let firstModelDeltaAtMs: number | null = null;
+    let heartbeatCount = 0;
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
     const armIdle = () => {
-      if (idleTimer) {
-        clearTimeout(idleTimer);
-      }
+      clearTimeout(idleTimer);
+      if (attemptController.signal.aborted || !Number.isFinite(idleTimeoutMs))
+        return;
       idleTimer = setTimeout(() => {
-        abortReason = abortReason ?? "idle";
+        abortOrigin ??= "transport_idle";
         attemptController.abort();
       }, idleTimeoutMs);
     };
     const onCallerAbort = () => {
-      abortReason = "caller";
+      abortOrigin ??=
+        input.signal?.reason instanceof ModelTurnTimeoutError
+          ? input.signal.reason.origin
+          : "caller_stop";
       attemptController.abort();
     };
     input.signal?.addEventListener("abort", onCallerAbort, { once: true });
+    if (input.signal?.aborted) onCallerAbort();
+
+    const onModelEvent = (event: ModelStreamEvent) => {
+      if (traceId) firstModelDeltaAtMs ??= Date.now();
+      input.onStreamEvent?.(event);
+    };
+    let countHeartbeats = false;
+    let atLineStart = true;
+    const activity = {
+      progress: armIdle,
+      bytes: (bytes: Uint8Array) => {
+        if (!bytes.byteLength) return;
+        if (!input.idleOnModelProgressOnly) armIdle();
+        if (!traceId) return;
+        lastByteAtMs = Date.now();
+        firstByteAtMs ??= lastByteAtMs;
+        if (!countHeartbeats) return;
+        // Count SSE comment lines even when the colon or newline crosses chunks.
+        for (let offset = 0; offset < bytes.length; ) {
+          if (atLineStart && bytes[offset] === 0x3a) heartbeatCount++;
+          const newline = bytes.indexOf(0x0a, offset);
+          atLineStart = newline !== -1;
+          if (newline === -1) break;
+          offset = newline + 1;
+        }
+      },
+    };
+    const fetchWithActivity: typeof fetch = async (url, init) => {
+      attemptController.signal.throwIfAborted();
+      const response = await fetchImpl(url, init);
+      headersReceivedAtMs = Date.now();
+      armIdle();
+      countHeartbeats = Boolean(traceId) && isEventStream(response);
+      return response;
+    };
 
     const generation = route.generation;
     route.active++;
@@ -1305,11 +1356,25 @@ async function performModelRequestAttempts(
           url: input.url,
           headers: input.headers,
           body: input.body,
-          fetchImpl,
+          fetchImpl: async (url, init) => {
+            const response = await fetchWithActivity(url, init);
+            if (!response.body) return response;
+            // The SDK filters SSE comments before exposing its events.
+            const body = response.body.pipeThrough(
+              new TransformStream<Uint8Array, Uint8Array>({
+                transform(bytes, controller) {
+                  activity.bytes(bytes);
+                  controller.enqueue(bytes);
+                },
+              }),
+              { signal: attemptController.signal },
+            );
+            return new Response(body, response);
+          },
           signal: attemptController.signal,
           onActivity: armIdle,
           progressOnly: input.idleOnModelProgressOnly === true,
-          emit: input.onStreamEvent,
+          emit: onModelEvent,
           observeUsage: (observed) => usage.observe(observed),
         }).catch((error: unknown) => {
           const described = describeMessagesError(error);
@@ -1346,19 +1411,18 @@ async function performModelRequestAttempts(
         outcome = "completed";
         return { ...payload, usage: usage.finish(outcome).payload };
       }
-      const response = await fetchImpl(input.url, {
+      const response = await fetchWithActivity(input.url, {
         method: "POST",
         headers,
         body: requestBody,
         signal: attemptController.signal,
       });
       httpStatus = response.status;
-      armIdle();
 
       if (!response.ok) {
         const rawBody = await readTextWithActivity(
           response,
-          armIdle,
+          activity,
           attemptController.signal,
           input.idleOnModelProgressOnly,
         );
@@ -1385,16 +1449,13 @@ async function performModelRequestAttempts(
         );
       }
 
-      const contentType = (
-        response.headers.get("content-type") ?? ""
-      ).toLowerCase();
-      if (streaming && contentType.includes("text/event-stream")) {
+      if (streaming && isEventStream(response)) {
         const payload = await readStreamedPayload(
           response,
           input.apiMode,
-          armIdle,
+          activity,
           attemptController.signal,
-          input.onStreamEvent,
+          onModelEvent,
           observedResponse,
           input.idleOnModelProgressOnly,
           traceId ? observeTraceResponse : undefined,
@@ -1411,7 +1472,7 @@ async function performModelRequestAttempts(
 
       const rawBody = await readTextWithActivity(
         response,
-        armIdle,
+        activity,
         attemptController.signal,
         input.idleOnModelProgressOnly,
       );
@@ -1455,22 +1516,26 @@ async function performModelRequestAttempts(
                 rejectedNestorRequest: isRejectedModelRequest(error),
               }
             : {}),
-          abortReason,
+          abortOrigin,
           durationMs: Date.now() - traceStarted,
         });
-      if (abortReason === "idle")
+      if (abortOrigin === "transport_idle")
         traceOurs(
           "packages/ai-providers/src/model-request-transport.ts:performModelRequestAttempts",
           "timed_out",
           "idle request liveness timeout",
         );
-      if (abortReason === "caller" || input.signal?.aborted) {
+      if (input.signal?.aborted) {
         outcome = "cancelled";
         failureKind = "cancelled";
         throw createAbortError();
       }
+      if (abortOrigin === "transport_idle" && input.connection?.recoverOnIdle) {
+        failureKind = "timeout";
+        throw new ModelTurnTimeoutError("idle", abortOrigin);
+      }
       const normalized: unknown =
-        abortReason === "idle"
+        abortOrigin === "transport_idle"
           ? new ModelRequestTimeoutError("idle", idleTimeoutMs)
           : error;
       failureKind =
@@ -1515,18 +1580,27 @@ async function performModelRequestAttempts(
       });
     } finally {
       releaseProviderSlot(route, generation, outcome === "completed");
-      if (idleTimer) {
-        clearTimeout(idleTimer);
-      }
+      clearTimeout(idleTimer);
       input.signal?.removeEventListener("abort", onCallerAbort);
       const { event } = usage.finish(outcome);
-      if (traceId)
+      if (traceId) {
+        traceEvent("provider_connection", {
+          id: traceId,
+          attempt,
+          headersReceivedAtMs,
+          firstByteAtMs,
+          lastByteAtMs,
+          firstModelDeltaAtMs,
+          heartbeatCount,
+          abortOrigin,
+        });
         traceEvent("provider_finished", {
           id: traceId,
           outcome,
           usage: event,
           durationMs: Date.now() - traceStarted,
         });
+      }
       if (httpStatus !== undefined) event.httpStatus = httpStatus;
       if (failureKind !== undefined) event.failureKind = failureKind;
       recordModelRequestUsage(event);
@@ -1538,6 +1612,12 @@ async function performModelRequestAttempts(
       }
     }
   }
+}
+
+function isEventStream(response: Response): boolean {
+  return (response.headers.get("content-type") ?? "")
+    .toLowerCase()
+    .includes("text/event-stream");
 }
 
 export function parseConfiguredBoolean(

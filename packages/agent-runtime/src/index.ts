@@ -12,8 +12,10 @@ export type {
 } from "./observers";
 
 export {
+  DEFAULT_MODEL_IDLE_TIMEOUT_MS,
   runModelTurn,
   ModelTurnTimeoutError,
+  type ModelTurnConnection,
   type ModelTurnStreamEvent,
 } from "./model-turn";
 

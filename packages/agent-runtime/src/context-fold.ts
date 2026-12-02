@@ -36,6 +36,18 @@ function changes(message: AgentLoopMessage, rewrite: SupersededRewrite) {
   );
 }
 
+function wireChars(message: AgentLoopMessage): number {
+  return (
+    contextMessageChars(message) +
+    (message.role === "tool"
+      ? (message.images ?? []).reduce(
+          (sum, image) => sum + image.dataUrl.length,
+          0,
+        )
+      : 0)
+  );
+}
+
 /**
  * Once cumulative superseded content reaches this size, fold in one batch
  * even when the retained tail is larger so stale page views cannot grow
@@ -78,13 +90,13 @@ export function foldSupersededContent(
   for (const rewrite of valid) {
     const message = messages[rewrite.index]!;
     const next = rewritten(message, rewrite, "");
-    freed += contextMessageChars(message) - contextMessageChars(next);
+    freed += wireChars(message) - wireChars(next);
     preview[rewrite.index] = next;
   }
   const first = Math.min(...valid.map((rewrite) => rewrite.index));
   const resent = preview
     .slice(first, Math.max(first, sentBefore))
-    .reduce((sum, message) => sum + contextMessageChars(message), 0);
+    .reduce((sum, message) => sum + wireChars(message), 0);
   const worthFolding =
     freed >= resent ||
     freed >= MAX_DEFERRED_SUPERSEDED_CHARS ||

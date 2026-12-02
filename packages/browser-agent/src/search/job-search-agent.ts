@@ -2391,10 +2391,15 @@ async function runJobSearchAgentPrivate(
       input.modelContextWindowTokens,
     ),
     retainCompactedHistory: true,
-    // Page views and consumed large read_page_api/read_context_part payloads
-    // from older turns are folded to receipts at cheap moments; each stays
-    // readable word for word with read_context_history.
+    // Keep cached routine requests append-only (!appendOnlyHistory guards
+    // supersededContent). After idle, fold superseded page views and consumed
+    // payloads to exact readable archives even on append-only connections.
     supersededContent: (messages) =>
+      mergeSupersededRewrites(
+        views.supersededContent(messages),
+        supersededConsumedSearchPayloads(messages),
+      ),
+    supersededContentOnReconnect: (messages) =>
       mergeSupersededRewrites(
         views.supersededContent(messages),
         supersededConsumedSearchPayloads(messages),

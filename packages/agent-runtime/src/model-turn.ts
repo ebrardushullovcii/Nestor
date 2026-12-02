@@ -8,8 +8,18 @@ export type ModelTurnStreamEvent =
 
 export const DEFAULT_MODEL_IDLE_TIMEOUT_MS = 300_000;
 
+/** The transport sees raw connection activity before the model stream does. */
+export interface ModelTurnConnection {
+  onTransportManaged: () => void;
+  /** Let the turn rebuild its input before reconnecting after transport idle. */
+  recoverOnIdle?: boolean;
+}
+
 export class ModelTurnTimeoutError extends Error {
-  constructor(readonly kind: "idle") {
+  constructor(
+    readonly kind: "idle",
+    readonly origin: "outer_idle" | "transport_idle" = "outer_idle",
+  ) {
     super("The AI connection stopped responding. Try again to continue.");
     this.name = "ModelTurnTimeoutError";
   }
@@ -20,17 +30,20 @@ export async function runModelTurn<T>(
   call: (options: {
     signal: AbortSignal;
     onStreamEvent: (event: ModelTurnStreamEvent) => void;
+    connection: ModelTurnConnection;
   }) => Promise<T>,
   options: {
     signal?: AbortSignal | undefined;
     idleTimeoutMs?: number | undefined;
     onStreamEvent?: ((event: ModelTurnStreamEvent) => void) | undefined;
+    recoverOnTransportIdle?: boolean;
   },
 ): Promise<T> {
   const controller = new AbortController();
   const cancel = () => controller.abort(options.signal?.reason);
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let rejectAbort: (() => void) | undefined;
+  let transportManaged = false;
   const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_MODEL_IDLE_TIMEOUT_MS;
   const resetIdle = () => {
     clearTimeout(idleTimer);
@@ -59,10 +72,19 @@ export async function runModelTurn<T>(
     return await Promise.race([
       call({
         signal: controller.signal,
+        connection: {
+          onTransportManaged: () => {
+            transportManaged = true;
+            clearTimeout(idleTimer);
+          },
+          ...(options.recoverOnTransportIdle ? { recoverOnIdle: true } : {}),
+        },
         onStreamEvent: (event) => {
           if (controller.signal.aborted) return;
-          if (event.type === "provider_wait") clearTimeout(idleTimer);
-          else resetIdle();
+          if (!transportManaged) {
+            if (event.type === "provider_wait") clearTimeout(idleTimer);
+            else resetIdle();
+          }
           options.onStreamEvent?.(event);
         },
       }),
