@@ -7,11 +7,7 @@ import {
   type Page,
 } from "playwright";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import {
-  createPlaywrightApplyPageMechanics,
-  createPlaywrightApplyPageSession,
-} from "./apply-page-mechanics";
-import { withAccountWindowSession } from "./account-window-session";
+import { createPlaywrightApplyPageSession } from "./apply-page-mechanics";
 import { configureTraceCapture } from "./trace-page";
 
 let browser: Browser;
@@ -39,7 +35,11 @@ const server = createServer((request, response) => {
     response.end(`<a href="/login">Continue to account</a>`);
   else
     response.end(
-      `<h1>Application</h1><input aria-label="Name" value="Alex Example"><button onclick="window.open('/login')">Continue to account</button>`,
+      `<h1>Application</h1><input aria-label="Name" value="Alex Example"><button onclick="window.open('/login')">Continue to account</button>
+        <script>window.addEventListener('message', event => {
+          if (event.origin === location.origin && event.data === 'signed-in')
+            document.querySelector('h1').textContent = 'Application connected';
+        });</script>`,
     );
 });
 beforeAll(async () => {
@@ -54,12 +54,8 @@ afterAll(async () => {
   );
 });
 function accountSession(page: Page, signal?: AbortSignal) {
-  return withAccountWindowSession({
+  return createPlaywrightApplyPageSession({
     page,
-    session: createPlaywrightApplyPageSession({ page }),
-    mechanics: createPlaywrightApplyPageMechanics,
-    locate: () => null,
-    click: (locator) => locator.click(),
     ...(signal ? { signal } : {}),
   });
 }
@@ -81,15 +77,23 @@ test("an ordinary account popup posts once, keeps its session and returns to the
   const context = await browser.newContext();
   try {
     const { page, session, ref } = await open(context);
+    await page
+      .getByRole("textbox", { name: "Name" })
+      .fill("Unsaved application name");
     const popupPromise = page.waitForEvent("popup");
-    await session.clickOpeningAccountWindow!({
-      ref,
-      frame: null,
-      writeOrigins: [],
-    });
+    const clicked = await session.clickElement(ref);
+    expect(clicked.ok).toBe(true);
+    expect(clicked.clickFacts).toBeDefined();
     const popup = await popupPromise;
-    await popup.waitForLoadState("domcontentloaded");
+    const tab = (await session.readPage()).openedTabs[0]!;
+    expect(await session.adoptOpenedTab!(tab.index)).toEqual({
+      ok: true,
+      url: base + "/login",
+    });
+    expect(await popup.opener()).toBe(page);
+    expect(await popup.evaluate(() => window.opener !== null)).toBe(true);
     const account = await session.readPage();
+    expect(account.accountWindow).toEqual({ origin: base, pathname: "/login" });
     expect(account.bodyText).toContain("Account");
     const email = account.controls.find(
       (control) => control.label === "Email",
@@ -116,7 +120,7 @@ test("an ordinary account popup posts once, keeps its session and returns to the
     ).toBe(true);
     expect(page.url()).toBe(base + "/");
     expect(await page.getByRole("textbox", { name: "Name" }).inputValue()).toBe(
-      "Alex Example",
+      "Unsaved application name",
     );
     const back = [
       ...(await session.readPage()).actions,
@@ -124,7 +128,12 @@ test("an ordinary account popup posts once, keeps its session and returns to the
     ].find((action) => action.label === "Return")!;
     await session.clickElement(back.ref ?? `a${back.index}`);
     await expect.poll(() => popup.isClosed()).toBe(true);
-    expect((await session.readPage()).bodyText).toContain("Application");
+    await page
+      .getByRole("heading", { name: "Application connected" })
+      .waitFor();
+    const resumed = await session.readPage();
+    expect(resumed.bodyText).toContain("Application connected");
+    expect(resumed.accountWindow).toBeUndefined();
     await session.closeAccountWindow();
     expect(page.isClosed()).toBe(false);
   } finally {

@@ -648,7 +648,11 @@ export function mergeProjectRecords(
 export function mergeLanguageRecords(
   existing: CandidateProfile["spokenLanguages"],
   extracted: ResumeProfileExtraction["spokenLanguages"],
+  confirmedInterviewPreference?: { language: string; value: boolean },
 ): CandidateProfile["spokenLanguages"] {
+  const confirmedKey = confirmedInterviewPreference
+    ? normalizeRecordKey([confirmedInterviewPreference.language])
+    : null;
   const next = [...existing];
   extracted.forEach((entry, index) => {
     if (!entry.language) {
@@ -670,7 +674,9 @@ export function mergeLanguageRecords(
       language: entry.language,
       proficiency: entry.proficiency ?? match?.proficiency ?? null,
       interviewPreference:
-        entry.interviewPreference || (match?.interviewPreference ?? false),
+        confirmedInterviewPreference && key === confirmedKey
+          ? confirmedInterviewPreference.value
+          : entry.interviewPreference || (match?.interviewPreference ?? false),
       notes: entry.notes ?? match?.notes ?? null,
     };
     if (matchIndex === -1) {

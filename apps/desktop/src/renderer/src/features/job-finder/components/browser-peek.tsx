@@ -1209,7 +1209,7 @@ export function BrowserPeek(props: {
                       {importable.length > 0 && (
                         <button
                           type="button"
-                          className="browser-welcome-import"
+                          className="browser-welcome-secondary"
                           onClick={() => void openImportPicker()}
                         >
                           <Import size={14} />
@@ -1221,7 +1221,15 @@ export function BrowserPeek(props: {
                               : "another browser"}
                         </button>
                       )}
+                      <button
+                        type="button"
+                        className="browser-welcome-secondary"
+                        onClick={() => void signInToGoogleHere()}
+                      >
+                        Sign in to Google here
+                      </button>
                     </div>
+                    <p>Cookie import skips Google sign-ins.</p>
                     <div className="browser-welcome-notes">
                       <span>
                         <ShieldCheck size={14} /> Sign-ins stay on this device

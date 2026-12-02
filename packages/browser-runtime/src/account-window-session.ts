@@ -1,6 +1,7 @@
 import { redactAccountUrl, trackAccountFlowEntry } from "./account-flow-entry";
 import { inheritTaskPageOwner } from "./task-page-tabs";
 import type {
+  ApplyNavigationResult,
   ApplyPageSession,
   ApplyRawPageHands,
   RawApplyPage,
@@ -23,6 +24,10 @@ export function withAccountWindowSession(input: {
   locate(ref: string): Locator | null;
   click(locator: Locator): Promise<void>;
   mechanics(page: Page): ApplyRawPageHands;
+  adoptOpenedTab(
+    index: number,
+    keepPopup: (popup: Page) => void,
+  ): Promise<ApplyNavigationResult>;
 }): AccountSession {
   const { page, session, signal } = input;
   trackAccountFlowEntry(page);
@@ -30,8 +35,7 @@ export function withAccountWindowSession(input: {
   let childHands: ApplyRawPageHands | null = null;
   let accountFlow = false;
   const opened = new Set<Page>();
-  const onPopup = (popup: Page) => {
-    if (!accountFlow || signal?.aborted) return;
+  const keepPopup = (popup: Page) => {
     opened.add(popup);
     inheritTaskPageOwner(page, popup);
     child = popup;
@@ -44,6 +48,9 @@ export function withAccountWindowSession(input: {
       }
     });
   };
+  const onPopup = (popup: Page) => {
+    if ((accountFlow || child) && !signal?.aborted) keepPopup(popup);
+  };
   page.on?.("popup", onPopup);
   const active = (): ApplyRawPageHands => {
     signal?.throwIfAborted();
@@ -55,7 +62,7 @@ export function withAccountWindowSession(input: {
   };
   const read = async (): Promise<RawApplyPage> => {
     const raw = await active().readPage();
-    if (!accountFlow) return raw;
+    if (!accountFlow && !child) return raw;
     const url = new URL(raw.url ?? (child ?? page).url());
     return {
       ...raw,
@@ -84,6 +91,10 @@ export function withAccountWindowSession(input: {
       child = null;
       childHands = null;
       accountFlow = false;
+    },
+    adoptOpenedTab: (index) => {
+      signal?.throwIfAborted();
+      return input.adoptOpenedTab(index, keepPopup);
     },
     clickOpeningAccountWindow: async (grant) => {
       signal?.throwIfAborted();

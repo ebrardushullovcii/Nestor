@@ -1,5 +1,6 @@
 import { buildValuePreview } from "@nestor/ai-providers";
 import {
+  CandidateWorkEligibilitySchema,
   ResumeImportFieldCandidateSchema,
   hasProfileSetupPlaceholderValue,
   isFreshStartCandidateProfile,
@@ -15,6 +16,7 @@ import {
   areEquivalentRecordCandidates,
   isClearlyResumeDateRange,
   isObject,
+  sameProofPoint,
   cleanImportedValue,
   stringifyCandidateTarget,
   toCandidateListValues,
@@ -280,6 +282,31 @@ function savedProfileLinkUrls(profile: CandidateProfile): Set<string> {
   return new Set(urls);
 }
 
+function limitedWorkPermissionsMatch(
+  saved: NonNullable<
+    CandidateProfile["workEligibility"]["limitedWorkPermissions"]
+  >,
+  incoming: ResumeImportFieldCandidate["value"],
+): boolean {
+  const parsed =
+    CandidateWorkEligibilitySchema.shape.limitedWorkPermissions.safeParse(
+      incoming,
+    );
+  if (!parsed.success || !parsed.data) return false;
+  const key = (permission: (typeof saved)[number]) =>
+    JSON.stringify([
+      normalizeText(permission.country),
+      normalizeText(permission.conditions),
+      permission.requiresFutureSponsorship,
+    ]);
+  const savedKeys = new Set(saved.map(key));
+  const importedKeys = new Set(parsed.data.map(key));
+  return (
+    savedKeys.size === importedKeys.size &&
+    [...importedKeys].every((entry) => savedKeys.has(entry))
+  );
+}
+
 function scalarValueConflictsWithWorkspace(
   profile: CandidateProfile,
   searchPreferences: JobSearchPreferences,
@@ -297,6 +324,13 @@ function scalarValueConflictsWithWorkspace(
 
   if (isPlaceholderScalarValue(profile, candidate, currentValue)) {
     return false;
+  }
+
+  if (candidate.target.key === "limitedWorkPermissions") {
+    const saved = profile.workEligibility.limitedWorkPermissions;
+    return Boolean(
+      saved?.length && !limitedWorkPermissionsMatch(saved, candidate.value),
+    );
   }
 
   if (
@@ -406,6 +440,13 @@ function scalarValueMatchesWorkspace(
     isPlaceholderScalarValue(profile, candidate, currentValue)
   ) {
     return false;
+  }
+
+  if (candidate.target.key === "limitedWorkPermissions") {
+    const saved = profile.workEligibility.limitedWorkPermissions;
+    return Boolean(
+      saved && limitedWorkPermissionsMatch(saved, candidate.value),
+    );
   }
 
   if (
@@ -924,7 +965,9 @@ function normalizeRecordCandidateValue(
           "level",
           "fluency",
         ]),
-        interviewPreference: value.interviewPreference === true,
+        ...(typeof value.interviewPreference === "boolean"
+          ? { interviewPreference: value.interviewPreference }
+          : {}),
         notes: typeof value.notes === "string" ? value.notes : null,
       };
     }
@@ -1575,7 +1618,9 @@ function promoteImportCandidatesIntoEmptyProfile(
         : freshStart || isListTarget(candidate) || existingIsEmpty;
     if (
       !eligible ||
-      (["employmentTypes", "compensation"].includes(candidate.target.key) &&
+      (["employmentTypes", "compensation", "limitedWorkPermissions"].includes(
+        candidate.target.key,
+      ) &&
         scalarValueConflictsWithWorkspace(
           profile,
           searchPreferences,
@@ -2114,12 +2159,10 @@ function languageCandidateMatchesWorkspace(
     if (!language) {
       return false;
     }
-    const proficiency = recordFieldText(candidate.value, "proficiency");
     return profile.spokenLanguages.some(
       (saved) =>
         normalizeText(saved.language) === language &&
-        (!proficiency ||
-          normalizeText(saved.proficiency ?? "") === proficiency),
+        recordDetailsAlreadySaved(saved, candidate.value),
     );
   }
 
@@ -2188,6 +2231,12 @@ function recordCandidateMatchesWorkspace(
 
   if (candidate.target.section === "link") {
     return linkCandidateMatchesWorkspace(profile, candidate);
+  }
+
+  if (candidate.target.section === "proof_point") {
+    return profile.proofBank.some((saved) =>
+      sameProofPoint(saved, candidate.value),
+    );
   }
 
   if (candidate.target.section === "certification") {
@@ -2526,9 +2575,20 @@ function shouldMergeRecordCandidate(
     }
     case "language": {
       const value = candidate.value;
-      const hasLanguage =
-        typeof value.language === "string" && value.language.trim().length > 0;
-      return hasLanguage && overall >= 0.7 && hasSufficientEvidence(candidate);
+      const language = recordFieldText(value, "language");
+      const wouldUnsetPreference =
+        value.interviewPreference === false &&
+        profile.spokenLanguages.some(
+          (saved) =>
+            normalizeText(saved.language) === language &&
+            saved.interviewPreference,
+        );
+      return Boolean(
+        language &&
+        !wouldUnsetPreference &&
+        overall >= 0.7 &&
+        hasSufficientEvidence(candidate),
+      );
     }
     case "proof_point":
       // Proof-bank records wait for the person's review instead of auto-merging.

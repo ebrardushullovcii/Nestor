@@ -59,6 +59,8 @@ export function areEquivalentRecordCandidates(
       );
     case "language":
       return sameRecordField(left.value, right.value, "language");
+    case "proof_point":
+      return sameProofPoint(left.value, right.value);
     case "link":
       return sameRecordField(left.value, right.value, "url");
     case "project":
@@ -146,6 +148,13 @@ function areEquivalentExperienceStubs(left: unknown, right: unknown): boolean {
   const rightTokens = tokens(rightTitle);
   const shared = [...leftTokens].filter((token) => rightTokens.has(token));
   return shared.length >= Math.min(leftTokens.size, rightTokens.size, 2);
+}
+
+export function sameProofPoint(left: unknown, right: unknown): boolean {
+  return (
+    sameRecordField(left, right, "title") &&
+    sameRecordField(left, right, "claim")
+  );
 }
 
 /** Two reads of the same language, link, project or certificate. */

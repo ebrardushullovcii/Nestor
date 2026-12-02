@@ -662,11 +662,11 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
   background: var(--primary-fill-pressed);
 }
 .browser-welcome-go:focus-visible,
-.browser-welcome-import:focus-visible {
+.browser-welcome-secondary:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
-.browser-welcome-import {
+.browser-welcome-secondary {
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -678,7 +678,7 @@ html:has(.browser-peek-backdrop) [data-assistant-sidebar] {
   font-size: var(--text-small);
   font-weight: 500;
 }
-.browser-welcome-import:hover {
+.browser-welcome-secondary:hover {
   background: var(--accent);
   border-color: var(--control-border-hover);
 }

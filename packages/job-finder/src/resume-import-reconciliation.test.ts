@@ -3,9 +3,12 @@ import { describe, expect, test } from "vitest";
 import {
   ResumeImportFieldCandidateSchema,
   CandidateExperienceSchema,
+  CandidateLanguageSchema,
+  CandidateProofBankEntrySchema,
   type ResumeImportFieldCandidate,
 } from "@nestor/contracts";
 import { reconcileCandidates } from "./internal/resume-import-reconciliation";
+import { applyResolvedResumeImportCandidatesToWorkspace } from "./internal/resume-import-apply";
 import { createFreshStartSeedProfile, createSeed } from "./test-fixtures";
 import {
   createStageCandidate,
@@ -1352,6 +1355,153 @@ describe("resume import reconciliation", () => {
       resolvedAt: null,
       ...overrides,
     });
+
+  test.each([
+    ["same conditions", {}, "rejected"],
+    ["different country", { country: "France" }, "needs_review"],
+    [
+      "different hours",
+      { conditions: "30 hours/week until June 2027" },
+      "needs_review",
+    ],
+    [
+      "different end date",
+      { conditions: "20 hours/week until June 2028" },
+      "needs_review",
+    ],
+    [
+      "different future sponsorship",
+      { requiresFutureSponsorship: false },
+      "needs_review",
+    ],
+  ] as const)(
+    "compares limited work permissions with %s",
+    (_, change, resolution) => {
+      const permission = {
+        country: "Germany",
+        conditions: "20 hours/week until June 2027",
+        requiresFutureSponsorship: true,
+      };
+      const profile = emptyProfile();
+      profile.workEligibility.limitedWorkPermissions = [permission];
+      const candidate = modelCandidate({
+        target: {
+          section: "work_eligibility",
+          key: "limitedWorkPermissions",
+          recordId: null,
+        },
+        value: [{ ...permission, ...change }],
+      });
+
+      const [result] = reconcileCandidates(
+        profile,
+        createSeed().searchPreferences,
+        [candidate],
+        undefined,
+        { readByModel: true },
+      );
+      expect(result?.resolution).toBe(resolution);
+      if (resolution === "needs_review")
+        expect(result?.value).toEqual(candidate.value);
+    },
+  );
+
+  test.each([
+    ["same details", {}, "rejected"],
+    [
+      "changed notes",
+      { notes: "Writes technical documentation" },
+      "needs_review",
+    ],
+    [
+      "changed interview preference",
+      { interviewPreference: false },
+      "needs_review",
+    ],
+    ["omitted interview preference", { interviewPreference: null }, "rejected"],
+  ] as const)("compares a saved language with %s", (_, change, resolution) => {
+    const language = {
+      language: "German",
+      proficiency: "Fluent",
+      interviewPreference: true,
+      notes: "Uses it daily",
+    };
+    const profile = {
+      ...emptyProfile(),
+      spokenLanguages: [
+        CandidateLanguageSchema.parse({ ...language, id: "german" }),
+      ],
+    };
+    const candidate = modelCandidate({
+      target: { section: "language", key: "record", recordId: null },
+      value: { ...language, ...change },
+    });
+
+    const [result] = reconcileCandidates(
+      profile,
+      createSeed().searchPreferences,
+      [candidate],
+      undefined,
+      { readByModel: true },
+    );
+    expect(result?.resolution).toBe(resolution);
+    if (resolution === "needs_review" && result) {
+      const { profile: updated } =
+        applyResolvedResumeImportCandidatesToWorkspace({
+          profile,
+          searchPreferences: createSeed().searchPreferences,
+          candidates: [{ ...result, resolution: "auto_applied" }],
+          confirmedCandidateId: result.id,
+          analysisProviderKind: "openai_compatible",
+          analysisProviderLabel: "Synthetic model",
+          analysisWarnings: [],
+        });
+      expect(updated.spokenLanguages).toEqual([
+        { ...language, ...change, id: "german" },
+      ]);
+    }
+  });
+
+  test("skips saved proof points and offers one review for each new title and claim", () => {
+    const saved = {
+      title: "Accessibility review",
+      claim: "Reviewed 14 page templates",
+    };
+    const profile = {
+      ...emptyProfile(),
+      proofBank: [
+        CandidateProofBankEntrySchema.parse({ ...saved, id: "saved_proof" }),
+      ],
+    };
+    const proof = (id: string, title: string, claim: string) =>
+      modelCandidate({
+        id,
+        target: { section: "proof_point", key: "record", recordId: id },
+        value: { title, claim },
+      });
+    const results = reconcileCandidates(
+      profile,
+      createSeed().searchPreferences,
+      [
+        proof("already_saved", saved.title, saved.claim),
+        proof("new_claim", saved.title, "Fixed 9 accessibility issues"),
+        proof("repeated_claim", saved.title, "Fixed 9 accessibility issues"),
+        proof("new_title", "Keyboard usability", saved.claim),
+      ],
+      undefined,
+      { readByModel: true },
+    );
+    expect(results.find(({ id }) => id === "already_saved")).toMatchObject({
+      resolution: "rejected",
+      resolutionReason: "already_matches_workspace_value",
+    });
+    expect(
+      results
+        .filter(({ resolution }) => resolution === "needs_review")
+        .map(({ id }) => id)
+        .sort(),
+    ).toEqual(["new_claim", "new_title"]);
+  });
 
   test("model-read headline, summary, years and target roles fill empty fields without block evidence", () => {
     const seed = createSeed();

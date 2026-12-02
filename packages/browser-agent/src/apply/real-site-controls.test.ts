@@ -138,6 +138,45 @@ function config(raw: RawApplyPage): ApplyAgentConfig {
     },
   };
 }
+test("reports a preserved sign-in popup as the active Apply page", async () => {
+  const form = page();
+  const input = config(form);
+  const popup = {
+    index: 0,
+    url: "https://accounts.example.test/sign-in?state=synthetic",
+    title: "Sign in",
+  };
+  const click = vi.spyOn(input.hands, "clickElement").mockImplementation(() => {
+    form.openedTabs = [popup];
+    return Promise.resolve({ ok: true, observedValue: "clicked" });
+  });
+  const adoptOpenedTab = vi.fn(() => {
+    form.openedTabs = [];
+    form.url = "https://accounts.example.test/sign-in";
+    form.accountWindow = {
+      origin: "https://accounts.example.test",
+      pathname: "/sign-in",
+    };
+    return Promise.resolve({ ok: true as const, url: form.url });
+  });
+  input.hands.adoptOpenedTab = adoptOpenedTab;
+
+  const result = await executeApplyProposal(
+    { tool: "click", ref: "a0" },
+    (await input.hands.observe()).signature,
+    { config: input, now, guardState: createApplyGuardState() },
+  );
+  expect(click).toHaveBeenCalledExactlyOnceWith("a0");
+  expect(adoptOpenedTab).toHaveBeenCalledExactlyOnceWith(0);
+  expect(result).toMatchObject({
+    kind: "moved",
+    observation: { accountWindow: form.accountWindow },
+  });
+  expect(result.kind === "moved" && result.note).toContain(
+    "Opened window kept with its application",
+  );
+});
+
 function finishModel(
   forPerson: string[],
   reason = "The remaining questions need you.",

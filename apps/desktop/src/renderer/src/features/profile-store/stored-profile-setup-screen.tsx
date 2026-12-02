@@ -7,6 +7,7 @@ import type {
   ResumeApplicationMode,
 } from "@nestor/contracts";
 import { useToast } from "@renderer/components/ui/toast";
+import { describeFailure } from "@renderer/features/job-finder/lib/describe-failure";
 import { ListReadError } from "@renderer/features/job-lists";
 import { LockedScreenLayout } from "@renderer/features/job-finder/components/locked-screen-layout";
 import { PageHeaderStack } from "@renderer/features/job-finder/components/page-header";
@@ -45,6 +46,7 @@ export function StoredProfileSetupScreen() {
   const { showToast } = useToast();
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [siteReadError, setSiteReadError] = useState<string | null>(null);
   const [destination, setDestination] = useState<string | null>(null);
   // Which part of the last step's save was refused, so its reason shows on
   // the step rather than only on the import screen.
@@ -119,6 +121,7 @@ export function StoredProfileSetupScreen() {
     const baseline = options.baseline ?? { profile: profile!, goals };
     setSaving(true);
     setRefused(null);
+    setSiteReadError(null);
     try {
       const edits = profileEdits({
         overview,
@@ -144,12 +147,28 @@ export function StoredProfileSetupScreen() {
         setRefused("settings");
         return;
       }
-      const sites = await window.nestor.jobs.run("list_sites", { limit: 1 });
+      let enabledSites = 0;
+      if (options.finishSetup) {
+        try {
+          const sites = await window.nestor.jobs.run("list_sites", {
+            limit: 1,
+          });
+          enabledSites = sites.enabledTotal;
+        } catch (error) {
+          setSiteReadError(
+            describeFailure(error, {
+              action: "check your job sites",
+              unknownSentence: "Try finishing setup again.",
+            }).userMessage,
+          );
+          return;
+        }
+      }
       const state = nextSetupState({
         current: setupState!,
         profile: nextProfile,
         goals: nextGoals,
-        enabledSites: sites.enabledTotal,
+        enabledSites,
         nextStep,
         options,
         now: new Date().toISOString(),
@@ -199,7 +218,7 @@ export function StoredProfileSetupScreen() {
               ? settings.error
               : refused === "setup"
                 ? workflow.message
-                : null
+                : siteReadError
         }
         isImportResumePending={workflow.isPending("import")}
         isProfileSetupPending={saving || workflow.isPending("setup")}

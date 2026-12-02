@@ -705,10 +705,12 @@ export async function executeApplyProposal(
   let tabNote = "";
   if (!after.accountWindow && newest && config.hands.adoptOpenedTab) {
     const adopted = await config.hands.adoptOpenedTab(newest.index);
-    tabNote = adopted.ok
-      ? ` Opened tab adopted: ${adopted.url}.`
-      : ` Tab adoption failed: ${adopted.error}.`;
     after = await config.hands.observe();
+    tabNote = adopted.ok
+      ? after.accountWindow
+        ? ` Opened window kept with its application: ${adopted.url}.`
+        : ` Opened tab adopted: ${adopted.url}.`
+      : ` Tab adoption failed: ${adopted.error}.`;
   }
   return {
     kind: "moved",

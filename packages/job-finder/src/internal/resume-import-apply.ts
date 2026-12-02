@@ -101,6 +101,7 @@ type ResolvedResumeImportSelection = {
   links: CandidateProfile["links"];
   projects: CandidateProfile["projects"];
   spokenLanguages: CandidateProfile["spokenLanguages"];
+  confirmedInterviewPreference?: { language: string; value: boolean };
   proofBank: CandidateProfile["proofBank"];
 };
 
@@ -186,6 +187,16 @@ function buildResolvedSelection(
           selection.spokenLanguages.push(
             value as CandidateProfile["spokenLanguages"][number],
           );
+          if (
+            candidate.id === confirmedCandidateId &&
+            typeof value.language === "string" &&
+            typeof value.interviewPreference === "boolean"
+          ) {
+            selection.confirmedInterviewPreference = {
+              language: value.language,
+              value: value.interviewPreference,
+            };
+          }
           break;
         case "proof_point":
           if (!isProofPointValue(value)) {
@@ -951,6 +962,7 @@ function mergeResolvedSelectionIntoWorkspace(
       spokenLanguages: mergeLanguageRecords(
         profile.spokenLanguages,
         selection.spokenLanguages,
+        selection.confirmedInterviewPreference,
       ),
       baseResume: {
         ...profile.baseResume,
