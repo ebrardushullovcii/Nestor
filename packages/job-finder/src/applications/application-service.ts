@@ -3316,10 +3316,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       applyAllowedOrigins: [...allowedOrigins],
       preApprovedAttestationKinds: behavior.preApprovedDeclarations,
       salaryDisclosure: settings.salaryDisclosure ?? "pause_for_user",
-      authorizeReviewedApplicationOrigin: async (nextOrigin) => {
+      authorizeReviewedApplicationOrigin: (nextOrigin) => {
         allowedOrigins.add(nextOrigin);
         applications.recordOrigin(row.id, nextOrigin);
-        return true;
+        return Promise.resolve(true);
       },
     };
     let checkedReceipt: SubmissionOutcomeRecord | null = null;

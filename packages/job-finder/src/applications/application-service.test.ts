@@ -6496,7 +6496,7 @@ it("checkUncertainSend runs a verification-only AI pass, never replays a send, a
   await vi.waitFor(() =>
     expect(f.execute).toHaveBeenCalledTimes(initialExecutions + 1),
   );
-  const confirmCall = f.execute.mock.calls.at(-1)![1]!;
+  const confirmCall = f.execute.mock.calls.at(-1)![1];
   expect(confirmCall.mode).toBe("prepare_only");
   expect(confirmCall.submitAuthorized).toBe(false);
   expect(confirmCall.instructions).toContain(UNCERTAIN_SEND_CHECK_INSTRUCTION);
