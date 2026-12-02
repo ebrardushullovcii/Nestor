@@ -1690,4 +1690,186 @@ describe("buildSourceIntelligenceArtifact route filtering and reliability", () =
     ]);
     expect(searchUrls).toEqual(["https://board.example.test/jobs/search"]);
   });
+
+  test("populates structured detailRoutePatterns, controls, markers, hints, and authMarkers from attempt facts and refuses easy_apply when account is required", () => {
+    const target = JobDiscoveryTargetSchema.parse({
+      id: "target_structured_intel",
+      label: "Structured Intel Board",
+      startingUrl: "https://careers.example.test/jobs",
+      enabled: true,
+      adapterKind: "auto",
+      customInstructions: null,
+      instructionStatus: "draft",
+      validatedInstructionId: null,
+      draftInstructionId: null,
+      lastDebugRunId: null,
+      lastVerifiedAt: null,
+      staleReason: null,
+    });
+
+    const structureAttempt = SourceDebugWorkerAttemptSchema.parse({
+      id: "attempt_struct_intel",
+      runId: "run_intel",
+      targetId: target.id,
+      phase: "site_structure_mapping",
+      startedAt: "2026-12-01T10:00:00.000Z",
+      completedAt: "2026-12-01T10:01:00.000Z",
+      outcome: "succeeded",
+      completionMode: "structured_finish",
+      strategyLabel: "Site Structure Mapping",
+      strategyFingerprint: "site_structure_mapping",
+      resultSummary: "Mapped listing cards and detail routes.",
+      confirmedFacts: [
+        "Navigation note: Job detail pages live at /at/<company-slug>/<job-slug>.",
+        "Navigation note: Listing cards render inside the results grid with Load more pagination.",
+        "Reliable control: Keyword search input and Remote toggle filter listings.",
+        "A CookieYes consent banner appears late and covers bottom controls.",
+      ],
+      phaseEvidence: {
+        routeSignals: [
+          "https://careers.example.test/jobs",
+          "https://careers.example.test/at/northwind/senior-backend-engineer",
+          "https://careers.example.test/jobs/88412",
+        ],
+        warnings: [
+          "A CookieYes consent banner appears late and covers bottom controls.",
+        ],
+      },
+    });
+
+    const applyAttempt = SourceDebugWorkerAttemptSchema.parse({
+      id: "attempt_apply_intel",
+      runId: "run_intel",
+      targetId: target.id,
+      phase: "apply_path_validation",
+      startedAt: "2026-12-01T10:01:00.000Z",
+      completedAt: "2026-12-01T10:02:00.000Z",
+      outcome: "succeeded",
+      completionMode: "structured_finish",
+      strategyLabel: "Apply Path Validation",
+      strategyFingerprint: "apply_path_validation",
+      resultSummary:
+        "On-site application wizard requires creating a job-seeker account at /sign-up/job-seeker before submitting.",
+      confirmedFacts: [
+        "Apply note: Clicking Apply opens an on-site application wizard, but a job-seeker account (or Google sign-in) is required before anything is submitted (/sign-up/job-seeker).",
+        "Apply note: Application steps include CV PDF upload and work authorization screening questions.",
+      ],
+    });
+
+    const replayAttempt = SourceDebugWorkerAttemptSchema.parse({
+      id: "attempt_replay_intel",
+      runId: "run_intel",
+      targetId: target.id,
+      phase: "replay_verification",
+      startedAt: "2026-12-01T10:02:00.000Z",
+      completedAt: "2026-12-01T10:04:00.000Z",
+      outcome: "succeeded",
+      completionMode: "structured_finish",
+      strategyLabel: "Replay Verification",
+      strategyFingerprint: "replay_verification",
+      resultSummary: "Verified /at/<company-slug>/<job-slug> detail route and apply wall.",
+      confirmedFacts: [
+        "Consent banner (CookieYes) appears late on page load.",
+        "Apply note: On-site application wizard requires a job-seeker account (or Google sign-in) before anything is submitted via /sign-up/job-seeker.",
+      ],
+      phaseEvidence: {
+        routeSignals: [
+          "https://careers.example.test/jobs",
+          "https://careers.example.test/at/contoso/staff-engineer",
+        ],
+        warnings: ["Consent banner (CookieYes) appears late on page load."],
+      },
+    });
+
+    const intelligence = buildSourceIntelligenceArtifact({
+      target,
+      attempts: [structureAttempt, applyAttempt, replayAttempt],
+      currentArtifact: null,
+    });
+
+    expect(
+      intelligence.collection.detailRoutePatterns.map((entry) => entry.pattern),
+    ).toEqual(["/at/{company-slug}/{job-slug}", "/jobs/{id}"]);
+    expect(intelligence.collection.listingMarkers.length).toBeGreaterThan(0);
+    expect(intelligence.reliability.stableControlNames).toContain(
+      "Keyword search input and Remote toggle filter listings.",
+    );
+    expect(intelligence.reliability.selectorFingerprints).toEqual(
+      intelligence.reliability.stableControlNames,
+    );
+    expect(intelligence.apply.consentMarkers).toEqual([
+      "Consent banner (CookieYes) appears late on page load.",
+    ]);
+    expect(intelligence.apply.questionSurfaceHints.length).toBeGreaterThan(0);
+    expect(intelligence.apply.resumeUploadHints.length).toBeGreaterThan(0);
+    expect(intelligence.apply.authMarkers.length).toBeGreaterThan(0);
+    expect(intelligence.apply.applyPath).toBe("unknown");
+  });
+
+  test("does not treat a same-site sign-up redirect as external_redirect, but preserves confirmed external_redirect even when authMarkers exist", () => {
+    const target = JobDiscoveryTargetSchema.parse({
+      id: "target_auth_redirect_paths",
+      label: "Auth Redirect Board",
+      startingUrl: "https://jobs.example.test/jobs",
+      enabled: true,
+      adapterKind: "auto",
+      customInstructions: null,
+      instructionStatus: "draft",
+      validatedInstructionId: null,
+      draftInstructionId: null,
+      lastDebugRunId: null,
+      lastVerifiedAt: null,
+      staleReason: null,
+    });
+
+    const signUpWallAttempt = SourceDebugWorkerAttemptSchema.parse({
+      id: "attempt_signup_wall",
+      runId: "run_wall",
+      targetId: target.id,
+      phase: "apply_path_validation",
+      startedAt: "2026-12-01T10:00:00.000Z",
+      completedAt: "2026-12-01T10:01:00.000Z",
+      outcome: "succeeded",
+      completionMode: "structured_finish",
+      strategyLabel: "Apply Path Validation",
+      strategyFingerprint: "apply_path_validation",
+      resultSummary: "Clicking Apply redirects to /sign-up/job-seeker.",
+      confirmedFacts: [
+        "Apply note: Clicking Apply redirects to /sign-up/job-seeker because an account is required before submitting.",
+      ],
+    });
+
+    const signUpWallIntel = buildSourceIntelligenceArtifact({
+      target,
+      attempts: [signUpWallAttempt],
+      currentArtifact: null,
+    });
+    expect(signUpWallIntel.apply.authMarkers.length).toBeGreaterThan(0);
+    expect(signUpWallIntel.apply.applyPath).toBe("unknown");
+
+    const externalWithAuthAttempt = SourceDebugWorkerAttemptSchema.parse({
+      id: "attempt_ext_with_auth",
+      runId: "run_ext_auth",
+      targetId: target.id,
+      phase: "apply_path_validation",
+      startedAt: "2026-12-01T10:00:00.000Z",
+      completedAt: "2026-12-01T10:01:00.000Z",
+      outcome: "succeeded",
+      completionMode: "structured_finish",
+      strategyLabel: "Apply Path Validation",
+      strategyFingerprint: "apply_path_validation",
+      resultSummary: "Redirects externally to employer ATS.",
+      confirmedFacts: [
+        "Apply note: Clicking Apply performs an external redirect to the employer site, which requires creating an account.",
+      ],
+    });
+
+    const externalWithAuthIntel = buildSourceIntelligenceArtifact({
+      target,
+      attempts: [externalWithAuthAttempt],
+      currentArtifact: null,
+    });
+    expect(externalWithAuthIntel.apply.authMarkers.length).toBeGreaterThan(0);
+    expect(externalWithAuthIntel.apply.applyPath).toBe("external_redirect");
+  });
 });

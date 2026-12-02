@@ -12,7 +12,12 @@ import {
 } from "./source-instructions";
 import { normalizeText, uniqueStrings } from "./shared";
 import { buildSourceInstructionVersionInfo } from "./workspace-helpers";
-import { buildSourceIntelligenceArtifact } from "./workspace-source-intelligence";
+import {
+  areNearDuplicateGuidanceLines,
+  buildSourceIntelligenceArtifact,
+  deduplicateTopicLines,
+  extractGuidanceTopicTokens,
+} from "./workspace-source-intelligence";
 
 /**
  * Files the check's own notes by the field the agent wrote them in. The
@@ -43,15 +48,7 @@ function fileCheckNotes(lines: readonly string[]): {
 }
 
 function cleanLines(lines: readonly string[]): string[] {
-  const seen = new Set<string>();
-  return lines
-    .map((line) => line.replace(/\s+/gu, " ").trim())
-    .filter((line) => {
-      const key = normalizeText(line);
-      if (!key || seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
+  return deduplicateTopicLines(lines);
 }
 
 const NOTE_LABEL_PREFIX_PATTERN =
@@ -59,59 +56,6 @@ const NOTE_LABEL_PREFIX_PATTERN =
 
 const REPLAY_UPDATE_CUE_PATTERN =
   /\b(?:now|updated|changed|instead|actually|no longer|replaced|rather than|corrected|previously|was|not an?|doesn t|does not|without)\b/iu;
-
-const NOTE_STOPWORDS = new Set([
-  "a",
-  "an",
-  "and",
-  "are",
-  "as",
-  "at",
-  "be",
-  "by",
-  "for",
-  "from",
-  "has",
-  "have",
-  "in",
-  "into",
-  "is",
-  "it",
-  "its",
-  "note",
-  "of",
-  "on",
-  "or",
-  "that",
-  "the",
-  "this",
-  "to",
-  "was",
-  "were",
-  "with",
-]);
-
-function extractNoteLabel(line: string): string | null {
-  const match = NOTE_LABEL_PREFIX_PATTERN.exec(line.trim());
-  return match ? match[1]!.toLowerCase() : null;
-}
-
-function extractTopicTokens(line: string): Set<string> {
-  const withoutLabel = line.replace(NOTE_LABEL_PREFIX_PATTERN, "");
-  const normalized = normalizeText(withoutLabel);
-  const tokens = new Set<string>();
-  for (const raw of normalized.split(/\s+/u)) {
-    if (!raw || /^\d+$/u.test(raw) || raw.length < 3 || NOTE_STOPWORDS.has(raw)) {
-      continue;
-    }
-    const singular =
-      raw.length > 4 && raw.endsWith("s") && !raw.endsWith("ss")
-        ? raw.slice(0, -1)
-        : raw;
-    tokens.add(singular);
-  }
-  return tokens;
-}
 
 function extractNumbers(line: string): Set<string> {
   const matches = line.match(/\b\d+\b/gu) ?? [];
@@ -134,15 +78,18 @@ function isSupersededByReplay(
   draftLine: string,
   replayLines: readonly string[],
 ): boolean {
-  const draftTokens = extractTopicTokens(draftLine);
+  const draftTokens = extractGuidanceTopicTokens(draftLine);
   if (draftTokens.size === 0) {
     return false;
   }
   const draftNumbers = extractNumbers(draftLine);
-  const draftLabel = extractNoteLabel(draftLine);
 
   for (const replayLine of replayLines) {
-    const replayTokens = extractTopicTokens(replayLine);
+    if (areNearDuplicateGuidanceLines(draftLine, replayLine)) {
+      return true;
+    }
+
+    const replayTokens = extractGuidanceTopicTokens(replayLine);
     if (replayTokens.size === 0) {
       continue;
     }
@@ -182,16 +129,6 @@ function isSupersededByReplay(
       REPLAY_UPDATE_CUE_PATTERN.test(normalizedReplay) &&
       sharedCount >= 2 &&
       overlapRatio >= 0.25
-    ) {
-      return true;
-    }
-
-    const replayLabel = extractNoteLabel(replayLine);
-    if (
-      draftLabel &&
-      replayLabel === draftLabel &&
-      sharedCount >= 3 &&
-      overlapRatio >= 0.6
     ) {
       return true;
     }
@@ -305,10 +242,34 @@ export function synthesizeSourceInstructionArtifact(
       attempt.completionMode === "stalled",
   );
   const checkNotes = mergeDraftAndReplayNotes(attempts);
+  const intelligence = buildSourceIntelligenceArtifact({
+    target,
+    attempts,
+    currentArtifact: currentArtifact ?? null,
+    verification,
+  });
   const navigationGuidance = cleanLines(checkNotes.navigation);
   const searchGuidance = cleanLines(checkNotes.search);
   const detailGuidance = cleanLines(checkNotes.detail);
-  const applyGuidance = cleanLines(checkNotes.apply);
+  const baseApplyGuidance = cleanLines(checkNotes.apply);
+  const missingAuthGuidance = intelligence.apply.authMarkers
+    .filter((marker) => {
+      const bareMarker = marker.replace(NOTE_LABEL_PREFIX_PATTERN, "").trim();
+      return !baseApplyGuidance.some((line) => {
+        const bareLine = line.replace(NOTE_LABEL_PREFIX_PATTERN, "").trim();
+        return (
+          normalizeText(bareLine) === normalizeText(bareMarker) ||
+          areNearDuplicateGuidanceLines(bareLine, bareMarker)
+        );
+      });
+    })
+    .map((marker) =>
+      /^apply note:/iu.test(marker) ? marker : `Apply note: ${marker}`,
+    );
+  const applyGuidance = cleanLines([
+    ...baseApplyGuidance,
+    ...missingAuthGuidance,
+  ]);
   const warnings = uniqueStrings([
     ...filterSourceDebugWarnings(
       attempts.flatMap((attempt) => [attempt.blockerSummary]),
@@ -338,11 +299,6 @@ export function synthesizeSourceInstructionArtifact(
           )
         ? "unsupported"
         : "draft";
-  const intelligence = buildSourceIntelligenceArtifact({
-    target,
-    attempts,
-    currentArtifact: currentArtifact ?? null,
-  });
 
   return SourceInstructionArtifactSchema.parse({
     id:

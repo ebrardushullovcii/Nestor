@@ -16,6 +16,7 @@ import type { Page } from "playwright";
 import {
   buildExtractionSelectionContext,
   runJobSearchAgent,
+  summarizeObservedPageDates,
 } from "./job-search-agent";
 import { createSearchResultCache } from "./search-result-cache";
 import {
@@ -4187,4 +4188,131 @@ test("avoids premature compaction cache thrashing during normal ~300k-char searc
   expect(maxRequestChars).toBeGreaterThan(250_000);
   expect(maxRequestChars).toBeLessThan(450_000);
   expect(sawArchiveNotice).toBe(false);
+});
+
+test("summarizeObservedPageDates reports dated counts, range, and outside-window counts from ISO and relative dates", () => {
+  const reference = new Date("2026-12-02T12:00:00.000Z");
+  expect(
+    summarizeObservedPageDates(
+      [
+        { postedAt: "2026-11-28T00:00:00.000Z" },
+        { postedAt: null, postedAtText: "3mo" },
+        { postedAt: null, postedAtText: "11 months ago" },
+        { postedAt: null, postedAtText: null },
+      ],
+      30,
+      reference,
+    ),
+  ).toBe(
+    "Observed posting dates on this page: 3 of 4 extracted cards dated (newest 2026-11-28, oldest 2026-01-06); 2 outside the 30-day window (1 within).",
+  );
+
+  expect(
+    summarizeObservedPageDates(
+      [{ postedAt: null, postedAtText: "30+ days ago" }],
+      30,
+      reference,
+    ),
+  ).toContain("1 outside the 30-day window (0 within).");
+
+  expect(
+    summarizeObservedPageDates(
+      [{ postedAt: "2026-11-28T00:00:00.000Z" }],
+      null,
+      reference,
+    ),
+  ).toBeNull();
+});
+
+test("extract_jobs surfaces per-page observed date-range facts when postedWithin is configured", async () => {
+  const seenToolResults: string[] = [];
+  let turn = 0;
+  const pageState = {
+    current: rawPage({
+      url: "https://jobs.example.test/remote-jobs?page=4",
+      bodyText: "Old Role A — 4mo\nOld Role B — 9mo",
+    }),
+  };
+
+  await runJobSearchAgent({
+    hands: hands(pageState),
+    now: () => new Date("2026-12-02T12:00:00.000Z"),
+    config: config({
+      inventoryOnly: true,
+      promptContext: {
+        siteLabel: "the example board",
+        searchRequest: {
+          intent: "Find recent platform roles",
+          breadth: "wide",
+          freshness: "recent",
+          postedWithin: "month",
+          sourceIds: "all",
+        },
+      },
+    }),
+    jobExtractor: {
+      extractJobsFromPage: () =>
+        Promise.resolve([
+          {
+            ...posting("Platform Engineer A", "Northwind", "role-a"),
+            postedAt: "2026-08-01T00:00:00.000Z",
+            postedAtText: "4mo",
+          },
+          {
+            ...posting("Platform Engineer B", "Contoso", "role-b"),
+            postedAt: null,
+            postedAtText: "9 months ago",
+          },
+        ]),
+    },
+    llmClient: {
+      chatWithTools: (messages) => {
+        for (const msg of messages) {
+          if (msg.role === "tool") seenToolResults.push(msg.content);
+        }
+        turn += 1;
+        if (turn === 1) {
+          return Promise.resolve({
+            content: "",
+            toolCalls: [
+              {
+                id: "call-extract",
+                type: "function" as const,
+                function: {
+                  name: "extract_jobs",
+                  arguments: JSON.stringify({ pageType: "search_results" }),
+                },
+              },
+            ],
+          });
+        }
+        return Promise.resolve({
+          content: "",
+          toolCalls: [
+            {
+              id: "call-finish",
+              type: "function" as const,
+              function: {
+                name: "finish",
+                arguments: JSON.stringify({
+                  reason:
+                    "All observed listings on page 4 are older than the 30-day window.",
+                  coverageComplete: true,
+                }),
+              },
+            },
+          ],
+        });
+      },
+    },
+  });
+
+  expect(
+    seenToolResults.some(
+      (content) =>
+        content.includes(
+          "Observed posting dates on this page: 2 of 2 extracted cards dated",
+        ) && content.includes("2 outside the 30-day window (0 within)."),
+    ),
+  ).toBe(true);
 });

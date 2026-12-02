@@ -16,6 +16,72 @@ test("listing text skips site navigation landmarks and keeps the job's requireme
   );
 });
 
+test("strips non-semantic div sidebar navigation chrome on body fallback while keeping the full job description", () => {
+  const sidebarLinks = Array.from(
+    { length: 25 },
+    (_, index) => `<li><a href="/category/${index}">Category ${index} Jobs</a></li>`,
+  ).join("");
+  const html = `<!doctype html><html><body>
+    <div class="left-sidebar">
+      <p>Join Board</p>
+      <a href="/login">Log in</a>
+      <a href="/frontpage">Board Frontpage</a>
+      <p>General</p>
+      <ul>${sidebarLinks}</ul>
+    </div>
+    <div class="page-content">
+      <div class="job-header">
+        <h1>Staff Distributed Systems Engineer</h1>
+        <p>Northwind Labs · Remote Worldwide</p>
+      </div>
+      <div class="job-description">
+        <h2>About the role</h2>
+        <p>Design and operate low-latency distributed storage services across multi-region clusters with strong reliability guarantees.</p>
+        <h2>Requirements</h2>
+        <ul>
+          <li>6+ years building backend systems in Go or Rust.</li>
+          <li>Experience operating Kubernetes and observability pipelines in production.</li>
+        </ul>
+        <a href="/apply/staff-distributed">Apply for this role</a>
+      </div>
+    </div>
+  </body></html>`;
+
+  const result = readListingHtml(html, "Staff Distributed Systems Engineer");
+  expect(result.detailHeading).toBe(true);
+  expect(result.hasInteractiveContent).toBe(true);
+  expect(result.text).toContain("Staff Distributed Systems Engineer");
+  expect(result.text).toContain("Northwind Labs");
+  expect(result.text).toContain("low-latency distributed storage services");
+  expect(result.text).toContain("6+ years building backend systems in Go or Rust.");
+  expect(result.text).not.toContain("Join Board");
+  expect(result.text).not.toContain("Board Frontpage");
+  expect(result.text).not.toContain("Category 0 Jobs");
+  expect(result.text).not.toContain("Category 24 Jobs");
+});
+
+test("strips unclassed high-link-density div navigation blocks even when sharing the same wrapper as h1", () => {
+  const navLinks = Array.from(
+    { length: 12 },
+    (_, index) => `<a href="/browse/${index}">Browse Topic ${index}</a>`,
+  ).join(" ");
+  const html = `<body>
+    <div class="app">
+      <div>${navLinks}</div>
+      <h1>Frontend Platform Engineer</h1>
+      <p>Own our design system, component architecture, and web performance benchmarks for enterprise customers.</p>
+      <p>Collaborate closely with product designers and backend teams across European time zones.</p>
+    </div>
+  </body>`;
+
+  const result = readListingHtml(html, "Frontend Platform Engineer");
+  expect(result.detailHeading).toBe(true);
+  expect(result.text).toContain("Frontend Platform Engineer");
+  expect(result.text).toContain("Own our design system, component architecture");
+  expect(result.text).not.toContain("Browse Topic 0");
+  expect(result.text).not.toContain("Browse Topic 11");
+});
+
 test.each(["Show more vacancies", "Load 10 more positions", "Next results →"])(
   "B2 recognizes observed pagination wording: %s",
   (label) => {
