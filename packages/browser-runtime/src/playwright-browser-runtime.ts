@@ -146,12 +146,16 @@ export interface JobPageExtractionInput {
   pageUrl: string;
   pageType: "search_results" | "job_detail";
   maxJobs: number;
+  excludedCanonicalUrls?: readonly string[];
   /**
    * The person's goals for this page read, so the reader can say which
    * listings do not fit (opaque to the runtime; built by the search agent).
    */
   selectionContext?: string;
   signal?: AbortSignal;
+  onStreamEvent?: NonNullable<
+    Parameters<JobFinderAiClient["extractJobsFromPage"]>[0]["onStreamEvent"]
+  >;
 }
 
 export type JobPageExtractor = (
@@ -262,6 +266,74 @@ async function markManagedChromeProfileExitedCleanly(
   } catch {
     // A malformed or temporarily locked Preferences file must not block the browser.
   }
+}
+
+export function createJobPageExtractorBridge(jobExtractor: JobPageExtractor) {
+  return {
+    extractJobsFromPage: async (input: {
+      pageText: string;
+      pageUrl: string;
+      pageType: AgentExtractorPageType;
+      maxJobs: number;
+      excludedCanonicalUrls?: readonly string[];
+      selectionContext?: string;
+      signal?: AbortSignal;
+      onStreamEvent?: JobPageExtractionInput["onStreamEvent"];
+    }) => {
+      const extractionInput: JobPageExtractionInput = {
+        pageText: input.pageText,
+        pageUrl: input.pageUrl,
+        pageType: input.pageType,
+        maxJobs: input.maxJobs,
+        ...(input.excludedCanonicalUrls
+          ? { excludedCanonicalUrls: input.excludedCanonicalUrls }
+          : {}),
+        ...(input.selectionContext
+          ? { selectionContext: input.selectionContext }
+          : {}),
+        ...(input.signal ? { signal: input.signal } : {}),
+        ...(input.onStreamEvent ? { onStreamEvent: input.onStreamEvent } : {}),
+      };
+
+      const jobs = validateJobPostings(
+        await jobExtractor(extractionInput),
+        input.pageUrl,
+      );
+
+      return jobs.map((job) => ({
+        needsRenderedPage: job.needsRenderedPage,
+        sourceJobId: job.sourceJobId,
+        canonicalUrl: job.canonicalUrl,
+        applicationUrl: job.applicationUrl,
+        title: job.title,
+        company: job.company,
+        location: job.location,
+        description: job.description,
+        summary: job.summary,
+        postedAt: job.postedAt,
+        postedAtText: job.postedAtText,
+        providerUpdatedAt: job.providerUpdatedAt,
+        salaryText: job.salaryText,
+        workMode: job.workMode,
+        applyPath: job.applyPath,
+        easyApplyEligible: job.easyApplyEligible,
+        keySkills: job.keySkills,
+        responsibilities: job.responsibilities,
+        minimumQualifications: job.minimumQualifications,
+        preferredQualifications: job.preferredQualifications,
+        seniority: job.seniority,
+        employmentType: job.employmentType,
+        department: job.department,
+        team: job.team,
+        employerWebsiteUrl: job.employerWebsiteUrl,
+        employerDomain: job.employerDomain,
+        benefits: job.benefits,
+        ...(job.searchRejection
+          ? { searchRejection: job.searchRejection }
+          : {}),
+      }));
+    },
+  };
 }
 
 export function createAgentChatWithToolsBridge(
@@ -4122,67 +4194,7 @@ export function createBrowserAgentRuntime(
           page,
           config: agentConfig,
           llmClient: createAgentChatWithToolsBridge(chatWithTools),
-          jobExtractor: {
-            extractJobsFromPage: async (input: {
-              pageText: string;
-              pageUrl: string;
-              pageType: AgentExtractorPageType;
-              maxJobs: number;
-              selectionContext?: string;
-              signal?: AbortSignal;
-            }) => {
-              const extractionInput: JobPageExtractionInput = {
-                pageText: input.pageText,
-                pageUrl: input.pageUrl,
-                pageType: input.pageType,
-                maxJobs: input.maxJobs,
-                ...(input.selectionContext
-                  ? { selectionContext: input.selectionContext }
-                  : {}),
-              };
-              if (input.signal) {
-                extractionInput.signal = input.signal;
-              }
-
-              const jobs = validateJobPostings(
-                await jobExtractor(extractionInput),
-                input.pageUrl,
-              );
-
-              return jobs.map((job) => ({
-                needsRenderedPage: job.needsRenderedPage,
-                sourceJobId: job.sourceJobId,
-                canonicalUrl: job.canonicalUrl,
-                applicationUrl: job.applicationUrl,
-                title: job.title,
-                company: job.company,
-                location: job.location,
-                description: job.description,
-                summary: job.summary,
-                postedAt: job.postedAt,
-                postedAtText: job.postedAtText,
-                providerUpdatedAt: job.providerUpdatedAt,
-                salaryText: job.salaryText,
-                workMode: job.workMode,
-                applyPath: job.applyPath,
-                easyApplyEligible: job.easyApplyEligible,
-                keySkills: job.keySkills,
-                responsibilities: job.responsibilities,
-                minimumQualifications: job.minimumQualifications,
-                preferredQualifications: job.preferredQualifications,
-                seniority: job.seniority,
-                employmentType: job.employmentType,
-                department: job.department,
-                team: job.team,
-                employerWebsiteUrl: job.employerWebsiteUrl,
-                employerDomain: job.employerDomain,
-                benefits: job.benefits,
-                ...(job.searchRejection
-                  ? { searchRejection: job.searchRejection }
-                  : {}),
-              }));
-            },
-          },
+          jobExtractor: createJobPageExtractorBridge(jobExtractor),
           ...(agentOptions.onProgress
             ? { onProgress: agentOptions.onProgress }
             : {}),
