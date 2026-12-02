@@ -682,9 +682,15 @@ export function createJobSearchRunner(
             ? "30-day"
             : "date";
       const persistedCounts =
-        source.row.added || source.row.hidden || source.row.found
+        source.row.added ||
+        source.row.hidden ||
+        source.row.found ||
+        source.row.merged
           ? ` Persisted: ${source.row.found} read; ${source.row.added} added` +
             (source.row.hidden ? `; ${source.row.hidden} hidden` : "") +
+            (source.row.merged
+              ? `; ${source.row.merged} already saved/merged`
+              : "") +
             "."
           : "";
       source.row.message =
@@ -1051,6 +1057,7 @@ export function createJobSearchRunner(
       if (previous) {
         source.row.found = previous.found;
         source.row.added = previous.added;
+        source.row.merged = previous.merged ?? 0;
         source.row.hidden = previous.hidden;
       }
       resultRows.clearRateLimitContinuation(run.record!.id, target.id);

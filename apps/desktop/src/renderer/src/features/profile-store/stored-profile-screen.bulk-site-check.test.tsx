@@ -15,10 +15,7 @@ import {
   type JobStore,
 } from "@nestor/db/job-store";
 import { createJobCommandRunner } from "@nestor/job-finder/job-commands";
-import type {
-  JobCommandName,
-  ProfileWorkflowResult,
-} from "@nestor/contracts";
+import type { JobCommandName, ProfileWorkflowResult } from "@nestor/contracts";
 import { ToastProvider } from "@renderer/components/ui/toast";
 import { StoredProfileScreen } from "./stored-profile-screen";
 
@@ -99,14 +96,17 @@ test("Job sites section summarizes unguided and blocked sites and runs Check all
         cancelImportResume: vi.fn(),
         checkSite: vi.fn((targetId: string) => {
           checkedIds.push(targetId);
-          sites.record(Number(targetId), {
-            health: "healthy",
-            instructionStatus: "validated",
-            validatedInstructionId: `inst-${targetId}`,
-          });
+          const blocked = targetId === String(blockedB.id);
+          if (!blocked)
+            sites.record(Number(targetId), {
+              health: "healthy",
+              instructionStatus: "validated",
+              validatedInstructionId: `inst-${targetId}`,
+            });
           return Promise.resolve({
             ...WORKFLOW_RESULT,
-            message: `Checked site ${targetId}.`,
+            outcome: blocked ? "blocked" : "validated",
+            message: blocked ? "Sign in first." : "Saved validated guidance.",
           });
         }),
       },
@@ -149,7 +149,11 @@ test("Job sites section summarizes unguided and blocked sites and runs Check all
   );
   await waitFor(() =>
     expect(bar.textContent).toContain(
-      "All 3 enabled sites have validated guidance",
+      "Checked 2 sites. 1 validated · 0 draft · 1 blocked · 0 failed · 0 skipped",
     ),
   );
+  fireEvent.click(within(bar).getByText("Site check details"));
+  expect(
+    within(bar).getByText(`${blockedB.label} · blocked — Sign in first.`),
+  ).toBeTruthy();
 });

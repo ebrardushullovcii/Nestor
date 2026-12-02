@@ -12,17 +12,14 @@ import { LockedScreenLayout } from "@renderer/features/job-finder/components/loc
 import { PageHeaderStack } from "@renderer/features/job-finder/components/page-header";
 import { ProfileSetupScreen } from "@renderer/features/job-finder/components/profile/setup/profile-setup-screen";
 import { GuidedSetupSkeleton } from "@renderer/features/job-finder/components/route-skeleton";
-import {
-  clearProfileSetupJustFinished,
-  isProfileSetupJustFinished,
-  markProfileSetupJustFinished,
-} from "@renderer/pages/profile-setup-finished";
+import { requestFirstSearch } from "@renderer/features/find-jobs/first-search";
+import { JOB_FINDER_ROUTE_PATHS } from "@renderer/features/job-finder/lib/job-finder-route-hrefs";
 import { editorProfile, profileEdits } from "./profile-edits";
 import {
-  handOffAfterSetupStep,
   hasProfileEdits,
   nextSetupState,
   resumeGuidedSetup,
+  setupStepDestination,
   type SetupStepOptions,
 } from "./guided-setup";
 import { ProfileLeaveGuard } from "./profile-leave-guard";
@@ -48,6 +45,7 @@ export function StoredProfileSetupScreen() {
   const { showToast } = useToast();
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [destination, setDestination] = useState<string | null>(null);
   // Which part of the last step's save was refused, so its reason shows on
   // the step rather than only on the import screen.
   const [refused, setRefused] = useState<
@@ -61,19 +59,16 @@ export function StoredProfileSetupScreen() {
   );
   const setupState = workflow.state?.profileSetupState;
 
-  if (setupState?.status === "completed")
-    // A setup finished in this session hands off to Find jobs; a completed
-    // setup revisited later goes back to the full Profile editor.
+  // Rendering the redirect unmounts the leave guard after a successful save.
+  if (destination)
     return (
       <Navigate
-        replace
-        to={
-          isProfileSetupJustFinished()
-            ? "/job-finder/discovery"
-            : "/job-finder/profile"
-        }
+        replace={destination === JOB_FINDER_ROUTE_PATHS.discovery}
+        to={destination}
       />
     );
+  if (!saving && setupState?.status === "completed")
+    return <Navigate replace to="/job-finder/profile" />;
 
   const error = store.error ?? recordsError ?? workflow.error;
   if (!profile || !store.goals || !store.overview || !records || !setupState)
@@ -159,28 +154,28 @@ export function StoredProfileSetupScreen() {
         options,
         now: new Date().toISOString(),
       });
-      // The setup route redirects the moment it renders a finished setup;
-      // mark the hand-off first so that redirect goes to Find jobs.
-      if (state.status === "completed") markProfileSetupJustFinished();
       const saved = await workflow.saveSetupState(state);
       if (!saved) {
-        clearProfileSetupJustFinished();
         setRefused("setup");
         return;
       }
+      const savedState = saved.state.profileSetupState;
       // The footer's save state is the one answer to "is this saved": a
       // plain "Saved." toast used to outlive it and sit beside "Unsaved
       // setup changes." on the next step. A toast stays only where it says
       // something the footer cannot (a message, or leaving for Profile).
       if (
-        state.status !== "completed" &&
+        savedState.status !== "completed" &&
         (options.message || options.openProfile)
       )
         showToast({
           title: options.message ?? "Saved. Opening the full Profile editor.",
           tone: "success",
         });
-      await handOffAfterSetupStep({ state, options, navigate, startedOnSetup });
+      if (savedState.status === "completed") requestFirstSearch();
+      setDestination(
+        setupStepDestination({ state: savedState, options, startedOnSetup }),
+      );
     } finally {
       setSaving(false);
     }

@@ -7,11 +7,14 @@ import {
   ProfileWorkflowCommandSchema,
   ResumeImportFieldCandidateSummarySchema,
   type CandidateProfile,
+  type ProfileSiteCheckOutcome,
+  type ProfileSiteCheckResult,
   type ProfileWorkflowCommand,
   type ProfileWorkflowResult,
   type ProfileWorkflowState,
   type ResumeImportRun,
   type SourceDebugRunRecord,
+  type SourceInstructionArtifact,
 } from "@nestor/contracts";
 import { getJobStore } from "../services/job-store";
 
@@ -77,6 +80,37 @@ export function describeSiteCheck(run: SourceDebugRunRecord | null): string {
         "The site check finished without saving reusable guidance."
       );
   }
+}
+
+export function siteCheckOutcome(
+  run: SourceDebugRunRecord | null,
+  artifacts: readonly SourceInstructionArtifact[],
+): ProfileSiteCheckOutcome {
+  if (!run || run.state === "interrupted") return "failed";
+  if (
+    run.state === "cancelled" ||
+    run.state === "idle" ||
+    run.state === "running"
+  )
+    return "skipped";
+  if (run.state === "paused_manual") return "blocked";
+
+  const artifact = artifacts.find(
+    (item) =>
+      item.id === run.instructionArtifactId && item.basedOnRunId === run.id,
+  );
+  if (artifact?.status === "validated") return "validated";
+  if (
+    run.phaseSummaries.some(
+      ({ completionMode }) =>
+        completionMode === "blocked_auth" ||
+        completionMode === "blocked_manual_step" ||
+        completionMode === "blocked_site_protection",
+    )
+  )
+    return "blocked";
+  if (artifact?.status === "draft") return "draft";
+  return run.state === "failed" ? "failed" : "skipped";
 }
 
 async function runCommand(
@@ -161,7 +195,7 @@ export function registerProfileWorkflowRoutes(ipcMain: IpcMain): void {
   );
   ipcMain.handle(
     PROFILE_WORKFLOW_CHECK_SITE_CHANNEL,
-    async (event, payload: unknown): Promise<ProfileWorkflowResult> => {
+    async (event, payload: unknown): Promise<ProfileSiteCheckResult> => {
       const input = ProfileWorkflowCheckSiteInputSchema.parse(payload);
       const [{ checkSiteForRequest }, { startJobFinderRuntime }] =
         await Promise.all([requests(), runtime()]);
@@ -170,10 +204,13 @@ export function registerProfileWorkflowRoutes(ipcMain: IpcMain): void {
         requestId: input.requestId,
       });
       const { repository } = await startJobFinderRuntime();
+      const siteInstructions =
+        await repository.listSourceInstructionArtifacts();
       return {
         state: await readState(),
         message: describeSiteCheck(run),
-        siteInstructions: await repository.listSourceInstructionArtifacts(),
+        siteInstructions,
+        outcome: siteCheckOutcome(run, siteInstructions),
       };
     },
   );

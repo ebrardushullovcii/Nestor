@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS search_sources (
   partial_reads INTEGER,
   found INTEGER NOT NULL DEFAULT 0,
   added INTEGER NOT NULL DEFAULT 0,
+  merged INTEGER,
   hidden INTEGER NOT NULL DEFAULT 0,
   message TEXT,
   UNIQUE(search_id, source_id)
@@ -79,7 +80,16 @@ WHEN NEW.state IN ('stopped', 'failed') BEGIN
 END;
 `;
 const COLUMNS = `source_id AS sourceId, label, url, state, lane, phase, cards, related, unrelated, seen,
- failed_reads AS failedReads, full_reads AS fullReads, partial_reads AS partialReads, found, added, hidden, message`;
+ failed_reads AS failedReads, full_reads AS fullReads, partial_reads AS partialReads, found, added, merged, hidden, message`;
+
+function withMergedCount(row: JobSearchSourceRow): JobSearchSourceRow {
+  if (row.merged != null) return row;
+  // Older searches stored this count only in the app-generated result note.
+  const count = row.message?.match(
+    /\. Persisted: \d+ read; \d+ added(?:; \d+ hidden)?; (\d+) already saved\/merged\./u,
+  )?.[1];
+  return count === undefined ? row : { ...row, merged: Number(count) };
+}
 /**
  * Reserved key in `search_source_navigation` storing durable HTTP 429
  * continuation state (host retry time + pending URLs) without altering the
@@ -123,11 +133,10 @@ export function createSearchSourcesStore(store: JobStore) {
   };
   return {
     get(searchId: string, sourceId: string): JobSearchSourceRow | null {
-      return (
-        (sql(
-          `SELECT ${COLUMNS} FROM search_sources WHERE search_id=? AND source_id=?`,
-        ).get(searchId, sourceId) as JobSearchSourceRow | undefined) ?? null
-      );
+      const row = sql(
+        `SELECT ${COLUMNS} FROM search_sources WHERE search_id=? AND source_id=?`,
+      ).get(searchId, sourceId) as JobSearchSourceRow | undefined;
+      return row ? withMergedCount(row) : null;
     },
     plan(searchId: string, target: JobDiscoveryTarget, full: boolean): void {
       sql(`INSERT INTO search_source_queue(search_id, source_id, target_json, full)
@@ -594,12 +603,12 @@ export function createSearchSourcesStore(store: JobStore) {
     },
     put(searchId: string, row: JobSearchSourceRow): void {
       store.transaction(() => {
-        sql(`INSERT INTO search_sources(search_id, source_id, label, url, state, lane, phase, cards, related, unrelated, seen, failed_reads, full_reads, partial_reads, found, added, hidden, message)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        sql(`INSERT INTO search_sources(search_id, source_id, label, url, state, lane, phase, cards, related, unrelated, seen, failed_reads, full_reads, partial_reads, found, added, merged, hidden, message)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(search_id,source_id) DO UPDATE SET label=excluded.label, url=excluded.url, state=excluded.state, lane=excluded.lane, phase=excluded.phase,
         cards=excluded.cards, related=excluded.related, unrelated=excluded.unrelated, seen=excluded.seen, failed_reads=excluded.failed_reads,
         full_reads=excluded.full_reads, partial_reads=excluded.partial_reads,
-        found=excluded.found, added=excluded.added, hidden=excluded.hidden, message=excluded.message`).run(
+        found=excluded.found, added=excluded.added, merged=excluded.merged, hidden=excluded.hidden, message=excluded.message`).run(
           searchId,
           row.sourceId,
           row.label,
@@ -616,6 +625,7 @@ export function createSearchSourcesStore(store: JobStore) {
           row.partialReads ?? null,
           row.found,
           row.added,
+          row.merged ?? null,
           row.hidden,
           row.message,
         );
@@ -641,7 +651,7 @@ export function createSearchSourcesStore(store: JobStore) {
       return {
         rows: visible.map(({ id, ...row }) => {
           void id;
-          return row;
+          return withMergedCount(row);
         }),
         nextCursor: records.length > q.limit ? visible.at(-1)!.id : null,
         total,

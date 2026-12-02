@@ -43,7 +43,11 @@ test("900 source results page on demand and repeat totals distinguish listings f
           found: 0,
           added: 0,
           hidden: 0,
-          message: "8 listings; 8 already seen.",
+          ...(i === 1 ? { merged: 4, related: 4 } : {}),
+          message:
+            i === 2
+              ? "8 listings; 4 related; 0 unrelated; 4 already seen. Persisted: 4 read; 0 added; 4 already saved/merged."
+              : null,
         });
     });
     let calls = 0;
@@ -66,7 +70,10 @@ test("900 source results page on demand and repeat totals distinguish listings f
     const first = document.querySelector<HTMLElement>("[data-site-result]")!;
     expect(first.textContent).toContain("8 listings read · 0 matching kept");
     expect(
-      within(first).getByText(/0 new matches for your search/).textContent,
+      screen.getAllByText(/8 listings read · 4 matching updated/),
+    ).toHaveLength(2);
+    expect(
+      within(first).getByText(/0 matches for your search/).textContent,
     ).toContain("8 found before");
     fireEvent.click(screen.getByRole("button", { name: "Next sites" }));
     await screen.findByText("26–50 of 900");
@@ -292,7 +299,7 @@ test("site counts read in plain words", () => {
   expect(
     describeCounts({ related: 1, unrelated: 3, seen: 3, failedReads: 1 }),
   ).toBe(
-    "1 new match for your search · 3 not a match · 3 found before · 1 page couldn’t be read",
+    "1 match for your search · 3 not a match · 3 found before · 1 page couldn’t be read",
   );
   expect(
     describeCounts({
@@ -317,5 +324,16 @@ test("site summary distinguishes listings read from matching jobs kept", () => {
   );
   expect(describeSiteSummaryCounts({ cards: 300, added: 120, hidden: 0 })).toBe(
     "300 listings read · 120 new jobs kept",
+  );
+  expect(describeSiteSummaryCounts({ cards: 8, added: 0, merged: 4 })).toBe(
+    "8 listings read · 4 matching updated",
+  );
+  expect(
+    describeSiteSummaryCounts({ cards: 8, added: 0, related: 4, hidden: 4 }),
+  ).toBe("8 listings read · 4 related listings · 4 hidden for you");
+  expect(
+    describeSiteSummaryCounts({ cards: 9, added: 2, merged: 4, hidden: 1 }),
+  ).toBe(
+    "9 listings read · 2 new jobs kept · 4 matching updated · 1 hidden for you",
   );
 });

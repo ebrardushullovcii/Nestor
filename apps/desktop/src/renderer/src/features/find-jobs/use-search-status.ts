@@ -12,26 +12,35 @@ const NONE: JobSearchStatus = {
  * The running or last search, kept current while the screen is open.
  * `loaded` turns true once the first answer arrives.
  */
-export function useSearchStatus(): JobSearchStatus & { loaded: boolean } {
-  const [status, setStatus] = useState<JobSearchStatus & { loaded: boolean }>({
+export function useSearchStatus() {
+  const [status, setStatus] = useState({
     ...NONE,
     loaded: false,
+    readFailed: false,
   });
   useEffect(() => {
     let live = true;
+    let receivedFeed = false;
     let unsubscribe = () => {};
+    const accept = (next: JobSearchStatus) => {
+      if (live) setStatus({ ...next, loaded: true, readFailed: false });
+    };
+    const fail = () => {
+      if (live)
+        setStatus((current) =>
+          current.loaded ? current : { ...current, readFailed: true },
+        );
+    };
     try {
       unsubscribe = window.nestor.jobs.onSearchStatus((next) => {
-        if (live) setStatus({ ...next, loaded: true });
+        receivedFeed = true;
+        accept(next);
       });
-      void window.nestor.jobs
-        .run("search_status", {})
-        .then((next) => {
-          if (live) setStatus({ ...next, loaded: true });
-        })
-        .catch(() => undefined);
+      void window.nestor.jobs.run("search_status", {}).then((next) => {
+        if (!receivedFeed) accept(next);
+      }, fail);
     } catch {
-      /* No search feed here (a screen shown on its own): nothing to show. */
+      fail();
     }
     return () => {
       live = false;
