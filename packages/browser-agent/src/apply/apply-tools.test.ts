@@ -198,7 +198,9 @@ test("type accepts empty string to clear a text or date field in standalone and 
     ({ function: definition }) => definition.name === "type",
   );
   expect(typeTool?.function.description).toContain('text: ""');
-  expect(typeTool?.function.description).toContain("replacing any existing text");
+  expect(typeTool?.function.description).toContain(
+    "replacing any existing text",
+  );
 });
 
 test("finishing a fill batch is explicit and cannot also advance a step", () => {
@@ -262,4 +264,50 @@ test("finish employerPageLocation accepts concise location alongside verbatim qu
     | { description?: string }
     | undefined;
   expect(reasonProp?.description).toContain("already signed in");
+});
+
+test("finish accepts { ref, question } in forPerson and publishes matching JSON schema", () => {
+  const parsed = parseApplyProposal(
+    "finish",
+    JSON.stringify({
+      reason: "A required screening question needs an answer.",
+      needsPerson: true,
+      forPerson: [
+        {
+          ref: "c156",
+          question: "Have you ever held a government security clearance?",
+        },
+      ],
+    }),
+  );
+  expect(parsed).toMatchObject({
+    ok: true,
+    proposal: {
+      tool: "finish",
+      needsPerson: true,
+      forPerson: [
+        {
+          ref: "c156",
+          question: "Have you ever held a government security clearance?",
+        },
+      ],
+    },
+  });
+  const finishTool = getApplyToolDefinitions().find(
+    ({ function: definition }) => definition.name === "finish",
+  );
+  const forPerson = finishTool?.function.parameters.properties.forPerson as {
+    description?: string;
+    items?: { oneOf?: Array<Record<string, unknown>> };
+  };
+  expect(forPerson.description).toContain("{ref, question}");
+  expect(forPerson.items?.oneOf).toContainEqual(
+    expect.objectContaining({
+      required: ["ref"],
+      properties: expect.objectContaining({
+        ref: { type: "string", minLength: 1 },
+        question: { type: "string", minLength: 1, pattern: "\\S" },
+      }) as Record<string, unknown>,
+    }),
+  );
 });
