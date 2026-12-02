@@ -2230,7 +2230,7 @@ function trimConciseControlLabel(raw: string): string | null {
   const cleaned = raw
     .replace(/\([^)]*[#.[][^)]*\)/gu, "")
     .replace(/\s+/gu, " ")
-    .replace(/^[\s"'`â€¢-]+|[\s"'`.,;:!?-]+$/gu, "")
+    .replace(/^[\s"'`•-]+|[\s"'`.,;:!?-]+$/gu, "")
     .trim();
   if (
     cleaned.length < 2 ||
@@ -2291,7 +2291,7 @@ function extractConciseControlNames(
     const hasSentenceProse =
       normalized.length > MAX_CONCISE_CONTROL_NAME_CHARS ||
       /[.!?]\s+\S/u.test(normalized) ||
-      /[;â€”]| - /u.test(normalized) ||
+      /[;—]| - /u.test(normalized) ||
       CONTROL_ACTION_VERB_SPLIT_PATTERN.test(normalized);
 
     if (!hasSentenceProse) {
@@ -2308,7 +2308,7 @@ function extractConciseControlNames(
       }
     }
 
-    const leadClause = normalized.split(/[;.\nâ€”]| - /u)[0]?.trim() ?? "";
+    const leadClause = normalized.split(/[;.\n—]| - /u)[0]?.trim() ?? "";
     const subjectPart = leadClause
       .split(CONTROL_ACTION_VERB_SPLIT_PATTERN)[0]
       ?.replace(/^(?:use|click|select|toggle|open|type in|enter)\s+(?:the\s+)?/iu, "")
@@ -3587,7 +3587,7 @@ function toProviderJobPosting(
   const summaryText = description.replace(/\s+/g, " ").trim();
   const summary =
     summaryText.length > SUMMARY_MAX_LENGTH
-      ? `${summaryText.slice(0, SUMMARY_MAX_LENGTH).replace(/\s+\S*$/, "")}â€¦`
+      ? `${summaryText.slice(0, SUMMARY_MAX_LENGTH).replace(/\s+\S*$/, "")}…`
       : summaryText;
   const applicationUrl = job.applicationUrl ?? job.canonicalUrl;
   const canonicalUrl = isExactProviderJobTarget(job, input.target.startingUrl)

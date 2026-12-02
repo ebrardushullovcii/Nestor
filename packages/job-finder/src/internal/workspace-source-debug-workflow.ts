@@ -1025,6 +1025,9 @@ export async function runSourceDebugWorkflow(
       (attempt) => attempt.phase === "replay_verification",
     );
     const replayPassed = replayAttempt?.outcome === "succeeded";
+    const replayFailed =
+      !finishedEarlyAfterUsefulDraft &&
+      (!replayAttempt || replayAttempt.outcome === "exhausted_no_progress");
     const verification = SourceInstructionVerificationSchema.parse({
       id: `source_instruction_verification_${run.id}`,
       replayRunId: run.id,
@@ -1104,7 +1107,11 @@ export async function runSourceDebugWorkflow(
         staleReason: verification.reason,
       }),
       {
-        health: replayPassed ? "healthy" : "failed",
+        ...(replayPassed
+          ? { health: "healthy" }
+          : replayFailed
+            ? { health: "failed" }
+            : {}),
         ...(instructionToPersist.intelligence.collection.preferredMethod ===
         "browser"
           ? { lane: "browser" }

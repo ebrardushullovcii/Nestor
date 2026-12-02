@@ -246,15 +246,16 @@ export function classifySourceDebugAttemptOutcome(
     return "blocked_manual_step";
   }
   if (
-    result.agentMetadata?.incomplete ||
-    (completionMode !== "structured_finish" && completionMode !== "forced_finish")
+    completionMode === "structured_finish" &&
+    !result.agentMetadata?.incomplete &&
+    !result.warning
   ) {
+    return "succeeded";
+  }
+  if (result.agentMetadata?.incomplete || completionMode !== "forced_finish") {
     return phase === "replay_verification" && result.jobs.length === 0
       ? "exhausted_no_progress"
       : "partial";
-  }
-  if (completionMode === "structured_finish") {
-    return result.warning ? "partial" : "succeeded";
   }
 
   const warning = result.warning ?? null;
