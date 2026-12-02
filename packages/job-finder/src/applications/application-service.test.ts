@@ -2601,34 +2601,6 @@ it.each(["paused", "failed"] as const)(
   },
 );
 
-it("Fill lets the form's own field saves out, keeps uploading while another form saves unrelated answers, but vetoes changed Profile facts", async () => {
-  const f = await setup(1);
-  await f.service.start();
-  f.applications.applyJobs({ selection: { ids: f.ids } });
-  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
-  const recheck =
-    f.execute.mock.calls[0]![1].recheckIntermediateMutationAuthority!;
-  expect(f.execute.mock.calls[0]![1]).toMatchObject({
-    intermediateMutationsAuthorized: true,
-    attachmentUploadsAuthorized: true,
-    intermediateMutationAllowedOrigins: [],
-  });
-  expect(await recheck("https://replica.test")).toBe(true);
-  expect(await recheck("https://replica.test", "attachment")).toBe(true);
-  f.applications.needsYou.remember({
-    key: "salary",
-    prompt: "Expected salary",
-    answer: "50000",
-    input: "number",
-    scope: {},
-    options: [],
-  });
-  expect(await recheck("https://replica.test", "attachment")).toBe(true);
-  f.seed.profile.phone = "+447700900999";
-  expect(await recheck("https://replica.test", "attachment")).toBe(false);
-  expect(await recheck("https://replica.test")).toBe(false);
-});
-
 const rejectedUpload = () =>
   ApplyExecutionResultSchema.parse({
     ...ready(),
@@ -3558,9 +3530,6 @@ it("starts approved jobs immediately, caps preparation, and leaves Original form
   expect(f.execute.mock.calls[0]![1].resumeArtifact.fileName).toBe(
     "resume.pdf",
   );
-  expect(
-    f.execute.mock.calls[0]![1].intermediateMutationAllowedOrigins,
-  ).toEqual([]);
   expect(f.execute.mock.calls[0]![1].applyAllowedOrigins).toEqual([
     "https://replica.test",
   ]);
@@ -5007,7 +4976,7 @@ it.each([false, true])(
   },
 );
 
-it("Send for me retains bounded field saves even for an older envelope with its save flag off", async () => {
+it("Send for me passes submit_when_ready without dead recheck plumbing and deduplicates repeated confirmed send outcomes", async () => {
   const f = await setup(1);
   const guards = createSendGuards(f.jobs);
   f.deps.authorityRepository = guards;
@@ -5023,30 +4992,100 @@ it("Send for me retains bounded field saves even for an older envelope with its 
     });
     return envelope;
   });
+  const pageUrl = "https://replica.test/jobs/0/apply";
+  const control = {
+    identity: { ref: "submit", signature: "c".repeat(64) },
+    ordinal: 0,
+    kind: "button" as const,
+    label: "Submit",
+    formIndex: -1,
+    action: { origin: "https://replica.test", safePath: "/jobs/0/apply" },
+  };
+  const observation = {
+    identity: { id: "form", revision: 1, digest: "a".repeat(64) },
+    page: control.action,
+    complete: true,
+    controls: [control],
+  };
+  const action: NonNullable<
+    BrowserSessionRuntime["executeExactlyOneFinalAction"]
+  > = async (_source, input) => {
+    expect(await input.veto({ observation, control })).toBe(true);
+    return {
+      outcome: "submitted",
+      reason: "employer_confirmation",
+      observation,
+      control,
+      confirmation: {
+        observedAt: new Date().toISOString(),
+        destination: {
+          origin: "https://replica.test",
+          safePath: "/jobs/0/thanks",
+        },
+        summary: "Application submitted",
+      },
+      facts: {
+        actionAttempted: true,
+        actionIssued: true,
+        actionCompleted: true,
+        pageBefore: observation.page,
+        pageAfter: { origin: "https://replica.test", safePath: "/jobs/0/thanks" },
+        urlChanged: true,
+        requestsObservedDuringAction: 1,
+        requestsAfterClick: [],
+      },
+    };
+  };
+  Object.assign(f.browser, {
+    observeApplicationForm: () => Promise.resolve(observation),
+    executeExactlyOneFinalAction: action,
+  });
+
   f.applications.applyJobs({ selection: { ids: f.ids } }, "autonomous_submit");
   await f.service.start();
   await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
   const input = f.execute.mock.calls[0]![1];
-  expect(input.intermediateMutationsAuthorized).toBe(true);
+  expect(input.mode).toBe("submit_when_ready");
+  expect(input.recheckIntermediateMutationAuthority).toBeUndefined();
+  expect(input.intermediateMutationsAuthorized).toBeUndefined();
+
+  // Browser click immediately records a submitted outcome.
+  const sent = await preparation.submitApplication!({
+    callId: "submit-once",
+    actionRef: "submit",
+    actionLabel: "Submit",
+  });
+  expect(sent.outcome).toBe("submitted");
+  expect(sent.sendCallId).toBeDefined();
+
+  // Model calling record_send_outcome(confirmed) for the same sendCallId must not insert a 2nd submitted row.
   expect(
-    await input.recheckIntermediateMutationAuthority!(
-      "https://replica.test",
-      "answers",
-    ),
-  ).toBe(true);
+    await preparation.recordSendOutcome!({
+      sendCallId: sent.sendCallId!,
+      outcome: "confirmed",
+      evidence: "Thank you for applying!",
+      pageUrl,
+    }),
+  ).toMatchObject({ recorded: true, sendCallId: sent.sendCallId });
+
+  // finish.sendOutcome with inferSendCallId: true must also reuse the existing submitted row instead of inserting a synthetic reported_ row.
   expect(
-    await input.recheckIntermediateMutationAuthority!(
-      "https://unrelated.test",
-      "answers",
-    ),
-  ).toBe(false);
-  f.seed.profile.phone = "+447700900999";
-  expect(
-    await input.recheckIntermediateMutationAuthority!(
-      "https://replica.test",
-      "answers",
-    ),
-  ).toBe(false);
+    await preparation.recordSendOutcome!({
+      sendCallId: "finish-call",
+      inferSendCallId: true,
+      outcome: "confirmed",
+      evidence: "Thank you for applying!",
+      pageUrl,
+    }),
+  ).toMatchObject({ recorded: true, sendCallId: sent.sendCallId });
+
+  const outcomes = await guards.listSubmissionOutcomeRecords({
+    jobId: String(f.ids[0]!),
+  });
+  expect(outcomes.filter((entry) => entry.outcome === "submitted")).toHaveLength(
+    1,
+  );
+  expect(outcomes).toHaveLength(1);
 });
 
 it("a retryable raw classifier outage retains only its current page and creates no personal question", async () => {

@@ -324,4 +324,71 @@ describe("ApplicationDocumentLibrary", () => {
 
     expect(approved.outputAsset?.kind).toBe("application_response");
   });
+
+  it("preserves all role achievements and profile skills without 2-achievement or 12-skill caps (ADR 0079)", async () => {
+    const base = createGrounding();
+    const manyAchievements = [
+      "Built onboarding portal for customers.",
+      "Improved CI pipeline reliability.",
+      "Migrated payment reconciliation jobs.",
+      "Designed distributed GraphQL federation gateway for multi-region traffic.",
+      "Reduced p99 search latency by 45% across production clusters.",
+    ];
+    const withManyAchievements = await library.propose({
+      kind: "cover_letter",
+      grounding: {
+        ...base,
+        job: {
+          ...base.job,
+          description: "Lead distributed GraphQL federation gateway architecture.",
+          keySkills: ["GraphQL"],
+        },
+        profile: {
+          ...base.profile,
+          experiences: [
+            {
+              ...base.profile.experiences[0]!,
+              id: "exp_full",
+              summary: "Owned platform engineering.",
+              achievements: manyAchievements,
+            },
+          ],
+        },
+      },
+    });
+    const expEvidence = withManyAchievements.evidence.find(
+      (entry) => entry.id === "experience.exp_full",
+    );
+    expect(expEvidence?.text).toContain(manyAchievements[3]);
+    expect(expEvidence?.text).toContain(manyAchievements[4]);
+
+    const manySkills = Array.from(
+      { length: 16 },
+      (_, index) => `SkillItem${index + 1}`,
+    );
+    const skillsOnly = await library.propose({
+      kind: "short_response",
+      grounding: {
+        ...base,
+        profile: {
+          ...base.profile,
+          summary: null,
+          professionalSummary: {
+            ...base.profile.professionalSummary,
+            fullSummary: null,
+            shortValueProposition: null,
+          },
+          proofBank: [],
+          experiences: [],
+          projects: [],
+          skills: manySkills,
+        },
+      },
+    });
+    const skillEvidence = skillsOnly.evidence.find(
+      (entry) => entry.id === "profile.skills",
+    );
+    expect(skillEvidence?.text).toContain("SkillItem13");
+    expect(skillEvidence?.text).toContain("SkillItem16");
+  });
 });

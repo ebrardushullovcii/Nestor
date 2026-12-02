@@ -27,7 +27,6 @@ import {
   applicationPageUrl,
   browserAgentPermissionsOf,
   intendedAccountEmail,
-  isActiveApplicationAuthorityEnvelope,
   isUploadRepairPrompt,
   isWebPageUrl,
   jobSiteTarget,
@@ -81,10 +80,7 @@ import {
   createApplyFormPreparer,
   mergeApplyReviewCards,
 } from "../internal/agent-application-preparation";
-import {
-  resolveApplicationAuthoritySuccessorId,
-  withApplicationAuthorityGate,
-} from "../internal/application-authority-gate";
+import { withApplicationAuthorityGate } from "../internal/application-authority-gate";
 import { runApplicationSubmissionRuntime } from "../internal/application-submission-runtime";
 import { recordReportedSend } from "../internal/record-reported-send";
 import { currentSendOutcomes } from "../internal/current-send-outcomes";
@@ -115,7 +111,6 @@ import {
 import { createBrowserPostingReader } from "../internal/browser-listing-read";
 import {
   applicationAnswerDependencies,
-  applicationAnswersUnchanged,
   profileFactsDigest,
 } from "./answer-dependencies";
 import {
@@ -1009,7 +1004,6 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       signal,
     });
     artifact = renderedResume.artifact;
-    const sha256 = artifact.sha256!;
     signal.throwIfAborted();
     if (!current(row)) return;
     const profileDigest = profileFactsDigest(savedProfile);
@@ -1331,7 +1325,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       settings,
       resumeArtifact: artifact,
       applicationAttachments: attachmentArtifacts,
-      mode: "prepare_only",
+      mode: sends && envelope !== null ? "submit_when_ready" : "prepare_only",
       applyAutomationMode: mode,
       submitAuthorized: sends && envelope !== null,
       applicationPageBindingKey: identity.resultId,
@@ -1346,78 +1340,6 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         intendedAccountEmail((await deps.readInputs()).profile),
       readBrowserPermissions: async () =>
         browserAgentPermissionsOf((await deps.readInputs()).settings),
-      // The form's own field saves go out as the run fills, as they do when
-      // a person fills the form by hand (Ashby keeps the form only in what
-      // it saved). Fill in for me still presses no form button and sends
-      // nothing shaped like a final submit: the click stays the person's.
-      // Send for me includes these same bounded field saves.
-      intermediateMutationsAuthorized: envelope
-        ? envelope.mode === "autonomous_submit" ||
-          envelope.intermediateMutationsAuthorized === true
-        : true,
-      attachmentUploadsAuthorized: true,
-      // No envelope: the browser pins each live form frame's own origin.
-      // An envelope, when present, continues to narrow those destinations.
-      intermediateMutationAllowedOrigins: envelope ? [...allowedOrigins] : [],
-      recheckIntermediateMutationAuthority: async (
-        observedOrigin,
-        purpose = "answers",
-      ) => {
-        if (
-          purpose === "answers" &&
-          envelope &&
-          envelope.mode !== "autonomous_submit" &&
-          envelope.intermediateMutationsAuthorized !== true
-        )
-          return false;
-        if (
-          !current(row) ||
-          signal.aborted ||
-          !allowedOrigins.has(observedOrigin)
-        )
-          return false;
-        if (envelope) {
-          const permission =
-            await deps.authorityRepository.getApplicationAuthorityEnvelope(
-              resolveApplicationAuthoritySuccessorId(
-                deps.authorityRepository,
-                envelope.id,
-              ),
-            );
-          if (
-            !permission ||
-            !isActiveApplicationAuthorityEnvelope(
-              permission,
-              new Date().toISOString(),
-            ) ||
-            !permission.scope.jobIds.includes(String(row.jobId)) ||
-            !permission.allowedResumeSha256.includes(sha256) ||
-            !permission.allowedOrigins.includes(observedOrigin) ||
-            (purpose === "answers" &&
-              permission.mode !== "autonomous_submit" &&
-              !permission.intermediateMutationsAuthorized)
-          )
-            return false;
-        }
-        const latest = await deps.readInputs();
-        const latestMode = await modeFor(row);
-        return (
-          latestMode !== null &&
-          JSON.stringify(
-            AiBehaviorPreferenceSchema.parse(latest.settings.aiBehavior ?? {})
-              .applying.preApprovedDeclarations,
-          ) === JSON.stringify(behavior.preApprovedDeclarations) &&
-          (latest.settings.salaryDisclosure ?? "pause_for_user") ===
-            (settings.salaryDisclosure ?? "pause_for_user") &&
-          profileFactsDigest(latest.profile) === profileDigest &&
-          applicationAnswersUnchanged(
-            applications.needsYou,
-            row.id,
-            origin,
-            answerDependencies.snapshot(),
-          )
-        );
-      },
       applyAllowedOrigins: [...allowedOrigins],
       preApprovedAttestationKinds: behavior.preApprovedDeclarations,
       salaryDisclosure: settings.salaryDisclosure ?? "pause_for_user",
@@ -1811,18 +1733,40 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               let sendCallId = priorReport?.idempotencyKey;
               repeatedReport = priorReport !== null;
               if (!sendCallId) {
-                const unsettled = (await readSendHistory()).filter(
+                const history = await readSendHistory();
+                const unsettled = history.filter(
                   (send) =>
                     send.runId === identity.runId &&
                     send.outcome === "outcome_uncertain",
                 );
-                if (unsettled.length === 1)
+                if (unsettled.length === 1) {
                   sendCallId = unsettled[0]!.idempotencyKey;
+                } else if (decision.outcome === "confirmed") {
+                  const alreadySubmitted = history.find(
+                    (send) =>
+                      send.runId === identity.runId &&
+                      send.outcome === "submitted",
+                  );
+                  if (alreadySubmitted) {
+                    sendCallId = alreadySubmitted.idempotencyKey;
+                  }
+                }
               }
               if (sendCallId) {
                 ledger =
                   await repository.getSubmissionIdempotencyRecord(sendCallId);
                 inferredSend = true;
+              }
+            }
+            if (!ledger && decision.outcome === "confirmed") {
+              const alreadySubmitted = (await readSendHistory()).find(
+                (send) =>
+                  send.runId === identity.runId && send.outcome === "submitted",
+              );
+              if (alreadySubmitted) {
+                ledger = await repository.getSubmissionIdempotencyRecord(
+                  alreadySubmitted.idempotencyKey,
+                );
               }
             }
             const previous = ledger?.outcomeId
@@ -1883,10 +1827,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               decision.outcome === "waiting"
                 ? "awaiting_email_verification"
                 : "model_observed_outcome";
-            // One send call has one recorded outcome: the same report again
-            // (record_send_outcome, then finish) adds no second row.
+            // One send call has one recorded outcome: confirming an already
+            // submitted call (e.g. after browser receipt confirmation or on
+            // finish) or repeating the same report adds no second row.
             if (
               repeatedReport ||
+              (previous.outcome === "submitted" && outcome === "submitted") ||
               (!inferredSend &&
                 previous.outcome === outcome &&
                 (previous.browserAction?.reason === reason ||

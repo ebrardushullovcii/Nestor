@@ -268,4 +268,73 @@ describe("resumes when the AI account refuses calls", () => {
     const { service } = setup({ store, access, writes: ["ok"] });
     await waitFor(() => expect(service.get(id).resume?.state).toBe("ready"));
   });
+
+  it("auto-recovers a legacy failed resume whose credit error was prefixed with 'The resume could not be written:'", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const [id] = store.saveFoundJobs({
+      searchId: null,
+      jobs: [found(2587)],
+    }).added as [number];
+    store.moveJobs({ selection: { ids: [id] }, to: "shortlisted" });
+    store
+      .sql(
+        `INSERT INTO resumes (job_id, level, state, updated_at, error)
+         VALUES (?, 'tailored', 'failed', ?, ?)`,
+      )
+      .run(
+        id,
+        Date.now(),
+        `The resume could not be written: ${AI_ACCESS_MESSAGES.funding}`,
+      );
+    const access = scriptedAccess();
+    const { service } = setup({ store, access, writes: ["ok"] });
+    await waitFor(() => expect(service.get(id).resume?.state).toBe("ready"));
+  });
+
+  it("preserves an unwrapped AI access message without double-prefixing when a plain Error carries it", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const seed = createSeed();
+    const base = createDeterministicJobFinderAiClient();
+    const access = scriptedAccess();
+    let failFirst = true;
+    const createResumeDraft = vi.fn(
+      (request: Parameters<typeof base.createResumeDraft>[0]) => {
+        if (failFirst) {
+          failFirst = false;
+          return Promise.reject(new Error(AI_ACCESS_MESSAGES.funding));
+        }
+        return base.createResumeDraft(request);
+      },
+    );
+    const service = createResumeService({
+      store,
+      aiClient: { ...base, createResumeDraft },
+      aiAccess: access.watch,
+      documentManager: {
+        listResumeTemplates: () => [],
+        renderResumeArtifact: vi.fn() as never,
+        renderResumePreview: vi.fn(),
+      },
+      readInputs: () =>
+        Promise.resolve({
+          profile: seed.profile,
+          searchPreferences: seed.searchPreferences,
+          settings: seed.settings,
+        }),
+    });
+    stops.push(() => service.stop());
+    const [id] = store.saveFoundJobs({
+      searchId: null,
+      jobs: [found(42)],
+    }).added as [number];
+    service.start();
+    store.moveJobs({ selection: { ids: [id] }, to: "shortlisted" });
+    await waitFor(() => expect(service.get(id).resume?.state).toBe("failed"));
+    expect(service.get(id).resume?.error).toBe(AI_ACCESS_MESSAGES.funding);
+
+    access.set("available");
+    await waitFor(() => expect(service.get(id).resume?.state).toBe("ready"));
+  });
 });

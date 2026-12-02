@@ -11,7 +11,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 
 import { createSeed } from "../test-fixtures";
-import { isPlausibleAggressiveHeadline, writeResume } from "./write-resume";
+import { writeResume } from "./write-resume";
 
 function profileWith(
   headline: string,
@@ -33,35 +33,92 @@ function profileWith(
   };
 }
 
-describe("aggressive headline policy", () => {
+describe("resume headline alignment without keyword-table vetoes (ADR 0079)", () => {
   it.each([
-    ["Backend Engineer", "Principal Frontend Engineer", 12, false],
-    ["Software Engineer", "Software Developer", 6, true],
-    ["Lifecycle Marketing Manager", "Marketing Manager", 9, true],
-    ["Instructional Designer", "Teacher", 8, true],
-    ["Senior Software Engineer", "Software Engineer", 6, true],
-    [
-      "Senior AI Data & Analytics Engineer II",
-      "Principal Frontend Engineer",
-      15,
-      true,
-    ],
-    ["Senior Software Engineer", "Software Engineer", 2, false],
-    ["Engineering Manager", "Senior Software Engineer", 10, true],
-    ["Director of Engineering", "Engineering Manager", 12, false],
-    ["Registered Nurse", "Teacher", 10, false],
-    ["Director Registered Nurse", "Teacher", 10, false],
-    ["Director Data Analyst", "Data Science Student", 1, false],
-    ["Junior Marketing Coordinator", "Marketing Director", 17, false],
-    ["Backend Engineer", "Warehouse Operations Manager", 10, false],
-  ])("%s for a %s (%i years) is %s", (target, ownTitle, years, expected) => {
-    expect(
-      isPlausibleAggressiveHeadline(
-        target,
-        profileWith(ownTitle, [ownTitle], years),
-      ),
-    ).toBe(expected);
-  });
+    ["Backend Engineer (Go) - Remote", "Principal Frontend Engineer", 12, "Backend Engineer"],
+    ["Senior Software Engineer", "Software Engineer", 2, "Senior Software Engineer"],
+  ])(
+    "aggressive leads with clean role title '%s' for a %s (%i years) without a keyword rank veto",
+    async (jobTitle, ownTitle, years, expectedHeadline) => {
+      const seed = createSeed();
+      const profile = profileWith(ownTitle, [ownTitle], years);
+      const job = JobDetailSchema.parse({
+        id: 501,
+        url: "https://employer.example.test/jobs/501",
+        applyUrl: "https://employer.example.test/jobs/501/apply",
+        title: jobTitle,
+        company: "Signal Systems",
+        location: "Remote",
+        workModes: ["remote"],
+        stage: "shortlisted",
+        stageChangedAt: "2026-11-29T00:00:00.000Z",
+        stageNote: null,
+        salaryText: null,
+        fitScore: 80,
+        fitSummary: "Good fit.",
+        searchId: null,
+        sourceLabel: "Employer",
+        sourceCount: 1,
+        seenAt: "2026-11-29T00:00:00.000Z",
+        postedAt: "2026-11-28T00:00:00.000Z",
+        foundAt: "2026-11-29T00:00:00.000Z",
+        seniority: null,
+        employmentType: "Full-time",
+        salary: { min: null, max: null, currency: null },
+        summary: "Build reliable backend services.",
+        description: "Build reliable backend services across distributed teams.",
+        facts: {},
+        fit: null,
+        sightings: [],
+      });
+      const template = ResumeTemplateDefinitionSchema.parse({
+        id: seed.settings.resumeTemplateId,
+        label: "Classic ATS",
+        description: "Clean single-column ATS resume",
+        density: "balanced",
+        applyEligible: true,
+      });
+      let receivedHeadline: string | null | undefined;
+      const createResumeDraft = vi.fn<JobFinderAiClient["createResumeDraft"]>(
+        (input) => {
+          receivedHeadline = input.resumeHeadline;
+          return Promise.resolve(
+            completeTailoredResumeDraft(
+              {
+                summary: profile.summary,
+                recommendedTemplateId: template.id,
+                languagePresentation: {
+                  language: "English",
+                  listingLanguage: "English",
+                  translations: [],
+                },
+              },
+              input,
+            ),
+          );
+        },
+      );
+      const written = await writeResume(
+        {
+          aiClient: { createResumeDraft } as unknown as JobFinderAiClient,
+          documentManager: {
+            listResumeTemplates: () => [template],
+            renderResumeArtifact: vi.fn() as never,
+            discardResumeArtifact: vi.fn() as never,
+          },
+        },
+        {
+          profile,
+          searchPreferences: seed.searchPreferences,
+          settings: seed.settings,
+          job,
+          level: "aggressive",
+        },
+      );
+      expect(receivedHeadline).toBe(expectedHeadline);
+      expect(written?.identity?.headline).toBe(expectedHeadline);
+    },
+  );
 });
 
 it.each(["Kenntnisse", "Compétences", "スキル"])(

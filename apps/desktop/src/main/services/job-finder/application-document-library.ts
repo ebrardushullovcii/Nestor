@@ -109,14 +109,9 @@ function collectGroundedEvidence(profile: CandidateProfile) {
   }
 
   for (const experience of profile.experiences) {
-    const text = selfLimitSlice(
-      [experience.summary, ...experience.achievements].filter(
-        (value): value is string => Boolean(value?.trim()),
-      ),
-      0,
-      2,
-      "apps/desktop/src/main/services/job-finder/application-document-library.ts:112",
-    ).join(" ");
+    const text = [experience.summary, ...experience.achievements]
+      .filter((value): value is string => Boolean(value?.trim()))
+      .join(" ");
     if (!text) continue;
     evidence.push({
       id: `experience.${experience.id}`,
@@ -147,12 +142,7 @@ function collectGroundedEvidence(profile: CandidateProfile) {
       id: "profile.skills",
       source: "skill",
       label: "Approved profile skills",
-      text: selfLimitSlice(
-        profile.skills,
-        0,
-        12,
-        "apps/desktop/src/main/services/job-finder/application-document-library.ts:150",
-      ).join(", "),
+      text: profile.skills.join(", "),
     });
   }
 

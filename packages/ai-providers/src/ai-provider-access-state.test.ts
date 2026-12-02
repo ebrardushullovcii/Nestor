@@ -245,16 +245,35 @@ describe("an AI account that refuses calls", () => {
   });
 
   test("work recorded with this or the earlier refusal sentence is recognized as waiting on the account", () => {
-    for (const message of Object.values(AI_ACCESS_MESSAGES))
+    for (const message of Object.values(AI_ACCESS_MESSAGES)) {
       expect(isAiProviderAccessMessage(message)).toBe(true);
+      expect(
+        isAiProviderAccessMessage(`The resume could not be written: ${message}`),
+      ).toBe(true);
+    }
+    expect(
+      isAiProviderAccessMessage(
+        `The resume could not be written: ${AI_SERVICE_PAUSED_MESSAGE}`,
+      ),
+    ).toBe(true);
     expect(
       isAiProviderAccessMessage(
         "The AI service is unavailable right now. Nothing was changed. Try again after the service is restored.",
       ),
     ).toBe(true);
+    expect(
+      isAiProviderAccessMessage(
+        "The resume could not be written: The AI service is unavailable right now. Nothing was changed. Try again after the service is restored.",
+      ),
+    ).toBe(true);
     expect(isAiProviderAccessMessage("The model returned nothing.")).toBe(
       false,
     );
+    expect(
+      isAiProviderAccessMessage(
+        "The resume could not be written: The model returned nothing.",
+      ),
+    ).toBe(false);
     expect(isAiProviderAccessMessage(null)).toBe(false);
   });
 });

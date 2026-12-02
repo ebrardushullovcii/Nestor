@@ -485,6 +485,15 @@ export function createResumeService(deps: ResumeServiceDeps) {
 function describeFailure(error: unknown): string {
   const access = getAiProviderAccessFailure(error);
   if (access) return access.message;
-  const message = error instanceof Error ? error.message : String(error);
+  const message = (
+    error instanceof Error ? error.message : String(error)
+  ).trim();
+  if (isAiProviderAccessMessage(message)) {
+    const unwrapped = message.replace(
+      /^The resume could not be written:\s*/u,
+      "",
+    );
+    return isAiProviderAccessMessage(unwrapped) ? unwrapped : message;
+  }
   return `The resume could not be written: ${message}`;
 }

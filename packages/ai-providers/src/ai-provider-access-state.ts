@@ -103,16 +103,23 @@ const EARLIER_ACCESS_MESSAGES = [
   "The AI service is unavailable right now. Nothing was changed. Try again after the service is restored.",
 ];
 
+const KNOWN_ACCESS_MESSAGES: readonly string[] = [
+  ...Object.values(AI_ACCESS_MESSAGES),
+  AI_SERVICE_PAUSED_MESSAGE,
+  ...EARLIER_ACCESS_MESSAGES,
+];
+
 /** True when failed work recorded an AI account failure, now or earlier. */
 export function isAiProviderAccessMessage(
   text: string | null | undefined,
 ): boolean {
   if (!text) return false;
   const value = text.trim();
-  return (
-    Object.values(AI_ACCESS_MESSAGES).includes(value) ||
-    value === AI_SERVICE_PAUSED_MESSAGE ||
-    EARLIER_ACCESS_MESSAGES.includes(value)
+  return KNOWN_ACCESS_MESSAGES.some(
+    (message) =>
+      value === message ||
+      value.endsWith(`: ${message}`) ||
+      value.endsWith(`\n${message}`),
   );
 }
 
