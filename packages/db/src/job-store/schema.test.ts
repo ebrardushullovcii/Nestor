@@ -1253,6 +1253,42 @@ describe("legacy state startup reconciliation", () => {
       insertApp(appliedAshbyId, "submitted", null, now);
       insertApp(needsYouId, "needs_you", null);
       insertApp(ghAppliedId, "submitted", null, now);
+      const ashbyDuplicate = (
+        suffix: string,
+        applyUrl = "https://jobs.ashbyhq.com/elevenlabs/35813150-abcd-1234/application?ref=board",
+      ) =>
+        insertJob({
+          stage: "resume",
+          title: "Staff Software Engineer",
+          company: "ElevenLabs",
+          url: `https://otherboard.example.test/jobs/${suffix}`,
+          applyUrl,
+        });
+      const stoppedDuplicateId = ashbyDuplicate("stopped");
+      const stoppedAppId = insertApp(
+        stoppedDuplicateId,
+        "stopped",
+        "Stopped by the person.",
+      );
+      store
+        .sql(
+          "INSERT INTO resumes (job_id, level, state, updated_at) VALUES (?, 'tailored', 'ready', ?)",
+        )
+        .run(stoppedDuplicateId, now);
+      const failedDuplicateId = ashbyDuplicate("failed");
+      insertApp(failedDuplicateId, "failed", "Employer form rejected upload.");
+      const pendingDuplicates = ["queued", "submitting", "uncertain"].map(
+        (state) => {
+          const jobId = ashbyDuplicate(state);
+          insertApp(jobId, state, null);
+          return jobId;
+        },
+      );
+      const differentPostingId = ashbyDuplicate(
+        "case-sensitive",
+        "https://jobs.ashbyhq.com/elevenlabs/35813150-ABCD-1234",
+      );
+      insertApp(differentPostingId, "stopped", "Stopped by the person.");
       const failedNullAppId = insertApp(failedNullJobId, "failed", null);
       const failedBlankAppId = insertApp(failedBlankJobId, "failed", "   ");
       const failedRealAppId = insertApp(
@@ -1266,16 +1302,49 @@ describe("legacy state startup reconciliation", () => {
       for (const pass of [1, 2]) {
         const reopened = openJobStore(file);
         try {
-          for (const dupId of [dupFoundId, dupResumeId]) {
+          for (const dupId of [
+            dupFoundId,
+            dupResumeId,
+            stoppedDuplicateId,
+            failedDuplicateId,
+          ]) {
             expect(
               reopened
-                .sql("SELECT stage, hide_owner, stage_note FROM jobs WHERE id = ?")
+                .sql(
+                  "SELECT stage, hide_owner, stage_note FROM jobs WHERE id = ?",
+                )
                 .get(dupId),
             ).toEqual({
               stage: "hidden",
               hide_owner: "closed_listing",
-              stage_note: "Duplicate of an existing application posting.",
+              stage_note:
+                dupId === dupResumeId
+                  ? "Duplicate of an existing application posting."
+                  : "Duplicate of an existing applied posting.",
             });
+          }
+          expect(
+            reopened
+              .sql("SELECT job_id, state, error FROM applications WHERE id = ?")
+              .get(stoppedAppId),
+          ).toEqual({
+            job_id: stoppedDuplicateId,
+            state: "stopped",
+            error: "Stopped by the person.",
+          });
+          expect(
+            reopened
+              .sql("SELECT status FROM tracker WHERE job_id = ?")
+              .get(stoppedDuplicateId),
+          ).toEqual({ status: "not_sent" });
+          expect(
+            reopened
+              .sql("SELECT level, state FROM resumes WHERE job_id = ?")
+              .get(stoppedDuplicateId),
+          ).toEqual({ level: "tailored", state: "ready" });
+          for (const id of [...pendingDuplicates, differentPostingId]) {
+            expect(reopened.sql("SELECT stage FROM jobs WHERE id = ?").get(id))
+              .toEqual({ stage: "resume" });
           }
 
           // Existing applied/needs_you jobs and distinct query-id job stay intact.

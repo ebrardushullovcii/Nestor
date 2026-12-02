@@ -6491,14 +6491,29 @@ it("checkUncertainSend runs a verification-only AI pass, never replays a send, a
   );
   const initialExecutions = f.execute.mock.calls.length;
 
-  // 1) Confirmed via Gmail / employer portal check -> moves to submitted/applied.
+  // 1) After restart, verify in a fresh tab and settle the confirmed send.
+  const hasApplicationPageBinding = vi.fn(() => Promise.resolve(false));
+  Object.assign(f.browser, { hasApplicationPageBinding });
+  const confirmedIdentity = applicationIdentity(
+    appConfirmed!.id,
+    appConfirmed!.attempt,
+  );
   const confirmPromise = f.service.checkUncertainSend(appConfirmed!.id);
   await vi.waitFor(() =>
     expect(f.execute).toHaveBeenCalledTimes(initialExecutions + 1),
   );
   const confirmCall = f.execute.mock.calls.at(-1)![1];
+  expect(hasApplicationPageBinding).toHaveBeenCalledWith(
+    "target_site",
+    confirmedIdentity.resultId,
+  );
   expect(confirmCall.mode).toBe("prepare_only");
   expect(confirmCall.submitAuthorized).toBe(false);
+  expect(confirmCall.restorableByRefill).toBe(true);
+  expect(confirmCall.applicationPageBindingKey).toMatch(
+    new RegExp(`^${confirmedIdentity.resultId}_check_[0-9a-f-]{36}$`, "u"),
+  );
+  expect(confirmCall.startingUrl).toBeUndefined();
   expect(confirmCall.instructions).toContain(UNCERTAIN_SEND_CHECK_INSTRUCTION);
 
   // Even if the model tries submit_application during verification, it is strictly refused.
@@ -6526,8 +6541,14 @@ it("checkUncertainSend runs a verification-only AI pass, never replays a send, a
     outcome: "submitted",
     summary: "Confirmation email in Gmail confirmed application receipt.",
   });
-  expect(f.applications.getApplication(appConfirmed!.id)?.state).toBe("submitted");
+  expect(f.applications.getApplication(appConfirmed!.id)?.state).toBe(
+    "submitted",
+  );
   expect(f.jobs.getJob(appConfirmed!.jobId)?.stage).toBe("applied");
+  expect(f.browser.releaseApplicationPageBinding).toHaveBeenCalledWith(
+    "target_site",
+    confirmCall.applicationPageBindingKey,
+  );
 
   // Checking an already settled row returns checked: false without touching the browser.
   expect(await f.service.checkUncertainSend(appConfirmed!.id)).toEqual({
@@ -6537,11 +6558,20 @@ it("checkUncertainSend runs a verification-only AI pass, never replays a send, a
     summary: null,
   });
 
-  // 2) Confirmed not submitted -> settles as failed / not_submitted with model evidence.
+  // 2) With the original tab still open, verify there and settle as failed.
+  hasApplicationPageBinding.mockResolvedValueOnce(true);
   const notSentPromise = f.service.checkUncertainSend(appNotSent!.id);
   await vi.waitFor(() =>
     expect(f.execute).toHaveBeenCalledTimes(initialExecutions + 2),
   );
+  expect(f.execute.mock.calls.at(-1)![1]).toMatchObject({
+    applicationPageBindingKey: applicationIdentity(
+      appNotSent!.id,
+      appNotSent!.attempt,
+    ).resultId,
+    restorableByRefill: false,
+    submitAuthorized: false,
+  });
   await preparation.recordSendOutcome!({
     sendCallId: `send_call_${appNotSent!.id}`,
     outcome: "failed",

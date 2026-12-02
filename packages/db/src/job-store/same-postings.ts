@@ -1,11 +1,11 @@
 import type { JobStage } from "@nestor/contracts";
 import {
   boardOf,
+  compatibleApplyTargetEmployer,
   employerApplyTarget,
   isNonPostingApplyUrl,
   normalizeUrl,
   rolePrefix,
-  sameEmployer,
   samePostingCandidates,
   savedPostingFacts,
 } from "./found-jobs";
@@ -232,7 +232,7 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
       if (left === right || !exists.get(left) || !exists.get(right)) continue;
       if (
         !(anchorInfo.viaListingUrl && otherInfo.viaListingUrl) &&
-        !sameEmployer(anchorInfo.company, otherInfo.company)
+        !compatibleApplyTargetEmployer(anchorInfo.company, otherInfo.company)
       )
         continue;
       const [first, second] = left < right ? [left, right] : [right, left];

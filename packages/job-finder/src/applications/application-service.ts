@@ -3220,7 +3220,6 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             .catch(() => null)
         )?.url
       : undefined;
-    const startingUrl = retainedUrl ?? work?.reviewCard?.pageUrl ?? target;
     const readSendHistory = async () =>
       currentSendOutcomes(
         deps.authorityRepository,
@@ -3290,6 +3289,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const behavior = AiBehaviorPreferenceSchema.parse(
       settings.aiBehavior ?? {},
     ).applying;
+    const checkKey = `${identity.resultId}_check_${randomUUID()}`;
     const facts: Omit<ExecuteApplicationFlowInput, "prepareApplicationForm"> = {
       instructions,
       job: {
@@ -3304,10 +3304,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       mode: "prepare_only",
       applyAutomationMode: "confirm_before_submit",
       submitAuthorized: false,
-      applicationPageBindingKey: identity.resultId,
-      restorableByRefill: false,
-      idempotencyKey: `${identity.resultId}_check_${randomUUID()}`,
-      startingUrl,
+      applicationPageBindingKey: hadRetainedPage ? identity.resultId : checkKey,
+      restorableByRefill: !hadRetainedPage,
+      idempotencyKey: checkKey,
+      // An explicit starting URL tells the runtime to resume the bound page.
+      ...(hadRetainedPage
+        ? { startingUrl: retainedUrl ?? work?.reviewCard?.pageUrl ?? target }
+        : {}),
       accountCreationAuthorized: false,
       readIntendedAccountEmail: async () =>
         intendedAccountEmail((await deps.readInputs()).profile),
@@ -3551,7 +3554,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       const settled =
         receiptToRecord?.outcome === "submitted" ||
         receiptToRecord?.outcome === "not_submitted";
-      if (settled || !hadRetainedPage) {
+      if (settled && hadRetainedPage) {
         await closePage(id, row.attempt).catch(onError);
       }
       return {
@@ -3565,6 +3568,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         summary,
       };
     } finally {
+      if (!hadRetainedPage) {
+        await browser
+          .releaseApplicationPageBinding?.("target_site", checkKey)
+          .catch(onError);
+      }
       if (uncertainCheckControllers.get(id) === controller) {
         uncertainCheckControllers.delete(id);
       }
