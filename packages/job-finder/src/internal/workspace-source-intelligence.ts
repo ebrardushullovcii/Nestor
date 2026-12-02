@@ -1329,8 +1329,164 @@ const LISTING_MARKER_PATTERN =
 const QUESTION_SURFACE_HINT_PATTERN =
   /\b(?:question|questions|screening|questionnaire|form fields?|work authorization|salary expectation|cover letter|motivation|custom prompts?|application steps?|wizard steps?)\b/iu;
 
+const NON_APPLY_GUIDANCE_LABEL_PATTERN =
+  /^(?:navigation note|filter note|reliable control|detail note):/iu;
+
+const APPLICATION_SURFACE_CONTEXT_PATTERN =
+  /\b(?:apply|application|applicant|candidate|screening|questionnaire|wizard|submit(?:ting|ted|sion)?|cover letter|motivation|intake form)\b/iu;
+
+const NON_APPLY_SURFACE_CONTEXT_PATTERN =
+  /\b(?:search (?:box|bar|form|filter|filters|input|results?)|filter (?:form|fields?|panel|sidebar|controls?)|listing (?:cards?|grid|page|results?|list)|pagination|load more|infinite scroll|navigation (?:menu|bar|links?)|nav bar|footer|faq\b|job description|detail page|results page|board index)\b/iu;
+
+function isApplicationQuestionSurfaceHint(rawLine: string): boolean {
+  const trimmed = rawLine.trim();
+  if (!trimmed || NON_APPLY_GUIDANCE_LABEL_PATTERN.test(trimmed)) {
+    return false;
+  }
+  const explicitApplyNote = /^apply note:/iu.test(trimmed);
+  const body = stripGuidanceLabelPrefix(trimmed);
+  if (!body || !QUESTION_SURFACE_HINT_PATTERN.test(body)) {
+    return false;
+  }
+  const hasApplyContext = APPLICATION_SURFACE_CONTEXT_PATTERN.test(body);
+  if (NON_APPLY_SURFACE_CONTEXT_PATTERN.test(body) && !hasApplyContext) {
+    return false;
+  }
+  return explicitApplyNote || hasApplyContext;
+}
+
 const RESUME_UPLOAD_HINT_PATTERN =
   /\b(?:resume|cv)\b[^.;!?\n]{0,40}\b(?:upload|attach|file|pdf|docx|dropzone|input|field|import)\b|\b(?:upload|attach)\b[^.;!?\n]{0,40}\b(?:resume|cv)\b/iu;
+
+const TRAILING_PATTERN_PUNCTUATION = /[.,;:!?)\]"']+$/u;
+
+const BROAD_HUB_ROUTE_SEGMENTS = new Set([
+  "category",
+  "categories",
+  "collection",
+  "collections",
+  "location",
+  "locations",
+  "company",
+  "companies",
+  "employer",
+  "employers",
+  "department",
+  "departments",
+  "team",
+  "teams",
+  "tag",
+  "tags",
+  "skill",
+  "skills",
+  "topic",
+  "topics",
+  "hub",
+  "hubs",
+  "directory",
+  "directories",
+  "browse",
+  "explore",
+  "blog",
+  "articles",
+  "news",
+  "help",
+  "faq",
+  "about",
+  "pricing",
+  "contact",
+  "privacy",
+  "terms",
+  "remote-jobs",
+]);
+
+const BROAD_LISTING_LEAF_SEGMENTS = new Set([
+  "remote",
+  "remote-jobs",
+  "hybrid",
+  "onsite",
+  "all",
+  "featured",
+  "latest",
+  "recent",
+  "new",
+  "trending",
+  "popular",
+  "browse",
+  "categories",
+  "category",
+  "locations",
+  "location",
+  "companies",
+  "company",
+  "departments",
+  "department",
+  "teams",
+  "team",
+  "tags",
+  "tag",
+  "skills",
+  "skill",
+  "collections",
+  "collection",
+  "search",
+  "filter",
+  "filters",
+  "results",
+]);
+
+const BROAD_FACET_PLACEHOLDERS = new Set([
+  "category",
+  "categories",
+  "location",
+  "locations",
+  "country",
+  "city",
+  "region",
+  "tag",
+  "tags",
+  "skill",
+  "skills",
+  "department",
+  "team",
+  "company",
+  "company-slug",
+  "employer",
+  "page",
+  "filter",
+  "query",
+  "locale",
+  "lang",
+  "language",
+  "topic",
+  "collection",
+  "hub",
+]);
+
+const JOB_DETAIL_NAMESPACE_SEGMENTS = new Set([
+  "job",
+  "jobs",
+  "opening",
+  "openings",
+  "position",
+  "positions",
+  "role",
+  "roles",
+  "vacancy",
+  "vacancies",
+  "offer",
+  "offers",
+  "posting",
+  "postings",
+  "listing",
+  "listings",
+  "career",
+  "careers",
+  "at",
+  "view",
+  "detail",
+  "details",
+]);
 
 const STATIC_DETAIL_SUBSEGMENTS = new Set([
   "view",
@@ -1518,28 +1674,92 @@ function inferApplyPath(
   return "unknown" as const;
 }
 
+function cleanDetailSegmentToken(raw: string): string {
+  return raw.trim().replace(TRAILING_PATTERN_PUNCTUATION, "").trim();
+}
+
+function isBroadHubOrCategoryPath(segments: readonly string[]): boolean {
+  if (segments.length === 0) {
+    return true;
+  }
+  const lower = segments.map((segment) => segment.toLowerCase());
+  const first = lower[0]!;
+  // A 2-segment path under a hub/category/editorial namespace (e.g. /categories/{slug},
+  // /locations/{slug}, /companies/{slug}, /blog/{slug}) is a directory or hub page,
+  // whereas deeper paths containing a job-detail segment (e.g. /companies/{slug}/jobs/{id})
+  // are valid job detail patterns.
+  if (segments.length === 2 && BROAD_HUB_ROUTE_SEGMENTS.has(first)) {
+    return true;
+  }
+  if (
+    segments.length >= 2 &&
+    BROAD_HUB_ROUTE_SEGMENTS.has(first) &&
+    !lower.slice(1).some((segment) => JOB_DETAIL_NAMESPACE_SEGMENTS.has(segment))
+  ) {
+    return true;
+  }
+  // A path like /jobs/category/{slug} or /jobs/location/{slug} is a filtered listing hub.
+  const hasHubMidSegment = lower
+    .slice(1, -1)
+    .some((segment) => BROAD_HUB_ROUTE_SEGMENTS.has(segment));
+  if (
+    hasHubMidSegment &&
+    !lower.slice(2).some((segment) => JOB_DETAIL_NAMESPACE_SEGMENTS.has(segment))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isBroadFacetOnlyDetailPattern(pattern: string): boolean {
+  const segments = pattern.split("/").filter(Boolean);
+  if (segments.length !== 2) {
+    return false;
+  }
+  const leaf = segments[1]!;
+  if (!/^\{[^{}]+\}$/u.test(leaf)) {
+    return false;
+  }
+  const placeholderName = leaf.slice(1, -1).trim().toLowerCase();
+  return BROAD_FACET_PLACEHOLDERS.has(placeholderName);
+}
+
 function normalizeDetailPatternPath(rawPath: string): string | null {
   const cleaned = rawPath
+    .trim()
     .split(/[?#]/u)[0]!
-    .replace(/\/+$/u, "");
+    .replace(TRAILING_PATTERN_PUNCTUATION, "")
+    .replace(/\/+$/u, "")
+    .replace(TRAILING_PATTERN_PUNCTUATION, "");
   if (!cleaned.startsWith("/") || cleaned === "/") {
     return null;
   }
-  const normalizedSegments = cleaned
-    .split("/")
-    .filter(Boolean)
-    .map((segment) => {
-      if (/^<[^<>]+>$/u.test(segment)) {
-        return `{${segment.slice(1, -1).trim()}}`;
-      }
-      if (/^\{[^{}]+\}$/u.test(segment)) {
-        return `{${segment.slice(1, -1).trim()}}`;
-      }
-      if (/^:[A-Za-z0-9._-]+$/u.test(segment)) {
-        return `{${segment.slice(1)}}`;
-      }
-      return segment;
-    });
+  const normalizedSegments: string[] = [];
+  for (const rawSegment of cleaned.split("/").filter(Boolean)) {
+    const segment = cleanDetailSegmentToken(rawSegment);
+    if (!segment) {
+      continue;
+    }
+    if (/^<[^<>]+>$/u.test(segment)) {
+      const inner = cleanDetailSegmentToken(segment.slice(1, -1));
+      if (!inner) return null;
+      normalizedSegments.push(`{${inner}}`);
+      continue;
+    }
+    if (/^\{[^{}]+\}$/u.test(segment)) {
+      const inner = cleanDetailSegmentToken(segment.slice(1, -1));
+      if (!inner) return null;
+      normalizedSegments.push(`{${inner}}`);
+      continue;
+    }
+    if (/^:[A-Za-z0-9._-]+$/u.test(segment)) {
+      const inner = cleanDetailSegmentToken(segment.slice(1));
+      if (!inner) return null;
+      normalizedSegments.push(`{${inner}}`);
+      continue;
+    }
+    normalizedSegments.push(segment);
+  }
   if (normalizedSegments.length < 2) {
     return null;
   }
@@ -1551,7 +1771,8 @@ function normalizeDetailPatternPath(rawPath: string): string | null {
     /(^|\/)(?:404|not-found|search|filter|filters|api)(?:\/|$)/u.test(
       lowerPath,
     ) ||
-    /\.(?:json|xml|rss|txt|css|js|png|jpg|svg)$/iu.test(lowerPath)
+    /\.(?:json|xml|rss|txt|css|js|png|jpg|svg)$/iu.test(lowerPath) ||
+    isBroadHubOrCategoryPath(normalizedSegments)
   ) {
     return null;
   }
@@ -1570,18 +1791,25 @@ function detailPatternShapeKey(pattern: string): string {
 }
 
 function generalizeConcreteDetailPathname(pathname: string): string | null {
-  const segments = pathname.split("/").filter(Boolean);
+  const cleanedPathname = pathname
+    .trim()
+    .replace(TRAILING_PATTERN_PUNCTUATION, "")
+    .replace(/\/+$/u, "");
+  const segments = cleanedPathname.split("/").filter(Boolean);
   if (segments.length < 2) {
     return null;
   }
-  const lowerPath = pathname.toLowerCase();
+  const lowerPath = cleanedPathname.toLowerCase();
+  const leafLower = segments.at(-1)?.toLowerCase() ?? "";
   if (
     isAuthOrAccountRoutePath(lowerPath) ||
     isApplicationRoutePath(lowerPath) ||
     /(^|\/)(?:404|not-found|search|filter|filters|api)(?:\/|$)/u.test(
       lowerPath,
     ) ||
-    /\.(?:json|xml|rss|txt|css|js|png|jpg|svg)$/iu.test(lowerPath)
+    /\.(?:json|xml|rss|txt|css|js|png|jpg|svg)$/iu.test(lowerPath) ||
+    BROAD_LISTING_LEAF_SEGMENTS.has(leafLower) ||
+    isBroadHubOrCategoryPath(segments)
   ) {
     return null;
   }
@@ -1615,7 +1843,13 @@ function extractDetailRoutePatterns(input: {
   const anchorUrl = tryParseUrl(input.target.startingUrl);
   const byShape = new Map<
     string,
-    { pattern: string; label: string; confidence: number; explicit: boolean }
+    {
+      pattern: string;
+      label: string;
+      confidence: number;
+      explicit: boolean;
+      fromDetailPhase: boolean;
+    }
   >();
 
   const register = (
@@ -1623,6 +1857,7 @@ function extractDetailRoutePatterns(input: {
     label: string,
     confidence: number,
     explicit: boolean,
+    fromDetailPhase: boolean,
   ) => {
     const shape = detailPatternShapeKey(pattern);
     if (!shape) {
@@ -1630,16 +1865,31 @@ function extractDetailRoutePatterns(input: {
     }
     const existing = byShape.get(shape);
     if (!existing) {
-      byShape.set(shape, { pattern, label, confidence, explicit });
+      byShape.set(shape, {
+        pattern,
+        label,
+        confidence,
+        explicit,
+        fromDetailPhase,
+      });
       return;
     }
     if (explicit && !existing.explicit) {
-      byShape.set(shape, { pattern, label, confidence, explicit });
+      byShape.set(shape, {
+        pattern,
+        label,
+        confidence,
+        explicit,
+        fromDetailPhase: existing.fromDetailPhase || fromDetailPhase,
+      });
+    } else if (fromDetailPhase && !existing.fromDetailPhase) {
+      existing.fromDetailPhase = true;
     }
   };
 
   // 1. Explicit templated detail routes mentioned in confirmedFacts / summaries.
   for (const attempt of input.attempts) {
+    const isDetailPhase = attempt.phase === "job_detail_validation";
     const lines = [attempt.resultSummary, ...attempt.confirmedFacts];
     for (const line of lines) {
       const normalizedLine = normalizeText(line);
@@ -1664,10 +1914,16 @@ function extractDetailRoutePatterns(input: {
         if (!/[<>{}]|\/:[A-Za-z0-9._-]+/u.test(rawPath)) {
           continue;
         }
-        const cleanedRaw = rawPath.replace(/[.,;:!?)"']+$/u, "");
+        const cleanedRaw = rawPath.replace(TRAILING_PATTERN_PUNCTUATION, "");
         const pattern = normalizeDetailPatternPath(cleanedRaw);
         if (pattern) {
-          register(pattern, "Observed detail route pattern", 0.9, true);
+          register(
+            pattern,
+            "Observed detail route pattern",
+            0.9,
+            true,
+            isDetailPhase,
+          );
         }
       }
 
@@ -1675,13 +1931,22 @@ function extractDetailRoutePatterns(input: {
       for (const match of line.matchAll(
         /(?:^|[\s(`"'[])(\/(?:[A-Za-z0-9._~-]+|<[A-Za-z0-9._-]+>|\{[A-Za-z0-9._-]+\}|:[A-Za-z0-9._-]+)(?:\/(?:[A-Za-z0-9._~-]+|<[A-Za-z0-9._-]+>|\{[A-Za-z0-9._-]+\}|:[A-Za-z0-9._-]+))+)/gu,
       )) {
-        const rawPath = match[1] ?? "";
+        const rawPath = (match[1] ?? "").replace(
+          TRAILING_PATTERN_PUNCTUATION,
+          "",
+        );
         if (!/[<>{}]|\/:[A-Za-z0-9._-]+/u.test(rawPath)) {
           continue;
         }
         const pattern = normalizeDetailPatternPath(rawPath);
         if (pattern) {
-          register(pattern, "Observed detail route pattern", 0.9, true);
+          register(
+            pattern,
+            "Observed detail route pattern",
+            0.9,
+            true,
+            isDetailPhase,
+          );
         }
       }
     }
@@ -1694,6 +1959,7 @@ function extractDetailRoutePatterns(input: {
     "replay_verification",
   ]);
   for (const attempt of input.attempts) {
+    const isDetailPhase = attempt.phase === "job_detail_validation";
     const urls = extractSameHostUrls(input.target, [
       ...(attempt.phaseEvidence?.routeSignals ?? []),
       ...attempt.confirmedFacts,
@@ -1721,7 +1987,7 @@ function extractDetailRoutePatterns(input: {
         /^\d+$/u.test(leaf) || leaf.includes("-") || leaf.includes("_");
       const looksLikeDynamicDetail =
         kind === "detail" ||
-        (attempt.phase === "job_detail_validation" &&
+        (isDetailPhase &&
           segments.length >= 2 &&
           hasDynamicLeaf &&
           kind !== "search" &&
@@ -1735,18 +2001,95 @@ function extractDetailRoutePatterns(input: {
       }
       const pattern = generalizeConcreteDetailPathname(parsed.pathname);
       if (pattern) {
-        register(pattern, "Observed detail URL pattern", 0.82, false);
+        register(
+          pattern,
+          "Observed detail URL pattern",
+          0.82,
+          false,
+          isDetailPhase,
+        );
       }
     }
   }
 
-  // 3. Retain non-redundant existing detail route patterns.
+  // 3. Retain non-redundant existing detail route patterns (re-normalized so
+  // legacy trailing punctuation or hub routes are cleaned on re-check).
   for (const existing of input.currentArtifact?.intelligence.collection
     .detailRoutePatterns ?? []) {
-    register(existing.pattern, existing.label, existing.confidence, false);
+    const normalized = normalizeDetailPatternPath(existing.pattern);
+    if (normalized) {
+      register(
+        normalized,
+        existing.label,
+        existing.confidence,
+        false,
+        false,
+      );
+    }
   }
 
-  return [...byShape.values()].map(({ pattern, label, confidence }) => ({
+  const entries = [...byShape.entries()];
+  const shapeSegmentsByKey = new Map(
+    entries.map(([shape]) => [shape, shape.split("/")]),
+  );
+  const isStrictPrefixOfAnother = (shape: string): boolean => {
+    const segments = shapeSegmentsByKey.get(shape) ?? [];
+    if (segments.length === 0) return false;
+    for (const [otherShape, otherSegments] of shapeSegmentsByKey) {
+      if (otherShape === shape || otherSegments.length <= segments.length) {
+        continue;
+      }
+      if (segments.every((segment, index) => segment === otherSegments[index])) {
+        return true;
+      }
+    }
+    return false;
+  };
+  const withoutPrefixes = entries.filter(
+    ([shape]) => !isStrictPrefixOfAnother(shape),
+  );
+
+  const isSpecificPattern = (entry: {
+    pattern: string;
+    explicit: boolean;
+    fromDetailPhase: boolean;
+  }): boolean => {
+    if (isBroadFacetOnlyDetailPattern(entry.pattern)) {
+      return false;
+    }
+    const segments = entry.pattern.split("/").filter(Boolean);
+    return (
+      entry.explicit ||
+      entry.fromDetailPhase ||
+      segments.length >= 3 ||
+      segments.includes("{id}")
+    );
+  };
+  const hasSpecificDetailPattern = withoutPrefixes.some(([, entry]) =>
+    isSpecificPattern(entry),
+  );
+  const filtered = hasSpecificDetailPattern
+    ? withoutPrefixes.filter(([, entry]) => {
+        if (isBroadFacetOnlyDetailPattern(entry.pattern)) {
+          return false;
+        }
+        const segments = entry.pattern.split("/").filter(Boolean);
+        // When specific detail patterns exist (e.g. /at/{company}/{slug} or /jobs/{id}),
+        // drop broad non-explicit 2-segment /{prefix}/{slug} patterns inferred outside
+        // detail validation (commonly listing/category/hub pages under /jobs/...).
+        if (
+          !entry.explicit &&
+          !entry.fromDetailPhase &&
+          segments.length === 2 &&
+          segments[1] === "{slug}"
+        ) {
+          return false;
+        }
+        return true;
+      })
+    : withoutPrefixes;
+
+  return filtered.map(([, { pattern, label, confidence }]) => ({
     pattern,
     label,
     confidence,
@@ -2406,17 +2749,27 @@ export function buildSourceIntelligenceArtifact(input: {
     ]),
   );
   const questionSurfaceHints = deduplicateTopicLines([
-    ...(input.currentArtifact?.intelligence.apply.questionSurfaceHints ?? []),
-    ...orderedAttempts.flatMap((attempt) => [
-      ...attempt.confirmedFacts
-        .filter((fact) => QUESTION_SURFACE_HINT_PATTERN.test(fact))
-        .map(stripGuidanceLabelPrefix),
-      ...((attempt.phase === "apply_path_validation" ||
-        attempt.phase === "replay_verification") &&
-      QUESTION_SURFACE_HINT_PATTERN.test(attempt.resultSummary)
-        ? [attempt.resultSummary.trim()]
-        : []),
-    ]),
+    ...(input.currentArtifact?.intelligence.apply.questionSurfaceHints ?? []).filter(
+      (hint) => isApplicationQuestionSurfaceHint(hint),
+    ),
+    ...orderedAttempts.flatMap((attempt) => {
+      const isApplyOrReplay =
+        attempt.phase === "apply_path_validation" ||
+        attempt.phase === "replay_verification";
+      return [
+        ...attempt.confirmedFacts
+          .filter(
+            (fact) =>
+              (/^apply note:/iu.test(fact) || isApplyOrReplay) &&
+              isApplicationQuestionSurfaceHint(fact),
+          )
+          .map(stripGuidanceLabelPrefix),
+        ...(isApplyOrReplay &&
+        isApplicationQuestionSurfaceHint(attempt.resultSummary)
+          ? [attempt.resultSummary.trim()]
+          : []),
+      ];
+    }),
   ]);
   const resumeUploadHints = deduplicateTopicLines([
     ...(input.currentArtifact?.intelligence.apply.resumeUploadHints ?? []),
