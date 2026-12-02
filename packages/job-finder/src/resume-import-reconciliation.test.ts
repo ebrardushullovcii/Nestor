@@ -1466,4 +1466,175 @@ describe("resume import reconciliation", () => {
 
     expect(reconciled[0]?.resolution).toBe("auto_applied");
   });
+
+  test("does not emit redundant needs_review warnings for scalar, link, or language fields already saved on profile", () => {
+    const seed = createSeed();
+    const profile = {
+      ...emptyProfile(),
+      fullName: "Alex Morgan",
+      firstName: "Alex",
+      lastName: "Morgan",
+      yearsExperience: 7,
+      currentLocation: "Berlin, Germany",
+      currentCity: "Berlin",
+      currentCountry: "Germany",
+      githubUrl: "https://github.com/alex-morgan",
+      links: [
+        {
+          id: "import_github",
+          label: "GitHub",
+          kind: "github" as const,
+          url: "https://github.com/alex-morgan",
+          isDraft: false,
+        },
+      ],
+      spokenLanguages: [
+        {
+          id: "lang_en",
+          language: "English",
+          proficiency: "Fluent",
+          interviewPreference: false,
+          notes: null,
+        },
+        {
+          id: "lang_de",
+          language: "German",
+          proficiency: "Native",
+          interviewPreference: false,
+          notes: null,
+        },
+      ],
+    };
+
+    const sharedMemoryAndVisionCandidates = [
+      modelCandidate({
+        id: "cand_preferred_links",
+        sourceKind: "model_shared_memory",
+        target: {
+          section: "application_identity",
+          key: "preferredLinkUrls",
+          recordId: null,
+        },
+        label: "Links to include in applications",
+        value: ["github.com/alex-morgan"],
+      }),
+      modelCandidate({
+        id: "cand_years_str",
+        sourceKind: "model_shared_memory",
+        target: {
+          section: "identity",
+          key: "yearsExperience",
+          recordId: null,
+        },
+        label: "Years of experience",
+        value: "7 years",
+      }),
+      modelCandidate({
+        id: "cand_location_city",
+        sourceKind: "vision_omni",
+        target: {
+          section: "location",
+          key: "currentLocation",
+          recordId: null,
+        },
+        label: "Current location",
+        value: "Berlin, Germany (Remote)",
+      }),
+      modelCandidate({
+        id: "cand_language_en",
+        sourceKind: "model_background",
+        target: { section: "language", key: "record", recordId: "lang_1" },
+        label: "Languages",
+        value: { language: "English", proficiency: "Fluent" },
+      }),
+    ];
+
+    const reconciled = reconcileCandidates(
+      profile,
+      seed.searchPreferences,
+      sharedMemoryAndVisionCandidates,
+      undefined,
+      { readByModel: true },
+    );
+
+    expect(
+      reconciled.filter((candidate) => candidate.resolution === "needs_review"),
+    ).toEqual([]);
+    expect(
+      reconciled.every(
+        (candidate) =>
+          candidate.resolution === "rejected" &&
+          candidate.resolutionReason === "already_matches_workspace_value",
+      ),
+    ).toBe(true);
+  });
+
+  test("does not leave preferredLinkUrls in needs_review when contact.githubUrl is auto-applied in the same clean 1-page pass", () => {
+    const seed = createSeed();
+    const profile = emptyProfile();
+    const candidates = [
+      modelCandidate({
+        id: "cand_github",
+        target: { section: "contact", key: "githubUrl", recordId: null },
+        label: "GitHub",
+        value: "https://github.com/alex-morgan",
+        sourceBlockIds: ["page_1_block_1"],
+      }),
+      modelCandidate({
+        id: "cand_pref_links",
+        sourceKind: "model_shared_memory",
+        target: {
+          section: "application_identity",
+          key: "preferredLinkUrls",
+          recordId: null,
+        },
+        label: "Links to include in applications",
+        value: ["https://github.com/alex-morgan"],
+      }),
+      modelCandidate({
+        id: "cand_years_text",
+        target: { section: "identity", key: "yearsExperience", recordId: null },
+        label: "Years of experience",
+        value: 7,
+        sourceBlockIds: ["page_1_block_2"],
+      }),
+      modelCandidate({
+        id: "cand_years_vision",
+        sourceKind: "vision_omni",
+        target: { section: "identity", key: "yearsExperience", recordId: null },
+        label: "Years of experience",
+        value: "7 years",
+      }),
+      modelCandidate({
+        id: "cand_loc_text",
+        target: { section: "location", key: "currentLocation", recordId: null },
+        label: "Current location",
+        value: "Berlin, Germany",
+        sourceBlockIds: ["page_1_block_3"],
+      }),
+      modelCandidate({
+        id: "cand_loc_vision",
+        sourceKind: "vision_omni",
+        target: { section: "location", key: "currentLocation", recordId: null },
+        label: "Current location",
+        value: "Berlin, Germany (Remote)",
+      }),
+    ];
+
+    const reconciled = reconcileCandidates(
+      profile,
+      seed.searchPreferences,
+      candidates,
+      undefined,
+      { readByModel: true },
+    );
+
+    expect(
+      reconciled.filter((candidate) => candidate.resolution === "needs_review"),
+    ).toEqual([]);
+    expect(
+      reconciled.find((candidate) => candidate.id === "cand_pref_links")
+        ?.resolution,
+    ).toBe("auto_applied");
+  });
 });
