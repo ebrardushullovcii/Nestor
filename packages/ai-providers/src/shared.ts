@@ -41,6 +41,7 @@ import {
   type ResumeApproach,
   type ResumeDraft,
   type ResumeDraftPatch,
+  type ResumeRenderDocument,
   type ResumeTemplateDefinition,
   type ResumeValidationIssue,
   ResumeTemplateIdSchema,
@@ -394,8 +395,12 @@ export interface CreateResumeDraftInput extends TailorResumeInput {
   /** Null asks the writer to follow the actual listing language. */
   language?: string | null;
   languageFields?: Array<{ id: string; text: string }>;
+  /** Profile-only language targets used as the opening cache prefix. */
+  profileLanguageFields?: Array<{ id: string; text: string }>;
   /** Pages the person's resume should fit on; the writer decides what to show. */
   targetPageCount?: number;
+  /** The opening render document, used to count retained text and layout blocks. */
+  layoutSource?: ResumeRenderDocument;
   renderPreview?: (input: {
     draft: TailoredResumeDraft;
     templateId: string;

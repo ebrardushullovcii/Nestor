@@ -105,6 +105,11 @@ test("writer requests share exact wire breakpoints and keep each job and field",
   const request = requestWithResume(resume);
   const referenceA = { id: "saved_a", text: resume };
   const referenceB = { id: "saved_b", text: resume };
+  const stableLiterals = [
+    { id: "section_experience:label", text: "Experience" },
+    { id: "saved_person:title", text: "Software Engineer" },
+    { id: "project_1:title", text: "Café migration" },
+  ];
   type Reply = Awaited<
     ReturnType<AgentCapableJobFinderAiClient["chatWithTools"]>
   >;
@@ -135,19 +140,26 @@ test("writer requests share exact wire breakpoints and keep each job and field",
   ) =>
     runResumeGenerationAgentTask({
       client,
-      request: { ...request, job: { ...request.job, title }, languageFields },
+      request: {
+        ...request,
+        job: { ...request.job, title },
+        languageFields,
+        profileLanguageFields: [referenceA, referenceB, ...stableLiterals],
+      },
       substantivePrompt: "Write the synthetic resume.",
     });
   await Promise.all([
     write("First role", [
+      { id: "headline", text: "First role" },
       referenceB,
-      { id: "title", text: "First role" },
+      ...stableLiterals,
       referenceA,
     ]),
     write("Second role", [
+      { id: "headline", text: "Second role" },
       referenceA,
+      ...stableLiterals.toReversed(),
       referenceB,
-      { id: "title", text: "Second role" },
     ]),
   ]);
   expect(chatWithTools).toHaveBeenCalledTimes(2);
@@ -186,19 +198,149 @@ test("writer requests share exact wire breakpoints and keep each job and field",
     blocks[0]?.filter((block) => block.prompt_cache_breakpoint),
   ).toHaveLength(2);
   expect(prefix(0)).toEqual(prefix(1));
+  const stableFields = [
+    { id: "saved_a", evidenceRef: "baseResume:text" },
+    { id: "saved_b", evidenceRef: "baseResume:text" },
+    stableLiterals[2]!,
+    stableLiterals[1]!,
+    stableLiterals[0]!,
+  ];
+  const languagePrefix = `,"languageFields":${JSON.stringify(stableFields)}`;
+  expect(blocks[0]?.[1]?.text.endsWith(languagePrefix)).toBe(true);
+  expect(blocks[1]?.[1]?.text.endsWith(languagePrefix)).toBe(true);
+  const previousLanguagePrefix = `,"languageFields":${JSON.stringify(stableFields.slice(0, 2)).slice(0, -1)}`;
+  console.info(
+    "Additional synthetic cache prefix bytes",
+    Buffer.byteLength(languagePrefix) -
+      Buffer.byteLength(previousLanguagePrefix),
+  );
   for (const [index, title] of ["First role", "Second role"].entries()) {
     const payload = JSON.parse(
       blocks[index]!.map((block) => block.text).join(""),
     ) as unknown;
     expect(payload).toMatchObject({
       targetJob: { title },
-      languageFields: [
-        { id: "saved_a", evidenceRef: "baseResume:text" },
-        { id: "saved_b", evidenceRef: "baseResume:text" },
-        { id: "title", text: title },
-      ],
+      languageFields: stableFields,
+      jobLanguageFieldChanges: { upsert: [{ id: "headline", text: title }] },
     });
   }
+});
+
+test("overflow keeps the full assistant call and sends render facts and only changed language IDs", async () => {
+  const stableFields = Array.from({ length: 120 }, (_, index) => ({
+    id: `saved_${index}`,
+    text: `Source wording ${index}. ${"Complete synthetic source wording. ".repeat(4)}`,
+  }));
+  const removedField = {
+    id: "old_project",
+    text: "A project removed from the render.",
+  };
+  const changedField = { id: "summary", text: "The revised résumé summary." };
+  const previousSummary = { id: "summary", text: "Original source summary." };
+  const addedField = {
+    id: "new_bullet",
+    text: "A new line visible in the rendered proposal.",
+  };
+  const openingFields = [...stableFields, removedField, previousSummary];
+  const renderedFields = [
+    ...stableFields.toReversed(),
+    changedField,
+    addedField,
+  ];
+  const proposal = {
+    summary: "Maintained a synthetic migration ledger.",
+    evidenceLinkedNotes: Array.from(
+      { length: 80 },
+      (_, index) =>
+        `Synthetic proposal detail ${index}. ${"Evidence-linked technical description. ".repeat(4)}`,
+    ),
+  };
+  const firstArguments = JSON.stringify({ proposal }, null, 2);
+  const compose = (id: string, args: string) => ({
+    toolCalls: [
+      {
+        id,
+        type: "function" as const,
+        function: { name: "compose_resume_proposal", arguments: args },
+      },
+    ],
+  });
+  const chatWithTools = vi
+    .fn<AgentCapableJobFinderAiClient["chatWithTools"]>()
+    .mockResolvedValueOnce(compose("initial_proposal", firstArguments))
+    .mockResolvedValueOnce(
+      compose(
+        "revised_proposal",
+        JSON.stringify({
+          proposal: { summary: "Maintained a synthetic migration ledger." },
+        }),
+      ),
+    );
+  let renderCount = 0;
+  const request: CreateResumeDraftInput = {
+    ...requestWithResume(proposal.summary),
+    targetPageCount: 2,
+    languageFields: openingFields,
+    renderPreview() {
+      return Promise.resolve({
+        templateId: "classic_ats",
+        targetPageCount: 2,
+        pageCount: ++renderCount === 1 ? 3 : 2,
+        lastPageFillRatio: 0.1,
+        lastPageLineCount: 4,
+        warnings: [],
+        fileName: null,
+        languageFields: renderedFields,
+      });
+    },
+  };
+  await runResumeGenerationAgentTask({
+    client: { ...createDeterministicJobFinderAiClient(), chatWithTools },
+    request,
+    substantivePrompt: "Write the synthetic resume.",
+  });
+  expect(chatWithTools).toHaveBeenCalledTimes(2);
+  const [firstMessages] = chatWithTools.mock.calls[0]!;
+  const [revision, , options] = chatWithTools.mock.calls[1]!;
+  expect(options?.reasoningTask).toBe("resume_writer");
+  expect(revision.slice(0, 2)).toEqual(firstMessages);
+  expect(
+    revision.find((message) => message.role === "assistant")?.toolCalls,
+  ).toEqual(compose("initial_proposal", firstArguments).toolCalls);
+  const state = readAgentTaskState(revision);
+  expect(state).toMatchObject({
+    workingProposalRef: "initial_proposal",
+    lastCheck: { pageCount: 3, lastPageFillRatio: 0.1, lastPageLineCount: 4 },
+    languageFieldChanges: {
+      upsert: [addedField, changedField],
+      removedIds: [removedField.id],
+    },
+  });
+  expect(state).not.toHaveProperty("workingProposal");
+  expect(state).not.toHaveProperty("workingProposalChanges");
+  const followUp = revision.at(-1)!.content;
+  const originalUpdate = JSON.stringify({
+    taskStateUpdate: {
+      languageFields: renderedFields,
+      workingProposal: proposal,
+      lastCheck: state.lastCheck,
+    },
+  });
+  const update = followUp.slice(agentToolResultText(followUp).length);
+  const bytesSaved =
+    Buffer.byteLength(originalUpdate) -
+    Buffer.byteLength(
+      update
+        .trim()
+        .replace(
+          "Current task state, replacing the same keys in the first message: ",
+          "",
+        ),
+    );
+  console.info("Synthetic overflow task state update bytes saved", bytesSaved);
+  expect(bytesSaved).toBeGreaterThan(30_000);
+  expect(followUp).not.toContain(stableFields[0]!.text);
+  expect(followUp).not.toContain(proposal.evidenceLinkedNotes[0]);
 });
 
 test("writer facts omit retired review fields that contradict the actual application setting", async () => {

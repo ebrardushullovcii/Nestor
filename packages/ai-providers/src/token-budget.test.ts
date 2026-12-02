@@ -232,14 +232,16 @@ test("the writer gets the evidence once and a record outline, and a refused prop
       );
     }
 
-  // The repair turn carries the proposal twice: in the writer's own earlier
-  // tool call, which it must see to revise its draft instead of resending it,
-  // and as workingProposal.
+  // The earlier call carries the full proposal. The repair's state update
+  // names that call so the writer can revise its draft without another copy.
   const repairTurn = JSON.stringify(turns[1]);
   console.info(
     `[token budget] writer repair turn: ${repairTurn.length} chars, proposal copies ${repairTurn.split(marker).length - 1}`,
   );
-  expect(repairTurn.split(marker).length - 1).toBe(2);
+  expect(repairTurn.split(marker).length - 1).toBe(1);
+  expect(turns[1]!.at(-1)?.content).toContain(
+    '"workingProposalRef":"compose_1"',
+  );
 });
 
 test("a full listing read gets the trimmed profile, not contact details or saved answers", () => {

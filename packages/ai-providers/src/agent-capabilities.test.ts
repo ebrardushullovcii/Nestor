@@ -458,13 +458,16 @@ describe("tool-using AI capabilities", () => {
         turn += 1;
         if (turn === 2) {
           const payload = readAgentTaskState(messages) as {
-            languageFields: unknown;
+            languageFieldChanges: unknown;
             lastCheck: {
               renderedCleanly: boolean;
               validationIssues: Array<{ code: string }>;
             };
           };
-          expect(payload.languageFields).toEqual(freshFields);
+          expect(payload.languageFieldChanges).toEqual({
+            upsert: freshFields,
+            removedIds: [oldFields[0]!.id],
+          });
           expect(payload.lastCheck.renderedCleanly).toBe(false);
           expect(payload.lastCheck.validationIssues).toEqual(
             expect.arrayContaining([

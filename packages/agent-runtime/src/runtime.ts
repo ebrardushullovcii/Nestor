@@ -50,6 +50,7 @@ export interface AgentTaskModel {
 
 export interface AgentTaskToolContext<TState, TDraft> {
   readonly state: TState;
+  readonly toolCallId: string;
   draft: TDraft;
   readonly results: AgentTaskResultStore;
   readonly signal?: AbortSignal;
@@ -630,6 +631,7 @@ export async function runAgentTask<TState, TDraft>(
               () =>
                 tool.execute(parsed.data, {
                   state: options.state,
+                  toolCallId: call.id,
                   draft,
                   results,
                   ...(options.signal ? { signal: options.signal } : {}),

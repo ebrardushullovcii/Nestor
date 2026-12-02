@@ -1,5 +1,8 @@
 import {
   completeTailoredResumeDraft,
+  createDeterministicJobFinderAiClient,
+  runResumeGenerationAgentTask,
+  type AgentCapableJobFinderAiClient,
   type JobFinderAiClient,
 } from "@nestor/ai-providers";
 import {
@@ -11,7 +14,224 @@ import {
 import { describe, expect, it, vi } from "vitest";
 
 import { createSeed } from "../test-fixtures";
-import { writeResume } from "./write-resume";
+import { writeResume, type ResumeWriterDeps } from "./write-resume";
+
+type WireLanguageField = { id: string } & (
+  | { text: string; evidenceRef?: never }
+  | { evidenceRef: string; text?: never }
+);
+
+it.each([
+  {
+    level: "light",
+    templateId: "classic_ats",
+    skillsFlow: "inline",
+    verticalMargin: 0.52,
+    contactFlow: "one wrapping row",
+  },
+  {
+    level: "tailored",
+    templateId: "compact_exec",
+    skillsFlow: "inline",
+    verticalMargin: 0.44,
+    contactFlow: "one wrapping row",
+  },
+  {
+    level: "aggressive",
+    templateId: "technical_matrix",
+    skillsFlow: "matrix",
+    verticalMargin: 0.48,
+    contactFlow: "one row per contact",
+  },
+] as const)(
+  "sends $templateId layout facts and preserves opening language targets across $level jobs",
+  async ({ level, templateId, skillsFlow, verticalMargin, contactFlow }) => {
+    const seed = createSeed();
+    const profile = seed.profile;
+    profile.experiences[0]!.achievements = Array.from(
+      { length: 12 },
+      (_, index) =>
+        `Led design-system rollout milestone ${index + 1} across core surfaces.`,
+    );
+    profile.education[0]!.summary =
+      "Focused on product design.\nResearched accessible tools.";
+    const template = ResumeTemplateDefinitionSchema.parse({
+      id: templateId,
+      label: "Selected template",
+      description: "A synthetic template definition for the selected layout.",
+      density: "balanced",
+      applyEligible: true,
+    });
+    const chatWithTools = vi
+      .fn<AgentCapableJobFinderAiClient["chatWithTools"]>()
+      .mockResolvedValue({
+        toolCalls: [
+          {
+            id: "write",
+            type: "function",
+            function: {
+              name: "compose_resume_proposal",
+              arguments: JSON.stringify({
+                proposal: {
+                  summary: profile.summary,
+                  languagePresentation: {
+                    language: "English",
+                    listingLanguage: "English",
+                    translations: [],
+                  },
+                },
+              }),
+            },
+          },
+        ],
+      });
+    const agent = { ...createDeterministicJobFinderAiClient(), chatWithTools };
+    const createResumeDraft = vi.fn<JobFinderAiClient["createResumeDraft"]>(
+      (request) =>
+        runResumeGenerationAgentTask({
+          client: agent,
+          request,
+          substantivePrompt: "Write the synthetic resume.",
+        }),
+    );
+    const renderResumeArtifact = vi
+      .fn<ResumeWriterDeps["documentManager"]["renderResumeArtifact"]>()
+      .mockResolvedValue({
+        format: "pdf",
+        fileName: "synthetic.pdf",
+        storagePath: null,
+        pageCount: 2,
+      });
+    const jobs = ["Figma", "React"].map((skill, index) =>
+      JobDetailSchema.parse({
+        id: index + 1,
+        title: `${skill} Engineer`,
+        company: "Synthetic Co",
+        location: "London",
+        workModes: ["remote"],
+        stage: "shortlisted",
+        stageChangedAt: "2026-11-29T00:00:00.000Z",
+        stageNote: null,
+        salaryText: null,
+        fitScore: null,
+        fitSummary: null,
+        searchId: null,
+        sourceLabel: "Employer",
+        sourceCount: 1,
+        postedAt: null,
+        postedAtText: null,
+        foundAt: "2026-11-29T00:00:00.000Z",
+        url: `https://employer.example.test/${index + 1}`,
+        applyUrl: null,
+        seenAt: "2026-11-29T00:00:00.000Z",
+        description: `We use ${skill} to build design systems.`,
+        summary: null,
+        seniority: null,
+        employmentType: null,
+        salary: null,
+        facts: { keySkills: [skill] },
+        fit: null,
+        sightings: [],
+      }),
+    );
+    for (const job of jobs) {
+      await writeResume(
+        {
+          aiClient: { ...agent, createResumeDraft },
+          documentManager: {
+            listResumeTemplates: () => [template],
+            renderResumeArtifact,
+          },
+        },
+        {
+          profile,
+          job,
+          level,
+          searchPreferences: seed.searchPreferences,
+          settings: { ...seed.settings, resumeTemplateId: templateId },
+        },
+      );
+    }
+    expect(chatWithTools).toHaveBeenCalledTimes(2);
+    expect(renderResumeArtifact).toHaveBeenCalledTimes(2);
+    const prefixes = [];
+    for (const [
+      index,
+      [messages, , options],
+    ] of chatWithTools.mock.calls.entries()) {
+      const opening = messages.find(
+        (message) => message.role === "user",
+      )!.content;
+      const prefix = `${options?.stableLead}${options?.stableLeadEnd}`;
+      expect(opening.startsWith(prefix)).toBe(true);
+      prefixes.push(prefix);
+      const prompt = JSON.parse(opening) as {
+        groundingEvidence: { items: Array<{ id: string; text: string }> };
+        languageFields: WireLanguageField[];
+        jobLanguageFieldChanges?: {
+          upsert?: WireLanguageField[];
+          removedIds?: string[];
+        };
+        templateLayout: {
+          keepTogether: string[];
+          retainedSourceLines: {
+            skillItems: number;
+            sections: Array<{ section: string; bulletLines: number }>;
+          };
+        };
+      };
+      expect(prompt).toMatchObject({
+        targetPageCount: 2,
+        targetJob: { title: jobs[index]!.title },
+        templateLayout: {
+          templateId,
+          marginInches: { vertical: verticalMargin },
+          header: { contacts: contactFlow },
+          skills: { flow: skillsFlow },
+          education: { position: "supporting" },
+          retainedSourceLines: { headlineLines: 1 },
+        },
+      });
+      expect(prompt.templateLayout.keepTogether.join(" ")).toContain(
+        "first bullet",
+      );
+      const retained = prompt.templateLayout.retainedSourceLines;
+      expect(retained.skillItems).toBeGreaterThan(0);
+      expect(
+        retained.sections.find(({ section }) => section === "Education"),
+      ).toMatchObject({ entryHeadingLines: 1, proseLines: 2 });
+      const experience = retained.sections.find(
+        ({ section }) => section === "Experience",
+      )!;
+      expect(experience).toMatchObject({ entryHeadingLines: 1 });
+      expect(experience.bulletLines).toBeGreaterThan(0);
+      expect(options?.reasoningTask).toBe("resume_writer");
+      const evidence = new Map<string, string>(
+        prompt.groundingEvidence.items.map(({ id, text }) => [id, text]),
+      );
+      const targets = new Map<string, string>();
+      for (const field of [
+        ...prompt.languageFields,
+        ...(prompt.jobLanguageFieldChanges?.upsert ?? []),
+      ]) {
+        targets.set(field.id, field.text ?? evidence.get(field.evidenceRef)!);
+      }
+      for (const id of prompt.jobLanguageFieldChanges?.removedIds ?? [])
+        targets.delete(id);
+      expect(targets).toEqual(
+        new Map(
+          createResumeDraft.mock.calls[index]![0].languageFields?.map(
+            ({ id, text }) => [id, text],
+          ),
+        ),
+      );
+    }
+    expect(createResumeDraft.mock.calls[0]![0].languageFields).not.toEqual(
+      createResumeDraft.mock.calls[1]![0].languageFields,
+    );
+    expect(prefixes[0]).toBe(prefixes[1]);
+  },
+);
 
 function profileWith(
   headline: string,
