@@ -38,6 +38,7 @@ import {
   JOB_STORE_KEPT_FROM_VERSION,
   JOB_STORE_SCHEMA,
   migrateTrackerStatuses,
+  reconcileLegacyJobStore,
   type AddedColumn,
 } from "./schema";
 import { createSearches, type JobSearches } from "./searches";
@@ -306,6 +307,7 @@ export function openJobStore(
     migrateNeedsYouKinds(db);
     migrateTrackerStatuses(db);
     for (const ddl of JOB_STORE_SCHEMA) db.exec(ddl);
+    if (!found.empty) reconcileLegacyJobStore(db);
     if (found.version < JOB_STORE_KEPT_FROM_VERSION)
       db.exec(`PRAGMA user_version = ${JOB_STORE_KEPT_FROM_VERSION}`);
     db.exec("COMMIT; PRAGMA foreign_keys = ON");

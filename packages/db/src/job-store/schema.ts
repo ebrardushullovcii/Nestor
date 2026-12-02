@@ -514,13 +514,78 @@ function stripSelectSuffixSql(expr: string): string {
   )`;
 }
 
+const JOB_STORE_DEDUPE_TRIGGERS = `
+CREATE TRIGGER IF NOT EXISTS application_needs_you_dedupe_insert AFTER INSERT ON application_needs_you BEGIN
+  DELETE FROM application_needs_you
+  WHERE application_id = NEW.application_id
+    AND task_id = NEW.task_id
+    AND field_key <> NEW.field_key;
+END;
+CREATE TRIGGER IF NOT EXISTS application_needs_you_dedupe_update AFTER UPDATE OF task_id ON application_needs_you BEGIN
+  DELETE FROM application_needs_you
+  WHERE application_id = NEW.application_id
+    AND task_id = NEW.task_id
+    AND field_key <> NEW.field_key;
+END;
+CREATE TRIGGER IF NOT EXISTS send_outcomes_dedupe_submitted_insert
+AFTER INSERT ON send_outcomes
+WHEN json_valid(NEW.value)
+  AND json_extract(NEW.value, '$.outcome') = 'submitted'
+  AND (
+    NULLIF(json_extract(NEW.value, '$.preflightId'), '') IS NOT NULL
+    OR NULLIF(json_extract(NEW.value, '$.idempotencyKey'), '') IS NOT NULL
+  )
+BEGIN
+  DELETE FROM send_outcomes
+  WHERE id <> NEW.id
+    AND job_id = NEW.job_id
+    AND json_valid(value)
+    AND json_extract(value, '$.outcome') = 'submitted'
+    AND (
+      (
+        NULLIF(json_extract(NEW.value, '$.preflightId'), '') IS NOT NULL
+        AND json_extract(value, '$.preflightId') = json_extract(NEW.value, '$.preflightId')
+      )
+      OR (
+        NULLIF(json_extract(NEW.value, '$.idempotencyKey'), '') IS NOT NULL
+        AND json_extract(value, '$.idempotencyKey') = json_extract(NEW.value, '$.idempotencyKey')
+      )
+    );
+END;
+CREATE TRIGGER IF NOT EXISTS send_outcomes_dedupe_submitted_update
+AFTER UPDATE OF value ON send_outcomes
+WHEN json_valid(NEW.value)
+  AND json_extract(NEW.value, '$.outcome') = 'submitted'
+  AND (
+    NULLIF(json_extract(NEW.value, '$.preflightId'), '') IS NOT NULL
+    OR NULLIF(json_extract(NEW.value, '$.idempotencyKey'), '') IS NOT NULL
+  )
+BEGIN
+  DELETE FROM send_outcomes
+  WHERE id <> NEW.id
+    AND job_id = NEW.job_id
+    AND json_valid(value)
+    AND json_extract(value, '$.outcome') = 'submitted'
+    AND (
+      (
+        NULLIF(json_extract(NEW.value, '$.preflightId'), '') IS NOT NULL
+        AND json_extract(value, '$.preflightId') = json_extract(NEW.value, '$.preflightId')
+      )
+      OR (
+        NULLIF(json_extract(NEW.value, '$.idempotencyKey'), '') IS NOT NULL
+        AND json_extract(value, '$.idempotencyKey') = json_extract(NEW.value, '$.idempotencyKey')
+      )
+    );
+END;
+`;
+
 /**
  * Idempotent startup reconciliation for pre-fix rows that contradict current
  * invariants. Runs inside `openJobStore`'s `BEGIN IMMEDIATE` transaction after
- * all tables, added columns, and triggers exist, and touches only rows matching
- * exact legacy-bug predicates.
+ * all tables, added columns, and triggers exist, and skips brand-new/empty tables
+ * so normal opens stay fast while existing databases reconcile completely.
  */
-const LEGACY_STATE_RECONCILIATION = `
+const RECONCILE_APPLICATIONS_SQL = `
 -- 1. Legacy declined applications stuck in 'ready' without sends/filled forms.
 UPDATE applications
 SET state = 'stopped',
@@ -555,7 +620,9 @@ WHERE state = 'ready'
       )
     )
   );
+`;
 
+const RECONCILE_CLOSED_JOBS_SQL = `
 -- 2. Legacy closed-posting jobs still in shortlisted/resume (via posting_closed,
 -- closed stage_note, or closed-posting error without a submitted application).
 -- Matches job-store.ts closeFoundUrls convention (stage='hidden', hide_owner='closed_listing').
@@ -592,7 +659,9 @@ WHERE stage IN ('shortlisted', 'resume')
         AND r.error LIKE '%The posting is closed:%'
     )
   );
+`;
 
+const RECONCILE_SITE_ACCESS_SQL = `
 -- 3a. Reconcile job_sites wrongly marked 'needs_sign_in' solely from a legacy
 -- non-auth Cloudflare/security check ('blocked') or search truncation ('healthy') card.
 UPDATE job_sites
@@ -673,6 +742,9 @@ WHERE resolved_at IS NULL
         AND (s.health = 'healthy' OR s.sign_in_state = 'signed_in')
     )
   );
+`;
+
+const RECONCILE_TRACKER_NOT_SENT_SQL = `
 -- 4. Legacy tracker rows for never-sent stopped, failed, closed, or skipped applications
 -- (including rows previously moved to 'withdrawn' with applied_at IS NULL or 'failed' left in 'applying').
 UPDATE tracker
@@ -694,12 +766,11 @@ WHERE status IN ('applying', 'withdrawn')
         OR a.disposition = 'skipped'
       )
   );
-UPDATE tracker_counts
-SET n = (SELECT COUNT(*) FROM tracker WHERE tracker.status = tracker_counts.status);
+`;
 
+const RECONCILE_APP_NEEDS_YOU_DEDUPE_SQL = `
 -- 5. Deduplicate (application_id, task_id) rows in application_needs_you,
--- keeping the newest attempt (and deterministic field_key tie-break), and
--- prevent future inserts or task consolidations from creating duplicates.
+-- keeping the newest attempt (and deterministic field_key tie-break).
 DELETE FROM application_needs_you
 WHERE EXISTS (
   SELECT 1 FROM application_needs_you newer
@@ -713,21 +784,9 @@ WHERE EXISTS (
       )
     )
 );
-DROP TRIGGER IF EXISTS application_needs_you_dedupe_insert;
-CREATE TRIGGER application_needs_you_dedupe_insert AFTER INSERT ON application_needs_you BEGIN
-  DELETE FROM application_needs_you
-  WHERE application_id = NEW.application_id
-    AND task_id = NEW.task_id
-    AND field_key <> NEW.field_key;
-END;
-DROP TRIGGER IF EXISTS application_needs_you_dedupe_update;
-CREATE TRIGGER application_needs_you_dedupe_update AFTER UPDATE OF task_id ON application_needs_you BEGIN
-  DELETE FROM application_needs_you
-  WHERE application_id = NEW.application_id
-    AND task_id = NEW.task_id
-    AND field_key <> NEW.field_key;
-END;
+`;
 
+const RECONCILE_JUNK_APPLY_URLS_SQL = `
 -- 6a. Clear generic non-posting login/auth/error/blog apply_url values back to NULL
 -- and drop their junk url:/alias: job_keys without touching valid job urls.
 UPDATE jobs
@@ -758,7 +817,9 @@ WHERE (
         '/'
       ))
   );
+`;
 
+const RECONCILE_MIXED_CASE_JOB_KEYS_SQL = `
 -- 6b. Rebuild legacy mixed-case / trailing-/application url: and alias: job_keys
 -- to match canonical normalizeUrl (lowercased host + prefix segments + hex UUID leaf,
 -- preserving case on opaque short leaf tokens). Higher-progress jobs claim collisions.
@@ -778,8 +839,8 @@ raw_keys(old_key, job_id, prefix, rest, stage_rank) AS (
     END
   FROM job_keys k
   JOIN jobs j ON j.id = k.job_id
-  WHERE (k.key >= 'url:' AND k.key < 'url;')
-     OR (k.key >= 'alias:' AND k.key < 'alias;')
+  WHERE ((k.key >= 'url:' AND k.key < 'url;') OR (k.key >= 'alias:' AND k.key < 'alias;'))
+    AND (k.key <> lower(k.key) OR lower(k.key) LIKE '%/application%' OR k.key LIKE '%#' OR k.key LIKE '%/')
 ),
 no_hash(old_key, job_id, prefix, body, stage_rank) AS (
   SELECT
@@ -873,8 +934,8 @@ raw_keys(old_key, job_id, prefix, rest) AS (
     CASE WHEN k.key LIKE 'alias:%' THEN 'alias:' ELSE 'url:' END,
     CASE WHEN k.key LIKE 'alias:%' THEN substr(k.key, 7) ELSE substr(k.key, 5) END
   FROM job_keys k
-  WHERE (k.key >= 'url:' AND k.key < 'url;')
-     OR (k.key >= 'alias:' AND k.key < 'alias;')
+  WHERE ((k.key >= 'url:' AND k.key < 'url;') OR (k.key >= 'alias:' AND k.key < 'alias;'))
+    AND (k.key <> lower(k.key) OR lower(k.key) LIKE '%/application%' OR k.key LIKE '%#' OR k.key LIKE '%/')
 ),
 no_hash(old_key, job_id, prefix, body) AS (
   SELECT
@@ -950,7 +1011,9 @@ rebuilt(old_key, norm_key) AS (
 )
 DELETE FROM job_keys
 WHERE key IN (SELECT old_key FROM rebuilt WHERE norm_key <> old_key);
+`;
 
+const RECONCILE_DUPLICATE_JOBS_SQL = `
 -- 6. Retire legacy pre-PR-#578 duplicate jobs rows in found/shortlisted/resume
 -- that have no application of their own when their normalized url/apply_url
 -- matches another job that already has an application row.
@@ -1052,9 +1115,9 @@ WHERE stage IN ('found', 'shortlisted', 'resume')
      AND existing_key.job_id <> jobs.id
     WHERE candidate_key.job_id = jobs.id
   );
-UPDATE job_stage_counts
-SET n = (SELECT COUNT(*) FROM jobs WHERE jobs.stage = job_stage_counts.stage);
+`;
 
+const RECONCILE_APP_ERRORS_AND_ASSETS_SQL = `
 -- 7. Backfill legacy failed and stopped applications that were recorded with a NULL or blank error.
 -- Never touch needs_you rows (needs_you keeps error = NULL).
 UPDATE applications
@@ -1070,6 +1133,31 @@ SET error = CASE
 WHERE state = 'stopped'
   AND (error IS NULL OR trim(error) = '');
 
+-- 9. Backfill resume_pdf_assets rows for submitted applications that recorded a resume artifact.
+INSERT OR IGNORE INTO resume_pdf_assets (job_id, path, approved_at, sha256)
+SELECT
+  a.job_id,
+  json_extract(d.resume_artifact_json, '$.filePath'),
+  COALESCE(
+    CASE
+      WHEN NULLIF(trim(json_extract(d.resume_artifact_json, '$.approvedAt')), '') IS NOT NULL
+      THEN CAST(unixepoch(json_extract(d.resume_artifact_json, '$.approvedAt'), 'subsec') * 1000 AS INTEGER)
+    END,
+    r.approved_at,
+    a.submitted_at,
+    a.updated_at
+  ),
+  json_extract(d.resume_artifact_json, '$.sha256')
+FROM applications a
+JOIN application_details d ON d.application_id = a.id
+LEFT JOIN resumes r ON r.job_id = a.job_id
+WHERE a.state = 'submitted'
+  AND json_valid(d.resume_artifact_json)
+  AND NULLIF(trim(json_extract(d.resume_artifact_json, '$.filePath')), '') IS NOT NULL
+  AND NULLIF(trim(json_extract(d.resume_artifact_json, '$.sha256')), '') IS NOT NULL;
+`;
+
+const RECONCILE_SEND_OUTCOMES_SQL = `
 -- 8a. Deduplicate exact same-preflight duplicate 'submitted' rows in send_outcomes,
 -- keeping the earliest/most complete verified row and repointing references first.
 WITH ranked_submitted AS (
@@ -1199,62 +1287,9 @@ WITH ranked_submitted AS (
 )
 DELETE FROM send_outcomes
 WHERE id IN (SELECT id FROM ranked_submitted WHERE rn > 1);
+`;
 
--- 8b. Keep future 'submitted' writes to send_outcomes idempotent per (job_id, preflightId/idempotencyKey, outcome).
-DROP TRIGGER IF EXISTS send_outcomes_dedupe_submitted_insert;
-CREATE TRIGGER send_outcomes_dedupe_submitted_insert
-AFTER INSERT ON send_outcomes
-WHEN json_valid(NEW.value)
-  AND json_extract(NEW.value, '$.outcome') = 'submitted'
-  AND (
-    NULLIF(json_extract(NEW.value, '$.preflightId'), '') IS NOT NULL
-    OR NULLIF(json_extract(NEW.value, '$.idempotencyKey'), '') IS NOT NULL
-  )
-BEGIN
-  DELETE FROM send_outcomes
-  WHERE id <> NEW.id
-    AND job_id = NEW.job_id
-    AND json_valid(value)
-    AND json_extract(value, '$.outcome') = 'submitted'
-    AND (
-      (
-        NULLIF(json_extract(NEW.value, '$.preflightId'), '') IS NOT NULL
-        AND json_extract(value, '$.preflightId') = json_extract(NEW.value, '$.preflightId')
-      )
-      OR (
-        NULLIF(json_extract(NEW.value, '$.idempotencyKey'), '') IS NOT NULL
-        AND json_extract(value, '$.idempotencyKey') = json_extract(NEW.value, '$.idempotencyKey')
-      )
-    );
-END;
-
-DROP TRIGGER IF EXISTS send_outcomes_dedupe_submitted_update;
-CREATE TRIGGER send_outcomes_dedupe_submitted_update
-AFTER UPDATE OF value ON send_outcomes
-WHEN json_valid(NEW.value)
-  AND json_extract(NEW.value, '$.outcome') = 'submitted'
-  AND (
-    NULLIF(json_extract(NEW.value, '$.preflightId'), '') IS NOT NULL
-    OR NULLIF(json_extract(NEW.value, '$.idempotencyKey'), '') IS NOT NULL
-  )
-BEGIN
-  DELETE FROM send_outcomes
-  WHERE id <> NEW.id
-    AND job_id = NEW.job_id
-    AND json_valid(value)
-    AND json_extract(value, '$.outcome') = 'submitted'
-    AND (
-      (
-        NULLIF(json_extract(NEW.value, '$.preflightId'), '') IS NOT NULL
-        AND json_extract(value, '$.preflightId') = json_extract(NEW.value, '$.preflightId')
-      )
-      OR (
-        NULLIF(json_extract(NEW.value, '$.idempotencyKey'), '') IS NOT NULL
-        AND json_extract(value, '$.idempotencyKey') = json_extract(NEW.value, '$.idempotencyKey')
-      )
-    );
-END;
-
+const RECONCILE_UNCERTAIN_WITH_SUBMITTED_SQL = `
 -- 8c. Reconcile applications stuck in 'uncertain' when send_outcomes already holds
 -- a confirmed 'submitted' outcome (and send_keys has not revised that preflight back
 -- to outcome_uncertain/not_submitted). Never touches genuinely unsettled uncertain rows.
@@ -1334,30 +1369,9 @@ WHERE status IN ('applying', 'not_sent', 'withdrawn')
     WHERE a.job_id = tracker.job_id
       AND a.state = 'submitted'
   );
+`;
 
--- 9. Backfill resume_pdf_assets rows for submitted applications that recorded a resume artifact.
-INSERT OR IGNORE INTO resume_pdf_assets (job_id, path, approved_at, sha256)
-SELECT
-  a.job_id,
-  json_extract(d.resume_artifact_json, '$.filePath'),
-  COALESCE(
-    CASE
-      WHEN NULLIF(trim(json_extract(d.resume_artifact_json, '$.approvedAt')), '') IS NOT NULL
-      THEN CAST(unixepoch(json_extract(d.resume_artifact_json, '$.approvedAt'), 'subsec') * 1000 AS INTEGER)
-    END,
-    r.approved_at,
-    a.submitted_at,
-    a.updated_at
-  ),
-  json_extract(d.resume_artifact_json, '$.sha256')
-FROM applications a
-JOIN application_details d ON d.application_id = a.id
-LEFT JOIN resumes r ON r.job_id = a.job_id
-WHERE a.state = 'submitted'
-  AND json_valid(d.resume_artifact_json)
-  AND NULLIF(trim(json_extract(d.resume_artifact_json, '$.filePath')), '') IS NOT NULL
-  AND NULLIF(trim(json_extract(d.resume_artifact_json, '$.sha256')), '') IS NOT NULL;
-
+const RECONCILE_NEEDS_YOU_SUFFIXES_SQL = `
 -- 10. Strip trailing " — Select..." / " - Select..." combobox placeholder suffixes
 -- from existing open needs_you.prompt rows (and open question_context_json prompts).
 UPDATE needs_you
@@ -1387,7 +1401,9 @@ WHERE question_context_json IS NOT NULL
   )
   AND ${stripSelectSuffixSql("json_extract(question_context_json, '$.prompt')")} <> json_extract(question_context_json, '$.prompt')
   AND trim(${stripSelectSuffixSql("json_extract(question_context_json, '$.prompt')")}) <> '';
+`;
 
+const RECONCILE_STALE_RESUMES_SQL = `
 -- 11. Clear stale resumes.state = 'failed' rows for jobs that are already stage = 'applied'
 -- without losing any saved draft/PDF/approval data.
 UPDATE resumes
@@ -1420,13 +1436,56 @@ WHERE state = 'failed'
     WHERE j.id = resumes.job_id
       AND j.stage = 'applied'
   );
-
--- Final parity sync for stage and tracker count tables.
-UPDATE job_stage_counts
-SET n = (SELECT COUNT(*) FROM jobs WHERE jobs.stage = job_stage_counts.stage);
-UPDATE tracker_counts
-SET n = (SELECT COUNT(*) FROM tracker WHERE tracker.status = tracker_counts.status);
 `;
+
+function tableHasRows(db: DatabaseSync, table: string): boolean {
+  return Boolean(db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get());
+}
+
+/**
+ * Runs idempotent legacy-state reconciliation on an existing database, skipping
+ * empty tables so normal opens and unit tests stay fast while existing databases
+ * reconcile completely.
+ */
+export function reconcileLegacyJobStore(db: DatabaseSync): void {
+  const hasJobs = tableHasRows(db, "jobs");
+  const hasApplications = tableHasRows(db, "applications");
+  const hasNeedsYou = tableHasRows(db, "needs_you");
+  const hasSendOutcomes = tableHasRows(db, "send_outcomes");
+  const hasTracker = tableHasRows(db, "tracker");
+
+  if (hasApplications) db.exec(RECONCILE_APPLICATIONS_SQL);
+  if (hasJobs) db.exec(RECONCILE_CLOSED_JOBS_SQL);
+  if (hasNeedsYou && tableHasRows(db, "job_sites"))
+    db.exec(RECONCILE_SITE_ACCESS_SQL);
+  if (hasTracker && hasApplications) db.exec(RECONCILE_TRACKER_NOT_SENT_SQL);
+  if (tableHasRows(db, "application_needs_you"))
+    db.exec(RECONCILE_APP_NEEDS_YOU_DEDUPE_SQL);
+  if (hasJobs) {
+    db.exec(RECONCILE_JUNK_APPLY_URLS_SQL);
+    if (tableHasRows(db, "job_keys"))
+      db.exec(RECONCILE_MIXED_CASE_JOB_KEYS_SQL);
+    if (hasApplications) db.exec(RECONCILE_DUPLICATE_JOBS_SQL);
+  }
+  if (hasApplications) db.exec(RECONCILE_APP_ERRORS_AND_ASSETS_SQL);
+  if (hasSendOutcomes) {
+    db.exec(RECONCILE_SEND_OUTCOMES_SQL);
+    if (hasApplications) db.exec(RECONCILE_UNCERTAIN_WITH_SUBMITTED_SQL);
+  }
+  if (hasNeedsYou) db.exec(RECONCILE_NEEDS_YOU_SUFFIXES_SQL);
+  if (hasJobs && tableHasRows(db, "resumes"))
+    db.exec(RECONCILE_STALE_RESUMES_SQL);
+  if (hasJobs) {
+    db.exec(
+      "UPDATE job_stage_counts SET n = (SELECT COUNT(*) FROM jobs WHERE jobs.stage = job_stage_counts.stage);",
+    );
+  }
+  if (hasTracker) {
+    db.exec(
+      "UPDATE tracker_counts SET n = (SELECT COUNT(*) FROM tracker WHERE tracker.status = tracker_counts.status);",
+    );
+  }
+}
 
 /**
  * Idempotently widens `tracker.status` CHECK constraint on existing databases
@@ -1488,5 +1547,5 @@ export const JOB_STORE_SCHEMA: readonly string[] = [
   SEND_GUARDS_SCHEMA,
   PREPARED_FORMS_SCHEMA,
   LEGACY_WORKSPACE_SCHEMA,
-  LEGACY_STATE_RECONCILIATION,
+  JOB_STORE_DEDUPE_TRIGGERS,
 ];
