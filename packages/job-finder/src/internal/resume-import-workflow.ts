@@ -1316,6 +1316,96 @@ export function isResumeImportActiveInProcess(
   return (activeResumeImportCounts.get(ctx.repository) ?? 0) > 0;
 }
 
+const CLEAN_TEXT_VISION_MIN_CHARS = 400;
+const CLEAN_TEXT_VISION_MIN_TOKENS = 60;
+const CLEAN_TEXT_VISION_MIN_QUALITY_SCORE = 0.75;
+const CLEAN_TEXT_VISION_MIN_NATIVE_COVERAGE = 0.7;
+const CLEAN_TEXT_VISION_MIN_READING_ORDER = 0.75;
+const CLEAN_TEXT_VISION_MAX_INVALID_UNICODE = 0.05;
+const CLEAN_TEXT_VISION_MAX_IMAGE_COVERAGE = 0.4;
+
+const VISION_IMAGE_GENERATION_WARNING_PATTERN =
+  /@napi-rs\/canvas|local resume image generation failed|pdf page image|vision branch could start/i;
+
+/**
+ * Visual resume analysis recovers text and layout from scanned, sparse, OCR'd,
+ * or reading-order-uncertain documents. Skip it when local text extraction
+ * already produced complete, high-confidence text across every page.
+ */
+export function shouldRunResumeVisionAnalysis(
+  bundle: ResumeDocumentBundle,
+): boolean {
+  const fullText = bundle.fullText?.trim() ?? "";
+  if (fullText.length < CLEAN_TEXT_VISION_MIN_CHARS) {
+    return true;
+  }
+
+  const tokenCount = fullText.split(/\s+/u).filter(Boolean).length;
+  if (tokenCount < CLEAN_TEXT_VISION_MIN_TOKENS) {
+    return true;
+  }
+
+  if (
+    bundle.primaryParserKind === "macos_vision_ocr" ||
+    bundle.primaryParserKind === "local_sidecar_fallback" ||
+    bundle.parserKinds.includes("macos_vision_ocr")
+  ) {
+    return true;
+  }
+
+  if (
+    bundle.route &&
+    bundle.route.routeKind !== "native_first" &&
+    bundle.route.routeKind !== "docx_native" &&
+    bundle.route.routeKind !== "plain_text_native"
+  ) {
+    return true;
+  }
+
+  if ((bundle.qualityWarnings?.length ?? 0) > 0) {
+    return true;
+  }
+
+  const quality = bundle.quality;
+  if (
+    !quality ||
+    quality.score < CLEAN_TEXT_VISION_MIN_QUALITY_SCORE ||
+    (quality.nativeTextCoverage ?? 1) < CLEAN_TEXT_VISION_MIN_NATIVE_COVERAGE ||
+    (quality.readingOrderConfidence ?? 1) <
+      CLEAN_TEXT_VISION_MIN_READING_ORDER ||
+    (quality.invalidUnicodeRatio ?? 0) >
+      CLEAN_TEXT_VISION_MAX_INVALID_UNICODE ||
+    (quality.imageCoverageRatio ?? 0) > CLEAN_TEXT_VISION_MAX_IMAGE_COVERAGE
+  ) {
+    return true;
+  }
+
+  if (bundle.pages.length === 0) {
+    return true;
+  }
+
+  for (const page of bundle.pages) {
+    const pageChars = page.text?.trim().length ?? page.charCount;
+    if (
+      page.usedOcr ||
+      pageChars === 0 ||
+      (page.qualityWarnings?.length ?? 0) > 0 ||
+      (page.quality?.nativeTextCoverage ?? 1) <
+        CLEAN_TEXT_VISION_MIN_NATIVE_COVERAGE ||
+      (page.quality?.readingOrderConfidence ?? 1) <
+        CLEAN_TEXT_VISION_MIN_READING_ORDER ||
+      (page.quality?.invalidUnicodeRatio ?? 0) >
+        CLEAN_TEXT_VISION_MAX_INVALID_UNICODE ||
+      (page.quality?.imageCoverageRatio ?? 0) >
+        CLEAN_TEXT_VISION_MAX_IMAGE_COVERAGE
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export async function runResumeImportWorkflow(
   ctx: ProfileContext,
   input: ResumeImportWorkflowInput,
@@ -1358,6 +1448,12 @@ async function runResumeImportWorkflowInProcess(
     runId,
     sourceResumeId: input.profile.baseResume.id,
   });
+  const visionNeeded = shouldRunResumeVisionAnalysis(bundle);
+  const relevantImportWarnings = visionNeeded
+    ? (input.importWarnings ?? [])
+    : (input.importWarnings ?? []).filter(
+        (warning) => !VISION_IMAGE_GENERATION_WARNING_PATTERN.test(warning),
+      );
   // Import paths hash the newly copied app-owned bytes before entering this
   // workflow. Refresh paths do not reread the file, so they deliberately bypass
   // the cache rather than trusting a possibly stale persisted digest.
@@ -1367,13 +1463,13 @@ async function runResumeImportWorkflowInProcess(
           profile: input.profile,
           searchPreferences: input.searchPreferences,
           documentBundle: bundle,
-          visionArtifact: input.visionArtifact,
+          visionArtifact: visionNeeded ? input.visionArtifact : null,
           // Older cached runs may contain diagnostics in warnings and
           // proof points rejected for matching a work-history bullet.
           promptVersion: "resume-analysis-prompts-v3",
           textProviderStatus: ctx.aiClient.getStatus(),
           visionProviderStatus:
-            input.visionArtifact && ctx.visionProvider
+            visionNeeded && input.visionArtifact && ctx.visionProvider
               ? ctx.visionProvider.getStatus()
               : null,
         })
@@ -1391,7 +1487,7 @@ async function runResumeImportWorkflowInProcess(
       now,
     });
     const analysisWarnings = uniqueStrings([
-      ...(input.importWarnings ?? []),
+      ...relevantImportWarnings,
       ...cachedAnalysis.run.warnings.filter(
         (warning) =>
           !warning.includes(
@@ -1527,13 +1623,12 @@ async function runResumeImportWorkflowInProcess(
     visionProviderLabel: null,
     modelRoles: {
       text: { status: "not_started" },
-      vision: { status: input.visionArtifact ? "not_started" : "skipped" },
+      vision: {
+        status: visionNeeded && input.visionArtifact ? "not_started" : "skipped",
+      },
       adjudication: { status: "not_started" },
     },
-    warnings: uniqueStrings([
-      ...(input.importWarnings ?? []),
-      ...bundle.warnings,
-    ]),
+    warnings: uniqueStrings([...relevantImportWarnings, ...bundle.warnings]),
     errorMessage: null,
     analysisCacheIdentity,
     analysisCacheHit: false,
@@ -1556,14 +1651,18 @@ async function runResumeImportWorkflowInProcess(
   try {
     const textStartedAt = new Date().toISOString();
     const textBranchStartedAtMs = performance.now();
-    const visionArtifact = input.visionArtifact;
+    const visionArtifact = visionNeeded ? input.visionArtifact : null;
     const visionProvider = ctx.visionProvider;
-    const visionSkipMessage =
-      !visionArtifact || visionArtifact.pages.length === 0
+    const visionSkipMessage = !visionNeeded
+      ? "Skipped visual scan because local text extraction already produced complete, high-confidence text."
+      : !visionArtifact || visionArtifact.pages.length === 0
         ? "No local resume page images were available for the vision branch."
         : "Resume vision provider is not configured; text import continued.";
     const canRunVision = Boolean(
-      visionArtifact && visionArtifact.pages.length > 0 && visionProvider,
+      visionNeeded &&
+        visionArtifact &&
+        visionArtifact.pages.length > 0 &&
+        visionProvider,
     );
     const visionStartedAt = canRunVision ? textStartedAt : null;
     const visionTimeoutMs = canRunVision
@@ -2339,7 +2438,7 @@ async function runResumeImportWorkflowInProcess(
             extractionStatus: bundle.fullText ? "failed" : "needs_text",
             lastAnalyzedAt: null,
             analysisWarnings: uniqueStrings([
-              ...(input.importWarnings ?? []),
+              ...relevantImportWarnings,
               ...bundle.warnings,
               run.errorMessage ?? "Resume import failed.",
             ]),

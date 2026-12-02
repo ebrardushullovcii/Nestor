@@ -75,6 +75,26 @@ export function indexUrlKey(url: string, requestedUrl?: string): string {
   return parsed.href;
 }
 
+const PERSISTED_SUMMARY_PATTERN =
+  /(Persisted: \d+ read; \d+ added(?:; \d+ hidden)?)\./;
+
+/**
+ * Surfaces how many read listings merged into already-saved jobs so per-source
+ * summaries account for every persisted listing (added + hidden + merged).
+ */
+export function appendMergedCountToSourceMessage(
+  message: string,
+  merged: number,
+): string {
+  if (merged <= 0 || !message) return message;
+  if (/Persisted: [^.]*already saved\/merged\./.test(message)) return message;
+  if (!PERSISTED_SUMMARY_PATTERN.test(message)) return message;
+  return message.replace(
+    PERSISTED_SUMMARY_PATTERN,
+    `$1; ${merged} already saved/merged.`,
+  );
+}
+
 /** Each source keeps ordered waves while other sources and fit advance independently. */
 export function createSearchPipeline(input: {
   deps: JobSearchRunnerDeps;
@@ -122,6 +142,19 @@ export function createSearchPipeline(input: {
   const durable = createSearchSourcesStore(deps.store);
   let missingSourceTotal = 0;
   const missingSourceBySource = new Map<string, number>();
+  const mergedBySource = new Map<string, number>();
+  const applyMergedSummary = (source: SourceWork) => {
+    const merged = mergedBySource.get(source.target.id) ?? 0;
+    if (merged <= 0 || !source.row.message) return;
+    const updated = appendMergedCountToSourceMessage(
+      source.row.message,
+      merged,
+    );
+    if (updated === source.row.message) return;
+    source.row.message = updated;
+    durable.put(input.searchId, source.row);
+    input.write(source);
+  };
   const noteMissingSource = (
     stage: string,
     sourceId: string,
@@ -203,6 +236,42 @@ export function createSearchPipeline(input: {
         else source.row.added++;
       } else if (sourceId) {
         noteMissingSource("save_origin", sourceId, 1);
+      }
+    }
+    if (inWindow && saved.merged.length > 0) {
+      const mergedSet = new Set(saved.merged);
+      const newIds = new Set([...saved.added, ...saved.hidden]);
+      if (saved.ids && saved.ids.length === kept.length) {
+        const claimedNew = new Set<number>();
+        for (let index = 0; index < kept.length; index += 1) {
+          const id = saved.ids[index]!;
+          const job = kept[index]!;
+          if (newIds.has(id) && !claimedNew.has(id)) {
+            claimedNew.add(id);
+            continue;
+          }
+          if (!mergedSet.has(id)) continue;
+          if (sources.has(job.sourceId)) {
+            mergedBySource.set(
+              job.sourceId,
+              (mergedBySource.get(job.sourceId) ?? 0) + 1,
+            );
+          } else if (job.sourceId) {
+            noteMissingSource("save_merged", job.sourceId, 1);
+          }
+        }
+      } else {
+        for (const id of saved.merged) {
+          const sourceId = origins.get(id)?.sourceId;
+          if (sourceId && sources.has(sourceId)) {
+            mergedBySource.set(
+              sourceId,
+              (mergedBySource.get(sourceId) ?? 0) + 1,
+            );
+          } else if (sourceId) {
+            noteMissingSource("save_merged", sourceId, 1);
+          }
+        }
       }
     }
     // Every sighting above is merged before a fit request gets its job id.
@@ -350,6 +419,7 @@ export function createSearchPipeline(input: {
         input.write(source);
         durable.put(input.searchId, source.row);
         input.settled(source);
+        applyMergedSummary(source);
       }
     });
   /**
@@ -726,6 +796,7 @@ export function createSearchPipeline(input: {
           const source = sources.get(id)!;
           input.write(source);
           input.settled(source);
+          applyMergedSummary(source);
         }
       }
       const prepared = deps.store.prepareListingCards(inWindow);
@@ -926,6 +997,7 @@ export function createSearchPipeline(input: {
           source.row.phase = "reading";
         input.write(source);
         input.settled(source);
+        applyMergedSummary(source);
       }
       await readNewRelated(screened.related, false);
     },
@@ -1202,6 +1274,9 @@ export function createSearchPipeline(input: {
           if (readsInFlight.size) continue;
         }
         break;
+      }
+      for (const source of sources.values()) {
+        applyMergedSummary(source);
       }
       if (readError) throw readError;
     },

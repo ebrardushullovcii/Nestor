@@ -28,6 +28,7 @@ import { promoteGroundedSharedMemoryCandidates } from "./resume-import-shared-me
 import {
   RESUME_IMPORT_AI_UNAVAILABLE_MESSAGE,
   RESUME_IMPORT_CANCELLED_MESSAGE,
+  shouldRunResumeVisionAnalysis,
 } from "./resume-import-workflow";
 
 const seed = createSeed();
@@ -867,3 +868,194 @@ test.each([true, false])(
     expect(started).toHaveLength(4);
   },
 );
+
+describe("clean-text PDF vision skipping", () => {
+  const cleanPdfText = [
+    seed.profile.fullName,
+    "alex.taylor@example.test | +1 555-010-2233 | Berlin, Germany",
+    "SUMMARY",
+    "Senior full-stack software engineer with 8 years of experience designing, building, and scaling web applications, distributed services, and data-intensive developer tools using TypeScript, React, Node.js, PostgreSQL, and cloud infrastructure.",
+    "EXPERIENCE",
+    "Northstar Labs — Senior Software Engineer (2022 - Present)",
+    "- Architected a multi-region document ingestion pipeline processing over 2 million files per week with 99.95% availability.",
+    "- Led migration from monolithic REST endpoints to typed GraphQL and event-driven microservices, cutting median API latency by 42%.",
+    "- Mentored six engineers across frontend and platform teams and established automated contract testing.",
+    "Copperline Systems — Software Engineer (2019 - 2022)",
+    "- Built interactive workflow builders and live analytics dashboards in React and TypeScript for enterprise operations teams.",
+    "- Optimized PostgreSQL indexing and batch workers to reduce nightly billing reconciliation runtime from 3 hours to 18 minutes.",
+    "EDUCATION",
+    "B.Sc. in Computer Science, Technical University of Berlin (2015 - 2019)",
+  ].join("\n");
+
+  test("shouldRunResumeVisionAnalysis skips clean high-confidence local_pdf_layout PDFs and runs for sparse/OCR/low-quality PDFs", () => {
+    const cleanBundle = createTestBundle({
+      fullText: cleanPdfText,
+      primaryParserKind: "local_pdf_layout",
+      parserKinds: ["local_pdf_layout"],
+      routeKind: "native_first",
+      qualityScore: 0.94,
+    });
+    expect(shouldRunResumeVisionAnalysis(cleanBundle)).toBe(false);
+
+    const sparseBundle = createTestBundle({
+      fullText: "Alex Taylor\nalex@example.test",
+      primaryParserKind: "local_pdf_layout",
+      parserKinds: ["local_pdf_layout"],
+    });
+    expect(shouldRunResumeVisionAnalysis(sparseBundle)).toBe(true);
+
+    const ocrBundle = createTestBundle({
+      fullText: cleanPdfText,
+      primaryParserKind: "macos_vision_ocr",
+      parserKinds: ["macos_vision_ocr"],
+      routeKind: "ocr_first",
+      qualityScore: 0.9,
+    });
+    expect(shouldRunResumeVisionAnalysis(ocrBundle)).toBe(true);
+
+    const hybridBundle = createTestBundle({
+      fullText: cleanPdfText,
+      primaryParserKind: "local_pdf_layout",
+      parserKinds: ["local_pdf_layout"],
+      routeKind: "hybrid_compare",
+      qualityScore: 0.9,
+    });
+    expect(shouldRunResumeVisionAnalysis(hybridBundle)).toBe(true);
+
+    const lowQualityBundle = createTestBundle({
+      fullText: cleanPdfText,
+      primaryParserKind: "local_pdf_layout",
+      parserKinds: ["local_pdf_layout"],
+      routeKind: "native_first",
+      qualityScore: 0.62,
+    });
+    expect(shouldRunResumeVisionAnalysis(lowQualityBundle)).toBe(true);
+
+    const scannedPageBundle = {
+      ...cleanBundle,
+      pages: [
+        {
+          ...cleanBundle.pages[0]!,
+          quality: {
+            ...cleanBundle.pages[0]!.quality!,
+            imageCoverageRatio: 0.85,
+          },
+        },
+      ],
+    };
+    expect(shouldRunResumeVisionAnalysis(scannedPageBundle)).toBe(true);
+  });
+
+  test("skips resume_visual_analysis and omits canvas warnings on a clean-text PDF import", async () => {
+    const ai = createAiClient();
+    const extractResumeVision = vi.fn(() =>
+      Promise.resolve({
+        analysisProviderKind: "openai_compatible_vision" as const,
+        analysisProviderLabel: "Vision",
+        primaryErrorMessage: null,
+        candidates: [],
+        notes: [],
+        warnings: [],
+      }),
+    );
+    const cleanBundle = createTestBundle({
+      fullText: cleanPdfText,
+      primaryParserKind: "local_pdf_layout",
+      parserKinds: ["local_pdf_layout"],
+      routeKind: "native_first",
+      qualityScore: 0.94,
+    });
+    const { profileWork } = createProfileServiceHarness({
+      aiClient: {
+        ...ai,
+        getStatus: () => ({ ...ai.getStatus(), kind: "openai_compatible" }),
+        extractResumeImportStage: (input) =>
+          Promise.resolve({
+            stage: input.stage,
+            analysisProviderKind: "openai_compatible",
+            analysisProviderLabel: "Test",
+            candidates:
+              input.stage === "identity_summary"
+                ? [
+                    createStageCandidate({
+                      target: {
+                        section: "identity",
+                        key: "fullName",
+                        recordId: null,
+                      },
+                      label: "Name",
+                      value: seed.profile.fullName,
+                      confidence: 0.96,
+                      overall: 0.96,
+                      sourceBlockIds: [cleanBundle.blocks[0]!.id],
+                    }),
+                  ]
+                : [],
+            notes: [],
+          }),
+      },
+      visionProvider: {
+        getStatus: () => ({
+          ...ai.getStatus(),
+          role: "vision",
+          kind: "openai_compatible_vision",
+        }),
+        extractResumeVision,
+      },
+    });
+
+    const sourceResumeId = seed.profile.baseResume.id;
+    const result = await profileWork.runResumeImport({
+      baseResume: {
+        ...seed.profile.baseResume,
+        fileName: "clean-resume.pdf",
+        textContent: cleanPdfText,
+      },
+      documentBundle: cleanBundle,
+      importWarnings: [
+        'Local resume image generation failed: Cannot load "@napi-rs/canvas" package.',
+      ],
+      visionArtifact: {
+        id: "clean_pdf_vision_artifact",
+        runId: "seed_run",
+        sourceResumeId,
+        sourceFileKind: "pdf",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        retained: "temporary",
+        warnings: [],
+        pages: [
+          {
+            id: "page_1",
+            sourceResumeId,
+            sourceFileKind: "pdf",
+            pageNumber: 1,
+            renderKind: "pdf_page_image",
+            mimeType: "image/png",
+            width: 1200,
+            height: 1600,
+            byteLength: 4,
+            sha256: "abc123",
+            dataUrl: "data:image/png;base64,AAAA",
+            storagePath: null,
+            retained: "temporary",
+            generatedAt: "2026-12-01T00:00:00.000Z",
+            warnings: [],
+          },
+        ],
+      },
+    });
+
+    expect(extractResumeVision).not.toHaveBeenCalled();
+    expect(result.latestResumeImportRun?.modelRoles?.vision.status).toBe(
+      "skipped",
+    );
+    expect(result.latestResumeImportRun?.modelRoles?.vision.warning).toContain(
+      "complete, high-confidence text",
+    );
+    expect(
+      result.latestResumeImportRun?.warnings.some((w) =>
+        w.includes("@napi-rs/canvas"),
+      ),
+    ).toBe(false);
+  });
+});
