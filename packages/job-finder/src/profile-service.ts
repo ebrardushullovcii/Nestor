@@ -135,13 +135,14 @@ export function createProfileService(options: ProfileServiceOptions) {
     activeSourceDebugPromiseRef,
     activeResumeVisionRunIds: new Set(),
     backgroundWork: new Set(),
-    saveJobSiteMetadata(targetId, updater) {
+    saveJobSiteMetadata(targetId, updater, runtime) {
       return Promise.resolve().then(() => {
         const site = jobSites?.get(Number(targetId));
         if (!site || !jobSites)
           throw new Error(`Unknown job site '${targetId}'.`);
         const next = updater(jobSiteTarget(site));
         const saved = jobSites.record(site.id, {
+          ...runtime,
           instructionStatus: next.instructionStatus,
           validatedInstructionId: next.validatedInstructionId,
           draftInstructionId: next.draftInstructionId,

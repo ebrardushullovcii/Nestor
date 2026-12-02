@@ -4,6 +4,7 @@ import { jobSiteTarget } from "@nestor/contracts";
 import {
   SourceDebugCompactionStateSchema,
   SourceDebugEvidenceRefSchema,
+  SourceDebugPhaseEvidenceSchema,
   SourceDebugRunRecordSchema,
   SourceDebugWorkerAttemptSchema,
   SourceInstructionArtifactSchema,
@@ -335,6 +336,8 @@ export async function runSourceDebugWorkflow(
   let browserSetupMs: number | null = null;
   let finalizationMs: number | null = null;
   let finishedEarlyAfterUsefulDraft = false;
+  let providerApiFailure: { missingApiUrl: string; httpStatus: number } | null =
+    null;
 
   try {
     const inferredSourceIntelligence = inferSourceIntelligenceFromTarget({
@@ -364,7 +367,7 @@ export async function runSourceDebugWorkflow(
         signal: executionSignal,
       });
 
-      if (publicProviderCheck) {
+      if (publicProviderCheck && "attempt" in publicProviderCheck) {
         const attempt = SourceDebugWorkerAttemptSchema.parse({
           ...publicProviderCheck.attempt,
           timing: buildSourceDebugTimingSummary(
@@ -395,24 +398,28 @@ export async function runSourceDebugWorkflow(
         );
         await ctx.repository.upsertSourceDebugAttempt(attempt);
         await ctx.repository.upsertSourceInstructionArtifact(instruction);
-        await ctx.saveJobSiteMetadata(normalizedTarget.id, (currentTarget) => ({
-          ...currentTarget,
-          instructionStatus:
-            instruction.status === "validated"
-              ? "validated"
-              : currentTarget.validatedInstructionId
+        await ctx.saveJobSiteMetadata(
+          normalizedTarget.id,
+          (currentTarget) => ({
+            ...currentTarget,
+            instructionStatus:
+              instruction.status === "validated"
                 ? "validated"
-                : instruction.status,
-          draftInstructionId:
-            instruction.status === "validated" ? null : instruction.id,
-          validatedInstructionId:
-            instruction.status === "validated"
-              ? instruction.id
-              : currentTarget.validatedInstructionId,
-          lastDebugRunId: run.id,
-          lastVerifiedAt: instruction.verification?.verifiedAt ?? null,
-          staleReason: null,
-        }));
+                : currentTarget.validatedInstructionId
+                  ? "validated"
+                  : instruction.status,
+            draftInstructionId:
+              instruction.status === "validated" ? null : instruction.id,
+            validatedInstructionId:
+              instruction.status === "validated"
+                ? instruction.id
+                : currentTarget.validatedInstructionId,
+            lastDebugRunId: run.id,
+            lastVerifiedAt: instruction.verification?.verifiedAt ?? null,
+            staleReason: null,
+          }),
+          { health: "healthy", lane: "http" },
+        );
         finalizationMs = Date.now() - finalizationStartedAtMs;
         const completedAt = new Date().toISOString();
         run = SourceDebugRunRecordSchema.parse({
@@ -438,6 +445,7 @@ export async function runSourceDebugWorkflow(
         return run;
       }
 
+      providerApiFailure = publicProviderCheck;
       run = SourceDebugRunRecordSchema.parse({
         ...run,
         phases: sourceDebugPhases,
@@ -556,7 +564,10 @@ export async function runSourceDebugWorkflow(
             maxSteps: Infinity,
             startingUrls: phaseStartingUrls,
             siteLabel: `${normalizedTarget.label} ${formatStatusLabel(phase)}`,
-            navigationHostnames: [targetUrl.hostname],
+            navigationHostnames: uniqueStrings([
+              targetUrl.hostname,
+              ...phaseStartingUrls.map((url) => new URL(url).hostname),
+            ]),
             siteInstructions: composeSourceDebugInstructions(
               normalizedTarget,
               adapter,
@@ -568,6 +579,11 @@ export async function runSourceDebugWorkflow(
               ...adapter.toolUsageNotes,
               "Prefer concise, high-confidence evidence over broad exploration.",
               "Stop when the phase goal has been proven or blocked.",
+              ...(providerApiFailure
+                ? [
+                    `The public provider API at ${providerApiFailure.missingApiUrl} returned HTTP ${providerApiFailure.httpStatus}.`,
+                  ]
+                : []),
             ]),
             taskPacket: phasePacket,
             relevantUrlSubstrings: adapter.relevantUrlSubstrings,
@@ -655,6 +671,23 @@ export async function runSourceDebugWorkflow(
           ),
           ...visualArtifacts.evidenceRefs,
         ];
+        if (providerApiFailure && phase === "site_structure_mapping") {
+          evidenceRefs.push(
+            SourceDebugEvidenceRefSchema.parse({
+              id: `${attemptId}_provider_api`,
+              runId: run.id,
+              attemptId,
+              targetId: normalizedTarget.id,
+              phase,
+              kind: "url",
+              label: "Public provider API",
+              capturedAt: debugResult.startedAt,
+              url: providerApiFailure.missingApiUrl,
+              storagePath: null,
+              excerpt: `Public provider API returned HTTP ${providerApiFailure.httpStatus}.`,
+            }),
+          );
+        }
 
         await ctx.repository.upsertSourceDebugEvidenceRefs(evidenceRefs);
 
@@ -678,8 +711,16 @@ export async function runSourceDebugWorkflow(
             visualArtifacts.visualEvidence.map((evidence) => evidence.summary),
           ),
           ...filterSourceDebugWarnings(debugFindings?.warnings ?? []),
-          ...filterSourceDebugWarnings([debugResult.warning]),
         ]);
+        const listingPageUrls = uniqueStrings(
+          debugResult.jobs.flatMap((job) =>
+            job.producingPageUrl &&
+            job.producingPageUrl !== job.canonicalUrl &&
+            job.producingPageUrl !== job.applicationUrl
+              ? [job.producingPageUrl]
+              : [],
+          ),
+        );
         const phaseTiming = buildSourceDebugTimingSummary(
           progressEvents.filter((event) => event.phase === phase),
           debugResult.startedAt,
@@ -731,9 +772,11 @@ export async function runSourceDebugWorkflow(
                     jobsFound: debugResult.jobs.length,
                     agentReason: completion.completionReason,
                   })
-                : completion.completionMode !== "structured_finish" &&
-                    completion.completionMode !== "forced_finish"
-                  ? completion.completionReason
+                : debugResult.agentMetadata?.incomplete ||
+                    (completion.completionMode !== "structured_finish" &&
+                      completion.completionMode !== "forced_finish")
+                  ? (completion.completionReason ??
+                    "Source check ended before it could verify the site.")
                   : null)),
           resultSummary: debugFindings?.summary
             ? debugFindings.summary
@@ -773,7 +816,13 @@ export async function runSourceDebugWorkflow(
                 : [],
           avoidStrategyFingerprints: [strategyFingerprint],
           evidenceRefIds: evidenceRefs.map((evidenceRef) => evidenceRef.id),
-          phaseEvidence: completion.phaseEvidence,
+          phaseEvidence:
+            listingPageUrls.length > 0
+              ? SourceDebugPhaseEvidenceSchema.parse({
+                  ...completion.phaseEvidence,
+                  listingPageUrls,
+                })
+              : completion.phaseEvidence,
           visualEvidence: visualArtifacts.visualEvidence,
           compactionState: (() => {
             const parsedCompactionState = debugResult.agentMetadata
@@ -902,6 +951,7 @@ export async function runSourceDebugWorkflow(
               adapterKind,
               null,
               synthesizedInstruction ?? preservedRouteHintArtifact,
+              providerApiFailure?.missingApiUrl,
             );
           synthesizedInstruction = nextSynthesizedInstruction;
 
@@ -959,30 +1009,33 @@ export async function runSourceDebugWorkflow(
         }),
       });
       await ctx.persistSourceDebugRun(run);
-      await ctx.saveJobSiteMetadata(normalizedTarget.id, (currentTarget) => ({
-        ...currentTarget,
-        lastDebugRunId: run.id,
-      }));
+      await ctx.saveJobSiteMetadata(
+        normalizedTarget.id,
+        (currentTarget) => ({
+          ...currentTarget,
+          lastDebugRunId: run.id,
+          staleReason: run.finalSummary,
+        }),
+        { health: "failed" },
+      );
       return run;
     }
 
+    const replayAttempt = attempts.findLast(
+      (attempt) => attempt.phase === "replay_verification",
+    );
+    const replayPassed = replayAttempt?.outcome === "succeeded";
     const verification = SourceInstructionVerificationSchema.parse({
       id: `source_instruction_verification_${run.id}`,
       replayRunId: run.id,
       verifiedAt: new Date().toISOString(),
-      outcome: attempts.some(
-        (attempt) =>
-          attempt.phase === "replay_verification" &&
-          attempt.outcome === "succeeded",
-      )
-        ? "passed"
-        : "failed",
-      proofSummary:
-        attempts.find((attempt) => attempt.phase === "replay_verification")
-          ?.resultSummary ?? null,
-      reason:
-        attempts.find((attempt) => attempt.phase === "replay_verification")
-          ?.blockerSummary ?? null,
+      outcome: replayPassed ? "passed" : "failed",
+      proofSummary: replayAttempt?.resultSummary ?? null,
+      reason: replayPassed
+        ? null
+        : (replayAttempt?.blockerSummary ??
+          replayAttempt?.completionReason ??
+          "Source check did not verify a reusable browser path."),
       versionInfo: buildSourceInstructionVersionInfo(adapterKind),
     });
 
@@ -995,6 +1048,7 @@ export async function runSourceDebugWorkflow(
       reviewInstructionArtifact ??
         synthesizedInstruction ??
         preservedRouteHintArtifact,
+      providerApiFailure?.missingApiUrl,
     );
     const preserveExistingValidatedInstruction =
       reviewInstructionArtifact?.status === "validated" &&
@@ -1025,27 +1079,38 @@ export async function runSourceDebugWorkflow(
     executionSignal.throwIfAborted();
     const finalizationStartedAtMs = Date.now();
     await ctx.repository.upsertSourceInstructionArtifact(instructionToPersist);
-    await ctx.saveJobSiteMetadata(normalizedTarget.id, (currentTarget) => ({
-      ...currentTarget,
-      instructionStatus: preserveExistingValidatedInstruction
-        ? currentTarget.validatedInstructionId
-          ? "validated"
-          : instructionToPersist.status
-        : instructionToPersist.status,
-      draftInstructionId:
-        preserveExistingValidatedInstruction ||
-        instructionToPersist.status !== "validated"
-          ? instructionToPersist.id
-          : null,
-      validatedInstructionId:
-        instructionToPersist.status === "validated"
-          ? instructionToPersist.id
-          : currentTarget.validatedInstructionId,
-      lastDebugRunId: run.id,
-      lastVerifiedAt: verification.verifiedAt,
-      staleReason:
-        verification.outcome === "passed" ? null : verification.reason,
-    }));
+    await ctx.saveJobSiteMetadata(
+      normalizedTarget.id,
+      (currentTarget) => ({
+        ...currentTarget,
+        instructionStatus: preserveExistingValidatedInstruction
+          ? currentTarget.validatedInstructionId
+            ? "validated"
+            : instructionToPersist.status
+          : instructionToPersist.status,
+        draftInstructionId:
+          preserveExistingValidatedInstruction ||
+          instructionToPersist.status !== "validated"
+            ? instructionToPersist.id
+            : null,
+        validatedInstructionId:
+          instructionToPersist.status === "validated"
+            ? instructionToPersist.id
+            : currentTarget.validatedInstructionId,
+        lastDebugRunId: run.id,
+        lastVerifiedAt: replayPassed
+          ? verification.verifiedAt
+          : currentTarget.lastVerifiedAt,
+        staleReason: verification.reason,
+      }),
+      {
+        health: replayPassed ? "healthy" : "failed",
+        ...(instructionToPersist.intelligence.collection.preferredMethod ===
+        "browser"
+          ? { lane: "browser" }
+          : {}),
+      },
+    );
     finalizationMs = Date.now() - finalizationStartedAtMs;
     const completedAt = new Date().toISOString();
     run = SourceDebugRunRecordSchema.parse({
@@ -1060,12 +1125,9 @@ export async function runSourceDebugWorkflow(
       completedAt,
       activePhase: null,
       finalSummary:
+        verification.reason ??
         verification.proofSummary ??
-        (finishedEarlyAfterUsefulDraft
-          ? "Source debug stopped after proving a useful draft route on an auth-limited surface."
-          : // A failed check tells the footer why, in the row's own words.
-            (verification.outcome === "failed" && verification.reason) ||
-            "Source debug workflow completed."),
+        "Source debug workflow completed.",
       instructionArtifactId: instructionToPersist.id,
       timing: buildSourceDebugRunTimingSummary({
         events: progressEvents,
@@ -1124,6 +1186,16 @@ export async function runSourceDebugWorkflow(
       }),
     });
     await ctx.persistSourceDebugRun(run);
+    if (openFailure || (interrupted && !executionSignal.aborted)) {
+      await ctx.saveJobSiteMetadata(
+        normalizedTarget.id,
+        (currentTarget) => ({
+          ...currentTarget,
+          staleReason: run.finalSummary,
+        }),
+        { health: "failed" },
+      );
+    }
     if (!interrupted && !openFailure) {
       throw error;
     }

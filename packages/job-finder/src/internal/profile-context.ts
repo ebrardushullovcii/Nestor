@@ -10,6 +10,7 @@ import type {
 } from "@nestor/browser-runtime";
 import type {
   JobDiscoveryTarget,
+  JobSiteRuntimeUpdate,
   JobSource,
   SourceDebugRunRecord,
 } from "@nestor/contracts";
@@ -44,6 +45,7 @@ export interface ProfileContext {
   saveJobSiteMetadata: (
     targetId: string,
     updater: (target: JobDiscoveryTarget) => JobDiscoveryTarget,
+    runtime?: Pick<JobSiteRuntimeUpdate, "health" | "lane">,
   ) => Promise<JobDiscoveryTarget>;
   persistSourceDebugRun: (run: SourceDebugRunRecord) => Promise<void>;
   openRunBrowserSession: (

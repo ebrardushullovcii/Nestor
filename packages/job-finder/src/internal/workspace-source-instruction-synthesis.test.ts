@@ -61,6 +61,57 @@ function createVerification(runId: string, outcome: "passed" | "failed") {
 }
 
 describe("synthesizeSourceInstructionArtifact", () => {
+  test("keeps legacy runtime status text out of synthesized instructions", () => {
+    const target = createTarget();
+    const run = createRun(target.id);
+    const stopNotice =
+      "Stopped early after reading 0 listings from this site. How many were kept is shown with this search's results.";
+    const blocker = "Connection went idle while reading listing cards.";
+    const completionReason = "Runtime stopped while opening a job detail page.";
+    const artifact = synthesizeSourceInstructionArtifact(
+      target,
+      { ...run, finalSummary: stopNotice },
+      [
+        SourceDebugWorkerAttemptSchema.parse({
+          id: "attempt_stopped",
+          runId: run.id,
+          targetId: target.id,
+          phase: "job_detail_validation",
+          startedAt: "2026-12-01T10:00:00.000Z",
+          outcome: "partial",
+          completionMode: "stalled",
+          completionReason,
+          strategyLabel: "Job detail validation",
+          strategyFingerprint: "job_detail_validation",
+          resultSummary: stopNotice,
+          blockerSummary: blocker,
+          confirmedFacts: [
+            stopNotice,
+            blocker,
+            `Detail note: ${completionReason}`,
+            "Navigation note: The Jobs tab shows the listing cards.",
+          ],
+        }),
+      ],
+      "target_site",
+      null,
+    );
+
+    expect(artifact.status).toBe("draft");
+    expect(artifact.notes).toBeNull();
+    expect(artifact.navigationGuidance).toEqual([
+      "Navigation note: The Jobs tab shows the listing cards.",
+    ]);
+    expect(artifact.searchGuidance).toEqual([]);
+    expect(artifact.applyGuidance).toEqual([]);
+    expect(artifact.detailGuidance).not.toContain(
+      `Detail note: ${completionReason}`,
+    );
+    expect(artifact.intelligence.collection.listingMarkers).toEqual([
+      "The Jobs tab shows the listing cards.",
+    ]);
+  });
+
   test("replaces superseded draft notes on passed replay verification instead of concatenating contradictions", () => {
     const target = createTarget();
     const run = createRun(target.id);

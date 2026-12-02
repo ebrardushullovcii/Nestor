@@ -328,9 +328,11 @@ describe("public provider ATS acceptance matrix", () => {
       expect(fetchSpy).toHaveBeenCalledTimes(1);
       expect(fetchSpy.mock.calls[0]?.[0]).toBe(expectedApiUrl);
       expect(fetchSpy.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
-      expect(result).not.toBeNull();
-      expect(result?.jobCount).toBe(1);
-      expect(result?.artifact).toMatchObject({
+      if (!result || !("attempt" in result)) {
+        throw new Error("Expected a verified public provider result.");
+      }
+      expect(result.jobCount).toBe(1);
+      expect(result.artifact).toMatchObject({
         status: "validated",
         intelligence: {
           provider: { key: providerKey, apiAvailability: "available" },

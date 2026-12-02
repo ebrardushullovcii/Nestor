@@ -9,6 +9,7 @@ import {
 import {
   collectAttemptInstructionGuidance,
   filterSourceDebugWarnings,
+  isSourceDebugRunDiagnostic,
 } from "./source-instructions";
 import { normalizeText, uniqueStrings } from "./shared";
 import { buildSourceInstructionVersionInfo } from "./workspace-helpers";
@@ -233,6 +234,7 @@ export function synthesizeSourceInstructionArtifact(
   adapterKind: JobSource,
   verification: SourceInstructionArtifact["verification"],
   currentArtifact?: SourceInstructionArtifact | null,
+  missingProviderApiUrl?: string,
 ): SourceInstructionArtifact {
   const hasPartialTimeoutEvidence = attempts.some(
     (attempt) => attempt.completionMode === "timed_out_with_partial_evidence",
@@ -250,6 +252,7 @@ export function synthesizeSourceInstructionArtifact(
     attempts,
     currentArtifact: currentArtifact ?? null,
     verification,
+    ...(missingProviderApiUrl ? { missingProviderApiUrl } : {}),
   });
   const navigationGuidance = cleanLines(checkNotes.navigation);
   const searchGuidance = cleanLines(checkNotes.search);
@@ -277,21 +280,13 @@ export function synthesizeSourceInstructionArtifact(
     ...baseApplyGuidance,
     ...missingAuthGuidance,
   ]);
-  const warnings = uniqueStrings([
-    ...filterSourceDebugWarnings(
-      attempts.flatMap((attempt) => [attempt.blockerSummary]),
+  const warnings = filterSourceDebugWarnings(
+    attempts.flatMap((attempt) =>
+      (attempt.phaseEvidence?.warnings ?? []).filter(
+        (line) => !isSourceDebugRunDiagnostic(line, attempt),
+      ),
     ),
-    ...(hasPartialTimeoutEvidence
-      ? [
-          "The check ran out of time before it could finish its report, so this guidance is partial. Check the source again to complete it.",
-        ]
-      : []),
-    ...(hasUnstructuredFailure
-      ? [
-          "The check ended before it could report what it learned, so this guidance is a draft. Check the source again to complete it.",
-        ]
-      : []),
-  ]);
+  );
   const hasGuidance =
     navigationGuidance.length + searchGuidance.length + detailGuidance.length >
     0;
@@ -307,6 +302,7 @@ export function synthesizeSourceInstructionArtifact(
         ? "unsupported"
         : "draft";
 
+  const finalSummary = run.finalSummary;
   return SourceInstructionArtifactSchema.parse({
     id:
       run.instructionArtifactId ??
@@ -318,7 +314,13 @@ export function synthesizeSourceInstructionArtifact(
     acceptedAt: status === "validated" ? new Date().toISOString() : null,
     basedOnRunId: run.id,
     basedOnAttemptIds: attempts.map((attempt) => attempt.id),
-    notes: run.finalSummary ?? null,
+    notes:
+      finalSummary &&
+      !attempts.some((attempt) =>
+        isSourceDebugRunDiagnostic(finalSummary, attempt),
+      )
+        ? finalSummary
+        : null,
     navigationGuidance,
     searchGuidance,
     detailGuidance,
