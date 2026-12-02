@@ -1,10 +1,10 @@
-import { buildListingFitPerson } from "@nestor/browser-agent";
+import { buildListingFitPerson, type fitJobs } from "@nestor/browser-agent";
 import { createHash } from "node:crypto";
 import { toJobSearchGoals, type JobDetail } from "@nestor/contracts";
 import type { JobSearchContext } from "./types";
 
 // Retires previous judgments when the listing-fit instructions change.
-export const LISTING_FIT_SCORER_VERSION = 18;
+export const LISTING_FIT_SCORER_VERSION = 19;
 const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -45,9 +45,14 @@ export function fitContextFingerprints(context: JobSearchContext) {
   };
 }
 
+type CompanyApplicationHistory = Parameters<
+  typeof fitJobs
+>[0]["jobs"][number]["companyApplicationHistory"];
+
 export function fitInputFingerprint(
   contextKey: string,
   job: JobDetail,
+  companyApplicationHistory?: CompanyApplicationHistory,
 ): string {
   return hash({
     contextKey,
@@ -63,6 +68,7 @@ export function fitInputFingerprint(
     postedAt: job.postedAt,
     fullListingRead: job.facts.fullListingRead ?? null,
     employerPageLocation: job.facts.employerPageLocation,
+    companyApplicationHistory,
     description: job.description,
   });
 }

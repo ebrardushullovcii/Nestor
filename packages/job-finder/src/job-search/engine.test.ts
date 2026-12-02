@@ -382,7 +382,7 @@ test("passes remote location policy into fit and retains the model's changed sco
       };
       const off = data.goals.remoteCountsAsAnyLocation === false;
       expect(messages[0]!.content).toContain(
-        "If goals.remoteCountsAsAnyLocation is false, remote alone does not match",
+        "If goals.remoteCountsAsAnyLocation is false, assess remote against preferred places and report a different place as a preferences conflict.",
       );
       return Promise.resolve({
         content: JSON.stringify({

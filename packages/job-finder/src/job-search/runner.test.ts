@@ -2070,6 +2070,113 @@ function seedBacklog(store: JobStore, count: number, description: string) {
     })),
   }).added;
 }
+
+test("Fit reads confirmed sends and Apply skips across employer suffixes", async () => {
+  const { runner, store, engine } = setup();
+  await runner.scoreUnscored();
+  const [sent, skipped, uncertain, capped, fresh] = store.saveFoundJobs({
+    searchId: "seed",
+    jobs: [
+      "Café Research Services GmbH",
+      "CAFE-RESEARCH UK",
+      "Cafe Research LLC",
+      "Cafe Research",
+      "New Studio",
+    ].map((company, index) => ({
+      ...found(card("seed")),
+      company,
+      title: `Backend Engineer ${index}`,
+      sourceJobId: String(index),
+      url: `https://seed.example/company-history-${index}`,
+    })),
+  }).added as [number, number, number, number, number];
+  store.setFit(
+    [sent, skipped, uncertain].map((id) => ({
+      id,
+      score: 75,
+      summary: "Previously judged",
+      reasons: [],
+      gaps: [],
+    })),
+  );
+  const timestamp = Date.parse(now);
+  const insert = store.sql(
+    `INSERT INTO applications (job_id,mode,state,attempt,queued_at,updated_at,submitted_at)
+     VALUES (?,'confirm_before_submit',?,1,?,?,?) RETURNING id`,
+  );
+  insert.get(sent, "submitted", timestamp, timestamp, timestamp);
+  insert.get(uncertain, "uncertain", timestamp, timestamp, null);
+  const skippedRow = insert.get(
+    skipped,
+    "running",
+    timestamp,
+    timestamp,
+    null,
+  ) as { id: number };
+  const applications = createApplicationStore(store);
+  const reason = "The employer allows one application every 90 days.";
+
+  engine.fitJobs.mockImplementationOnce(({ jobs }) => {
+    expect(
+      jobs.find(({ id }) => id === capped)?.companyApplicationHistory,
+    ).toEqual({
+      submittedCount: 1,
+      submittedDates: [new Date(timestamp).toISOString()],
+      priorStops: [],
+    });
+    expect(jobs.find(({ id }) => id === fresh)).not.toHaveProperty(
+      "companyApplicationHistory",
+    );
+    expect(applications.skip(skippedRow.id, 1, reason)).toBe(true);
+    return Promise.resolve(
+      jobs.map(({ id }) => ({
+        id,
+        score: 82,
+        summary: "Matches API work",
+        reasons: [],
+        gaps: [],
+      })),
+    );
+  });
+
+  expect(await runner.scoreUnscored()).toBe(1);
+  expect(store.getJob(fresh)?.fitScore).toBe(82);
+  expect(store.getJob(capped)?.fitScore).toBeNull();
+
+  engine.fitJobs.mockImplementationOnce(({ jobs }) => {
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]).toMatchObject({
+      id: capped,
+      companyApplicationHistory: {
+        submittedCount: 1,
+        submittedDates: [new Date(timestamp).toISOString()],
+        priorStops: [
+          {
+            updatedAt: applications.getApplication(skippedRow.id)?.updatedAt,
+            reason,
+          },
+        ],
+      },
+    });
+    return Promise.resolve([
+      {
+        id: capped,
+        score: 27,
+        summary:
+          "Your API experience fits, but the company's limit is exhausted.",
+        short: "API fit; company cap reached",
+        reasons: [],
+        gaps: [],
+      },
+    ]);
+  });
+  expect(await runner.scoreUnscored()).toBe(1);
+  expect(store.getJob(capped)).toMatchObject({
+    fitScore: 27,
+    fitShort: "API fit; company cap reached",
+  });
+});
+
 const LONG_LISTING = "Complete listing requirements. ".repeat(500);
 
 test("an employer page location fact persists and changes the next fit inputs", async () => {

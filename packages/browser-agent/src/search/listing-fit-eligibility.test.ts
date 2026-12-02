@@ -91,7 +91,7 @@ test("fit gets thin card evidence even when an older record says it was fully re
   });
   const [messages] = chatWithTools.mock.calls[0];
   expect(messages[0]?.content).toContain(
-    "A card, title-only result or stub with no concrete duties cannot establish a strong or worth-applying match, even if an older record labels its read complete.",
+    "A card, title-only result or stub without duties can't establish Good or Strong even if marked complete.",
   );
   const { listings } = JSON.parse(messages[1].content) as { listings: unknown };
   expect(listings).toMatchObject([
@@ -278,14 +278,12 @@ test("fit gets where the person lives, may work and would move, and the remote s
     },
   });
   expect(prompts[0]).toContain(
-    "Permission to work in a country does not place the person there",
+    "Permission to work in a country does not establish residence there",
   );
   expect(prompts[0]).toContain(
     "When preferredRelocationRegions is non-empty, relocation covers only those places",
   );
-  expect(prompts[0]).toContain(
-    "never removes hiring or residency restrictions",
-  );
+  expect(prompts[0]).toContain("Hiring and residency rules still apply");
   expect(prompts[0]).not.toContain("may still be Good or Strong");
   expect(prompts[0]).toContain("If goals.remoteCountsAsAnyLocation is false");
   expect(prompts[1]).toBe(prompts[0]);
@@ -347,50 +345,49 @@ test("fit gets saved eligibility facts and is told to weigh location evidence by
     ],
   });
   expect(messages[0].content).toContain(
-    "Their answers about work authorization, citizenship, permanent residence, visas, sponsorship, clearance and similar eligibility are established facts for e and h",
+    "Work authorization, citizenship, permanent residence, visas, sponsorship and clearance answers inform e and h",
   );
   expect(messages[0].content).toContain(
-    "Attribute material location evidence in why to the employer's text or the job board's label.",
+    "Attribute material location evidence in why to the employer or board.",
   );
   expect(messages[0].content).toContain(
     "An explicit employer hiring or residence rule for this role takes precedence over a conflicting board label.",
   );
   expect(messages[0].content).toContain(
-    "say that the hiring scope is unverified and weigh that uncertainty in the score",
-  );
-  expect(messages[0].content).toContain("Treat unverified scope as review");
-  expect(messages[0].content).toContain(
-    "A job board's location label alone cannot confirm or exclude a hiring country",
+    "Treat unverified scope as review and explain it in the score.",
   );
   expect(messages[0].content).toContain(
-    "The employer's list of this role's hiring locations is an offered_list",
+    "A board label alone cannot confirm or exclude any country",
   );
   expect(messages[0].content).toContain(
-    "If every offered country excludes both where the person can work now and where they would move, set e.status to blocked and score the role in the explicit-blocker band.",
+    "An employer's hiring locations are an offered_list even without 'only'",
   );
   expect(messages[0].content).toContain(
-    "Generic language about worldwide collaboration, international customers or remote work does not expand the offered locations.",
+    "When every offered country excludes both where the person can work now and where they would move, set e.status blocked and use the explicit-blocker band.",
   );
   expect(messages[0].content).toContain(
-    "A preferred, nice-to-have or bonus qualification is not a requirement, and a requirement the listing states as alternatives (X, Y or Z) is met by any one of them",
+    "Global customers, collaboration or generic remote language do not expand it.",
   );
   expect(messages[0].content).toContain(
-    "Employer-posted platforms (a company site, its ATS, a founder- or direct-employer posting platform, or an explicit employer hiring-scope header such as 'Hiring Remotely in <Country>') state the employer's offered work locations, not generic aggregator noise.",
+    "Distinguish learnable skills and preferred or bonus qualifications from requirements. Any listed alternative meets an either-or requirement. Never report a missing preference or one unmet alternative as a required gap.",
   );
   expect(messages[0].content).toContain(
-    "that unverified country mismatch is a major eligibility tradeoff that belongs in Stretch or Low (below the worth-applying/Good band), never in Strong or Good",
+    "A company site, its ATS, a founder/direct-employer platform or an employer header such as 'Hiring Remotely in <Country>' can establish scope.",
   );
   expect(messages[0].content).toContain(
-    "US work authorization alone does not satisfy a US-residence or US-remote location label when the person lives outside the US and has not included the US in preferredRelocationRegions",
+    "If the published locations all exclude home and preferred relocation regions without employer evidence of worldwide or home-region hiring, score in Stretch or Low, below Good.",
   );
   expect(messages[0].content).toContain(
-    "Genuinely neutral unknowns — such as missing or incomparable pay or unstated terms on an otherwise reachable role — must remain explicit uncertainties, not automatic below-Good limits",
+    "A potential move never satisfies a current-residence, physical-presence or existing right-to-work rule.",
   );
   expect(messages[0].content).toContain(
-    "Only when an offered country is in preferredRelocationRegions and sponsorship/authorization is genuinely unstated (no residence, existing-authorization, or no-sponsorship rule), keep e.status review (eligibility_unconfirmed) and score clearly below confirmed home-country-open Strong roles (in the 60-72 review range, never in the Strong band or mid-80s).",
+    "Explain neutral unknowns on otherwise reachable jobs and weigh their significance without an automatic score penalty.",
   );
   expect(messages[0].content).toContain(
-    "score it in the Step 5 review band (50-60, well below fresh open roles and never mid-70s or worth-applying)",
+    "If every offered country excludes home and there is no existing authorization in any offered country, but the person would relocate to an offered country and sponsorship is genuinely unstated with no separate hard conflict, set e.status review (eligibility_unconfirmed). Score this relocation-and-permit uncertainty 45–58 (Stretch / Tradeoff), always below Good. Prefer otherwise viable roles that allow work from home, including confirmed worldwide remote.",
+  );
+  expect(messages[0].content).toContain(
+    "Score a stale listing or multi-month/prior-year repost without recent refresh 50–60, below Good and fresh open roles.",
   );
   expect(messages[0].content).not.toContain(
     "Do not assume an old or undated role is closed.",
@@ -429,7 +426,7 @@ test("fit scoring and Apply share the exact same unified eligibility decision ru
     expect(fitSystemPrompt).toContain(sharedRule);
   }
   expect(fitSystemPrompt).toContain(
-    "State any hard employer country, residence, or permit mismatch concisely as a fact in both why and w.",
+    "State hard country, residence or permit conflicts in both why and w.",
   );
 });
 
@@ -495,6 +492,16 @@ test("fit batches emit byte-identical stable prompt prefixes regardless of calle
 
 test("different fit batches retain the exact context prefix and response schema", async () => {
   const requests: Parameters<LLMClient["chatWithTools"]>[] = [];
+  const companyApplicationHistory = {
+    submittedCount: 2,
+    submittedDates: ["2026-11-29T00:00:00.000Z", "2026-11-20T00:00:00.000Z"],
+    priorStops: [
+      {
+        updatedAt: "2026-11-30T00:00:00.000Z",
+        reason: "This employer allows two applications per month.",
+      },
+    ],
+  };
   const client: LLMClient = {
     chatWithTools: (...args) => {
       requests.push(args);
@@ -533,10 +540,19 @@ test("different fit batches retain the exact context prefix and response schema"
         ...job,
         id,
         description: `Complete listing ${id}. Worldwide remote.`,
+        ...(id === 20 ? { companyApplicationHistory } : {}),
       })),
     });
   }
   expect(requests[0][0][0]).toEqual(requests[1][0][0]);
+  expect(requests[0][0][0].content).toContain(
+    "When a company-wide cap is exhausted or a cooldown still applies, score 0–39 (Poor / Blocker) and name the cap or cooldown in both why and w.",
+  );
+  expect(requests[0][0][0].content).not.toContain(
+    companyApplicationHistory.priorStops[0].reason,
+  );
+  expect(requests[0][2]?.stableLead).toBe(requests[1][2]?.stableLead);
+  expect(requests[0][2]?.stableLeadEnd).toBe(requests[1][2]?.stableLeadEnd);
   expect(requests[0][2]?.jsonSchema).toEqual(requests[1][2]?.jsonSchema);
   const prefixes = requests.map(
     ([messages]) => messages[1].content.split(',"listings":')[0],
@@ -551,6 +567,18 @@ test("different fit batches retain the exact context prefix and response schema"
     "listings",
   ]);
   expect(requests[0][0][1].content).not.toBe(requests[1][0][1].content);
+  const listings = requests.flatMap(([[, message]]) => {
+    const payload = JSON.parse(message.content) as {
+      listings: { id: number; companyApplicationHistory?: unknown }[];
+    };
+    return payload.listings;
+  });
+  expect(listings.map(({ id }) => id)).toEqual([1, 20, 21]);
+  expect(listings[0]).not.toHaveProperty("companyApplicationHistory");
+  expect(listings[1].companyApplicationHistory).toEqual(
+    companyApplicationHistory,
+  );
+  expect(listings[2]).not.toHaveProperty("companyApplicationHistory");
 });
 
 test("a stable schema still rejects a verdict for a job outside the batch", async () => {
@@ -670,7 +698,7 @@ test.each(["advertised window", "provider rejection"])(
       profile,
       jobs,
       // Leave room for the prompt and either listing, but not both together.
-      contextWindowTokens: limit === "advertised window" ? 8_300 : 64_000,
+      contextWindowTokens: limit === "advertised window" ? 6_800 : 64_000,
       goals: { targetRoles: [], locations: [] },
       client: {
         chatWithTools: (messages) => {

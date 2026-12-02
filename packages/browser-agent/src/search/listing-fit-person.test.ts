@@ -37,10 +37,10 @@ test("fit and application models get the person's own work rule (R10)", () => {
     workAuthorizationInOwnWords: rule,
   });
   expect(APPLICATION_ELIGIBILITY_INSTRUCTIONS).toContain(
-    "workEligibility.workAuthorizationInOwnWords, when present, is the person's own statement",
+    "workEligibility.workAuthorizationInOwnWords is the person's own account of where and how they may work",
   );
   expect(APPLICATION_ELIGIBILITY_INSTRUCTIONS).toContain(
-    "Answer for this job's actual arrangement.",
+    "Explain the actual arrangement when asked.",
   );
 });
 

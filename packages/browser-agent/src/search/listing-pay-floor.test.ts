@@ -198,19 +198,19 @@ test("the fit model infers local pay currency and estimates across currencies an
   >((messages) => {
     expect(messages[0].content).toContain("goals.compensation.taxBasis");
     expect(messages[0].content).toContain(
-      "estimate the saved figure on the listing's basis yourself and say so",
+      "or the equivalent tax basis where needed and explain estimates in p.",
     );
     expect(messages[0].content).toContain(
-      "infer the posting country's local currency when the posting makes that the natural reading, and state the assumption",
+      "infer local currency if the posting supports it and disclose the assumption in p.",
     );
     expect(messages[0].content).toContain(
-      "use a reasonable approximate exchange rate and state the rate and converted amount as estimates",
+      "Estimate cross-currency rates and converted amounts",
     );
     expect(messages[0].content).toContain(
-      "Keep the pay object in the listing's currency, with its original bounds and verbatim quote",
+      "Report its original range, ISO currency, interval, base vs OTE, and verbatim quote of the full range and interval.",
     );
     expect(messages[0].content).toContain(
-      "the uncertainty in the estimate could change whether the floor is met",
+      "estimates that could cross the floor are unknown.",
     );
     expect(messages[1].content).toContain('"taxBasis":"after_tax"');
     expect(messages[1].content).toContain(localPay);

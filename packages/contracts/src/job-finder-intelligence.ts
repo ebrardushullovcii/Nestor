@@ -391,6 +391,77 @@ export function isAgeTokenMisreadAsCompany(value: string): boolean {
   return AGE_TOKEN_AS_COMPANY_PATTERN.test(value.trim());
 }
 
+export const EMPLOYER_SUFFIXES: ReadonlySet<string> = new Set([
+  "inc",
+  "incorporated",
+  "llc",
+  "ltd",
+  "limited",
+  "gmbh",
+  "ag",
+  "ug",
+  "se",
+  "bv",
+  "nv",
+  "ab",
+  "as",
+  "oy",
+  "sa",
+  "sas",
+  "sarl",
+  "srl",
+  "plc",
+  "corp",
+  "corporation",
+  "co",
+  "company",
+  "group",
+  "holding",
+  "holdings",
+  "services",
+  "labs",
+  "technologies",
+  "technology",
+  "software",
+  "solutions",
+  "systems",
+  "international",
+  "global",
+  "deutschland",
+  "germany",
+  "europe",
+  "uk",
+  "us",
+  "usa",
+]);
+
+/**
+ * Exact employer key for application history across legal and regional name
+ * variants. Empty means the label is too ambiguous to associate with a send.
+ */
+export function normalizeEmployerKey(value: string): string {
+  const normalized = normalizeCompanyName(value.normalize("NFKC"));
+  const tokens = normalized.split(" ");
+  while (tokens.length > 1 && EMPLOYER_SUFFIXES.has(tokens.at(-1)!)) {
+    tokens.pop();
+  }
+  const key = tokens.join(" ");
+  if (
+    [...tokens.join("")].length < 3 ||
+    genericCompanyNameSet.has(normalized) ||
+    genericCompanyNameSet.has(key) ||
+    [value, key].some(
+      (name) =>
+        isLikelyUtilitySiteChromeName(name) ||
+        isRoleTitleMisreadAsCompany(name) ||
+        isAgeTokenMisreadAsCompany(name),
+    )
+  ) {
+    return "";
+  }
+  return key;
+}
+
 export function isListableCompanyName(value: string): boolean {
   const trimmed = value.trim();
   if (
