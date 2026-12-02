@@ -357,6 +357,8 @@ async function runApplyAgentPrivate(
           label: earlier.label,
           controlLabel: earlier.field,
           at: now().toISOString(),
+          retained: true,
+          ...(earlier.documentId ? { documentId: earlier.documentId } : {}),
           ...(earlier.savedSha256 ? { savedSha256: earlier.savedSha256 } : {}),
         },
         screen,

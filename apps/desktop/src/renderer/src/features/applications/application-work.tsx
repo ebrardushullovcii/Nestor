@@ -1,3 +1,4 @@
+import { SentReview } from "./sent-review";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import type {
   ApplicationDetails,
@@ -31,27 +32,7 @@ import {
   type ActionNeeded,
 } from "./action-needed";
 import { ActionNeededLine } from "./action-needed-line";
-import { formatWhen } from "./tracker-format";
 import { describeError } from "./use-application";
-
-/**
- * A multi-select answer is stored as a JSON list of its exact options so an
- * option containing a comma keeps its identity. Show it as the plain list
- * the person chose; any other answer is shown exactly as stored.
- */
-function reviewAnswerText(answer: string): string {
-  if (!answer.startsWith("[")) return answer;
-  try {
-    const choices: unknown = JSON.parse(answer);
-    return Array.isArray(choices) &&
-      choices.length > 0 &&
-      choices.every((choice) => typeof choice === "string")
-      ? choices.join(", ")
-      : answer;
-  } catch {
-    return answer;
-  }
-}
 
 const SEND_TOAST_ID = "application-send-result";
 let activeSendToastScope: { applicationId: number; jobId: number } | null =
@@ -133,7 +114,7 @@ export function useApplicationWork(jobId: number | null) {
     [load],
   );
 
-  return details;
+  return details?.application.jobId === jobId ? details : null;
 }
 
 /**
@@ -209,7 +190,7 @@ export function ApplicationWork(props: {
               {item}
             </p>
           ))}
-      <SentReview details={details} />
+      <SentReview key={details.application.id} details={details} />
     </>
   );
 }
@@ -728,203 +709,5 @@ function ApplyActions(props: {
         </Disclosure>
       ) : null}
     </>
-  );
-}
-
-const OUTCOME_LABEL = {
-  submitted: "Sent",
-  not_submitted: "Not sent",
-  outcome_uncertain: "Not sure it went through",
-} as const;
-
-const SEND_MUTATION_METHODS = new Set(["POST", "PUT", "PATCH"]);
-const TELEMETRY_PATH_RE =
-  /(?:^|\/)(?:telemetry|analytics|metrics|beacon|track(?:ing)?|events?|log(?:s|ging)?|rum|sentry|datadog|segment|amplitude|mixpanel|posthog|heap|fullstory|hotjar|gtag|collect|pixel|ping)(?:\/|$|\.)/iu;
-const TELEMETRY_HOST_RE =
-  /(?:^|\.)(?:google-analytics\.com|analytics\.google\.com|googletagmanager\.com|doubleclick\.net|segment\.(?:io|com)|amplitude\.com|mixpanel\.com|sentry\.io|datadoghq\.(?:com|eu)|posthog\.com|hotjar\.(?:com|io)|fullstory\.com|heapanalytics\.com|clarity\.ms|nr-data\.net|newrelic\.com|intercom\.io|bugsnag\.com|logrocket\.(?:com|io)|plausible\.io|statsig\.com|launchdarkly\.com|facebook\.(?:com|net)|ads\.|px\.|pixel\.)/iu;
-
-function isObservedSendRequest(request: {
-  method: string;
-  host: string;
-  path: string;
-  status: number | null;
-  finalSubmit: boolean;
-}): boolean {
-  if (request.finalSubmit) return true;
-  if (!SEND_MUTATION_METHODS.has(request.method.toUpperCase())) return false;
-  if (request.status === null || request.status < 200 || request.status >= 300)
-    return false;
-  if (
-    TELEMETRY_HOST_RE.test(request.host) ||
-    TELEMETRY_PATH_RE.test(request.path)
-  )
-    return false;
-  return true;
-}
-
-/**
- * What Apply put on the form, and its receipt once sent. Read-only: it shows
- * what the run recorded, and nothing here can change or send it.
- */
-function SentReview(props: { details: ApplicationDetails }) {
-  const { reviewCard: card, receipt } = props.details;
-  // Only what reached a form: before any page was filled (a run that could
-  // not open the job's page) the resume alone was listed under "What Apply
-  // filled in", beside "Nothing was sent".
-  if (!card && !receipt) return null;
-  const hasFilledContent = Boolean(
-    card?.answers.length || card?.attachments.length || card?.letter,
-  );
-  if (
-    (props.details.application.state === "skipped" ||
-      props.details.application.state === "blocked" ||
-      props.details.application.state === "stopped" ||
-      isUnfilledDeclinedReady(props.details)) &&
-    !receipt &&
-    !hasFilledContent
-  )
-    return null;
-  const sent = receipt?.outcome === "submitted";
-  // One line per file: a form that asks for the same PDF twice ("Resume"
-  // and "Your CV") lists it once, under both of the form's names.
-  const files: { fileName: string; labels: string[] }[] = [];
-  for (const { label, fileName } of card?.attachments ?? []) {
-    const same = files.find((entry) => entry.fileName === fileName);
-    if (!same) files.push({ fileName, labels: [label] });
-    else if (!same.labels.includes(label)) same.labels.push(label);
-  }
-  const personConfirmed =
-    sent &&
-    receipt.evidence.some((entry) => entry.kind === "operator_confirmation");
-
-  return (
-    // The detail's one disclosure style: the same quiet summary as "Log a
-    // reply…" below it, contents indented under the chevron.
-    <Disclosure
-      className="text-sm"
-      contentClassName="grid gap-3 pl-7.5"
-      defaultOpen={!sent}
-      key={sent ? "sent" : "filled"}
-      summary={sent ? "What was sent" : "What Apply filled in"}
-    >
-      {props.details.application.state === "ready" &&
-      card?.intermediateSaved ? (
-        <p className="text-foreground-soft">
-          Earlier answers or attachments were saved on the employer’s site. This
-          application has not been sent. Review it before you send.
-        </p>
-      ) : null}
-      {receipt ? (
-        <div className="grid gap-0.5">
-          <p>
-            <span className="font-semibold">
-              {OUTCOME_LABEL[receipt.outcome]}
-            </span>
-            {` · tried ${formatWhen(receipt.attemptedAt)}`}
-            {receipt.verifiedAt
-              ? ` · ${personConfirmed ? "you confirmed" : "site confirmed"} ${formatWhen(receipt.verifiedAt)}`
-              : ""}
-          </p>
-          {receipt.outcome === "outcome_uncertain" ? (
-            <p className="text-xs text-foreground-soft">
-              {receipt.browserAction
-                ? receipt.browserAction.requestsAfterClick?.some(
-                    isObservedSendRequest,
-                  )
-                  ? "A send request was observed, but the site has not confirmed receipt. Nestor will not send it again automatically."
-                  : "No application request or receipt was confirmed after the press. Nestor will not send it again automatically."
-                : "A press was recorded, but receipt is unconfirmed. Check the site before marking the outcome."}
-            </p>
-          ) : null}
-          {receipt.evidence.map((entry) => (
-            <p className="text-xs text-foreground-soft" key={entry.id}>
-              {entry.summary}
-            </p>
-          ))}
-        </div>
-      ) : null}
-
-      {card ? (
-        <p className="text-foreground-soft">
-          {card.siteLabel}
-          {card.pageUrl && props.details.application.state !== "uncertain" ? (
-            <>
-              {" · "}
-              <button
-                className="text-(--link) underline underline-offset-4 hover:text-(--link-hover)"
-                onClick={() => openUrlInJobFinderBrowser(card.pageUrl!)}
-                type="button"
-              >
-                the form
-              </button>
-            </>
-          ) : null}
-          {` · filled ${formatWhen(card.preparedAt)}`}
-        </p>
-      ) : null}
-
-      {files.length > 0 ? (
-        <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
-          {files.map((file) => (
-            <div className="contents" key={file.fileName}>
-              <dt className="text-foreground-soft">{file.labels.join(", ")}</dt>
-              <dd className="min-w-0 truncate">{file.fileName}</dd>
-            </div>
-          ))}
-        </dl>
-      ) : null}
-
-      {card &&
-      props.details.application.state !== "blocked" &&
-      card.waitingOnYou.length > 0 ? (
-        // Body text with an amber marker: a run of amber prose read as a
-        // warning banner, where amber only means "waiting on you".
-        <ul className="grid gap-0.5 text-foreground">
-          {card.waitingOnYou.map((item) => (
-            <li className="flex items-baseline gap-2" key={item}>
-              <span
-                aria-hidden="true"
-                className="size-1.5 shrink-0 -translate-y-0.5 rounded-full bg-(--warning-text)"
-              />
-              <span className="min-w-0">{item}</span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-
-      {card && card.answers.length > 0 ? (
-        <dl className="grid gap-2">
-          {card.answers.map((answer, index) => (
-            <div key={answer.fieldKey ?? `${answer.question}:${index}`}>
-              <dt className="text-foreground-soft">{answer.question}</dt>
-              <dd className="whitespace-pre-wrap">
-                {reviewAnswerText(answer.answer)}
-                {answer.sourceId?.startsWith("observed.") ? (
-                  <span className="ml-2 text-xs text-foreground-muted">
-                    {answer.source}
-                  </span>
-                ) : answer.written ? (
-                  <span className="ml-2 text-xs text-foreground-muted">
-                    written for this job
-                  </span>
-                ) : null}
-                {answer.groundedIn.length > 0 ? (
-                  <span className="block text-xs text-foreground-muted">
-                    Based on {answer.groundedIn.join(" · ")}
-                  </span>
-                ) : null}
-              </dd>
-            </div>
-          ))}
-        </dl>
-      ) : null}
-
-      {card?.letter ? (
-        <div className="grid gap-1">
-          <p className="text-foreground-soft">Cover letter</p>
-          <p className="whitespace-pre-wrap">{card.letter.text}</p>
-        </div>
-      ) : null}
-    </Disclosure>
   );
 }

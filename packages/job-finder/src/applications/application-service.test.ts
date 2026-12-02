@@ -37,7 +37,7 @@ import {
 import { traceApplyLifecycle, traceEvent } from "@nestor/core/run-trace";
 import type * as RunTrace from "@nestor/core/run-trace";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -65,7 +65,10 @@ const preparation = vi.hoisted(() => ({
   technicalFailure: false,
   uploadsConfirmed: [] as boolean[],
   /** The files each run was told an earlier attempt attached on its page. */
-  earlierFiles: [] as string[][],
+  earlierFiles: [] as NonNullable<
+    ApplicationPreparation.AgentApplicationPreparationInput["earlierAttachments"]
+  >[],
+  recordAttachmentIdentity: false,
   /** The refused picker choices each run was handed. */
   pickerTries: [] as string[][],
   /** What each run was given to bring a closed form back. */
@@ -137,11 +140,7 @@ vi.mock("../internal/agent-application-preparation", async (importOriginal) => {
       preparation.pickerTries.push(
         (input.initialPickerAttempts ?? []).flatMap((attempt) => attempt.tried),
       );
-      preparation.earlierFiles.push(
-        (input.earlierAttachments ?? []).map(
-          (entry) => `${entry.field}: ${entry.fileName}`,
-        ),
-      );
+      preparation.earlierFiles.push(input.earlierAttachments ?? []);
       preparation.uploadsConfirmed.push(
         (input.uploadsConfirmedByPerson ?? []).length > 0,
       );
@@ -202,6 +201,11 @@ vi.mock("../internal/agent-application-preparation", async (importOriginal) => {
                   label: "Resume",
                   fileName: "resume.pdf",
                   field: preparation.attachedField,
+                  ...(preparation.recordAttachmentIdentity
+                    ? {
+                        documentId: `document_resume_${input.executionInput.resumeArtifact.id}`,
+                      }
+                    : {}),
                 },
               ]
             : [],
@@ -1477,6 +1481,7 @@ afterEach(async () => {
   preparation.answers = [];
   preparation.settledQuestionIds = [];
   preparation.attachedField = "Resume";
+  preparation.recordAttachmentIdentity = false;
   vi.useRealTimers();
   for (const cleanup of cleanups.splice(0)) await cleanup();
 });
@@ -2510,6 +2515,7 @@ it("applies the model's consolidation choice and resumes all linked applications
 it("tells a continue on the same page which files the attempt before it attached", async () => {
   const f = await setup(1);
   preparation.earlierFiles.length = 0;
+  preparation.recordAttachmentIdentity = true;
   const waiting = () =>
     ApplyExecutionResultSchema.parse({
       ...ready(),
@@ -2529,6 +2535,25 @@ it("tells a continue on the same page which files the attempt before it attached
   await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
   f.releases.shift()!(waiting());
   await vi.waitFor(() => expect(f.applications.needsYou.list().total).toBe(1));
+  const original = f.execute.mock.calls[0]![1].resumeArtifact;
+  const replacementPath = path.join(
+    path.dirname(f.pdfPath),
+    "retry",
+    original.fileName,
+  );
+  const replacementBytes = Buffer.from("%PDF-1.4 Replacement resume");
+  const replacementSha = createHash("sha256")
+    .update(replacementBytes)
+    .digest("hex");
+  await mkdir(path.dirname(replacementPath));
+  await writeFile(replacementPath, replacementBytes);
+  f.seed.profile.baseResume.textContent = "Updated synthetic resume";
+  f.renderResumeArtifact.mockResolvedValueOnce({
+    fileName: original.fileName,
+    storagePath: replacementPath,
+    format: "pdf",
+    sha256: replacementSha,
+  });
   const answer = () =>
     f.applications.needsYou.answer({
       id: f.applications.needsYou.list().rows[0]!.id,
@@ -2537,6 +2562,10 @@ it("tells a continue on the same page which files the attempt before it attached
     });
   answer();
   await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  expect(f.execute.mock.calls[1]![1].resumeArtifact).toMatchObject({
+    fileName: original.fileName,
+    sha256: replacementSha,
+  });
   // A page that could not be kept starts fresh, with nothing carried.
   f.browser.transferApplicationPageBinding.mockResolvedValue(false);
   const refused = waiting();
@@ -2549,7 +2578,20 @@ it("tells a continue on the same page which files the attempt before it attached
   await vi.waitFor(() => expect(f.applications.needsYou.list().total).toBe(1));
   answer();
   await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(3));
-  expect(preparation.earlierFiles).toEqual([[], ["Resume: resume.pdf"], []]);
+  expect(preparation.earlierFiles).toEqual([
+    [],
+    [
+      {
+        field: "Resume",
+        label: "Resume",
+        fileName: original.fileName,
+        documentId: `document_resume_${original.id}`,
+        savedSha256: original.sha256,
+        retained: true,
+      },
+    ],
+    [],
+  ]);
 });
 
 it("a picker choice the person answered in Needs you is not refused again on the continue", async () => {

@@ -1,10 +1,12 @@
 import reviewFixture from "./stored-json/application-review-card.full.json";
 import {
+  ApplyExecutionResultSchema,
   JobFilterSchema,
   SubmissionOutcomeRecordSchema,
 } from "@nestor/contracts";
 import meanings from "../../../../apps/desktop/test-fixtures/job-finder/apply-replays/saved-question-meanings.json";
 import type {
+  ApplicationResumeArtifact,
   FoundJob,
   JobChange,
   RequestNeedsYouInput,
@@ -3645,10 +3647,258 @@ it("records the live applied requisition URL without breaking existing job_keys,
     liveReqUrl,
   ]);
 
+  expect(
+    applications.getResumeArtifact(attempt2.id, attempt2.attempt - 1),
+  ).toBeNull();
+  expect(applications.resumePathsByHash(jobId!, pdfSha)).toEqual([pdfPath]);
+  expect(applications.resumePathsByHash(jobId! + 1, pdfSha)).toEqual([]);
   // Uploaded tailored resume PDF asset persisted in resume_pdf_assets!
   expect(
     jobs
       .sql("SELECT path, sha256 FROM resume_pdf_assets WHERE job_id = ?")
       .get(jobId!),
   ).toEqual({ path: pdfPath, sha256: pdfSha });
+});
+
+it.each(["setResumeArtifact", "saveWork"] as const)(
+  "%s preserves the earlier send's PDF reference across a retry and restart",
+  (writeMethod) => {
+    const folder = mkdtempSync(path.join(tmpdir(), "nestor-resume-archive-"));
+    folders.push(folder);
+    const dbPath = path.join(folder, "job-finder.sqlite");
+    const { jobs, applications } = open(dbPath);
+    applications.applyJobs({ selection: { ids: add(jobs, 1) } });
+    const first = applications.claimNext()!;
+    const artifact: ApplicationResumeArtifact = {
+      id: "first-resume",
+      jobId: String(first.jobId),
+      source: "tailored_export",
+      sourceDocumentId: null,
+      exportArtifactId: "first-export",
+      fileName: "resume.pdf",
+      filePath: path.join(folder, "first", "resume.pdf"),
+      sha256: "a".repeat(64),
+      approvedAt: null,
+      level: "tailored",
+      textContent: "Earlier resume",
+    };
+    expect(
+      applications.setResumeArtifact(
+        first.id,
+        first.attempt,
+        artifact,
+        "profile",
+      ),
+    ).toBe(true);
+    const at = "2026-12-01T12:00:00.000Z";
+    const receipt = SubmissionOutcomeRecordSchema.parse({
+      id: "uncertain",
+      preflightId: "first-preflight",
+      idempotencyKey: "first-press",
+      authorityEnvelopeId: "authority",
+      authorityRevision: 1,
+      jobId: String(first.jobId),
+      applicationRecordId: `application_${first.id}`,
+      runId: `application_run_${first.id}`,
+      resultId: `application_${first.id}_attempt_${first.attempt}`,
+      outcome: "outcome_uncertain",
+      attemptedAt: at,
+      verifiedAt: null,
+      evidence: [],
+      retry: { eligible: false, blockReason: "outcome_uncertain" },
+    });
+    expect(
+      applications.recordUnsettledSend(first.id, first.attempt, receipt),
+    ).toBe(true);
+    applications.recoverPreparation();
+    const retry = applications.claimNext()!;
+    const replacement = {
+      ...artifact,
+      id: "later-resume",
+      filePath: path.join(folder, "later", artifact.fileName),
+      sha256: "b".repeat(64),
+      level: "aggressive" as const,
+    };
+    const saved =
+      writeMethod === "setResumeArtifact"
+        ? applications.setResumeArtifact(
+            retry.id,
+            retry.attempt,
+            replacement,
+            "profile",
+          )
+        : applications.saveWork(retry.id, {
+            attempt: retry.attempt,
+            resumeArtifact: replacement,
+            profileDigest: "profile",
+            execution: ApplyExecutionResultSchema.parse({
+              state: "ready",
+              summary: "Ready",
+              detail: "Ready",
+              submittedAt: null,
+              outcome: null,
+              nextActionLabel: "Open form",
+            }),
+            reviewCard: null,
+            authorityEnvelopeId: null,
+          });
+    expect(saved).toBe(true);
+    expect(applications.getResumeArtifact(first.id)).toEqual(replacement);
+    expect(
+      applications.resumePathsByHash(first.jobId, artifact.sha256!),
+    ).toContain(artifact.filePath);
+    expect(createResumeStore(jobs).pdfPathsInUse()).toContain(
+      artifact.filePath,
+    );
+    expect(applications.block(retry.id, retry.attempt, "Check the site.")).toBe(
+      true,
+    );
+
+    jobs.close();
+    stores.splice(stores.indexOf(jobs), 1);
+    const { applications: resumed } = open(dbPath);
+    expect(resumed.getResumeArtifact(first.id, first.attempt)).toEqual(
+      artifact,
+    );
+    expect(
+      resumed.findResumeArtifact(
+        first.id,
+        artifact.id,
+        retry.attempt,
+        artifact.sha256!,
+      ),
+    ).toEqual(artifact);
+    expect(
+      resumed.findResumeArtifact(
+        first.id,
+        artifact.id,
+        retry.attempt,
+        replacement.sha256,
+      ),
+    ).toBeNull();
+    expect(
+      resumed.resolveUncertainSend(first.id, {
+        ...receipt,
+        id: "confirmed",
+        outcome: "submitted",
+        verifiedAt: at,
+        retry: { eligible: false, blockReason: "submission_confirmed" },
+        evidence: [
+          {
+            id: "site",
+            kind: "employer_site_state",
+            observedAt: at,
+            destination: {
+              origin: "https://jobs.example.test",
+              safePath: "/thanks",
+            },
+            artifactRefId: null,
+            summary: "Application received.",
+          },
+        ],
+      }),
+    ).toBe(true);
+    const { jobs: reconciled } = open(dbPath);
+    expect(
+      reconciled
+        .sql("SELECT path, sha256 FROM resume_pdf_assets WHERE job_id = ?")
+        .all(first.jobId),
+    ).toEqual([{ path: artifact.filePath, sha256: artifact.sha256 }]);
+  },
+);
+
+it("pins a send's resume digest to that exact preflight, press and job", () => {
+  const { jobs, applications } = open();
+  const digest = "AB".repeat(32);
+  jobs
+    .sql(
+      "INSERT INTO send_preflights (id, idempotency_key, value) VALUES (?, ?, ?)",
+    )
+    .run(
+      "preflight_sent",
+      "press_sent",
+      JSON.stringify({ jobId: "11", resumeSha256: digest }),
+    );
+  jobs
+    .sql(
+      "INSERT INTO send_preflights (id, idempotency_key, value) VALUES (?, ?, ?)",
+    )
+    .run(
+      "preflight_later",
+      "press_later",
+      JSON.stringify({ jobId: "11", resumeSha256: "cd".repeat(32) }),
+    );
+  const receipt = (preflightId: string, idempotencyKey: string, jobId = "11") =>
+    ({ preflightId, idempotencyKey, jobId }) as Parameters<
+      typeof applications.getSendResumeHash
+    >[0];
+  expect(
+    applications.getSendResumeHash(receipt("preflight_sent", "press_sent")),
+  ).toBe(digest.toLowerCase());
+  // A later preflight never stands in for the consumed press.
+  expect(
+    applications.getSendResumeHash(receipt("preflight_later", "press_sent")),
+  ).toBeNull();
+  expect(
+    applications.getSendResumeHash(
+      receipt("preflight_sent", "press_sent", "12"),
+    ),
+  ).toBeNull();
+});
+
+it("reads historical PDF assets by job and send time, newest first", () => {
+  const { jobs, applications } = open();
+  const [jobId, otherId] = add(jobs, 2) as [number, number];
+  const older = path.resolve("older.pdf");
+  const latest = path.resolve("latest.pdf");
+  const later = path.resolve("later.pdf");
+  const other = path.resolve("other.pdf");
+  const digest = "ab".repeat(32);
+  const insert = jobs.sql(
+    "INSERT INTO resume_pdf_assets (job_id, path, approved_at, sha256) VALUES (?, ?, ?, ?)",
+  );
+  insert.run(jobId, older, 100, digest);
+  insert.run(jobId, latest, 200, digest.toUpperCase());
+  insert.run(jobId, later, 300, digest);
+  insert.run(otherId, other, 200, digest);
+
+  expect(applications.resumePdfAssetsThrough(jobId, 200)).toEqual([
+    { filePath: latest, sha256: digest },
+    { filePath: older, sha256: digest },
+  ]);
+  expect(applications.resumePdfAssetsThrough(jobId, 99)).toEqual([]);
+  expect(applications.resumePathsByHash(jobId, digest)).toEqual(
+    [older, latest, later].sort(),
+  );
+});
+
+it("finds a digest in application details before an asset row was written", () => {
+  const { jobs, applications } = open();
+  const [jobId, otherId] = add(jobs, 2) as [number, number];
+  applications.applyJobs({ selection: { ids: [jobId] } });
+  const row = applications.claimNext()!;
+  const filePath = path.resolve("prepared.pdf");
+  const sha256 = "cd".repeat(32);
+  expect(
+    applications.setResumeArtifact(
+      row.id,
+      row.attempt,
+      {
+        id: "prepared",
+        jobId: String(jobId),
+        source: "tailored_export",
+        fileName: "prepared.pdf",
+        sourceDocumentId: null,
+        exportArtifactId: null,
+        filePath,
+        sha256,
+        approvedAt: null,
+      },
+      "profile",
+    ),
+  ).toBe(true);
+
+  expect(applications.resumePathsByHash(jobId, sha256)).toEqual([filePath]);
+  expect(applications.resumePathsByHash(otherId, sha256)).toEqual([]);
+  expect(applications.resumePathsByHash(jobId, "ab".repeat(32))).toEqual([]);
 });

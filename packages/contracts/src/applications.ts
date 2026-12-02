@@ -8,6 +8,7 @@ import { z } from "zod";
 import { ApplicationQuestionAskReasonSchema } from "./application-question-reason";
 import { CandidateAnswerKindSchema } from "./profile";
 
+import { ResumeLevelSchema } from "./resumes";
 import { IsoDateTimeSchema } from "./base";
 import { JobIdSchema, JobSelectionSchema } from "./jobs";
 import { ApplicationReviewCardSchema } from "./apply";
@@ -140,6 +141,50 @@ export const ApplicationsForJobsInputSchema = z
 export type ApplicationsForJobsInput = z.infer<
   typeof ApplicationsForJobsInputSchema
 >;
+const sentResumeMetadata = {
+  level: ResumeLevelSchema.nullable(),
+  textContent: z.string().nullable(),
+};
+
+export const SentResumeSchema = z.discriminatedUnion("provenance", [
+  z
+    .object({
+      ...sentResumeMetadata,
+      provenance: z.literal("verified_sent_pdf"),
+      available: z.literal(true),
+      fileName: z.string().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      ...sentResumeMetadata,
+      provenance: z.literal("archived_attachment_unconfirmed"),
+      available: z.literal(true),
+      fileName: z.string().min(1),
+      matchesPreflightHash: z.boolean(),
+    })
+    .strict(),
+  z
+    .object({
+      ...sentResumeMetadata,
+      provenance: z.literal("unavailable"),
+      available: z.literal(false),
+      fileName: z.string().min(1).nullable(),
+    })
+    .strict(),
+]);
+export type SentResume = z.infer<typeof SentResumeSchema>;
+
+export const ApplicationResumeActionResultSchema = z.enum([
+  "opened",
+  "revealed",
+  "unavailable",
+  "failed",
+]);
+export type ApplicationResumeActionResult = z.infer<
+  typeof ApplicationResumeActionResultSchema
+>;
+
 export const ApplicationDetailsSchema = z.object({
   application: ApplicationRowSchema,
   summary: z.string().nullable(),
@@ -150,6 +195,7 @@ export const ApplicationDetailsSchema = z.object({
    * attach it when they finish the application in their own browser.
    */
   resumeFilePath: z.string().nullable().optional(),
+  sentResume: SentResumeSchema.nullish(),
   reviewCard: ApplicationReviewCardSchema.nullable(),
   receipt: SubmissionOutcomeRecordSchema.nullable(),
   /** The employer site showed a prior submission for this posting. */

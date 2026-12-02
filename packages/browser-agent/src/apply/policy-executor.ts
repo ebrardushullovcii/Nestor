@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { rememberVerificationSecret } from "@nestor/core/run-trace";
 import { describeBrowserError } from "@nestor/contracts";
 import type {
@@ -594,6 +595,10 @@ export async function executeApplyProposal(
         kind: "attached",
         attachment: {
           documentId: document.id,
+          ...(document.kind === "resume" &&
+          document.mimeType === "application/pdf"
+            ? { savedSha256: createHash("sha256").update(bytes).digest("hex") }
+            : {}),
           fileName: document.fileName,
           label: document.label,
           controlLabel: questionPrompt(control),

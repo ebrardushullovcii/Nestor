@@ -21,7 +21,15 @@ import {
   within,
 } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 
 import { ToastProvider } from "@renderer/components/ui/toast";
 
@@ -35,9 +43,14 @@ let receipt: ApplicationDetails["receipt"];
 let preparationDetail: ApplicationDetails["detail"];
 let alreadyApplied: ApplicationDetails["alreadyApplied"];
 let attachments: NonNullable<ApplicationDetails["reviewCard"]>["attachments"];
+let sentResume: ApplicationDetails["sentResume"];
 let emptyAnswers: boolean;
+let missingReviewCard: boolean;
 let letter: NonNullable<ApplicationDetails["reviewCard"]>["letter"];
 let waitingOnYou: string[];
+let pageUrl: string | null;
+let writeClipboardText: ReturnType<typeof vi.fn>;
+let browserCommand: ReturnType<typeof vi.fn>;
 
 function job(n: number): FoundJob {
   return {
@@ -95,13 +108,19 @@ beforeEach(() => {
   receipt = null;
   preparationDetail = null;
   alreadyApplied = undefined;
+  sentResume = null;
   attachments = [];
   emptyAnswers = false;
+  missingReviewCard = false;
   letter = null;
   waitingOnYou = [];
+  pageUrl = null;
+  writeClipboardText = vi.fn(() => Promise.resolve({ written: true }));
+  browserCommand = vi.fn(() => Promise.resolve(undefined));
   Object.assign(window, {
     nestor: {
       jobs: { onChange },
+      browser: { command: browserCommand },
       tracker: { run, exportCsv: vi.fn() },
       // Apply's bridge over the same store; the review card is what a run recorded.
       jobFinder: {
@@ -115,51 +134,54 @@ beforeEach(() => {
                   application,
                   summary: null,
                   detail: preparationDetail,
+                  sentResume,
                   resumeFileName: "Resume - Northfield.pdf",
-                  reviewCard: {
-                    siteLabel: "Northfield careers",
-                    pageUrl: null,
-                    answers: emptyAnswers
-                      ? []
-                      : [
-                          {
-                            question: "Why Northfield?",
-                            answer: "I build design systems for clinics.",
-                            source: "Written for this job",
-                            written: true,
-                            groundedIn: ["your original resume"],
-                          },
-                          // A multi-select is kept as its exact options.
-                          {
-                            question: "Select your skills",
-                            answer: '["Writing, editing","Mentoring"]',
-                            source:
-                              "your matching saved answer or profile fact",
-                            written: false,
-                            groundedIn: [],
-                          },
-                          {
-                            question: "Can you work here?",
-                            answer: "Yes",
-                            sourceId: "observed.c4",
-                            source: "shown on the form",
-                            written: true,
-                            groundedIn: [],
-                          },
-                          {
-                            question: "Anything else?",
-                            answer: '["not", 1] is what I wrote',
-                            source:
-                              "your matching saved answer or profile fact",
-                            written: false,
-                            groundedIn: [],
-                          },
-                        ],
-                    attachments,
-                    letter,
-                    waitingOnYou,
-                    preparedAt: new Date().toISOString(),
-                  },
+                  reviewCard: missingReviewCard
+                    ? null
+                    : {
+                        siteLabel: "Northfield careers",
+                        pageUrl,
+                        answers: emptyAnswers
+                          ? []
+                          : [
+                              {
+                                question: "Why Northfield?",
+                                answer: "I build design systems for clinics.",
+                                source: "Written for this job",
+                                written: true,
+                                groundedIn: ["your original resume"],
+                              },
+                              // A multi-select is kept as its exact options.
+                              {
+                                question: "Select your skills",
+                                answer: '["Writing, editing","Mentoring"]',
+                                source:
+                                  "your matching saved answer or profile fact",
+                                written: false,
+                                groundedIn: [],
+                              },
+                              {
+                                question: "Can you work here?",
+                                answer: "Yes",
+                                sourceId: "observed.c4",
+                                source: "shown on the form",
+                                written: true,
+                                groundedIn: [],
+                              },
+                              {
+                                question: "Anything else?",
+                                answer: '["not", 1] is what I wrote',
+                                source:
+                                  "your matching saved answer or profile fact",
+                                written: false,
+                                groundedIn: [],
+                              },
+                            ],
+                        attachments,
+                        letter,
+                        waitingOnYou,
+                        preparedAt: new Date().toISOString(),
+                      },
                   receipt,
                   ...(alreadyApplied ? { alreadyApplied } : {}),
                 } satisfies ApplicationDetails)
@@ -167,6 +189,8 @@ beforeEach(() => {
           );
         },
         openApplication,
+        openApplicationResume: vi.fn(() => Promise.resolve("opened")),
+        revealApplicationResume: vi.fn(() => Promise.resolve("revealed")),
         retryApplication: ({ id }: { id: number }) =>
           Promise.resolve(
             applications.retryPreparation(
@@ -181,6 +205,7 @@ beforeEach(() => {
         stopApplication: ({ id }: { id: number }) =>
           Promise.resolve(applications.stop(id)),
         onApplicationsChange: onChange,
+        writeClipboardText,
       },
     },
   });
@@ -212,7 +237,456 @@ function renderScreen(route = "/job-finder/applications") {
   return screen.getByRole("list", { name: "Applications" });
 }
 
+function recordConfirmedReceipt(jobId: number) {
+  const [row] = createApplicationStore(store).forJobs([jobId]);
+  const at = row!.submittedAt!;
+  receipt = SubmissionOutcomeRecordSchema.parse({
+    id: "confirmed",
+    preflightId: "preflight",
+    idempotencyKey: "press",
+    authorityEnvelopeId: "authority",
+    authorityRevision: 1,
+    runId: `application_run_${row!.id}`,
+    jobId: String(jobId),
+    resultId: `application_${row!.id}_attempt_${row!.attempt}`,
+    applicationRecordId: `application_${row!.id}`,
+    outcome: "submitted",
+    attemptedAt: at,
+    verifiedAt: at,
+    evidence: [
+      {
+        id: "confirmation",
+        kind: "employer_site_state",
+        observedAt: at,
+        destination: {
+          origin: "https://board.example.test",
+          safePath: "/thanks",
+        },
+        artifactRefId: null,
+        summary: "The employer confirmed receipt.",
+      },
+    ],
+    retry: { eligible: false, blockReason: "submission_confirmed" },
+  });
+}
+
 describe("Applications", () => {
+  it("opens the archived PDF by id and copies every answer even while filtering", async () => {
+    const jobId = ids[0]!;
+    const [application] = createApplicationStore(store).forJobs([jobId]);
+    sentResume = {
+      provenance: "verified_sent_pdf",
+      fileName: "Resume - Northfield.pdf",
+      level: "tailored",
+      available: true,
+      textContent: "Synthetic resume text",
+    };
+    attachments = [
+      { field: "Upload", label: "CV", fileName: sentResume.fileName },
+    ];
+    renderScreen(`/job-finder/applications?jobId=${jobId}`);
+    const pdf = await screen.findByRole("button", { name: "Open PDF" });
+    // The send is the record itself: a section under a heading, never folded.
+    expect(
+      screen.getByRole("heading", { name: "What was sent" }).closest("details"),
+    ).toBeNull();
+    const resume = screen.getByRole("region", { name: "Archived resume" });
+    expect(within(resume).getByText("Verified sent PDF")).toBeTruthy();
+    expect(within(resume).getByText("Tailored")).toBeTruthy();
+    expect(within(resume).getByText("Attached as CV")).toBeTruthy();
+    fireEvent.click(pdf);
+    await waitFor(() =>
+      expect(
+        window.nestor.jobFinder.openApplicationResume,
+      ).toHaveBeenCalledWith({ id: application!.id }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Show in folder" }));
+    await waitFor(() =>
+      expect(
+        window.nestor.jobFinder.revealApplicationResume,
+      ).toHaveBeenCalledWith({ id: application!.id }),
+    );
+    fireEvent.change(
+      screen.getByRole("searchbox", { name: "Search submitted answers" }),
+      { target: { value: "MENTORING" } },
+    );
+    expect(screen.getByText("Select your skills")).toBeTruthy();
+    expect(screen.queryByText("Why Northfield?")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Copy all answers" }));
+    await screen.findByRole("button", { name: "Copied answers" });
+    expect(writeClipboardText.mock.calls[0]?.[0]).toContain(
+      "Why Northfield?\nI build design systems for clinics.",
+    );
+    expect(writeClipboardText.mock.calls[0]?.[0]).toContain(
+      "Select your skills\nWriting, editing, Mentoring",
+    );
+    fireEvent.change(
+      screen.getByRole("searchbox", { name: "Search submitted answers" }),
+      { target: { value: "no such answer" } },
+    );
+    expect(screen.getByText("No matching answers.")).toBeTruthy();
+  });
+
+  it("shows the recorded filename and text when the archived PDF is missing", async () => {
+    sentResume = {
+      provenance: "unavailable",
+      fileName: "missing.pdf",
+      level: null,
+      available: false,
+      textContent: "Saved words",
+    };
+    renderScreen(`/job-finder/applications?jobId=${ids[0]}`);
+    await screen.findByText(
+      "The archived PDF is unavailable on this computer.",
+    );
+    expect(screen.getByText("missing.pdf")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Open PDF" })).toBeNull();
+    expect(screen.getByText("Saved words")).toBeTruthy();
+  });
+
+  it.each([
+    {
+      kind: "preflight archive without a review card",
+      matchesPreflightHash: true,
+      missingCard: true,
+    },
+    {
+      kind: "historical archive without a preflight digest",
+      matchesPreflightHash: false,
+      missingCard: false,
+    },
+  ])(
+    "shows a $kind independently of answers and receipt",
+    async ({ matchesPreflightHash, missingCard }) => {
+      const jobId = ids[0]!;
+      const [application] = createApplicationStore(store).forJobs([jobId]);
+      recordConfirmedReceipt(jobId);
+      missingReviewCard = missingCard;
+      emptyAnswers = true;
+      sentResume = {
+        provenance: "archived_attachment_unconfirmed",
+        fileName: "Saved resume.pdf",
+        level: null,
+        available: true,
+        matchesPreflightHash,
+        textContent: null,
+      };
+      if (!missingCard)
+        attachments = [
+          { field: "Upload", label: "CV", fileName: sentResume.fileName },
+        ];
+      renderScreen(`/job-finder/applications?jobId=${jobId}`);
+      const resume = await screen.findByRole("region", {
+        name: "Archived resume",
+      });
+      expect(
+        within(resume).getByText("Archived résumé — attachment unconfirmed"),
+      ).toBeTruthy();
+      expect(
+        Boolean(
+          within(resume).queryByText(
+            "Matches the SHA-256 recorded before sending.",
+          ),
+        ),
+      ).toBe(matchesPreflightHash);
+      expect(within(resume).queryByText("Attached as CV")).toBeNull();
+      expect(screen.getByText("The employer confirmed receipt.")).toBeTruthy();
+      expect(
+        within(
+          screen.getByRole("region", { name: "Submitted answers" }),
+        ).getByText(
+          "Submitted answers were not recorded for this application.",
+        ),
+      ).toBeTruthy();
+      fireEvent.click(within(resume).getByRole("button", { name: "Open PDF" }));
+      await waitFor(() =>
+        expect(
+          window.nestor.jobFinder.openApplicationResume,
+        ).toHaveBeenCalledWith({ id: application!.id }),
+      );
+      fireEvent.click(
+        within(resume).getByRole("button", { name: "Show in folder" }),
+      );
+      await waitFor(() =>
+        expect(
+          window.nestor.jobFinder.revealApplicationResume,
+        ).toHaveBeenCalledWith({ id: application!.id }),
+      );
+    },
+  );
+
+  it.each([true, false])(
+    "keeps a receipt when the PDF and answers are unavailable (review missing: %s)",
+    async (missingCard) => {
+      const jobId = ids[0]!;
+      recordConfirmedReceipt(jobId);
+      missingReviewCard = missingCard;
+      emptyAnswers = true;
+      sentResume = {
+        provenance: "unavailable",
+        fileName: null,
+        level: null,
+        available: false,
+        textContent: null,
+      };
+      renderScreen(`/job-finder/applications?jobId=${jobId}`);
+      const resume = await screen.findByRole("region", {
+        name: "Archived resume",
+      });
+      expect(within(resume).getByText("Unavailable")).toBeTruthy();
+      expect(
+        within(resume).queryByRole("button", { name: "Open PDF" }),
+      ).toBeNull();
+      expect(
+        within(resume).queryByRole("button", { name: "Show in folder" }),
+      ).toBeNull();
+      expect(screen.getByText("The employer confirmed receipt.")).toBeTruthy();
+      const answers = screen.getByRole("region", { name: "Submitted answers" });
+      expect(
+        within(answers).getByText(
+          "Submitted answers were not recorded for this application.",
+        ),
+      ).toBeTruthy();
+      expect(within(answers).queryByRole("searchbox")).toBeNull();
+      expect(
+        within(answers).queryByRole("button", { name: "Copy all answers" }),
+      ).toBeNull();
+    },
+  );
+
+  it("shows where a sent job was posted, its saved listing and the form, and copies one answer or the letter", async () => {
+    pageUrl = "https://jobs.northfield.test/apply/1";
+    letter = {
+      text: "Dear Northfield,\nI build design systems for clinics.",
+      groundedIn: [],
+    };
+    renderScreen(`/job-finder/applications?jobId=${ids[0]}`);
+    const detail = await screen.findByRole("region", {
+      name: "Application to Northfield 1",
+    });
+    const posting = await within(detail).findByRole("region", {
+      name: "Job posting",
+    });
+    expect(within(posting).getByText("Example Board")).toBeTruthy();
+    // Location and work mode, each under its own label.
+    expect(
+      within(posting).getAllByText("Remote", { selector: "dd" }),
+    ).toHaveLength(2);
+    fireEvent.click(
+      within(posting).getByRole("button", { name: /^Original listing:/u }),
+    );
+    expect(browserCommand).toHaveBeenLastCalledWith({
+      type: "open",
+      url: "https://board.example.test/jobs/1",
+    });
+    fireEvent.click(
+      within(posting).getByRole("button", { name: /^Employer form:/u }),
+    );
+    expect(browserCommand).toHaveBeenLastCalledWith({
+      type: "open",
+      url: pageUrl,
+    });
+    // The listing as Nestor saved it, folded until asked for.
+    const saved = within(posting)
+      .getByText("Saved job description")
+      .closest("details")!;
+    expect(saved.open).toBe(false);
+    expect(within(saved).getByText("Listing 1")).toBeTruthy();
+    fireEvent.click(
+      within(saved).getByRole("button", { name: "Copy description" }),
+    );
+    await waitFor(() =>
+      expect(writeClipboardText).toHaveBeenLastCalledWith("Listing 1"),
+    );
+
+    fireEvent.click(
+      within(detail).getByRole("button", {
+        name: "Copy answer to “Why Northfield?”",
+      }),
+    );
+    await within(detail).findByRole("button", {
+      name: "Copied answer to “Why Northfield?”",
+    });
+    expect(writeClipboardText).toHaveBeenLastCalledWith(
+      "I build design systems for clinics.",
+    );
+    fireEvent.click(
+      within(detail).getByRole("button", {
+        name: "Copy answer to “Select your skills”",
+      }),
+    );
+    await waitFor(() =>
+      expect(writeClipboardText).toHaveBeenLastCalledWith(
+        "Writing, editing, Mentoring",
+      ),
+    );
+    const letterSection = within(detail).getByRole("region", {
+      name: "Cover letter",
+    });
+    fireEvent.click(
+      within(letterSection).getByRole("button", { name: "Copy letter" }),
+    );
+    await within(letterSection).findByRole("button", { name: "Copied" });
+    expect(writeClipboardText).toHaveBeenLastCalledWith(letter.text);
+  });
+
+  it.each([
+    ["https://jobs.northfield.test/apply/2", false],
+    ["https://jobs.northfield.test/apply/2?source=board", false],
+    ["https://careers.northfield.test/design", true],
+  ] as const)(
+    "hides the employer form from an uncertain posting with Apply page %s",
+    async (applyUrl, showApplyPage) => {
+      const id = ids[1]!;
+      pageUrl = "https://jobs.northfield.test/apply/2";
+      store.sql("UPDATE jobs SET apply_url = ? WHERE id = ?").run(applyUrl, id);
+      applyWrites(id, "state = 'uncertain'");
+      Object.assign(window.nestor.jobFinder, { checkUncertainSend: vi.fn() });
+      renderScreen(`/job-finder/applications?jobId=${id}`);
+      await screen.findByRole("button", { name: "Check with AI" });
+      const posting = screen.getByRole("region", { name: "Job posting" });
+      expect(
+        within(posting).queryByRole("button", { name: /^Employer form:/u }),
+      ).toBeNull();
+      expect(within(posting).queryByTitle(pageUrl)).toBeNull();
+      expect(
+        within(posting).getByRole("button", { name: /^Original listing:/u }),
+      ).toBeTruthy();
+      const apply = within(posting).queryByRole("button", {
+        name: /^Apply page:/u,
+      });
+      if (showApplyPage) expect(apply?.getAttribute("title")).toBe(applyUrl);
+      else expect(apply).toBeNull();
+    },
+  );
+
+  it("hides an uncertain employer form even when saved as the original listing or a sighting", async () => {
+    const id = ids[1]!;
+    pageUrl = "https://board.example.test/jobs/2";
+    const listing = pageUrl + "?ref=listing";
+    const sighting = pageUrl + "#form";
+    store
+      .sql("UPDATE jobs SET url = ?, apply_url = ? WHERE id = ?")
+      .run(listing, pageUrl, id);
+    store
+      .sql(
+        "INSERT INTO job_sightings (job_id, url, site, source_id, source_label, seen_at) VALUES (?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        id,
+        sighting,
+        "mirror",
+        "mirror",
+        "Employer form mirror",
+        Date.now(),
+      );
+    applyWrites(id, "state = 'uncertain'");
+    Object.assign(window.nestor.jobFinder, { checkUncertainSend: vi.fn() });
+    renderScreen(`/job-finder/applications?jobId=${id}`);
+    await screen.findByRole("button", { name: "Check with AI" });
+    const detail = screen.getByRole("region", {
+      name: "Application to Northfield 2",
+    });
+    const posting = within(detail).getByRole("region", { name: "Job posting" });
+    expect(
+      within(detail).queryByRole("button", { name: "Listing" }),
+    ).toBeNull();
+    expect(
+      within(posting).queryByRole("button", { name: /^Original listing:/u }),
+    ).toBeNull();
+    expect(
+      within(posting).queryByRole("button", { name: /^Apply page:/u }),
+    ).toBeNull();
+    expect(
+      within(posting).queryByRole("button", { name: /^Employer form/iu }),
+    ).toBeNull();
+    expect(within(posting).getByText("Employer form mirror")).toBeTruthy();
+    expect(within(posting).queryByTitle(sighting)).toBeNull();
+  });
+
+  it("jumps past a long sent form to the posting or the timeline", async () => {
+    // The detail's own region scrolls, never the screen around it.
+    const scrolled: Element[] = [];
+    const intoView = vi.fn();
+    Element.prototype.scrollIntoView = intoView;
+    const scrollTo = Object.getOwnPropertyDescriptor(
+      Element.prototype,
+      "scrollTo",
+    );
+    onTestFinished(() => {
+      if (scrollTo)
+        Object.defineProperty(Element.prototype, "scrollTo", scrollTo);
+      else delete (Element.prototype as Partial<Element>).scrollTo;
+    });
+    Element.prototype.scrollTo = function (this: Element) {
+      scrolled.push(this);
+    } as Element["scrollTo"];
+    renderScreen(`/job-finder/applications?jobId=${ids[0]}`);
+    const detail = await screen.findByRole("region", {
+      name: "Application to Northfield 1",
+    });
+    const jumps = await within(detail).findByRole("navigation", {
+      name: "Sections",
+    });
+    expect(
+      within(jumps)
+        .getAllByRole("button")
+        .map((button) => button.textContent),
+    ).toEqual(["Resume", "Answers4", "Job posting", "Timeline"]);
+    fireEvent.click(within(jumps).getByRole("button", { name: "Timeline" }));
+    expect(
+      scrolled.at(-1)?.hasAttribute("data-locked-pane-scroll-region"),
+    ).toBe(true);
+    expect(intoView).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(
+      within(detail).getByRole("heading", { name: "Timeline" }),
+    );
+    const before = scrolled.length;
+    fireEvent.click(within(jumps).getByRole("button", { name: "Job posting" }));
+    expect(scrolled).toHaveLength(before + 1);
+    expect(
+      scrolled.at(-1)?.hasAttribute("data-locked-pane-scroll-region"),
+    ).toBe(true);
+    expect(document.activeElement).toBe(
+      within(detail).getByRole("heading", { name: "Job posting" }),
+    );
+  });
+
+  it("keeps the in-progress record folded under its disclosure, without jump links, beside the posting", async () => {
+    pageUrl = "https://jobs.northfield.test/apply/2";
+    applyWrites(ids[1]!, "state = 'ready'");
+    renderScreen(`/job-finder/applications?jobId=${ids[1]}`);
+    const detail = await screen.findByRole("region", {
+      name: "Application to Northfield 2",
+    });
+    expect(
+      (await within(detail).findByText("What Apply filled in")).closest(
+        "details",
+      )?.open,
+    ).toBe(true);
+    expect(
+      within(detail).queryByRole("navigation", { name: "Sections" }),
+    ).toBeNull();
+    expect(
+      within(detail).queryByRole("heading", { name: "What was sent" }),
+    ).toBeNull();
+    const posting = within(detail).getByRole("region", { name: "Job posting" });
+    expect(
+      within(posting).getByRole("button", { name: /^Employer form:/u }),
+    ).toBeTruthy();
+  });
+
+  it("opens the first matching record when the selected role is filtered away", async () => {
+    renderScreen(`/job-finder/applications?jobId=${ids[1]}`);
+    await screen.findByRole("region", { name: "Application to Northfield 2" });
+    fireEvent.change(
+      screen.getByRole("searchbox", { name: "Find an application" }),
+      { target: { value: "Designer 1" } },
+    );
+    await screen.findByRole("region", { name: "Application to Northfield 1" });
+    expect(screen.queryByRole("button", { name: /^Northfield 2,/ })).toBeNull();
+  });
+
   it("shows the employer's prior submission evidence once and lets the person settle without sending", async () => {
     const jobId = ids[1]!;
     alreadyApplied = {
@@ -391,9 +865,7 @@ describe("Applications", () => {
       const detail = await screen.findByRole("region", {
         name: "Application to Northfield 2",
       });
-      await within(detail).findByText(
-        confirmedReceipt ? "What was sent" : "What Apply filled in",
-      );
+      await within(detail).findByText("What was sent");
       expect(selected.getAttribute("data-selected")).toBe("true");
       expect(
         within(detail).queryByRole("button", { name: /^Send$/ }),
@@ -1392,7 +1864,8 @@ describe("the ACTION NEEDED line on an application", () => {
     const header = detail.querySelector("header");
     expect(header?.className).toContain("grid-cols-[minmax(0,1fr)]");
     expect(header?.className).toContain("min-w-0");
-    const locationNode = within(detail).getByText(longLocation);
+    // The header's line; the posting's own Location row wraps the same way.
+    const locationNode = within(header!).getByText(longLocation);
     expect(locationNode.className).not.toContain("whitespace-nowrap");
     expect(locationNode.className).toContain("whitespace-normal");
     expect(locationNode.className).toContain("break-words");
@@ -1513,9 +1986,7 @@ describe("the ACTION NEEDED line on an application", () => {
       await screen.findByRole("region", {
         name: "Application to Northfield 1",
       });
-      await waitFor(() =>
-        expect(screen.queryByText(expectedTitle)).toBeNull(),
-      );
+      await waitFor(() => expect(screen.queryByText(expectedTitle)).toBeNull());
     },
   );
 

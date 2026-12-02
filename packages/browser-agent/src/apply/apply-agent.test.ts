@@ -4745,6 +4745,8 @@ test.each(["retained", "retained after loading", "cleared", "rejected"])(
   "rechecks a %s resume on the original page after resuming without an upload",
   async (state) => {
     const fileName = "candidate-resume.pdf";
+    const originalBytes = new Uint8Array([1]);
+    const digest = createHash("sha256").update(originalBytes).digest("hex");
     const file: RawApplyControl = {
       ...nameControl(),
       inputType: "file",
@@ -4761,7 +4763,7 @@ test.each(["retained", "retained after loading", "cleared", "rejected"])(
         label: "Candidate resume",
         kind: "resume",
         mimeType: "application/pdf",
-        loadBytes: () => Promise.resolve(new Uint8Array([1])),
+        loadBytes: () => Promise.resolve(originalBytes),
       },
     ];
     const paused = await runApplyAgent(
@@ -4780,7 +4782,9 @@ test.each(["retained", "retained after loading", "cleared", "rejected"])(
       ]),
     );
     expect(paused.outcome).toBe("paused");
-    expect(paused.reviewAttachments).toMatchObject([{ fileName }]);
+    expect(paused.reviewAttachments).toMatchObject([
+      { fileName, documentId: "resume", savedSha256: digest },
+    ]);
     file.upload = {
       described: "",
       nearby: state === "cleared" ? "" : `Success! ${fileName}`,
@@ -4796,8 +4800,15 @@ test.each(["retained", "retained after loading", "cleared", "rejected"])(
         field: entry.controlLabel,
         label: entry.label,
         fileName: entry.fileName,
+        documentId: entry.documentId,
+        savedSha256: entry.savedSha256,
       })),
     });
+    input.sources.documents = first.sources.documents.map((document) => ({
+      ...document,
+      id: "replacement",
+      loadBytes: () => Promise.resolve(new Uint8Array([2])),
+    }));
     const upload = vi.fn(input.hands.uploadFile);
     input.hands.uploadFile = upload;
     const observe = vi.fn(input.hands.observe);
@@ -4826,6 +4837,9 @@ test.each(["retained", "retained after loading", "cleared", "rejected"])(
           fieldKey: paused.reviewAttachments?.[0]?.fieldKey,
           fileName,
           label: "Candidate resume",
+          documentId: "resume",
+          savedSha256: digest,
+          retained: true,
         },
       ]);
     else expect(resumed.reviewAttachments).toEqual([]);

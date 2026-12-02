@@ -12,6 +12,8 @@ const actions = {
   applications_for_jobs: "applications-for-jobs",
   get_application_details: "get-application-details",
   open_application: "open-application",
+  open_application_resume: "open-application-resume",
+  reveal_application_resume: "reveal-application-resume",
   stop_application: "stop-application",
   send_application: "send-application",
 } as const satisfies Record<ApplicationCommandName, string>;

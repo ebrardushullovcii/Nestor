@@ -167,14 +167,20 @@ export function ApplicationsScreen() {
         group.statuses.every((status) => filter.statuses.includes(status)),
     )?.id ?? null;
 
-  const list = useStoreList<TrackerRow, TrackerStatusCounts>({
+  const list = useStoreList<
+    TrackerRow,
+    TrackerStatusCounts,
+    { filter: FilterState }
+  >({
     key: JSON.stringify(query),
-    load: ({ cursor, limit }) =>
-      window.nestor.tracker.run("list_applications", {
+    load: async ({ cursor, limit }) => ({
+      ...(await window.nestor.tracker.run("list_applications", {
         ...query,
         cursor,
         limit,
-      }),
+      })),
+      filter: query,
+    }),
     emptyCounts: EMPTY_COUNTS,
   });
   const selectedCount = countSelected(selection, list.total);
@@ -217,10 +223,27 @@ export function ApplicationsScreen() {
   // A new list starts with nothing ticked (still in select mode, if it
   // was); its first application opens.
   useEffect(() => setSelection(clearSelected), [query]);
+  const previousFilter = useRef(query);
   useEffect(() => {
-    if (activeId === null && !list.loading)
+    if (list.loading || list.error || list.filter !== query) return;
+    if (
+      activeId === null ||
+      (prefs.layout === "list" &&
+        previousFilter.current !== query &&
+        !list.rows.some((row) => row.id === activeId))
+    ) {
       setActiveId(list.rows[0]?.id ?? null);
-  }, [activeId, list.loading, list.rows]);
+    }
+    previousFilter.current = query;
+  }, [
+    activeId,
+    list.loading,
+    list.error,
+    list.filter,
+    list.rows,
+    prefs.layout,
+    query,
+  ]);
 
   useAssistantTrackerView(searchParams.get("applications"), {
     requestId: navigationKey,
@@ -376,11 +399,27 @@ export function ApplicationsScreen() {
 
   // One row at every width: the stage chips where they fit, a compact
   // stage menu where they would wrap, and Save view never on a line alone.
+  const searchInput = (
+    <Input
+      aria-label="Find an application"
+      className="h-8 min-w-0 flex-1"
+      id={FILTER_ID}
+      onChange={(event) =>
+        setFilter((f) => ({ ...f, text: event.target.value }))
+      }
+      placeholder="Search company or role"
+      type="search"
+      value={filter.text}
+    />
+  );
   const filters = (
     <div
       className="@container/filters -m-1 flex min-w-0 flex-nowrap items-center gap-2 overflow-x-auto p-1"
       data-application-filters
     >
+      {prefs.layout === "board" ? (
+        <div className="min-w-40">{searchInput}</div>
+      ) : null}
       <select
         aria-label="Stage"
         // On the board the columns are the stages, so the stage filter is
@@ -779,17 +818,7 @@ export function ApplicationsScreen() {
               selection={selection}
               toolbar={
                 <div className="flex min-w-0 flex-1 items-center gap-2">
-                  <Input
-                    aria-label="Find an application"
-                    className="h-8 min-w-0 flex-1"
-                    id={FILTER_ID}
-                    onChange={(event) =>
-                      setFilter((f) => ({ ...f, text: event.target.value }))
-                    }
-                    placeholder="Find an application  /"
-                    type="search"
-                    value={filter.text}
-                  />
+                  {searchInput}
                   <select
                     aria-label="Sort"
                     className="h-8 rounded-(--radius-field) border border-(--control-border) bg-card px-2 text-xs"

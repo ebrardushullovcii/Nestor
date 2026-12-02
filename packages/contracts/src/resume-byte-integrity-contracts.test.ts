@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   ApplicationResumeArtifactSchema,
+  ApplicationTargetSchema,
+  SentResumeSchema,
   ResumeExportArtifactSchema,
   ResumeExportArtifactSummarySchema,
   ResumeSourceDocumentSchema,
@@ -9,6 +11,60 @@ import {
 const sha256 = "a".repeat(64);
 
 describe("resume byte integrity contracts", () => {
+  it("exposes sent PDF metadata and accepts only an application id as its target", () => {
+    const resume = {
+      provenance: "unavailable",
+      fileName: "resume.pdf",
+      available: false,
+      level: null,
+      textContent: null,
+    };
+    expect(SentResumeSchema.parse(resume)).toEqual(resume);
+    expect(
+      SentResumeSchema.safeParse({ ...resume, filePath: "/other.pdf" }).success,
+    ).toBe(false);
+    expect(
+      ApplicationTargetSchema.safeParse({ id: 3, path: "/other.pdf" }).success,
+    ).toBe(false);
+  });
+
+  it("requires provenance and ties PDF availability to it", () => {
+    const metadata = { fileName: "resume.pdf", level: null, textContent: null };
+    const verified = {
+      ...metadata,
+      provenance: "verified_sent_pdf",
+      available: true,
+    };
+    const archived = {
+      ...metadata,
+      provenance: "archived_attachment_unconfirmed",
+      available: true,
+      matchesPreflightHash: false,
+    };
+    expect(SentResumeSchema.parse(verified)).toEqual(verified);
+    expect(SentResumeSchema.parse(archived)).toEqual(archived);
+    expect(
+      SentResumeSchema.safeParse({ ...verified, available: false }).success,
+    ).toBe(false);
+    expect(
+      SentResumeSchema.safeParse({ ...metadata, available: true }).success,
+    ).toBe(false);
+    expect(
+      SentResumeSchema.safeParse({
+        ...archived,
+        provenance: "verified_sent_pdf",
+      }).success,
+    ).toBe(false);
+    expect(
+      SentResumeSchema.safeParse({
+        ...metadata,
+        provenance: "unavailable",
+        available: false,
+        fileName: null,
+      }).success,
+    ).toBe(true);
+  });
+
   it("accepts a nullable SHA-256 while preserving legacy records", () => {
     const sourceBase = {
       id: "resume_1",

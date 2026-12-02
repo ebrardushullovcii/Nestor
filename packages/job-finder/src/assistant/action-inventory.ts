@@ -285,6 +285,8 @@ export const ACTION_INVENTORY: readonly ActionInventoryEntry[] = [
       "job-finder:applications-for-jobs",
       "job-finder:get-application-details",
       "job-finder:open-application",
+      "job-finder:open-application-resume",
+      "job-finder:reveal-application-resume",
       "job-finder:stop-application",
     ],
     coverage: tools(
@@ -293,6 +295,8 @@ export const ACTION_INVENTORY: readonly ActionInventoryEntry[] = [
       "list_application_work",
       "applications_for_jobs",
       "get_application_details",
+      "open_application_resume",
+      "reveal_application_resume",
       "open_application",
       "stop_application",
     ),

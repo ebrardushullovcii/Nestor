@@ -75,6 +75,7 @@ import type {
   ResumeImportBenchmarkCase,
   ResumeImportBenchmarkRequest,
   ResumeImportRun,
+  ApplicationResumeActionResult,
   RevealSavedFileResult,
   WriteClipboardTextResult,
   LaunchContext,
@@ -434,6 +435,16 @@ const desktopApi = {
         "job-finder:get-application-details",
         input,
       ) as Promise<ApplicationDetails | null>,
+    openApplicationResume: (input: ApplicationTarget) =>
+      ipcRenderer.invoke(
+        "job-finder:open-application-resume",
+        input,
+      ) as Promise<ApplicationResumeActionResult>,
+    revealApplicationResume: (input: ApplicationTarget) =>
+      ipcRenderer.invoke(
+        "job-finder:reveal-application-resume",
+        input,
+      ) as Promise<ApplicationResumeActionResult>,
     openApplication: (input: ApplicationTarget) =>
       ipcRenderer.invoke(
         "job-finder:open-application",

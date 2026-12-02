@@ -76,6 +76,7 @@ import type {
   ResumeImportBenchmarkReport,
   ResumeImportBenchmarkRequest,
   ResumeImportRun,
+  ApplicationResumeActionResult,
   RevealSavedFileResult,
   SaveInterviewSetupInput,
   SendInterviewChatMessageInput,
@@ -188,6 +189,12 @@ declare global {
         getApplicationDetails: (
           input: ApplicationTarget,
         ) => Promise<ApplicationDetails | null>;
+        openApplicationResume: (
+          input: ApplicationTarget,
+        ) => Promise<ApplicationResumeActionResult>;
+        revealApplicationResume: (
+          input: ApplicationTarget,
+        ) => Promise<ApplicationResumeActionResult>;
         openApplication: (
           input: ApplicationTarget,
         ) => Promise<OpenApplicationResult>;

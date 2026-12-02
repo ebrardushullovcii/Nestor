@@ -1099,6 +1099,12 @@ FROM applications a
 JOIN application_details d ON d.application_id = a.id
 LEFT JOIN resumes r ON r.job_id = a.job_id
 WHERE a.state = 'submitted'
+  AND COALESCE(
+    CASE WHEN json_valid(a.submission_outcome_json)
+      THEN json_extract(a.submission_outcome_json, '$.resultId')
+    END,
+    'application_' || a.id || '_attempt_' || d.attempt
+  ) = 'application_' || a.id || '_attempt_' || d.attempt
   AND json_valid(d.resume_artifact_json)
   AND NULLIF(trim(json_extract(d.resume_artifact_json, '$.filePath')), '') IS NOT NULL
   AND NULLIF(trim(json_extract(d.resume_artifact_json, '$.sha256')), '') IS NOT NULL;

@@ -1,0 +1,279 @@
+import { createHash } from "node:crypto";
+import { readFile, realpath, stat } from "node:fs/promises";
+import path from "node:path";
+import {
+  ApplicationDetailsSchema,
+  type ApplicationRow,
+  type ApplicationReviewCard,
+  type SentResume,
+  type SubmissionOutcomeRecord,
+} from "@nestor/contracts";
+import type { ApplicationStore } from "@nestor/db/applications";
+import { applicationIdentity } from "@nestor/job-finder/applications";
+
+async function verifiedPdf(
+  paths: string[],
+  digest: string,
+): Promise<string | null> {
+  for (const candidate of new Set(paths)) {
+    try {
+      if (!path.isAbsolute(candidate)) continue;
+      const file = await realpath(candidate);
+      if (
+        path.extname(file).toLowerCase() !== ".pdf" ||
+        !(await stat(file)).isFile()
+      )
+        continue;
+      const bytes = await readFile(file);
+      if (
+        bytes.subarray(0, 1024).includes("%PDF-") &&
+        createHash("sha256").update(bytes).digest("hex") === digest
+      )
+        return file;
+    } catch {
+      // A moved or deleted file can still have another archived copy.
+    }
+  }
+  return null;
+}
+
+async function resolveSentResume(
+  store: ApplicationStore,
+  application: ApplicationRow,
+  receipt: SubmissionOutcomeRecord | null,
+  attempt: number | undefined,
+  card: ApplicationReviewCard | null,
+): Promise<{ metadata: SentResume; path: string | null }> {
+  const prefix = "document_resume_";
+  const files = card?.attachments.filter(
+    (file) =>
+      /\.pdf$/iu.test(file.fileName) &&
+      (!file.documentId || file.documentId.startsWith(prefix)),
+  );
+  const artifact =
+    attempt === undefined
+      ? null
+      : store.getResumeArtifact(application.id, attempt);
+  const artifactHash = artifact?.sha256?.toLowerCase();
+  const preflightHash = receipt ? store.getSendResumeHash(receipt) : null;
+
+  let attachmentFallback:
+    | Pick<SentResume, "fileName" | "level" | "textContent">
+    | undefined;
+  for (const file of files ?? []) {
+    if (file.retained && !file.savedSha256) {
+      attachmentFallback ??= {
+        fileName: file.fileName,
+        level: null,
+        textContent: null,
+      };
+      continue;
+    }
+    const sameAttemptDocument =
+      artifact &&
+      file.documentId === prefix + artifact.id &&
+      file.fileName === artifact.fileName;
+    const upload =
+      sameAttemptDocument &&
+      (!file.savedSha256 || file.savedSha256 === artifactHash)
+        ? artifact
+        : file.savedSha256 && file.documentId && attempt !== undefined
+          ? store.findResumeArtifact(
+              application.id,
+              file.documentId.slice(prefix.length),
+              attempt,
+              file.savedSha256,
+            )
+          : null;
+    // A filename alone does not identify an upload. Older cards can still
+    // link a fresh upload to the exact attempt's catalog document.
+    const digest = file.savedSha256 ?? upload?.sha256?.toLowerCase();
+    if (!digest) continue;
+    const archived = store.resumePathsByHash(application.jobId, digest);
+    const candidates = [upload?.filePath, artifact?.filePath].filter(
+      (filePath): filePath is string => Boolean(filePath),
+    );
+    const filePath = await verifiedPdf([...candidates, ...archived], digest);
+    const source = upload ?? (artifactHash === digest ? artifact : null);
+    const metadata = {
+      fileName: file.fileName,
+      level: source?.level ?? null,
+      textContent: source?.textContent ?? null,
+    };
+    if (filePath) {
+      return {
+        path: filePath,
+        metadata: {
+          ...metadata,
+          provenance: "verified_sent_pdf",
+          available: true,
+        },
+      };
+    }
+    if (
+      !attachmentFallback ||
+      (!attachmentFallback.textContent && metadata.textContent)
+    ) {
+      attachmentFallback = metadata;
+    }
+  }
+
+  // A retained upload without a digest and an upload whose bytes are missing
+  // both take precedence over a different preparation.
+  if (attachmentFallback) {
+    return {
+      path: null,
+      metadata: {
+        ...attachmentFallback,
+        provenance: "unavailable",
+        available: false,
+      },
+    };
+  }
+
+  const sentAt = receipt?.attemptedAt ?? application.submittedAt;
+  const digest = preflightHash ?? artifactHash;
+  if (digest) {
+    const archived = store.resumePathsByHash(application.jobId, digest);
+    const candidates = artifact ? [artifact.filePath, ...archived] : archived;
+    const filePath = await verifiedPdf(candidates, digest);
+    if (filePath) {
+      const source = artifactHash === digest ? artifact : null;
+      return {
+        path: filePath,
+        metadata: {
+          provenance: "archived_attachment_unconfirmed",
+          fileName: source?.fileName ?? path.basename(filePath),
+          level: source?.level ?? null,
+          available: true,
+          matchesPreflightHash: digest === preflightHash,
+          textContent: source?.textContent ?? null,
+        },
+      };
+    }
+  }
+
+  if (!preflightHash && sentAt) {
+    for (const asset of store.resumePdfAssetsThrough(
+      application.jobId,
+      Date.parse(sentAt),
+    )) {
+      if (asset.sha256 === digest) continue;
+      const filePath = await verifiedPdf([asset.filePath], asset.sha256);
+      if (filePath) {
+        return {
+          path: filePath,
+          metadata: {
+            provenance: "archived_attachment_unconfirmed",
+            fileName: path.basename(filePath),
+            level: null,
+            available: true,
+            matchesPreflightHash: false,
+            textContent: null,
+          },
+        };
+      }
+    }
+  }
+
+  const source =
+    !preflightHash || !artifactHash || artifactHash === preflightHash
+      ? artifact
+      : null;
+  return {
+    path: null,
+    metadata: {
+      provenance: "unavailable",
+      available: false,
+      fileName: source?.fileName ?? files?.[0]?.fileName ?? null,
+      level: source?.level ?? null,
+      textContent: source?.textContent ?? null,
+    },
+  };
+}
+
+/** The public review and its main-process-only file target come from one send. */
+export async function readApplicationRecord(
+  store: ApplicationStore,
+  id: number,
+) {
+  const application = store.getApplication(id);
+  if (!application) return null;
+  const work = store.getWork(id);
+  const receipt = store.getSubmissionReceipt(id);
+  const sent =
+    receipt?.outcome === "submitted" ||
+    (!receipt &&
+      (application.state === "submitted" || application.submittedAt !== null));
+  let attempt: number | undefined = application.attempt;
+  let progress;
+  if (receipt && receipt.outcome !== "not_submitted") {
+    if (
+      applicationIdentity(id, application.attempt).resultId === receipt.resultId
+    ) {
+      progress = store.getAttemptProgress(id, application.attempt);
+    } else {
+      progress = store
+        .earlierAttemptProgress(id, application.attempt)
+        .find(
+          (p) =>
+            applicationIdentity(id, p.attempt).resultId === receipt.resultId,
+        );
+      // The receipt can identify an archived attempt even when it has no
+      // saved form progress or review card.
+      const recordedAttempt = Number(
+        receipt.resultId.slice(receipt.resultId.lastIndexOf("_") + 1),
+      );
+      attempt =
+        Number.isSafeInteger(recordedAttempt) &&
+        recordedAttempt >= 0 &&
+        recordedAttempt < application.attempt &&
+        applicationIdentity(id, recordedAttempt).resultId === receipt.resultId
+          ? recordedAttempt
+          : undefined;
+    }
+  }
+  const sendReview = progress?.sends?.find(
+    (s) => s.sendCallId === receipt?.idempotencyKey,
+  )?.review;
+  const reviewCard =
+    sendReview ??
+    (sent && work?.attempt !== attempt ? null : (work?.reviewCard ?? null));
+  const sentResume = sent
+    ? await resolveSentResume(store, application, receipt, attempt, reviewCard)
+    : null;
+  const resume =
+    sent || (sendReview && application.state === "uncertain")
+      ? null
+      : store.getResumeArtifact(id);
+  return {
+    filePath: sentResume?.path ?? null,
+    details: ApplicationDetailsSchema.parse({
+      application,
+      reviewCard,
+      receipt,
+      summary: work?.execution.summary ?? null,
+      detail: work?.execution.detail ?? null,
+      resumeFileName: resume?.fileName ?? null,
+      resumeFilePath: resume?.filePath ?? null,
+      sentResume: sentResume?.metadata ?? null,
+      ...(work?.execution.alreadyApplied
+        ? { alreadyApplied: work.execution.alreadyApplied }
+        : {}),
+      ...(receipt?.outcome === "outcome_uncertain" &&
+        progress && {
+          earlierSendForm: {
+            filledFieldCount:
+              sendReview?.answers.length ?? progress.filledFields.length,
+            attachedFileNames: (
+              sendReview?.attachments ?? progress.uploadedFiles
+            ).map((file) => file.fileName),
+          },
+        }),
+      accessDetail:
+        work?.execution.blocker?.code === "site_login_required"
+          ? work.execution.blocker.detail
+          : null,
+    }),
+  };
+}

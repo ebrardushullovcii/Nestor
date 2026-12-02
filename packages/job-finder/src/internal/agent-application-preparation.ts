@@ -1448,6 +1448,8 @@ export function buildApplyReviewCard(input: {
       ).values(),
     ].map((attachment) => ({
       ...(attachment.fieldKey ? { fieldKey: attachment.fieldKey } : {}),
+      ...(attachment.documentId ? { documentId: attachment.documentId } : {}),
+      ...(attachment.retained ? { retained: true as const } : {}),
       label: fullText(attachment.label),
       fileName: fullText(attachment.fileName),
       field: fullText(attachment.controlLabel),

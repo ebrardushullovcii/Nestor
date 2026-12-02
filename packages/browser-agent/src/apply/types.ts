@@ -556,6 +556,7 @@ export interface ApplyFilledControl {
 
 export interface EarlierAttachment {
   fieldKey?: string | undefined;
+  documentId?: string | undefined;
   savedSha256?: string | undefined;
   label: string;
   fileName: string;
@@ -568,6 +569,7 @@ export interface ApplyAttachedDocument {
   savedSha256?: string;
   /** Older review cards can identify the retained file without its catalog ID. */
   documentId?: string;
+  retained?: true;
   fileName: string;
   label: string;
   controlLabel: string;

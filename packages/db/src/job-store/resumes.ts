@@ -413,6 +413,8 @@ export function createResumeStore(store: JobStore): ResumeStore {
            UNION SELECT json_extract(previous_json, '$.pdfPath') FROM resumes
              WHERE json_extract(previous_json, '$.pdfPath') IS NOT NULL
            UNION SELECT json_extract(resume_artifact_json, '$.filePath') FROM application_details
+             WHERE json_extract(resume_artifact_json, '$.filePath') IS NOT NULL
+           UNION SELECT json_extract(resume_artifact_json, '$.filePath') FROM application_resume_archive
              WHERE json_extract(resume_artifact_json, '$.filePath') IS NOT NULL`,
         ).all() as { path: string }[]
       ).map((row) => rebaseResumePdfPath(row.path, dataDir));

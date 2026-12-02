@@ -1215,6 +1215,7 @@ describe("the review card shown before you press send", () => {
     });
     expect(card.answers[1]?.written).toBe(true);
     expect(card.attachments[0]).toMatchObject({
+      documentId: "document_resume",
       label: "Your CV",
       field: "Resume/CV",
     });

@@ -46,11 +46,90 @@ import {
   useApplicationWork,
 } from "./application-work";
 import { applyFailureLine } from "./apply-failure";
+import { isRecordedEmployerForm, JobPosting } from "./job-posting";
+import { describeRecord } from "./sent-review";
 import { describeError, useApplication } from "./use-application";
 
 /** The one detail-pane frame, shared with Find jobs' job details. */
 const DETAIL_FRAME_CLASS =
   "surface-panel-shell h-full overflow-hidden rounded-(--radius-panel) border border-(--surface-panel-border)";
+
+/** A top-level section of the detail starts on a hairline, never in a box. */
+const SECTION_RULE_CLASS =
+  "min-w-0 border-t border-(--surface-panel-border) pt-5";
+
+const JUMP_LABEL = {
+  resume: "Resume",
+  letter: "Cover letter",
+  answers: "Answers",
+  job: "Job posting",
+  timeline: "Timeline",
+} as const;
+
+/**
+ * Jump links over a sent record, so a long form's answers never stand
+ * between the person and the posting or the timeline. Each names only a
+ * section the pane draws, and moves focus to its heading.
+ */
+function RecordJumps(props: { letter: boolean; answers: number }) {
+  const sections = (
+    [
+      "resume",
+      props.letter ? "letter" : null,
+      props.answers > 0 ? "answers" : null,
+      "job",
+      "timeline",
+    ] as const
+  ).filter((value): value is keyof typeof JUMP_LABEL => value !== null);
+  const jump = (target: HTMLElement, section: keyof typeof JUMP_LABEL) => {
+    const node = target
+      .closest("[data-job-detail-id]")
+      ?.querySelector<HTMLElement>(`[data-record-section="${section}"]`);
+    if (!node) return;
+    const reduce = window.matchMedia?.(
+      "(prefers-reduced-motion: reduce)",
+    ).matches;
+    // Only the detail's own scroll region moves: scrollIntoView would also
+    // scroll the locked screen around it, taking the list and header along.
+    const scroller = node.closest<HTMLElement>(
+      "[data-locked-pane-scroll-region]",
+    );
+    if (scroller) {
+      scroller.scrollTo({
+        top:
+          scroller.scrollTop +
+          node.getBoundingClientRect().top -
+          scroller.getBoundingClientRect().top -
+          16,
+        behavior: reduce ? "auto" : "smooth",
+      });
+    }
+    node.querySelector<HTMLElement>("h3, h4")?.focus({ preventScroll: true });
+  };
+  return (
+    <nav
+      aria-label="Sections"
+      className="-mb-1 flex min-w-0 flex-wrap items-center gap-1.5"
+      data-record-jumps
+    >
+      {sections.map((section) => (
+        <button
+          className="inline-flex h-7 items-center gap-1.5 rounded-full border border-(--surface-panel-border) px-2.5 text-xs font-medium text-foreground-soft transition-[background-color,color,border-color] duration-(--duration-fast) outline-none hover:border-(--control-border-hover) hover:bg-accent hover:text-foreground focus-ring"
+          key={section}
+          onClick={(event) => jump(event.currentTarget, section)}
+          type="button"
+        >
+          {JUMP_LABEL[section]}
+          {section === "answers" ? (
+            <span className="tabular-nums text-foreground-muted">
+              {props.answers}
+            </span>
+          ) : null}
+        </button>
+      ))}
+    </nav>
+  );
+}
 
 type AddKind = "reply" | "interview" | "reminder" | "note";
 
@@ -239,6 +318,15 @@ export function ApplicationDetail(props: {
       : row,
   );
   const dated = kind === "interview" || kind === "reminder";
+  const record = work ? describeRecord(work) : null;
+  const formUrl = work?.reviewCard?.pageUrl ?? null;
+  const hideFormLinks =
+    row.work === "uncertain" ||
+    work?.application.state === "uncertain" ||
+    work?.receipt?.outcome === "outcome_uncertain";
+  const hideListingLink =
+    hideFormLinks &&
+    isRecordedEmployerForm(job.url, formUrl ? URL.parse(formUrl) : null);
 
   const run = async (work: () => Promise<TrackerChange>, done: string) => {
     try {
@@ -346,15 +434,17 @@ export function ApplicationDetail(props: {
                 ))}
             </p>
           </div>
-          <Button
-            className="shrink-0"
-            onClick={() => openUrlInJobFinderBrowser(job.url)}
-            size="toolbar"
-            variant="ghost"
-          >
-            <ExternalLink aria-hidden />
-            Listing
-          </Button>
+          {!hideListingLink ? (
+            <Button
+              className="shrink-0"
+              onClick={() => openUrlInJobFinderBrowser(job.url)}
+              size="toolbar"
+              variant="ghost"
+            >
+              <ExternalLink aria-hidden />
+              Listing
+            </Button>
+          ) : null}
         </div>
 
         {applyOwned ? (
@@ -417,77 +507,25 @@ export function ApplicationDetail(props: {
         )}
         data-locked-pane-scroll-region={framed ? true : undefined}
       >
+        {record?.sent ? (
+          <RecordJumps
+            answers={record.card?.answers.length ?? 0}
+            letter={Boolean(record.card?.letter)}
+          />
+        ) : null}
         <ApplicationWork
           applyUrl={applicationPageUrl(job)}
           details={work}
           showStop={!applyOwned}
         />
 
-        <Disclosure
-          className="text-sm"
-          contentClassName="pl-7.5"
-          onOpenChange={setComposer}
-          open={composerOpen}
-          summary="Log a reply, interview, reminder or note"
-        >
-          <form className="grid gap-2" onSubmit={(event) => void add(event)}>
-            <SegmentedControl<AddKind>
-              className="self-start"
-              label="What to add"
-              onValueChange={(kind) => editDraft({ kind })}
-              options={(Object.keys(ADD_LABEL) as AddKind[]).map((value) => ({
-                value,
-                label: ADD_LABEL[value],
-              }))}
-              value={kind}
-            />
-            <Input
-              aria-label={`${ADD_LABEL[kind]} title`}
-              onChange={(event) => editDraft({ title: event.target.value })}
-              placeholder={TITLE_HINT[kind]}
-              value={title}
-            />
-            {dated ? (
-              <div className="flex flex-wrap gap-2">
-                <Input
-                  aria-label="When"
-                  className="w-56"
-                  onChange={(event) => editDraft({ due: event.target.value })}
-                  type="datetime-local"
-                  value={due}
-                />
-                {kind === "interview" ? (
-                  <Input
-                    aria-label="Where or meeting link"
-                    className="min-w-0 flex-1"
-                    onChange={(event) =>
-                      editDraft({ place: event.target.value })
-                    }
-                    placeholder="Where, or the meeting link"
-                    value={place}
-                  />
-                ) : null}
-              </div>
-            ) : null}
-            {kind === "reply" || kind === "note" ? (
-              <Textarea
-                aria-label="Details"
-                onChange={(event) => editDraft({ body: event.target.value })}
-                placeholder="Details (optional)"
-                rows={2}
-                value={body}
-              />
-            ) : null}
-            <Button
-              className="justify-self-start"
-              disabled={!title.trim() || (dated && !due)}
-              size="toolbar"
-              type="submit"
-            >
-              Add {ADD_LABEL[kind].toLowerCase()}
-            </Button>
-          </form>
-        </Disclosure>
+        <div className={SECTION_RULE_CLASS}>
+          <JobPosting
+            formUrl={formUrl}
+            hideFormLinks={hideFormLinks}
+            job={job}
+          />
+        </div>
 
         {/* Laid out like Status above it: a label column, then the field at
             the same width, so the detail's two fields share one right edge. */}
@@ -535,11 +573,94 @@ export function ApplicationDetail(props: {
           </form>
         </div>
 
-        <ol aria-label="History" className="grid gap-2">
-          {events.map((event) => (
-            <TimelineItem event={event} key={event.id} />
-          ))}
-        </ol>
+        <section
+          aria-labelledby={`timeline-${job.id}`}
+          className={cn(SECTION_RULE_CLASS, "grid gap-3")}
+          data-record-section="timeline"
+        >
+          <h3
+            className="font-display text-(length:--text-heading-3) font-semibold text-(--text-headline) outline-none"
+            id={`timeline-${job.id}`}
+            tabIndex={-1}
+          >
+            Timeline
+          </h3>
+          <Disclosure
+            className="text-sm"
+            contentClassName="pl-7.5"
+            onOpenChange={setComposer}
+            open={composerOpen}
+            summary="Log a reply, interview, reminder or note"
+          >
+            <form className="grid gap-2" onSubmit={(event) => void add(event)}>
+              <SegmentedControl<AddKind>
+                className="self-start"
+                label="What to add"
+                onValueChange={(kind) => editDraft({ kind })}
+                options={(Object.keys(ADD_LABEL) as AddKind[]).map((value) => ({
+                  value,
+                  label: ADD_LABEL[value],
+                }))}
+                value={kind}
+              />
+              <Input
+                aria-label={`${ADD_LABEL[kind]} title`}
+                onChange={(event) => editDraft({ title: event.target.value })}
+                placeholder={TITLE_HINT[kind]}
+                value={title}
+              />
+              {dated ? (
+                <div className="flex flex-wrap gap-2">
+                  <Input
+                    aria-label="When"
+                    className="w-56"
+                    onChange={(event) => editDraft({ due: event.target.value })}
+                    type="datetime-local"
+                    value={due}
+                  />
+                  {kind === "interview" ? (
+                    <Input
+                      aria-label="Where or meeting link"
+                      className="min-w-0 flex-1"
+                      onChange={(event) =>
+                        editDraft({ place: event.target.value })
+                      }
+                      placeholder="Where, or the meeting link"
+                      value={place}
+                    />
+                  ) : null}
+                </div>
+              ) : null}
+              {kind === "reply" || kind === "note" ? (
+                <Textarea
+                  aria-label="Details"
+                  onChange={(event) => editDraft({ body: event.target.value })}
+                  placeholder="Details (optional)"
+                  rows={2}
+                  value={body}
+                />
+              ) : null}
+              <Button
+                className="justify-self-start"
+                disabled={!title.trim() || (dated && !due)}
+                size="toolbar"
+                type="submit"
+              >
+                Add {ADD_LABEL[kind].toLowerCase()}
+              </Button>
+            </form>
+          </Disclosure>
+
+          {events.length > 0 ? (
+            <ol aria-label="History" className="grid gap-2">
+              {events.map((event) => (
+                <TimelineItem event={event} key={event.id} />
+              ))}
+            </ol>
+          ) : (
+            <p className="text-sm text-foreground-soft">Nothing logged yet.</p>
+          )}
+        </section>
       </div>
     </section>
   );
