@@ -938,17 +938,13 @@ export function createOpenAiCompatibleJobFinderAiClient(
       const conversationKey = modelConversationKeys.jobPageExtraction(
         input.pageType,
       );
-      // Only pure mechanical page extraction (without goal-matching,
-      // eligibility, closure, or requested-vacancy decisions in
-      // selectionContext) uses the page_read effort ("low" default).
-      // Calls carrying selectionContext make real search/relevance decisions
-      // and stay on search effort ("high" default).
-      const hasDecisionSelectionContext = Boolean(
-        input.selectionContext?.trim(),
-      );
-      const extractionReasoningEffort = hasDecisionSelectionContext
-        ? reasoningEffortFor("search")
-        : reasoningEffortFor("page_read");
+      // Plan 2B (ADR 0079 2026-12-02 amendment): live DeepSeek V4.1 Flash
+      // matched benchmarks (including selectionContext rejection cases) showed
+      // extractJobsFromPage gets 1.48x avg / 2.65x p95 speedup with 39/39
+      // recall, 0 forbidden, 6/6 rejections, and 13/13 country expansion on
+      // page_read ("low" default, overridable via
+      // NESTOR_AI_PAGE_READ_REASONING_EFFORT).
+      const extractionReasoningEffort = reasoningEffortFor("page_read");
       const sendExtraction = () =>
         fetchModelJson("extractJobsFromPage", systemPrompt, userPayload, {
           timeoutMs,

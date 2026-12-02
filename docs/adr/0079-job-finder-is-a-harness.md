@@ -82,18 +82,18 @@ reasoning effort on mechanical discovery steps (`#611`):
 
 - `page_read` (9 detail pages, 47 field checks): `low` ran 2.11× faster on
   average (2.42× faster p95) with 47/47 (100%) field completeness.
-- `extractJobsFromPage` without decision `selectionContext` (6 boards, 39 jobs,
-  8 distractors): `low` ran 1.48× faster on average (2.65× faster p95, cutting
-  worst-case latency from 114.6s to 43.2s) with 39/39 (100%) recall, 0
-  distractors, and 13/13 country expansion (vs 9/13 on `high`).
+- `extractJobsFromPage` (6 boards, 39 jobs, 8 distractors, including
+  `selectionContext` rejection cases): `low` ran 1.48× faster on average (2.65×
+  faster p95, cutting worst-case latency from 114.6s to 43.2s) with 39/39 (100%)
+  recall, 0 distractors, 6/6 rejections, and 13/13 country expansion (vs 9/13 on
+  `high`).
 - `listing_screen` (62 titles): `low` was slower (0.68×) with identical
   accuracy, so it stays on `high`.
 
 Per the owner's 2026-12-02 direction, mechanical `page_read` and
-selection-context-free `extractJobsFromPage` default to `low` reasoning effort
-(overridable via `NESTOR_AI_PAGE_READ_REASONING_EFFORT`). All decision steps
-(`apply`, `resume_writer`, `fit_batch`, `site_check`, `search`,
-`listing_screen`, `extractJobsFromPage` with non-empty `selectionContext`,
+`extractJobsFromPage` default to `low` reasoning effort (overridable via
+`NESTOR_AI_PAGE_READ_REASONING_EFFORT`). All decision steps (`apply`,
+`resume_writer`, `fit_batch`, `site_check`, `search`, `listing_screen`,
 `claim_check`, and `resume_import`) remain at `high`.
 
 ### Superseded decisions
