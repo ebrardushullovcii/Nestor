@@ -51,6 +51,33 @@ test("batch entries parse to the same proposals as the single-field tools", () =
   expect(FILL_FIELDS_TOOL_DEFINITION.function.description).toContain("radio");
 });
 
+test("inspect_pickers publishes and parses a non-empty list of control refs", () => {
+  const inspect = getApplyToolDefinitions().find(
+    ({ function: definition }) => definition.name === "inspect_pickers",
+  );
+  expect(inspect?.function.parameters).toMatchObject({
+    properties: {
+      refs: {
+        type: "array",
+        minItems: 1,
+        items: { type: "string", pattern: "\\S" },
+      },
+    },
+    required: ["refs"],
+  });
+  expect(
+    parseApplyProposal("inspect_pickers", '{"refs":["c4"," c7 "]}'),
+  ).toEqual({
+    ok: true,
+    proposal: { tool: "inspect_pickers", refs: ["c4", "c7"] },
+  });
+  for (const refs of [undefined, "c4", [], ["c4", 7], ["c4", " "]]) {
+    expect(
+      parseApplyProposal("inspect_pickers", JSON.stringify({ refs })).ok,
+    ).toBe(false);
+  }
+});
+
 test.each([{ ref: "c0", checked: "false" }, { ref: "c0" }])(
   "set_checkbox rejects a missing or non-boolean checked argument: %j",
   (args) => {

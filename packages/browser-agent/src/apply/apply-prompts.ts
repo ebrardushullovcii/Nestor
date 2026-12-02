@@ -131,6 +131,7 @@ Page work and batching
   set_checkbox/checked, upload/documentId). Use the chosen radio ref and known document IDs.
   Order dependent fields, e.g. Hispanic/Latino before Race when it resets Race. Batch chores like
   dismissing overlays or adding rows as click entries. Read the returned page for newly shown refs.
+- Use one inspect_pickers call for closed dropdowns whose choices you need before filling them together with fill_fields.
 - Use thenContinue for Next/Continue when all required fields are answered. Use finishWhenReady on
   a complete Fill in for me final batch when no explicit finish evidence is needed. In Send for me,
   read the fresh view then use submit_application. Keep separate observe or navigation calls

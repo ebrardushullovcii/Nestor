@@ -1,6 +1,8 @@
 import { rememberVerificationSecret } from "@nestor/core/run-trace";
+import { describeBrowserError } from "@nestor/contracts";
 import type {
   ApplyPersonRequest,
+  ApplyPickerOptions,
   ApplicationAttemptQuestion,
   StoredApplyPickerAttempt,
   ApplyWriteResult,
@@ -412,6 +414,50 @@ export async function executeApplyProposal(
       : undefined;
   const at = deps.now().toISOString();
   if (proposal.tool === "observe") return { kind: "observed", observation };
+  if (proposal.tool === "inspect_pickers") {
+    const { inspectPicker } = config.hands;
+    if (!inspectPicker)
+      return failed(
+        "Picker inspection is unavailable in this browser session.",
+      );
+    const pickers: (
+      | ({ ref: string; label: string } & ApplyPickerOptions)
+      | { ref: string; label?: string; error: string }
+    )[] = [];
+    const controls = new Map(
+      observation.controls.map((control) => [control.ref, control]),
+    );
+    for (const ref of new Set(proposal.refs)) {
+      config.signal?.throwIfAborted();
+      const control = controls.get(ref);
+      if (!control) {
+        pickers.push({
+          ref,
+          error: "Stale or missing control; observe again.",
+        });
+        continue;
+      }
+      const label = questionPrompt(control);
+      try {
+        pickers.push({ ref, label, ...(await inspectPicker(ref)) });
+      } catch (error) {
+        config.signal?.throwIfAborted();
+        pickers.push({
+          ref,
+          label,
+          error: describeBrowserError(
+            error,
+            "The picker could not be inspected.",
+          ),
+        });
+      }
+    }
+    return {
+      kind: "read",
+      text: JSON.stringify({ pickers }),
+      observation: await config.hands.observe(),
+    };
+  }
   if (proposal.tool === "read_text")
     return {
       kind: "read",

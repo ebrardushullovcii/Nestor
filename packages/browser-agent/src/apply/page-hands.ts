@@ -652,6 +652,9 @@ export function createApplyPageHands(
     ...(mechanics.readOptions
       ? { readOptions: (ref: string) => mechanics.readOptions!(ref) }
       : {}),
+    ...(mechanics.inspectPicker
+      ? { inspectPicker: (ref: string) => mechanics.inspectPicker!(ref) }
+      : {}),
     setToggle: (ref, checked) => mechanics.setToggle(ref, checked),
     uploadFile: (ref, file) => mechanics.uploadFile(ref, file),
     clickAction: (ref) => mechanics.clickAction(ref),

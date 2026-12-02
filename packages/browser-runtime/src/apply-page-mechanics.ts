@@ -39,6 +39,7 @@ import { createHash } from "node:crypto";
 import { withAccountWindowSession } from "./account-window-session";
 import {
   choosePageOption,
+  inspectPagePicker,
   openListsBefore,
   readPageOptions,
   settleFieldLookup,
@@ -3274,6 +3275,22 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
       const locator = controlLocator(page, ref);
       if (!locator) return null;
       return readPageOptions(page, locator).catch(() => null);
+    },
+    inspectPicker: async (ref) => {
+      const locator = controlLocator(page, ref);
+      if (!locator)
+        throw new Error(`Stale or missing control ${ref}; observe again.`);
+      const isPicker = await evaluatePresent(
+        locator,
+        (element) =>
+          element.matches(
+            "select, [role='combobox'], [aria-haspopup='listbox' i], [aria-autocomplete='list' i], [aria-autocomplete='both' i], [aria-controls], [aria-owns]",
+          ),
+        undefined,
+      );
+      if (!isPicker)
+        throw new Error("This control does not identify a picker.");
+      return inspectPagePicker(page, locator);
     },
     setToggle: async (ref, checked): Promise<ApplyWriteResult> => {
       if (/^s\d+$/u.test(ref)) return setClosedShadowToggle(page, ref, checked);

@@ -2513,6 +2513,10 @@ export function createBrowserAgentRuntime(
         onReadyPage((page) =>
           createPlaywrightApplyPageMechanics(page).readOptions!(ref),
         ),
+      inspectPicker: (ref) =>
+        onReadyPage((page) =>
+          createPlaywrightApplyPageMechanics(page).inspectPicker!(ref),
+        ),
       setToggle: (ref, checked) =>
         onReadyPage((page) =>
           createPlaywrightApplyPageMechanics(page).setToggle(ref, checked),

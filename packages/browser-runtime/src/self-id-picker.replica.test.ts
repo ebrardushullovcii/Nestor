@@ -11,7 +11,10 @@ import {
   type ApplyAgentConfig,
   type ApplyFormObservation,
 } from "@nestor/browser-agent";
-import { createPlaywrightApplyPageMechanics } from "./apply-page-mechanics";
+import {
+  createPlaywrightApplyPageMechanics,
+  createPlaywrightApplyPageSession,
+} from "./apply-page-mechanics";
 import { choosePageOption } from "./choose-page-option";
 
 /**
@@ -249,6 +252,268 @@ function agentConfig(
     },
   };
 }
+
+test("one tool turn reads nine closed pickers and one batch fills six of them", async () => {
+  const page = await openPage();
+  try {
+    const url = `${base}/self-id/apply/1?background=1`;
+    await page.goto(url);
+    const buttons = Array.from({ length: 5 }, (_, index) => ({
+      id: `question-${index + 1}`,
+      label: `Question ${index + 1}`,
+      options: [`Choice ${index + 1} A`, `Choice ${index + 1} B`],
+    }));
+    await page.evaluate((questions) => {
+      const form = document.querySelector("form")!;
+      form.setAttribute("role", "dialog");
+      for (const { id, label, options } of questions) {
+        const field = document.createElement("div");
+        const button = document.createElement("button");
+        button.id = id;
+        button.type = "button";
+        button.setAttribute("aria-label", label);
+        button.setAttribute("aria-haspopup", "listbox");
+        button.setAttribute("aria-expanded", "false");
+        button.textContent = "Select One";
+        const value = document.createElement("input");
+        value.type = "hidden";
+        value.name = id;
+        field.append(button, value);
+        form.append(field);
+        let list: HTMLElement | null = null;
+        const close = () => {
+          list?.remove();
+          list = null;
+          button.setAttribute("aria-expanded", "false");
+          button.removeAttribute("aria-controls");
+        };
+        if (id !== questions[0]!.id) {
+          button.onkeydown = (event) => {
+            if (event.key === "Escape") close();
+          };
+        }
+        button.onclick = () => {
+          if (list) return close();
+          list = document.createElement("div");
+          list.id = `${id}-list`;
+          list.setAttribute("role", "listbox");
+          button.setAttribute("aria-expanded", "true");
+          button.setAttribute("aria-controls", list.id);
+          for (const option of options) {
+            const row = document.createElement("div");
+            row.setAttribute("role", "option");
+            row.textContent = option;
+            row.onclick = () => {
+              button.textContent = value.value = option;
+              close();
+            };
+            list.append(row);
+          }
+          field.append(list);
+        };
+      }
+    }, buttons);
+
+    // Seed a committed value so inspection has both filled and empty pickers.
+    const raw = createPlaywrightApplyPageMechanics(page);
+    const refFor = (
+      id: string,
+      observed: Awaited<ReturnType<typeof raw.readPage>>,
+    ) => observed.controls.find((control) => control.id === id)!.ref!;
+    const gender = refFor("gender", await raw.readPage());
+    expect(await raw.chooseOption(gender, "Female")).toMatchObject({
+      ok: true,
+    });
+    const questions = [
+      { id: "sponsorship", options: ["Yes", "No"], searchable: true },
+      {
+        id: "gender",
+        options: ["Male", "Female", "Decline To Self Identify"],
+        searchable: true,
+      },
+      {
+        id: "hispanic",
+        options: ["Yes", "No", "Decline To Self Identify"],
+        searchable: true,
+      },
+      {
+        id: "veteran",
+        options: [
+          "I am not a protected veteran",
+          "I identify as one or more of the classifications of a protected veteran",
+          "I don't wish to answer",
+        ],
+        searchable: true,
+      },
+      ...buttons.map(({ id, options }) => ({ id, options, searchable: false })),
+    ];
+    const seen = await raw.readPage();
+    const refs = questions.map(({ id }) => refFor(id, seen));
+    const committed = () =>
+      Promise.all(questions.map(({ id }) => chosen(page, id)));
+    await raw.fillText(refFor("first_name", seen), "Retained name");
+    expect(await page.getByRole("listbox").count()).toBe(0);
+    const before = await committed();
+    const { config } = agentConfig(page, url);
+    config.hands = createApplyPageHands(
+      createPlaywrightApplyPageSession({ page }),
+    );
+    const calls: string[] = [];
+    let inspection = "";
+    let afterInspection: string[] = [];
+    let openAfterInspection = -1;
+    let filled = "";
+    const fields = questions.slice(0, 6).map(({ options }, index) => ({
+      tool: "select",
+      ref: refs[index],
+      option: options[0],
+    }));
+    await runApplyAgent(config, {
+      chatWithTools: async (messages) => {
+        const results = messages.filter((message) => message.role === "tool");
+        const turn = calls.length;
+        const call = (name: string, args: object) => {
+          calls.push(name);
+          return {
+            content: "",
+            toolCalls: [
+              {
+                id: `pickers-${turn}`,
+                type: "function" as const,
+                function: { name, arguments: JSON.stringify(args) },
+              },
+            ],
+          };
+        };
+        if (turn === 0) return call("inspect_pickers", { refs });
+        if (turn === 1) {
+          inspection = String(results.at(-1)?.content);
+          afterInspection = await committed();
+          openAfterInspection = await page.getByRole("listbox").count();
+          return call("fill_fields", { fields });
+        }
+        filled = String(results.at(-1)?.content);
+        return call("finish", { reason: "The requested fields are filled." });
+      },
+    });
+    expect(calls).toEqual(["inspect_pickers", "fill_fields", "finish"]);
+    const inspected: unknown = JSON.parse(inspection.split("\n\n")[0]!);
+    expect(inspected).toEqual({
+      pickers: questions.map(({ options, searchable }, index) => ({
+        ref: refs[index],
+        label: expect.stringMatching(/\S/u) as unknown,
+        options,
+        searchable,
+        totalCount: options.length,
+      })),
+    });
+    expect(afterInspection).toEqual(before);
+    expect(openAfterInspection).toBe(0);
+    for (const { option } of fields)
+      expect(filled).toContain(`now holds "${option}"`);
+    expect(await committed()).toEqual([
+      ...fields.map(({ option }) => option),
+      ...before.slice(fields.length),
+    ]);
+    expect(await raw.chooseOption(refs.at(-1)!, "Unavailable")).toMatchObject({
+      ok: false,
+      reason: "option_not_offered",
+      offeredOptions: buttons.at(-1)!.options,
+    });
+    expect(await page.locator("#first_name").inputValue()).toBe(
+      "Retained name",
+    );
+    expect(await page.getByRole("listbox").count()).toBe(0);
+  } finally {
+    await page.close();
+  }
+}, 30_000);
+
+test("a search miss returns unfiltered choices even when clearing closes its picker", async () => {
+  const page = await openPage();
+  try {
+    const url = `${base}/self-id/apply/1`;
+    await page.goto(url);
+    const raw = createPlaywrightApplyPageMechanics(page);
+    const observed = await raw.readPage();
+    const ref = (id: string) =>
+      observed.controls.find((control) => control.id === id)!.ref!;
+    const picker = ref("sponsorship");
+    await raw.fillText(ref("first_name"), "Preserved name");
+    expect(await raw.fillText(picker, "Atlantis")).toMatchObject({
+      ok: true,
+      optionList: { open: true, options: [] },
+    });
+    expect(await raw.inspectPicker!(picker)).toEqual({
+      options: ["Yes", "No"],
+      searchable: true,
+      totalCount: 2,
+    });
+    expect(await page.getByRole("listbox").count()).toBe(0);
+    await page.locator("#sponsorship").evaluate((input: HTMLInputElement) => {
+      input.addEventListener(
+        "input",
+        (event) => {
+          if (input.value !== "") return;
+          event.stopImmediatePropagation();
+          input.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+          );
+        },
+        { capture: true },
+      );
+    });
+
+    const { config } = agentConfig(page, url);
+    let batchResult = "";
+    await runApplyAgent(config, {
+      chatWithTools: (messages) => {
+        const result = messages.find(
+          (message) => message.role === "tool" && message.toolCallId === "miss",
+        );
+        if (result) batchResult = String(result.content);
+        return Promise.resolve({
+          content: "",
+          toolCalls: [
+            {
+              id: result ? "done" : "miss",
+              type: "function" as const,
+              function: result
+                ? {
+                    name: "finish",
+                    arguments: JSON.stringify({
+                      reason: "Checked the offered choices.",
+                    }),
+                  }
+                : {
+                    name: "fill_fields",
+                    arguments: JSON.stringify({
+                      fields: [
+                        { tool: "select", ref: picker, option: "Atlantis" },
+                        {
+                          tool: "type",
+                          ref: ref("last_name"),
+                          text: "Other field",
+                        },
+                      ],
+                    }),
+                  },
+            },
+          ],
+        });
+      },
+    });
+    expect(batchResult).toContain('Offered options: ["Yes","No"]');
+    expect(batchResult).toContain('now holds "Other field"');
+    expect(await page.locator("#first_name").inputValue()).toBe(
+      "Preserved name",
+    );
+    expect(await chosen(page, "sponsorship")).toBe("");
+    expect(await page.getByRole("listbox").count()).toBe(0);
+  } finally {
+    await page.close();
+  }
+}, 30_000);
 
 /** The 04 turn-1 batch, in its order, on the replica's fields. */
 function turnOneBatch(seen: ApplyFormObservation) {

@@ -1,6 +1,6 @@
 import { reportSelfLimitHit } from "@nestor/core";
 import { traceSafe } from "@nestor/core/run-trace";
-import type { ApplyWriteResult } from "@nestor/contracts";
+import type { ApplyPickerOptions, ApplyWriteResult } from "@nestor/contracts";
 import {
   APPLY_LISTBOX_TRIGGER_SELECTOR,
   describeBrowserError,
@@ -185,7 +185,9 @@ export async function choosePageOption(
       optionList: {
         open: latest.visible,
         busy: latest.loading,
-        options: [...seen.values()],
+        options: (result.ok ? undefined : result.offeredOptions) ?? [
+          ...seen.values(),
+        ],
         complete: complete && !lookupFailure,
       },
     };
@@ -251,15 +253,19 @@ async function verifyCustomCommittedOption(
   return null;
 }
 
-/**
- * The choices a list offers, for a question handed to the person. Opens the
- * list the way select does, reads it to its end without choosing, and closes
- * it again. Null when the list cannot be read.
- */
 export async function readPageOptions(
   page: Page,
   locator: Locator,
 ): Promise<string[] | null> {
+  const { options } = await inspectPagePicker(page, locator);
+  return options.length ? options : null;
+}
+
+/** Open a picker, read its offered rows, and dismiss it without choosing. */
+export async function inspectPagePicker(
+  page: Page,
+  locator: Locator,
+): Promise<ApplyPickerOptions> {
   const native = await evaluatePresent(
     locator,
     (element) =>
@@ -270,37 +276,82 @@ export async function readPageOptions(
         : null,
     undefined,
   );
-  if (native) return native.filter((text) => !PLACEHOLDER.test(text));
+  if (native) {
+    const options = native.filter((text) => !PLACEHOLDER.test(text));
+    return { options, searchable: false, totalCount: options.length };
+  }
   const requests = watchControlRequests(page, locator);
-  let closeTarget: Locator | null = null;
   try {
     await requests.bound;
     const scope = (await controlFrame(locator)) ?? page;
-    const before = await openListsBefore(locator);
-    await openCustomList(scope, locator, before);
-    // No row can match this, so the list is read to its end.
-    const nothing = "\u0000";
-    const shown = await settle(
-      scope,
-      locator,
-      before,
-      nothing,
-      IDLE_MS,
-      false,
-      nothing,
-      requests.progressAt,
-    );
-    closeTarget =
-      shown.kind === "settled"
-        ? shown.list
-        : await boundList(scope, locator, before, true);
-    if (shown.kind !== "settled") return null;
-    const read = await readWholeList(shown.list, nothing);
-    return read.options.length ? read.options : null;
+    let before = await openListsBefore(locator);
+    const editable = await isEditablePicker(locator);
+    const dismiss = async () => {
+      const list = await boundList(scope, locator, before, true).catch(
+        () => null,
+      );
+      await closeList(locator, list);
+      const stillOpen = async () =>
+        (await attribute(locator, "aria-expanded").catch(() => null)) ===
+          "true" ||
+        (list !== null && (await readList(list))?.visible === true);
+      if (!(await stillOpen())) return;
+      // Some button-based pickers also close by toggling their trigger.
+      if (!editable) await clickPresent(locator);
+      if (await stillOpen())
+        throw new Error("The picker stayed open after dismissal.");
+    };
+    try {
+      // Dismissing an open menu lets the widget discard its own search text.
+      // It avoids typing into controls that also hold a committed value.
+      if ((await attribute(locator, "aria-expanded")) === "true") {
+        await dismiss();
+        before = await openListsBefore(locator);
+      }
+      await openCustomList(scope, locator, before);
+      const shown = await settle(
+        scope,
+        locator,
+        before,
+        null,
+        IDLE_MS,
+        false,
+        "",
+        requests.progressAt,
+      );
+      const failure = requests.lookupFailure();
+      if (failure) throw new Error(`The picker lookup failed: ${failure}`);
+      if (shown.kind !== "settled")
+        throw new Error("The picker did not show a settled option list.");
+      const searchable =
+        editable || !!(await findPopupSearchInput(locator, shown.list));
+      const read = await readWholeList(shown.list, null);
+      return {
+        options: read.options,
+        searchable,
+        totalCount:
+          read.complete && !shown.state.hasExpandableBranches
+            ? read.options.length
+            : null,
+      };
+    } finally {
+      await dismiss();
+    }
   } finally {
     requests.stop();
-    await closeList(locator, closeTarget);
   }
+}
+
+function isEditablePicker(locator: Locator): Promise<boolean> {
+  return evaluatePresent(
+    locator,
+    (element) =>
+      element.matches("input, textarea, [contenteditable='true']") &&
+      !element.matches(
+        "input[type='button'], :disabled, [readonly], [aria-readonly='true']",
+      ),
+    undefined,
+  );
 }
 
 /**
@@ -311,7 +362,10 @@ async function closeList(
   locator: Locator,
   list?: Locator | null,
 ): Promise<void> {
-  if (list && (await readList(list).catch(() => null))?.visible) {
+  const open = list
+    ? (await readList(list).catch(() => null))?.visible
+    : (await attribute(locator, "aria-expanded").catch(() => null)) === "true";
+  if (open) {
     await evaluatePresent(
       locator,
       (element) => {
@@ -328,16 +382,26 @@ async function closeList(
       undefined,
     ).catch(() => undefined);
   }
-  await evaluatePresent(
+  const blurred = await evaluatePresent(
     locator,
     (element) => {
       const active = (element.getRootNode() as Document | ShadowRoot)
         .activeElement;
-      (element as HTMLElement).blur();
-      if (active instanceof HTMLElement && active !== element) active.blur();
+      if (!(active instanceof HTMLElement) || !element.contains(active))
+        return false;
+      active.blur();
+      return true;
     },
     undefined,
-  ).catch(() => undefined);
+  ).catch(() => false);
+  if (!blurred && list) {
+    const search = await findPopupSearchInput(locator, list).catch(() => null);
+    await search
+      ?.evaluateAll((elements) => {
+        for (const element of elements) (element as HTMLElement).blur();
+      })
+      .catch(() => undefined);
+  }
 }
 
 /** What one control's own document is fetching. */
@@ -782,7 +846,7 @@ async function readList(list: Locator): Promise<ListState | null> {
  */
 export async function readWholeList(
   list: Locator,
-  wanted: string,
+  wanted: string | null,
 ): Promise<{ options: string[]; complete: boolean; found: string | null }> {
   return evaluatePresent(
     list,
@@ -790,7 +854,7 @@ export async function readWholeList(
       async (
         element,
         input: {
-          wanted: string;
+          wanted: string | null;
           loadingSource: string;
           placeholderSource: string;
           rowSelector: string;
@@ -1143,10 +1207,18 @@ async function openCustomList(
   if (await isOpen()) return;
   const element = await presentControl(locator);
   try {
-    const combobox = await element.evaluate(
-      (node) => node instanceof Element && node.matches("[role='combobox']"),
-    );
-    if (combobox) await element.press("ArrowDown", { timeout: 0 });
+    const key = await element.evaluate((node) => {
+      if (!(node instanceof Element)) return null;
+      if (node.matches("[role='combobox']")) return "ArrowDown";
+      if (
+        node.matches(
+          "button[type='button'][aria-haspopup='listbox'], input[type='button'][aria-haspopup='listbox']",
+        )
+      )
+        return "Space";
+      return null;
+    });
+    if (key) await element.press(key, { timeout: 0 });
   } finally {
     await element.dispose();
   }
@@ -1516,10 +1588,10 @@ async function settle(
   scope: Frame | Page,
   locator: Locator,
   before: ListsBefore,
-  wanted: string,
+  wanted: string | null,
   idleMs: number,
   searched: boolean,
-  query = wanted,
+  query = wanted ?? "",
   networkProgress: () => number = () => 0,
   report: ListReport = () => undefined,
 ): Promise<
@@ -1564,10 +1636,11 @@ async function settle(
       if (
         state.visible &&
         !busy &&
-        (state.options.length > 0 || state.noResults) &&
+        (wanted === null || state.options.length > 0 || state.noResults) &&
         Date.now() - stableSince >= STABLE_MS &&
         ((answersSearch &&
-          (!searched || Date.now() - quietSince >= STABLE_MS)) ||
+          ((!searched && wanted !== null) ||
+            Date.now() - quietSince >= STABLE_MS)) ||
           Date.now() - quietSince >= idleMs)
       ) {
         return { kind: "settled", list, state };
@@ -1622,13 +1695,7 @@ async function chooseCustomOption(
       ? { ok: true, observedValue: retained }
       : uncertain(`The picker did not keep "${label}" selected.`);
   }
-  const searchable = await evaluatePresent(
-    locator,
-    (element) =>
-      element.matches("input, textarea, [contenteditable='true']") &&
-      !element.matches(":disabled, [readonly], [aria-readonly='true']"),
-    undefined,
-  );
+  const searchable = await isEditablePicker(locator);
   return chooseFromList(
     scope,
     locator,
@@ -1656,35 +1723,51 @@ async function pressEnterForSearch(searchInput: Locator): Promise<boolean> {
   }
 }
 
-async function findPopupSearchInput(list: Locator): Promise<Locator | null> {
-  const hasSearch = await evaluatePresent(
-    list,
-    (element) => {
-      const container =
-        element.closest(
+async function findPopupSearchInput(
+  locator: Locator,
+  list: Locator,
+): Promise<Locator | null> {
+  const trigger = await presentControl(locator).catch(() => null);
+  if (!trigger) return null;
+  const popup = await presentControl(list).catch(() => null);
+  try {
+    if (!popup) return null;
+    const mark = await popup
+      .evaluate((element, control) => {
+        if (!(element instanceof Element)) return null;
+        const ancestor = element.closest(
           "[role='dialog'], [role='menu'], [class*='popup' i], [class*='menu' i], [class*='popover' i]",
-        ) ?? element;
-      const input = [
-        ...container.querySelectorAll(
-          "input[type='search'], input[type='text'], input:not([type])",
-        ),
-      ].find(
-        (node) =>
-          node.getClientRects().length > 0 &&
-          !node.matches(":disabled, [readonly], [aria-readonly='true']"),
-      );
-      if (!input) return null;
-      const mark =
-        input.getAttribute("data-nestor-popup-search") ||
-        Math.random().toString(36).slice(2);
-      input.setAttribute("data-nestor-popup-search", mark);
-      return mark;
-    },
-    undefined,
-  ).catch(() => null);
-  return hasSearch
-    ? list.page().locator(`[data-nestor-popup-search="${hasSearch}"]`).first()
-    : null;
+        );
+        // A dialog or menu holding the trigger can be the entire form. Only
+        // search inside the list itself when this ancestor also holds the trigger.
+        const container =
+          ancestor && !ancestor.contains(control) ? ancestor : element;
+        const input = [
+          ...container.querySelectorAll(
+            "input[type='search'], input[type='text'], input:not([type])",
+          ),
+        ].find(
+          (node) =>
+            node.getClientRects().length > 0 &&
+            !node.matches(":disabled, [readonly], [aria-readonly='true']"),
+        );
+        if (!input) return null;
+        const mark =
+          input.getAttribute("data-nestor-popup-search") ||
+          Math.random().toString(36).slice(2);
+        input.setAttribute("data-nestor-popup-search", mark);
+        return mark;
+      }, trigger)
+      .catch(() => null);
+    return mark
+      ? ((await popup.ownerFrame()) ?? list.page()).locator(
+          `[data-nestor-popup-search="${mark}"]`,
+        )
+      : null;
+  } finally {
+    await trigger.dispose();
+    await popup?.dispose();
+  }
 }
 
 function needsEnterForSearch(
@@ -1737,7 +1820,7 @@ async function chooseFromList(
   const initialList = await boundList(scope, locator, before, true);
   let searchInput: Locator | null = searchable ? locator : null;
   if (!searchInput && initialList) {
-    searchInput = await findPopupSearchInput(initialList);
+    searchInput = await findPopupSearchInput(locator, initialList);
   }
   const hasSearch = searchInput !== null;
   let beforeSearchSignature: string | null = null;
@@ -1861,8 +1944,10 @@ async function chooseFromList(
     );
   }
   // Preserve the existing full-list order when clearing exposes all choices.
-  // Remote-search pickers may instead close or require a nonempty query.
+  // Some pickers close when their search is cleared. Reopen to read the
+  // unfiltered choices before reporting what the site offered.
   await replaceFieldText(searchInput!, "").catch(() => undefined);
+  await openCustomList(scope, locator, before);
   const listed = await settle(
     scope,
     locator,
@@ -1889,6 +1974,10 @@ async function chooseFromList(
   // A spelling variant can be visible after the full query. When that query
   // offers nothing, broaden it with a few literal prefixes of the answer.
   // Only the model may decide whether a returned row means the same thing.
+  if (!searchable && searchInput && (await searchInput.count()) === 0) {
+    const list = await boundList(scope, locator, before, true);
+    searchInput = list ? await findPopupSearchInput(locator, list) : null;
+  }
   if (offered.size === 0 && searchInput) {
     for (const query of shorterSearches(label)) {
       const beforeShortList = await boundList(scope, locator, before, true);

@@ -84,3 +84,23 @@ test("distinct supported options do not count as repetitions", () => {
     )(current);
   expect(guard.stuck).toBe(false);
 });
+
+test("distinct observed inspect_pickers batches do not trip stuck, while repeated or invented refs do", () => {
+  const guard = createApplyProgressGuard(3);
+  const current = page();
+  const refs = current.controls.slice(0, 4).map((control) => control.ref);
+  for (const ref of refs) {
+    guard.start("inspect_pickers", JSON.stringify({ refs: [ref] }), current)(
+      current,
+    );
+  }
+  expect(guard.stuck).toBe(false);
+  for (let n = 0; n < 3; n++) {
+    guard.start(
+      "inspect_pickers",
+      JSON.stringify({ refs: [`invented-${n}`] }),
+      current,
+    )(current);
+  }
+  expect(guard.stuck).toBe(true);
+});

@@ -35,6 +35,12 @@ export function guardApplicationPreparationSession(
           readOptions: (ref: string) => guard(() => session.readOptions!(ref)),
         }
       : {}),
+    ...(session.inspectPicker
+      ? {
+          inspectPicker: (ref: string) =>
+            guard(() => session.inspectPicker!(ref)),
+        }
+      : {}),
     setToggle: (ref, checked) => guard(() => session.setToggle(ref, checked)),
     uploadFile: (ref, file) => guard(() => session.uploadFile(ref, file)),
     clickAction: (ref) => guard(() => session.clickAction(ref)),

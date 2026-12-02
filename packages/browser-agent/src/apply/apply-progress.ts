@@ -49,19 +49,30 @@ export function createApplyProgressGuard(limit = 120) {
     start(name: string, arguments_: string, page: ApplyFormObservation | null) {
       const before = state(page);
       const args = parseToolArguments(arguments_);
+      const observedRefs = page
+        ? new Set(
+            [
+              ...page.controls,
+              ...page.actions,
+              ...page.links,
+              ...page.clickables,
+            ].map((entry) => entry.ref),
+          )
+        : null;
       const ref = typeof args.ref === "string" ? args.ref : null;
-      const observed =
-        ref &&
-        page &&
-        [
-          ...page.controls,
-          ...page.actions,
-          ...page.links,
-          ...page.clickables,
-        ].some((entry) => entry.ref === ref);
+      const refs = Array.isArray(args.refs)
+        ? (args.refs as unknown[]).map((item) =>
+            typeof item === "string"
+              ? observedRefs?.has(item.trim())
+                ? item.trim()
+                : "unobserved target"
+              : item,
+          )
+        : undefined;
       const action = JSON.stringify([
         name,
-        ref ? (observed ? ref : "unobserved target") : null,
+        ref ? (observedRefs?.has(ref) ? ref : "unobserved target") : null,
+        refs,
         args.url,
         args.direction,
         args.key,

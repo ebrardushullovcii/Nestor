@@ -125,6 +125,7 @@ export function withAccountWindowSession(input: {
     typeKeys: (ref, text, options) => active().typeKeys!(ref, text, options),
     chooseOption: (ref, value) => active().chooseOption(ref, value),
     readOptions: async (ref) => (await active().readOptions?.(ref)) ?? null,
+    inspectPicker: (ref) => active().inspectPicker!(ref),
     setToggle: (ref, value) => active().setToggle(ref, value),
     uploadFile: (ref, file) => active().uploadFile(ref, file),
     clickElement: (ref, options) => active().clickElement(ref, options),

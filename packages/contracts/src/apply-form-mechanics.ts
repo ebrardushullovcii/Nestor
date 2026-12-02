@@ -407,6 +407,13 @@ export type ApplyWriteResult = (
   };
 };
 
+export interface ApplyPickerOptions {
+  options: string[];
+  searchable: boolean;
+  /** Number of offered labels in the list read, or null if its end was not observed. */
+  totalCount: number | null;
+}
+
 /** Where following a link left the browser. */
 export type ApplyNavigationResult =
   | { ok: true; url: string }
@@ -514,6 +521,8 @@ export interface ApplyRawPageHands {
    * again without choosing. Null when the list could not be read.
    */
   readOptions?: (ref: string) => Promise<string[] | null>;
+  /** Read one picker's choices without choosing. */
+  inspectPicker?: (ref: string) => Promise<ApplyPickerOptions>;
   setToggle: (ref: string, checked: boolean) => Promise<ApplyWriteResult>;
   uploadFile: (ref: string, file: ApplyUploadFile) => Promise<ApplyWriteResult>;
   clickAction: (ref: string) => Promise<ApplyWriteResult>;
