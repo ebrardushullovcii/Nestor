@@ -4,7 +4,9 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 
 import {
   DISCOVERY_READER_LOST_ERROR,
+  JobDiscoveryTargetSchema,
   SourceDebugWorkerAttemptSchema,
+  SourceInstructionArtifactSchema,
   type JobDiscoveryTarget,
   type JobSource,
 } from "@nestor/contracts";
@@ -1465,5 +1467,227 @@ describe("buildSourceIntelligenceArtifact route filtering and reliability", () =
       "Replay verification succeeded.",
     );
     expect(intelligence.apply.applyPath).toBe("external_redirect");
+  });
+
+  test("does not misclassify negated redirect prose as external_redirect and prefers on-site wizard facts", () => {
+    const target = JobDiscoveryTargetSchema.parse({
+      id: "target_onsite_wizard",
+      label: "On-site Wizard Board",
+      startingUrl: "https://board.example.test/jobs",
+      enabled: true,
+      adapterKind: "auto",
+      customInstructions: null,
+      instructionStatus: "draft",
+      validatedInstructionId: null,
+      draftInstructionId: null,
+      lastDebugRunId: null,
+      lastVerifiedAt: null,
+      staleReason: null,
+    });
+
+    const negatedOnlyAttempt = SourceDebugWorkerAttemptSchema.parse({
+      id: "attempt_negated_only",
+      runId: "run_neg",
+      targetId: target.id,
+      phase: "apply_path_validation",
+      startedAt: "2026-12-01T10:00:00.000Z",
+      completedAt: "2026-12-01T10:01:00.000Z",
+      outcome: "succeeded",
+      completionMode: "structured_finish",
+      strategyLabel: "Apply Path Validation",
+      strategyFingerprint: "apply_path_validation",
+      resultSummary: "Checked apply action on job details.",
+      confirmedFacts: [
+        "Apply note: Clicking Apply is not an employer redirect and stays within the platform instead of redirecting to the company site.",
+      ],
+    });
+
+    const negatedOnlyIntelligence = buildSourceIntelligenceArtifact({
+      target,
+      attempts: [negatedOnlyAttempt],
+      currentArtifact: null,
+    });
+    expect(negatedOnlyIntelligence.apply.applyPath).not.toBe(
+      "external_redirect",
+    );
+
+    const onSiteWizardAttempt = SourceDebugWorkerAttemptSchema.parse({
+      id: "attempt_wizard",
+      runId: "run_wizard",
+      targetId: target.id,
+      phase: "replay_verification",
+      startedAt: "2026-12-01T10:02:00.000Z",
+      completedAt: "2026-12-01T10:03:00.000Z",
+      outcome: "succeeded",
+      completionMode: "structured_finish",
+      strategyLabel: "Replay Verification",
+      strategyFingerprint: "replay_verification",
+      resultSummary: "Verified on-site wizard flow.",
+      confirmedFacts: [
+        "Apply note: Opens an on-site 6-step application wizard at https://board.example.test/jobs/999/application/profile, not an employer redirect.",
+      ],
+    });
+
+    const wizardIntelligence = buildSourceIntelligenceArtifact({
+      target,
+      attempts: [onSiteWizardAttempt],
+      currentArtifact: null,
+    });
+    expect(wizardIntelligence.apply.applyPath).toBe("easy_apply");
+
+    const negatedEasyApplyAttempt = SourceDebugWorkerAttemptSchema.parse({
+      id: "attempt_no_easy_apply",
+      runId: "run_ext",
+      targetId: target.id,
+      phase: "apply_path_validation",
+      startedAt: "2026-12-01T10:04:00.000Z",
+      completedAt: "2026-12-01T10:05:00.000Z",
+      outcome: "succeeded",
+      completionMode: "structured_finish",
+      strategyLabel: "Apply Path Validation",
+      strategyFingerprint: "apply_path_validation",
+      resultSummary: "Checked apply action.",
+      confirmedFacts: [
+        "Apply note: Does not support easy apply; redirects to the employer site.",
+      ],
+    });
+    const externalIntelligence = buildSourceIntelligenceArtifact({
+      target,
+      attempts: [negatedEasyApplyAttempt],
+      currentArtifact: null,
+    });
+    expect(externalIntelligence.apply.applyPath).toBe("external_redirect");
+  });
+
+  test("rejects truncated/encoded placeholder query URLs and excludes /application and /apply form routes from startingRoutes", () => {
+    const target = JobDiscoveryTargetSchema.parse({
+      id: "target_template_and_apply_filter",
+      label: "Template Filter Board",
+      startingUrl: "https://board.example.test/jobs",
+      enabled: true,
+      adapterKind: "auto",
+      customInstructions: null,
+      instructionStatus: "draft",
+      validatedInstructionId: null,
+      draftInstructionId: null,
+      lastDebugRunId: null,
+      lastVerifiedAt: null,
+      staleReason: null,
+    });
+
+    const attempt = SourceDebugWorkerAttemptSchema.parse({
+      id: "attempt_filter",
+      runId: "run_filter",
+      targetId: target.id,
+      phase: "site_structure_mapping",
+      startedAt: "2026-12-01T10:00:00.000Z",
+      completedAt: "2026-12-01T10:01:00.000Z",
+      outcome: "succeeded",
+      completionMode: "structured_finish",
+      strategyLabel: "Site Structure Mapping",
+      strategyFingerprint: "site_structure_mapping",
+      resultSummary: "Mapped search and apply routes.",
+      confirmedFacts: [
+        "Search API template https://board.example.test/jobs/search.json?query=<term> returns JSON.",
+        "Also saw https://board.example.test/jobs/search.json?query=%3Cterm and https://board.example.test/jobs/search?q={query and https://board.example.test/jobs/search?q=%7Bterm and https://board.example.test/jobs/search?q=[term.",
+        "Individual apply forms: https://board.example.test/jobs/12345/application/profile, https://board.example.test/jobs/12345/application, https://board.example.test/application/profile, https://board.example.test/application, and https://board.example.test/apply.",
+        "Runnable search page is https://board.example.test/jobs/search.",
+      ],
+      phaseEvidence: {
+        routeSignals: [
+          "https://board.example.test/jobs/search.json?query=%3Cterm",
+          "https://board.example.test/jobs/12345/application/profile",
+          "https://board.example.test/application",
+          "https://board.example.test/apply",
+          "https://board.example.test/jobs/search",
+        ],
+      },
+    });
+
+    const staleArtifact = SourceInstructionArtifactSchema.parse({
+      id: "stale_artifact",
+      targetId: target.id,
+      status: "draft",
+      createdAt: "2026-12-01T09:00:00.000Z",
+      updatedAt: "2026-12-01T09:00:00.000Z",
+      acceptedAt: null,
+      basedOnRunId: "run_old",
+      basedOnAttemptIds: [],
+      notes: null,
+      navigationGuidance: [],
+      searchGuidance: [],
+      detailGuidance: [],
+      applyGuidance: [],
+      warnings: [],
+      intelligence: {
+        provider: null,
+        collection: {
+          preferredMethod: "listing_route",
+          rankedMethods: ["listing_route"],
+          startingRoutes: [
+            {
+              url: "https://board.example.test/jobs/999/application/profile",
+              label: "Stale polluted route",
+              kind: "listing",
+              confidence: 0.8,
+            },
+            {
+              url: "https://board.example.test/jobs/search.json?query=%3Cterm",
+              label: "Stale template route",
+              kind: "search",
+              confidence: 0.8,
+            },
+          ],
+          searchRouteTemplates: [],
+          detailRoutePatterns: [],
+          listingMarkers: [],
+        },
+        apply: {
+          applyPath: "unknown",
+          authMarkers: [],
+          consentMarkers: [],
+          questionSurfaceHints: [],
+          resumeUploadHints: [],
+        },
+        reliability: {
+          selectorFingerprints: [],
+          stableControlNames: [],
+          failureFingerprints: [],
+          verifiedAt: null,
+          freshnessNotes: [],
+        },
+        overrides: {
+          forceMethod: null,
+          deniedRoutePatterns: [],
+          extraStartingRoutes: [],
+        },
+      },
+      versionInfo: {
+        promptProfileVersion: "v1",
+        toolsetVersion: "v1",
+        adapterVersion: "v1",
+        appSchemaVersion: "v1",
+      },
+      verification: null,
+    });
+
+    const intelligence = buildSourceIntelligenceArtifact({
+      target,
+      attempts: [attempt],
+      currentArtifact: staleArtifact,
+    });
+
+    const startingUrls = intelligence.collection.startingRoutes.map(
+      (route) => route.url,
+    );
+    const searchUrls = intelligence.collection.searchRouteTemplates.map(
+      (route) => route.url,
+    );
+
+    expect(startingUrls).toEqual([
+      "https://board.example.test/jobs",
+      "https://board.example.test/jobs/search",
+    ]);
+    expect(searchUrls).toEqual(["https://board.example.test/jobs/search"]);
   });
 });

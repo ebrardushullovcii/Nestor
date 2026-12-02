@@ -99,7 +99,7 @@ import { withWarmSearchCache } from "./warm-search-cache";
  * readable `read_context_history` archives. Decoupled from raw 1M-token model
  * windows so long site checks and searches stay fast without losing history.
  */
-const OPERATIONAL_COMPACTION_MAX_CHARS = 200_000;
+const OPERATIONAL_COMPACTION_MAX_CHARS = 450_000;
 
 export interface JobSearchAgentInput {
   modelContextWindowTokens?: number | undefined;

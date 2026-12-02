@@ -721,6 +721,12 @@ const PAGINATION_QUERY_KEYS = new Set([
   "cursor",
 ]);
 
+const APPLICATION_PATH_SEGMENTS = new Set([
+  "apply",
+  "application",
+  "applications",
+]);
+
 function isAuthOrAccountRoutePath(pathname: string): boolean {
   const segments = pathname
     .split("/")
@@ -737,6 +743,39 @@ function isAuthOrAccountRouteUrl(url: string): boolean {
   return isAuthOrAccountRoutePath(decodeRoutePathname(parsed.pathname));
 }
 
+function isApplicationRoutePath(pathname: string): boolean {
+  const segments = pathname
+    .split("/")
+    .map((segment) => segment.trim().toLowerCase())
+    .filter(Boolean);
+  return segments.some((segment) => APPLICATION_PATH_SEGMENTS.has(segment));
+}
+
+function isApplicationRouteUrl(url: string): boolean {
+  const parsed = tryParseUrl(url);
+  if (!parsed) {
+    return false;
+  }
+  const pathname = decodeRoutePathname(parsed.pathname);
+  return isApplicationRoutePath(pathname) || pathname.includes("apply");
+}
+
+function decodeQueryValueForPlaceholderCheck(value: string): string {
+  let decoded = value;
+  for (let pass = 0; pass < 2; pass += 1) {
+    try {
+      const next = decodeURIComponent(decoded);
+      if (next === decoded) {
+        break;
+      }
+      decoded = next;
+    } catch {
+      break;
+    }
+  }
+  return decoded;
+}
+
 function hasPlaceholderPaginationQuery(search: string): boolean {
   if (!search) {
     return false;
@@ -749,9 +788,16 @@ function hasPlaceholderPaginationQuery(search: string): boolean {
       continue;
     }
 
-    // Angle-bracket or square-bracket placeholders on any query parameter
-    // (e.g. ?page=<N>, ?q=[query]) are documentation templates, not runnable URLs.
-    if (/^<[^>]+>$/.test(value) || /^\[[^\]]+\]$/.test(value)) {
+    const decoded = decodeQueryValueForPlaceholderCheck(value);
+    // Closed, unclosed, or percent-encoded angle/curly/square-bracket
+    // placeholders on any query parameter (e.g. ?page=<N>, ?query=%3Cterm,
+    // ?q={query}, ?q=[query]) are documentation templates, not runnable URLs.
+    if (
+      /[<>{}]/.test(value) ||
+      /[<>{}]/.test(decoded) ||
+      /^\[/.test(value) ||
+      /^\[/.test(decoded)
+    ) {
       return true;
     }
 
@@ -785,10 +831,11 @@ function isBrokenOrTemplatedRoutePath(
   return (
     /(^|\/)404($|\/)/.test(pathname) ||
     routeText.includes("not-found") ||
-    /(^|\/)\{[^/]+\}($|\/)/.test(pathname) ||
+    /(^|\/)\{[^/]*\}?($|\/)/.test(pathname) ||
+    /(^|\/)<[^/]*>?($|\/)/.test(pathname) ||
     /(^|\/):[a-z0-9_-]+($|\/)/i.test(pathname) ||
-    // A query placeholder ("?keywords=:keyword", "?q={query}") is a template.
-    /[?&][^=&]+=(?::|%3a|\{|%7b)/i.test(normalizedSearch) ||
+    // A query placeholder ("?keywords=:keyword", "?q={query}", "?query=%3Cterm") is a template.
+    /[?&][^=&]+=(?::|%3a|\{|%7b|<|%3c|\[|%5b)/i.test(normalizedSearch) ||
     hasPlaceholderPaginationQuery(search)
   );
 }
@@ -809,6 +856,10 @@ function inferRouteKind(url: string): ReusableRouteKind {
 
   if (isAuthOrAccountRoutePath(pathname)) {
     return "anchor";
+  }
+
+  if (isApplicationRoutePath(pathname)) {
+    return "apply";
   }
 
   if (
@@ -927,7 +978,10 @@ export function shouldKeepRouteForReuse(input: {
     return true;
   }
 
-  if (isAuthOrAccountRouteUrl(input.url)) {
+  if (
+    isAuthOrAccountRouteUrl(input.url) ||
+    isApplicationRouteUrl(input.url)
+  ) {
     return false;
   }
 
@@ -987,45 +1041,162 @@ function inferPreferredCollectionMethod(
   return "fallback_search";
 }
 
+const APPLY_PATH_NEGATION_PATTERN =
+  /\b(?:not|no|never|neither|nor|without|instead of|rather than|doesn t|does not|don t|do not|didn t|did not|isn t|is not|aren t|are not|won t|will not|cannot|can t|non)\b/i;
+
+const ON_SITE_APPLY_PATTERNS: readonly RegExp[] = [
+  /\beasy apply\b/gi,
+  /\binline (?:apply|application)\b/gi,
+  /\bon site (?:apply|application|wizard|form|portal|flow)\b/gi,
+  /\bapply on (?:the )?site\b/gi,
+  /\bin (?:app|platform|site) (?:apply|application|wizard|form|portal)\b/gi,
+  /\bbuilt in (?:apply|application|wizard|form|portal)\b/gi,
+  /\bnative (?:apply|application|wizard|form|portal)\b/gi,
+  /\bhosted (?:apply|application|wizard|form|portal)\b/gi,
+  /\bsame (?:site|host|domain) (?:apply|application|wizard|form|portal)\b/gi,
+  /\bstays? on site\b/gi,
+  /\b(?:\d+ step|multi step) application(?: wizard| form| flow)?\b/gi,
+  /\bapplication wizard\b/gi,
+];
+
+const EXTERNAL_APPLY_PATTERNS_GENERAL: readonly RegExp[] = [
+  /\bexternal redirect\b/gi,
+  /\bemployer redirect\b/gi,
+  /\bredirect(?:s|ed|ing)? to (?:an? |the )?(?:company|employer|external|third party|ats)\b/gi,
+  /\bcompany site\b/gi,
+  /\bemployer s? site\b/gi,
+  /\bexternal apply\b/gi,
+  /\bexternal site\b/gi,
+  /\bexternal ats\b/gi,
+  /\bexternal url\b/gi,
+  /\boff site\b/gi,
+  /\bapply\b[^.;!?\n]{0,40}\bredirect(?:s|ed|ing)?\b/gi,
+  /\bredirect(?:s|ed|ing)?\b[^.;!?\n]{0,40}\bapply\b/gi,
+];
+
+const EXTERNAL_APPLY_PATTERNS_APPLY_NOTES: readonly RegExp[] = [
+  ...EXTERNAL_APPLY_PATTERNS_GENERAL,
+  /\bredirect(?:s|ed|ing)?\b/gi,
+];
+
+function hasAffirmativeApplyMatch(
+  lines: readonly string[],
+  patterns: readonly RegExp[],
+): boolean {
+  for (const line of lines) {
+    if (!line.trim()) {
+      continue;
+    }
+
+    const clauses = line.split(/[,.;!?\n]+/);
+    for (const rawClause of clauses) {
+      const clause = normalizeText(rawClause);
+      if (!clause) {
+        continue;
+      }
+
+      for (const pattern of patterns) {
+        pattern.lastIndex = 0;
+        let match = pattern.exec(clause);
+        while (match) {
+          const prefix = clause.slice(0, match.index);
+          const localPrefix =
+            prefix
+              .split(/\b(?:and|but|however|while|whereas)\b/i)
+              .at(-1) ?? prefix;
+          if (
+            !APPLY_PATH_NEGATION_PATTERN.test(localPrefix) &&
+            !APPLY_PATH_NEGATION_PATTERN.test(match[0])
+          ) {
+            return true;
+          }
+          match = pattern.exec(clause);
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
+function classifyApplyPathLines(
+  lines: readonly string[],
+  allowBareRedirect: boolean,
+): "easy_apply" | "external_redirect" | null {
+  if (lines.length === 0) {
+    return null;
+  }
+
+  if (hasAffirmativeApplyMatch(lines, ON_SITE_APPLY_PATTERNS)) {
+    return "easy_apply";
+  }
+
+  if (
+    hasAffirmativeApplyMatch(
+      lines,
+      allowBareRedirect
+        ? EXTERNAL_APPLY_PATTERNS_APPLY_NOTES
+        : EXTERNAL_APPLY_PATTERNS_GENERAL,
+    )
+  ) {
+    return "external_redirect";
+  }
+
+  return null;
+}
+
 function inferApplyPath(
   attempts: readonly SourceDebugWorkerAttempt[],
   existing: SourceInstructionArtifact | null,
 ) {
-  const combinedText = normalizeText(
-    [
-      ...(existing?.applyGuidance ?? []),
-      ...attempts.flatMap((attempt) => [
-        ...attempt.confirmedFacts,
-        attempt.resultSummary,
-        ...attempt.visualEvidence.map((visual) => visual.summary),
-      ]),
-    ].join(" "),
+  const succeededReplayAttempts = attempts.filter(
+    (attempt) =>
+      attempt.phase === "replay_verification" &&
+      attempt.outcome === "succeeded",
   );
-
-  if (
-    combinedText.includes("easy apply") ||
-    combinedText.includes("inline apply") ||
-    combinedText.includes("on site apply") ||
-    combinedText.includes("apply on the site") ||
-    combinedText.includes("apply on site") ||
-    combinedText.includes("in app apply") ||
-    combinedText.includes("built in apply")
-  ) {
-    return "easy_apply" as const;
+  const replayApplyNotes = [...succeededReplayAttempts]
+    .reverse()
+    .flatMap((attempt) =>
+      attempt.confirmedFacts.filter((fact) => /^apply note:/i.test(fact)),
+    );
+  const fromReplayApplyNotes = classifyApplyPathLines(replayApplyNotes, true);
+  if (fromReplayApplyNotes) {
+    return fromReplayApplyNotes;
   }
 
-  if (
-    combinedText.includes("redirect") ||
-    combinedText.includes("company site") ||
-    combinedText.includes("employer site") ||
-    combinedText.includes("employer s site") ||
-    combinedText.includes("external apply") ||
-    combinedText.includes("external site") ||
-    combinedText.includes("external ats") ||
-    combinedText.includes("external url") ||
-    combinedText.includes("off site")
-  ) {
-    return "external_redirect" as const;
+  const structuredApplyLines = [...attempts].reverse().flatMap((attempt) => [
+    ...attempt.confirmedFacts.filter((fact) => /^apply note:/i.test(fact)),
+    ...(attempt.phase === "apply_path_validation"
+      ? [attempt.resultSummary, ...attempt.confirmedFacts]
+      : []),
+  ]);
+  const fromStructuredApply = classifyApplyPathLines(
+    structuredApplyLines,
+    true,
+  );
+  if (fromStructuredApply) {
+    return fromStructuredApply;
+  }
+
+  const generalAttemptLines = [...attempts].reverse().flatMap((attempt) => [
+    ...attempt.confirmedFacts.filter((fact) => !/^apply note:/i.test(fact)),
+    attempt.resultSummary,
+    ...attempt.visualEvidence.map((visual) => visual.summary),
+  ]);
+  const fromGeneralAttempts = classifyApplyPathLines(
+    generalAttemptLines,
+    false,
+  );
+  if (fromGeneralAttempts) {
+    return fromGeneralAttempts;
+  }
+
+  const fromExistingGuidance = classifyApplyPathLines(
+    existing?.applyGuidance ?? [],
+    true,
+  );
+  if (fromExistingGuidance) {
+    return fromExistingGuidance;
   }
 
   const priorApplyPath = existing?.intelligence.apply.applyPath;

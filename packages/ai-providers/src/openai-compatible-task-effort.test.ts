@@ -2,6 +2,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { createJobFinderAiClientFromEnvironment } from "./openai-compatible";
 import {
   DEFAULT_OPENCODE_GO_BASE_URL,
+  resolveTaskReasoningEffortsFromEnvironment,
   type ModelReasoningTask,
 } from "./openai-compatible-transport";
 import {
@@ -236,7 +237,7 @@ const claimInput = {
 };
 
 test.each(["high", "medium"])(
-  "agentic tasks inherit main effort %s and title screening stays fast",
+  "every task inherits main effort %s without forced low/none overrides",
   async (effort) => {
     const requests = captureEfforts();
     const client = createJobFinderAiClientFromEnvironment(
@@ -280,14 +281,14 @@ test.each(["high", "medium"])(
 
     expect(requests.map((request) => request.effort)).toEqual([
       effort, // search
-      "none", // listing screen
+      effort, // listing screen
       effort, // apply
-      "low", // resume import
+      effort, // resume import
       effort, // claim check
       effort, // resume writer
       "high", // untagged turn
       effort, // page extraction
-      "none", // batch scoring
+      effort, // batch scoring
       effort, // resume claim check
       effort, // individual fit assessment
     ]);
@@ -446,4 +447,19 @@ test("card and detail extraction use the page-read default and its override", as
     "medium",
     "medium",
   ]);
+});
+
+test("resolveTaskReasoningEffortsFromEnvironment has zero forced low/none fallbacks and honors explicit env overrides", () => {
+  expect(resolveTaskReasoningEffortsFromEnvironment({})).toEqual({});
+  expect(
+    resolveTaskReasoningEffortsFromEnvironment({
+      NESTOR_AI_RESUME_IMPORT_REASONING_EFFORT: "medium",
+      NESTOR_AI_FIT_REASONING_EFFORT: "low",
+      NESTOR_AI_LISTING_SCREEN_REASONING_EFFORT: "none",
+    }),
+  ).toEqual({
+    resume_import: "medium",
+    fit_batch: "low",
+    listing_screen: "none",
+  });
 });

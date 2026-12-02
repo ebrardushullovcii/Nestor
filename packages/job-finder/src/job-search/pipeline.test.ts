@@ -17,7 +17,10 @@ import path from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import type { JobSearchEngine } from "./engine";
 import { createFitQueue } from "./fit-queue";
-import { createSearchPipeline } from "./pipeline";
+import {
+  appendMergedCountToSourceMessage,
+  createSearchPipeline,
+} from "./pipeline";
 import { createJobSearchRunner } from "./runner";
 import { sourceWork } from "./source-work";
 import type { JobSearchContext, JobSearchRunnerDeps } from "./types";
@@ -963,4 +966,204 @@ test("a listing explicitly marked closed by the search agent is never persisted 
   expect(fitJobs).not.toHaveBeenCalled();
   const hidden = store.listJobs({ stage: "hidden" }).rows[0]!;
   expect(store.getJob(hidden.id)?.stageNote).toMatch(/^Closed:/);
+});
+
+test("appendMergedCountToSourceMessage accounts for merged listings cleanly and idempotently", () => {
+  expect(
+    appendMergedCountToSourceMessage(
+      "24 listings; 8 related; 16 unrelated; 0 already seen. Persisted: 8 read; 0 added.",
+      8,
+    ),
+  ).toBe(
+    "24 listings; 8 related; 16 unrelated; 0 already seen. Persisted: 8 read; 0 added; 8 already saved/merged.",
+  );
+  expect(
+    appendMergedCountToSourceMessage(
+      "10 listings; 10 related; 0 unrelated; 0 already seen. Persisted: 10 read; 1 added; 1 hidden.",
+      8,
+    ),
+  ).toBe(
+    "10 listings; 10 related; 0 unrelated; 0 already seen. Persisted: 10 read; 1 added; 1 hidden; 8 already saved/merged.",
+  );
+  expect(
+    appendMergedCountToSourceMessage(
+      "24 listings; 8 related; 16 unrelated; 0 already seen. Persisted: 8 read; 0 added; 8 already saved/merged.",
+      8,
+    ),
+  ).toBe(
+    "24 listings; 8 related; 16 unrelated; 0 already seen. Persisted: 8 read; 0 added; 8 already saved/merged.",
+  );
+  expect(
+    appendMergedCountToSourceMessage(
+      "4 listings; 1 related; 3 unrelated; 0 already seen. Persisted: 1 read; 1 added.",
+      0,
+    ),
+  ).toBe(
+    "4 listings; 1 related; 3 unrelated; 0 already seen. Persisted: 1 read; 1 added.",
+  );
+});
+
+test("per-source search summary surfaces already saved/merged count when read listings merge into existing jobs", async () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const target = JobDiscoveryTargetSchema.parse({
+    id: "landing-board",
+    label: "Landing Board",
+    startingUrl: "https://landing.example.test/jobs",
+  });
+
+  // Pre-seed an existing job from a different board sharing the same employer apply URL.
+  store.saveFoundJobs({
+    searchId: "earlier-search",
+    jobs: [
+      {
+        title: "Senior Full-Stack Engineer",
+        company: "Acme Labs",
+        location: "Remote",
+        workModes: ["remote"],
+        url: "https://other.example.test/jobs/acme-1",
+        applyUrl: "https://ats.example.test/acme/roles/101",
+        sourceId: "other-board",
+        sourceLabel: "Other Board",
+        sourceJobId: "other-1",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: "Build product features.",
+        description: "Full description from earlier board.",
+        facts: { fullListingRead: true },
+      },
+    ],
+  });
+
+  const context: JobSearchContext = {
+    profile: CandidateProfileSchema.parse({
+      id: "synthetic",
+      firstName: "Robin",
+      lastName: "Ashford",
+      fullName: "Robin Ashford",
+      headline: "Full-Stack Engineer",
+      summary: null,
+      currentLocation: "Remote",
+      yearsExperience: 7,
+      baseResume: {
+        id: "resume",
+        fileName: "synthetic.txt",
+        uploadedAt: "2026-11-30T00:00:00.000Z",
+      },
+    }),
+    searchPreferences: JobSearchPreferencesSchema.parse({
+      targetRoles: ["Full-Stack Engineer"],
+      locations: ["Remote"],
+      minimumSalaryUsd: null,
+      approvalMode: "review_before_submit",
+      tailoringMode: "balanced",
+    }),
+    sources: [target],
+    sourceInstructionArtifacts: [],
+  };
+
+  const mergedCard: ListingCard = {
+    url: "https://landing.example.test/jobs/101",
+    title: "Senior Full-Stack Engineer",
+    text: "Senior Full-Stack Engineer at Acme Labs",
+    cardFingerprint: "fp-101",
+    sourceId: target.id,
+    sourceLabel: target.label,
+  };
+  const newCard: ListingCard = {
+    url: "https://landing.example.test/jobs/102",
+    title: "Staff Frontend Engineer",
+    text: "Staff Frontend Engineer at Beacon Co",
+    cardFingerprint: "fp-102",
+    sourceId: target.id,
+    sourceLabel: target.label,
+  };
+
+  const runner = createJobSearchRunner({
+    store,
+    readContext: () => Promise.resolve(context),
+    engine: {
+      collectSource: vi.fn<JobSearchEngine["collectSource"]>(() =>
+        Promise.resolve({
+          cards: [mergedCard, newCard],
+          pagesRead: 1,
+          complete: true,
+          notes: [],
+        }),
+      ),
+      screenCards: vi.fn<JobSearchEngine["screenCards"]>(({ cards }) =>
+        Promise.resolve({ related: [...cards], seen: [], skipped: 0 }),
+      ),
+      readListings: vi.fn<JobSearchEngine["readListings"]>(({ cards }) =>
+        Promise.resolve({
+          jobs: cards.map((card) =>
+            card.url === mergedCard.url
+              ? {
+                  title: "Senior Full-Stack Engineer",
+                  company: "Acme Labs",
+                  location: "Remote",
+                  workModes: ["remote"],
+                  url: card.url,
+                  applyUrl: "https://ats.example.test/acme/roles/101",
+                  sourceId: card.sourceId,
+                  sourceLabel: card.sourceLabel,
+                  sourceJobId: "landing-101",
+                  postedAt: null,
+                  salaryText: null,
+                  salaryMin: null,
+                  salaryMax: null,
+                  salaryCurrency: null,
+                  seniority: null,
+                  employmentType: null,
+                  summary: "Build product features.",
+                  description: "Full description from landing board.",
+                  facts: { fullListingRead: true },
+                }
+              : {
+                  title: "Staff Frontend Engineer",
+                  company: "Beacon Co",
+                  location: "Remote",
+                  workModes: ["remote"],
+                  url: card.url,
+                  applyUrl: "https://ats.example.test/beacon/roles/102",
+                  sourceId: card.sourceId,
+                  sourceLabel: card.sourceLabel,
+                  sourceJobId: "landing-102",
+                  postedAt: null,
+                  salaryText: null,
+                  salaryMin: null,
+                  salaryMax: null,
+                  salaryCurrency: null,
+                  seniority: null,
+                  employmentType: null,
+                  summary: "Lead frontend architecture.",
+                  description: "Full description for Beacon Co.",
+                  facts: { fullListingRead: true },
+                },
+          ),
+          failures: [],
+        }),
+      ),
+      fitJobs: vi.fn<JobSearchEngine["fitJobs"]>(() => Promise.resolve([])),
+    },
+  });
+
+  const started = await runner.start({ depth: "quick", postedWithin: "any" });
+  await vi.waitFor(() => {
+    const latest = store.searches.get(started.id);
+    expect(latest?.finishedAt).not.toBeNull();
+  });
+
+  const row = createSearchSourcesStore(store).get(started.id, target.id);
+  expect(row?.state).toBe("done");
+  expect(row?.found).toBe(2);
+  expect(row?.added).toBe(1);
+  expect(row?.message).toContain(
+    "Persisted: 2 read; 1 added; 1 already saved/merged.",
+  );
 });

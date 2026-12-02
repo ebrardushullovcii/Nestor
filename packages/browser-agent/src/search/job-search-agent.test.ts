@@ -4062,7 +4062,7 @@ test("caps operational compaction threshold on 1M-token models while keeping ear
     }),
   };
   const h = hands(pageState);
-  h.readText = () => Promise.resolve(`Read ${step} ${"details ".repeat(3_500)}`);
+  h.readText = () => Promise.resolve(`Read ${step} ${"details ".repeat(5_000)}`);
 
   await runJobSearchAgent({
     hands: h,
@@ -4079,7 +4079,7 @@ test("caps operational compaction threshold on 1M-token models while keeping ear
           sawArchiveNotice = true;
         }
         step += 1;
-        if (step <= 14) {
+        if (step <= 18) {
           return Promise.resolve({
             content: "",
             toolCalls: [
@@ -4117,5 +4117,74 @@ test("caps operational compaction threshold on 1M-token models while keeping ear
   // Operational compaction fires well below a 1M-token raw window (~2.88M chars),
   // moving older turns to exact readable read_context_history archives.
   expect(sawArchiveNotice).toBe(true);
-  expect(maxRequestChars).toBeLessThan(350_000);
+  expect(maxRequestChars).toBeLessThan(600_000);
+});
+
+test("avoids premature compaction cache thrashing during normal ~300k-char searches", async () => {
+  let step = 0;
+  let sawArchiveNotice = false;
+  let maxRequestChars = 0;
+  const pageState = {
+    current: rawPage({
+      url: "https://jobs.example.test/page/0",
+      bodyText: `Page 0 ${"content ".repeat(2_000)}`,
+    }),
+  };
+  const h = hands(pageState);
+  h.readText = () => Promise.resolve(`Read ${step} ${"details ".repeat(3_500)}`);
+
+  await runJobSearchAgent({
+    hands: h,
+    config: config({ inventoryOnly: true }),
+    modelContextWindowTokens: 1_000_000,
+    jobExtractor: {
+      extractJobsFromPage: vi.fn(() => Promise.resolve([])),
+    },
+    llmClient: {
+      chatWithTools: (messages) => {
+        const chars = messages.reduce((sum, m) => sum + m.content.length, 0);
+        maxRequestChars = Math.max(maxRequestChars, chars);
+        if (messages.some((m) => m.content.includes("read_context_history"))) {
+          sawArchiveNotice = true;
+        }
+        step += 1;
+        if (step <= 10) {
+          return Promise.resolve({
+            content: "",
+            toolCalls: [
+              {
+                id: `call-${step}`,
+                type: "function" as const,
+                function: {
+                  name: "read_text",
+                  arguments: JSON.stringify({ pageType: "search_results" }),
+                },
+              },
+            ],
+          });
+        }
+        return Promise.resolve({
+          content: "",
+          toolCalls: [
+            {
+              id: `call-finish`,
+              type: "function" as const,
+              function: {
+                name: "finish",
+                arguments: JSON.stringify({
+                  reason: "Completed normal quick search.",
+                  coverageComplete: true,
+                }),
+              },
+            },
+          ],
+        });
+      },
+    },
+  });
+
+  // Normal ~300k-char searches keep their prefix uncompacted for prompt-cache reuse.
+  expect(maxRequestChars).toBeGreaterThan(250_000);
+  expect(maxRequestChars).toBeLessThan(450_000);
+  expect(sawArchiveNotice).toBe(false);
 });
