@@ -52,7 +52,10 @@ import { withEmbeddedBrowserActivity } from "../browser/embedded-browser-runtime
 import { setJobSearchServiceFactory, suspendJobSearch } from "../job-commands";
 import { getJobStore } from "../job-store";
 import { getSendGuards } from "../send-guards";
-import { createLocalJobFinderDocumentManager } from "../../adapters/job-finder-document-manager";
+import {
+  createLocalJobFinderDocumentManager,
+  DEFAULT_PDF_RENDER_CONCURRENCY,
+} from "../../adapters/job-finder-document-manager";
 import { createResumeDraftProcessor } from "../../adapters/resume-draft-processor";
 import { createPreparedApplicationFormStore } from "./prepared-application-forms";
 import {
@@ -487,6 +490,11 @@ async function createJobFinderRuntime(
     renderResumeHtml: (input) => resumeDraftProcessor.render(input),
     inspectPdf: (filePath) => resumeDraftProcessor.inspectPdf(filePath),
     outputDirectory: getGeneratedResumeDocumentsDirectory(),
+    maxConcurrentPdfRenders: () =>
+      Math.max(
+        DEFAULT_PDF_RENDER_CONCURRENCY,
+        currentSpeedLimits().applyAtOnce,
+      ),
     // An ambiguous reset preserves its files for recovery. Do not classify
     // unreferenced exports as obsolete while the reset could not be reconciled.
     ...(getJobFinderStartupResetRecoveryFact().status === "degraded"

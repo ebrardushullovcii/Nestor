@@ -1620,13 +1620,17 @@ export function ListPane<Row extends { id: number }>(props: {
             </div>
           ) : (
             <>
-              {/* 24px tall (in the 44px bar), so an action inside the line
-                  ("Show all") has a whole 24px target the clip keeps. */}
-              <div className="min-w-0 flex-1 truncate py-0.5 text-(length:--text-small) text-foreground-soft">
+              {/* At least 24px tall inside the 44px bar so inline actions
+                  ("Show all") keep their full hit target; long summaries with
+                  live fit status wrap cleanly instead of clipping mid-word. */}
+              <div
+                className="min-w-0 flex-1 py-1.5 text-(length:--text-small) leading-5 text-foreground-soft"
+                data-list-summary
+              >
                 {summary}
               </div>
               <Button
-                className={cn(rows.length === 0 && "invisible")}
+                className={cn("shrink-0", rows.length === 0 && "invisible")}
                 disabled={rows.length === 0}
                 onClick={() => select(SELECTING)}
                 size="toolbar"

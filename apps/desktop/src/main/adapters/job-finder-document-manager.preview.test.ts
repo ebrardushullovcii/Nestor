@@ -257,27 +257,87 @@ test("slow measurements return an unknown count within the preview budget and re
   expect((await manager.renderResumePreview(input)).pageCount).toBe(2);
 });
 
-function finalResume(onQueueWait?: (milliseconds: number) => void) {
-  return manager.renderResumeArtifact({
+function finalResume(
+  onQueueWait?: (milliseconds: number) => void,
+  targetManager: JobFinderDocumentManager = manager,
+) {
+  return targetManager.renderResumeArtifact({
     ...input,
     settings: { ...input.settings, resumeFormat: "pdf" },
     ...(onQueueWait ? { onQueueWait } : {}),
   });
 }
 
-test("shares two PDF windows across final resumes, letters and another manager's preview", async () => {
+test("runs up to six concurrent final PDF renders by default without queuing or self-limit warnings", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
   const releases: Array<(buffer: Buffer) => void> = [];
   mocks.print.mockImplementation(
     () => new Promise<Buffer>((resolve) => releases.push(resolve)),
   );
-  const first = finalResume();
-  const second = finalResume();
+  const renders = Array.from({ length: 6 }, () => finalResume());
+  await flush();
+  expect(mocks.windows).toHaveLength(6);
+  expect(mocks.maximumWindows).toBe(6);
+  for (const release of releases) release(Buffer.from("synthetic PDF"));
+  await Promise.all(renders);
+  expect(mocks.windows.every((window) => window.destroyed)).toBe(true);
+  expect(
+    warn.mock.calls.filter(([line]) =>
+      String(line).includes("[self_limit_hit]"),
+    ),
+  ).toEqual([]);
+});
+
+test("scales PDF render concurrency dynamically with configured parallelism up to applyAtOnce", async () => {
+  let limit = 4;
+  const scaledManager = createLocalJobFinderDocumentManager({
+    outputDirectory: "/scaled-synthetic-output",
+    maxConcurrentPdfRenders: () => limit,
+  });
+  const releases: Array<(buffer: Buffer) => void> = [];
+  mocks.print.mockImplementation(
+    () => new Promise<Buffer>((resolve) => releases.push(resolve)),
+  );
+  const firstBatch = Array.from({ length: 4 }, () =>
+    finalResume(undefined, scaledManager),
+  );
+  const fifth = finalResume(undefined, scaledManager);
+  await flush();
+  expect(mocks.windows).toHaveLength(4);
+  expect(mocks.maximumWindows).toBe(4);
+
+  // Raising Speed to Maximum (8) wakes queued renders and admits new ones up to 8.
+  limit = 8;
+  const moreBatch = Array.from({ length: 3 }, () =>
+    finalResume(undefined, scaledManager),
+  );
+  await flush();
+  expect(mocks.windows).toHaveLength(8);
+  expect(mocks.maximumWindows).toBe(8);
+
+  for (const release of releases) release(Buffer.from("synthetic PDF"));
+  await Promise.all([...firstBatch, fifth, ...moreBatch]);
+  expect(mocks.windows.every((window) => window.destroyed)).toBe(true);
+});
+
+test("shares configured PDF windows across final resumes, letters and another manager's preview", async () => {
+  const cappedManager = createLocalJobFinderDocumentManager({
+    outputDirectory: "/synthetic-output",
+    maxConcurrentPdfRenders: () => 2,
+  });
+  const releases: Array<(buffer: Buffer) => void> = [];
+  mocks.print.mockImplementation(
+    () => new Promise<Buffer>((resolve) => releases.push(resolve)),
+  );
+  const first = finalResume(undefined, cappedManager);
+  const second = finalResume(undefined, cappedManager);
   await flush();
   const anotherManager = createLocalJobFinderDocumentManager({
     outputDirectory: "/another-synthetic-output",
+    maxConcurrentPdfRenders: () => 2,
   });
   const preview = anotherManager.renderResumePreview(input);
-  const letter = manager.renderLetterArtifact!({
+  const letter = cappedManager.renderLetterArtifact!({
     text: "Synthetic application letter",
     job: input.job,
     profile: input.profile,
@@ -302,9 +362,17 @@ test("shares two PDF windows across final resumes, letters and another manager's
 test.each(["mkdir", "write", "load", "print", "window"] as const)(
   "releases PDF capacity when %s fails so queued final renders finish",
   async (step) => {
+    const cappedManager = createLocalJobFinderDocumentManager({
+      outputDirectory: "/synthetic-output",
+      maxConcurrentPdfRenders: () => 2,
+    });
     if (step === "window") mocks.failWindow = true;
     else mocks[step].mockRejectedValueOnce(new Error("Render failed"));
-    const renders = [finalResume(), finalResume(), finalResume()];
+    const renders = [
+      finalResume(undefined, cappedManager),
+      finalResume(undefined, cappedManager),
+      finalResume(undefined, cappedManager),
+    ];
     const results = await Promise.allSettled(renders);
     expect(results.map((result) => result.status)).toEqual([
       "rejected",
@@ -317,15 +385,19 @@ test.each(["mkdir", "write", "load", "print", "window"] as const)(
 );
 
 test("a preview cancelled behind final renders never creates a window or HTML file", async () => {
+  const cappedManager = createLocalJobFinderDocumentManager({
+    outputDirectory: "/synthetic-output",
+    maxConcurrentPdfRenders: () => 2,
+  });
   const releases: Array<(buffer: Buffer) => void> = [];
   mocks.print.mockImplementation(
     () => new Promise<Buffer>((resolve) => releases.push(resolve)),
   );
-  const first = finalResume();
-  const second = finalResume();
+  const first = finalResume(undefined, cappedManager);
+  const second = finalResume(undefined, cappedManager);
   await flush();
   const controller = new AbortController();
-  const preview = manager.renderResumePreview(input, controller.signal);
+  const preview = cappedManager.renderResumePreview(input, controller.signal);
   const cancelled = expect(preview).rejects.toMatchObject({
     name: "AbortError",
   });
@@ -346,14 +418,18 @@ test("a preview cancelled behind final renders never creates a window or HTML fi
 
 test("reports PDF admission wait and lets rendering finish beyond two minutes", async () => {
   vi.useFakeTimers();
+  const cappedManager = createLocalJobFinderDocumentManager({
+    outputDirectory: "/synthetic-output",
+    maxConcurrentPdfRenders: () => 2,
+  });
   const releases: Array<(buffer: Buffer) => void> = [];
   mocks.print.mockImplementation(
     () => new Promise<Buffer>((resolve) => releases.push(resolve)),
   );
-  const first = finalResume();
-  const second = finalResume();
+  const first = finalResume(undefined, cappedManager);
+  const second = finalResume(undefined, cappedManager);
   const onQueueWait = vi.fn();
-  const third = finalResume(onQueueWait);
+  const third = finalResume(onQueueWait, cappedManager);
   await flush();
   expect(onQueueWait).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(119_000);

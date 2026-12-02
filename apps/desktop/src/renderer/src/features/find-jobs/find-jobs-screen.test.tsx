@@ -548,3 +548,47 @@ it.each([false, true])(
     await waitFor(() => expect(resumed).toEqual([{}]));
   },
 );
+
+it("keeps Show all and Re-checking fit legible without single-line truncation in the summary bar", async () => {
+  store.setFit(
+    ids.map((id, i) => ({
+      id,
+      score: [90, 20, 30][i]!,
+      summary: "",
+      reasons: [],
+      gaps: [],
+    })),
+  );
+  pastSearch();
+  searchStatus = {
+    ...searchStatus,
+    fitChecking: 5,
+    fitRechecking: 5,
+    fitRunning: true,
+  };
+  renderScreen();
+
+  const scope = () =>
+    document.querySelector("[data-list-scope]")?.textContent ?? "";
+  await waitFor(() =>
+    expect(scope()).toBe(
+      "1 of 3 jobs · 2 below good fit · Show all · Re-checking fit for 5 jobs",
+    ),
+  );
+
+  const summaryContainer = document.querySelector<HTMLElement>(
+    "[data-list-summary]",
+  );
+  expect(summaryContainer).toBeTruthy();
+  expect(summaryContainer!.className).not.toContain("truncate");
+
+  const showAll = within(summaryContainer!).getByRole("button", {
+    name: "Show all",
+  });
+  expect(showAll.className).toContain("shrink-0");
+  expect(showAll.className).toContain("whitespace-nowrap");
+
+  const rechecking = within(summaryContainer!).getByRole("status");
+  expect(rechecking.textContent).toBe("Re-checking fit for 5 jobs");
+  expect(rechecking.className).toContain("inline-block");
+});
