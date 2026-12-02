@@ -449,7 +449,7 @@ test("card and detail extraction use the page-read default and its override", as
   ]);
 });
 
-test("extractJobsFromPage uses low page_read effort only for mechanical extraction and keeps search effort when selectionContext is present", async () => {
+test("extractJobsFromPage uses page_read low effort by default (with or without selectionContext) and honors NESTOR_AI_PAGE_READ_REASONING_EFFORT", async () => {
   const requests = captureEfforts();
   const defaultClient = createJobFinderAiClientFromEnvironment(
     createEnvironment(ownerEnvironment),
@@ -459,13 +459,6 @@ test("extractJobsFromPage uses low page_read effort only for mechanical extracti
     pageUrl: "https://jobs.example.test/search",
     pageType: "search_results",
     maxJobs: 5,
-  });
-  await defaultClient.extractJobsFromPage({
-    pageText: "Analyst at Northwind",
-    pageUrl: "https://jobs.example.test/search",
-    pageType: "search_results",
-    maxJobs: 5,
-    selectionContext: "   ",
   });
   await defaultClient.extractJobsFromPage({
     pageText: "Analyst at Northwind",
@@ -490,16 +483,9 @@ test("extractJobsFromPage uses low page_read effort only for mechanical extracti
   const overriddenClient = createJobFinderAiClientFromEnvironment(
     createEnvironment({
       ...ownerEnvironment,
-      NESTOR_AI_SEARCH_REASONING_EFFORT: "medium",
-      NESTOR_AI_PAGE_READ_REASONING_EFFORT: "none",
+      NESTOR_AI_PAGE_READ_REASONING_EFFORT: "high",
     }),
   );
-  await overriddenClient.extractJobsFromPage({
-    pageText: "Analyst at Northwind",
-    pageUrl: "https://jobs.example.test/search",
-    pageType: "search_results",
-    maxJobs: 5,
-  });
   await overriddenClient.extractJobsFromPage({
     pageText: "Analyst at Northwind",
     pageUrl: "https://jobs.example.test/search",
@@ -511,12 +497,10 @@ test("extractJobsFromPage uses low page_read effort only for mechanical extracti
   });
 
   expect(requests.map((request) => request.effort)).toEqual([
-    "low", // mechanical extraction without selectionContext
-    "low", // whitespace-only selectionContext stays mechanical
-    "high", // goal-filtering search extraction keeps search effort
-    "high", // requestedListing detail extraction keeps search effort
-    "none", // honors NESTOR_AI_PAGE_READ_REASONING_EFFORT
-    "medium", // honors NESTOR_AI_SEARCH_REASONING_EFFORT
+    "low",
+    "low",
+    "low",
+    "high",
   ]);
 });
 
