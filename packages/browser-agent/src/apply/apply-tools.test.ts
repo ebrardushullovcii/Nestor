@@ -311,3 +311,29 @@ test("finish accepts { ref, question } in forPerson and publishes matching JSON 
     }),
   );
 });
+
+test("finish rejects needsPerson: true with empty or omitted forPerson so the model supplies a handoff item", () => {
+  const expectedError =
+    "needsPerson: true requires at least one forPerson item describing the question or on-page step (e.g. onPage: 'captcha' | 'sign_in' | 'mfa' | 'own_browser' | 'other').";
+  expect(
+    parseApplyProposal(
+      "finish",
+      JSON.stringify({
+        needsPerson: true,
+        stuck: false,
+        forPerson: [],
+        reason:
+          "All answers and the CV are still on the open page, so the remaining step is the verification challenge itself.",
+      }),
+    ),
+  ).toEqual({ ok: false, error: expectedError });
+  expect(
+    parseApplyProposal(
+      "finish",
+      JSON.stringify({
+        needsPerson: true,
+        reason: "Verification challenge on the open page.",
+      }),
+    ),
+  ).toEqual({ ok: false, error: expectedError });
+});

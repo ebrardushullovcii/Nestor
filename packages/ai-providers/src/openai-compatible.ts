@@ -388,8 +388,8 @@ export function createOpenAiCompatibleJobFinderAiClient(
       const url = buildModelUrl(validatedOptions.baseUrl, apiMode);
       const conversationKey =
         options?.conversationKey ?? instanceConversationKey;
-      // Streaming, idle and total deadlines, and retries live in
-      // model-request-transport; `timeoutMs` is the total budget.
+      // Streaming, idle reconnects, and retries live in model-request-transport
+      // without total time budgets or fixed attempt caps (ADR 0079).
       const payload = await performModelRequest({
         purpose: operation,
         url,
@@ -438,14 +438,7 @@ export function createOpenAiCompatibleJobFinderAiClient(
           ],
         }),
         apiMode,
-        totalTimeoutMs: timeoutMs,
         ...resilience,
-        idleOnModelProgressOnly: true,
-        // Resume reads reconnect after silence unless idle timing is configured.
-        ...(operation === "extractResumeImportStage" &&
-        resilience.idleTimeoutMs === undefined
-          ? { idleTimeoutMs: 30_000 }
-          : {}),
         signal: options?.signal,
         onStreamEvent: options?.onStreamEvent,
       });
@@ -1060,9 +1053,7 @@ export function createOpenAiCompatibleJobFinderAiClient(
               : {}),
           }),
           apiMode,
-          totalTimeoutMs: timeoutMs,
           ...resilience,
-          idleOnModelProgressOnly: true,
           signal: options?.signal,
           onStreamEvent: options?.onStreamEvent,
           onEvent: (event) => {
@@ -1217,9 +1208,6 @@ function shouldRetryUnfinishedProfileRun(reply: ProfileCopilotReply): boolean {
   );
 }
 
-const RESUME_IMPORT_STAGE_ATTEMPTS = 3;
-const RESUME_IMPORT_RETRY_DELAYS_MS = [0, 3_000, 8_000] as const;
-
 const RESUME_IMPORT_STAGE_SUBJECTS: Record<string, string> = {
   identity_summary: "your name, contact details and summary",
   experience: "your work history",
@@ -1228,8 +1216,8 @@ const RESUME_IMPORT_STAGE_SUBJECTS: Record<string, string> = {
 };
 
 /**
- * A resume section the model could not read even after asking again. The
- * message is what the person reads beside the import.
+ * A resume section the model could not read even after transport reconnects.
+ * The message is what the person reads beside the import.
  */
 export class ResumeImportStageUnreadError extends Error {
   constructor(stage: string, cause: string) {
@@ -1238,11 +1226,6 @@ export class ResumeImportStageUnreadError extends Error {
     );
     this.name = "ResumeImportStageUnreadError";
   }
-}
-
-function waitBeforeResumeImportRetry(attempt: number): Promise<void> {
-  const delayMs = RESUME_IMPORT_RETRY_DELAYS_MS[attempt] ?? 8_000;
-  return new Promise((resolve) => setTimeout(resolve, delayMs));
 }
 
 export function createJobFinderAiClientFromEnvironment(
@@ -1410,54 +1393,36 @@ export function createJobFinderAiClientFromEnvironment(
     },
     async extractResumeImportStage(input) {
       const startedAtMs = performance.now();
-      // The model reads the resume (ADR 0041). Its candidates are the
-      // import; no rule-read candidates are mixed in beside them. A call that
-      // fails for a passing reason (an overloaded provider, a dropped
-      // connection) is asked again. A section it still cannot read fails
-      // with a sentence for the person, instead of being filled from rule
-      // guesses that would land in the profile unseen.
-      //
-      let lastError: unknown = null;
-      for (
-        let attempt = 0;
-        attempt < RESUME_IMPORT_STAGE_ATTEMPTS;
-        attempt += 1
-      ) {
+      // The model reads the resume (ADR 0041 & ADR 0079). Its candidates are
+      // the import; no rule-read candidates are mixed in beside them. Transient
+      // disconnects and idle silences reconnect through model-request-transport
+      // without fixed attempt caps or 30s ceilings. A section that still fails
+      // reports an error to the person instead of guessing.
+      input.signal?.throwIfAborted();
+      const primaryStartedAtMs = performance.now();
+      try {
+        const primary = await primaryClient.extractResumeImportStage(input);
+        return {
+          ...primary,
+          timing: {
+            durationMs: Math.max(
+              0,
+              Math.round(performance.now() - startedAtMs),
+            ),
+            primaryProviderMs:
+              primary.timing?.primaryProviderMs ??
+              Math.max(0, Math.round(performance.now() - primaryStartedAtMs)),
+            deterministicFallbackMs: null,
+          },
+        };
+      } catch (error) {
         input.signal?.throwIfAborted();
-        if (attempt > 0) {
-          await waitBeforeResumeImportRetry(attempt);
-        }
-        const primaryStartedAtMs = performance.now();
-        try {
-          const primary = await primaryClient.extractResumeImportStage(input);
-          return {
-            ...primary,
-            timing: {
-              durationMs: Math.max(
-                0,
-                Math.round(performance.now() - startedAtMs),
-              ),
-              primaryProviderMs:
-                primary.timing?.primaryProviderMs ??
-                Math.max(0, Math.round(performance.now() - primaryStartedAtMs)),
-              deterministicFallbackMs: null,
-            },
-          };
-        } catch (error) {
-          input.signal?.throwIfAborted();
-          lastError = error;
-          logFallbackError("extractResumeImportStage", error);
-          if (/timed out after \d+s/i.test(summarizeError(error))) {
-            // The transport already retried the silent connection or honoured
-            // an explicit operator timeout.
-            break;
-          }
-        }
+        logFallbackError("extractResumeImportStage", error);
+        throw new ResumeImportStageUnreadError(
+          input.stage,
+          summarizeError(error),
+        );
       }
-      throw new ResumeImportStageUnreadError(
-        input.stage,
-        summarizeError(lastError),
-      );
     },
     async adjudicateResumeImportCandidates(input) {
       // Without the model's ruling every conflict stays in setup review for

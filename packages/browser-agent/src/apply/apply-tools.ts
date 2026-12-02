@@ -726,6 +726,13 @@ export function parseApplyProposal(
       const forPerson = requests.flatMap((item) =>
         item.success ? [item.data] : [],
       );
+      if (args.needsPerson === true && forPerson.length === 0) {
+        return {
+          ok: false,
+          error:
+            "needsPerson: true requires at least one forPerson item describing the question or on-page step (e.g. onPage: 'captcha' | 'sign_in' | 'mfa' | 'own_browser' | 'other').",
+        };
+      }
       return {
         ok: true,
         proposal: {

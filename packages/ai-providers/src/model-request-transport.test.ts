@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import {
   ModelRequestHttpError,
-  ModelRequestTimeoutError,
   computeRetryDelayMs,
   isRejectedModelRequest,
   parseRetryAfterMs,
@@ -1050,19 +1049,136 @@ describe("performModelRequest", () => {
     },
   );
 
-  test("stops at the total budget with a plain timeout", async () => {
-    const fetchImpl = vi.fn(() => sseResponse([], { hang: true }));
+  test("ignores deprecated totalTimeoutMs so working streams have no total time budget (ADR 0079)", async () => {
+    vi.useFakeTimers();
+    try {
+      const encoder = new TextEncoder();
+      let streamController: ReadableStreamDefaultController<Uint8Array> | null =
+        null;
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          streamController = controller;
+        },
+      });
+      const fetchImpl = vi.fn(() =>
+        Promise.resolve(
+          new Response(stream, {
+            headers: { "content-type": "text/event-stream" },
+          }),
+        ),
+      );
 
-    await expect(
-      performModelRequest({
+      const pending = performModelRequest({
         ...baseInput,
         totalTimeoutMs: 60,
         idleTimeoutMs: 1_000,
         fetchImpl: fetchImpl as unknown as typeof fetch,
-      }),
-    ).rejects.toBeInstanceOf(ModelRequestTimeoutError);
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
+      });
+
+      await vi.advanceTimersByTimeAsync(200);
+      streamController!.enqueue(
+        encoder.encode(
+          `data: ${JSON.stringify({ choices: [{ delta: { content: "still alive" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`,
+        ),
+      );
+      streamController!.close();
+      const payload = await pending;
+      expect(payload.choices?.[0]?.message?.content).toBe("still alive");
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
+
+  test.each([
+    ["chat_completions", "reasoning_content"],
+    ["chat_completions", "reasoning"],
+    ["responses", "response.reasoning_summary_text.delta"],
+  ] as const)(
+    "live %s stream emitting %s reasoning_delta events past idleTimeoutMs is never aborted",
+    async (apiMode, field) => {
+      vi.useFakeTimers();
+      try {
+        const encoder = new TextEncoder();
+        const idleTimeoutMs = 1_000;
+        let interval: ReturnType<typeof setInterval> | undefined;
+        let signal: AbortSignal | null | undefined;
+        const reasoningEvents: string[] = [];
+
+        const fetchImpl = vi.fn<typeof fetch>((_url, init) => {
+          signal = init?.signal;
+          let tick = 0;
+          return Promise.resolve(
+            new Response(
+              new ReadableStream<Uint8Array>({
+                start(controller) {
+                  interval = setInterval(() => {
+                    tick += 1;
+                    const event =
+                      apiMode === "responses"
+                        ? { type: field, delta: `step-${tick}` }
+                        : { choices: [{ delta: { [field]: `step-${tick}` } }] };
+                    controller.enqueue(
+                      encoder.encode(`data: ${JSON.stringify(event)}\n\n`),
+                    );
+                    if (tick === 6) {
+                      clearInterval(interval);
+                      const terminal =
+                        apiMode === "responses"
+                          ? {
+                              type: "response.completed",
+                              response: { output_text: '{"ok":true}' },
+                            }
+                          : {
+                              choices: [
+                                {
+                                  delta: { content: '{"ok":true}' },
+                                  finish_reason: "stop",
+                                },
+                              ],
+                            };
+                      controller.enqueue(
+                        encoder.encode(
+                          `data: ${JSON.stringify(terminal)}\n\ndata: [DONE]\n\n`,
+                        ),
+                      );
+                      controller.close();
+                    }
+                  }, 600);
+                },
+                cancel() {
+                  if (interval) clearInterval(interval);
+                },
+              }),
+              { headers: { "content-type": "text/event-stream" } },
+            ),
+          );
+        });
+
+        const pending = performModelRequest({
+          ...baseInput,
+          apiMode,
+          idleTimeoutMs,
+          idleOnModelProgressOnly: true,
+          fetchImpl,
+          onStreamEvent: (event) => {
+            if (event.type === "reasoning_delta")
+              reasoningEvents.push(event.text);
+          },
+        });
+
+        // Total duration 3_600ms > 3x idleTimeoutMs (1_000ms), with 600ms gaps.
+        await vi.advanceTimersByTimeAsync(4_000);
+        const payload = await pending;
+        expect(payload.choices?.[0]?.message?.content).toBe('{"ok":true}');
+        expect(reasoningEvents).toHaveLength(6);
+        expect(signal?.aborted).toBe(false);
+        expect(fetchImpl).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   test("a caller abort wins over retries", async () => {
     const controller = new AbortController();

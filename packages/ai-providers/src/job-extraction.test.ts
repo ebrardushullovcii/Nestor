@@ -749,36 +749,64 @@ describe("job extraction with openai-compatible client", () => {
     }
   });
 
-  test("reports search-results extraction timeouts clearly", async () => {
+  test("reconnects silent search-results extraction after idle silence and recovers cleanly", async () => {
     vi.useFakeTimers();
-    const errorSpy = vi
-      .spyOn(console, "error")
-      .mockImplementation(() => undefined);
     const originalFetch = globalThis.fetch;
+    let attempts = 0;
 
-    globalThis.fetch = ((_, init) =>
-      new Promise((_, reject) => {
-        const signal = init?.signal as AbortSignal | undefined;
-
-        if (signal?.aborted) {
-          reject(new DOMException("This operation was aborted", "AbortError"));
-          return;
-        }
-
-        signal?.addEventListener(
-          "abort",
-          () => {
+    globalThis.fetch = ((_, init) => {
+      attempts += 1;
+      if (attempts === 1) {
+        return new Promise((_, reject) => {
+          const signal = init?.signal as AbortSignal | undefined;
+          if (signal?.aborted) {
             reject(
               new DOMException("This operation was aborted", "AbortError"),
             );
-          },
-          { once: true },
-        );
-      })) as typeof fetch;
+            return;
+          }
+          signal?.addEventListener(
+            "abort",
+            () => {
+              reject(
+                new DOMException("This operation was aborted", "AbortError"),
+              );
+            },
+            { once: true },
+          );
+        });
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    jobs: [
+                      {
+                        title: "Frontend Engineer",
+                        company: "Acme",
+                        location: "Remote",
+                        url: "https://jobs.example.com/1",
+                      },
+                    ],
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      );
+    }) as typeof fetch;
 
     try {
       const client = createJobFinderAiClientFromEnvironment(
-        createEnvironment({ NESTOR_AI_TIMEOUT_MS: "5000" }),
+        createEnvironment({
+          NESTOR_AI_IDLE_TIMEOUT_MS: "1000",
+          NESTOR_AI_RETRY_BASE_DELAY_MS: "1",
+        }),
       );
       const extractionPromise = client.extractJobsFromPage({
         pageText: "Frontend Engineer role at Acme",
@@ -787,22 +815,13 @@ describe("job extraction with openai-compatible client", () => {
         maxJobs: 5,
       });
 
-      const rejected = expect(extractionPromise).rejects.toThrow(
-        "Model request timed out",
-      );
-      // An explicitly configured operator deadline still applies.
-      await vi.advanceTimersByTimeAsync(365_000);
-
-      await rejected;
-      expect(errorSpy).toHaveBeenCalledWith(
-        expect.stringContaining("[AI Provider] extractJobsFromPage failed."),
-      );
-      expect(errorSpy).toHaveBeenCalledWith(
-        expect.stringContaining("Model request timed out"),
-      );
+      await vi.advanceTimersByTimeAsync(2_000);
+      const jobs = await extractionPromise;
+      expect(attempts).toBe(2);
+      expect(jobs).toHaveLength(1);
+      expect(jobs[0]?.title).toBe("Frontend Engineer");
     } finally {
       globalThis.fetch = originalFetch;
-      errorSpy.mockRestore();
       vi.useRealTimers();
     }
   });

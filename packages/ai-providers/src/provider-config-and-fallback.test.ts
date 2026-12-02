@@ -527,8 +527,7 @@ describe("ai provider config and fallback behavior", () => {
     },
   );
 
-  test("asks the model again after a provider error, then reports the section unread", async () => {
-    vi.useFakeTimers();
+  test("reports a non-retryable provider error on a resume import stage as unread without a fixed retry cap", async () => {
     const errorSpy = vi
       .spyOn(console, "error")
       .mockImplementation(() => undefined);
@@ -537,7 +536,7 @@ describe("ai provider config and fallback behavior", () => {
     try {
       const client =
         createJobFinderAiClientFromEnvironment(createEnvironment());
-      const outcome = client
+      const error = await client
         .extractResumeImportStage({
           stage: "experience",
           existingProfile: createProfile(),
@@ -546,10 +545,8 @@ describe("ai provider config and fallback behavior", () => {
         })
         .then(
           () => null,
-          (error: unknown) => error,
+          (caught: unknown) => caught,
         );
-      await vi.advanceTimersByTimeAsync(30_000);
-      const error = await outcome;
 
       expect(error).toBeInstanceOf(Error);
       expect((error as Error).message).toContain(
@@ -560,11 +557,10 @@ describe("ai provider config and fallback behavior", () => {
         errorSpy.mock.calls.filter((call) =>
           String(call[0]).includes("extractResumeImportStage"),
         ).length,
-      ).toBe(3);
+      ).toBe(1);
     } finally {
       restoreFetch();
       errorSpy.mockRestore();
-      vi.useRealTimers();
     }
   });
 
