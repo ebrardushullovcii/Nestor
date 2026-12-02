@@ -8,11 +8,10 @@ import { createPlaywrightApplyPageMechanics } from "@nestor/browser-runtime";
 
 /**
  * A whole-board read on the local Longboard replica with a scripted model:
- * every public listing is collected, and each request carries the newest
- * page view whole while page views the model moved past are folded to
- * receipts the model can read back with read_context_history.
+ * every public listing is collected and the request prefix stays unchanged
+ * while the superseded page views fit below the folding threshold.
  */
-test("a long board is collected whole while earlier page views fold out of each request", async () => {
+test("a long board is collected whole with append-only requests below the folding threshold", async () => {
   const server = spawn(
     process.execPath,
     [
@@ -50,7 +49,7 @@ test("a long board is collected whole while earlier page views fold out of each 
     const hands = createApplyPageHands(
       createPlaywrightApplyPageMechanics(page),
     );
-    const requests: string[] = [];
+    const requests: unknown[][] = [];
     let turn = 0;
     let readThisPage = false;
     const result = await runJobSearchAgent({
@@ -84,8 +83,9 @@ test("a long board is collected whole while earlier page views fold out of each 
       },
       llmClient: {
         chatWithTools: async (messages) => {
-          requests.push(JSON.stringify(messages));
+          requests.push(messages);
           const call = (name: string, args: object) => ({
+            appendOnlyHistory: true,
             toolCalls: [
               {
                 id: `turn-${++turn}`,
@@ -143,16 +143,16 @@ test("a long board is collected whole while earlier page views fold out of each 
       },
     });
     expect(new Set(result.jobs.map((job) => job.canonicalUrl)).size).toBe(60);
-    // Every request still holds the newest view whole; views the model has
-    // moved past arrive as receipts naming their archive.
-    const last = requests.at(-1)!;
-    expect(last).toContain("[Page view search_view_");
-    expect(last).toContain("read_context_history archive");
-    const wholeViews = (request: string) =>
-      (request.match(/Full search observation search_view_\d+/gu) ?? []).length;
-    expect(Math.max(...requests.map(wholeViews))).toBeLessThanOrEqual(2);
-    // The request no longer grows with every page read.
-    expect(last.length).toBeLessThan(requests[2]!.length * 2);
+    expect(requests).toHaveLength(12);
+    for (let turn = 1; turn < requests.length; turn++) {
+      const previous = requests[turn - 1]!;
+      expect(requests[turn]!.slice(0, previous.length)).toEqual(previous);
+    }
+    const last = JSON.stringify(requests.at(-1));
+    expect(
+      last.match(/Full search observation search_view_\d+/gu),
+    ).toHaveLength(6);
+    expect(last.length).toBeLessThan(256_000);
   } finally {
     await browser.close();
     server.kill();

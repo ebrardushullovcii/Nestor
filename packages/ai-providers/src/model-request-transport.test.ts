@@ -670,6 +670,49 @@ describe("performModelRequest", () => {
     );
   });
 
+  test("provider Retry-After runs between the socket and progress clocks", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = vi
+        .fn()
+        .mockResolvedValueOnce(
+          jsonResponse(
+            { error: { message: "rate limit" } },
+            { status: 429, headers: { "retry-after": "240" } },
+          ),
+        )
+        .mockResolvedValueOnce(
+          sseResponse([
+            '{"choices":[{"delta":{"content":"Ready"},"finish_reason":"stop"}]}',
+            "[DONE]",
+          ]),
+        );
+      const onStreamEvent = vi.fn();
+      const pending = performModelRequest({
+        ...baseInput,
+        idleTimeoutMs: 120_000,
+        modelProgressIdleTimeoutMs: 180_000,
+        fetchImpl,
+        onStreamEvent,
+        connection: { onTransportManaged: vi.fn(), recoverOnIdle: true },
+      });
+      await vi.advanceTimersByTimeAsync(239_999);
+      expect(fetchImpl).toHaveBeenCalledOnce();
+      expect(onStreamEvent).toHaveBeenCalledWith({
+        type: "provider_wait",
+        delayMs: 240_000,
+      });
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toMatchObject({
+        choices: [{ message: { content: "Ready" } }],
+      });
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("retries a stream that goes silent and reports the silence when it keeps failing", async () => {
     const fetchImpl = vi
       .fn()
@@ -694,7 +737,7 @@ describe("performModelRequest", () => {
   });
 
   test.each(["chat_completions", "responses"] as const)(
-    "with progress-only idle, retries %s keepalives and whitespace without spending the total budget",
+    "retries %s streams sending only keepalives and whitespace",
     async (apiMode) => {
       let timer: ReturnType<typeof setInterval>;
       const cancelled = vi.fn();
@@ -704,8 +747,22 @@ describe("performModelRequest", () => {
             timer = setInterval(() => {
               const payload =
                 apiMode === "responses"
-                  ? { type: "response.output_text.delta", delta: "   \n" }
-                  : { choices: [{ delta: { content: "   \n" } }] };
+                  ? {
+                      type: "response.function_call_arguments.delta",
+                      delta: "   \n",
+                    }
+                  : {
+                      choices: [
+                        {
+                          delta: {
+                            content: "   \n",
+                            tool_calls: [
+                              { index: 0, function: { arguments: "   \n" } },
+                            ],
+                          },
+                        },
+                      ],
+                    };
               controller.enqueue(
                 new TextEncoder().encode(
                   `: keepalive\n\ndata: ${JSON.stringify(payload)}\n\n`,
@@ -733,9 +790,8 @@ describe("performModelRequest", () => {
       const result = await performModelRequest({
         ...baseInput,
         apiMode,
-        idleTimeoutMs: 60,
-        totalTimeoutMs: 2000,
-        idleOnModelProgressOnly: true,
+        idleTimeoutMs: 1000,
+        modelProgressIdleTimeoutMs: 60,
         fetchImpl,
       });
       expect(result.choices?.[0]?.message?.content).toBe("recovered");
@@ -784,6 +840,58 @@ describe("performModelRequest", () => {
     expect(result.choices?.[0]?.message?.content).toBe("done");
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
+
+  test.each([
+    { streaming: true, status: 200, contentType: "application/json" },
+    { streaming: false, status: 200, contentType: "text/event-stream" },
+    { streaming: true, status: 400, contentType: "text/event-stream" },
+  ])(
+    "does not arm progress idle for buffered or rejected responses (%o)",
+    async ({ streaming, status, contentType }) => {
+      vi.useFakeTimers();
+      try {
+        let stream!: ReadableStreamDefaultController<Uint8Array>;
+        const fetchImpl = vi.fn().mockResolvedValue(
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start: (value) => {
+                stream = value;
+              },
+            }),
+            { status, headers: { "content-type": contentType } },
+          ),
+        );
+        const pending = performModelRequest({
+          ...baseInput,
+          streaming,
+          idleTimeoutMs: 1000,
+          modelProgressIdleTimeoutMs: 100,
+          fetchImpl,
+        });
+        const assertion =
+          status === 200
+            ? expect(pending).resolves.toMatchObject({
+                choices: [{ message: { content: "buffered" } }],
+              })
+            : expect(pending).rejects.toMatchObject({
+                status: 400,
+                message: "Invalid request",
+              });
+        await vi.advanceTimersByTimeAsync(500);
+        const body =
+          status === 200
+            ? { choices: [{ message: { content: "buffered" } }] }
+            : { error: { message: "Invalid request" } };
+        stream.enqueue(new TextEncoder().encode(JSON.stringify(body)));
+        stream.close();
+        await assertion;
+        expect(fetchImpl).toHaveBeenCalledOnce();
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   test("reasoning summaries keep a healthy Responses request alive", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(
@@ -1159,7 +1267,7 @@ describe("performModelRequest", () => {
           ...baseInput,
           apiMode,
           idleTimeoutMs,
-          idleOnModelProgressOnly: true,
+          modelProgressIdleTimeoutMs: idleTimeoutMs,
           fetchImpl,
           onStreamEvent: (event) => {
             if (event.type === "reasoning_delta")

@@ -59,6 +59,66 @@ test("a huge visible observation is ordered, stable and readable in full, includ
   expect(parts.prepare(original, 8000)).toEqual(represented);
 });
 
+test("exact message archives return their own screenshot only at offset zero and release it on disposal", async () => {
+  const parts = createContextParts();
+  parts.prepare([], 160);
+  const image = { label: "Screen", dataUrl: "data:image/png;base64,AAAA" };
+  const secondImage = { ...image, dataUrl: "data:image/png;base64,BBBB" };
+  const message: AgentLoopMessage = {
+    role: "tool",
+    toolCallId: "view",
+    content: "Exact text \n – 🦉",
+    images: [image],
+  };
+  const id = parts.storeMessage(message);
+  const second = parts.storeMessage({ ...message, images: [secondImage] });
+  expect(second).not.toBe(id);
+  const read = (id: string, offset: number) =>
+    parts.tool.execute(JSON.stringify({ id, offset }), { step: 1 });
+  await expect(read(second, 0)).resolves.toMatchObject({
+    images: [secondImage],
+  });
+  let text = "";
+  let offset: number | null = 0;
+  do {
+    const result = await read(id, offset);
+    if (result.kind !== "ok") throw Error("Expected readable part");
+    expect(result.images).toEqual(offset === 0 ? [image] : undefined);
+    const part = JSON.parse(result.content) as {
+      text: string;
+      nextOffset: number | null;
+    };
+    text += part.text;
+    offset = part.nextOffset;
+  } while (offset !== null);
+  expect(JSON.parse(text)).toEqual({ ...message, images: [image.label] });
+  parts.dispose();
+  const disposed = await read(id, 0);
+  expect(disposed.kind === "ok" && disposed.content).toContain(
+    "Unknown context part id",
+  );
+});
+
+test("the loop disposes a run's context parts after a thrown model error", async () => {
+  const parts = createContextParts();
+  const id = parts.store("exact content", 128);
+  await expect(
+    runAgentLoop({
+      messages: [],
+      tools: [],
+      subjectLabel: "the site",
+      contextParts: parts,
+      model: { chatWithTools: () => Promise.reject(Error("Model failure")) },
+    }),
+  ).rejects.toThrow("Model failure");
+  const disposed = await parts.tool.execute(JSON.stringify({ id, offset: 0 }), {
+    step: 1,
+  });
+  expect(disposed.kind === "ok" && disposed.content).toContain(
+    "Unknown context part id",
+  );
+});
+
 test("provider input rejection resends paged observations without replaying the action", async () => {
   const execute = vi.fn(() =>
     Promise.resolve({

@@ -4,6 +4,7 @@ import type {
   AgentLoopToolOutcome,
 } from "./agent-loop";
 import { contextMessageChars } from "./context-history";
+import type { ModelImageInput } from "@nestor/contracts";
 import {
   createContextArchive,
   contextTextKey,
@@ -42,6 +43,7 @@ export function createContextParts() {
   const contents = new Map<string, ExactContextText>();
   const ids = new Map<string, string>();
   const preferredPartChars = new Map<string, number>();
+  const attachedImages = new Map<string, ModelImageInput[]>();
   const archive = createContextArchive();
   let messageIds = new WeakMap<
     AgentLoopMessage,
@@ -76,6 +78,7 @@ export function createContextParts() {
       text.length,
       offset + Math.min(partChars, preferredPartChars.get(id) ?? Infinity),
     );
+    const images = offset === 0 ? attachedImages.get(id) : undefined;
     return {
       kind: "ok",
       content: JSON.stringify({
@@ -86,6 +89,7 @@ export function createContextParts() {
         nextOffset: end < text.length ? end : null,
         text: text.slice(offset, end),
       }),
+      ...(images ? { images } : {}),
     };
   };
   const tool: AgentLoopTool = {
@@ -94,7 +98,7 @@ export function createContextParts() {
       function: {
         name: "read_context_part",
         description:
-          "Read the next ordered part of an exact observation or conversation archive that does not fit inline. Use the notice's id and nextOffset (UTF-16 characters). Follow nextOffset until null to read every character. The saved snapshot does not change when the browser changes. Nothing is summarized or discarded.",
+          "Read an ordered part of an exact observation or conversation archive. Start with the notice's id and offset. Attached screenshots come with offset 0. Follow nextOffset (UTF-16 characters) until null to read every character. The saved snapshot does not change when the browser changes.",
         parameters: {
           type: "object",
           properties: {
@@ -150,10 +154,38 @@ export function createContextParts() {
       preferredPartChars.set(id, pageChars);
       return id;
     },
+    storeMessage(message: AgentLoopMessage): string {
+      if (message.role === "tool" && message.images?.length) {
+        const { images, ...text } = message;
+        // Identical labels and text can belong to different screenshots.
+        const id = `context-${++nextId}`;
+        contents.set(
+          id,
+          JSON.stringify({
+            ...text,
+            images: images.map((image) => image.label),
+          }),
+        );
+        attachedImages.set(id, images);
+        return id;
+      }
+      return remember(
+        JSON.stringify(
+          message.role === "assistant"
+            ? {
+                role: message.role,
+                content: message.content,
+                ...(message.toolCalls ? { toolCalls: message.toolCalls } : {}),
+              }
+            : message,
+        ),
+      );
+    },
     dispose(): void {
       contents.clear();
       ids.clear();
       preferredPartChars.clear();
+      attachedImages.clear();
       archive.clear();
       messageIds = new WeakMap();
     },

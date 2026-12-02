@@ -60,7 +60,11 @@ import type { AgentConfig, AgentProgress, AgentResult } from "../types";
 import type { SearchResultCache } from "./search-result-cache";
 import { readCachedSearchResult } from "./search-result-cache";
 import { collectRenderedInventory } from "./rendered-inventory";
-import { summarizeApiBody, readJsonPointer } from "./page-api-response";
+import {
+  findPostingCollections,
+  summarizeApiBody,
+  readJsonPointer,
+} from "./page-api-response";
 import { fingerprint } from "./listing-html";
 import { createSearchCatalogTools } from "./job-search-catalog-tools";
 import { normalizeExtractedJobSourceId, sanitizeUrl } from "./job-identity";
@@ -106,6 +110,7 @@ import { withoutRepeatedBlocks } from "./prompt-material";
 const DEFAULT_SEARCH_CONTEXT_WINDOW_TOKENS = 64_000;
 const SEARCH_COMPACTION_CHARS_PER_TOKEN = 3.8;
 const SEARCH_COMPACTION_WINDOW_RATIO = 0.85;
+const SEARCH_SUPERSEDED_CONTENT_BATCH_CHARS = 256_000;
 
 export function computeSearchCompactionMaxChars(
   modelContextWindowTokens?: number,
@@ -235,6 +240,7 @@ export function supersededConsumedSearchPayloads(
             "totalChars",
             "collection",
             "itemCount",
+            "postingCollections",
             "read_context_part",
           ]
             .filter((key) => summary[key] !== undefined)
@@ -1691,46 +1697,71 @@ async function runJobSearchAgentPrivate(
           maxRedirects: 0,
         });
       const body = await response.text();
-      if (response.ok()) recordListingRead(requestedUrl, body);
+      const ok = response.ok();
+      if (ok) recordListingRead(requestedUrl, body);
       const totalBytes = Buffer.byteLength(body);
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(body);
+      } catch {
+        // Feeds, text and error pages use the same exact reader.
+      }
+      const postingCollections = ok ? findPostingCollections(parsed) : [];
+      const postingGuidance = postingCollections.length
+        ? "postingCollections lists JSON Pointers and counts of possible posting records. An empty pointer refers to the root. Read the records and use save_jobs_from_data for relevant postings before falling back to DOM browsing or extract_jobs. If you skip the collection, include this endpoint URL and the reason in finish.reason."
+        : "";
+      const metadata = {
+        url: requestedUrl,
+        status: response.status(),
+        statusText: response.statusText(),
+        contentType: response.headers()["content-type"] ?? null,
+        redirectLocation: response.headers().location ?? null,
+      };
       if (totalBytes > 32 * 1024) {
         const id = contextParts.store(body, SEARCH_CONTEXT_PART_CHARS);
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(body);
-          apiJson.set(id, parsed);
-        } catch {
-          // Feeds, text and error pages use the same exact reader.
-        }
+        if (parsed !== undefined) apiJson.set(id, parsed);
         return {
           kind: "ok",
           content: JSON.stringify({
-            url: requestedUrl,
-            status: response.status(),
-            statusText: response.statusText(),
-            contentType: response.headers()["content-type"] ?? null,
-            redirectLocation: response.headers().location ?? null,
+            ...metadata,
             totalBytes,
             totalChars: body.length,
             ...summarizeApiBody(body, parsed),
+            ...(postingCollections.length ? { postingCollections } : {}),
             read_context_part: { id, offset: 0 },
-            instructions:
+            instructions: [
+              postingGuidance,
               "Follow nextOffset for the exact response. In save_jobs_from_data, description may reference a JSON string in this snapshot using {id, pointer}.",
+            ]
+              .filter(Boolean)
+              .join(" "),
           }),
-          progress: response.ok(),
+          progress: ok,
+        };
+      }
+      if (postingCollections.length) {
+        return {
+          kind: "ok",
+          content: JSON.stringify({
+            ...metadata,
+            postingCollections,
+            instructions: postingGuidance,
+            body,
+          }),
+          progress: true,
         };
       }
       return {
         kind: "ok",
         content: [
-          `GET ${requestedUrl} returned ${response.status()} ${response.statusText()}.`,
-          `Content type: ${response.headers()["content-type"] ?? "not stated"}.`,
-          ...(response.headers().location
-            ? [`Redirect location: ${response.headers().location}`]
+          `GET ${requestedUrl} returned ${metadata.status} ${metadata.statusText}.`,
+          `Content type: ${metadata.contentType ?? "not stated"}.`,
+          ...(metadata.redirectLocation
+            ? [`Redirect location: ${metadata.redirectLocation}`]
             : []),
           body || "The response body was empty.",
         ].join("\n"),
-        progress: response.ok() && body.length > 0,
+        progress: ok && body.length > 0,
       };
     },
   };
@@ -2391,14 +2422,18 @@ async function runJobSearchAgentPrivate(
       input.modelContextWindowTokens,
     ),
     retainCompactedHistory: true,
-    // Keep cached routine requests append-only (!appendOnlyHistory guards
-    // supersededContent). After idle, fold superseded page views and consumed
-    // payloads to exact readable archives even on append-only connections.
+    // Batch superseded views in ordinary Search so cached turns can append
+    // until the next fold. Reconnect can also fold consumed API payloads.
+    ...(isSourceCheck
+      ? {}
+      : { supersededContentBatchChars: SEARCH_SUPERSEDED_CONTENT_BATCH_CHARS }),
     supersededContent: (messages) =>
-      mergeSupersededRewrites(
-        views.supersededContent(messages),
-        supersededConsumedSearchPayloads(messages),
-      ),
+      isSourceCheck
+        ? mergeSupersededRewrites(
+            views.supersededContent(messages),
+            supersededConsumedSearchPayloads(messages),
+          )
+        : views.supersededContent(messages),
     supersededContentOnReconnect: (messages) =>
       mergeSupersededRewrites(
         views.supersededContent(messages),

@@ -23,6 +23,71 @@ function sample(value: unknown): unknown {
   return text.length > 1600 ? previewText(text, 1600) : preview;
 }
 
+const titleKeys = new Set(["title", "jobtitle", "positiontitle"]);
+const postingDetailKeys = new Set([
+  "url",
+  "href",
+  "canonicalurl",
+  "joburl",
+  "postingurl",
+  "absoluteurl",
+  "applicationurl",
+  "applyurl",
+  "description",
+  "jobdescription",
+  "descriptionhtml",
+]);
+
+function isPostingRecord(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  const types = Array.isArray(record["@type"])
+    ? record["@type"]
+    : [record["@type"]];
+  if (
+    types.some(
+      (type: unknown) =>
+        type === "JobPosting" ||
+        type === "https://schema.org/JobPosting" ||
+        type === "http://schema.org/JobPosting",
+    )
+  )
+    return true;
+  const populatedKeys = Object.keys(record)
+    .filter((key) => {
+      const field = record[key];
+      return typeof field === "string" && field.trim().length > 0;
+    })
+    .map((key) => key.toLowerCase().replace(/[_-]/gu, ""));
+  return (
+    populatedKeys.some((key) => titleKeys.has(key)) &&
+    populatedKeys.some((key) => postingDetailKeys.has(key))
+  );
+}
+
+/** Describe possible posting collections without filtering or transforming the response. */
+export function findPostingCollections(
+  parsed: unknown,
+): { pointer: string; recordCount: number }[] {
+  const collections: { pointer: string; recordCount: number }[] = [];
+  const pending = [{ value: parsed, pointer: "" }];
+  while (pending.length) {
+    const { value, pointer } = pending.pop()!;
+    if (!value || typeof value !== "object") continue;
+    let recordCount = 0;
+    const entries = Object.entries(value as Record<string, unknown>);
+    for (const [key, child] of entries.reverse()) {
+      if (isPostingRecord(child)) recordCount++;
+      else if (child && typeof child === "object") {
+        const token = key.replace(/~/gu, "~0").replace(/\//gu, "~1");
+        pending.push({ value: child, pointer: `${pointer}/${token}` });
+      }
+    }
+    if (recordCount) collections.push({ pointer, recordCount });
+  }
+  return collections;
+}
+
 export function summarizeApiBody(body: string, parsed: unknown) {
   if (Array.isArray(parsed))
     return {

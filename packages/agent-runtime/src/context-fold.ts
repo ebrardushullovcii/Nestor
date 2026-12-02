@@ -36,9 +36,12 @@ function changes(message: AgentLoopMessage, rewrite: SupersededRewrite) {
   );
 }
 
-function wireChars(message: AgentLoopMessage): number {
+function wireChars(message: AgentLoopMessage, escapeContent = false): number {
   return (
     contextMessageChars(message) +
+    (escapeContent
+      ? JSON.stringify(message.content).length - message.content.length
+      : 0) +
     (message.role === "tool"
       ? (message.images ?? []).reduce(
           (sum, image) => sum + image.dataUrl.length,
@@ -66,15 +69,17 @@ const MULTI_REWRITE_PAYBACK_TURNS = 3;
  * once multiple superseded views accumulate, or once cumulative superseded
  * content passes MAX_DEFERRED_SUPERSEDED_CHARS).
  *
- * Nothing is lost: each folded message is kept word for word in an archive
- * the model reads with read_context_history, and its receipt names it.
+ * A configured batch threshold instead waits until the superseded wire
+ * content reaches that threshold. Each receipt names its exact archive.
  */
 export function foldSupersededContent(
   messages: readonly AgentLoopMessage[],
   rewrites: readonly SupersededRewrite[],
-  archive: (messages: AgentLoopMessage[]) => number,
+  archive: (messages: AgentLoopMessage[]) => number | string,
   /** How many leading messages the previous model request sent. */
   sentBefore: number,
+  /** A fixed batch threshold takes precedence over cache payback estimates. */
+  batchChars?: number,
 ): AgentLoopMessage[] | null {
   const valid = rewrites.filter((rewrite) => {
     const message = messages[rewrite.index];
@@ -85,25 +90,34 @@ export function foldSupersededContent(
     );
   });
   if (!valid.length) return null;
-  const preview = [...messages];
+  const preview = batchChars === undefined ? [...messages] : null;
   let freed = 0;
   for (const rewrite of valid) {
     const message = messages[rewrite.index]!;
     const next = rewritten(message, rewrite, "");
-    freed += wireChars(message) - wireChars(next);
-    preview[rewrite.index] = next;
+    freed +=
+      wireChars(message, batchChars !== undefined) -
+      wireChars(next, batchChars !== undefined);
+    if (preview) preview[rewrite.index] = next;
   }
-  const first = Math.min(...valid.map((rewrite) => rewrite.index));
-  const resent = preview
-    .slice(first, Math.max(first, sentBefore))
-    .reduce((sum, message) => sum + wireChars(message), 0);
-  const worthFolding =
-    freed >= resent ||
-    freed >= MAX_DEFERRED_SUPERSEDED_CHARS ||
-    (valid.length >= 2 &&
-      freed > 0 &&
-      freed * MULTI_REWRITE_PAYBACK_TURNS >= resent);
-  if (!worthFolding) return null;
+  if (batchChars !== undefined) {
+    if (freed < batchChars) return null;
+  } else if (preview) {
+    const first = valid.reduce(
+      (first, rewrite) => Math.min(first, rewrite.index),
+      messages.length,
+    );
+    const resent = preview
+      .slice(first, Math.max(first, sentBefore))
+      .reduce((sum, message) => sum + wireChars(message), 0);
+    const worthFolding =
+      freed >= resent ||
+      freed >= MAX_DEFERRED_SUPERSEDED_CHARS ||
+      (valid.length >= 2 &&
+        freed > 0 &&
+        freed * MULTI_REWRITE_PAYBACK_TURNS >= resent);
+    if (!worthFolding) return null;
+  }
   const folded = [...messages];
   for (const rewrite of valid) {
     const message = messages[rewrite.index]!;
@@ -111,7 +125,9 @@ export function foldSupersededContent(
     folded[rewrite.index] = rewritten(
       message,
       rewrite,
-      ` [Exact earlier message: read_context_history archive ${id}.]`,
+      typeof id === "number"
+        ? ` [Exact earlier message: read_context_history archive ${id}.]`
+        : ` [Exact earlier message: read_context_part(${JSON.stringify({ id, offset: 0 })}).]`,
     );
   }
   return folded;

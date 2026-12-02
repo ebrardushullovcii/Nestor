@@ -100,8 +100,8 @@ export interface AgentLoopModel {
     /**
      * The route reads this conversation from a prompt cache that an edit to
      * an earlier message invalidates, and an edit also discards its preserved
-     * thinking. The loop then keeps the history append-only: superseded
-     * content is not folded.
+     * thinking. The loop keeps this history append-only between any folds
+     * the host explicitly configures.
      */
     appendOnlyHistory?: boolean;
   }>;
@@ -233,6 +233,8 @@ export interface AgentLoopOptions extends RuntimeObservers {
   supersededContent?: (
     messages: readonly AgentLoopMessage[],
   ) => readonly SupersededRewrite[];
+  /** Fold superseded wire content at this threshold, including cached history. */
+  supersededContentBatchChars?: number;
   /** Earlier messages the host can fold to exact archives after connection idle. */
   supersededContentOnReconnect?: AgentLoopOptions["supersededContent"];
   /** Called for every attempted tool, including failures. */
@@ -404,6 +406,18 @@ function shortenStaleToolResults(
 export async function runAgentLoop(
   options: AgentLoopOptions,
 ): Promise<AgentLoopResult> {
+  const contextParts = options.contextParts ?? createContextParts();
+  try {
+    return await runAgentLoopWithContextParts(options, contextParts);
+  } finally {
+    contextParts.dispose();
+  }
+}
+
+async function runAgentLoopWithContextParts(
+  options: AgentLoopOptions,
+  contextParts: ReturnType<typeof createContextParts>,
+): Promise<AgentLoopResult> {
   const now = options.now ?? (() => new Date());
   const startedAtMs = now().getTime();
   const compactionMaxChars =
@@ -431,7 +445,6 @@ export async function runAgentLoop(
     options.supersededContentOnReconnect
       ? createContextHistory(compactionMaxChars)
       : null;
-  const contextParts = options.contextParts ?? createContextParts();
   const tools = [
     ...options.tools,
     ...(contextHistory ? [contextHistory.tool] : []),
@@ -472,7 +485,6 @@ export async function runAgentLoop(
       stop?: { reason: string; data?: unknown };
     } = {},
   ): AgentLoopResult => {
-    contextParts.dispose();
     if (["timed_out", "ceiling", "stalled"].includes(ending))
       traceOurs(
         "packages/agent-runtime/src/agent-loop.ts:runAgentLoop",
@@ -597,6 +609,7 @@ export async function runAgentLoop(
           if (folded) messages = folded;
           traceEvent("model_turn_reconnect", {
             abortOrigin: error.origin,
+            idleReason: error.idleReason,
             foldedHistory: folded !== null,
           });
           messages.push({
@@ -919,19 +932,28 @@ export async function runAgentLoop(
       }
     }
     if (observation) messages.push({ role: "user", content: observation });
-    if (options.supersededContent && contextHistory && !appendOnlyHistory) {
+    const batchChars = options.supersededContentBatchChars;
+    if (
+      options.supersededContent &&
+      contextHistory &&
+      (batchChars !== undefined || !appendOnlyHistory)
+    ) {
       const folded = foldSupersededContent(
         messages,
         options.supersededContent(messages),
-        (archived) => contextHistory.archive(archived),
+        (archived) =>
+          batchChars === undefined
+            ? contextHistory.archive(archived)
+            : contextParts.storeMessage(archived[0]!),
         sentMessages,
+        batchChars,
       );
       if (folded) {
         messages = folded;
         traceOurs(
           "packages/agent-runtime/src/agent-loop.ts:foldSupersededContent",
           "rewritten",
-          "Superseded page views folded to receipts; exact text kept in context-history archives",
+          "Superseded page views folded to receipts with exact archives",
         );
       }
     }
