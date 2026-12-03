@@ -2067,7 +2067,7 @@ test.each(["outcome_uncertain", "not_submitted"] as const)(
       ],
       actions: [
         {
-          ...page().actions[0]!,
+          ...page().actions[0],
           ref: `a${formIndex}`,
           formIndex,
         },
@@ -2078,30 +2078,32 @@ test.each(["outcome_uncertain", "not_submitted"] as const)(
     const source = page(form(0, "c0", "c1"));
     const submitApplication = vi.fn<
       NonNullable<ApplyAgentConfig["submitApplication"]>
-    >(async ({ callId }) => {
+    >(({ callId }) => {
       if (callId === "rejected-send") {
         Object.assign(source, form(1, "c4", "c5"));
         source.headings = [{ level: 1, text: "Correct the rejected answer" }];
-        return {
+        return Promise.resolve({
           outcome: firstOutcome,
           content: "The first answer was rejected.",
-        };
+        });
       }
       source.controls = [];
       source.actions = [];
       source.headings = [{ level: 1, text: "Application received" }];
-      return {
+      return Promise.resolve({
         outcome: "outcome_uncertain",
         content: "The retry was pressed.",
-      };
+      });
     });
     const recordSendOutcome = vi.fn<
       NonNullable<ApplyAgentConfig["recordSendOutcome"]>
-    >(async ({ sendCallId }) => ({
-      recorded: true,
-      sendCallId,
-      content: "Recorded",
-    }));
+    >(({ sendCallId }) =>
+      Promise.resolve({
+        recorded: true,
+        sendCallId,
+        content: "Recorded",
+      }),
+    );
     const saveAttemptProgress =
       vi.fn<(progress: ApplicationAttemptProgress) => void>();
     const input = config(source, {
@@ -2270,14 +2272,14 @@ test("a successful refill replaces the previous answer and provenance even if th
   ]);
 });
 
-test("a consent checkbox in Needs you keeps its boolean control without a location kind", async () => {
+test("a consent checkbox in Needs you keeps its boolean control without non-boolean value kinds", async () => {
   const source = page({
     controls: [
       {
         ...nameControl(),
         inputType: "checkbox",
         label:
-          "I consent to recruitment marketing and updates based on my stated preferences.",
+          "I consent to recruitment marketing emails, website privacy updates, and storing my CV based on my stated preferences.",
         value: "on",
       },
       { ...nameControl(), index: 1, label: "Current city", value: "" },
@@ -2307,6 +2309,93 @@ test("a consent checkbox in Needs you keeps its boolean control without a locati
       isRequired: true,
     },
     { kind: "location", prompt: "Current city" },
+  ]);
+});
+
+test("confirming a send keeps sendingForm locked so a subsequent primary-tab read does not pollute reviewFilled", async () => {
+  const source = page({
+    controls: [
+      {
+        ...nameControl(),
+        ref: "c0",
+        index: 0,
+        label: "Site search",
+        value: "Query",
+        formIndex: 0,
+      },
+      {
+        ...nameControl(),
+        ref: "c1",
+        index: 1,
+        label: "Full name",
+        value: "",
+        formIndex: 1,
+      },
+    ],
+    actions: [
+      {
+        ...page().actions[0],
+        ref: "a1",
+        formIndex: 1,
+      },
+    ],
+  });
+  const submitApplication = vi.fn<
+    NonNullable<ApplyAgentConfig["submitApplication"]>
+  >(() => {
+    source.headings = [{ level: 1, text: "Application received" }];
+    return Promise.resolve({
+      outcome: "outcome_uncertain",
+      content: "Pressed submit.",
+    });
+  });
+  const recordSendOutcome = vi.fn<
+    NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+  >(({ sendCallId }) =>
+    Promise.resolve({
+      recorded: true,
+      sendCallId,
+      content: "Recorded confirmed.",
+    }),
+  );
+  const input = config(source, { submitApplication, recordSendOutcome });
+  input.authority.mode = "autonomous_submit";
+  const result = await runApplyAgent(
+    input,
+    model([
+      {
+        name: "fill_fields",
+        args: {
+          fields: [
+            {
+              tool: "type",
+              ref: "c1",
+              text: "Ada Lovelace",
+              groundedIn: ["Profile"],
+            },
+          ],
+        },
+      },
+      {
+        id: "confirmed-send",
+        name: "submit_application",
+        args: { ref: "a1" },
+      },
+      {
+        name: "record_send_outcome",
+        args: {
+          sendCallId: "confirmed-send",
+          outcome: "confirmed",
+          evidence: "Confirmation email verified.",
+        },
+      },
+      { name: "observe", args: {} },
+      { name: "finish", args: { reason: "Confirmed." } },
+    ]),
+  );
+  expect(result.outcome).toBe("submitted");
+  expect(result.reviewFilled?.map((entry) => entry.label)).toEqual([
+    "Full name",
   ]);
 });
 

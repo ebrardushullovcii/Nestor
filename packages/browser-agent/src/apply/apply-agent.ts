@@ -787,12 +787,9 @@ async function runApplyAgentPrivate(
     sendOutcome = [...sendDecisions.values()].includes("submitted")
       ? "submitted"
       : ([...sendDecisions.values()].at(-1) ?? null);
-    if (
-      sendingForm?.sendCallId === id &&
-      (outcome === "failed" || outcome === "confirmed")
-    ) {
+    if (sendingForm?.sendCallId === id && outcome === "failed") {
       sendingForm = null;
-      if (outcome === "failed" && primaryObservation) {
+      if (primaryObservation) {
         reconcileReview(primaryObservation);
         saveProgress(primaryObservation);
       }
@@ -1569,7 +1566,7 @@ async function runApplyAgentPrivate(
           if (entry.answer.value.trim())
             reviewFilled.set(fieldKey, {
               ...entry,
-              ...(latest ? { label: latest.label, ref: latest.ref } : {}),
+              ...(latest ? { label: latest.label } : {}),
             });
           else if (proposal.tool === "type") reviewFilled.delete(fieldKey);
         }

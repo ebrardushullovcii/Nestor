@@ -202,8 +202,18 @@ export function inferQuestionKind(
   }
   for (const [kind, needles] of QUESTION_KIND_SIGNALS) {
     // A checkbox asks whether a statement applies or a term is accepted.
-    // Its wording can mention places without asking for a location value.
-    if (kind === "location" && control.kind === "checkbox") continue;
+    // Its wording can mention places, email, website, CV, or cover letters
+    // without asking for those non-boolean field values.
+    if (
+      control.kind === "checkbox" &&
+      (kind === "location" ||
+        kind === "resume" ||
+        kind === "cover_letter" ||
+        kind === "portfolio" ||
+        kind === "personal_info")
+    ) {
+      continue;
+    }
     if (containsAny(signal, needles)) {
       return kind;
     }
