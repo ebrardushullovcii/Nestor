@@ -13,6 +13,7 @@ import {
   normalizeExtractedText,
 } from '../resume-document-utils'
 import type { ExtractResumeDocumentInput, MatrixTuple } from './types'
+import { orderPdfPageBlocks } from './pdf-reading-order'
 
 const require = createRequire(import.meta.url)
 
@@ -393,6 +394,19 @@ export function workerResponseToBundle(
   response: ResumeParserWorkerResponse,
 ): ResumeDocumentBundle {
   const primaryParserKind = response.primaryParserKind ?? 'local_sidecar_fallback'
+  const positionedPdf = primaryParserKind === 'local_pdf_layout' &&
+    response.parserManifest.availableCapabilities.includes('positioned_pdf_lines')
+  const orderedBlocks: ResumeDocumentBundle['blocks'] = []
+  const pages = response.pages.map(page => {
+    if (!positionedPdf) return page
+    const lines = orderPdfPageBlocks(response.blocks.filter(block => block.pageNumber === page.pageNumber))
+    orderedBlocks.push(...lines)
+    const text = lines.map(line => line.text).join('\n')
+    return {
+      ...page, text, charCount: text.length,
+      quality: { ...page.quality, blockCount: lines.length, lineCount: lines.length },
+    }
+  })
 
   return buildBundleFromPages({
     bundleId: input.bundleId,
@@ -403,7 +417,7 @@ export function workerResponseToBundle(
     parserKinds:
       response.parserKinds.length > 0 ? response.parserKinds : [primaryParserKind],
     warnings: response.warnings,
-    pages: response.pages.map((page) => ({
+    pages: pages.map((page) => ({
       pageNumber: page.pageNumber,
       text: normalizeExtractedText(page.text),
       charCount: page.charCount,
@@ -416,10 +430,12 @@ export function workerResponseToBundle(
       quality: page.quality,
       qualityWarnings: page.qualityWarnings,
     })),
-    blocks: response.blocks,
+    blocks: positionedPdf ? orderedBlocks : response.blocks,
     route: response.route,
     parserManifest: response.parserManifest,
-    quality: response.quality,
+    quality: positionedPdf
+      ? { ...response.quality, blockCount: orderedBlocks.length, lineCount: orderedBlocks.length }
+      : response.quality,
     qualityWarnings: response.qualityWarnings,
   })
 }
