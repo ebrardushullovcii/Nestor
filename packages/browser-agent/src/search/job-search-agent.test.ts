@@ -4636,15 +4636,15 @@ test.each(["search", "site check"] as const)(
     });
     const pages = { current: initial };
     const browser = hands(pages);
-    browser.scroll = async () => {
+    browser.scroll = () => {
       pages.current = scrolled;
-      return { ok: true, observedValue: "down" };
+      return Promise.resolve({ ok: true, observedValue: "down" });
     };
     const observedAt = "2026-12-03T00:00:00.000Z";
     const landed = buildApplyFormObservation(initial, observedAt);
     const observed = buildApplyFormObservation(scrolled, observedAt);
-    browser.observe = async () =>
-      pages.current === scrolled ? observed : landed;
+    browser.observe = () =>
+      Promise.resolve(pages.current === scrolled ? observed : landed);
     const full = createSearchViewDescriber();
     full.pinView(landed);
     const expected = full.describe(observed);
@@ -4653,11 +4653,13 @@ test.each(["search", "site check"] as const)(
     let nextOffset: number | null = 0;
     let step = 0;
     const call = (name: string, args: object) => ({
-      toolCalls: [{
-        id: `scroll_read_${++step}`,
-        type: "function" as const,
-        function: { name, arguments: JSON.stringify(args) },
-      }],
+      toolCalls: [
+        {
+          id: `scroll_read_${++step}`,
+          type: "function" as const,
+          function: { name, arguments: JSON.stringify(args) },
+        },
+      ],
     });
     await runJobSearchAgent({
       hands: browser,
@@ -4667,12 +4669,15 @@ test.each(["search", "site check"] as const)(
           : {},
       ),
       modelContextWindowTokens: 196_000,
-      jobExtractor: { extractJobsFromPage: async () => [] },
+      jobExtractor: { extractJobsFromPage: () => Promise.resolve([]) },
       llmClient: {
-        async chatWithTools(messages) {
-          if (step === 0) return call("scroll", { direction: "down" });
+        chatWithTools(messages) {
+          if (step === 0)
+            return Promise.resolve(call("scroll", { direction: "down" }));
           expect(step).toBeLessThan(12);
-          const latest = [...messages].reverse().find(({ role }) => role === "tool")!;
+          const latest = [...messages]
+            .reverse()
+            .find(({ role }) => role === "tool")!;
           if (!id) {
             expect(latest.content).toContain("Scrolled down");
             expect(latest.content).toContain("Listings following scroll");
@@ -4694,9 +4699,11 @@ test.each(["search", "site check"] as const)(
             readBack.push(part.text);
             nextOffset = part.nextOffset;
           }
-          return nextOffset === null
-            ? call("finish", { reason: "Read the scrolled listing view." })
-            : call("read_context_part", { id, offset: nextOffset });
+          return Promise.resolve(
+            nextOffset === null
+              ? call("finish", { reason: "Read the scrolled listing view." })
+              : call("read_context_part", { id, offset: nextOffset }),
+          );
         },
       },
     });

@@ -313,9 +313,9 @@ export function ApplicationDetail(props: {
     : effectiveApplicationWorkState({ state: row.work, error: row.workError });
   const stopReason =
     work?.application.state === "stopped"
-      ? work.application.error
+      ? work.application.error?.trim() || null
       : !work && row.work === "stopped"
-        ? row.workError
+        ? row.workError?.trim() || null
         : null;
   const applyOwned = row.status === "applying" || row.status === "not_sent";
   const status = describeStatus(
@@ -478,7 +478,7 @@ export function ApplicationDetail(props: {
                   : WORK_HINT[effectiveWork ?? "queued"]}
               </p>
             )}
-            {row.workError &&
+            {row.workError?.trim() &&
             !stopReason &&
             row.work !== "failed" &&
             row.work !== "skipped" &&

@@ -394,8 +394,8 @@ describe("application commands in main", () => {
       },
     );
 
-    it.each(["earlier send", "earlier attempt"] as const)(
-      "keeps a verified upload from an %s separate from the submitted receipt",
+    it.each(["earlier send", "earlier attempt", "attempt zero"] as const)(
+      "keeps the submitted receipt's provenance with PDF evidence from %s",
       async (when) => {
         const archive = await writePdf("current.pdf", "current archive");
         const uploaded = await writePdf("prior.pdf", "prior upload");
@@ -427,7 +427,9 @@ describe("application commands in main", () => {
             },
           ]),
         };
-        const savedReceipt = mocks.getSubmissionReceipt();
+        const savedReceipt = SubmissionOutcomeRecordSchema.parse(
+          mocks.getSubmissionReceipt(),
+        );
         mocks.getSubmissionReceipt.mockReturnValue({
           ...savedReceipt,
           resultId: "application_5_attempt_2",
@@ -439,7 +441,9 @@ describe("application commands in main", () => {
               : [current, later],
         });
         mocks.earlierAttemptProgress.mockReturnValue(
-          when === "earlier attempt" ? [{ attempt: 1, sends: [earlier] }] : [],
+          when === "earlier send"
+            ? []
+            : [{ attempt: when === "attempt zero" ? 0 : 1, sends: [earlier] }],
         );
 
         const result = await readApplicationRecord(getApplicationStore(), 5);
@@ -450,12 +454,16 @@ describe("application commands in main", () => {
             fileName: "current.pdf",
             matchesPreflightHash: true,
           },
-          earlierPdfUpload: {
-            attempt: when === "earlier attempt" ? 1 : 2,
-            recordedAt: at,
-            fileName: "prior.pdf",
-          },
         });
+        expect(result?.details.earlierPdfUpload).toEqual(
+          when === "attempt zero"
+            ? undefined
+            : {
+                attempt: when === "earlier attempt" ? 1 : 2,
+                recordedAt: at,
+                fileName: "prior.pdf",
+              },
+        );
         expect(result?.pdfBytes).toEqual(
           Buffer.from("%PDF-1.4\ncurrent archive"),
         );

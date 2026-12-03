@@ -3403,16 +3403,17 @@ it("traces the invalidated job IDs and the application that triggered them", () 
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line) as Record<string, unknown>);
-    expect(
-      events.filter(({ event }) => event === "fit_employer_invalidated"),
-    ).toEqual([
-      expect.objectContaining({
-        company: "Test Studio",
-        jobIds: expect.arrayContaining([original, sibling]),
-        count: 2,
-        triggerApplicationId: application.id,
-      }),
-    ]);
+    const invalidations = events.filter(
+      ({ event }) => event === "fit_employer_invalidated",
+    );
+    expect(invalidations).toHaveLength(1);
+    const [invalidation] = invalidations;
+    expect(invalidation?.company).toBe("Test Studio");
+    expect(invalidation?.count).toBe(2);
+    expect(invalidation?.triggerApplicationId).toBe(application.id);
+    expect((invalidation?.jobIds as number[]).toSorted()).toEqual(
+      [original, sibling].toSorted(),
+    );
     expect(jobs.getJob(sibling)?.fitStale).toBe(true);
     expect(jobs.getJob(other)?.fitStale).toBe(false);
   } finally {

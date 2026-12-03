@@ -233,6 +233,7 @@ function findEarlierPdfUpload(
     ...earlierSends.map(({ review }) => ({ attempt, review })),
   ];
   for (const candidate of candidates.toReversed()) {
+    if (candidate.attempt <= 0) continue;
     const file = candidate.review.attachments.find(
       (attachment) =>
         attachment.savedSha256 &&
