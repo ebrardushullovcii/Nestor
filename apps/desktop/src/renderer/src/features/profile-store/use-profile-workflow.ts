@@ -220,6 +220,7 @@ export function useProfileWorkflow(
       };
       const results: BulkSiteCheckResult[] = [];
       if (live.current) {
+        setMessage(null);
         setBulkSiteCheck({
           running: true,
           stopping: false,
@@ -255,7 +256,6 @@ export function useProfileWorkflow(
               target.id,
               (progress) => {
                 if (!live.current) return;
-                setMessage(`${target.label}: ${progress.message}`);
                 setBulkSiteCheck((current) =>
                   current && current.running
                     ? { ...current, currentMessage: progress.message }
@@ -303,7 +303,6 @@ export function useProfileWorkflow(
             results,
           };
           setBulkSiteCheck(summary);
-          setMessage(describeBulkSiteCheck(summary));
         }
         void refresh();
         void window.nestor.profileWorkflow

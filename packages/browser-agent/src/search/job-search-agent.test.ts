@@ -25,6 +25,7 @@ import {
   supersededConsumedSearchPayloads,
 } from "./job-search-agent";
 import { createSearchResultCache } from "./search-result-cache";
+import { createSearchViewDescriber } from "./search-observation";
 import {
   createJobSearchPrompts,
   LISTING_INDEX_GUIDANCE,
@@ -4619,13 +4620,184 @@ test("drives compactionMaxChars dynamically from the active model context window
   expect(maxCharsSmall).toBeLessThan(260_000);
 });
 
-test.each(["below threshold", "threshold crossed", "reconnect"] as const)(
-  "Search page and screenshot history when %s",
-  async (scenario) => {
+function siteCheckContext(
+  phase: "site_structure_mapping" | "replay_verification",
+): AgentConfig["promptContext"] {
+  return {
+    siteLabel: "Jobs",
+    taskPacket: {
+      phase,
+      phaseGoal: "Verify the job listings",
+      knownFacts: [],
+      avoidStrategyFingerprints: [],
+      successCriteria: [],
+      stopConditions: [],
+    },
+  };
+}
+
+test("site checks page oversized reads losslessly and reuse the unchanged landing view", async () => {
+  const listings = Array.from({ length: 320 }, (_, index) => ({
+    index,
+    label: `Opening listings: Vacancy ${index + 1}`,
+    href: `https://jobs.example.test/postings/${index + 1}`,
+    target: "",
+    visible: true,
+    topOffset: index * 40,
+  }));
+  const start = rawPage({
+    links: listings,
+    bodyText: [
+      ...listings.map(({ label }) => `${label}\n${"Listing details. ".repeat(38)}`),
+      "LAST LISTING ON THE LANDING PAGE",
+    ].join("\n"),
+  });
+  const next = rawPage({
+    url: "https://jobs.example.test/results/page/2",
+    bodyText: `${"Next results\n".repeat(15_000)}LAST LISTING ON THE NEXT PAGE`,
+  });
+  const refreshed = {
+    ...next,
+    bodyText: `${"Refreshed results\n".repeat(12_000)}LAST LISTING AFTER REFRESH`,
+  };
+  const pages = { current: start };
+  const browser = hands(pages);
+  browser.navigate = (url) => {
+    pages.current = next;
+    return Promise.resolve({ ok: true, url });
+  };
+  const observedAt = "2026-12-03T01:00:00.000Z";
+  const landedAt = buildApplyFormObservation(start, "2026-12-03T00:00:00.000Z");
+  browser.observe = vi
+    .fn(() =>
+      Promise.resolve(buildApplyFormObservation(pages.current, observedAt)),
+    )
+    .mockResolvedValueOnce(landedAt);
+  const expected = createSearchViewDescriber().pinView(landedAt);
+  expect(expected.length).toBeGreaterThan(378_000);
+  const sample = posting("Last listing", "Replica employer", "tail");
+  const extractJobsFromPage = vi.fn<JobExtractor["extractJobsFromPage"]>(
+    ({ pageText }) =>
+      Promise.resolve(
+        pageText.includes("LAST LISTING AFTER REFRESH") ? [sample] : [],
+      ),
+  );
+  const staged = scripted([
+    { name: "observe", args: { pageType: "search_results" } },
+    { name: "read_text", args: { pageType: "search_results" } },
+    { name: "navigate", args: { url: next.url } },
+    { name: "observe", args: { pageType: "search_results" } },
+    { name: "extract_jobs", args: { pageType: "search_results" } },
+  ]);
+  const handle = (text: string) => {
+    const args = text.match(/read_context_part\((\{[^}]+\})\)/u)?.[1];
+    expect(args).toBeDefined();
+    return JSON.parse(args!) as { id: string; offset: number };
+  };
+  const readBack: string[] = [];
+  let turn = 0;
+  let nextOffset: number | null = 0;
+  let landingId = "";
+  const result = await runJobSearchAgent({
+    hands: browser,
+    config: config({ promptContext: siteCheckContext("replay_verification") }),
+    modelContextWindowTokens: 196_000,
+    jobExtractor: { extractJobsFromPage },
+    llmClient: {
+      async chatWithTools(messages, tools, options) {
+        const latest = messages.at(-1)!.content;
+        if (turn === 0) {
+          expect(latest).toContain("The page you have landed on");
+          expect(latest).toContain("Opening listings");
+          expect(latest).toContain("320 links");
+          expect(latest).not.toContain("LAST LISTING ON THE LANDING PAGE");
+          expect(latest.length).toBeLessThan(10_000);
+          landingId = handle(latest).id;
+        } else if (turn === 1) {
+          expect(latest).toContain('"baseObservationId":"search_view_1"');
+          expect(latest).toContain(observedAt);
+          expect(latest).not.toContain("Opening listings");
+          expect(latest.length).toBeLessThan(1_000);
+        } else if (turn === 2) {
+          expect(latest.length).toBeLessThan(10_000);
+          expect(handle(latest).id).not.toBe(landingId);
+        } else if (turn === 3) {
+          expect(latest).toContain(next.url);
+          expect(latest).toContain("Next results");
+          expect(latest.length).toBeLessThan(10_000);
+          expect(handle(latest).id).not.toBe(landingId);
+          pages.current = refreshed;
+        } else if (turn === 4) {
+          expect(latest).toContain("Refreshed results");
+          expect(latest).not.toContain("LAST LISTING AFTER REFRESH");
+          expect(latest.length).toBeLessThan(10_000);
+          expect(handle(latest).id).not.toBe(landingId);
+        } else if (turn > 5) {
+          const part = JSON.parse(latest) as {
+            id: string;
+            offset: number;
+            text: string;
+            nextOffset: number | null;
+          };
+          expect(part.id).toBe(landingId);
+          expect(part.offset).toBe(nextOffset);
+          readBack.push(part.text);
+          nextOffset = part.nextOffset;
+        }
+        turn += 1;
+        if (turn <= 5) {
+          return {
+            ...(await staged.chatWithTools(messages, tools, options)),
+            appendOnlyHistory: true,
+          };
+        }
+        return {
+          appendOnlyHistory: true,
+          toolCalls: [
+            {
+              id: `part_${turn}`,
+              type: "function",
+              function:
+                nextOffset === null
+                  ? {
+                      name: "finish",
+                      arguments: '{"reason":"Recorded a posting sample."}',
+                    }
+                  : {
+                      name: "read_context_part",
+                      arguments: JSON.stringify({
+                        id: landingId,
+                        offset: nextOffset,
+                      }),
+                    },
+            },
+          ],
+        };
+      },
+    },
+  });
+
+  expect(readBack.length).toBeGreaterThan(1);
+  expect(readBack.join("")).toBe(expected);
+  expect(result.jobs.map((job) => job.canonicalUrl)).toContain(
+    sample.canonicalUrl,
+  );
+});
+
+test.each([
+  { scenario: "below threshold", phase: null },
+  { scenario: "threshold crossed", phase: null },
+  { scenario: "reconnect", phase: null },
+  { scenario: "threshold crossed", phase: "site_structure_mapping" },
+  { scenario: "threshold crossed", phase: "replay_verification" },
+] as const)(
+  "page and screenshot history with $phase when $scenario",
+  async ({ scenario, phase }) => {
     const idle = scenario === "reconnect";
     const threshold = scenario === "threshold crossed";
-    const beforeText = `Old page ${"Alpha listings. ".repeat(4_000)}`;
-    const afterText = `Current page ${"Beta listings. ".repeat(4_000)}`;
+    const repeats = phase ? 2_500 : 4_000;
+    const beforeText = `Old page ${"Alpha listings. ".repeat(repeats)}`;
+    const afterText = `Current page ${"Beta listings. ".repeat(repeats)}`;
     const nextUrl = "https://jobs.example.test/results/page/2";
     const pages = { current: rawPage({ bodyText: beforeText }) };
     const browser = hands(pages);
@@ -4636,7 +4808,7 @@ test.each(["below threshold", "threshold crossed", "reconnect"] as const)(
     browser.navigate = navigate;
     const olderImage = {
       label: "Previous page",
-      dataUrl: `data:image/png;base64,${"A".repeat(threshold ? 150_000 : 100_000)}`,
+      dataUrl: `data:image/png;base64,${"A".repeat(phase ? 195_000 : threshold ? 150_000 : 100_000)}`,
     };
     const currentImage = {
       label: "Current page",
@@ -4663,7 +4835,11 @@ test.each(["below threshold", "threshold crossed", "reconnect"] as const)(
     const seen: Parameters<LLMClient["chatWithTools"]>[0][] = [];
     const result = await runJobSearchAgent({
       hands: browser,
-      config: config({ inventoryOnly: true, onCheckpoint }),
+      config: config(
+        phase
+          ? { promptContext: siteCheckContext(phase) }
+          : { inventoryOnly: true, onCheckpoint },
+      ),
       modelContextWindowTokens: 196_000,
       jobExtractor: extractor,
       llmClient: {
@@ -4711,10 +4887,12 @@ test.each(["below threshold", "threshold crossed", "reconnect"] as const)(
 
     expect(result.incomplete).toBe(false);
     expect(navigate).toHaveBeenCalledOnce();
-    expect(onCheckpoint.mock.calls.at(-1)?.[0]).toMatchObject({
-      currentUrl: nextUrl,
-      revision: 2,
-    });
+    if (!phase) {
+      expect(onCheckpoint.mock.calls.at(-1)?.[0]).toMatchObject({
+        currentUrl: nextUrl,
+        revision: 2,
+      });
+    }
     for (let i = 1; i < 4; i++) {
       if (threshold && i === 2) continue;
       expect(seen[i]?.slice(0, seen[i - 1]?.length)).toEqual(seen[i - 1]);

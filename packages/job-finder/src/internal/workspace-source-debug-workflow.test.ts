@@ -1,3 +1,4 @@
+import { AI_ACCESS_MESSAGES } from "@nestor/ai-providers";
 import { DiscoveryRunResultSchema } from "@nestor/contracts";
 import { expect, test, vi } from "vitest";
 import { createSourceDebugServiceHarness } from "../source-debug.test-support";
@@ -8,6 +9,83 @@ import {
   createSeed,
   createStrongSourceDebugFindingsByPhase,
 } from "../profile-service.test-support";
+
+test.each([
+  {
+    reason: "out of credit",
+    warning: AI_ACCESS_MESSAGES.funding,
+    mode: "runtime_failed",
+  },
+  {
+    reason: "provider authentication",
+    warning: AI_ACCESS_MESSAGES.authentication,
+    mode: "runtime_failed",
+  },
+  {
+    reason: "provider permissions",
+    warning: AI_ACCESS_MESSAGES.permission,
+    mode: "stalled",
+  },
+  {
+    reason: "AI transport",
+    warning:
+      "Agent discovery failed: The AI connection closed before a response. Retry the site check.",
+    mode: "runtime_failed",
+  },
+] as const)(
+  "surfaces $reason directly when replay cannot run",
+  async ({ warning, mode }) => {
+    const seed = createSeed();
+    seed.jobSites = [
+      {
+        ...seed.jobSites[0]!,
+        id: "1",
+        startingUrl: "https://careers.example.test/jobs",
+        adapterKind: "auto",
+      },
+    ];
+    const runtime = createAgentBrowserRuntime([]);
+    const { service, repository, jobSites, seeded } =
+      createSourceDebugServiceHarness({
+        seed,
+        browserRuntime: {
+          ...runtime,
+          async runAgentDiscovery(source, options) {
+            const result = await runtime.runAgentDiscovery!(source, options);
+            if (options.taskPacket?.phase !== "replay_verification")
+              return result;
+            return DiscoveryRunResultSchema.parse({
+              ...result,
+              warning,
+              agentMetadata:
+                mode === "stalled"
+                  ? { ...result.agentMetadata, phaseCompletionMode: mode }
+                  : null,
+            });
+          },
+        },
+        aiClient: createAgentAiClient(),
+      });
+    await seeded;
+
+    const run = await service.runSourceDebug("1");
+
+    expect(run).toMatchObject({ state: "failed", finalSummary: warning });
+    expect(jobSites.get(1)).toMatchObject({
+      health: "failed",
+      staleReason: warning,
+    });
+    expect(await repository.listSourceDebugAttempts()).toContainEqual(
+      expect.objectContaining({
+        runId: run.id,
+        phase: "replay_verification",
+        completionMode: mode,
+        resultSummary: warning,
+        blockerSummary: warning,
+      }),
+    );
+  },
+);
 
 test.each([
   {
