@@ -1,5 +1,9 @@
 import { createHash } from "node:crypto";
-import { rememberVerificationSecret } from "@nestor/core/run-trace";
+import {
+  rememberVerificationSecret,
+  verificationHistoryIsPrivate,
+  wasObservedInPrivateMailbox,
+} from "@nestor/core/run-trace";
 import { describeBrowserError } from "@nestor/contracts";
 import type {
   ApplyPersonRequest,
@@ -660,9 +664,20 @@ export async function executeApplyProposal(
       };
     }
     config.signal?.throwIfAborted();
+    const proposalSourceId = proposal.storedFactId ?? `chosen.${control.ref}`;
+    const proposalSaved = config.sources.reusableAnswers.find(
+      (a) => `answerLibrary.${a.id}` === proposalSourceId,
+    );
+    const isUngroundedPostMailboxCode =
+      proposal.tool === "type" &&
+      verificationHistoryIsPrivate() &&
+      !proposalSaved &&
+      !proposalSourceId.startsWith("profile.") &&
+      wasObservedInPrivateMailbox(value);
     const isVerificationInput =
       control.credentialRole === "one_time_code" ||
-      control.verificationCodeBox === true;
+      control.verificationCodeBox === true ||
+      isUngroundedPostMailboxCode;
     if (isVerificationInput) rememberVerificationSecret(value, proposal.ref);
     const result =
       proposal.tool === "type"

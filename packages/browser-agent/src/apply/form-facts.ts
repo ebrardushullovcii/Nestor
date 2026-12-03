@@ -38,7 +38,9 @@ export function observedAttachmentState(
       network !== "unconfirmed" &&
       (sameName(upload?.fileName) ||
         upload?.inputFiles?.some((file) => sameName(file.name)))) ||
-    (upload && shownName.test(`${upload.described}\n${upload.nearby}`))
+    (network !== "pending" &&
+      upload &&
+      shownName.test(`${upload.described}\n${upload.nearby}`))
   )
     return "retained";
   return "unconfirmed";

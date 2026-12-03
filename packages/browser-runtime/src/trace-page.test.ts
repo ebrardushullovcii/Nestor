@@ -10,7 +10,10 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { chromium, type Page } from "playwright";
-import { withVerificationPrivacy } from "@nestor/core/run-trace";
+import {
+  rememberPrivateMailboxText,
+  withVerificationPrivacy,
+} from "@nestor/core/run-trace";
 import { createPlaywrightApplyPageMechanics } from "./apply-page-mechanics";
 import { activeTaskPage } from "./task-page-tabs";
 import {
@@ -388,3 +391,46 @@ test.each([
     }
   },
 );
+
+test("omits retained screenshot when an emailed code is typed into an ordinary employer input, but retains normal post-mailbox screenshots", async () => {
+  const browser = await chromium.launch({ headless: true });
+  const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-ordinary-otp-shot-"));
+  vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
+  try {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await withVerificationPrivacy(async () => {
+      rememberPrivateMailboxText("Your verification code is 847291.");
+      await page.setContent(`
+        <form>
+          <label for="notes">Additional notes</label>
+          <input id="notes" type="text" value="847291" />
+        </form>
+      `);
+      const pngBytes = Buffer.from([137, 80, 78, 71, 1, 2, 3, 4]);
+      bindTracePage(page, "ordinary-otp-shot", () => Promise.resolve(pngBytes));
+      await traceFinalPage(page);
+
+      await page.setContent(`
+        <form>
+          <label for="grad">Graduation year</label>
+          <input id="grad" type="text" value="2026" />
+          <p>Application submitted</p>
+        </form>
+      `);
+      await traceFinalPage(page);
+    });
+    const file = readdirSync(dir).find((name) => name.endsWith(".jsonl"))!;
+    const events = readFileSync(path.join(dir, file), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { event: string; shot?: string | null })
+      .filter((entry) => entry.event === "page_snapshot");
+    expect(events).toHaveLength(2);
+    expect(events[0]?.shot).toBeNull();
+    expect(events[1]?.shot).toMatch(/^shots\/.+\.png$/u);
+  } finally {
+    await browser.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

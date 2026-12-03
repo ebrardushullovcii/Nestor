@@ -989,6 +989,24 @@ export function collectApplyDocumentSnapshot(
     return false;
   };
   const largeListboxCache = new Map<Element, boolean>();
+  const isOptionVisibleWithin = (option: Element, listbox: Element): boolean => {
+    for (
+      let el: Element | null = option;
+      el && el !== listbox.parentElement;
+      el = el.parentElement
+    ) {
+      if (
+        el.hasAttribute("hidden") ||
+        el.getAttribute("aria-hidden") === "true"
+      )
+        return false;
+      const style = getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden")
+        return false;
+      if (el === listbox) break;
+    }
+    return true;
+  };
   const isLargeOpenListbox = (node: Element): boolean => {
     const cached = largeListboxCache.get(node);
     if (cached !== undefined) return cached;
@@ -997,8 +1015,7 @@ export function collectApplyDocumentSnapshot(
     for (const option of node.querySelectorAll(
       "[role='option']:not([hidden]):not([aria-hidden='true'])",
     )) {
-      const style = getComputedStyle(option);
-      if (style.display === "none" || style.visibility === "hidden") continue;
+      if (!isOptionVisibleWithin(option, node)) continue;
       visibleOptions += 1;
       if (visibleOptions > 8) break;
     }

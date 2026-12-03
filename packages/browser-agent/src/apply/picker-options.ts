@@ -219,7 +219,13 @@ export function formatBoundedOptionList(
   options?: BoundedPickerOptionsInput,
 ): BoundedOptionListView {
   if (optionList.options.length <= LARGE_PICKER_OPTION_LIMIT) {
-    return optionList;
+    return optionList.complete
+      ? optionList
+      : {
+          ...optionList,
+          totalOptionCount: null,
+          observedOptionCount: optionList.options.length,
+        };
   }
   const totalOptionCount = optionList.complete
     ? optionList.options.length

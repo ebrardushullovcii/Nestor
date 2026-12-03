@@ -5,12 +5,15 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isVerificationCodeControl } from "@nestor/contracts";
 import {
+  hasRememberedVerificationSecrets,
   isVerificationMailboxUrl,
   redactVerificationText,
   runTraceEnabled,
   traceArtifact,
   traceEvent,
+  verificationHistoryIsPrivate,
   verificationTextRedactor,
+  wasObservedInPrivateMailbox,
 } from "@nestor/core/run-trace";
 
 const bindings = new WeakMap<Page, string>();
@@ -364,14 +367,52 @@ async function capturePageTrace(
           : await captureMaskedPageImage(page, masks);
       const text = await readVisibleText(page.locator("body"));
       if ((await verificationInputMasks(page)).length) return null;
-      return { text, image, beforeText };
+      let secretInVisibleInput = false;
+      if (
+        verificationHistoryIsPrivate() ||
+        hasRememberedVerificationSecrets() ||
+        (redactors?.size ?? 0) > 0
+      ) {
+        for (const frame of page.frames()) {
+          if (frame.isDetached()) continue;
+          const values = await frame
+            .evaluate(() =>
+              Array.from(
+                document.querySelectorAll(
+                  "input:not([type='hidden']), textarea",
+                ),
+              )
+                .filter((el) => el.getClientRects().length > 0)
+                .map((el) =>
+                  el instanceof HTMLInputElement ||
+                  el instanceof HTMLTextAreaElement
+                    ? el.value
+                    : "",
+                )
+                .filter((value) => value.length > 0),
+            )
+            .catch(() => [] as string[]);
+          if (
+            values.some(
+              (value) =>
+                redact(value) !== value || wasObservedInPrivateMailbox(value),
+            )
+          ) {
+            secretInVisibleInput = true;
+            break;
+          }
+        }
+      }
+      return { text, image, beforeText, secretInVisibleInput };
     });
     if (pageTraceIsPrivate(page) || !capture) return omitSnapshot();
-    const { text, image, beforeText } = capture;
+    const { text, image, beforeText, secretInVisibleInput } = capture;
     const visibleText = redact(text);
     // Text can be redacted by value, but an image of the echoed code cannot.
     const shot =
-      text === visibleText && beforeText === redact(beforeText)
+      !secretInVisibleInput &&
+      text === visibleText &&
+      beforeText === redact(beforeText)
         ? traceArtifact("shots", image, "png")
         : null;
     traceEvent("page_snapshot", {

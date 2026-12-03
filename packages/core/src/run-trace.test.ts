@@ -1414,3 +1414,28 @@ test("post-mailbox tool traces stay strictly redacted while preserving safe life
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("post-mailbox ours events redact echoed inbox prose", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-trace-ours-"));
+  vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
+  try {
+    await withVerificationPrivacy(() => {
+      setAuxiliaryVerificationTraceOmitted(true);
+      setAuxiliaryVerificationTraceOmitted(false);
+      setVerificationPagePrivate(false);
+      traceEvent("ours", {
+        by: "packages/browser-agent/src/apply/apply-agent.ts:finish",
+        kind: "asked_person",
+        detail: JSON.stringify({
+          summary: "Private inbox prose: your secret code is 849201",
+        }),
+      });
+      return Promise.resolve();
+    });
+    const raw = JSON.stringify(traceLines(dir));
+    expect(raw).not.toContain("Private inbox prose");
+    expect(raw).not.toContain("849201");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

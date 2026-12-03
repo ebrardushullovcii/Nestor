@@ -563,4 +563,114 @@ describe("createApplySystemPrompt", () => {
     expect(twoSmallText).toContain("- e4: Shared Label");
     expect(twoSmallText).toContain("- e9: Beta 5");
   });
+
+  it("preserves page text of two small listboxes whose combined labels overlap a large combobox", () => {
+    const smallLabels = [
+      "Alpha 1",
+      "Alpha 2",
+      "Alpha 3",
+      "Alpha 4",
+      "Alpha 5",
+      "Beta 1",
+      "Beta 2",
+      "Beta 3",
+      "Beta 4",
+      "Beta 5",
+    ];
+    const largeOptions = [
+      ...smallLabels,
+      ...Array.from({ length: 20 }, (_, i) => `Extra ${i + 1}`),
+    ];
+    const obs = buildApplyFormObservation(
+      {
+        url: "https://apply.example.test/overlap",
+        title: "Apply",
+        headings: [{ level: 1, text: "Apply" }],
+        bodyText: `Choose\n${smallLabels.join("\n")}\nFooter`,
+        controls: [
+          {
+            index: 0,
+            tagName: "input",
+            inputType: "text",
+            role: "combobox",
+            id: "a",
+            name: "a",
+            label: "Small A",
+            groupLabel: "",
+            placeholder: "",
+            autocomplete: "",
+            required: false,
+            invalid: false,
+            validationMessage: "",
+            disabled: false,
+            readOnly: false,
+            visible: true,
+            value: "",
+            checked: false,
+            multiple: false,
+            options: smallLabels.slice(0, 5),
+            selectedOptionLabel: "",
+          },
+          {
+            index: 1,
+            tagName: "input",
+            inputType: "text",
+            role: "combobox",
+            id: "b",
+            name: "b",
+            label: "Small B",
+            groupLabel: "",
+            placeholder: "",
+            autocomplete: "",
+            required: false,
+            invalid: false,
+            validationMessage: "",
+            disabled: false,
+            readOnly: false,
+            visible: true,
+            value: "",
+            checked: false,
+            multiple: false,
+            options: smallLabels.slice(5),
+            selectedOptionLabel: "",
+          },
+          {
+            index: 2,
+            tagName: "input",
+            inputType: "text",
+            role: "combobox",
+            id: "large",
+            name: "large",
+            label: "Large Picker",
+            groupLabel: "",
+            placeholder: "",
+            autocomplete: "",
+            required: false,
+            invalid: false,
+            validationMessage: "",
+            disabled: false,
+            readOnly: false,
+            visible: true,
+            value: "",
+            checked: false,
+            multiple: false,
+            options: largeOptions,
+            selectedOptionLabel: "",
+          },
+        ],
+        actions: [],
+        links: [],
+        clickables: [],
+        openedTabs: [],
+        loading: false,
+        validationErrors: [],
+        stepLabel: null,
+      },
+      "2026-12-03T10:00:05.000Z",
+    );
+    const rendered = describeObservation(obs);
+    for (const label of smallLabels) {
+      expect(rendered).toContain(label);
+    }
+  });
 });

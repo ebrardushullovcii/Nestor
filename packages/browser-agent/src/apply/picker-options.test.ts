@@ -3,7 +3,10 @@ import type { ApplyPickerOptions, ApplyWriteResult } from "@nestor/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { createKeyboardTools } from "../keyboard-tools";
 import { buildApplyFormObservation } from "./page-hands";
-import { LARGE_PICKER_OPTION_LIMIT } from "./picker-options";
+import {
+  formatBoundedOptionList,
+  LARGE_PICKER_OPTION_LIMIT,
+} from "./picker-options";
 import { createApplyGuardState, executeApplyProposal } from "./policy-executor";
 import type { ApplyAgentConfig, ApplyFormObservation } from "./types";
 
@@ -510,5 +513,18 @@ describe("bounded giant combobox serialization", () => {
     expect(parsedInspected.pickers[0]?.observedOptionCount).toBe(90);
     expect(parsedInspected.pickers[0]?.note).toContain("total unknown");
     contextParts.dispose();
+  });
+
+  it("preserves explicit totalOptionCount: null on short incomplete option lists", () => {
+    const view = formatBoundedOptionList({
+      open: true,
+      busy: false,
+      complete: false,
+      options: ["Only Observed Option"],
+    });
+    expect(view.complete).toBe(false);
+    expect(view.totalOptionCount).toBeNull();
+    expect(view.observedOptionCount).toBe(1);
+    expect(view.options).toEqual(["Only Observed Option"]);
   });
 });

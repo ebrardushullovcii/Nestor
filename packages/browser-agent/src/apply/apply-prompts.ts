@@ -497,6 +497,18 @@ function normalizeListboxLine(value: string): string {
 function largeComboboxOptionSets(
   controls: ApplyFormObservation["controls"],
 ): ReadonlyArray<ReadonlySet<string>> {
+  const smallControlLabels = new Set<string>();
+  for (const control of controls) {
+    if (
+      control.options.length === 0 ||
+      control.options.length > LARGE_INLINE_OPTIONS_LIMIT
+    )
+      continue;
+    for (const option of control.options) {
+      const normalized = normalizeListboxLine(option);
+      if (normalized) smallControlLabels.add(normalized);
+    }
+  }
   const sets: Set<string>[] = [];
   for (const control of controls) {
     if (
@@ -507,7 +519,8 @@ function largeComboboxOptionSets(
     const labels = new Set<string>();
     for (const option of control.options) {
       const normalized = normalizeListboxLine(option);
-      if (normalized) labels.add(normalized);
+      if (normalized && !smallControlLabels.has(normalized))
+        labels.add(normalized);
     }
     if (labels.size > LARGE_INLINE_OPTIONS_LIMIT) sets.push(labels);
   }

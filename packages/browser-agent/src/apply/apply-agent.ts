@@ -5,6 +5,7 @@ import {
   traceSafe,
   tracePrivateToolProgress,
   setAuxiliaryVerificationTraceOmitted,
+  rememberPrivateMailboxText,
   isVerificationMailboxUrl,
   traceOurs,
   withVerificationPrivacy,
@@ -929,6 +930,7 @@ async function runApplyAgentPrivate(
       ? (screenUploadStatuses.get(currentScreen) ?? [])
       : [];
     const rejections: string[] = [];
+    const sendPressHttpErrors: string[] = [];
     const transportFailureEntries: string[] = [];
     const draftMutationEntries: string[] = [];
 
@@ -954,7 +956,7 @@ async function runApplyAgentPrivate(
             ? " (waiting)"
             : " (unsettled)";
       if (decision !== "failed" && evidence.finalSubmitHttpErrors.length) {
-        rejections.push(
+        sendPressHttpErrors.push(
           `${id}${stateTag}: ${evidence.finalSubmitHttpErrors.join("; ")}`,
         );
       }
@@ -978,6 +980,7 @@ async function runApplyAgentPrivate(
       screenResets.length === 0 &&
       screenStatuses.length === 0 &&
       rejections.length === 0 &&
+      sendPressHttpErrors.length === 0 &&
       transportFailureEntries.length === 0 &&
       draftMutationEntries.length === 0
     )
@@ -988,6 +991,9 @@ async function runApplyAgentPrivate(
       `${uncertainIds.length} uncertain`,
       ...(waitingIds.length ? [`${waitingIds.length} waiting`] : []),
     ].join(", ");
+    const sendPressHttpNote = sendPressHttpErrors.length
+      ? ` HTTP errors observed during send press (unverified whether final submit or draft): ${sendPressHttpErrors.join(" | ")}.`
+      : "";
     const transportNote = transportFailureEntries.length
       ? ` Transport failures: ${transportFailureEntries.join(" | ")}.`
       : "";
@@ -1004,7 +1010,7 @@ async function runApplyAgentPrivate(
       priorOriginFailedSends > 0 && failedIds.length > 0
         ? ` Earlier attempts on this origin also recorded ${priorOriginFailedSends} unsuccessful ${priorOriginFailedSends === 1 ? "send" : "sends"}.`
         : "";
-    return `Send ledger summary (this attempt): ${counts}.${rejections.length ? ` Rejections: ${rejections.join(" | ")}.` : ""}${transportNote}${draftNote}${resetNote}${statusNote}${priorOriginNote}`;
+    return `Send ledger summary (this attempt): ${counts}.${rejections.length ? ` Rejections: ${rejections.join(" | ")}.` : ""}${sendPressHttpNote}${transportNote}${draftNote}${resetNote}${statusNote}${priorOriginNote}`;
   };
   const actionLineageFact = (): string => {
     const uploads =
@@ -1096,8 +1102,18 @@ async function runApplyAgentPrivate(
     const activeAuxiliary = auxiliaryTab(next);
     verificationLookup.observe(activeAuxiliary);
     if (!activeAuxiliary) setAuxiliaryVerificationTraceOmitted(false);
-    else if (isVerificationMailboxUrl(next.url))
+    else if (isVerificationMailboxUrl(next.url)) {
       setAuxiliaryVerificationTraceOmitted(true);
+      rememberPrivateMailboxText(
+        [
+          next.title,
+          ...next.headings.map((h) => h.text),
+          next.bodyTextForQuestions ?? next.bodyTextExcerpt,
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      );
+    }
     const codeControl = verificationControl(next);
     setVerificationPagePrivate(codeControl !== undefined);
     page = next;
@@ -2091,7 +2107,14 @@ async function runApplyAgentPrivate(
         }
         if (receipt.outcome) {
           sendToolCalls.set(callId, sendCallId);
-          updateSendOutcome(sendCallId, "uncertain");
+          updateSendOutcome(
+            sendCallId,
+            receipt.outcome === "submitted"
+              ? "confirmed"
+              : receipt.outcome === "not_submitted"
+                ? "failed"
+                : "uncertain",
+          );
           const tabId = auxiliaryTab(prePress)?.id;
           if (!tabId && receipt.outcome !== "not_submitted")
             sendingForm = {

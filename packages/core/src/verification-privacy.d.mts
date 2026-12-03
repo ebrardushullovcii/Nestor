@@ -5,6 +5,9 @@ export function setVerificationPagePrivate(isPrivate: boolean): void;
 export function setAuxiliaryVerificationTraceOmitted(omitted: boolean): void;
 export function auxiliaryVerificationTraceIsOmitted(): boolean;
 export function verificationHistoryIsPrivate(): boolean;
+export function rememberPrivateMailboxText(text: string): void;
+export function wasObservedInPrivateMailbox(value: string): boolean;
+export function hasRememberedVerificationSecrets(): boolean;
 export function isVerificationMailboxUrl(url: unknown): boolean;
 export function holdVerificationTrace(
   write: (codeSeen: boolean) => void,

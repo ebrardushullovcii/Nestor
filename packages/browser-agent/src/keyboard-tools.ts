@@ -3,7 +3,10 @@ import type {
   AgentLoopToolDefinition,
 } from "@nestor/agent-runtime";
 import { z } from "zod";
-import { rememberVerificationSecret } from "@nestor/core/run-trace";
+import {
+  rememberVerificationSecret,
+  wasObservedInPrivateMailbox,
+} from "@nestor/core/run-trace";
 import { describeObservation } from "./apply/apply-prompts";
 import {
   formatBoundedOptionList,
@@ -101,7 +104,7 @@ export function createKeyboardTools(
         const before = await observe();
         verificationWrite =
           before.controls.find((c) => c.ref === ref)?.credentialRole ===
-          "one_time_code";
+            "one_time_code" || wasObservedInPrivateMailbox(text);
         if (verificationWrite) rememberVerificationSecret(text, ref);
         result =
           replace === undefined

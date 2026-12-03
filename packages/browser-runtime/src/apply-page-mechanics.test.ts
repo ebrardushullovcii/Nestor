@@ -1964,4 +1964,43 @@ describe("reading the choices of lists the page draws itself", () => {
       await page.close();
     }
   });
+
+  test("does not count options inside hidden ancestor wrappers toward the large-listbox exclusion threshold", async () => {
+    const page = await browser.newPage();
+    try {
+      const visibleOptions = Array.from(
+        { length: 4 },
+        (_, i) => `<div role="option">Visible ${i + 1}</div>`,
+      ).join("");
+      const hiddenWrappedOptions = Array.from(
+        { length: 20 },
+        (_, i) => `<div role="option">Hidden ${i + 1}</div>`,
+      ).join("");
+      await page.setContent(`
+        <form>
+          <label for="team">Team</label>
+          <input id="team" role="combobox" aria-expanded="true" aria-controls="team-list" />
+          <div id="team-list" role="listbox">
+            ${visibleOptions}
+            <div style="display: none">${hiddenWrappedOptions}</div>
+          </div>
+        </form>
+      `);
+      const raw = await readRawApplyPage(page);
+      const optionLabels = raw.clickables
+        .filter((entry) => entry.role === "option" && entry.visible)
+        .map((entry) => entry.label);
+      expect(optionLabels).toEqual([
+        "Visible 1",
+        "Visible 2",
+        "Visible 3",
+        "Visible 4",
+      ]);
+      expect(raw.bodyText).toContain("Visible 1");
+      expect(raw.bodyText).toContain("Visible 4");
+      expect(raw.bodyText).not.toContain("Hidden 1");
+    } finally {
+      await page.close();
+    }
+  });
 });

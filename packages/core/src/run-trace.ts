@@ -395,6 +395,9 @@ export {
   holdVerificationTrace,
   markVerificationPrivate,
   verificationHistoryIsPrivate,
+  rememberPrivateMailboxText,
+  wasObservedInPrivateMailbox,
+  hasRememberedVerificationSecrets,
   verificationIsPrivate,
   rememberVerificationSecret,
   rememberTraceValue,
@@ -546,7 +549,7 @@ export function traceEvent(
     event === "tool_call" ||
     event === "tool_call_started";
   const isPrivatePostMailboxEvent =
-    isModelOrToolExchange || event === "apply_outcome";
+    isModelOrToolExchange || event === "apply_outcome" || event === "ours";
   if (auxiliaryVerificationTraceIsOmitted() && !isModelOrToolExchange) return;
   try {
     const record: Record<string, unknown> = {
