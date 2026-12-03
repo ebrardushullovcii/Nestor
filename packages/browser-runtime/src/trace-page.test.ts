@@ -401,12 +401,12 @@ test("omits retained screenshot when an emailed code is typed into an ordinary e
     const page = await context.newPage();
     await withVerificationPrivacy(async () => {
       rememberPrivateMailboxText(
-        "Date: Dec 3, 2026\nYour verification code is 847291.",
+        "Date: Dec 3, 2026\nYour verification code is 1947.",
       );
       await page.setContent(`
         <form>
           <label for="notes">Additional notes</label>
-          <input id="notes" type="text" value="847291" />
+          <input id="notes" type="text" value="1947" />
         </form>
       `);
       const pngBytes = Buffer.from([137, 80, 78, 71, 1, 2, 3, 4]);
@@ -430,13 +430,14 @@ test("omits retained screenshot when an emailed code is typed into an ordinary e
         const root = host.attachShadow({ mode: "open" });
         const input = document.createElement("input");
         input.type = "text";
-        input.value = "847291";
+        input.value = "1947";
         root.appendChild(input);
       });
       bindTracePage(page, "ordinary-otp-shot", () => Promise.resolve(pngBytes));
       await traceFinalPage(page);
 
-      // Calendar year "2026" from the mailbox date header does NOT suppress normal screenshots.
+      // Calendar year "2026" from the mailbox date header does NOT suppress normal screenshots,
+      // and post-mailbox capture still masks editable text inputs atomically in the PNG.
       await page.setContent(`
         <form>
           <label for="grad">Graduation year</label>
@@ -444,7 +445,13 @@ test("omits retained screenshot when an emailed code is typed into an ordinary e
           <p>Application submitted</p>
         </form>
       `);
+      let capturedMaskCount = 0;
+      bindTracePage(page, "ordinary-otp-shot", (_p, input) => {
+        capturedMaskCount = input.masks.length;
+        return Promise.resolve(pngBytes);
+      });
       await traceFinalPage(page);
+      expect(capturedMaskCount).toBeGreaterThan(0);
     });
     const file = readdirSync(dir).find((name) => name.endsWith(".jsonl"))!;
     const events = readFileSync(path.join(dir, file), "utf8")

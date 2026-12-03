@@ -99,22 +99,37 @@ export function rememberPrivateMailboxText(text) {
   if (state.mailboxTexts.length >= 64) state.mailboxTexts.shift();
   state.mailboxTexts.push(trimmed);
 }
+function stripMailboxHeaderDates(text) {
+  return text
+    .replace(
+      /\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2},?\s+\d{4}\b/giu,
+      " ",
+    )
+    .replace(
+      /\b\d{1,2}\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?,?\s+\d{4}\b/giu,
+      " ",
+    )
+    .replace(/\b\d{4}-\d{2}-\d{2}\b/gu, " ")
+    .replace(/\b\d{1,2}\/\d{1,2}\/\d{2,4}\b/gu, " ")
+    .replace(/(?:copyright|©)\s*\d{4}(?:\s*[-–]\s*\d{4})?/giu, " ");
+}
 export function wasObservedInPrivateMailbox(value) {
   const state = contexts.getStore();
   if (!state?.privateHistory || typeof value !== "string") return false;
   const trimmed = value.trim();
-  if (trimmed.length < 4 || /^(?:19|20)\d{2}$/u.test(trimmed)) return false;
+  if (trimmed.length < 4) return false;
   if (state.mailboxTexts.length > 0) {
     const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const tokenPattern = new RegExp(
       `(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`,
       "u",
     );
-    return state.mailboxTexts.some((chunk) =>
-      trimmed.length >= 10
-        ? chunk.includes(trimmed)
-        : tokenPattern.test(chunk),
-    );
+    return state.mailboxTexts.some((chunk) => {
+      const searchable = stripMailboxHeaderDates(chunk);
+      return trimmed.length >= 10
+        ? searchable.includes(trimmed)
+        : tokenPattern.test(searchable);
+    });
   }
   return /^(?=.*\d)[A-Za-z0-9-]{4,12}$/u.test(trimmed);
 }

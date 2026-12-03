@@ -6529,7 +6529,7 @@ test("fresh outcome_uncertain send counts as 1 uncertain and mailbox codes typed
     ...page({
       url: "https://mail.google.com/mail/u/0/#inbox",
       title: "Inbox",
-      bodyText: "Date: Dec 3, 2026\nYour verification code is 739184.",
+      bodyText: "Date: Dec 3, 2026\nYour verification code is 1947.",
       controls: [],
       actions: [],
     }),
@@ -6607,7 +6607,7 @@ test("fresh outcome_uncertain send counts as 1 uncertain and mailbox codes typed
       args: { url: "https://mail.google.com/mail/u/0/#inbox" },
     },
     { name: "switch_tab", args: { tabId: "tab-0" } },
-    { name: "type", args: { ref: "c0", text: "739184" } },
+    { name: "type", args: { ref: "c0", text: "1947" } },
     { name: "submit_application", id: "send-uncertain-1", args: { ref: "a0" } },
     done,
   ]);
@@ -6618,7 +6618,7 @@ test("fresh outcome_uncertain send counts as 1 uncertain and mailbox codes typed
   );
   // Fresh outcome_uncertain receipt counts as 1 uncertain (not 0 uncertain).
   expect(afterSendContent).toContain("0 failed, 1 uncertain");
-  // Mailbox code typed into ordinary field NEVER reaches submit review or final reviewFilled.
-  expect(JSON.stringify(capturedSubmitReview)).not.toContain("739184");
-  expect(JSON.stringify(result.reviewFilled)).not.toContain("739184");
+  // Four-digit emailed code ("1947") typed into ordinary field NEVER reaches submit review or final reviewFilled.
+  expect(JSON.stringify(capturedSubmitReview)).not.toContain("1947");
+  expect(JSON.stringify(result.reviewFilled)).not.toContain("1947");
 });

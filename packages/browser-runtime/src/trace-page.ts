@@ -72,6 +72,8 @@ export function bindTracePage(
 
 const SECRET_FIELDS =
   'input[type="password"],input[name*="password" i],input[autocomplete*="password" i],input[autocomplete="one-time-code"],input[name*="otp" i],input[name*="mfa" i],input[name*="token" i],input[name*="verification" i],input[name*="security_code" i],input[id*="security_code" i],input[name*="security-code" i],input[id*="security-code" i],input[aria-label*="security code" i],input[name="code" i],input[name="passcode" i]';
+const POST_MAILBOX_TEXT_INPUTS =
+  "input:not([type='hidden']):not([type='checkbox']):not([type='radio']):not([type='button']):not([type='submit']):not([type='reset']):not([type='file']):not([type='range']):not([type='color']), textarea";
 
 /** Read only field metadata. The desktop also runs this in native page frames. */
 export function readVisibleVerificationInputs(elements?: Element[]) {
@@ -250,6 +252,7 @@ export async function verificationInputMasks(page: Page): Promise<Locator[]> {
 async function secretFieldMasks(
   page: Page,
   includeVerification = false,
+  maskAllTextInputs = false,
 ): Promise<{
   masks: Locator[];
   boxes: TraceCaptureInput["masks"];
@@ -261,6 +264,8 @@ async function secretFieldMasks(
   for (const frame of page.frames()) {
     try {
       let mask = frame.locator(SECRET_FIELDS);
+      if (maskAllTextInputs)
+        mask = mask.or(frame.locator(POST_MAILBOX_TEXT_INPUTS));
       if (includeVerification)
         for (const field of await frameVerificationMasks(frame))
           mask = mask.or(field);
@@ -403,7 +408,11 @@ async function capturePageTrace(
       const beforeText = redactors
         ? await readVisibleText(page.locator("body"))
         : "";
-      const masks = await secretFieldMasks(page);
+      const maskAllTextInputs =
+        verificationHistoryIsPrivate() ||
+        hasRememberedVerificationSecrets() ||
+        (redactors?.size ?? 0) > 0;
+      const masks = await secretFieldMasks(page, false, maskAllTextInputs);
       const image =
         bytes && !masks.sensitive
           ? bytes
