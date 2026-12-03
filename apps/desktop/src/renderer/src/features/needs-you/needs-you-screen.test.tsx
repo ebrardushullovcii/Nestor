@@ -934,7 +934,7 @@ it("saves numeric answers before Apply and reuses the same facts in number or te
   expect(applications.needsYou.list().rows).toEqual([]);
 });
 
-it("keeps each blocked posting's manual job link and offers no retry or saved-answer controls", async () => {
+it("shows concise rail titles and keeps each blocked posting's manual link in the detail", async () => {
   for (const [index, row] of claimed.slice(0, 2).entries()) {
     applications.needsYou.request({
       applicationId: row.id,
@@ -943,7 +943,7 @@ it("keeps each blocked posting's manual job link and offers no retry or saved-an
       key: "access:https://jobs.example.test",
       kind: "sign_in",
       scope: { siteOrigin: "https://jobs.example.test" },
-      prompt: `The site refused this browser for posting ${index}.`,
+      prompt: `Open https://jobs.example.test/${index} in Chrome. The site refused this browser.`,
       input: "text",
       options: [],
       blockedUrl: `https://jobs.example.test/${index}`,
@@ -954,6 +954,12 @@ it("keeps each blocked posting's manual job link and offers no retry or saved-an
   show();
   await screen.findByRole("heading", { name: "Finish it in your own browser" });
   expect(applications.needsYou.list().total).toBe(2);
+  const headlines = screen.getAllByText("Finish in your own browser");
+  expect(headlines).toHaveLength(2);
+  for (const title of headlines)
+    expect(title.closest("[data-list-row-id]")?.textContent).not.toMatch(
+      /https?:\/\//u,
+    );
   expect(screen.getByText("https://jobs.example.test/0")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Save answer" })).toBeNull();
@@ -976,9 +982,7 @@ it("keeps each blocked posting's manual job link and offers no retry or saved-an
       browser: "nestor",
     }),
   );
-  fireEvent.click(
-    screen.getByText("The site refused this browser for posting 1."),
-  );
+  fireEvent.click(headlines[1]!);
   expect(await screen.findByText("https://jobs.example.test/1")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Open in my browser" }));
   await waitFor(() =>

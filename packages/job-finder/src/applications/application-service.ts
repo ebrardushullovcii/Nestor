@@ -26,6 +26,7 @@ import {
   ApplicationResumeArtifactSchema,
   applicationPageUrl,
   browserAgentPermissionsOf,
+  defaultPreApprovedDeclarations,
   intendedAccountEmail,
   isUploadRepairPrompt,
   isWebPageUrl,
@@ -34,6 +35,7 @@ import {
   NESTOR_REQUEST_REJECTED_MESSAGE,
   SubmissionOutcomeRecordSchema,
   UPLOAD_ATTACHED_ANSWER,
+  type ApplicationAttestationKind,
   type ApplicationAttemptProgress,
   type ApplicationAuthorityEnvelope,
   type ApplicationAutomationMode,
@@ -131,6 +133,14 @@ function uploadRepairFields(prompt: string): string[] {
     .replace(/ — upload (?:failed|not confirmed)$/u, "")
     .split(", ")
     .filter(Boolean);
+}
+
+function declarationDigest(
+  kinds: readonly ApplicationAttestationKind[],
+): string {
+  return createHash("sha256")
+    .update(JSON.stringify([...new Set(kinds)].sort()))
+    .digest("hex");
 }
 
 export interface ApplicationServiceDeps {
@@ -747,6 +757,43 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
   let pumpAgain = false;
   let watching = false;
   let timer: ReturnType<typeof setInterval> | null = null;
+  let currentDeclarations: string | null = null;
+  let settingsRead = 0;
+  const defaultDeclarations = declarationDigest(defaultPreApprovedDeclarations);
+
+  function recheckDeclarationQuestions(row: ApplicationRow): void {
+    if (
+      !currentDeclarations ||
+      row.state !== "needs_you" ||
+      active.has(row.id) ||
+      !applications.needsYou.openFactQuestions(row.id).length ||
+      applications.needsYou.accessForApplication(row.id).length ||
+      resumes.get(row.jobId)?.state !== "ready"
+    )
+      return;
+    const previous = applications.getWork(row.id)?.profileDigest;
+    if (!previous || previous.endsWith(`:${currentDeclarations}`)) return;
+    // Unstamped cards have no evidence of a change when settings still match
+    // the built-in defaults. An explicit saved approval can reopen them.
+    if (!previous.includes(":") && currentDeclarations === defaultDeclarations)
+      return;
+    // Legacy cards can have only the site's prose. The Apply model revisits
+    // them with current permissions and settles only the cards it can answer.
+    applications.retryPreparation(row.id, row.attempt);
+  }
+
+  async function refreshDeclarationQuestions(): Promise<void> {
+    const read = ++settingsRead;
+    const { settings } = await deps.readInputs();
+    if (stopped || read !== settingsRead) return;
+    const kinds = AiBehaviorPreferenceSchema.parse(settings.aiBehavior ?? {})
+      .applying.preApprovedDeclarations;
+    const digest = kinds.length ? declarationDigest(kinds) : null;
+    if (digest === currentDeclarations) return;
+    currentDeclarations = digest;
+    for (const row of applications.listWorkInState("needs_you", null))
+      recheckDeclarationQuestions(row);
+  }
 
   function current(row: ApplicationRow): boolean {
     const next = applications.getApplication(row.id);
@@ -954,6 +1001,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       sourceInstructionArtifacts = [],
     } = await deps.readInputs();
     const profile = savedProfile;
+    const behavior = AiBehaviorPreferenceSchema.parse(
+      settings.aiBehavior ?? {},
+    ).applying;
     // A ready PDF can predate the current writer. Rewrite at the person's
     // chosen level before loading any attachment, including an approved PDF.
     // The posting is read first: one found closed gets no resume written.
@@ -1060,7 +1110,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     artifact = renderedResume.artifact;
     signal.throwIfAborted();
     if (!current(row)) return;
-    const profileDigest = profileFactsDigest(savedProfile);
+    // Persist the declaration settings this attempt actually saw so an older
+    // card gets revisited once, including after a restart.
+    const profileDigest = `${profileFactsDigest(savedProfile)}:${declarationDigest(behavior.preApprovedDeclarations)}`;
     const describeForRun = (question: FormQuestion) => {
       return describeFormQuestion(question, job, profile);
     };
@@ -1276,9 +1328,6 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       new URL(job.url).origin,
       ...(envelope?.allowedOrigins ?? []).map((value) => new URL(value).origin),
     ]);
-    const behavior = AiBehaviorPreferenceSchema.parse(
-      settings.aiBehavior ?? {},
-    ).applying;
     const attachmentArtifacts = await resolveApplicationAttachmentsForExecution(
       {
         jobId: String(job.id),
@@ -2948,6 +2997,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       })
       .finally(() => {
         if (active.get(row.id) === controller) active.delete(row.id);
+        if (!stopped && currentDeclarations) {
+          const latest = applications.getApplication(row.id);
+          if (latest?.attempt === row.attempt)
+            recheckDeclarationQuestions(latest);
+        }
         wake();
       });
   }
@@ -3014,6 +3068,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         for (const row of applications.listWorkInState(state, null))
           waiting.set(row.id, row.attempt);
       unsubscribe = jobs.onChange((change) => {
+        if (change.cause === "settings") {
+          void refreshDeclarationQuestions().catch(onError);
+          return;
+        }
         if (
           change.cause !== "application" &&
           !change.stages.includes("resume") &&
@@ -3044,10 +3102,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       // Calls already went through since the app started: what the account
       // refused earlier goes again now.
       if (access().status() === "available") retryRefusedApplications();
+      await refreshDeclarationQuestions().catch(onError);
       wake();
     },
     stop() {
       stopped = true;
+      currentDeclarations = null;
+      settingsRead++;
       browserReady = !deps.waitForBrowserReady;
       unsubscribe?.();
       unsubscribe = null;

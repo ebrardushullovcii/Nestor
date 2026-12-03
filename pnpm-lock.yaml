@@ -290,6 +290,9 @@ importers:
       graphql:
         specifier: ^16
         version: 16.14.2
+      parse5:
+        specifier: ^7.3.0
+        version: 7.3.0
       playwright:
         specifier: ^1.63.0
         version: 1.63.0

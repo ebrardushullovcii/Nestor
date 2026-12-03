@@ -83,7 +83,7 @@ export function applicationResumeFactsMessage(
       : []),
     ...(input.pendingQuestions?.length
       ? [
-          "Revisit pendingQuestions using the current form and the latest profile and saved answers. In finish, return settledQuestionIds for earlier cards the person no longer needs to answer, including cards replaced by a new handoff. Keep still-needed or unvisited questions open. Use forPerson for the unresolved questions you see on the current form.",
+          "Revisit pendingQuestions using the current form, profile, saved answers, and enabled declarations. If an earlier card asks only for consent the current settings already give, settle that card, even if you have not reached its field again. Apply the setting when you reach the field. Keep questions that still ask for a missing fact or separate commitment open. In finish, return settledQuestionIds for cards that no longer need the person, including cards replaced by a new handoff. Use forPerson for the unresolved questions you see on the current form.",
         ]
       : []),
     ...(input.earlierAttemptProgress?.length || input.replay?.formUrl
