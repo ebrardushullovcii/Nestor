@@ -411,7 +411,15 @@ export function createJobSearchRunner(
   };
   aiAccess.onRefused(park);
   aiAccess.onChange((status) => {
-    if (status === "available") retryRefused();
+    if (status === "available") {
+      retryRefused();
+      if (
+        !active &&
+        search?.state === "failed" &&
+        isAiProviderAccessMessage(search.error)
+      )
+        scheduleRateLimitContinuation();
+    }
   });
   aiAccess.onRecheck(retryRefused);
   // A refusal saved before this start is tried again now, unless the
@@ -1241,19 +1249,20 @@ export function createJobSearchRunner(
       if (!nothingReadable && !providerError) scheduleRateLimitContinuation();
     } catch (error) {
       flush();
-      if (!signal.aborted && getRejectedModelRequest(error)) {
+      const stopped = signal.aborted;
+      if (!stopped && getRejectedModelRequest(error)) {
         parkRejectedRequest();
         return;
       }
+      const accessMessage = stopped ? null : noteFitFailure(error);
+      if (accessMessage) clearRateLimitContinuationTimer();
       finish(
         run,
-        signal.aborted ? "stopped" : "failed",
-        signal.aborted
-          ? null
-          : (getAiProviderAccessFailure(error)?.message ?? errorMessage(error)),
+        stopped ? "stopped" : "failed",
+        stopped ? null : (accessMessage ?? errorMessage(error)),
       );
       run.setReady(null);
-      if (!signal.aborted) scheduleRateLimitContinuation();
+      if (!stopped && !accessMessage) scheduleRateLimitContinuation();
     }
   };
 
@@ -1662,8 +1671,13 @@ export function createJobSearchRunner(
       if (fitLifetime.signal.aborted || fitRequestRejected)
         return Promise.resolve(0);
       if (recovery) return recovery.result;
-      if (trigger === "accessRecheck") fitRefused = false;
-      else if (fitAccessBlocked()) return Promise.resolve(0);
+      if (trigger === false) {
+        if (fitAccessBlocked()) return Promise.resolve(0);
+      } else {
+        if (trigger === true && aiAccess.status() === "blocked")
+          aiAccess.letCallsThrough();
+        fitRefused = false;
+      }
       clearFitContinuation();
       recoveryError = null;
       const controller = new AbortController();

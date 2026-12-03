@@ -152,7 +152,7 @@ function setup(aiAccess?: AiAccessWatch) {
     runners.push(runner);
     return runner;
   };
-  return { store, runner: createRunner(), engine, createRunner };
+  return { store, runner: createRunner(), engine, createRunner, context };
 }
 
 function settledStatus(
@@ -404,7 +404,7 @@ function scriptedAccess() {
   let status: AiAccessStatus = "unknown";
   const changes = new Set<(status: AiAccessStatus) => void>();
   const refusals = new Set<(block: AiAccessBlock) => void>();
-  const watch: AiAccessWatch = {
+  const watch = {
     status: () => status,
     onChange: (listener) => {
       changes.add(listener);
@@ -416,7 +416,7 @@ function scriptedAccess() {
     },
     onRecheck: () => () => undefined,
     letCallsThrough: vi.fn(),
-  };
+  } satisfies AiAccessWatch;
   return {
     watch,
     refuse() {
@@ -484,6 +484,38 @@ test("a refusal between Fit passes cancels the armed retry until access recovers
   await vi.advanceTimersByTimeAsync(300);
   expect(engine.fitJobs).toHaveBeenCalledTimes(2);
   expect(store.unscoredJobIds(1)).toEqual([]);
+});
+
+test("Retry fit probes a blocked account each time the person asks", async () => {
+  vi.useFakeTimers();
+  const access = scriptedAccess();
+  const { store, runner, engine } = setup(access.watch);
+  store.saveFoundJobs({ searchId: null, jobs: [found(card("saved", 1))] });
+  const score = engine.fitJobs.getMockImplementation()!;
+  const refuse = () => {
+    access.refuse();
+    return Promise.reject(new ModelRequestHttpError(OUT_OF_CREDIT, 402, null));
+  };
+  engine.fitJobs.mockImplementationOnce(refuse).mockImplementationOnce(refuse);
+  await runner.scoreUnscored();
+  expect(await runner.scoreUnscored(true)).toBe(0);
+  expect(access.watch.letCallsThrough).toHaveBeenCalledTimes(1);
+  expect(engine.fitJobs).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(await runner.scoreUnscored()).toBe(0);
+  expect(engine.fitJobs).toHaveBeenCalledTimes(2);
+  expect(runner.status().fitError).toBe(AI_ACCESS_MESSAGES.funding);
+  expect(store.unscoredJobIds(1)).toHaveLength(1);
+
+  engine.fitJobs.mockImplementationOnce((input) => {
+    access.set("available");
+    return score(input);
+  });
+  expect(await runner.scoreUnscored(true)).toBe(1);
+  expect(access.watch.letCallsThrough).toHaveBeenCalledTimes(2);
+  expect(engine.fitJobs).toHaveBeenCalledTimes(3);
+  expect(store.unscoredJobIds(1)).toEqual([]);
+  expect(runner.status().fitError).toBeNull();
 });
 
 test.each(["fit refusal", "blocked account"])(
@@ -609,6 +641,66 @@ test("a source's provider refusal cancels the pending Fit continuation", async (
   engine.fitJobs.mockImplementationOnce(score);
   access.set("available");
   await vi.advanceTimersByTimeAsync(300);
+  expect(store.unscoredJobIds(1)).toEqual([]);
+});
+
+test("a refusal from the listing pipeline pauses pending Fit and rate-limited source work", async () => {
+  vi.useFakeTimers();
+  const access = scriptedAccess();
+  const { store, runner, engine, context } = setup(access.watch);
+  const sources = createSearchSourcesStore(store);
+  const search = { depth: "thorough", postedWithin: "any" } as const;
+  const read = engine.readListings.getMockImplementation()!;
+  engine.screenCards.mockImplementation(({ cards }) =>
+    Promise.resolve({ related: [...cards], seen: [], skipped: 0 }),
+  );
+  engine.readListings.mockImplementation(({ cards }) =>
+    Promise.resolve({
+      jobs: [],
+      failures: cards.map(({ url }) => ({
+        url,
+        reason: "HTTP 429",
+        rateLimited: true,
+        retryAfterMs: 30_000,
+        pacingHost: "one.example",
+      })),
+    }),
+  );
+  await runner.start(search);
+  await settledStatus(runner, (s) => s.search?.state === "done");
+  expect(sources.pendingRateLimitContinuations()).toHaveLength(1);
+
+  // A separate search fails during listing reads while both retry timers are armed.
+  store.saveFoundJobs({ searchId: null, jobs: [found(card("saved", 1))] });
+  engine.fitJobs.mockResolvedValueOnce([]);
+  await runner.scoreUnscored();
+  const retry = vi.spyOn(runner, "scoreUnscored");
+  context.sources = [
+    JobDiscoveryTargetSchema.parse({
+      id: "two",
+      label: "two",
+      startingUrl: "https://two.example/",
+    }),
+  ];
+  engine.readListings.mockRejectedValueOnce(
+    new AggregateError([new ModelRequestHttpError(OUT_OF_CREDIT, 402, null)]),
+  );
+  const second = await runner.start(search);
+  const failed = await settledStatus(
+    runner,
+    (s) => s.search?.state === "failed",
+  );
+  expect(failed.search?.error).toBe(AI_ACCESS_MESSAGES.funding);
+  engine.readListings.mockImplementation(read);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(retry).not.toHaveBeenCalled();
+  expect(runner.status().search?.id).toBe(second.id);
+  expect(sources.pendingRateLimitContinuations()).toHaveLength(1);
+  expect(await runner.scoreUnscored()).toBe(0);
+  expect(store.unscoredJobIds(1)).toHaveLength(1);
+  access.set("available");
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(sources.pendingRateLimitContinuations()).toEqual([]);
   expect(store.unscoredJobIds(1)).toEqual([]);
 });
 
