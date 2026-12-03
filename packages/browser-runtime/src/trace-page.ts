@@ -285,16 +285,134 @@ async function hasVisiblePostMailboxTextInput(page: Page): Promise<boolean> {
   for (const frame of page.frames()) {
     if (frame.isDetached()) continue;
     try {
-      const fields = await frame.locator(POST_MAILBOX_TEXT_INPUTS).all();
-      for (const locator of fields) {
-        if (await locator.boundingBox().catch(() => null)) return true;
-      }
+      const visible = await frame.evaluate((selector) => {
+        const isVisible = (el: Element): boolean => {
+          if (el.getClientRects().length === 0) return false;
+          for (
+            let node: Node | null = el;
+            node;
+            node =
+              node instanceof ShadowRoot
+                ? node.host
+                : node instanceof Element
+                  ? node.parentElement ?? node.getRootNode()
+                  : null
+          ) {
+            if (node instanceof Document) break;
+            if (node instanceof ShadowRoot) continue;
+            if (!(node instanceof Element)) break;
+            const style = getComputedStyle(node);
+            if (
+              style.display === "none" ||
+              style.visibility === "hidden" ||
+              style.opacity === "0"
+            )
+              return false;
+          }
+          return true;
+        };
+        const check = (root: Document | ShadowRoot): boolean => {
+          for (const el of root.querySelectorAll(selector)) {
+            if (isVisible(el)) return true;
+          }
+          for (const el of root.querySelectorAll("*")) {
+            if (el.shadowRoot && check(el.shadowRoot)) return true;
+          }
+          return false;
+        };
+        return check(document);
+      }, POST_MAILBOX_TEXT_INPUTS);
+      if (visible) return true;
     } catch (error) {
       if (frame === page.mainFrame() || !isDetachedFrameError(frame, error))
         return true;
     }
   }
   return false;
+}
+
+async function watchTransientPostMailboxInputs(
+  page: Page,
+): Promise<() => Promise<boolean>> {
+  const watchId = `w_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+  const watchedFrames: Frame[] = [];
+  for (const frame of page.frames()) {
+    if (frame.isDetached()) continue;
+    const attached = await frame
+      .evaluate(
+        ({ id, selector }) => {
+          type WatchEntry = { seen: boolean; observers: MutationObserver[] };
+          const host = globalThis as unknown as {
+            __nestorInputWatches?: Map<string, WatchEntry>;
+          };
+          const map = (host.__nestorInputWatches ??= new Map());
+          const entry: WatchEntry = { seen: false, observers: [] };
+          const matchesInput = (node: Node): boolean => {
+            if (!(node instanceof Element)) return false;
+            if (node.matches(selector)) return true;
+            if (node.querySelector(selector)) return true;
+            if (node.shadowRoot?.querySelector(selector)) return true;
+            return false;
+          };
+          const observeRoot = (root: Document | ShadowRoot) => {
+            const observer = new MutationObserver((records) => {
+              for (const rec of records) {
+                if (rec.type === "attributes") {
+                  if (matchesInput(rec.target)) {
+                    entry.seen = true;
+                    return;
+                  }
+                } else if (rec.type === "childList") {
+                  for (const added of rec.addedNodes) {
+                    if (matchesInput(added)) {
+                      entry.seen = true;
+                      return;
+                    }
+                  }
+                }
+              }
+            });
+            observer.observe(root, {
+              childList: true,
+              subtree: true,
+              attributes: true,
+              attributeFilter: ["style", "class", "hidden", "type"],
+            });
+            entry.observers.push(observer);
+            for (const el of root.querySelectorAll("*")) {
+              if (el.shadowRoot) observeRoot(el.shadowRoot);
+            }
+          };
+          observeRoot(document);
+          map.set(id, entry);
+          return true;
+        },
+        { id: watchId, selector: POST_MAILBOX_TEXT_INPUTS },
+      )
+      .catch(() => false);
+    if (attached) watchedFrames.push(frame);
+  }
+  return async () => {
+    let seen = false;
+    for (const frame of watchedFrames) {
+      if (frame.isDetached()) continue;
+      const frameSeen = await frame
+        .evaluate((id) => {
+          type WatchEntry = { seen: boolean; observers: MutationObserver[] };
+          const host = globalThis as unknown as {
+            __nestorInputWatches?: Map<string, WatchEntry>;
+          };
+          const entry = host.__nestorInputWatches?.get(id);
+          if (!entry) return false;
+          for (const observer of entry.observers) observer.disconnect();
+          host.__nestorInputWatches?.delete(id);
+          return entry.seen;
+        }, watchId)
+        .catch(() => true);
+      if (frameSeen) seen = true;
+    }
+    return seen;
+  };
 }
 
 /** Hidden native capture when embedded; CSS-sized Playwright capture otherwise. */
@@ -429,17 +547,31 @@ async function capturePageTrace(
         ? await hasVisiblePostMailboxTextInput(page)
         : false;
       const masks = await secretFieldMasks(page);
-      const image =
-        beforeVisiblePostMailboxInput || beforeSecretInVisibleInput
-          ? null
-          : bytes && !masks.sensitive
-            ? bytes
-            : await captureMaskedPageImage(page, masks);
+      const stopTransientWatch =
+        maskAllTextInputs &&
+        !beforeVisiblePostMailboxInput &&
+        !beforeSecretInVisibleInput
+          ? await watchTransientPostMailboxInputs(page)
+          : null;
+      let image: Uint8Array | null = null;
+      let transientInputSeen = false;
+      try {
+        image =
+          beforeVisiblePostMailboxInput || beforeSecretInVisibleInput
+            ? null
+            : bytes && !masks.sensitive && !maskAllTextInputs
+              ? bytes
+              : await captureMaskedPageImage(page, masks);
+      } finally {
+        if (stopTransientWatch)
+          transientInputSeen = await stopTransientWatch();
+      }
       const text = await readVisibleText(page.locator("body"));
       if ((await verificationInputMasks(page)).length) return null;
       const afterSecretInVisibleInput =
         beforeSecretInVisibleInput ||
         beforeVisiblePostMailboxInput ||
+        transientInputSeen ||
         (maskAllTextInputs && (await hasVisiblePostMailboxTextInput(page))) ||
         (await hasSecretVisibleInput());
       return {

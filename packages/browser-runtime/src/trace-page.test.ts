@@ -425,12 +425,12 @@ test("omits retained screenshot when an emailed code is typed into an ordinary e
       });
       await traceFinalPage(page);
 
-      // Once the application reaches a confirmation screen (no visible text inputs, even with a hidden form),
-      // the post-mailbox confirmation screenshot is retained cleanly.
+      // Once the application reaches a confirmation screen (even with a visibility:hidden form),
+      // the post-mailbox confirmation screenshot is retained cleanly, and pre-captured bytes are never reused.
       await page.setContent(`
-        <form style="display: none">
+        <form style="visibility: hidden">
           <label for="grad">Graduation year</label>
-          <input id="grad" type="text" value="2026" />
+          <textarea id="grad">2026</textarea>
         </form>
         <h1>Application submitted</h1>
       `);
@@ -438,6 +438,19 @@ test("omits retained screenshot when an emailed code is typed into an ordinary e
       bindTracePage(page, "ordinary-otp-shot", nativeCapture);
       await traceFinalPage(page);
       expect(nativeCapture).toHaveBeenCalledTimes(1);
+
+      // A transient textarea that appears during native capture and disappears before the post-capture check
+      // causes the screenshot to be omitted (shot: null).
+      bindTracePage(page, "ordinary-otp-shot", async () => {
+        await page.evaluate(() => {
+          const ta = document.createElement("textarea");
+          ta.value = "1947";
+          document.body.appendChild(ta);
+          ta.remove();
+        });
+        return pngBytes;
+      });
+      await traceFinalPage(page);
     });
     const file = readdirSync(dir).find((name) => name.endsWith(".jsonl"))!;
     const events = readFileSync(path.join(dir, file), "utf8")
@@ -445,10 +458,11 @@ test("omits retained screenshot when an emailed code is typed into an ordinary e
       .split("\n")
       .map((line) => JSON.parse(line) as { event: string; shot?: string | null })
       .filter((entry) => entry.event === "page_snapshot");
-    expect(events).toHaveLength(3);
+    expect(events).toHaveLength(4);
     expect(events[0]?.shot).toBeNull();
     expect(events[1]?.shot).toBeNull();
     expect(events[2]?.shot).toMatch(/^shots\/.+\.png$/u);
+    expect(events[3]?.shot).toBeNull();
   } finally {
     await browser.close();
     rmSync(dir, { recursive: true, force: true });
