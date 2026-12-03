@@ -304,61 +304,95 @@ describe("application commands in main", () => {
     });
 
     it.each([
-      { name: "no review card", files: null },
       {
-        name: "no review PDF",
-        files: [{ ...attachment, fileName: "form.txt" }],
+        name: "no review card",
+        files: null,
+        provenance: "archived_no_pdf_upload_recorded",
       },
-      { name: "a filename-only attachment", files: [attachment] },
-    ])("finds a preflight-matched archive with $name", async ({ files }) => {
-      const archive = await writePdf(attachment.fileName, "preflight archive");
-      if (files) recordFiles(files);
-      mocks.getSendResumeHash.mockReturnValue(archive.sha256);
-      mocks.resumePathsByHash.mockReturnValue([archive.filePath]);
+      {
+        name: "an empty attachment list",
+        files: [],
+        provenance: "archived_no_pdf_upload_recorded",
+      },
+      {
+        name: "only a non-PDF attachment",
+        files: [{ ...attachment, fileName: "form.txt" }],
+        provenance: "archived_no_pdf_upload_recorded",
+      },
+      {
+        name: "a filename-only PDF attachment",
+        files: [attachment],
+        provenance: "archived_attachment_unconfirmed",
+      },
+      {
+        name: "only a cover-letter PDF attachment",
+        files: [
+          {
+            ...attachment,
+            documentId: "document_cover_letter_1",
+            fileName: "letter.pdf",
+          },
+        ],
+        provenance: "archived_attachment_unconfirmed",
+      },
+    ])(
+      "finds a preflight-matched archive with $name",
+      async ({ files, provenance }) => {
+        const archive = await writePdf(
+          attachment.fileName,
+          "preflight archive",
+        );
+        if (files) recordFiles(files);
+        mocks.getSendResumeHash.mockReturnValue(archive.sha256);
+        mocks.resumePathsByHash.mockReturnValue([archive.filePath]);
 
-      await expect(
-        executeApplicationStoreCommand("get-application-details", target),
-      ).resolves.toMatchObject({
-        receipt: { outcome: "submitted" },
-        reviewCard: files ? { attachments: files } : null,
-        sentResume: {
-          provenance: "archived_attachment_unconfirmed",
-          fileName: attachment.fileName,
-          available: true,
-          matchesPreflightHash: true,
-        },
-      });
-      await expect(
-        executeApplicationStoreCommand("preview-application-resume", target),
-      ).resolves.toEqual(Buffer.from("%PDF-1.4\npreflight archive"));
-      expect(mocks.resumePathsByHash).toHaveBeenCalledWith(11, archive.sha256);
-      await expect(
-        executeApplicationStoreCommand("open-application-resume", target),
-      ).resolves.toBe("opened");
-      expect(mocks.openPath).toHaveBeenCalledExactlyOnceWith(
-        await realpath(archive.filePath),
-      );
-      await expect(
-        executeApplicationStoreCommand("reveal-application-resume", target),
-      ).resolves.toBe("revealed");
-      expect(mocks.showItemInFolder).toHaveBeenCalledExactlyOnceWith(
-        await realpath(archive.filePath),
-      );
+        await expect(
+          executeApplicationStoreCommand("get-application-details", target),
+        ).resolves.toMatchObject({
+          receipt: { outcome: "submitted" },
+          reviewCard: files ? { attachments: files } : null,
+          sentResume: {
+            provenance,
+            fileName: attachment.fileName,
+            available: true,
+            matchesPreflightHash: true,
+          },
+        });
+        await expect(
+          executeApplicationStoreCommand("preview-application-resume", target),
+        ).resolves.toEqual(Buffer.from("%PDF-1.4\npreflight archive"));
+        expect(mocks.resumePathsByHash).toHaveBeenCalledWith(
+          11,
+          archive.sha256,
+        );
+        await expect(
+          executeApplicationStoreCommand("open-application-resume", target),
+        ).resolves.toBe("opened");
+        expect(mocks.openPath).toHaveBeenCalledExactlyOnceWith(
+          await realpath(archive.filePath),
+        );
+        await expect(
+          executeApplicationStoreCommand("reveal-application-resume", target),
+        ).resolves.toBe("revealed");
+        expect(mocks.showItemInFolder).toHaveBeenCalledExactlyOnceWith(
+          await realpath(archive.filePath),
+        );
 
-      // Check again when the action runs, since the file can change after rendering.
-      await writeFile(archive.filePath, "%PDF-1.4\nreplacement");
-      await expect(
-        executeApplicationStoreCommand("preview-application-resume", target),
-      ).resolves.toBeNull();
-      await expect(
-        executeApplicationStoreCommand("open-application-resume", target),
-      ).resolves.toBe("unavailable");
-      await expect(
-        executeApplicationStoreCommand("reveal-application-resume", target),
-      ).resolves.toBe("unavailable");
-      expect(mocks.openPath).toHaveBeenCalledOnce();
-      expect(mocks.showItemInFolder).toHaveBeenCalledOnce();
-    });
+        // Check again when the action runs, since the file can change after rendering.
+        await writeFile(archive.filePath, "%PDF-1.4\nreplacement");
+        await expect(
+          executeApplicationStoreCommand("preview-application-resume", target),
+        ).resolves.toBeNull();
+        await expect(
+          executeApplicationStoreCommand("open-application-resume", target),
+        ).resolves.toBe("unavailable");
+        await expect(
+          executeApplicationStoreCommand("reveal-application-resume", target),
+        ).resolves.toBe("unavailable");
+        expect(mocks.openPath).toHaveBeenCalledOnce();
+        expect(mocks.showItemInFolder).toHaveBeenCalledOnce();
+      },
+    );
 
     it("finds the receipt attempt's archived artifact without form progress or a preflight digest", async () => {
       const archive = await writePdf(attachment.fileName, "attempt archive");
@@ -379,7 +413,7 @@ describe("application commands in main", () => {
       ).resolves.toMatchObject({
         reviewCard: null,
         sentResume: {
-          provenance: "archived_attachment_unconfirmed",
+          provenance: "archived_no_pdf_upload_recorded",
           fileName: attachment.fileName,
           available: true,
           matchesPreflightHash: false,
@@ -410,7 +444,7 @@ describe("application commands in main", () => {
         receipt: { outcome: "submitted" },
         reviewCard: null,
         sentResume: {
-          provenance: "archived_attachment_unconfirmed",
+          provenance: "archived_no_pdf_upload_recorded",
           fileName: attachment.fileName,
           available: true,
           matchesPreflightHash: false,
@@ -481,7 +515,7 @@ describe("application commands in main", () => {
           sentResume: {
             provenance: hasSnapshot
               ? "verified_sent_pdf"
-              : "archived_attachment_unconfirmed",
+              : "archived_no_pdf_upload_recorded",
             available: true,
           },
         });

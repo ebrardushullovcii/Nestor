@@ -403,6 +403,13 @@ describe("round-three resume context and extraction instructions", () => {
           /education, degrees and certifications are not job achievements/,
         );
         expect(prompt).toContain("Freelance or Self-employed");
+        expect(prompt).toContain("Copy the job title verbatim as printed");
+        expect(prompt).toContain(
+          "Freelance, Contract, Interim, Founding, Lead, Principal, Staff, and Part-time",
+        );
+        expect(prompt).toContain(
+          'keep "Freelance Product Designer" as the full title even when Freelance is also recorded in employmentType',
+        );
       } else if (stage === "background") {
         // R3-028 and R3-140: retain project details and labelled public links.
         expect(prompt).toContain("participant counts");

@@ -374,7 +374,7 @@ describe("Applications", () => {
 
   it("opens the saved text if the archive disappears before preview", async () => {
     sentResume = {
-      provenance: "archived_attachment_unconfirmed",
+      provenance: "archived_no_pdf_upload_recorded",
       fileName: "Saved.pdf",
       level: null,
       available: true,
@@ -415,41 +415,65 @@ describe("Applications", () => {
   it.each([
     {
       kind: "preflight archive without a review card",
+      provenance: "archived_no_pdf_upload_recorded",
+      label: "Archived résumé — no PDF upload recorded",
       matchesPreflightHash: true,
       missingCard: true,
+      hasAttachment: false,
     },
     {
-      kind: "historical archive without a preflight digest",
+      kind: "historical archive without any recorded PDF upload",
+      provenance: "archived_no_pdf_upload_recorded",
+      label: "Archived résumé — no PDF upload recorded",
       matchesPreflightHash: false,
       missingCard: false,
+      hasAttachment: false,
     },
-  ])(
+    {
+      kind: "preflight archive with a filename-only PDF upload",
+      provenance: "archived_attachment_unconfirmed",
+      label: "Archived résumé — attachment unconfirmed",
+      matchesPreflightHash: true,
+      missingCard: false,
+      hasAttachment: true,
+    },
+    {
+      kind: "historical archive with a filename-only PDF upload",
+      provenance: "archived_attachment_unconfirmed",
+      label: "Archived résumé — attachment unconfirmed",
+      matchesPreflightHash: false,
+      missingCard: false,
+      hasAttachment: true,
+    },
+  ] as const)(
     "shows a $kind independently of answers and receipt",
-    async ({ matchesPreflightHash, missingCard }) => {
+    async ({
+      provenance,
+      label,
+      matchesPreflightHash,
+      missingCard,
+      hasAttachment,
+    }) => {
       const jobId = ids[0]!;
       const [application] = createApplicationStore(store).forJobs([jobId]);
+      const fileName = "Saved resume.pdf";
       recordConfirmedReceipt(jobId);
       missingReviewCard = missingCard;
       emptyAnswers = true;
       sentResume = {
-        provenance: "archived_attachment_unconfirmed",
-        fileName: "Saved resume.pdf",
+        provenance,
+        fileName,
         level: null,
         available: true,
         matchesPreflightHash,
         textContent: null,
       };
-      if (!missingCard)
-        attachments = [
-          { field: "Upload", label: "CV", fileName: sentResume.fileName },
-        ];
+      if (hasAttachment) attachments = [{ field: "Upload", label: "CV", fileName }];
       renderScreen(`/job-finder/applications?jobId=${jobId}`);
       const resume = await screen.findByRole("region", {
         name: "Archived resume",
       });
-      expect(
-        within(resume).getByText("Archived résumé — attachment unconfirmed"),
-      ).toBeTruthy();
+      expect(within(resume).getByText(label)).toBeTruthy();
       expect(
         Boolean(
           within(resume).queryByText(
@@ -468,9 +492,7 @@ describe("Applications", () => {
       ).toBeTruthy();
       fireEvent.click(within(resume).getByText("Preview PDF"));
       expect(await within(resume).findByText("Page 1 of 2")).toBeTruthy();
-      expect(
-        within(resume).getByText("Archived résumé — attachment unconfirmed"),
-      ).toBeTruthy();
+      expect(within(resume).getByText(label)).toBeTruthy();
       fireEvent.click(within(resume).getByRole("button", { name: "Open PDF" }));
       await waitFor(() =>
         expect(

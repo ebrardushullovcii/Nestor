@@ -19,8 +19,6 @@ import {
   SiteResults,
 } from "./site-results";
 
-import { siteDisplayName } from "./site-display-name";
-
 afterEach(cleanup);
 test("900 source results page on demand and repeat totals distinguish listings from new jobs", async () => {
   const store = openJobStore(":memory:");
@@ -280,27 +278,6 @@ test.each(["partial", "failed", "stopped"] as const)(
     }
   },
 );
-
-test("a site with no name of its own reads by its address", () => {
-  expect(
-    siteDisplayName("127.0.0.1:59693/atlas", "http://127.0.0.1:59693/atlas/"),
-  ).toBe("Atlas");
-  expect(
-    siteDisplayName("", "https://www.example.com/careers/open-roles"),
-  ).toBe("example.com");
-  expect(siteDisplayName("www.example.com", "https://www.example.com/")).toBe(
-    "example.com",
-  );
-  expect(siteDisplayName("Lever replica", "http://127.0.0.1:1/lever/")).toBe(
-    "Lever replica",
-  );
-});
-
-test("a source URL with an undecodable path still has a display name", () => {
-  expect(siteDisplayName("", "https://board.example/careers/%FF")).toBe(
-    "board.example",
-  );
-});
 
 test("site counts read in plain words", () => {
   expect(

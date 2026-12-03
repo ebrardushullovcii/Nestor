@@ -86,6 +86,7 @@ const SHOW_FILE_LABEL =
 const RESUME_PROVENANCE_LABEL = {
   verified_sent_pdf: "Verified sent PDF",
   archived_attachment_unconfirmed: "Archived résumé — attachment unconfirmed",
+  archived_no_pdf_upload_recorded: "Archived résumé — no PDF upload recorded",
   unavailable: "Unavailable",
 } satisfies Record<SentResume["provenance"], string>;
 
@@ -171,7 +172,8 @@ function ResumeFile(props: {
               </p>
             ) : null}
             {available &&
-            resume?.provenance === "archived_attachment_unconfirmed" &&
+            resume &&
+            "matchesPreflightHash" in resume &&
             resume.matchesPreflightHash ? (
               <p className="text-xs text-foreground-soft">
                 Matches the SHA-256 recorded before sending.

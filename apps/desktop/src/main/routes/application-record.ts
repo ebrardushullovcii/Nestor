@@ -48,10 +48,11 @@ async function resolveSentResume(
   pdf: Awaited<ReturnType<typeof verifiedPdf>>;
 }> {
   const prefix = "document_resume_";
-  const files = card?.attachments.filter(
-    (file) =>
-      /\.pdf$/iu.test(file.fileName) &&
-      (!file.documentId || file.documentId.startsWith(prefix)),
+  const pdfAttachments = (card?.attachments ?? []).filter((file) =>
+    /\.pdf$/iu.test(file.fileName),
+  );
+  const files = pdfAttachments.filter(
+    (file) => !file.documentId || file.documentId.startsWith(prefix),
   );
   const artifact =
     attempt === undefined
@@ -63,7 +64,7 @@ async function resolveSentResume(
   let attachmentFallback:
     | Pick<SentResume, "fileName" | "level" | "textContent">
     | undefined;
-  for (const file of files ?? []) {
+  for (const file of files) {
     if (file.retained && !file.savedSha256) {
       attachmentFallback ??= {
         fileName: file.fileName,
@@ -136,6 +137,9 @@ async function resolveSentResume(
 
   const sentAt = receipt?.attemptedAt ?? application.submittedAt;
   const digest = preflightHash ?? artifactHash;
+  const archivedProvenance = pdfAttachments.length
+    ? "archived_attachment_unconfirmed"
+    : "archived_no_pdf_upload_recorded";
   if (digest) {
     const archived = store.resumePathsByHash(application.jobId, digest);
     const candidates = artifact ? [artifact.filePath, ...archived] : archived;
@@ -145,7 +149,7 @@ async function resolveSentResume(
       return {
         pdf,
         metadata: {
-          provenance: "archived_attachment_unconfirmed",
+          provenance: archivedProvenance,
           fileName: source?.fileName ?? path.basename(pdf.path),
           level: source?.level ?? null,
           available: true,
@@ -167,7 +171,7 @@ async function resolveSentResume(
         return {
           pdf,
           metadata: {
-            provenance: "archived_attachment_unconfirmed",
+            provenance: archivedProvenance,
             fileName: path.basename(pdf.path),
             level: null,
             available: true,
@@ -188,7 +192,7 @@ async function resolveSentResume(
     metadata: {
       provenance: "unavailable",
       available: false,
-      fileName: source?.fileName ?? files?.[0]?.fileName ?? null,
+      fileName: source?.fileName ?? files[0]?.fileName ?? null,
       level: source?.level ?? null,
       textContent: source?.textContent ?? null,
     },

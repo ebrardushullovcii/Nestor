@@ -65,6 +65,29 @@ describe("resume byte integrity contracts", () => {
     ).toBe(true);
   });
 
+  it.each([
+    "archived_attachment_unconfirmed",
+    "archived_no_pdf_upload_recorded",
+  ])("requires a preflight hash match result for %s", (provenance) => {
+    const archive = {
+      provenance,
+      fileName: "resume.pdf",
+      available: true,
+      level: null,
+      textContent: null,
+    };
+    expect(SentResumeSchema.safeParse(archive).success).toBe(false);
+    expect(
+      SentResumeSchema.safeParse({
+        ...archive,
+        available: false,
+        matchesPreflightHash: true,
+      }).success,
+    ).toBe(false);
+    const complete = { ...archive, matchesPreflightHash: true };
+    expect(SentResumeSchema.parse(complete)).toEqual(complete);
+  });
+
   it("accepts a nullable SHA-256 while preserving legacy records", () => {
     const sourceBase = {
       id: "resume_1",
