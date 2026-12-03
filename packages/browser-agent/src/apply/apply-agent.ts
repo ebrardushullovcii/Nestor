@@ -662,7 +662,12 @@ async function runApplyAgentPrivate(
       requests,
       null,
     );
-    if (facts?.requests.length)
+    const outcome = sendDecisions.get(sendCallId);
+    if (
+      facts?.requests.length &&
+      outcome !== "submitted" &&
+      outcome !== "failed"
+    )
       lateSendRequests.set(sendCallId, [
         ...(lateSendRequests.get(sendCallId) ?? []),
         ...facts.requests,
@@ -728,11 +733,15 @@ async function runApplyAgentPrivate(
             `Send ledger: ${uncertain.map(([id]) => `sendCallId=${id}`).join(", ")} remains uncertain. Check the employer site or mailbox for this posting before a new submit_application decision.`,
           ]
         : []),
-      ...[...lateSendRequests].map(
-        ([id, requests]) =>
-          `Form-origin responses observed after the press window for sendCallId=${id}: ${JSON.stringify(requests)}`,
-      ),
     ].join("\n");
+  };
+  const takeLateSendRequests = (): string[] => {
+    const facts = [...lateSendRequests].map(
+      ([id, requests]) =>
+        `Form-origin responses observed after the press window for sendCallId=${id}: ${JSON.stringify(requests)}`,
+    );
+    lateSendRequests.clear();
+    return facts;
   };
   const actionLineageFact = (): string => {
     const uploads =
@@ -784,6 +793,8 @@ async function runApplyAgentPrivate(
         evidence: redactVerificationText(evidence),
       });
     sendDecisions.set(id, outcome === "confirmed" ? "submitted" : outcome);
+    if (outcome === "confirmed" || outcome === "failed")
+      lateSendRequests.delete(id);
     sendOutcome = [...sendDecisions.values()].includes("submitted")
       ? "submitted"
       : ([...sendDecisions.values()].at(-1) ?? null);
@@ -2680,14 +2691,15 @@ async function runApplyAgentPrivate(
             const send = unresolvedSendsFact();
             const lineage = actionLineageFact();
             const latestSend = send || (lastSendFact ? noOpenSends : "");
-            const update = (
-              appendOnlyHistory
+            const update = [
+              ...(appendOnlyHistory
                 ? [
                     latestSend !== lastSendFact ? latestSend : "",
                     lineage !== lastLineageFact ? lineage : "",
                   ]
-                : [send, lineage]
-            )
+                : [send, lineage]),
+              ...takeLateSendRequests(),
+            ]
               .filter(Boolean)
               .flatMap((part) => part.split("\n"))
               .filter((line) => !result.content.includes(line))

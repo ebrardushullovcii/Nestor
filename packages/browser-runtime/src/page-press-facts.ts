@@ -15,6 +15,7 @@ import {
 } from "./application-read-request-policy";
 
 const SEND_NETWORK_QUIET_MS = 1_000;
+const MAX_RESPONSE_TEXT_CHARS = 256 * 1024;
 // The live press owns its responses until finish. The form watcher can still
 // report an answer arriving afterwards, even for a request the press started.
 const activeSendRequests = new WeakSet<Request>();
@@ -76,7 +77,71 @@ function isFormMutation(request: Request, url: URL): boolean {
 }
 
 async function readResponseText(page: Page, response: Response) {
-  return String(traceSafe(await readPageMutationResponseText(page, response)));
+  const header = response.headers()["content-type"];
+  const contentType = header?.split(";", 1)[0]?.trim().toLowerCase();
+  const body = await readPageMutationResponseText(page, response);
+  const html =
+    contentType === "text/html" ||
+    contentType === "application/xhtml+xml" ||
+    /^\s*(?:<!--|<!doctype\s+html\b|<(?:html|head|body|title|main|div|h[1-6]|p|script|style|noscript|svg)(?:\s|\/?>))/iu.test(
+      body,
+    );
+  if (html) {
+    const text = await page.evaluate((markup) => {
+      // A template parses HTML without running its scripts or loading resources.
+      const template = document.createElement("template");
+      template.innerHTML = markup;
+      const content = template.content;
+      for (const node of content.querySelectorAll(
+        "script, style, noscript, svg, template, [hidden], [aria-hidden=true]",
+      ))
+        node.remove();
+      for (const node of content.querySelectorAll<HTMLElement>("[style]")) {
+        if (
+          node.style?.display === "none" ||
+          node.style?.visibility === "hidden"
+        )
+          node.remove();
+      }
+
+      const takeText = (root: Node, limit: number) => {
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        let text = "";
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const part = node.textContent?.replace(/\s+/gu, " ").trim();
+          if (!part) continue;
+          if (text) text += " ";
+          text += part.slice(0, limit - text.length);
+          if (text.length >= limit) {
+            const prefix = text
+              .slice(0, limit - 1)
+              .replace(/[\uD800-\uDBFF]$/u, "");
+            return `${prefix.replace(/\s+\S*$/u, "") || prefix}…`;
+          }
+        }
+        return text;
+      };
+
+      const title = content.querySelector("title");
+      const titleText = title && takeText(title, 512);
+      title?.remove();
+      const alerts = document.createDocumentFragment();
+      for (const node of content.querySelectorAll(
+        '[role="alert"], [role="alertdialog"], [aria-live="assertive"]',
+      )) {
+        if (content.contains(node)) alerts.append(node);
+      }
+      return [titleText, takeText(alerts, 4096), takeText(content, 8192)]
+        .filter(Boolean)
+        .join("\n");
+    }, body);
+    return String(traceSafe(text));
+  }
+  if (body.includes("\0")) return undefined;
+  const text = String(traceSafe(body));
+  return text.length > MAX_RESPONSE_TEXT_CHARS
+    ? `${text.slice(0, MAX_RESPONSE_TEXT_CHARS).trimEnd()}\n[Response body truncated]`
+    : text;
 }
 
 /** Continue observing the form's own requests between presses and tool calls. */
@@ -130,7 +195,7 @@ export function watchFormMutations(
       entry,
       readResponseText(page, response)
         .then((text) => {
-          entry.responseText = text;
+          if (text !== undefined) entry.responseText = text;
         })
         .catch(() => {
           // An unreadable response still has an observed status.
@@ -241,7 +306,7 @@ export function watchPagePress(
       void readResponseText(page, response)
         .then(
           (text) => {
-            entry.responseText = text;
+            if (text !== undefined) entry.responseText = text;
           },
           () => {
             /* Only the status is known. */

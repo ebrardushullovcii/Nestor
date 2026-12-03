@@ -3,11 +3,15 @@ import {
   SubmissionBrowserActionDiagnosticsSchema,
 } from "@nestor/contracts";
 import { EventEmitter } from "node:events";
+import { JSDOM } from "jsdom";
 import type { Page } from "playwright";
 import { afterEach, expect, test, vi } from "vitest";
 import { watchFormMutations, watchPagePress } from "./page-press-facts";
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 function answer(request: object, status = 200, type = "application/json") {
   return {
@@ -16,6 +20,118 @@ function answer(request: object, status = 200, type = "application/json") {
     headers: () => ({ "content-type": type }),
   };
 }
+
+test.each([
+  { duringPress: true, contentType: "Text/HTML; charset=UTF-8", status: 400 },
+  { duringPress: false, contentType: "text/plain", status: 200 },
+])(
+  "keeps only bounded visible HTML response facts ($contentType, $status)",
+  async ({ duringPress, contentType, status }) => {
+    vi.useFakeTimers();
+    const { window } = new JSDOM();
+    vi.stubGlobal("document", window.document);
+    vi.stubGlobal("NodeFilter", window.NodeFilter);
+    const url = new URL("https://replica.test/apply/engineer");
+    const page = Object.assign(new EventEmitter(), {
+      url: () => url.href,
+      isClosed: () => false,
+      evaluate: (read: (markup: string) => string, markup: string) =>
+        Promise.resolve(read(markup)),
+    });
+    const browserPage = page as unknown as Page;
+    const press =
+      duringPress && watchPagePress(browserPage, { applicationSend: true });
+    const watch =
+      !duringPress && watchFormMutations(browserPage, url.origin, () => true);
+    const request = {
+      url: () => url.href,
+      method: () => "POST",
+      resourceType: () => "fetch",
+      postDataBuffer: () => null,
+    };
+    const markup = `<!DOCTYPE html><html><head><title>Application &amp; verification</title>
+    <script src="IN/AwliWidget" data-api-key="widget-key">widget-payload</script>
+    <script data-apikey="bugsnag-key">${"x".repeat(740_000)}</script>
+    <style>.private-style { color: red }</style></head><body>
+    <noscript>hidden-noscript</noscript><svg><text>hidden-svg</text></svg>
+    <div hidden>hidden-content</div><div style="display: none">inline-hidden</div>
+    <p>Application to Engineer</p><p>${" Unrelated page copy ".repeat(600)}</p>
+    <div role="alert">Security verification &nbsp; failed. <b>Please use another browser.</b></div>
+    </body></html>`;
+    try {
+      page.emit("request", request);
+      page.emit("response", {
+        ...answer(request, status, contentType),
+        text: () => Promise.resolve(markup),
+      });
+      page.emit("requestfinished", request);
+      let entry;
+      if (press) {
+        const facts = press.finish();
+        await vi.advanceTimersByTimeAsync(1000);
+        [entry] = (await facts).requestsAfterClick;
+      } else if (watch) [entry] = await watch.flush();
+      expect(entry).toMatchObject({
+        method: "POST",
+        host: url.host,
+        path: url.pathname,
+        status,
+        finalSubmit: true,
+      });
+      expect(entry?.responseText).toMatch(
+        /^Application & verification\nSecurity verification failed\. Please use another browser\.\nApplication to Engineer/u,
+      );
+      expect(entry?.responseText?.length).toBeLessThan(8500);
+      expect(entry?.responseText).toMatch(/…$/u);
+      expect(entry?.responseText).not.toMatch(
+        /<|widget-key|widget-payload|bugsnag-key|private-style|hidden-|inline-hidden/u,
+      );
+    } finally {
+      if (watch) watch.stop();
+      window.close();
+    }
+  },
+);
+
+test.each([
+  [
+    "application/problem+json",
+    JSON.stringify(
+      {
+        detail: "a".repeat(20_000),
+        error: { field: "Work location", choices: ["Remote", "Office"] },
+      },
+      null,
+      2,
+    ),
+  ],
+  ["text/plain; charset=utf-8", "Choose a location.\nUse the dropdown."],
+])("preserves the complete %s API error body", async (type, body) => {
+  vi.useFakeTimers();
+  const page = Object.assign(new EventEmitter(), {
+    url: () => "https://replica.test/apply",
+  });
+  const press = watchPagePress(page as unknown as Page, {
+    applicationSend: true,
+  });
+  const request = {
+    url: page.url,
+    method: () => "POST",
+    resourceType: () => "xhr",
+    postDataBuffer: () => null,
+  };
+  page.emit("request", request);
+  page.emit("response", {
+    ...answer(request, 422, type),
+    text: () => Promise.resolve(body),
+  });
+  page.emit("requestfinished", request);
+  const facts = press.finish();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect((await facts).requestsAfterClick).toMatchObject([
+    { status: 422, responseText: body },
+  ]);
+});
 
 test("keeps the Submit request when the page also loads non-network URLs", async () => {
   const page = Object.assign(new EventEmitter(), {

@@ -1632,7 +1632,11 @@ export function NeedsYouScreen() {
                     key={row.id}
                     {...state}
                     id={row.id}
-                    title={row.prompt}
+                    title={
+                      "blockedUrl" in row && row.blockedUrl
+                        ? "Finish in your own browser"
+                        : row.prompt
+                    }
                     meta={
                       "source" in row && row.source
                         ? row.source.label

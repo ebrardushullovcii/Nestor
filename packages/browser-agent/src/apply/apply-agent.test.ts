@@ -4463,100 +4463,143 @@ test.each([
   },
 );
 
-test("records a delayed post-verification response on the original open send and shows the body to the model", async () => {
-  const source = page();
-  const request = {
-    method: "POST",
-    host: "apply.example.test",
-    path: "/candidates",
-    status: 422,
-    responseText:
-      '{"message":"Location is required","token":"private-response"}',
-    failure: null,
-    finalSubmit: false,
-  };
-  const queue: Array<typeof request> = [];
-  const stop = vi.fn();
-  const saveSendObservation =
-    vi.fn<NonNullable<ApplyAgentConfig["saveSendObservation"]>>();
-  const input = config(source, {
-    saveSendObservation,
-    submitApplication: () => {
-      source.actions.push({
-        index: 1,
-        label: "Verify",
-        visible: true,
-        disabled: false,
-      });
-      return Promise.resolve({
-        sendCallId: "durable-id",
-        outcome: "outcome_uncertain",
-        content: "The press opened verification.",
-      });
-    },
-    recordSendOutcome: ({ sendCallId }) =>
-      Promise.resolve({ recorded: true, sendCallId, content: "Recorded" }),
-  });
-  const watch = vi.fn<NonNullable<ApplyPageHands["watchFormMutations"]>>(
-    () => ({ stop, flush: () => Promise.resolve(queue.splice(0)) }),
-  );
-  input.hands.watchFormMutations = watch;
-  input.hands.clickElement = (ref) => {
-    expect(ref).toBe("a1");
-    expect(stop).not.toHaveBeenCalled();
-    expect(watch.mock.calls[0]?.[1]()).toBe(true);
-    queue.push(request);
-    return Promise.resolve({ ok: true, observedValue: "clicked" });
-  };
-  const client = model([
-    { name: "submit_application", id: "tool-id", args: { ref: "a0" } },
-    {
-      name: "record_send_outcome",
-      args: {
-        sendCallId: "durable-id",
-        outcome: "waiting",
-        evidence: "Verification is open",
+test.each([false, true])(
+  "shows a delayed response once and clears pending facts when the send resolves (append only: %s)",
+  async (appendOnlyHistory) => {
+    const source = page();
+    const request = {
+      method: "POST",
+      host: "apply.example.test",
+      path: "/candidates",
+      status: 422,
+      responseText:
+        '{"message":"Location is required","token":"private-response"}',
+      failure: null,
+      finalSubmit: false,
+    };
+    const queue: Array<typeof request> = [];
+    const stop = vi.fn();
+    const saveSendObservation =
+      vi.fn<NonNullable<ApplyAgentConfig["saveSendObservation"]>>();
+    const input = config(source, {
+      saveSendObservation,
+      submitApplication: () => {
+        source.actions.push({
+          index: 1,
+          label: "Verify",
+          visible: true,
+          disabled: false,
+        });
+        return Promise.resolve({
+          sendCallId: "durable-id",
+          outcome: "outcome_uncertain",
+          content: "The press opened verification.",
+        });
       },
-    },
-    { name: "click", args: { ref: "a1" } },
-    {
-      name: "record_send_outcome",
-      args: {
-        sendCallId: "durable-id",
-        outcome: "failed",
-        evidence: "Location is required",
+      recordSendOutcome: ({ sendCallId, outcome }) => {
+        if (outcome === "failed")
+          queue.push({
+            ...request,
+            responseText: "Response drained at resolution",
+          });
+        return Promise.resolve({
+          recorded: true,
+          sendCallId,
+          content: "Recorded",
+        });
       },
-    },
-    done,
-  ]);
-  await runApplyAgent(input, client);
-  expect(watch).toHaveBeenCalledWith(
-    "https://apply.example.test",
-    expect.any(Function),
-    expect.any(Function),
-  );
-  expect(saveSendObservation).toHaveBeenLastCalledWith("durable-id", {
-    tool: "submit_application",
-    headings: null,
-    sendControlPresent: null,
-    requests: [
+    });
+    const watch = vi.fn<NonNullable<ApplyPageHands["watchFormMutations"]>>(
+      () => ({ stop, flush: () => Promise.resolve(queue.splice(0)) }),
+    );
+    input.hands.watchFormMutations = watch;
+    input.hands.clickElement = (ref) => {
+      expect(ref).toBe("a1");
+      expect(stop).not.toHaveBeenCalled();
+      expect(watch.mock.calls[0]?.[1]()).toBe(true);
+      queue.push(request);
+      return Promise.resolve({ ok: true, observedValue: "clicked" });
+    };
+    const client = model([
+      { name: "submit_application", id: "tool-id", args: { ref: "a0" } },
       {
-        ...request,
-        responseText:
-          '{"message":"Location is required","token":"[secret omitted]"}',
+        name: "record_send_outcome",
+        args: {
+          sendCallId: "durable-id",
+          outcome: "waiting",
+          evidence: "Verification is open",
+        },
       },
-    ],
-  });
-  const postVerification = JSON.stringify(
-    vi.mocked(client.chatWithTools).mock.calls[3]?.[0],
-  );
-  expect(postVerification).toContain(
-    "responses observed after the press window for sendCallId=durable-id",
-  );
-  expect(postVerification).toContain("Location is required");
-  expect(postVerification).not.toContain("private-response");
-  expect(stop).toHaveBeenCalledOnce();
-});
+      { name: "click", args: { ref: "a1" } },
+      { name: "observe", args: {} },
+      {
+        name: "record_send_outcome",
+        args: {
+          sendCallId: "durable-id",
+          outcome: "failed",
+          evidence: "Location is required",
+        },
+      },
+      done,
+    ]);
+    const chat = vi.mocked(client.chatWithTools);
+    const respond = chat.getMockImplementation()!;
+    chat.mockImplementation(async (...args) => ({
+      ...(await respond(...args)),
+      appendOnlyHistory,
+    }));
+    await runApplyAgent(input, client);
+    expect(watch).toHaveBeenCalledWith(
+      "https://apply.example.test",
+      expect.any(Function),
+      expect.any(Function),
+    );
+    expect(saveSendObservation).toHaveBeenCalledWith("durable-id", {
+      tool: "submit_application",
+      headings: null,
+      sendControlPresent: null,
+      requests: [
+        {
+          ...request,
+          responseText:
+            '{"message":"Location is required","token":"[secret omitted]"}',
+        },
+      ],
+    });
+    const postVerification = JSON.stringify(
+      vi.mocked(client.chatWithTools).mock.calls[3]?.[0],
+    );
+    expect(postVerification).toContain(
+      "responses observed after the press window for sendCallId=durable-id",
+    );
+    expect(postVerification).toContain("Location is required");
+    expect(postVerification).not.toContain("private-response");
+    expect(saveSendObservation).toHaveBeenLastCalledWith(
+      "durable-id",
+      expect.objectContaining({
+        requests: [
+          { ...request, responseText: "Response drained at resolution" },
+        ],
+      }),
+    );
+    const toolResults = chat.mock.calls
+      .at(-1)![0]
+      .filter(({ role }) => role === "tool");
+    expect(
+      toolResults
+        .filter(({ content }) =>
+          content?.includes(
+            "responses observed after the press window for sendCallId=durable-id",
+          ),
+        )
+        .map((message) => message.role === "tool" && message.toolCallId),
+    ).toEqual(["call_3"]);
+    expect(JSON.stringify(toolResults)).not.toContain(
+      "Response drained at resolution",
+    );
+    expect(stop).toHaveBeenCalledOnce();
+  },
+);
 
 test("retains a no-receipt mailbox check and emits only safe progress while the tab is private", async () => {
   const source = page();

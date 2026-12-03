@@ -29,6 +29,7 @@ import { createApplicationStore } from "@nestor/db/applications";
 import {
   createJobSitesStore,
   createActivityStore,
+  createPreferencesStore,
   createProfileStore,
   createResumeStore,
   createSendGuards,
@@ -2351,25 +2352,75 @@ it.each(["explicit", "concurrent"] as const)(
       });
     const queue = (ids: number[]) =>
       f.applications.applyJobs({ selection: { ids } }, "autonomous_submit");
+    // Resume loading is asynchronous across jobs. Match each mocked browser
+    // run to its application and attempt instead of assuming arrival order.
+    type Run = {
+      release: (result?: ApplyExecutionResult) => void;
+      answers: (typeof preparation.givenAnswers)[number];
+    };
+    const started = new Map<
+      string,
+      {
+        resolve: (run: Run) => void;
+        promise: Promise<Run>;
+      }
+    >();
+    const runFor = (key: string) => {
+      let run = started.get(key);
+      if (!run) {
+        let resolve!: (run: Run) => void;
+        const promise = new Promise<Run>((ready) => {
+          resolve = ready;
+        });
+        run = { resolve, promise };
+        started.set(key, run);
+      }
+      return run;
+    };
+    const execute = f.execute.getMockImplementation()!;
+    f.execute.mockImplementation((...args) => {
+      const result = execute(...args);
+      runFor(args[1].idempotencyKey!).resolve({
+        release: f.releases.pop()!,
+        answers: preparation.givenAnswers.at(-1)!,
+      });
+      return result;
+    });
+    const reachedBrowser = (jobId: number, attempt: number) => {
+      const [row] = f.applications.forJobs([jobId]);
+      return runFor(applicationIdentity(row!.id, attempt).resultId).promise;
+    };
+    const waitForStore = (check: () => boolean) =>
+      check()
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            const unsubscribe = f.jobs.onChange(() => {
+              if (!check()) return;
+              unsubscribe();
+              resolve();
+            });
+          });
+    const firstJob = f.ids[0]!;
+    const secondJob = f.ids[1]!;
     await f.service.start();
     if (sharing === "concurrent") {
       queue(f.ids);
-      await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+      await Promise.all([
+        reachedBrowser(firstJob, 1),
+        reachedBrowser(secondJob, 1),
+      ]);
       expect(preparation.openNeedsYouQuestions).toEqual([]);
     } else {
-      queue([f.ids[0]!]);
-      await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+      queue([firstJob]);
     }
-    f.releases.shift()!(
+    (await reachedBrowser(firstJob, 1)).release(
       paused("interview-a", prompt, undefined, sharing === "concurrent"),
     );
-    await vi.waitFor(() =>
-      expect(f.applications.needsYou.list().total).toBe(1),
-    );
+    await waitForStore(() => f.applications.needsYou.list().total === 1);
     const task = f.applications.needsYou.list().rows[0]!;
     if (sharing === "explicit") {
-      queue([f.ids[1]!]);
-      await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+      queue([secondJob]);
+      await reachedBrowser(secondJob, 1);
       expect(preparation.openNeedsYouQuestions).toMatchObject([
         {
           id: task.id,
@@ -2380,17 +2431,15 @@ it.each(["explicit", "concurrent"] as const)(
       ]);
     }
     const secondPrompt = sharing === "explicit" ? phrasedDifferently : prompt;
-    f.releases.shift()!(
+    (await reachedBrowser(secondJob, 1)).release(
       paused(
         "interview-b",
         secondPrompt,
         sharing === "explicit" ? task.id : undefined,
       ),
     );
-    await vi.waitFor(() =>
-      expect(
-        f.applications.needsYou.details(task.id)?.applications,
-      ).toHaveLength(2),
+    await waitForStore(
+      () => f.applications.needsYou.details(task.id)?.applications.length === 2,
     );
     expect(f.applications.needsYou.list().total).toBe(1);
     const [first, second] = f.applications.forJobs(f.ids);
@@ -2409,27 +2458,31 @@ it.each(["explicit", "concurrent"] as const)(
     expect(
       f.applications.needsYou.fieldAnswer(second!.id, "interview-b")?.answer,
     ).toBe("Yes");
-    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(4));
-    expect(preparation.givenAnswers.slice(-2)).toEqual([
+    const resumed = await Promise.all([
+      reachedBrowser(firstJob, 2),
+      reachedBrowser(secondJob, 2),
+    ]);
+    expect(f.execute).toHaveBeenCalledTimes(4);
+    expect(resumed.map(({ answers }) => answers)).toEqual([
       [expect.objectContaining({ question: prompt, answer: "Yes" })],
       [expect.objectContaining({ question: secondPrompt, answer: "Yes" })],
     ]);
-    f.releases.shift()!();
-    f.releases.shift()!();
-    await vi.waitFor(() =>
-      expect(f.applications.forJobs(f.ids)).toEqual([
-        expect.objectContaining({
-          jobId: f.ids[0],
-          state: "ready",
-          attempt: 2,
-        }),
-        expect.objectContaining({
-          jobId: f.ids[1],
-          state: "ready",
-          attempt: 2,
-        }),
-      ]),
+    for (const { release } of resumed) release();
+    await waitForStore(() =>
+      f.applications.forJobs(f.ids).every(({ state }) => state === "ready"),
     );
+    expect(f.applications.forJobs(f.ids)).toEqual([
+      expect.objectContaining({
+        jobId: f.ids[0],
+        state: "ready",
+        attempt: 2,
+      }),
+      expect.objectContaining({
+        jobId: f.ids[1],
+        state: "ready",
+        attempt: 2,
+      }),
+    ]);
     expect(f.applications.needsYou.list().total).toBe(0);
     expect(f.onError).not.toHaveBeenCalled();
   },
@@ -3384,6 +3437,103 @@ it("brings back a form waiting on a question after a restart, still waiting with
   expect(f.applications.getApplication(row.id)?.mode).toBe(row.mode);
   expect(f.authorizeSending).not.toHaveBeenCalled();
 });
+
+it.each(["already authorized at startup", "authorized in Settings"])(
+  "retires stale consent (%s) through the Apply model and keeps a missing personal fact",
+  async (phase) => {
+    const f = await setup(1);
+    const preferences = createPreferencesStore(f.jobs);
+    const readInputs = f.deps.readInputs.bind(f.deps);
+    f.deps.readInputs = async () => ({
+      ...(await readInputs()),
+      settings: preferences.settings.read(),
+    });
+    const legacy = phase === "already authorized at startup";
+    if (legacy) {
+      const saveWork = f.applications.saveWork.bind(f.applications);
+      vi.spyOn(f.applications, "saveWork").mockImplementationOnce((id, work) =>
+        saveWork(id, {
+          ...work,
+          profileDigest: work.profileDigest.split(":")[0]!,
+        }),
+      );
+    }
+    const paused = (questions: object[]) =>
+      ApplyExecutionResultSchema.parse({
+        ...ready(),
+        state: "paused",
+        questions,
+      });
+    const consent = "May we contact you about future opportunities?";
+    const personal = "When can we call you?";
+    const detectedAt = new Date().toISOString();
+    await f.service.start();
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+    f.releases.shift()!(
+      paused([
+        {
+          id: "contact-consent",
+          prompt: consent,
+          answerControlType: "boolean",
+          detectedAt,
+        },
+        {
+          id: "contact-time",
+          prompt: personal,
+          answerControlType: "text",
+          detectedAt,
+        },
+      ]),
+    );
+    await vi.waitFor(() =>
+      expect(f.applications.needsYou.list().total).toBe(2),
+    );
+    const [consentTask, personalTask] = f.applications.needsYou.list().rows;
+    const [row] = f.applications.forJobs(f.ids);
+    preparation.settledQuestionIds = [consentTask!.id];
+    if (legacy) f.service.stop();
+    const declarations =
+      preferences.settings.read().aiBehavior!.applying.preApprovedDeclarations;
+    preferences.settings.patch({
+      fields: {},
+      lists: {
+        "aiBehavior.applying.preApprovedDeclarations": [
+          ...declarations,
+          "marketing_contact_consent",
+        ],
+      },
+    });
+    if (legacy) {
+      const restarted = createApplicationService(f.deps);
+      cleanups.unshift(() => restarted.stop());
+      await restarted.start();
+    }
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+    expect(f.execute.mock.calls[1]![1].preApprovedAttestationKinds).toContain(
+      "marketing_contact_consent",
+    );
+    expect(preparation.pendingQuestions).toMatchObject([
+      { id: consentTask!.id, prompt: consent },
+      { id: personalTask!.id, prompt: personal },
+    ]);
+    expect(f.applications.needsYou.details(consentTask!.id)).not.toBeNull();
+    f.releases.shift()!(paused([]));
+    await vi.waitFor(() =>
+      expect(f.applications.needsYou.list().rows).toMatchObject([
+        { id: personalTask!.id, prompt: personal },
+      ]),
+    );
+    expect(f.applications.getApplication(row!.id)).toMatchObject({
+      attempt: 2,
+      state: "needs_you",
+    });
+    expect(
+      f.applications.needsYou.fieldAnswer(row!.id, "contact-consent"),
+    ).toBeNull();
+    expect(f.onError).not.toHaveBeenCalled();
+  },
+);
 
 it("coalesces profile edits and keeps an unvisited card available after the model settles another", async () => {
   const f = await setup(1);
