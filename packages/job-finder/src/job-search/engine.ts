@@ -740,10 +740,20 @@ export function createListingSearchEngine(deps: {
               postedAt: job.postedAt ?? null,
               description: job.description,
               // An index the agent walked yields cards, not read postings.
-              facts: listingFactsFromPosting(
-                job,
-                job.listingDetailFetch?.outcome === "enriched",
-              ),
+              facts: {
+                ...listingFactsFromPosting(
+                  job,
+                  job.listingDetailFetch?.outcome === "enriched",
+                ),
+                ...(isRequested && card.locationHint
+                  ? { listingLocation: card.locationHint }
+                  : {}),
+                ...(isRequested &&
+                card.text &&
+                !job.description.includes(card.text)
+                  ? { listingCardText: card.text }
+                  : {}),
+              },
               summary: job.summary,
               seniority: job.seniority ?? null,
               employmentType: job.employmentType ?? null,

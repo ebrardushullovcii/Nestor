@@ -19,6 +19,7 @@ import {
   JOB_FIT_BANDS,
 } from "@nestor/contracts";
 import type {
+  FitCompanyApplicationHistory,
   FoundJob,
   IndexPageLog,
   JobFitUpdate,
@@ -1476,6 +1477,12 @@ export async function readListings(
       description,
       facts: {
         ...read.card.providerFacts?.facts,
+        ...(read.card.locationHint
+          ? { listingLocation: read.card.locationHint }
+          : {}),
+        ...(read.card.text && !description.includes(read.card.text)
+          ? { listingCardText: read.card.text }
+          : {}),
         fullListingRead,
       },
       summary: null,
@@ -1711,13 +1718,13 @@ const FIT_INSTRUCTION = `${FIT_WORK_ELIGIBILITY}
 
 Judge each listing independently using its full description and confirmed candidate facts. Reconstruct array descriptions from zero-based descriptionBlocks references and append matching descriptionEndings. Compare concrete duties and essential requirements with saved roles, projects, certifications and resume facts. Structured profile edits take precedence. Infer seniority from scope and support specialty experience with role or project evidence, not total yearsExperience. Distinguish learnable skills and preferred or bonus qualifications from requirements. Any listed alternative meets an either-or requirement. Never report a missing preference or one unmet alternative as a required gap. Missing evidence is uncertainty. Explicit contradictory facts are conflicts. Never invent exclusions, requirements, skills or experience. A card, title-only result or stub without duties can't establish Good or Strong even if marked complete. Explain missing evidence.
 
-Compare core daily work to the request and explicit exclusions. Welcome transferable stacks for broad requests. Weigh actual working language (independent of page UI), mandatory language, incompatible hours, schedule overlap, required moves and work mode. Prefer reachable locations and preferred work modes. If goals.remoteCountsAsAnyLocation is false, assess remote against preferred places and report a different place as a preferences conflict. Otherwise reachable remote matches preferred places. Hiring and residency rules still apply.
+Compare core daily work to the request and explicit exclusions. Welcome transferable stacks for broad requests. Weigh actual working language (independent of page UI), mandatory language, incompatible hours, schedule overlap, required moves and work mode. Prefer reachable locations and preferred work modes. If goals.remoteCountsAsAnyLocation is false, assess remote against preferred places and report a different place as a preferences conflict. Otherwise reachable remote matches preferred places. Read hiring and residency scope across location, listingLocation, listingCardText, description and employerPageLocation. A card restriction such as "USA Only" still matters when a detail page only says "Remote". If the employer states a different scope for this vacancy, use its current statement and explain any material discrepancy.
 
 Use ageDays, olderThanPostedWithin, assessmentDate, postedWithin, postedAt and listing dates to judge freshness. Score a stale listing or multi-month/prior-year repost without recent refresh 50–60, below Good and fresh open roles. Explain staleness in why and w. Reserve 0 for explicitly closed roles.
 
 When goals.compensation.minimum is set, read each listing's own published pay. Report its original range, ISO currency, interval, base vs OTE, and verbatim quote of the full range and interval. A fixed amount gives both bounds. Ordinary wages are base. Leave unknown fields null and absent quotes empty. For omitted or ambiguous currency, infer local currency if the posting supports it and disclose the assumption in p. Never infer hours. Compare the inclusive floor on the same interval, currency, pay basis and goals.compensation.taxBasis (typically gross for listings). Estimate cross-currency rates and converted amounts or the equivalent tax basis where needed and explain estimates in p. A fully stated range entirely below the floor conflicts. Missing or incomparable pay and estimates that could cross the floor are unknown. Non-pay mandatory requirements belong in h. Explicit non-negotiable conflicts outweigh attractive work. Explain neutral unknowns on otherwise reachable jobs and weigh their significance without an automatic score penalty.
 
-Use companyApplicationHistory when supplied. Its submittedCount and submittedDates describe recorded confirmed sends for this employer. priorStops contains dated reasons from skipped or stopped attempts. Compare the history with the employer's stated limit or the recorded reason. When a company-wide cap is exhausted or a cooldown still applies, score 0–${JOB_FIT_BANDS.stretch - 1} (Poor / Blocker) and name the cap or cooldown in both why and w. A count alone or an attempt stopped for another reason does not establish a cap. Consider whether a dated restriction still applies.
+Use companyApplicationHistory when supplied. It includes confirmed priorSends and dated priorStops retrieved by similar employer names. Compare each record's company, title, listing URL and apply URL with this vacancy, including the organization in a shared ATS URL. Use only records you can attribute to this employer, and leave uncertain matches out of a cap or cooldown. When a company-wide cap is exhausted or a cooldown still applies, score 0–${JOB_FIT_BANDS.stretch - 1} (Poor / Blocker) and name the cap or cooldown in both why and w. A count alone or an attempt stopped for another reason does not establish a cap. Consider whether a dated restriction still applies.
 
 Scores: ${JOB_FIT_BANDS.strong}–100 Strong, realistic choice with demonstrated core work. ${JOB_FIT_BANDS.good}–${JOB_FIT_BANDS.strong - 1} Good, worth applying. ${JOB_FIT_BANDS.stretch}–${JOB_FIT_BANDS.good - 1} Stretch, material tradeoff. 0–${JOB_FIT_BANDS.stretch - 1} Poor, explicit blocker or poor choice. Use judgment across 0–100 without a formula or curve.
 
@@ -1854,11 +1861,7 @@ function listingAgeFacts(
 }
 
 type ListingFitJob = JobDetail & {
-  companyApplicationHistory?: {
-    submittedCount: number;
-    submittedDates: readonly string[];
-    priorStops: readonly { updatedAt: string; reason: string }[];
-  };
+  companyApplicationHistory?: FitCompanyApplicationHistory;
 };
 
 type ListingFitPrefixInput = Pick<
@@ -1949,6 +1952,7 @@ export async function fitJobs(
               company: job.company,
               location: job.location,
               listingUrl: job.url,
+              applyUrl: job.applyUrl,
               sourceLabel: job.sourceLabel,
               workModes: job.workModes,
               employmentType: job.employmentType,
@@ -1961,6 +1965,8 @@ export async function fitJobs(
                 input.postedWithin,
               ),
               fullListingRead: job.facts.fullListingRead ?? null,
+              listingLocation: job.facts.listingLocation,
+              listingCardText: job.facts.listingCardText,
               employerPageLocation: job.facts.employerPageLocation,
               companyApplicationHistory: job.companyApplicationHistory,
               description: withoutRepeatedBlocks(job.description),

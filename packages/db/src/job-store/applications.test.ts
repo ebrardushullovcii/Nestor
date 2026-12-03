@@ -11,7 +11,7 @@ import type {
   JobChange,
   RequestNeedsYouInput,
 } from "@nestor/contracts";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -3148,6 +3148,9 @@ it("Fit groups history by exact employer keys and omits junk labels and unconfir
     },
     { company: "Camunda Academy", state: "submitted" },
     { company: "Stripe, Inc.", state: "submitted", closed: true },
+    { company: "Doit", state: "submitted" },
+    { company: "DoiT", state: "stopped", reason: capReason },
+    { company: "Doit", state: "stopped", reason: capReason },
     ...junk.map((company) => ({ company, state: "submitted" })),
   ];
   const ids = add(jobs, historyRows.length, "found");
@@ -3169,12 +3172,27 @@ it("Fit groups history by exact employer keys and omits junk labels and unconfir
       closed ? 1 : 0,
     );
   });
+  jobs
+    .sql("UPDATE jobs SET title=?, apply_url=? WHERE id=?")
+    .run(
+      "Fintech engineer",
+      "https://jobs.example.test/fintech-doit/1",
+      ids[7]!,
+    );
+  jobs
+    .sql("UPDATE jobs SET title=?, apply_url=? WHERE id=?")
+    .run("Cloud engineer", "https://jobs.example.test/cloud-doit/2", ids[8]!);
+  const posting = (index: number) => {
+    const { company, title, url, applyUrl } = jobs.getJob(ids[index]!)!;
+    return { company, title, url, applyUrl };
+  };
 
   expect(
     readFitCompanyApplicationHistory(jobs, [
       "Camunda",
       "Camunda Europe",
       "Stripe",
+      "DoiT",
       ...junk,
     ]),
   ).toEqual(
@@ -3182,12 +3200,25 @@ it("Fit groups history by exact employer keys and omits junk labels and unconfir
       [
         "camunda",
         {
-          submittedCount: 1,
-          submittedDates: [at],
-          priorStops: [{ updatedAt: at, reason: capReason }],
+          priorSends: [{ ...posting(0), submittedAt: at }],
+          priorStops: [{ ...posting(1), updatedAt: at, reason: capReason }],
         },
       ],
-      ["stripe", { submittedCount: 1, submittedDates: [at], priorStops: [] }],
+      [
+        "stripe",
+        { priorSends: [{ ...posting(6), submittedAt: at }], priorStops: [] },
+      ],
+      [
+        "doit",
+        {
+          priorSends: [{ ...posting(7), submittedAt: at }],
+          priorStops: [9, 8].map((index) => ({
+            ...posting(index),
+            updatedAt: at,
+            reason: capReason,
+          })),
+        },
+      ],
     ]),
   );
 });
@@ -3324,12 +3355,72 @@ it.each(["submit", "ledger", "person", "skip", "stop preparation"] as const)(
     const facts = readFitCompanyApplicationHistory(jobs, ["Camunda"]).get(
       "camunda",
     );
-    expect(facts?.submittedDates).toEqual(stopped ? [] : [at]);
+    expect(facts?.priorSends.map(({ submittedAt }) => submittedAt)).toEqual(
+      stopped ? [] : [at],
+    );
     expect(facts?.priorStops.map((stop) => stop.reason)).toEqual(
       stopped ? [reason] : [],
     );
   },
 );
+
+it("traces the invalidated job IDs and the application that triggered them", () => {
+  const { jobs, applications } = open();
+  const [original, sibling, other] = add(jobs, 3) as [number, number, number];
+  jobs
+    .sql("UPDATE jobs SET company='Test Studio' WHERE id IN (?, ?)")
+    .run(original, sibling);
+  jobs.setStage([sibling, other], "found");
+  jobs.setFit(
+    [sibling, other].map((id) => ({
+      id,
+      score: 52,
+      summary: "",
+      reasons: [],
+      gaps: [],
+    })),
+  );
+  applications.applyJobs({ selection: { ids: [original] } });
+  const application = applications.claimNext()!;
+  const directory = mkdtempSync(
+    path.join(tmpdir(), "nestor-fit-invalidation-"),
+  );
+  folders.push(directory);
+  const previousTraceDir = process.env.NESTOR_RUN_TRACE_DIR;
+  process.env.NESTOR_RUN_TRACE_DIR = directory;
+  try {
+    expect(
+      applications.skip(
+        application.id,
+        application.attempt,
+        "Employer cooldown",
+      ),
+    ).toBe(true);
+    const events = readFileSync(
+      path.join(directory, `events-${process.pid}.jsonl`),
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const invalidations = events.filter(
+      ({ event }) => event === "fit_employer_invalidated",
+    );
+    expect(invalidations).toHaveLength(1);
+    const [invalidation] = invalidations;
+    expect(invalidation?.company).toBe("Test Studio");
+    expect(invalidation?.count).toBe(2);
+    expect(invalidation?.triggerApplicationId).toBe(application.id);
+    expect((invalidation?.jobIds as number[]).toSorted()).toEqual(
+      [original, sibling].toSorted(),
+    );
+    expect(jobs.getJob(sibling)?.fitStale).toBe(true);
+    expect(jobs.getJob(other)?.fitStale).toBe(false);
+  } finally {
+    if (previousTraceDir === undefined) delete process.env.NESTOR_RUN_TRACE_DIR;
+    else process.env.NESTOR_RUN_TRACE_DIR = previousTraceDir;
+  }
+});
 
 it.each(["Remote, Inc.", "A.I."])(
   "does not invalidate fit for the ambiguous employer %s",

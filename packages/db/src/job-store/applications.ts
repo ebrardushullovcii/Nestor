@@ -39,8 +39,10 @@ import {
   type ApplicationReviewCard,
   type ApplyExecutionResult,
   type JobStage,
+  type FitCompanyApplicationHistory,
   type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
+import { traceEvent } from "@nestor/core/run-trace";
 import type { SQLInputValue } from "node:sqlite";
 
 import type { JobStore } from "./job-store";
@@ -1238,7 +1240,7 @@ export function createApplicationStore(store: JobStore) {
             receipt.resultId,
             submittedAtMs ?? Date.now(),
           );
-          invalidateEmployerFits(store, current.company);
+          invalidateEmployerFits(store, current.company, id);
         }
         changed([current.jobId]);
         return true;
@@ -1299,7 +1301,7 @@ export function createApplicationStore(store: JobStore) {
             receipt.resultId,
             submittedAtMs ?? Date.now(),
           );
-          invalidateEmployerFits(store, current.company);
+          invalidateEmployerFits(store, current.company, id);
         }
         changed([current.jobId]);
         return true;
@@ -1395,7 +1397,7 @@ export function createApplicationStore(store: JobStore) {
             submittedAtMs ?? Date.now(),
           );
         }
-        invalidateEmployerFits(store, current.company);
+        invalidateEmployerFits(store, current.company, id);
         changed([current.jobId]);
         return true;
       });
@@ -1620,7 +1622,11 @@ export function createApplicationStore(store: JobStore) {
         }
         if (row) {
           if (input.state === "stopped" && nextError?.trim())
-            invalidateEmployerFits(store, getApplication(input.id)!.company);
+            invalidateEmployerFits(
+              store,
+              getApplication(input.id)!.company,
+              input.id,
+            );
           changed([row.job_id]);
         }
         return !!row;
@@ -1646,7 +1652,7 @@ export function createApplicationStore(store: JobStore) {
               task.task_id,
             );
           if (reason.trim())
-            invalidateEmployerFits(store, getApplication(id)!.company);
+            invalidateEmployerFits(store, getApplication(id)!.company, id);
           changed([row.job_id]);
         }
         return !!row;
@@ -1676,7 +1682,7 @@ export function createApplicationStore(store: JobStore) {
           | undefined;
         if (row) {
           if (row.error?.trim())
-            invalidateEmployerFits(store, getApplication(id)!.company);
+            invalidateEmployerFits(store, getApplication(id)!.company, id);
           changed([row.job_id]);
         }
         return !!row;
@@ -1713,7 +1719,11 @@ export type SavedAnswersStore = ReturnType<typeof createSavedAnswersStore>;
  * Queue the employer's listings in the same transaction as the new history.
  * Keep the model's previous score visible until it can judge the new facts.
  */
-function invalidateEmployerFits(store: JobStore, company: string): void {
+function invalidateEmployerFits(
+  store: JobStore,
+  company: string,
+  triggerApplicationId: number,
+): void {
   const key = normalizeEmployerKey(company);
   if (!key) return;
 
@@ -1732,10 +1742,18 @@ function invalidateEmployerFits(store: JobStore, company: string): void {
        AND company IN (SELECT value FROM json_each(?))
      RETURNING id, stage`,
   ).all(JSON.stringify(matching)) as { id: number; stage: JobStage }[];
+  if (!rows.length) return;
+  const jobIds = rows.map(({ id }) => id);
+  traceEvent("fit_employer_invalidated", {
+    company,
+    jobIds,
+    count: jobIds.length,
+    triggerApplicationId,
+  });
   store.notify({
     cause: "application_fit",
     stages: [...new Set(rows.map((row) => row.stage))],
-    ids: rows.length <= 200 ? rows.map((row) => row.id) : null,
+    ids: jobIds.length <= 200 ? jobIds : null,
     searchId: null,
   });
 }
@@ -1749,16 +1767,15 @@ export function readFitCompanyApplicationHistory(
   const history = new Map<
     string,
     {
-      submittedCount: number;
-      submittedDates: string[];
-      priorStops: { updatedAt: string; reason: string }[];
+      priorSends: Array<FitCompanyApplicationHistory["priorSends"][number]>;
+      priorStops: Array<FitCompanyApplicationHistory["priorStops"][number]>;
     }
   >();
   if (!names.size) return history;
 
   const rows = store
     .sql(
-      `SELECT j.company, a.state, a.submitted_at, a.updated_at,
+      `SELECT j.company, j.title, j.url, j.apply_url, a.state, a.submitted_at, a.updated_at,
             CASE WHEN a.state='stopped' AND a.posting_closed=0 THEN a.error END AS stop_reason
        FROM applications a JOIN jobs j ON j.id=a.job_id
        WHERE a.state='submitted' OR a.submitted_at IS NOT NULL
@@ -1767,6 +1784,9 @@ export function readFitCompanyApplicationHistory(
     )
     .all() as {
     company: string;
+    title: string;
+    url: string;
+    apply_url: string | null;
     state: string;
     submitted_at: number | null;
     updated_at: number;
@@ -1779,21 +1799,27 @@ export function readFitCompanyApplicationHistory(
     const sent = row.state === "submitted" || row.submitted_at !== null;
     if (!sent && !reason) continue;
     const facts = history.get(name) ?? {
-      submittedCount: 0,
-      submittedDates: [],
+      priorSends: [],
       priorStops: [],
     };
     history.set(name, facts);
-    if (sent) {
-      facts.submittedCount++;
-      if (row.submitted_at !== null)
-        facts.submittedDates.push(toIso(row.submitted_at));
-    } else if (
-      reason &&
-      !facts.priorStops.some((stop) => stop.reason === reason)
-    ) {
-      facts.priorStops.push({ updatedAt: toIso(row.updated_at), reason });
-    }
+    const posting = {
+      company: row.company,
+      title: row.title,
+      url: row.url,
+      applyUrl: row.apply_url,
+    };
+    if (sent)
+      facts.priorSends.push({
+        ...posting,
+        submittedAt: row.submitted_at === null ? null : toIso(row.submitted_at),
+      });
+    if (reason)
+      facts.priorStops.push({
+        ...posting,
+        updatedAt: toIso(row.updated_at),
+        reason,
+      });
   }
   return history;
 }

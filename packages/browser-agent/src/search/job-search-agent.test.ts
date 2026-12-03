@@ -3178,8 +3178,10 @@ describe("reading pages for less", () => {
 
   test("a full sixty-job response continues without splitting or duplicating listings", async () => {
     const reader = linkReader();
+    const board = longBoard(60);
+    board.bodyText = board.links.map(({ label }) => label).join("\n");
     const result = await runJobSearchAgent({
-      hands: hands({ current: longBoard(60) }),
+      hands: hands({ current: board }),
       config: config({ retainAllFound: true }),
       llmClient: scripted([
         { name: "extract_jobs", args: { pageType: "search_results" } },
@@ -3287,7 +3289,7 @@ describe("reading pages for less", () => {
       jobExtractor: { extractJobsFromPage: reader },
     });
     expect(result.jobs).toHaveLength(45);
-    expect(reader).toHaveBeenCalledTimes(1);
+    expect(reader.mock.calls.length).toBeGreaterThan(1);
     for (const [call] of reader.mock.calls) {
       expect(call.pageText.length).toBeLessThan(32_000);
       expect(call.maxJobs).toBe(60);
@@ -4390,32 +4392,23 @@ test("Thorough prompts prioritize Next page, postedWithin, and paywall-vs-direct
   );
 });
 
-test("extractJobsFromPage warms the cache with the lead part before fanning out parallel results-page parts", async () => {
+test("extractJobsFromPage sends small results-page parts concurrently and keeps every result in order", async () => {
   const signal = new AbortController().signal;
-  let releaseFirst!: () => void;
-  const firstPending = new Promise<void>((resolve) => {
-    releaseFirst = resolve;
+  let releaseWave!: () => void;
+  const wavePending = new Promise<void>((resolve) => {
+    releaseWave = resolve;
   });
   let inFlight = 0;
-  let maxConcurrentBeforeLeadDone = 0;
-  let leadCompleted = false;
+  let maxConcurrent = 0;
   let callCount = 0;
   const extractor: JobExtractor = {
     extractJobsFromPage: vi.fn(async () => {
       callCount += 1;
       inFlight += 1;
-      if (!leadCompleted) {
-        maxConcurrentBeforeLeadDone = Math.max(
-          maxConcurrentBeforeLeadDone,
-          inFlight,
-        );
-      }
+      maxConcurrent = Math.max(maxConcurrent, inFlight);
       const myCall = callCount;
       try {
-        if (myCall === 1) {
-          await firstPending;
-          leadCompleted = true;
-        }
+        await wavePending;
         return [posting(`Role ${myCall}`, "Acme", `r-${myCall}`)];
       } finally {
         inFlight -= 1;
@@ -4423,7 +4416,7 @@ test("extractJobsFromPage warms the cache with the lead part before fanning out 
     }),
   };
 
-  // Build a multi-part results page (> 32k chars so pagePartsForReading splits it into 2+ parts).
+  // The first four parts can all reach the provider while the lead is pending.
   const manyLinks = Array.from({ length: 140 }, (_, index) => ({
     index,
     label: `Senior Fullstack Engineer ${index}`,
@@ -4456,22 +4449,19 @@ test("extractJobsFromPage warms the cache with the lead part before fanning out 
     jobExtractor: extractor,
   });
 
-  // Wait until the first part is in-flight; remaining parts must wait for it to finish.
-  await vi.waitFor(() =>
-    expect(extractor.extractJobsFromPage).toHaveBeenCalledTimes(1),
-  );
-  await Promise.resolve();
-  await Promise.resolve();
-  expect(extractor.extractJobsFromPage).toHaveBeenCalledTimes(1);
-  expect(maxConcurrentBeforeLeadDone).toBe(1);
-
-  releaseFirst();
+  try {
+    await vi.waitFor(() =>
+      expect(extractor.extractJobsFromPage).toHaveBeenCalledTimes(4),
+    );
+  } finally {
+    releaseWave();
+  }
   const result = await running;
-  expect(
-    (extractor.extractJobsFromPage as ReturnType<typeof vi.fn>).mock.calls
-      .length,
-  ).toBeGreaterThanOrEqual(2);
-  expect(result.jobs.length).toBeGreaterThanOrEqual(2);
+  expect(maxConcurrent).toBe(4);
+  expect(callCount).toBeGreaterThan(4);
+  expect(result.jobs.map(({ title }) => title)).toEqual(
+    Array.from({ length: callCount }, (_, index) => `Role ${index + 1}`),
+  );
 });
 
 test("drives compactionMaxChars dynamically from the active model context window without a hardcoded 450k cap", async () => {
@@ -4635,6 +4625,92 @@ function siteCheckContext(
     },
   };
 }
+
+test.each(["search", "site check"] as const)(
+  "%s archives oversized scroll views losslessly",
+  async (mode) => {
+    const siteCheck = mode === "site check";
+    const initial = rawPage({ bodyText: "Initial job results" });
+    const scrolled = rawPage({
+      bodyText: `${"Listings following scroll\n".repeat(13_000)}LAST LISTING AFTER SCROLL`,
+    });
+    const pages = { current: initial };
+    const browser = hands(pages);
+    browser.scroll = () => {
+      pages.current = scrolled;
+      return Promise.resolve({ ok: true, observedValue: "down" });
+    };
+    const observedAt = "2026-12-03T00:00:00.000Z";
+    const landed = buildApplyFormObservation(initial, observedAt);
+    const observed = buildApplyFormObservation(scrolled, observedAt);
+    browser.observe = () =>
+      Promise.resolve(pages.current === scrolled ? observed : landed);
+    const full = createSearchViewDescriber();
+    full.pinView(landed);
+    const expected = full.describe(observed);
+    const readBack: string[] = [];
+    let id: string | undefined;
+    let nextOffset: number | null = 0;
+    let step = 0;
+    const call = (name: string, args: object) => ({
+      toolCalls: [
+        {
+          id: `scroll_read_${++step}`,
+          type: "function" as const,
+          function: { name, arguments: JSON.stringify(args) },
+        },
+      ],
+    });
+    await runJobSearchAgent({
+      hands: browser,
+      config: config(
+        siteCheck
+          ? { promptContext: siteCheckContext("replay_verification") }
+          : {},
+      ),
+      modelContextWindowTokens: 196_000,
+      jobExtractor: { extractJobsFromPage: () => Promise.resolve([]) },
+      llmClient: {
+        chatWithTools(messages) {
+          if (step === 0)
+            return Promise.resolve(call("scroll", { direction: "down" }));
+          expect(step).toBeLessThan(12);
+          const latest = [...messages]
+            .reverse()
+            .find(({ role }) => role === "tool")!;
+          if (!id) {
+            expect(latest.content).toContain("Scrolled down");
+            expect(latest.content).toContain("Listings following scroll");
+            expect(latest.content.length).toBeLessThan(10_000);
+            const args = latest.content.match(
+              /read_context_part\((\{[^}]+\})\)/u,
+            )?.[1];
+            expect(args).toBeDefined();
+            id = (JSON.parse(args!) as { id: string }).id;
+          } else {
+            const part = JSON.parse(latest.content) as {
+              id: string;
+              offset: number;
+              text: string;
+              nextOffset: number | null;
+            };
+            expect(part.id).toBe(id);
+            expect(part.offset).toBe(nextOffset);
+            readBack.push(part.text);
+            nextOffset = part.nextOffset;
+          }
+          return Promise.resolve(
+            nextOffset === null
+              ? call("finish", { reason: "Read the scrolled listing view." })
+              : call("read_context_part", { id, offset: nextOffset }),
+          );
+        },
+      },
+    });
+    expect(readBack.length).toBeGreaterThan(1);
+    expect(readBack.join("")).toBe(expected);
+  },
+);
 
 test("site checks page oversized reads losslessly and reuse the unchanged landing view", async () => {
   const listings = Array.from({ length: 320 }, (_, index) => ({

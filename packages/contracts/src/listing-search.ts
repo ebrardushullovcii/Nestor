@@ -5,6 +5,22 @@ import type {
   ReadDiscoveryPostingPage,
 } from "./job-search-engine";
 
+interface FitHistoryPosting {
+  company: string;
+  title: string;
+  url: string;
+  applyUrl: string | null;
+}
+
+/** Candidate history retrieved by employer name, with identities for comparison. */
+export interface FitCompanyApplicationHistory {
+  priorSends: readonly (FitHistoryPosting & { submittedAt: string | null })[];
+  priorStops: readonly (FitHistoryPosting & {
+    updatedAt: string;
+    reason: string;
+  })[];
+}
+
 /** Observed list-page evidence. No fit or preference filtering has happened. */
 export interface ListingCard {
   url: string;

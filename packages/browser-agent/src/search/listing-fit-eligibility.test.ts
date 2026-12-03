@@ -283,7 +283,7 @@ test("fit gets where the person lives, may work and would move, and the remote s
   expect(prompts[0]).toContain(
     "When preferredRelocationRegions is non-empty, relocation covers only those places",
   );
-  expect(prompts[0]).toContain("Hiring and residency rules still apply");
+  expect(prompts[0]).toContain("Read hiring and residency scope");
   expect(prompts[0]).not.toContain("may still be Good or Strong");
   expect(prompts[0]).toContain("If goals.remoteCountsAsAnyLocation is false");
   expect(prompts[1]).toBe(prompts[0]);
@@ -492,11 +492,26 @@ test("fit batches emit byte-identical stable prompt prefixes regardless of calle
 
 test("different fit batches retain the exact context prefix and response schema", async () => {
   const requests: Parameters<LLMClient["chatWithTools"]>[] = [];
+  const cloud = {
+    company: "Open Compute",
+    title: "Cloud Engineer",
+    url: "https://cloud.example.test/jobs/engineer",
+    applyUrl: "https://ats.example.test/open-compute-cloud/engineer",
+  };
+  const fintech = {
+    company: "Open compute",
+    title: "Payments Engineer",
+    url: "https://payments.example.test/jobs/engineer",
+    applyUrl: "https://ats.example.test/open-compute-payments/engineer",
+  };
   const companyApplicationHistory = {
-    submittedCount: 2,
-    submittedDates: ["2026-11-29T00:00:00.000Z", "2026-11-20T00:00:00.000Z"],
+    priorSends: [
+      { ...cloud, submittedAt: "2026-11-29T00:00:00.000Z" },
+      { ...fintech, submittedAt: "2026-11-20T00:00:00.000Z" },
+    ],
     priorStops: [
       {
+        ...fintech,
         updatedAt: "2026-11-30T00:00:00.000Z",
         reason: "This employer allows two applications per month.",
       },
@@ -540,7 +555,17 @@ test("different fit batches retain the exact context prefix and response schema"
         ...job,
         id,
         description: `Complete listing ${id}. Worldwide remote.`,
-        ...(id === 20 ? { companyApplicationHistory } : {}),
+        ...(id === 20
+          ? {
+              ...cloud,
+              companyApplicationHistory,
+              facts: {
+                ...job.facts,
+                listingLocation: "United States",
+                listingCardText: "Remote hire · USA Only",
+              },
+            }
+          : {}),
       })),
     });
   }
@@ -551,6 +576,22 @@ test("different fit batches retain the exact context prefix and response schema"
   expect(requests[0][0][0].content).not.toContain(
     companyApplicationHistory.priorStops[0].reason,
   );
+  expect(requests[1][0][0].content).toContain(
+    "organization in a shared ATS URL",
+  );
+  expect(requests[1][0][0].content).toContain("A card restriction");
+  expect(JSON.parse(requests[1][0][1].content)).toMatchObject({
+    listings: [
+      {
+        id: 20,
+        applyUrl: cloud.applyUrl,
+        listingLocation: "United States",
+        listingCardText: "Remote hire · USA Only",
+        companyApplicationHistory,
+      },
+      { id: 21 },
+    ],
+  });
   expect(requests[0][2]?.stableLead).toBe(requests[1][2]?.stableLead);
   expect(requests[0][2]?.stableLeadEnd).toBe(requests[1][2]?.stableLeadEnd);
   expect(requests[0][2]?.jsonSchema).toEqual(requests[1][2]?.jsonSchema);

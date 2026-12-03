@@ -54,6 +54,7 @@ let preparationDetail: ApplicationDetails["detail"];
 let alreadyApplied: ApplicationDetails["alreadyApplied"];
 let attachments: NonNullable<ApplicationDetails["reviewCard"]>["attachments"];
 let sentResume: ApplicationDetails["sentResume"];
+let earlierPdfUpload: ApplicationDetails["earlierPdfUpload"];
 let emptyAnswers: boolean;
 let missingReviewCard: boolean;
 let letter: NonNullable<ApplicationDetails["reviewCard"]>["letter"];
@@ -133,6 +134,7 @@ beforeEach(() => {
   preparationDetail = null;
   alreadyApplied = undefined;
   sentResume = null;
+  earlierPdfUpload = undefined;
   attachments = [];
   emptyAnswers = false;
   missingReviewCard = false;
@@ -159,6 +161,7 @@ beforeEach(() => {
                   summary: null,
                   detail: preparationDetail,
                   sentResume,
+                  earlierPdfUpload,
                   resumeFileName: "Resume - Northfield.pdf",
                   reviewCard: missingReviewCard
                     ? null
@@ -372,6 +375,49 @@ describe("Applications", () => {
     expect(screen.getByText("No matching answers.")).toBeTruthy();
   });
 
+  it("keeps an earlier PDF upload visible beneath the current receipt's provenance", async () => {
+    sentResume = {
+      provenance: "archived_no_pdf_upload_recorded",
+      fileName: "Current.pdf",
+      level: null,
+      available: true,
+      matchesPreflightHash: true,
+      textContent: null,
+    };
+    earlierPdfUpload = {
+      attempt: 1,
+      recordedAt: "2026-12-03T00:00:00.000Z",
+      fileName: "Earlier.pdf",
+    };
+    renderScreen(`/job-finder/applications?jobId=${ids[0]}`);
+    const resume = await screen.findByRole("region", {
+      name: "Archived resume",
+    });
+    expect(
+      within(resume).getByText("Archived résumé — no PDF upload recorded"),
+    ).toBeTruthy();
+    expect(
+      within(resume).getByText(
+        /Earlier\.pdf was recorded as a PDF upload before this send, on attempt 1/,
+      ),
+    ).toBeTruthy();
+    expect(within(resume).queryByText("Verified sent PDF")).toBeNull();
+  });
+
+  it("shows a stopped application's reason when the tracker status omits it", async () => {
+    const reason =
+      "The employer requires the right to work in the United States.";
+    preparationDetail = "The employer's listing was read.";
+    applyWrites(
+      ids[1]!,
+      `state = 'stopped', error = '${reason.replaceAll("'", "''")}'`,
+    );
+    store.sql("UPDATE tracker SET status = 'withdrawn' WHERE job_id = ?").run(ids[1]!);
+    renderScreen(`/job-finder/applications?jobId=${ids[1]}`);
+    const explanation = await screen.findByText(reason);
+    expect(explanation.closest("details")).toBeNull();
+  });
+
   it("opens the saved text if the archive disappears before preview", async () => {
     sentResume = {
       provenance: "archived_no_pdf_upload_recorded",
@@ -468,7 +514,8 @@ describe("Applications", () => {
         matchesPreflightHash,
         textContent: null,
       };
-      if (hasAttachment) attachments = [{ field: "Upload", label: "CV", fileName }];
+      if (hasAttachment)
+        attachments = [{ field: "Upload", label: "CV", fileName }];
       renderScreen(`/job-finder/applications?jobId=${jobId}`);
       const resume = await screen.findByRole("region", {
         name: "Archived resume",
