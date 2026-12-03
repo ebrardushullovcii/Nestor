@@ -24,10 +24,10 @@ const TRACKING_PARAMETERS = new Set([
   "trk",
 ]);
 
-/** The URL without its fragment and tracking parameters. */
+/** The URL without its ordinary anchor and tracking parameters. */
 function withoutTracking(value: string): URL {
   const url = new URL(value.trim());
-  url.hash = "";
+  if (!url.hash.startsWith("#/") && !url.hash.startsWith("#!")) url.hash = "";
   for (const name of [...url.searchParams.keys()]) {
     const lower = name.toLowerCase();
     if (lower.startsWith("utm_") || TRACKING_PARAMETERS.has(lower)) {
@@ -67,7 +67,7 @@ export function normalizeUrl(value: string): string {
     const path = normalizedSegments.length
       ? `/${normalizedSegments.join("/")}`
       : "/";
-    return `${url.host.toLowerCase()}${path}${url.search}`;
+    return `${url.host.toLowerCase()}${path}${url.search}${url.hash}`;
   } catch {
     return value.trim().toLowerCase();
   }

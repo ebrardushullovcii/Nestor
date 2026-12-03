@@ -827,7 +827,8 @@ WHERE (
 const RECONCILE_MIXED_CASE_JOB_KEYS_SQL = `
 -- 6b. Rebuild legacy mixed-case / trailing-/application url: and alias: job_keys
 -- to match canonical normalizeUrl (lowercased host + prefix segments + hex UUID leaf,
--- preserving case on opaque short leaf tokens). Higher-progress jobs claim collisions.
+-- preserving case on opaque short leaf tokens). Leave hash routes intact.
+-- Higher-progress jobs claim collisions.
 WITH RECURSIVE
 raw_keys(old_key, job_id, prefix, rest, stage_rank) AS (
   SELECT
@@ -845,7 +846,8 @@ raw_keys(old_key, job_id, prefix, rest, stage_rank) AS (
   FROM job_keys k
   JOIN jobs j ON j.id = k.job_id
   WHERE ((k.key >= 'url:' AND k.key < 'url;') OR (k.key >= 'alias:' AND k.key < 'alias;'))
-    AND (k.key <> lower(k.key) OR lower(k.key) LIKE '%/application%' OR k.key LIKE '%#' OR k.key LIKE '%/')
+    AND substr(k.key, instr(k.key, '#'), 2) NOT IN ('#/', '#!')
+    AND (k.key <> lower(k.key) OR lower(k.key) LIKE '%/application%' OR instr(k.key, '#') > 0 OR k.key LIKE '%/')
 ),
 no_hash(old_key, job_id, prefix, body, stage_rank) AS (
   SELECT
@@ -940,7 +942,8 @@ raw_keys(old_key, job_id, prefix, rest) AS (
     CASE WHEN k.key LIKE 'alias:%' THEN substr(k.key, 7) ELSE substr(k.key, 5) END
   FROM job_keys k
   WHERE ((k.key >= 'url:' AND k.key < 'url;') OR (k.key >= 'alias:' AND k.key < 'alias;'))
-    AND (k.key <> lower(k.key) OR lower(k.key) LIKE '%/application%' OR k.key LIKE '%#' OR k.key LIKE '%/')
+    AND substr(k.key, instr(k.key, '#'), 2) NOT IN ('#/', '#!')
+    AND (k.key <> lower(k.key) OR lower(k.key) LIKE '%/application%' OR instr(k.key, '#') > 0 OR k.key LIKE '%/')
 ),
 no_hash(old_key, job_id, prefix, body) AS (
   SELECT

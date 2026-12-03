@@ -1,13 +1,17 @@
 import { abortable } from "./async";
 import { listingFitPrefixFingerprint } from "@nestor/browser-agent";
-import { normalizeEmployerKey } from "@nestor/contracts";
+import { normalizeEmployerKey, speedLevelOf } from "@nestor/contracts";
 import { reportSelfLimitHit } from "@nestor/core";
 import {
   runTraceEnabled,
   traceEvent,
   withTraceScope,
 } from "@nestor/core/run-trace";
-import { readFitCompanyApplicationHistory } from "@nestor/db/applications";
+import {
+  createApplicationStore,
+  readFitCompanyApplicationHistory,
+} from "@nestor/db/applications";
+import { createPreferencesStore, type JobStore } from "@nestor/db/job-store";
 import {
   fitContextFingerprint,
   fitContextInput,
@@ -15,7 +19,11 @@ import {
   fitWireContext,
 } from "./fit-input";
 import type { JobSearchContext, JobSearchRunnerDeps } from "./types";
-import type { JobDetail, JobSearchSettings } from "@nestor/contracts";
+import type {
+  JobChange,
+  JobDetail,
+  JobSearchSettings,
+} from "@nestor/contracts";
 
 /**
  * One fit request: the person's evidence plus listings up to this estimate.
@@ -27,6 +35,27 @@ const BATCH_TOKENS = 50_000;
 const BATCH_JOBS = 48;
 const FIT_PARTIAL_BATCH_WAIT_MS = 25_000;
 const FIT_PREFIX_TTL_MS = 4 * 60_000;
+const BACKGROUND_FIT_IDLE_LIMIT = { standard: 4, faster: 8, maximum: 12 };
+
+export function createRecoveryFitLimit(
+  store: JobStore,
+  throttled: () => boolean,
+): (lane: FitLane) => number | undefined {
+  const { settings } = createPreferencesStore(store);
+  const applications = createApplicationStore(store);
+  return (lane) => {
+    if (throttled()) return 1;
+    if (lane !== "background") return undefined;
+    const idleLimit = BACKGROUND_FIT_IDLE_LIMIT[speedLevelOf(settings.read())];
+    const standard = BACKGROUND_FIT_IDLE_LIMIT.standard;
+    if (
+      idleLimit > standard &&
+      applications.listWorkInState("running", 1).length > 0
+    )
+      return standard;
+    return idleLimit;
+  };
+}
 
 interface FitPrefix {
   active: number;
@@ -118,7 +147,8 @@ export function createFitQueue(
   options?: {
     /** Scorer-stale rows that use the background lane until prioritized. */
     backgroundIds?: ReadonlySet<number>;
-    backgroundLimit?: () => number;
+    /** Throttle all lanes while recovering from a provider rate limit. */
+    laneLimit?: (lane: FitLane) => number | undefined;
   },
 ) {
   const pending = new Map<number, number>();
@@ -127,6 +157,7 @@ export function createFitQueue(
   const seen = new Set<number>();
   const inFlight = new Set<number>();
   const active = new Set<Promise<void>>();
+  const employerPriority = new Set<number>();
   const ranks = (ids: readonly number[]) =>
     new Map(ids.map((id, index) => [id, index]));
   let visibleOrder = ranks([]);
@@ -134,7 +165,7 @@ export function createFitQueue(
   const laneFor = (id: number): FitLane =>
     visibleOrder.has(id)
       ? "visible"
-      : options?.backgroundIds?.has(id)
+      : options?.backgroundIds?.has(id) && !employerPriority.has(id)
         ? "background"
         : "priority";
   const orderedPending = () =>
@@ -142,6 +173,7 @@ export function createFitQueue(
       (a, b) =>
         (visibleOrder.get(a) ?? visibleOrder.size) -
           (visibleOrder.get(b) ?? visibleOrder.size) ||
+        Number(employerPriority.has(b)) - Number(employerPriority.has(a)) ||
         Number(laneFor(a) === "background") -
           Number(laneFor(b) === "background") ||
         (savedOrder.get(a) ?? savedOrder.size) -
@@ -166,6 +198,19 @@ export function createFitQueue(
     prefix?.warmedAt !== undefined &&
     requests.now() - prefix.warmedAt < FIT_PREFIX_TTL_MS;
   let deferred = false;
+  let unsubscribeApplicationFits: (() => void) | undefined;
+  const stopWatchingApplicationFits = () => {
+    unsubscribeApplicationFits?.();
+    unsubscribeApplicationFits = undefined;
+  };
+  const watchApplicationFitsWhileBusy = () => {
+    if (pending.size || active.size || waiting.size)
+      unsubscribeApplicationFits ??= deps.store.onChange(
+        prioritizeEmployerFits,
+      );
+    else stopWatchingApplicationFits();
+  };
+  signal.addEventListener("abort", stopWatchingApplicationFits, { once: true });
   let partialTimer: ReturnType<typeof setTimeout> | null = null;
   let partialReady = false;
   const clearTimer = () => {
@@ -459,8 +504,9 @@ export function createFitQueue(
 
   /**
    * The next batch from the front of the queue. A batch short of the budget
-   * waits for more listings unless the queue is draining or a listing is
-   * visible. An unusually long listing goes alone with its full evidence.
+   * waits for more listings unless the queue is draining, a listing is
+   * visible, or new employer history invalidated its score.
+   * An unusually long listing goes alone with its full evidence.
    */
   const takeBatch = (
     draining: boolean,
@@ -469,7 +515,8 @@ export function createFitQueue(
     let lane: FitLane | undefined;
     let concurrencyLimit = limit;
     let tokens = overhead,
-      full = false;
+      full = false,
+      employerChanged = false;
     for (const id of orderedPending()) {
       const jobLane = laneFor(id);
       if (lane && (lane === "background") !== (jobLane === "background")) {
@@ -488,11 +535,7 @@ export function createFitQueue(
       }
       if (!lane) {
         lane = jobLane;
-        if (lane === "background")
-          concurrencyLimit = Math.min(
-            limit,
-            options?.backgroundLimit?.() ?? limit,
-          );
+        concurrencyLimit = Math.min(limit, options?.laneLimit?.(lane) ?? limit);
         if (requests.sent.size >= concurrencyLimit)
           return { blockedAt: concurrencyLimit };
       }
@@ -508,6 +551,7 @@ export function createFitQueue(
         break;
       }
       entries.push({ job, queuedAt });
+      employerChanged ||= employerPriority.has(id);
       tokens += cost;
       if (entries.length === BATCH_JOBS) {
         if (entries.length < pending.size)
@@ -524,7 +568,11 @@ export function createFitQueue(
         break;
       }
     }
-    if (!lane || (!full && !draining && lane !== "visible")) return null;
+    if (
+      !lane ||
+      (!full && !draining && lane !== "visible" && !employerChanged)
+    )
+      return null;
     for (const { job } of entries) pending.delete(job.id);
     return { entries, lane, concurrencyLimit };
   };
@@ -537,6 +585,7 @@ export function createFitQueue(
       return;
     }
     if (requests.paused || !pending.size) {
+      watchApplicationFitsWhileBusy();
       clearTimer();
       requests.wake.delete(pump);
       return;
@@ -579,6 +628,7 @@ export function createFitQueue(
         });
       active.add(task);
     }
+    watchApplicationFitsWhileBusy();
     if (pending.size && (blocked || !canUsePrefix())) requests.wake.add(pump);
     else requests.wake.delete(pump);
     if (!pending.size || drainers || deferred) clearTimer();
@@ -591,6 +641,23 @@ export function createFitQueue(
       partialTimer.unref();
     }
   };
+
+  function prioritizeEmployerFits(change: JobChange) {
+    if (change.cause !== "application_fit") return;
+    // A large invalidation omits IDs from its notification. The durable
+    // ready lane is the source of truth in that case.
+    const ids =
+      change.ids ??
+      deps.store.unscoredJobIds(Number.MAX_SAFE_INTEGER, {
+        includeBackground: false,
+      });
+    for (const id of ids) {
+      employerPriority.add(id);
+      addPending(id);
+    }
+    pump();
+    onProgress();
+  }
 
   return {
     get pendingCount() {

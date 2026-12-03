@@ -13,6 +13,7 @@ import {
 import {
   approveOriginalResumesForTests,
   createJobSitesStore,
+  createPreferencesStore,
   createProfileStore,
   createResumeStore,
   createSearchSourcesStore,
@@ -2141,13 +2142,7 @@ test("Fit reads confirmed sends and Apply skips across employer suffixes", async
     );
   });
 
-  expect(await runner.scoreUnscored()).toBe(1);
-  expect(store.getJob(fresh)?.fitScore).toBe(82);
-  expect(store.getJob(capped)?.fitScore).toBeNull();
   const affected = [skipped, uncertain, capped];
-  for (const id of affected) expect(store.getJob(id)?.fitStale).toBe(true);
-  expect(store.getJob(sent)?.fitStale).toBe(false);
-
   engine.fitJobs.mockImplementationOnce(({ jobs }) => {
     expect(jobs.map(({ id }) => id).toSorted()).toEqual(affected.toSorted());
     for (const job of jobs)
@@ -2173,7 +2168,9 @@ test("Fit reads confirmed sends and Apply skips across employer suffixes", async
       })),
     );
   });
-  expect(await runner.scoreUnscored()).toBe(affected.length);
+  expect(await runner.scoreUnscored()).toBe(affected.length + 1);
+  expect(store.getJob(fresh)?.fitScore).toBe(82);
+  expect(store.getJob(sent)?.fitStale).toBe(false);
   for (const id of affected)
     expect(store.getJob(id)).toMatchObject({
       fitScore: 27,
@@ -2185,7 +2182,7 @@ test("Fit reads confirmed sends and Apply skips across employer suffixes", async
 const LONG_LISTING = "Complete listing requirements. ".repeat(500);
 
 test.each(["finish", "stop", "suspend"] as const)(
-  "Apply history refreshes saved fit after the current pass unless interrupted (%s)",
+  "Apply history wakes a warm Fit queue immediately, with sent requests following %s",
   async (outcome) => {
     const { runner, store, engine } = setup();
     const [approved, related] = seedBacklog(store, 2, LONG_LISTING) as [
@@ -2217,31 +2214,30 @@ test.each(["finish", "stop", "suspend"] as const)(
         fitStale: true,
       });
       expect(store.getJob(related)?.fitStale).toBe(true);
-      await vi.advanceTimersByTimeAsync(5000);
-      expect(engine.fitJobs).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(model.open.map(({ ids }) => ids)).toEqual([
+        [unrelated],
+        [approved, related],
+      ]);
+      expect(engine.fitJobs.mock.lastCall?.[0].jobs).toMatchObject(
+        [approved, related].map((id) => ({
+          id,
+          companyApplicationHistory: { priorStops: [{ reason }] },
+        })),
+      );
 
       if (outcome !== "finish") runner[outcome]();
       model.answerAll();
       await pass;
       await vi.advanceTimersByTimeAsync(5000);
 
-      if (outcome === "finish") {
-        expect(model.open.map(({ ids }) => ids)).toEqual([[approved, related]]);
-        expect(engine.fitJobs.mock.lastCall?.[0].jobs).toMatchObject(
-          [approved, related].map((id) => ({
-            id,
-            companyApplicationHistory: { priorStops: [{ reason }] },
-          })),
-        );
-        model.answerAll();
-        await vi.advanceTimersByTimeAsync(0);
+      if (outcome !== "suspend") {
         for (const id of [approved, related])
           expect(store.getJob(id)).toMatchObject({
             fitScore: 70,
             fitStale: false,
           });
       } else {
-        expect(engine.fitJobs).toHaveBeenCalledOnce();
         expect(runner.status().fitRunning).toBe(false);
         for (const id of [approved, related])
           expect(store.getJob(id)).toMatchObject({
@@ -2254,6 +2250,87 @@ test.each(["finish", "stop", "suspend"] as const)(
     }
   },
 );
+
+test("Apply promotes a stale employer sibling ahead of an in-progress scorer backlog", async () => {
+  const { context, store, engine } = setup();
+  createPreferencesStore(store).settings.patch({
+    fields: { speedLevel: "maximum" },
+  });
+  const runner = createJobSearchRunner({
+    store,
+    engine,
+    readContext: () => Promise.resolve(context),
+    fitRequests: () => 16,
+  });
+  runners.push(runner);
+  const inputs = fitContextFingerprints(context);
+  store.syncFitContext(
+    "previous",
+    `${inputs.scoringFingerprint.split(":")[0]}:previous`,
+  );
+  const backlog = seedBacklog(store, 48 * 6, "Build and maintain API services.");
+  const [attempted, sibling] = store.saveFoundJobs({
+    searchId: null,
+    jobs: [1, 2].map((number) => ({
+      ...found(card("employer")),
+      company: "Related Employer",
+      title: `Backend Engineer ${number}`,
+      url: `https://employer.example/jobs/${number}`,
+      sourceJobId: String(number),
+    })),
+  }).added as [number, number];
+  store.setFit(
+    [...backlog, attempted, sibling].map((id) => ({
+      id,
+      score: id === sibling ? 30 : 90,
+      summary: "Previous judgment",
+      reasons: [],
+      gaps: [],
+    })),
+  );
+  store.setStage([attempted], "shortlisted");
+  approveOriginalResumesForTests(store, [attempted]);
+  const applications = createApplicationStore(store);
+  applications.applyJobs({ selection: { ids: [attempted] } });
+  const attempt = applications.claimNext()!;
+  // Keep this application's own score current so warming starts in background.
+  store.syncFitContext(inputs.fingerprint, inputs.scoringFingerprint);
+  store.setFit([
+    { id: attempted, score: 90, summary: "Current", reasons: [], gaps: [] },
+  ]);
+  const model = scriptedFit(engine);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const work = runner.scoreUnscored();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(model.open).toHaveLength(1);
+    model.answerAll();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(model.open).toHaveLength(4);
+    expect(model.open.flatMap(({ ids }) => ids)).not.toContain(sibling);
+
+    const reason = "The employer accepts one application every 90 days.";
+    expect(applications.skip(attempt.id, attempt.attempt, reason)).toBe(true);
+    expect(store.unscoredJobIds(2)).toEqual([attempted, sibling]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(model.open[4]?.ids).toHaveLength(2);
+    expect(model.open[4]?.ids).toEqual(expect.arrayContaining([attempted, sibling]));
+    expect(engine.fitJobs.mock.calls[5]?.[0].jobs).toMatchObject(
+      [0, 1].map(() => ({
+        companyApplicationHistory: { priorStops: [{ reason }] },
+      })),
+    );
+    model.open.splice(4, 1)[0]!.answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getJob(sibling)).toMatchObject({ fitScore: 70, fitStale: false });
+    expect(model.open).toHaveLength(5);
+    runner.stop();
+    model.answerAll();
+    await work;
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 test("an employer page location fact persists and changes the next fit inputs", async () => {
   const { context, engine, runner, store } = setup();
@@ -4486,7 +4563,11 @@ test("persistent HTTP 429 detail reads automatically continue at retryAfterMs, s
   }
 });
 
-test("a background Fit 429 waits for Retry-After and outstanding batches, then probes one slot before ramping up", async () => {
+test.each([
+  ["standard", 4],
+  ["faster", 8],
+  ["maximum", 12],
+] as const)("warm %s background Fit uses %i slots and probes one after a 429", async (speedLevel, idleLimit) => {
   const traceDir = mkdtempSync(path.join(tmpdir(), "nestor-fit429-trace-"));
   const previousTraceDir = process.env.NESTOR_RUN_TRACE_DIR;
   process.env.NESTOR_RUN_TRACE_DIR = traceDir;
@@ -4494,14 +4575,15 @@ test("a background Fit 429 waits for Retry-After and outstanding batches, then p
   try {
     vi.setSystemTime(new Date("2026-12-01T00:00:00.000Z"));
     const { engine, context, store } = setup();
+    createPreferencesStore(store).settings.patch({ fields: { speedLevel } });
     const runner = createJobSearchRunner({
       store,
       engine,
       readContext: () => Promise.resolve(context),
-      concurrency: { fit: 6 },
+      fitRequests: () => 16,
     });
     runners.push(runner);
-    // Eight batches of 48 become background work after the scorer update.
+    const batchesCount = idleLimit + 4;
     const initial = fitContextFingerprints(context);
     store.syncFitContext(
       `${initial.fingerprint}:prev`,
@@ -4509,7 +4591,7 @@ test("a background Fit 429 waits for Retry-After and outstanding batches, then p
     );
     const ids = seedBacklog(
       store,
-      384,
+      batchesCount * 48,
       "Complete listing: build distributed backend services in TypeScript.",
     );
     store.setFit(
@@ -4530,6 +4612,7 @@ test("a background Fit 429 waits for Retry-After and outstanding batches, then p
     let activeCalls = 0;
     let maxActiveCalls = 0;
     let callNumber = 0;
+    const completeWarmup = deferred<void>();
     const rejectWave = deferred<void>();
     const completeWave = deferred<void>();
     const completeProbe = deferred<void>();
@@ -4538,6 +4621,7 @@ test("a background Fit 429 waits for Retry-After and outstanding batches, then p
       maxActiveCalls = Math.max(maxActiveCalls, activeCalls);
       const call = ++callNumber;
       try {
+        if (call === 1) await completeWarmup.promise;
         if (call === 2) {
           await rejectWave.promise;
           throw new AggregateError(
@@ -4551,8 +4635,8 @@ test("a background Fit 429 waits for Retry-After and outstanding batches, then p
             "Workspace concurrency limit reached",
           );
         }
-        if (call >= 3 && call <= 5) await completeWave.promise;
-        if (call === 6) await completeProbe.promise;
+        if (call >= 3 && call <= idleLimit + 1) await completeWave.promise;
+        if (call === idleLimit + 2) await completeProbe.promise;
         return jobs.map((job) => ({
           id: job.id,
           score: 84,
@@ -4566,29 +4650,33 @@ test("a background Fit 429 waits for Retry-After and outstanding batches, then p
     });
 
     const drainPromise = runner.scoreUnscored();
-    await vi.waitFor(() => expect(callNumber).toBe(5));
-    expect(maxActiveCalls).toBe(4);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(callNumber).toBe(1);
+    expect(activeCalls).toBe(1);
+    completeWarmup.resolve(undefined);
+    await vi.waitFor(() => expect(callNumber).toBe(idleLimit + 1));
+    expect(maxActiveCalls).toBe(idleLimit);
     rejectWave.resolve(undefined);
     await vi.advanceTimersByTimeAsync(0);
     expect(
       store.unscoredJobIds(ids.length, { includeBackground: true }),
-    ).toHaveLength(336);
+    ).toHaveLength(ids.length - 48);
 
     await vi.advanceTimersByTimeAsync(2_000);
-    expect(callNumber).toBe(5);
+    expect(callNumber).toBe(idleLimit + 1);
     expect(runner.status().fitError).toBeNull();
     await vi.advanceTimersByTimeAsync(600);
-    expect(callNumber).toBe(5);
-    expect(activeCalls).toBe(3);
+    expect(callNumber).toBe(idleLimit + 1);
+    expect(activeCalls).toBe(idleLimit - 1);
 
     completeWave.resolve(undefined);
-    await vi.waitFor(() => expect(callNumber).toBe(6));
+    await vi.waitFor(() => expect(callNumber).toBe(idleLimit + 2));
     expect(activeCalls).toBe(1);
     await vi.advanceTimersByTimeAsync(50);
-    expect(callNumber).toBe(6);
+    expect(callNumber).toBe(idleLimit + 2);
     completeProbe.resolve(undefined);
     expect(await drainPromise).toBe(ids.length);
-    expect(callNumber).toBe(9);
+    expect(callNumber).toBe(batchesCount + 1);
     expect(store.unscoredJobIds(100, { includeBackground: true })).toEqual([]);
     expect(runner.status().fitError).toBeNull();
 
@@ -4608,17 +4696,20 @@ test("a background Fit 429 waits for Retry-After and outstanding batches, then p
       attempt: 1,
       delayMs: 2_500,
       retryAfterMs: 2_500,
-      remainingCount: 336,
+      remainingCount: ids.length - 48,
     });
     const batches = traceEvents.filter(
       ({ event }) => event === "fit_batch_completed",
     );
-    expect(batches).toHaveLength(8);
+    expect(batches).toHaveLength(batchesCount);
     expect(batches.map(({ lane }) => lane)).toEqual(
-      Array(8).fill("background"),
+      Array(batchesCount).fill("background"),
     );
     expect(batches.map(({ concurrencyLimit }) => concurrencyLimit)).toEqual([
-      1, 4, 4, 4, 1, 4, 4, 4,
+      1,
+      ...Array<number>(idleLimit - 1).fill(idleLimit),
+      1,
+      ...Array<number>(3).fill(idleLimit),
     ]);
   } finally {
     vi.useRealTimers();
