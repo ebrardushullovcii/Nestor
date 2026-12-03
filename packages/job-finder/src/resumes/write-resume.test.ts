@@ -174,12 +174,14 @@ it.each([
       const prompt = JSON.parse(opening) as {
         groundingEvidence: { items: Array<{ id: string; text: string }> };
         languageFields: WireLanguageField[];
+        lengthBudget: { approximateBulletsPerRole: string };
         jobLanguageFieldChanges?: {
           upsert?: WireLanguageField[];
           removedIds?: string[];
         };
         templateLayout: {
           keepTogether: string[];
+          printableInches: { height: number };
           retainedSourceLines: {
             skillItems: number;
             sections: Array<{ section: string; bulletLines: number }>;
@@ -191,21 +193,23 @@ it.each([
         lengthBudget: {
           approximateWords: 350,
           firstDraftTargetLines: 77,
-          approximateBulletsPerRole: expect.stringContaining(
-            "2-3 for the most relevant recent roles, 1-2 for earlier roles",
-          ),
         },
         targetJob: { title: jobs[index]!.title },
         templateLayout: {
           templateId,
           marginInches: { vertical: verticalMargin },
-          printableInches: { height: expect.closeTo(11 - 2 * verticalMargin) },
           header: { contacts: contactFlow },
           skills: { flow: skillsFlow },
           education: { position: "supporting" },
           retainedSourceLines: { headlineLines: 1 },
         },
       });
+      expect(prompt.lengthBudget.approximateBulletsPerRole).toContain(
+        "2-3 for the most relevant recent roles, 1-2 for earlier roles",
+      );
+      expect(prompt.templateLayout.printableInches.height).toBeCloseTo(
+        11 - 2 * verticalMargin,
+      );
       expect(prompt.templateLayout.keepTogether.join(" ")).toContain(
         "first bullet",
       );
