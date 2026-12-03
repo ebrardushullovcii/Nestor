@@ -201,6 +201,9 @@ export function inferQuestionKind(
     return "other";
   }
   for (const [kind, needles] of QUESTION_KIND_SIGNALS) {
+    // A checkbox asks whether a statement applies or a term is accepted.
+    // Its wording can mention places without asking for a location value.
+    if (kind === "location" && control.kind === "checkbox") continue;
     if (containsAny(signal, needles)) {
       return kind;
     }

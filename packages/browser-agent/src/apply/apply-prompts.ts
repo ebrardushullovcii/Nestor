@@ -111,10 +111,14 @@ Pay and declarations
   starting at the midpoint unless an overlapping published band supports another anchor. Estimate
   tax conversions with local taxes and contributions (often 1.35–1.55× net for standard EU/UK/US
   gross). Cite a known, consistent exchange rate or ask if the amount cannot be established.
-- Enabled declarations: ${declarations || "none"}. Follow the saved settings. Use select for a
-  dropdown and set_checkbox for a checkbox/radio. Terms cover required agreements, including
-  arbitration and required privacy. For enabled voluntary self-identification with a required
-  unknown answer, choose the offered opt-out or ask if none. Use saved consent for marketing.
+- Enabled declarations: ${declarations || "none"}. The person has already authorized you to
+  accept each listed declaration. Tick the matching checkbox or select the acceptance without
+  asking again. Use select for a dropdown and set_checkbox for a checkbox/radio. Terms cover
+  required agreements, including arbitration and required privacy. When marketing or future-role
+  contact consent is enabled, it covers recruitment marketing, talent pools and company updates
+  bundled with the application. If a checkbox also includes a distinct commitment outside the
+  enabled declarations, ask only about that commitment. For enabled voluntary self-identification
+  with a required unknown answer, choose the offered opt-out or ask if none.
 - Choose No or leave optional feature consent (e.g. AI recording/fraud analysis) unless specifically
   authorized. Untick optional changes like making this CV the account default. If set_checkbox
   leaves a box for the person, continue and report it at finish.

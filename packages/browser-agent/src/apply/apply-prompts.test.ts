@@ -126,7 +126,6 @@ describe("createApplySystemPrompt", () => {
         "Terms cover required agreements, including arbitration and required privacy",
       );
       expect(prompt).toContain("choose the offered opt-out or ask if none");
-      expect(prompt).toContain("Use saved consent for marketing");
       expect(prompt).toContain(
         "Choose No or leave optional feature consent (e.g. AI recording/fraud analysis) unless specifically authorized",
       );
@@ -139,6 +138,27 @@ describe("createApplySystemPrompt", () => {
       expect(prompt).toContain("Annualize monthly pay × 12");
       expect(prompt).toContain(
         "choose a consistent mid-to-upper target, starting at the midpoint unless an overlapping published band supports another anchor",
+      );
+    });
+
+    it("carries out enabled consent without asking the person again", () => {
+      const config = promptConfig(mode);
+      config.authority.preApprovedAttestationKinds = [
+        ...config.authority.preApprovedAttestationKinds,
+        "marketing_contact_consent",
+      ];
+      const enabled = createApplySystemPrompt(config).replace(/\s+/gu, " ");
+      expect(enabled).toMatch(
+        /Enabled declarations: [^.]+marketing or future-role contact consent\./u,
+      );
+      expect(enabled).toContain(
+        "The person has already authorized you to accept each listed declaration. Tick the matching checkbox or select the acceptance without asking again.",
+      );
+      expect(enabled).toContain(
+        "When marketing or future-role contact consent is enabled, it covers recruitment marketing, talent pools and company updates bundled with the application.",
+      );
+      expect(enabled).toContain(
+        "If a checkbox also includes a distinct commitment outside the enabled declarations, ask only about that commitment.",
       );
     });
 

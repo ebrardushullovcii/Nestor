@@ -429,6 +429,7 @@ async function runApplyAgentPrivate(
     label: entry.label,
   }));
   let sendingForm: {
+    sendCallId: string;
     url: string | undefined;
     formIndex: number | undefined;
     frame: string;
@@ -786,6 +787,16 @@ async function runApplyAgentPrivate(
     sendOutcome = [...sendDecisions.values()].includes("submitted")
       ? "submitted"
       : ([...sendDecisions.values()].at(-1) ?? null);
+    if (
+      sendingForm?.sendCallId === id &&
+      (outcome === "failed" || outcome === "confirmed")
+    ) {
+      sendingForm = null;
+      if (outcome === "failed" && primaryObservation) {
+        reconcileReview(primaryObservation);
+        saveProgress(primaryObservation);
+      }
+    }
   };
   let applicationClosed = false;
   let duplicateOfApplication: number | undefined;
@@ -861,6 +872,10 @@ async function runApplyAgentPrivate(
     }
     occurrences.observe(next);
     receipts.observe(next);
+    reconcileReview(next);
+    timingRecord.setObservationChars(describeObservation(next).length);
+  };
+  const reconcileReview = (next: ApplyFormObservation) => {
     reconcileAttachments(next);
     const backingRefs = new Set(
       next.controls
@@ -989,7 +1004,6 @@ async function runApplyAgentPrivate(
         },
       });
     }
-    timingRecord.setObservationChars(describeObservation(next).length);
   };
   // Every page view written into the conversation, so the loop can fold the
   // ones the model has acted past on routes that support folding.
@@ -1513,12 +1527,17 @@ async function runApplyAgentPrivate(
       }
       return result;
     }
-    observe(
-      outcome.observation,
-      "openSendPress" in outcome
-        ? outcome.openSendPress?.sendCallId
-        : undefined,
-    );
+    // A fresh edit belongs to the current form, even while a previous
+    // press is still open in the ledger.
+    if (outcome.kind === "attached" && !auxiliaryTab(before))
+      sendingForm = null;
+    if (outcome.kind !== "filled")
+      observe(
+        outcome.observation,
+        "openSendPress" in outcome
+          ? outcome.openSendPress?.sendCallId
+          : undefined,
+      );
     if ("openSendPress" in outcome && outcome.openSendPress) {
       const { sendCallId, requests } = outcome.openSendPress;
       saveAfterPress(sendCallId, "click", requests, outcome.observation);
@@ -1527,6 +1546,7 @@ async function runApplyAgentPrivate(
     switch (outcome.kind) {
       case "filled": {
         if (before.tabs?.some((tab) => tab.active && !tab.primary)) {
+          observe(outcome.observation);
           content =
             "Updated the auxiliary tab field; its contents are not saved as application answers.";
           break;
@@ -1544,18 +1564,18 @@ async function runApplyAgentPrivate(
           (isApplicantAnswerControl(control) &&
             !isBackingChoiceControl(control, before.controls))
         ) {
+          sendingForm = null;
           filled.push(entry);
-          if (
-            entry.answer.value.trim() &&
-            (!latest || latest.answer.value === entry.answer.value)
-          )
+          if (entry.answer.value.trim())
             reviewFilled.set(fieldKey, {
               ...entry,
               ...(latest ? { label: latest.label, ref: latest.ref } : {}),
             });
-          else if (proposal.tool === "type" && !entry.answer.value.trim())
-            reviewFilled.delete(fieldKey);
+          else if (proposal.tool === "type") reviewFilled.delete(fieldKey);
         }
+        // The write supplies provenance. The ensuing observation can still
+        // reflect a different value if the site changed or cleared the field.
+        observe(outcome.observation);
         const requested =
           proposal.tool === "type" && proposal.text !== entry.answer.value
             ? ` (requested ${JSON.stringify(proposal.text)})`
@@ -1646,6 +1666,12 @@ async function runApplyAgentPrivate(
             content: `Continued sendCallId=${continuingSend}. Press result: ${result.ok ? result.observedValue : result.error}. After-press facts: ${JSON.stringify(facts)}. Inspect the page and record the outcome on that sendCallId.\n\n${page ? describeView(page) : "Page unavailable."}`,
           };
         }
+        // A new press uses the fresh form, even if an earlier send still has
+        // an unresolved outcome. Its ledger entry and snapshot stay intact.
+        if (sendingForm && !auxiliaryTab(prePress)) {
+          sendingForm = null;
+          reconcileReview(prePress);
+        }
         const sendPage = prePress.url?.split(/[?#]/u)[0];
         const sendControl = pressControls(prePress).find(
           (c) => c.ref === outcome.finalActionRef,
@@ -1689,12 +1715,6 @@ async function runApplyAgentPrivate(
         }
         for (const key of observedFields)
           if (!inSendingForm(key)) observedFields.delete(key);
-        sendingForm = {
-          url: sendPage,
-          formIndex: hasMatchingField ? sendControl?.formIndex : undefined,
-          scopeKey: hasMatchingField ? sendControl?.scopeKey : undefined,
-          frame: sendFrame,
-        };
         const decision = {
           actionRef: outcome.finalActionRef,
           actionLabel: outcome.finalActionLabel,
@@ -1796,6 +1816,14 @@ async function runApplyAgentPrivate(
           sendToolCalls.set(callId, sendCallId);
           updateSendOutcome(sendCallId, "uncertain");
           const tabId = auxiliaryTab(prePress)?.id;
+          if (!tabId && receipt.outcome !== "not_submitted")
+            sendingForm = {
+              sendCallId,
+              url: sendPage,
+              formIndex: hasMatchingField ? sendControl?.formIndex : undefined,
+              scopeKey: hasMatchingField ? sendControl?.scopeKey : undefined,
+              frame: sendFrame,
+            };
           pressedSends.set(sendCallId, {
             at: now().toISOString(),
             url: prePress.url ?? null,
