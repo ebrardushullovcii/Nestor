@@ -312,6 +312,16 @@ it.each([
       await enterSelection();
       for (const id of [blocked, active, sent, first])
         fireEvent.click(selectJob(id));
+      expect(within(list).getByText("4 selected")).toBeTruthy();
+      const moveBack = within(list).getByRole("button", {
+        name: "Move back 4 selected",
+      });
+      expect(moveBack.textContent).toBe("Move back 4");
+      // jsdom does not lay out flex rows. The actions themselves must wrap.
+      expect(moveBack.parentElement?.classList.contains("flex-wrap")).toBe(
+        true,
+      );
+      expect(within(list).getByRole("button", { name: "Clear" })).toBeTruthy();
       applySelected();
     } else if (scope === "selection") {
       await enterSelection();
@@ -548,6 +558,56 @@ it("stays on To review when its last resume is approved during the visit", async
     await screen.findByRole("button", { name: "See 3 approved jobs" }),
   ).toBeTruthy();
 });
+
+it.each(["failed", "stopped"] as const)(
+  "shows the recorded summary for a %s attempt",
+  async (state) => {
+    approveOriginalResumesForTests(store, ids);
+    const applications = createApplicationStore(store);
+    applications.applyJobs({ selection: { ids: [ids[0]!] } });
+    const claimed = applications.claimNext()!;
+    const reason =
+      "The careers.example.test form returned 422 and showed that the employer had already received this application.";
+    applications.finishPreparation({
+      id: claimed.id,
+      attempt: claimed.attempt,
+      state,
+      error: reason,
+    });
+    const read = vi.fn(() =>
+      Promise.resolve({
+        application: applications.getApplication(claimed.id),
+        summary: "You've already applied for this job.",
+        detail: reason,
+      }),
+    );
+    Object.assign(window.nestor, {
+      jobFinder: {
+        applicationsForJobs: ({ jobIds }: { jobIds: number[] }) =>
+          Promise.resolve(applications.forJobs(jobIds)),
+        getApplicationDetails: read,
+        onApplicationsChange: () => () => undefined,
+      },
+    });
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <ShortlistedScreen />
+        </ToastProvider>
+      </MemoryRouter>,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^Instructional Designer 1,/ }),
+    );
+    expect(
+      await screen.findByText("You've already applied for this job."),
+    ).toBeTruthy();
+    expect(read).toHaveBeenCalledWith({ id: claimed.id });
+    expect(
+      screen.queryByText("Apply couldn’t finish this application."),
+    ).toBeNull();
+  },
+);
 
 it("says where Apply failed: the toast names the job, and Approved marks it with Try again and Apply by hand", async () => {
   approveOriginalResumesForTests(store, ids);

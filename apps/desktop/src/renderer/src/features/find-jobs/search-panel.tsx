@@ -129,6 +129,16 @@ function runningLine(status: JobSearchStatus): {
   };
 }
 
+function compactSearchCounts(
+  search: NonNullable<JobSearchStatus["search"]>,
+): string {
+  if (search.added) return plural(search.added, "new job");
+  if (search.merged) return `${search.merged.toLocaleString()} updated`;
+  if (search.alreadySaved)
+    return `${search.alreadySaved.toLocaleString()} already saved`;
+  return "nothing new";
+}
+
 /**
  * The last search's outcome in shorter words for a narrow line, longest
  * first: the full line, then without the merged and already-saved counts,
@@ -143,9 +153,7 @@ export function lastSearchLines(status: JobSearchStatus): string[] {
   const short = `Last search ${when}: ${
     search.state === "failed"
       ? "stopped with a problem"
-      : search.added === 0
-        ? "nothing new"
-        : plural(search.added, "new job")
+      : compactSearchCounts(search)
   }${search.state === "stopped" ? " (stopped)" : ""}.`;
   return [...new Set([full, short, `Searched ${when}.`])];
 }
@@ -170,9 +178,9 @@ export function lastSearchLine(status: JobSearchStatus): string | null {
     ? `${plural(search.added, "new job")}; ${problems}`
     : search.state === "failed"
       ? `stopped with a problem${search.error ? `: ${search.error}` : ""}`
-      : search.added === 0
-        ? "nothing new"
-        : `${plural(search.added, "new job")}`;
+      : search.added || search.merged || search.alreadySaved
+        ? plural(search.added, "new job")
+        : "nothing new";
   const stopped = search.state === "stopped" ? " (stopped)" : "";
   return `Last search ${when}: ${outcome}${stopped}${
     search.merged > 0 ? `, ${plural(search.merged, "duplicate")} merged` : ""
@@ -421,7 +429,8 @@ export function SearchStatus(props: {
   const remaining = props.status.fitChecking ?? 0;
   const fitting = props.status.fitRunning === true;
   const progress = running ? runningLine(props.status) : null;
-  const scoreRetry = !running && !fitting && remaining > 0;
+  const scoreRetry =
+    !running && !fitting && remaining > 0 && Boolean(props.status.fitError);
   const fitAction = (command: "retry_fit" | "stop_search") => {
     setFitPending(true);
     setFitError(null);
@@ -437,7 +446,7 @@ export function SearchStatus(props: {
   const failed = (props.status.progress?.failed ?? 0) > 0;
   const extra = `${
     scoreRetry
-      ? ` ${props.status.fitError ? "Fit scoring did not finish. " : ""}${plural(remaining, "saved job")} ${remaining === 1 ? "needs" : "need"} a fit score. Retry fit continues from saved listings.`
+      ? ` Fit scoring did not finish. ${plural(remaining, "saved job")} ${remaining === 1 ? "needs" : "need"} a fit score. Retry fit continues from saved listings.`
       : ""
   }${
     partial > 0

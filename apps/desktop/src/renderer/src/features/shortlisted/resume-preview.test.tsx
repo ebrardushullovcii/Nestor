@@ -91,6 +91,20 @@ describe("resume zoom", () => {
     expect(zoom()).toBe("1");
   });
 
+  it("fits the full archived page into a narrow application record", () => {
+    deskWidth = 350;
+    render(
+      <ResumePaper fitOnOpen pageCount={2}>
+        <canvas />
+      </ResumePaper>,
+    );
+    expect(zoom()).toBe("fit");
+    expect(
+      document.querySelector<HTMLElement>("[data-resume-paper]")?.style.width,
+    ).toBe("350px");
+    expect(screen.getByText("Page 1 of 2")).toBeTruthy();
+  });
+
   it("opens a narrow desk at a readable 75%, not a fit width too small to read", () => {
     // 560 px of desk: fit width would be 69%, too small to read.
     deskWidth = 560;

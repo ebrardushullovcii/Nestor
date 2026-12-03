@@ -16,9 +16,10 @@ import { createSearchSourcesStore, openJobStore } from "@nestor/db/job-store";
 import {
   describeCounts,
   describeSiteSummaryCounts,
-  siteDisplayName,
   SiteResults,
 } from "./site-results";
+
+import { siteDisplayName } from "./site-display-name";
 
 afterEach(cleanup);
 test("900 source results page on demand and repeat totals distinguish listings from new jobs", async () => {
@@ -30,8 +31,11 @@ test("900 source results page on demand and repeat totals distinguish listings f
       for (let i = 0; i < 900; i++)
         sources.put(search.id, {
           sourceId: String(i),
-          label: `Board ${i}`,
-          url: `https://board-${i}.example/`,
+          label: i === 0 ? "Jobs" : `Board ${i}`,
+          url:
+            i === 0
+              ? "https://landing.jobs/jobs"
+              : `https://board-${i}.example/`,
           state: "done",
           lane: "http",
           phase: null,
@@ -68,6 +72,9 @@ test("900 source results page on demand and repeat totals distinguish listings f
     await screen.findByText("1–25 of 900");
     expect(document.querySelectorAll("[data-site-result]")).toHaveLength(25);
     const first = document.querySelector<HTMLElement>("[data-site-result]")!;
+    expect(
+      within(first).getByText("landing.jobs", { selector: "strong" }),
+    ).toBeTruthy();
     expect(first.textContent).toContain("8 listings read · 0 matching kept");
     expect(
       screen.getAllByText(/8 listings read · 4 matching updated/),
@@ -280,7 +287,7 @@ test("a site with no name of its own reads by its address", () => {
   ).toBe("Atlas");
   expect(
     siteDisplayName("", "https://www.example.com/careers/open-roles"),
-  ).toBe("Open roles");
+  ).toBe("example.com");
   expect(siteDisplayName("www.example.com", "https://www.example.com/")).toBe(
     "example.com",
   );

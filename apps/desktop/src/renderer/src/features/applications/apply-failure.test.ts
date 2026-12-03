@@ -19,7 +19,7 @@ describe("Apply's failure line", () => {
     expect(line).not.toMatch(/Nothing was sent|answer this question/u);
   });
 
-  it("keeps a plain first sentence and drops engine text", () => {
+  it("keeps a recorded cause when it has no dedicated wording", () => {
     expect(applyFailureCause("The listing was taken down. Try later.")).toBe(
       "The listing was taken down.",
     );
@@ -27,7 +27,7 @@ describe("Apply's failure line", () => {
       applyFailureCause("Playwright selector #apply timed out after 30000ms"),
     ).toBe("The job’s page took too long, so Apply stopped.");
     expect(applyFailureCause("Runtime crashed in preparation")).toBe(
-      "Apply couldn’t finish this application.",
+      "Runtime crashed in preparation.",
     );
     expect(applyFailureCause(null)).toBe(
       "Apply couldn’t finish this application.",

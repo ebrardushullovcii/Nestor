@@ -435,6 +435,11 @@ const desktopApi = {
         "job-finder:get-application-details",
         input,
       ) as Promise<ApplicationDetails | null>,
+    previewApplicationResume: (input: ApplicationTarget) =>
+      ipcRenderer.invoke(
+        "job-finder:preview-application-resume",
+        input,
+      ) as Promise<Uint8Array | null>,
     openApplicationResume: (input: ApplicationTarget) =>
       ipcRenderer.invoke(
         "job-finder:open-application-resume",

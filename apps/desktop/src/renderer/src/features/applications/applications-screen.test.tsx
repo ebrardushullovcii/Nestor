@@ -36,6 +36,16 @@ import { ToastProvider } from "@renderer/components/ui/toast";
 import { createTrackerCommandRunner } from "../../../../main/services/tracker-commands";
 import { ApplicationsScreen } from "./applications-screen";
 
+const pdf = vi.hoisted(() => ({
+  draw: vi.fn(() => ({ promise: Promise.resolve(), cancel: vi.fn() })),
+  destroy: vi.fn(() => Promise.resolve()),
+  getDocument: vi.fn(),
+}));
+vi.mock("pdfjs-dist", () => ({
+  GlobalWorkerOptions: {},
+  getDocument: pdf.getDocument,
+}));
+
 let store: JobStore;
 let ids: number[];
 let openApplication: ReturnType<typeof vi.fn>;
@@ -87,6 +97,20 @@ function applyWrites(jobId: number, sql: string) {
 }
 
 beforeEach(() => {
+  pdf.getDocument.mockReturnValue({
+    promise: Promise.resolve({
+      numPages: 2,
+      getPage: () =>
+        Promise.resolve({
+          getViewport: ({ scale }: { scale: number }) => ({
+            width: 612 * scale,
+            height: 792 * scale,
+          }),
+          render: pdf.draw,
+        }),
+    }),
+    destroy: pdf.destroy,
+  });
   store = openJobStore(":memory:");
   ({ added: ids } = store.saveFoundJobs({
     searchId: null,
@@ -189,6 +213,9 @@ beforeEach(() => {
           );
         },
         openApplication,
+        previewApplicationResume: vi.fn(() =>
+          Promise.resolve(new Uint8Array([37, 80, 68, 70])),
+        ),
         openApplicationResume: vi.fn(() => Promise.resolve("opened")),
         revealApplicationResume: vi.fn(() => Promise.resolve("revealed")),
         retryApplication: ({ id }: { id: number }) =>
@@ -294,6 +321,24 @@ describe("Applications", () => {
     expect(within(resume).getByText("Verified sent PDF")).toBeTruthy();
     expect(within(resume).getByText("Tailored")).toBeTruthy();
     expect(within(resume).getByText("Attached as CV")).toBeTruthy();
+    const preview = within(resume).getByText("Preview PDF");
+    expect(
+      window.nestor.jobFinder.previewApplicationResume,
+    ).not.toHaveBeenCalled();
+    fireEvent.click(preview);
+    expect(await within(resume).findByText("Page 1 of 2")).toBeTruthy();
+    expect(
+      window.nestor.jobFinder.previewApplicationResume,
+    ).toHaveBeenCalledWith({ id: application!.id });
+    expect(
+      within(resume).getByRole("img", { name: "PDF page 2" }),
+    ).toBeTruthy();
+    fireEvent.click(preview);
+    await waitFor(() =>
+      expect(
+        within(resume).queryByRole("img", { name: "PDF page 2" }),
+      ).toBeNull(),
+    );
     fireEvent.click(pdf);
     await waitFor(() =>
       expect(
@@ -327,6 +372,28 @@ describe("Applications", () => {
     expect(screen.getByText("No matching answers.")).toBeTruthy();
   });
 
+  it("opens the saved text if the archive disappears before preview", async () => {
+    sentResume = {
+      provenance: "archived_attachment_unconfirmed",
+      fileName: "Saved.pdf",
+      level: null,
+      available: true,
+      matchesPreflightHash: false,
+      textContent: "Saved words",
+    };
+    vi.mocked(
+      window.nestor.jobFinder.previewApplicationResume,
+    ).mockResolvedValue(null);
+    renderScreen(`/job-finder/applications?jobId=${ids[0]}`);
+    fireEvent.click(await screen.findByText("Preview PDF"));
+    expect(
+      await screen.findByText(
+        "The archived PDF is unavailable on this computer.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("Resume text").closest("details")?.open).toBe(true);
+  });
+
   it("shows the recorded filename and text when the archived PDF is missing", async () => {
     sentResume = {
       provenance: "unavailable",
@@ -340,6 +407,7 @@ describe("Applications", () => {
       "The archived PDF is unavailable on this computer.",
     );
     expect(screen.getByText("missing.pdf")).toBeTruthy();
+    expect(screen.queryByText("Preview PDF")).toBeNull();
     expect(screen.queryByRole("button", { name: "Open PDF" })).toBeNull();
     expect(screen.getByText("Saved words")).toBeTruthy();
   });
@@ -397,6 +465,11 @@ describe("Applications", () => {
         ).getByText(
           "Submitted answers were not recorded for this application.",
         ),
+      ).toBeTruthy();
+      fireEvent.click(within(resume).getByText("Preview PDF"));
+      expect(await within(resume).findByText("Page 1 of 2")).toBeTruthy();
+      expect(
+        within(resume).getByText("Archived résumé — attachment unconfirmed"),
       ).toBeTruthy();
       fireEvent.click(within(resume).getByRole("button", { name: "Open PDF" }));
       await waitFor(() =>

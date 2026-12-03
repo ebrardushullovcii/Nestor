@@ -32,7 +32,7 @@ import {
 } from "@renderer/features/job-lists";
 import { cn } from "@renderer/lib/cn";
 import { useKeptRouteHidden } from "@renderer/features/job-finder/lib/kept-route-visibility";
-import { applyFailureLine } from "@renderer/features/applications/apply-failure";
+import { ApplicationStopReason } from "./application-stop-reason";
 
 import { ResumeEditor } from "./resume-editor";
 import { ResumePaperSkeleton, ResumePreview } from "./resume-preview";
@@ -550,13 +550,12 @@ export function ResumePane(props: {
         />
       ) : null}
 
-      {failedApply ? (
-        // One plain cause in the buttons' words, then what matters next;
-        // body text, since amber means "waiting on you" (the red badge says
-        // it could not apply).
-        <p className="text-sm text-foreground" data-apply-failed role="status">
-          {applyFailureLine(failedApply.reason)}
-        </p>
+      {failedApply || props.application === null ? (
+        <ApplicationStopReason
+          key={`${job.id}:${failedApply?.id ?? ""}:${failedApply?.triedAt ?? ""}`}
+          jobId={job.id}
+          failure={failedApply}
+        />
       ) : null}
 
       {status.detail && resume?.state === "failed" ? (
