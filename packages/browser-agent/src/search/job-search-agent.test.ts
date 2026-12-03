@@ -2077,7 +2077,7 @@ describe("job search agent", () => {
         llmClient,
         jobExtractor: extractor,
       });
-      const [initial, tools] = chat.mock.calls[0]!;
+      const [initial, tools] = chat.mock.calls[0];
       expect(initial[0]?.content).toMatch(
         /before calling finish.*structured posting samples with extract_jobs.*save_jobs_from_data.*observed API data.*open a posting detail page/i,
       );
