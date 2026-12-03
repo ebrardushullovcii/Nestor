@@ -2037,6 +2037,368 @@ test("submit returns page and ledger facts, then the model records its observed 
   ).toContain("POST employer.example.test/api/apply 200");
 });
 
+test.each(["outcome_uncertain", "not_submitted"] as const)(
+  "a rejected %s press keeps the corrected answer and verified PDF on the retry receipt",
+  async (firstOutcome) => {
+    const form = (
+      formIndex: number,
+      challengeRef: string,
+      fileRef: string,
+    ) => ({
+      controls: [
+        {
+          ...nameControl(),
+          ref: challengeRef,
+          name: "challenge",
+          label: "What is the result of the API exercise?",
+          value: "",
+          formIndex,
+        },
+        {
+          ...nameControl(),
+          index: 1,
+          ref: fileRef,
+          name: "resume",
+          inputType: "file",
+          label: "Resume",
+          value: "",
+          formIndex,
+        },
+      ],
+      actions: [
+        {
+          ...page().actions[0],
+          ref: `a${formIndex}`,
+          formIndex,
+        },
+      ],
+    });
+    const bytes = Buffer.from("%PDF-1.7\nSynthetic retry fixture\n%%EOF\n");
+    const fileName = "candidate-resume.pdf";
+    const source = page(form(0, "c0", "c1"));
+    const submitApplication = vi.fn<
+      NonNullable<ApplyAgentConfig["submitApplication"]>
+    >(({ callId }) => {
+      if (callId === "rejected-send") {
+        Object.assign(source, form(1, "c4", "c5"));
+        source.headings = [{ level: 1, text: "Correct the rejected answer" }];
+        return Promise.resolve({
+          outcome: firstOutcome,
+          content: "The first answer was rejected.",
+        });
+      }
+      source.controls = [];
+      source.actions = [];
+      source.headings = [{ level: 1, text: "Application received" }];
+      return Promise.resolve({
+        outcome: "outcome_uncertain",
+        content: "The retry was pressed.",
+      });
+    });
+    const recordSendOutcome = vi.fn<
+      NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+    >(({ sendCallId }) =>
+      Promise.resolve({
+        recorded: true,
+        sendCallId,
+        content: "Recorded",
+      }),
+    );
+    const saveAttemptProgress =
+      vi.fn<(progress: ApplicationAttemptProgress) => void>();
+    const input = config(source, {
+      submitApplication,
+      recordSendOutcome,
+      saveAttemptProgress,
+    });
+    input.authority.mode = "autonomous_submit";
+    input.sources.documents = [
+      {
+        id: "resume",
+        kind: "resume",
+        label: "Selected resume",
+        fileName,
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(bytes),
+      },
+    ];
+    const nativeUpload = input.hands.uploadFile;
+    let reviewBeforeRetry: ApplicationAttemptProgress | undefined;
+    const upload = vi.fn<ApplyPageHands["uploadFile"]>((ref, file) => {
+      if (ref === "c5")
+        reviewBeforeRetry = saveAttemptProgress.mock.lastCall?.[0];
+      return nativeUpload(ref, file);
+    });
+    input.hands.uploadFile = upload;
+    const client = model([
+      { name: "type", args: { ref: "c0", text: "Rejected answer" } },
+      { name: "upload", args: { ref: "c1", documentId: "resume" } },
+      { name: "submit_application", id: "rejected-send", args: { ref: "a0" } },
+      ...(firstOutcome === "outcome_uncertain"
+        ? [
+            {
+              name: "record_send_outcome",
+              args: {
+                sendCallId: "rejected-send",
+                outcome: "failed",
+                evidence: "Correct the rejected answer",
+              },
+            },
+          ]
+        : []),
+      {
+        name: "fill_fields",
+        args: {
+          fields: [
+            { tool: "upload", ref: "c5", documentId: "resume" },
+            {
+              tool: "type",
+              ref: "c4",
+              text: "Corrected answer",
+              groundedIn: ["Result shown by the exercise"],
+            },
+          ],
+        },
+      },
+      { name: "submit_application", id: "retry-send", args: { ref: "a1" } },
+      {
+        name: "record_send_outcome",
+        args: {
+          sendCallId: "retry-send",
+          outcome: "confirmed",
+          evidence: "Application received",
+        },
+      },
+      done,
+    ]);
+
+    const result = await runApplyAgent(input, client);
+    expect(result.outcome).toBe("submitted");
+    expect(reviewBeforeRetry).toMatchObject({
+      filledValues: [],
+      uploadedFiles: [],
+    });
+    expect(upload.mock.calls.map(([ref]) => ref)).toEqual(["c1", "c5"]);
+    expect(
+      submitApplication.mock.calls.map(([decision]) => decision.callId),
+    ).toEqual(["rejected-send", "retry-send"]);
+    expect(recordSendOutcome).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        sendCallId: "retry-send",
+        outcome: "confirmed",
+      }),
+    );
+    expect(
+      submitApplication.mock.calls[0]?.[1]?.review.reviewFilled,
+    ).toMatchObject([{ ref: "c0", answer: { value: "Rejected answer" } }]);
+    const retryReview = {
+      reviewFilled: [
+        {
+          ref: "c4",
+          answer: {
+            value: "Corrected answer",
+            sourceId: "chosen.c4",
+            groundedIn: ["Result shown by the exercise"],
+          },
+        },
+      ],
+      reviewAttachments: [
+        {
+          documentId: "resume",
+          fileName,
+          savedSha256: createHash("sha256").update(bytes).digest("hex"),
+        },
+      ],
+    };
+    expect(submitApplication.mock.calls[1]?.[1]).toMatchObject({
+      review: retryReview,
+    });
+    expect(result).toMatchObject(retryReview);
+    const turns = JSON.stringify(vi.mocked(client.chatWithTools).mock.calls);
+    expect(turns).toContain(`Attached ${fileName} to Resume.`);
+    expect(turns).not.toContain("The page has not confirmed it is attached");
+  },
+);
+
+test("a successful refill replaces the previous answer and provenance even if the field disappears", async () => {
+  const source = page();
+  const input = config(source);
+  const fillText = input.hands.fillText;
+  input.hands.fillText = async (ref, value) => {
+    const result = await fillText(ref, value);
+    if (value === "Corrected answer") source.controls = [];
+    return result;
+  };
+  const result = await runApplyAgent(
+    input,
+    model([
+      {
+        name: "type",
+        args: {
+          ref: "c0",
+          text: "Earlier answer",
+          groundedIn: ["Earlier fact"],
+        },
+      },
+      {
+        name: "type",
+        args: {
+          ref: "c0",
+          text: "Corrected answer",
+          groundedIn: ["Updated fact"],
+        },
+      },
+      {
+        name: "finish",
+        args: {
+          reason: "Complete the remaining step in your browser.",
+          needsPerson: true,
+          forPerson: [
+            {
+              onPage: "own_browser",
+              instructions: "Use the answer sheet for the form.",
+            },
+          ],
+        },
+      },
+    ]),
+  );
+  expect(result.pauses[0]?.blocker?.code).toBe("browser_blocked");
+  expect(result.reviewFilled).toMatchObject([
+    {
+      ref: "c0",
+      answer: { value: "Corrected answer", groundedIn: ["Updated fact"] },
+    },
+  ]);
+});
+
+test("a consent checkbox in Needs you keeps its boolean control without non-boolean value kinds", async () => {
+  const source = page({
+    controls: [
+      {
+        ...nameControl(),
+        inputType: "checkbox",
+        label:
+          "I consent to recruitment marketing emails, website privacy updates, and storing my CV based on my stated preferences.",
+        value: "on",
+      },
+      { ...nameControl(), index: 1, label: "Current city", value: "" },
+    ],
+  });
+  const result = await runApplyAgent(
+    config(source),
+    model([
+      {
+        name: "finish",
+        args: {
+          reason: "This consent is not enabled in your settings.",
+          needsPerson: true,
+          forPerson: [
+            { ref: "c0", question: "Do you consent to recruitment marketing?" },
+            "c1",
+          ],
+        },
+      },
+    ]),
+  );
+  expect(result.pauses[0]?.questions).toMatchObject([
+    {
+      kind: "other",
+      answerControlType: "boolean",
+      prompt: "Do you consent to recruitment marketing?",
+      isRequired: true,
+    },
+    { kind: "location", prompt: "Current city" },
+  ]);
+});
+
+test("confirming a send keeps sendingForm locked so a subsequent primary-tab read does not pollute reviewFilled", async () => {
+  const source = page({
+    controls: [
+      {
+        ...nameControl(),
+        ref: "c0",
+        index: 0,
+        label: "Site search",
+        value: "Query",
+        formIndex: 0,
+      },
+      {
+        ...nameControl(),
+        ref: "c1",
+        index: 1,
+        label: "Full name",
+        value: "",
+        formIndex: 1,
+      },
+    ],
+    actions: [
+      {
+        ...page().actions[0],
+        ref: "a1",
+        formIndex: 1,
+      },
+    ],
+  });
+  const submitApplication = vi.fn<
+    NonNullable<ApplyAgentConfig["submitApplication"]>
+  >(() => {
+    source.headings = [{ level: 1, text: "Application received" }];
+    return Promise.resolve({
+      outcome: "outcome_uncertain",
+      content: "Pressed submit.",
+    });
+  });
+  const recordSendOutcome = vi.fn<
+    NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+  >(({ sendCallId }) =>
+    Promise.resolve({
+      recorded: true,
+      sendCallId,
+      content: "Recorded confirmed.",
+    }),
+  );
+  const input = config(source, { submitApplication, recordSendOutcome });
+  input.authority.mode = "autonomous_submit";
+  const result = await runApplyAgent(
+    input,
+    model([
+      {
+        name: "fill_fields",
+        args: {
+          fields: [
+            {
+              tool: "type",
+              ref: "c1",
+              text: "Ada Lovelace",
+              groundedIn: ["Profile"],
+            },
+          ],
+        },
+      },
+      {
+        id: "confirmed-send",
+        name: "submit_application",
+        args: { ref: "a1" },
+      },
+      {
+        name: "record_send_outcome",
+        args: {
+          sendCallId: "confirmed-send",
+          outcome: "confirmed",
+          evidence: "Confirmation email verified.",
+        },
+      },
+      { name: "observe", args: {} },
+      { name: "finish", args: { reason: "Confirmed." } },
+    ]),
+  );
+  expect(result.outcome).toBe("submitted");
+  expect(result.reviewFilled?.map((entry) => entry.label)).toEqual([
+    "Full name",
+  ]);
+});
+
 test.each([
   "prepare_only",
   "confirm_before_submit",
