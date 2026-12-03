@@ -400,7 +400,9 @@ test("omits retained screenshot when an emailed code is typed into an ordinary e
     const context = await browser.newContext();
     const page = await context.newPage();
     await withVerificationPrivacy(async () => {
-      rememberPrivateMailboxText("Your verification code is 847291.");
+      rememberPrivateMailboxText(
+        "Date: Dec 3, 2026\nYour verification code is 847291.",
+      );
       await page.setContent(`
         <form>
           <label for="notes">Additional notes</label>
@@ -411,6 +413,30 @@ test("omits retained screenshot when an emailed code is typed into an ordinary e
       bindTracePage(page, "ordinary-otp-shot", () => Promise.resolve(pngBytes));
       await traceFinalPage(page);
 
+      // Code cleared during capture still suppresses the screenshot via pre-capture check.
+      bindTracePage(page, "ordinary-otp-shot", async () => {
+        await page.evaluate(() => {
+          const input = document.getElementById("notes");
+          if (input instanceof HTMLInputElement) input.value = "";
+        });
+        return pngBytes;
+      });
+      await traceFinalPage(page);
+
+      // Code inside an open shadow root ordinary input also suppresses the screenshot.
+      await page.setContent(`<div id="host"></div>`);
+      await page.evaluate(() => {
+        const host = document.getElementById("host")!;
+        const root = host.attachShadow({ mode: "open" });
+        const input = document.createElement("input");
+        input.type = "text";
+        input.value = "847291";
+        root.appendChild(input);
+      });
+      bindTracePage(page, "ordinary-otp-shot", () => Promise.resolve(pngBytes));
+      await traceFinalPage(page);
+
+      // Calendar year "2026" from the mailbox date header does NOT suppress normal screenshots.
       await page.setContent(`
         <form>
           <label for="grad">Graduation year</label>
@@ -426,9 +452,11 @@ test("omits retained screenshot when an emailed code is typed into an ordinary e
       .split("\n")
       .map((line) => JSON.parse(line) as { event: string; shot?: string | null })
       .filter((entry) => entry.event === "page_snapshot");
-    expect(events).toHaveLength(2);
+    expect(events).toHaveLength(4);
     expect(events[0]?.shot).toBeNull();
-    expect(events[1]?.shot).toMatch(/^shots\/.+\.png$/u);
+    expect(events[1]?.shot).toBeNull();
+    expect(events[2]?.shot).toBeNull();
+    expect(events[3]?.shot).toMatch(/^shots\/.+\.png$/u);
   } finally {
     await browser.close();
     rmSync(dir, { recursive: true, force: true });

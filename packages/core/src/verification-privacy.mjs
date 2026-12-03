@@ -103,7 +103,7 @@ export function wasObservedInPrivateMailbox(value) {
   const state = contexts.getStore();
   if (!state?.privateHistory || typeof value !== "string") return false;
   const trimmed = value.trim();
-  if (trimmed.length < 4) return false;
+  if (trimmed.length < 4 || /^(?:19|20)\d{2}$/u.test(trimmed)) return false;
   if (state.mailboxTexts.length > 0) {
     const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const tokenPattern = new RegExp(
@@ -116,10 +116,7 @@ export function wasObservedInPrivateMailbox(value) {
         : tokenPattern.test(chunk),
     );
   }
-  return (
-    /^(?=.*\d)[A-Za-z0-9-]{4,12}$/u.test(trimmed) &&
-    !/^(?:19|20)\d{2}$/u.test(trimmed)
-  );
+  return /^(?=.*\d)[A-Za-z0-9-]{4,12}$/u.test(trimmed);
 }
 export function hasRememberedVerificationSecrets() {
   const state = contexts.getStore();

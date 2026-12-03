@@ -6487,3 +6487,138 @@ test("does not count a pending or rejected file still present in the input as an
     "Upload resets observed on this screen: 1 (Attach resume/CV: candidate-resume.pdf cleared after being attached).",
   );
 });
+
+test("fresh outcome_uncertain send counts as 1 uncertain and mailbox codes typed into ordinary fields stay out of reviewFilled", async () => {
+  let onMailbox = false;
+  let typedValue = "";
+  const employerPage = (): RawApplyPage => ({
+    ...page({
+      url: "https://apply.example.test/jobs/privacy-check",
+      controls: [
+        {
+          ...nameControl(),
+          id: "notes",
+          name: "notes",
+          label: "Additional notes",
+          value: typedValue,
+        },
+      ],
+    }),
+    tabs: [
+      {
+        id: "tab-0",
+        primary: true,
+        active: !onMailbox,
+        url: "https://apply.example.test/jobs/privacy-check",
+        title: "Apply",
+      },
+      ...(onMailbox
+        ? [
+            {
+              id: "tab-1",
+              primary: false,
+              active: true,
+              url: "https://mail.google.com/mail/u/0/#inbox",
+              title: "Inbox",
+            },
+          ]
+        : []),
+    ],
+  });
+  const mailboxPage = (): RawApplyPage => ({
+    ...page({
+      url: "https://mail.google.com/mail/u/0/#inbox",
+      title: "Inbox",
+      bodyText: "Date: Dec 3, 2026\nYour verification code is 739184.",
+      controls: [],
+      actions: [],
+    }),
+    tabs: [
+      {
+        id: "tab-0",
+        primary: true,
+        active: false,
+        url: "https://apply.example.test/jobs/privacy-check",
+        title: "Apply",
+      },
+      {
+        id: "tab-1",
+        primary: false,
+        active: true,
+        url: "https://mail.google.com/mail/u/0/#inbox",
+        title: "Inbox",
+      },
+    ],
+  });
+  const input = config(employerPage());
+  input.authority.mode = "autonomous_submit";
+  input.hands = {
+    ...input.hands,
+    observe: vi.fn(() =>
+      Promise.resolve(
+        buildApplyFormObservation(
+          onMailbox ? mailboxPage() : employerPage(),
+          "2026-12-03T10:00:00.000Z",
+        ),
+      ),
+    ),
+    fillText: vi.fn((_ref: string, text: string) => {
+      typedValue = text;
+      return Promise.resolve({ ok: true as const, observedValue: text });
+    }),
+    openTab: vi.fn(() => {
+      onMailbox = true;
+      return Promise.resolve({
+        ok: true as const,
+        url: "https://mail.google.com/mail/u/0/#inbox",
+      });
+    }),
+    switchTab: vi.fn((tabId: string) => {
+      onMailbox = tabId === "tab-1";
+      return Promise.resolve({
+        ok: true as const,
+        url: onMailbox
+          ? "https://mail.google.com/mail/u/0/#inbox"
+          : "https://apply.example.test/jobs/privacy-check",
+      });
+    }),
+  };
+  let capturedSubmitReview: unknown = null;
+  input.submitApplication = vi.fn((_decision, context: unknown) => {
+    capturedSubmitReview = context ?? null;
+    return Promise.resolve({
+      outcome: "outcome_uncertain" as const,
+      content: "Send press recorded.",
+      requestsAfterClick: [
+        {
+          method: "POST",
+          host: "apply.example.test",
+          path: "/jobs/privacy-check/submit",
+          status: 400,
+          finalSubmit: true,
+          failure: null,
+        },
+      ],
+    });
+  });
+  const client = model([
+    {
+      name: "open_tab",
+      args: { url: "https://mail.google.com/mail/u/0/#inbox" },
+    },
+    { name: "switch_tab", args: { tabId: "tab-0" } },
+    { name: "type", args: { ref: "c0", text: "739184" } },
+    { name: "submit_application", id: "send-uncertain-1", args: { ref: "a0" } },
+    done,
+  ]);
+  const result = await runApplyAgent(input, client);
+  const afterSendContent = String(
+    vi.mocked(client.chatWithTools).mock.calls.at(-1)?.[0]?.at(-1)?.content ??
+      "",
+  );
+  // Fresh outcome_uncertain receipt counts as 1 uncertain (not 0 uncertain).
+  expect(afterSendContent).toContain("0 failed, 1 uncertain");
+  // Mailbox code typed into ordinary field NEVER reaches submit review or final reviewFilled.
+  expect(JSON.stringify(capturedSubmitReview)).not.toContain("739184");
+  expect(JSON.stringify(result.reviewFilled)).not.toContain("739184");
+});

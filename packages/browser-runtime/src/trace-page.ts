@@ -350,6 +350,48 @@ async function capturePageTrace(
       for (const redactKnown of redactors ?? []) value = redactKnown(value);
       return redactVerificationText(value);
     };
+    const hasSecretVisibleInput = async (): Promise<boolean> => {
+      if (
+        !verificationHistoryIsPrivate() &&
+        !hasRememberedVerificationSecrets() &&
+        (redactors?.size ?? 0) === 0
+      )
+        return false;
+      for (const frame of page.frames()) {
+        if (frame.isDetached()) continue;
+        const values = await frame
+          .evaluate(() => {
+            const found: string[] = [];
+            const collect = (root: Document | ShadowRoot) => {
+              for (const el of root.querySelectorAll(
+                "input:not([type='hidden']), textarea",
+              )) {
+                if (el.getClientRects().length === 0) continue;
+                const val =
+                  el instanceof HTMLInputElement ||
+                  el instanceof HTMLTextAreaElement
+                    ? el.value
+                    : "";
+                if (val.length > 0) found.push(val);
+              }
+              for (const el of root.querySelectorAll("*")) {
+                if (el.shadowRoot) collect(el.shadowRoot);
+              }
+            };
+            collect(document);
+            return found;
+          })
+          .catch(() => [] as string[]);
+        if (
+          values.some(
+            (value) =>
+              redact(value) !== value || wasObservedInPrivateMailbox(value),
+          )
+        )
+          return true;
+      }
+      return false;
+    };
     // Secrets remain masked in all frames. Text collection never reads input values.
     const capture = await withBrowserReadLiveness(page, async () => {
       if (
@@ -357,6 +399,7 @@ async function capturePageTrace(
         (await verificationInputMasks(page)).length
       )
         return null;
+      const beforeSecretInVisibleInput = await hasSecretVisibleInput();
       const beforeText = redactors
         ? await readVisibleText(page.locator("body"))
         : "";
@@ -367,43 +410,14 @@ async function capturePageTrace(
           : await captureMaskedPageImage(page, masks);
       const text = await readVisibleText(page.locator("body"));
       if ((await verificationInputMasks(page)).length) return null;
-      let secretInVisibleInput = false;
-      if (
-        verificationHistoryIsPrivate() ||
-        hasRememberedVerificationSecrets() ||
-        (redactors?.size ?? 0) > 0
-      ) {
-        for (const frame of page.frames()) {
-          if (frame.isDetached()) continue;
-          const values = await frame
-            .evaluate(() =>
-              Array.from(
-                document.querySelectorAll(
-                  "input:not([type='hidden']), textarea",
-                ),
-              )
-                .filter((el) => el.getClientRects().length > 0)
-                .map((el) =>
-                  el instanceof HTMLInputElement ||
-                  el instanceof HTMLTextAreaElement
-                    ? el.value
-                    : "",
-                )
-                .filter((value) => value.length > 0),
-            )
-            .catch(() => [] as string[]);
-          if (
-            values.some(
-              (value) =>
-                redact(value) !== value || wasObservedInPrivateMailbox(value),
-            )
-          ) {
-            secretInVisibleInput = true;
-            break;
-          }
-        }
-      }
-      return { text, image, beforeText, secretInVisibleInput };
+      const afterSecretInVisibleInput =
+        beforeSecretInVisibleInput || (await hasSecretVisibleInput());
+      return {
+        text,
+        image,
+        beforeText,
+        secretInVisibleInput: afterSecretInVisibleInput,
+      };
     });
     if (pageTraceIsPrivate(page) || !capture) return omitSnapshot();
     const { text, image, beforeText, secretInVisibleInput } = capture;

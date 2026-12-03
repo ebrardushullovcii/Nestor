@@ -6,6 +6,7 @@ import {
   tracePrivateToolProgress,
   setAuxiliaryVerificationTraceOmitted,
   rememberPrivateMailboxText,
+  wasObservedInPrivateMailbox,
   isVerificationMailboxUrl,
   traceOurs,
   withVerificationPrivacy,
@@ -282,6 +283,12 @@ async function runApplyAgentPrivate(
       string,
       ApplyAgentResult["attachments"][number]
     >();
+  const safeReviewFilled = (): ApplyAgentResult["filled"] =>
+    [...reviewFilled.values()].filter(
+      (entry) =>
+        redactVerificationText(entry.answer.value) === entry.answer.value &&
+        !wasObservedInPrivateMailbox(entry.answer.value),
+    );
   const attemptedAttachments = new Map<
     string,
     {
@@ -916,8 +923,7 @@ async function runApplyAgentPrivate(
       if (outcome === "submitted") confirmedIds.push(id);
       else if (outcome === "failed") failedIds.push(id);
       else if (outcome === "waiting") waitingIds.push(id);
-      else if (outcome === "uncertain" && recordedSends.has(id))
-        uncertainIds.push(id);
+      else if (outcome === "uncertain") uncertainIds.push(id);
     }
     return { confirmedIds, failedIds, uncertainIds, waitingIds };
   };
@@ -1238,6 +1244,13 @@ async function runApplyAgentPrivate(
         continue;
       }
       const value = observedControlValue(control, next.controls);
+      if (
+        redactVerificationText(value) !== value ||
+        wasObservedInPrivateMailbox(value)
+      ) {
+        reviewFilled.delete(fieldKey);
+        continue;
+      }
       const existing = reviewFilled.get(fieldKey);
       const label = reviewLabels.get(fieldKey) ?? questionPrompt(control);
       if (existing?.answer.value === value) {
@@ -1269,6 +1282,11 @@ async function runApplyAgentPrivate(
       ? []
       : (next.summaryRows ?? [])
     ).entries()) {
+      if (
+        redactVerificationText(row.value) !== row.value ||
+        wasObservedInPrivateMailbox(row.value)
+      )
+        continue;
       const label = normalizeFormQuestionPrompt(row.label);
       const peers = [...reviewFilled.values()].filter(
         (entry) =>
@@ -2066,7 +2084,7 @@ async function runApplyAgentPrivate(
                     invalidFields: fieldNames((control) => control.invalid),
                   },
                   review: {
-                    reviewFilled: [...reviewFilled.values()],
+                    reviewFilled: safeReviewFilled(),
                     reviewAttachments: [...reviewAttachments.values()],
                     reviewObservedFieldKeys: [...observedFields],
                   },
@@ -3166,7 +3184,7 @@ async function runApplyAgentPrivate(
         (primaryObservation as ApplyFormObservation | null)?.url ?? null,
       filled,
       attachments,
-      reviewFilled: [...reviewFilled.values()],
+      reviewFilled: safeReviewFilled(),
       reviewObservedFieldKeys: [...observedFields],
       reviewAttachments: [...reviewAttachments.values()],
       pauses,
