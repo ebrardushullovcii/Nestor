@@ -8,12 +8,34 @@ import {
 
 import { createSourceInstructionArtifact } from "../test-fixtures";
 import {
+  buildSourceDebugPhasePacket,
   deriveSourceDebugStartingUrls,
   classifySourceDebugAttemptOutcome,
   resolveSourceDebugCompletion,
   resolveSourceDebugPhases,
   shouldFinishSourceDebugEarly,
 } from "./workspace-source-debug-helpers";
+
+test("the replay packet asks for extraction proof and a posting detail before finish", () => {
+  const packet = buildSourceDebugPhasePacket(
+    "replay_verification",
+    [],
+    [],
+    null,
+  );
+  expect(packet.phaseGoal).toContain("draft guidance");
+  expect(packet.successCriteria).toEqual(
+    expect.arrayContaining([
+      expect.stringMatching(/job listings/i),
+      expect.stringMatching(
+        /posting samples with extract_jobs.*save_jobs_from_data.*observed API data/i,
+      ),
+      expect.stringMatching(
+        /open a posting detail page.*before calling finish/i,
+      ),
+    ]),
+  );
+});
 
 test("uses the typed security blocker when a browser check has no completion mode", () => {
   const result = DiscoveryRunResultSchema.parse({

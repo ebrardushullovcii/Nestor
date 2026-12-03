@@ -881,6 +881,26 @@ export function createJobSearchRunner(
       parentSignal: AbortSignal,
     ) => {
       const readSignal = parentSignal;
+      const siteId = Number(source.target.id);
+      const recordHealthy = (
+        signedIn: boolean,
+        inventory?: SourceInventory,
+      ) => {
+        siteRows.record(
+          siteId,
+          {
+            lastSearchedAt: new Date().toISOString(),
+            health: "healthy",
+            staleReason: null,
+            lane: inventory?.lane ?? lane,
+            signInState:
+              lane === "browser" && signedIn ? "signed_in" : "not_required",
+            ...(inventory?.provider ? { provider: inventory.provider } : {}),
+          },
+          false,
+        );
+        siteDirty = true;
+      };
       const recordAccess = (count: number) => {
         if (
           !count ||
@@ -889,40 +909,17 @@ export function createJobSearchRunner(
           source.row.state === "failed"
         )
           return;
-        const siteId = Number(source.target.id);
         const pendingAccess = access.pending(siteId);
         const signedIn =
           pendingAccess || siteRows.get(siteId)?.signInState === "signed_in";
         source.completeAccess ??= () => {
           access.complete(siteId);
-          siteRows.record(
-            siteId,
-            {
-              lastSearchedAt: new Date().toISOString(),
-              health: "healthy",
-              lane,
-              signInState:
-                lane === "browser" && signedIn ? "signed_in" : "not_required",
-            },
-            false,
-          );
-          siteDirty = true;
+          recordHealthy(signedIn);
         };
         // Keep an open sign-in ticket pending (and avoid marking health healthy)
         // until detail reads finish verifying access.
         if (pendingAccess) return;
-        siteRows.record(
-          siteId,
-          {
-            lastSearchedAt: new Date().toISOString(),
-            health: "healthy",
-            lane,
-            signInState:
-              lane === "browser" && signedIn ? "signed_in" : "not_required",
-          },
-          false,
-        );
-        siteDirty = true;
+        recordHealthy(signedIn);
       };
       const inventory = await abortable(
         deps.engine.collectSource({
@@ -1019,22 +1016,10 @@ export function createJobSearchRunner(
       ) {
         source.completeAccess = () => {
           const signedIn =
-            access.pending(Number(source.target.id)) ||
-            siteRows.get(Number(source.target.id))?.signInState === "signed_in";
-          access.complete(Number(source.target.id));
-          siteRows.record(
-            Number(source.target.id),
-            {
-              lastSearchedAt: new Date().toISOString(),
-              health: "healthy",
-              lane: inventory.lane ?? lane,
-              signInState:
-                lane === "browser" && signedIn ? "signed_in" : "not_required",
-              ...(inventory.provider ? { provider: inventory.provider } : {}),
-            },
-            false,
-          );
-          siteDirty = true;
+            access.pending(siteId) ||
+            siteRows.get(siteId)?.signInState === "signed_in";
+          access.complete(siteId);
+          recordHealthy(signedIn, inventory);
         };
       }
       write(source);

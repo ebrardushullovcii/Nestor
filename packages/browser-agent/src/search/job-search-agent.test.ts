@@ -2035,6 +2035,72 @@ describe("job search agent", () => {
     );
   });
 
+  test.each([
+    { tool: "extract_jobs", expected: 2 },
+    { tool: "save_jobs_from_data", expected: 1 },
+    { tool: null, expected: 0 },
+  ])(
+    "replay observations report $expected samples before finish after $tool",
+    async ({ tool, expected }) => {
+      const sample = posting("Platform Engineer", "Northwind", "j1");
+      const llmClient = scripted([
+        ...(tool
+          ? [
+              {
+                name: tool,
+                args:
+                  tool === "extract_jobs"
+                    ? { pageType: "search_results" }
+                    : { jobs: [{ ...sample, fullPostingText: true }] },
+              },
+            ]
+          : []),
+        { name: "navigate", args: { url: sample.canonicalUrl } },
+        { name: "finish", args: { reason: "Opened the posting detail." } },
+      ]);
+      const chat = vi.spyOn(llmClient, "chatWithTools");
+      const result = await runJobSearchAgent({
+        hands: hands({ current: rawPage() }),
+        config: config({
+          promptContext: {
+            siteLabel: "Jobs",
+            taskPacket: {
+              phase: "replay_verification",
+              phaseGoal: "Verify the draft",
+              knownFacts: [],
+              avoidStrategyFingerprints: [],
+              successCriteria: [],
+              stopConditions: [],
+            },
+          },
+        }),
+        llmClient,
+        jobExtractor: extractor,
+      });
+      const [initial, tools] = chat.mock.calls[0];
+      expect(initial[0]?.content).toMatch(
+        /before calling finish.*structured posting samples with extract_jobs.*save_jobs_from_data.*observed API data.*open a posting detail page/i,
+      );
+      for (const name of ["extract_jobs", "save_jobs_from_data"]) {
+        expect(
+          tools.find((tool) => tool.function.name === name)?.function
+            .description,
+        ).toMatch(/structured posting samples.*verify/i);
+      }
+      expect(initial.at(-1)?.content).toContain(
+        "Recorded verification samples so far: 0",
+      );
+      const detailView = chat.mock.lastCall?.[0].at(-1)?.content;
+      expect(detailView).toContain(sample.canonicalUrl);
+      expect(detailView).toContain(
+        `Recorded verification samples so far: ${expected}`,
+      );
+      expect(chat).toHaveBeenCalledTimes(tool ? 3 : 2);
+      expect(result.phaseCompletionMode).toBe("structured_finish");
+      expect(result.jobs).toHaveLength(expected);
+    },
+  );
+
   test("a source check returns the model's structured findings", async () => {
     const pages = { current: rawPage() };
     const visited = Array.from(

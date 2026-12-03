@@ -45,10 +45,11 @@ export interface BulkSiteCheckState {
 
 export function describeBulkSiteCheck(check: BulkSiteCheckState): string {
   const count = check.counts;
+  const checked = check.total - count.skipped;
   const progress = check.stopped
-    ? `Stopped. ${check.total - count.skipped} of ${check.total} ${check.total === 1 ? "site" : "sites"} checked.`
-    : `Checked ${check.completed} ${check.completed === 1 ? "site" : "sites"}.`;
-  return `${progress} ${count.validated} validated · ${count.draft} draft · ${count.blocked} blocked · ${count.failed} failed · ${count.skipped} skipped`;
+    ? `Stopped. ${checked} of ${check.total} ${check.total === 1 ? "site" : "sites"} checked.`
+    : `Checked ${checked} ${checked === 1 ? "site" : "sites"}.`;
+  return `${progress} ${count.validated} validated · ${count.draft} draft only · ${count.blocked} blocked · ${count.failed} failed · ${count.skipped} skipped`;
 }
 
 const REVIEW_ACTION_MESSAGES = {

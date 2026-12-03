@@ -620,9 +620,38 @@ export async function runSourceDebugWorkflow(
               : [],
           ),
         );
+        let stopReason = debugResult.warning ?? null;
+        if (!stopReason) {
+          const mode = completion.completionMode;
+          if (
+            mode === "timed_out_with_partial_evidence" ||
+            mode === "timed_out_without_evidence" ||
+            mode === "stalled"
+          ) {
+            stopReason = describeSourceCheckStop({
+              mode,
+              phase,
+              startingUrl: phasePrimaryStartingUrl,
+              lastUrl: lastProgressUrl,
+              jobsFound: debugResult.jobs.length,
+              agentReason: completion.completionReason,
+            });
+          } else if (
+            debugResult.agentMetadata?.incomplete ||
+            (mode !== "structured_finish" && mode !== "forced_finish")
+          ) {
+            stopReason =
+              completion.completionReason ??
+              "Source check ended before it could verify the site.";
+          }
+        }
         const emptyReplaySummary =
           phase === "replay_verification" && outcome === "exhausted_no_progress"
-            ? "Replay verification did not reproduce the expected path. No job cards were found."
+            ? internalRuntimeFailure
+              ? "Replay verification did not complete because the agent runtime failed."
+              : ["Replay recorded no posting samples.", stopReason]
+                  .filter(Boolean)
+                  .join(" ")
             : null;
         const phaseTiming = buildSourceDebugTimingSummary(
           progressEvents.filter((event) => event.phase === phase),
@@ -660,51 +689,31 @@ export async function runSourceDebugWorkflow(
               debugFindings?.navigationTips ?? [],
             ),
           ]),
-          blockerSummary: isInternalSourceDebugFailure(debugResult.warning)
+          blockerSummary: internalRuntimeFailure
             ? null
-            : (debugResult.warning ??
-              (completion.completionMode ===
-                "timed_out_with_partial_evidence" ||
-              completion.completionMode === "timed_out_without_evidence" ||
-              completion.completionMode === "stalled"
-                ? describeSourceCheckStop({
-                    mode: completion.completionMode,
-                    phase,
-                    startingUrl: phasePrimaryStartingUrl,
-                    lastUrl: lastProgressUrl,
-                    jobsFound: debugResult.jobs.length,
-                    agentReason: completion.completionReason,
-                  })
-                : debugResult.agentMetadata?.incomplete ||
-                    (completion.completionMode !== "structured_finish" &&
-                      completion.completionMode !== "forced_finish")
-                  ? (completion.completionReason ??
-                    "Source check ended before it could verify the site.")
-                  : emptyReplaySummary)),
+            : (emptyReplaySummary ?? stopReason),
           resultSummary:
-            !emptyReplaySummary && debugFindings?.summary
-              ? debugFindings.summary
-              : phase === "replay_verification"
-                ? debugResult.jobs.length > 0
-                  ? `Replay verification reached ${debugResult.jobs.length} job result${debugResult.jobs.length === 1 ? "" : "s"} again.`
-                  : isInternalSourceDebugFailure(debugResult.warning)
-                    ? "Replay verification did not complete because the agent runtime failed."
+            emptyReplaySummary ??
+            debugFindings?.summary ??
+            (phase === "replay_verification"
+              ? debugResult.jobs.length > 0
+                ? `Replay recorded ${debugResult.jobs.length} posting sample${debugResult.jobs.length === 1 ? "" : "s"}.`
+                : internalRuntimeFailure
+                  ? "Replay verification did not complete because the agent runtime failed."
+                  : (stopReason ?? "Replay recorded no posting samples.")
+              : phase === "apply_path_validation"
+                ? applyReadyCount > 0
+                  ? `Apply path validation confirmed reusable apply guidance on ${applyReadyCount} job${applyReadyCount === 1 ? "" : "s"} without submitting.`
+                  : internalRuntimeFailure
+                    ? "Apply path validation did not complete because the agent runtime failed."
                     : (debugResult.warning ??
-                      emptyReplaySummary ??
-                      "Replay verification did not reproduce the expected path.")
-                : phase === "apply_path_validation"
-                  ? applyReadyCount > 0
-                    ? `Apply path validation confirmed reusable apply guidance on ${applyReadyCount} job${applyReadyCount === 1 ? "" : "s"} without submitting.`
-                    : isInternalSourceDebugFailure(debugResult.warning)
-                      ? "Apply path validation did not complete because the agent runtime failed."
-                      : (debugResult.warning ??
-                        "Apply path validation did not confirm a reusable apply path.")
-                  : debugResult.jobs.length > 0
-                    ? `${formatStatusLabel(phase)} found ${debugResult.jobs.length} credible job result${debugResult.jobs.length === 1 ? "" : "s"}.`
-                    : isInternalSourceDebugFailure(debugResult.warning)
-                      ? `${formatStatusLabel(phase)} did not complete because the agent runtime failed.`
-                      : (debugResult.warning ??
-                        `${formatStatusLabel(phase)} produced no reusable evidence.`),
+                      "Apply path validation did not confirm a reusable apply path.")
+                : debugResult.jobs.length > 0
+                  ? `${formatStatusLabel(phase)} found ${debugResult.jobs.length} credible job result${debugResult.jobs.length === 1 ? "" : "s"}.`
+                  : internalRuntimeFailure
+                    ? `${formatStatusLabel(phase)} did not complete because the agent runtime failed.`
+                    : (debugResult.warning ??
+                      `${formatStatusLabel(phase)} produced no reusable evidence.`)),
           confidenceScore:
             phase === "apply_path_validation"
               ? applyReadyCount > 0
@@ -1141,11 +1150,11 @@ export function describeSourceCheckStop(input: {
       : `Job Finder hit its safety limit on ${host} while ${activity}, which means it kept working without reaching a conclusion.`;
   const progress =
     input.jobsFound > 0
-      ? `It found ${input.jobsFound} job${input.jobsFound === 1 ? "" : "s"} before stopping`
-      : "It did not reach a job list before stopping";
+      ? ` It recorded ${input.jobsFound} posting sample${input.jobsFound === 1 ? "" : "s"} before stopping.`
+      : "";
   const where =
     input.lastUrl && input.lastUrl !== input.startingUrl
-      ? `; the last page it reached was ${input.lastUrl}.`
-      : ".";
-  return `${why} ${progress}${where} Check this source again; if it keeps stopping at the same point, open ${host} in the browser to see what the site shows.`;
+      ? ` The last page it reached was ${input.lastUrl}.`
+      : "";
+  return `${why}${progress}${where} Check this source again; if it keeps stopping at the same point, open ${host} in the browser to see what the site shows.`;
 }

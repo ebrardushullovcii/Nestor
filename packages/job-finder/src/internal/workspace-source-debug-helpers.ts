@@ -44,7 +44,7 @@ export function buildSourceDebugPhasePacket(
     apply_path_validation:
       "Check whether discovered jobs expose a stable apply path and capture safe apply guidance without submitting.",
     replay_verification:
-      "Replay the learned guidance from scratch and prove it still reaches jobs and details.",
+      "Follow the draft guidance from scratch to the listings and verify that a future search can extract postings and open their details.",
   };
   const successCriteriaByPhase: Record<SourceDebugPhase, string[]> = {
     access_auth_probe: [
@@ -71,8 +71,9 @@ export function buildSourceDebugPhasePacket(
       "Record safe apply-entry guidance without submitting",
     ],
     replay_verification: [
-      "Reach jobs again from scratch",
-      "Open details and recover stable identity again",
+      "Reach the job listings using the draft guidance",
+      "Record structured posting samples with extract_jobs on the page or save_jobs_from_data from observed API data",
+      "Open a posting detail page and confirm its identity before calling finish",
     ],
   };
   const phaseStopConditionsByPhase: Partial<
@@ -147,8 +148,8 @@ export function composeSourceDebugInstructions(
       "If apply requires a specific button, modal, or redirect pattern, record that exact entry behavior.",
     ],
     replay_verification: [
-      "Start fresh from the beginning and follow the learned guidance rather than exploratory behavior.",
-      "Only treat the instructions as validated if they work again.",
+      "Follow the draft guidance to the listings. Use extract_jobs to record structured posting samples, or use save_jobs_from_data for postings in observed API data.",
+      "Open a posting detail page before calling finish. If extraction or the detail path fails, explain what you reached and which step failed.",
     ],
   };
 

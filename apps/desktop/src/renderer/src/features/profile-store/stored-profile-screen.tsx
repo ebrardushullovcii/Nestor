@@ -350,7 +350,7 @@ export function StoredProfileScreen() {
               : `All ${enabledSites.total} enabled ${enabledSites.total === 1 ? "site has" : "sites have"} validated guidance`}
             {enabledSites.blocked.length > 0 ? (
               <span className="text-foreground-soft">
-                {` · ${enabledSites.blocked.length} blocked or need attention (${blockedNames}${blockedMore})`}
+                {` · ${enabledSites.blocked.length} ${enabledSites.blocked.length === 1 ? "site needs" : "sites need"} attention (${blockedNames}${blockedMore})`}
               </span>
             ) : null}
           </p>
