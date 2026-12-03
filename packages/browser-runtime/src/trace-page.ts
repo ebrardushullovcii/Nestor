@@ -288,8 +288,16 @@ async function hasVisiblePostMailboxTextInput(page: Page): Promise<boolean> {
       const visible = await frame.evaluate((selector) => {
         const isVisible = (el: Element): boolean => {
           if (el.getClientRects().length === 0) return false;
+          const ownStyle = getComputedStyle(el);
+          if (
+            ownStyle.display === "none" ||
+            ownStyle.visibility === "hidden" ||
+            ownStyle.opacity === "0"
+          )
+            return false;
           for (
-            let node: Node | null = el;
+            let node: Node | null =
+              el.parentElement ?? el.getRootNode();
             node;
             node =
               node instanceof ShadowRoot
@@ -302,11 +310,7 @@ async function hasVisiblePostMailboxTextInput(page: Page): Promise<boolean> {
             if (node instanceof ShadowRoot) continue;
             if (!(node instanceof Element)) break;
             const style = getComputedStyle(node);
-            if (
-              style.display === "none" ||
-              style.visibility === "hidden" ||
-              style.opacity === "0"
-            )
+            if (style.display === "none" || style.opacity === "0")
               return false;
           }
           return true;
@@ -341,30 +345,78 @@ async function watchTransientPostMailboxInputs(
     const attached = await frame
       .evaluate(
         ({ id, selector }) => {
-          type WatchEntry = { seen: boolean; observers: MutationObserver[] };
+          type WatchEntry = {
+            seen: boolean;
+            observers: MutationObserver[];
+            observeRoot: (root: Document | ShadowRoot) => void;
+          };
           const host = globalThis as unknown as {
             __nestorInputWatches?: Map<string, WatchEntry>;
+            __nestorOrigAttachShadow?: typeof Element.prototype.attachShadow;
           };
           const map = (host.__nestorInputWatches ??= new Map());
-          const entry: WatchEntry = { seen: false, observers: [] };
-          const matchesInput = (node: Node): boolean => {
+          const isVisible = (el: Element): boolean => {
+            if (el.getClientRects().length === 0) return false;
+            const ownStyle = getComputedStyle(el);
+            if (
+              ownStyle.display === "none" ||
+              ownStyle.visibility === "hidden" ||
+              ownStyle.opacity === "0"
+            )
+              return false;
+            for (
+              let node: Node | null = el.parentElement ?? el.getRootNode();
+              node;
+              node =
+                node instanceof ShadowRoot
+                  ? node.host
+                  : node instanceof Element
+                    ? node.parentElement ?? node.getRootNode()
+                    : null
+            ) {
+              if (node instanceof Document) break;
+              if (node instanceof ShadowRoot) continue;
+              if (!(node instanceof Element)) break;
+              const style = getComputedStyle(node);
+              if (style.display === "none" || style.opacity === "0")
+                return false;
+            }
+            return true;
+          };
+          const hasVisibleInput = (node: Node): boolean => {
+            if (!(node instanceof Element)) return false;
+            if (node.matches(selector) && isVisible(node)) return true;
+            for (const el of node.querySelectorAll(selector)) {
+              if (isVisible(el)) return true;
+            }
+            if (node.shadowRoot) {
+              for (const el of node.shadowRoot.querySelectorAll(selector)) {
+                if (isVisible(el)) return true;
+              }
+            }
+            return false;
+          };
+          const matchesAddedInput = (node: Node): boolean => {
             if (!(node instanceof Element)) return false;
             if (node.matches(selector)) return true;
             if (node.querySelector(selector)) return true;
             if (node.shadowRoot?.querySelector(selector)) return true;
+            for (const el of node.querySelectorAll("*")) {
+              if (el.shadowRoot?.querySelector(selector)) return true;
+            }
             return false;
           };
           const observeRoot = (root: Document | ShadowRoot) => {
             const observer = new MutationObserver((records) => {
               for (const rec of records) {
                 if (rec.type === "attributes") {
-                  if (matchesInput(rec.target)) {
+                  if (hasVisibleInput(rec.target)) {
                     entry.seen = true;
                     return;
                   }
                 } else if (rec.type === "childList") {
                   for (const added of rec.addedNodes) {
-                    if (matchesInput(added)) {
+                    if (matchesAddedInput(added)) {
                       entry.seen = true;
                       return;
                     }
@@ -383,7 +435,27 @@ async function watchTransientPostMailboxInputs(
               if (el.shadowRoot) observeRoot(el.shadowRoot);
             }
           };
+          const entry: WatchEntry = { seen: false, observers: [], observeRoot };
           observeRoot(document);
+          if (!host.__nestorOrigAttachShadow) {
+            const orig = Reflect.get(Element.prototype, "attachShadow") as (
+              this: Element,
+              init: ShadowRootInit,
+            ) => ShadowRoot;
+            host.__nestorOrigAttachShadow = orig;
+            Reflect.set(
+              Element.prototype,
+              "attachShadow",
+              function (this: Element, init: ShadowRootInit): ShadowRoot {
+                const shadow = Reflect.apply(orig, this, [init]);
+                for (const active of map.values()) {
+                  if (init.mode === "open") active.observeRoot(shadow);
+                  else active.seen = true;
+                }
+                return shadow;
+              },
+            );
+          }
           map.set(id, entry);
           return true;
         },
@@ -398,14 +470,28 @@ async function watchTransientPostMailboxInputs(
       if (frame.isDetached()) continue;
       const frameSeen = await frame
         .evaluate((id) => {
-          type WatchEntry = { seen: boolean; observers: MutationObserver[] };
+          type WatchEntry = {
+            seen: boolean;
+            observers: MutationObserver[];
+            observeRoot: (root: Document | ShadowRoot) => void;
+          };
           const host = globalThis as unknown as {
             __nestorInputWatches?: Map<string, WatchEntry>;
+            __nestorOrigAttachShadow?: typeof Element.prototype.attachShadow;
           };
-          const entry = host.__nestorInputWatches?.get(id);
+          const map = host.__nestorInputWatches;
+          const entry = map?.get(id);
           if (!entry) return false;
           for (const observer of entry.observers) observer.disconnect();
-          host.__nestorInputWatches?.delete(id);
+          map?.delete(id);
+          if (map && map.size === 0 && host.__nestorOrigAttachShadow) {
+            Reflect.set(
+              Element.prototype,
+              "attachShadow",
+              host.__nestorOrigAttachShadow,
+            );
+            delete host.__nestorOrigAttachShadow;
+          }
           return entry.seen;
         }, watchId)
         .catch(() => true);

@@ -425,32 +425,50 @@ test("omits retained screenshot when an emailed code is typed into an ordinary e
       });
       await traceFinalPage(page);
 
-      // Once the application reaches a confirmation screen (even with a visibility:hidden form),
-      // the post-mailbox confirmation screenshot is retained cleanly, and pre-captured bytes are never reused.
-      await page.setContent(`
+      // Hidden confirmation forms (display:none, visibility:hidden, opacity:0) retain confirmation PNGs
+      // even on Playwright's real screenshot fallback path (no native capture mock).
+      const plainContext = await browser.newContext();
+      const plainPage = await plainContext.newPage();
+      bindTracePage(plainPage, "hidden-confirm-playwright");
+      for (const hiddenStyle of [
+        "display: none",
+        "visibility: hidden",
+        "opacity: 0",
+      ]) {
+        await plainPage.setContent(`
+          <form style="${hiddenStyle}">
+            <textarea>2026</textarea>
+          </form>
+          <h1>Application submitted</h1>
+        `);
+        await traceFinalPage(plainPage);
+      }
+
+      // A visibility:visible descendant overriding a visibility:hidden ancestor IS visible -> shot omitted.
+      await plainPage.setContent(`
         <form style="visibility: hidden">
-          <label for="grad">Graduation year</label>
-          <textarea id="grad">2026</textarea>
+          <textarea style="visibility: visible">1947</textarea>
         </form>
         <h1>Application submitted</h1>
       `);
-      const nativeCapture = vi.fn(() => Promise.resolve(pngBytes));
-      bindTracePage(page, "ordinary-otp-shot", nativeCapture);
-      await traceFinalPage(page);
-      expect(nativeCapture).toHaveBeenCalledTimes(1);
+      await traceFinalPage(plainPage);
 
-      // A transient textarea that appears during native capture and disappears before the post-capture check
-      // causes the screenshot to be omitted (shot: null).
+      // A transient textarea inside a brand-new shadow root created during capture -> shot omitted.
+      await page.setContent(`<h1>Application submitted</h1>`);
       bindTracePage(page, "ordinary-otp-shot", async () => {
         await page.evaluate(() => {
+          const host = document.createElement("div");
+          document.body.appendChild(host);
+          const root = host.attachShadow({ mode: "open" });
           const ta = document.createElement("textarea");
           ta.value = "1947";
-          document.body.appendChild(ta);
-          ta.remove();
+          root.appendChild(ta);
+          host.remove();
         });
         return pngBytes;
       });
       await traceFinalPage(page);
+      await plainContext.close();
     });
     const file = readdirSync(dir).find((name) => name.endsWith(".jsonl"))!;
     const events = readFileSync(path.join(dir, file), "utf8")
@@ -458,11 +476,14 @@ test("omits retained screenshot when an emailed code is typed into an ordinary e
       .split("\n")
       .map((line) => JSON.parse(line) as { event: string; shot?: string | null })
       .filter((entry) => entry.event === "page_snapshot");
-    expect(events).toHaveLength(4);
+    expect(events).toHaveLength(7);
     expect(events[0]?.shot).toBeNull();
     expect(events[1]?.shot).toBeNull();
     expect(events[2]?.shot).toMatch(/^shots\/.+\.png$/u);
-    expect(events[3]?.shot).toBeNull();
+    expect(events[3]?.shot).toMatch(/^shots\/.+\.png$/u);
+    expect(events[4]?.shot).toMatch(/^shots\/.+\.png$/u);
+    expect(events[5]?.shot).toBeNull();
+    expect(events[6]?.shot).toBeNull();
   } finally {
     await browser.close();
     rmSync(dir, { recursive: true, force: true });
