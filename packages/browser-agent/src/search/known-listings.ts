@@ -1,11 +1,15 @@
 import type { KnownJobUrlLookup } from "@nestor/contracts";
 import { postingRouteHash } from "./job-identity";
 
-/** Preserve queries, path case and hash routes. Ordinary anchors are local. */
+/** Preserve listing parameters, path case and hash routes. */
 export function postingUrlKey(url: string): string {
   try {
     const parsed = new URL(url);
+    parsed.pathname = parsed.pathname.replace(/\/+$/u, "") || "/";
     parsed.hash = postingRouteHash(parsed);
+    for (const name of [...parsed.searchParams.keys()])
+      if (name.toLowerCase().startsWith("utm_"))
+        parsed.searchParams.delete(name);
     parsed.searchParams.sort();
     return parsed.href;
   } catch {

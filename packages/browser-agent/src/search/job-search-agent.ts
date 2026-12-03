@@ -893,6 +893,7 @@ async function runJobSearchAgentPrivate(
     };
   }
   const mechanicallyCollected: JobPosting[] = [];
+  const pendingMechanical = new Set<string>();
   const collectionNotes: string[] = [];
   if (
     config.inventoryOnly &&
@@ -911,34 +912,39 @@ async function runJobSearchAgentPrivate(
       source: { id: config.source, label: siteLabel },
       ...(input.signal ? { signal: input.signal } : {}),
       allowUrl: (url) => isAllowedUrl(url, config.navigationPolicy).valid,
-      onPage: async (cards, { visitedUrls, pendingUrls }) => {
-        for (const card of cards)
-          postings.set(
-            card.url,
-            JobPostingSchema.parse({
-              source: config.source,
-              sourceJobId: card.sourceJobId ?? card.url,
-              canonicalUrl: card.url,
-              title: card.title,
-              company: card.companyHint || "Company not stated on card",
-              location: card.locationHint || "Location not stated on card",
-              description: card.text,
-              workMode: [],
-              applyPath: "unknown",
-              easyApplyEligible: false,
-              salaryText: null,
-              discoveredAt: now().toISOString(),
-              detailQuality: "card_only",
-              ...(card.closed
-                ? {
-                    searchRejection: {
-                      category: "closed",
-                      reason: "Closed vacancy card.",
-                    },
-                  }
-                : {}),
-            }),
-          );
+      onPage: async (cards, { visitedUrls, pendingUrls, finished }) => {
+        for (const card of cards) {
+          const posting = JobPostingSchema.parse({
+            source: config.source,
+            sourceJobId: card.sourceJobId ?? card.url,
+            canonicalUrl: card.url,
+            title: card.title,
+            company: card.companyHint || "Company not stated on card",
+            location: card.locationHint || "Location not stated on card",
+            description: card.text,
+            workMode: [],
+            applyPath: "unknown",
+            easyApplyEligible: false,
+            salaryText: null,
+            discoveredAt: now().toISOString(),
+            detailQuality: "card_only",
+            ...(card.closed
+              ? {
+                  searchRejection: {
+                    category: "closed",
+                    reason: "Closed vacancy card.",
+                  },
+                }
+              : {}),
+          });
+          const key = jobKey(posting);
+          if (!postings.has(key)) pendingMechanical.add(key);
+          postings.set(key, posting);
+        }
+        // Leave incomplete batches available to the navigation model before
+        // any of their addresses can enter the detail-read queue.
+        if (!finished) return;
+        pendingMechanical.clear();
         await config.onCheckpoint?.({
           revision: postings.size,
           savedAt: now().toISOString(),
@@ -1028,14 +1034,11 @@ async function runJobSearchAgentPrivate(
   let pageContentRevision = 0;
   let readContentRevision = 0;
   let decisionRevision = 0;
+  const mechanicallyPending = (job: JobPosting) =>
+    pendingMechanical.has(jobKey(job));
   const savedCount = () =>
-    collected.filter((job) => !job.searchRejection).length;
-  // The inventory consumer receives retained cards, so apply the model's
-  // place decisions before publishing checkpoints as well as the final result.
-  const collectedForResult = () =>
-    config.inventoryOnly
-      ? collected.filter((job) => job.searchRejection?.category !== "place")
-      : [...collected];
+    collected.filter((job) => !mechanicallyPending(job) && !job.searchRejection)
+      .length;
   const keep = (job: JobPosting): boolean => {
     const key = jobKey(job);
     if (catalogKeys && !catalogKeys.has(key)) {
@@ -1213,7 +1216,7 @@ async function runJobSearchAgentPrivate(
       currentUrl: lastCheckpointUrl,
       lastStableUrl: lastCheckpointUrl,
       stepCount: steps,
-      collectedJobs: collectedForResult(),
+      collectedJobs: collected.filter((job) => !mechanicallyPending(job)),
       visitedUrls: [...safeVisitedUrls],
       remainingWork: remainingWork.map((work) => String(traceSafe(work))),
       unreadPages: [...pendingPageReads]
@@ -1339,6 +1342,10 @@ async function runJobSearchAgentPrivate(
       const args = parseToolArguments(raw);
       const pageType =
         args.pageType === "job_detail" ? "job_detail" : "search_results";
+      const observation = await pageTools.observe();
+      if (!observation.url) {
+        return { kind: "ok", content: "There is no page to read yet." };
+      }
       const rejections = new Map<
         string,
         {
@@ -1364,9 +1371,13 @@ async function runJobSearchAgentPrivate(
             ? (rawRejection as Record<string, unknown>)
             : {};
         const category = ListingRejectionCategorySchema.safeParse(row.category);
-        if (typeof row.url === "string" && rejections.has(row.url)) continue;
+        const url =
+          typeof row.url === "string" && row.url.trim()
+            ? URL.parse(row.url, observation.url)
+            : null;
         if (
-          typeof row.url !== "string" ||
+          !url ||
+          (url.protocol !== "https:" && url.protocol !== "http:") ||
           !category.success ||
           typeof row.reason !== "string" ||
           !row.reason.trim()
@@ -1376,7 +1387,9 @@ async function runJobSearchAgentPrivate(
           );
           continue;
         }
-        rejections.set(row.url, {
+        const key = postingUrlKey(url.href);
+        if (rejections.has(key)) continue;
+        rejections.set(key, {
           category: category.data,
           reason: row.reason.trim(),
         });
@@ -1385,14 +1398,10 @@ async function runJobSearchAgentPrivate(
         typeof args.maxJobs === "number"
           ? Math.max(1, Math.floor(args.maxJobs))
           : 20;
-      const observation = await pageTools.observe();
       let pageText =
         pageType === "search_results" && hands.readLinkedText
           ? observation.bodyTextExcerpt
           : await hands.readText();
-      if (!observation.url) {
-        return { kind: "ok", content: "There is no page to read yet." };
-      }
       recordListingRead(observation.url, observation.bodyTextExcerpt);
       let savedListingsSkipped = 0;
       if (!isSourceCheck && pageType === "search_results") {
@@ -1401,16 +1410,17 @@ async function runJobSearchAgentPrivate(
         // after each scroll took minutes per call (R8 Wellfound, Working
         // Nomads). A card the model is deciding on again is read again.
         const savedThisRun = new Set(
-          collected.map((job) => postingUrlKey(job.canonicalUrl)),
+          collected
+            .filter((job) => !mechanicallyPending(job))
+            .map((job) => postingUrlKey(job.canonicalUrl)),
         );
         const lookupKnownUrls = config.lookupKnownUrls;
-        const unseen = await omitKnownListingItems(pageText, async (urls) => [
-          ...(lookupKnownUrls ? await lookupKnownUrls(urls) : []),
-          ...urls.filter(
-            (url) =>
-              savedThisRun.has(postingUrlKey(url)) && !rejections.has(url),
-          ),
-        ]);
+        const unseen = await omitKnownListingItems(pageText, async (urls) =>
+          [
+            ...(lookupKnownUrls ? await lookupKnownUrls(urls) : []),
+            ...urls.filter((url) => savedThisRun.has(postingUrlKey(url))),
+          ].filter((url) => !rejections.has(postingUrlKey(url))),
+        );
         pageText = unseen.text;
         savedListingsSkipped = unseen.skippedUrls.length;
         for (const url of unseen.skippedUrls) {
@@ -1535,20 +1545,20 @@ async function runJobSearchAgentPrivate(
       const found = pageRead.found;
       // A rejection whose address matches nothing read here is reported back,
       // never a reason to drop the rest of the page's saves.
-      const unmatchedRejections = [...rejections.keys()].filter(
-        (url) => !found.some((job) => job.canonicalUrl === url),
-      );
+      const unmatchedRejections = new Set(rejections.keys());
       const added: JobPosting[] = [];
       const skipped: string[] = [];
       const ignoredBefore = outsideCatalogAttempts;
       for (const partial of found) {
-        const decision = rejections.get(partial.canonicalUrl ?? "");
+        const key = postingUrlKey(partial.canonicalUrl ?? "");
+        const decision = rejections.get(key);
         const posting = toPosting(
           normalizeExtractedJobSourceId({
             ...partial,
             ...(decision ? { searchRejection: decision } : {}),
           }),
         );
+        if (posting && decision) unmatchedRejections.delete(key);
         if (posting) posting.producingPageUrl = observation.url;
         if (
           posting?.description &&
@@ -1577,7 +1587,8 @@ async function runJobSearchAgentPrivate(
           // can correct a provisional result-page rejection.
           if (
             previous &&
-            (posting.listingDetailFetch?.outcome === "enriched" ||
+            (pendingMechanical.delete(key) ||
+              posting.listingDetailFetch?.outcome === "enriched" ||
               (decision &&
                 JSON.stringify(previous.searchRejection ?? null) !==
                   JSON.stringify(posting.searchRejection ?? null)))
@@ -1670,8 +1681,8 @@ async function runJobSearchAgentPrivate(
                 skipped.length > 0
                   ? `Not saved, because they do not look like job postings: ${skipped.join("; ")}. If one is a real job, open its own page and use extract_jobs there.`
                   : null,
-                unmatchedRejections.length > 0
-                  ? `These rejections matched no listing read on this page, so they were not recorded: ${unmatchedRejections.join("; ")}. Use the listing address exactly as shown on the page.`
+                unmatchedRejections.size > 0
+                  ? `These rejections matched no listing read on this page, so they were not recorded: ${[...unmatchedRejections].join("; ")}. Use the listing address exactly as shown on the page.`
                   : null,
                 ...notes,
               ]
@@ -1705,7 +1716,7 @@ async function runJobSearchAgentPrivate(
       const limit =
         typeof requested === "number" ? Math.max(1, Math.floor(requested)) : 40;
       const listed = collected
-        .filter((job) => !job.searchRejection)
+        .filter((job) => !mechanicallyPending(job) && !job.searchRejection)
         .slice(-limit)
         .reverse();
       return Promise.resolve({
@@ -2892,7 +2903,7 @@ async function runJobSearchAgentPrivate(
       coveredPageUrls,
       unreadableListings,
       pagesCovered: coveredPageUrls.length,
-      jobs: collectedForResult(),
+      jobs: [...collected],
       ...(config.requestedListing &&
       typeof listingIndexUrl === "string" &&
       /^https?:\/\//iu.test(listingIndexUrl)

@@ -961,6 +961,41 @@ test("a changing age badge does not make a rejected listing cost another model c
   expect(client.chatWithTools).toHaveBeenCalledTimes(1);
 });
 
+test("a rejected card cannot be streamed on a remembered related verdict", async () => {
+  const kept = card("Data Analyst");
+  const rejected = {
+    ...kept,
+    searchRejection: {
+      category: "place" as const,
+      reason: "On-site elsewhere.",
+    },
+  };
+  const chatWithTools = vi.fn<LLMClient["chatWithTools"]>();
+  const onRelated = vi.fn(() => Promise.resolve());
+  const result = await screenCards({
+    cards: [kept, rejected],
+    client: { chatWithTools },
+    goals: {
+      targetRoles: [kept.title],
+      relatedRoles: [],
+      strategy: "wide_net",
+    },
+    lookupSeenCards: (cards, roleGoalsKey) =>
+      Promise.resolve(
+        cards.map((card) => ({
+          url: card.url,
+          cardFingerprint: card.cardFingerprint,
+          roleGoalsKey,
+          verdict: "related",
+        })),
+      ),
+    onRelated,
+  });
+  expect(chatWithTools).not.toHaveBeenCalled();
+  expect(onRelated).toHaveBeenCalledExactlyOnceWith([kept]);
+  expect(result.related).toEqual([kept]);
+});
+
 test("returns full visible requirements beyond sparse JSON-LD and reads metadata for all bodies in one call", async () => {
   const cards = [
     card("Data Analyst", "one"),

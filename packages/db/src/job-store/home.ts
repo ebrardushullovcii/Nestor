@@ -113,6 +113,19 @@ export function createHomeStore(store: JobStore) {
             | { n: number }
             | undefined
         )?.n ?? 0;
+      // Own-browser application handoffs retain the kind of the original
+      // blocker, but the action is now to finish the posting in a browser.
+      const blockedByKind = new Map(
+        (
+          sql(`SELECT kind, COUNT(*) AS n FROM needs_you
+          WHERE resolved_at IS NULL AND blocked_url IS NOT NULL GROUP BY kind`).all() as {
+            kind: string;
+            n: number;
+          }[]
+        ).map(({ kind, n }) => [kind, n]),
+      );
+      const withoutHandoffs = (kind: string) =>
+        needsYou(kind) - (blockedByKind.get(kind) ?? 0);
       // Open sign-ins by job site, as Needs you lists them: a search
       // sign-in is named by its job site's address, an application's by the
       // page's origin, and one host (without "www.") is one site however
@@ -123,7 +136,7 @@ export function createHomeStore(store: JobStore) {
           `SELECT DISTINCT COALESCE(s.url, t.site_origin) AS url
            FROM needs_you t LEFT JOIN source_needs_you n ON n.task_id = t.id
            LEFT JOIN job_sites s ON s.id = n.source_id
-           WHERE t.kind = 'sign_in' AND t.resolved_at IS NULL`,
+           WHERE t.kind = 'sign_in' AND t.resolved_at IS NULL AND t.blocked_url IS NULL`,
         ).all() as { url: string }[])
           hosts.add(siteHost(url));
         return hosts.size;
@@ -186,9 +199,13 @@ export function createHomeStore(store: JobStore) {
         },
         needsYou: {
           questions: needsYou("question"),
-          signIns: needsYou("sign_in"),
+          signIns: withoutHandoffs("sign_in"),
           signInSites: signInSites(),
-          checks: needsYou("captcha") + needsYou("mfa"),
+          checks: withoutHandoffs("captcha") + withoutHandoffs("mfa"),
+          applicationHandoffs: [...blockedByKind.values()].reduce(
+            (total, count) => total + count,
+            0,
+          ),
         },
         interviewsThisWeek: count(
           `SELECT COUNT(*) AS n FROM tracker_events

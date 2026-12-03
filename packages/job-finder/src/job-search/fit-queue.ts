@@ -60,6 +60,7 @@ export function createRecoveryFitLimit(
 interface FitPrefix {
   active: number;
   warmedAt?: number;
+  warmWithSingleJob: boolean;
 }
 
 type FitLane = "visible" | "priority" | "background";
@@ -117,6 +118,7 @@ export interface FitRequests {
   wake: Set<() => void>;
   /** Shared wire prefixes across search and background scoring. */
   prefixes: Map<string, FitPrefix>;
+  lastDispatchedPrefix?: string;
   now: () => number;
 }
 
@@ -298,7 +300,7 @@ export function createFitQueue(
         return;
       }
       const contextKey = fitContextFingerprint(current, settings?.note);
-      const prefixKey = listingFitPrefixFingerprint(fitWireContext(current));
+      const prefixKey = `${revision}:${listingFitPrefixFingerprint(fitWireContext(current))}`;
       lastPrefix = { revision, key: prefixKey };
       const companyHistory = readFitCompanyApplicationHistory(
         deps.store,
@@ -328,12 +330,12 @@ export function createFitQueue(
         deps.store.setFit(kept);
         for (const fit of kept) answered.add(fit.id);
       }
-      const asked = jobs.filter((job) => !answered.has(job.id));
+      let asked = jobs.filter((job) => !answered.has(job.id));
       if (!asked.length) return;
       // Another queue can read the same new inputs while we are preparing
       // this batch. Claim the prefix before contacting the model.
       for (const [oldKey, oldPrefix] of requests.prefixes)
-        if (!oldPrefix.active && !isWarm(oldPrefix))
+        if (oldKey !== prefixKey && !oldPrefix.active && !isWarm(oldPrefix))
           requests.prefixes.delete(oldKey);
       const prefix = requests.prefixes.get(prefixKey);
       const prefixWarm = isWarm(prefix);
@@ -342,10 +344,25 @@ export function createFitQueue(
           if (!answered.has(job.id)) addPending(job.id, queuedAt);
         return;
       }
-      const batchPrefix = prefix ?? { active: 0 };
+      const batchPrefix = prefix ?? {
+        active: 0,
+        warmWithSingleJob:
+          requests.lastDispatchedPrefix !== undefined &&
+          requests.lastDispatchedPrefix !== prefixKey,
+      };
+      if (!prefixWarm && batchPrefix.warmWithSingleJob) {
+        // A different Fit context or employer history needs a new lead
+        // request before the rest of this batch can fan out.
+        const [first, ...rest] = asked;
+        const remaining = new Set(rest.map((job) => job.id));
+        for (const { job, queuedAt } of batch.entries)
+          if (remaining.has(job.id)) addPending(job.id, queuedAt);
+        asked = [first!];
+      }
       activePrefix = batchPrefix;
       batchPrefix.active++;
       requests.prefixes.set(prefixKey, batchPrefix);
+      requests.lastDispatchedPrefix = prefixKey;
       const persist = async (
         updates: Awaited<ReturnType<typeof deps.engine.fitJobs>>,
       ) => {
@@ -470,6 +487,7 @@ export function createFitQueue(
       // A stream delta reports progress, not a completed cache write. Keep
       // the first batch alone until its request has completed successfully.
       batchPrefix.warmedAt = requests.now();
+      batchPrefix.warmWithSingleJob = false;
       if (tracing) {
         traceEvent("fit_batch_completed", {
           batchSize: asked.length,

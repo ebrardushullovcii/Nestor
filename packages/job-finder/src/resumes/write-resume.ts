@@ -15,6 +15,7 @@ import {
   type SavedJob,
   type TailoringMode,
 } from "@nestor/contracts";
+import { withTraceScope } from "@nestor/core/run-trace";
 
 import {
   buildResumeDraftFromTailoredDraft,
@@ -182,18 +183,30 @@ function extractTranslatedWriterHeadline(
   return translated || undefined;
 }
 
+type WriteResumeInput = ResumeWriterInputs & {
+  job: JobDetail;
+  level: ResumeLevel;
+  signal?: AbortSignal;
+  bypassPrefixWarm?: boolean;
+};
+
 /**
  * Writes one job's resume at `level`, retaining the model's output.
  * Returns null for `original`, which sends the imported file.
  */
-export async function writeResume(
+export function writeResume(
   deps: ResumeWriterDeps,
-  input: ResumeWriterInputs & {
-    job: JobDetail;
-    level: ResumeLevel;
-    signal?: AbortSignal;
-    bypassPrefixWarm?: boolean;
-  },
+  input: WriteResumeInput,
+): Promise<ResumeDraft | null> {
+  return withTraceScope(
+    { jobId: input.job.id, runId: `resume_writer_job_${input.job.id}` },
+    () => writeJobResume(deps, input),
+  );
+}
+
+async function writeJobResume(
+  deps: ResumeWriterDeps,
+  input: WriteResumeInput,
 ): Promise<ResumeDraft | null> {
   if (input.level === "original") return null;
   const { settings, signal } = input;
@@ -279,7 +292,7 @@ export async function writeResume(
     generationMethod: "ai",
     headline: null,
   });
-  const written = await deps.aiClient.createResumeDraft({
+  const request: Parameters<JobFinderAiClient["createResumeDraft"]>[0] = {
     ...(signal ? { signal } : {}),
     ...(input.bypassPrefixWarm ? { bypassPrefixWarm: true } : {}),
     profile,
@@ -305,7 +318,10 @@ export async function writeResume(
         previewSignal && signal
           ? AbortSignal.any([previewSignal, signal])
           : (previewSignal ?? signal);
-      const preview = sanitize(assemble(draft, template.id), draft.coreSkills);
+      const preview = sanitize(
+        assemble(draft, template.id),
+        draft.coreSkills,
+      );
       const rendered = await deps.documentManager.renderResumeArtifact({
         ...(checkSignal ? { signal: checkSignal } : {}),
         job,
@@ -337,7 +353,8 @@ export async function writeResume(
         languageFields: collectResumeLanguageFields(preview),
       };
     },
-  });
+  };
+  const written = await deps.aiClient.createResumeDraft(request);
 
   const sanitized = sanitize(
     assemble(

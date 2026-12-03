@@ -123,7 +123,7 @@ export function nextSteps(
       action: "Open Find jobs",
       to: JOB_FINDER_ROUTE_PATHS.discovery,
     });
-  const { questions, signIns, checks } = summary.needsYou;
+  const { questions, signIns, checks, applicationHandoffs } = summary.needsYou;
   // Sites as Needs you counts them (one per host); the sign-ins on them
   // are named beside it when the two numbers differ.
   const signInSites = Math.max(
@@ -154,6 +154,14 @@ export function nextSteps(
       id: "needs-you-checks",
       text: `Pass ${plural(checks, "site check")}`,
       detail: "A CAPTCHA or verification code only you can enter.",
+      action: "Open",
+      to: NEEDS_YOU_PATH,
+    });
+  if (applicationHandoffs > 0)
+    steps.push({
+      id: "needs-you-application-handoffs",
+      text: `Finish ${plural(applicationHandoffs, "application")} in your browser`,
+      detail: "Open your saved answers and résumé in Needs you.",
       action: "Open",
       to: NEEDS_YOU_PATH,
     });

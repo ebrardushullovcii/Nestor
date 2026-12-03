@@ -3,6 +3,7 @@ import {
   JobPostingSchema,
   SourceDebugPhaseEvidenceSchema,
   type BrowserAgentRunCheckpoint,
+  type JobPosting,
   type RawApplyPage,
 } from "@nestor/contracts";
 import { describe, expect, test, vi } from "vitest";
@@ -1281,18 +1282,24 @@ test("browser inventory fallback screens explicit eligibility without requiring 
       { name: "extract_jobs", args: { pageType: "search_results" } },
       { name: "finish", args: { reason: "Inventory collected." } },
     ]),
-    jobExtractor: { extractJobsFromPage: () => Promise.resolve([card, ineligible]) },
+    jobExtractor: {
+      extractJobsFromPage: () => Promise.resolve([card, ineligible]),
+    },
   });
-  expect(result.jobs.map((job) => job.sourceJobId)).toEqual(["inventory"]);
+  expect(result.jobs.map((job) => job.sourceJobId)).toEqual([
+    "inventory",
+    "us-only",
+  ]);
   expect(onCheckpoint).toHaveBeenCalled();
   const checkpointCalls = onCheckpoint.mock.calls as Array<
-    [{ collectedJobs: Array<{ sourceJobId: string }> }]
+    [{ collectedJobs: JobPosting[] }]
   >;
   expect(
-    checkpointCalls.flatMap(([checkpoint]) =>
-      checkpoint.collectedJobs.map((job) => job.sourceJobId),
-    ),
-  ).not.toContain("us-only");
+    checkpointCalls
+      .at(-1)?.[0]
+      .collectedJobs.find((job) => job.sourceJobId === "us-only")
+      ?.searchRejection,
+  ).toEqual(ineligible.searchRejection);
 });
 
 test.each(["same", "text", "link", "unlinked"])(
@@ -2871,13 +2878,22 @@ test.each([false, true])(
   },
 );
 
-test("records the page model's rejections in saved checkpoints with their reasons", async () => {
-  const rejectedUrl = "https://jobs.example.test/jobs/j2";
+test("records the page model's canonicalized rejections in saved checkpoints with their reasons", async () => {
+  const rejectedUrl = "https://jobs.example.test/jobs/J2?a=1&b=2#/jobs/52";
+  const distinctUrls = [
+    rejectedUrl.replace("b=2", "b=3"),
+    rejectedUrl.replace("/J2?", "/j2?"),
+    rejectedUrl.replace("#/jobs/52", "#/jobs/53"),
+  ];
+  const jobs = [rejectedUrl, ...distinctUrls].map((canonicalUrl, index) => ({
+    ...posting("Data Engineer", "Contoso", `j${index}`),
+    canonicalUrl,
+  }));
   const checkpoint = vi.fn<NonNullable<AgentConfig["onCheckpoint"]>>();
   const result = await runJobSearchAgent({
     hands: hands({ current: rawPage() }),
     config: config({ onCheckpoint: checkpoint }),
-    jobExtractor: extractor,
+    jobExtractor: { extractJobsFromPage: () => Promise.resolve(jobs) },
     llmClient: scripted([
       {
         name: "extract_jobs",
@@ -2885,14 +2901,14 @@ test("records the page model's rejections in saved checkpoints with their reason
           pageType: "search_results",
           rejected: [
             {
-              url: rejectedUrl,
+              url: "/jobs/J2/?b=2&utm_source=card&a=1#/jobs/52",
               category: "role",
               reason: "Outside this plan's requested roles.",
             },
           ],
         },
       },
-      { name: "finish", args: { reason: "One match, one rejected." } },
+      { name: "finish", args: { reason: "Three matches, one rejected." } },
     ]),
   });
   expect(
@@ -2908,6 +2924,66 @@ test("records the page model's rejections in saved checkpoints with their reason
       .collectedJobs.find((job) => job.canonicalUrl === rejectedUrl)
       ?.searchRejection?.reason,
   ).toBe("Outside this plan's requested roles.");
+  expect(
+    result.jobs
+      .filter((job) => !job.searchRejection)
+      .map((job) => job.canonicalUrl),
+  ).toEqual(distinctUrls);
+});
+
+test("mechanical cards from an incomplete rendered page wait for the navigation model's decision", async () => {
+  const job = posting("Data Engineer", "Contoso", "j2");
+  const url = "https://jobs.example.test/jobs";
+  const unlinked = ["Site Reliability Engineer", "Platform Designer"]
+    .map(
+      (title) =>
+        `<script type="application/ld+json">${JSON.stringify({ "@type": "JobPosting", title, description: `${title} duties.` })}</script>`,
+    )
+    .join("");
+  const page = {
+    url: () => url,
+    content: () =>
+      Promise.resolve(
+        `<article><h2><a href="${job.canonicalUrl}">${job.title}</a></h2><p>Contoso</p><p>Manchester</p></article>${unlinked}`,
+      ),
+  } as unknown as Page;
+  const decision = {
+    category: "role" as const,
+    reason: "Outside the requested roles.",
+  };
+  const onCheckpoint = vi.fn<NonNullable<AgentConfig["onCheckpoint"]>>();
+  const result = await runJobSearchAgent({
+    page,
+    hands: hands({ current: rawPage({ url, actions: [] }) }),
+    config: config({ inventoryOnly: true, onCheckpoint }),
+    jobExtractor: { extractJobsFromPage: () => Promise.resolve([job]) },
+    llmClient: scripted([
+      {
+        name: "extract_jobs",
+        args: {
+          pageType: "search_results",
+          rejected: [{ url: job.canonicalUrl, ...decision }],
+        },
+      },
+      {
+        name: "finish",
+        args: { reason: "This listing is outside the requested roles." },
+      },
+    ]),
+  });
+  expect(result.jobs).toMatchObject([
+    { canonicalUrl: job.canonicalUrl, searchRejection: decision },
+  ]);
+  expect(onCheckpoint.mock.calls[0]?.[0].collectedJobs).toEqual([]);
+  const observed = onCheckpoint.mock.calls.flatMap(
+    ([checkpoint]) => checkpoint.collectedJobs,
+  );
+  expect(observed.length).toBeGreaterThan(0);
+  expect(
+    observed.every(
+      (posting) => posting.searchRejection?.reason === decision.reason,
+    ),
+  ).toBe(true);
 });
 
 test("a rejection that matches no listing on the page never drops the page's saves", async () => {

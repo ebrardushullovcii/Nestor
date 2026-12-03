@@ -328,6 +328,7 @@ export function openJobStore(
   const searches = closingOnFailure(db, () => createSearches(sql));
   const listeners = new Set<(change: JobChange) => void>();
   let depth = 0;
+  let fitEvidenceRevision = 0;
   let pending: JobChange[] = [];
 
   const notify = (change: JobChange) => {
@@ -355,6 +356,8 @@ export function openJobStore(
       pending.push(change);
       return;
     }
+    if (change.cause === "application_fit" || change.cause === "saved_answers")
+      fitEvidenceRevision++;
     for (const listener of listeners) listener(change);
   };
 
@@ -592,12 +595,12 @@ export function openJobStore(
     },
     requestDeferredFits: (ids) => requestDeferredFits(sql, ids),
     fitCounts: () => fitCounts(sql),
-    fitRevision: () =>
-      String(
-        sql(
-          `SELECT version || ':' || coalesce((SELECT ai_behavior_job_search_remote_counts_as_any_location FROM profile_settings WHERE id=1),'') AS revision FROM profile_revision WHERE id=1`,
-        ).get()?.revision ?? "",
-      ),
+    fitRevision: () => {
+      const profileRevision = sql(
+        `SELECT version || ':' || coalesce((SELECT ai_behavior_job_search_remote_counts_as_any_location FROM profile_settings WHERE id=1),'') AS revision FROM profile_revision WHERE id=1`,
+      ).get()?.revision;
+      return `${String(profileRevision ?? "")}:${fitEvidenceRevision}`;
+    },
     fitSummary: (floor) => fitSummary(sql, floor),
     restoreAgeHidden(cutoff) {
       return transaction(() => {

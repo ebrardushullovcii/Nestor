@@ -20,7 +20,13 @@ function summary(toReview: number): HomeSummary {
     readyToApply: 0,
     applyWorking: 0,
     applyWaiting: { needsYou: 0, ready: 0 },
-    needsYou: { questions: 0, signIns: 0, signInSites: 0, checks: 0 },
+    needsYou: {
+      questions: 0,
+      signIns: 0,
+      signInSites: 0,
+      checks: 0,
+      applicationHandoffs: 0,
+    },
     interviewsThisWeek: 0,
     followUpsDue: 0,
     foundToday: 0,
@@ -56,6 +62,7 @@ describe("Home's next steps", () => {
       signIns: 52,
       signInSites: 2,
       checks: 0,
+      applicationHandoffs: 0,
     };
     expect(nextSteps(grouped)[0]).toMatchObject({
       text: "Sign in to 2 job sites",
@@ -63,11 +70,31 @@ describe("Home's next steps", () => {
         "52 sign-ins on these sites; searching or applying there waits until you sign in.",
     });
     const one = summary(0);
-    one.needsYou = { questions: 0, signIns: 3, signInSites: 3, checks: 0 };
+    one.needsYou = {
+      questions: 0,
+      signIns: 3,
+      signInSites: 3,
+      checks: 0,
+      applicationHandoffs: 0,
+    };
     expect(nextSteps(one)[0]).toMatchObject({
       text: "Sign in to 3 job sites",
       detail: "Searching or applying there waits until you do.",
     });
+  });
+
+  it("shows application handoffs and site checks as separate actions", () => {
+    const home = summary(0);
+    home.needsYou.applicationHandoffs = 2;
+    home.needsYou.checks = 1;
+    expect(nextSteps(home).map((step) => step.text)).toEqual([
+      "Pass 1 site check",
+      "Finish 2 applications in your browser",
+    ]);
+    home.needsYou.checks = 0;
+    expect(nextSteps(home).map((step) => step.text)).toEqual([
+      "Finish 2 applications in your browser",
+    ]);
   });
 
   it("puts setting up the profile first until setup is finished", () => {
