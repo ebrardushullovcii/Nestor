@@ -104,8 +104,8 @@ describe("extractOpenAiCompatibleResumeImportStage", () => {
           "each explicit education entry and certification has its own candidate",
         );
         expect(payload).toMatchObject({
+          fullText: blocks.map((block) => block.text).join("\n"),
           documentBundle: {
-            fullText: blocks.map((block) => block.text).join("\n"),
             blocks: blocks.map(({ id, text, sectionHint, bbox }) => ({
               id,
               text,
@@ -319,6 +319,43 @@ describe("extractOpenAiCompatibleResumeImportStage", () => {
   });
 });
 
+test("all four stages cache the same saved context and ordered blocks", async () => {
+  const leads = new Set<string>();
+  const existingProfile = createProfile();
+  const existingSearchPreferences = createPreferences();
+  for (const stage of [
+    "identity_summary",
+    "experience",
+    "background",
+    "shared_memory",
+  ] as const) {
+    await extractOpenAiCompatibleResumeImportStage({
+      stageInput: {
+        stage,
+        existingProfile,
+        existingSearchPreferences,
+        documentBundle,
+      },
+      status,
+      timeoutMs: undefined,
+      fetchModelJson: (_operation, _prompt, payload, options) => {
+        const lead = options?.promptCache?.stableLead;
+        expect(lead).toContain(JSON.stringify(documentBundle.blocks[0]!.text));
+        leads.add(lead!);
+        const suffix = JSON.stringify({
+          stage,
+          ...(stage === "background"
+            ? { fullText: documentBundle.fullText }
+            : {}),
+        });
+        expect(JSON.stringify(payload)).toBe(lead + "," + suffix.slice(1));
+        return Promise.resolve({ candidates: [] });
+      },
+    });
+  }
+  expect(leads.size).toBe(1);
+});
+
 describe("round-three resume context and extraction instructions", () => {
   const source = [
     "Fatima Noor",
@@ -385,11 +422,9 @@ describe("round-three resume context and extraction instructions", () => {
         },
       });
       if (stage === "background")
-        expect(sent).toHaveProperty(
-          "documentBundle.fullText",
-          complete.fullText,
-        );
-      else expect(sent).not.toHaveProperty("documentBundle.fullText");
+        expect(sent).toHaveProperty("fullText", complete.fullText);
+      else expect(sent).not.toHaveProperty("fullText");
+      expect(sent).not.toHaveProperty("documentBundle.fullText");
       const afterBytes = new TextEncoder().encode(JSON.stringify(sent)).length;
       const sentPayload = sent as { documentBundle: object };
       const beforeBytes = new TextEncoder().encode(
@@ -854,18 +889,18 @@ test("chunking keeps ordered background citations with their complete reading te
     operation: "extractResumeImportStage",
     systemPrompt: "Read background",
     modelContextWindowTokens: 20000,
-    payload: { documentBundle: { blocks, fullText } },
+    payload: { documentBundle: { blocks }, stage: "background", fullText },
     fetch: (_prompt, payload) => {
-      const part = (
-        payload as {
-          documentBundle: { blocks: typeof blocks; fullText: string };
-        }
-      ).documentBundle;
+      const part = payload as {
+        documentBundle: { blocks: typeof blocks };
+        fullText: string;
+      };
+      expect(part.documentBundle).not.toHaveProperty("fullText");
       expect(part.fullText).toContain(
-        part.blocks.map((block) => block.text).join("\n"),
+        part.documentBundle.blocks.map((block) => block.text).join("\n"),
       );
       texts.push(part.fullText);
-      ids.push(...part.blocks.map((block) => block.id));
+      ids.push(...part.documentBundle.blocks.map((block) => block.id));
       return Promise.resolve({ candidates: [] });
     },
   });

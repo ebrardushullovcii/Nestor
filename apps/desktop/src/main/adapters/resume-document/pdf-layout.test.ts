@@ -1,9 +1,11 @@
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, test, vi } from "vitest";
+import { groupTextItemsIntoLines } from "./pdf-text-geometry";
 import {
   extractPdfDocumentBundleWithPdfJs,
   inspectPdfLayout,
@@ -19,13 +21,14 @@ function pdf(
   y: number,
   firstPage = "BT /F1 12 Tf 45 55 Td (Full first page) Tj ET\n",
   font = "Helvetica",
+  rotation = 0,
 ) {
   const stream = (text: string) =>
     `<< /Length ${text.length} >>\nstream\n${text}endstream`;
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>",
+    `<< /Type /Page /Parent 2 0 R /Rotate ${rotation} /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>`,
     "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>",
     `<< /Type /Font /Subtype /Type1 /BaseFont /${font} >>`,
     stream(firstPage),
@@ -83,6 +86,167 @@ describe.each(["pdfjs_text", "local_pdf_layout"] as const)("%s", (parser) => {
   const layoutTest = test.skipIf(
     parser === "local_pdf_layout" && !hasPdfPlumber,
   );
+
+  async function firstPage(stream: string, rotation = 0) {
+    const dir = await mkdtemp(path.join(tmpdir(), "resume-rows-"));
+    try {
+      const file = path.join(dir, "rows.pdf");
+      await writeFile(file, pdf(660, stream, "Courier", rotation));
+      return (await parse(file)).blocks.filter(
+        (block) => block.pageNumber === 1,
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  const localResume =
+    process.env.NESTOR_TEST_LOCAL_RESUME_PDF ||
+    path.join(personas, "../../local/Resume.pdf");
+  test.skipIf(
+    !existsSync(localResume) ||
+      (parser === "local_pdf_layout" && !hasPdfPlumber),
+  )("keeps the local resume in printed row order", async () => {
+    const { blocks } = await parse(localResume);
+    for (const number of [1, 3]) {
+      const tops = blocks
+        .filter((b) => b.pageNumber === number && b.bbox)
+        .map((b) => b.bbox!.top);
+      expect(tops.length).toBeGreaterThan(10);
+      expect(tops.every((top, i) => !i || top >= tops[i - 1]! - 3)).toBe(true);
+    }
+    expect(
+      blocks.filter((b) => b.pageNumber === 1 && b.sectionHint === "experience")
+        .length,
+    ).toBeGreaterThan(5);
+    expect(
+      blocks.filter((b) => b.pageNumber === 3 && b.sectionHint === "education")
+        .length,
+    ).toBeGreaterThan(1);
+  });
+
+  layoutTest(
+    "keeps bullets, pills, tabular cells and equal-width labels in their physical rows",
+    async () => {
+      const rows: [number, number, string][] = [
+        [40, 750, "Work Experience"],
+        [40, 725, "ACME CORP"],
+        [400, 725.1, "2021 - 2024"],
+        [40, 710, "LONDON, UK"],
+        [40, 695, "-"],
+        [64, 695, "Built reports"],
+        [40, 680, "\\267"],
+        [86, 680, "Reviewed the design"],
+        [40, 655, "Design Lead"],
+        [400, 655.1, "2018 - 2021"],
+        [40, 640, "JAN 2018 - DEC 2021"],
+        [40, 627, "ACME CORP"],
+        [40, 610, "Technical Skills"],
+        [40, 590, "SQL"],
+        [75, 590, "AWS"],
+        [110, 590, "Typing"],
+        [40, 570, "Design"],
+        [200, 570, "Research"],
+        [375, 570, "Testing"],
+        [40, 550, "AWS"],
+        [200, 550, "SQL"],
+        [375, 550, "Excel"],
+        [40, 510, "Education and Training"],
+        [40, 490, "City College"],
+        [400, 490.1, "Boston"],
+      ];
+      const blocks = await firstPage(
+        rows
+          .map(([x, y, s]) => `BT /F1 10 Tf ${x} ${y} Td (${s}) Tj ET\n`)
+          .join(""),
+      );
+      expect(blocks.map((b) => b.text)).toEqual([
+        "Work Experience",
+        "ACME CORP 2021 - 2024",
+        "LONDON, UK",
+        "- Built reports",
+        "• Reviewed the design",
+        "Design Lead 2018 - 2021",
+        "JAN 2018 - DEC 2021",
+        "ACME CORP",
+        "Technical Skills",
+        "SQL AWS Typing",
+        "Design Research Testing",
+        "AWS SQL Excel",
+        "Education and Training",
+        "City College Boston",
+      ]);
+      expect(
+        blocks.filter((b) => b.kind === "heading").map((b) => b.text),
+      ).toEqual([
+        "Work Experience",
+        "Technical Skills",
+        "Education and Training",
+      ]);
+      expect(blocks.map((b) => b.sectionHint)).toEqual([
+        ...Array<string>(8).fill("experience"),
+        ...Array<string>(4).fill("skills"),
+        "education",
+        "education",
+      ]);
+    },
+  );
+
+  layoutTest(
+    "rejoins a single role and its right-aligned location on a page",
+    async () => {
+      const blocks = await firstPage(
+        "BT /F1 10 Tf 410 710.1 Td (LONDON, UK) Tj ET\n" +
+          "BT /F1 10 Tf 40 710 Td (Design Lead) Tj ET\n",
+      );
+      expect(blocks.map((block) => block.text)).toEqual([
+        "Design Lead LONDON, UK",
+      ]);
+    },
+  );
+
+  layoutTest.each([90, 270])(
+    "orders upright text in a %i-degree page viewport",
+    async (rotation) => {
+      const line = (y: number, text: string) => {
+        const matrix =
+          rotation === 90 ? `0 1 -1 0 ${y} 700` : `0 -1 1 0 ${612 - y} 92`;
+        return `BT /F1 10 Tf ${matrix} Tm (${text}) Tj ET\n`;
+      };
+      const [heading, school] = await firstPage(
+        line(180, "Harbor College") + line(150, "Education"),
+        rotation,
+      );
+      expect([heading?.text, school?.text]).toEqual([
+        "Education",
+        "Harbor College",
+      ]);
+      expect(school?.sectionHint).toBe("education");
+      expect(school?.bbox?.left).toBeCloseTo(700);
+      expect(school?.bbox?.top).toBeGreaterThan(heading!.bbox!.top);
+      expect(school?.bbox?.height).toBeCloseTo(10);
+    },
+  );
+
+  if (parser === "pdfjs_text")
+    test.each([90, 270])(
+      "retains reading order and display boxes when the page text itself is sideways (%i degrees)",
+      async (rotation) => {
+        const [heading, degree] = await firstPage(
+          "BT /F1 10 Tf 55 710 Td (BA Design) Tj ET\nBT /F1 10 Tf 55 730 Td (Education) Tj ET\n",
+          rotation,
+        );
+        expect([heading?.text, degree?.text]).toEqual([
+          "Education",
+          "BA Design",
+        ]);
+        expect(degree?.bbox).toEqual(
+          rotation === 90
+            ? { left: 710, top: 55, width: 10, height: 54 }
+            : { left: 72, top: 503, width: 10, height: 54 },
+        );
+      },
+    );
 
   layoutTest.each([
     [
@@ -272,6 +436,70 @@ test("measures the printed last page rather than the first or a word estimate", 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("PDF.js keeps readable text with missing, negative and non-finite metrics", () => {
+  const transform = (y: number) => [10, 0, 0, 10, 42, y];
+  const lines = groupTextItemsIntoLines(
+    [
+      { str: "Missing", transform: transform(750) },
+      { str: "Zero", transform: transform(730), width: -10, height: 0 },
+      {
+        str: "Invalid",
+        transform: transform(710),
+        width: Infinity,
+        height: NaN,
+      },
+      { str: "Lost position", transform: transform(NaN) },
+    ],
+    { convertToViewportPoint: (x, y) => [x, 792 - y] },
+  );
+  expect(lines.map((line) => line.text)).toEqual([
+    "Missing",
+    "Zero",
+    "Invalid",
+    "Lost position",
+  ]);
+  expect(lines.map((line) => line.bbox)).toEqual([
+    ...[32, 52, 72].map((top) => ({ left: 42, top, width: 0, height: 10 })),
+    null,
+  ]);
+});
+
+test.skipIf(!hasPdfPlumber)(
+  "the sidecar serializes decimal and degenerate rectangles as finite geometry",
+  () => {
+    const sidecar = fileURLToPath(
+      new URL("../scripts/resume_parser_sidecar.py", import.meta.url),
+    );
+    const probe = `
+from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import patch
+import json, runpy, sys
+parser = runpy.run_path(sys.argv[1])
+def word(text, x):
+    return dict(text=text, x0=Decimal(x), x1=Decimal(x), top=4, bottom=3, height=0, upright=True)
+rows = [[word("one", "7.25"), word("two", "16.25")], [word("unknown", "NaN")]]
+page = SimpleNamespace(extract_text_lines=lambda **kw: [{"chars": row} for row in rows])
+with patch("pdfplumber.utils.extract_words", side_effect=lambda chars, **kw: chars):
+    print(json.dumps([parser["pdf_layout_lines"](page),
+        [parser["pdf_page_dimension"](v) for v in [Decimal("520.5"), 0, -2, None, float("inf")]]], allow_nan=False))
+`;
+    const result = spawnSync(
+      python,
+      [...(python === "py" ? ["-3"] : []), "-c", probe, sidecar],
+      { encoding: "utf8", windowsHide: true },
+    );
+    expect(result.stderr).toBe("");
+    expect(JSON.parse(result.stdout)).toEqual([
+      [
+        { text: "one two", bbox: { left: 7.25, top: 4, width: 9, height: 0 } },
+        { text: "unknown", bbox: null },
+      ],
+      [520.5, null, null, null, null],
+    ]);
+  },
+);
 
 test("silences pdfjs-dist optional canvas polyfill warnings without hiding unrelated warnings", async () => {
   const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});

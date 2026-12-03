@@ -2,6 +2,7 @@ import base64
 import hashlib
 import html
 import json
+import math
 import os
 import pathlib
 import re
@@ -875,6 +876,19 @@ def repair_pdf_token_wraps(text: str) -> str:
     )
 
 
+def pdf_number(value: Any) -> Optional[float]:
+    try:
+        number = float(value)
+        return number if math.isfinite(number) else None
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def pdf_page_dimension(value: Any) -> Optional[float]:
+    number = pdf_number(value)
+    return number if number and number > 0 else None
+
+
 def pdf_layout_lines(page: Any) -> List[Dict[str, Any]]:
     from pdfplumber.utils import extract_words
 
@@ -885,18 +899,25 @@ def pdf_layout_lines(page: Any) -> List[Dict[str, Any]]:
         words = extract_words(row["chars"], x_tolerance=2, y_tolerance=3)
         segments: List[List[Dict[str, Any]]] = []
         for word in words:
-            if not segments or (word["upright"] and word["x0"] - segments[-1][-1]["x1"] > word["height"]):
+            previous = segments[-1] if segments else []
+            left = pdf_number(word["x0"])
+            end = pdf_number(previous[-1]["x1"]) if previous else None
+            height = max(4.0, pdf_number(word["height"]) or 0.0)
+            bullet = len(previous) == 1 and previous[0]["text"] in {"•", "-", "▪", "●", "◦", "*"}
+            if not previous or (word["upright"] and not bullet and left is not None
+                                and end is not None and left - end > max(18.0, 2 * height)):
                 segments.append([])
             segments[-1].append(word)
 
         for segment in segments:
             text = " ".join(word["text"] for word in segment)
-            x = min(word["x0"] for word in segment)
-            y = min(word["top"] for word in segment)
-            right = max(word["x1"] for word in segment)
-            bottom = max(word["bottom"] for word in segment)
-            bbox = {"left": x, "top": y, "width": right - x, "height": bottom - y}
-            if previous_single_row and len(segments) == 1:
+            coords = [[pdf_number(word[key]) for word in segment] for key in ("x0", "top", "x1", "bottom")]
+            if any(None in axis for axis in coords):
+                lines.append({"text": text, "bbox": None})
+                continue
+            x, y, right, bottom = min(coords[0]), min(coords[1]), max(coords[2]), max(coords[3])
+            bbox = {"left": x, "top": y, "width": max(0.0, right - x), "height": max(0.0, bottom - y)}
+            if previous_single_row and len(segments) == 1 and lines[-1]["bbox"] is not None:
                 previous = lines[-1]
                 old = previous["bbox"]
                 # Keep the existing wrap repair on adjacent lines with the same margin.
@@ -940,7 +961,8 @@ def extract_pdf_text(
                 ))
                 lines.extend({"text": url, "bbox": None} for url in urls)
                 page_texts.append("\n".join(line["text"] for line in lines))
-                layouts.append({"lines": lines, "width": page.width, "height": page.height})
+                layouts.append({"lines": lines, "width": pdf_page_dimension(page.width),
+                                "height": pdf_page_dimension(page.height)})
 
         text = normalize_multiline_text(
             "\n\n".join(page_text for page_text in page_texts if page_text),

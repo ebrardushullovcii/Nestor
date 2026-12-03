@@ -397,6 +397,7 @@ export async function fetchCompleteResumeImportJson(input: {
   systemPrompt: string;
   payload: Record<string, unknown> & {
     documentBundle: ImportDocument;
+    fullText?: string | null;
   };
   modelContextWindowTokens: number | null;
   chunkPath?: string;
@@ -426,12 +427,21 @@ export async function fetchCompleteResumeImportJson(input: {
         (part) => ({ ...input.payload, candidates: part }),
       );
     } else {
-      parts = splitImportDocument(input.payload.documentBundle).map(
-        (documentBundle) => ({
+      const { documentBundle, fullText } = input.payload;
+      if (fullText !== undefined) {
+        parts = splitImportDocument({ ...documentBundle, fullText }).map(
+          ({ fullText: partText, ...bundle }) => ({
+            ...input.payload,
+            documentBundle: bundle,
+            fullText: partText ?? null,
+          }),
+        );
+      } else {
+        parts = splitImportDocument(documentBundle).map((bundle) => ({
           ...input.payload,
-          documentBundle,
-        }),
-      );
+          documentBundle: bundle,
+        }));
+      }
     }
     const results: Record<string, unknown>[] = [];
     for (const [index, payload] of parts.entries()) {
@@ -521,7 +531,7 @@ export async function extractOpenAiCompatibleResumeImportStage(input: {
         text: block.text,
         ...(block.bbox ? { bbox: block.bbox } : {}),
       })),
-      ...(blocks.length === 0 || input.stageInput.stage === "background"
+      ...(blocks.length === 0
         ? { fullText: input.stageInput.documentBundle.fullText }
         : {}),
     },
@@ -553,6 +563,9 @@ export async function extractOpenAiCompatibleResumeImportStage(input: {
     payload: {
       ...sharedPayload,
       stage: input.stageInput.stage,
+      ...(blocks.length > 0 && input.stageInput.stage === "background"
+        ? { fullText: input.stageInput.documentBundle.fullText }
+        : {}),
     },
   });
 
