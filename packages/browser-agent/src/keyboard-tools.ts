@@ -5,6 +5,10 @@ import type {
 import { z } from "zod";
 import { rememberVerificationSecret } from "@nestor/core/run-trace";
 import { describeObservation } from "./apply/apply-prompts";
+import {
+  formatBoundedOptionList,
+  type StoreContextPart,
+} from "./apply/picker-options";
 import type { ApplyFormObservation, ApplyPageHands } from "./apply/types";
 
 export const KEYBOARD_TOOL_DEFINITIONS: AgentLoopToolDefinition[] = [
@@ -61,6 +65,7 @@ export function createKeyboardTools(
   hands: Pick<ApplyPageHands, "typeKeys" | "pressKey">,
   observe: () => Promise<ApplyFormObservation>,
   describe: (observation: ApplyFormObservation) => string = describeObservation,
+  storeContextPart?: StoreContextPart,
 ): AgentLoopTool[] {
   return KEYBOARD_TOOL_DEFINITIONS.map((definition) => ({
     definition,
@@ -79,6 +84,7 @@ export function createKeyboardTools(
       }
       let result;
       let lead: string;
+      let typedQuery: string | undefined;
       let verificationWrite = false;
       if (definition.function.name === "type_keys") {
         const parsed = textInput.safeParse(args);
@@ -91,6 +97,7 @@ export function createKeyboardTools(
         if (!hands.typeKeys)
           throw new Error("This browser has no key-by-key typing mechanic.");
         const { ref, text, replace } = parsed.data;
+        typedQuery = text;
         const before = await observe();
         verificationWrite =
           before.controls.find((c) => c.ref === ref)?.credentialRole ===
@@ -126,7 +133,7 @@ export function createKeyboardTools(
       }
       const optionFacts =
         !verificationWrite && result.optionList
-          ? `\n${result.optionList.complete ? "Option list after lookup" : "Observed option list (incomplete)"}: ${JSON.stringify(result.optionList)}`
+          ? `\n${result.optionList.complete ? "Option list after lookup" : "Observed option list (incomplete)"}: ${JSON.stringify(formatBoundedOptionList(result.optionList, { query: typedQuery, storeContextPart }))}`
           : "";
       const resultText = result.ok
         ? lead

@@ -3,13 +3,21 @@ import { rememberVerificationSecret } from "@nestor/core/run-trace";
 import { describeBrowserError } from "@nestor/contracts";
 import type {
   ApplyPersonRequest,
-  ApplyPickerOptions,
   ApplicationAttemptQuestion,
   StoredApplyPickerAttempt,
   ApplyWriteResult,
 } from "@nestor/contracts";
 import { meaningHash, meaningTargetHash } from "./answer-meaning";
 import { normalizeSignal } from "./control-classification";
+import {
+  formatBoundedOfferedOptions,
+  formatBoundedOptionList,
+  formatBoundedPickerInspection,
+  LARGE_PICKER_OPTION_LIMIT,
+  type BoundedPickerInspectionView,
+  type BoundedPickerOptionsInput,
+  type StoreContextPart,
+} from "./picker-options";
 import { questionPrompt } from "./question-text";
 import { formWritingInstructions } from "./own-words";
 import {
@@ -46,6 +54,7 @@ export interface ApplyExecutorDeps {
   config: ApplyAgentConfig;
   now: () => Date;
   guardState: ApplyGuardState;
+  storeContextPart?: StoreContextPart;
   openSendForClick?: (
     observation: ApplyFormObservation,
     ref: string,
@@ -347,6 +356,7 @@ function writeFacts(
   after?: ApplyFormObservation,
   ref?: string,
   privateField = false,
+  options?: BoundedPickerOptionsInput,
 ): string {
   const control = after?.controls.find((entry) => entry.ref === ref);
   if (
@@ -370,12 +380,35 @@ function writeFacts(
           : {}),
       }
     : result.controlState;
+  const query = options?.query?.trim() || control?.value.trim() || undefined;
+  const boundedOptionList = result.optionList
+    ? formatBoundedOptionList(result.optionList, {
+        query,
+        storeContextPart: options?.storeContextPart,
+      })
+    : null;
   return (
     (state ? ` Control state: ${JSON.stringify(state)}.` : "") +
-    (result.optionList
-      ? ` Option list: ${JSON.stringify(result.optionList)}.`
+    (boundedOptionList
+      ? ` Option list: ${JSON.stringify(boundedOptionList)}.`
       : "")
   );
+}
+
+function offeredOptionsFact(
+  result: Extract<ApplyWriteResult, { ok: false }>,
+  options?: BoundedPickerOptionsInput,
+): string {
+  if (!result.offeredOptions?.length) return "";
+  // For large pickers, Option list already carries the bounded/archived options.
+  if (
+    result.offeredOptions.length > LARGE_PICKER_OPTION_LIMIT &&
+    result.optionList?.options.length
+  ) {
+    return "";
+  }
+  const formatted = formatBoundedOfferedOptions(result.offeredOptions, options);
+  return formatted ? ` Offered options: ${formatted}.` : "";
 }
 
 /** Execute the model's call and return the browser result, in every apply mode. */
@@ -422,7 +455,7 @@ export async function executeApplyProposal(
         "Picker inspection is unavailable in this browser session.",
       );
     const pickers: (
-      | ({ ref: string; label: string } & ApplyPickerOptions)
+      | ({ ref: string; label: string } & BoundedPickerInspectionView)
       | { ref: string; label?: string; error: string }
     )[] = [];
     const controls = new Map(
@@ -440,7 +473,17 @@ export async function executeApplyProposal(
       }
       const label = questionPrompt(control);
       try {
-        pickers.push({ ref, label, ...(await inspectPicker(ref)) });
+        const inspected = await inspectPicker(ref);
+        const query =
+          proposal.query?.trim() || control.value.trim() || undefined;
+        pickers.push({
+          ref,
+          label,
+          ...formatBoundedPickerInspection(inspected, {
+            query,
+            storeContextPart: deps.storeContextPart,
+          }),
+        });
       } catch (error) {
         config.signal?.throwIfAborted();
         pickers.push({
@@ -514,14 +557,22 @@ export async function executeApplyProposal(
               : await config.hands.setToggle(proposal.ref, proposal.checked);
       }
       const after = await config.hands.observe();
+      const query =
+        proposal.tool === "type"
+          ? proposal.text
+          : proposal.tool === "select"
+            ? proposal.option
+            : undefined;
+      const factOptions = {
+        query,
+        storeContextPart: deps.storeContextPart,
+      };
       if (!result.ok)
         return {
           ...failed(
             result.error +
-              writeFacts(result, after, proposal.ref) +
-              (result.offeredOptions?.length
-                ? ` Offered options: ${JSON.stringify(result.offeredOptions)}.`
-                : ""),
+              writeFacts(result, after, proposal.ref, false, factOptions) +
+              offeredOptionsFact(result, factOptions),
             proposal.tool === "upload",
           ),
           observation: after,
@@ -529,7 +580,7 @@ export async function executeApplyProposal(
       deps.guardState.hasWritten = true;
       return {
         kind: "moved",
-        note: `Completed ${proposal.tool}: ${result.observedValue}.${writeFacts(result, after, proposal.ref)}`,
+        note: `Completed ${proposal.tool}: ${result.observedValue}.${writeFacts(result, after, proposal.ref, false, factOptions)}`,
         observation: after,
         progress: observation.signature !== after.signature,
       };
@@ -618,6 +669,13 @@ export async function executeApplyProposal(
           ? await config.hands.chooseOption(proposal.ref, value)
           : await config.hands.setToggle(proposal.ref, proposal.checked);
     const after = await config.hands.observe();
+    const factOptions = {
+      query:
+        proposal.tool === "type" || proposal.tool === "select"
+          ? value
+          : undefined,
+      storeContextPart: deps.storeContextPart,
+    };
     if (!result.ok)
       return {
         ...failed(
@@ -629,10 +687,10 @@ export async function executeApplyProposal(
               after,
               proposal.ref,
               control.credentialRole === "one_time_code",
+              factOptions,
             ) +
-            (control.credentialRole !== "one_time_code" &&
-            result.offeredOptions?.length
-              ? ` Offered options: ${JSON.stringify(result.offeredOptions)}.`
+            (control.credentialRole !== "one_time_code"
+              ? offeredOptionsFact(result, factOptions)
               : ""),
         ),
         observation: after,
@@ -648,7 +706,7 @@ export async function executeApplyProposal(
       return {
         ...failed(
           `The picker did not keep "${proposal.option}" selected.` +
-            writeFacts(result, after, proposal.ref),
+            writeFacts(result, after, proposal.ref, false, factOptions),
         ),
         observation: after,
       };
@@ -698,7 +756,7 @@ export async function executeApplyProposal(
     };
     return {
       kind: "filled",
-      stateNote: writeFacts(result, after, proposal.ref),
+      stateNote: writeFacts(result, after, proposal.ref, false, factOptions),
       filled: {
         ref: control.ref,
         label: questionPrompt(control),
@@ -734,7 +792,7 @@ export async function executeApplyProposal(
             : await config.hands.goBack();
     if (proposal.tool === "click") {
       const written = result as ApplyWriteResult;
-      pressNote += ` Result: ${written.ok ? written.observedValue : written.error}.${writeFacts(written)}`;
+      pressNote += ` Result: ${written.ok ? written.observedValue : written.error}.${writeFacts(written, undefined, undefined, false, { query: control?.value, storeContextPart: deps.storeContextPart })}`;
     }
     const clickFacts = "clickFacts" in result ? result.clickFacts : undefined;
     if (clickFacts)

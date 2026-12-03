@@ -956,7 +956,27 @@ export async function readWholeList(
               }
             }
             const beforeScroll = scroller.scrollTop;
-            scroller.scrollTop += Math.max(scroller.clientHeight * 0.8, 40);
+            // When every row is already mounted in the DOM (not virtualized),
+            // jump straight to the end to check for infinite-scroll loading
+            // instead of stepping through hundreds of already-read rows.
+            let jumpToEnd = false;
+            if (!windowed() && rows.length >= 2) {
+              const firstRect = rows[0]!.getBoundingClientRect();
+              const lastRect = rows[rows.length - 1]!.getBoundingClientRect();
+              const avgHeight = (firstRect.height + lastRect.height) / 2;
+              if (
+                firstRect.height > 0 &&
+                lastRect.height > 0 &&
+                rows.length * avgHeight >= scroller.scrollHeight * 0.85 &&
+                lastRect.bottom - firstRect.top >=
+                  scroller.scrollHeight - Math.max(scroller.clientHeight, 40)
+              ) {
+                jumpToEnd = true;
+              }
+            }
+            scroller.scrollTop = jumpToEnd
+              ? scroller.scrollHeight
+              : scroller.scrollTop + Math.max(scroller.clientHeight * 0.8, 40);
             scroller.dispatchEvent(new Event("scroll"));
             await wait(120);
             if (scroller.scrollTop === beforeScroll) {

@@ -1094,11 +1094,14 @@ describe("reading the choices of lists the page draws itself", () => {
         document.addEventListener('keydown',event=>{if(event.key==='Escape'){input.setAttribute('aria-expanded','false');list.hidden=true;}});
       </script>`);
       await page.locator("#choices").click();
+      const raw = await readRawApplyPage(page);
       expect(
-        (await readRawApplyPage(page)).controls.find(
-          (control) => control.id === "choices",
-        )?.options,
+        raw.controls.find((control) => control.id === "choices")?.options,
       ).toEqual(options);
+      expect(raw.clickables.filter((entry) => entry.role === "option")).toEqual(
+        [],
+      );
+      expect(raw.bodyText).not.toContain(options.at(-1)!);
     } finally {
       await page.close();
     }

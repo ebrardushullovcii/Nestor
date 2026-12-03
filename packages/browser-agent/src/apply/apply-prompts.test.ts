@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { createApplySystemPrompt, describeObservation } from "./apply-prompts";
+import {
+  createApplySystemPrompt,
+  describeObservation,
+  describeObservationUpdate,
+} from "./apply-prompts";
 import { buildApplyFormObservation } from "./page-hands";
 import { applicationResumeFactsMessage } from "./model-facts";
 import type { ApplyAgentConfig } from "./types";
@@ -95,7 +99,13 @@ describe("createApplySystemPrompt", () => {
       );
       expect(prompt).toContain("Ask only for the missing commitment");
       expect(prompt).toContain(
+        'Privacy or visibility blocklist fields (e.g. "Which companies should NOT see your profile?" or "Hide my profile from...") ask a visibility preference, NOT your current employer',
+      );
+      expect(prompt).toContain(
         "Keep reusable questions concise and employer-neutral",
+      );
+      expect(prompt).toContain(
+        "For choice questions, mirror the site's actual question and option meanings accurately without inverting or distorting what any option selects",
       );
       expect(prompt).toContain("{ref, question}");
     });
@@ -137,6 +147,9 @@ describe("createApplySystemPrompt", () => {
       );
       expect(prompt).toContain("Annualize monthly pay × 12");
       expect(prompt).toContain(
+        "explicitly apply the net-to-gross tax multiplier before currency conversion — never enter raw annualized net pay (such as net monthly × 12) into an annual gross salary field",
+      );
+      expect(prompt).toContain(
         "choose a consistent mid-to-upper target, starting at the midpoint unless an overlapping published band supports another anchor",
       );
     });
@@ -174,6 +187,12 @@ describe("createApplySystemPrompt", () => {
         "A challenge or status code alone is insufficient",
       );
       expect(prompt).toContain("Stop unchanged retries/refills once confirmed");
+      expect(prompt).toContain(
+        "establishes two explicit server-side anti-bot or verification rejections",
+      );
+      expect(prompt).toContain(
+        "stop further submit_application presses immediately, and call finish with needsPerson: true and onPage: own_browser instead of retrying again",
+      );
       expect(prompt).toContain(
         "Without the selected CV after repeated failures, skip finishWhenReady and Send",
       );
@@ -252,8 +271,8 @@ describe("createApplySystemPrompt", () => {
     expect(filled.length).toBeLessThan(2000);
   });
 
-  it("surfaces a concise option format preview for long dropdowns without truncating choices", () => {
-    const options = [
+  it("surfaces only an option preview (no full choices list) for controls with > 8 options while keeping <= 8 inline", () => {
+    const longOptions = [
       "Afghanistan +93",
       "Albania +355",
       "Algeria +213",
@@ -265,6 +284,7 @@ describe("createApplySystemPrompt", () => {
       "Kosovo +383",
       "United Kingdom +44",
     ];
+    const shortOptions = ["Yes", "No", "Prefer not to say"];
     const observation = buildApplyFormObservation(
       {
         url: "https://apply.example.test/form",
@@ -291,7 +311,30 @@ describe("createApplySystemPrompt", () => {
             value: "",
             checked: false,
             multiple: false,
-            options,
+            options: longOptions,
+            selectedOptionLabel: "",
+          },
+          {
+            index: 1,
+            tagName: "select",
+            inputType: "select",
+            role: "",
+            id: "authorized",
+            name: "authorized",
+            label: "Work authorized",
+            groupLabel: "",
+            placeholder: "",
+            autocomplete: "",
+            required: true,
+            invalid: false,
+            validationMessage: "",
+            disabled: false,
+            readOnly: false,
+            visible: true,
+            value: "",
+            checked: false,
+            multiple: false,
+            options: shortOptions,
             selectedOptionLabel: "",
           },
         ],
@@ -310,8 +353,196 @@ describe("createApplySystemPrompt", () => {
     expect(rendered).toContain(
       'option preview (10 choices, e.g. "Afghanistan +93", "Albania +355", "Algeria +213")',
     );
-    for (const option of options) {
-      expect(rendered).toContain(option);
-    }
+    expect(rendered).not.toContain("choices: Afghanistan +93");
+    expect(rendered).not.toContain("Austria +43");
+    expect(rendered).toContain("choices: Yes | No | Prefer not to say");
+  });
+
+  it("excludes giant open combobox listbox dumps from choices, Other clickable things, and Page text update while keeping small autocompletes", () => {
+    const schools = Array.from(
+      { length: 2820 },
+      (_, index) => `School Option ${String(index + 1).padStart(4, "0")}`,
+    );
+    const closed = buildApplyFormObservation(
+      {
+        url: "https://apply.example.test/greenhouse",
+        title: "Apply",
+        bodyText: "Education\nSchool\nDegree\nSubmit application",
+        controls: [
+          {
+            index: 0,
+            tagName: "input",
+            inputType: "text",
+            role: "combobox",
+            id: "school",
+            name: "school",
+            label: "School",
+            groupLabel: "Education",
+            placeholder: "Select...",
+            autocomplete: "",
+            required: false,
+            invalid: false,
+            validationMessage: "",
+            disabled: false,
+            readOnly: false,
+            visible: true,
+            value: "",
+            checked: false,
+            multiple: false,
+            options: [],
+            selectedOptionLabel: "",
+          },
+        ],
+        actions: [],
+        links: [],
+        headings: [],
+        clickables: [
+          {
+            index: 0,
+            label: "Dismiss banner",
+            role: "button",
+            tagName: "div",
+            visible: true,
+            disabled: false,
+            topOffset: 10,
+          },
+        ],
+        openedTabs: [],
+        loading: false,
+        validationErrors: [],
+        stepLabel: null,
+      },
+      "2026-12-03T10:00:00.000Z",
+    );
+    const open = buildApplyFormObservation(
+      {
+        url: "https://apply.example.test/greenhouse",
+        title: "Apply",
+        bodyText: `Education\nSchool\n${schools.join("\n")}\nDegree\nSubmit application`,
+        controls: [
+          {
+            index: 0,
+            tagName: "input",
+            inputType: "text",
+            role: "combobox",
+            id: "school",
+            name: "school",
+            label: "School",
+            groupLabel: "Education",
+            placeholder: "Select...",
+            autocomplete: "",
+            required: false,
+            invalid: false,
+            validationMessage: "",
+            disabled: false,
+            readOnly: false,
+            visible: true,
+            value: "",
+            checked: false,
+            multiple: false,
+            options: schools,
+            selectedOptionLabel: "",
+          },
+        ],
+        actions: [],
+        links: [],
+        headings: [],
+        clickables: [
+          {
+            index: 0,
+            label: "Dismiss banner",
+            role: "button",
+            tagName: "div",
+            visible: true,
+            disabled: false,
+            topOffset: 10,
+          },
+          ...schools.map((label, offset) => ({
+            index: offset + 1,
+            label,
+            role: "option",
+            tagName: "div",
+            visible: true,
+            disabled: false,
+            topOffset: 100 + offset,
+          })),
+        ],
+        openedTabs: [],
+        loading: false,
+        validationErrors: [],
+        stepLabel: null,
+      },
+      "2026-12-03T10:00:01.000Z",
+    );
+
+    const full = describeObservation(open);
+    const update = describeObservationUpdate(open, closed);
+    expect(full).toContain(
+      'option preview (2820 choices, e.g. "School Option 0001", "School Option 0002", "School Option 0003")',
+    );
+    expect(full).not.toContain("choices: School Option");
+    expect(full).not.toContain("School Option 1500");
+    expect(full).toContain("Dismiss banner");
+    expect(full.length).toBeLessThan(2000);
+    expect(update).not.toContain("Other clickable things:");
+    expect(update).not.toContain("Page text update:");
+    expect(update).not.toContain("School Option 1500");
+    expect(update.length).toBeLessThan(1000);
+
+    // Small (<= 8) autocomplete suggestions remain clickable as option rows.
+    const smallAutocomplete = buildApplyFormObservation(
+      {
+        url: "https://apply.example.test/city",
+        title: "Apply",
+        bodyText: "Location\nPristina, Kosovo",
+        controls: [
+          {
+            index: 0,
+            tagName: "input",
+            inputType: "text",
+            role: "combobox",
+            id: "city",
+            name: "city",
+            label: "Location",
+            groupLabel: "",
+            placeholder: "",
+            autocomplete: "",
+            required: true,
+            invalid: false,
+            validationMessage: "",
+            disabled: false,
+            readOnly: false,
+            visible: true,
+            value: "Pristina",
+            checked: false,
+            multiple: false,
+            options: ["Pristina, Kosovo"],
+            selectedOptionLabel: "",
+          },
+        ],
+        actions: [],
+        links: [],
+        headings: [],
+        clickables: [
+          {
+            index: 0,
+            label: "Pristina, Kosovo",
+            role: "option",
+            tagName: "div",
+            visible: true,
+            disabled: false,
+            topOffset: 50,
+          },
+        ],
+        openedTabs: [],
+        loading: false,
+        validationErrors: [],
+        stepLabel: null,
+      },
+      "2026-12-03T10:00:02.000Z",
+    );
+    expect(describeObservation(smallAutocomplete)).toContain(
+      "Other clickable things:\n- e0: Pristina, Kosovo",
+    );
   });
 });

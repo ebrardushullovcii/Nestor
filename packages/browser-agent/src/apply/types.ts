@@ -655,7 +655,7 @@ export interface ApplyAgentResult {
  */
 export type ApplyProposal =
   | { tool: "observe" }
-  | { tool: "inspect_pickers"; refs: string[] }
+  | { tool: "inspect_pickers"; refs: string[]; query?: string }
   | { tool: "read_text"; ref?: string }
   | { tool: "navigate"; url: string; reason?: string }
   | { tool: "follow_link"; ref: string; reason?: string }

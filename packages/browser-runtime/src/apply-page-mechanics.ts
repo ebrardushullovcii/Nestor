@@ -988,7 +988,20 @@ export function collectApplyDocumentSnapshot(
     }
     return false;
   };
-  const renderedText = (root: ParentNode): string => {
+  const largeListboxes = new Set<Element>();
+  const isLargeOpenListbox = (node: Element): boolean => {
+    if (largeListboxes.has(node)) return true;
+    if (node.getAttribute("role")?.toLowerCase() !== "listbox") return false;
+    if (node.querySelectorAll("[role='option']").length > 8) {
+      largeListboxes.add(node);
+      return true;
+    }
+    return false;
+  };
+  const renderedText = (
+    root: ParentNode,
+    skipLargeListboxes = false,
+  ): string => {
     const parts: string[] = [];
     const rootStyle = root instanceof Element ? getComputedStyle(root) : null;
     if (
@@ -1021,11 +1034,12 @@ export function collectApplyDocumentSnapshot(
       const style = getComputedStyle(node);
       if (style.display !== "contents" && !isElementVisible(node)) continue;
       if (hiddenPickerAnnouncement(node)) continue;
+      if (skipLargeListboxes && isLargeOpenListbox(node)) continue;
       const block = !["inline", "inline-block", "contents"].includes(
         style.display,
       );
       if (block) parts.push("\n");
-      parts.push(renderedText(node.shadowRoot ?? node));
+      parts.push(renderedText(node.shadowRoot ?? node, skipLargeListboxes));
       if (block) parts.push("\n");
     }
     return parts.join(" ");
@@ -2511,6 +2525,8 @@ export function collectApplyDocumentSnapshot(
           // A button already has its own ref, with its form's action:
           // neither it nor anything inside it (a label span, an icon),
           // across shadow roots, is a second name to press it under.
+          const isOptionRole =
+            element.getAttribute("role")?.toLowerCase() === "option";
           for (
             let node: Element | null = element;
             node;
@@ -2519,11 +2535,13 @@ export function collectApplyDocumentSnapshot(
               (node.getRootNode() instanceof ShadowRoot
                 ? (node.getRootNode() as ShadowRoot).host
                 : null)
-          )
+          ) {
             if (
               node.matches(`${selectors.actions}, ${selectors.listboxTriggers}`)
             )
               return [];
+            if (isOptionRole && isLargeOpenListbox(node)) return [];
+          }
           const html = element as HTMLElement;
           const rect = html.getBoundingClientRect();
           const label =
@@ -2549,7 +2567,7 @@ export function collectApplyDocumentSnapshot(
         }))(matching(selectors.clickables)),
     [],
   );
-  let bodyText = renderedText(document.body ?? document);
+  let bodyText = renderedText(document.body ?? document, true);
   for (const code of completedVerificationCodes)
     bodyText = bodyText.replaceAll(code, "[code omitted]");
   return {

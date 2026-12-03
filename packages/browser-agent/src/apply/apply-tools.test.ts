@@ -71,6 +71,15 @@ test("inspect_pickers publishes and parses a non-empty list of control refs", ()
     ok: true,
     proposal: { tool: "inspect_pickers", refs: ["c4", "c7"] },
   });
+  expect(
+    parseApplyProposal(
+      "inspect_pickers",
+      '{"refs":["c6"],"query":"  Oxford  "}',
+    ),
+  ).toEqual({
+    ok: true,
+    proposal: { tool: "inspect_pickers", refs: ["c6"], query: "Oxford" },
+  });
   for (const refs of [undefined, "c4", [], ["c4", 7], ["c4", " "]]) {
     expect(
       parseApplyProposal("inspect_pickers", JSON.stringify({ refs })).ok,

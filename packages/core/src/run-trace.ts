@@ -15,6 +15,10 @@ export { traceSafe };
 import {
   auxiliaryVerificationTraceIsOmitted,
   holdVerificationTrace,
+  isOmittedMailboxToolCallId,
+  isVerificationMailboxUrl,
+  redactVerificationText,
+  rememberOmittedMailboxToolCallId,
   verificationHistoryIsPrivate,
   verificationIsPrivate,
 } from "./verification-privacy.mjs";
@@ -36,6 +40,8 @@ const traceLabels = new Set([
   "name",
   "outcome",
   "abortReason",
+  "abortOrigin",
+  "idleReason",
   "failureKind",
   "phase",
   "tabId",
@@ -43,6 +49,7 @@ const traceLabels = new Set([
   "network",
   "ai",
 ]);
+const traceMetadataLabels = new Set(["billing_source"]);
 const traceTimestamps = new Set(["at", "ts", "startedAt", "finishedAt"]);
 const traceNumbers = new Set([
   "pid",
@@ -52,6 +59,15 @@ const traceNumbers = new Set([
   "captureMs",
   "httpStatus",
   "retryAfterMs",
+  "headersReceivedAtMs",
+  "firstByteAtMs",
+  "lastByteAtMs",
+  "firstModelDeltaAtMs",
+  "lastModelDeltaAtMs",
+  "maxInterDeltaMs",
+  "socketIdleMs",
+  "modelProgressIdleMs",
+  "heartbeatCount",
   "calls",
   "inputTokens",
   "outputTokens",
@@ -71,6 +87,17 @@ const traceNumbers = new Set([
   "prompt_cache_miss_tokens",
   "cache_creation_input_tokens",
   "cache_read_input_tokens",
+]);
+const traceMetadataNumbers = new Set([
+  "cost",
+  "list_cost",
+  "allowance",
+  "input",
+  "output",
+  "reasoning",
+  "cache_read",
+  "cache_write_5m",
+  "cache_write_1h",
 ]);
 const traceEfforts = new Set(["effort", "reasoningEffort", "reasoning_effort"]);
 const tracePayloads = new Set([
@@ -97,6 +124,8 @@ const traceMetadataObjects = new Set([
   "output_config",
   "runConfiguration",
   "usage",
+  "opencode",
+  "tokens",
   "estimated",
   "nestor_estimated",
   "prompt_tokens_details",
@@ -104,6 +133,62 @@ const traceMetadataObjects = new Set([
   "input_tokens_details",
   "output_tokens_details",
 ]);
+const traceUrlPattern = /\bhttps?:\/\/[^\s"'<>\\`]+/giu;
+const mailboxOrCodePayloadPattern =
+  /\b(?:inbox\s*\(\d+\)|webmail|unread\s+(?:email|mail|message)s?|private\s+mailbox)\b|(?:security|verification|authentication|confirm(?:ation)?|one[- ]time|email(?:ed)?)\s*[_-]?\s*code|\botp\b/iu;
+
+function toolValueHasMailboxOrCodeContent(value: unknown): boolean {
+  if (typeof value === "string") {
+    if (redactVerificationText(value) !== value) return true;
+    for (const url of value.match(traceUrlPattern) ?? []) {
+      if (isVerificationMailboxUrl(url)) return true;
+    }
+    if (mailboxOrCodePayloadPattern.test(value)) return true;
+    if (/^\s*[[{]/u.test(value)) {
+      try {
+        return toolValueHasMailboxOrCodeContent(JSON.parse(value));
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+  if (Array.isArray(value)) return value.some(toolValueHasMailboxOrCodeContent);
+  if (!value || typeof value !== "object") return false;
+  return Object.values(value).some(toolValueHasMailboxOrCodeContent);
+}
+
+function shouldRedactPostMailboxToolEvent(
+  record: Record<string, unknown>,
+): boolean {
+  const name =
+    typeof record.name === "string"
+      ? record.name
+      : typeof record.tool === "string"
+        ? record.tool
+        : "";
+  if (name === "record_verification_code_lookup") return true;
+  const callId =
+    typeof record.id === "string"
+      ? record.id
+      : typeof record.toolCallId === "string"
+        ? record.toolCallId
+        : null;
+  if (
+    callId &&
+    name !== "close_tab" &&
+    name !== "switch_tab" &&
+    isOmittedMailboxToolCallId(callId)
+  ) {
+    return true;
+  }
+  return (
+    toolValueHasMailboxOrCodeContent(record.arguments) ||
+    toolValueHasMailboxOrCodeContent(record.result) ||
+    toolValueHasMailboxOrCodeContent(record.error) ||
+    toolValueHasMailboxOrCodeContent(record.url)
+  );
+}
 
 /** Keep only trace metadata at known paths. Never traverse a payload as metadata. */
 function redactVerificationTrace(
@@ -113,7 +198,8 @@ function redactVerificationTrace(
   const sanitized: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(record)) {
     if (
-      (traceLabels.has(key) &&
+      ((traceLabels.has(key) ||
+        (level === "metadata" && traceMetadataLabels.has(key))) &&
         (value === null ||
           (typeof value === "string" &&
             /^[a-z0-9][a-z0-9_.:/-]*$/iu.test(value) &&
@@ -121,7 +207,9 @@ function redactVerificationTrace(
       (traceTimestamps.has(key) &&
         typeof value === "string" &&
         /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/u.test(value)) ||
-      ((traceNumbers.has(key) || key === "ts") &&
+      ((traceNumbers.has(key) ||
+        key === "ts" ||
+        (level === "metadata" && traceMetadataNumbers.has(key))) &&
         typeof value === "number" &&
         Number.isFinite(value)) ||
       (traceEfforts.has(key) &&
@@ -144,7 +232,12 @@ function redactVerificationTrace(
       sanitized[key] = redactVerificationTrace({ effort }, "metadata");
     } else if (level === "event" && key === "shot") {
       sanitized.shot = null;
-    } else if (traceMetadataObjects.has(key)) {
+    } else if (
+      traceMetadataObjects.has(key) &&
+      value &&
+      typeof value === "object" &&
+      !Array.isArray(value)
+    ) {
       sanitized[key] = redactVerificationTrace(traceRecord(value), "metadata");
     } else if (level !== "metadata" && tracePayloads.has(key)) {
       sanitized[key] = value === null ? null : verificationOmitted;
@@ -249,11 +342,10 @@ export function traceEvent(
 ): void {
   const dir = process.env.NESTOR_RUN_TRACE_DIR;
   if (!dir) return;
-  const isModelOrToolExchange =
-    event.startsWith("provider_") ||
-    event.startsWith("model_turn") ||
-    event === "tool_call" ||
-    event === "tool_call_started";
+  const isModelExchange =
+    event.startsWith("provider_") || event.startsWith("model_turn");
+  const isToolExchange = event === "tool_call" || event === "tool_call_started";
+  const isModelOrToolExchange = isModelExchange || isToolExchange;
   if (auxiliaryVerificationTraceIsOmitted() && !isModelOrToolExchange) return;
   try {
     const record: Record<string, unknown> = {
@@ -272,13 +364,42 @@ export function traceEvent(
       pid: process.pid,
       seq: ++sequence,
     };
-    if (
-      (auxiliaryVerificationTraceIsOmitted() ||
-        verificationHistoryIsPrivate()) &&
-      isModelOrToolExchange
-    ) {
+    const toolCallId =
+      isToolExchange && typeof record.id === "string"
+        ? record.id
+        : isToolExchange && typeof record.toolCallId === "string"
+          ? record.toolCallId
+          : null;
+    const toolName =
+      typeof record.name === "string"
+        ? record.name
+        : typeof record.tool === "string"
+          ? record.tool
+          : "";
+    const recordOmittedToolCall = () => {
+      if (
+        isToolExchange &&
+        toolCallId &&
+        toolName !== "close_tab" &&
+        toolName !== "switch_tab"
+      ) {
+        rememberOmittedMailboxToolCallId(toolCallId);
+      }
+    };
+    const activeVerificationStep =
+      auxiliaryVerificationTraceIsOmitted() ||
+      (verificationIsPrivate() && verificationHistoryIsPrivate());
+    if (activeVerificationStep && isModelOrToolExchange) {
+      recordOmittedToolCall();
       writeTraceRecord(dir, redactVerificationTrace(record));
       return;
+    }
+    if (verificationHistoryIsPrivate() && isModelOrToolExchange) {
+      if (isModelExchange || shouldRedactPostMailboxToolEvent(record)) {
+        recordOmittedToolCall();
+        writeTraceRecord(dir, redactVerificationTrace(record));
+        return;
+      }
     }
     // Hold verification-step facts until the codes used are known.
     if (verificationIsPrivate()) {
@@ -286,7 +407,9 @@ export function traceEvent(
       if (
         holdVerificationTrace((codeSeen) => {
           const safe =
-            verificationHistoryIsPrivate() && isModelOrToolExchange
+            verificationHistoryIsPrivate() &&
+            (isModelExchange ||
+              (isToolExchange && shouldRedactPostMailboxToolEvent(copy)))
               ? redactVerificationTrace(copy)
               : codeSeen
                 ? withoutMailboxImages(copy)

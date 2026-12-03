@@ -5670,3 +5670,416 @@ test("long append-only apply runs preserve the request prefix across former fold
   expect(newestTool).toContain("Fields:\n- c0 [text] · Full name");
   expect(newestTool).toContain("Detailed employer form copy.");
 });
+
+test("surfaces attempt send-ledger summary, HTTP 400 rejections, and upload resets on repeated anti-bot refusals", async () => {
+  const fileControl: RawApplyControl = {
+    ...nameControl(),
+    index: 0,
+    tagName: "input",
+    inputType: "file",
+    id: "resume",
+    name: "resume",
+    label: "Attach resume/CV",
+    value: "",
+    upload: { described: "", nearby: "", shown: true, inputFiles: [] },
+  };
+  const source = page({
+    url: "https://jobs.eu.lever.co/example/abc-123/apply",
+    controls: [fileControl],
+  });
+  const input = config(source);
+  input.authority.mode = "autonomous_submit";
+  input.sources.documents = [
+    {
+      id: "resume",
+      fileName: "candidate-resume.pdf",
+      label: "Resume",
+      kind: "resume",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(new Uint8Array([1, 2, 3])),
+    },
+  ];
+  input.hands.uploadFile = () => {
+    fileControl.upload = {
+      described: "candidate-resume.pdf",
+      nearby: "candidate-resume.pdf",
+      shown: true,
+      fileName: "candidate-resume.pdf",
+      fileSize: 3,
+      inputFiles: [{ name: "candidate-resume.pdf", size: 3 }],
+    };
+    return Promise.resolve({ ok: true, observedValue: "candidate-resume.pdf" });
+  };
+  const leverRefusal =
+    "There was an error verifying your application. Please try again.";
+  input.submitApplication = vi.fn(() => {
+    // Lever returns HTTP 400 and wipes the uploaded resume back to empty.
+    fileControl.upload = {
+      described: "",
+      nearby: "",
+      shown: true,
+      inputFiles: [],
+    };
+    source.validationErrors = [leverRefusal];
+    return Promise.resolve({
+      outcome: "outcome_uncertain" as const,
+      content: `Send press recorded. HTTP 400: ${leverRefusal}`,
+      requestsAfterClick: [
+        {
+          method: "POST",
+          host: "jobs.eu.lever.co",
+          path: "/example/abc-123/apply",
+          status: 400,
+          finalSubmit: true,
+          failure: null,
+          responseText: leverRefusal,
+        },
+      ],
+    });
+  });
+  input.recordSendOutcome = vi.fn().mockResolvedValue({
+    recorded: true,
+    content: "Outcome recorded.",
+  });
+
+  const client = model([
+    { name: "upload", args: { ref: "c0", documentId: "resume" } },
+    { name: "submit_application", id: "lever-send-1", args: { ref: "a0" } },
+    {
+      name: "record_send_outcome",
+      args: {
+        sendCallId: "lever-send-1",
+        outcome: "failed",
+        evidence: `HTTP 400: ${leverRefusal}`,
+      },
+    },
+    { name: "upload", args: { ref: "c0", documentId: "resume" } },
+    { name: "submit_application", id: "lever-send-2", args: { ref: "a0" } },
+    {
+      name: "record_send_outcome",
+      args: {
+        sendCallId: "lever-send-2",
+        outcome: "failed",
+        evidence: `HTTP 400: ${leverRefusal}`,
+      },
+    },
+    {
+      name: "finish",
+      args: {
+        reason:
+          "Lever rejected verification twice with HTTP 400 and wiped the resume.",
+        needsPerson: true,
+        forPerson: [
+          {
+            onPage: "own_browser",
+            instructions:
+              "Open https://jobs.eu.lever.co/example/abc-123/apply in your own browser and attach candidate-resume.pdf.",
+          },
+        ],
+      },
+    },
+  ]);
+
+  const result = await runApplyAgent(input, client);
+  expect(result.pauses[0]?.blocker?.code).toBe("browser_blocked");
+  const finalMessages =
+    vi.mocked(client.chatWithTools).mock.calls.at(-1)?.[0] ?? [];
+  const secondOutcomeReceipt = String(finalMessages.at(-1)?.content ?? "");
+  expect(secondOutcomeReceipt).toContain(
+    "Send ledger summary (this attempt): 2 failed, 0 uncertain.",
+  );
+  expect(secondOutcomeReceipt).toContain(
+    "POST /example/abc-123/apply -> HTTP 400",
+  );
+  expect(secondOutcomeReceipt).toContain(leverRefusal);
+  expect(secondOutcomeReceipt).toContain(
+    "Upload resets observed on this screen: 2 (Attach resume/CV: candidate-resume.pdf cleared after being attached).",
+  );
+});
+
+test("keeps a 2,820-option combobox bounded in Apply tool results while allowing full inspection via read_context_part", async () => {
+  const schools = Array.from(
+    { length: 2820 },
+    (_, index) => `School Option ${String(index + 1).padStart(4, "0")}`,
+  );
+  const schoolControl: RawApplyControl = {
+    ...nameControl(),
+    index: 0,
+    tagName: "input",
+    inputType: "text",
+    role: "combobox",
+    id: "school",
+    name: "school",
+    label: "School",
+    groupLabel: "Education",
+    value: "",
+    options: [],
+  };
+  const source = page({
+    url: "https://job-boards.greenhouse.io/example/jobs/225",
+    controls: [schoolControl],
+    bodyText: "Education\nSchool\nSubmit application",
+  });
+  const input = config(source);
+  input.hands.fillText = (_ref, text) => {
+    schoolControl.value = text;
+    schoolControl.options = schools;
+    source.clickables = schools.map((label, index) => ({
+      index,
+      label,
+      role: "option",
+      tagName: "div",
+      visible: true,
+      disabled: false,
+      topOffset: 100 + index,
+    }));
+    source.bodyText = `Education\nSchool\n${schools.join("\n")}\nSubmit application`;
+    return Promise.resolve({
+      ok: true,
+      observedValue: text,
+      controlState: { present: true, value: text },
+      optionList: {
+        open: true,
+        busy: false,
+        complete: false,
+        options: schools,
+      },
+    });
+  };
+  let turn = 0;
+  let typeResult = "";
+  let readPartResult = "";
+  const client: LLMClient = {
+    chatWithTools: vi.fn<LLMClient["chatWithTools"]>(async (messages) => {
+      await Promise.resolve();
+      const latestTool = [...messages]
+        .reverse()
+        .find((message) => message.role === "tool");
+      if (turn === 0) {
+        turn += 1;
+        return {
+          content: "",
+          toolCalls: [
+            {
+              id: "call_type",
+              type: "function",
+              function: {
+                name: "type",
+                arguments: JSON.stringify({ ref: "c0", text: "" }),
+              },
+            },
+          ],
+        };
+      }
+      if (turn === 1) {
+        turn += 1;
+        typeResult = String(latestTool?.content ?? "");
+        const id = typeResult.match(/"id":"(context-\d+)"/u)?.[1] ?? "";
+        return {
+          content: "",
+          toolCalls: [
+            {
+              id: "call_part",
+              type: "function",
+              function: {
+                name: "read_context_part",
+                arguments: JSON.stringify({ id, offset: 0 }),
+              },
+            },
+          ],
+        };
+      }
+      readPartResult = String(latestTool?.content ?? "");
+      return {
+        content: "",
+        toolCalls: [
+          {
+            id: "call_finish",
+            type: "function",
+            function: {
+              name: "finish",
+              arguments: JSON.stringify({ reason: "Inspected school picker." }),
+            },
+          },
+        ],
+      };
+    }),
+  };
+
+  await runApplyAgent(input, client);
+  expect(typeResult.length).toBeLessThan(8000);
+  expect(typeResult).toContain('"totalOptionCount":2820');
+  expect(typeResult).toContain("option preview (2820 choices, e.g.");
+  expect(typeResult).not.toContain("choices: School Option");
+  expect(typeResult).not.toContain("Other clickable things:");
+  expect(typeResult).not.toContain("School Option 1500");
+  expect(readPartResult).toContain('"totalChars":');
+  expect(readPartResult).toContain("School Option 0001");
+});
+
+test("post-mailbox employer tool events stay unredacted in Apply traces while mailbox content and OTPs remain strictly redacted", async () => {
+  const employerUrl = "https://jobs.eu.lever.co/example/creatio-242/apply";
+  const mailUrl = "https://mail.google.com/mail/u/0/#inbox";
+  const privateSubject = "Private Flight Receipt ZX99";
+  const otp = "648291";
+  const source = page({
+    url: employerUrl,
+    bodyText: "Apply for Engineer at Example",
+    tabs: [
+      {
+        id: "form",
+        url: employerUrl,
+        title: "Apply",
+        active: true,
+        primary: true,
+      },
+    ],
+  });
+  const input = config(source);
+  input.authority.mode = "autonomous_submit";
+  input.hands.openTab = () => {
+    Object.assign(source, {
+      url: mailUrl,
+      bodyText: `Inbox (1) — ${privateSubject} — Security code: ${otp}`,
+      tabs: [
+        {
+          id: "form",
+          url: employerUrl,
+          title: "Apply",
+          active: false,
+          primary: true,
+        },
+        {
+          id: "tab1",
+          url: mailUrl,
+          title: "Gmail",
+          active: true,
+          primary: false,
+        },
+      ],
+    });
+    return Promise.resolve({ ok: true, url: mailUrl });
+  };
+  input.hands.closeTab = () => {
+    Object.assign(source, {
+      url: employerUrl,
+      bodyText: "Apply for Engineer at Example",
+      tabs: [
+        {
+          id: "form",
+          url: employerUrl,
+          title: "Apply",
+          active: true,
+          primary: true,
+        },
+      ],
+    });
+    return Promise.resolve({ ok: true, url: employerUrl });
+  };
+  input.hands.closeAuxiliaryTabs = () => Promise.resolve();
+  input.hands.screenshot = () =>
+    Promise.resolve({
+      dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+      label: "Lever form",
+      bounds: { x: 0, y: 0, width: 1280, height: 800 },
+      viewport: { width: 1280, height: 800 },
+      frames: [],
+    });
+  input.submitApplication = vi.fn().mockResolvedValue({
+    outcome: "outcome_uncertain" as const,
+    content:
+      "Send press recorded. HTTP 400: There was an error verifying your application.",
+  });
+  input.recordSendOutcome = vi.fn().mockResolvedValue({
+    recorded: true,
+    content: "Outcome recorded.",
+  });
+
+  const dir = mkdtempSync(join(tmpdir(), "nestor-apply-post-mail-trace-"));
+  const previous = process.env.NESTOR_RUN_TRACE_DIR;
+  process.env.NESTOR_RUN_TRACE_DIR = dir;
+  try {
+    await runApplyAgent(
+      input,
+      model([
+        { name: "open_tab", args: { url: mailUrl } },
+        {
+          name: "record_send_investigation",
+          args: { channel: "mailbox", result: "no_receipt_observed" },
+        },
+        { name: "close_tab", args: { tabId: "tab1" } },
+        {
+          name: "submit_application",
+          id: "post-mail-send",
+          args: { ref: "a0" },
+        },
+        { name: "wait", args: { milliseconds: 100 } },
+        { name: "screenshot", args: {} },
+        {
+          name: "record_send_outcome",
+          args: {
+            sendCallId: "post-mail-send",
+            outcome: "failed",
+            evidence:
+              "HTTP 400: There was an error verifying your application.",
+          },
+        },
+        {
+          name: "finish",
+          args: {
+            reason: "Lever rejected submission verification.",
+            needsPerson: true,
+            forPerson: [
+              {
+                onPage: "own_browser",
+                instructions: `Complete at ${employerUrl}`,
+              },
+            ],
+          },
+        },
+      ]),
+    );
+
+    const events = readdirSync(dir)
+      .filter((name) => name.endsWith(".jsonl"))
+      .flatMap((name) =>
+        readFileSync(join(dir, name), "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as Record<string, unknown>),
+      );
+    const rawTrace = JSON.stringify(events);
+    expect(rawTrace).not.toContain(privateSubject);
+    expect(rawTrace).not.toContain(otp);
+    expect(rawTrace).not.toContain("mail.google.com");
+
+    const openMail = events.find(
+      (ev) => ev.event === "tool_call" && ev.name === "open_tab",
+    );
+    expect(openMail).toMatchObject({
+      result: "[verification history omitted]",
+    });
+
+    for (const toolName of [
+      "submit_application",
+      "wait",
+      "screenshot",
+      "record_send_outcome",
+      "finish",
+    ]) {
+      const event = events.find(
+        (ev) => ev.event === "tool_call" && ev.name === toolName,
+      );
+      expect(
+        event,
+        `expected unredacted tool_call for ${toolName}`,
+      ).toBeTruthy();
+      expect(event?.arguments).not.toBe("[verification history omitted]");
+      expect(event?.result).not.toBe("[verification history omitted]");
+    }
+  } finally {
+    if (previous === undefined) delete process.env.NESTOR_RUN_TRACE_DIR;
+    else process.env.NESTOR_RUN_TRACE_DIR = previous;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

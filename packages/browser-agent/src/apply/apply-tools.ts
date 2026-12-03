@@ -22,6 +22,7 @@ const STORED_FACT_PARAMETER = {
 const SettledQuestionIdsSchema = z.array(z.number().int().positive());
 const InspectPickersSchema = z.object({
   refs: z.array(z.string().regex(/\S/u)).nonempty(),
+  query: z.string().optional(),
 });
 const EmployerPageLocationSchema = z
   .object({
@@ -107,7 +108,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
       function: {
         name: "inspect_pickers",
         description:
-          "Read the choices offered by several dropdowns in one call. Opens and dismisses each picker in sequence without selecting anything. Returns each field's options, whether it is searchable, and the count when the list was read to the end.",
+          "Read the choices offered by several dropdowns in one call. Opens and dismisses each picker in sequence without selecting anything. Returns each field's options, whether it is searchable, and the count when the list was read to the end. For large pickers (> 40 options), returns matched/nearest options (filtered by optional query) plus total option count and a read_context_part archive handle.",
         parameters: {
           type: "object",
           properties: {
@@ -116,6 +117,11 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
               minItems: 1,
               items: { type: "string", pattern: "\\S" },
               description: "Observed dropdown control handles, such as c4.",
+            },
+            query: {
+              type: "string",
+              description:
+                "Optional search filter for large pickers (> 40 options) to return the closest matching choices directly.",
             },
           },
           required: ["refs"],
@@ -576,18 +582,21 @@ export function parseApplyProposal(
       return { ok: true, proposal: { tool: "observe" } };
     case "inspect_pickers": {
       const parsed = InspectPickersSchema.safeParse(parsedArguments);
-      return parsed.success
-        ? {
-            ok: true,
-            proposal: {
-              tool: "inspect_pickers",
-              refs: parsed.data.refs.map((ref) => ref.trim()),
-            },
-          }
-        : {
-            ok: false,
-            error: "inspect_pickers needs a non-empty list of control refs.",
-          };
+      if (!parsed.success) {
+        return {
+          ok: false,
+          error: "inspect_pickers needs a non-empty list of control refs.",
+        };
+      }
+      const query = parsed.data.query?.trim();
+      return {
+        ok: true,
+        proposal: {
+          tool: "inspect_pickers",
+          refs: parsed.data.refs.map((ref) => ref.trim()),
+          ...(query ? { query } : {}),
+        },
+      };
     }
     case "read_text":
       return {
