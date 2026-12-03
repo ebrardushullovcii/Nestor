@@ -468,6 +468,22 @@ test("omits retained screenshot when an emailed code is typed into an ordinary e
         return pngBytes;
       });
       await traceFinalPage(page);
+      // A hidden field briefly shown via CSS during capture and hidden again before the final scan -> shot omitted.
+      await page.setContent(`
+        <form id="brief-form" style="display: none">
+          <input id="brief-input" type="text" value="1947" />
+        </form>
+        <h1>Application submitted</h1>
+      `);
+      bindTracePage(page, "ordinary-otp-shot", async () => {
+        await page.evaluate(() => {
+          const form = document.getElementById("brief-form")!;
+          form.style.display = "block";
+          form.style.display = "none";
+        });
+        return pngBytes;
+      });
+      await traceFinalPage(page);
       await plainContext.close();
     });
     const file = readdirSync(dir).find((name) => name.endsWith(".jsonl"))!;
@@ -476,7 +492,7 @@ test("omits retained screenshot when an emailed code is typed into an ordinary e
       .split("\n")
       .map((line) => JSON.parse(line) as { event: string; shot?: string | null })
       .filter((entry) => entry.event === "page_snapshot");
-    expect(events).toHaveLength(7);
+    expect(events).toHaveLength(8);
     expect(events[0]?.shot).toBeNull();
     expect(events[1]?.shot).toBeNull();
     expect(events[2]?.shot).toMatch(/^shots\/.+\.png$/u);
@@ -484,6 +500,7 @@ test("omits retained screenshot when an emailed code is typed into an ordinary e
     expect(events[4]?.shot).toMatch(/^shots\/.+\.png$/u);
     expect(events[5]?.shot).toBeNull();
     expect(events[6]?.shot).toBeNull();
+    expect(events[7]?.shot).toBeNull();
   } finally {
     await browser.close();
     rmSync(dir, { recursive: true, force: true });

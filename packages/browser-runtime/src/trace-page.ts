@@ -355,47 +355,6 @@ async function watchTransientPostMailboxInputs(
             __nestorOrigAttachShadow?: typeof Element.prototype.attachShadow;
           };
           const map = (host.__nestorInputWatches ??= new Map());
-          const isVisible = (el: Element): boolean => {
-            if (el.getClientRects().length === 0) return false;
-            const ownStyle = getComputedStyle(el);
-            if (
-              ownStyle.display === "none" ||
-              ownStyle.visibility === "hidden" ||
-              ownStyle.opacity === "0"
-            )
-              return false;
-            for (
-              let node: Node | null = el.parentElement ?? el.getRootNode();
-              node;
-              node =
-                node instanceof ShadowRoot
-                  ? node.host
-                  : node instanceof Element
-                    ? node.parentElement ?? node.getRootNode()
-                    : null
-            ) {
-              if (node instanceof Document) break;
-              if (node instanceof ShadowRoot) continue;
-              if (!(node instanceof Element)) break;
-              const style = getComputedStyle(node);
-              if (style.display === "none" || style.opacity === "0")
-                return false;
-            }
-            return true;
-          };
-          const hasVisibleInput = (node: Node): boolean => {
-            if (!(node instanceof Element)) return false;
-            if (node.matches(selector) && isVisible(node)) return true;
-            for (const el of node.querySelectorAll(selector)) {
-              if (isVisible(el)) return true;
-            }
-            if (node.shadowRoot) {
-              for (const el of node.shadowRoot.querySelectorAll(selector)) {
-                if (isVisible(el)) return true;
-              }
-            }
-            return false;
-          };
           const matchesAddedInput = (node: Node): boolean => {
             if (!(node instanceof Element)) return false;
             if (node.matches(selector)) return true;
@@ -410,7 +369,7 @@ async function watchTransientPostMailboxInputs(
             const observer = new MutationObserver((records) => {
               for (const rec of records) {
                 if (rec.type === "attributes") {
-                  if (hasVisibleInput(rec.target)) {
+                  if (matchesAddedInput(rec.target)) {
                     entry.seen = true;
                     return;
                   }
@@ -532,6 +491,7 @@ async function captureMaskedPageImage(
       type: "png",
       scale: "css",
       timeout: 0,
+      caret: "initial",
       mask: masks,
       ...(clip ? { clip } : {}),
     })
