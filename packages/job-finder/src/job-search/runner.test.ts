@@ -4707,9 +4707,9 @@ test.each([
     );
     expect(batches.map(({ concurrencyLimit }) => concurrencyLimit)).toEqual([
       1,
-      ...Array(idleLimit - 1).fill(idleLimit),
+      ...Array<number>(idleLimit - 1).fill(idleLimit),
       1,
-      ...Array(3).fill(idleLimit),
+      ...Array<number>(3).fill(idleLimit),
     ]);
   } finally {
     vi.useRealTimers();
