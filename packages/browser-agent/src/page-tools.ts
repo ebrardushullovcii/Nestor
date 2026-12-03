@@ -12,7 +12,10 @@ import {
   createAccountCredentialTools,
   createSavedLoginTools,
 } from "./account-credential-tool";
-import { rememberVerificationSecret } from "@nestor/core/run-trace";
+import {
+  rememberVerificationSecret,
+  wasObservedInPrivateMailbox,
+} from "@nestor/core/run-trace";
 
 import { describeObservation } from "./apply/apply-prompts";
 import { TEXT_RETENTION_MS, textRetentionError } from "./apply/text-retention";
@@ -366,7 +369,8 @@ export function createPageTools(
         if (!ref || text === null) return ok("type needs ref and text.");
         if (
           state.observation?.controls.find((c) => c.ref === ref)
-            ?.credentialRole === "one_time_code"
+            ?.credentialRole === "one_time_code" ||
+          wasObservedInPrivateMailbox(text)
         )
           rememberVerificationSecret(text);
         const written = await hands.fillText(ref, text);

@@ -11,6 +11,7 @@ export function withVerificationPrivacy(work) {
     omitAuxiliaryTrace: false,
     privateHistory: false,
     secrets: new Set(),
+    mailboxTexts: [],
     traceValues: new Map(),
     boxes: "",
     boxValues: new Map(),
@@ -34,6 +35,7 @@ function releaseVerificationTrace(state) {
   closeBoxes(state);
   state.active = false;
   state.private = false;
+  state.mailboxTexts.length = 0;
   const codeSeen = state.secrets.size > 0;
   for (const write of state.held.splice(0)) {
     try {
@@ -86,6 +88,56 @@ export function auxiliaryVerificationTraceIsOmitted() {
 }
 export function verificationHistoryIsPrivate() {
   return contexts.getStore()?.privateHistory === true;
+}
+export function rememberPrivateMailboxText(text) {
+  const state = activeStore();
+  if (!state || typeof text !== "string") return;
+  const trimmed = text.trim();
+  if (!trimmed) return;
+  state.privateHistory = true;
+  if (state.mailboxTexts.includes(trimmed)) return;
+  if (state.mailboxTexts.length >= 64) state.mailboxTexts.shift();
+  state.mailboxTexts.push(trimmed);
+}
+function stripMailboxHeaderDates(text) {
+  return text
+    .replace(
+      /\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?[ \t]+\d{1,2},?[ \t]+\d{4}\b/giu,
+      " ",
+    )
+    .replace(
+      /\b\d{1,2}[ \t]+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?,?[ \t]+\d{4}\b/giu,
+      " ",
+    )
+    .replace(/\b\d{4}-\d{2}-\d{2}\b/gu, " ")
+    .replace(/\b\d{1,2}\/\d{1,2}\/\d{2,4}\b/gu, " ")
+    .replace(/(?:copyright|©)[ \t]*\d{4}(?:[ \t]*[-–][ \t]*\d{4})?/giu, " ");
+}
+export function wasObservedInPrivateMailbox(value) {
+  const state = contexts.getStore();
+  if (!state?.privateHistory || typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (trimmed.length < 4) return false;
+  if (state.mailboxTexts.length > 0) {
+    const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const tokenPattern = new RegExp(
+      `(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`,
+      "u",
+    );
+    return state.mailboxTexts.some((chunk) => {
+      const searchable = stripMailboxHeaderDates(chunk);
+      return trimmed.length >= 10
+        ? searchable.includes(trimmed)
+        : tokenPattern.test(searchable);
+    });
+  }
+  return /^(?=.*\d)[A-Za-z0-9-]{4,12}$/u.test(trimmed);
+}
+export function hasRememberedVerificationSecrets() {
+  const state = contexts.getStore();
+  return Boolean(
+    state && (state.secrets.size > 0 || currentBoxCode(state).length > 1),
+  );
 }
 export function isVerificationMailboxUrl(url) {
   const address = typeof url === "string" ? URL.parse(url) : null;

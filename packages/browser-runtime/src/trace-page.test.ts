@@ -10,7 +10,10 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { chromium, type Page } from "playwright";
-import { withVerificationPrivacy } from "@nestor/core/run-trace";
+import {
+  rememberPrivateMailboxText,
+  withVerificationPrivacy,
+} from "@nestor/core/run-trace";
 import { createPlaywrightApplyPageMechanics } from "./apply-page-mechanics";
 import { activeTaskPage } from "./task-page-tabs";
 import {
@@ -388,3 +391,176 @@ test.each([
     }
   },
 );
+
+test("omits retained screenshot when an emailed code is typed into an ordinary employer input, but retains normal post-mailbox screenshots", async () => {
+  const browser = await chromium.launch({ headless: true });
+  const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-ordinary-otp-shot-"));
+  vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
+  try {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    await withVerificationPrivacy(async () => {
+      rememberPrivateMailboxText(
+        "Date: Dec 3, 2026\nSent: Dec 3\n1947 is your verification code.",
+      );
+      await page.setContent(`
+        <form>
+          <label for="notes">Additional notes</label>
+          <input id="notes" type="text" value="1947" />
+        </form>
+      `);
+      const pngBytes = Buffer.from([137, 80, 78, 71, 1, 2, 3, 4]);
+      bindTracePage(page, "ordinary-otp-shot", () => Promise.resolve(pngBytes));
+      await traceFinalPage(page);
+
+      // Code inside an open shadow root ordinary input also suppresses the screenshot.
+      await page.setContent(`<div id="host"></div>`);
+      await page.evaluate(() => {
+        const host = document.getElementById("host")!;
+        const root = host.attachShadow({ mode: "open" });
+        const input = document.createElement("input");
+        input.type = "text";
+        input.value = "1947";
+        root.appendChild(input);
+      });
+      await traceFinalPage(page);
+
+      // Hidden confirmation forms (display:none, visibility:hidden, opacity:0) retain confirmation PNGs
+      // even on Playwright's real screenshot fallback path (no native capture mock).
+      const plainContext = await browser.newContext();
+      const plainPage = await plainContext.newPage();
+      bindTracePage(plainPage, "hidden-confirm-playwright");
+      for (const hiddenStyle of [
+        "display: none",
+        "visibility: hidden",
+        "opacity: 0",
+      ]) {
+        await plainPage.setContent(`
+          <form style="${hiddenStyle}">
+            <textarea>2026</textarea>
+          </form>
+          <h1>Application submitted</h1>
+        `);
+        await traceFinalPage(plainPage);
+      }
+
+      // A visibility:visible descendant overriding a visibility:hidden ancestor IS visible -> shot omitted.
+      await plainPage.setContent(`
+        <form style="visibility: hidden">
+          <textarea style="visibility: visible">1947</textarea>
+        </form>
+        <h1>Application submitted</h1>
+      `);
+      await traceFinalPage(plainPage);
+
+      // A transient textarea inside a brand-new shadow root created during capture -> shot omitted.
+      await page.setContent(`<h1>Application submitted</h1>`);
+      bindTracePage(page, "ordinary-otp-shot", async () => {
+        await page.evaluate(() => {
+          const host = document.createElement("div");
+          document.body.appendChild(host);
+          const root = host.attachShadow({ mode: "open" });
+          const ta = document.createElement("textarea");
+          ta.value = "1947";
+          root.appendChild(ta);
+          host.remove();
+        });
+        return pngBytes;
+      });
+      await traceFinalPage(page);
+      // A hidden field briefly shown via CSS during capture and hidden again before the final scan -> shot omitted.
+      await page.setContent(`
+        <form id="brief-form" style="display: none">
+          <input id="brief-input" type="text" value="1947" />
+        </form>
+        <h1>Application submitted</h1>
+      `);
+      bindTracePage(page, "ordinary-otp-shot", async () => {
+        await page.evaluate(() => {
+          const form = document.getElementById("brief-form")!;
+          form.style.display = "block";
+          form.style.display = "none";
+        });
+        return pngBytes;
+      });
+      await traceFinalPage(page);
+      await plainContext.close();
+    });
+    const file = readdirSync(dir).find((name) => name.endsWith(".jsonl"))!;
+    const events = readFileSync(path.join(dir, file), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { event: string; shot?: string | null })
+      .filter((entry) => entry.event === "page_snapshot");
+    expect(events).toHaveLength(8);
+    expect(events[0]?.shot).toBeNull();
+    expect(events[1]?.shot).toBeNull();
+    expect(events[2]?.shot).toMatch(/^shots\/.+\.png$/u);
+    expect(events[3]?.shot).toMatch(/^shots\/.+\.png$/u);
+    expect(events[4]?.shot).toMatch(/^shots\/.+\.png$/u);
+    expect(events[5]?.shot).toBeNull();
+    expect(events[6]?.shot).toBeNull();
+    expect(events[7]?.shot).toBeNull();
+  } finally {
+    await browser.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("post-mailbox capture omits screenshots for moving shadow-root textareas under strict CSP and overlapping captures without mutating DOM", async () => {
+  const browser = await chromium.launch({ headless: true });
+  const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-moving-shadow-shot-"));
+  vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
+  try {
+    const context = await browser.newContext({
+      viewport: { width: 400, height: 200 },
+    });
+    const page = await context.newPage();
+    await context.route("https://csp.example.test/**", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "text/html",
+        headers: { "Content-Security-Policy": "style-src 'none'" },
+        body: `
+          <div id="host"></div>
+          <iframe style="display:none" src="about:blank"></iframe>
+          <p>Application form</p>
+        `,
+      }),
+    );
+    await page.goto("https://csp.example.test/apply");
+    await page.evaluate(() => {
+      const host = document.getElementById("host")!;
+      const root = host.attachShadow({ mode: "open" });
+      const ta = document.createElement("textarea");
+      ta.id = "moving-ta";
+      ta.value = "SECRET-CODE";
+      root.appendChild(ta);
+    });
+    await withVerificationPrivacy(async () => {
+      rememberPrivateMailboxText("Date: Dec 3, 2026\nCode: 847291");
+      bindTracePage(page, "moving-shadow-textarea");
+      // Concurrent overlapping captures must never leak a PNG or hide the live DOM element.
+      await Promise.all([traceFinalPage(page), traceFinalPage(page)]);
+    });
+    const isStillVisible = await page.evaluate(() => {
+      const ta = document
+        .getElementById("host")
+        ?.shadowRoot?.getElementById("moving-ta");
+      return Boolean(ta && getComputedStyle(ta).visibility === "visible");
+    });
+    expect(isStillVisible).toBe(true);
+    const file = readdirSync(dir).find((name) => name.endsWith(".jsonl"))!;
+    const snapshots = readFileSync(path.join(dir, file), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { event: string; shot?: string | null })
+      .filter((entry) => entry.event === "page_snapshot");
+    expect(snapshots).toHaveLength(2);
+    expect(snapshots[0]?.shot).toBeNull();
+    expect(snapshots[1]?.shot).toBeNull();
+  } finally {
+    await browser.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

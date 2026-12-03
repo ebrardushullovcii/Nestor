@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { createApplySystemPrompt, describeObservation } from "./apply-prompts";
+import {
+  createApplySystemPrompt,
+  describeObservation,
+  describeObservationUpdate,
+} from "./apply-prompts";
 import { buildApplyFormObservation } from "./page-hands";
 import { applicationResumeFactsMessage } from "./model-facts";
 import type { ApplyAgentConfig } from "./types";
@@ -95,7 +99,13 @@ describe("createApplySystemPrompt", () => {
       );
       expect(prompt).toContain("Ask only for the missing commitment");
       expect(prompt).toContain(
+        'Privacy or visibility blocklist fields (e.g. "Which companies should NOT see your profile?" or "Hide my profile from...") ask a visibility preference, NOT your current employer',
+      );
+      expect(prompt).toContain(
         "Keep reusable questions concise and employer-neutral",
+      );
+      expect(prompt).toContain(
+        "For choice questions, mirror the site's actual question and option meanings accurately without inverting or distorting what any option selects",
       );
       expect(prompt).toContain("{ref, question}");
     });
@@ -137,6 +147,15 @@ describe("createApplySystemPrompt", () => {
       );
       expect(prompt).toContain("Annualize monthly pay × 12");
       expect(prompt).toContain(
+        "Let the field's stated tax basis govern first: if a field explicitly asks for net pay, enter net pay in the requested period and currency without inflating to gross; if the field's tax basis is unstated or ambiguous, follow the posting's stated band or default to annual gross.",
+      );
+      expect(prompt).toContain(
+        "explicitly apply the net-to-gross tax multiplier before currency conversion — never enter raw annualized net pay (such as net monthly × 12) into an annual gross salary field",
+      );
+      expect(prompt).not.toContain(
+        "asks for annual gross (or the posting states a gross USD/EUR band)",
+      );
+      expect(prompt).toContain(
         "choose a consistent mid-to-upper target, starting at the midpoint unless an overlapping published band supports another anchor",
       );
     });
@@ -168,12 +187,17 @@ describe("createApplySystemPrompt", () => {
         "highly confident server-side verification rejects Nestor's browser after a real attempt",
       );
       expect(prompt).toContain(
-        "explicit Turnstile, hCaptcha or DataDome rejection, or security refusals repeatedly wiping uploads after recovery attempts",
+        'explicit Turnstile, hCaptcha or DataDome rejection, an explicit verification-refusal banner or server message (such as "error verifying your application"), or security refusals repeatedly wiping uploads after recovery attempts',
       );
       expect(prompt).toContain(
         "A challenge or status code alone is insufficient",
       );
       expect(prompt).toContain("Stop unchanged retries/refills once confirmed");
+      expect(prompt).not.toContain("two explicit");
+      expect(prompt).not.toContain("repeated HTTP 400");
+      expect(prompt).toContain(
+        "stop further submit_application presses immediately, and call finish with needsPerson: true and onPage: own_browser instead of retrying again",
+      );
       expect(prompt).toContain(
         "Without the selected CV after repeated failures, skip finishWhenReady and Send",
       );
@@ -252,8 +276,8 @@ describe("createApplySystemPrompt", () => {
     expect(filled.length).toBeLessThan(2000);
   });
 
-  it("surfaces a concise option format preview for long dropdowns without truncating choices", () => {
-    const options = [
+  it("surfaces only an option preview (no full choices list) for controls with > 8 options while keeping <= 8 inline", () => {
+    const longOptions = [
       "Afghanistan +93",
       "Albania +355",
       "Algeria +213",
@@ -265,6 +289,7 @@ describe("createApplySystemPrompt", () => {
       "Kosovo +383",
       "United Kingdom +44",
     ];
+    const shortOptions = ["Yes", "No", "Prefer not to say"];
     const observation = buildApplyFormObservation(
       {
         url: "https://apply.example.test/form",
@@ -291,7 +316,30 @@ describe("createApplySystemPrompt", () => {
             value: "",
             checked: false,
             multiple: false,
-            options,
+            options: longOptions,
+            selectedOptionLabel: "",
+          },
+          {
+            index: 1,
+            tagName: "select",
+            inputType: "select",
+            role: "",
+            id: "authorized",
+            name: "authorized",
+            label: "Work authorized",
+            groupLabel: "",
+            placeholder: "",
+            autocomplete: "",
+            required: true,
+            invalid: false,
+            validationMessage: "",
+            disabled: false,
+            readOnly: false,
+            visible: true,
+            value: "",
+            checked: false,
+            multiple: false,
+            options: shortOptions,
             selectedOptionLabel: "",
           },
         ],
@@ -310,8 +358,319 @@ describe("createApplySystemPrompt", () => {
     expect(rendered).toContain(
       'option preview (10 choices, e.g. "Afghanistan +93", "Albania +355", "Algeria +213")',
     );
-    for (const option of options) {
-      expect(rendered).toContain(option);
+    expect(rendered).not.toContain("choices: Afghanistan +93");
+    expect(rendered).not.toContain("Austria +43");
+    expect(rendered).toContain("choices: Yes | No | Prefer not to say");
+  });
+
+  it("excludes giant open combobox listbox dumps from choices, Other clickable things, and Page text update while keeping small autocompletes", () => {
+    const schools = Array.from(
+      { length: 2820 },
+      (_, index) => `School Option ${String(index + 1).padStart(4, "0")}`,
+    );
+    const closed = buildApplyFormObservation(
+      {
+        url: "https://apply.example.test/greenhouse",
+        title: "Apply",
+        bodyText: "Education\nSchool\nDegree\nSubmit application",
+        controls: [
+          {
+            index: 0,
+            tagName: "input",
+            inputType: "text",
+            role: "combobox",
+            id: "school",
+            name: "school",
+            label: "School",
+            groupLabel: "Education",
+            placeholder: "Select...",
+            autocomplete: "",
+            required: false,
+            invalid: false,
+            validationMessage: "",
+            disabled: false,
+            readOnly: false,
+            visible: true,
+            value: "",
+            checked: false,
+            multiple: false,
+            options: [],
+            selectedOptionLabel: "",
+          },
+        ],
+        actions: [],
+        links: [],
+        headings: [],
+        clickables: [
+          {
+            index: 0,
+            label: "Dismiss banner",
+            role: "button",
+            tagName: "div",
+            visible: true,
+            disabled: false,
+            topOffset: 10,
+          },
+        ],
+        openedTabs: [],
+        loading: false,
+        validationErrors: [],
+        stepLabel: null,
+      },
+      "2026-12-03T10:00:00.000Z",
+    );
+    const open = buildApplyFormObservation(
+      {
+        url: "https://apply.example.test/greenhouse",
+        title: "Apply",
+        bodyText: `Education\nSchool\n${schools.join("\n")}\nDegree\nSubmit application`,
+        controls: [
+          {
+            index: 0,
+            tagName: "input",
+            inputType: "text",
+            role: "combobox",
+            id: "school",
+            name: "school",
+            label: "School",
+            groupLabel: "Education",
+            placeholder: "Select...",
+            autocomplete: "",
+            required: false,
+            invalid: false,
+            validationMessage: "",
+            disabled: false,
+            readOnly: false,
+            visible: true,
+            value: "",
+            checked: false,
+            multiple: false,
+            options: schools,
+            selectedOptionLabel: "",
+          },
+        ],
+        actions: [],
+        links: [],
+        headings: [],
+        clickables: [
+          {
+            index: 0,
+            label: "Dismiss banner",
+            role: "button",
+            tagName: "div",
+            visible: true,
+            disabled: false,
+            topOffset: 10,
+          },
+        ],
+        openedTabs: [],
+        loading: false,
+        validationErrors: [],
+        stepLabel: null,
+      },
+      "2026-12-03T10:00:01.000Z",
+    );
+
+    const full = describeObservation(open);
+    const update = describeObservationUpdate(open, closed);
+    expect(full).toContain(
+      'option preview (2820 choices, e.g. "School Option 0001", "School Option 0002", "School Option 0003")',
+    );
+    expect(full).not.toContain("choices: School Option");
+    expect(full).not.toContain("School Option 1500");
+    expect(full).toContain("Dismiss banner");
+    expect(full.length).toBeLessThan(2000);
+    expect(update).not.toContain("Other clickable things:");
+    expect(update).not.toContain("Page text update:");
+    expect(update).not.toContain("School Option 1500");
+    expect(update.length).toBeLessThan(1000);
+
+    // Two concurrent 5-option listboxes (10 total role="option" clickables) keep all 10
+    // clickable handles, even alongside a separate large combobox sharing an option label.
+    const twoSmallLists = buildApplyFormObservation(
+      {
+        url: "https://apply.example.test/two-lists",
+        title: "Apply",
+        bodyText:
+          "Alpha\nAlpha 1\nAlpha 2\nAlpha 3\nAlpha 4\nShared Label\nBeta\nBeta 1\nBeta 2\nBeta 3\nBeta 4\nBeta 5",
+        controls: [
+          {
+            index: 0,
+            tagName: "input",
+            inputType: "text",
+            role: "combobox",
+            id: "school",
+            name: "school",
+            label: "School",
+            groupLabel: "Education",
+            placeholder: "Select...",
+            autocomplete: "",
+            required: false,
+            invalid: false,
+            validationMessage: "",
+            disabled: false,
+            readOnly: false,
+            visible: true,
+            value: "",
+            checked: false,
+            multiple: false,
+            options: ["Shared Label", ...schools.slice(0, 104)],
+            selectedOptionLabel: "",
+          },
+        ],
+        actions: [],
+        links: [],
+        headings: [],
+        clickables: [
+          ...[
+            "Alpha 1",
+            "Alpha 2",
+            "Alpha 3",
+            "Alpha 4",
+            "Shared Label",
+            "Beta 1",
+            "Beta 2",
+            "Beta 3",
+            "Beta 4",
+            "Beta 5",
+          ].map((label, index) => ({
+            index,
+            label,
+            role: "option",
+            tagName: "div",
+            visible: true,
+            disabled: false,
+            topOffset: 50 + index * 20,
+          })),
+        ],
+        openedTabs: [],
+        loading: false,
+        validationErrors: [],
+        stepLabel: null,
+      },
+      "2026-12-03T10:00:02.000Z",
+    );
+    const twoSmallText = describeObservation(twoSmallLists);
+    for (const label of [
+      "Alpha 1",
+      "Alpha 4",
+      "Shared Label",
+      "Beta 1",
+      "Beta 5",
+    ]) {
+      expect(twoSmallText).toContain(label);
+    }
+    expect(twoSmallText).toContain("- e4: Shared Label");
+    expect(twoSmallText).toContain("- e9: Beta 5");
+  });
+
+  it("preserves page text of two small listboxes whose combined labels overlap a large combobox", () => {
+    const smallLabels = [
+      "Alpha 1",
+      "Alpha 2",
+      "Alpha 3",
+      "Alpha 4",
+      "Alpha 5",
+      "Beta 1",
+      "Beta 2",
+      "Beta 3",
+      "Beta 4",
+      "Beta 5",
+    ];
+    const largeOptions = [
+      ...smallLabels,
+      ...Array.from({ length: 20 }, (_, i) => `Extra ${i + 1}`),
+    ];
+    const obs = buildApplyFormObservation(
+      {
+        url: "https://apply.example.test/overlap",
+        title: "Apply",
+        headings: [{ level: 1, text: "Apply" }],
+        bodyText: `Choose\n${smallLabels.join("\n")}\nFooter`,
+        controls: [
+          {
+            index: 0,
+            tagName: "input",
+            inputType: "text",
+            role: "combobox",
+            id: "a",
+            name: "a",
+            label: "Small A",
+            groupLabel: "",
+            placeholder: "",
+            autocomplete: "",
+            required: false,
+            invalid: false,
+            validationMessage: "",
+            disabled: false,
+            readOnly: false,
+            visible: true,
+            value: "",
+            checked: false,
+            multiple: false,
+            options: smallLabels.slice(0, 5),
+            selectedOptionLabel: "",
+          },
+          {
+            index: 1,
+            tagName: "input",
+            inputType: "text",
+            role: "combobox",
+            id: "b",
+            name: "b",
+            label: "Small B",
+            groupLabel: "",
+            placeholder: "",
+            autocomplete: "",
+            required: false,
+            invalid: false,
+            validationMessage: "",
+            disabled: false,
+            readOnly: false,
+            visible: true,
+            value: "",
+            checked: false,
+            multiple: false,
+            options: smallLabels.slice(5),
+            selectedOptionLabel: "",
+          },
+          {
+            index: 2,
+            tagName: "input",
+            inputType: "text",
+            role: "combobox",
+            id: "large",
+            name: "large",
+            label: "Large Picker",
+            groupLabel: "",
+            placeholder: "",
+            autocomplete: "",
+            required: false,
+            invalid: false,
+            validationMessage: "",
+            disabled: false,
+            readOnly: false,
+            visible: true,
+            value: "",
+            checked: false,
+            multiple: false,
+            options: largeOptions,
+            selectedOptionLabel: "",
+          },
+        ],
+        actions: [],
+        links: [],
+        clickables: [],
+        openedTabs: [],
+        loading: false,
+        validationErrors: [],
+        stepLabel: null,
+      },
+      "2026-12-03T10:00:05.000Z",
+    );
+    const rendered = describeObservation(obs);
+    for (const label of smallLabels) {
+      expect(rendered).toContain(label);
     }
   });
 });

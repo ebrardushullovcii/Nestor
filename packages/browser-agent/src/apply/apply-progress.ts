@@ -84,6 +84,7 @@ export function createApplyProgressGuard(limit = 120) {
         args.option,
         args.text,
         args.checked,
+        args.query,
         args.fields,
       ]);
       return (after: ApplyFormObservation | null): boolean => {

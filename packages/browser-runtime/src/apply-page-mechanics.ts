@@ -988,7 +988,45 @@ export function collectApplyDocumentSnapshot(
     }
     return false;
   };
-  const renderedText = (root: ParentNode): string => {
+  const largeListboxCache = new Map<Element, boolean>();
+  const isOptionVisibleWithin = (option: Element, listbox: Element): boolean => {
+    for (
+      let el: Element | null = option;
+      el && el !== listbox.parentElement;
+      el = el.parentElement
+    ) {
+      if (
+        el.hasAttribute("hidden") ||
+        el.getAttribute("aria-hidden") === "true"
+      )
+        return false;
+      const style = getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden")
+        return false;
+      if (el === listbox) break;
+    }
+    return true;
+  };
+  const isLargeOpenListbox = (node: Element): boolean => {
+    const cached = largeListboxCache.get(node);
+    if (cached !== undefined) return cached;
+    if (node.getAttribute("role")?.toLowerCase() !== "listbox") return false;
+    let visibleOptions = 0;
+    for (const option of node.querySelectorAll(
+      "[role='option']:not([hidden]):not([aria-hidden='true'])",
+    )) {
+      if (!isOptionVisibleWithin(option, node)) continue;
+      visibleOptions += 1;
+      if (visibleOptions > 8) break;
+    }
+    const isLarge = visibleOptions > 8;
+    largeListboxCache.set(node, isLarge);
+    return isLarge;
+  };
+  const renderedText = (
+    root: ParentNode,
+    skipLargeListboxes = false,
+  ): string => {
     const parts: string[] = [];
     const rootStyle = root instanceof Element ? getComputedStyle(root) : null;
     if (
@@ -1021,11 +1059,12 @@ export function collectApplyDocumentSnapshot(
       const style = getComputedStyle(node);
       if (style.display !== "contents" && !isElementVisible(node)) continue;
       if (hiddenPickerAnnouncement(node)) continue;
+      if (skipLargeListboxes && isLargeOpenListbox(node)) continue;
       const block = !["inline", "inline-block", "contents"].includes(
         style.display,
       );
       if (block) parts.push("\n");
-      parts.push(renderedText(node.shadowRoot ?? node));
+      parts.push(renderedText(node.shadowRoot ?? node, skipLargeListboxes));
       if (block) parts.push("\n");
     }
     return parts.join(" ");
@@ -2519,11 +2558,13 @@ export function collectApplyDocumentSnapshot(
               (node.getRootNode() instanceof ShadowRoot
                 ? (node.getRootNode() as ShadowRoot).host
                 : null)
-          )
+          ) {
             if (
               node.matches(`${selectors.actions}, ${selectors.listboxTriggers}`)
             )
               return [];
+            if (isLargeOpenListbox(node)) return [];
+          }
           const html = element as HTMLElement;
           const rect = html.getBoundingClientRect();
           const label =
@@ -2549,7 +2590,7 @@ export function collectApplyDocumentSnapshot(
         }))(matching(selectors.clickables)),
     [],
   );
-  let bodyText = renderedText(document.body ?? document);
+  let bodyText = renderedText(document.body ?? document, true);
   for (const code of completedVerificationCodes)
     bodyText = bodyText.replaceAll(code, "[code omitted]");
   return {

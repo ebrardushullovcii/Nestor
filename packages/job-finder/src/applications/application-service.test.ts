@@ -980,10 +980,18 @@ it("passes prior refusal evidence for the exact site origin across postings", as
   expect(
     await readPriorSiteSendOutcomes(repository, "https://apply.replica.test"),
   ).toEqual([
-    { outcome: "not_submitted", attemptedAt, evidence: [refusal] },
+    {
+      outcome: "not_submitted",
+      attemptedAt,
+      idempotencyKey: "earlier-send-A",
+      preflightId: "earlier-send-A",
+      evidence: [refusal],
+    },
     {
       outcome: "outcome_uncertain",
       attemptedAt,
+      idempotencyKey: "earlier-send-B",
+      preflightId: "earlier-send-B",
       evidence: ["The site asked to retry verification."],
     },
   ]);
@@ -1127,6 +1135,8 @@ it("includes same-employer and same-origin submitted applications in prior site 
     {
       outcome: "submitted",
       attemptedAt: firstAt,
+      idempotencyKey: "sent-88",
+      preflightId: "sent-88",
       evidence: ["Thank you for applying to Camunda."],
       applicationId: 88,
       company: "Camunda Services GmbH",

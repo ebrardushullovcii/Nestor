@@ -655,7 +655,7 @@ export interface ApplyAgentResult {
  */
 export type ApplyProposal =
   | { tool: "observe" }
-  | { tool: "inspect_pickers"; refs: string[] }
+  | { tool: "inspect_pickers"; refs: string[]; query?: string }
   | { tool: "read_text"; ref?: string }
   | { tool: "navigate"; url: string; reason?: string }
   | { tool: "follow_link"; ref: string; reason?: string }
@@ -771,6 +771,9 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
           outcome: SubmissionOutcomeRecord["outcome"];
           attemptedAt: string;
           evidence: string[];
+          sendCallId?: string;
+          idempotencyKey?: string;
+          preflightId?: string;
           applicationId?: number;
           company?: string;
           title?: string;

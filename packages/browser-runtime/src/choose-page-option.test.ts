@@ -1,6 +1,6 @@
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { choosePageOption } from "./choose-page-option";
+import { choosePageOption, inspectPagePicker } from "./choose-page-option";
 
 let browser: Browser;
 beforeAll(async () => {
@@ -459,3 +459,59 @@ test("option_not_offered reports matching phone country label preview without tr
     },
   );
 });
+
+test("readWholeList incrementally scrolls to collect lazily mounted middle rows", async () => {
+  await withPage(
+    `
+    <button id="trigger" type="button" aria-haspopup="listbox" aria-controls="lazyList" aria-expanded="false">Choose</button>
+    <div id="lazyList" role="listbox" hidden style="height:200px;overflow-y:auto;position:relative"></div>
+    <script>
+      const trigger = document.getElementById("trigger");
+      const list = document.getElementById("lazyList");
+      const total = 100;
+      const rowHeight = 30;
+      const mounted = new Set();
+      function mountRow(i) {
+        if (mounted.has(i)) return;
+        mounted.add(i);
+        const row = document.createElement("div");
+        row.setAttribute("role", "option");
+        row.textContent = "Choice " + String(i).padStart(3, "0");
+        row.style.position = "absolute";
+        row.style.top = ((i - 1) * rowHeight) + "px";
+        row.style.left = "0";
+        row.style.right = "0";
+        row.style.height = rowHeight + "px";
+        list.appendChild(row);
+      }
+      // Mount first 45 and last 45 rows up front so geometry spans the full scrollHeight,
+      // while middle rows 46..55 only mount lazily when scrolled near the middle.
+      for (let i = 1; i <= 45; i++) mountRow(i);
+      for (let i = 56; i <= total; i++) mountRow(i);
+      list.addEventListener("scroll", () => {
+        if (list.scrollTop >= 1100 && list.scrollTop <= 1700) {
+          for (let i = 46; i <= 55; i++) mountRow(i);
+        }
+      });
+      trigger.onclick = () => {
+        list.hidden = false;
+        trigger.setAttribute("aria-expanded", "true");
+      };
+      trigger.onkeydown = (event) => {
+        if (event.key === "Escape") {
+          list.hidden = true;
+          trigger.setAttribute("aria-expanded", "false");
+        }
+      };
+    </script>
+    `,
+    async (page) => {
+      const inspected = await inspectPagePicker(page, page.locator("#trigger"));
+      expect(inspected.totalCount).toBe(100);
+      expect(inspected.options).toHaveLength(100);
+      expect(inspected.options).toContain("Choice 050");
+      expect(inspected.options).toContain("Choice 001");
+      expect(inspected.options).toContain("Choice 100");
+    },
+  );
+}, 30_000);

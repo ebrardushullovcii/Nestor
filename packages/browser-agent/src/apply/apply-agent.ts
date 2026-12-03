@@ -5,6 +5,8 @@ import {
   traceSafe,
   tracePrivateToolProgress,
   setAuxiliaryVerificationTraceOmitted,
+  rememberPrivateMailboxText,
+  wasObservedInPrivateMailbox,
   isVerificationMailboxUrl,
   traceOurs,
   withVerificationPrivacy,
@@ -19,6 +21,7 @@ import {
   createAccountCredentialTools,
 } from "../account-credential-tool";
 import {
+  createContextParts,
   parseToolArguments,
   runAgentLoop,
   type AgentLoopModel,
@@ -69,7 +72,7 @@ import {
 } from "./apply-tools";
 import { buildCoverLetterRequest, isCoverLetterControl } from "./cover-letter";
 import { reviewFieldKey, screenKey } from "./form-replay";
-import { observedAttachmentState } from "./form-facts";
+import { observedAttachmentLifecycle } from "./form-facts";
 import { questionLabel } from "./question-text";
 import {
   applicationModelFactsMessages,
@@ -109,6 +112,66 @@ interface RecordedSendPress {
   control: PressControl;
   tabId?: string;
   verificationForm?: { url: string | null; control: PressControl };
+}
+
+type PriorSiteSendOutcomeEntry = Awaited<
+  ReturnType<NonNullable<ApplyAgentConfig["readPriorSiteSendOutcomes"]>>
+>[number];
+
+interface SendNetworkEvidence {
+  finalSubmitHttpErrors: string[];
+  transportFailures: string[];
+  draftFieldErrors: string[];
+}
+
+function formatSendRequestProblem(
+  request: ApplicationAfterPressObservation["requests"][number],
+): string {
+  if (request.failure !== null) {
+    return request.status !== null
+      ? `${request.method} ${request.path} -> transport failure: ${request.failure} (after HTTP ${request.status})`
+      : `${request.method} ${request.path} -> transport failure: ${request.failure}`;
+  }
+  return `${request.method} ${request.path} -> HTTP ${request.status}`;
+}
+
+function countPriorOriginFailedSends(
+  outcomes: readonly PriorSiteSendOutcomeEntry[] | undefined,
+): number {
+  if (!outcomes?.length) return 0;
+  // Collapse multiple outcome rows belonging to one consumed send ID
+  // (e.g. an initial failure/uncertain row plus its resolution row) to that
+  // send's latest settled outcome.
+  const latestOutcomeBySend = new Map<
+    string,
+    PriorSiteSendOutcomeEntry["outcome"]
+  >();
+  for (const entry of outcomes) {
+    const sendKey = entry.sendCallId
+      ? `send:${entry.sendCallId}`
+      : entry.idempotencyKey
+        ? `send:${entry.idempotencyKey}`
+        : entry.preflightId
+          ? `preflight:${entry.preflightId}`
+          : [
+              entry.applicationId ?? "",
+              entry.postingUrl ?? "",
+              entry.attemptedAt,
+            ].join("|");
+    const prior = latestOutcomeBySend.get(sendKey);
+    if (
+      !prior ||
+      entry.outcome === "submitted" ||
+      (prior === "outcome_uncertain" && entry.outcome === "not_submitted")
+    ) {
+      latestOutcomeBySend.set(sendKey, entry.outcome);
+    }
+  }
+  let failed = 0;
+  for (const outcome of latestOutcomeBySend.values()) {
+    if (outcome === "not_submitted") failed += 1;
+  }
+  return failed;
 }
 
 type SendMutationWatch = ReturnType<
@@ -205,6 +268,9 @@ async function runApplyAgentPrivate(
   );
   const llmClient = modelActivity.client;
   const guardState = createApplyGuardState();
+  const contextParts = createContextParts();
+  const storeContextPart = (text: string, pageChars = 16_000): string =>
+    contextParts.store(text, pageChars);
   const occurrences = createQuestionOccurrences(input.initialQuestionContexts);
   const receipts = createStepReceiptTracker(
     input.application.resultId ?? input.application.applicationId,
@@ -217,6 +283,12 @@ async function runApplyAgentPrivate(
       string,
       ApplyAgentResult["attachments"][number]
     >();
+  const safeReviewFilled = (): ApplyAgentResult["filled"] =>
+    [...reviewFilled.values()].filter(
+      (entry) =>
+        redactVerificationText(entry.answer.value) === entry.answer.value &&
+        !wasObservedInPrivateMailbox(entry.answer.value),
+    );
   const attemptedAttachments = new Map<
     string,
     {
@@ -380,10 +452,18 @@ async function runApplyAgentPrivate(
         control,
       ]),
     );
+    const liveStatuses: Array<{
+      field: string;
+      fileName: string;
+      status: "pending" | "rejected" | "unconfirmed";
+      error?: string;
+    }> = [];
     for (const [key, attempt] of attemptedAttachments) {
       if (
         attempt.origin !== observation.origin ||
-        (sendingForm && !reviewAttachments.has(key))
+        (sendingForm &&
+          !reviewAttachments.has(key) &&
+          !retainedAttachmentsSeen.has(key))
       )
         continue;
       const currentScreen = attempt.screen === current;
@@ -403,25 +483,52 @@ async function runApplyAgentPrivate(
         sameRef ??
         fields.get(key) ??
         (sameSlot.length === 1 ? sameSlot[0] : undefined);
-      const state = observedAttachmentState(
+      const lifecycle = observedAttachmentLifecycle(
         observation,
         attempt.entry.fileName,
         field,
       );
-      if (field && state !== "retained") {
+      if (field && lifecycle.state !== "retained") {
+        const fieldLabel = attempt.entry.controlLabel || questionPrompt(field);
+        if (lifecycle.uploadStatus) {
+          liveStatuses.push({
+            field: fieldLabel,
+            fileName: attempt.entry.fileName,
+            status: lifecycle.uploadStatus,
+            ...(lifecycle.error ? { error: lifecycle.error } : {}),
+          });
+        }
+        if (!lifecycle.presentInControl && retainedAttachmentsSeen.has(key)) {
+          const removed = retainedAttachmentsSeen.get(key)!;
+          uploadResets.push({
+            screen: current,
+            field: removed.field || fieldLabel,
+            fileName: removed.fileName,
+          });
+          retainedAttachmentsSeen.delete(key);
+        }
         reviewAttachments.delete(key);
         continue;
       }
-      if (!currentScreen || state !== "retained") continue;
+      if (!currentScreen || lifecycle.state !== "retained") continue;
       const label = field && questionPrompt(field);
+      const controlLabel =
+        label && label.toLowerCase() !== attempt.entry.fileName.toLowerCase()
+          ? label
+          : undefined;
       reviewAttachments.set(key, {
         ...attempt.entry,
-        ...(label &&
-        label.toLowerCase() !== attempt.entry.fileName.toLowerCase()
-          ? { controlLabel: label }
-          : {}),
+        ...(controlLabel ? { controlLabel } : {}),
+      });
+      retainedAttachmentsSeen.set(key, {
+        screen: current,
+        field:
+          controlLabel ?? attempt.entry.controlLabel ?? attempt.entry.fileName,
+        fileName: attempt.entry.fileName,
       });
     }
+    if (liveStatuses.length) screenUploadStatuses.set(current, liveStatuses);
+    else screenUploadStatuses.delete(current);
   };
   const timeline = (input.earlierActivity ?? []).map((entry) => ({
     at: entry.at,
@@ -446,6 +553,26 @@ async function runApplyAgentPrivate(
     string,
     { pageUrl: string | null; evidence: string }
   >();
+  const sendNetworkEvidence = new Map<string, SendNetworkEvidence>();
+  const retainedAttachmentsSeen = new Map<
+    string,
+    { screen: string; field: string; fileName: string }
+  >();
+  const screenUploadStatuses = new Map<
+    string,
+    Array<{
+      field: string;
+      fileName: string;
+      status: "pending" | "rejected" | "unconfirmed";
+      error?: string;
+    }>
+  >();
+  const uploadResets: Array<{
+    screen: string;
+    field: string;
+    fileName: string;
+  }> = [];
+  let priorOriginFailedSends = 0;
   const uploadAttempts = new Map<
     string,
     Array<{
@@ -646,6 +773,44 @@ async function runApplyAgentPrivate(
       headings: observation?.headings.map(({ text }) => safeText(text)) ?? null,
       sendControlPresent,
     };
+    const currentOutcome = sendDecisions.get(sendCallId);
+    if (currentOutcome !== "submitted" && currentOutcome !== "failed") {
+      const existing = sendNetworkEvidence.get(sendCallId) ?? {
+        finalSubmitHttpErrors: [],
+        transportFailures: [],
+        draftFieldErrors: [],
+      };
+      const finalSubmitHttpErrors = [...existing.finalSubmitHttpErrors];
+      const transportFailures = [...existing.transportFailures];
+      const draftFieldErrors = [...existing.draftFieldErrors];
+      let changed = false;
+      for (const request of facts.requests) {
+        const hasHttpError = request.status !== null && request.status >= 400;
+        const hasTransportFailure = request.failure !== null;
+        if (!hasHttpError && !hasTransportFailure) continue;
+        const formatted = formatSendRequestProblem(request);
+        if (request.sourceAction !== undefined) {
+          draftFieldErrors.push(`${request.sourceAction}: ${formatted}`);
+          changed = true;
+        } else if (hasTransportFailure) {
+          transportFailures.push(formatted);
+          changed = true;
+        } else if (request.finalSubmit) {
+          finalSubmitHttpErrors.push(formatted);
+          changed = true;
+        } else {
+          draftFieldErrors.push(formatted);
+          changed = true;
+        }
+      }
+      if (changed) {
+        sendNetworkEvidence.set(sendCallId, {
+          finalSubmitHttpErrors: [...new Set(finalSubmitHttpErrors)],
+          transportFailures: [...new Set(transportFailures)],
+          draftFieldErrors: [...new Set(draftFieldErrors)],
+        });
+      }
+    }
     input.saveSendObservation?.(sendCallId, facts);
     return facts;
   };
@@ -743,19 +908,133 @@ async function runApplyAgentPrivate(
     lateSendRequests.clear();
     return facts;
   };
+  const currentScreenResets = () => {
+    const currentScreen = page && !auxiliaryTab(page) ? screenKey(page) : null;
+    return currentScreen
+      ? uploadResets.filter((reset) => reset.screen === currentScreen)
+      : uploadResets;
+  };
+  const sendOutcomeBuckets = () => {
+    const confirmedIds: string[] = [];
+    const failedIds: string[] = [];
+    const uncertainIds: string[] = [];
+    const waitingIds: string[] = [];
+    for (const [id, outcome] of sendDecisions) {
+      if (outcome === "submitted") confirmedIds.push(id);
+      else if (outcome === "failed") failedIds.push(id);
+      else if (outcome === "waiting") waitingIds.push(id);
+      else if (outcome === "uncertain") uncertainIds.push(id);
+    }
+    return { confirmedIds, failedIds, uncertainIds, waitingIds };
+  };
+  const attemptSendSummaryFact = (): string => {
+    const { confirmedIds, failedIds, uncertainIds, waitingIds } =
+      sendOutcomeBuckets();
+    const currentScreen = page && !auxiliaryTab(page) ? screenKey(page) : null;
+    const screenResets = currentScreenResets();
+    const screenStatuses = currentScreen
+      ? (screenUploadStatuses.get(currentScreen) ?? [])
+      : [];
+    const rejections: string[] = [];
+    const sendPressHttpErrors: string[] = [];
+    const transportFailureEntries: string[] = [];
+    const draftMutationEntries: string[] = [];
+
+    for (const id of failedIds) {
+      const refusal = failedSends.get(id);
+      const evidence = sendNetworkEvidence.get(id);
+      const details = [
+        ...(evidence?.finalSubmitHttpErrors.length
+          ? [evidence.finalSubmitHttpErrors.join("; ")]
+          : []),
+        ...(refusal?.evidence ? [refusal.evidence] : []),
+      ];
+      rejections.push(details.length ? `${id}: ${details.join(" — ")}` : id);
+    }
+    for (const [id, evidence] of sendNetworkEvidence) {
+      const decision = sendDecisions.get(id);
+      // Confirmed sends are settled and never labeled unsettled or rejected.
+      if (decision === "submitted") continue;
+      const stateTag =
+        decision === "failed"
+          ? " (failed)"
+          : decision === "waiting"
+            ? " (waiting)"
+            : " (unsettled)";
+      if (decision !== "failed" && evidence.finalSubmitHttpErrors.length) {
+        sendPressHttpErrors.push(
+          `${id}${stateTag}: ${evidence.finalSubmitHttpErrors.join("; ")}`,
+        );
+      }
+      if (evidence.transportFailures.length) {
+        transportFailureEntries.push(
+          `${id}${stateTag}: ${evidence.transportFailures.join("; ")}`,
+        );
+      }
+      if (evidence.draftFieldErrors.length) {
+        draftMutationEntries.push(
+          `${id}${stateTag}: ${evidence.draftFieldErrors.join("; ")}`,
+        );
+      }
+    }
+
+    if (
+      confirmedIds.length === 0 &&
+      failedIds.length === 0 &&
+      uncertainIds.length === 0 &&
+      waitingIds.length === 0 &&
+      screenResets.length === 0 &&
+      screenStatuses.length === 0 &&
+      rejections.length === 0 &&
+      sendPressHttpErrors.length === 0 &&
+      transportFailureEntries.length === 0 &&
+      draftMutationEntries.length === 0
+    )
+      return "";
+    const counts = [
+      ...(confirmedIds.length ? [`${confirmedIds.length} confirmed`] : []),
+      `${failedIds.length} failed`,
+      `${uncertainIds.length} uncertain`,
+      ...(waitingIds.length ? [`${waitingIds.length} waiting`] : []),
+    ].join(", ");
+    const sendPressHttpNote = sendPressHttpErrors.length
+      ? ` HTTP errors observed during send press (unverified whether final submit or draft): ${sendPressHttpErrors.join(" | ")}.`
+      : "";
+    const transportNote = transportFailureEntries.length
+      ? ` Transport failures: ${transportFailureEntries.join(" | ")}.`
+      : "";
+    const draftNote = draftMutationEntries.length
+      ? ` Draft/non-final mutation errors (not final submit): ${draftMutationEntries.join(" | ")}.`
+      : "";
+    const resetNote = screenResets.length
+      ? ` Upload resets observed on this screen: ${screenResets.length} (${[...new Set(screenResets.map((reset) => `${reset.field}: ${reset.fileName}`))].join(", ")} cleared after being attached).`
+      : "";
+    const statusNote = screenStatuses.length
+      ? ` Upload status on this screen: ${screenStatuses.map((entry) => `${entry.field}: ${entry.fileName} (${entry.status}${entry.error ? `: ${entry.error}` : ""})`).join(", ")}.`
+      : "";
+    const priorOriginNote =
+      priorOriginFailedSends > 0 && failedIds.length > 0
+        ? ` Earlier attempts on this origin also recorded ${priorOriginFailedSends} unsuccessful ${priorOriginFailedSends === 1 ? "send" : "sends"}.`
+        : "";
+    return `Send ledger summary (this attempt): ${counts}.${rejections.length ? ` Rejections: ${rejections.join(" | ")}.` : ""}${sendPressHttpNote}${transportNote}${draftNote}${resetNote}${statusNote}${priorOriginNote}`;
+  };
   const actionLineageFact = (): string => {
     const uploads =
       page && !auxiliaryTab(page)
         ? uploadAttempts.get(screenKey(page))
         : undefined;
+    const summary = attemptSendSummaryFact();
     return [
+      summary,
       ...[...failedSends.keys()].map(failedSendFact),
       ...(uploads
         ? [
             `Upload results on this screen, in action order (data): ${JSON.stringify(uploads)}`,
           ]
         : []),
-    ].join("\n");
+    ]
+      .filter(Boolean)
+      .join("\n");
   };
   const failedSendFact = (id: string): string => {
     const refusal = failedSends.get(id);
@@ -785,6 +1064,7 @@ async function runApplyAgentPrivate(
           code,
         );
     }
+    if (outcome === "confirmed") failedSends.delete(id);
     if (outcome === "failed" && evidence !== undefined)
       failedSends.set(id, {
         pageUrl: safePageUrl(
@@ -828,8 +1108,18 @@ async function runApplyAgentPrivate(
     const activeAuxiliary = auxiliaryTab(next);
     verificationLookup.observe(activeAuxiliary);
     if (!activeAuxiliary) setAuxiliaryVerificationTraceOmitted(false);
-    else if (isVerificationMailboxUrl(next.url))
+    else if (isVerificationMailboxUrl(next.url)) {
       setAuxiliaryVerificationTraceOmitted(true);
+      rememberPrivateMailboxText(
+        [
+          next.title,
+          ...next.headings.map((h) => h.text),
+          next.bodyTextForQuestions ?? next.bodyTextExcerpt,
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      );
+    }
     const codeControl = verificationControl(next);
     setVerificationPagePrivate(codeControl !== undefined);
     page = next;
@@ -954,6 +1244,13 @@ async function runApplyAgentPrivate(
         continue;
       }
       const value = observedControlValue(control, next.controls);
+      if (
+        redactVerificationText(value) !== value ||
+        wasObservedInPrivateMailbox(value)
+      ) {
+        reviewFilled.delete(fieldKey);
+        continue;
+      }
       const existing = reviewFilled.get(fieldKey);
       const label = reviewLabels.get(fieldKey) ?? questionPrompt(control);
       if (existing?.answer.value === value) {
@@ -985,6 +1282,11 @@ async function runApplyAgentPrivate(
       ? []
       : (next.summaryRows ?? [])
     ).entries()) {
+      if (
+        redactVerificationText(row.value) !== row.value ||
+        wasObservedInPrivateMailbox(row.value)
+      )
+        continue;
       const label = normalizeFormQuestionPrompt(row.label);
       const peers = [...reviewFilled.values()].filter(
         (entry) =>
@@ -1508,6 +1810,7 @@ async function runApplyAgentPrivate(
       config: runConfig,
       now,
       guardState,
+      storeContextPart,
       seenObservation: before,
       openSendForClick: (observation, ref) => {
         const id = openSendForPress(observation, ref, "continuation");
@@ -1781,7 +2084,7 @@ async function runApplyAgentPrivate(
                     invalidFields: fieldNames((control) => control.invalid),
                   },
                   review: {
-                    reviewFilled: [...reviewFilled.values()],
+                    reviewFilled: safeReviewFilled(),
                     reviewAttachments: [...reviewAttachments.values()],
                     reviewObservedFieldKeys: [...observedFields],
                   },
@@ -1822,7 +2125,14 @@ async function runApplyAgentPrivate(
         }
         if (receipt.outcome) {
           sendToolCalls.set(callId, sendCallId);
-          updateSendOutcome(sendCallId, "uncertain");
+          updateSendOutcome(
+            sendCallId,
+            receipt.outcome === "submitted"
+              ? "confirmed"
+              : receipt.outcome === "not_submitted"
+                ? "failed"
+                : "uncertain",
+          );
           const tabId = auxiliaryTab(prePress)?.id;
           if (!tabId && receipt.outcome !== "not_submitted")
             sendingForm = {
@@ -1846,16 +2156,50 @@ async function runApplyAgentPrivate(
             recordedSends.add(sendCallId);
         }
         let afterPress: ApplyFormObservation | null = null;
+        let pressFacts: ApplicationAfterPressObservation | undefined;
         try {
           afterPress = await readPage(receipt.outcome ? sendCallId : undefined);
         } finally {
           if (!auxiliaryTab(prePress))
-            saveAfterPress(
+            pressFacts = saveAfterPress(
               sendCallId,
               "submit_application",
               receipt.requestsAfterClick ?? [],
               afterPress,
             );
+        }
+        if (receipt.outcome && !auxiliaryTab(prePress)) {
+          const observedRequests = pressFacts?.requests ?? [];
+          const submitRequests = observedRequests.filter(
+            (request) => request.finalSubmit && !request.sourceAction,
+          );
+          const fallbackRequests = observedRequests.filter(
+            (request) => !request.sourceAction && request.status !== null,
+          );
+          const httpStatus =
+            submitRequests.at(-1)?.status ??
+            fallbackRequests.at(-1)?.status ??
+            null;
+          traceApplyLifecycle({
+            event: "apply_send_press",
+            url: prePress.url ?? null,
+            sendCallId,
+            outcome: receipt.outcome,
+            httpStatus,
+            requestCount: observedRequests.length,
+            httpErrorCount: observedRequests.filter(
+              (request) =>
+                !request.sourceAction &&
+                request.failure === null &&
+                request.status !== null &&
+                request.status >= 400,
+            ).length,
+            transportFailureCount: observedRequests.filter(
+              (request) => !request.sourceAction && request.failure !== null,
+            ).length,
+            sendControlPresent: pressFacts?.sendControlPresent ?? null,
+            uploadResetCount: currentScreenResets().length,
+          });
         }
         content = receipt.content;
         break;
@@ -1968,6 +2312,7 @@ async function runApplyAgentPrivate(
     config.hands,
     readPage,
     describeView,
+    storeContextPart,
   );
   const domainTools: AgentLoopTool[] = getApplyToolDefinitions().map(
     (definition) => ({
@@ -2452,7 +2797,7 @@ async function runApplyAgentPrivate(
             }
           : {}),
       });
-      let refusal = "";
+      let ledgerSummary = "";
       if (result.recorded) {
         const sendCallId = result.sendCallId ?? parsed.data.sendCallId;
         recordedSends.add(sendCallId);
@@ -2461,8 +2806,24 @@ async function runApplyAgentPrivate(
           parsed.data.outcome,
           parsed.data.evidence,
         );
-        if (parsed.data.outcome === "failed")
-          refusal = failedSendFact(sendCallId);
+        const buckets = sendOutcomeBuckets();
+        traceApplyLifecycle({
+          event: "apply_send_outcome",
+          url: pressedSends.get(sendCallId)?.url ?? page?.url ?? null,
+          sendCallId,
+          outcome: parsed.data.outcome,
+          confirmedCount: buckets.confirmedIds.length,
+          failedCount: buckets.failedIds.length,
+          uncertainCount: buckets.uncertainIds.length,
+          waitingCount: buckets.waitingIds.length,
+          uploadResetCount: currentScreenResets().length,
+        });
+        ledgerSummary = [
+          attemptSendSummaryFact(),
+          parsed.data.outcome === "failed" ? failedSendFact(sendCallId) : "",
+        ]
+          .filter(Boolean)
+          .join("\n");
         if (
           parsed.data.outcome === "confirmed" ||
           parsed.data.outcome === "failed"
@@ -2473,7 +2834,7 @@ async function runApplyAgentPrivate(
       return {
         kind: "ok",
         status: result.recorded ? "done" : "failed",
-        content: [result.content, refusal].filter(Boolean).join("\n\n"),
+        content: [result.content, ledgerSummary].filter(Boolean).join("\n\n"),
       };
     },
   });
@@ -2541,6 +2902,7 @@ async function runApplyAgentPrivate(
     const priorSiteSendOutcomes = initialOrigin
       ? await config.readPriorSiteSendOutcomes?.(initialOrigin)
       : undefined;
+    priorOriginFailedSends = countPriorOriginFailedSends(priorSiteSendOutcomes);
     await refreshAnswers();
     const facts = applicationModelFactsMessages(
       runConfig.sources,
@@ -2619,6 +2981,7 @@ async function runApplyAgentPrivate(
         }),
     };
     const loop = await runAgentLoop({
+      contextParts,
       messages: [
         { role: "system", content: createApplySystemPrompt(runConfig) },
         { role: "user", content: facts.owner },
@@ -2795,7 +3158,18 @@ async function runApplyAgentPrivate(
                       : input.authority.mode === "confirm_before_submit"
                         ? "awaiting_your_review"
                         : "prepared"));
-    traceEvent("apply_outcome", { outcome, pauses, notes });
+    const outcomeBuckets = sendOutcomeBuckets();
+    traceEvent("apply_outcome", {
+      outcome,
+      pauseCount: pauses.length,
+      confirmedCount: outcomeBuckets.confirmedIds.length,
+      failedCount: outcomeBuckets.failedIds.length,
+      uncertainCount: outcomeBuckets.uncertainIds.length,
+      waitingCount: outcomeBuckets.waitingIds.length,
+      uploadResetCount: currentScreenResets().length,
+      pauses,
+      notes,
+    });
     return {
       outcome,
       ...(employerPageLocation ? { employerPageLocation } : {}),
@@ -2810,7 +3184,7 @@ async function runApplyAgentPrivate(
         (primaryObservation as ApplyFormObservation | null)?.url ?? null,
       filled,
       attachments,
-      reviewFilled: [...reviewFilled.values()],
+      reviewFilled: safeReviewFilled(),
       reviewObservedFieldKeys: [...observedFields],
       reviewAttachments: [...reviewAttachments.values()],
       pauses,
@@ -2826,8 +3200,20 @@ async function runApplyAgentPrivate(
       stepReceipts: receipts.finish(primaryObservation, now().toISOString()),
     };
   } catch (error) {
-    if (signal.aborted)
-      traceEvent("apply_outcome", { outcome: "interrupted", pauses, notes });
+    if (signal.aborted) {
+      const outcomeBuckets = sendOutcomeBuckets();
+      traceEvent("apply_outcome", {
+        outcome: "interrupted",
+        pauseCount: pauses.length,
+        confirmedCount: outcomeBuckets.confirmedIds.length,
+        failedCount: outcomeBuckets.failedIds.length,
+        uncertainCount: outcomeBuckets.uncertainIds.length,
+        waitingCount: outcomeBuckets.waitingIds.length,
+        uploadResetCount: currentScreenResets().length,
+        pauses,
+        notes,
+      });
+    }
     throw error;
   } finally {
     for (const watch of sendWatches.values()) watch.stop();
@@ -2836,6 +3222,7 @@ async function runApplyAgentPrivate(
         await saveLateSendRequests(sendCallId, watch);
       await input.hands.closeAuxiliaryTabs?.();
     } finally {
+      contextParts.dispose();
       abort.abort();
       input.onTiming?.(timingRecord.snapshot());
     }

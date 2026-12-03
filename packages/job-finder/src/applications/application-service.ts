@@ -423,6 +423,8 @@ export async function readPriorSiteSendOutcomes(
       return {
         outcome,
         attemptedAt,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+        ...(preflightId ? { preflightId } : {}),
         evidence: uniqueStrings(summaries.filter(Boolean)),
         ...(app
           ? {

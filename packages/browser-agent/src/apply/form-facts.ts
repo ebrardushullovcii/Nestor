@@ -38,10 +38,78 @@ export function observedAttachmentState(
       network !== "unconfirmed" &&
       (sameName(upload?.fileName) ||
         upload?.inputFiles?.some((file) => sameName(file.name)))) ||
-    (upload && shownName.test(`${upload.described}\n${upload.nearby}`))
+    (network !== "pending" &&
+      upload &&
+      shownName.test(`${upload.described}\n${upload.nearby}`))
   )
     return "retained";
   return "unconfirmed";
+}
+
+export type ObservedAttachmentLifecycle = {
+  state: "retained" | "rejected" | "unconfirmed";
+  /** True when the control still holds the file or an active upload is in progress. */
+  presentInControl: boolean;
+  /** Live non-retained upload status, tracked separately from file-cleared resets. */
+  uploadStatus: "pending" | "rejected" | "unconfirmed" | null;
+  error?: string;
+};
+
+/**
+ * Inspect whether an attempted file is retained, still present/in-flight, rejected,
+ * or genuinely cleared from the control.
+ */
+export function observedAttachmentLifecycle(
+  observation: ApplyFormObservation,
+  fileName: string,
+  control: FileControl | undefined,
+): ObservedAttachmentLifecycle {
+  const state = observedAttachmentState(observation, fileName, control);
+  const upload = control?.upload;
+  const sameName = (name: string | undefined) =>
+    name?.toLowerCase() === fileName.toLowerCase();
+  const network =
+    (sameName(upload?.selectedFileName ?? upload?.fileName)
+      ? upload?.network
+      : undefined) ??
+    observation.uploads?.filter((file) => sameName(file.fileName)).at(-1)
+      ?.network;
+  const exactName = fileName.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const shownName = new RegExp(
+    `(?:^|[^\\p{L}\\p{N}_.-])${exactName}(?:$|[^\\p{L}\\p{N}_.-])`,
+    "iu",
+  );
+  const replacedByOtherFile =
+    Boolean(upload?.fileName && !sameName(upload.fileName)) ||
+    Boolean(
+      upload?.inputFiles?.length &&
+      !upload.inputFiles.some((file) => sameName(file.name)),
+    );
+  const inInputOrUi =
+    !replacedByOtherFile &&
+    Boolean(
+      sameName(upload?.fileName) ||
+      upload?.inputFiles?.some((file) => sameName(file.name)) ||
+      (upload && shownName.test(`${upload.described}\n${upload.nearby}`)),
+    );
+  const presentInControl =
+    state === "retained" ||
+    inInputOrUi ||
+    (!replacedByOtherFile && network === "pending");
+  const uploadStatus =
+    state === "rejected"
+      ? "rejected"
+      : !replacedByOtherFile && network === "pending"
+        ? "pending"
+        : state === "unconfirmed" && presentInControl
+          ? "unconfirmed"
+          : null;
+  return {
+    state,
+    presentInControl,
+    uploadStatus,
+    ...(upload?.error ? { error: upload.error } : {}),
+  };
 }
 
 export type FileUploadProblem = {
