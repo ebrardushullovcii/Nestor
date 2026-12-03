@@ -92,6 +92,7 @@ const RESUME_PROVENANCE_LABEL = {
 
 function ResumeFile(props: {
   resume: SentResume | null | undefined;
+  earlierPdfUpload: ApplicationDetails["earlierPdfUpload"];
   id: number;
   /** The form's names for the upload, e.g. "CV" and "Resume". */
   fields: string[];
@@ -182,6 +183,13 @@ function ResumeFile(props: {
             {!available ? (
               <p role="status" className="text-xs text-foreground-soft">
                 The archived PDF is unavailable on this computer.
+              </p>
+            ) : null}
+            {props.earlierPdfUpload ? (
+              <p className="break-words text-xs text-foreground-soft">
+                {props.earlierPdfUpload.fileName} was recorded as a PDF upload
+                before this send, on attempt {props.earlierPdfUpload.attempt} ·{" "}
+                {formatWhen(props.earlierPdfUpload.recordedAt)}
               </p>
             ) : null}
           </div>
@@ -673,6 +681,7 @@ export function SentReview(props: { details: ApplicationDetails }) {
         fields={resumeFields}
         id={props.details.application.id}
         resume={resume}
+        earlierPdfUpload={props.details.earlierPdfUpload}
       />
       {otherFilesList ? (
         <div className="grid min-w-0 gap-1.5">

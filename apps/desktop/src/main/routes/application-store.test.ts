@@ -394,6 +394,74 @@ describe("application commands in main", () => {
       },
     );
 
+    it.each(["earlier send", "earlier attempt"] as const)(
+      "keeps a verified upload from an %s separate from the submitted receipt",
+      async (when) => {
+        const archive = await writePdf("current.pdf", "current archive");
+        const uploaded = await writePdf("prior.pdf", "prior upload");
+        mocks.getSendResumeHash.mockReturnValue(archive.sha256);
+        mocks.resumePathsByHash.mockReturnValue([archive.filePath]);
+        const review = (attachments: object[]) => ({
+          siteLabel: "Replica",
+          preparedAt: at,
+          attachments,
+        });
+        const earlier = {
+          sendCallId: "previous",
+          review: review([
+            {
+              ...attachment,
+              fileName: "prior.pdf",
+              savedSha256: uploaded.sha256,
+            },
+          ]),
+        };
+        const current = { sendCallId: "press", review: review([]) };
+        const later = {
+          sendCallId: "after-receipt",
+          review: review([
+            {
+              ...attachment,
+              fileName: "later.pdf",
+              savedSha256: uploaded.sha256,
+            },
+          ]),
+        };
+        const savedReceipt = mocks.getSubmissionReceipt();
+        mocks.getSubmissionReceipt.mockReturnValue({
+          ...savedReceipt,
+          resultId: "application_5_attempt_2",
+        });
+        mocks.getAttemptProgress.mockReturnValue({
+          sends:
+            when === "earlier send"
+              ? [earlier, current, later]
+              : [current, later],
+        });
+        mocks.earlierAttemptProgress.mockReturnValue(
+          when === "earlier attempt" ? [{ attempt: 1, sends: [earlier] }] : [],
+        );
+
+        const result = await readApplicationRecord(getApplicationStore(), 5);
+        expect(result?.details).toMatchObject({
+          receipt: { idempotencyKey: "press" },
+          sentResume: {
+            provenance: "archived_no_pdf_upload_recorded",
+            fileName: "current.pdf",
+            matchesPreflightHash: true,
+          },
+          earlierPdfUpload: {
+            attempt: when === "earlier attempt" ? 1 : 2,
+            recordedAt: at,
+            fileName: "prior.pdf",
+          },
+        });
+        expect(result?.pdfBytes).toEqual(
+          Buffer.from("%PDF-1.4\ncurrent archive"),
+        );
+      },
+    );
+
     it("finds the receipt attempt's archived artifact without form progress or a preflight digest", async () => {
       const archive = await writePdf(attachment.fileName, "attempt archive");
       mocks.getResumeArtifact.mockImplementation(

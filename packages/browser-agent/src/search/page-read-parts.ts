@@ -13,7 +13,7 @@ import { postingRouteHash } from "./job-identity";
  * is chosen by what the text says (ADR 0041).
  */
 
-export const PART_TEXT_CHARS = 16_000;
+export const PART_TEXT_CHARS = 8_000;
 const PART_OVERLAP_CHARS = 300;
 
 export interface PageLink {
@@ -122,8 +122,8 @@ export function formatPagePart(
     .join("\n\n");
 }
 
-const MIN_PART_TEXT_CHARS = 6_000;
-const LINKS_PER_PART = 60;
+const MIN_PART_TEXT_CHARS = 3_000;
+const LINKS_PER_PART = 28;
 const REPEATED_LINK_THRESHOLD = 3;
 const SHORT_TAG_LABEL_MAX_CHARS = 20;
 const TRACKING_QUERY_PARAMS = new Set([
@@ -239,7 +239,7 @@ function splitLinkedPageText(text: string, size: number): string[] {
 }
 
 /**
- * How much text one part holds: about sixty of the page's distinct
+ * How much text one part holds: about thirty of the page's distinct
  * listing-like links' worth, so a dense board fits the reader's batch while a
  * tag-dense board with many repeated tag/category/nav links is still read in a
  * small handful of coherent parts instead of tiny slivers.

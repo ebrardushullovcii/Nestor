@@ -969,20 +969,26 @@ export function createOpenAiCompatibleJobFinderAiClient(
       const warmOptions = input.onStreamEvent
         ? { onStreamEvent: input.onStreamEvent }
         : undefined;
-      const payload = await withWarmExtractionCache(
-        systemWaveKey,
-        input.signal,
-        () =>
-          leadWaveKey
-            ? withWarmExtractionCache(
-                leadWaveKey,
-                input.signal,
-                sendExtraction,
-                warmOptions,
-              )
-            : sendExtraction(),
-        warmOptions,
-      );
+      // Result-page parts share the same selection lead. Coordinate that
+      // prefix once so slow requests do not incur two cache waits in series.
+      const sendWithStableLead = () =>
+        leadWaveKey
+          ? withWarmExtractionCache(
+              leadWaveKey,
+              input.signal,
+              sendExtraction,
+              warmOptions,
+            )
+          : sendExtraction();
+      const payload =
+        input.pageType === "search_results" && leadWaveKey
+          ? await sendWithStableLead()
+          : await withWarmExtractionCache(
+              systemWaveKey,
+              input.signal,
+              sendWithStableLead,
+              warmOptions,
+            );
 
       return normalizeExtractedJobs({
         payload,

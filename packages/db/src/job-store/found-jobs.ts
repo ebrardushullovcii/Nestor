@@ -564,7 +564,7 @@ export function writeFoundJobs(
        description = CASE WHEN ? THEN ?
          WHEN coalesce(json_extract(facts_json, '$.fullListingRead'), 0) = 0 AND length(?) > length(description) THEN ?
          ELSE description END,
-       facts_json = CASE WHEN ? THEN json_patch(facts_json, ?) ELSE facts_json END,
+       facts_json = json_patch(facts_json, ?),
        summary = CASE WHEN ? THEN ? ELSE coalesce(summary, ?) END,
        seniority = CASE WHEN ? THEN ? ELSE coalesce(seniority, ?) END,
        employment_type = CASE WHEN ? THEN ? ELSE coalesce(employment_type, ?) END,
@@ -787,17 +787,22 @@ export function writeFoundJobs(
         id,
       );
       const replaces = held ? 0 : fullRead;
+      const facts = fullRead
+        ? held
+          ? { applyLinkFollowedUrl: job.facts?.applyLinkFollowedUrl }
+          : job.facts
+        : held
+          ? undefined
+          : {
+              listingLocation: job.facts?.listingLocation,
+              listingCardText: job.facts?.listingCardText,
+            };
       refreshDetails.run(
         replaces,
         job.description,
         job.description,
         job.description,
-        fullRead,
-        JSON.stringify(
-          held
-            ? { applyLinkFollowedUrl: job.facts?.applyLinkFollowedUrl }
-            : (job.facts ?? {}),
-        ),
+        JSON.stringify(facts ?? {}),
         ...[
           job.summary,
           job.seniority,

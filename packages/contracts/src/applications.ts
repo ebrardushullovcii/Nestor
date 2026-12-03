@@ -205,6 +205,14 @@ export const ApplicationDetailsSchema = z.object({
    */
   resumeFilePath: z.string().nullable().optional(),
   sentResume: SentResumeSchema.nullish(),
+  /** A recorded upload on an earlier send attempt, separate from this receipt. */
+  earlierPdfUpload: z
+    .object({
+      attempt: z.number().int().positive(),
+      recordedAt: z.string(),
+      fileName: z.string().min(1),
+    })
+    .optional(),
   reviewCard: ApplicationReviewCardSchema.nullable(),
   receipt: SubmissionOutcomeRecordSchema.nullable(),
   /** The employer site showed a prior submission for this posting. */

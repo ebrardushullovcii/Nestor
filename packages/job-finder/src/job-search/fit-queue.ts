@@ -479,6 +479,10 @@ export function createFitQueue(
           prefixWarm,
           inputTokens,
           cachedInputTokens,
+          cachedInputSharePct:
+            inputTokens && cachedInputTokens !== null
+              ? (100 * cachedInputTokens) / inputTokens
+              : null,
           reasoningTokens,
           durationMs: Math.max(0, batchPrefix.warmedAt - startedAt),
         });

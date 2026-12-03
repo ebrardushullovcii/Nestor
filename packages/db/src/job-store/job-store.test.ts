@@ -136,6 +136,35 @@ describe("job store", () => {
     );
   });
 
+  it("refreshes Fit when a later card supplies location evidence for a saved listing", () => {
+    const store = open();
+    const { added: [id] } = store.saveFoundJobs({
+      searchId: null,
+      jobs: [found(1, {
+        description: "Maintain APIs for a remote team.",
+        facts: { fullListingRead: true },
+      })],
+    });
+    store.setFit([{ id: id!, score: 62, summary: "Earlier fit", reasons: [], gaps: [] }]);
+    store.saveFoundJobs({
+      searchId: null,
+      jobs: [found(1, {
+        description: "Remote team",
+        facts: { listingLocation: "United States", listingCardText: "USA Only" },
+      })],
+    });
+    expect(store.getJob(id!)).toMatchObject({
+      description: "Maintain APIs for a remote team.",
+      fitScore: 62,
+      fitStale: true,
+      facts: {
+        fullListingRead: true,
+        listingLocation: "United States",
+        listingCardText: "USA Only",
+      },
+    });
+  });
+
   it("tells where a job was first seen and why it sits in its stage, as getJob does", () => {
     const store = open();
     const { added } = store.saveFoundJobs({

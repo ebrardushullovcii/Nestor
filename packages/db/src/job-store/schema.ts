@@ -281,6 +281,13 @@ BEGIN UPDATE jobs SET fit_stale=1 WHERE id=NEW.id; END;
 CREATE TRIGGER IF NOT EXISTS listing_read_fit_stale AFTER UPDATE OF facts_json ON job_details
 WHEN json_extract(OLD.facts_json, '$.fullListingRead') IS NOT json_extract(NEW.facts_json, '$.fullListingRead')
 BEGIN UPDATE jobs SET fit_stale=1 WHERE id=NEW.job_id; END;
+CREATE TRIGGER IF NOT EXISTS listing_card_fit_stale AFTER UPDATE OF facts_json ON job_details
+WHEN json_extract(OLD.facts_json, '$.listingCardText') IS NOT json_extract(NEW.facts_json, '$.listingCardText')
+ OR json_extract(OLD.facts_json, '$.listingLocation') IS NOT json_extract(NEW.facts_json, '$.listingLocation')
+BEGIN UPDATE jobs SET fit_stale=1 WHERE id=NEW.job_id; END;
+CREATE TRIGGER IF NOT EXISTS listing_apply_url_fit_stale AFTER UPDATE OF apply_url ON jobs
+WHEN OLD.apply_url IS NOT NEW.apply_url
+BEGIN UPDATE jobs SET fit_stale=1 WHERE id=NEW.id; END;
 CREATE TRIGGER IF NOT EXISTS listing_date_fit_stale AFTER UPDATE OF posted_at ON jobs
 WHEN OLD.posted_at IS NOT NEW.posted_at
 BEGIN UPDATE jobs SET fit_stale=1 WHERE id=NEW.id; END;

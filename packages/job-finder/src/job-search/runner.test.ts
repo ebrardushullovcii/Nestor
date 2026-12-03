@@ -2118,13 +2118,19 @@ test("Fit reads confirmed sends and Apply skips across employer suffixes", async
   ) as { id: number };
   const applications = createApplicationStore(store);
   const reason = "The employer allows one application every 90 days.";
+  const historyPosting = (id: number) => {
+    const { company, title, url, applyUrl } = store.getJob(id)!;
+    return { company, title, url, applyUrl };
+  };
+  const priorSends = [
+    { ...historyPosting(sent), submittedAt: new Date(timestamp).toISOString() },
+  ];
 
   engine.fitJobs.mockImplementationOnce(({ jobs }) => {
     expect(
       jobs.find(({ id }) => id === capped)?.companyApplicationHistory,
     ).toEqual({
-      submittedCount: 1,
-      submittedDates: [new Date(timestamp).toISOString()],
+      priorSends,
       priorStops: [],
     });
     expect(jobs.find(({ id }) => id === fresh)).not.toHaveProperty(
@@ -2147,10 +2153,10 @@ test("Fit reads confirmed sends and Apply skips across employer suffixes", async
     expect(jobs.map(({ id }) => id).toSorted()).toEqual(affected.toSorted());
     for (const job of jobs)
       expect(job.companyApplicationHistory).toEqual({
-        submittedCount: 1,
-        submittedDates: [new Date(timestamp).toISOString()],
+        priorSends,
         priorStops: [
           {
+            ...historyPosting(skipped),
             updatedAt: applications.getApplication(skippedRow.id)?.updatedAt,
             reason,
           },
@@ -3045,6 +3051,7 @@ test("a new search note keeps the wire prefix warm and changes the score's input
         prefixWarm: index > 0,
         inputTokens: 125,
         cachedInputTokens: 75,
+        cachedInputSharePct: 60,
         reasoningTokens: 7,
         durationMs: 300,
       });

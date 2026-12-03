@@ -558,7 +558,7 @@ type ExtractedJobs = Awaited<ReturnType<JobExtractor["extractJobsFromPage"]>>;
  */
 const PART_MAX_JOBS = 60;
 const PART_MIN_SPLIT_CHARS = 600;
-const PAGE_READ_CONCURRENCY = 8;
+const PAGE_READ_CONCURRENCY = 4;
 const MS_PER_DAY = 86_400_000;
 
 function configuredRecencyWindowDays(config: AgentConfig): number | null {
@@ -1077,6 +1077,8 @@ async function runJobSearchAgentPrivate(
   const pageViews = {
     describe: (page: ApplyFormObservation) =>
       withCheckProgress(views.describe(page)),
+    describeScroll: (page: ApplyFormObservation) =>
+      withCheckProgress(views.describe(page, storePageRead)),
     describeFull: (page: ApplyFormObservation) =>
       withCheckProgress(views.pinView(page)),
   };
@@ -1481,6 +1483,9 @@ async function runJobSearchAgentPrivate(
               },
             });
           }, context.signal);
+        // The provider already coordinates cache warming for parallel parts.
+        // Waiting here too held the entire page behind one slow extraction.
+        if (pageType === "search_results") return send();
         const warmSignal = input.signal ?? context.signal;
         const pageTypeKey = JSON.stringify(["extractJobsFromPage", pageType]);
         const leadKey = stableExtractionSelectionKey

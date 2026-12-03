@@ -39,6 +39,8 @@ export interface PageToolPolicy {
    * host can send a leaner one or say a view is unchanged.
    */
   describe?: (observation: ApplyFormObservation) => string;
+  /** Optional presentation for a view returned by scrolling. */
+  describeScroll?: (observation: ApplyFormObservation) => string;
   /** Explicit observe always provides a complete, independently readable view. */
   describeFull?: (observation: ApplyFormObservation) => string;
 }
@@ -472,7 +474,7 @@ export function createPageTools(
         const chosen = allowed.find((entry) => entry === direction) ?? "down";
         await hands.scroll(chosen);
         return ok(
-          `Scrolled ${chosen}. The page now:\n\n${describe(await observe())}`,
+          `Scrolled ${chosen}. The page now:\n\n${(policy.describeScroll ?? describe)(await observe())}`,
         );
       },
     },

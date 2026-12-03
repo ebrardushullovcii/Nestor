@@ -198,6 +198,8 @@ export const JobListingFactsSchema = z.object({
   applyLinkFollowedUrl: z.string().nullable().optional(),
   /** Original board listing location retained when employerPageLocation updates jobs.location. */
   listingLocation: z.string().optional(),
+  /** Evidence from the vacancy's results card before a detail page was read. */
+  listingCardText: z.string().optional(),
   employerPageLocation: EmployerPageLocationEvidenceSchema.optional(),
   keySkills: z.array(z.string()).default([]),
   responsibilities: z.array(z.string()).default([]),

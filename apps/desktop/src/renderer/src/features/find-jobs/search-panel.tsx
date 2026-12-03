@@ -182,13 +182,15 @@ export function lastSearchLine(status: JobSearchStatus): string | null {
         ? plural(search.added, "new job")
         : "nothing new";
   const stopped = search.state === "stopped" ? " (stopped)" : "";
-  return `Last search ${when}: ${outcome}${stopped}${
-    search.merged > 0 ? `, ${plural(search.merged, "duplicate")} merged` : ""
-  }${
-    (search.alreadySaved ?? 0) > 0
-      ? `, ${(search.alreadySaved ?? 0).toLocaleString()} already saved`
-      : ""
-  }.`;
+  const saved = search.alreadySaved
+    ? `, ${search.alreadySaved.toLocaleString()} already saved`
+    : "";
+  // The merge counter includes jobs already saved before this search as
+  // well as repeat sightings of jobs added during it.
+  const merges = search.merged
+    ? ` Merged ${plural(search.merged, "duplicate sighting")}.`
+    : "";
+  return `Last search ${when}: ${outcome}${saved}${stopped}.${merges}`;
 }
 
 /**

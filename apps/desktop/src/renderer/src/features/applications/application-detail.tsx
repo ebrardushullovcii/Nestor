@@ -311,6 +311,12 @@ export function ApplicationDetail(props: {
   const effectiveWork = work
     ? effectiveApplicationWorkState(work)
     : effectiveApplicationWorkState({ state: row.work, error: row.workError });
+  const stopReason =
+    work?.application.state === "stopped"
+      ? work.application.error
+      : !work && row.work === "stopped"
+        ? row.workError
+        : null;
   const applyOwned = row.status === "applying" || row.status === "not_sent";
   const status = describeStatus(
     applyOwned
@@ -473,6 +479,7 @@ export function ApplicationDetail(props: {
               </p>
             )}
             {row.workError &&
+            !stopReason &&
             row.work !== "failed" &&
             row.work !== "skipped" &&
             !unfilledDeclined ? (
@@ -492,6 +499,11 @@ export function ApplicationDetail(props: {
           />
         )}
 
+        {stopReason ? (
+          <p className="min-w-0 whitespace-pre-line break-words text-sm text-foreground">
+            {stopReason}
+          </p>
+        ) : null}
         {row.nextAt ? (
           <p className="min-w-0 break-words text-sm">
             <span className="font-semibold">{describeDue(row.nextAt)}:</span>{" "}

@@ -3,6 +3,7 @@ import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import {
   ApplicationDetailsSchema,
+  type ApplicationAttemptProgress,
   type ApplicationRow,
   type ApplicationReviewCard,
   type SentResume,
@@ -10,6 +11,12 @@ import {
 } from "@nestor/contracts";
 import type { ApplicationStore } from "@nestor/db/applications";
 import { applicationIdentity } from "@nestor/job-finder/applications";
+
+const RESUME_DOCUMENT_PREFIX = "document_resume_";
+
+function isResumeAttachment(file: { documentId?: string | undefined }) {
+  return !file.documentId || file.documentId.startsWith(RESUME_DOCUMENT_PREFIX);
+}
 
 async function verifiedPdf(
   paths: string[],
@@ -47,13 +54,10 @@ async function resolveSentResume(
   metadata: SentResume;
   pdf: Awaited<ReturnType<typeof verifiedPdf>>;
 }> {
-  const prefix = "document_resume_";
   const pdfAttachments = (card?.attachments ?? []).filter((file) =>
     /\.pdf$/iu.test(file.fileName),
   );
-  const files = pdfAttachments.filter(
-    (file) => !file.documentId || file.documentId.startsWith(prefix),
-  );
+  const files = pdfAttachments.filter(isResumeAttachment);
   const artifact =
     attempt === undefined
       ? null
@@ -75,7 +79,7 @@ async function resolveSentResume(
     }
     const sameAttemptDocument =
       artifact &&
-      file.documentId === prefix + artifact.id &&
+      file.documentId === RESUME_DOCUMENT_PREFIX + artifact.id &&
       file.fileName === artifact.fileName;
     const upload =
       sameAttemptDocument &&
@@ -84,7 +88,7 @@ async function resolveSentResume(
         : file.savedSha256 && file.documentId && attempt !== undefined
           ? store.findResumeArtifact(
               application.id,
-              file.documentId.slice(prefix.length),
+              file.documentId.slice(RESUME_DOCUMENT_PREFIX.length),
               attempt,
               file.savedSha256,
             )
@@ -199,6 +203,53 @@ async function resolveSentResume(
   };
 }
 
+function findEarlierPdfUpload(
+  store: ApplicationStore,
+  id: number,
+  attempt: number,
+  receipt: SubmissionOutcomeRecord,
+  progress: ApplicationAttemptProgress | null | undefined,
+) {
+  const sends = progress?.sends ?? [];
+  const current = sends.findIndex(
+    (send) => send.sendCallId === receipt.idempotencyKey,
+  );
+  const earlierSends =
+    current >= 0
+      ? sends.slice(0, current)
+      : sends.filter(
+          ({ review }) =>
+            Date.parse(review.preparedAt) < Date.parse(receipt.attemptedAt),
+        );
+  const candidates = [
+    ...store
+      .earlierAttemptProgress(id, attempt)
+      .flatMap((previous) =>
+        (previous.sends ?? []).map(({ review }) => ({
+          attempt: previous.attempt,
+          review,
+        })),
+      ),
+    ...earlierSends.map(({ review }) => ({ attempt, review })),
+  ];
+  for (const candidate of candidates.toReversed()) {
+    const file = candidate.review.attachments.find(
+      (attachment) =>
+        attachment.savedSha256 &&
+        !attachment.retained &&
+        /\.pdf$/iu.test(attachment.fileName) &&
+        isResumeAttachment(attachment),
+    );
+    if (file)
+      return {
+        attempt: candidate.attempt,
+        recordedAt: candidate.review.preparedAt,
+        fileName: file.fileName,
+      };
+  }
+  return undefined;
+}
+
 /** The public review and its main-process-only file target come from one send. */
 export async function readApplicationRecord(
   store: ApplicationStore,
@@ -257,6 +308,12 @@ export async function readApplicationRecord(
   const sentResume = sent
     ? await resolveSentResume(store, application, receipt, attempt, reviewCard)
     : null;
+  const earlierPdfUpload =
+    sentResume?.metadata.provenance === "archived_no_pdf_upload_recorded" &&
+    receipt &&
+    attempt !== undefined
+      ? findEarlierPdfUpload(store, id, attempt, receipt, progress)
+      : undefined;
   const resume =
     sent || (sendReview && application.state === "uncertain")
       ? null
@@ -273,6 +330,7 @@ export async function readApplicationRecord(
       resumeFileName: resume?.fileName ?? null,
       resumeFilePath: resume?.filePath ?? null,
       sentResume: sentResume?.metadata ?? null,
+      earlierPdfUpload,
       ...(work?.execution.alreadyApplied
         ? { alreadyApplied: work.execution.alreadyApplied }
         : {}),

@@ -236,8 +236,12 @@ test("the model sees a closed listing's landed board and keeps the requested ide
   });
 });
 
-test("a posting's separate eligibility and application notes are saved for fit and Apply", async () => {
-  const listing = card("Backend Engineer");
+test("card location restrictions and separate posting notes survive a complete listing read", async () => {
+  const listing = {
+    ...card("Backend Engineer"),
+    locationHint: "Croatia",
+    text: "Backend Engineer · Hiring only in Croatia",
+  };
   const duties = "Maintain the employer's APIs and data services.";
   const notes =
     "Candidates must reside in Croatia. We do not sponsor work permits.";
@@ -281,6 +285,11 @@ test("a posting's separate eligibility and application notes are saved for fit a
   expect(result.failures).toEqual([]);
   expect(result.jobs[0]?.description).toContain(duties);
   expect(result.jobs[0]?.description).toContain(notes);
+  expect(result.jobs[0]?.facts).toMatchObject({
+    listingLocation: listing.locationHint,
+    listingCardText: listing.text,
+    fullListingRead: true,
+  });
 });
 
 test.each([

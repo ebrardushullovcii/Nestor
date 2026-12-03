@@ -186,7 +186,7 @@ describe("reading a long results page in parts", () => {
       "\n",
     );
     const size = partSizeFor(pageText, links, pageUrl);
-    expect(size).toBeGreaterThanOrEqual(6_000);
+    expect(size).toBeGreaterThan(4_000);
 
     const parts = pagePartsForReading({ pageText, links, pageUrl });
     // Full tag-dense board splits into a small handful of parts instead of 20+ slivers.
@@ -210,7 +210,7 @@ describe("reading a long results page in parts", () => {
     ).toBe(true);
   });
 
-  test("even extremely link-dense unique multi-word pages never shrink below 6,000 chars", () => {
+  test("even extremely link-dense pages keep useful windows of 3,000 characters", () => {
     const rows = Array.from(
       { length: 250 },
       (_, index) => `Compact Role ${index} at Co ${index}`,
@@ -220,7 +220,7 @@ describe("reading a long results page in parts", () => {
       href: `https://jobs.example.test/openings/${index}`,
     }));
     const pageText = rows.join("\n");
-    expect(partSizeFor(pageText, links, pageUrl)).toBeGreaterThanOrEqual(6_000);
+    expect(partSizeFor(pageText, links, pageUrl)).toBe(3_000);
   });
 
   test("runs a bounded number of reads at once and keeps their order", async () => {
