@@ -296,12 +296,13 @@ async function captureMaskedPageImage(
   page: Page,
   { masks, boxes }: Awaited<ReturnType<typeof secretFieldMasks>>,
   clip?: TraceCaptureInput["clip"],
+  allowNative = true,
 ): Promise<Uint8Array> {
   const viewport = await page.evaluate(() => ({
     width: innerWidth,
     height: innerHeight,
   }));
-  const capture = captures.get(page.context());
+  const capture = allowNative ? captures.get(page.context()) : undefined;
   const native = capture
     ? await capture(page, {
         masks: boxes,
@@ -414,9 +415,14 @@ async function capturePageTrace(
         (redactors?.size ?? 0) > 0;
       const masks = await secretFieldMasks(page, false, maskAllTextInputs);
       const image =
-        bytes && !masks.sensitive
+        bytes && !masks.sensitive && !maskAllTextInputs
           ? bytes
-          : await captureMaskedPageImage(page, masks);
+          : await captureMaskedPageImage(
+              page,
+              masks,
+              undefined,
+              !maskAllTextInputs,
+            );
       const text = await readVisibleText(page.locator("body"));
       if ((await verificationInputMasks(page)).length) return null;
       const afterSecretInVisibleInput =

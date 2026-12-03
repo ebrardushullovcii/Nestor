@@ -6529,7 +6529,7 @@ test("fresh outcome_uncertain send counts as 1 uncertain and mailbox codes typed
     ...page({
       url: "https://mail.google.com/mail/u/0/#inbox",
       title: "Inbox",
-      bodyText: "Date: Dec 3, 2026\nYour verification code is 1947.",
+      bodyText: "Sent: Dec 3\n1947 is your verification code.",
       controls: [],
       actions: [],
     }),

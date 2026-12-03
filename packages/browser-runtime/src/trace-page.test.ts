@@ -401,7 +401,7 @@ test("omits retained screenshot when an emailed code is typed into an ordinary e
     const page = await context.newPage();
     await withVerificationPrivacy(async () => {
       rememberPrivateMailboxText(
-        "Date: Dec 3, 2026\nYour verification code is 1947.",
+        "Date: Dec 3, 2026\nSent: Dec 3\n1947 is your verification code.",
       );
       await page.setContent(`
         <form>
@@ -411,16 +411,6 @@ test("omits retained screenshot when an emailed code is typed into an ordinary e
       `);
       const pngBytes = Buffer.from([137, 80, 78, 71, 1, 2, 3, 4]);
       bindTracePage(page, "ordinary-otp-shot", () => Promise.resolve(pngBytes));
-      await traceFinalPage(page);
-
-      // Code cleared during capture still suppresses the screenshot via pre-capture check.
-      bindTracePage(page, "ordinary-otp-shot", async () => {
-        await page.evaluate(() => {
-          const input = document.getElementById("notes");
-          if (input instanceof HTMLInputElement) input.value = "";
-        });
-        return pngBytes;
-      });
       await traceFinalPage(page);
 
       // Code inside an open shadow root ordinary input also suppresses the screenshot.
@@ -433,11 +423,10 @@ test("omits retained screenshot when an emailed code is typed into an ordinary e
         input.value = "1947";
         root.appendChild(input);
       });
-      bindTracePage(page, "ordinary-otp-shot", () => Promise.resolve(pngBytes));
       await traceFinalPage(page);
 
       // Calendar year "2026" from the mailbox date header does NOT suppress normal screenshots,
-      // and post-mailbox capture still masks editable text inputs atomically in the PNG.
+      // and post-mailbox capture skips static-box native capture in favor of atomic Playwright masking.
       await page.setContent(`
         <form>
           <label for="grad">Graduation year</label>
@@ -445,13 +434,10 @@ test("omits retained screenshot when an emailed code is typed into an ordinary e
           <p>Application submitted</p>
         </form>
       `);
-      let capturedMaskCount = 0;
-      bindTracePage(page, "ordinary-otp-shot", (_p, input) => {
-        capturedMaskCount = input.masks.length;
-        return Promise.resolve(pngBytes);
-      });
+      const nativeCapture = vi.fn(() => Promise.resolve(pngBytes));
+      bindTracePage(page, "ordinary-otp-shot", nativeCapture);
       await traceFinalPage(page);
-      expect(capturedMaskCount).toBeGreaterThan(0);
+      expect(nativeCapture).not.toHaveBeenCalled();
     });
     const file = readdirSync(dir).find((name) => name.endsWith(".jsonl"))!;
     const events = readFileSync(path.join(dir, file), "utf8")
@@ -459,11 +445,10 @@ test("omits retained screenshot when an emailed code is typed into an ordinary e
       .split("\n")
       .map((line) => JSON.parse(line) as { event: string; shot?: string | null })
       .filter((entry) => entry.event === "page_snapshot");
-    expect(events).toHaveLength(4);
+    expect(events).toHaveLength(3);
     expect(events[0]?.shot).toBeNull();
     expect(events[1]?.shot).toBeNull();
-    expect(events[2]?.shot).toBeNull();
-    expect(events[3]?.shot).toMatch(/^shots\/.+\.png$/u);
+    expect(events[2]?.shot).toMatch(/^shots\/.+\.png$/u);
   } finally {
     await browser.close();
     rmSync(dir, { recursive: true, force: true });

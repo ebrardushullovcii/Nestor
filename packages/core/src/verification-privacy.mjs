@@ -102,16 +102,16 @@ export function rememberPrivateMailboxText(text) {
 function stripMailboxHeaderDates(text) {
   return text
     .replace(
-      /\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2},?\s+\d{4}\b/giu,
+      /\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?[ \t]+\d{1,2},?[ \t]+\d{4}\b/giu,
       " ",
     )
     .replace(
-      /\b\d{1,2}\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?,?\s+\d{4}\b/giu,
+      /\b\d{1,2}[ \t]+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?,?[ \t]+\d{4}\b/giu,
       " ",
     )
     .replace(/\b\d{4}-\d{2}-\d{2}\b/gu, " ")
     .replace(/\b\d{1,2}\/\d{1,2}\/\d{2,4}\b/gu, " ")
-    .replace(/(?:copyright|©)\s*\d{4}(?:\s*[-–]\s*\d{4})?/giu, " ");
+    .replace(/(?:copyright|©)[ \t]*\d{4}(?:[ \t]*[-–][ \t]*\d{4})?/giu, " ");
 }
 export function wasObservedInPrivateMailbox(value) {
   const state = contexts.getStore();
