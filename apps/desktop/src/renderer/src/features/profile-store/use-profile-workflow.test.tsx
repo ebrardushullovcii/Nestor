@@ -6,7 +6,10 @@ import type {
   ProfileSetupState,
   ProfileWorkflowResult,
 } from "@nestor/contracts";
-import { useProfileWorkflow } from "./use-profile-workflow";
+import {
+  describeBulkSiteCheck,
+  useProfileWorkflow,
+} from "./use-profile-workflow";
 
 afterEach(cleanup);
 
@@ -217,7 +220,9 @@ test("checkEnabledSites runs sequentially, tracks failures, and respects stopBul
     completed: 1,
     counts: { validated: 0, draft: 0, blocked: 0, failed: 0, skipped: 3 },
   });
-  expect(hook.current.message).toContain("Stopped. 0 of 3 sites checked.");
+  expect(describeBulkSiteCheck(hook.current.bulkSiteCheck!)).toContain(
+    "Stopped. 0 of 3 sites checked.",
+  );
 
   // Running again without stopping checks all three and records Site Two's failure.
   const secondRun = hook.current.checkEnabledSites([
@@ -246,9 +251,10 @@ test("checkEnabledSites runs sequentially, tracks failures, and respects stopBul
     { label: "Site Two", outcome: "failed" },
     { label: "Site Three", outcome: "draft" },
   ]);
-  expect(hook.current.message).toBe(
+  expect(describeBulkSiteCheck(hook.current.bulkSiteCheck!)).toBe(
     "Checked 3 sites. 1 validated · 1 draft only · 0 blocked · 1 failed · 0 skipped",
   );
+  expect(hook.current.message).toBeNull();
 });
 
 test("bulk summary counts returned replay failures and excludes cancelled checks from sites checked", async () => {
@@ -276,7 +282,7 @@ test("bulk summary counts returned replay failures and excludes cancelled checks
       })),
     ),
   );
-  expect(hook.current.message).toBe(
+  expect(describeBulkSiteCheck(hook.current.bulkSiteCheck!)).toBe(
     "Checked 7 sites. 1 validated · 0 draft only · 0 blocked · 6 failed · 1 skipped",
   );
   expect(hook.current.bulkSiteCheck?.results[1]).toMatchObject({

@@ -162,11 +162,11 @@ test("Job sites section summarizes unguided and blocked sites and runs Check all
       [String(missingA.id), String(blockedB.id), String(replay.id)].sort(),
     ),
   );
-  await waitFor(() =>
-    expect(bar.textContent).toContain(
-      "Checked 3 sites. 1 validated · 0 draft only · 1 blocked · 1 failed · 0 skipped",
-    ),
-  );
+  const summary =
+    "Checked 3 sites. 1 validated · 0 draft only · 1 blocked · 1 failed · 0 skipped";
+  const status = await within(bar).findByText(summary);
+  expect(status).toBe(within(bar).getByRole("status"));
+  expect(screen.getAllByText(summary)).toEqual([status]);
   await waitFor(() =>
     expect(bar.textContent).toContain("2 sites need attention"),
   );

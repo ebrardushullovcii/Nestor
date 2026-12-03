@@ -1,4 +1,5 @@
 import { intendedAccountEmail } from "@nestor/contracts";
+import { isAiProviderAccessMessage } from "@nestor/ai-providers";
 import { browserAgentPermissionsOf } from "@nestor/contracts";
 import { jobSiteTarget } from "@nestor/contracts";
 import {
@@ -649,9 +650,13 @@ export async function runSourceDebugWorkflow(
           phase === "replay_verification" && outcome === "exhausted_no_progress"
             ? internalRuntimeFailure
               ? "Replay verification did not complete because the agent runtime failed."
-              : ["Replay recorded no posting samples.", stopReason]
-                  .filter(Boolean)
-                  .join(" ")
+              : stopReason &&
+                  (isAiProviderAccessMessage(stopReason) ||
+                    completion.completionMode === "runtime_failed")
+                ? stopReason
+                : ["Replay recorded no posting samples.", stopReason]
+                    .filter(Boolean)
+                    .join(" ")
             : null;
         const phaseTiming = buildSourceDebugTimingSummary(
           progressEvents.filter((event) => event.phase === phase),

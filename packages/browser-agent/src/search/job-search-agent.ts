@@ -50,6 +50,7 @@ import { withBrowserPermissions } from "../browser-permission-policy";
 import {
   compactSearchObservation,
   createSearchViewDescriber,
+  describeSearchText,
 } from "./search-observation";
 import {
   linksInText,
@@ -1063,9 +1064,11 @@ async function runJobSearchAgentPrivate(
   let lastCheckpointUrl = traceSafe(resumeUrl) === resumeUrl ? resumeUrl : "";
   let observationRevision = 0;
   const contextParts = createContextParts();
+  const storePageRead = (text: string) =>
+    contextParts.store(text, SEARCH_CONTEXT_PART_CHARS);
   const views = createSearchViewDescriber({
-    storeHiddenControls: (text) =>
-      contextParts.store(text, SEARCH_CONTEXT_PART_CHARS),
+    storeHiddenControls: storePageRead,
+    ...(isSourceCheck ? { storeOversizedView: storePageRead } : {}),
   });
   const sampleCount = () =>
     `Recorded verification samples so far: ${collected.length}.`;
@@ -2304,6 +2307,12 @@ async function runJobSearchAgentPrivate(
           ...tool.definition,
           function: {
             ...tool.definition.function,
+            ...(isSourceCheck && tool.definition.function.name === "observe"
+              ? {
+                  description:
+                    "Refresh the current page observation. The landing view is already supplied at the start. When the view contains a read_context_part handle, use it to inspect any details beyond the preview.",
+                }
+              : {}),
             parameters: {
               ...tool.definition.function.parameters,
               properties: {
@@ -2334,7 +2343,14 @@ async function runJobSearchAgentPrivate(
             String(args.pageType) === "other"
           )
             nonListingUrls.add(observation.url);
-          return outcome;
+          return isSourceCheck &&
+            tool.definition.function.name === "read_text" &&
+            outcome.kind === "ok"
+            ? {
+                ...outcome,
+                content: describeSearchText(outcome.content, storePageRead),
+              }
+            : outcome;
         },
       });
     }),
@@ -2496,11 +2512,8 @@ async function runJobSearchAgentPrivate(
       input.modelContextWindowTokens,
     ),
     retainCompactedHistory: true,
-    // Batch superseded views and consumed API payloads in ordinary Search so
-    // cached turns can append until the next fold.
-    ...(isSourceCheck
-      ? {}
-      : { supersededContentBatchChars: SEARCH_SUPERSEDED_CONTENT_BATCH_CHARS }),
+    // Search and site checks append between lossless batches of superseded views.
+    supersededContentBatchChars: SEARCH_SUPERSEDED_CONTENT_BATCH_CHARS,
     supersededContent,
     supersededContentOnReconnect: supersededContent,
     onHistoryCompacted: (retained) => {
