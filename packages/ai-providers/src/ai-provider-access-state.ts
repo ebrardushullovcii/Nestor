@@ -191,6 +191,11 @@ type Recheck = () => boolean;
 type RefusalListener = (block: AiAccessBlock) => void;
 
 let status: AiAccessStatus = "unknown";
+let requestSequence = 0;
+/** Orders request starts and provider refusals, including ones in the same millisecond. */
+export function nextAiProviderRequestSeq(): number {
+  return ++requestSequence;
+}
 interface CredentialRejection {
   status: number;
   providerMessage: string;
@@ -200,6 +205,7 @@ const blocks = new Map<
   string,
   AiAccessBlock & {
     retryAt: number;
+    blockedAtSeq: number;
     rejections: WeakMap<typeof fetch, CredentialRejection>;
   }
 >();
@@ -280,11 +286,16 @@ export function runAiAccessRechecks(): boolean {
 }
 
 /** A transport's pause belongs to the current block and expires with it. */
-export function aiProviderCredentialRejection(
+export function cachedAiProviderRejection(
   credentials: string,
   fetchImpl: typeof fetch,
 ) {
-  return blocks.get(credentials)?.rejections.get(fetchImpl);
+  const block = blocks.get(credentials);
+  const rejection = block?.rejections.get(fetchImpl);
+  if (!block || !rejection || rejection.retryAt <= Date.now()) return;
+  // Replay the refusal to waiting work without recording a new provider reply.
+  notifyRefused(block);
+  return rejection;
 }
 
 export function resetModelCredentialRejections(): void {
@@ -312,13 +323,14 @@ export function noteAiProviderAccessFailure(input: {
     id: blockId(input.credentials),
     provider: input.provider,
     ...failure,
-    // A refusal answered from the transport's memory carries no new words.
+    // A renewed refusal can arrive without a fresh explanation.
     providerMessage:
       failure.providerMessage ?? existing?.providerMessage ?? null,
     actionUrl: failure.providerMessage
       ? failure.actionUrl
       : (existing?.actionUrl ?? null),
     since: existing?.since ?? new Date().toISOString(),
+    blockedAtSeq: nextAiProviderRequestSeq(),
     retryAt: Math.max(input.retryAt, existing?.retryAt ?? 0),
     rejections:
       existing?.rejections ?? new WeakMap<typeof fetch, CredentialRejection>(),
@@ -341,9 +353,13 @@ export function noteAiProviderAccessFailure(input: {
   status = "blocked";
   schedule();
   if (changed) emit();
+  notifyRefused(next);
+}
+
+function notifyRefused(refused: AiAccessBlock): void {
   // Every refusal, before the caller hears it: work that leases more
   // (a search) stops taking new items at the first one.
-  const block = publicBlock(next);
+  const block = publicBlock(refused);
   for (const listener of [...refusalListeners]) {
     try {
       listener({ ...block });
@@ -356,10 +372,10 @@ export function noteAiProviderAccessFailure(input: {
 /** A model call that went through: the account behind it lets calls through. */
 export function noteAiProviderRequestSucceeded(
   credentials: string,
-  startedAt: number,
+  startedSeq: number,
 ): void {
   const block = blocks.get(credentials);
-  if (block && startedAt < Date.parse(block.since)) return;
+  if (block && startedSeq < block.blockedAtSeq) return;
   const hadBlock = blocks.delete(credentials);
   if (blocks.size > 0) {
     if (hadBlock) emit();

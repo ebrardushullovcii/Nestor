@@ -4,9 +4,15 @@ import os from "node:os";
 import path from "node:path";
 import { runAgentLoop } from "@nestor/agent-runtime";
 import { performModelRequest } from "./model-request-transport";
+import {
+  aiAccessStatus,
+  resetAiAccessForTests,
+} from "./ai-provider-access-failure";
 import { createJobFinderAiClientFromEnvironment } from "./openai-compatible";
 
 afterEach(() => {
+  resetAiAccessForTests();
+  expect(aiAccessStatus()).toBe("unknown");
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();

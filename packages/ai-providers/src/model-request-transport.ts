@@ -57,7 +57,8 @@ import {
 } from "./model-request-events";
 import {
   ACCOUNT_REFUSAL_PATTERN,
-  aiProviderCredentialRejection,
+  cachedAiProviderRejection,
+  nextAiProviderRequestSeq,
   aiKeyOwnerOf,
   noteAiProviderAccessFailure,
   noteAiProviderRequestSucceeded,
@@ -1057,34 +1058,22 @@ export { resetModelCredentialRejections } from "./ai-provider-access-state";
 export async function performModelRequest(
   input: PerformModelRequestInput,
 ): Promise<ChatCompletionsPayload> {
-  const startedAt = Date.now();
   const fetchImpl = input.fetchImpl ?? fetch;
   const credentials = credentialKey(input.url, input.headers);
-  const rejection = aiProviderCredentialRejection(credentials, fetchImpl);
+  const rejection = cachedAiProviderRejection(credentials, fetchImpl);
   const keyOwner = aiKeyOwnerOf(input.headers);
-  const noteRefusal = (error: ModelRequestHttpError, retryAt: number) =>
-    noteAiProviderAccessFailure({
-      credentials,
-      fetchImpl,
-      provider: originOf(input.url),
-      status: error.status,
-      providerMessage: error.message,
-      retryAt,
-      owner: keyOwner,
-    });
-  if (rejection && rejection.retryAt > startedAt) {
-    const error = new ModelRequestHttpError(
+  if (rejection) {
+    throw new ModelRequestHttpError(
       rejection.providerMessage,
       rejection.status,
       null,
       keyOwner,
     );
-    noteRefusal(error, rejection.retryAt);
-    throw error;
   }
+  const startedSeq = nextAiProviderRequestSeq();
   try {
     const payload = await performModelRequestAttempts(input);
-    noteAiProviderRequestSucceeded(credentials, startedAt);
+    noteAiProviderRequestSucceeded(credentials, startedSeq);
     return payload;
   } catch (error) {
     if (error instanceof ModelRequestHttpError) {
@@ -1092,7 +1081,15 @@ export async function performModelRequest(
       let retryAt = Date.now();
       if (error.status === 401 || error.status === 402)
         retryAt += MODEL_AUTH_FAILURE_PAUSE_MS;
-      noteRefusal(error, retryAt);
+      noteAiProviderAccessFailure({
+        credentials,
+        fetchImpl,
+        provider: originOf(input.url),
+        status: error.status,
+        providerMessage: error.message,
+        retryAt,
+        owner: keyOwner,
+      });
       if (isRejectedModelRequest(error)) recordModelRequestRejection(error);
     }
     throw error;

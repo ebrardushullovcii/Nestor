@@ -198,6 +198,7 @@ export function createFitQueue(
     prefix?.warmedAt !== undefined &&
     requests.now() - prefix.warmedAt < FIT_PREFIX_TTL_MS;
   let deferred = false;
+  let unanswered = false;
   let unsubscribeApplicationFits: (() => void) | undefined;
   const stopWatchingApplicationFits = () => {
     unsubscribeApplicationFits?.();
@@ -266,7 +267,7 @@ export function createFitQueue(
     // An account refusal, rate limit or Stop may have parked this queue.
     if (signal.aborted || !jobs.length) return;
     for (const { id } of jobs) seen.delete(id);
-    deferred = true;
+    unanswered = true;
   };
 
   const judge = async (batch: FitBatch, prefixWasWarm: boolean) => {
@@ -681,7 +682,10 @@ export function createFitQueue(
       return scored;
     },
     get needsAnotherPass() {
-      return deferred;
+      return deferred || unanswered;
+    },
+    get hadUnansweredJobs() {
+      return unanswered;
     },
     enqueue(ids: readonly number[]) {
       if (signal.aborted) return;

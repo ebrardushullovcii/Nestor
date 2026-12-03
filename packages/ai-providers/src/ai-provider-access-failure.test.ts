@@ -164,6 +164,28 @@ describe("AI provider access failures", () => {
     expect(getAiProviderAccessFailure(unreadable)).toBeNull();
   });
 
+  test.each([401, 402, 403])(
+    "finds a provider %i among aggregated Fit failures",
+    (status) => {
+      const provider = new ModelRequestHttpError(
+        "Access refused",
+        status,
+        null,
+      );
+      const batch = new AggregateError([], "Incomplete Fit batch");
+      batch.errors.push(
+        batch,
+        new Error("Malformed judgment"),
+        new Error("Repair failed", {
+          cause: new AggregateError([provider]),
+        }),
+      );
+      expect(
+        getAiProviderAccessFailure(new Error("Fit failed", { cause: batch })),
+      ).toEqual(getAiProviderAccessFailure(provider));
+    },
+  );
+
   test("keeps timeouts separate from provider access failures", () => {
     const timeout = new ModelRequestTimeoutError("total", 600_000);
     expect(

@@ -12,6 +12,7 @@ import {
   onAiAccessRefused,
   AI_SERVICE_PAUSED_MESSAGE,
   markAiKeyAsNestors,
+  letAiCallsThroughNow,
   resetAiAccessForTests,
 } from "./ai-provider-access-failure";
 import {
@@ -57,12 +58,12 @@ afterEach(() => {
 });
 
 describe("an AI account that refuses calls", () => {
-  test.each([0, 1])(
-    "only a request started at or after the block recovers the account (offset %i ms)",
+  test.each([0, -60_000])(
+    "only a request started after the refusal recovers the account even if the clock moves by %i ms",
     async (offset) => {
       vi.useFakeTimers({ toFake: ["Date"] });
       const outage = Date.parse("2026-12-03T02:22:03.368Z");
-      vi.setSystemTime(outage - 1);
+      vi.setSystemTime(outage);
       const changes = vi.fn();
       onAiAccessChange(changes);
       let finish!: () => void;
@@ -107,6 +108,36 @@ describe("an AI account that refuses calls", () => {
       expect(fetchImpl).toHaveBeenCalledTimes(2);
       expect(aiAccessBlocks()).toEqual([]);
       expect(changes.mock.calls).toEqual([["blocked"], ["available"]]);
+    },
+  );
+
+  test.each(["manual recheck", "cooldown expiry"])(
+    "a fresh refusal after %s supersedes earlier requests but a cached refusal does not",
+    async (mode) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const refuse = () => reply(402, { error: { message: OUT_OF_CREDIT } });
+      const provider = vi.fn<typeof fetch>(() => Promise.resolve(refuse()));
+      await expect(call(provider)).rejects.toMatchObject({ status: 402 });
+      const [initial] = aiAccessBlocks();
+      if (mode === "manual recheck") letAiCallsThroughNow();
+      else vi.setSystemTime(Date.now() + 6 * 60_000);
+      let finish!: () => void;
+      const probe = () =>
+        new Promise<Response>((resolve) => {
+          finish = () => resolve(answered());
+        });
+      const earlier = call(probe);
+      await expect(call(provider)).rejects.toMatchObject({ status: 402 });
+      expect(provider).toHaveBeenCalledTimes(2);
+      finish();
+      await earlier;
+      expect(aiAccessBlocks()).toEqual([initial]);
+      const later = call(probe);
+      await expect(call(provider)).rejects.toMatchObject({ status: 402 });
+      expect(provider).toHaveBeenCalledTimes(2);
+      finish();
+      await later;
+      expect(aiAccessStatus()).toBe("available");
     },
   );
 
