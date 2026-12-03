@@ -11,6 +11,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createApplicationStore } from "./applications";
+import { normalizeUrl } from "./found-jobs";
 import {
   belowFloorSql,
   jobCountSql,
@@ -893,6 +894,49 @@ it("duplicates within a search differ from jobs saved before it", () => {
   expect(duplicate.alreadySaved).toEqual([]);
   const later = store.saveFoundJobs({ searchId: "later", jobs: [found(1)] });
   expect(later.alreadySaved).toEqual(first.added);
+});
+
+it.each([
+  ["#/jobs/123", "#/jobs/456"],
+  ["#!/roles/a", "#!/roles/b"],
+])("keeps hash-routed postings distinct (%s and %s)", (first, second) => {
+  const store = open();
+  const base = "https://board.example.test/";
+  const urls = [base + first, base + second];
+  const jobs = urls.map((url, index) =>
+    found(index + 1, {
+      sourceJobId: null,
+      url,
+    }),
+  );
+  expect(
+    normalizeUrl(`${base}?view=public&utm_source=feed${first}?tab=Details`),
+  ).toBe(`board.example.test/?view=public${first}?tab=Details`);
+  const saved = store.saveFoundJobs({ searchId: "first", jobs });
+  expect(saved.added).toHaveLength(2);
+  expect(store.findKnownUrls([base, ...urls])).toEqual(urls);
+  const repeat = store.saveFoundJobs({
+    searchId: "repeat",
+    jobs: jobs.map((job) => ({ ...job, url: job.url.replace("#", "?utm_source=feed#") })),
+  });
+  expect(repeat.added).toEqual([]);
+  expect(repeat.merged).toEqual(saved.added);
+});
+
+it("strips ordinary anchors from posting keys", () => {
+  const store = open();
+  const url = "https://board.example.test/jobs/123";
+  const posting = found(1, { sourceJobId: null });
+  const first = store.saveFoundJobs({
+    searchId: "first",
+    jobs: [{ ...posting, url: `${url}#section` }],
+  });
+  expect(normalizeUrl(`${url}#section`)).toBe("board.example.test/jobs/123");
+  const repeat = store.saveFoundJobs({
+    searchId: "repeat",
+    jobs: [{ ...posting, url: `${url}#apply` }],
+  });
+  expect(repeat.merged).toEqual(first.added);
 });
 
 it("deduplicates postings whose URLs or apply_urls differ only by path casing, trailing /application, or tracking params", () => {

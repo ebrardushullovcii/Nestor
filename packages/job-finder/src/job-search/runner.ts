@@ -30,7 +30,11 @@ import {
   type SourceInventory,
 } from "@nestor/contracts";
 import { abortable, concurrency, errorMessage } from "./async";
-import { createFitQueue, createFitRequests } from "./fit-queue";
+import {
+  createFitQueue,
+  createFitRequests,
+  createRecoveryFitLimit,
+} from "./fit-queue";
 import { fitContextFingerprints } from "./fit-input";
 import { createSearchPipeline } from "./pipeline";
 import {
@@ -70,7 +74,6 @@ interface ActiveSearch {
 const SOURCE_WRITE_GATHER_MS = 200;
 const PROFILE_FIT_QUIET_MS = 10_000;
 const MAX_TIMEOUT_MS = 2_147_483_647;
-const BACKGROUND_FIT_IDLE_CONCURRENCY = 4;
 const BACKGROUND_FIT_INITIAL_BACKOFF_MS = 2_000;
 const BACKGROUND_FIT_MAX_BACKOFF_MS = 60_000;
 
@@ -1732,10 +1735,11 @@ export function createJobSearchRunner(
                   sentFits,
                   {
                     backgroundIds,
-                    backgroundLimit: () =>
-                      backgroundRateLimitAttempts > 0 || providerWaits.size > 0
-                        ? 1
-                        : BACKGROUND_FIT_IDLE_CONCURRENCY,
+                    laneLimit: createRecoveryFitLimit(
+                      deps.store,
+                      () =>
+                        backgroundRateLimitAttempts > 0 || providerWaits.size > 0,
+                    ),
                   },
                 );
                 recoveryQueue = fits;

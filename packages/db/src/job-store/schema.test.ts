@@ -513,6 +513,58 @@ it("migrates only exact legacy age notes to automatic ownership", () => {
 });
 
 describe("legacy state startup reconciliation", () => {
+  it("preserves SPA route keys and rebuilds ordinary anchors on startup", () => {
+    withFile((file) => {
+      const host = "board.example.test";
+      const routes = [
+        "/#/jobs/123?tab=Details",
+        "/#/jobs/456?tab=Details",
+        "/#!/roles/a/",
+        "/#!/roles/b/",
+      ];
+      const store = openJobStore(file);
+      const { added } = store.saveFoundJobs({
+        searchId: null,
+        jobs: routes.map((route, index) => ({
+          ...foundJob(index + 1),
+          url: `https://${host}${route}`,
+          sourceJobId: null,
+        })),
+      });
+      expect(added).toHaveLength(routes.length);
+      const insertKey = store.sql(
+        "INSERT INTO job_keys(key, job_id) VALUES (?, ?)",
+      );
+      routes.forEach((route, index) =>
+        insertKey.run(`alias:${host}${route}`, added[index]!),
+      );
+      insertKey.run(`url:${host}/jobs/123#section`, added[0]!);
+      store.close();
+
+      const reopened = openJobStore(file);
+      try {
+        const keys = reopened
+          .sql("SELECT key, job_id FROM job_keys WHERE key LIKE 'url:%' OR key LIKE 'alias:%'")
+          .all();
+        expect(keys).toHaveLength(routes.length * 2 + 1);
+        expect(keys).toEqual(
+          expect.arrayContaining([
+            ...routes.flatMap((route, index) =>
+              ["url", "alias"].map((prefix) => ({
+                key: `${prefix}:${host}${route}`,
+                job_id: added[index],
+              })),
+            ),
+            { key: `url:${host}/jobs/123`, job_id: added[0] },
+          ]),
+        );
+        expect(reopened.stageCounts().found).toBe(routes.length);
+      } finally {
+        reopened.close();
+      }
+    });
+  });
+
   it("reconciles legacy declined 'ready' applications to 'stopped' without touching valid ready or submitted rows", () => {
     withFile((file) => {
       const store = openJobStore(file);
