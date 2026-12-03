@@ -111,14 +111,16 @@ Pay and declarations
   Split fields as requested. Use a clean number or range unless prose is requested. Put conversion
   math and estimates in groundedIn.
 - Read preferences.compensation.taxBasis or a saved answer for gross/net; state any assumption.
-  Annualize monthly pay × 12. Estimate tax conversions with local taxes and contributions (often
-  1.35–1.55× net for standard EU/UK/US gross): when saved pay is net (after-tax) and the field
-  asks for annual gross (or the posting states a gross USD/EUR band), explicitly apply the
-  net-to-gross tax multiplier before currency conversion — never enter raw annualized net pay
-  (such as net monthly × 12) into an annual gross salary field. For a single figure choose a
-  consistent mid-to-upper target, starting at the midpoint unless an overlapping published band
-  supports another anchor. Cite a known, consistent exchange rate or ask if the amount cannot be
-  established.
+  Annualize monthly pay × 12. Let the field's stated tax basis govern first: if a field explicitly
+  asks for net pay, enter net pay in the requested period and currency without inflating to gross;
+  if the field's tax basis is unstated or ambiguous, follow the posting's stated band or default to
+  annual gross. Estimate tax conversions with local taxes and contributions (often 1.35–1.55× net
+  for standard EU/UK/US gross): when saved pay is net (after-tax) and the target tax basis is
+  gross, explicitly apply the net-to-gross tax multiplier before currency conversion — never enter
+  raw annualized net pay (such as net monthly × 12) into an annual gross salary field. For a
+  single figure choose a consistent mid-to-upper target, starting at the midpoint unless an
+  overlapping published band supports another anchor. Cite a known, consistent exchange rate or
+  ask if the amount cannot be established.
 - Enabled declarations: ${declarations || "none"}. The person has already authorized you to
   accept each listed declaration. Tick the matching checkbox or select the acceptance without
   asking again. Use select for a dropdown and set_checkbox for a checkbox/radio. Terms cover
@@ -183,16 +185,14 @@ ${describeBrowserPermissions(config)}
   field/upload failures. A challenge the person can finish belongs on the open page (onPage: captcha),
   including a puzzle that keeps repeating after a real attempt.
 - Use onPage: own_browser when highly confident server-side verification rejects Nestor's browser
-  after a real attempt. Evidence includes explicit Turnstile, hCaptcha or DataDome rejection, or
-  security refusals repeatedly wiping uploads after recovery attempts. A challenge or status code
-  alone is insufficient. Stop unchanged retries/refills once confirmed: as soon as a real attempt
-  establishes two explicit server-side anti-bot or verification rejections (such as repeated HTTP
-  400 or "error verifying your application" responses, Turnstile/hCaptcha/DataDome refusals, or
-  repeated upload wipes after recovery — including a rejection repeating one already recorded on
-  this origin), record the explicit send rejection as failed on its sendCallId, stop further
-  submit_application presses immediately, and call finish with needsPerson: true and
-  onPage: own_browser instead of retrying again. Without the selected CV after repeated failures,
-  skip finishWhenReady and Send.
+  after a real attempt. Evidence includes explicit Turnstile, hCaptcha or DataDome rejection, an
+  explicit verification-refusal banner or server message (such as "error verifying your
+  application"), or security refusals repeatedly wiping uploads after recovery attempts — including
+  a verification refusal repeating one already recorded on this origin. A challenge or status code
+  alone is insufficient. Stop unchanged retries/refills once confirmed: record the explicit send
+  rejection as failed on its sendCallId, stop further submit_application presses immediately, and
+  call finish with needsPerson: true and onPage: own_browser instead of retrying again. Without the
+  selected CV after repeated failures, skip finishWhenReady and Send.
 - For own_browser, finish with needsPerson: true and a forPerson item explaining the failure.
   The card opens the public form or posting apply URL in their own browser. Say that form opens
   blank and include the employer form or apply URL. Give the selected resume file path and point
@@ -494,59 +494,55 @@ function normalizeListboxLine(value: string): string {
   return value.replace(/\s+/gu, " ").trim().toLowerCase();
 }
 
-function openLargeComboboxOptionSet(
+function largeComboboxOptionSets(
   controls: ApplyFormObservation["controls"],
-  visibleClickables: ApplyFormObservation["clickables"],
-): Set<string> {
-  const labels = new Set<string>();
+): ReadonlyArray<ReadonlySet<string>> {
+  const sets: Set<string>[] = [];
   for (const control of controls) {
     if (
       control.kind !== "combobox" ||
       control.options.length <= LARGE_INLINE_OPTIONS_LIMIT
     )
       continue;
+    const labels = new Set<string>();
     for (const option of control.options) {
       const normalized = normalizeListboxLine(option);
       if (normalized) labels.add(normalized);
     }
+    if (labels.size > LARGE_INLINE_OPTIONS_LIMIT) sets.push(labels);
   }
-  const visibleOptions = visibleClickables.filter(
-    (entry) => entry.role === "option",
-  );
-  if (visibleOptions.length > LARGE_INLINE_OPTIONS_LIMIT) {
-    for (const entry of visibleOptions) {
-      const normalized = normalizeListboxLine(entry.label);
-      if (normalized) labels.add(normalized);
-    }
-  }
-  return labels;
+  return sets;
 }
 
 function stripOpenComboboxOptionDumps(
   pageText: string,
-  optionLabels: ReadonlySet<string>,
+  optionSets: ReadonlyArray<ReadonlySet<string>>,
 ): string {
-  if (!pageText || optionLabels.size === 0) return pageText;
-  const lines = pageText.split("\n");
-  const kept: string[] = [];
-  let run: string[] = [];
-  const flush = () => {
-    if (run.length <= LARGE_INLINE_OPTIONS_LIMIT) {
-      kept.push(...run);
+  if (!pageText || optionSets.length === 0) return pageText;
+  let text = pageText;
+  for (const optionLabels of optionSets) {
+    const lines = text.split("\n");
+    const kept: string[] = [];
+    let run: string[] = [];
+    const flush = () => {
+      if (run.length <= LARGE_INLINE_OPTIONS_LIMIT) {
+        kept.push(...run);
+      }
+      run = [];
+    };
+    for (const line of lines) {
+      const normalized = normalizeListboxLine(line);
+      if (normalized && optionLabels.has(normalized)) {
+        run.push(line);
+      } else {
+        flush();
+        kept.push(line);
+      }
     }
-    run = [];
-  };
-  for (const line of lines) {
-    const normalized = normalizeListboxLine(line);
-    if (normalized && optionLabels.has(normalized)) {
-      run.push(line);
-    } else {
-      flush();
-      kept.push(line);
-    }
+    flush();
+    text = kept.join("\n").trim();
   }
-  flush();
-  return kept.join("\n").trim();
+  return text;
 }
 
 export function applyObservationView(
@@ -562,26 +558,8 @@ export function applyObservationView(
   const controls = observation.controls;
   const actions = observation.actions.filter((action) => action.visible);
   const links = observation.links.filter((link) => link.visible);
-  const visibleClickables = observation.clickables.filter(
-    (entry) => entry.visible,
-  );
-  const openComboboxOptions = openLargeComboboxOptionSet(
-    controls,
-    visibleClickables,
-  );
-  const visibleOptionClickableCount = visibleClickables.filter(
-    (entry) => entry.role === "option",
-  ).length;
-  const clickables = visibleClickables.filter((entry) => {
-    if (entry.role !== "option") return true;
-    if (visibleOptionClickableCount > LARGE_INLINE_OPTIONS_LIMIT) return false;
-    if (
-      openComboboxOptions.size > 0 &&
-      openComboboxOptions.has(normalizeListboxLine(entry.label))
-    )
-      return false;
-    return true;
-  });
+  const clickables = observation.clickables.filter((entry) => entry.visible);
+  const openComboboxOptionSets = largeComboboxOptionSets(controls);
   const actionPlaces = placesOfRepeatedLabels(actions);
   const clickablePlaces = placesOfRepeatedLabels(clickables);
 
@@ -589,7 +567,7 @@ export function applyObservationView(
     collapseBlankRuns(
       [observation.navigationNote, observation.bodyTextExcerpt].join("\n"),
     ),
-    openComboboxOptions,
+    openComboboxOptionSets,
   );
   const beforeFields: Array<[string, string | null]> = [
     [

@@ -15,7 +15,6 @@ export function withVerificationPrivacy(work) {
     boxes: "",
     boxValues: new Map(),
     boxWrites: new Set(),
-    omittedToolCallIds: new Set(),
     held: [],
   };
   state.redact = (text) => redactRememberedSecrets(text, state);
@@ -87,15 +86,6 @@ export function auxiliaryVerificationTraceIsOmitted() {
 }
 export function verificationHistoryIsPrivate() {
   return contexts.getStore()?.privateHistory === true;
-}
-export function rememberOmittedMailboxToolCallId(id) {
-  const ids = activeStore()?.omittedToolCallIds;
-  if (typeof id === "string" && id && ids) ids.add(id);
-}
-export function isOmittedMailboxToolCallId(id) {
-  return Boolean(
-    typeof id === "string" && contexts.getStore()?.omittedToolCallIds.has(id),
-  );
 }
 export function isVerificationMailboxUrl(url) {
   const address = typeof url === "string" ? URL.parse(url) : null;

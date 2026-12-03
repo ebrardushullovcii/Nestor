@@ -147,7 +147,13 @@ describe("createApplySystemPrompt", () => {
       );
       expect(prompt).toContain("Annualize monthly pay × 12");
       expect(prompt).toContain(
+        "Let the field's stated tax basis govern first: if a field explicitly asks for net pay, enter net pay in the requested period and currency without inflating to gross; if the field's tax basis is unstated or ambiguous, follow the posting's stated band or default to annual gross.",
+      );
+      expect(prompt).toContain(
         "explicitly apply the net-to-gross tax multiplier before currency conversion — never enter raw annualized net pay (such as net monthly × 12) into an annual gross salary field",
+      );
+      expect(prompt).not.toContain(
+        "asks for annual gross (or the posting states a gross USD/EUR band)",
       );
       expect(prompt).toContain(
         "choose a consistent mid-to-upper target, starting at the midpoint unless an overlapping published band supports another anchor",
@@ -181,15 +187,14 @@ describe("createApplySystemPrompt", () => {
         "highly confident server-side verification rejects Nestor's browser after a real attempt",
       );
       expect(prompt).toContain(
-        "explicit Turnstile, hCaptcha or DataDome rejection, or security refusals repeatedly wiping uploads after recovery attempts",
+        'explicit Turnstile, hCaptcha or DataDome rejection, an explicit verification-refusal banner or server message (such as "error verifying your application"), or security refusals repeatedly wiping uploads after recovery attempts',
       );
       expect(prompt).toContain(
         "A challenge or status code alone is insufficient",
       );
       expect(prompt).toContain("Stop unchanged retries/refills once confirmed");
-      expect(prompt).toContain(
-        "establishes two explicit server-side anti-bot or verification rejections",
-      );
+      expect(prompt).not.toContain("two explicit");
+      expect(prompt).not.toContain("repeated HTTP 400");
       expect(prompt).toContain(
         "stop further submit_application presses immediately, and call finish with needsPerson: true and onPage: own_browser instead of retrying again",
       );
@@ -457,15 +462,6 @@ describe("createApplySystemPrompt", () => {
             disabled: false,
             topOffset: 10,
           },
-          ...schools.map((label, offset) => ({
-            index: offset + 1,
-            label,
-            role: "option",
-            tagName: "div",
-            visible: true,
-            disabled: false,
-            topOffset: 100 + offset,
-          })),
         ],
         openedTabs: [],
         loading: false,
@@ -489,34 +485,36 @@ describe("createApplySystemPrompt", () => {
     expect(update).not.toContain("School Option 1500");
     expect(update.length).toBeLessThan(1000);
 
-    // Small (<= 8) autocomplete suggestions remain clickable as option rows.
-    const smallAutocomplete = buildApplyFormObservation(
+    // Two concurrent 5-option listboxes (10 total role="option" clickables) keep all 10
+    // clickable handles, even alongside a separate large combobox sharing an option label.
+    const twoSmallLists = buildApplyFormObservation(
       {
-        url: "https://apply.example.test/city",
+        url: "https://apply.example.test/two-lists",
         title: "Apply",
-        bodyText: "Location\nPristina, Kosovo",
+        bodyText:
+          "Alpha\nAlpha 1\nAlpha 2\nAlpha 3\nAlpha 4\nShared Label\nBeta\nBeta 1\nBeta 2\nBeta 3\nBeta 4\nBeta 5",
         controls: [
           {
             index: 0,
             tagName: "input",
             inputType: "text",
             role: "combobox",
-            id: "city",
-            name: "city",
-            label: "Location",
-            groupLabel: "",
-            placeholder: "",
+            id: "school",
+            name: "school",
+            label: "School",
+            groupLabel: "Education",
+            placeholder: "Select...",
             autocomplete: "",
-            required: true,
+            required: false,
             invalid: false,
             validationMessage: "",
             disabled: false,
             readOnly: false,
             visible: true,
-            value: "Pristina",
+            value: "",
             checked: false,
             multiple: false,
-            options: ["Pristina, Kosovo"],
+            options: ["Shared Label", ...schools.slice(0, 104)],
             selectedOptionLabel: "",
           },
         ],
@@ -524,15 +522,26 @@ describe("createApplySystemPrompt", () => {
         links: [],
         headings: [],
         clickables: [
-          {
-            index: 0,
-            label: "Pristina, Kosovo",
+          ...[
+            "Alpha 1",
+            "Alpha 2",
+            "Alpha 3",
+            "Alpha 4",
+            "Shared Label",
+            "Beta 1",
+            "Beta 2",
+            "Beta 3",
+            "Beta 4",
+            "Beta 5",
+          ].map((label, index) => ({
+            index,
+            label,
             role: "option",
             tagName: "div",
             visible: true,
             disabled: false,
-            topOffset: 50,
-          },
+            topOffset: 50 + index * 20,
+          })),
         ],
         openedTabs: [],
         loading: false,
@@ -541,8 +550,17 @@ describe("createApplySystemPrompt", () => {
       },
       "2026-12-03T10:00:02.000Z",
     );
-    expect(describeObservation(smallAutocomplete)).toContain(
-      "Other clickable things:\n- e0: Pristina, Kosovo",
-    );
+    const twoSmallText = describeObservation(twoSmallLists);
+    for (const label of [
+      "Alpha 1",
+      "Alpha 4",
+      "Shared Label",
+      "Beta 1",
+      "Beta 5",
+    ]) {
+      expect(twoSmallText).toContain(label);
+    }
+    expect(twoSmallText).toContain("- e4: Shared Label");
+    expect(twoSmallText).toContain("- e9: Beta 5");
   });
 });

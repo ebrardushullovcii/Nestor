@@ -1108,17 +1108,18 @@ test("tracePrivateToolProgress includes safe applicationKey from active trace sc
   }
 });
 
-test("mailbox redaction stays scoped to mailbox/OTP content while leaving post-mailbox employer tool events and billing telemetry intact", async () => {
+test("post-mailbox tool traces stay strictly redacted while preserving safe lifecycle metadata and exact-path billing telemetry", async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-scoped-redaction-"));
   vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
   const otp = "739184";
   const mailUrl = "https://mail.google.com/mail/u/0/#inbox/msg999";
   const privateSubject = "Private Tax Statement 2026";
+  const inboxProse = "Your dental appointment on Tuesday is confirmed.";
   const employerUrl = "https://jobs.eu.lever.co/example/abc-123/apply";
   const omitted = "[verification history omitted]";
   try {
     await withVerificationPrivacy(async () => {
-      // 1. Mailbox tab check is strictly redacted, while OpenCode billing metadata survives.
+      // 1. Mailbox tab check is strictly redacted.
       setAuxiliaryVerificationTraceOmitted(true);
       traceEvent("tool_call_started", {
         id: "call-mail-1",
@@ -1129,12 +1130,16 @@ test("mailbox redaction stays scoped to mailbox/OTP content while leaving post-m
         id: "call-mail-1",
         name: "open_tab",
         arguments: JSON.stringify({ url: mailUrl }),
-        result: `Page: ${mailUrl}\n${privateSubject}\nYour verification code is ${otp}`,
+        result: `Page: ${mailUrl}\n${privateSubject}\n${inboxProse}\nYour code is ${otp}`,
         durationMs: 410,
       });
+
+      // Raw unvalidated provider usage objects (provider_response_raw / tokens.*)
+      // MUST be omitted on private exchanges where provenance cannot be established.
       traceEvent("provider_response_raw", {
-        id: "req-mail-1",
+        id: "req-raw-private",
         response: {
+          model: "provider/example-model",
           choices: [
             {
               message: {
@@ -1146,210 +1151,265 @@ test("mailbox redaction stays scoped to mailbox/OTP content while leaving post-m
           usage: {
             prompt_tokens: 58660,
             completion_tokens: 412,
-            total_tokens: 59072,
-            prompt_tokens_details: { cached_tokens: 54000 },
-            completion_tokens_details: { reasoning_tokens: 310 },
-            cost: 0,
+            cost: 0.005,
             opencode: {
               billing_source: "go",
               list_cost: 0.00499236,
               allowance: 0.00299542,
               tokens: {
-                input: 4660,
-                output: 412,
-                reasoning: 310,
-                cache_read: 54000,
-                cache_write_5m: 0,
-                cache_write_1h: 0,
+                name: privateSubject,
+                input: Number(otp),
               },
-              secretField: privateSubject,
             },
           },
         },
       });
 
-      // 2. Return to the employer form tab (no OTP control visible).
-      setAuxiliaryVerificationTraceOmitted(false);
-      setVerificationPagePrivate(false);
-
-      // 3. Subsequent employer-site tool events remain unredacted!
-      traceEvent("tool_call_started", {
-        id: "call-submit-2",
-        name: "submit_application",
-        arguments: JSON.stringify({ ref: "a0" }),
-      });
-      traceEvent("tool_call", {
-        id: "call-submit-2",
-        name: "submit_application",
-        arguments: JSON.stringify({ ref: "a0" }),
-        result: `Send press recorded on ${employerUrl}. HTTP 400: There was an error verifying your application.`,
-        durationMs: 1200,
-      });
-      traceEvent("tool_call", {
-        id: "call-wait-2",
-        name: "wait",
-        arguments: JSON.stringify({ milliseconds: 5000 }),
-        result: `Completed wait.\n\nPage update: 7 field handles, 1 still empty on ${employerUrl}.`,
-        durationMs: 5004,
-      });
-      traceEvent("tool_call", {
-        id: "call-shot-2",
-        name: "screenshot",
-        arguments: "{}",
-        result: `Captured screenshot of ${employerUrl}.`,
-        durationMs: 320,
-      });
-      traceEvent("tool_call", {
-        id: "call-outcome-2",
-        name: "record_send_outcome",
-        arguments: JSON.stringify({
-          sendCallId: "call-submit-2",
-          outcome: "failed",
-          evidence: "HTTP 400: There was an error verifying your application.",
-        }),
-        result: "Outcome recorded.",
-        durationMs: 15,
-      });
-      traceEvent("tool_call", {
-        id: "call-finish-2",
-        name: "finish",
-        arguments: JSON.stringify({
-          reason: "Lever rejected verification twice.",
-          needsPerson: true,
-          forPerson: [
-            {
-              onPage: "own_browser",
-              instructions: `Finish at ${employerUrl}`,
+      // Validated accounting fields survive at exact known paths on provider_finished /
+      // provider_response, while arbitrary billing_source, tokens.name, and numeric OTPs
+      // in tokens.input are dropped.
+      traceEvent("provider_finished", {
+        id: "req-finished-valid",
+        model: "provider/example-model",
+        outcome: "completed",
+        durationMs: 215,
+        usage: {
+          inputTokens: 58660,
+          cachedInputTokens: 54000,
+          outputTokens: 412,
+          reasoningTokens: 310,
+          cost: 0,
+          name: privateSubject,
+          opencode: {
+            billing_source: "go",
+            list_cost: 0.00499236,
+            allowance: 0.00299542,
+            tokens: {
+              name: privateSubject,
+              input: Number(otp),
+              output: 412,
             },
-          ],
-        }),
-        result: "Finished.",
-        durationMs: 10,
+            secretField: privateSubject,
+          },
+        },
       });
-      traceEvent("provider_response_raw", {
-        id: "req-employer-2",
+      traceEvent("provider_response", {
+        id: "req-response-evil-billing",
+        durationMs: 120,
+        httpStatus: 200,
         response: {
-          choices: [
-            { message: { role: "assistant", content: "Calling finish." } },
-          ],
+          model: "provider/example-model",
           usage: {
-            prompt_tokens: 61000,
-            completion_tokens: 210,
-            total_tokens: 61210,
-            cost: 0,
+            input_tokens: 1000,
+            output_tokens: 210,
+            cost: 0.002,
             opencode: {
-              billing_source: "go",
+              billing_source: "leaked_private_billing_tag",
               list_cost: 0.0031,
               allowance: 0.00186,
               tokens: {
-                input: 1000,
-                output: 210,
-                reasoning: 120,
-                cache_read: 60000,
-                cache_write_5m: 0,
-                cache_write_1h: 0,
+                name: "leaked_token_name",
+                input: Number(otp),
               },
             },
           },
         },
+      });
+
+      // 2. Return to the employer form tab (no recognized verification control visible).
+      setAuxiliaryVerificationTraceOmitted(false);
+      setVerificationPagePrivate(false);
+
+      // 3. Code echoed into an ordinary employer input & plain inbox prose echoed into
+      //    finish MUST remain redacted in tool_call_started / tool_call / apply_outcome.
+      traceEvent("tool_call_started", {
+        id: "call-type-ordinary",
+        name: "type",
+        arguments: JSON.stringify({ ref: "c0", text: otp }),
+      });
+      traceEvent("tool_call", {
+        id: "call-type-ordinary",
+        name: "type",
+        arguments: JSON.stringify({ ref: "c0", text: otp }),
+        result: `Filled c0 with ${otp} on ${employerUrl}`,
+        durationMs: 88,
+        status: "done",
+      });
+      traceEvent("tool_call_started", {
+        id: "call-finish-echo",
+        name: "finish",
+        arguments: JSON.stringify({
+          reason: `Summary: ${inboxProse}`,
+          needsPerson: true,
+        }),
+      });
+      traceEvent("tool_call", {
+        id: "call-finish-echo",
+        name: "finish",
+        arguments: JSON.stringify({
+          reason: `Summary: ${inboxProse}`,
+          needsPerson: true,
+        }),
+        result: `Finished: ${inboxProse}`,
+        durationMs: 12,
+        status: "finished",
+      });
+      traceEvent("apply_outcome", {
+        outcome: "paused",
+        pauseCount: 1,
+        failedCount: 1,
+        uncertainCount: 0,
+        waitingCount: 0,
+        uploadResetCount: 1,
+        pauses: [{ detail: inboxProse }],
+        notes: [`Typed ${otp}`],
+      });
+
+      // 4. Employer-site diagnostics survive ONLY via structured safe lifecycle records.
+      traceApplyLifecycle({
+        event: "apply_send_press",
+        url: employerUrl,
+        sendCallId: `send-${otp}`,
+        outcome: "outcome_uncertain",
+        httpStatus: 400,
+        requestCount: 1,
+        httpErrorCount: 1,
+        transportFailureCount: 0,
+        sendControlPresent: true,
+        uploadResetCount: 1,
+      });
+      traceApplyLifecycle({
+        event: "apply_send_outcome",
+        url: employerUrl,
+        sendCallId: `send-${otp}`,
+        outcome: "failed",
+        confirmedCount: 0,
+        failedCount: 1,
+        uncertainCount: 0,
+        waitingCount: 0,
+        uploadResetCount: 1,
       });
       return Promise.resolve();
     });
 
     const lines = traceLines(dir);
     const raw = JSON.stringify(lines);
-    // Strict zero-secret-leak invariant: zero mailbox URL, private subject, or OTP anywhere.
+    // Strict zero-secret-leak invariant: zero OTP, subject, inbox prose, or arbitrary provider strings.
     expect(raw).not.toContain(otp);
     expect(raw).not.toContain(privateSubject);
+    expect(raw).not.toContain(inboxProse);
     expect(raw).not.toContain("mail.google.com");
+    expect(raw).not.toContain("leaked_private_billing_tag");
+    expect(raw).not.toContain("leaked_token_name");
 
-    // Mailbox-tab tool call stays strictly redacted.
-    expect(
-      lines.find(
-        (line) => line.event === "tool_call" && line.id === "call-mail-1",
-      ),
-    ).toMatchObject({
-      name: "open_tab",
-      arguments: omitted,
-      result: omitted,
-      durationMs: 410,
+    // Raw unvalidated provider_response_raw omits usage completely on private exchanges.
+    const rawResp = lines.find(
+      (line) =>
+        line.event === "provider_response_raw" && line.id === "req-raw-private",
+    );
+    expect(rawResp).toMatchObject({
+      id: "req-raw-private",
+      response: {
+        model: "provider/example-model",
+        payload: omitted,
+      },
+    });
+    expect(rawResp?.response).not.toHaveProperty("usage");
+
+    // Validated provider_finished retains exact known numeric accounting + enum billing_source,
+    // dropping opencode.tokens, usage.name, and unknown keys.
+    const finished = lines.find(
+      (line) =>
+        line.event === "provider_finished" && line.id === "req-finished-valid",
+    );
+    expect(finished).toMatchObject({
+      id: "req-finished-valid",
+      outcome: "completed",
+      durationMs: 215,
+      usage: {
+        inputTokens: 58660,
+        cachedInputTokens: 54000,
+        outputTokens: 412,
+        reasoningTokens: 310,
+        cost: 0,
+        opencode: {
+          billing_source: "go",
+          list_cost: 0.00499236,
+          allowance: 0.00299542,
+        },
+      },
+    });
+    const finishedUsage = finished?.usage as Record<string, unknown>;
+    expect(finishedUsage).not.toHaveProperty("name");
+    expect(finishedUsage.opencode).not.toHaveProperty("tokens");
+    expect(finishedUsage.opencode).not.toHaveProperty("secretField");
+
+    // Arbitrary billing_source is dropped while valid list_cost / allowance remain.
+    const respEvil = lines.find(
+      (line) =>
+        line.event === "provider_response" &&
+        line.id === "req-response-evil-billing",
+    );
+    const evilOpencode = (
+      (respEvil?.response as Record<string, unknown>)?.usage as Record<
+        string,
+        unknown
+      >
+    )?.opencode as Record<string, unknown>;
+    expect(evilOpencode).toEqual({
+      list_cost: 0.0031,
+      allowance: 0.00186,
     });
 
-    // OpenCode billing/token telemetry survives on BOTH mailbox-tab and post-mailbox provider responses.
-    for (const [id, expectedAllowance, expectedListCost] of [
-      ["req-mail-1", 0.00299542, 0.00499236],
-      ["req-employer-2", 0.00186, 0.0031],
+    // Post-mailbox tool calls stay redacted (arguments & result omitted) while keeping safe metadata.
+    for (const [id, name] of [
+      ["call-type-ordinary", "type"],
+      ["call-finish-echo", "finish"],
     ] as const) {
-      const resp = lines.find(
-        (line) => line.event === "provider_response_raw" && line.id === id,
-      );
-      expect(resp).toMatchObject({
-        id,
-        response: {
-          payload: omitted,
-          usage: {
-            cost: 0,
-            opencode: {
-              billing_source: "go",
-              allowance: expectedAllowance,
-              list_cost: expectedListCost,
-            },
-          },
-        },
-      });
       expect(
-        (
-          (resp?.response as Record<string, unknown>)?.usage as Record<
-            string,
-            unknown
-          >
-        )?.opencode,
-      ).not.toHaveProperty("secretField");
+        lines.find(
+          (line) => line.event === "tool_call_started" && line.id === id,
+        ),
+      ).toMatchObject({ name, arguments: omitted });
+      expect(
+        lines.find((line) => line.event === "tool_call" && line.id === id),
+      ).toMatchObject({ name, arguments: omitted, result: omitted });
     }
 
-    // Subsequent employer-site tool events remain unredacted!
-    const submitEvent = lines.find(
-      (line) => line.event === "tool_call" && line.id === "call-submit-2",
-    );
-    expect(submitEvent).toMatchObject({
-      name: "submit_application",
-      arguments: '{"ref":"a0"}',
+    // apply_outcome keeps non-secret counts while omitting model-authored pauses/notes.
+    expect(lines.find((line) => line.event === "apply_outcome")).toMatchObject({
+      outcome: "paused",
+      pauseCount: 1,
+      failedCount: 1,
+      uploadResetCount: 1,
+      pauses: omitted,
+      notes: omitted,
     });
-    expect(String(submitEvent?.result)).toContain(
-      "HTTP 400: There was an error verifying your application.",
-    );
 
-    const waitEvent = lines.find(
-      (line) => line.event === "tool_call" && line.id === "call-wait-2",
-    );
-    expect(waitEvent).toMatchObject({ name: "wait" });
-    expect(String(waitEvent?.result)).toContain("Page update: 7 field handles");
-
+    // Structured employer-site lifecycle events survive with known provenance only.
     expect(
-      lines.find(
-        (line) => line.event === "tool_call" && line.id === "call-shot-2",
-      ),
+      lines.find((line) => line.event === "apply_send_press"),
     ).toMatchObject({
-      name: "screenshot",
-      result: `Captured screenshot of ${employerUrl}.`,
+      origin: "https://jobs.eu.lever.co",
+      outcome: "outcome_uncertain",
+      httpStatus: 400,
+      requestCount: 1,
+      httpErrorCount: 1,
+      transportFailureCount: 0,
+      sendControlPresent: true,
+      uploadResetCount: 1,
     });
     expect(
-      lines.find(
-        (line) => line.event === "tool_call" && line.id === "call-outcome-2",
-      ),
+      lines.find((line) => line.event === "apply_send_outcome"),
     ).toMatchObject({
-      name: "record_send_outcome",
-      result: "Outcome recorded.",
+      origin: "https://jobs.eu.lever.co",
+      outcome: "failed",
+      confirmedCount: 0,
+      failedCount: 1,
+      uncertainCount: 0,
+      waitingCount: 0,
+      uploadResetCount: 1,
     });
-
-    const finishEvent = lines.find(
-      (line) => line.event === "tool_call" && line.id === "call-finish-2",
-    );
-    expect(finishEvent).toMatchObject({
-      name: "finish",
-      result: "Finished.",
-    });
-    expect(String(finishEvent?.arguments)).toContain('"onPage":"own_browser"');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

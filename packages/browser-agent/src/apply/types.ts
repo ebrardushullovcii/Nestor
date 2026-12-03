@@ -771,6 +771,9 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
           outcome: SubmissionOutcomeRecord["outcome"];
           attemptedAt: string;
           evidence: string[];
+          sendCallId?: string;
+          idempotencyKey?: string;
+          preflightId?: string;
           applicationId?: number;
           company?: string;
           title?: string;

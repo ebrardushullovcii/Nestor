@@ -1891,4 +1891,77 @@ describe("reading the choices of lists the page draws itself", () => {
       await page.close();
     }
   });
+
+  test("excludes large (> 8 option) listbox containers and all data-testid descendants while preserving concurrent small listboxes", async () => {
+    const page = await browser.newPage();
+    try {
+      const largeOptionsHtml = Array.from(
+        { length: 105 },
+        (_, i) =>
+          `<div role="option" data-testid="large-opt-${i}"><span data-testid="large-opt-text-${i}">School ${String(i + 1).padStart(3, "0")}</span></div>`,
+      ).join("");
+      const smallListOneHtml = Array.from(
+        { length: 5 },
+        (_, i) => `<div role="option">Alpha ${i + 1}</div>`,
+      ).join("");
+      const smallListTwoHtml = Array.from(
+        { length: 5 },
+        (_, i) => `<div role="option">Beta ${i + 1}</div>`,
+      ).join("");
+      await page.setContent(`
+        <form>
+          <div data-testid="outside-cta">Dismiss banner</div>
+          <label for="school">School</label>
+          <input id="school" role="combobox" aria-expanded="true" aria-controls="school-list" />
+          <div id="school-list" role="listbox" data-testid="school-listbox">
+            ${largeOptionsHtml}
+          </div>
+          <label for="alpha">Alpha pick</label>
+          <input id="alpha" role="combobox" aria-expanded="true" aria-controls="alpha-list" />
+          <div id="alpha-list" role="listbox" data-testid="alpha-listbox">
+            ${smallListOneHtml}
+          </div>
+          <label for="beta">Beta pick</label>
+          <input id="beta" role="combobox" aria-expanded="true" aria-controls="beta-list" />
+          <div id="beta-list" role="listbox" data-testid="beta-listbox">
+            ${smallListTwoHtml}
+          </div>
+        </form>
+      `);
+
+      const raw = await readRawApplyPage(page);
+      const clickableLabels = raw.clickables.map((entry) => entry.label);
+      // Zero clickables from the 105-option listbox container or its data-testid descendants.
+      expect(
+        clickableLabels.filter((label) => label.includes("School 0")),
+      ).toEqual([]);
+      expect(clickableLabels).toContain("Dismiss banner");
+      expect(raw.bodyText).not.toContain("School 050");
+
+      // Both 5-option listboxes (10 role="option" total across two separate lists) keep all 10 handles.
+      const smallOptionLabels = raw.clickables
+        .filter((entry) => entry.role === "option")
+        .map((entry) => entry.label);
+      expect(smallOptionLabels).toEqual([
+        "Alpha 1",
+        "Alpha 2",
+        "Alpha 3",
+        "Alpha 4",
+        "Alpha 5",
+        "Beta 1",
+        "Beta 2",
+        "Beta 3",
+        "Beta 4",
+        "Beta 5",
+      ]);
+      expect(raw.bodyText).toContain("Alpha 1");
+      expect(raw.bodyText).toContain("Beta 5");
+
+      // The combobox control itself still retains all 105 options for bounded inspection.
+      const schoolControl = raw.controls.find((c) => c.id === "school");
+      expect(schoolControl?.options).toHaveLength(105);
+    } finally {
+      await page.close();
+    }
+  });
 });

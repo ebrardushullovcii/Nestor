@@ -127,6 +127,7 @@ function makeConfig(overrides: {
 describe("bounded giant combobox serialization", () => {
   it("bounds Option list on type/clear for a 2,820-option picker and archives full choices in read_context_part", async () => {
     const contextParts = createContextParts();
+    contextParts.prepare([], 100_000);
     let typed = "";
     const config = makeConfig({
       value: () => typed,
@@ -139,7 +140,7 @@ describe("bounded giant combobox serialization", () => {
           optionList: {
             open: true,
             busy: false,
-            complete: false,
+            complete: true,
             options: GIANT_SCHOOLS,
           },
         });
@@ -396,9 +397,118 @@ describe("bounded giant combobox serialization", () => {
     );
     expect(typedResult.kind).toBe("ok");
     const typedContent = typedResult.kind === "ok" ? typedResult.content : "";
-    expect(typedContent).toContain('"totalOptionCount":2820');
+    expect(typedContent).toContain('"totalOptionCount":null');
+    expect(typedContent).toContain('"observedOptionCount":2820');
     expect(typedContent).toContain("University of Oxford");
     expect(typedContent).not.toContain("Institute of Technology 1500");
+    contextParts.dispose();
+  });
+
+  it("preserves null totalOptionCount and totalCount when optionList is incomplete or inspect_pickers totalCount is null", async () => {
+    const contextParts = createContextParts();
+    contextParts.prepare([], 100_000);
+    const storeContextPart = (text: string, pageChars = 16_000) =>
+      contextParts.store(text, pageChars);
+    const partialOptions = GIANT_SCHOOLS.slice(0, 90);
+    const config = makeConfig({
+      fillText: (_ref, text) =>
+        Promise.resolve({
+          ok: true,
+          observedValue: text,
+          controlState: { present: true, value: text },
+          optionList: {
+            open: true,
+            busy: false,
+            complete: false,
+            options: partialOptions,
+          },
+        }),
+      inspectPicker: () =>
+        Promise.resolve({
+          searchable: true,
+          totalCount: null,
+          options: partialOptions,
+        }),
+    });
+
+    const typed = await executeApplyProposal(
+      { tool: "type", ref: "c0", text: "" },
+      "",
+      {
+        config,
+        now: () => new Date("2026-12-03T12:00:00.000Z"),
+        guardState: createApplyGuardState(),
+        storeContextPart,
+      },
+    );
+    expect(typed.kind).toBe("filled");
+    const optionListJson = (
+      typed.kind === "filled" ? (typed.stateNote ?? "") : ""
+    )
+      .split("Option list: ")[1]
+      ?.replace(/\.$/u, "");
+    const parsedList = JSON.parse(optionListJson ?? "{}") as {
+      complete: boolean;
+      totalOptionCount: number | null;
+      observedOptionCount: number;
+      note: string;
+      fullOptionsContextPart: { id: string; offset: number };
+    };
+    expect(parsedList.complete).toBe(false);
+    expect(parsedList.totalOptionCount).toBeNull();
+    expect(parsedList.observedOptionCount).toBe(90);
+    expect(parsedList.note).toContain("observed options");
+
+    const archiveChunk = await contextParts.tool.execute(
+      JSON.stringify({
+        id: parsedList.fullOptionsContextPart.id,
+        offset: 0,
+      }),
+      { step: 1 },
+    );
+    expect(archiveChunk.kind).toBe("ok");
+    const archivePayload = JSON.parse(
+      (
+        JSON.parse(
+          archiveChunk.kind === "ok" ? archiveChunk.content : "{}",
+        ) as {
+          text: string;
+        }
+      ).text,
+    ) as {
+      complete: boolean;
+      totalOptionCount: number | null;
+      observedOptionCount: number;
+    };
+    expect(archivePayload.complete).toBe(false);
+    expect(archivePayload.totalOptionCount).toBeNull();
+    expect(archivePayload.observedOptionCount).toBe(90);
+
+    const inspected = await executeApplyProposal(
+      { tool: "inspect_pickers", refs: ["c0"] },
+      "",
+      {
+        config,
+        now: () => new Date("2026-12-03T12:00:01.000Z"),
+        guardState: createApplyGuardState(),
+        storeContextPart,
+      },
+    );
+    expect(inspected.kind).toBe("read");
+    const parsedInspected = JSON.parse(
+      inspected.kind === "read" ? inspected.text : "{}",
+    ) as {
+      pickers: Array<{
+        totalCount: number | null;
+        totalOptionCount: number | null;
+        observedOptionCount: number;
+        note: string;
+      }>;
+    };
+    expect(parsedInspected.pickers[0]?.totalCount).toBeNull();
+    expect(parsedInspected.pickers[0]?.totalOptionCount).toBeNull();
+    expect(parsedInspected.pickers[0]?.observedOptionCount).toBe(90);
+    expect(parsedInspected.pickers[0]?.note).toContain("total unknown");
     contextParts.dispose();
   });
 });

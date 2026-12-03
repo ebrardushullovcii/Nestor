@@ -660,8 +660,10 @@ export async function executeApplyProposal(
       };
     }
     config.signal?.throwIfAborted();
-    if (control.credentialRole === "one_time_code")
-      rememberVerificationSecret(value, proposal.ref);
+    const isVerificationInput =
+      control.credentialRole === "one_time_code" ||
+      control.verificationCodeBox === true;
+    if (isVerificationInput) rememberVerificationSecret(value, proposal.ref);
     const result =
       proposal.tool === "type"
         ? await config.hands.fillText(proposal.ref, value)
@@ -679,17 +681,17 @@ export async function executeApplyProposal(
     if (!result.ok)
       return {
         ...failed(
-          (control.credentialRole === "one_time_code"
+          (isVerificationInput
             ? "The verification input did not accept the write."
             : result.error) +
             writeFacts(
               result,
               after,
               proposal.ref,
-              control.credentialRole === "one_time_code",
+              isVerificationInput,
               factOptions,
             ) +
-            (control.credentialRole !== "one_time_code"
+            (!isVerificationInput
               ? offeredOptionsFact(result, factOptions)
               : ""),
         ),
@@ -712,7 +714,7 @@ export async function executeApplyProposal(
       };
     }
     deps.guardState.hasWritten = true;
-    if (control.credentialRole === "one_time_code")
+    if (isVerificationInput)
       return {
         kind: "moved",
         note: "Entered the emailed verification code (value omitted).",

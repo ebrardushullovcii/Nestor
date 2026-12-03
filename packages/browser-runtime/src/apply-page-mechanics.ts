@@ -988,15 +988,23 @@ export function collectApplyDocumentSnapshot(
     }
     return false;
   };
-  const largeListboxes = new Set<Element>();
+  const largeListboxCache = new Map<Element, boolean>();
   const isLargeOpenListbox = (node: Element): boolean => {
-    if (largeListboxes.has(node)) return true;
+    const cached = largeListboxCache.get(node);
+    if (cached !== undefined) return cached;
     if (node.getAttribute("role")?.toLowerCase() !== "listbox") return false;
-    if (node.querySelectorAll("[role='option']").length > 8) {
-      largeListboxes.add(node);
-      return true;
+    let visibleOptions = 0;
+    for (const option of node.querySelectorAll(
+      "[role='option']:not([hidden]):not([aria-hidden='true'])",
+    )) {
+      const style = getComputedStyle(option);
+      if (style.display === "none" || style.visibility === "hidden") continue;
+      visibleOptions += 1;
+      if (visibleOptions > 8) break;
     }
-    return false;
+    const isLarge = visibleOptions > 8;
+    largeListboxCache.set(node, isLarge);
+    return isLarge;
   };
   const renderedText = (
     root: ParentNode,
@@ -2525,8 +2533,6 @@ export function collectApplyDocumentSnapshot(
           // A button already has its own ref, with its form's action:
           // neither it nor anything inside it (a label span, an icon),
           // across shadow roots, is a second name to press it under.
-          const isOptionRole =
-            element.getAttribute("role")?.toLowerCase() === "option";
           for (
             let node: Element | null = element;
             node;
@@ -2540,7 +2546,7 @@ export function collectApplyDocumentSnapshot(
               node.matches(`${selectors.actions}, ${selectors.listboxTriggers}`)
             )
               return [];
-            if (isOptionRole && isLargeOpenListbox(node)) return [];
+            if (isLargeOpenListbox(node)) return [];
           }
           const html = element as HTMLElement;
           const rect = html.getBoundingClientRect();

@@ -15,16 +15,57 @@ export { traceSafe };
 import {
   auxiliaryVerificationTraceIsOmitted,
   holdVerificationTrace,
-  isOmittedMailboxToolCallId,
   isVerificationMailboxUrl,
-  redactVerificationText,
-  rememberOmittedMailboxToolCallId,
   verificationHistoryIsPrivate,
   verificationIsPrivate,
 } from "./verification-privacy.mjs";
 
 const verificationOmitted = "[verification history omitted]";
-const traceLabels = new Set([
+const SAFE_LABEL_PATTERN = /^[a-z0-9][a-z0-9_.:/-]*$/iu;
+const SAFE_ISO_TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/u;
+const SAFE_EFFORT_PATTERN = /^(?:none|minimal|low|medium|high|xhigh|max)$/u;
+const SAFE_SHA256_PATTERN = /^[a-f0-9]{64}$/u;
+const OPENCODE_BILLING_SOURCES = new Set([
+  "go",
+  "zen",
+  "credits",
+  "free",
+  "byok",
+  "subscription",
+  "paid",
+]);
+const SAFE_TRACE_STATUSES = new Set([
+  "ok",
+  "done",
+  "completed",
+  "failed",
+  "refused",
+  "error",
+  "finished",
+  "stopped",
+  "waiting",
+  "confirmed",
+  "submitted",
+  "not_submitted",
+  "uncertain",
+  "outcome_uncertain",
+  "matched",
+  "not_found",
+  "unavailable",
+  "filled",
+  "not_filled",
+  "handed_off",
+  "paused",
+  "prepared",
+  "awaiting_your_review",
+  "ready_to_send",
+  "skipped",
+  "closed",
+  "declined",
+  "stuck",
+  "interrupted",
+]);
+const traceEventLabels = new Set([
   "event",
   "id",
   "runId",
@@ -46,12 +87,9 @@ const traceLabels = new Set([
   "phase",
   "tabId",
   "action",
-  "network",
-  "ai",
 ]);
-const traceMetadataLabels = new Set(["billing_source"]);
 const traceTimestamps = new Set(["at", "ts", "startedAt", "finishedAt"]);
-const traceNumbers = new Set([
+const traceEventNumbers = new Set([
   "pid",
   "seq",
   "attempt",
@@ -68,12 +106,23 @@ const traceNumbers = new Set([
   "socketIdleMs",
   "modelProgressIdleMs",
   "heartbeatCount",
+  "pauseCount",
+  "confirmedCount",
+  "failedCount",
+  "uncertainCount",
+  "waitingCount",
+  "uploadResetCount",
+  "requestCount",
+  "httpErrorCount",
+  "transportFailureCount",
+]);
+const traceUsageNumbers = new Set([
   "calls",
   "inputTokens",
-  "outputTokens",
-  "totalTokens",
   "cachedInputTokens",
+  "outputTokens",
   "reasoningTokens",
+  "totalTokens",
   "providerTotalTokens",
   "cacheWriteInputTokens",
   "prompt_tokens",
@@ -87,18 +136,18 @@ const traceNumbers = new Set([
   "prompt_cache_miss_tokens",
   "cache_creation_input_tokens",
   "cache_read_input_tokens",
-]);
-const traceMetadataNumbers = new Set([
   "cost",
-  "list_cost",
-  "allowance",
-  "input",
-  "output",
-  "reasoning",
-  "cache_read",
-  "cache_write_5m",
-  "cache_write_1h",
 ]);
+const traceUsageRequestLabels = new Set([
+  "requestId",
+  "model",
+  "provider",
+  "purpose",
+  "outcome",
+  "failureKind",
+]);
+const traceUsageRequestNumbers = new Set(["attempt", "httpStatus"]);
+const traceUsageRequestTimestamps = new Set(["startedAt", "finishedAt"]);
 const traceEfforts = new Set(["effort", "reasoningEffort", "reasoning_effort"]);
 const tracePayloads = new Set([
   "arguments",
@@ -118,128 +167,214 @@ const tracePayloads = new Set([
   "visibleText",
   "screenshot",
   "images",
+  "pauses",
+  "notes",
 ]);
-const traceMetadataObjects = new Set([
-  "reasoning",
-  "output_config",
-  "runConfiguration",
-  "usage",
-  "opencode",
-  "tokens",
-  "estimated",
-  "nestor_estimated",
-  "prompt_tokens_details",
-  "completion_tokens_details",
-  "input_tokens_details",
-  "output_tokens_details",
-]);
-const traceUrlPattern = /\bhttps?:\/\/[^\s"'<>\\`]+/giu;
-const mailboxOrCodePayloadPattern =
-  /\b(?:inbox\s*\(\d+\)|webmail|unread\s+(?:email|mail|message)s?|private\s+mailbox)\b|(?:security|verification|authentication|confirm(?:ation)?|one[- ]time|email(?:ed)?)\s*[_-]?\s*code|\botp\b/iu;
 
-function toolValueHasMailboxOrCodeContent(value: unknown): boolean {
-  if (typeof value === "string") {
-    if (redactVerificationText(value) !== value) return true;
-    for (const url of value.match(traceUrlPattern) ?? []) {
-      if (isVerificationMailboxUrl(url)) return true;
-    }
-    if (mailboxOrCodePayloadPattern.test(value)) return true;
-    if (/^\s*[[{]/u.test(value)) {
-      try {
-        return toolValueHasMailboxOrCodeContent(JSON.parse(value));
-      } catch {
-        return false;
-      }
-    }
-    return false;
-  }
-  if (Array.isArray(value)) return value.some(toolValueHasMailboxOrCodeContent);
-  if (!value || typeof value !== "object") return false;
-  return Object.values(value).some(toolValueHasMailboxOrCodeContent);
-}
-
-function shouldRedactPostMailboxToolEvent(
-  record: Record<string, unknown>,
-): boolean {
-  const name =
-    typeof record.name === "string"
-      ? record.name
-      : typeof record.tool === "string"
-        ? record.tool
-        : "";
-  if (name === "record_verification_code_lookup") return true;
-  const callId =
-    typeof record.id === "string"
-      ? record.id
-      : typeof record.toolCallId === "string"
-        ? record.toolCallId
-        : null;
-  if (
-    callId &&
-    name !== "close_tab" &&
-    name !== "switch_tab" &&
-    isOmittedMailboxToolCallId(callId)
-  ) {
-    return true;
-  }
+function isSafeLabel(value: unknown): value is string | null {
   return (
-    toolValueHasMailboxOrCodeContent(record.arguments) ||
-    toolValueHasMailboxOrCodeContent(record.result) ||
-    toolValueHasMailboxOrCodeContent(record.error) ||
-    toolValueHasMailboxOrCodeContent(record.url)
+    value === null ||
+    (typeof value === "string" &&
+      SAFE_LABEL_PATTERN.test(value) &&
+      !value.includes("://"))
   );
 }
 
-/** Keep only trace metadata at known paths. Never traverse a payload as metadata. */
+function isSafeTimestamp(value: unknown): value is string {
+  return typeof value === "string" && SAFE_ISO_TIMESTAMP_PATTERN.test(value);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isFiniteNonNegativeNumber(value: unknown): value is number {
+  return isFiniteNumber(value) && value >= 0;
+}
+
+function isSafeEffort(value: unknown): value is string | null {
+  return (
+    value === null ||
+    (typeof value === "string" && SAFE_EFFORT_PATTERN.test(value))
+  );
+}
+
+function isSafeOrigin(value: unknown): value is string | null {
+  if (value === null) return true;
+  if (typeof value !== "string") return false;
+  const parsed = URL.parse(value);
+  return Boolean(
+    parsed &&
+    ["http:", "https:"].includes(parsed.protocol) &&
+    parsed.origin === value &&
+    !isVerificationMailboxUrl(value),
+  );
+}
+
+function projectEffortObject(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const { effort } = value as Record<string, unknown>;
+  return isSafeEffort(effort) ? { effort } : {};
+}
+
+function projectRunConfiguration(
+  value: unknown,
+): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const source = value as Record<string, unknown>;
+  const projected: Record<string, unknown> = {};
+  if (isSafeLabel(source.network)) projected.network = source.network;
+  if (isSafeLabel(source.ai)) projected.ai = source.ai;
+  return projected;
+}
+
+function projectEstimatedUsage(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const source = value as Record<string, unknown>;
+  const projected: Record<string, unknown> = {};
+  for (const key of ["calls", "inputTokens", "outputTokens"] as const) {
+    if (isFiniteNonNegativeNumber(source[key])) projected[key] = source[key];
+  }
+  return Object.keys(projected).length > 0 ? projected : null;
+}
+
+function projectOpenCodeBilling(
+  value: unknown,
+): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const source = value as Record<string, unknown>;
+  const projected: Record<string, unknown> = {};
+  if (
+    typeof source.billing_source === "string" &&
+    OPENCODE_BILLING_SOURCES.has(source.billing_source)
+  ) {
+    projected.billing_source = source.billing_source;
+  }
+  if (isFiniteNonNegativeNumber(source.list_cost)) {
+    projected.list_cost = source.list_cost;
+  }
+  if (isFiniteNonNegativeNumber(source.allowance)) {
+    projected.allowance = source.allowance;
+  }
+  return Object.keys(projected).length > 0 ? projected : null;
+}
+
+/** Project validated numeric accounting fields strictly at exact known paths. */
+function projectUsage(
+  value: unknown,
+  options: { allowRequestMetadata: boolean },
+): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const source = value as Record<string, unknown>;
+  const projected: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(source)) {
+    if (traceUsageNumbers.has(key) && isFiniteNonNegativeNumber(item)) {
+      projected[key] = item;
+    } else if (
+      options.allowRequestMetadata &&
+      ((traceUsageRequestLabels.has(key) && isSafeLabel(item)) ||
+        (traceUsageRequestNumbers.has(key) && isFiniteNumber(item)) ||
+        (traceUsageRequestTimestamps.has(key) && isSafeTimestamp(item)))
+    ) {
+      projected[key] = item;
+    }
+  }
+  for (const detailKey of [
+    "prompt_tokens_details",
+    "input_tokens_details",
+  ] as const) {
+    const details = traceRecord(source[detailKey]);
+    if (isFiniteNonNegativeNumber(details.cached_tokens)) {
+      projected[detailKey] = { cached_tokens: details.cached_tokens };
+    }
+  }
+  for (const detailKey of [
+    "completion_tokens_details",
+    "output_tokens_details",
+  ] as const) {
+    const details = traceRecord(source[detailKey]);
+    if (isFiniteNonNegativeNumber(details.reasoning_tokens)) {
+      projected[detailKey] = { reasoning_tokens: details.reasoning_tokens };
+    }
+  }
+  const estimated = projectEstimatedUsage(source.estimated);
+  if (estimated) projected.estimated = estimated;
+  const nestorEstimated = projectEstimatedUsage(source.nestor_estimated);
+  if (nestorEstimated) projected.nestor_estimated = nestorEstimated;
+  const opencode = projectOpenCodeBilling(source.opencode);
+  if (opencode) projected.opencode = opencode;
+  return Object.keys(projected).length > 0 ? projected : null;
+}
+
+function projectExchange(
+  value: unknown,
+  options: { allowUsage: boolean },
+): Record<string, unknown> {
+  const source = traceRecord(value);
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(source)) {
+    if (key === "model" && isSafeLabel(item)) {
+      sanitized[key] = item;
+    } else if (traceEfforts.has(key) && isSafeEffort(item)) {
+      sanitized[key] = item;
+    } else if (key === "reasoning" || key === "output_config") {
+      const projected = projectEffortObject(item);
+      if (projected) sanitized[key] = projected;
+    } else if (key === "usage" && options.allowUsage) {
+      const projected = projectUsage(item, { allowRequestMetadata: false });
+      if (projected) sanitized.usage = projected;
+    } else if (tracePayloads.has(key)) {
+      sanitized[key] = item === null ? null : verificationOmitted;
+    }
+  }
+  sanitized.payload = verificationOmitted;
+  return sanitized;
+}
+
+/** Keep only trace metadata at exact known paths. Never traverse payloads recursively. */
 function redactVerificationTrace(
   record: Record<string, unknown>,
-  level: "event" | "exchange" | "metadata" = "event",
 ): Record<string, unknown> {
   const sanitized: Record<string, unknown> = {};
+  const isRawProviderResponse = record.event === "provider_response_raw";
   for (const [key, value] of Object.entries(record)) {
     if (
-      ((traceLabels.has(key) ||
-        (level === "metadata" && traceMetadataLabels.has(key))) &&
-        (value === null ||
-          (typeof value === "string" &&
-            /^[a-z0-9][a-z0-9_.:/-]*$/iu.test(value) &&
-            !value.includes("://")))) ||
-      (traceTimestamps.has(key) &&
+      (traceEventLabels.has(key) && isSafeLabel(value)) ||
+      (key === "status" &&
         typeof value === "string" &&
-        /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/u.test(value)) ||
-      ((traceNumbers.has(key) ||
-        key === "ts" ||
-        (level === "metadata" && traceMetadataNumbers.has(key))) &&
-        typeof value === "number" &&
-        Number.isFinite(value)) ||
-      (traceEfforts.has(key) &&
-        (value === null ||
-          (typeof value === "string" &&
-            /^(?:none|minimal|low|medium|high|xhigh|max)$/u.test(value))))
+        SAFE_TRACE_STATUSES.has(value)) ||
+      (key === "origin" && isSafeOrigin(value)) ||
+      (key === "sendCallIdHash" &&
+        typeof value === "string" &&
+        SAFE_SHA256_PATTERN.test(value)) ||
+      (key === "sendControlPresent" &&
+        (typeof value === "boolean" || value === null)) ||
+      (traceTimestamps.has(key) && isSafeTimestamp(value)) ||
+      ((traceEventNumbers.has(key) || key === "ts") && isFiniteNumber(value)) ||
+      (traceEfforts.has(key) && isSafeEffort(value))
     ) {
       sanitized[key] = value;
-    } else if (level === "event" && (key === "request" || key === "response")) {
-      sanitized[key] = {
-        ...redactVerificationTrace(traceRecord(value), "exchange"),
-        payload: verificationOmitted,
-      };
-    } else if (
-      level === "event" &&
-      key === "effort" &&
-      typeof value === "object"
-    ) {
-      const { effort } = traceRecord(value);
-      sanitized[key] = redactVerificationTrace({ effort }, "metadata");
-    } else if (level === "event" && key === "shot") {
+    } else if (key === "request") {
+      sanitized.request = projectExchange(value, { allowUsage: false });
+    } else if (key === "response") {
+      sanitized.response = projectExchange(value, {
+        allowUsage: !isRawProviderResponse,
+      });
+    } else if (key === "effort" && value && typeof value === "object") {
+      const projected = projectEffortObject(value);
+      if (projected) sanitized.effort = projected;
+    } else if (key === "reasoning" || key === "output_config") {
+      const projected = projectEffortObject(value);
+      if (projected) sanitized[key] = projected;
+    } else if (key === "runConfiguration") {
+      const projected = projectRunConfiguration(value);
+      if (projected) sanitized.runConfiguration = projected;
+    } else if (key === "usage" && !isRawProviderResponse) {
+      const projected = projectUsage(value, { allowRequestMetadata: true });
+      if (projected) sanitized.usage = projected;
+    } else if (key === "shot") {
       sanitized.shot = null;
-    } else if (
-      traceMetadataObjects.has(key) &&
-      value &&
-      typeof value === "object" &&
-      !Array.isArray(value)
-    ) {
-      sanitized[key] = redactVerificationTrace(traceRecord(value), "metadata");
-    } else if (level !== "metadata" && tracePayloads.has(key)) {
+    } else if (tracePayloads.has(key)) {
       sanitized[key] = value === null ? null : verificationOmitted;
     }
   }
@@ -259,6 +394,7 @@ export {
   withVerificationPrivacy,
   holdVerificationTrace,
   markVerificationPrivate,
+  verificationHistoryIsPrivate,
   verificationIsPrivate,
   rememberVerificationSecret,
   rememberTraceValue,
@@ -294,6 +430,29 @@ type ApplyLifecycleEvent =
       url: string | null;
       sendCallId: string;
       outcome: "confirmed" | "failed";
+    }
+  | {
+      event: "apply_send_press";
+      url: string | null;
+      sendCallId: string;
+      outcome: "submitted" | "not_submitted" | "outcome_uncertain";
+      httpStatus: number | null;
+      requestCount: number;
+      httpErrorCount: number;
+      transportFailureCount: number;
+      sendControlPresent: boolean | null;
+      uploadResetCount: number;
+    }
+  | {
+      event: "apply_send_outcome";
+      url: string | null;
+      sendCallId: string;
+      outcome: "confirmed" | "failed" | "uncertain" | "waiting";
+      confirmedCount: number;
+      failedCount: number;
+      uncertainCount: number;
+      waitingCount: number;
+      uploadResetCount: number;
     };
 
 /** Write only lifecycle metadata, including while mailbox payload tracing is private. */
@@ -322,17 +481,56 @@ export function traceApplyLifecycle(detail: ApplyLifecycleEvent): void {
     url && ["http:", "https:"].includes(url.protocol) ? url.origin : null;
   if (detail.event === "vault_lookup" || detail.event === "vault_fill") {
     writeTraceRecord(dir, { ...record, origin, status: detail.status });
-  } else {
+    return;
+  }
+  const sendCallIdHash = createHash("sha256")
+    .update(detail.sendCallId)
+    .digest("hex");
+  if (detail.event === "apply_send_press") {
     writeTraceRecord(dir, {
       ...record,
-      origin,
-      // Tool and provider call IDs can carry arbitrary text. Keep a stable correlation key.
-      sendCallIdHash: createHash("sha256")
-        .update(detail.sendCallId)
-        .digest("hex"),
+      origin: origin && !isVerificationMailboxUrl(origin) ? origin : null,
+      sendCallIdHash,
       outcome: detail.outcome,
+      httpStatus:
+        typeof detail.httpStatus === "number" &&
+        Number.isInteger(detail.httpStatus) &&
+        detail.httpStatus >= 100 &&
+        detail.httpStatus <= 599
+          ? detail.httpStatus
+          : null,
+      requestCount: Math.max(0, Math.trunc(detail.requestCount)),
+      httpErrorCount: Math.max(0, Math.trunc(detail.httpErrorCount)),
+      transportFailureCount: Math.max(
+        0,
+        Math.trunc(detail.transportFailureCount),
+      ),
+      sendControlPresent: detail.sendControlPresent,
+      uploadResetCount: Math.max(0, Math.trunc(detail.uploadResetCount)),
     });
+    return;
   }
+  if (detail.event === "apply_send_outcome") {
+    writeTraceRecord(dir, {
+      ...record,
+      origin: origin && !isVerificationMailboxUrl(origin) ? origin : null,
+      sendCallIdHash,
+      outcome: detail.outcome,
+      confirmedCount: Math.max(0, Math.trunc(detail.confirmedCount)),
+      failedCount: Math.max(0, Math.trunc(detail.failedCount)),
+      uncertainCount: Math.max(0, Math.trunc(detail.uncertainCount)),
+      waitingCount: Math.max(0, Math.trunc(detail.waitingCount)),
+      uploadResetCount: Math.max(0, Math.trunc(detail.uploadResetCount)),
+    });
+    return;
+  }
+  writeTraceRecord(dir, {
+    ...record,
+    origin,
+    // Tool and provider call IDs can carry arbitrary text. Keep a stable correlation key.
+    sendCallIdHash,
+    outcome: detail.outcome,
+  });
 }
 
 /** Observation only: failures and observer return values never affect execution. */
@@ -342,10 +540,13 @@ export function traceEvent(
 ): void {
   const dir = process.env.NESTOR_RUN_TRACE_DIR;
   if (!dir) return;
-  const isModelExchange =
-    event.startsWith("provider_") || event.startsWith("model_turn");
-  const isToolExchange = event === "tool_call" || event === "tool_call_started";
-  const isModelOrToolExchange = isModelExchange || isToolExchange;
+  const isModelOrToolExchange =
+    event.startsWith("provider_") ||
+    event.startsWith("model_turn") ||
+    event === "tool_call" ||
+    event === "tool_call_started";
+  const isPrivatePostMailboxEvent =
+    isModelOrToolExchange || event === "apply_outcome";
   if (auxiliaryVerificationTraceIsOmitted() && !isModelOrToolExchange) return;
   try {
     const record: Record<string, unknown> = {
@@ -364,42 +565,13 @@ export function traceEvent(
       pid: process.pid,
       seq: ++sequence,
     };
-    const toolCallId =
-      isToolExchange && typeof record.id === "string"
-        ? record.id
-        : isToolExchange && typeof record.toolCallId === "string"
-          ? record.toolCallId
-          : null;
-    const toolName =
-      typeof record.name === "string"
-        ? record.name
-        : typeof record.tool === "string"
-          ? record.tool
-          : "";
-    const recordOmittedToolCall = () => {
-      if (
-        isToolExchange &&
-        toolCallId &&
-        toolName !== "close_tab" &&
-        toolName !== "switch_tab"
-      ) {
-        rememberOmittedMailboxToolCallId(toolCallId);
-      }
-    };
-    const activeVerificationStep =
-      auxiliaryVerificationTraceIsOmitted() ||
-      (verificationIsPrivate() && verificationHistoryIsPrivate());
-    if (activeVerificationStep && isModelOrToolExchange) {
-      recordOmittedToolCall();
+    if (
+      (auxiliaryVerificationTraceIsOmitted() ||
+        verificationHistoryIsPrivate()) &&
+      isPrivatePostMailboxEvent
+    ) {
       writeTraceRecord(dir, redactVerificationTrace(record));
       return;
-    }
-    if (verificationHistoryIsPrivate() && isModelOrToolExchange) {
-      if (isModelExchange || shouldRedactPostMailboxToolEvent(record)) {
-        recordOmittedToolCall();
-        writeTraceRecord(dir, redactVerificationTrace(record));
-        return;
-      }
     }
     // Hold verification-step facts until the codes used are known.
     if (verificationIsPrivate()) {
@@ -407,9 +579,7 @@ export function traceEvent(
       if (
         holdVerificationTrace((codeSeen) => {
           const safe =
-            verificationHistoryIsPrivate() &&
-            (isModelExchange ||
-              (isToolExchange && shouldRedactPostMailboxToolEvent(copy)))
+            verificationHistoryIsPrivate() && isPrivatePostMailboxEvent
               ? redactVerificationTrace(copy)
               : codeSeen
                 ? withoutMailboxImages(copy)

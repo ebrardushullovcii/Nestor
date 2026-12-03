@@ -5824,15 +5824,7 @@ test("keeps a 2,820-option combobox bounded in Apply tool results while allowing
   input.hands.fillText = (_ref, text) => {
     schoolControl.value = text;
     schoolControl.options = schools;
-    source.clickables = schools.map((label, index) => ({
-      index,
-      label,
-      role: "option",
-      tagName: "div",
-      visible: true,
-      disabled: false,
-      topOffset: 100 + index,
-    }));
+    source.clickables = [];
     source.bodyText = `Education\nSchool\n${schools.join("\n")}\nSubmit application`;
     return Promise.resolve({
       ok: true,
@@ -5841,7 +5833,7 @@ test("keeps a 2,820-option combobox bounded in Apply tool results while allowing
       optionList: {
         open: true,
         busy: false,
-        complete: false,
+        complete: true,
         options: schools,
       },
     });
@@ -5917,13 +5909,16 @@ test("keeps a 2,820-option combobox bounded in Apply tool results while allowing
   expect(readPartResult).toContain("School Option 0001");
 });
 
-test("post-mailbox employer tool events stay unredacted in Apply traces while mailbox content and OTPs remain strictly redacted", async () => {
+test("post-mailbox traces keep raw tool arguments/results redacted while preserving structured safe lifecycle diagnostics", async () => {
   const employerUrl = "https://jobs.eu.lever.co/example/creatio-242/apply";
   const mailUrl = "https://mail.google.com/mail/u/0/#inbox";
   const privateSubject = "Private Flight Receipt ZX99";
+  const inboxSentence = "Your dental appointment on Tuesday is confirmed.";
   const otp = "648291";
+  const ordinaryControl = nameControl();
   const source = page({
     url: employerUrl,
+    controls: [ordinaryControl],
     bodyText: "Apply for Engineer at Example",
     tabs: [
       {
@@ -5940,7 +5935,7 @@ test("post-mailbox employer tool events stay unredacted in Apply traces while ma
   input.hands.openTab = () => {
     Object.assign(source, {
       url: mailUrl,
-      bodyText: `Inbox (1) — ${privateSubject} — Security code: ${otp}`,
+      bodyText: `Inbox (1) — ${privateSubject} — ${inboxSentence} — Security code: ${otp}`,
       tabs: [
         {
           id: "form",
@@ -5977,18 +5972,25 @@ test("post-mailbox employer tool events stay unredacted in Apply traces while ma
     return Promise.resolve({ ok: true, url: employerUrl });
   };
   input.hands.closeAuxiliaryTabs = () => Promise.resolve();
-  input.hands.screenshot = () =>
-    Promise.resolve({
-      dataUrl: "data:image/png;base64,iVBORw0KGgo=",
-      label: "Lever form",
-      bounds: { x: 0, y: 0, width: 1280, height: 800 },
-      viewport: { width: 1280, height: 800 },
-      frames: [],
-    });
+  input.hands.fillText = (_ref, text) => {
+    ordinaryControl.value = text;
+    return Promise.resolve({ ok: true, observedValue: text });
+  };
   input.submitApplication = vi.fn().mockResolvedValue({
     outcome: "outcome_uncertain" as const,
     content:
       "Send press recorded. HTTP 400: There was an error verifying your application.",
+    requestsAfterClick: [
+      {
+        method: "POST",
+        host: "jobs.eu.lever.co",
+        path: "/example/creatio-242/apply",
+        status: 400,
+        finalSubmit: true,
+        failure: null,
+        responseText: "There was an error verifying your application.",
+      },
+    ],
   });
   input.recordSendOutcome = vi.fn().mockResolvedValue({
     recorded: true,
@@ -6008,13 +6010,13 @@ test("post-mailbox employer tool events stay unredacted in Apply traces while ma
           args: { channel: "mailbox", result: "no_receipt_observed" },
         },
         { name: "close_tab", args: { tabId: "tab1" } },
+        // Echo the emailed code into an ordinary (non-verification) employer input!
+        { name: "type", args: { ref: "c0", text: otp } },
         {
           name: "submit_application",
           id: "post-mail-send",
           args: { ref: "a0" },
         },
-        { name: "wait", args: { milliseconds: 100 } },
-        { name: "screenshot", args: {} },
         {
           name: "record_send_outcome",
           args: {
@@ -6024,15 +6026,16 @@ test("post-mailbox employer tool events stay unredacted in Apply traces while ma
               "HTTP 400: There was an error verifying your application.",
           },
         },
+        // Echo plain inbox prose into finish!
         {
           name: "finish",
           args: {
-            reason: "Lever rejected submission verification.",
+            reason: `Lever rejected submission. Inbox note: ${inboxSentence}`,
             needsPerson: true,
             forPerson: [
               {
                 onPage: "own_browser",
-                instructions: `Complete at ${employerUrl}`,
+                instructions: `Complete at ${employerUrl}. Note: ${inboxSentence}`,
               },
             ],
           },
@@ -6050,36 +6053,437 @@ test("post-mailbox employer tool events stay unredacted in Apply traces while ma
       );
     const rawTrace = JSON.stringify(events);
     expect(rawTrace).not.toContain(privateSubject);
+    expect(rawTrace).not.toContain(inboxSentence);
     expect(rawTrace).not.toContain(otp);
     expect(rawTrace).not.toContain("mail.google.com");
 
-    const openMail = events.find(
-      (ev) => ev.event === "tool_call" && ev.name === "open_tab",
-    );
-    expect(openMail).toMatchObject({
+    // open_tab's mailbox URL is redacted before opening; after opening, all post-mailbox
+    // tool calls stay strictly redacted in raw arguments/results while retaining tool names.
+    expect(
+      events.find(
+        (ev) => ev.event === "tool_call_started" && ev.name === "open_tab",
+      ),
+    ).toMatchObject({
+      name: "open_tab",
+      arguments: "[secret omitted]",
+    });
+    expect(
+      events.find((ev) => ev.event === "tool_call" && ev.name === "open_tab"),
+    ).toMatchObject({
+      name: "open_tab",
+      arguments: "[verification history omitted]",
       result: "[verification history omitted]",
     });
-
     for (const toolName of [
+      "type",
       "submit_application",
-      "wait",
-      "screenshot",
       "record_send_outcome",
       "finish",
     ]) {
-      const event = events.find(
+      const started = events.find(
+        (ev) => ev.event === "tool_call_started" && ev.name === toolName,
+      );
+      const completed = events.find(
         (ev) => ev.event === "tool_call" && ev.name === toolName,
       );
-      expect(
-        event,
-        `expected unredacted tool_call for ${toolName}`,
-      ).toBeTruthy();
-      expect(event?.arguments).not.toBe("[verification history omitted]");
-      expect(event?.result).not.toBe("[verification history omitted]");
+      expect(started, `tool_call_started for ${toolName}`).toMatchObject({
+        name: toolName,
+        arguments: "[verification history omitted]",
+      });
+      expect(completed, `tool_call for ${toolName}`).toMatchObject({
+        name: toolName,
+        arguments: "[verification history omitted]",
+        result: "[verification history omitted]",
+      });
     }
+
+    // Structured safe lifecycle events preserve known-provenance employer diagnostics.
+    expect(events.find((ev) => ev.event === "apply_send_press")).toMatchObject({
+      origin: "https://jobs.eu.lever.co",
+      outcome: "outcome_uncertain",
+      httpStatus: 400,
+      requestCount: 1,
+      httpErrorCount: 1,
+      transportFailureCount: 0,
+      sendControlPresent: true,
+    });
+    expect(
+      events.find((ev) => ev.event === "apply_send_outcome"),
+    ).toMatchObject({
+      origin: "https://jobs.eu.lever.co",
+      outcome: "failed",
+      confirmedCount: 0,
+      failedCount: 1,
+      uncertainCount: 0,
+      waitingCount: 0,
+    });
+    expect(events.find((ev) => ev.event === "apply_outcome")).toMatchObject({
+      outcome: "paused",
+      pauseCount: 1,
+      failedCount: 1,
+      pauses: "[verification history omitted]",
+      notes: "[verification history omitted]",
+    });
   } finally {
     if (previous === undefined) delete process.env.NESTOR_RUN_TRACE_DIR;
     else process.env.NESTOR_RUN_TRACE_DIR = previous;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("send summary distinguishes draft-field POSTs, post-header transport failures, confirmed sends, waiting-only ledgers, and deduplicated prior send IDs", async () => {
+  // 1 & 2: Draft-field POST + post-header transport failure (status 200 + failure)
+  const source1 = page({
+    url: "https://apply.example.test/jobs/1",
+  });
+  const input1 = config(source1);
+  input1.authority.mode = "autonomous_submit";
+  input1.readPriorSiteSendOutcomes = vi.fn().mockResolvedValue([
+    // One consumed send ID with a failure row + resolution row -> counts as 1, not 2!
+    {
+      sendCallId: "prior-send-1",
+      outcome: "not_submitted",
+      attemptedAt: "2026-12-01T10:00:00.000Z",
+      evidence: ["Initial failure"],
+    },
+    {
+      sendCallId: "prior-send-1",
+      outcome: "not_submitted",
+      attemptedAt: "2026-12-01T10:00:00.000Z",
+      evidence: ["Resolved failed"],
+    },
+    // Another send ID initially failed then resolved as submitted -> counts as 0 failed!
+    {
+      sendCallId: "prior-send-2",
+      outcome: "not_submitted",
+      attemptedAt: "2026-12-02T10:00:00.000Z",
+      evidence: ["Initial failure"],
+    },
+    {
+      sendCallId: "prior-send-2",
+      outcome: "submitted",
+      attemptedAt: "2026-12-02T10:00:00.000Z",
+      evidence: ["Later confirmed"],
+    },
+  ]);
+  input1.submitApplication = vi.fn().mockResolvedValue({
+    outcome: "outcome_uncertain" as const,
+    content: "Send press recorded.",
+    requestsAfterClick: [
+      {
+        method: "POST",
+        host: "apply.example.test",
+        path: "/draft/save",
+        status: 400,
+        finalSubmit: false,
+        sourceAction: "type" as const,
+        failure: null,
+      },
+      {
+        method: "POST",
+        host: "apply.example.test",
+        path: "/jobs/1/submit",
+        status: 200,
+        finalSubmit: false,
+        failure: "net::ERR_CONNECTION_RESET",
+      },
+    ],
+  });
+  input1.recordSendOutcome = vi.fn().mockResolvedValue({
+    recorded: true,
+    content: "Outcome recorded.",
+  });
+  const client1 = model([
+    {
+      name: "submit_application",
+      id: "send-draft-transport",
+      args: { ref: "a0" },
+    },
+    {
+      name: "record_send_outcome",
+      args: {
+        sendCallId: "send-draft-transport",
+        outcome: "failed",
+        evidence: "Connection dropped during submission.",
+      },
+    },
+    done,
+  ]);
+  await runApplyAgent(input1, client1);
+  const receipt1 = String(
+    vi.mocked(client1.chatWithTools).mock.calls.at(-1)?.[0]?.at(-1)?.content ??
+      "",
+  );
+  // Draft-field POST does NOT appear under Rejections.
+  const rejectionsPart = receipt1.match(/Rejections: ([^.]+)\./u)?.[1] ?? "";
+  expect(rejectionsPart).not.toContain("/draft/save");
+  expect(receipt1).toContain(
+    "Draft/non-final mutation errors (not final submit): send-draft-transport (failed): type: POST /draft/save -> HTTP 400.",
+  );
+  // Transport failure after HTTP 200 headers is reported as transport failure, never plain HTTP 200.
+  expect(receipt1).toContain(
+    "Transport failures: send-draft-transport (failed): POST /jobs/1/submit -> transport failure: net::ERR_CONNECTION_RESET (after HTTP 200).",
+  );
+  expect(receipt1).not.toMatch(/\/jobs\/1\/submit -> HTTP 200\b/u);
+  // Historical prior origin count collapsed failure + resolution for prior-send-1 into 1 (and excluded prior-send-2 resolved as submitted).
+  expect(receipt1).toContain(
+    "Earlier attempts on this origin also recorded 1 unsuccessful send.",
+  );
+
+  // 3: Confirmed send with earlier HTTP 400 request is NEVER labeled "(unsettled)" or listed in Rejections.
+  const source2 = page({ url: "https://apply.example.test/jobs/2" });
+  const input2 = config(source2);
+  input2.authority.mode = "autonomous_submit";
+  input2.submitApplication = vi.fn().mockResolvedValue({
+    outcome: "outcome_uncertain" as const,
+    content: "Send press recorded.",
+    requestsAfterClick: [
+      {
+        method: "POST",
+        host: "apply.example.test",
+        path: "/jobs/2/submit",
+        status: 400,
+        finalSubmit: true,
+        failure: null,
+      },
+    ],
+  });
+  input2.recordSendOutcome = vi.fn().mockResolvedValue({
+    recorded: true,
+    content: "Outcome recorded.",
+  });
+  const client2 = model([
+    { name: "submit_application", id: "send-confirmed", args: { ref: "a0" } },
+    {
+      name: "record_send_outcome",
+      args: {
+        sendCallId: "send-confirmed",
+        outcome: "confirmed",
+        evidence: "Thank you for applying!",
+      },
+    },
+    done,
+  ]);
+  await runApplyAgent(input2, client2);
+  const receipt2 = String(
+    vi.mocked(client2.chatWithTools).mock.calls.at(-1)?.[0]?.at(-1)?.content ??
+      "",
+  );
+  expect(receipt2).toContain(
+    "Send ledger summary (this attempt): 1 confirmed, 0 failed, 0 uncertain.",
+  );
+  expect(receipt2).not.toContain("(unsettled)");
+  expect(receipt2).not.toContain("Rejections:");
+
+  // 4: Waiting-only ledger emits a summary (not empty string).
+  const source3 = page({ url: "https://apply.example.test/jobs/3" });
+  const input3 = config(source3);
+  input3.authority.mode = "autonomous_submit";
+  input3.submitApplication = vi.fn().mockResolvedValue({
+    outcome: "outcome_uncertain" as const,
+    content: "Send press recorded.",
+  });
+  input3.recordSendOutcome = vi.fn().mockResolvedValue({
+    recorded: true,
+    content: "Waiting recorded.",
+  });
+  const client3 = model([
+    { name: "submit_application", id: "send-waiting", args: { ref: "a0" } },
+    {
+      name: "record_send_outcome",
+      args: {
+        sendCallId: "send-waiting",
+        outcome: "waiting",
+        evidence: "Site asked for an emailed verification code.",
+      },
+    },
+    done,
+  ]);
+  await runApplyAgent(input3, client3);
+  const receipt3 = String(
+    vi.mocked(client3.chatWithTools).mock.calls.at(-1)?.[0]?.at(-1)?.content ??
+      "",
+  );
+  expect(receipt3).toContain(
+    "Send ledger summary (this attempt): 0 failed, 0 uncertain, 1 waiting.",
+  );
+});
+
+test("does not count a pending or rejected file still present in the input as an upload reset", async () => {
+  const fileControl: RawApplyControl = {
+    ...nameControl(),
+    index: 0,
+    tagName: "input",
+    inputType: "file",
+    id: "resume",
+    name: "resume",
+    label: "Attach resume/CV",
+    value: "",
+    upload: { described: "", nearby: "", shown: true, inputFiles: [] },
+  };
+  const source = page({
+    url: "https://apply.example.test/upload-status",
+    controls: [fileControl],
+  });
+  const input = config(source);
+  input.sources.documents = [
+    {
+      id: "resume",
+      fileName: "candidate-resume.pdf",
+      label: "Resume",
+      kind: "resume",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(new Uint8Array([1, 2, 3])),
+    },
+  ];
+  let observePhase = 0;
+  input.hands.uploadFile = () => {
+    fileControl.upload = {
+      described: "candidate-resume.pdf",
+      nearby: "candidate-resume.pdf",
+      shown: true,
+      fileName: "candidate-resume.pdf",
+      selectedFileName: "candidate-resume.pdf",
+      fileSize: 3,
+      network: "accepted",
+      inputFiles: [{ name: "candidate-resume.pdf", size: 3 }],
+    };
+    return Promise.resolve({ ok: true, observedValue: "candidate-resume.pdf" });
+  };
+  const baseObserve = input.hands.observe;
+  input.hands.observe = async () => {
+    if (observePhase === 1) {
+      // File is still present in inputFiles while network upload is pending.
+      fileControl.upload = {
+        described: "",
+        nearby: "",
+        shown: true,
+        fileName: "candidate-resume.pdf",
+        selectedFileName: "candidate-resume.pdf",
+        network: "pending",
+        inputFiles: [{ name: "candidate-resume.pdf", size: 3 }],
+      };
+    } else if (observePhase === 2) {
+      // File is still present in inputFiles with a rejected network state.
+      fileControl.upload = {
+        described: "",
+        nearby: "",
+        shown: true,
+        fileName: "candidate-resume.pdf",
+        selectedFileName: "candidate-resume.pdf",
+        network: "rejected",
+        error: "File scan failed",
+        inputFiles: [{ name: "candidate-resume.pdf", size: 3 }],
+      };
+    } else if (observePhase === 3) {
+      // Control actually lost the file (cleared).
+      fileControl.upload = {
+        described: "",
+        nearby: "",
+        shown: true,
+        inputFiles: [],
+      };
+    }
+    return baseObserve();
+  };
+
+  let turn = 0;
+  const toolContents: string[] = [];
+  const client: LLMClient = {
+    chatWithTools: vi.fn<LLMClient["chatWithTools"]>(async (messages) => {
+      await Promise.resolve();
+      const latestTool = [...messages].reverse().find((m) => m.role === "tool");
+      if (latestTool) toolContents.push(String(latestTool.content ?? ""));
+      turn += 1;
+      if (turn === 1) {
+        return {
+          content: "",
+          toolCalls: [
+            {
+              id: "u1",
+              type: "function",
+              function: {
+                name: "upload",
+                arguments: JSON.stringify({ ref: "c0", documentId: "resume" }),
+              },
+            },
+          ],
+        };
+      }
+      if (turn === 2) {
+        observePhase = 1;
+        return {
+          content: "",
+          toolCalls: [
+            {
+              id: "o1",
+              type: "function",
+              function: { name: "observe", arguments: "{}" },
+            },
+          ],
+        };
+      }
+      if (turn === 3) {
+        observePhase = 2;
+        return {
+          content: "",
+          toolCalls: [
+            {
+              id: "o2",
+              type: "function",
+              function: { name: "observe", arguments: "{}" },
+            },
+          ],
+        };
+      }
+      if (turn === 4) {
+        observePhase = 3;
+        return {
+          content: "",
+          toolCalls: [
+            {
+              id: "o3",
+              type: "function",
+              function: { name: "observe", arguments: "{}" },
+            },
+          ],
+        };
+      }
+      return {
+        content: "",
+        toolCalls: [
+          {
+            id: "f1",
+            type: "function",
+            function: {
+              name: "finish",
+              arguments: JSON.stringify({ reason: "Checked upload states." }),
+            },
+          },
+        ],
+      };
+    }),
+  };
+
+  await runApplyAgent(input, client);
+  const afterPending = toolContents[1] ?? "";
+  const afterRejected = toolContents[2] ?? "";
+  const afterCleared = toolContents[3] ?? "";
+
+  // Pending file still present in input -> reported as Upload status (pending), NOT an upload reset!
+  expect(afterPending).not.toContain("Upload resets observed");
+  expect(afterPending).toContain(
+    "Upload status on this screen: Attach resume/CV: candidate-resume.pdf (pending).",
+  );
+
+  // Rejected file still present in input -> reported as Upload status (rejected), NOT an upload reset!
+  expect(afterRejected).not.toContain("Upload resets observed");
+  expect(afterRejected).toContain(
+    "Upload status on this screen: Attach resume/CV: candidate-resume.pdf (rejected: File scan failed).",
+  );
+
+  // Genuinely cleared control -> counted as 1 upload reset!
+  expect(afterCleared).toContain(
+    "Upload resets observed on this screen: 1 (Attach resume/CV: candidate-resume.pdf cleared after being attached).",
+  );
 });

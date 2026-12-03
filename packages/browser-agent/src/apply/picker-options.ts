@@ -17,7 +17,8 @@ export interface BoundedOptionListView {
   busy: boolean;
   complete: boolean;
   options: string[];
-  totalOptionCount?: number;
+  totalOptionCount?: number | null;
+  observedOptionCount?: number;
   truncated?: true;
   query?: string;
   matchCount?: number;
@@ -30,7 +31,8 @@ export interface BoundedPickerInspectionView {
   searchable: boolean;
   totalCount: number | null;
   options: string[];
-  totalOptionCount?: number;
+  totalOptionCount?: number | null;
+  observedOptionCount?: number;
   truncated?: true;
   query?: string;
   matchCount?: number;
@@ -171,24 +173,39 @@ function filterLargePickerOptions(
 
 function storeFullOptionsArchive(
   options: readonly string[],
+  metadata: {
+    totalOptionCount: number | null;
+    complete?: boolean | undefined;
+  },
   storeContextPart?: StoreContextPart,
 ): ContextPartPointer | undefined {
   if (!storeContextPart) return undefined;
   const id = storeContextPart(
-    JSON.stringify({ totalOptionCount: options.length, options }),
+    JSON.stringify({
+      ...(metadata.complete !== undefined
+        ? { complete: metadata.complete }
+        : {}),
+      totalOptionCount: metadata.totalOptionCount,
+      observedOptionCount: options.length,
+      options,
+    }),
     PICKER_OPTIONS_CONTEXT_PART_CHARS,
   );
   return { tool: "read_context_part", id, offset: 0 };
 }
 
 function truncationNote(
-  totalOptionCount: number,
+  totalOptionCount: number | null,
+  observedOptionCount: number,
   shownCount: number,
   hasArchive: boolean,
 ): string {
   const archiveHint = hasArchive
     ? " or read_context_part with fullOptionsContextPart"
     : "";
+  if (totalOptionCount === null) {
+    return `Showing ${shownCount} of ${observedOptionCount} observed options (total unknown; list may be incomplete). Pass query to inspect_pickers, type/select a search term${archiveHint} to inspect more options.`;
+  }
   return `Showing ${shownCount} of ${totalOptionCount} options. Pass query to inspect_pickers, type/select a search term${archiveHint} to inspect more options.`;
 }
 
@@ -204,16 +221,21 @@ export function formatBoundedOptionList(
   if (optionList.options.length <= LARGE_PICKER_OPTION_LIMIT) {
     return optionList;
   }
+  const totalOptionCount = optionList.complete
+    ? optionList.options.length
+    : null;
   const filtered = filterLargePickerOptions(optionList.options, options?.query);
   const fullOptionsContextPart = storeFullOptionsArchive(
     optionList.options,
+    { totalOptionCount, complete: optionList.complete },
     options?.storeContextPart,
   );
   return {
     open: optionList.open,
     busy: optionList.busy,
     complete: optionList.complete,
-    totalOptionCount: optionList.options.length,
+    totalOptionCount,
+    observedOptionCount: optionList.options.length,
     truncated: true,
     ...(filtered.query ? { query: filtered.query } : {}),
     ...(filtered.matchCount !== undefined
@@ -225,6 +247,7 @@ export function formatBoundedOptionList(
       : {}),
     ...(fullOptionsContextPart ? { fullOptionsContextPart } : {}),
     note: truncationNote(
+      totalOptionCount,
       optionList.options.length,
       filtered.options.length,
       fullOptionsContextPart !== undefined,
@@ -239,15 +262,18 @@ export function formatBoundedPickerInspection(
   if (inspected.options.length <= LARGE_PICKER_OPTION_LIMIT) {
     return inspected;
   }
+  const knownTotal = inspected.totalCount;
   const filtered = filterLargePickerOptions(inspected.options, options?.query);
   const fullOptionsContextPart = storeFullOptionsArchive(
     inspected.options,
+    { totalOptionCount: knownTotal },
     options?.storeContextPart,
   );
   return {
     searchable: inspected.searchable,
-    totalCount: inspected.totalCount ?? inspected.options.length,
-    totalOptionCount: inspected.options.length,
+    totalCount: knownTotal,
+    totalOptionCount: knownTotal,
+    observedOptionCount: inspected.options.length,
     truncated: true,
     ...(filtered.query ? { query: filtered.query } : {}),
     ...(filtered.matchCount !== undefined
@@ -259,6 +285,7 @@ export function formatBoundedPickerInspection(
       : {}),
     ...(fullOptionsContextPart ? { fullOptionsContextPart } : {}),
     note: truncationNote(
+      knownTotal,
       inspected.options.length,
       filtered.options.length,
       fullOptionsContextPart !== undefined,
@@ -277,10 +304,12 @@ export function formatBoundedOfferedOptions(
   const filtered = filterLargePickerOptions(offeredOptions, options?.query);
   const fullOptionsContextPart = storeFullOptionsArchive(
     offeredOptions,
+    { totalOptionCount: offeredOptions.length },
     options?.storeContextPart,
   );
   return JSON.stringify({
     totalOptionCount: offeredOptions.length,
+    observedOptionCount: offeredOptions.length,
     truncated: true,
     ...(filtered.query ? { query: filtered.query } : {}),
     ...(filtered.matchCount !== undefined
@@ -292,6 +321,7 @@ export function formatBoundedOfferedOptions(
       : {}),
     ...(fullOptionsContextPart ? { fullOptionsContextPart } : {}),
     note: truncationNote(
+      offeredOptions.length,
       offeredOptions.length,
       filtered.options.length,
       fullOptionsContextPart !== undefined,
