@@ -425,19 +425,19 @@ test("omits retained screenshot when an emailed code is typed into an ordinary e
       });
       await traceFinalPage(page);
 
-      // Calendar year "2026" from the mailbox date header does NOT suppress normal screenshots,
-      // and post-mailbox capture skips static-box native capture in favor of atomic Playwright masking.
+      // Once the application reaches a confirmation screen (no visible text inputs, even with a hidden form),
+      // the post-mailbox confirmation screenshot is retained cleanly.
       await page.setContent(`
-        <form>
+        <form style="display: none">
           <label for="grad">Graduation year</label>
           <input id="grad" type="text" value="2026" />
-          <p>Application submitted</p>
         </form>
+        <h1>Application submitted</h1>
       `);
       const nativeCapture = vi.fn(() => Promise.resolve(pngBytes));
       bindTracePage(page, "ordinary-otp-shot", nativeCapture);
       await traceFinalPage(page);
-      expect(nativeCapture).not.toHaveBeenCalled();
+      expect(nativeCapture).toHaveBeenCalledTimes(1);
     });
     const file = readdirSync(dir).find((name) => name.endsWith(".jsonl"))!;
     const events = readFileSync(path.join(dir, file), "utf8")
@@ -455,7 +455,7 @@ test("omits retained screenshot when an emailed code is typed into an ordinary e
   }
 });
 
-test("post-mailbox Chromium capture hides a moving open-shadow-root textarea with zero leaked pixels", async () => {
+test("post-mailbox capture omits screenshots for moving shadow-root textareas under strict CSP and overlapping captures without mutating DOM", async () => {
   const browser = await chromium.launch({ headless: true });
   const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-moving-shadow-shot-"));
   vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
@@ -464,60 +464,49 @@ test("post-mailbox Chromium capture hides a moving open-shadow-root textarea wit
       viewport: { width: 400, height: 200 },
     });
     const page = await context.newPage();
-    await page.setContent(`
-      <style>html, body { margin: 0; background: #ffffff; }</style>
-      <div id="host"></div>
-      <p style="color: #000000">Application status</p>
-    `);
+    await context.route("https://csp.example.test/**", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "text/html",
+        headers: { "Content-Security-Policy": "style-src 'none'" },
+        body: `
+          <div id="host"></div>
+          <iframe style="display:none" src="about:blank"></iframe>
+          <p>Application form</p>
+        `,
+      }),
+    );
+    await page.goto("https://csp.example.test/apply");
     await page.evaluate(() => {
       const host = document.getElementById("host")!;
       const root = host.attachShadow({ mode: "open" });
       const ta = document.createElement("textarea");
+      ta.id = "moving-ta";
       ta.value = "SECRET-CODE";
-      ta.style.cssText =
-        "position: fixed; top: 40px; left: 0px; width: 120px; height: 40px; background: #ff0000; color: #ff0000; border: 0;";
       root.appendChild(ta);
-      let x = 0;
-      const move = () => {
-        x = (x + 37) % 240;
-        ta.style.left = `${x}px`;
-        requestAnimationFrame(move);
-      };
-      requestAnimationFrame(move);
     });
     await withVerificationPrivacy(async () => {
       rememberPrivateMailboxText("Date: Dec 3, 2026\nCode: 847291");
       bindTracePage(page, "moving-shadow-textarea");
-      await traceFinalPage(page);
+      // Concurrent overlapping captures must never leak a PNG or hide the live DOM element.
+      await Promise.all([traceFinalPage(page), traceFinalPage(page)]);
     });
+    const isStillVisible = await page.evaluate(() => {
+      const ta = document
+        .getElementById("host")
+        ?.shadowRoot?.getElementById("moving-ta");
+      return Boolean(ta && getComputedStyle(ta).visibility === "visible");
+    });
+    expect(isStillVisible).toBe(true);
     const file = readdirSync(dir).find((name) => name.endsWith(".jsonl"))!;
     const snapshots = readFileSync(path.join(dir, file), "utf8")
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line) as { event: string; shot?: string | null })
       .filter((entry) => entry.event === "page_snapshot");
-    expect(snapshots).toHaveLength(1);
-    const shotRel = snapshots[0]?.shot;
-    expect(shotRel).toMatch(/^shots\/.+\.png$/u);
-    const pngBase64 = readFileSync(path.join(dir, shotRel!)).toString("base64");
-    const redPixels = await page.evaluate(async (b64) => {
-      const img = new Image();
-      img.src = `data:image/png;base64,${b64}`;
-      await img.decode();
-      const canvas = document.createElement("canvas");
-      canvas.width = img.width;
-      canvas.height = img.height;
-      const ctx = canvas.getContext("2d")!;
-      ctx.drawImage(img, 0, 0);
-      const data = ctx.getImageData(0, 0, img.width, img.height).data;
-      let count = 0;
-      for (let i = 0; i < data.length; i += 4) {
-        if ((data[i] ?? 0) > 200 && (data[i + 1] ?? 255) < 50 && (data[i + 2] ?? 255) < 50)
-          count += 1;
-      }
-      return count;
-    }, pngBase64);
-    expect(redPixels).toBe(0);
+    expect(snapshots).toHaveLength(2);
+    expect(snapshots[0]?.shot).toBeNull();
+    expect(snapshots[1]?.shot).toBeNull();
   } finally {
     await browser.close();
     rmSync(dir, { recursive: true, force: true });

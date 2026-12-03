@@ -252,7 +252,6 @@ export async function verificationInputMasks(page: Page): Promise<Locator[]> {
 async function secretFieldMasks(
   page: Page,
   includeVerification = false,
-  maskAllTextInputs = false,
 ): Promise<{
   masks: Locator[];
   boxes: TraceCaptureInput["masks"];
@@ -264,8 +263,6 @@ async function secretFieldMasks(
   for (const frame of page.frames()) {
     try {
       let mask = frame.locator(SECRET_FIELDS);
-      if (maskAllTextInputs)
-        mask = mask.or(frame.locator(POST_MAILBOX_TEXT_INPUTS));
       if (includeVerification)
         for (const field of await frameVerificationMasks(frame))
           mask = mask.or(field);
@@ -284,6 +281,22 @@ async function secretFieldMasks(
   return { masks, boxes, sensitive };
 }
 
+async function hasVisiblePostMailboxTextInput(page: Page): Promise<boolean> {
+  for (const frame of page.frames()) {
+    if (frame.isDetached()) continue;
+    try {
+      const fields = await frame.locator(POST_MAILBOX_TEXT_INPUTS).all();
+      for (const locator of fields) {
+        if (await locator.boundingBox().catch(() => null)) return true;
+      }
+    } catch (error) {
+      if (frame === page.mainFrame() || !isDetachedFrameError(frame, error))
+        return true;
+    }
+  }
+  return false;
+}
+
 /** Hidden native capture when embedded; CSS-sized Playwright capture otherwise. */
 export async function captureModelPageImage(
   page: Page,
@@ -296,13 +309,12 @@ async function captureMaskedPageImage(
   page: Page,
   { masks, boxes }: Awaited<ReturnType<typeof secretFieldMasks>>,
   clip?: TraceCaptureInput["clip"],
-  allowNative = true,
 ): Promise<Uint8Array> {
   const viewport = await page.evaluate(() => ({
     width: innerWidth,
     height: innerHeight,
   }));
-  const capture = allowNative ? captures.get(page.context()) : undefined;
+  const capture = captures.get(page.context());
   const native = capture
     ? await capture(page, {
         masks: boxes,
@@ -413,78 +425,23 @@ async function capturePageTrace(
         verificationHistoryIsPrivate() ||
         hasRememberedVerificationSecrets() ||
         (redactors?.size ?? 0) > 0;
-      const masks = await secretFieldMasks(page, false, maskAllTextInputs);
-      const hidePostMailboxInputs = async (): Promise<() => Promise<void>> => {
-        if (!maskAllTextInputs) return () => Promise.resolve();
-        const css = `${POST_MAILBOX_TEXT_INPUTS} { visibility: hidden !important; opacity: 0 !important; color: transparent !important; -webkit-text-fill-color: transparent !important; }`;
-        const marker = "data-nestor-post-mailbox-mask";
-        const taggedFrames: Frame[] = [];
-        for (const frame of page.frames()) {
-          if (frame.isDetached()) continue;
-          const ok = await frame
-            .evaluate(
-              ({ cssText, attr }) =>
-                new Promise<boolean>((resolve) => {
-                  const attach = (root: Document | ShadowRoot) => {
-                    const container =
-                      root instanceof Document ? (root.head ?? root.documentElement) : root;
-                    if (container && !root.querySelector(`style[${attr}]`)) {
-                      const style = document.createElement("style");
-                      style.setAttribute(attr, "1");
-                      style.textContent = cssText;
-                      container.appendChild(style);
-                    }
-                    for (const el of root.querySelectorAll("*")) {
-                      if (el.shadowRoot) attach(el.shadowRoot);
-                    }
-                  };
-                  attach(document);
-                  requestAnimationFrame(() =>
-                    requestAnimationFrame(() => resolve(true)),
-                  );
-                }),
-              { cssText: css, attr: marker },
-            )
-            .catch(() => false);
-          if (ok) taggedFrames.push(frame);
-        }
-        return async () => {
-          for (const frame of taggedFrames) {
-            if (frame.isDetached()) continue;
-            await frame
-              .evaluate((attr) => {
-                const detach = (root: Document | ShadowRoot) => {
-                  for (const el of root.querySelectorAll(`style[${attr}]`))
-                    el.remove();
-                  for (const el of root.querySelectorAll("*")) {
-                    if (el.shadowRoot) detach(el.shadowRoot);
-                  }
-                };
-                detach(document);
-              }, marker)
-              .catch(() => undefined);
-          }
-        };
-      };
-      const restoreInputs = await hidePostMailboxInputs();
-      let image: Uint8Array;
-      try {
-        image =
-          bytes && !masks.sensitive && !maskAllTextInputs
+      const beforeVisiblePostMailboxInput = maskAllTextInputs
+        ? await hasVisiblePostMailboxTextInput(page)
+        : false;
+      const masks = await secretFieldMasks(page);
+      const image =
+        beforeVisiblePostMailboxInput || beforeSecretInVisibleInput
+          ? null
+          : bytes && !masks.sensitive
             ? bytes
-            : await captureMaskedPageImage(
-                page,
-                masks,
-                undefined,
-                !maskAllTextInputs,
-              );
-      } finally {
-        await restoreInputs();
-      }
+            : await captureMaskedPageImage(page, masks);
       const text = await readVisibleText(page.locator("body"));
       if ((await verificationInputMasks(page)).length) return null;
       const afterSecretInVisibleInput =
-        beforeSecretInVisibleInput || (await hasSecretVisibleInput());
+        beforeSecretInVisibleInput ||
+        beforeVisiblePostMailboxInput ||
+        (maskAllTextInputs && (await hasVisiblePostMailboxTextInput(page))) ||
+        (await hasSecretVisibleInput());
       return {
         text,
         image,
@@ -497,6 +454,7 @@ async function capturePageTrace(
     const visibleText = redact(text);
     // Text can be redacted by value, but an image of the echoed code cannot.
     const shot =
+      image &&
       !secretInVisibleInput &&
       text === visibleText &&
       beforeText === redact(beforeText)
