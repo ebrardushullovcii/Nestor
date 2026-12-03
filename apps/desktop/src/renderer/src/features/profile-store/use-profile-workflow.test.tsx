@@ -253,15 +253,17 @@ test("checkEnabledSites runs sequentially, tracks failures, and respects stopBul
 
 test("bulk summary counts returned replay failures and excludes cancelled checks from sites checked", async () => {
   install({
-    checkSite: async (targetId) => {
+    checkSite: (targetId) => {
       const checked = result("essentials");
-      if (targetId === "1") return { ...checked, outcome: "validated" };
-      if (targetId === "8") return { ...checked, outcome: "skipped" };
-      return {
+      if (targetId === "1")
+        return Promise.resolve({ ...checked, outcome: "validated" });
+      if (targetId === "8")
+        return Promise.resolve({ ...checked, outcome: "skipped" });
+      return Promise.resolve({
         ...checked,
         outcome: "failed",
         message: "Replay recorded no posting samples.",
-      };
+      });
     },
   });
   const { result: hook } = renderHook(() => useProfileWorkflow());
