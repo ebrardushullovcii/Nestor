@@ -15,6 +15,7 @@ import {
   type SavedJob,
   type TailoringMode,
 } from "@nestor/contracts";
+import { withTraceScope } from "@nestor/core/run-trace";
 
 import {
   buildResumeDraftFromTailoredDraft,
@@ -279,7 +280,7 @@ export async function writeResume(
     generationMethod: "ai",
     headline: null,
   });
-  const written = await deps.aiClient.createResumeDraft({
+  const request: Parameters<JobFinderAiClient["createResumeDraft"]>[0] = {
     ...(signal ? { signal } : {}),
     ...(input.bypassPrefixWarm ? { bypassPrefixWarm: true } : {}),
     profile,
@@ -305,7 +306,10 @@ export async function writeResume(
         previewSignal && signal
           ? AbortSignal.any([previewSignal, signal])
           : (previewSignal ?? signal);
-      const preview = sanitize(assemble(draft, template.id), draft.coreSkills);
+      const preview = sanitize(
+        assemble(draft, template.id),
+        draft.coreSkills,
+      );
       const rendered = await deps.documentManager.renderResumeArtifact({
         ...(checkSignal ? { signal: checkSignal } : {}),
         job,
@@ -337,7 +341,11 @@ export async function writeResume(
         languageFields: collectResumeLanguageFields(preview),
       };
     },
-  });
+  };
+  const written = await withTraceScope(
+    { jobId: input.job.id, runId: `resume_writer_job_${input.job.id}` },
+    () => deps.aiClient.createResumeDraft(request),
+  );
 
   const sanitized = sanitize(
     assemble(

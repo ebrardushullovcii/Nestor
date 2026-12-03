@@ -54,7 +54,7 @@ export interface HomeSummary {
   applyWaiting: { needsYou: number; ready: number };
   /**
    * Open Needs you items: questions for applications, site sign-ins, and
-   * CAPTCHA or verification codes. `signInSites` counts the sign-ins as
+   * CAPTCHA or verification codes, and application handoffs. `signInSites` counts the sign-ins as
    * Needs you shows them, one per job site (host, without "www.").
    */
   needsYou: {
@@ -62,6 +62,7 @@ export interface HomeSummary {
     signIns: number;
     signInSites: number;
     checks: number;
+    applicationHandoffs: number;
   };
   /** Open interviews from the start of today through the next 7 days. */
   interviewsThisWeek: number;

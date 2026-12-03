@@ -279,6 +279,9 @@ export function createListingSearchEngine(deps: {
           ...(job.searchRejection?.category === "closed"
             ? { closed: true }
             : {}),
+          ...(job.searchRejection
+            ? { searchRejection: job.searchRejection }
+            : {}),
           ...(job.listingDetailFetch?.outcome === "enriched"
             ? {
                 listingText: job.description,
@@ -654,37 +657,67 @@ export function createListingSearchEngine(deps: {
       }
       const context = input.context;
       const result: ReadListingResult = { jobs: [], failures: [] };
+      const keep = async (card: ListingCard, part: ReadListingResult) => {
+        const kept = onRead
+          ? await followBoardApplyLinks(part, readPage, input.signal)
+          : part;
+        result.jobs.push(...kept.jobs);
+        result.failures.push(...kept.failures);
+        if (kept.indexes?.length) (result.indexes ??= []).push(...kept.indexes);
+        if (kept.closed?.length) (result.closed ??= []).push(...kept.closed);
+        await onRead?.([card], kept);
+      };
       for (const card of input.cards) {
         input.signal.throwIfAborted();
         // One listing's complete result, handed over when onRead is given.
-        const own: ReadListingResult = onRead
-          ? { jobs: [], failures: [] }
-          : result;
+        const own: ReadListingResult = { jobs: [], failures: [] };
+        const traceScope = {
+          sourceId: card.sourceId,
+          sourceUrl: undefined,
+          listingUrl: card.url,
+        };
+        const passive = deps.browserRuntime.readRenderedPage
+          ? await withTraceScope(traceScope, () =>
+              readListings({
+                client,
+                conversationKey: modelConversationKeys.listingPageReading(),
+                ...modelContext(),
+                cards: [card],
+                lane: "browser",
+                continueInBrowser: true,
+                signal: input.signal,
+                readPage,
+                onUsage,
+              }),
+            )
+          : null;
+        if (
+          passive &&
+          (!deps.browserRuntime.runAgentDiscovery ||
+            !passive.failures.some((failure) => failure.requiresBrowser))
+        ) {
+          await keep(card, passive);
+          continue;
+        }
         try {
-          const discovery = await withTraceScope(
-            {
-              sourceId: card.sourceId,
-              sourceUrl: undefined,
-              listingUrl: card.url,
-            },
-            () =>
-              readListingInBrowser(
-                {
-                  browserRuntime: deps.browserRuntime,
-                  aiClient: deps.aiClient,
+          const discovery = await withTraceScope(traceScope, () =>
+            readListingInBrowser(
+              {
+                browserRuntime: deps.browserRuntime,
+                aiClient: deps.aiClient,
+              },
+              {
+                listing: {
+                  url: card.url,
+                  title: card.title,
+                  text: card.text,
                 },
-                {
-                  listing: {
-                    url: card.url,
-                    title: card.title,
-                    text: card.text,
-                  },
-                  sourceId: card.sourceId,
-                  sourceLabel: card.sourceLabel,
-                  context,
-                  signal: input.signal,
-                },
-              ),
+                sourceId: card.sourceId,
+                sourceLabel: card.sourceLabel,
+                context,
+                signal: input.signal,
+              },
+            ),
           );
           const indexUrl = discovery.agentMetadata?.listingIndexUrl;
           if (indexUrl)
@@ -803,19 +836,7 @@ export function createListingSearchEngine(deps: {
             reason: error instanceof Error ? error.message : String(error),
           });
         }
-        if (onRead) {
-          // Kept as soon as it is read: a restart does not read it again.
-          const followed = await followBoardApplyLinks(
-            own,
-            readPage,
-            input.signal,
-          );
-          result.jobs.push(...followed.jobs);
-          result.failures.push(...followed.failures);
-          if (followed.indexes?.length)
-            (result.indexes ??= []).push(...followed.indexes);
-          await onRead([card], followed);
-        }
+        await keep(card, own);
       }
       return onRead
         ? result

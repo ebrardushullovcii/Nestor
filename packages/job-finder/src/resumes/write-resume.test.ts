@@ -2,6 +2,7 @@ import {
   buildResumeRewriteProposalPrompt,
   completeTailoredResumeDraft,
   createDeterministicJobFinderAiClient,
+  createJobFinderAiClientFromEnvironment,
   runResumeGenerationAgentTask,
   type AgentCapableJobFinderAiClient,
   type JobFinderAiClient,
@@ -12,6 +13,9 @@ import {
   type CandidateProfile,
   type ResumeRenderDocument,
 } from "@nestor/contracts";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import { createSeed } from "../test-fixtures";
@@ -21,6 +25,126 @@ type WireLanguageField = { id: string } & (
   | { text: string; evidenceRef?: never }
   | { evidenceRef: string; text?: never }
 );
+
+it("correlates the resume writer's provider request and usage with its target job", async () => {
+  const seed = createSeed();
+  const posting = seed.savedJobs[0]!;
+  const job = JobDetailSchema.parse({
+    ...posting,
+    id: 42,
+    url: posting.canonicalUrl,
+    applyUrl: null,
+    workModes: posting.workMode,
+    stage: "shortlisted",
+    stageChangedAt: posting.discoveredAt,
+    stageNote: null,
+    fitScore: null,
+    fitSummary: null,
+    searchId: null,
+    sourceLabel: "Employer",
+    sourceCount: 1,
+    seenAt: posting.discoveredAt,
+    foundAt: posting.discoveredAt,
+    seniority: null,
+    employmentType: null,
+    salary: null,
+    facts: {},
+    fit: null,
+    sightings: [],
+  });
+  const template = ResumeTemplateDefinitionSchema.parse({
+    id: seed.settings.resumeTemplateId,
+    label: "Classic",
+    description: "Classic layout",
+    density: "balanced",
+    applyEligible: true,
+  });
+  const directory = mkdtempSync(join(tmpdir(), "nestor-writer-trace-"));
+  vi.stubEnv("NESTOR_RUN_TRACE_DIR", directory);
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() =>
+      Promise.resolve(
+        Response.json({
+          choices: [{ message: { content: "Synthetic writer response" } }],
+          usage: {
+            prompt_tokens: 50,
+            completion_tokens: 10,
+            prompt_tokens_details: { cached_tokens: 30 },
+          },
+        }),
+      ),
+    ),
+  );
+  try {
+    const provider = createJobFinderAiClientFromEnvironment({
+      NESTOR_AI_API_KEY: "synthetic-key",
+      NESTOR_AI_BASE_URL: "https://model.example.test/v1",
+      NESTOR_AI_MODEL: "synthetic-model",
+      NESTOR_AI_API_MODE: "chat_completions",
+    });
+    await writeResume(
+      {
+        aiClient: {
+          ...provider,
+          createResumeDraft: async (input) => {
+            await provider.chatWithTools!(
+              [{ role: "user", content: "Write a résumé." }],
+              [],
+              { reasoningTask: "resume_writer" },
+            );
+            return completeTailoredResumeDraft({}, input);
+          },
+        },
+        documentManager: {
+          listResumeTemplates: () => [template],
+          renderResumeArtifact: () =>
+            Promise.resolve({
+              format: "pdf",
+              fileName: "synthetic.pdf",
+              storagePath: null,
+              pageCount: 2,
+            }),
+        },
+      },
+      {
+        job,
+        profile: seed.profile,
+        level: "tailored",
+        searchPreferences: seed.searchPreferences,
+        settings: seed.settings,
+      },
+    );
+
+    const trace = readFileSync(
+      join(directory, `events-${process.pid}.jsonl`),
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const request = trace.find(({ event }) => event === "provider_request");
+    expect(request).toMatchObject({
+      jobId: 42,
+      runId: "resume_writer_job_42",
+    });
+    expect(request?.purpose).toContain("resume_writer");
+    expect(
+      trace.find(
+        ({ event, id }) => event === "provider_finished" && id === request?.id,
+      ),
+    ).toMatchObject({
+      jobId: 42,
+      runId: "resume_writer_job_42",
+      outcome: "completed",
+      usage: { inputTokens: 50, cachedInputTokens: 30 },
+    });
+  } finally {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 it.each([
   {

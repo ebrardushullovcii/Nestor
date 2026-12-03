@@ -15,6 +15,7 @@ import {
   createResumeParserWorkerRequest,
   extractResumeDocument,
 } from "../resume-document";
+import { runResumeParserSidecar } from "../resume-document-sidecar";
 
 // A synthetic two-page PDF: page one is full; page two has one line at y.
 function pdf(
@@ -54,15 +55,41 @@ const personas = fileURLToPath(
     import.meta.url,
   ),
 );
+// Probe through the desktop's launcher so packaged sidecars and configured
+// module paths work the same way here as they do in the app.
+async function hasSidecarLayout(): Promise<boolean> {
+  const dir = await mkdtemp(path.join(tmpdir(), "resume-layout-probe-"));
+  try {
+    const file = path.join(dir, "probe.pdf");
+    await writeFile(file, pdf(660));
+    const response = await runResumeParserSidecar(
+      createResumeParserWorkerRequest(file),
+    );
+    if (response.primaryParserKind === "local_pdf_layout") return true;
+    if (
+      response.warnings.some((warning) =>
+        warning.startsWith("pdfplumber is unavailable"),
+      ) ||
+      response.errorMessage?.includes("ENOENT") ||
+      response.errorMessage?.includes("sidecar script not found")
+    )
+      return false;
+    throw new Error(
+      `PDF layout sidecar probe failed: ${response.errorMessage ?? response.warnings.join(" ")}`,
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+const hasPdfLayout = await hasSidecarLayout();
 const python =
-  process.env.NESTOR_RESUME_PARSER_PYTHON ||
+  process.env.NESTOR_RESUME_PARSER_PYTHON?.trim() ||
   (process.platform === "win32" ? "py" : "python3");
-const hasPdfPlumber =
-  spawnSync(
-    python,
-    [...(python === "py" ? ["-3"] : []), "-c", "import pdfplumber"],
-    { windowsHide: true },
-  ).status === 0;
+const pythonArgs = python.toLowerCase() === "py" ? ["-3"] : [];
+const hasSourcePython =
+  spawnSync(python, [...pythonArgs, "--version"], { windowsHide: true })
+    .status === 0;
 
 describe.each(["pdfjs_text", "local_pdf_layout"] as const)("%s", (parser) => {
   const parse = async (file: string) => {
@@ -84,7 +111,7 @@ describe.each(["pdfjs_text", "local_pdf_layout"] as const)("%s", (parser) => {
   // The Python executor is optional in a source checkout. The embedded
   // executor always runs the same real PDFs and column regressions.
   const layoutTest = test.skipIf(
-    parser === "local_pdf_layout" && !hasPdfPlumber,
+    parser === "local_pdf_layout" && !hasPdfLayout,
   );
 
   async function firstPage(stream: string, rotation = 0) {
@@ -105,7 +132,7 @@ describe.each(["pdfjs_text", "local_pdf_layout"] as const)("%s", (parser) => {
     path.join(personas, "../../local/Resume.pdf");
   test.skipIf(
     !existsSync(localResume) ||
-      (parser === "local_pdf_layout" && !hasPdfPlumber),
+      (parser === "local_pdf_layout" && !hasPdfLayout),
   )("keeps the local resume in printed row order", async () => {
     const { blocks } = await parse(localResume);
     for (const number of [1, 3]) {
@@ -465,7 +492,7 @@ test("PDF.js keeps readable text with missing, negative and non-finite metrics",
   ]);
 });
 
-test.skipIf(!hasPdfPlumber)(
+test.skipIf(!hasSourcePython)(
   "the sidecar serializes decimal and degenerate rectangles as finite geometry",
   () => {
     const sidecar = fileURLToPath(
@@ -473,7 +500,7 @@ test.skipIf(!hasPdfPlumber)(
     );
     const probe = `
 from decimal import Decimal
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 import json, runpy, sys
 parser = runpy.run_path(sys.argv[1])
@@ -481,15 +508,16 @@ def word(text, x):
     return dict(text=text, x0=Decimal(x), x1=Decimal(x), top=4, bottom=3, height=0, upright=True)
 rows = [[word("one", "7.25"), word("two", "16.25")], [word("unknown", "NaN")]]
 page = SimpleNamespace(extract_text_lines=lambda **kw: [{"chars": row} for row in rows])
-with patch("pdfplumber.utils.extract_words", side_effect=lambda chars, **kw: chars):
+utils = ModuleType("pdfplumber.utils")
+utils.extract_words = lambda chars, **kw: chars
+with patch.dict(sys.modules, {"pdfplumber.utils": utils}):
     print(json.dumps([parser["pdf_layout_lines"](page),
         [parser["pdf_page_dimension"](v) for v in [Decimal("520.5"), 0, -2, None, float("inf")]]], allow_nan=False))
 `;
-    const result = spawnSync(
-      python,
-      [...(python === "py" ? ["-3"] : []), "-c", probe, sidecar],
-      { encoding: "utf8", windowsHide: true },
-    );
+    const result = spawnSync(python, [...pythonArgs, "-c", probe, sidecar], {
+      encoding: "utf8",
+      windowsHide: true,
+    });
     expect(result.stderr).toBe("");
     expect(JSON.parse(result.stdout)).toEqual([
       [

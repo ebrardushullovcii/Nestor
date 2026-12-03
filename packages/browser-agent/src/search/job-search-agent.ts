@@ -1030,12 +1030,6 @@ async function runJobSearchAgentPrivate(
   let decisionRevision = 0;
   const savedCount = () =>
     collected.filter((job) => !job.searchRejection).length;
-  // The inventory consumer receives retained cards, so apply the model's
-  // place decisions before publishing checkpoints as well as the final result.
-  const collectedForResult = () =>
-    config.inventoryOnly
-      ? collected.filter((job) => job.searchRejection?.category !== "place")
-      : [...collected];
   const keep = (job: JobPosting): boolean => {
     const key = jobKey(job);
     if (catalogKeys && !catalogKeys.has(key)) {
@@ -1213,7 +1207,7 @@ async function runJobSearchAgentPrivate(
       currentUrl: lastCheckpointUrl,
       lastStableUrl: lastCheckpointUrl,
       stepCount: steps,
-      collectedJobs: collectedForResult(),
+      collectedJobs: [...collected],
       visitedUrls: [...safeVisitedUrls],
       remainingWork: remainingWork.map((work) => String(traceSafe(work))),
       unreadPages: [...pendingPageReads]
@@ -1339,6 +1333,10 @@ async function runJobSearchAgentPrivate(
       const args = parseToolArguments(raw);
       const pageType =
         args.pageType === "job_detail" ? "job_detail" : "search_results";
+      const observation = await pageTools.observe();
+      if (!observation.url) {
+        return { kind: "ok", content: "There is no page to read yet." };
+      }
       const rejections = new Map<
         string,
         {
@@ -1364,9 +1362,13 @@ async function runJobSearchAgentPrivate(
             ? (rawRejection as Record<string, unknown>)
             : {};
         const category = ListingRejectionCategorySchema.safeParse(row.category);
-        if (typeof row.url === "string" && rejections.has(row.url)) continue;
+        const url =
+          typeof row.url === "string" && row.url.trim()
+            ? URL.parse(row.url, observation.url)
+            : null;
         if (
-          typeof row.url !== "string" ||
+          !url ||
+          (url.protocol !== "https:" && url.protocol !== "http:") ||
           !category.success ||
           typeof row.reason !== "string" ||
           !row.reason.trim()
@@ -1376,7 +1378,9 @@ async function runJobSearchAgentPrivate(
           );
           continue;
         }
-        rejections.set(row.url, {
+        const key = postingUrlKey(url.href);
+        if (rejections.has(key)) continue;
+        rejections.set(key, {
           category: category.data,
           reason: row.reason.trim(),
         });
@@ -1385,14 +1389,10 @@ async function runJobSearchAgentPrivate(
         typeof args.maxJobs === "number"
           ? Math.max(1, Math.floor(args.maxJobs))
           : 20;
-      const observation = await pageTools.observe();
       let pageText =
         pageType === "search_results" && hands.readLinkedText
           ? observation.bodyTextExcerpt
           : await hands.readText();
-      if (!observation.url) {
-        return { kind: "ok", content: "There is no page to read yet." };
-      }
       recordListingRead(observation.url, observation.bodyTextExcerpt);
       let savedListingsSkipped = 0;
       if (!isSourceCheck && pageType === "search_results") {
@@ -1404,13 +1404,12 @@ async function runJobSearchAgentPrivate(
           collected.map((job) => postingUrlKey(job.canonicalUrl)),
         );
         const lookupKnownUrls = config.lookupKnownUrls;
-        const unseen = await omitKnownListingItems(pageText, async (urls) => [
-          ...(lookupKnownUrls ? await lookupKnownUrls(urls) : []),
-          ...urls.filter(
-            (url) =>
-              savedThisRun.has(postingUrlKey(url)) && !rejections.has(url),
-          ),
-        ]);
+        const unseen = await omitKnownListingItems(pageText, async (urls) =>
+          [
+            ...(lookupKnownUrls ? await lookupKnownUrls(urls) : []),
+            ...urls.filter((url) => savedThisRun.has(postingUrlKey(url))),
+          ].filter((url) => !rejections.has(postingUrlKey(url))),
+        );
         pageText = unseen.text;
         savedListingsSkipped = unseen.skippedUrls.length;
         for (const url of unseen.skippedUrls) {
@@ -1535,20 +1534,20 @@ async function runJobSearchAgentPrivate(
       const found = pageRead.found;
       // A rejection whose address matches nothing read here is reported back,
       // never a reason to drop the rest of the page's saves.
-      const unmatchedRejections = [...rejections.keys()].filter(
-        (url) => !found.some((job) => job.canonicalUrl === url),
-      );
+      const unmatchedRejections = new Set(rejections.keys());
       const added: JobPosting[] = [];
       const skipped: string[] = [];
       const ignoredBefore = outsideCatalogAttempts;
       for (const partial of found) {
-        const decision = rejections.get(partial.canonicalUrl ?? "");
+        const key = postingUrlKey(partial.canonicalUrl ?? "");
+        const decision = rejections.get(key);
         const posting = toPosting(
           normalizeExtractedJobSourceId({
             ...partial,
             ...(decision ? { searchRejection: decision } : {}),
           }),
         );
+        if (posting && decision) unmatchedRejections.delete(key);
         if (posting) posting.producingPageUrl = observation.url;
         if (
           posting?.description &&
@@ -1670,8 +1669,8 @@ async function runJobSearchAgentPrivate(
                 skipped.length > 0
                   ? `Not saved, because they do not look like job postings: ${skipped.join("; ")}. If one is a real job, open its own page and use extract_jobs there.`
                   : null,
-                unmatchedRejections.length > 0
-                  ? `These rejections matched no listing read on this page, so they were not recorded: ${unmatchedRejections.join("; ")}. Use the listing address exactly as shown on the page.`
+                unmatchedRejections.size > 0
+                  ? `These rejections matched no listing read on this page, so they were not recorded: ${[...unmatchedRejections].join("; ")}. Use the listing address exactly as shown on the page.`
                   : null,
                 ...notes,
               ]
@@ -2892,7 +2891,7 @@ async function runJobSearchAgentPrivate(
       coveredPageUrls,
       unreadableListings,
       pagesCovered: coveredPageUrls.length,
-      jobs: collectedForResult(),
+      jobs: [...collected],
       ...(config.requestedListing &&
       typeof listingIndexUrl === "string" &&
       /^https?:\/\//iu.test(listingIndexUrl)

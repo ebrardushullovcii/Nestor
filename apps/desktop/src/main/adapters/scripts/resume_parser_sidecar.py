@@ -942,9 +942,11 @@ def extract_pdf_text(
 ) -> Tuple[List[str], Optional[str], str, List[str], Dict[str, Any]]:
     warnings: List[str] = []
     metadata: Dict[str, Any] = {"availableCapabilities": []}
+    has_pdfplumber = False
 
     try:
         import pdfplumber  # type: ignore
+        has_pdfplumber = True
 
         page_texts: List[str] = []
         layouts = []
@@ -972,6 +974,8 @@ def extract_pdf_text(
         return page_texts, text, "local_pdf_layout", warnings, metadata
     except Exception:
         warnings.append(
+            "pdfplumber could not parse the PDF, so PDF import stayed on the lightweight sidecar fallback."
+            if has_pdfplumber else
             "pdfplumber is unavailable, so PDF import stayed on the lightweight sidecar fallback.",
         )
 

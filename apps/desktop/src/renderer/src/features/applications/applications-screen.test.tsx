@@ -394,7 +394,9 @@ describe("Applications", () => {
       name: "Archived resume",
     });
     expect(
-      within(resume).getByText("Archived résumé — no PDF upload recorded"),
+      within(resume).getByText(
+        "Archived résumé — no PDF upload recorded on the confirmed send",
+      ),
     ).toBeTruthy();
     expect(
       within(resume).getByText(
@@ -462,7 +464,7 @@ describe("Applications", () => {
     {
       kind: "preflight archive without a review card",
       provenance: "archived_no_pdf_upload_recorded",
-      label: "Archived résumé — no PDF upload recorded",
+      label: "Archived résumé — no PDF upload recorded on the confirmed send",
       matchesPreflightHash: true,
       missingCard: true,
       hasAttachment: false,
@@ -470,7 +472,7 @@ describe("Applications", () => {
     {
       kind: "historical archive without any recorded PDF upload",
       provenance: "archived_no_pdf_upload_recorded",
-      label: "Archived résumé — no PDF upload recorded",
+      label: "Archived résumé — no PDF upload recorded on the confirmed send",
       matchesPreflightHash: false,
       missingCard: false,
       hasAttachment: false,

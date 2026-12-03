@@ -1,6 +1,9 @@
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
+import { readRenderedPageHtml } from "@nestor/browser-runtime";
+import { chromium } from "playwright";
 import {
   createDeterministicJobFinderAiClient,
+  createJobFinderAiClientFromEnvironment,
   type JobFinderAiClient,
 } from "@nestor/ai-providers";
 import {
@@ -15,6 +18,316 @@ import { createSeed } from "../test-fixtures";
 import { createListingSearchEngine } from "./engine";
 import { createJobSearchRunner } from "./runner";
 import { fitContextFingerprint } from "./fit-input";
+
+test("rejected fallback cards are recorded without entering the related detail-read queue", async () => {
+  const seed = createSeed();
+  const target = JobDiscoveryTargetSchema.parse({
+    id: "board",
+    label: "Board",
+    startingUrl: "https://board.example.test/jobs",
+  });
+  const rejected = new URL("/jobs/rejected", target.startingUrl).href;
+  const kept = new URL("/jobs/kept", target.startingUrl).href;
+  const decision = {
+    category: "role" as const,
+    reason: "This is a sales role.",
+  };
+  const now = new Date().toISOString();
+  const context = {
+    profile: seed.profile,
+    searchPreferences: seed.searchPreferences,
+    sources: [target],
+    sourceInstructionArtifacts: [],
+  };
+  const settings = JobSearchSettingsSchema.parse({
+    depth: "thorough",
+    postedWithin: "any",
+  });
+  const engine = createListingSearchEngine({
+    aiClient: {
+      ...createDeterministicJobFinderAiClient(),
+      chatWithTools: (messages, _tools, options) => {
+        expect(options?.reasoningTask).toBe("listing_screen");
+        expect(JSON.stringify(messages)).not.toContain("Sales Representative");
+        return Promise.resolve({ content: '{"keep":{"0":1}}' });
+      },
+    },
+    browserRuntime: {
+      readRenderedPage: () =>
+        Promise.resolve({
+          html: '<script src="/shell.js"></script>',
+          finalUrl: target.startingUrl,
+        }),
+      runAgentDiscovery: () =>
+        Promise.resolve(
+          DiscoveryRunResultSchema.parse({
+            source: "target_site",
+            startedAt: now,
+            completedAt: now,
+            inventoryCompleteness: "complete",
+            querySummary: "One retained listing and one rejected listing",
+            warning: null,
+            jobs: [
+              {
+                ...seed.savedJobs[0],
+                canonicalUrl: rejected,
+                title: "Sales Representative",
+                searchRejection: decision,
+              },
+              { ...seed.savedJobs[0], canonicalUrl: kept, title: "Engineer" },
+            ],
+          }),
+        ),
+    },
+  });
+  const signal = new AbortController().signal;
+  const inventory = await engine.collectSource({
+    target,
+    lane: "browser",
+    context,
+    settings,
+    signal,
+    message: () => {},
+    knownUrls: () => [],
+  });
+  expect(inventory.cards).toContainEqual(
+    expect.objectContaining({ url: rejected, searchRejection: decision }),
+  );
+  const onRelated = vi.fn(() => Promise.resolve());
+  const seenCards = vi.fn(() => []);
+  const screened = await engine.screenCards({
+    cards: inventory.cards,
+    signal,
+    context,
+    settings,
+    onRelated,
+    seenCards,
+    knownUrls: () => [],
+    refreshUrls: [rejected],
+  });
+  expect(seenCards).toHaveBeenCalledWith(
+    [expect.objectContaining({ url: kept })],
+    expect.any(String),
+  );
+  expect(screened.related.map(({ url }) => url)).toEqual([kept]);
+  expect(onRelated).toHaveBeenCalledExactlyOnceWith([
+    expect.objectContaining({ url: kept }),
+  ]);
+});
+
+test("a client-rendered detail page needs one low-effort page_read and no interactive agent", async () => {
+  const seed = createSeed();
+  const card = {
+    url: "https://board.example.test/jobs/engineer",
+    title: "Frontend Engineer",
+    text: "Frontend Engineer at Northwind",
+    cardFingerprint: "engineer",
+    sourceId: "board",
+    sourceLabel: "Board",
+  };
+  const duty =
+    "Own the design system and build accessible interfaces for the entire platform.";
+  const applyUrl = `${card.url}/apply`;
+  const shell =
+    '<main id="job"></main><script defer src="/detail.js"></script>';
+  type ProviderRequest = { reasoning_effort: string; messages: unknown[] };
+  const requests: ProviderRequest[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((url: string, init?: RequestInit) => {
+      if (url === card.url) return Promise.resolve(new Response(shell));
+      expect(url).toBe("https://model.example.test/v1/chat/completions");
+      if (typeof init?.body !== "string") throw new Error("Missing JSON body");
+      requests.push(JSON.parse(init.body) as ProviderRequest);
+      return Promise.resolve(
+        Response.json({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  jobs: [
+                    {
+                      id: 0,
+                      title: card.title,
+                      company: "Northwind",
+                      location: "Remote",
+                      workModes: ["remote"],
+                      sourceJobId: null,
+                      employmentType: null,
+                      seniority: null,
+                      salaryText: null,
+                      applyUrl,
+                      fullListingRead: true,
+                    },
+                  ],
+                }),
+              },
+              finish_reason: "stop",
+            },
+          ],
+        }),
+      );
+    }),
+  );
+  try {
+    const browser = await chromium.launch();
+    try {
+      const session = await browser.newContext();
+      await session.route("https://board.example.test/**", (route) => {
+        if (route.request().url() === card.url)
+          return route.fulfill({ contentType: "text/html", body: shell });
+        expect(route.request().url()).toBe(
+          "https://board.example.test/detail.js",
+        );
+        const markup = `<article><h1>${card.title}</h1><p>${duty}</p><a href="${applyUrl}">Apply</a></article>`;
+        return route.fulfill({
+          contentType: "text/javascript",
+          body: `document.querySelector('main').innerHTML = ${JSON.stringify(markup)};`,
+        });
+      });
+      const runAgentDiscovery =
+        vi.fn<NonNullable<BrowserSessionRuntime["runAgentDiscovery"]>>();
+      const readRenderedPage = vi.fn<
+        NonNullable<BrowserSessionRuntime["readRenderedPage"]>
+      >((url, options) => readRenderedPageHtml(session, url, options));
+      const engine = createListingSearchEngine({
+        aiClient: createJobFinderAiClientFromEnvironment({
+          NESTOR_AI_API_KEY: "synthetic-key",
+          NESTOR_AI_BASE_URL: "https://model.example.test/v1",
+          NESTOR_AI_MODEL: "synthetic-model",
+          NESTOR_AI_API_MODE: "chat_completions",
+          NESTOR_AI_REASONING_EFFORT: "high",
+        }),
+        browserRuntime: { readRenderedPage, runAgentDiscovery },
+      });
+      const input = {
+        cards: [card],
+        context: {
+          profile: seed.profile,
+          searchPreferences: seed.searchPreferences,
+          sources: [],
+          sourceInstructionArtifacts: [],
+        },
+        signal: new AbortController().signal,
+      };
+      expect(
+        await engine.readListings({ ...input, lane: "http" }),
+      ).toMatchObject({
+        failures: [{ url: card.url, requiresBrowser: true }],
+      });
+      const onRead = vi.fn();
+      const result = await engine.readListings({
+        ...input,
+        lane: "browser",
+        onRead,
+      });
+      expect(result.failures).toEqual([]);
+      expect(result.jobs).toMatchObject([
+        { url: card.url, applyUrl, facts: { fullListingRead: true } },
+      ]);
+      expect(result.jobs[0]?.description).toContain(duty);
+      expect(onRead).toHaveBeenCalledExactlyOnceWith([card], result);
+      expect(readRenderedPage).toHaveBeenCalledOnce();
+      expect(runAgentDiscovery).not.toHaveBeenCalled();
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.reasoning_effort).toBe("low");
+      expect(JSON.stringify(requests[0]?.messages.at(-1))).toContain(duty);
+      expect(JSON.stringify(requests[0]?.messages.at(-1))).toContain(applyUrl);
+    } finally {
+      await browser.close();
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
+}, 30_000);
+
+test("a rendered page that requires interaction escalates after page_read", async () => {
+  const seed = createSeed();
+  const steps: string[] = [];
+  const card = {
+    url: "https://board.example.test/jobs/engineer",
+    title: "Engineer",
+    text: "Engineer",
+    sourceId: "board",
+    sourceLabel: "Board",
+    cardFingerprint: "engineer",
+  };
+  const engine = createListingSearchEngine({
+    aiClient: {
+      ...createDeterministicJobFinderAiClient(),
+      chatWithTools: (_messages, _tools, options) => {
+        steps.push(options?.reasoningTask ?? "");
+        expect(options?.oneShot).toBe(true);
+        return Promise.resolve({
+          content: JSON.stringify({
+            jobs: [
+              {
+                id: 0,
+                title: "Engineer",
+                company: "",
+                location: "",
+                workModes: [],
+                sourceJobId: null,
+                employmentType: null,
+                seniority: null,
+                salaryText: null,
+                fullListingRead: false,
+                requiresInteraction: true,
+              },
+            ],
+          }),
+        });
+      },
+    },
+    browserRuntime: {
+      readRenderedPage: () =>
+        Promise.resolve({
+          html: "<main><button>Reveal description</button></main>",
+          finalUrl: card.url,
+        }),
+      runAgentDiscovery: () => {
+        steps.push("interactive search");
+        return Promise.resolve(
+          DiscoveryRunResultSchema.parse({
+            source: "target_site",
+            startedAt: new Date().toISOString(),
+            completedAt: new Date().toISOString(),
+            querySummary: "Revealed description",
+            warning: null,
+            jobs: [
+              {
+                ...seed.savedJobs[0],
+                canonicalUrl: card.url,
+                listingDetailFetch: {
+                  attemptedAt: new Date().toISOString(),
+                  outcome: "enriched",
+                  method: "page_text",
+                  detail: "Read after revealing description.",
+                },
+              },
+            ],
+          }),
+        );
+      },
+    },
+  });
+  const result = await engine.readListings({
+    cards: [card],
+    lane: "browser",
+    signal: new AbortController().signal,
+    context: {
+      profile: seed.profile,
+      searchPreferences: seed.searchPreferences,
+      sources: [],
+      sourceInstructionArtifacts: [],
+    },
+  });
+  expect(steps).toEqual(["page_read", "interactive search"]);
+  expect(result).toMatchObject({
+    jobs: [{ url: card.url, facts: { fullListingRead: true } }],
+    failures: [],
+  });
+});
 
 test("screening, full reads and fit use the selected million-token route's real window", async () => {
   const seed = createSeed();

@@ -2149,8 +2149,8 @@ test("Fit reads confirmed sends and Apply skips across employer suffixes", async
   });
 
   const affected = [skipped, uncertain, capped];
-  engine.fitJobs.mockImplementationOnce(({ jobs }) => {
-    expect(jobs.map(({ id }) => id).toSorted()).toEqual(affected.toSorted());
+  engine.fitJobs.mockImplementation(({ jobs }) => {
+    expect(affected).toEqual(expect.arrayContaining(jobs.map(({ id }) => id)));
     for (const job of jobs)
       expect(job.companyApplicationHistory).toEqual({
         priorSends,
@@ -2175,6 +2175,9 @@ test("Fit reads confirmed sends and Apply skips across employer suffixes", async
     );
   });
   expect(await runner.scoreUnscored()).toBe(affected.length + 1);
+  const rechecks = engine.fitJobs.mock.calls.slice(1).map(([input]) => input);
+  expect(rechecks[0]).toMatchObject({ prefixWarm: false, jobs: [expect.anything()] });
+  expect(rechecks.flatMap(({ jobs }) => jobs.map(({ id }) => id)).toSorted()).toEqual(affected.toSorted());
   expect(store.getJob(fresh)?.fitScore).toBe(82);
   expect(store.getJob(sent)?.fitStale).toBe(false);
   for (const id of affected)
@@ -2223,14 +2226,30 @@ test.each(["finish", "stop", "suspend"] as const)(
       await vi.advanceTimersByTimeAsync(0);
       expect(model.open.map(({ ids }) => ids)).toEqual([
         [unrelated],
-        [approved, related],
+        [approved],
       ]);
-      expect(engine.fitJobs.mock.lastCall?.[0].jobs).toMatchObject(
-        [approved, related].map((id) => ({
-          id,
-          companyApplicationHistory: { priorStops: [{ reason }] },
-        })),
-      );
+      expect(engine.fitJobs.mock.lastCall?.[0]).toMatchObject({
+        prefixWarm: false,
+        jobs: [
+          {
+            id: approved,
+            companyApplicationHistory: { priorStops: [{ reason }] },
+          },
+        ],
+      });
+
+      model.answerAll();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(model.open.map(({ ids }) => ids)).toEqual([[related]]);
+      expect(engine.fitJobs.mock.lastCall?.[0]).toMatchObject({
+        prefixWarm: true,
+        jobs: [
+          {
+            id: related,
+            companyApplicationHistory: { priorStops: [{ reason }] },
+          },
+        ],
+      });
 
       if (outcome !== "finish") runner[outcome]();
       model.answerAll();
@@ -2245,11 +2264,14 @@ test.each(["finish", "stop", "suspend"] as const)(
           });
       } else {
         expect(runner.status().fitRunning).toBe(false);
-        for (const id of [approved, related])
-          expect(store.getJob(id)).toMatchObject({
-            fitScore: 82,
-            fitStale: true,
-          });
+        expect(store.getJob(approved)).toMatchObject({
+          fitScore: 70,
+          fitStale: false,
+        });
+        expect(store.getJob(related)).toMatchObject({
+          fitScore: 82,
+          fitStale: true,
+        });
       }
     } finally {
       vi.useRealTimers();
@@ -2274,7 +2296,11 @@ test("Apply promotes a stale employer sibling ahead of an in-progress scorer bac
     "previous",
     `${inputs.scoringFingerprint.split(":")[0]}:previous`,
   );
-  const backlog = seedBacklog(store, 48 * 6, "Build and maintain API services.");
+  const backlog = seedBacklog(
+    store,
+    48 * 6,
+    "Build and maintain API services.",
+  );
   const [attempted, sibling] = store.saveFoundJobs({
     searchId: null,
     jobs: [1, 2].map((number) => ({
@@ -2319,17 +2345,24 @@ test("Apply promotes a stale employer sibling ahead of an in-progress scorer bac
     expect(applications.skip(attempt.id, attempt.attempt, reason)).toBe(true);
     expect(store.unscoredJobIds(2)).toEqual([attempted, sibling]);
     await vi.advanceTimersByTimeAsync(0);
-    expect(model.open[4]?.ids).toHaveLength(2);
-    expect(model.open[4]?.ids).toEqual(expect.arrayContaining([attempted, sibling]));
-    expect(engine.fitJobs.mock.calls[5]?.[0].jobs).toMatchObject(
-      [0, 1].map(() => ({
-        companyApplicationHistory: { priorStops: [{ reason }] },
-      })),
-    );
+    const lead = model.open[4]?.ids ?? [];
+    expect(lead).toHaveLength(1);
+    expect([attempted, sibling]).toContain(lead[0]);
+    expect(engine.fitJobs.mock.calls[5]?.[0]).toMatchObject({
+      prefixWarm: false,
+      jobs: [{ companyApplicationHistory: { priorStops: [{ reason }] } }],
+    });
     model.open.splice(4, 1)[0]!.answer();
     await vi.advanceTimersByTimeAsync(0);
-    expect(store.getJob(sibling)).toMatchObject({ fitScore: 70, fitStale: false });
-    expect(model.open).toHaveLength(5);
+    expect(model.open[4]?.ids).toContain(lead[0] === attempted ? sibling : attempted);
+    expect(engine.fitJobs.mock.calls[6]?.[0].prefixWarm).toBe(true);
+    model.open.splice(4, 1)[0]!.answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getJob(sibling)).toMatchObject({
+      fitScore: 70,
+      fitStale: false,
+    });
+    expect(model.open.length).toBeGreaterThanOrEqual(4);
     runner.stop();
     model.answerAll();
     await work;

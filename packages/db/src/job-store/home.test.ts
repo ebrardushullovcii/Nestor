@@ -206,6 +206,31 @@ describe("Home summary", () => {
       signIns: 3,
       signInSites: 3,
       checks: 0,
+      applicationHandoffs: 0,
+    });
+  });
+
+  it("counts open posting handoffs separately from site checks and sign-ins", () => {
+    const now = Date.now();
+    const { store } = workspace(now);
+    const open = store.sql(
+      `INSERT INTO needs_you (kind, answer_key, country, site_origin, prompt,
+        input, options_json, opened_at, resolved_at, blocked_url)
+       VALUES (?, ?, '', 'https://jobs.example.test', 'Finish', 'text', '[]', ?, ?, ?)`,
+    );
+    const posting = "https://jobs.example.test/jobs/1";
+    open.run("captcha", "application:1", now, null, posting);
+    open.run("sign_in", "application:2", now, null, posting);
+    open.run("mfa", "application:3", now, now, posting);
+    open.run("captcha", "source:1", now, null, null);
+    expect(
+      createHomeStore(store).summary({ utcOffsetMinutes: 0 }, now).needsYou,
+    ).toEqual({
+      questions: 0,
+      signIns: 0,
+      signInSites: 0,
+      checks: 1,
+      applicationHandoffs: 2,
     });
   });
 

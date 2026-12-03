@@ -66,6 +66,7 @@ import {
 } from "./prompt-material";
 import { buildFitEligibilityInstructions } from "../apply/eligibility-instructions";
 import { withWarmSearchCache } from "./warm-search-cache";
+import { postingUrlKey } from "./known-listings";
 
 export interface ListingEngineModel {
   client: LLMClient;
@@ -586,9 +587,13 @@ async function collectSourceObserved(
             `More listings at ${page.finalUrl} need browser interaction.`,
           );
         }
-        for (const card of parsed.cards) cards.set(card.url, card);
+        for (const card of parsed.cards)
+          cards.set(postingUrlKey(card.url), card);
         follow(parsed.next);
-        await input.onPage?.(parsed.cards);
+        // Let the navigation model finish deciding cards on an incomplete
+        // page before those same cards can enter detail-read work.
+        if (finished || !input.navigateFallback)
+          await input.onPage?.(parsed.cards);
         // Its cards are accepted: a restart continues after this page.
         done(parsed.next);
       } catch (error) {
@@ -630,7 +635,7 @@ async function collectSourceObserved(
           notes: recovered.notes,
         };
     }
-    for (const card of fallback.cards) cards.set(card.url, card);
+    for (const card of fallback.cards) cards.set(postingUrlKey(card.url), card);
     return {
       cards: [...cards.values()],
       lane: "browser",
@@ -694,6 +699,7 @@ export async function screenCards(
   gone: string[];
 }> {
   const key = roleGoalsKey(input.goals);
+  const candidates = input.cards.filter((card) => !card.searchRejection);
   const screeningFingerprint = (card: ListingCard) =>
     fingerprint([card.cardFingerprint, professionEvidence(card)]);
   const seenCard = (
@@ -707,7 +713,7 @@ export async function screenCards(
   });
   const known =
     (await input.lookupSeenCards?.(
-      input.cards.map((card) => ({
+      candidates.map((card) => ({
         ...card,
         cardFingerprint: screeningFingerprint(card),
       })),
@@ -717,13 +723,13 @@ export async function screenCards(
     known.map((card) => [`${card.url}\n${card.cardFingerprint}`, card.verdict]),
   );
   const saved = new Set(
-    (await input.lookupKnownUrls?.(input.cards.map((card) => card.url))) ?? [],
+    (await input.lookupKnownUrls?.(candidates.map((card) => card.url))) ?? [],
   );
   const verdictOf = (card: ListingCard) =>
     input.refreshUrls?.includes(card.url) || saved.has(card.url)
       ? undefined
       : seenKeys.get(`${card.url}\n${screeningFingerprint(card)}`);
-  const fresh = input.cards.filter(
+  const fresh = candidates.filter(
     (card) =>
       input.refreshUrls?.includes(card.url) ||
       (!saved.has(card.url) && verdictOf(card) === undefined),
@@ -1091,7 +1097,12 @@ export async function screenCards(
         )
         .map((card) => enriched.get(card.url) ?? card),
     ],
-    gone: fresh.filter((card) => gone.has(card.url)).map((card) => card.url),
+    gone: [
+      ...fresh.filter((card) => gone.has(card.url)).map((card) => card.url),
+      ...input.cards
+        .filter((card) => card.searchRejection?.category === "closed")
+        .map((card) => card.url),
+    ],
     failed: fresh
       .filter((card) => !gone.has(card.url) && failedTitles.has(titleKey(card)))
       .map((card) => ({
@@ -1119,6 +1130,7 @@ const fieldsSchema = z.object({
   isListing: z.boolean().optional(),
   index: z.boolean().optional(),
   fullListingRead: z.boolean().default(false),
+  requiresInteraction: z.boolean().optional(),
   descriptionSupplement: z.string().nullish(),
 });
 
@@ -1193,6 +1205,8 @@ export async function readListings(
     ListingSearchReader & {
       cards: readonly ListingCard[];
       lane?: "http" | "browser";
+      /** A live browser agent is available to continue a passive read. */
+      continueInBrowser?: boolean;
       /**
        * Each finished group of cards with its complete result, as soon as it
        * is read, so the caller can keep it before the other groups end.
@@ -1235,7 +1249,7 @@ export async function readListings(
                 renderSuggested: false,
               }
             : readListingPage(page, card.title);
-          if (body.renderSuggested && !body.text) {
+          if (!input.continueInBrowser && body.renderSuggested && !body.text) {
             if (input.lane !== "browser")
               throw new Error("This listing needs a browser read.");
             page = await input.readPage(card.url, {
@@ -1257,7 +1271,7 @@ export async function readListings(
             body.text = structured.description;
             body.detailHeading = true;
           }
-          if (!body.text)
+          if (!body.text && !input.continueInBrowser)
             throw new Error("The page did not contain readable listing text.");
           return { card, page, body, structured };
         } catch (error) {
@@ -1285,7 +1299,10 @@ export async function readListings(
                     : {}),
                   ...(error.pacingHost ? { pacingHost: error.pacingHost } : {}),
                 }
-              : input.lane !== "browser"
+              : input.lane !== "browser" ||
+                  (input.continueInBrowser &&
+                    error instanceof DiscoveryPageReadError &&
+                    [401, 403, 999].includes(error.status))
                 ? { requiresBrowser: true }
                 : {}),
           });
@@ -1530,7 +1547,9 @@ export async function readListings(
     const { data, lead, leadEnd } = pageReadInput(batch);
     const answer = await ask(
       input,
-      PAGE_READ_INSTRUCTION,
+      input.continueInBrowser
+        ? `${PAGE_READ_INSTRUCTION} These snapshots are from a live browser after loading the page. Include requiresInteraction=true in the row if an unfinished read can continue through a page control, a sign-in, a verification step, a link to the employer's posting, or waiting for a still-loading page. For an unrelated or definitively unavailable page, leave it false. A complete vacancy can have an Apply button that requires signing in; reading that vacancy needs no further interaction.`
+        : PAGE_READ_INSTRUCTION,
       data,
       z.object({ jobs: z.array(z.unknown()) }),
       Math.max(2000, batch.length * 220),
@@ -1560,6 +1579,20 @@ export async function readListings(
         });
         continue;
       }
+      if (
+        input.continueInBrowser &&
+        !fields.closed &&
+        !read.card.closed &&
+        fields.requiresInteraction
+      ) {
+        failures.push({
+          url: read.card.url,
+          reason:
+            "The rendered page needs browser interaction to read the complete vacancy.",
+          requiresBrowser: true,
+        });
+        continue;
+      }
       if (fields.isListing === false) {
         failures.push({
           url: read.card.url,
@@ -1573,13 +1606,13 @@ export async function readListings(
         !fields.fullListingRead &&
         !fields.closed &&
         !read.card.closed &&
-        input.lane !== "browser"
+        (input.lane !== "browser" || input.continueInBrowser)
       ) {
         failures.push({
           url: read.card.url,
           reason:
             "The reader did not find the vacancy's complete published text on this page.",
-          requiresBrowser: true,
+          ...(input.lane !== "browser" ? { requiresBrowser: true } : {}),
         });
         continue;
       }

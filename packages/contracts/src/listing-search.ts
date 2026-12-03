@@ -1,5 +1,6 @@
 import type { CandidateProfile, SavedOptionFallback } from "./profile";
 import type { FoundJob, JobDetail, JobFitUpdate } from "./jobs";
+import type { JobPosting } from "./discovery";
 import type {
   JobSearchGoals,
   ReadDiscoveryPostingPage,
@@ -42,6 +43,8 @@ export interface ListingCard {
   sourceJobId?: string;
   postedAt?: string;
   closed?: boolean;
+  /** A collection-model decision for this search. Do not schedule a detail read. */
+  searchRejection?: NonNullable<JobPosting["searchRejection"]>;
   /** Authoritative provider fields, mechanically read with its complete body. */
   providerFacts?: Pick<
     FoundJob,

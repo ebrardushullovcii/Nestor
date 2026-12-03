@@ -3,6 +3,7 @@ import {
   JobPostingSchema,
   SourceDebugPhaseEvidenceSchema,
   type BrowserAgentRunCheckpoint,
+  type JobPosting,
   type RawApplyPage,
 } from "@nestor/contracts";
 import { describe, expect, test, vi } from "vitest";
@@ -1281,18 +1282,24 @@ test("browser inventory fallback screens explicit eligibility without requiring 
       { name: "extract_jobs", args: { pageType: "search_results" } },
       { name: "finish", args: { reason: "Inventory collected." } },
     ]),
-    jobExtractor: { extractJobsFromPage: () => Promise.resolve([card, ineligible]) },
+    jobExtractor: {
+      extractJobsFromPage: () => Promise.resolve([card, ineligible]),
+    },
   });
-  expect(result.jobs.map((job) => job.sourceJobId)).toEqual(["inventory"]);
+  expect(result.jobs.map((job) => job.sourceJobId)).toEqual([
+    "inventory",
+    "us-only",
+  ]);
   expect(onCheckpoint).toHaveBeenCalled();
   const checkpointCalls = onCheckpoint.mock.calls as Array<
-    [{ collectedJobs: Array<{ sourceJobId: string }> }]
+    [{ collectedJobs: JobPosting[] }]
   >;
   expect(
-    checkpointCalls.flatMap(([checkpoint]) =>
-      checkpoint.collectedJobs.map((job) => job.sourceJobId),
-    ),
-  ).not.toContain("us-only");
+    checkpointCalls
+      .at(-1)?.[0]
+      .collectedJobs.find((job) => job.sourceJobId === "us-only")
+      ?.searchRejection,
+  ).toEqual(ineligible.searchRejection);
 });
 
 test.each(["same", "text", "link", "unlinked"])(
@@ -2871,7 +2878,7 @@ test.each([false, true])(
   },
 );
 
-test("records the page model's rejections in saved checkpoints with their reasons", async () => {
+test("records the page model's canonicalized rejections in saved checkpoints with their reasons", async () => {
   const rejectedUrl = "https://jobs.example.test/jobs/j2";
   const checkpoint = vi.fn<NonNullable<AgentConfig["onCheckpoint"]>>();
   const result = await runJobSearchAgent({
@@ -2885,7 +2892,7 @@ test("records the page model's rejections in saved checkpoints with their reason
           pageType: "search_results",
           rejected: [
             {
-              url: rejectedUrl,
+              url: "/jobs/j2#card-details",
               category: "role",
               reason: "Outside this plan's requested roles.",
             },

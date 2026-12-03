@@ -762,7 +762,7 @@ export function createSearchPipeline(input: {
           missingPrepared.set(card.sourceId, group);
           continue;
         }
-        if (source.browserReads.has(card.url)) {
+        if (!card.searchRejection && source.browserReads.has(card.url)) {
           source.browserReads.delete(card.url);
           source.screened++;
           source.row.related++;
@@ -868,6 +868,7 @@ export function createSearchPipeline(input: {
       );
       const rejected = new Set(screened.seen.map((card) => card.url));
       const isUnrelated = (card: ListingCard) =>
+        Boolean(card.searchRejection) ||
         rejected.has(card.url) ||
         (!known.has(card.url) && rememberedUnrelated.has(card.url));
       const failed = new Map(
