@@ -1,4 +1,5 @@
 import {
+  buildResumeRewriteProposalPrompt,
   completeTailoredResumeDraft,
   createDeterministicJobFinderAiClient,
   runResumeGenerationAgentTask,
@@ -44,7 +45,7 @@ it.each([
     contactFlow: "one row per contact",
   },
 ] as const)(
-  "sends $templateId layout facts and preserves opening language targets across $level jobs",
+  "budgets the first $templateId draft and preserves the shared prefix across $level jobs",
   async ({ level, templateId, skillsFlow, verticalMargin, contactFlow }) => {
     const seed = createSeed();
     const profile = seed.profile;
@@ -74,11 +75,6 @@ it.each([
               arguments: JSON.stringify({
                 proposal: {
                   summary: profile.summary,
-                  languagePresentation: {
-                    language: "English",
-                    listingLanguage: "English",
-                    translations: [],
-                  },
                 },
               }),
             },
@@ -91,7 +87,9 @@ it.each([
         runResumeGenerationAgentTask({
           client: agent,
           request,
-          substantivePrompt: "Write the synthetic resume.",
+          substantivePrompt: buildResumeRewriteProposalPrompt(
+            request.searchPreferences.tailoringMode,
+          ),
         }),
     );
     const renderResumeArtifact = vi
@@ -165,6 +163,14 @@ it.each([
       const prefix = `${options?.stableLead}${options?.stableLeadEnd}`;
       expect(opening.startsWith(prefix)).toBe(true);
       prefixes.push(prefix);
+      expect(options?.stableSystem).toContain(
+        "85–90% of the combined printable height",
+      );
+      expect(options?.stableSystem).toContain("roughly 30–40 words");
+      expect(options?.stableSystem).toContain(
+        "you may omit languagePresentation",
+      );
+      expect(options?.stableSystem).not.toContain("up to six");
       const prompt = JSON.parse(opening) as {
         groundingEvidence: { items: Array<{ id: string; text: string }> };
         languageFields: WireLanguageField[];
@@ -182,10 +188,18 @@ it.each([
       };
       expect(prompt).toMatchObject({
         targetPageCount: 2,
+        lengthBudget: {
+          approximateWords: 350,
+          firstDraftTargetLines: 77,
+          approximateBulletsPerRole: expect.stringContaining(
+            "2-3 for the most relevant recent roles, 1-2 for earlier roles",
+          ),
+        },
         targetJob: { title: jobs[index]!.title },
         templateLayout: {
           templateId,
           marginInches: { vertical: verticalMargin },
+          printableInches: { height: expect.closeTo(11 - 2 * verticalMargin) },
           header: { contacts: contactFlow },
           skills: { flow: skillsFlow },
           education: { position: "supporting" },
@@ -230,6 +244,9 @@ it.each([
       createResumeDraft.mock.calls[1]![0].languageFields,
     );
     expect(prefixes[0]).toBe(prefixes[1]);
+    expect(chatWithTools.mock.calls[0]![2]?.stableSystem).toBe(
+      chatWithTools.mock.calls[1]![2]?.stableSystem,
+    );
   },
 );
 

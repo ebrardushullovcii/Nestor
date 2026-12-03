@@ -16,7 +16,6 @@ import {
   ProfileWorkEligibilityPatchFieldsSchema,
   ProfileCopilotReplySchema,
   ResumeDraftPatchSchema,
-  ResumeLanguageTranslationSchema,
   ResumeImportFieldCandidateDraftSchema,
   type AgentTaskValidationIssue,
   type CandidateProfile,
@@ -688,16 +687,12 @@ export function buildWriterProfileOutline(
   };
 }
 
-/**
- * Calibrated Turn-1 prose and layout capacity for ATS templates after accounting
- * for header, summary, skills, education, entry headings, section spacing, and
- * keep-together page-break blocks. The render gives the writer the actual page
- * count; accurate first-draft capacity avoids unnecessary 3-page overflow turns.
- */
+// First-draft prose estimates leave room for the headings, fixed blocks,
+// wrapping, and page breaks described by the selected template's layout facts.
 const RESUME_PROSE_WORDS_BY_PAGE_TARGET = {
-  comfortable: { 1: 220, 2: 400 },
-  balanced: { 1: 260, 2: 440 },
-  compact: { 1: 310, 2: 500 },
+  comfortable: { 1: 220, 2: 320 },
+  balanced: { 1: 260, 2: 350 },
+  compact: { 1: 310, 2: 400 },
 } as const;
 
 const RESUME_LINES_PER_PAGE_BY_DENSITY = {
@@ -720,9 +715,12 @@ export function resumeLengthBudget(input: {
     approximateBullets: Math.round(words / 24),
     approximateLinesPerPage: linesPerPage,
     approximateTotalLines: pages * linesPerPage,
+    ...(pages === 2
+      ? { firstDraftTargetLines: Math.floor(pages * linesPerPage * 0.88) }
+      : {}),
     approximateBulletsPerRole:
       pages === 2
-        ? "3-4 for recent primary roles, 2-3 for earlier roles, 1-2 per project"
+        ? "2-3 for the most relevant recent roles, 1-2 for earlier roles, about 1 per project"
         : "2-3 for recent primary roles, 1-2 for earlier roles",
   };
 }
@@ -882,22 +880,6 @@ export async function runResumeGenerationAgentTask(input: {
     signal: AbortSignal | undefined,
   ): Promise<ToolResult> => {
     try {
-      if ("language" in input.request) {
-        const presentation = ResumeLanguageTranslationSchema.safeParse(
-          proposal.languagePresentation,
-        );
-        if (!presentation.success) {
-          return rejectInvalidProposal(
-            new ResumeProposalValidationError(
-              "Include a valid languagePresentation object in the writing proposal.",
-              zodIssues(presentation.error).map((issue) => ({
-                ...issue,
-                path: ["proposal", "languagePresentation", ...issue.path],
-              })),
-            ),
-          );
-        }
-      }
       const hasText = (value: unknown) =>
         Boolean(parseEvidenceLinkedText(value)?.text.trim());
       const hasEntries = (value: unknown) =>
@@ -1181,7 +1163,8 @@ export async function runResumeGenerationAgentTask(input: {
     "baseResumeEvidenceRef and candidateProfile.baseResume.textContentEvidenceRef point to groundingEvidence item IDs. Read that item's complete text as the referenced resume source. The evidence IDs and selected base resume are unchanged; a distinct profile base resume is included separately. A languageFields entry that has evidenceRef instead of text has exactly the text of that groundingEvidence item. candidateProfile lists the saved records by id; their wording is in groundingEvidence.",
     "Everything you need is in the task payload. Write the complete proposal in one compose_resume_proposal call; do not call any other tool first.",
     "Return the summary or accomplishments the resume should show, including saved wording explicitly when it already fits. An empty proposal contains no writer output and must be repaired; the app does not create a fallback resume in its place.",
-    "Target targetPageCount on your first compose_resume_proposal call. Use templateLayout and its retained source line counts to budget for the header, wrapped skills, section and entry headings, retained prose, and spacing before writing new prose. Retained source counts describe the opening source draft before wrapping. Count lines you replace only once. Reserve room for the full heading and its first content line, which stay together at page breaks. On a two-page draft, leave about five body lines of spare room on the final page for wrapping and page breaks. Use lengthBudget as a rough guide and keep the strongest evidence with concise bullets and a short summary.",
+    "Make the first compose_resume_proposal fit targetPageCount. For two pages, aim to fill about 85–90% of the combined printable height, including all sections. lengthBudget.firstDraftTargetLines is the approximate total in body-line equivalents after setting aside that spare space. Use templateLayout's printable dimensions, line heights, gaps, and keep-together blocks to estimate the rendered height before writing. Reserve space first for the header and contacts, section and entry headings, wrapped skills, education and credentials, and any retained projects or prose. The retained source counts are before wrapping, so count a wrapped bullet as two or more lines and charge the gaps between bullets. Count replacements once. Allow for unused space where a heading, its lead summary, and first bullet move together at a page break.",
+    "Use lengthBudget's bullet counts as starting points, sharing the total across visible roles and projects. Keep the opening summary to two or three rendered lines (roughly 30–40 words). Aim for one rendered line per bullet where the evidence fits, two for a result that needs the detail. If retained text or headings take more space, shorten supporting summaries, skills and bullets before the first render. Keep the strongest supported results and follow the selected mode's coverage instructions.",
     "compose_resume_proposal renders the resume, checks every line against the evidence and ends the task when the render fits targetPageCount; when it runs longer you get the page count back to tighten the proposal yourself. Write each line so the evidence backs it. Never invent missing candidate facts, dates, or chronology. Aggressive person confirmations are deliberate review decisions for the person, not defects for you to erase or confirm.",
     "templateSelection.personTemplateId is the resume template the person chose in Settings › Resume look. Treat it as their instruction: render with it, so every application they send uses the look they picked. Pass a different templateId to compose_resume_proposal only when the person asks for another template, and only when templateSelection.selectionLocked is false; fitting the page target is done by tightening the text, not by switching templates.",
     "Translation targets start with languageFields. Apply jobLanguageFieldChanges for this posting, including its headline target, then apply the latest languageFieldChanges on revision. Each upsert replaces or adds entries by ID and removedIds removes entries. Apply each revision's changes to the opening job fields, keeping every ID it leaves unchanged.",
@@ -1264,7 +1247,7 @@ export async function runResumeGenerationAgentTask(input: {
                 })),
               ],
               description:
-                "Sparse summary, experienceEntries, projectEntries, and optional coreSkills proposal from the task instructions. Include non-empty summary or accomplishment prose; return saved wording explicitly when it already fits.",
+                "Sparse summary, experienceEntries, projectEntries, optional coreSkills, and optional languagePresentation from the task instructions. Include non-empty summary or accomplishment prose; return saved wording explicitly when it already fits.",
             },
             templateId: {
               type: "string",

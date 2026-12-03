@@ -542,7 +542,27 @@ describe("tool-using AI capabilities", () => {
     ]);
   });
 
-  test("missing language metadata is repaired with a precise proposal path", async () => {
+  test("a proposal without display edits renders in one call when language metadata is omitted", async () => {
+    const client = createToolClient([
+      { toolCalls: [composeCall("summary_only")] },
+    ]);
+    const renderPreview = vi.fn(() => cleanPreview());
+    const result = await runResumeGenerationAgentTask({
+      client,
+      substantivePrompt: "Write a grounded English resume.",
+      request: {
+        ...baseRequest(),
+        resumeText: "Selected base resume",
+        language: "English",
+        renderPreview,
+      },
+    });
+    expect(renderPreview).toHaveBeenCalledTimes(1);
+    expect(result.summary).toBe("Builds reliable automation.");
+    expect(result.languagePresentation).toBeUndefined();
+  });
+
+  test("malformed language metadata is repaired with a precise proposal path", async () => {
     let turn = 0;
     let repairPath: unknown;
     const client: AgentCapableJobFinderAiClient = {
@@ -558,16 +578,13 @@ describe("tool-using AI capabilities", () => {
         return Promise.resolve({
           toolCalls: [
             composeCall(`compose_${turn}`, {
-              proposal:
-                turn === 1
-                  ? {}
-                  : {
-                      summary: "Builds reliable automation.",
-                      languagePresentation: {
-                        language: "English",
-                        translations: [],
-                      },
-                    },
+              proposal: {
+                summary: "Builds reliable automation.",
+                languagePresentation:
+                  turn === 1
+                    ? { language: "English" }
+                    : { language: "English", translations: [] },
+              },
             }),
           ],
         });
@@ -583,7 +600,11 @@ describe("tool-using AI capabilities", () => {
       },
     });
     expect(turn).toBe(2);
-    expect(repairPath).toEqual(["proposal", "languagePresentation"]);
+    expect(repairPath).toEqual([
+      "proposal",
+      "languagePresentation",
+      "translations",
+    ]);
     expect(result.languagePresentation).toEqual({
       language: "English",
       translations: [],
@@ -1041,12 +1062,13 @@ describe("tool-using AI capabilities", () => {
     });
     expect(payloads[0]?.lengthBudget).toEqual({
       targetPageCount: 2,
-      approximateWords: 440,
-      approximateBullets: 18,
+      approximateWords: 350,
+      approximateBullets: 15,
       approximateLinesPerPage: 44,
       approximateTotalLines: 88,
+      firstDraftTargetLines: 77,
       approximateBulletsPerRole:
-        "3-4 for recent primary roles, 2-3 for earlier roles, 1-2 per project",
+        "2-3 for the most relevant recent roles, 1-2 for earlier roles, about 1 per project",
     });
     // Nothing is cut by our code: each render is the writer's own proposal.
     expect(renderedBullets).toEqual([4, 4, 4, 2]);
@@ -1360,7 +1382,7 @@ describe("tool-using AI capabilities", () => {
       if (stage === "experience") {
         expect(instructions).toContain("achievements (array of strings)");
         expect(instructions).toContain(
-          "each complete source accomplishment under that role",
+          "one achievements item per source accomplishment, preserving the complete action, result and explanation",
         );
         expect(instructions).toContain("read_resume_document");
         expect(instructions).toContain("read_existing_profile");

@@ -1868,9 +1868,8 @@ async function runResumeImportWorkflowInProcess(
           searchPreferences: input.searchPreferences,
           documentBundle: bundle,
           visionArtifact: visionNeeded ? input.visionArtifact : null,
-          // Older cached runs may contain diagnostics in warnings and
-          // proof points rejected for matching a work-history bullet.
-          promptVersion: "resume-analysis-prompts-v3",
+          // Re-read imports cached before the education coverage prompt.
+          promptVersion: "resume-analysis-prompts-v4",
           textProviderStatus: ctx.aiClient.getStatus(),
           visionProviderStatus:
             visionNeeded && input.visionArtifact && ctx.visionProvider

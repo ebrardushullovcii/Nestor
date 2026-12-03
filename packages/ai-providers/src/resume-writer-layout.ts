@@ -143,6 +143,8 @@ const printLayouts = {
   },
 } satisfies Record<ResumeTemplateId, TemplatePrintLayout>;
 
+const letterPaperInches = { height: 11, width: 8.5 };
+
 function sourceLines(text: string | null) {
   return text ? text.split("\n").length : 0;
 }
@@ -186,10 +188,15 @@ export function buildResumeTemplateLayoutFacts(
   const parsed = ResumeTemplateIdSchema.safeParse(templateId);
   if (!parsed.success) return undefined;
   const layout = printLayouts[parsed.data];
+  const { vertical, horizontal } = layout.marginInches;
   const longform = parsed.data === "timeline_longform";
   return {
     templateId: parsed.data,
-    paperInches: { height: 11, width: 8.5 },
+    paperInches: letterPaperInches,
+    printableInches: {
+      height: Number((letterPaperInches.height - 2 * vertical).toFixed(2)),
+      width: Number((letterPaperInches.width - 2 * horizontal).toFixed(2)),
+    },
     ...layout,
     header: {
       ...layout.header,

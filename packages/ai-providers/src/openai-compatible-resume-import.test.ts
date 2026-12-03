@@ -51,6 +51,80 @@ const documentBundle: ResumeDocumentBundle = {
 };
 
 describe("extractOpenAiCompatibleResumeImportStage", () => {
+  test("reads year-only education at the end of a PDF despite misleading section hints", async () => {
+    const education =
+      "Example School of Design | BA (Hons) | Graphic Communication Design | 2015";
+    const blocks = [
+      "EXPERIENCE",
+      "Designer at Example Studio",
+      "EDUCATION",
+      education,
+    ].map((text, readingOrder) => ({
+      ...documentBundle.blocks[0]!,
+      id: `block_${readingOrder}`,
+      readingOrder,
+      sectionHint: "experience" as const,
+      text,
+    }));
+    const value = {
+      schoolName: "Example School of Design",
+      degree: "BA (Hons)",
+      fieldOfStudy: "Graphic Communication Design",
+      startDate: null,
+      endDate: "2015",
+    };
+    const result = await extractOpenAiCompatibleResumeImportStage({
+      stageInput: {
+        stage: "background",
+        existingProfile: createProfile(),
+        existingSearchPreferences: createPreferences(),
+        documentBundle: {
+          ...documentBundle,
+          blocks,
+          fullText: blocks.map((block) => block.text).join("\n"),
+        },
+      },
+      status,
+      timeoutMs: undefined,
+      reasoningEffort: "high",
+      fetchModelJson: (_operation, prompt, payload, options) => {
+        expect(prompt).toContain("Read education and credentials first");
+        expect(prompt).toContain(
+          "Education, Academic Background, Qualifications, Degrees, Training",
+        );
+        expect(prompt).toContain('{"startDate":null,"endDate":"2015"}');
+        expect(prompt).toContain(
+          "each explicit education entry and certification has its own candidate",
+        );
+        expect(payload).toMatchObject({
+          documentBundle: {
+            blocks: blocks.map(({ id, text, sectionHint }) => ({
+              id,
+              text,
+              sectionHint,
+            })),
+          },
+        });
+        expect(options?.reasoningEffort).toBe("high");
+        return Promise.resolve({
+          candidates: [["education.record.education_1", value, ["block_3"], 0.98]],
+        });
+      },
+    });
+    expect(result.candidates).toMatchObject([
+      {
+        target: {
+          section: "education",
+          key: "record",
+          recordId: "education_1",
+        },
+        value,
+        evidenceText: education,
+        sourceBlockIds: ["block_3"],
+      },
+    ]);
+  });
+
   test("extracts application links as URLs with the review label", async () => {
     const result = await extractOpenAiCompatibleResumeImportStage({
       stageInput: {

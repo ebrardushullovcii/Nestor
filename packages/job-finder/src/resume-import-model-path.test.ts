@@ -141,6 +141,62 @@ const ROLE = {
 };
 
 describe("resume import with a model (ADR 0041)", () => {
+  test.each(["2015", 2015])(
+    "imports an inline PDF degree with graduation year %j and no start date",
+    async (endDate) => {
+      const seed = freshSeed();
+      const line =
+        "Example School of Design | BA (Hons) | Graphic Communication Design | 2015";
+      const { profileWork, repository } = createProfileServiceHarness({
+        seed,
+        aiClient: modelClient({
+          identity_summary: IDENTITY,
+          experience: [ROLE],
+          background: [
+            {
+              section: "education",
+              key: "record",
+              value: {
+                schoolName: "Example School of Design",
+                degree: "BA (Hons)",
+                fieldOfStudy: "Graphic Communication Design",
+                endDate,
+              },
+              line,
+            },
+          ],
+        }),
+      });
+      const input = importInput(seed, `${TEXT}\nEDUCATION\n${line}`);
+      const entryBlock = input.documentBundle.blocks.find(
+        (block) => block.text === line,
+      )!;
+      const snapshot = await profileWork.runResumeImport(input);
+      expect(snapshot.profile.education).toMatchObject([
+        {
+          schoolName: "Example School of Design",
+          degree: "BA (Hons)",
+          fieldOfStudy: "Graphic Communication Design",
+          startDate: null,
+          endDate: "2015",
+        },
+      ]);
+      const candidates = await repository.listResumeImportFieldCandidates();
+      expect(candidates).toContainEqual(
+        expect.objectContaining({
+          sourceKind: "model_background",
+          target: {
+            section: "education",
+            key: "record",
+            recordId: "education_1",
+          },
+          resolution: "auto_applied",
+          sourceBlockIds: [entryBlock.id],
+        }),
+      );
+    },
+  );
+
   test("keeps a language when the model calls its fields name and level", async () => {
     const seed = freshSeed();
     const { profileWork } = createProfileServiceHarness({
