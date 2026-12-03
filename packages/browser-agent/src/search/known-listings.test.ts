@@ -55,6 +55,26 @@ test("repeat feed results omit saved URLs without merging different query IDs or
   );
 });
 
+test("posting identity ignores trailing slashes and tracking while preserving listing parameters and routes", () => {
+  const clean = "https://jobs.example.test/Opening?a=1&b=2#/jobs/51";
+  expect(
+    postingUrlKey(
+      "https://jobs.example.test/Opening//?b=2&utm_source=card&a=1&UTM_MEDIUM=link#/jobs/51",
+    ),
+  ).toBe(clean);
+  expect(postingUrlKey("https://jobs.example.test/?utm_source=card")).toBe(
+    "https://jobs.example.test/",
+  );
+  for (const distinct of [
+    clean.replace("b=2", "b=3"),
+    clean.replace("/Opening", "/opening"),
+    clean.replace("#/jobs/51", "#/jobs/52"),
+    clean.replace("#/jobs/51", "#!jobs/51"),
+  ]) {
+    expect(postingUrlKey(distinct)).toBe(distinct);
+  }
+});
+
 test.each(["#/jobs/", "#/vacancies/", "#!vacancy/"])(
   "keeps a new %s hash route when another route is already saved",
   async (route) => {

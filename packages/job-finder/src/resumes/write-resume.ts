@@ -183,18 +183,30 @@ function extractTranslatedWriterHeadline(
   return translated || undefined;
 }
 
+type WriteResumeInput = ResumeWriterInputs & {
+  job: JobDetail;
+  level: ResumeLevel;
+  signal?: AbortSignal;
+  bypassPrefixWarm?: boolean;
+};
+
 /**
  * Writes one job's resume at `level`, retaining the model's output.
  * Returns null for `original`, which sends the imported file.
  */
-export async function writeResume(
+export function writeResume(
   deps: ResumeWriterDeps,
-  input: ResumeWriterInputs & {
-    job: JobDetail;
-    level: ResumeLevel;
-    signal?: AbortSignal;
-    bypassPrefixWarm?: boolean;
-  },
+  input: WriteResumeInput,
+): Promise<ResumeDraft | null> {
+  return withTraceScope(
+    { jobId: input.job.id, runId: `resume_writer_job_${input.job.id}` },
+    () => writeJobResume(deps, input),
+  );
+}
+
+async function writeJobResume(
+  deps: ResumeWriterDeps,
+  input: WriteResumeInput,
 ): Promise<ResumeDraft | null> {
   if (input.level === "original") return null;
   const { settings, signal } = input;
@@ -342,10 +354,7 @@ export async function writeResume(
       };
     },
   };
-  const written = await withTraceScope(
-    { jobId: input.job.id, runId: `resume_writer_job_${input.job.id}` },
-    () => deps.aiClient.createResumeDraft(request),
-  );
+  const written = await deps.aiClient.createResumeDraft(request);
 
   const sanitized = sanitize(
     assemble(

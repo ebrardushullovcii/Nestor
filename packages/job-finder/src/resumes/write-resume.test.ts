@@ -13,10 +13,11 @@ import {
   type CandidateProfile,
   type ResumeRenderDocument,
 } from "@nestor/contracts";
+import { traceEvent } from "@nestor/core/run-trace";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { createSeed } from "../test-fixtures";
 import { writeResume, type ResumeWriterDeps } from "./write-resume";
@@ -898,6 +899,12 @@ it.each(["tailored", "aggressive"] as const)(
       },
     );
     const discardResumeArtifact = vi.fn(() => Promise.resolve());
+    const traceDir = mkdtempSync(join(tmpdir(), "nestor-writer-localization-"));
+    vi.stubEnv("NESTOR_RUN_TRACE_DIR", traceDir);
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+      rmSync(traceDir, { recursive: true, force: true });
+    });
 
     const chatWithTools = vi.fn<
       NonNullable<JobFinderAiClient["chatWithTools"]>
@@ -907,6 +914,9 @@ it.each(["tailored", "aggressive"] as const)(
         fields: Array<{ id: string; text: string }>;
       };
       const isTighteningPass = typeof payload.pageCount === "number";
+      traceEvent("test_writer_call", {
+        phase: isTighteningPass ? "tightening" : "translation",
+      });
       return Promise.resolve({
         content: JSON.stringify({
           language: "German",
@@ -928,6 +938,7 @@ it.each(["tailored", "aggressive"] as const)(
 
     const createResumeDraft = vi.fn<JobFinderAiClient["createResumeDraft"]>(
       async (input) => {
+        traceEvent("test_writer_call", { phase: "generation" });
         const draft = completeTailoredResumeDraft(
           {
             summary: profile.summary,
@@ -984,6 +995,23 @@ it.each(["tailored", "aggressive"] as const)(
     // 1) writeResumeLanguage (translation)
     // 2) tightenLocalizedResumeLanguage (page-3 overflow tightening)
     expect(chatWithTools).toHaveBeenCalledTimes(2);
+    const writerCalls = readFileSync(
+      join(traceDir, `events-${process.pid}.jsonl`),
+      "utf8",
+    )
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter(({ event }) => event === "test_writer_call");
+    expect(
+      writerCalls.map(({ phase, jobId, runId }) => ({ phase, jobId, runId })),
+    ).toEqual(
+      ["generation", "translation", "tightening"].map((phase) => ({
+        phase,
+        jobId: 129,
+        runId: "resume_writer_job_129",
+      })),
+    );
     const tightenUserPayload = JSON.parse(
       chatWithTools.mock.calls[1]![0][1]!.content,
     ) as {

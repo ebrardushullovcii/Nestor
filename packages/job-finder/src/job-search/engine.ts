@@ -389,7 +389,9 @@ export function createListingSearchEngine(deps: {
               : {}),
             onCheckpoint: async (checkpoint) => {
               const changed = checkpoint.collectedJobs.filter(
-                (job) => accepted.get(job.canonicalUrl) !== job,
+                (job) =>
+                  !job.searchRejection &&
+                  accepted.get(job.canonicalUrl) !== job,
               );
               if (changed.length) {
                 input.message(
@@ -398,7 +400,8 @@ export function createListingSearchEngine(deps: {
                 await input.onCards?.(toCards(changed));
                 for (const job of changed) accepted.set(job.canonicalUrl, job);
               }
-              // Its cards are accepted: a restart continues from here.
+              // A later detail can recover a rejected card. Publish its
+              // final decision with the inventory rather than leasing its URL here.
               const at = /^https?:/iu.test(checkpoint.currentUrl)
                 ? checkpoint.currentUrl
                 : checkpoint.lastStableUrl;
@@ -407,8 +410,7 @@ export function createListingSearchEngine(deps: {
                 visitedUrls: checkpoint.visitedUrls.length
                   ? checkpoint.visitedUrls
                   : latest.visitedUrls,
-                collected:
-                  (earlier?.collected ?? 0) + checkpoint.collectedJobs.length,
+                collected: (earlier?.collected ?? 0) + accepted.size,
                 stepCount: checkpoint.stepCount,
                 ...(checkpoint.remainingWork
                   ? { remainingWork: checkpoint.remainingWork }

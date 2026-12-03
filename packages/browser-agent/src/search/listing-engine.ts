@@ -482,7 +482,8 @@ async function collectSourceObserved(
           if (feed) {
             recognized = true;
             if (feed.resumed) resumed = true;
-            for (const card of feed.cards) cards.set(card.url, card);
+            for (const card of feed.cards)
+              cards.set(postingUrlKey(card.url), card);
             if (!feed.complete) unfinished();
             notes.push(...feed.notes);
             await input.onPage?.(feed.cards);
@@ -736,9 +737,7 @@ export async function screenCards(
   );
   // Judged related before (a restart came before its read): read it, without
   // asking about it again.
-  const remembered = input.cards.filter(
-    (card) => verdictOf(card) === "related",
-  );
+  const remembered = candidates.filter((card) => verdictOf(card) === "related");
   // Keep the whole title: stripping rank also erased the distinction between
   // hands-on analytics and a different management or infrastructure profession.
   const title = (card: ListingCard) =>
@@ -1271,6 +1270,21 @@ export async function readListings(
             body.text = structured.description;
             body.detailHeading = true;
           }
+          if (
+            input.continueInBrowser &&
+            body.renderSuggested &&
+            !body.text &&
+            !page.visibleText?.trim() &&
+            !readCleanPageText(page.html).trim()
+          ) {
+            failures.push({
+              url: card.url,
+              reason:
+                "The browser loaded a script shell without visible listing content.",
+              requiresBrowser: true,
+            });
+            return null;
+          }
           if (!body.text && !input.continueInBrowser)
             throw new Error("The page did not contain readable listing text.");
           return { card, page, body, structured };
@@ -1301,8 +1315,7 @@ export async function readListings(
                 }
               : input.lane !== "browser" ||
                   (input.continueInBrowser &&
-                    error instanceof DiscoveryPageReadError &&
-                    [401, 403, 999].includes(error.status))
+                    error instanceof DiscoveryPageReadError)
                 ? { requiresBrowser: true }
                 : {}),
           });
@@ -1547,9 +1560,7 @@ export async function readListings(
     const { data, lead, leadEnd } = pageReadInput(batch);
     const answer = await ask(
       input,
-      input.continueInBrowser
-        ? `${PAGE_READ_INSTRUCTION} These snapshots are from a live browser after loading the page. Include requiresInteraction=true in the row if an unfinished read can continue through a page control, a sign-in, a verification step, a link to the employer's posting, or waiting for a still-loading page. For an unrelated or definitively unavailable page, leave it false. A complete vacancy can have an Apply button that requires signing in; reading that vacancy needs no further interaction.`
-        : PAGE_READ_INSTRUCTION,
+      pageReadInstruction(input.continueInBrowser),
       data,
       z.object({ jobs: z.array(z.unknown()) }),
       Math.max(2000, batch.length * 220),
@@ -1583,7 +1594,7 @@ export async function readListings(
         input.continueInBrowser &&
         !fields.closed &&
         !read.card.closed &&
-        fields.requiresInteraction
+        (fields.requiresInteraction ?? !fields.fullListingRead)
       ) {
         failures.push({
           url: read.card.url,
@@ -1740,8 +1751,15 @@ export async function readListings(
   };
 }
 
-const PAGE_READ_INSTRUCTION =
-  'Read listing metadata faithfully from the complete page text and published facts. Each listing carries its requested url, resolvedLandingUrl (finalUrl), redirectedFromRequestedUrl when a redirect occurred, and complete page text; its description is the body extracted from that page, sent only when it holds text the page text lacks, and a block the page repeated verbatim appears once. A pageText array holds ordered pieces of that page: join its string pieces and the exact textOnEveryPage blocks selected by its zero-based numeric references, without inserting separators (ignore any textOnEveryPage block a listing does not reference). A string pageText is already complete. linksOnEveryPage, when present, are the links found on every page in this request, such as site navigation; each listing\'s links are its other links. Never use another listing as its evidence. Decide whether each page is a vacancy: set isListing=false for a sign-in page, error page, blog/editorial article, talent pool or results list. Set index=true only for a distinct sub-index the card represents, such as an employer’s multi-role page or a category directory. Its vacancies are collected under their own URLs. If the requested vacancy is missing or expired and the site redirects to its main jobs index or search home, return the requested vacancy with its original canonicalUrl, isListing=true, closed=true and index=false. The landing URL may carry a query or fragment for the missing-posting notice. Use this same closed outcome when the site redirects to an error/not-found page or the page explicitly says the vacancy is closed. Use the card to identify it and do not copy facts from other postings. An old posting date alone does not show the vacancy is closed. Missing title or employer alone does not make a vacancy unreadable. Use empty strings for unknown metadata; the complete text remains available for fit. Return {"jobs":[{"id":0,"title":"...","company":"actual hiring employer, never the board or ATS brand","location":"...","workModes":["remote"|"hybrid"|"onsite"|"flexible"],"sourceJobId":string|null,"employmentType":string|null,"seniority":string|null,"salaryText":string|null,"canonicalUrl":"real listing URL","applyUrl":string|null,"closed":boolean,"isListing":boolean,"index":boolean,"fullListingRead":boolean,"descriptionSupplement":string|null}]}. Set fullListingRead=true only if the page shows the vacancy’s complete published text. Use false for preview or card text, a description with sections missing, or a page that still needs to render or be opened on the employer’s site. Use the card to identify the vacancy. The card cannot supply proof of its full text. A partial vacancy will be passed to the browser reader. One result per id. Unknown fields are null or empty strings/arrays. Preserve employer and requisition numbers exactly. Inspect resolvedLandingUrl (finalUrl) and candidate links carefully: keep the real listing URL through redirects, and never record a generic login/account portal, error/unavailable page, blog/news/editorial article, homepage, navigation link, or help article as applyUrl (return applyUrl=null whenever no real job-application URL was observed). When a login or redirect link carries its listing destination, return that actual canonicalUrl. Choose applyUrl only from the supplied own-listing links or published direct-apply fact that genuinely lead to the application entry for this vacancy. The saved description already includes the main vacancy body. Copy the exact text of job-specific information in adjoining sections into descriptionSupplement, including requirements, hiring region, sponsorship, pay and application instructions. Omit descriptionSupplement when there are no such passages. Leave out navigation, cookie notices, filler, and other vacancies. Do not assess fit or summarize the body.';
+function pageReadInstruction(continueInBrowser = false): string {
+  const interactionField = continueInBrowser
+    ? ',"requiresInteraction":boolean'
+    : "";
+  const instruction = `Read listing metadata faithfully from the complete page text and published facts. Each listing carries its requested url, resolvedLandingUrl (finalUrl), redirectedFromRequestedUrl when a redirect occurred, and complete page text; its description is the body extracted from that page, sent only when it holds text the page text lacks, and a block the page repeated verbatim appears once. A pageText array holds ordered pieces of that page: join its string pieces and the exact textOnEveryPage blocks selected by its zero-based numeric references, without inserting separators (ignore any textOnEveryPage block a listing does not reference). A string pageText is already complete. linksOnEveryPage, when present, are the links found on every page in this request, such as site navigation; each listing's links are its other links. Never use another listing as its evidence. Decide whether each page is a vacancy: set isListing=false for a sign-in page, error page, blog/editorial article, talent pool or results list. Set index=true only for a distinct sub-index the card represents, such as an employer’s multi-role page or a category directory. Its vacancies are collected under their own URLs. If the requested vacancy is missing or expired and the site redirects to its main jobs index or search home, return the requested vacancy with its original canonicalUrl, isListing=true, closed=true and index=false. The landing URL may carry a query or fragment for the missing-posting notice. Use this same closed outcome when the site redirects to an error/not-found page or the page explicitly says the vacancy is closed. Use the card to identify it and do not copy facts from other postings. An old posting date alone does not show the vacancy is closed. Missing title or employer alone does not make a vacancy unreadable. Use empty strings for unknown metadata; the complete text remains available for fit. Return {"jobs":[{"id":0,"title":"...","company":"actual hiring employer, never the board or ATS brand","location":"...","workModes":["remote"|"hybrid"|"onsite"|"flexible"],"sourceJobId":string|null,"employmentType":string|null,"seniority":string|null,"salaryText":string|null,"canonicalUrl":"real listing URL","applyUrl":string|null,"closed":boolean,"isListing":boolean,"index":boolean,"fullListingRead":boolean${interactionField},"descriptionSupplement":string|null}]}. Set fullListingRead=true only if the page shows the vacancy’s complete published text. Use false for preview or card text, a description with sections missing, or a page that still needs to render or be opened on the employer’s site. Use the card to identify the vacancy. The card cannot supply proof of its full text. A partial vacancy will be passed to the browser reader. One result per id. Unknown fields are null or empty strings/arrays. Preserve employer and requisition numbers exactly. Inspect resolvedLandingUrl (finalUrl) and candidate links carefully: keep the real listing URL through redirects, and never record a generic login/account portal, error/unavailable page, blog/news/editorial article, homepage, navigation link, or help article as applyUrl (return applyUrl=null whenever no real job-application URL was observed). When a login or redirect link carries its listing destination, return that actual canonicalUrl. Choose applyUrl only from the supplied own-listing links or published direct-apply fact that genuinely lead to the application entry for this vacancy. The saved description already includes the main vacancy body. Copy the exact text of job-specific information in adjoining sections into descriptionSupplement, including requirements, hiring region, sponsorship, pay and application instructions. Omit descriptionSupplement when there are no such passages. Leave out navigation, cookie notices, filler, and other vacancies. Do not assess fit or summarize the body.`;
+  return continueInBrowser
+    ? `${instruction} These snapshots are from a live browser after loading the page. Set requiresInteraction=true if an unfinished read can continue through a page control, a sign-in, a verification step, a link to the employer's posting, or waiting for a still-loading page. Set it to false for a complete vacancy, an unrelated page or a definitively unavailable page. An Apply button that requires signing in does not keep the vacancy description from being complete.`
+    : instruction;
+}
 
 const FIT_WORK_ELIGIBILITY = buildFitEligibilityInstructions(
   JOB_FIT_BANDS.stretch,

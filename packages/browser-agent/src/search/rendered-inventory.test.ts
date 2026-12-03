@@ -164,7 +164,7 @@ test("a redirect consumes the queued and canonical results URLs", async () => {
   expect(result?.cards).toHaveLength(2);
   expect(onPage).toHaveBeenLastCalledWith(
     [expect.objectContaining({ url: "https://example.test/vacancy/2" })],
-    { visitedUrls: [start, queued, landed], pendingUrls: [] },
+    { visitedUrls: [start, queued, landed], pendingUrls: [], finished: true },
   );
 });
 
@@ -280,9 +280,9 @@ test("a rendered page with published vacancies that have no address of their own
         ),
       ),
   } as unknown as ApplyPageHands;
-  const onPage = vi.fn<(cards: ListingCard[]) => Promise<void>>(() =>
-    Promise.resolve(),
-  );
+  const onPage = vi.fn<
+    Parameters<typeof collectRenderedInventory>[0]["onPage"]
+  >(() => Promise.resolve());
   const result = await collectRenderedInventory({
     page,
     hands,
@@ -292,6 +292,7 @@ test("a rendered page with published vacancies that have no address of their own
   });
   expect(onPage).toHaveBeenCalledOnce();
   expect(result?.complete).toBe(false);
+  expect(onPage.mock.lastCall?.[1]).toMatchObject({ finished: false });
   expect(result?.cards.map((row) => row.url)).toEqual([
     "https://example.test/vacancy/1",
   ]);

@@ -22,7 +22,11 @@ export async function collectRenderedInventory(input: {
   allowUrl(url: string): boolean;
   onPage(
     cards: ListingCard[],
-    progress: { visitedUrls: string[]; pendingUrls: string[] },
+    progress: {
+      visitedUrls: string[];
+      pendingUrls: string[];
+      finished: boolean;
+    },
   ): Promise<void>;
 }): Promise<SourceInventory | null> {
   const cards = new Map<string, ListingCard>();
@@ -59,11 +63,12 @@ export async function collectRenderedInventory(input: {
       if (!visited.has(next) && input.allowUrl(next)) pending.add(next);
     const fresh = inventory.cards.filter((card) => !cards.has(card.url));
     for (const card of inventory.cards) cards.set(card.url, card);
-    // The callback persists through the ordinary screen/read pipeline on its
-    // own search signal. The observed branch addresses travel with it.
+    // The caller can retain collected facts while deferring the checkpoint
+    // until this rendered page no longer has unresolved inventory.
     await input.onPage(fresh, {
       visitedUrls: [...visited],
       pendingUrls: [...pending],
+      finished: !inventory.unlinked && !inventory.needsInteraction,
     });
     if (inventory.unlinked)
       return partial(
