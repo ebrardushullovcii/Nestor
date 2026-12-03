@@ -255,7 +255,10 @@ export function SiteResults(props: {
         placement={placement ?? { top: 0, left: 0 }}
         ref={surface}
       >
-        <div className="grid gap-3" aria-label="Per-site search results">
+        <div
+          className="grid min-w-0 gap-3"
+          aria-label="Per-site search results"
+        >
           <div className="flex gap-2">
             <Input
               aria-label="Find a searched site"
@@ -290,28 +293,31 @@ export function SiteResults(props: {
           ) : null}
           {/* Divider rows, as Activity lists its work: one hairline
               between sites, no card per site. */}
-          <ul className="grid list-none divide-y divide-(--surface-panel-border) p-0">
+          <ul className="grid min-w-0 list-none divide-y divide-(--surface-panel-border) p-0">
             {page.rows.map((source) => (
-              <li key={source.sourceId} className="px-2 py-2" data-site-result>
+              <li
+                key={source.sourceId}
+                className="min-w-0 px-2 py-2"
+                data-site-result
+              >
                 <Disclosure
                   className="w-full"
                   defaultOpen={
                     source.state === "failed" || source.state === "needs_you"
                   }
                   summary={
-                    <span className="min-w-0 whitespace-normal">
-                      <SiteIcon
-                        className="mr-1.5 inline-block -translate-y-px align-middle"
-                        url={source.url}
-                      />
-                      <strong className="text-foreground">
-                        {siteDisplayName(source.label, source.url)}
-                      </strong>{" "}
-                      · {LABELS[source.state]} ·{" "}
-                      {describeSiteSummaryCounts(source)}
-                    </span>
+                    <>
+                      <SiteIcon className="mt-0.5" url={source.url} />
+                      <span className="min-w-0 whitespace-normal">
+                        <strong className="text-foreground [overflow-wrap:anywhere]">
+                          {siteDisplayName(source.label, source.url)}
+                        </strong>{" "}
+                        · {LABELS[source.state]} ·{" "}
+                        {describeSiteSummaryCounts(source)}
+                      </span>
+                    </>
                   }
-                  summaryClassName="h-auto min-h-8 w-full py-1 text-left"
+                  summaryClassName="h-auto min-h-8 w-full items-start py-1 text-left [&>svg:first-child]:mt-0.5"
                   contentClassName="px-2 pb-2 pt-1"
                 >
                   <p className="break-all text-xs text-foreground-muted">

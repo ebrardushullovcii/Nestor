@@ -13,12 +13,23 @@ export function siteDisplayName(label: string, url: string): string {
   }
   const host = parsed.hostname.replace(/^www\./u, "");
   const pathname = parsed.pathname.replace(/\/+$/u, "");
+  const addressLabel = bare
+    .replace(/[?#].*$/su, "")
+    .replace(/^www\./iu, "")
+    .replace(/\/+$/u, "")
+    .toLowerCase();
+  const addressPath = pathname.toLowerCase();
+  // jobSiteLabel saves only the first nonempty path segment.
+  const first = addressPath.split("/").find(Boolean);
   const useAddress =
     !bare ||
     /^https?:\/\//iu.test(bare) ||
-    bare.replace(/\/+$/u, "") === `${parsed.host}${pathname}` ||
-    bare === parsed.host ||
-    bare === host ||
+    [host, parsed.host.replace(/^www\./u, "")].some(
+      (addressHost) =>
+        addressLabel === addressHost ||
+        addressLabel === `${addressHost}${addressPath}` ||
+        (first !== undefined && addressLabel === `${addressHost}/${first}`),
+    ) ||
     GENERIC_SITE_TITLE.test(bare);
   const segment = pathname.split("/").at(-1) ?? "";
   try {
