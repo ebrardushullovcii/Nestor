@@ -74,23 +74,29 @@ export function getAiProviderAccessFailure(
   error: unknown,
 ): AiProviderAccessFailure | null {
   const visited = new Set<Error>();
-  let current = error;
-  for (let depth = 0; depth < MAX_CAUSE_DEPTH; depth += 1) {
-    if (!(current instanceof Error) || visited.has(current)) return null;
-    visited.add(current);
-    try {
-      if (current instanceof ModelRequestHttpError) {
-        const failure = describeAiAccessFailure(
-          current.status,
-          current.message,
-          current.keyOwner,
-        );
-        if (failure) return failure;
+  let level: unknown[] = [error];
+  for (let depth = 0; level.length && depth < MAX_CAUSE_DEPTH; depth++) {
+    const next: unknown[] = [];
+    for (const current of level) {
+      if (!(current instanceof Error) || visited.has(current)) continue;
+      visited.add(current);
+      try {
+        if (current instanceof ModelRequestHttpError) {
+          const failure = describeAiAccessFailure(
+            current.status,
+            current.message,
+            current.keyOwner,
+          );
+          if (failure) return failure;
+        }
+        if (current instanceof AggregateError)
+          for (const child of current.errors as unknown[]) next.push(child);
+        if (current.cause) next.push(current.cause);
+      } catch {
+        // An unreadable wrapper does not hide an independent sibling failure.
       }
-      current = current.cause;
-    } catch {
-      return null;
     }
+    level = next;
   }
   return null;
 }

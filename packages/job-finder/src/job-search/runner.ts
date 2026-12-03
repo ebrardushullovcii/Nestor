@@ -73,6 +73,8 @@ interface ActiveSearch {
 /** How long site progress gathers before it commits in one write. */
 const SOURCE_WRITE_GATHER_MS = 200;
 const PROFILE_FIT_QUIET_MS = 10_000;
+const FIT_RETRY_INITIAL_MS = 5_000;
+const FIT_RETRY_MAX_MS = 5 * 60_000;
 const MAX_TIMEOUT_MS = 2_147_483_647;
 const BACKGROUND_FIT_INITIAL_BACKOFF_MS = 2_000;
 const BACKGROUND_FIT_MAX_BACKOFF_MS = 60_000;
@@ -157,7 +159,11 @@ export function createJobSearchRunner(
   } | null = null;
   let revision = 0,
     siteDirty = false;
-  let continuation: ReturnType<typeof setTimeout> | null = null;
+  let continuation: {
+    timer: ReturnType<typeof setTimeout>;
+    delay: number;
+  } | null = null;
+  let fitRetryDelay = FIT_RETRY_INITIAL_MS;
   let rateLimitContinuation: ReturnType<typeof setTimeout> | null = null;
   let recoveryQueue: FitQueue | null = null;
   let recoveryBackgroundIds: Set<number> | null = null;
@@ -213,14 +219,37 @@ export function createJobSearchRunner(
       };
     }
   };
-  const scheduleFit = (delay = 300) => {
-    if (fitLifetime.signal.aborted || fitRequestRejected) return;
-    if (continuation) clearTimeout(continuation);
-    continuation = setTimeout(() => {
+  const clearFitContinuation = () => {
+    if (continuation) clearTimeout(continuation.timer);
+    continuation = null;
+  };
+  const armFit = (delay: number, work: () => Promise<number>) => {
+    clearFitContinuation();
+    const timer = setTimeout(() => {
       continuation = null;
-      void runner.scoreUnscored().catch(() => undefined);
+      void work().catch(() => undefined);
     }, delay);
-    continuation.unref();
+    timer.unref();
+    continuation = { timer, delay };
+  };
+  const fitAccessBlocked = () => {
+    if (aiAccess.status() === "blocked") fitRefused = true;
+    return fitRefused;
+  };
+  const scheduleFit = (delay = 300, failedWithoutProgress = false) => {
+    if (fitLifetime.signal.aborted || fitRequestRejected || fitAccessBlocked())
+      return;
+    // Overlapping drains can finish the same live queue. Count its wait once.
+    if (failedWithoutProgress && continuation) return;
+    const wait = failedWithoutProgress ? fitRetryDelay : delay;
+    if (failedWithoutProgress)
+      fitRetryDelay = Math.min(2 * wait, FIT_RETRY_MAX_MS);
+    armFit(wait, () => runner.scoreUnscored());
+  };
+  const resetFitBackoff = () => {
+    fitRetryDelay = FIT_RETRY_INITIAL_MS;
+    if (continuation && continuation.delay > FIT_RETRY_INITIAL_MS)
+      scheduleFit(FIT_RETRY_INITIAL_MS);
   };
   let profileFitTimer: ReturnType<typeof setTimeout> | null = null;
   let releaseFitPause: (() => void) | null = null;
@@ -292,13 +321,20 @@ export function createJobSearchRunner(
   const noteFitFailure = (error: unknown): string | null => {
     const access = getAiProviderAccessFailure(error);
     if (!access) return null;
+    clearFitContinuation();
     fitRefused = true;
     return access.message;
   };
   const retryRefusedFit = (): boolean => {
-    if (!fitRefused) return false;
-    fitRefused = false;
-    scheduleFit();
+    if (!fitRefused || fitLifetime.signal.aborted || fitRequestRejected)
+      return false;
+    if (!deps.store.unscoredJobIds(1, { includeBackground: true }).length) {
+      fitRefused = false;
+      return false;
+    }
+    // This is the account's designated recheck. It must reach the provider
+    // while blocked so a real answer can release the waiting work.
+    armFit(300, () => runner.scoreUnscored("accessRecheck"));
     return true;
   };
   const aiAccess = deps.aiAccess ?? APP_AI_ACCESS;
@@ -316,10 +352,12 @@ export function createJobSearchRunner(
   };
   let parked: Parked | null = null;
   const park = (block: Parked) => {
-    if (recovery) {
-      fitRefused = true;
+    if (continuation || recovery) {
+      clearFitContinuation();
+      if (!block.requestRejected) fitRefused = true;
       recoveryError = block.message;
-      recovery.controller.abort();
+      recovery?.controller.abort();
+      notify();
     }
     const run = active;
     if (!run || run.controller.signal.aborted || run.suspended) return;
@@ -373,7 +411,15 @@ export function createJobSearchRunner(
   };
   aiAccess.onRefused(park);
   aiAccess.onChange((status) => {
-    if (status === "available") retryRefused();
+    if (status === "available") {
+      retryRefused();
+      if (
+        !active &&
+        search?.state === "failed" &&
+        isAiProviderAccessMessage(search.error)
+      )
+        scheduleRateLimitContinuation();
+    }
   });
   aiAccess.onRecheck(retryRefused);
   // A refusal saved before this start is tried again now, unless the
@@ -381,6 +427,7 @@ export function createJobSearchRunner(
   if (fitRefused && aiAccess.status() !== "blocked") retryRefusedFit();
   /** The person said go: a parked search continues, and its calls go through now. */
   const resumeForPerson = (): Promise<JobSearchRecord> | null => {
+    resetFitBackoff();
     if (aiAccess.status() === "blocked") aiAccess.letCallsThrough();
     fitRequestRejected = false;
     return resumeParked();
@@ -613,7 +660,10 @@ export function createJobSearchRunner(
       context,
       signal,
       concurrency(deps.concurrency?.fit ?? deps.fitRequests?.(), 6),
-      (n) => update(run, { scored: n }),
+      (n) => {
+        if (n > 0) resetFitBackoff();
+        update(run, { scored: n });
+      },
       (error) => {
         if (getRejectedModelRequest(error)) {
           parkRejectedRequest();
@@ -812,9 +862,9 @@ export function createJobSearchRunner(
         parkRejectedRequest();
         return;
       }
-      const accessFailure = getAiProviderAccessFailure(error);
-      if (accessFailure) providerAccessError ??= accessFailure.message;
-      source.failure = accessFailure?.message ?? errorMessage(error);
+      const accessMessage = noteFitFailure(error);
+      if (accessMessage) providerAccessError ??= accessMessage;
+      source.failure = accessMessage ?? errorMessage(error);
       if (source.row.cards) {
         source.row.state = "partial";
         const failed = `The last attempt to read this site failed: ${source.failure}`;
@@ -1186,30 +1236,33 @@ export function createJobSearchRunner(
           : (providerError ?? fitError),
       );
       if (
-        fits.needsAnotherPass ||
-        (!nothingReadable &&
-          !providerError &&
-          !fitError &&
-          !fitRefused &&
-          deps.store.unscoredJobIds(1).length > 0)
+        !providerError &&
+        (fits.needsAnotherPass ||
+          (!nothingReadable &&
+            !fitError &&
+            deps.store.unscoredJobIds(1).length > 0))
       )
-        scheduleFit(5000);
+        scheduleFit(
+          FIT_RETRY_INITIAL_MS,
+          fits.hadUnansweredJobs && !fits.scored,
+        );
       if (!nothingReadable && !providerError) scheduleRateLimitContinuation();
     } catch (error) {
       flush();
-      if (!signal.aborted && getRejectedModelRequest(error)) {
+      const stopped = signal.aborted;
+      if (!stopped && getRejectedModelRequest(error)) {
         parkRejectedRequest();
         return;
       }
+      const accessMessage = stopped ? null : noteFitFailure(error);
+      if (accessMessage) clearRateLimitContinuationTimer();
       finish(
         run,
-        signal.aborted ? "stopped" : "failed",
-        signal.aborted
-          ? null
-          : (getAiProviderAccessFailure(error)?.message ?? errorMessage(error)),
+        stopped ? "stopped" : "failed",
+        stopped ? null : (accessMessage ?? errorMessage(error)),
       );
       run.setReady(null);
-      if (!signal.aborted) scheduleRateLimitContinuation();
+      if (!stopped && !accessMessage) scheduleRateLimitContinuation();
     }
   };
 
@@ -1461,7 +1514,7 @@ export function createJobSearchRunner(
     rateLimitContinuation.unref();
   };
 
-  const runner: JobSearchRunner = {
+  const runner = {
     start: async (input) => {
       deps.onExplicitStart?.();
       // Search again on a parked search continues it first.
@@ -1522,8 +1575,7 @@ export function createJobSearchRunner(
       });
     },
     stop() {
-      if (continuation) clearTimeout(continuation);
-      continuation = null;
+      clearFitContinuation();
       clearRateLimitContinuationTimer();
       recovery?.controller.abort();
       clearProfileFitRefresh();
@@ -1567,8 +1619,7 @@ export function createJobSearchRunner(
       finish(run, "stopped");
     },
     suspend() {
-      if (continuation) clearTimeout(continuation);
-      continuation = null;
+      clearFitContinuation();
       clearRateLimitContinuationTimer();
       recovery?.controller.abort();
       fitLifetime.abort();
@@ -1612,11 +1663,22 @@ export function createJobSearchRunner(
         scheduleFit();
       }
     },
-    scoreUnscored(explicit = false) {
-      if (fitLifetime.signal.aborted) return Promise.resolve(0);
+    scoreUnscored(trigger: boolean | "accessRecheck" = false): Promise<number> {
+      if (trigger === true) {
+        resetFitBackoff();
+        if (!parked?.requestRejected) fitRequestRejected = false;
+      }
+      if (fitLifetime.signal.aborted || fitRequestRejected)
+        return Promise.resolve(0);
       if (recovery) return recovery.result;
-      if (explicit && !parked?.requestRejected) fitRequestRejected = false;
-      if (fitRequestRejected) return Promise.resolve(0);
+      if (trigger === false) {
+        if (fitAccessBlocked()) return Promise.resolve(0);
+      } else {
+        if (trigger === true && aiAccess.status() === "blocked")
+          aiAccess.letCallsThrough();
+        fitRefused = false;
+      }
+      clearFitContinuation();
       recoveryError = null;
       const controller = new AbortController();
       const result = Promise.resolve()
@@ -1641,7 +1703,10 @@ export function createJobSearchRunner(
                 enqueueSavedFits(liveFits, contextChanged, false);
                 await liveFits.drain();
                 if (liveFits.needsAnotherPass && !controller.signal.aborted)
-                  scheduleFit(5000);
+                  scheduleFit(
+                    FIT_RETRY_INITIAL_MS,
+                    liveFits.hadUnansweredJobs && liveFits.scored === before,
+                  );
                 return liveFits.scored - before;
               }
               // The last search's note was for that search only.
@@ -1654,6 +1719,7 @@ export function createJobSearchRunner(
               );
               let totalScored = 0;
               let needsAnotherPass = false;
+              let hadUnansweredJobs = false;
               let backgroundRateLimitAttempts = 0;
 
               // Search takes over dispatch at begin(). Between searches, give
@@ -1692,6 +1758,7 @@ export function createJobSearchRunner(
                   passController.signal,
                   normalConcurrency,
                   (count) => {
+                    if (count > 0) resetFitBackoff();
                     if (count > 0 && !passController.signal.aborted)
                       backgroundRateLimitAttempts = 0;
                     totalScored += count;
@@ -1740,6 +1807,7 @@ export function createJobSearchRunner(
                   }
                 }
                 if (fits.needsAnotherPass) needsAnotherPass = true;
+                if (fits.hadUnansweredJobs) hadUnansweredJobs = true;
                 if (
                   controller.signal.aborted ||
                   hardFailed ||
@@ -1780,7 +1848,10 @@ export function createJobSearchRunner(
                 break;
               }
               if (needsAnotherPass && !controller.signal.aborted)
-                scheduleFit(5000);
+                scheduleFit(
+                  FIT_RETRY_INITIAL_MS,
+                  hadUnansweredJobs && totalScored === 0,
+                );
               return totalScored;
             },
             () => {
@@ -1813,7 +1884,7 @@ export function createJobSearchRunner(
       notify();
       return result;
     },
-  };
+  } satisfies JobSearchRunner;
   if (search?.state === "running")
     void begin(search.settings, undefined, search).catch((error: unknown) => {
       recoveryError = errorMessage(error);

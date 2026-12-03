@@ -59,7 +59,13 @@ function redactLinkTokens(url) {
   const parts = /^(https?:\/\/[^/?#]*)([^?#]*)(.*)$/is.exec(url);
   if (!parts) return url;
   const [, origin, pathPart, rest] = parts;
-  const segments = pathPart.split("/");
+  const safePath = /^https?:\/\/opencode\.ai(?::\d+)?$/i.test(origin)
+    ? pathPart.replace(
+        /^\/console\/wrk_[A-Za-z0-9]+/,
+        "/console/[redacted-workspace]",
+      )
+    : pathPart;
+  const segments = safePath.split("/");
   let afterStep = 0;
   for (const [i, segment] of segments.entries()) {
     if (ONE_TIME_STEP.test(segment)) {

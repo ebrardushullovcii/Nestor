@@ -44,6 +44,7 @@ afterEach(() => {
   for (const runner of runners.splice(0)) runner.stop();
   for (const store of stores.splice(0)) store.close();
   resetAiAccessForTests();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -151,7 +152,7 @@ function setup(aiAccess?: AiAccessWatch) {
     runners.push(runner);
     return runner;
   };
-  return { store, runner: createRunner(), engine, createRunner };
+  return { store, runner: createRunner(), engine, createRunner, context };
 }
 
 function settledStatus(
@@ -403,7 +404,7 @@ function scriptedAccess() {
   let status: AiAccessStatus = "unknown";
   const changes = new Set<(status: AiAccessStatus) => void>();
   const refusals = new Set<(block: AiAccessBlock) => void>();
-  const watch: AiAccessWatch = {
+  const watch = {
     status: () => status,
     onChange: (listener) => {
       changes.add(listener);
@@ -415,7 +416,7 @@ function scriptedAccess() {
     },
     onRecheck: () => () => undefined,
     letCallsThrough: vi.fn(),
-  };
+  } satisfies AiAccessWatch;
   return {
     watch,
     refuse() {
@@ -463,6 +464,244 @@ test("fit the account refused keeps its jobs unscored, says why, and scores them
     timeout: 5_000,
   });
   expect(engine.fitJobs).toHaveBeenCalledTimes(2);
+});
+
+test("a refusal between Fit passes cancels the armed retry until access recovers", async () => {
+  vi.useFakeTimers();
+  const access = scriptedAccess();
+  const { store, runner, engine } = setup(access.watch);
+  store.saveFoundJobs({ searchId: null, jobs: [found(card("one", 1))] });
+  engine.fitJobs.mockResolvedValueOnce([]);
+  await runner.scoreUnscored();
+  const ordinary = vi.spyOn(runner, "scoreUnscored");
+  access.refuse();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(ordinary).not.toHaveBeenCalled();
+  expect(await runner.scoreUnscored()).toBe(0);
+  expect(runner.status().fitError).toBe(AI_ACCESS_MESSAGES.funding);
+  expect(engine.fitJobs).toHaveBeenCalledTimes(1);
+  access.set("available");
+  await vi.advanceTimersByTimeAsync(300);
+  expect(engine.fitJobs).toHaveBeenCalledTimes(2);
+  expect(store.unscoredJobIds(1)).toEqual([]);
+});
+
+test("Retry fit probes a blocked account each time the person asks", async () => {
+  vi.useFakeTimers();
+  const access = scriptedAccess();
+  const { store, runner, engine } = setup(access.watch);
+  store.saveFoundJobs({ searchId: null, jobs: [found(card("saved", 1))] });
+  const score = engine.fitJobs.getMockImplementation()!;
+  const refuse = () => {
+    access.refuse();
+    return Promise.reject(new ModelRequestHttpError(OUT_OF_CREDIT, 402, null));
+  };
+  engine.fitJobs.mockImplementationOnce(refuse).mockImplementationOnce(refuse);
+  await runner.scoreUnscored();
+  expect(await runner.scoreUnscored(true)).toBe(0);
+  expect(access.watch.letCallsThrough).toHaveBeenCalledTimes(1);
+  expect(engine.fitJobs).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(await runner.scoreUnscored()).toBe(0);
+  expect(engine.fitJobs).toHaveBeenCalledTimes(2);
+  expect(runner.status().fitError).toBe(AI_ACCESS_MESSAGES.funding);
+  expect(store.unscoredJobIds(1)).toHaveLength(1);
+
+  engine.fitJobs.mockImplementationOnce((input) => {
+    access.set("available");
+    return score(input);
+  });
+  expect(await runner.scoreUnscored(true)).toBe(1);
+  expect(access.watch.letCallsThrough).toHaveBeenCalledTimes(2);
+  expect(engine.fitJobs).toHaveBeenCalledTimes(3);
+  expect(store.unscoredJobIds(1)).toEqual([]);
+  expect(runner.status().fitError).toBeNull();
+});
+
+test.each(["fit refusal", "blocked account"])(
+  "an unfinished Fit pass waits for recovery after a %s",
+  async (failure) => {
+    vi.useFakeTimers();
+    const access = scriptedAccess();
+    const { store, runner, engine } = setup(access.watch);
+    store.saveFoundJobs({ searchId: null, jobs: [found(card("one", 1))] });
+    engine.fitJobs.mockImplementationOnce(() => {
+      if (failure === "fit refusal")
+        return Promise.reject(
+          new AggregateError([
+            new ModelRequestHttpError(OUT_OF_CREDIT, 402, null),
+          ]),
+        );
+      access.set("blocked");
+      return Promise.resolve([]);
+    });
+    await runner.scoreUnscored();
+    const ordinary = vi.spyOn(runner, "scoreUnscored");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(ordinary).not.toHaveBeenCalled();
+    expect(engine.fitJobs).toHaveBeenCalledTimes(1);
+    if (failure === "fit refusal")
+      expect(runner.status().fitError).toBe(AI_ACCESS_MESSAGES.funding);
+    expect(store.unscoredJobIds(1)).toHaveLength(1);
+    access.set("available");
+    await vi.advanceTimersByTimeAsync(300);
+    expect(store.unscoredJobIds(1)).toEqual([]);
+  },
+);
+
+test("failed Fit passes back off up to five minutes and reset on progress and explicit retry", async () => {
+  vi.useFakeTimers();
+  const { store, runner, engine } = setup(scriptedAccess().watch);
+  store.saveFoundJobs({
+    searchId: null,
+    jobs: [1, 2].map((n) => found(card("one", n))),
+  });
+  const score = engine.fitJobs.getMockImplementation()!;
+  engine.fitJobs.mockResolvedValue([]);
+  const nextPass = async (delay: number) => {
+    const before = engine.fitJobs.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(delay - 1);
+    expect(engine.fitJobs).toHaveBeenCalledTimes(before);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(engine.fitJobs).toHaveBeenCalledTimes(before + 1);
+  };
+  await runner.scoreUnscored();
+  for (const delay of [5, 10, 20, 40, 80, 160, 300, 300])
+    await nextPass(delay * 1_000);
+  engine.fitJobs.mockImplementationOnce((input) =>
+    score({ ...input, jobs: input.jobs.slice(0, 1) }),
+  );
+  await nextPass(300_000);
+  expect(store.unscoredJobIds(2)).toHaveLength(1);
+  await nextPass(5_000);
+  await nextPass(5_000);
+  await nextPass(10_000);
+  await runner.scoreUnscored(true);
+  engine.fitJobs.mockImplementationOnce(score);
+  await nextPass(5_000);
+  expect(store.unscoredJobIds(2)).toEqual([]);
+});
+
+test("starting a search resets the wait for a pending Fit retry", async () => {
+  vi.useFakeTimers();
+  const { store, runner, engine } = setup(scriptedAccess().watch);
+  store.saveFoundJobs({ searchId: null, jobs: [found(card("one", 1))] });
+  const score = engine.fitJobs.getMockImplementation()!;
+  engine.fitJobs.mockResolvedValue([]);
+  engine.collectSource.mockResolvedValue({
+    cards: [],
+    pagesRead: 1,
+    complete: true,
+    notes: [],
+  });
+  await runner.scoreUnscored();
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect(engine.fitJobs).toHaveBeenCalledTimes(3);
+  await runner.start({ postedWithin: "any" });
+  await settledStatus(runner, (status) => status.search?.state === "done");
+  const before = engine.fitJobs.mock.calls.length;
+  engine.fitJobs.mockImplementationOnce(score);
+  await vi.advanceTimersByTimeAsync(4_999);
+  expect(engine.fitJobs).toHaveBeenCalledTimes(before);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(engine.fitJobs).toHaveBeenCalledTimes(before + 1);
+  expect(store.unscoredJobIds(1)).toEqual([]);
+});
+
+test("an explicit Fit retry releases a rejected request after the input is fixed", async () => {
+  const { store, runner, engine } = setup(scriptedAccess().watch);
+  store.saveFoundJobs({ searchId: null, jobs: [found(card("one", 1))] });
+  engine.fitJobs.mockRejectedValueOnce(
+    new ModelRequestHttpError("Request schema rejected", 400, null),
+  );
+  await runner.scoreUnscored();
+  expect(runner.status().fitError).toBe(NESTOR_REQUEST_REJECTED_MESSAGE);
+  expect(await runner.scoreUnscored()).toBe(0);
+  expect(await runner.scoreUnscored(true)).toBe(1);
+  expect(store.unscoredJobIds(1)).toEqual([]);
+});
+
+test("a source's provider refusal cancels the pending Fit continuation", async () => {
+  vi.useFakeTimers();
+  const access = scriptedAccess();
+  const { store, runner, engine } = setup(access.watch);
+  store.saveFoundJobs({ searchId: null, jobs: [found(card("one", 1))] });
+  const score = engine.fitJobs.getMockImplementation()!;
+  engine.fitJobs.mockResolvedValue([]);
+  await runner.scoreUnscored();
+  engine.collectSource.mockRejectedValue(
+    new AggregateError([new ModelRequestHttpError(OUT_OF_CREDIT, 402, null)]),
+  );
+  await runner.start({ postedWithin: "any" });
+  await settledStatus(runner, (status) => status.search?.state === "failed");
+  const before = engine.fitJobs.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(engine.fitJobs).toHaveBeenCalledTimes(before);
+  expect(store.unscoredJobIds(1)).toHaveLength(1);
+  engine.fitJobs.mockImplementationOnce(score);
+  access.set("available");
+  await vi.advanceTimersByTimeAsync(300);
+  expect(store.unscoredJobIds(1)).toEqual([]);
+});
+
+test("a refusal from the listing pipeline pauses pending Fit and rate-limited source work", async () => {
+  vi.useFakeTimers();
+  const access = scriptedAccess();
+  const { store, runner, engine, context } = setup(access.watch);
+  const sources = createSearchSourcesStore(store);
+  const search = { depth: "thorough", postedWithin: "any" } as const;
+  const read = engine.readListings.getMockImplementation()!;
+  engine.screenCards.mockImplementation(({ cards }) =>
+    Promise.resolve({ related: [...cards], seen: [], skipped: 0 }),
+  );
+  engine.readListings.mockImplementation(({ cards }) =>
+    Promise.resolve({
+      jobs: [],
+      failures: cards.map(({ url }) => ({
+        url,
+        reason: "HTTP 429",
+        rateLimited: true,
+        retryAfterMs: 30_000,
+        pacingHost: "one.example",
+      })),
+    }),
+  );
+  await runner.start(search);
+  await settledStatus(runner, (s) => s.search?.state === "done");
+  expect(sources.pendingRateLimitContinuations()).toHaveLength(1);
+
+  // A separate search fails during listing reads while both retry timers are armed.
+  store.saveFoundJobs({ searchId: null, jobs: [found(card("saved", 1))] });
+  engine.fitJobs.mockResolvedValueOnce([]);
+  await runner.scoreUnscored();
+  const retry = vi.spyOn(runner, "scoreUnscored");
+  context.sources = [
+    JobDiscoveryTargetSchema.parse({
+      id: "two",
+      label: "two",
+      startingUrl: "https://two.example/",
+    }),
+  ];
+  engine.readListings.mockRejectedValueOnce(
+    new AggregateError([new ModelRequestHttpError(OUT_OF_CREDIT, 402, null)]),
+  );
+  const second = await runner.start(search);
+  const failed = await settledStatus(
+    runner,
+    (s) => s.search?.state === "failed",
+  );
+  expect(failed.search?.error).toBe(AI_ACCESS_MESSAGES.funding);
+  engine.readListings.mockImplementation(read);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(retry).not.toHaveBeenCalled();
+  expect(runner.status().search?.id).toBe(second.id);
+  expect(sources.pendingRateLimitContinuations()).toHaveLength(1);
+  expect(await runner.scoreUnscored()).toBe(0);
+  expect(store.unscoredJobIds(1)).toHaveLength(1);
+  access.set("available");
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(sources.pendingRateLimitContinuations()).toEqual([]);
+  expect(store.unscoredJobIds(1)).toEqual([]);
 });
 
 test("with Nestor's bundled key the parked search says Nestor's AI is paused and shows no account words", async () => {

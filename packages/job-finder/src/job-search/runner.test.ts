@@ -3171,6 +3171,91 @@ test("unanswered fit work reports the omitted ids and remains saved for continua
   controller.abort();
 });
 
+test.each(["HTTP 500", "partial JSON repair"] as const)(
+  "%s keeps unfinished Fit IDs stale and automatically retries only those IDs",
+  async (failure) => {
+    const { runner, engine, store } = setup();
+    const ids = seedBacklog(store, 12, "Build and operate production APIs.");
+    store.setFit(
+      ids.map((id) => ({
+        id,
+        score: 40,
+        summary: "Previous fit",
+        reasons: [],
+        gaps: [],
+      })),
+    );
+    store.sql("UPDATE jobs SET fit_stale=1").run();
+    const complete = failure === "HTTP 500" ? [] : ids.slice(0, 6);
+    const outstanding = ids.filter((id) => !complete.includes(id));
+    let recovered = false;
+    const chatWithTools = vi.fn<
+      NonNullable<JobFinderAiClient["chatWithTools"]>
+    >((messages) => {
+      const { listings, repair } = JSON.parse(messages[1]!.content) as {
+        listings: { id: number }[];
+        repair?: unknown;
+      };
+      if (!recovered) {
+        if (failure === "HTTP 500")
+          return Promise.reject(
+            new ModelRequestHttpError("Upstream failure", 500, null),
+          );
+        if (!repair) return Promise.resolve({ content: '{"fits":[' });
+      }
+      return Promise.resolve({
+        content: JSON.stringify({
+          fits: listings
+            .filter(({ id }) => recovered || complete.includes(id))
+            .map(({ id }) => ({
+              id,
+              s: 82,
+              why: "Relevant experience",
+              r: ["related", "API work"],
+              p: ["aligned", "Remote"],
+              c: ["strong", "Production experience"],
+            })),
+        }),
+      });
+    });
+    const listingEngine = createListingSearchEngine({
+      aiClient: { ...createDeterministicJobFinderAiClient(), chatWithTools },
+      browserRuntime: {},
+    });
+    engine.fitJobs.mockImplementation((input) => listingEngine.fitJobs(input));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      expect(await runner.scoreUnscored()).toBe(complete.length);
+      expect(store.unscoredJobIds(12).toSorted()).toEqual(
+        outstanding.toSorted(),
+      );
+      for (const id of outstanding)
+        expect(store.getJob(id)?.fitStale).toBe(true);
+      for (const id of complete)
+        expect(store.getJob(id)).toMatchObject({
+          fitStale: false,
+          fitScore: 82,
+        });
+      recovered = true;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(
+        engine.fitJobs.mock.calls.map(([{ jobs }]) =>
+          jobs.map(({ id }) => id).toSorted(),
+        ),
+      ).toEqual([ids.toSorted(), outstanding.toSorted()]);
+      expect(store.unscoredJobIds(12)).toEqual([]);
+      expect(runner.status()).toMatchObject({
+        fitRunning: false,
+        fitChecking: 0,
+        fitError: null,
+      });
+    } finally {
+      runner.suspend();
+      vi.useRealTimers();
+    }
+  },
+);
+
 test("a search the person starts may use a browser they closed; background fit may not", async () => {
   const { store, engine, context } = setup();
   const onExplicitStart = vi.fn();

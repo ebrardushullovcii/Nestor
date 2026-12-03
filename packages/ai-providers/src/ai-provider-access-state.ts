@@ -191,7 +191,24 @@ type Recheck = () => boolean;
 type RefusalListener = (block: AiAccessBlock) => void;
 
 let status: AiAccessStatus = "unknown";
-const blocks = new Map<string, AiAccessBlock & { retryAt: number }>();
+let requestSequence = 0;
+/** Orders request starts and provider refusals, including ones in the same millisecond. */
+export function nextAiProviderRequestSeq(): number {
+  return ++requestSequence;
+}
+interface CredentialRejection {
+  status: number;
+  providerMessage: string;
+  retryAt: number;
+}
+const blocks = new Map<
+  string,
+  AiAccessBlock & {
+    retryAt: number;
+    blockedAtSeq: number;
+    rejections: WeakMap<typeof fetch, CredentialRejection>;
+  }
+>();
 const listeners = new Set<Listener>();
 const refusalListeners = new Set<RefusalListener>();
 const rechecks: Recheck[] = [];
@@ -268,6 +285,23 @@ export function runAiAccessRechecks(): boolean {
   return started;
 }
 
+/** A transport's pause belongs to the current block and expires with it. */
+export function cachedAiProviderRejection(
+  credentials: string,
+  fetchImpl: typeof fetch,
+) {
+  const block = blocks.get(credentials);
+  const rejection = block?.rejections.get(fetchImpl);
+  if (!block || !rejection || rejection.retryAt <= Date.now()) return;
+  // Replay the refusal to waiting work without recording a new provider reply.
+  notifyRefused(block);
+  return rejection;
+}
+
+export function resetModelCredentialRejections(): void {
+  for (const block of blocks.values()) block.rejections = new WeakMap();
+}
+
 /** A model call the account refused. `retryAt` is when the transport tries it again. */
 export function noteAiProviderAccessFailure(input: {
   credentials: string;
@@ -275,6 +309,7 @@ export function noteAiProviderAccessFailure(input: {
   status: number;
   providerMessage: string;
   retryAt: number;
+  fetchImpl: typeof fetch;
   owner?: AiKeyOwner;
 }): void {
   const failure = describeAiAccessFailure(
@@ -288,15 +323,25 @@ export function noteAiProviderAccessFailure(input: {
     id: blockId(input.credentials),
     provider: input.provider,
     ...failure,
-    // A refusal answered from the transport's memory carries no new words.
+    // A renewed refusal can arrive without a fresh explanation.
     providerMessage:
       failure.providerMessage ?? existing?.providerMessage ?? null,
     actionUrl: failure.providerMessage
       ? failure.actionUrl
       : (existing?.actionUrl ?? null),
     since: existing?.since ?? new Date().toISOString(),
+    blockedAtSeq: nextAiProviderRequestSeq(),
     retryAt: Math.max(input.retryAt, existing?.retryAt ?? 0),
+    rejections:
+      existing?.rejections ?? new WeakMap<typeof fetch, CredentialRejection>(),
   };
+  if (input.status === 401 || input.status === 402) {
+    next.rejections.set(input.fetchImpl, {
+      status: input.status,
+      providerMessage: input.providerMessage,
+      retryAt: input.retryAt,
+    });
+  }
   const changed =
     status !== "blocked" ||
     !existing ||
@@ -308,9 +353,13 @@ export function noteAiProviderAccessFailure(input: {
   status = "blocked";
   schedule();
   if (changed) emit();
+  notifyRefused(next);
+}
+
+function notifyRefused(refused: AiAccessBlock): void {
   // Every refusal, before the caller hears it: work that leases more
   // (a search) stops taking new items at the first one.
-  const block = publicBlock(next);
+  const block = publicBlock(refused);
   for (const listener of [...refusalListeners]) {
     try {
       listener({ ...block });
@@ -321,7 +370,12 @@ export function noteAiProviderAccessFailure(input: {
 }
 
 /** A model call that went through: the account behind it lets calls through. */
-export function noteAiProviderRequestSucceeded(credentials: string): void {
+export function noteAiProviderRequestSucceeded(
+  credentials: string,
+  startedSeq: number,
+): void {
+  const block = blocks.get(credentials);
+  if (block && startedSeq < block.blockedAtSeq) return;
   const hadBlock = blocks.delete(credentials);
   if (blocks.size > 0) {
     if (hadBlock) emit();

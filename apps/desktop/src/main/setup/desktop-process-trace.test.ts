@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
@@ -13,7 +13,11 @@ test("a traced desktop run records process starts, failures and ordinary exit", 
   });
   try {
     vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
-    registerDesktopProcessTrace(app, desktopProcess);
+    registerDesktopProcessTrace(
+      app,
+      join(dir, ".verify-build.json"),
+      desktopProcess,
+    );
 
     desktopProcess.emit(
       "uncaughtExceptionMonitor",
@@ -62,8 +66,42 @@ test("a traced desktop run records process starts, failures and ordinary exit", 
       { event: "desktop_process_exit", code: 1 },
     ]);
     expect(desktopProcess.listenerCount("uncaughtException")).toBe(0);
+    expect(events[0]).not.toHaveProperty("buildStamp");
   } finally {
     vi.unstubAllEnvs();
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test.each([null, "a123b456c789"])(
+  "the primary trace starts with the running build stamp (dirty %s)",
+  (dirty) => {
+    const dir = mkdtempSync(join(tmpdir(), "nestor-process-stamp-"));
+    const stamp = {
+      head: "a".repeat(40),
+      dirty,
+      builtAt: "2026-12-03T02:00:00.000Z",
+    };
+    try {
+      vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
+      const file = join(dir, ".verify-build.json");
+      writeFileSync(file, JSON.stringify(stamp));
+      registerDesktopProcessTrace(
+        new EventEmitter(),
+        file,
+        Object.assign(new EventEmitter(), { pid: process.pid }),
+      );
+      const [first] = readFileSync(
+        join(dir, `events-${process.pid}.jsonl`),
+        "utf8",
+      ).split("\n");
+      expect(JSON.parse(first!)).toMatchObject({
+        event: "desktop_process_started",
+        buildStamp: stamp,
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);

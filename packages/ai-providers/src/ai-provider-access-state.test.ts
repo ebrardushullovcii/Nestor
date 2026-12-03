@@ -12,6 +12,7 @@ import {
   onAiAccessRefused,
   AI_SERVICE_PAUSED_MESSAGE,
   markAiKeyAsNestors,
+  letAiCallsThroughNow,
   resetAiAccessForTests,
 } from "./ai-provider-access-failure";
 import {
@@ -57,6 +58,89 @@ afterEach(() => {
 });
 
 describe("an AI account that refuses calls", () => {
+  test.each([0, -60_000])(
+    "only a request started after the refusal recovers the account even if the clock moves by %i ms",
+    async (offset) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const outage = Date.parse("2026-12-03T02:22:03.368Z");
+      vi.setSystemTime(outage);
+      const changes = vi.fn();
+      onAiAccessChange(changes);
+      let finish!: () => void;
+      const held = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const slowFetch = vi.fn<typeof fetch>(async () => {
+        await held;
+        return answered();
+      });
+      const inFlight = Array.from({ length: 8 }, () => call(slowFetch));
+      expect(slowFetch).toHaveBeenCalledTimes(8);
+
+      vi.setSystemTime(outage);
+      const fetchImpl = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          reply(402, { error: { message: OUT_OF_CREDIT } }),
+        )
+        .mockImplementation(() => Promise.resolve(answered()));
+      await expect(call(fetchImpl)).rejects.toMatchObject({ status: 402 });
+      const blocked = aiAccessBlocks();
+      expect(blocked).toEqual([
+        expect.objectContaining({ since: new Date(outage).toISOString() }),
+      ]);
+
+      vi.setSystemTime(outage + offset);
+      finish();
+      await Promise.all(inFlight);
+      await expect(call(fetchImpl)).rejects.toMatchObject({ status: 402 });
+      expect(fetchImpl).toHaveBeenCalledOnce();
+      expect(aiAccessBlocks()).toEqual(blocked);
+      expect(changes.mock.calls).toEqual([["blocked"]]);
+
+      // A recovery listener immediately resumes work on the original transport.
+      let resumed: ReturnType<typeof call> | undefined;
+      onAiAccessChange((status) => {
+        if (status === "available") resumed = call(fetchImpl);
+      });
+      await call(slowFetch);
+      await expect(resumed).resolves.toBeTruthy();
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect(aiAccessBlocks()).toEqual([]);
+      expect(changes.mock.calls).toEqual([["blocked"], ["available"]]);
+    },
+  );
+
+  test.each(["manual recheck", "cooldown expiry"])(
+    "a fresh refusal after %s supersedes earlier requests but a cached refusal does not",
+    async (mode) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const refuse = () => reply(402, { error: { message: OUT_OF_CREDIT } });
+      const provider = vi.fn<typeof fetch>(() => Promise.resolve(refuse()));
+      await expect(call(provider)).rejects.toMatchObject({ status: 402 });
+      const [initial] = aiAccessBlocks();
+      if (mode === "manual recheck") letAiCallsThroughNow();
+      else vi.setSystemTime(Date.now() + 6 * 60_000);
+      let finish!: () => void;
+      const probe = () =>
+        new Promise<Response>((resolve) => {
+          finish = () => resolve(answered());
+        });
+      const earlier = call(probe);
+      await expect(call(provider)).rejects.toMatchObject({ status: 402 });
+      expect(provider).toHaveBeenCalledTimes(2);
+      finish();
+      await earlier;
+      expect(aiAccessBlocks()).toEqual([initial]);
+      const later = call(probe);
+      await expect(call(provider)).rejects.toMatchObject({ status: 402 });
+      expect(provider).toHaveBeenCalledTimes(2);
+      finish();
+      await later;
+      expect(aiAccessStatus()).toBe("available");
+    },
+  );
+
   test("a 402 with the provider's words reaches the person once, with its top-up link, and clears when a call goes through", async () => {
     const changes: string[] = [];
     const refusals: string[] = [];
