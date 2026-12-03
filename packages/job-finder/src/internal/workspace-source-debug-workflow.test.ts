@@ -184,16 +184,18 @@ test.each([
         : incomplete
           ? " Source check ended before it could verify the site."
           : "");
-    expect(await repository.listSourceDebugAttempts()).toContainEqual(
-      expect.objectContaining({
-        runId: run.id,
-        phase: "replay_verification",
-        outcome: "exhausted_no_progress",
-        resultSummary: diagnostic,
-        confirmedFacts: expect.arrayContaining([
-          "Reached the listings and opened a posting detail page.",
-        ]),
-      }),
+    const replayAttempt = (await repository.listSourceDebugAttempts()).find(
+      (attempt) =>
+        attempt.runId === run.id && attempt.phase === "replay_verification",
+    );
+    expect(replayAttempt).toMatchObject({
+      runId: run.id,
+      phase: "replay_verification",
+      outcome: "exhausted_no_progress",
+      resultSummary: diagnostic,
+    });
+    expect(replayAttempt?.confirmedFacts).toContain(
+      "Reached the listings and opened a posting detail page.",
     );
     expect(run).toMatchObject({ state: "failed", finalSummary: diagnostic });
     expect(jobSites.get(1)).toMatchObject({
