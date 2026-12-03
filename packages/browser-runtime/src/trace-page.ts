@@ -414,15 +414,73 @@ async function capturePageTrace(
         hasRememberedVerificationSecrets() ||
         (redactors?.size ?? 0) > 0;
       const masks = await secretFieldMasks(page, false, maskAllTextInputs);
-      const image =
-        bytes && !masks.sensitive && !maskAllTextInputs
-          ? bytes
-          : await captureMaskedPageImage(
-              page,
-              masks,
-              undefined,
-              !maskAllTextInputs,
-            );
+      const hidePostMailboxInputs = async (): Promise<() => Promise<void>> => {
+        if (!maskAllTextInputs) return () => Promise.resolve();
+        const css = `${POST_MAILBOX_TEXT_INPUTS} { visibility: hidden !important; opacity: 0 !important; color: transparent !important; -webkit-text-fill-color: transparent !important; }`;
+        const marker = "data-nestor-post-mailbox-mask";
+        const taggedFrames: Frame[] = [];
+        for (const frame of page.frames()) {
+          if (frame.isDetached()) continue;
+          const ok = await frame
+            .evaluate(
+              ({ cssText, attr }) =>
+                new Promise<boolean>((resolve) => {
+                  const attach = (root: Document | ShadowRoot) => {
+                    const container =
+                      root instanceof Document ? (root.head ?? root.documentElement) : root;
+                    if (container && !root.querySelector(`style[${attr}]`)) {
+                      const style = document.createElement("style");
+                      style.setAttribute(attr, "1");
+                      style.textContent = cssText;
+                      container.appendChild(style);
+                    }
+                    for (const el of root.querySelectorAll("*")) {
+                      if (el.shadowRoot) attach(el.shadowRoot);
+                    }
+                  };
+                  attach(document);
+                  requestAnimationFrame(() =>
+                    requestAnimationFrame(() => resolve(true)),
+                  );
+                }),
+              { cssText: css, attr: marker },
+            )
+            .catch(() => false);
+          if (ok) taggedFrames.push(frame);
+        }
+        return async () => {
+          for (const frame of taggedFrames) {
+            if (frame.isDetached()) continue;
+            await frame
+              .evaluate((attr) => {
+                const detach = (root: Document | ShadowRoot) => {
+                  for (const el of root.querySelectorAll(`style[${attr}]`))
+                    el.remove();
+                  for (const el of root.querySelectorAll("*")) {
+                    if (el.shadowRoot) detach(el.shadowRoot);
+                  }
+                };
+                detach(document);
+              }, marker)
+              .catch(() => undefined);
+          }
+        };
+      };
+      const restoreInputs = await hidePostMailboxInputs();
+      let image: Uint8Array;
+      try {
+        image =
+          bytes && !masks.sensitive && !maskAllTextInputs
+            ? bytes
+            : await captureMaskedPageImage(
+                page,
+                masks,
+                undefined,
+                !maskAllTextInputs,
+              );
+      } finally {
+        await restoreInputs();
+      }
       const text = await readVisibleText(page.locator("body"));
       if ((await verificationInputMasks(page)).length) return null;
       const afterSecretInVisibleInput =

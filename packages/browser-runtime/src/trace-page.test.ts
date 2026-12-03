@@ -454,3 +454,72 @@ test("omits retained screenshot when an emailed code is typed into an ordinary e
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("post-mailbox Chromium capture hides a moving open-shadow-root textarea with zero leaked pixels", async () => {
+  const browser = await chromium.launch({ headless: true });
+  const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-moving-shadow-shot-"));
+  vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
+  try {
+    const context = await browser.newContext({
+      viewport: { width: 400, height: 200 },
+    });
+    const page = await context.newPage();
+    await page.setContent(`
+      <style>html, body { margin: 0; background: #ffffff; }</style>
+      <div id="host"></div>
+      <p style="color: #000000">Application status</p>
+    `);
+    await page.evaluate(() => {
+      const host = document.getElementById("host")!;
+      const root = host.attachShadow({ mode: "open" });
+      const ta = document.createElement("textarea");
+      ta.value = "SECRET-CODE";
+      ta.style.cssText =
+        "position: fixed; top: 40px; left: 0px; width: 120px; height: 40px; background: #ff0000; color: #ff0000; border: 0;";
+      root.appendChild(ta);
+      let x = 0;
+      const move = () => {
+        x = (x + 37) % 240;
+        ta.style.left = `${x}px`;
+        requestAnimationFrame(move);
+      };
+      requestAnimationFrame(move);
+    });
+    await withVerificationPrivacy(async () => {
+      rememberPrivateMailboxText("Date: Dec 3, 2026\nCode: 847291");
+      bindTracePage(page, "moving-shadow-textarea");
+      await traceFinalPage(page);
+    });
+    const file = readdirSync(dir).find((name) => name.endsWith(".jsonl"))!;
+    const snapshots = readFileSync(path.join(dir, file), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { event: string; shot?: string | null })
+      .filter((entry) => entry.event === "page_snapshot");
+    expect(snapshots).toHaveLength(1);
+    const shotRel = snapshots[0]?.shot;
+    expect(shotRel).toMatch(/^shots\/.+\.png$/u);
+    const pngBase64 = readFileSync(path.join(dir, shotRel!)).toString("base64");
+    const redPixels = await page.evaluate(async (b64) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${b64}`;
+      await img.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = img.width;
+      canvas.height = img.height;
+      const ctx = canvas.getContext("2d")!;
+      ctx.drawImage(img, 0, 0);
+      const data = ctx.getImageData(0, 0, img.width, img.height).data;
+      let count = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if ((data[i] ?? 0) > 200 && (data[i + 1] ?? 255) < 50 && (data[i + 2] ?? 255) < 50)
+          count += 1;
+      }
+      return count;
+    }, pngBase64);
+    expect(redPixels).toBe(0);
+  } finally {
+    await browser.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
