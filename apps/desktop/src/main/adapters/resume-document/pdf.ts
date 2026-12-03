@@ -21,6 +21,7 @@ import type {
   PdfTextLineEntry,
 } from './types'
 import type { ResumeParserWorkerRequest } from '@nestor/contracts'
+import { orderPdfPageBlocks } from './pdf-reading-order'
 
 function isPdfTextItem(item: unknown): item is PdfTextItem {
   return (
@@ -76,54 +77,42 @@ function groupTextItemsIntoLines(items: PdfTextItem[], pageHeight: number): PdfT
     groups.push({ y: itemY, items: [item] })
   }
 
-  const lines: PdfTextLineEntry[] = []
-
-  groups
-    .sort((left, right) => right.y - left.y)
-    .forEach((group) => {
-      const lineItems = [...group.items].sort((left, right) => (left.transform[4] ?? 0) - (right.transform[4] ?? 0))
-      const text = joinPdfLineText(lineItems)
-
-      if (!text) {
-        return
+  return groups.sort((a, b) => b.y - a.y).flatMap(group => {
+    const segments: PdfTextItem[][] = []
+    let segment: PdfTextItem[] = []
+    let previousRight: number | undefined
+    let whitespace: PdfTextItem[] = []
+    for (const item of group.items.sort((a, b) => (a.transform[4] ?? 0) - (b.transform[4] ?? 0))) {
+      if (!item.str.trim()) {
+        whitespace.push(item)
+        continue
       }
-
-      let left = Number.POSITIVE_INFINITY
-      let top = Number.POSITIVE_INFINITY
-      let right = Number.NEGATIVE_INFINITY
-      let bottom = Number.NEGATIVE_INFINITY
-
-      for (const item of lineItems) {
-        const x = item.transform[4] ?? 0
-        const y = item.transform[5] ?? 0
-        const width = Math.max(0, item.width ?? 0)
-        const height = Math.abs(item.height ?? 0) || 10
-        const itemTop = Math.max(0, pageHeight - y - height)
-        const itemBottom = itemTop + height
-
-        left = Math.min(left, x)
-        top = Math.min(top, itemTop)
-        right = Math.max(right, x + width)
-        bottom = Math.max(bottom, itemBottom)
+      const x = item.transform[4] ?? 0
+      const height = Math.abs(item.height) || 10
+      if (previousRight !== undefined && x - previousRight > height) {
+        segments.push(segment)
+        segment = []
       }
-
-      lines.push({
-        text,
-        bbox:
-          Number.isFinite(left) && Number.isFinite(top) && Number.isFinite(right) && Number.isFinite(bottom)
-            ? {
-                left,
-                top,
-                width: Math.max(0, right - left),
-                height: Math.max(0, bottom - top),
-              }
-            : null,
+      // PDF.js may supply the entire column gutter as one space item.
+      if (segment.length) segment.push(...whitespace)
+      segment.push(item)
+      whitespace = []
+      previousRight = x + item.width
+    }
+    if (segment.length) segments.push(segment)
+    return segments.map(items => {
+      const left = Math.min(...items.map(item => item.transform[4] ?? 0))
+      const right = Math.max(...items.map(item => (item.transform[4] ?? 0) + item.width))
+      const bottom = Math.max(...items.map(item => pageHeight - (item.transform[5] ?? 0)))
+      const top = Math.max(0, Math.min(...items.map(item => pageHeight - (item.transform[5] ?? 0) - (Math.abs(item.height) || 10))))
+      return {
+        text: joinPdfLineText(items),
+        bbox: { left, top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) },
         confidence: 0.72,
-        readingOrderConfidence: lineItems.length > 1 ? 0.88 : 0.8,
-      })
+        readingOrderConfidence: items.length > 1 ? 0.88 : 0.8,
+      }
     })
-
-  return lines
+  })
 }
 
 const PDFJS_CANVAS_POLYFILL_WARNING_PATTERN =
@@ -196,7 +185,7 @@ export async function extractPdfDocumentBundleWithPdfJs(
       const textContent = await page.getTextContent()
       const textItems = textContent.items.filter(isPdfTextItem)
       const lineEntries = groupTextItemsIntoLines(textItems, viewport.height)
-      const pageBlocks = createLineBlocks({
+      const pageBlocks = orderPdfPageBlocks(createLineBlocks({
         pageNumber,
         lines: lineEntries.map((line, index) => ({
           text: line.text,
@@ -207,7 +196,7 @@ export async function extractPdfDocumentBundleWithPdfJs(
         })),
         parserKind: 'pdfjs_text',
         blockIdPrefix: `page_${pageNumber}_block`,
-      })
+      }))
       const pageText = normalizeExtractedText(pageBlocks.map((block) => block.text).join('\n'))
       const pageQuality = buildDocumentQualitySignal({
         fullText: pageText,

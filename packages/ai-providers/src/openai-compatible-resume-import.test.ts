@@ -53,7 +53,7 @@ const documentBundle: ResumeDocumentBundle = {
 describe("extractOpenAiCompatibleResumeImportStage", () => {
   test("reads year-only education at the end of a PDF despite misleading section hints", async () => {
     const education =
-      "Example School of Design | BA (Hons) | Graphic Communication Design | 2015";
+      "BA (Hons) Graphic Communication Design, Central Saint Martins, 2015";
     const blocks = [
       "EXPERIENCE",
       "Designer at Example Studio",
@@ -64,10 +64,16 @@ describe("extractOpenAiCompatibleResumeImportStage", () => {
       id: `block_${readingOrder}`,
       readingOrder,
       sectionHint: "experience" as const,
+      bbox: {
+        left: readingOrder < 2 ? 42 : 330,
+        top: readingOrder % 2 ? 82 : 64,
+        width: 200,
+        height: 12,
+      },
       text,
     }));
     const value = {
-      schoolName: "Example School of Design",
+      schoolName: "Central Saint Martins",
       degree: "BA (Hons)",
       fieldOfStudy: "Graphic Communication Design",
       startDate: null,
@@ -80,7 +86,7 @@ describe("extractOpenAiCompatibleResumeImportStage", () => {
         existingSearchPreferences: createPreferences(),
         documentBundle: {
           ...documentBundle,
-          blocks,
+          blocks: [...blocks].reverse(),
           fullText: blocks.map((block) => block.text).join("\n"),
         },
       },
@@ -93,21 +99,26 @@ describe("extractOpenAiCompatibleResumeImportStage", () => {
           "Education, Academic Background, Qualifications, Degrees, Training",
         );
         expect(prompt).toContain('{"startDate":null,"endDate":"2015"}');
+        expect(prompt).toContain("sidebar or footer entry");
         expect(prompt).toContain(
           "each explicit education entry and certification has its own candidate",
         );
         expect(payload).toMatchObject({
           documentBundle: {
-            blocks: blocks.map(({ id, text, sectionHint }) => ({
+            fullText: blocks.map((block) => block.text).join("\n"),
+            blocks: blocks.map(({ id, text, sectionHint, bbox }) => ({
               id,
               text,
               sectionHint,
+              bbox,
             })),
           },
         });
         expect(options?.reasoningEffort).toBe("high");
         return Promise.resolve({
-          candidates: [["education.record.education_1", value, ["block_3"], 0.98]],
+          candidates: [
+            ["education.record.education_1", value, ["block_3"], 0.98],
+          ],
         });
       },
     });
@@ -373,7 +384,12 @@ describe("round-three resume context and extraction instructions", () => {
           })),
         },
       });
-      expect(sent).not.toHaveProperty("documentBundle.fullText");
+      if (stage === "background")
+        expect(sent).toHaveProperty(
+          "documentBundle.fullText",
+          complete.fullText,
+        );
+      else expect(sent).not.toHaveProperty("documentBundle.fullText");
       const afterBytes = new TextEncoder().encode(JSON.stringify(sent)).length;
       const sentPayload = sent as { documentBundle: object };
       const beforeBytes = new TextEncoder().encode(
@@ -397,6 +413,9 @@ describe("round-three resume context and extraction instructions", () => {
         expect(prompt).toContain("headline roles");
         expect(prompt).toContain("Deutschland to Germany");
       } else if (stage === "experience") {
+        expect(prompt).toContain(
+          "Cite the role's own title, dates and accomplishments",
+        );
         // R3-055, R3-095, R3-222: match partial roles and separate qualifications.
         expect(prompt).toContain("even if that record is incomplete");
         expect(prompt).toMatch(
@@ -821,3 +840,75 @@ for (const operation of [
     expect((result as { candidates: unknown[] }).candidates).toHaveLength(80);
   });
 }
+
+test("chunking keeps ordered background citations with their complete reading text, including uncited lines", async () => {
+  const blocks = Array.from({ length: 100 }, (_, i) => ({
+    id: `p${i}`,
+    text: i % 2 === 0 ? "EDUCATION" : `School ${i}: ${"degree ".repeat(120)}`,
+  }));
+  const fullText =
+    blocks.map((block) => block.text).join("\n") + "\nFinal page note";
+  const texts: string[] = [];
+  const ids: string[] = [];
+  await fetchCompleteResumeImportJson({
+    operation: "extractResumeImportStage",
+    systemPrompt: "Read background",
+    modelContextWindowTokens: 20000,
+    payload: { documentBundle: { blocks, fullText } },
+    fetch: (_prompt, payload) => {
+      const part = (
+        payload as {
+          documentBundle: { blocks: typeof blocks; fullText: string };
+        }
+      ).documentBundle;
+      expect(part.fullText).toContain(
+        part.blocks.map((block) => block.text).join("\n"),
+      );
+      texts.push(part.fullText);
+      ids.push(...part.blocks.map((block) => block.id));
+      return Promise.resolve({ candidates: [] });
+    },
+  });
+  expect(texts.length).toBeGreaterThan(1);
+  expect(texts.join("")).toBe(fullText);
+  expect(ids).toEqual(blocks.map((block) => block.id));
+});
+
+test.each(["one long source block", "a short citation in a long reading view"])(
+  "chunks %s without losing uncited source text",
+  async (shape) => {
+    const block = {
+      id: "only",
+      text: shape.startsWith("one")
+        ? "Course credit. ".repeat(6000)
+        : "BA in History",
+    };
+    const fullText =
+      "Prior coursework. ".repeat(2400) + block.text + "\nGraduated 2015.";
+    const textParts: string[] = [];
+    const blockParts: string[] = [];
+    await fetchCompleteResumeImportJson({
+      operation: "extractResumeImportStage",
+      systemPrompt: "Read all education",
+      modelContextWindowTokens: 20000,
+      payload: { documentBundle: { blocks: [block], fullText } },
+      fetch: (_prompt, payload) => {
+        const part = (
+          payload as {
+            documentBundle: { blocks: (typeof block)[]; fullText: string };
+          }
+        ).documentBundle;
+        for (const citation of part.blocks) {
+          expect(citation.id).toBe(block.id);
+          expect(part.fullText).toContain(citation.text);
+          blockParts.push(citation.text);
+        }
+        textParts.push(part.fullText);
+        return Promise.resolve({ candidates: [] });
+      },
+    });
+    expect(textParts.length).toBeGreaterThan(1);
+    expect(textParts.join("")).toBe(fullText);
+    expect(blockParts.join("")).toBe(block.text);
+  },
+);

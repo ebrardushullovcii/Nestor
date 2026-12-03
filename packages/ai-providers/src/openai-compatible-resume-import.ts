@@ -300,13 +300,14 @@ export function buildResumeImportStageInstructions(
         "Return one achievements item per source accomplishment, preserving the complete action, result and explanation across sentences and PDF line wraps. Keep distinct bullets separate. On re-import, return the full achievements with the matched role's existing recordId to replace imported fragments. Respect section boundaries: education, degrees and certifications are not job achievements, even when adjacent to a role. Attribute qualifications to a role only if the resume states an accomplishment there.",
         "Join wrapped lines and clearly split numbers, preserving decimal places and units. Use the same metric in each field. Report ambiguous digits in notes and abstain from a numerical claim.",
         "Populate workMode only when the record explicitly says remote, hybrid, onsite, or flexible. Use employmentType Freelance or Self-employed when explicitly stated, preserving that distinction rather than leaving it blank or changing it to Contract.",
-        "Include only skills named in the role or directly demonstrated there and declared elsewhere in the resume.",
+        "Include only skills named in the role or directly demonstrated there and declared elsewhere in the resume. Cite the role's own title, dates and accomplishments as its evidence. The separate Skills section supports the overall skills list.",
       ].join(" ");
     case "background":
       return [
         "Return only background candidates for skills, education, certifications, links, projects, and languages.",
         "Read education and credentials first. Scan every page and column, including the bottom of the last page, for Education, Academic Background, Qualifications, Degrees, Training and equivalent headings, even if their parser hints are wrong. Read inline and wrapped entries, including a school, degree, field and year on a single line. Emit one education record for each explicit school or degree entry and one certification record per explicit certification. Keep older entries and institutions with non-English names.",
         'Use targets like "education.record.education_1" (or the equivalent target object), with a distinct record ID per entry. Populate schoolName, degree, fieldOfStudy, location, startDate, endDate, and summary as supported by the source. Cite the blocks containing the entry, including a year or degree on its own line. For a lone graduation year such as 2015, use {"startDate":null,"endDate":"2015"}. An expected graduation date also belongs in endDate, with the expected status in summary. Leave missing dates null and preserve year-only precision. Keep the school name, degree and field separate. Fold education scalars into their record.',
+        'Read fullText in page and column order alongside the citable blocks. For example, a sidebar or footer entry "BFA Illustration, East Bay Arts, 2018" in block b7 gives ["education.record.education_1",{"schoolName":"East Bay Arts","degree":"BFA","fieldOfStudy":"Illustration","endDate":"2018"},["b7"],0.98]. Cite wrapped parts of an entry together. For evidence present only in fullText, quote it in metadata.evidenceText and leave sourceBlockIds empty.',
         "Read the languages section even when it is below projects or labelled Spoken languages. Return one language record per language with its stated proficiency; a mention in notes is not an imported record. Preserve parenthesized software levels word for word, including advanced, basic or learning, in skill values.",
         "Spoken languages can also be inline in Skills, for example English (fluent), French (B2). Put each in a language record, preserving proficiency, and leave spoken languages and their proficiency labels out of skill arrays.",
         "Valid target sections: skill, education, certification, link, project, language.",
@@ -330,15 +331,72 @@ export function buildResumeImportStageInstructions(
   }
 }
 
+type ImportDocument = Record<string, unknown> & {
+  blocks: { id: string; text: string }[];
+  fullText?: string | null;
+};
+
+function splitImportDocument(document: ImportDocument): ImportDocument[] {
+  const { blocks, fullText } = document;
+  let halves: [ImportDocument["blocks"], ImportDocument["blocks"]];
+  let split = Math.ceil((fullText?.length ?? 0) / 2);
+  if (blocks.length > 1) {
+    const middle = Math.ceil(blocks.length / 2);
+    halves = [blocks.slice(0, middle), blocks.slice(middle)];
+    if (fullText) {
+      // Find the corresponding occurrence even when headings repeat across
+      // pages. Any text unique to the continuous view stays on one side.
+      let consumed = 0;
+      for (const block of halves[0]) {
+        const offset = fullText.indexOf(block.text, consumed);
+        if (offset >= 0) consumed = offset + block.text.length;
+      }
+      const boundary = fullText.indexOf(halves[1][0]!.text, consumed);
+      split = boundary >= 0 ? boundary : consumed || split;
+    }
+  } else if (blocks[0] && blocks[0].text.length > 1000) {
+    const block = blocks[0];
+    const middle = Math.ceil(block.text.length / 2);
+    halves = [
+      [{ ...block, text: block.text.slice(0, middle) }],
+      [{ ...block, text: block.text.slice(middle) }],
+    ];
+    const offset = fullText?.indexOf(block.text) ?? -1;
+    if (offset >= 0) split = offset + middle;
+  } else if (fullText && fullText.length > 1000) {
+    const block = blocks[0];
+    const start = block ? fullText.indexOf(block.text) : -1;
+    if (
+      block &&
+      start >= 0 &&
+      start < split &&
+      start + block.text.length > split
+    )
+      split = start || start + block.text.length;
+    halves = start >= split ? [[], blocks] : [blocks, []];
+  } else {
+    throw new Error(
+      "The saved resume context exceeds the model input budget even after document chunking. Use a model with a larger context window.",
+    );
+  }
+  return halves.map((part, index) => ({
+    ...document,
+    blocks: part,
+    ...(fullText
+      ? {
+          fullText:
+            index === 0 ? fullText.slice(0, split) : fullText.slice(split),
+        }
+      : {}),
+  }));
+}
+
 /** Full documents bypass lossy compaction; oversized documents are read in explicit chunks. */
 export async function fetchCompleteResumeImportJson(input: {
   operation: "extractResumeImportStage" | "adjudicateResumeImportCandidates";
   systemPrompt: string;
   payload: Record<string, unknown> & {
-    documentBundle: Record<string, unknown> & {
-      blocks: { id: string; text: string }[];
-      fullText?: string | null;
-    };
+    documentBundle: ImportDocument;
   };
   modelContextWindowTokens: number | null;
   chunkPath?: string;
@@ -353,7 +411,7 @@ export async function fetchCompleteResumeImportJson(input: {
     });
   } catch (error) {
     if (!(error instanceof ResumeImportBudgetError)) throw error;
-    const { blocks, fullText } = input.payload.documentBundle;
+    const { blocks } = input.payload.documentBundle;
     const candidates = Array.isArray(input.payload.candidates)
       ? input.payload.candidates
       : [];
@@ -367,35 +425,12 @@ export async function fetchCompleteResumeImportJson(input: {
       parts = [candidates.slice(0, middle), candidates.slice(middle)].map(
         (part) => ({ ...input.payload, candidates: part }),
       );
-    } else if (blocks.length > 1) {
-      const middle = Math.ceil(blocks.length / 2);
-      parts = [blocks.slice(0, middle), blocks.slice(middle)].map((part) => ({
-        ...input.payload,
-        documentBundle: { ...input.payload.documentBundle, blocks: part },
-      }));
-    } else if (blocks.length === 1 && blocks[0]!.text.length > 1000) {
-      const block = blocks[0]!;
-      const middle = Math.ceil(block.text.length / 2);
-      parts = [block.text.slice(0, middle), block.text.slice(middle)].map(
-        (text) => ({
-          ...input.payload,
-          documentBundle: {
-            ...input.payload.documentBundle,
-            blocks: [{ ...block, text }],
-          },
-        }),
-      );
-    } else if (!blocks.length && fullText && fullText.length > 1000) {
-      const middle = Math.ceil(fullText.length / 2);
-      parts = [fullText.slice(0, middle), fullText.slice(middle)].map(
-        (text) => ({
-          ...input.payload,
-          documentBundle: { ...input.payload.documentBundle, fullText: text },
-        }),
-      );
     } else {
-      throw new Error(
-        "The saved resume context exceeds the model input budget even after document chunking. Use a model with a larger context window.",
+      parts = splitImportDocument(input.payload.documentBundle).map(
+        (documentBundle) => ({
+          ...input.payload,
+          documentBundle,
+        }),
       );
     }
     const results: Record<string, unknown>[] = [];
@@ -461,8 +496,7 @@ export async function extractOpenAiCompatibleResumeImportStage(input: {
     'Example response: {"candidates":[["identity.fullName","Jane Doe",["block_1"],0.98]]}. With no blocks, use an object candidate with an exact evidenceText quote, or metadata.evidenceText; never guess source ids.',
     "Omitted saved profile/preference fields are empty or unknown, never new evidence. Explicit false and zero are preserved. Compare all provided saved facts before proposing replacements.",
   ].join(" ");
-  // Saved profile context and the parsed document repeat verbatim across every
-  // stage of one resume import, so they lead ahead of the per-stage name.
+  // Keep saved facts and ordered blocks first so stages share a prompt prefix.
   const sharedPayload = {
     existingProfile: compactSavedContext({
       ...input.stageInput.existingProfile,
@@ -477,9 +511,6 @@ export async function extractOpenAiCompatibleResumeImportStage(input: {
     documentBundle: {
       id: input.stageInput.documentBundle.id,
       sourceResumeId: input.stageInput.documentBundle.sourceResumeId,
-      ...(blocks.length === 0
-        ? { fullText: input.stageInput.documentBundle.fullText }
-        : {}),
       parserKinds: input.stageInput.documentBundle.parserKinds,
       warnings: input.stageInput.documentBundle.warnings,
       blocks: blocks.map((block) => ({
@@ -488,7 +519,11 @@ export async function extractOpenAiCompatibleResumeImportStage(input: {
         sectionHint: block.sectionHint,
         kind: block.kind,
         text: block.text,
+        ...(block.bbox ? { bbox: block.bbox } : {}),
       })),
+      ...(blocks.length === 0 || input.stageInput.stage === "background"
+        ? { fullText: input.stageInput.documentBundle.fullText }
+        : {}),
     },
   };
   const sharedLead = JSON.stringify(sharedPayload).slice(0, -1);

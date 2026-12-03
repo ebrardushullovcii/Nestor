@@ -875,6 +875,47 @@ def repair_pdf_token_wraps(text: str) -> str:
     )
 
 
+def pdf_layout_lines(page: Any) -> List[Dict[str, Any]]:
+    from pdfplumber.utils import extract_words
+
+    lines: List[Dict[str, Any]] = []
+    previous_single_row = False
+    # Expand ligatures at the word level, so the original glyph occurs once.
+    for row in page.extract_text_lines(x_tolerance=2, y_tolerance=3, expand_ligatures=False):
+        words = extract_words(row["chars"], x_tolerance=2, y_tolerance=3)
+        segments: List[List[Dict[str, Any]]] = []
+        for word in words:
+            if not segments or (word["upright"] and word["x0"] - segments[-1][-1]["x1"] > word["height"]):
+                segments.append([])
+            segments[-1].append(word)
+
+        for segment in segments:
+            text = " ".join(word["text"] for word in segment)
+            x = min(word["x0"] for word in segment)
+            y = min(word["top"] for word in segment)
+            right = max(word["x1"] for word in segment)
+            bottom = max(word["bottom"] for word in segment)
+            bbox = {"left": x, "top": y, "width": right - x, "height": bottom - y}
+            if previous_single_row and len(segments) == 1:
+                previous = lines[-1]
+                old = previous["bbox"]
+                # Keep the existing wrap repair on adjacent lines with the same margin.
+                if (abs(old["left"] - x) <= bbox["height"] and
+                        0 < y - old["top"] <= old["height"] + bbox["height"]):
+                    joined = repair_pdf_token_wraps(previous["text"] + "\n" + text)
+                    if "\n" not in joined:
+                        left = min(old["left"], x)
+                        previous.update(text=joined, bbox={
+                            "left": left, "top": old["top"],
+                            "width": max(old["left"] + old["width"], right) - left,
+                            "height": max(old["top"] + old["height"], bottom) - old["top"],
+                        })
+                        continue
+            lines.append({"text": text, "bbox": bbox})
+        previous_single_row = len(segments) == 1
+    return lines
+
+
 def extract_pdf_text(
     file_path: str,
 ) -> Tuple[List[str], Optional[str], str, List[str], Dict[str, Any]]:
@@ -885,11 +926,11 @@ def extract_pdf_text(
         import pdfplumber  # type: ignore
 
         page_texts: List[str] = []
+        layouts = []
         with pdfplumber.open(file_path) as pdf:
             for page in pdf.pages:
-                page_text = normalize_multiline_text(
-                    page.extract_text(x_tolerance=2, y_tolerance=3) or "",
-                ) or ""
+                lines = pdf_layout_lines(page)
+                page_text = "\n".join(line["text"] for line in lines)
                 # Keep linked destinations even when the PDF only displays a label.
                 urls = list(dict.fromkeys(
                     link["uri"] for link in page.hyperlinks
@@ -897,15 +938,15 @@ def extract_pdf_text(
                     and link["uri"].startswith(("https://", "http://", "mailto:"))
                     and link["uri"] not in page_text
                 ))
-                page_text = repair_pdf_token_wraps(page_text)
-                if urls:
-                    page_text = "\n".join([page_text, *urls])
-                page_texts.append(page_text)
+                lines.extend({"text": url, "bbox": None} for url in urls)
+                page_texts.append("\n".join(line["text"] for line in lines))
+                layouts.append({"lines": lines, "width": page.width, "height": page.height})
 
         text = normalize_multiline_text(
             "\n\n".join(page_text for page_text in page_texts if page_text),
         )
-        metadata["availableCapabilities"] = ["pdf_layout"]
+        metadata["availableCapabilities"] = ["pdf_layout", "positioned_pdf_lines"]
+        metadata["pageLayouts"] = layouts
         return page_texts, text, "local_pdf_layout", warnings, metadata
     except Exception:
         warnings.append(
@@ -934,24 +975,27 @@ def create_blocks(
     page_number: int,
     text: Optional[str],
     parser_kind: str,
+    positioned_lines: Optional[List[Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
-    if not text:
-        return []
-
-    lines = [normalize_inline_text(line) for line in re.split(r"\r?\n", text)]
-    lines = [line for line in lines if line]
+    lines = positioned_lines if positioned_lines is not None else [
+        {"text": line, "bbox": None} for line in (text or "").splitlines()
+    ]
     blocks: List[Dict[str, Any]] = []
 
-    for index, line in enumerate(lines):
+    for source in lines:
+        line = normalize_inline_text(source["text"])
+        if not line:
+            continue
+        index = len(blocks)
         blocks.append(
             {
                 "id": f"page_{page_number}_block_{index + 1}",
                 "pageNumber": page_number,
                 "readingOrder": index,
                 "text": line,
-                "kind": classify_block_kind(line),
+                "kind": "heading" if positioned_lines is not None and line.upper() in RESUME_HEADINGS else classify_block_kind(line),
                 "sectionHint": classify_section_hint(line),
-                "bbox": None,
+                "bbox": source["bbox"],
                 "sourceParserKinds": [parser_kind],
                 "sourceConfidence": 0.88,
                 "lineIds": [f"page_{page_number}_line_{index + 1}"],
@@ -967,12 +1011,14 @@ def create_blocks(
 def build_pages(
     page_texts: List[str],
     parser_kind: str,
+    layouts: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     pages: List[Dict[str, Any]] = []
     blocks: List[Dict[str, Any]] = []
 
     for page_number, page_text in enumerate(page_texts, start=1):
-        blocks_for_page = create_blocks(page_number, page_text or None, parser_kind)
+        layout = layouts[page_number - 1] if layouts else None
+        blocks_for_page = create_blocks(page_number, page_text, parser_kind, layout["lines"] if layout else None)
         line_count = len(
             [
                 line
@@ -1000,8 +1046,8 @@ def build_pages(
                 "quality": quality,
                 "qualityWarnings": [],
                 "usedOcr": False,
-                "width": None,
-                "height": None,
+                "width": layout["width"] if layout else None,
+                "height": layout["height"] if layout else None,
             },
         )
         blocks.extend(blocks_for_page)
@@ -1012,20 +1058,20 @@ def build_pages(
 def extract_document(
     file_path: str,
     file_kind: str,
-) -> Tuple[List[str], Optional[str], str, List[str], str, List[str], List[str]]:
+) -> Tuple[List[str], Optional[str], str, List[str], str, List[str], Dict[str, Any]]:
     if file_kind in {"plain_text", "markdown"}:
         text = extract_plain_text(file_path)
-        return [text] if text else [], text, "plain_text", [], "plain_text_native", ["text_input_available"], ["text_ingest"]
+        return [text] if text else [], text, "plain_text", [], "plain_text_native", ["text_input_available"], {"availableCapabilities": ["text_ingest"]}
 
     if file_kind == "docx":
         text, parser_kind, warnings = extract_docx_text(file_path)
-        return [text] if text else [], text, parser_kind, warnings, "docx_native", ["docx_sidecar_attempt"], ["docx_attempt"]
+        return [text] if text else [], text, parser_kind, warnings, "docx_native", ["docx_sidecar_attempt"], {"availableCapabilities": ["docx_attempt"]}
 
     if file_kind == "pdf":
         page_texts, text, parser_kind, warnings, metadata = extract_pdf_text(file_path)
         triage = ["python_sidecar_pdf_attempt", *metadata.get("availableCapabilities", [])]
-        capabilities = ["pdf_attempt", *metadata.get("availableCapabilities", [])]
-        return page_texts, text, parser_kind, warnings, "native_first", triage, capabilities
+        metadata["availableCapabilities"] = ["pdf_attempt", *metadata["availableCapabilities"]]
+        return page_texts, text, parser_kind, warnings, "native_first", triage, metadata
 
     return (
         [],
@@ -1034,7 +1080,7 @@ def extract_document(
         ["Unsupported file type for python sidecar."],
         "unsupported_fallback",
         ["unsupported_file_kind"],
-        ["unsupported_fallback"],
+        {"availableCapabilities": ["unsupported_fallback"]},
     )
 
 
@@ -1050,10 +1096,10 @@ def build_response(request: Dict[str, Any]) -> Dict[str, Any]:
         warnings,
         route_kind,
         triage_reasons,
-        available_capabilities,
+        metadata,
     ) = extract_document(file_path, file_kind)
 
-    pages, blocks = build_pages(page_texts, parser_kind)
+    pages, blocks = build_pages(page_texts, parser_kind, metadata.get("pageLayouts"))
     aggregate_line_count = sum(page["quality"]["lineCount"] for page in pages)
     aggregate_reading_order = (
         sum((page["quality"]["readingOrderConfidence"] or 0.0) for page in pages) / len(pages)
@@ -1104,7 +1150,7 @@ def build_response(request: Dict[str, Any]) -> Dict[str, Any]:
             "workerVersion": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
             "manifestVersion": "019-python-sidecar-v1",
             "runtimeLabel": f"python {sys.version_info.major}.{sys.version_info.minor}",
-            "availableCapabilities": ["routing_manifest", *available_capabilities],
+            "availableCapabilities": ["routing_manifest", *metadata["availableCapabilities"]],
             "executorVersions": {
                 parser_kind: str(script_path.stat().st_mtime_ns),
             },
