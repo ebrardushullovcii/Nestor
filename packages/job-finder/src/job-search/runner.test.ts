@@ -2675,17 +2675,36 @@ test("validated cards record successful access, while later auth evidence wins",
   const { runner, engine, store, context } = setup();
   const sites = createJobSitesStore(store);
   sites.add({ text: "https://partial.example/source" });
+  sites.record(1, {
+    health: "failed",
+    staleReason:
+      "Replay verification did not reproduce the expected path. No job cards were found.",
+    instructionStatus: "draft",
+    draftInstructionId: "draft-1",
+  });
   context.sources = sites.enabled().map(jobSiteTarget);
   engine.collectSource.mockImplementation(async ({ target, onCards }) => {
     await onCards?.([
       ...numberedCards(target.id, 5, "Backend Engineer"),
       ...numberedCards(target.id, 250, "Nurse", 5),
     ]);
+    expect(sites.get(1)).toMatchObject({
+      health: "healthy",
+      staleReason: null,
+      instructionStatus: "draft",
+      draftInstructionId: "draft-1",
+    });
     return { cards: [], complete: true, pagesRead: 1, notes: [] };
   });
   await runner.start({ postedWithin: "any" });
   await finished(runner);
-  expect(sites.get(1)).toMatchObject({ health: "healthy", lane: "http" });
+  expect(sites.get(1)).toMatchObject({
+    health: "healthy",
+    lane: "http",
+    staleReason: null,
+    instructionStatus: "draft",
+    validatedInstructionId: null,
+  });
   expect(sites.get(1)?.lastSearchedAt).toBeTruthy();
   expect(createSearchSourcesStore(store).list({}).rows[0]).toMatchObject({
     state: "done",
@@ -2713,6 +2732,12 @@ test.each([false, true])(
     const sites = createJobSitesStore(store);
     const access = createSourceAccessStore(store);
     sites.add({ text: "https://partial.example/source" });
+    const failedReplay = "Replay recorded no posting samples.";
+    sites.record(1, {
+      health: "failed",
+      staleReason: failedReplay,
+      instructionStatus: "draft",
+    });
     context.sources = sites.enabled().map(jobSiteTarget);
     access.request(1, "Sign in");
     const gate = deferred<void>();
@@ -2745,11 +2770,18 @@ test.each([false, true])(
     await runner.retrySource(1);
     await vi.waitFor(() => expect(engine.readListings).toHaveBeenCalled());
     expect(access.pending(1)).toBe(true);
-    expect(sites.get(1)?.health).not.toBe("healthy");
+    expect(sites.get(1)).toMatchObject({
+      health: "failed",
+      staleReason: failedReplay,
+    });
     gate.resolve(undefined);
     await finished(runner);
     expect(access.pending(1)).toBe(blocked);
-    expect(sites.get(1)?.health).toBe(blocked ? "needs_sign_in" : "healthy");
+    expect(sites.get(1)).toMatchObject({
+      health: blocked ? "needs_sign_in" : "healthy",
+      staleReason: blocked ? failedReplay : null,
+      instructionStatus: "draft",
+    });
   },
 );
 

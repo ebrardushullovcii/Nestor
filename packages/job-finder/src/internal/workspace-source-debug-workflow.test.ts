@@ -1,6 +1,7 @@
 import { DiscoveryRunResultSchema } from "@nestor/contracts";
 import { expect, test, vi } from "vitest";
 import { createSourceDebugServiceHarness } from "../source-debug.test-support";
+import { describeSourceCheckStop } from "./workspace-source-debug-workflow";
 import {
   createAgentAiClient,
   createAgentBrowserRuntime,
@@ -135,7 +136,7 @@ test.each([
     warning: "The replay could not load any job cards.",
   },
 ])(
-  "marks a formerly healthy site as failed after zero cards and $label",
+  "records the missing posting samples after $label and preserves the replay evidence",
   async ({ completionMode, incomplete, warning }) => {
     const seed = createSeed();
     seed.jobSites = [
@@ -162,6 +163,8 @@ test.each([
                 incomplete,
                 phaseCompletionMode: completionMode,
                 debugFindings: {
+                  summary:
+                    "Reached the listings and opened a posting detail page.",
                   navigationTips: ["Use the Jobs tab to open the listing."],
                 },
               },
@@ -174,26 +177,38 @@ test.each([
     jobSites.record(1, { health: "healthy" });
     const run = await service.runSourceDebug("1");
 
+    const diagnostic =
+      "Replay recorded no posting samples." +
+      (warning
+        ? ` ${warning}`
+        : incomplete
+          ? " Source check ended before it could verify the site."
+          : "");
     expect(await repository.listSourceDebugAttempts()).toContainEqual(
       expect.objectContaining({
         runId: run.id,
         phase: "replay_verification",
         outcome: "exhausted_no_progress",
+        resultSummary: diagnostic,
+        confirmedFacts: expect.arrayContaining([
+          "Reached the listings and opened a posting detail page.",
+        ]),
       }),
     );
-    expect(run.state).toBe("failed");
+    expect(run).toMatchObject({ state: "failed", finalSummary: diagnostic });
     expect(jobSites.get(1)).toMatchObject({
       health: "failed",
       instructionStatus: "draft",
-      staleReason:
-        warning ??
-        (incomplete
-          ? "Source check ended before it could verify the site."
-          : "Replay verification did not reproduce the expected path. No job cards were found."),
+      staleReason: diagnostic,
     });
     const artifact = (await repository.listSourceInstructionArtifacts()).find(
       (candidate) => candidate.id === run.instructionArtifactId,
     );
+    expect(artifact?.verification).toMatchObject({
+      outcome: "failed",
+      reason: diagnostic,
+      proofSummary: diagnostic,
+    });
     expect(artifact?.navigationGuidance).toContain(
       "Navigation note: Use the Jobs tab to open the listing.",
     );
@@ -208,3 +223,18 @@ test.each([
     );
   },
 );
+
+test("a stalled replay identifies the last page reached even if it recorded no samples", () => {
+  const detailUrl = "https://careers.example.test/jobs/1";
+  const summary = describeSourceCheckStop({
+    mode: "stalled",
+    phase: "replay_verification",
+    startingUrl: "https://careers.example.test/jobs",
+    lastUrl: detailUrl,
+    jobsFound: 0,
+    agentReason: "The detail page stopped loading.",
+  });
+  expect(summary).toContain(detailUrl);
+  expect(summary).toContain("The detail page stopped loading.");
+  expect(summary).not.toContain("did not reach a job list");
+});

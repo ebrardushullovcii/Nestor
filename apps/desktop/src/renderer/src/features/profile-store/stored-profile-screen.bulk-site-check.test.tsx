@@ -56,6 +56,7 @@ test("Job sites section summarizes unguided and blocked sites and runs Check all
       "https://validated.example.test/jobs",
       "https://missing-a.example.test/jobs",
       "https://blocked-b.example.test/jobs",
+      "https://replay.example.test/jobs",
       "https://disabled-c.example.test/jobs",
     ].join("\n"),
   });
@@ -63,6 +64,7 @@ test("Job sites section summarizes unguided and blocked sites and runs Check all
   const validated = rows.find((r) => r.url.includes("validated"))!;
   const missingA = rows.find((r) => r.url.includes("missing-a"))!;
   const blockedB = rows.find((r) => r.url.includes("blocked-b"))!;
+  const replay = rows.find((r) => r.url.includes("replay"))!;
   const disabledC = rows.find((r) => r.url.includes("disabled-c"))!;
   sites.record(validated.id, {
     health: "healthy",
@@ -97,6 +99,19 @@ test("Job sites section summarizes unguided and blocked sites and runs Check all
         checkSite: vi.fn((targetId: string) => {
           checkedIds.push(targetId);
           const blocked = targetId === String(blockedB.id);
+          if (targetId === String(replay.id)) {
+            sites.record(replay.id, {
+              health: "failed",
+              instructionStatus: "draft",
+              draftInstructionId: `inst-${targetId}`,
+              staleReason: "Replay recorded no posting samples.",
+            });
+            return Promise.resolve({
+              ...WORKFLOW_RESULT,
+              outcome: "failed",
+              message: "Replay recorded no posting samples.",
+            });
+          }
           if (!blocked)
             sites.record(Number(targetId), {
               health: "healthy",
@@ -132,10 +147,10 @@ test("Job sites section summarizes unguided and blocked sites and runs Check all
   const bar = await screen.findByRole("region", { name: "Bulk site check" });
   await waitFor(() =>
     expect(bar.textContent).toContain(
-      "2 of 3 enabled sites need site guidance",
+      "3 of 4 enabled sites need site guidance",
     ),
   );
-  expect(bar.textContent).toContain("1 blocked or need attention");
+  expect(bar.textContent).toContain("1 site needs attention");
   expect(bar.textContent).toContain(blockedB.label);
 
   fireEvent.click(
@@ -144,15 +159,23 @@ test("Job sites section summarizes unguided and blocked sites and runs Check all
 
   await waitFor(() =>
     expect([...checkedIds].sort()).toEqual(
-      [String(missingA.id), String(blockedB.id)].sort(),
+      [String(missingA.id), String(blockedB.id), String(replay.id)].sort(),
     ),
   );
   await waitFor(() =>
     expect(bar.textContent).toContain(
-      "Checked 2 sites. 1 validated · 0 draft · 1 blocked · 0 failed · 0 skipped",
+      "Checked 3 sites. 1 validated · 0 draft only · 1 blocked · 1 failed · 0 skipped",
     ),
   );
+  await waitFor(() =>
+    expect(bar.textContent).toContain("2 sites need attention"),
+  );
   fireEvent.click(within(bar).getByText("Site check details"));
+  expect(
+    within(bar).getByText(
+      `${replay.label} · failed — Replay recorded no posting samples.`,
+    ),
+  ).toBeTruthy();
   expect(
     within(bar).getByText(`${blockedB.label} · blocked — Sign in first.`),
   ).toBeTruthy();

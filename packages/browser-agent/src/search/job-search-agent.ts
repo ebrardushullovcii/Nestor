@@ -1067,6 +1067,16 @@ async function runJobSearchAgentPrivate(
     storeHiddenControls: (text) =>
       contextParts.store(text, SEARCH_CONTEXT_PART_CHARS),
   });
+  const sampleCount = () =>
+    `Recorded verification samples so far: ${collected.length}.`;
+  const withCheckProgress = (view: string) =>
+    isSourceCheck ? `${sampleCount()}\n${view}` : view;
+  const pageViews = {
+    describe: (page: ApplyFormObservation) =>
+      withCheckProgress(views.describe(page)),
+    describeFull: (page: ApplyFormObservation) =>
+      withCheckProgress(views.pinView(page)),
+  };
   const pageTools = createPageTools(
     {
       ...hands,
@@ -1110,10 +1120,7 @@ async function runJobSearchAgentPrivate(
         return observation;
       },
     },
-    {
-      describe: (observation) => views.describe(observation),
-      describeFull: (observation) => views.pinView(observation),
-    },
+    pageViews,
   );
   const trackBotCheck = createBotCheckTracker();
   let botCheckObservation: ApplyFormObservation | null = null;
@@ -1176,7 +1183,7 @@ async function runJobSearchAgentPrivate(
         pageTools.state.observation?.url ??
         config.startingUrls[0] ??
         "about:blank",
-      jobsFound: savedCount(),
+      jobsFound: isSourceCheck ? collected.length : savedCount(),
       stepCount: steps,
       currentAction,
       message,
@@ -1259,7 +1266,7 @@ async function runJobSearchAgentPrivate(
         ? `Ignored ${ignored} posting${ignored === 1 ? "" : "s"} outside this source's complete public feed. They were not saved under this source. Review the configured source catalog instead.`
         : null,
       isSourceCheck
-        ? `${savedCount()} sampled so far. Samples prove how the site works; they are not saved as results.`
+        ? sampleCount()
         : config.inventoryOnly
           ? `${savedCount()} listing card${savedCount() === 1 ? "" : "s"} collected so far from ${inspectedPageUrls.length} results ${inspectedPageUrls.length === 1 ? "view" : "views"} read in this run.`
           : `${savedCount()} saved so far.`,
@@ -1278,11 +1285,13 @@ async function runJobSearchAgentPrivate(
       type: "function",
       function: {
         name: "extract_jobs",
-        description: config.inventoryOnly
-          ? "Read the vacancy cards on this page, including off-screen items. Return observed URLs and facts. Record clearly unreachable postings as place rejections. Leave uncertain cases and full fit scoring to the later listing read."
-          : config.requestedListing
-            ? "Read the requested vacancy on this page, including its full description, facts and application link. Use any observed link to the actual requested posting. If the listing is unavailable or the card represents a distinct sub-index, report that outcome using the listing-read instructions."
-            : "Read every job posting on the current page and save the suitable ones. Supply rejected listing URLs with a reason category and a plain reason for every listing you ruled out; those decisions are recorded, not saved as matches. Tells you what was saved, rejected and already known.",
+        description: isSourceCheck
+          ? "Read postings on the current page and record structured posting samples to verify that the site guidance supports extraction. Include each posting's own URL and visible facts."
+          : config.inventoryOnly
+            ? "Read the vacancy cards on this page, including off-screen items. Return observed URLs and facts. Record clearly unreachable postings as place rejections. Leave uncertain cases and full fit scoring to the later listing read."
+            : config.requestedListing
+              ? "Read the requested vacancy on this page, including its full description, facts and application link. Use any observed link to the actual requested posting. If the listing is unavailable or the card represents a distinct sub-index, report that outcome using the listing-read instructions."
+              : "Read every job posting on the current page and save the suitable ones. Supply rejected listing URLs with a reason category and a plain reason for every listing you ruled out; those decisions are recorded, not saved as matches. Tells you what was saved, rejected and already known.",
         parameters: {
           type: "object",
           properties: {
@@ -1872,7 +1881,10 @@ async function runJobSearchAgentPrivate(
       function: {
         name: "save_jobs_from_data",
         description:
-          "Save listings you read from API JSON, feeds or other page data. Give each listing its own URL and its published description. Say with fullPostingText whether that description is the posting's complete text; a card or summary is read from its own URL before it is judged. Include the published pay wording and any skills, duties, qualifications or benefits stated by the employer. For unknown company or location use 'Company not stated' or 'Location not stated'. Omit optional unknown fields. This records your decisions; it does not reread the rendered page or assess fit.",
+          (isSourceCheck
+            ? "Record structured posting samples from observed API JSON, feeds or other page data to verify that the site guidance supports extraction."
+            : "Save listings you read from API JSON, feeds or other page data. A card or summary is read from its own URL before it is judged.") +
+          " Give each listing its own URL and its published description. Say with fullPostingText whether that description is the posting's complete text. Include the published pay wording and any skills, duties, qualifications or benefits stated by the employer. For unknown company or location use 'Company not stated' or 'Location not stated'. Omit optional unknown fields. This records your decisions; it does not reread the rendered page or assess fit.",
         parameters: {
           type: "object",
           properties: {
@@ -2081,7 +2093,7 @@ async function runJobSearchAgentPrivate(
         observation.url && prepare ? await prepare(observation.url) : false;
       return {
         kind: "ok",
-        content: `${prepared ? "The vault filled saved sign-in fields." : "No saved credential was filled on this page. Try the site's Google sign-in or another observed sign-in route."}\n${await pageTools.observe().then((page) => views.describe(page))}`,
+        content: `${prepared ? "The vault filled saved sign-in fields." : "No saved credential was filled on this page. Try the site's Google sign-in or another observed sign-in route."}\n${await pageTools.observe().then(pageViews.describe)}`,
       };
     },
   };
@@ -2107,8 +2119,9 @@ async function runJobSearchAgentPrivate(
             },
             coverageComplete: {
               type: "boolean",
-              description:
-                "Your coverage judgment: true when all in-scope listings have been covered (including when pagination stopped because remaining listings are outside the postedWithin window or filter scope); false only when unread in-scope result pages, cards or API pages remain.",
+              description: isSourceCheck
+                ? "Whether you completed the steps requested in this site's check."
+                : "Your coverage judgment: true when all in-scope listings have been covered (including when pagination stopped because remaining listings are outside the postedWithin window or filter scope); false only when unread in-scope result pages, cards or API pages remain.",
             },
             ...(config.requestedListing
               ? {
@@ -2121,8 +2134,9 @@ async function runJobSearchAgentPrivate(
             remainingWork: {
               type: "array",
               items: { type: "string" },
-              description:
-                "Unread in-scope pages, cards, queries or API cursors left behind, including their observed addresses or identifiers. Must be empty ([]) when coverageComplete is true or nothing in-scope remains unread — never put out-of-scope listings excluded by a date or filter window or explanatory notes here (mention those in reason instead).",
+              description: isSourceCheck
+                ? "Steps of the site check that you could not verify. Leave empty when the check is complete."
+                : "Unread in-scope pages, cards, queries or API cursors left behind, including their observed addresses or identifiers. Must be empty ([]) when coverageComplete is true or nothing in-scope remains unread — never put out-of-scope listings excluded by a date or filter window or explanatory notes here (mention those in reason instead).",
             },
             needsPerson: {
               type: "boolean",
@@ -2260,7 +2274,7 @@ async function runJobSearchAgentPrivate(
     }
     messages.push({
       role: "user",
-      content: `The page you have landed on:\n\n${views.pinView(landed)}`,
+      content: `The page you have landed on:\n\n${pageViews.describeFull(landed)}`,
     });
   } catch (error) {
     // A page that would not read at the start is a fact for the model, not
@@ -2489,8 +2503,13 @@ async function runJobSearchAgentPrivate(
       : { supersededContentBatchChars: SEARCH_SUPERSEDED_CONTENT_BATCH_CHARS }),
     supersededContent,
     supersededContentOnReconnect: supersededContent,
-    onHistoryCompacted: (retained) =>
-      views.restoreContext(retained, pageTools.state.observation),
+    onHistoryCompacted: (retained) => {
+      const restored = views.restoreContext(
+        retained,
+        pageTools.state.observation,
+      );
+      return restored ? withCheckProgress(restored) : restored;
+    },
     onStep: ({ step, note }) => {
       steps = step;
       emit(

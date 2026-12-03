@@ -247,6 +247,38 @@ test("checkEnabledSites runs sequentially, tracks failures, and respects stopBul
     { label: "Site Three", outcome: "draft" },
   ]);
   expect(hook.current.message).toBe(
-    "Checked 3 sites. 1 validated · 1 draft · 0 blocked · 1 failed · 0 skipped",
+    "Checked 3 sites. 1 validated · 1 draft only · 0 blocked · 1 failed · 0 skipped",
   );
+});
+
+test("bulk summary counts returned replay failures and excludes cancelled checks from sites checked", async () => {
+  install({
+    checkSite: async (targetId) => {
+      const checked = result("essentials");
+      if (targetId === "1") return { ...checked, outcome: "validated" };
+      if (targetId === "8") return { ...checked, outcome: "skipped" };
+      return {
+        ...checked,
+        outcome: "failed",
+        message: "Replay recorded no posting samples.",
+      };
+    },
+  });
+  const { result: hook } = renderHook(() => useProfileWorkflow());
+  await waitFor(() => expect(hook.current.state).not.toBeNull());
+  await act(() =>
+    hook.current.checkEnabledSites(
+      Array.from({ length: 8 }, (_, index) => ({
+        id: String(index + 1),
+        label: `Site ${index + 1}`,
+      })),
+    ),
+  );
+  expect(hook.current.message).toBe(
+    "Checked 7 sites. 1 validated · 0 draft only · 0 blocked · 6 failed · 1 skipped",
+  );
+  expect(hook.current.bulkSiteCheck?.results[1]).toMatchObject({
+    outcome: "failed",
+    message: "Replay recorded no posting samples.",
+  });
 });

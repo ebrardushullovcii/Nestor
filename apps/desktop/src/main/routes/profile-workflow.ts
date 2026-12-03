@@ -87,20 +87,16 @@ export function siteCheckOutcome(
   run: SourceDebugRunRecord | null,
   artifacts: readonly SourceInstructionArtifact[],
 ): ProfileSiteCheckOutcome {
-  if (!run || run.state === "interrupted") return "failed";
+  if (!run) return "failed";
   if (
     run.state === "cancelled" ||
+    run.state === "interrupted" ||
     run.state === "idle" ||
     run.state === "running"
   )
     return "skipped";
   if (run.state === "paused_manual") return "blocked";
 
-  const artifact = artifacts.find(
-    (item) =>
-      item.id === run.instructionArtifactId && item.basedOnRunId === run.id,
-  );
-  if (artifact?.status === "validated") return "validated";
   if (
     run.phaseSummaries.some(
       ({ completionMode }) =>
@@ -110,8 +106,15 @@ export function siteCheckOutcome(
     )
   )
     return "blocked";
+  const artifact = artifacts.find(
+    (item) =>
+      item.id === run.instructionArtifactId && item.basedOnRunId === run.id,
+  );
+  if (run.state === "failed" || artifact?.verification?.outcome === "failed")
+    return "failed";
+  if (artifact?.status === "validated") return "validated";
   if (artifact?.status === "draft") return "draft";
-  return run.state === "failed" ? "failed" : "skipped";
+  return "skipped";
 }
 
 async function runCommand(

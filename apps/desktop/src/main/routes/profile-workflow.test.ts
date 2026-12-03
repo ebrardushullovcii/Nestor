@@ -93,6 +93,33 @@ describe("siteCheckOutcome", () => {
     expect(siteCheckOutcome(run("failed"), [])).toBe("failed");
     expect(siteCheckOutcome(run("cancelled"), [])).toBe("skipped");
   });
+
+  it("counts a failed replay that saved a draft as failed", () => {
+    const failed = run("failed", { instructionArtifactId: "new" });
+    expect(siteCheckOutcome(failed, [artifact("draft", failed.id)])).toBe(
+      "failed",
+    );
+    expect(
+      siteCheckOutcome(completed, [
+        {
+          ...artifact("draft"),
+          verification: {
+            outcome: "failed",
+          } as SourceInstructionArtifact["verification"],
+        },
+      ]),
+    ).toBe("failed");
+  });
+
+  it.each(["cancelled", "interrupted"])(
+    "counts a %s check as skipped even with saved guidance",
+    (state) => {
+      const stopped = run(state, { instructionArtifactId: "new" });
+      expect(
+        siteCheckOutcome(stopped, [artifact("validated", stopped.id)]),
+      ).toBe("skipped");
+    },
+  );
 });
 
 describe("describeSiteCheck", () => {
