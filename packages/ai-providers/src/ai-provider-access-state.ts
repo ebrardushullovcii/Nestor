@@ -191,7 +191,18 @@ type Recheck = () => boolean;
 type RefusalListener = (block: AiAccessBlock) => void;
 
 let status: AiAccessStatus = "unknown";
-const blocks = new Map<string, AiAccessBlock & { retryAt: number }>();
+interface CredentialRejection {
+  status: number;
+  providerMessage: string;
+  retryAt: number;
+}
+const blocks = new Map<
+  string,
+  AiAccessBlock & {
+    retryAt: number;
+    rejections: WeakMap<typeof fetch, CredentialRejection>;
+  }
+>();
 const listeners = new Set<Listener>();
 const refusalListeners = new Set<RefusalListener>();
 const rechecks: Recheck[] = [];
@@ -268,6 +279,18 @@ export function runAiAccessRechecks(): boolean {
   return started;
 }
 
+/** A transport's pause belongs to the current block and expires with it. */
+export function aiProviderCredentialRejection(
+  credentials: string,
+  fetchImpl: typeof fetch,
+) {
+  return blocks.get(credentials)?.rejections.get(fetchImpl);
+}
+
+export function resetModelCredentialRejections(): void {
+  for (const block of blocks.values()) block.rejections = new WeakMap();
+}
+
 /** A model call the account refused. `retryAt` is when the transport tries it again. */
 export function noteAiProviderAccessFailure(input: {
   credentials: string;
@@ -275,6 +298,7 @@ export function noteAiProviderAccessFailure(input: {
   status: number;
   providerMessage: string;
   retryAt: number;
+  fetchImpl: typeof fetch;
   owner?: AiKeyOwner;
 }): void {
   const failure = describeAiAccessFailure(
@@ -296,7 +320,16 @@ export function noteAiProviderAccessFailure(input: {
       : (existing?.actionUrl ?? null),
     since: existing?.since ?? new Date().toISOString(),
     retryAt: Math.max(input.retryAt, existing?.retryAt ?? 0),
+    rejections:
+      existing?.rejections ?? new WeakMap<typeof fetch, CredentialRejection>(),
   };
+  if (input.status === 401 || input.status === 402) {
+    next.rejections.set(input.fetchImpl, {
+      status: input.status,
+      providerMessage: input.providerMessage,
+      retryAt: input.retryAt,
+    });
+  }
   const changed =
     status !== "blocked" ||
     !existing ||
@@ -321,7 +354,12 @@ export function noteAiProviderAccessFailure(input: {
 }
 
 /** A model call that went through: the account behind it lets calls through. */
-export function noteAiProviderRequestSucceeded(credentials: string): void {
+export function noteAiProviderRequestSucceeded(
+  credentials: string,
+  startedAt: number,
+): void {
+  const block = blocks.get(credentials);
+  if (block && startedAt < Date.parse(block.since)) return;
   const hadBlock = blocks.delete(credentials);
   if (blocks.size > 0) {
     if (hadBlock) emit();

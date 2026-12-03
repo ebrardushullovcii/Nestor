@@ -57,6 +57,7 @@ import {
 } from "./model-request-events";
 import {
   ACCOUNT_REFUSAL_PATTERN,
+  aiProviderCredentialRejection,
   aiKeyOwnerOf,
   noteAiProviderAccessFailure,
   noteAiProviderRequestSucceeded,
@@ -936,13 +937,6 @@ function describeError(error: unknown): string {
  * full read failing in turn), and retried them on the next search.
  */
 export const MODEL_AUTH_FAILURE_PAUSE_MS = 5 * 60_000;
-type CredentialRejections = Map<
-  string,
-  { until: number; error: ModelRequestHttpError }
->;
-// Per fetch implementation: the app has one; a test's own fetch mock starts
-// with nothing remembered.
-let rejectedCredentials = new WeakMap<typeof fetch, CredentialRejections>();
 interface ProviderRoute {
   retryAt: number;
   active: number;
@@ -1031,15 +1025,6 @@ function releaseProviderSlot(
   if (route.active < route.capacity)
     for (const wake of route.slotWaiters) wake();
 }
-function rejectionsFor(fetchImpl: typeof fetch): CredentialRejections {
-  let rejections = rejectedCredentials.get(fetchImpl);
-  if (!rejections) {
-    rejections = new Map();
-    rejectedCredentials.set(fetchImpl, rejections);
-  }
-  return rejections;
-}
-
 function originOf(url: string): string {
   try {
     return new URL(url).origin;
@@ -1062,10 +1047,7 @@ function credentialKey(url: string, headers: Record<string, string>): string {
   return `${origin}|${authorization}`;
 }
 
-/** Test seam: forget remembered rejections. */
-export function resetModelCredentialRejections(): void {
-  rejectedCredentials = new WeakMap();
-}
+export { resetModelCredentialRejections } from "./ai-provider-access-state";
 
 /**
  * Performs one logical model request with streaming liveness and retries.
@@ -1075,40 +1057,41 @@ export function resetModelCredentialRejections(): void {
 export async function performModelRequest(
   input: PerformModelRequestInput,
 ): Promise<ChatCompletionsPayload> {
-  const rejections = rejectionsFor(input.fetchImpl ?? fetch);
+  const startedAt = Date.now();
+  const fetchImpl = input.fetchImpl ?? fetch;
   const credentials = credentialKey(input.url, input.headers);
-  const rejection = rejections.get(credentials);
+  const rejection = aiProviderCredentialRejection(credentials, fetchImpl);
   const keyOwner = aiKeyOwnerOf(input.headers);
   const noteRefusal = (error: ModelRequestHttpError, retryAt: number) =>
     noteAiProviderAccessFailure({
       credentials,
+      fetchImpl,
       provider: originOf(input.url),
       status: error.status,
       providerMessage: error.message,
       retryAt,
       owner: keyOwner,
     });
-  if (rejection && rejection.until > Date.now()) {
-    noteRefusal(rejection.error, rejection.until);
-    throw new ModelRequestHttpError(
-      rejection.error.message,
-      rejection.error.status,
+  if (rejection && rejection.retryAt > startedAt) {
+    const error = new ModelRequestHttpError(
+      rejection.providerMessage,
+      rejection.status,
       null,
       keyOwner,
     );
+    noteRefusal(error, rejection.retryAt);
+    throw error;
   }
   try {
     const payload = await performModelRequestAttempts(input);
-    noteAiProviderRequestSucceeded(credentials);
+    noteAiProviderRequestSucceeded(credentials, startedAt);
     return payload;
   } catch (error) {
     if (error instanceof ModelRequestHttpError) {
       error.keyOwner = keyOwner;
       let retryAt = Date.now();
-      if (error.status === 401 || error.status === 402) {
+      if (error.status === 401 || error.status === 402)
         retryAt += MODEL_AUTH_FAILURE_PAUSE_MS;
-        rejections.set(credentials, { until: retryAt, error });
-      }
       noteRefusal(error, retryAt);
       if (isRejectedModelRequest(error)) recordModelRequestRejection(error);
     }

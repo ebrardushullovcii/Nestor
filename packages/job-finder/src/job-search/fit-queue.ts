@@ -260,6 +260,15 @@ export function createFitQueue(
       (job.description.length + job.title.length + job.location.length) / 3.5,
     ) + 500;
 
+  const deferUnanswered = (jobs: JobDetail[], error: unknown) => {
+    if (signal.aborted) return;
+    onError(error);
+    // An account refusal, rate limit or Stop may have parked this queue.
+    if (signal.aborted || !jobs.length) return;
+    for (const { id } of jobs) seen.delete(id);
+    deferred = true;
+  };
+
   const judge = async (batch: FitBatch, prefixWasWarm: boolean) => {
     const jobs = batch.entries.map(({ job }) => job);
     let release!: () => void;
@@ -436,9 +445,11 @@ export function createFitQueue(
         updates = await request;
       } catch (error) {
         requests.signal.throwIfAborted();
-        // Provider transports own recoverable failures. Surface a real request
-        // error; unscored jobs remain durable in the store for continuation.
-        if (!signal.aborted) onError(error);
+        // Keep streamed answers. The runner retries the rest in its delayed pass.
+        deferUnanswered(
+          asked.filter((job) => !answered.has(job.id)),
+          error,
+        );
         return;
       }
       requests.signal.throwIfAborted();
@@ -447,12 +458,12 @@ export function createFitQueue(
       for (const update of updates) answered.add(update.id);
       const missing = asked.filter((job) => !answered.has(job.id));
       if (missing.length) {
-        if (!signal.aborted)
-          onError(
-            new Error(
-              `Fit response omitted job ids: ${missing.map((job) => job.id).join(", ")}. Their listings remain saved and unscored.`,
-            ),
-          );
+        deferUnanswered(
+          missing,
+          new Error(
+            `Fit response omitted job ids: ${missing.map((job) => job.id).join(", ")}. Their listings remain saved and unscored.`,
+          ),
+        );
         return;
       }
       // A stream delta reports progress, not a completed cache write. Keep
@@ -631,7 +642,7 @@ export function createFitQueue(
     watchApplicationFitsWhileBusy();
     if (pending.size && (blocked || !canUsePrefix())) requests.wake.add(pump);
     else requests.wake.delete(pump);
-    if (!pending.size || drainers || deferred) clearTimer();
+    if (!pending.size || drainers) clearTimer();
     else if (!partialTimer && !partialReady) {
       partialTimer = setTimeout(() => {
         partialTimer = null;

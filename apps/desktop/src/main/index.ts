@@ -34,7 +34,11 @@ import type * as JobFinderServicesApi from "./services/job-finder";
 import type * as LiveAssistantApi from "./services/live-assistant";
 import { registerDesktopProcessTrace } from "./setup/desktop-process-trace";
 
-registerDesktopProcessTrace(app);
+const currentDir = path.dirname(fileURLToPath(import.meta.url));
+registerDesktopProcessTrace(
+  app,
+  path.join(currentDir, "..", ".verify-build.json"),
+);
 
 function recordStartupDiagnostic(message: string, error?: unknown) {
   if (!startupDiagnosticsPath || process.env.ELECTRON_ENABLE_LOGGING !== "1") {
@@ -62,7 +66,6 @@ function recordStartupDiagnostic(message: string, error?: unknown) {
   }
 }
 
-const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const jobFinderShutdownTimeoutMs = 15_000;
 const advancedInterviewSurfacesEnabled = areAdvancedInterviewSurfacesEnabled();
 

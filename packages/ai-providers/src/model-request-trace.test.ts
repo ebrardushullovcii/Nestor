@@ -81,6 +81,37 @@ test("transport records the effective streamed request and reported model withou
 });
 
 const headers = { "content-type": "text/event-stream" };
+
+test("OpenCode billing failures keep the actionable link and redact its workspace in provider traces", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-provider-trace-"));
+  const workspace = "wrk_Test123";
+  const message = `Insufficient balance. Visit https://opencode.ai/console/${workspace}/billing.`;
+  try {
+    vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
+    await expect(
+      performModelRequest({
+        url: "https://opencode.ai/zen/v1/chat/completions",
+        apiMode: "chat_completions",
+        headers: {},
+        body: { model: "fixture", messages: [] },
+        fetchImpl: () =>
+          Promise.resolve(
+            Response.json({ error: { message } }, { status: 402 }),
+          ),
+      }),
+    ).rejects.toThrow(message);
+    const raw = readFileSync(
+      path.join(dir, `events-${process.pid}.jsonl`),
+      "utf8",
+    );
+    expect(raw).not.toContain(workspace);
+    expect(raw).toContain(
+      "https://opencode.ai/console/[redacted-workspace]/billing.",
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 const done =
   'data: {"choices":[{"delta":{"content":"Done"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
 const reasoning =
