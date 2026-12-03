@@ -43,29 +43,49 @@ beforeEach(() => {
   });
 });
 
-it("identifies a path-based site label in the picker", async () => {
-  const store = openJobStore(":memory:");
-  try {
-    const sites = createJobSitesStore(store);
-    sites.add({ text: "https://remotive.com/remote-jobs" });
-    sites.update({ id: sites.list().rows[0]!.id, label: "Remote jobs" });
-    vi.spyOn(window.nestor.jobs, "run").mockResolvedValue(
-      sites.list({ selection: { all: true, except: [] } }),
+it.each([
+  {
+    url: "https://remotive.com/remote-jobs",
+    label: "Remote jobs",
+    display: "remotive.com",
+  },
+  {
+    url: "https://berlinstartupjobs.com/engineering/",
+    label: "Engineering",
+    display: "berlinstartupjobs.com/engineering",
+  },
+  {
+    url: "https://jobspresso.co/remote-work/",
+    label: "Remote work",
+    display: "jobspresso.co/remote-work",
+  },
+])(
+  "identifies $display for a path-based site label in the picker",
+  async ({ url, label, display }) => {
+    const store = openJobStore(":memory:");
+    try {
+      const sites = createJobSitesStore(store);
+      sites.add({ text: url });
+      sites.update({ id: sites.list().rows[0]!.id, label });
+      vi.spyOn(window.nestor.jobs, "run").mockResolvedValue(
+        sites.list({ selection: { all: true, except: [] } }),
+      );
+    } finally {
+      store.close();
+    }
+    render(
+      <MemoryRouter>
+        <SitePicker
+          value={{ all: true, except: [] }}
+          onChange={() => undefined}
+        />
+      </MemoryRouter>,
     );
-  } finally {
-    store.close();
-  }
-  render(
-    <MemoryRouter>
-      <SitePicker
-        value={{ all: true, except: [] }}
-        onChange={() => undefined}
-      />
-    </MemoryRouter>,
-  );
-  fireEvent.click(await screen.findByRole("button", { name: "All 1 site" }));
-  expect(await screen.findByText("remotive.com")).toBeTruthy();
-});
+    fireEvent.click(await screen.findByRole("button", { name: "All 1 site" }));
+    expect(await screen.findByText(display)).toBeTruthy();
+    expect(screen.queryByText(label, { exact: true })).toBeNull();
+  },
+);
 
 it("closes the kept site's picker when opening Profile's Job sites", async () => {
   render(

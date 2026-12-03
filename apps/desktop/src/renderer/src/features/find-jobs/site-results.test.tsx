@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
 import {
+  jobSiteLabel,
   JobSearchSettingsSchema,
   type JobSearchSourceQuery,
 } from "@nestor/contracts";
@@ -18,8 +19,6 @@ import {
   describeSiteSummaryCounts,
   SiteResults,
 } from "./site-results";
-
-import { siteDisplayName } from "./site-display-name";
 
 afterEach(cleanup);
 test("900 source results page on demand and repeat totals distinguish listings from new jobs", async () => {
@@ -87,6 +86,56 @@ test("900 source results page on demand and repeat totals distinguish listings f
     await waitFor(() =>
       expect(document.querySelectorAll("[data-site-result]")).toHaveLength(25),
     );
+  } finally {
+    store.close();
+  }
+});
+
+test("long address labels can wrap within their site result rows", async () => {
+  const address = `example.com/careers/${"engineering_role_".repeat(10)}team`;
+  const url = `https://www.${address}/`;
+  const store = openJobStore(":memory:");
+  try {
+    const search = store.searches.start(JobSearchSettingsSchema.parse({}), 1);
+    const sources = createSearchSourcesStore(store);
+    sources.put(search.id, {
+      sourceId: "1",
+      label: jobSiteLabel(url),
+      url,
+      state: "done",
+      lane: "http",
+      phase: null,
+      cards: 0,
+      related: 0,
+      unrelated: 0,
+      seen: 0,
+      failedReads: 0,
+      found: 0,
+      added: 0,
+      hidden: 0,
+      message: null,
+    });
+    Object.defineProperty(window, "nestor", {
+      configurable: true,
+      value: {
+        jobs: {
+          run: (_name: string, input: JobSearchSourceQuery) =>
+            Promise.resolve(sources.list(input)),
+        },
+      },
+    });
+    render(<SiteResults searchId={search.id} revision={1} />);
+    fireEvent.click(screen.getByText("What each site found"));
+
+    const name = await screen.findByText(address, { selector: "strong" });
+    expect(name.classList.contains("[overflow-wrap:anywhere]")).toBe(true);
+    for (const selector of [
+      "li",
+      "ul",
+      '[aria-label="Per-site search results"]',
+    ]) {
+      expect(name.closest(selector)?.classList.contains("min-w-0")).toBe(true);
+    }
   } finally {
     store.close();
   }
@@ -280,27 +329,6 @@ test.each(["partial", "failed", "stopped"] as const)(
     }
   },
 );
-
-test("a site with no name of its own reads by its address", () => {
-  expect(
-    siteDisplayName("127.0.0.1:59693/atlas", "http://127.0.0.1:59693/atlas/"),
-  ).toBe("Atlas");
-  expect(
-    siteDisplayName("", "https://www.example.com/careers/open-roles"),
-  ).toBe("example.com");
-  expect(siteDisplayName("www.example.com", "https://www.example.com/")).toBe(
-    "example.com",
-  );
-  expect(siteDisplayName("Lever replica", "http://127.0.0.1:1/lever/")).toBe(
-    "Lever replica",
-  );
-});
-
-test("a source URL with an undecodable path still has a display name", () => {
-  expect(siteDisplayName("", "https://board.example/careers/%FF")).toBe(
-    "board.example",
-  );
-});
 
 test("site counts read in plain words", () => {
   expect(

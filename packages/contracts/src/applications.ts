@@ -145,6 +145,12 @@ const sentResumeMetadata = {
   level: ResumeLevelSchema.nullable(),
   textContent: z.string().nullable(),
 };
+const archivedResumeMetadata = {
+  ...sentResumeMetadata,
+  available: z.literal(true),
+  fileName: z.string().min(1),
+  matchesPreflightHash: z.boolean(),
+};
 
 export const SentResumeSchema = z.discriminatedUnion("provenance", [
   z
@@ -157,11 +163,14 @@ export const SentResumeSchema = z.discriminatedUnion("provenance", [
     .strict(),
   z
     .object({
-      ...sentResumeMetadata,
+      ...archivedResumeMetadata,
       provenance: z.literal("archived_attachment_unconfirmed"),
-      available: z.literal(true),
-      fileName: z.string().min(1),
-      matchesPreflightHash: z.boolean(),
+    })
+    .strict(),
+  z
+    .object({
+      ...archivedResumeMetadata,
+      provenance: z.literal("archived_no_pdf_upload_recorded"),
     })
     .strict(),
   z
