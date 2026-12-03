@@ -257,6 +257,9 @@ describe("application commands in main", () => {
         },
         resumeFilePath: null,
       });
+      await expect(
+        executeApplicationStoreCommand("preview-application-resume", target),
+      ).resolves.toEqual(Buffer.from("%PDF-1.4\noriginal upload"));
       expect(mocks.getResumeArtifact).toHaveBeenCalledWith(5, 1);
       expect(mocks.findResumeArtifact).toHaveBeenCalledWith(
         5,
@@ -325,6 +328,9 @@ describe("application commands in main", () => {
           matchesPreflightHash: true,
         },
       });
+      await expect(
+        executeApplicationStoreCommand("preview-application-resume", target),
+      ).resolves.toEqual(Buffer.from("%PDF-1.4\npreflight archive"));
       expect(mocks.resumePathsByHash).toHaveBeenCalledWith(11, archive.sha256);
       await expect(
         executeApplicationStoreCommand("open-application-resume", target),
@@ -341,6 +347,9 @@ describe("application commands in main", () => {
 
       // Check again when the action runs, since the file can change after rendering.
       await writeFile(archive.filePath, "%PDF-1.4\nreplacement");
+      await expect(
+        executeApplicationStoreCommand("preview-application-resume", target),
+      ).resolves.toBeNull();
       await expect(
         executeApplicationStoreCommand("open-application-resume", target),
       ).resolves.toBe("unavailable");

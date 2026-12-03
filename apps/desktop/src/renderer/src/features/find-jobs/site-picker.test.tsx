@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { createJobSitesStore, openJobStore } from "@nestor/db/job-store";
 import type { JobSitePage } from "@nestor/contracts";
 import {
   act,
@@ -40,6 +41,30 @@ beforeEach(() => {
       },
     },
   });
+});
+
+it("identifies a path-based site label in the picker", async () => {
+  const store = openJobStore(":memory:");
+  try {
+    const sites = createJobSitesStore(store);
+    sites.add({ text: "https://remotive.com/remote-jobs" });
+    sites.update({ id: sites.list().rows[0]!.id, label: "Remote jobs" });
+    vi.spyOn(window.nestor.jobs, "run").mockResolvedValue(
+      sites.list({ selection: { all: true, except: [] } }),
+    );
+  } finally {
+    store.close();
+  }
+  render(
+    <MemoryRouter>
+      <SitePicker
+        value={{ all: true, except: [] }}
+        onChange={() => undefined}
+      />
+    </MemoryRouter>,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "All 1 site" }));
+  expect(await screen.findByText("remotive.com")).toBeTruthy();
 });
 
 it("closes the kept site's picker when opening Profile's Job sites", async () => {

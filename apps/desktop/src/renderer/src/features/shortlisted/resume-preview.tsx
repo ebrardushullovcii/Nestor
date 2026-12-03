@@ -15,8 +15,8 @@ import {
 } from "@renderer/components/ui/segmented-control";
 
 /** A letter page at 96 px per inch, the size the renderer lays out. */
-const PAGE_WIDTH = 816;
-const PAGE_HEIGHT = 1056;
+export const PAGE_WIDTH = 816;
+export const PAGE_HEIGHT = 1056;
 /** The warm desk around the paper. */
 const DESK_PADDING = 24;
 const ZOOM_STEPS: readonly number[] = [
@@ -65,10 +65,10 @@ export function stepZoom(scale: number, direction: 1 | -1): number {
 }
 
 /** The width-filling scale for a desk of `deskWidth` pixels (its padding included). */
-export function fitWidthScale(deskWidth: number): number {
+export function fitWidthScale(deskWidth: number, minimum = MIN_ZOOM): number {
   return Math.min(
     MAX_ZOOM,
-    Math.max(MIN_ZOOM, (deskWidth - DESK_PADDING * 2) / PAGE_WIDTH),
+    Math.max(minimum, (deskWidth - DESK_PADDING * 2) / PAGE_WIDTH),
   );
 }
 
@@ -110,7 +110,7 @@ export function openingZoom(deskWidth: number): ResumeZoom {
  * replaces it, so the paper lands where its skeleton was, at the same size.
  * Read before the first paint, so the page never draws once at 100% first.
  */
-function useDesk() {
+function useDesk(fitOnOpen = false) {
   const deskRef = useRef<HTMLDivElement>(null);
   const [deskWidth, setDeskWidth] = useState<number | null>(null);
   // Decided from the measured desk (below), never taken as it was: a scale
@@ -134,17 +134,19 @@ function useDesk() {
   }, []);
   // The opening scale is decided once, from the first measured width; the
   // person's own choice is never overridden afterwards.
-  const current: ResumeZoom =
-    zoom ?? (deskWidth === null ? "fit" : openingZoom(deskWidth));
+  const opening =
+    fitOnOpen || deskWidth === null ? "fit" : openingZoom(deskWidth);
+  const current: ResumeZoom = zoom ?? opening;
   useEffect(() => {
-    if (zoom === null && deskWidth !== null)
-      setZoomState(openingZoom(deskWidth));
-  }, [zoom, deskWidth]);
+    if (zoom === null && deskWidth !== null) setZoomState(opening);
+  }, [zoom, deskWidth, opening]);
   const setZoom = (next: ResumeZoom) => {
     chosenZoom = next;
     setZoomState(next);
   };
-  const fit = deskWidth === null ? 1 : fitWidthScale(deskWidth);
+  // A sent record can be much narrower than the Shortlisted reading pane.
+  const fit =
+    deskWidth === null ? 1 : fitWidthScale(deskWidth, fitOnOpen ? 0 : MIN_ZOOM);
   return {
     deskRef,
     zoom: current,
@@ -163,15 +165,17 @@ function useDesk() {
  * so ⌘Enter still approves and a link in the resume never navigates the
  * preview).
  */
-export function ResumePaper(props: {
-  html: string;
-  pageCount: number | null;
-  /** What the page is, for the region's name ("Tailored resume"). */
-  label?: string;
-  /** A quiet note at the toolbar's start, after the page count. */
-  note?: ReactNode;
-}) {
-  const { deskRef, zoom, setZoom, scale } = useDesk();
+export function ResumePaper(
+  props: ({ html: string } | { children: ReactNode }) & {
+    pageCount: number | null;
+    fitOnOpen?: boolean;
+    /** What the page is, for the region's name ("Tailored resume"). */
+    label?: string;
+    /** A quiet note at the toolbar's start, after the page count. */
+    note?: ReactNode;
+  },
+) {
+  const { deskRef, zoom, setZoom, scale } = useDesk(props.fitOnOpen);
   // The page at the middle of the desk, for "Page 2 of 3".
   const [page, setPage] = useState(1);
 
@@ -292,17 +296,21 @@ export function ResumePaper(props: {
             width: PAGE_WIDTH * scale,
           }}
         >
-          <iframe
-            className="pointer-events-none origin-top-left border-0 bg-white"
-            srcDoc={withPaperBackdrop(props.html)}
-            style={{
-              height,
-              transform: `scale(${scale})`,
-              width: PAGE_WIDTH,
-            }}
-            tabIndex={-1}
-            title={props.label ?? "Resume preview"}
-          />
+          {"html" in props ? (
+            <iframe
+              className="pointer-events-none origin-top-left border-0 bg-white"
+              srcDoc={withPaperBackdrop(props.html)}
+              style={{
+                height,
+                transform: `scale(${scale})`,
+                width: PAGE_WIDTH,
+              }}
+              tabIndex={-1}
+              title={props.label ?? "Resume preview"}
+            />
+          ) : (
+            <div className="flex h-full flex-col">{props.children}</div>
+          )}
         </div>
       </div>
     </div>

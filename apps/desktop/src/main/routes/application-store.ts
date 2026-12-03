@@ -89,12 +89,15 @@ export async function executeApplicationStoreCommand(
         store.forJobs(ApplicationsForJobsInputSchema.parse(input).jobIds),
       );
     case "get-application-details":
+    case "preview-application-resume":
     case "open-application-resume":
     case "reveal-application-resume": {
       const { id } = ApplicationTargetSchema.parse(input);
       const record = await readApplicationRecord(store, id);
       if (actionId === "get-application-details")
         return record?.details ?? null;
+      if (actionId === "preview-application-resume")
+        return record?.pdfBytes ?? null;
       if (!record?.filePath)
         return ApplicationResumeActionResultSchema.parse("unavailable");
       if (actionId === "reveal-application-resume") {
@@ -200,6 +203,7 @@ export function registerApplicationStoreRoutes(ipcMain: IpcMain): void {
     "list-applications",
     "applications-for-jobs",
     "get-application-details",
+    "preview-application-resume",
     "open-application-resume",
     "reveal-application-resume",
     "stop-application",

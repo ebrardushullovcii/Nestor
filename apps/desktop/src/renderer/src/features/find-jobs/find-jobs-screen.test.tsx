@@ -523,6 +523,17 @@ it("offers Retry fit for retained unfinished jobs and Stop fit only while runnin
   };
   const view = render(
     <MemoryRouter>
+      <SearchStatus
+        status={{ ...status, fitError: null, fitChecking: 5137 }}
+        error={null}
+        noSites={false}
+      />
+    </MemoryRouter>,
+  );
+  expect(screen.queryByRole("button", { name: "Retry fit" })).toBeNull();
+  expect(screen.queryByText(/Retry fit continues/)).toBeNull();
+  view.rerender(
+    <MemoryRouter>
       <SearchStatus status={status} error={null} noSites={false} />
     </MemoryRouter>,
   );

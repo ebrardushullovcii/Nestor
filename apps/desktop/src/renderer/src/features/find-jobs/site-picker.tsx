@@ -1,3 +1,4 @@
+import { siteDisplayName } from "./site-display-name";
 import { cn } from "@renderer/lib/cn";
 import type { JobSiteSelection } from "@nestor/contracts";
 import { ChevronDown } from "lucide-react";
@@ -179,7 +180,7 @@ export function SitePicker(props: {
                     />
                     <SiteIcon url={site.url} />
                     <span className="min-w-0 truncate text-(length:--text-small) text-foreground">
-                      {site.label}
+                      {siteDisplayName(site.label, site.url)}
                     </span>
                   </label>
                 </li>

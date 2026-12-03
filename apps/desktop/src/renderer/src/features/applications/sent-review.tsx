@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useState, type ReactNode } from "react";
 import type {
   ApplicationDetails,
   ApplicationReviewAnswer,
@@ -29,6 +29,8 @@ import {
 } from "@renderer/features/shortlisted/resume-format";
 import { cn } from "@renderer/lib/cn";
 import { formatWhen } from "./tracker-format";
+
+const ArchivedPdfPreview = lazy(() => import("./archived-pdf-preview"));
 
 /**
  * A multi-select answer is stored as a JSON list of its exact options so an
@@ -94,8 +96,10 @@ function ResumeFile(props: {
   fields: string[];
 }) {
   const { resume, id } = props;
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
   const [busy, setBusy] = useState<"open" | "reveal" | null>(null);
+  const markUnavailable = useCallback(() => setUnavailable(true), []);
   const { showToast } = useToast();
   const provenance = unavailable
     ? "unavailable"
@@ -205,6 +209,20 @@ function ResumeFile(props: {
           </div>
         ) : null}
       </div>
+      {available ? (
+        <Disclosure
+          summary="Preview PDF"
+          summaryClassName="-ml-2"
+          open={previewOpen}
+          onOpenChange={setPreviewOpen}
+        >
+          {previewOpen ? (
+            <Suspense fallback={<p role="status">Opening the PDF…</p>}>
+              <ArchivedPdfPreview id={id} onUnavailable={markUnavailable} />
+            </Suspense>
+          ) : null}
+        </Disclosure>
+      ) : null}
       {resume?.textContent ? (
         <Disclosure
           // Without the PDF, the saved words are the record: open them.
@@ -649,6 +667,7 @@ export function SentReview(props: { details: ApplicationDetails }) {
         {filledLine}
       </div>
       <ResumeFile
+        key={props.details.application.id}
         fields={resumeFields}
         id={props.details.application.id}
         resume={resume}

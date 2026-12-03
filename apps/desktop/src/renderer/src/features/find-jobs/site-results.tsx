@@ -1,3 +1,4 @@
+import { siteDisplayName } from "./site-display-name";
 import { ChevronDown } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
@@ -130,42 +131,6 @@ export function describeCounts(source: {
       ? [`${plural(source.failedReads, "page")} couldn’t be read`]
       : []),
   ].join(" · ");
-}
-
-/**
- * A site without a name of its own reads by what its address names: the
- * last part of its path ("…/atlas" is "Atlas"), else its host without
- * "www." and port. A name someone gave it is kept as it is.
- */
-export function siteDisplayName(label: string, url: string): string {
-  const bare = label.trim();
-  let parsed: URL | null = null;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return bare || url;
-  }
-  const host = parsed.hostname.replace(/^www\./u, "");
-  const looksLikeAddress =
-    !bare ||
-    /^https?:\/\//iu.test(bare) ||
-    bare.replace(/\/+$/u, "") ===
-      `${parsed.host}${parsed.pathname}`.replace(/\/+$/u, "") ||
-    bare === parsed.host ||
-    bare === host;
-  if (!looksLikeAddress) return bare;
-  const segment = parsed.pathname.split("/").filter(Boolean).at(-1);
-  if (segment) {
-    try {
-      const words = decodeURIComponent(segment).replace(/[-_]+/gu, " ").trim();
-      if (words && !/^\d+$/u.test(words))
-        return words.charAt(0).toUpperCase() + words.slice(1);
-    } catch {
-      // A URL can contain an encoded path that cannot be decoded as UTF-8.
-      return host;
-    }
-  }
-  return host;
 }
 
 /** Only an opened page is read. A search status never transports all 900 sites. */

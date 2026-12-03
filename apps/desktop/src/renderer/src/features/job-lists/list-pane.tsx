@@ -1478,8 +1478,7 @@ export function ListPane<Row extends { id: number }>(props: {
         ) : null}
         <header
           className={cn(
-            // One 44px row; a narrow list in select mode takes a second
-            // row for its verbs (below).
+            // Selection actions can take additional rows on a narrow list.
             "@container/listbar flex min-h-11 shrink-0 items-center gap-2 border-b border-(--surface-panel-border) px-3",
             // A list that could not be read has no count to show and no
             // rows to select: no empty bar over its error.
@@ -1497,12 +1496,9 @@ export function ListPane<Row extends { id: number }>(props: {
         >
           {selecting ? (
             <div
-              // A narrow bar (under 28rem: the reading list beside a
-              // resume, a docked list) has two rows from the moment select
-              // mode opens, before anything is ticked, so ticking never
-              // moves the rows: the count and "Select all N matching" on
-              // the first, the verbs and Done in words on the second.
-              className="flex min-w-0 flex-1 items-center gap-2 @max-md/listbar:flex-wrap @max-md/listbar:gap-y-1.5 @max-md/listbar:py-1.5"
+              // Keep the count and select-all together. On narrow lists the
+              // actions start below them and wrap as whole buttons.
+              className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1.5 py-1.5"
               data-selection-bar
             >
               <span className="flex w-6 shrink-0 justify-center">
@@ -1592,12 +1588,9 @@ export function ListPane<Row extends { id: number }>(props: {
                   </Button>
                 ) : null}
               </div>
-              <div className="flex shrink-0 items-center gap-2 @max-md/listbar:min-h-8 @max-md/listbar:basis-full @max-md/listbar:pl-8">
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1.5 @max-md/listbar:min-h-8 @max-md/listbar:basis-full">
                 {props.selectedCount > 0 ? props.bulkActions : null}
-                {/* The tri-state box clears too; a narrow bar drops the
-                    word so the count and the actions fit. */}
                 <Button
-                  className="hidden @xl/listbar:inline-flex"
                   disabled={props.selectedCount === 0}
                   onClick={() => select(SELECTING)}
                   size="toolbar"

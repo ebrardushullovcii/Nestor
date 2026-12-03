@@ -7,7 +7,7 @@ import { classifyFailure } from "@renderer/features/job-finder/lib/describe-fail
  * stopped… Retry preparation…") repeated itself, named machinery and
  * offered a recovery the buttons already are, so it never reaches the
  * screen whole: known causes get their own sentence, and an unknown reason
- * keeps only its first sentence when that one is plain.
+ * keeps its first recorded sentence.
  */
 export function applyFailureCause(reason: string | null | undefined): string {
   const text = reason?.trim() ?? "";
@@ -16,12 +16,9 @@ export function applyFailureCause(reason: string | null | undefined): string {
   const kind = classifyFailure(text);
   const known = KIND_CAUSE[kind];
   if (known) return known;
-  const first = /^[^.!?]*[.!?]?/u.exec(text)?.[0]?.trim() ?? "";
-  return first.length > 0 && first.length <= 140 && !ENGINE_WORDS.test(first)
-    ? /[.!?]$/u.test(first)
-      ? first
-      : `${first}.`
-    : GENERIC;
+  // A domain or URL in a recorded stop is part of the sentence.
+  const first = text.split(/(?<=[.!?])\s+|\n/u, 1)[0]!.trim();
+  return /[.!?…]["”]?$/u.test(first) ? first : `${first}.`;
 }
 
 /** A failure alone does not establish what the site received. */
@@ -33,10 +30,6 @@ const GENERIC = "Apply couldn’t finish this application.";
 
 const PAGE_NOT_OPENED =
   /could not (?:load|open) (?:this|the) (?:employer|application) page|could not open the application page|ApplicationNavigationError/iu;
-
-/** Words of the engine, never of the screen. */
-const ENGINE_WORDS =
-  /dedicated\s+browser|preparation|runtime|playwright|chromium|selector|goto|stack|\bError\b|https?:\/\//iu;
 
 const KIND_CAUSE: Partial<Record<ReturnType<typeof classifyFailure>, string>> =
   {

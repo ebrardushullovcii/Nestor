@@ -189,6 +189,9 @@ declare global {
         getApplicationDetails: (
           input: ApplicationTarget,
         ) => Promise<ApplicationDetails | null>;
+        previewApplicationResume: (
+          input: ApplicationTarget,
+        ) => Promise<Uint8Array | null>;
         openApplicationResume: (
           input: ApplicationTarget,
         ) => Promise<ApplicationResumeActionResult>;

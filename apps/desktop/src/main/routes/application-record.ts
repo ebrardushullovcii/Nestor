@@ -14,7 +14,7 @@ import { applicationIdentity } from "@nestor/job-finder/applications";
 async function verifiedPdf(
   paths: string[],
   digest: string,
-): Promise<string | null> {
+): Promise<{ path: string; bytes: Buffer } | null> {
   for (const candidate of new Set(paths)) {
     try {
       if (!path.isAbsolute(candidate)) continue;
@@ -29,7 +29,7 @@ async function verifiedPdf(
         bytes.subarray(0, 1024).includes("%PDF-") &&
         createHash("sha256").update(bytes).digest("hex") === digest
       )
-        return file;
+        return { path: file, bytes };
     } catch {
       // A moved or deleted file can still have another archived copy.
     }
@@ -43,7 +43,10 @@ async function resolveSentResume(
   receipt: SubmissionOutcomeRecord | null,
   attempt: number | undefined,
   card: ApplicationReviewCard | null,
-): Promise<{ metadata: SentResume; path: string | null }> {
+): Promise<{
+  metadata: SentResume;
+  pdf: Awaited<ReturnType<typeof verifiedPdf>>;
+}> {
   const prefix = "document_resume_";
   const files = card?.attachments.filter(
     (file) =>
@@ -93,16 +96,16 @@ async function resolveSentResume(
     const candidates = [upload?.filePath, artifact?.filePath].filter(
       (filePath): filePath is string => Boolean(filePath),
     );
-    const filePath = await verifiedPdf([...candidates, ...archived], digest);
+    const pdf = await verifiedPdf([...candidates, ...archived], digest);
     const source = upload ?? (artifactHash === digest ? artifact : null);
     const metadata = {
       fileName: file.fileName,
       level: source?.level ?? null,
       textContent: source?.textContent ?? null,
     };
-    if (filePath) {
+    if (pdf) {
       return {
-        path: filePath,
+        pdf,
         metadata: {
           ...metadata,
           provenance: "verified_sent_pdf",
@@ -122,7 +125,7 @@ async function resolveSentResume(
   // both take precedence over a different preparation.
   if (attachmentFallback) {
     return {
-      path: null,
+      pdf: null,
       metadata: {
         ...attachmentFallback,
         provenance: "unavailable",
@@ -136,14 +139,14 @@ async function resolveSentResume(
   if (digest) {
     const archived = store.resumePathsByHash(application.jobId, digest);
     const candidates = artifact ? [artifact.filePath, ...archived] : archived;
-    const filePath = await verifiedPdf(candidates, digest);
-    if (filePath) {
+    const pdf = await verifiedPdf(candidates, digest);
+    if (pdf) {
       const source = artifactHash === digest ? artifact : null;
       return {
-        path: filePath,
+        pdf,
         metadata: {
           provenance: "archived_attachment_unconfirmed",
-          fileName: source?.fileName ?? path.basename(filePath),
+          fileName: source?.fileName ?? path.basename(pdf.path),
           level: source?.level ?? null,
           available: true,
           matchesPreflightHash: digest === preflightHash,
@@ -159,13 +162,13 @@ async function resolveSentResume(
       Date.parse(sentAt),
     )) {
       if (asset.sha256 === digest) continue;
-      const filePath = await verifiedPdf([asset.filePath], asset.sha256);
-      if (filePath) {
+      const pdf = await verifiedPdf([asset.filePath], asset.sha256);
+      if (pdf) {
         return {
-          path: filePath,
+          pdf,
           metadata: {
             provenance: "archived_attachment_unconfirmed",
-            fileName: path.basename(filePath),
+            fileName: path.basename(pdf.path),
             level: null,
             available: true,
             matchesPreflightHash: false,
@@ -181,7 +184,7 @@ async function resolveSentResume(
       ? artifact
       : null;
   return {
-    path: null,
+    pdf: null,
     metadata: {
       provenance: "unavailable",
       available: false,
@@ -255,7 +258,8 @@ export async function readApplicationRecord(
       ? null
       : store.getResumeArtifact(id);
   return {
-    filePath: sentResume?.path ?? null,
+    filePath: sentResume?.pdf?.path ?? null,
+    pdfBytes: sentResume?.pdf?.bytes ?? null,
     details: ApplicationDetailsSchema.parse({
       application,
       reviewCard,
