@@ -3,15 +3,11 @@ import {
   SubmissionBrowserActionDiagnosticsSchema,
 } from "@nestor/contracts";
 import { EventEmitter } from "node:events";
-import { JSDOM } from "jsdom";
-import type { Page } from "playwright";
+import { chromium, type Page } from "playwright";
 import { afterEach, expect, test, vi } from "vitest";
 import { watchFormMutations, watchPagePress } from "./page-press-facts";
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-});
+afterEach(() => vi.useRealTimers());
 
 function answer(request: object, status = 200, type = "application/json") {
   return {
@@ -22,21 +18,31 @@ function answer(request: object, status = 200, type = "application/json") {
 }
 
 test.each([
-  { duringPress: true, contentType: "Text/HTML; charset=UTF-8", status: 400 },
-  { duringPress: false, contentType: "text/plain", status: 200 },
+  {
+    duringPress: true,
+    contentType: "Text/HTML; charset=UTF-8",
+    status: 400,
+    pageError:
+      "Execution context was destroyed, most likely because of a navigation",
+  },
+  {
+    duringPress: false,
+    contentType: "text/plain",
+    status: 200,
+    pageError: "This document requires 'TrustedHTML' assignment",
+  },
 ])(
-  "keeps only bounded visible HTML response facts ($contentType, $status)",
-  async ({ duringPress, contentType, status }) => {
+  "keeps bounded visible HTML response facts without evaluating the page ($contentType, $status)",
+  async ({ duringPress, contentType, status, pageError }) => {
     vi.useFakeTimers();
-    const { window } = new JSDOM();
-    vi.stubGlobal("document", window.document);
-    vi.stubGlobal("NodeFilter", window.NodeFilter);
     const url = new URL("https://replica.test/apply/engineer");
+    const evaluate = vi.fn(() => {
+      throw new Error(pageError);
+    });
     const page = Object.assign(new EventEmitter(), {
       url: () => url.href,
       isClosed: () => false,
-      evaluate: (read: (markup: string) => string, markup: string) =>
-        Promise.resolve(read(markup)),
+      evaluate,
     });
     const browserPage = page as unknown as Page;
     const press =
@@ -46,7 +52,7 @@ test.each([
     const request = {
       url: () => url.href,
       method: () => "POST",
-      resourceType: () => "fetch",
+      resourceType: () => (duringPress ? "document" : "fetch"),
       postDataBuffer: () => null,
     };
     const markup = `<!DOCTYPE html><html><head><title>Application &amp; verification</title>
@@ -54,8 +60,12 @@ test.each([
     <script data-apikey="bugsnag-key">${"x".repeat(740_000)}</script>
     <style>.private-style { color: red }</style></head><body>
     <noscript>hidden-noscript</noscript><svg><text>hidden-svg</text></svg>
+    <iframe data-api-key="iframe-key">hidden-iframe</iframe><noframes>hidden-noframes</noframes>
+    <noembed>hidden-noembed</noembed><template>hidden-template</template>
     <div hidden>hidden-content</div><div style="display: none">inline-hidden</div>
-    <p>Application to Engineer</p><p>${" Unrelated page copy ".repeat(600)}</p>
+    <div aria-hidden="true" role="alert">hidden-alert</div>
+    <div style="visibility: hidden !important">inline-hidden</div>
+    <p data-api-key="visible-element-key">Application to Engineer</p><p>${" Unrelated page copy ".repeat(600)}</p>
     <div role="alert">Security verification &nbsp; failed. <b>Please use another browser.</b></div>
     </body></html>`;
     try {
@@ -84,14 +94,57 @@ test.each([
       expect(entry?.responseText?.length).toBeLessThan(8500);
       expect(entry?.responseText).toMatch(/…$/u);
       expect(entry?.responseText).not.toMatch(
-        /<|widget-key|widget-payload|bugsnag-key|private-style|hidden-|inline-hidden/u,
+        /<|data-api-key|widget-key|widget-payload|bugsnag-key|iframe-key|visible-element-key|private-style|hidden-|inline-hidden/u,
       );
+      expect(evaluate).not.toHaveBeenCalled();
     } finally {
       if (watch) watch.stop();
-      window.close();
     }
   },
 );
+
+test("preserves an HTML refusal from a native POST navigation under Trusted Types", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    const origin = "http://127.0.0.1:47139";
+    await page.route(`${origin}/**`, (route) => {
+      const post = route.request().method() === "POST";
+      return route.fulfill({
+        status: post ? 400 : 200,
+        headers: {
+          "content-type": "text/html",
+          "content-security-policy": "require-trusted-types-for 'script'",
+        },
+        body: post
+          ? '<title>Verification refused</title><h1>Review required</h1><div role="alertdialog"><p>Security verification failed.</p></div><div aria-live="assertive">Use another browser.</div><iframe>hidden-iframe</iframe>'
+          : '<form method="POST" action="/submit"><button>Submit</button></form>',
+      });
+    });
+    await page.goto(`${origin}/form`);
+    await expect(
+      page.evaluate(() => {
+        document.createElement("template").innerHTML = "<p>Detached</p>";
+      }),
+    ).rejects.toThrow(/TrustedHTML/u);
+    const press = watchPagePress(page, { applicationSend: true });
+    await page.getByRole("button", { name: "Submit" }).click();
+    const { requestsAfterClick } = await press.finish();
+    expect(page.url()).toBe(`${origin}/submit`);
+    expect(requestsAfterClick).toContainEqual({
+      method: "POST",
+      host: "127.0.0.1:47139",
+      path: "/submit",
+      status: 400,
+      failure: null,
+      finalSubmit: true,
+      responseText:
+        "Verification refused\nSecurity verification failed. Use another browser.\nReview required",
+    });
+  } finally {
+    await browser.close();
+  }
+}, 15_000);
 
 test.each([
   [

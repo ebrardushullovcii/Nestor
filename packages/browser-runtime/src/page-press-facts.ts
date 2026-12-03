@@ -4,6 +4,11 @@ import type {
   SubmissionFieldAction,
 } from "@nestor/contracts";
 import { traceSafe } from "@nestor/core/run-trace";
+import {
+  defaultTreeAdapter,
+  parse,
+  type DefaultTreeAdapterTypes,
+} from "parse5";
 import type { Page, Request, Response } from "playwright";
 import { readPageMutationResponseText } from "./mutation-response-body";
 import { rememberApplicationSubmitRequest } from "./attachment-upload-ledger";
@@ -16,6 +21,17 @@ import {
 
 const SEND_NETWORK_QUIET_MS = 1_000;
 const MAX_RESPONSE_TEXT_CHARS = 256 * 1024;
+const NON_VISIBLE_TAGS = new Set([
+  "script",
+  "style",
+  "noscript",
+  "svg",
+  "template",
+  "iframe",
+  "noframes",
+  "noembed",
+]);
+type ResponseTextRegion = "title" | "alert" | "body";
 // The live press owns its responses until finish. The form watcher can still
 // report an answer arriving afterwards, even for a request the press started.
 const activeSendRequests = new WeakSet<Request>();
@@ -76,6 +92,78 @@ function isFormMutation(request: Request, url: URL): boolean {
   );
 }
 
+function appendResponseText(
+  region: { text: string; limit: number; truncated: boolean },
+  next: string,
+): void {
+  if (region.truncated) return;
+  const part = next.replace(/\s+/gu, " ").trim();
+  if (!part) return;
+  const joined = region.text ? `${region.text} ${part}` : part;
+  region.truncated = joined.length > region.limit;
+  if (region.truncated) {
+    const prefix = joined
+      .slice(0, region.limit - 1)
+      .replace(/[\uD800-\uDBFF]$/u, "");
+    region.text = `${prefix.replace(/\s+\S*$/u, "") || prefix}…`;
+  } else region.text = joined;
+}
+
+function summarizeHtmlResponse(markup: string): string {
+  // Parse on the host so a navigating document or a Trusted Types policy
+  // cannot interfere with reading the response already received.
+  const pending: Array<{
+    node: DefaultTreeAdapterTypes.Node;
+    region: ResponseTextRegion | "head";
+  }> = [{ node: parse(markup), region: "body" }];
+  const text = {
+    title: { text: "", limit: 512, truncated: false },
+    alert: { text: "", limit: 4096, truncated: false },
+    body: { text: "", limit: 8192, truncated: false },
+  };
+  let sawTitle = false;
+  while (pending.length) {
+    const { node, region: parentRegion } = pending.pop()!;
+    let region = parentRegion;
+    if (defaultTreeAdapter.isElementNode(node)) {
+      const attr = (name: string) =>
+        node.attrs.find((entry) => entry.name === name)?.value;
+      const style = attr("style") ?? "";
+      if (
+        NON_VISIBLE_TAGS.has(node.tagName) ||
+        attr("hidden") !== undefined ||
+        attr("aria-hidden")?.trim().toLowerCase() === "true" ||
+        /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\s*(?:!important\s*)?(?:;|$)/iu.test(
+          style,
+        )
+      )
+        continue;
+      if (node.tagName === "title") {
+        if (sawTitle) continue;
+        sawTitle = true;
+        region = "title";
+      } else if (node.tagName === "head") {
+        region = "head";
+      } else if (
+        region === "body" &&
+        (attr("role") === "alert" ||
+          attr("role") === "alertdialog" ||
+          attr("aria-live") === "assertive")
+      ) {
+        region = "alert";
+      }
+    }
+    if (defaultTreeAdapter.isTextNode(node) && region !== "head")
+      appendResponseText(text[region], node.value);
+    if ("childNodes" in node)
+      for (let i = node.childNodes.length - 1; i >= 0; i--)
+        pending.push({ node: node.childNodes[i]!, region });
+  }
+  return [text.title.text, text.alert.text, text.body.text]
+    .filter(Boolean)
+    .join("\n");
+}
+
 async function readResponseText(page: Page, response: Response) {
   const header = response.headers()["content-type"];
   const contentType = header?.split(";", 1)[0]?.trim().toLowerCase();
@@ -83,60 +171,10 @@ async function readResponseText(page: Page, response: Response) {
   const html =
     contentType === "text/html" ||
     contentType === "application/xhtml+xml" ||
-    /^\s*(?:<!--|<!doctype\s+html\b|<(?:html|head|body|title|main|div|h[1-6]|p|script|style|noscript|svg)(?:\s|\/?>))/iu.test(
+    /^\s*(?:<!--|<!doctype\s+html\b|<(?:html|head|body|title|main|div|h[1-6]|p|script|style|noscript|svg|template|iframe|noframes|noembed)(?:\s|\/?>))/iu.test(
       body,
     );
-  if (html) {
-    const text = await page.evaluate((markup) => {
-      // A template parses HTML without running its scripts or loading resources.
-      const template = document.createElement("template");
-      template.innerHTML = markup;
-      const content = template.content;
-      for (const node of content.querySelectorAll(
-        "script, style, noscript, svg, template, [hidden], [aria-hidden=true]",
-      ))
-        node.remove();
-      for (const node of content.querySelectorAll<HTMLElement>("[style]")) {
-        if (
-          node.style?.display === "none" ||
-          node.style?.visibility === "hidden"
-        )
-          node.remove();
-      }
-
-      const takeText = (root: Node, limit: number) => {
-        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-        let text = "";
-        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-          const part = node.textContent?.replace(/\s+/gu, " ").trim();
-          if (!part) continue;
-          if (text) text += " ";
-          text += part.slice(0, limit - text.length);
-          if (text.length >= limit) {
-            const prefix = text
-              .slice(0, limit - 1)
-              .replace(/[\uD800-\uDBFF]$/u, "");
-            return `${prefix.replace(/\s+\S*$/u, "") || prefix}…`;
-          }
-        }
-        return text;
-      };
-
-      const title = content.querySelector("title");
-      const titleText = title && takeText(title, 512);
-      title?.remove();
-      const alerts = document.createDocumentFragment();
-      for (const node of content.querySelectorAll(
-        '[role="alert"], [role="alertdialog"], [aria-live="assertive"]',
-      )) {
-        if (content.contains(node)) alerts.append(node);
-      }
-      return [titleText, takeText(alerts, 4096), takeText(content, 8192)]
-        .filter(Boolean)
-        .join("\n");
-    }, body);
-    return String(traceSafe(text));
-  }
+  if (html) return String(traceSafe(summarizeHtmlResponse(body)));
   if (body.includes("\0")) return undefined;
   const text = String(traceSafe(body));
   return text.length > MAX_RESPONSE_TEXT_CHARS
