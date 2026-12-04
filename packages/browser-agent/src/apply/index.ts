@@ -16,6 +16,8 @@ export {
   type ApplyProposalParse,
 } from "./apply-tools";
 export {
+  applyObservationView,
+  applyStepShape,
   createApplySystemPrompt,
   createApplyUserPrompt,
   describeObservation,

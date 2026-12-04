@@ -148,6 +148,9 @@ function readListboxFacts(
     else if (!floating)
       for (let up = parentOf(list); up; up = parentOf(up)) {
         if (chain.has(up)) {
+          // A field's own held-item box is a wrapper around the control, not
+          // document.body/html beside an explicitly aria-controls/owns listbox.
+          if (!opensList && named.size > 0 && up.matches("body, html")) break;
           // A listbox button exposes choices, whereas an input may sit
           // beside a separate, always-visible list of its selected items.
           relation = opensList ? "popup" : "own";

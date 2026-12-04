@@ -1,4 +1,5 @@
 import {
+  isOpaqueControlValue,
   isVerificationCodeControl,
   normalizeFormQuestionPrompt,
   type ApplyStepReceipt,
@@ -23,9 +24,6 @@ export function isApplicantAnswerControl(control: ApplyFormControl): boolean {
   );
 }
 
-const opaqueChoiceId =
-  /^(?:[\da-f]{32}|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})$/iu;
-
 /** A composite choice can expose its machine ID in a second input. */
 export function isBackingChoiceControl(
   control: ApplyFormControl,
@@ -34,7 +32,7 @@ export function isBackingChoiceControl(
   if (
     control.selectedOptionLabel ||
     control.selectedItems?.length ||
-    !opaqueChoiceId.test(control.value.trim())
+    !isOpaqueControlValue(control.value)
   )
     return false;
   // Some widgets hide the backing field without giving it the same
@@ -54,7 +52,7 @@ export function isBackingChoiceControl(
     )
       return false;
     const answer = observedControlValue(peer, controls).trim();
-    if (!answer || opaqueChoiceId.test(answer)) return false;
+    if (!answer) return false;
     const peerLabel = normalizeFormQuestionPrompt(peer.label);
     return (
       (!!label && label === peerLabel) ||
@@ -89,7 +87,11 @@ export function observedControlValue(
     : control.kind === "radio"
       ? control.label || control.value
       : control.selectedItems
-        ? JSON.stringify(control.selectedItems)
+        ? control.selectedItems.length === 0
+          ? ""
+          : control.selectedItems.length === 1
+            ? (control.selectedItems[0] ?? "")
+            : JSON.stringify(control.selectedItems)
         : control.selectedOptionLabel || control.value;
 }
 
@@ -106,6 +108,8 @@ function receiptControls(observation: ApplyFormObservation) {
       control.disabled ||
       control.kind === "file" ||
       !control.answered ||
+      control.valueReadability === "opaque" ||
+      control.valueReadability === "unreadable" ||
       ((control.kind === "radio" || control.kind === "checkbox") &&
         !control.checked)
     )
@@ -215,7 +219,11 @@ export function createStepReceiptTracker(
                 : null,
               telInput: control.telInput === true,
               urlInput: control.urlInput === true,
-              nativeValue: fullText(control.value),
+              ...((Boolean(control.selectedOptionLabel.trim()) ||
+                Boolean(control.selectedItems?.length)) &&
+              isOpaqueControlValue(control.value)
+                ? {}
+                : { nativeValue: fullText(control.value) }),
               value: fullText(value),
               provenance: provenance(fieldKey, value),
             }),

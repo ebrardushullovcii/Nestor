@@ -4,8 +4,9 @@ import {
   verificationHistoryIsPrivate,
   wasObservedInPrivateMailbox,
 } from "@nestor/core/run-trace";
-import { describeBrowserError } from "@nestor/contracts";
+import { describeBrowserError, isOpaqueControlValue } from "@nestor/contracts";
 import type {
+  ApplyControlValueReadability,
   ApplyPersonRequest,
   ApplicationAttemptQuestion,
   StoredApplyPickerAttempt,
@@ -75,6 +76,7 @@ export type ApplyExecutionOutcome =
       kind: "filled";
       filled: ApplyFilledControl;
       stateNote?: string;
+      valueReadability?: ApplyControlValueReadability;
       observation: ApplyFormObservation;
     }
   | {
@@ -372,18 +374,41 @@ function writeFacts(
       ? ` Credential field ${control.answered ? "has a value" : "is empty"}.`
       : "";
   const state = control
-    ? {
-        ...result.controlState,
-        present: true,
-        value: control.value,
-        ...(control.kind === "checkbox" || control.kind === "radio"
-          ? { checked: control.checked }
-          : {}),
-        ...(control.selectedOptionLabel
-          ? { selectedOptions: [control.selectedOptionLabel] }
-          : {}),
-      }
+    ? (() => {
+        const next: NonNullable<ApplyWriteResult["controlState"]> = {
+          present: true,
+          value: control.value,
+        };
+        if (control.kind === "checkbox" || control.kind === "radio") {
+          next.checked = control.checked;
+        }
+        if (control.selectedItems !== undefined) {
+          next.selectedItems = [...control.selectedItems];
+        }
+        if (
+          control.kind === "select" &&
+          control.selectedItems &&
+          control.selectedItems.length > 0
+        ) {
+          next.selectedOptions = [...control.selectedItems];
+        } else if (control.selectedOptionLabel) {
+          next.selectedOptions = [control.selectedOptionLabel];
+        }
+        if (
+          control.valueReadability === "opaque" ||
+          control.valueReadability === "unreadable"
+        ) {
+          next.valueReadability = control.valueReadability;
+        }
+        return next;
+      })()
     : result.controlState;
+  const readabilityNote =
+    state?.valueReadability === "opaque"
+      ? " Value readability: opaque internal value (visible selection label could not be read; distinct from empty)."
+      : state?.valueReadability === "unreadable"
+        ? " Value readability: unreadable custom control (visible selection could not be read from DOM; distinct from empty)."
+        : "";
   const query = options?.query?.trim() || control?.value.trim() || undefined;
   const boundedOptionList = result.optionList
     ? formatBoundedOptionList(result.optionList, {
@@ -393,10 +418,74 @@ function writeFacts(
     : null;
   return (
     (state ? ` Control state: ${JSON.stringify(state)}.` : "") +
+    readabilityNote +
     (boundedOptionList
       ? ` Option list: ${JSON.stringify(boundedOptionList)}.`
       : "")
   );
+}
+
+function formatReadbackItems(items: readonly string[]): string {
+  return items.length === 1 ? (items[0] ?? "") : JSON.stringify(items);
+}
+
+function readableValue(value: string | undefined): string {
+  const trimmed = value?.trim() ?? "";
+  return trimmed && !isOpaqueControlValue(trimmed) ? trimmed : "";
+}
+
+function readBackFilledValue(
+  proposal: Extract<ApplyProposal, { tool: "type" | "select" }>,
+  result: Extract<ApplyWriteResult, { ok: true }>,
+  observedControl: ApplyFormControl | undefined,
+  readability: ApplyControlValueReadability | undefined,
+): string {
+  if (readability === "opaque" || readability === "unreadable") return "";
+  if (observedControl) {
+    const observedItems = observedControl.selectedItems?.filter(
+      (item) => item.trim().length > 0,
+    );
+    if (proposal.tool === "select") {
+      if (observedControl.selectedItems !== undefined) {
+        return observedItems?.length ? formatReadbackItems(observedItems) : "";
+      }
+      if (!observedControl.answered) return "";
+      const observedLabel = observedControl.selectedOptionLabel.trim();
+      if (observedLabel) return observedLabel;
+      return readableValue(observedControl.value);
+    }
+    if (observedControl.selectedItems !== undefined) {
+      return observedItems?.length ? formatReadbackItems(observedItems) : "";
+    }
+    const observedValue = observedControl.value;
+    if (observedValue.trim()) {
+      if (
+        (observedControl.kind === "select" ||
+          observedControl.kind === "combobox") &&
+        isOpaqueControlValue(observedValue)
+      ) {
+        if (observedItems?.length) return formatReadbackItems(observedItems);
+        return observedControl.selectedOptionLabel.trim();
+      }
+      return observedValue;
+    }
+    if (observedItems?.length) return formatReadbackItems(observedItems);
+    const observedLabel = observedControl.selectedOptionLabel.trim();
+    if (observedLabel) return observedLabel;
+    return "";
+  }
+  const stateItems = result.controlState?.selectedItems?.filter(
+    (item) => item.trim().length > 0,
+  );
+  if (proposal.tool === "select") {
+    if (stateItems?.length) return formatReadbackItems(stateItems);
+    const stateOptions = result.controlState?.selectedOptions
+      ?.map((option) => option.trim())
+      .filter(Boolean);
+    if (stateOptions?.length) return formatReadbackItems(stateOptions);
+    return readableValue(result.observedValue);
+  }
+  return result.observedValue;
 }
 
 function offeredOptionsFact(
@@ -712,14 +801,29 @@ export async function executeApplyProposal(
         ),
         observation: after,
       };
-    if (
+    const observedControl = after.controls.find(
+      (entry) => entry.ref === proposal.ref,
+    );
+    const valueReadability = observedControl
+      ? observedControl.valueReadability
+      : result.controlState?.valueReadability;
+    const selectNotKept =
       proposal.tool === "select" &&
-      (result.controlState?.present === false ||
-        (result.controlState?.value === "" &&
-          !result.controlState.selectedOptions?.some((option) =>
-            option.trim(),
-          )))
-    ) {
+      (observedControl
+        ? !observedControl.answered &&
+          valueReadability !== "opaque" &&
+          valueReadability !== "unreadable" &&
+          (result.controlState !== undefined ||
+            observedControl.selectedItems !== undefined)
+        : result.controlState?.present === false ||
+          (result.controlState?.value === "" &&
+            !result.controlState.selectedOptions?.some((option) =>
+              option.trim(),
+            ) &&
+            !result.controlState.selectedItems?.some((item) => item.trim()) &&
+            result.controlState.valueReadability !== "opaque" &&
+            result.controlState.valueReadability !== "unreadable"));
+    if (selectNotKept) {
       return {
         ...failed(
           `The picker did not keep "${proposal.option}" selected.` +
@@ -741,9 +845,6 @@ export async function executeApplyProposal(
     const saved = config.sources.reusableAnswers.find(
       (a) => `answerLibrary.${a.id}` === sourceId,
     );
-    const observedControl = after.controls.find(
-      (entry) => entry.ref === proposal.ref,
-    );
     if (proposal.tool === "set_checkbox" && observedControl) {
       value =
         control.kind === "radio"
@@ -757,7 +858,12 @@ export async function executeApplyProposal(
     const answer: ApplyAnswer = {
       value:
         proposal.tool === "type" || proposal.tool === "select"
-          ? result.observedValue
+          ? readBackFilledValue(
+              proposal,
+              result,
+              observedControl,
+              valueReadability,
+            )
           : value,
       kind: control.questionKind,
       sourceId,
@@ -774,6 +880,9 @@ export async function executeApplyProposal(
     return {
       kind: "filled",
       stateNote: writeFacts(result, after, proposal.ref, false, factOptions),
+      ...(valueReadability === "opaque" || valueReadability === "unreadable"
+        ? { valueReadability }
+        : {}),
       filled: {
         ref: control.ref,
         label: questionPrompt(control),

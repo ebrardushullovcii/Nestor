@@ -1,0 +1,653 @@
+import type {
+  ApplyWriteResult,
+  RawApplyControl,
+  RawApplyPage,
+} from "@nestor/contracts";
+import {
+  CandidateProfileSchema,
+  isOpaqueControlValue,
+} from "@nestor/contracts";
+import { describe, expect, test } from "vitest";
+import { runApplyAgent } from "./apply-agent";
+import {
+  applyObservationView,
+  applyStepShape,
+  describeObservation,
+} from "./apply-prompts";
+import { buildApplyFormObservation } from "./page-hands";
+import { createApplyGuardState, executeApplyProposal } from "./policy-executor";
+import { observedControlValue } from "./step-receipts";
+import type { LLMClient } from "../agent/contracts";
+import type { ApplyAgentConfig } from "./types";
+
+function makeControl(overrides: Partial<RawApplyControl> = {}): RawApplyControl {
+  return {
+    index: 0,
+    tagName: "input",
+    inputType: "text",
+    role: "combobox",
+    id: "country_phone_code",
+    name: "country_phone_code",
+    label: "Country Phone Code*",
+    groupLabel: "",
+    placeholder: "Search",
+    autocomplete: "",
+    required: true,
+    invalid: false,
+    validationMessage: "",
+    disabled: false,
+    readOnly: false,
+    visible: true,
+    value: "",
+    checked: false,
+    multiple: false,
+    options: [],
+    selectedOptionLabel: "",
+    ...overrides,
+  };
+}
+
+function makeRawPage(controls: RawApplyControl[]): RawApplyPage {
+  return {
+    url: "https://employer.wd3.myworkdayjobs.example/apply",
+    title: "My Information",
+    bodyText: "My Information",
+    headings: [{ level: 1, text: "My Information" }],
+    controls,
+    actions: [
+      {
+        index: 0,
+        label: "Save and Continue",
+        visible: true,
+        disabled: false,
+      },
+    ],
+    links: [],
+    clickables: [],
+    openedTabs: [],
+    validationErrors: [],
+    stepLabel: "Step 1 of 4",
+    loading: false,
+  };
+}
+
+function makeConfig(
+  readPage: () => RawApplyPage,
+  overrides: {
+    chooseOption?: (ref: string, option: string) => Promise<ApplyWriteResult>;
+    fillText?: (ref: string, text: string) => Promise<ApplyWriteResult>;
+  } = {},
+): ApplyAgentConfig {
+  return {
+    hands: {
+      observe: () =>
+        Promise.resolve(
+          buildApplyFormObservation(readPage(), "2026-12-03T12:00:00.000Z"),
+        ),
+      readText: () => Promise.resolve(""),
+      navigate: () => Promise.resolve({ ok: true, url: "" }),
+      followLink: () => Promise.resolve({ ok: true, url: "" }),
+      goBack: () => Promise.resolve({ ok: true, url: "" }),
+      clickAction: () =>
+        Promise.resolve({ ok: true, observedValue: "clicked" }),
+      clickElement: () =>
+        Promise.resolve({ ok: true, observedValue: "clicked" }),
+      fillText:
+        overrides.fillText ??
+        (() => Promise.resolve({ ok: true, observedValue: "" })),
+      chooseOption:
+        overrides.chooseOption ??
+        (() => Promise.resolve({ ok: true, observedValue: "" })),
+      setToggle: () => Promise.resolve({ ok: true, observedValue: "checked" }),
+      uploadFile: () => Promise.resolve({ ok: true, observedValue: "cv.pdf" }),
+      scroll: () => Promise.resolve({ ok: true, observedValue: "scrolled" }),
+      wait: () => Promise.resolve(),
+    },
+    authority: {
+      mode: "prepare_only",
+      submitAuthorized: false,
+      preApprovedAttestationKinds: [],
+      salaryDisclosure: "pause_for_user",
+      allowedOrigins: ["https://employer.wd3.myworkdayjobs.example"],
+    },
+    sources: {
+      profile: CandidateProfileSchema.parse({
+        id: "cand-1",
+        fullName: "Test Applicant",
+        yearsExperience: 5,
+        baseResume: {
+          id: "res-1",
+          fileName: "resume.pdf",
+          uploadedAt: "2026-12-01T00:00:00.000Z",
+        },
+      }),
+      resumeText: null,
+      posting: {
+        title: "Software Engineer",
+        company: "Example Corp",
+        location: "Remote",
+        description: "Build software.",
+      },
+      reusableAnswers: [],
+      documents: [],
+    },
+    application: {
+      jobId: "job-1",
+      applicationId: "app-1",
+      startingUrl: "https://employer.wd3.myworkdayjobs.example/apply",
+    },
+    siteLabel: "Employer Careers",
+  };
+}
+
+describe("apply value readback and opaque/unreadable control facts", () => {
+  test("reports actual held selectedItems (Kosovo (+386)) in writeFacts, tool feedback, and reviewFilled when select requested Kosovo", async () => {
+    const control = makeControl({ selectedItems: [] });
+    const config = makeConfig(() => makeRawPage([control]), {
+      chooseOption: (_ref, option) => {
+        // Widget actually committed "Kosovo (+386)" in its held pills even though "Kosovo" was requested.
+        control.value = "";
+        control.selectedItems = ["Kosovo (+386)"];
+        return Promise.resolve({
+          ok: true,
+          observedValue: option,
+          controlState: {
+            present: true,
+            value: "",
+            selectedOptions: [option],
+          },
+        });
+      },
+    });
+
+    const outcome = await executeApplyProposal(
+      { tool: "select", ref: "c0", option: "Kosovo" },
+      "",
+      {
+        config,
+        now: () => new Date("2026-12-03T12:00:00.000Z"),
+        guardState: createApplyGuardState(),
+      },
+    );
+
+    expect(outcome.kind).toBe("filled");
+    if (outcome.kind !== "filled") return;
+    expect(outcome.filled.answer.value).toBe("Kosovo (+386)");
+    expect(outcome.stateNote).toContain('"selectedItems":["Kosovo (+386)"]');
+
+    // Full agent turn also reports the actual held value alongside requested option and stores it in reviewFilled.
+    control.selectedItems = [];
+    const toolMessages: string[] = [];
+    const calls = [
+      { name: "select", args: { ref: "c0", option: "Kosovo" } },
+      { name: "finish", args: { reason: "Checked phone code." } },
+    ];
+    const llm: LLMClient = {
+      chatWithTools: (messages) => {
+        for (const msg of messages) {
+          if (msg.role === "tool" && typeof msg.content === "string") {
+            toolMessages.push(msg.content);
+          }
+        }
+        const next = calls.shift();
+        if (!next) throw new Error("Unexpected turn");
+        return Promise.resolve({
+          toolCalls: [
+            {
+              id: next.name,
+              type: "function",
+              function: {
+                name: next.name,
+                arguments: JSON.stringify(next.args),
+              },
+            },
+          ],
+        });
+      },
+    };
+    const result = await runApplyAgent(config, llm);
+    expect(
+      toolMessages.some(
+        (m) =>
+          m.includes('now holds "Kosovo (+386)"') &&
+          m.includes('(requested "Kosovo")') &&
+          m.includes('"selectedItems":["Kosovo (+386)"]'),
+      ),
+    ).toBe(true);
+    expect(result.reviewFilled).toHaveLength(1);
+    expect(result.reviewFilled?.[0]?.answer.value).toBe("Kosovo (+386)");
+  });
+
+  test("distinguishes opaque UUID and unreadable controls from empty in observations and omits opaque UUIDs from reviewFilled", async () => {
+    const opaqueControl = makeControl({
+      index: 0,
+      tagName: "input",
+      inputType: "text",
+      role: "combobox",
+      id: "country",
+      name: "country",
+      label: "Country*",
+      value: "345b23e4528c4432af57172241a5f5eb",
+      selectedOptionLabel: "",
+    });
+    const unreadableControl = makeControl({
+      index: 1,
+      tagName: "button",
+      inputType: "select",
+      role: "",
+      id: "device",
+      name: "device",
+      label: "Phone Device Type*",
+      value: "",
+      selectedOptionLabel: "",
+      valueReadability: "unreadable",
+    });
+    const readableSelectWithUuidValue = makeControl({
+      index: 2,
+      tagName: "select",
+      inputType: "select",
+      role: "",
+      id: "phone_code",
+      name: "phone_code",
+      label: "Country Phone Code*",
+      value: "345b23e4528c4432af57172241a5f5eb",
+      selectedOptionLabel: "Kosovo (+386)",
+    });
+
+    const obs = buildApplyFormObservation(
+      makeRawPage([opaqueControl, unreadableControl, readableSelectWithUuidValue]),
+      "2026-12-03T12:00:00.000Z",
+    );
+    const rendered = describeObservation(obs);
+
+    // Opaque UUID control must NOT be rendered as answered with raw UUID or collapsed to empty
+    const countryLine = rendered
+      .split("\n")
+      .find((line) => line.includes("Country*"))!;
+    expect(countryLine).toContain("opaque");
+    expect(countryLine).not.toContain('answered: "345b23e4528c4432af57172241a5f5eb"');
+    expect(countryLine).not.toMatch(/· empty(?: ·|$)/u);
+
+    // Unreadable custom control must NOT be collapsed to empty
+    const deviceLine = rendered
+      .split("\n")
+      .find((line) => line.includes("Phone Device Type*"))!;
+    expect(deviceLine).toContain("unreadable");
+    expect(deviceLine).not.toMatch(/· empty(?: ·|$)/u);
+
+    // Readable select with UUID value + readable label shows the readable label
+    const codeLine = rendered
+      .split("\n")
+      .find((line) => line.includes("Country Phone Code*"))!;
+    expect(codeLine).toContain('answered: "Kosovo (+386)"');
+
+    // reviewFilled and stepReceipts must record "Kosovo (+386)" and NOT record the raw opaque UUID
+    const config = makeConfig(() =>
+      makeRawPage([opaqueControl, unreadableControl, readableSelectWithUuidValue]),
+    );
+    const llm: LLMClient = {
+      chatWithTools: () =>
+        Promise.resolve({
+          toolCalls: [
+            {
+              id: "finish",
+              type: "function",
+              function: {
+                name: "finish",
+                arguments: JSON.stringify({ reason: "Observed controls." }),
+              },
+            },
+          ],
+        }),
+    };
+    const result = await runApplyAgent(config, llm);
+    expect(result.reviewFilled?.map((entry) => entry.answer.value)).toEqual([
+      "Kosovo (+386)",
+    ]);
+    expect(
+      result.stepReceipts?.[0]?.fields.map((field) => field.value),
+    ).toEqual(["Kosovo (+386)"]);
+    // Complete step receipt must NOT leak the opaque backing UUID in nativeValue or anywhere else
+    expect(result.stepReceipts?.[0]?.fields[0]?.nativeValue).toBeUndefined();
+    expect(JSON.stringify(result.stepReceipts)).not.toContain(
+      "345b23e4528c4432af57172241a5f5eb",
+    );
+  });
+
+  test("post-edit writeFacts and tool feedback report opaque/unreadable state distinct from empty and keep raw UUID out of reviewFilled", async () => {
+    const control = makeControl({
+      index: 0,
+      tagName: "input",
+      inputType: "text",
+      role: "combobox",
+      id: "country",
+      name: "country",
+      label: "Country*",
+      value: "",
+      selectedOptionLabel: "",
+    });
+    const config = makeConfig(() => makeRawPage([control]), {
+      chooseOption: () => {
+        control.value = "345b23e4528c4432af57172241a5f5eb";
+        control.selectedOptionLabel = "";
+        control.valueReadability = "opaque";
+        return Promise.resolve({
+          ok: true,
+          observedValue: "345b23e4528c4432af57172241a5f5eb",
+          controlState: {
+            present: true,
+            value: "345b23e4528c4432af57172241a5f5eb",
+            valueReadability: "opaque",
+          },
+        });
+      },
+    });
+
+    const toolMessages: string[] = [];
+    const calls = [
+      { name: "select", args: { ref: "c0", option: "Kosovo" } },
+      { name: "finish", args: { reason: "Observed opaque selection." } },
+    ];
+    const llm: LLMClient = {
+      chatWithTools: (messages) => {
+        for (const msg of messages) {
+          if (msg.role === "tool" && typeof msg.content === "string") {
+            toolMessages.push(msg.content);
+          }
+        }
+        const next = calls.shift();
+        if (!next) throw new Error("Unexpected turn");
+        return Promise.resolve({
+          toolCalls: [
+            {
+              id: next.name,
+              type: "function",
+              function: {
+                name: next.name,
+                arguments: JSON.stringify(next.args),
+              },
+            },
+          ],
+        });
+      },
+    };
+
+    const result = await runApplyAgent(config, llm);
+    expect(
+      toolMessages.some(
+        (m) =>
+          m.includes("opaque internal value") &&
+          m.includes('(requested "Kosovo")') &&
+          m.includes('"valueReadability":"opaque"'),
+      ),
+    ).toBe(true);
+    expect(result.reviewFilled).toEqual([]);
+  });
+
+  test("fresh post-edit observation wins when a chip is cleared between edit result and observation", async () => {
+    const control = makeControl({ selectedItems: [] });
+    const config = makeConfig(() => makeRawPage([control]), {
+      chooseOption: (_ref, option) => {
+        // Edit result saw the chip "Kosovo", but by the time observe() runs it was cleared.
+        control.value = "";
+        control.selectedItems = [];
+        return Promise.resolve({
+          ok: true,
+          observedValue: option,
+          controlState: {
+            present: true,
+            value: "",
+            selectedItems: [option],
+            selectedOptions: [option],
+          },
+        });
+      },
+    });
+
+    const outcome = await executeApplyProposal(
+      { tool: "select", ref: "c0", option: "Kosovo" },
+      "",
+      {
+        config,
+        now: () => new Date("2026-12-03T12:00:00.000Z"),
+        guardState: createApplyGuardState(),
+      },
+    );
+
+    expect(outcome.kind).toBe("refused");
+    if (outcome.kind !== "refused") return;
+    expect(outcome.reason).toContain('The picker did not keep "Kosovo" selected.');
+    expect(outcome.reason).toContain('"selectedItems":[]');
+    expect(outcome.reason).not.toContain('"selectedItems":["Kosovo"]');
+    expect(outcome.reason).not.toContain('"selectedOptions":["Kosovo"]');
+
+    // Full agent turn must NOT claim "Kosovo" holds or store it in reviewFilled/stepReceipts
+    const toolMessages: string[] = [];
+    const calls = [
+      { name: "select", args: { ref: "c0", option: "Kosovo" } },
+      { name: "finish", args: { reason: "Chip cleared." } },
+    ];
+    const llm: LLMClient = {
+      chatWithTools: (messages) => {
+        for (const msg of messages) {
+          if (msg.role === "tool" && typeof msg.content === "string") {
+            toolMessages.push(msg.content);
+          }
+        }
+        const next = calls.shift();
+        if (!next) throw new Error("Unexpected turn");
+        return Promise.resolve({
+          toolCalls: [
+            {
+              id: next.name,
+              type: "function",
+              function: {
+                name: next.name,
+                arguments: JSON.stringify(next.args),
+              },
+            },
+          ],
+        });
+      },
+    };
+    const result = await runApplyAgent(config, llm);
+    expect(toolMessages.some((m) => m.includes('now holds "Kosovo"'))).toBe(
+      false,
+    );
+    expect(
+      toolMessages.some(
+        (m) =>
+          m.includes('The picker did not keep "Kosovo" selected.') &&
+          m.includes('"selectedItems":[]'),
+      ),
+    ).toBe(true);
+    expect(result.reviewFilled).toEqual([]);
+    expect(result.stepReceipts?.[0]?.fields).toEqual([]);
+  });
+
+  test("fresh post-edit observation wins for text cleared after fillText and readability transitions", async () => {
+    const textControl = makeControl({
+      index: 0,
+      tagName: "input",
+      inputType: "text",
+      role: "",
+      id: "name",
+      name: "name",
+      label: "Legal Name*",
+      value: "",
+    });
+    const textConfig = makeConfig(() => makeRawPage([textControl]), {
+      fillText: (_ref, text) => {
+        // Site cleared the input before observe() ran
+        textControl.value = "";
+        return Promise.resolve({
+          ok: true,
+          observedValue: text,
+          controlState: { present: true, value: text },
+        });
+      },
+    });
+    const textOutcome = await executeApplyProposal(
+      { tool: "type", ref: "c0", text: "Ada Lovelace" },
+      "",
+      {
+        config: textConfig,
+        now: () => new Date("2026-12-03T12:00:00.000Z"),
+        guardState: createApplyGuardState(),
+      },
+    );
+    expect(textOutcome.kind).toBe("filled");
+    if (textOutcome.kind === "filled") {
+      expect(textOutcome.filled.answer.value).toBe("");
+      expect(textOutcome.stateNote).toContain('"value":""');
+    }
+
+    // Stale opaque readability in result.controlState must NOT override a clean readable after observation
+    const comboControl = makeControl({ selectedItems: [] });
+    const comboConfig = makeConfig(() => makeRawPage([comboControl]), {
+      chooseOption: () => {
+        comboControl.selectedItems = ["Kosovo (+386)"];
+        comboControl.valueReadability = undefined;
+        return Promise.resolve({
+          ok: true,
+          observedValue: "345b23e4528c4432af57172241a5f5eb",
+          controlState: {
+            present: true,
+            value: "345b23e4528c4432af57172241a5f5eb",
+            valueReadability: "opaque",
+          },
+        });
+      },
+    });
+    const comboOutcome = await executeApplyProposal(
+      { tool: "select", ref: "c0", option: "Kosovo" },
+      "",
+      {
+        config: comboConfig,
+        now: () => new Date("2026-12-03T12:00:00.000Z"),
+        guardState: createApplyGuardState(),
+      },
+    );
+    expect(comboOutcome.kind).toBe("filled");
+    if (comboOutcome.kind === "filled") {
+      expect(comboOutcome.valueReadability).toBeUndefined();
+      expect(comboOutcome.filled.answer.value).toBe("Kosovo (+386)");
+      expect(comboOutcome.stateNote).not.toContain('"valueReadability":"opaque"');
+    }
+  });
+
+  test("preserves all selected options for native <select multiple> in writeFacts and readback", async () => {
+    const multiSelect = makeControl({
+      index: 0,
+      tagName: "select",
+      inputType: "select",
+      role: "",
+      id: "countries",
+      name: "countries",
+      label: "Countries*",
+      multiple: true,
+      options: ["Kosovo", "Croatia", "Germany"],
+      value: "Kosovo",
+      selectedOptionLabel: "Kosovo, Croatia",
+      selectedItems: ["Kosovo", "Croatia"],
+    });
+    const config = makeConfig(() => makeRawPage([multiSelect]), {
+      chooseOption: () =>
+        Promise.resolve({
+          ok: true,
+          observedValue: "Croatia",
+          controlState: {
+            present: true,
+            value: "Kosovo",
+            selectedOptions: ["Kosovo", "Croatia"],
+          },
+        }),
+    });
+
+    const outcome = await executeApplyProposal(
+      { tool: "select", ref: "c0", option: "Croatia" },
+      "",
+      {
+        config,
+        now: () => new Date("2026-12-03T12:00:00.000Z"),
+        guardState: createApplyGuardState(),
+      },
+    );
+    expect(outcome.kind).toBe("filled");
+    if (outcome.kind !== "filled") return;
+    expect(outcome.filled.answer.value).toBe('["Kosovo","Croatia"]');
+    expect(outcome.stateNote).toContain('"selectedOptions":["Kosovo","Croatia"]');
+    expect(outcome.stateNote).toContain('"selectedItems":["Kosovo","Croatia"]');
+  });
+
+  test("tightened isOpaqueControlValue ignores 32-digit decimal numbers and preserves visible 32-hex option labels", () => {
+    expect(isOpaqueControlValue("12345678901234567890123456789012")).toBe(false);
+    expect(isOpaqueControlValue("345b23e4528c4432af57172241a5f5eb")).toBe(true);
+    expect(isOpaqueControlValue("12345678-1234-1234-1234-123456789012")).toBe(
+      true,
+    );
+
+    const visibleHexSelect = makeControl({
+      index: 0,
+      tagName: "select",
+      inputType: "select",
+      role: "",
+      id: "ref_code",
+      name: "ref_code",
+      label: "Reference Code*",
+      value: "ref1",
+      selectedOptionLabel: "345b23e4528c4432af57172241a5f5eb",
+    });
+    const obs = buildApplyFormObservation(
+      makeRawPage([visibleHexSelect]),
+      "2026-12-03T12:00:00.000Z",
+    );
+    expect(obs.controls[0]?.selectedOptionLabel).toBe(
+      "345b23e4528c4432af57172241a5f5eb",
+    );
+    expect(obs.controls[0]?.valueReadability).toBeUndefined();
+    expect(obs.controls[0]?.answered).toBe(true);
+    expect(observedControlValue(obs.controls[0], obs.controls)).toBe(
+      "345b23e4528c4432af57172241a5f5eb",
+    );
+
+    // Empty selectedItems must return "" rather than "[]"
+    const emptyPrompt = makeControl({ selectedItems: [] });
+    const emptyObs = buildApplyFormObservation(
+      makeRawPage([emptyPrompt]),
+      "2026-12-03T12:00:00.000Z",
+    );
+    expect(observedControlValue(emptyObs.controls[0], emptyObs.controls)).toBe(
+      "",
+    );
+    expect(applyObservationView(emptyObs).emptyFields).toBe(1);
+  });
+
+  test("applyStepShape does not change when selectedItems or valueReadability changes", () => {
+    const empty = buildApplyFormObservation(
+      makeRawPage([makeControl({ selectedItems: [] })]),
+      "2026-12-03T12:00:00.000Z",
+    );
+    const withChip = buildApplyFormObservation(
+      makeRawPage([makeControl({ selectedItems: ["Kosovo (+386)"] })]),
+      "2026-12-03T12:00:00.000Z",
+    );
+    const opaque = buildApplyFormObservation(
+      makeRawPage([
+        makeControl({
+          value: "345b23e4528c4432af57172241a5f5eb",
+          valueReadability: "opaque",
+        }),
+      ]),
+      "2026-12-03T12:00:00.000Z",
+    );
+    const unreadable = buildApplyFormObservation(
+      makeRawPage([makeControl({ valueReadability: "unreadable" })]),
+      "2026-12-03T12:00:00.000Z",
+    );
+
+    expect(applyStepShape(withChip)).toBe(applyStepShape(empty));
+    expect(applyStepShape(opaque)).toBe(applyStepShape(empty));
+    expect(applyStepShape(unreadable)).toBe(applyStepShape(empty));
+  });
+});

@@ -1,7 +1,7 @@
 import { describeBrowserPermissions } from "../browser-permission-policy";
 import { KEYBOARD_INSTRUCTIONS } from "../keyboard-instructions";
 import { APPLICATION_ELIGIBILITY_INSTRUCTIONS } from "./eligibility-instructions";
-import { holdsAnswer } from "./form-facts";
+import { describeControlAnswered } from "./form-facts";
 import type {
   ApplyAgentConfig,
   ApplyFormObservation,
@@ -273,38 +273,7 @@ export function createApplyUserPrompt(config: ApplyAgentConfig): string {
 function describeAnswered(
   control: ApplyFormObservation["controls"][number],
 ): string {
-  // A widget that emptied its input once the upload landed still holds the
-  // file; shown as empty, the model attaches it again.
-  // A search box beside the items it holds: what it holds, and apart from
-  // that whatever search text is in the box.
-  if (control.selectedItems) {
-    const held = control.selectedItems.length
-      ? `${control.selectedItems.length} selected: ${control.selectedItems.map((item) => JSON.stringify(item)).join(", ")}`
-      : "nothing selected";
-    const typed = control.value.trim();
-    return typed
-      ? `${held} · search text in the box: ${JSON.stringify(typed)}`
-      : held;
-  }
-  if (!holdsAnswer(control)) return "empty";
-  if (
-    control.credentialRole === "password" ||
-    control.credentialRole === "one_time_code" ||
-    control.kind === "file"
-  ) {
-    return "already answered";
-  }
-  const shown =
-    control.kind === "checkbox"
-      ? control.checked
-        ? "ticked"
-        : ""
-      : control.kind === "radio"
-        ? control.checked
-          ? "chosen"
-          : ""
-        : (control.selectedOptionLabel || control.value).trim();
-  return shown ? `answered: ${JSON.stringify(shown)}` : "already answered";
+  return describeControlAnswered(control);
 }
 
 function describeControl(
@@ -678,7 +647,11 @@ export function applyObservationView(
     fields: describeFields(controls),
     fieldRefs: controls.map((control) => control.ref),
     emptyFields: controls.filter(
-      (control) => !control.answered && !control.disabled,
+      (control) =>
+        !control.answered &&
+        !control.disabled &&
+        control.valueReadability !== "opaque" &&
+        control.valueReadability !== "unreadable",
     ).length,
     visibility: new Map(
       controls.flatMap(({ ref, visibility }) =>
@@ -894,6 +867,8 @@ export function applyStepShape(
       checked: false,
       answered: false,
       selectedOptionLabel: "",
+      selectedItems: undefined,
+      valueReadability: undefined,
       invalid: false,
       validationMessage: "",
     })),
