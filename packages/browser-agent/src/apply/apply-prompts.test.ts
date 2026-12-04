@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  applyObservationView,
   createApplySystemPrompt,
   describeObservation,
   describeObservationUpdate,
+  formatApplyObservationView,
 } from "./apply-prompts";
+import { observedCommittedCallingCode } from "./phone-answer";
 import { buildApplyFormObservation } from "./page-hands";
 import { applicationResumeFactsMessage } from "./model-facts";
 import type { ApplyAgentConfig } from "./types";
@@ -36,6 +39,76 @@ function promptConfig(
 }
 
 describe("createApplySystemPrompt", () => {
+  it("stays at or under 10 KB (10,240 UTF-8 bytes) across realistic configs", () => {
+    const allDeclarations: ApplyAgentConfig["authority"]["preApprovedAttestationKinds"] =
+      [
+        "truthfulness_certification",
+        "privacy_notice_acknowledgement",
+        "terms_acceptance",
+        "background_check_consent",
+        "equal_opportunity_self_identification",
+        "marketing_contact_consent",
+      ];
+    const configs: ApplyAgentConfig[] = [
+      {
+        ...promptConfig("autonomous_submit"),
+        authority: {
+          ...promptConfig("autonomous_submit").authority,
+          preApprovedAttestationKinds: allDeclarations,
+          salaryDisclosure: "answer_from_profile",
+        },
+        writing: {
+          coverLetterPolicy: "when_possible",
+          writtenAnswerLength: "full",
+          preApprovedDeclarations: [...allDeclarations],
+        },
+        browserPermissions: {
+          solveCaptchas: true,
+          signIn: true,
+          googleSignIn: true,
+          createAccounts: true,
+        },
+      },
+      {
+        ...promptConfig("confirm_before_submit"),
+        authority: {
+          ...promptConfig("confirm_before_submit").authority,
+          preApprovedAttestationKinds: allDeclarations,
+          salaryDisclosure: "pause_for_user",
+        },
+        writing: {
+          coverLetterPolicy: "when_required",
+          writtenAnswerLength: "full",
+          preApprovedDeclarations: [...allDeclarations],
+        },
+        browserPermissions: {
+          solveCaptchas: false,
+          signIn: false,
+          googleSignIn: false,
+          createAccounts: false,
+        },
+      },
+      {
+        ...promptConfig("prepare_only"),
+        authority: {
+          ...promptConfig("prepare_only").authority,
+          preApprovedAttestationKinds: [],
+          salaryDisclosure: "pause_for_user",
+        },
+        writing: {
+          coverLetterPolicy: "never",
+          writtenAnswerLength: "short",
+          preApprovedDeclarations: [],
+        },
+      },
+    ];
+
+    for (const config of configs) {
+      const bytes = Buffer.byteLength(createApplySystemPrompt(config), "utf8");
+      expect(bytes).toBeLessThanOrEqual(10_240);
+    }
+  });
+
   describe.each([
     "prepare_only",
     "confirm_before_submit",
@@ -48,116 +121,86 @@ describe("createApplySystemPrompt", () => {
 
     it("batches visible fields, preserves edit semantics and verifies parsed dates", () => {
       expect(prompt).toContain(
-        "On EVERY step including the first, batch ALL visible answerable fields and available files in ONE fill_fields",
-      );
-      expect(prompt).toContain(
-        "searchable pickers, multi-selects, checkboxes, radios and uploads",
+        "Batch all visible answerable fields, choices, and uploads per step in one fill_fields call",
       );
       expect(prompt).toContain("Hispanic/Latino before Race");
+      expect(prompt).toContain("inspect_pickers");
+      expect(prompt).toContain("type_keys/press_key");
       expect(prompt).toContain(
-        "while other failures (including an unchanged-page picker miss) keep it going",
+        "Use thenContinue for Next/Continue when required fields are answered",
       );
       expect(prompt).toContain(
-        "Use thenContinue for Next/Continue when all required fields are answered",
+        "Under Send for me, inspect the fresh view then call submit_application",
+      );
+      expect(prompt).toContain('type replaces text ("" clears it)');
+      expect(prompt).toContain("Verify parsed resume dates");
+      expect(prompt).toContain(
+        'clear bogus end dates on ongoing roles; pick "Currently work here"/"Present"',
       );
       expect(prompt).toContain(
-        "In Send for me, read the fresh view then use submit_application",
+        "leave optional exact dates blank when only years are known",
+      );
+      expect(prompt).toContain("Skip long optional skill-tag loops");
+      expect(prompt).toContain(
+        "Add only rows you can fill; remove only empty rows you added.",
       );
       expect(prompt).toContain(
-        'type replaces text, so skip ControlOrMeta+A. Pass text: "" to clear text or <input type="date">',
-      );
-      expect(prompt).toContain(
-        "Verify parsed work and education dates against Profile",
-      );
-      expect(prompt).toContain(
-        'Clear bogus end dates for ongoing roles and select "Currently work here" or "Present"',
-      );
-      expect(prompt).toContain(
-        "Leave optional exact dates empty when only years are known",
-      );
-      expect(prompt).toContain(
-        "without long optional tag loops when the resume already lists them",
+        "In Send for me, answers resume the run, so never ask the person to enter the answer or press Send.",
       );
     });
 
-    it("grounds form answers and asks only for missing commitments", () => {
+    it("grounds form answers, handles Needs you card lifecycle and asks only for missing commitments", () => {
       expect(prompt).toContain(
-        "Check work mode and dates before claiming remote tenure",
+        "Compute tech/remote tenure only from dated roles",
       );
       expect(prompt).toContain(
-        "Missing records do not establish No for a specific factual question",
+        "Missing records do not prove No for specific factual questions",
+      );
+      expect(prompt).toContain("storedFactId optional");
+      expect(prompt).toContain("workAuthorizationInOwnWords");
+      expect(prompt).toContain("willingToTravel");
+      expect(prompt).toContain("ask only for missing commitments");
+      expect(prompt).toContain(
+        'Optional profile-visibility blocklists ("hide profile from...") are preferences, not current employer',
       );
       expect(prompt).toContain(
-        "Answer open-ended experience, technical and confidence questions from recorded skills and examples",
-      );
-      expect(prompt).toContain(
-        "storedFactId is optional. Omit it for a different answer",
-      );
-      expect(prompt).toContain("Read workEligibility.willingToTravel");
-      expect(prompt).toContain(
-        "Generic willingness to travel or relocate establishes neither office cadence nor international travel frequency and duration",
-      );
-      expect(prompt).toContain("Ask only for the missing commitment");
-      expect(prompt).toContain(
-        'Privacy or visibility blocklist fields (e.g. "Which companies should NOT see your profile?" or "Hide my profile from...") ask a visibility preference, NOT your current employer',
-      );
-      expect(prompt).toContain(
-        "Keep reusable questions concise and employer-neutral",
-      );
-      expect(prompt).toContain(
-        "For choice questions, mirror the site's actual question and option meanings accurately without inverting or distorting what any option selects",
+        "Keep reusable questions concise, employer-neutral, and faithful to choice options",
       );
       expect(prompt).toContain("{ref, question}");
+      expect(prompt).toContain("{refs, question}");
+      expect(prompt).toContain(
+        "Reuse existingQuestionId / consolidateQuestionIds from openNeedsYouQuestions and pass settledQuestionIds for resolved pendingQuestions",
+      );
     });
 
     it("uses live eligibility and saved history to decline, and records narrower locations", () => {
       expect(prompt).toContain(
-        "Distinguish country-restricted physical residence or physical presence from legal work authorization",
+        "Distinguish physical residence from legal work authorization (authorization never satisfies current residence)",
       );
-      expect(prompt).toContain(
-        "legal work authorization alone does not satisfy the physical-residence requirement",
-      );
-      expect(prompt).toContain(
-        'For a known hard conflict (e.g. residence, authorization, language), call finish with outcome: "declined"',
-      );
-      expect(prompt).toContain(
-        "Reassess and report material discrepancies between the live posting and stored listing",
-      );
-      expect(prompt).toContain(
-        "finish with employerPageLocation, even on decline or handoff",
-      );
-      expect(prompt).toContain(
-        'If confirmed sends exhaust an employer-wide cap, cooldown or duplicate-role limit, finish with outcome: "declined" and explain the limit and prior sends',
-      );
+      expect(prompt).toContain('finish with outcome: "declined"');
+      expect(prompt).toContain("employerPageLocation");
+      expect(prompt).toContain("duplicateOfApplication");
+      expect(prompt).toContain("alreadyApplied");
     });
 
     it("applies saved terms, separates optional consent and derives concise pay answers", () => {
       expect(prompt).toContain(
-        "Terms cover required agreements, including arbitration and required privacy",
-      );
-      expect(prompt).toContain("choose the offered opt-out or ask if none");
-      expect(prompt).toContain(
-        "Choose No or leave optional feature consent (e.g. AI recording/fraud analysis) unless specifically authorized",
+        "terms cover required agreements including arbitration and required privacy",
       );
       expect(prompt).toContain(
-        "Use a clean number or range unless prose is requested",
+        "Choose an offered opt-out for required unknown self-identification",
       );
       expect(prompt).toContain(
-        "Put conversion math and estimates in groundedIn",
+        "Leave optional extras (AI recording, default-CV switch) off unless authorized",
       );
-      expect(prompt).toContain("Annualize monthly pay × 12");
+      expect(prompt).toContain("clean number/range");
+      expect(prompt).toContain("conversion math in groundedIn");
+      expect(prompt).toContain("Annualize monthly × 12");
+      expect(prompt).toContain("preferences.compensation.taxBasis");
       expect(prompt).toContain(
-        "Let the field's stated tax basis govern first: if a field explicitly asks for net pay, enter net pay in the requested period and currency without inflating to gross; if the field's tax basis is unstated or ambiguous, follow the posting's stated band or default to annual gross.",
+        "for net pay into a gross field, apply local net-to-gross (~1.35–1.55×) before currency conversion—never enter raw annualized net into a gross field",
       );
-      expect(prompt).toContain(
-        "explicitly apply the net-to-gross tax multiplier before currency conversion — never enter raw annualized net pay (such as net monthly × 12) into an annual gross salary field",
-      );
-      expect(prompt).not.toContain(
-        "asks for annual gross (or the posting states a gross USD/EUR band)",
-      );
-      expect(prompt).toContain(
-        "choose a consistent mid-to-upper target, starting at the midpoint unless an overlapping published band supports another anchor",
-      );
+      expect(prompt).toContain("midpoint");
     });
 
     it("carries out enabled consent without asking the person again", () => {
@@ -171,97 +214,75 @@ describe("createApplySystemPrompt", () => {
         /Enabled declarations: [^.]+marketing or future-role contact consent\./u,
       );
       expect(enabled).toContain(
-        "The person has already authorized you to accept each listed declaration. Tick the matching checkbox or select the acceptance without asking again.",
+        "Accept enabled declarations without asking again",
       );
       expect(enabled).toContain(
-        "When marketing or future-role contact consent is enabled, it covers recruitment marketing, talent pools and company updates bundled with the application.",
+        "marketing covers recruitment/talent-pool opt-ins",
       );
       expect(enabled).toContain(
-        "If a checkbox also includes a distinct commitment outside the enabled declarations, ask only about that commitment.",
+        "Ask only for separate commitments outside them",
       );
     });
 
     it("requires evidence before an own-browser handoff and reports only completed work", () => {
       expect(prompt).toContain("Make a genuine attempt in Nestor's browser");
       expect(prompt).toContain(
-        "highly confident server-side verification rejects Nestor's browser after a real attempt",
+        "high confidence server-side verification rejects Nestor's browser after a real attempt",
       );
       expect(prompt).toContain(
-        'explicit Turnstile, hCaptcha or DataDome rejection, an explicit verification-refusal banner or server message (such as "error verifying your application"), or security refusals repeatedly wiping uploads after recovery attempts',
+        "explicit Turnstile/hCaptcha/DataDome or verification-refusal message, security refusals repeatedly wiping uploads, or repeating a prior origin refusal",
       );
       expect(prompt).toContain(
-        "A challenge or status code alone is insufficient",
+        "a challenge or status code alone is insufficient",
       );
-      expect(prompt).toContain("Stop unchanged retries/refills once confirmed");
+      expect(prompt).toContain("stop retrying/refilling wiped fields immediately");
       expect(prompt).not.toContain("two explicit");
       expect(prompt).not.toContain("repeated HTTP 400");
+      expect(prompt).toContain("onPage: own_browser");
       expect(prompt).toContain(
-        "stop further submit_application presses immediately, and call finish with needsPerson: true and onPage: own_browser instead of retrying again",
-      );
-      expect(prompt).toContain(
-        "Without the selected CV after repeated failures, skip finishWhenReady and Send",
-      );
-      expect(prompt).toMatch(
-        /do not re-upload wiped files or refill wiped fields/iu,
+        "skip finishWhenReady/Send if the selected CV is missing after repeated failures",
       );
       expect(prompt).not.toContain("The filled page remains in Nestor");
       expect(prompt).toContain("onPage: captcha");
       expect(prompt).toContain(
-        "For own_browser, finish with needsPerson: true and a forPerson item",
+        "the blank form opens in their browser with form/apply URL, selected resume path, and copyable Answer sheet",
       );
-      expect(prompt).toContain("opens the public form or posting apply URL");
-      expect(prompt).toContain(
-        "Give the selected resume file path and point to the copyable Answer sheet if answers or a letter were filled",
-      );
-      expect(prompt).toContain(
-        "Otherwise explain that the fields also need filling there",
-      );
-      expect(prompt).toContain(
-        'Say "already signed in" if the session was active',
-      );
+      expect(prompt).toContain('"already signed in" if already authenticated');
     });
 
     it("checks uncertain sends, reuses the same intent for email verification and respects the saved send choice", () => {
       expect(prompt).toContain(
-        "Before another send after outcome_uncertain, check employer application history or mailbox",
+        "Before a new send after uncertain, check employer history or mailbox and call record_send_investigation",
+      );
+      expect(prompt).toContain("record_send_outcome by sendCallId");
+      expect(prompt).toContain(
+        "For emailed codes, open_tab to signed-in Gmail, call record_verification_code_lookup in the mailbox, switch_tab back to type the code, and close_tab when done",
       );
       expect(prompt).toContain(
-        "Use record_send_investigation even for an empty search",
+        "clicking/submitting that code form continues that sendCallId",
       );
       expect(prompt).toContain(
-        "Read page and requests, then record_send_outcome by sendCallId",
-      );
-      expect(prompt).toContain(
-        "Read emailed codes in signed-in Gmail in a second tab, return and type the code",
-      );
-      expect(prompt).toContain(
-        "Use record_verification_code_lookup while still in the mailbox",
-      );
-      expect(prompt).toContain(
-        "that observed code form continues the original sendCallId",
-      );
-      expect(prompt).toContain(
-        "Keep verification codes, mailbox URLs and message text out of reports, answers and evidence",
+        "Never put codes, mailbox URLs, or mailbox text in answers, reports, or evidence",
       );
       expect(prompt).toContain(
         mode === "autonomous_submit"
-          ? "Send a complete form with submit_application"
-          : "leaving the final send to the person",
+          ? "send with submit_application"
+          : "finish Ready without pressing Send",
       );
     });
 
     it("surfaces an own-words declaration before drafting its essays", () => {
       expect(prompt).toContain(
-        "When an explicit own-words or no AI-generated content declaration covers essays, surface it with needsPerson before drafting those essays. If you already drafted any, tell the person which ones.",
+        'Surface explicit "own words / no AI" essay declarations via needsPerson before drafting (note any already drafted)',
       );
     });
 
     it("separates phone dialing codes from country-list fallbacks, allows backupPhone only when primary is unavailable, and instructs ask-once policy reuse", () => {
       expect(prompt).toMatch(
-        /preserving \+<countryCode> if the prefix resets, verifying the read-back code, and never stretching a location fallback to a phone code/iu,
+        /verify committed calling code on read-back; never keep a mismatched page-prefilled prefix or work around it by typing \+code into the local number box, and never stretch a location fallback to a phone code/iu,
       );
       expect(prompt).toMatch(
-        /only when the primary calling code isn't offered or is mislisted, use backupPhone if saved with a calling code the picker offers and confirms on read-back \(never replace an available primary calling code\), otherwise follow a saved dialing-code policy \(including across sites\) or ask once via a plain-text forPerson question/iu,
+        /Only if primary calling code is unavailable or mislisted, use backupPhone \/ phoneFacts\.backup if its code is offered and confirmed on read-back \(never replace an available primary code\); else follow a saved dialing-code rule \(across sites\) or pause on that step and ask once in forPerson without advancing or submitting/iu,
       );
     });
   });
@@ -685,5 +706,130 @@ describe("createApplySystemPrompt", () => {
     for (const label of smallLabels) {
       expect(rendered).toContain(label);
     }
+  });
+
+  it("extracts committed calling codes factually across phone widgets and ignores non-phone fields", () => {
+    const rawControl = (
+      index: number,
+      overrides: Partial<Parameters<typeof buildApplyFormObservation>[0]["controls"][number]>,
+    ) => ({
+      index,
+      tagName: "input",
+      inputType: "text",
+      role: "",
+      id: `f${index}`,
+      name: `f${index}`,
+      label: "",
+      groupLabel: "",
+      placeholder: "",
+      autocomplete: "",
+      required: false,
+      invalid: false,
+      validationMessage: "",
+      disabled: false,
+      readOnly: false,
+      visible: true,
+      value: "",
+      checked: false,
+      multiple: false,
+      options: [],
+      selectedOptionLabel: "",
+      ...overrides,
+    });
+    const makeObs = (controls: ReturnType<typeof rawControl>[]) =>
+      buildApplyFormObservation(
+        {
+          url: "https://apply.example.test/form",
+          title: "Apply",
+          bodyText: "Apply",
+          controls,
+          actions: [],
+          links: [],
+          headings: [],
+          clickables: [],
+          openedTabs: [],
+          loading: false,
+          validationErrors: [],
+          stepLabel: null,
+        },
+        "2026-12-04T10:00:00.000Z",
+      );
+
+    const obs = makeObs([
+      rawControl(0, { role: "combobox", label: "Country Phone Code*", selectedItems: ["Kosovo (+386)"] }),
+      rawControl(1, { role: "combobox", label: "Country Phone Code*", value: "+383", selectedItems: [] }),
+      rawControl(2, { role: "combobox", label: "Country", groupLabel: "Phone*", value: "Kosovo +383", selectedOptionLabel: "Kosovo +383" }),
+      rawControl(3, { tagName: "select", inputType: "select", label: "Prefijo telefónico", value: "ES", options: ["España (+34)"], selectedOptionLabel: "España (+34)" }),
+      rawControl(4, { inputType: "tel", label: "Phone", value: "49 123 456", phoneCallingCode: "+383" }),
+      rawControl(5, { inputType: "tel", label: "Phone", value: "61234567", nativePhoneCountry: { label: "Monaco (+377)", value: "MC" } }),
+      rawControl(6, { label: "Additional notes", value: "Worked with +44 engineers" }),
+      rawControl(7, { tagName: "select", inputType: "select", label: "Timezone", value: "West Africa (+1:00)", options: ["West Africa (+1:00)"], selectedOptionLabel: "West Africa (+1:00)" }),
+      rawControl(8, { tagName: "select", inputType: "select", label: "Experience level", value: "5+", options: ["5+ years"], selectedOptionLabel: "5+ years" }),
+      rawControl(9, { inputType: "tel", label: "Phone", value: "+383 44 123 456", nativePhoneCountry: { label: "Kosovo (+386)", value: "XK" } }),
+      rawControl(10, { role: "combobox", label: "Country Phone Code*", selectedItems: ["Kosovo (+386)"], selectedOptionLabel: "Kosovo (+383)" }),
+      rawControl(11, { role: "combobox", label: "Country Phone Code*", value: "+383" }),
+      rawControl(12, { role: "combobox", label: "Country Phone Code*", value: "Kosovo (+383)" }),
+      rawControl(13, { tagName: "select", inputType: "select", label: "Country Phone Code*", value: "+383", selectedOptionLabel: "" }),
+    ]);
+
+    expect(obs.controls.map(observedCommittedCallingCode)).toEqual([
+      "+386",
+      null,
+      "+383",
+      "+34",
+      "+383",
+      "+377",
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+    ]);
+
+    const rendered = describeObservation(obs);
+    const lineFor = (text: string, ref: string) =>
+      text.split("\n").find((line) => line.startsWith(`- ${ref} `))!;
+    expect(lineFor(rendered, "c0")).toContain('committed calling code: "+386"');
+    expect(lineFor(rendered, "c1")).not.toContain("committed calling code");
+    expect(lineFor(rendered, "c2")).toContain('committed calling code: "+383"');
+    expect(lineFor(rendered, "c3")).toContain('committed calling code: "+34"');
+    expect(lineFor(rendered, "c4")).toContain('committed calling code: "+383"');
+    expect(lineFor(rendered, "c5")).toContain('committed calling code: "+377"');
+    expect(lineFor(rendered, "c6")).not.toContain("committed calling code");
+    expect(lineFor(rendered, "c7")).not.toContain("committed calling code");
+    expect(lineFor(rendered, "c8")).not.toContain("committed calling code");
+    expect(lineFor(rendered, "c9")).not.toContain("committed calling code");
+    expect(lineFor(rendered, "c9")).toContain('phone input: "+383 44 123 456"');
+
+    const provObs = makeObs([
+      rawControl(0, { label: "Full name", value: "Robin Ashford" }),
+      rawControl(1, { role: "combobox", label: "Country Phone Code*", selectedItems: ["Kosovo (+386)"] }),
+      rawControl(2, { label: "City", value: "" }),
+      rawControl(3, { inputType: "password", label: "Password", autocomplete: "current-password", value: "secret" }),
+      rawControl(4, { inputType: "file", label: "Resume", value: "resume.pdf" }),
+      rawControl(5, { role: "combobox", label: "Country*", value: "345b23e4528c4432af57172241a5f5eb" }),
+    ]);
+    const provRendered = formatApplyObservationView(
+      applyObservationView(provObs, {
+        controlProvenance: new Map([
+          ["c0", "agent-set"],
+          ["c1", "page-prefilled"],
+          ["c2", "page-prefilled"],
+          ["c3", "page-prefilled"],
+          ["c4", "agent-set"],
+          ["c5", "page-prefilled"],
+        ]),
+      }),
+    );
+    expect(lineFor(provRendered, "c0")).toContain("agent-set");
+    expect(lineFor(provRendered, "c1")).toContain("page-prefilled");
+    expect(lineFor(provRendered, "c1")).toContain('committed calling code: "+386"');
+    expect(lineFor(provRendered, "c2")).not.toContain("page-prefilled");
+    expect(lineFor(provRendered, "c3")).not.toContain("page-prefilled");
+    expect(lineFor(provRendered, "c4")).not.toContain("agent-set");
+    expect(lineFor(provRendered, "c5")).not.toContain("page-prefilled");
   });
 });

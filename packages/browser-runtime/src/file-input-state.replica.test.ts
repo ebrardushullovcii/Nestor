@@ -186,7 +186,7 @@ test("a continued application reattaches a missing file and can correct the site
       {
         chatWithTools: (messages) => {
           expect(messages[0]?.content).toContain(
-            "Clear parser errors and redundant URLs.",
+            "if parsing starts, omit thenContinue/finishWhenReady and review parsed fields.",
           );
           const call = (name: string, args: object) => {
             decisions.push(name);
@@ -229,7 +229,7 @@ test("a continued application reattaches a missing file and can correct the site
           const submit = /^- (\w+): Submit application/mu.exec(view)?.[1];
           if (decisions.length === 1 && field?.[0].includes(attached)) {
             const duplicate =
-              /^- (\w+) \[text\] · Other website · optional · answered: "http:\/\/portfolio\.example\.test"$/mu.exec(
+              /^- (\w+) \[text\] · Other website · optional · answered: "http:\/\/portfolio\.example\.test"(?: · page-prefilled)?$/mu.exec(
                 view,
               );
             expect(duplicate?.[1]).toBeDefined();

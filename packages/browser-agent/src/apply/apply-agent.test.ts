@@ -807,72 +807,34 @@ test.each([
     input.authority.mode = mode;
     const prompt = createApplySystemPrompt(input).replace(/\s+/gu, " ");
     expect(prompt).toContain(
-      "Reuse saved answers when the original question, options and site establish a fact that still applies",
+      "Answer application-source from listingDiscovery and route taken",
+    );
+    expect(prompt).toContain("Job Board/Online Job Board/Other");
+    expect(prompt).toContain("claims unique to a tailored PDF stay in the PDF");
+    expect(prompt).toContain(
+      "clear unsupported earlier automated values via action history",
+    );
+    expect(prompt).toContain("Keep personal entries");
+    expect(prompt).toContain(
+      "workAuthorizationInOwnWords, willingToTravel, and dated saved answers, which outrank general lists for their scope",
+    );
+    expect(prompt).toContain("check country scope");
+    expect(prompt).toContain(
+      "Distinguish physical residence from legal work authorization",
+    );
+    expect(prompt).toContain("leave unknown optional fields blank");
+    expect(prompt).toContain(
+      "Ground personal claims in Profile (citizenship, birth date, postal address), the original imported resume, and confirmed saved answers",
     );
     expect(prompt).toContain(
-      "Answer application-source questions from listingDiscovery and the route taken",
+      "Missing records do not prove No for specific factual questions",
     );
     expect(prompt).toContain(
-      "Job Board, Online Job Board or Other, then an appropriate Company Website or Search Engine",
+      "Compute tech/remote tenure only from dated roles",
     );
     expect(prompt).toContain(
-      "Report the route, option and any approximation yourself",
+      "Never invent authorization, visas, or work commitments (travel, shifts, on-call, office cadence); ask only for missing commitments",
     );
-    expect(prompt).toContain(
-      "Use a recorded project or achievement for a story",
-    );
-    expect(prompt).toContain("Answer supported parts");
-    expect(prompt).toContain(
-      "Tie tools, tasks, frequency and verification practices to the recorded role",
-    );
-    expect(prompt).toContain("Claims found only in a tailored PDF stay there");
-    expect(prompt).toContain(
-      "a documented example of what they checked for verification",
-    );
-    expect(prompt).toContain(
-      "Clear unsupported earlier automated values using action history",
-    );
-    expect(prompt).toContain(
-      "Keep personal entries; ask about conflicts unless asked to change them",
-    );
-    expect(prompt).toContain(
-      "saved answers about right to work, visas or sponsorship take precedence over general authorization lists or sponsorship flags for the countries and arrangements they cover",
-    );
-    expect(prompt).toContain(
-      "For conflicting facts of the same scope, use their recorded dates when available",
-    );
-    expect(prompt).toContain(
-      "Read each question's country scope separately. For the countries where the job is posted, use the employer's form or posting.",
-    );
-    expect(prompt).toContain(
-      "For a multi-country question, apply each country's facts",
-    );
-    expect(prompt).toContain(
-      "choose the answer for the scope asked (any, all or one selected location)",
-    );
-    expect(prompt).toContain("Use residence facts for where they live");
-    expect(prompt).toContain(
-      "Permission to work in a country does not establish residence there.",
-    );
-    expect(prompt).toContain(
-      "Leave unknown optional fields empty unless the site insists",
-    );
-    expect(prompt).toContain(
-      "Ground personal claims in Profile, the original imported resume and relevant confirmed answers",
-    );
-    expect(prompt).toContain(
-      "Missing records do not establish No for a specific factual question",
-    );
-    expect(prompt).toContain(
-      "Calculate technology years only from dated roles/projects explicitly tied to it",
-    );
-    expect(prompt).toContain(
-      "Undated skills establish neither duration nor production/team use",
-    );
-    expect(prompt).toContain(
-      "Answer Yes to on-call, shifts, weekends, travel or recurring office attendance only when every commitment is supported",
-    );
-    expect(prompt).toContain("Ask only for the missing commitment");
   },
 );
 
@@ -915,10 +877,10 @@ test.each([
       expect(prompt).not.toContain(removed);
     expect(prompt).toContain("including arbitration");
     expect(prompt).toContain(
-      "prefer using that identity over creating a separate password account",
+      "over creating a separate password account",
     );
     expect(prompt).toContain(
-      "Use onPage for a separate site action, even with a saved answer",
+      "Use onPage for a separate site action even with a saved answer",
     );
     const call = vi.mocked(client.chatWithTools).mock.calls[0];
     expect(JSON.stringify(call[0])).toContain("synthetic@example.test");
@@ -999,17 +961,12 @@ test.each([
     expect(prompt).toContain('"source":"tailored_export"');
     expect(prompt).toContain(`"level":"${level}"`);
     expect(prompt).toContain(
-      "Ground personal claims in Profile, the original imported resume and relevant confirmed answers",
+      "Ground personal claims in Profile (citizenship, birth date, postal address), the original imported resume, and confirmed saved answers",
     );
-    expect(prompt).toContain("Claims found only in a tailored PDF stay there");
+    expect(prompt).toContain("claims unique to a tailored PDF stay in the PDF");
+    expect(prompt).toContain("Compute tech/remote tenure only from dated roles");
     expect(prompt).toContain(
-      "Undated skills establish neither duration nor production/team use",
-    );
-    expect(prompt).toContain(
-      "Use an explicit saved preference for interview formats such as unaided live coding, pairing or take-home constraints",
-    );
-    expect(prompt).toContain(
-      "The card opens the public form or posting apply URL in their own browser. Say that form opens blank",
+      "the blank form opens in their browser with form/apply URL",
     );
   },
 );
@@ -1082,12 +1039,10 @@ test("the apply model gets the pay range's tax basis and estimates the other bas
   });
   const system = createApplySystemPrompt(input).replace(/\s+/gu, " ");
   expect(system).toContain(
-    "Read preferences.compensation.taxBasis or a saved answer for gross/net",
+    "Read preferences.compensation.taxBasis or saved pay answers for gross/net",
   );
-  expect(system).toContain(
-    "Estimate tax conversions with local taxes and contributions",
-  );
-  expect(system).toContain("Put conversion math and estimates in groundedIn");
+  expect(system).toContain("apply local net-to-gross");
+  expect(system).toContain("conversion math in groundedIn");
   expect(system).not.toContain("otherwise ask for it under Needs you");
   const client = model([done]);
   await runApplyAgent(input, client);
@@ -1105,7 +1060,7 @@ test("the apply model gets the saved date of birth, postal address and citizensh
     citizenshipCountries: ["Examplestan", "Samplia"],
   };
   expect(createApplySystemPrompt(input)).toContain(
-    "Use recorded citizenship, birth date and postal address",
+    "citizenship, birth date, postal address",
   );
   const client = model([done]);
   await runApplyAgent(input, client);
@@ -2462,36 +2417,28 @@ test.each([
     expect(opening).toContain("Verification was refused after the challenge.");
     expect(opening).toContain("the refusal has already repeated");
     for (const rule of [
-      "call or send again on the same unchanged rejected form",
-      "a puzzle that keeps repeating after a real attempt",
-      "security refusals repeatedly wiping uploads after recovery attempts",
+      "never replay an uncertain call or retry an unchanged rejected form",
+      "hand off on the open page (onPage: captcha",
+      "security refusals repeatedly wiping uploads",
       "onPage: own_browser",
-      "opens the public form or posting apply URL",
-      "For legal B2B or contractor work inside a named country, use authorization for that arrangement in that country.",
-      "In Send for me, answers resume the run: avoid asking them to enter the answer or press Send",
-      "Stop unchanged retries/refills once confirmed",
-      "Job Board, Online Job Board or Other, then an appropriate Company Website or Search Engine",
-      "Avoid unrelated boards",
-      "Ask only for the missing commitment",
-      "Replace any carried-over resume with the selected one",
-      "Without the selected CV after repeated failures, skip finishWhenReady and Send",
-      "Give the selected resume file path and point to the copyable Answer sheet",
-      "use alreadyApplied and quote it",
-      "Untick optional changes like making this CV the account default",
-      "anti-AI or personal trivia",
-      "preserving +<countryCode>",
-      "finish with employerPageLocation, even on decline or handoff",
+      "the blank form opens in their browser with form/apply URL",
+      "explain the actual work/sponsorship arrangement when asked",
+      "stop retrying/refilling wiped fields immediately",
+      "Job Board/Online Job Board/Other over unrelated boards",
+      "ask only for missing commitments",
+      "Replace carried-over resumes with the selected one",
+      "skip finishWhenReady/Send if the selected CV is missing after repeated failures",
+      "selected resume path, and copyable Answer sheet",
+      "finish with alreadyApplied",
+      "default-CV switch",
+      "phoneFacts.primary.callingCode",
+      "committed calling code",
+      "employerPageLocation",
       'finish with outcome: "declined"',
-      "Generic willingness to travel or relocate establishes neither office cadence nor international travel frequency and duration",
-      "Cite a known, consistent exchange rate or ask",
-      "First establish the employer's work arrangement, allowed locations, current-residence requirements and authorization rules",
-      "Region-limited remote requires an eligible location",
-      "Home-country remote permission applies only if the employer allows work from there",
-      "Current residence is where the person already lives",
-      "A company-wide refusal or a rejected new press leaves the earlier call uncertain",
-      "check employer application history or mailbox",
-      "rejection as failed on its sendCallId",
-      "Any possible send, including a mail client's application Send, uses submit_application",
+      "Distinguish physical residence from legal work authorization",
+      "check employer history or mailbox and call record_send_investigation",
+      "record the rejection as failed on its sendCallId",
+      "submit_application for any press that may send an application (including a mail client's application Send)",
     ])
       expect(system).toContain(rule);
   },
@@ -3815,7 +3762,7 @@ test.each([
     expect(request).toContain("31");
     const prompt = createApplySystemPrompt(input);
     expect(prompt).toContain(
-      "Missing records do not establish No for a specific factual question",
+      "Missing records do not prove No for specific factual questions",
     );
     expect(prompt).toContain("record uncertain and quote both");
     expect(prompt).toContain("mail client's application Send");
@@ -3959,7 +3906,7 @@ test("append-only history recovery restores a full page when its delta bases mov
       const response = await scripted.chatWithTools(messages, tools, options);
       return {
         ...response,
-        content: "Recorded observation. ".repeat(900),
+        content: "Recorded observation. ".repeat(1100),
         appendOnlyHistory: true,
       };
     },
@@ -4055,13 +4002,16 @@ test("the opening has the refreshed saved answers once and changes append only t
   ]);
   const turns: string[][] = [];
   await runApplyAgent(input, {
-    chatWithTools(messages, tools, options) {
+    async chatWithTools(messages, tools, options) {
       turns.push(messages.map(({ content }) => String(content)));
       expect(options?.stableLeadBreakpoints).toEqual([
         messages[1]?.content,
         messages[2]?.content,
       ]);
-      return scripted.chatWithTools(messages, tools, options);
+      return {
+        ...(await scripted.chatWithTools(messages, tools, options)),
+        appendOnlyHistory: true,
+      };
     },
   });
   expect(turns).toHaveLength(3);
@@ -7981,4 +7931,525 @@ test("plain-string forPerson question when a phone dialing-code picker omits +38
     answerControlType: "text",
     answerOptions: [],
   });
+});
+
+test("distinguishes page-prefilled vs agent-set control provenance across initial load, side-effect auto-population, agent writes, and page mutation", async () => {
+  const fullName = "Robin Ashford";
+  let country = "";
+  let phoneCodeItems: string[] = [];
+  let phoneNumber = "";
+
+  const currentPage = (): RawApplyPage =>
+    page({
+      controls: [
+        {
+          ...nameControl(),
+          index: 0,
+          id: "full_name",
+          name: "full_name",
+          label: "Full name",
+          value: fullName,
+        },
+        {
+          ...nameControl(),
+          index: 1,
+          tagName: "select",
+          inputType: "select",
+          role: "",
+          id: "country",
+          name: "country",
+          label: "Country*",
+          value: country,
+          selectedOptionLabel: country,
+          options: ["Kosovo", "Germany"],
+        },
+        {
+          ...nameControl(),
+          index: 2,
+          tagName: "input",
+          inputType: "text",
+          role: "combobox",
+          id: "country_phone_code",
+          name: "country_phone_code",
+          label: "Country Phone Code*",
+          value: "",
+          selectedItems: [...phoneCodeItems],
+        },
+        {
+          ...nameControl(),
+          index: 3,
+          tagName: "input",
+          inputType: "tel",
+          role: "",
+          id: "phone_number",
+          name: "phone_number",
+          label: "Phone Number*",
+          value: phoneNumber,
+        },
+      ],
+    });
+
+  const input = config(currentPage());
+  input.hands.observe = vi.fn(() =>
+    Promise.resolve(
+      buildApplyFormObservation(currentPage(), "2026-12-04T12:00:00.000Z"),
+    ),
+  );
+  input.hands.chooseOption = vi.fn<ApplyPageHands["chooseOption"]>(
+    (ref, option) => {
+      if (ref === "c1") {
+        country = option;
+        // Side-effect: page JS auto-populates Country Phone Code* with Kosovo (+386).
+        phoneCodeItems = ["Kosovo (+386)"];
+      } else if (ref === "c2") {
+        phoneCodeItems = [option];
+      }
+      return Promise.resolve({ ok: true, observedValue: option });
+    },
+  );
+  input.hands.typeKeys = vi.fn<NonNullable<ApplyPageHands["typeKeys"]>>(
+    (ref, text) => {
+      if (ref === "c3") {
+        phoneNumber = text;
+        // Side-effect: page JS mutates Country Phone Code* back to Kosovo (+386).
+        phoneCodeItems = ["Kosovo (+386)"];
+      }
+      return Promise.resolve({ ok: true, observedValue: text });
+    },
+  );
+
+  const seenViews: string[] = [];
+  const scripted = model([
+    // Turn 1: choose Country* (triggers page auto-fill of c2 to Kosovo (+386)).
+    {
+      name: "fill_fields",
+      args: { fields: [{ tool: "select", ref: "c1", option: "Kosovo" }] },
+    },
+    // Turn 2: explicitly select Country Phone Code* = Kosovo (+383).
+    { name: "select", args: { ref: "c2", option: "Kosovo (+383)" } },
+    // Turn 3: type phone number via type_keys (triggers page JS mutating c2 back to Kosovo (+386)).
+    { name: "type_keys", args: { ref: "c3", text: "49123456" } },
+    done,
+  ]);
+
+  const result = await runApplyAgent(input, {
+    chatWithTools(messages, tools, options) {
+      const latest = String(messages.at(-1)?.content ?? "");
+      seenViews.push(latest);
+      return scripted.chatWithTools(messages, tools, options);
+    },
+  });
+
+  expect(result.outcome).toBe("prepared");
+  expect(seenViews).toHaveLength(4);
+
+  const line = (view: string, ref: string) =>
+    view.split("\n").find((entry) => entry.startsWith(`- ${ref} `)) ?? "";
+
+  // Initial load: prefilled Full name is page-prefilled; empty fields have no provenance.
+  expect(line(seenViews[0], "c0")).toContain("page-prefilled");
+  expect(line(seenViews[0], "c1")).not.toContain("page-prefilled");
+  expect(line(seenViews[0], "c2")).not.toContain("page-prefilled");
+
+  // After selecting c1: c1 is agent-set; side-effect-populated c2 is page-prefilled with +386.
+  expect(line(seenViews[1], "c1")).toContain("agent-set");
+  expect(line(seenViews[1], "c2")).toContain("page-prefilled");
+  expect(line(seenViews[1], "c2")).toContain('committed calling code: "+386"');
+
+  // After explicitly selecting c2: c2 becomes agent-set with +383.
+  expect(line(seenViews[2], "c2")).toContain("agent-set");
+  expect(line(seenViews[2], "c2")).toContain('committed calling code: "+383"');
+
+  // After type_keys on c3 mutates c2 back to +386: c3 is agent-set, c2 reverts to page-prefilled.
+  expect(line(seenViews[3], "c3")).toContain("agent-set");
+  expect(line(seenViews[3], "c2")).toContain("page-prefilled");
+  expect(line(seenViews[3], "c2")).toContain('committed calling code: "+386"');
+});
+
+test("provenance ignores no-op navigation keys, tracks multi-choice checkboxes per option, and invalidates replaced values", async () => {
+  let city = "Prishtina";
+  const optA = true;
+  let optB = false;
+
+  const currentPage = () => ({
+    url: "https://apply.example.test/form",
+    title: "Application",
+    bodyText: "Application",
+    controls: [
+      {
+        index: 0,
+        tagName: "input",
+        inputType: "text",
+        role: "",
+        name: "city",
+        id: "city",
+        label: "City",
+        groupLabel: "",
+        placeholder: "",
+        autocomplete: "",
+        required: true,
+        disabled: false,
+        readOnly: false,
+        visible: true,
+        invalid: false,
+        validationMessage: "",
+        multiple: false,
+        value: city,
+        checked: false,
+        options: [],
+        selectedOptionLabel: "",
+      },
+      {
+        index: 1,
+        tagName: "input",
+        inputType: "checkbox",
+        role: "checkbox",
+        name: "work_mode",
+        id: "wm-remote",
+        label: "Remote",
+        groupLabel: "Preferred work modes",
+        choiceGroupKey: "work_mode",
+        placeholder: "",
+        autocomplete: "",
+        required: false,
+        disabled: false,
+        readOnly: false,
+        visible: true,
+        invalid: false,
+        validationMessage: "",
+        multiple: false,
+        value: "remote",
+        checked: optA,
+        options: [],
+        selectedOptionLabel: "",
+      },
+      {
+        index: 2,
+        tagName: "input",
+        inputType: "checkbox",
+        role: "checkbox",
+        name: "work_mode",
+        id: "wm-hybrid",
+        label: "Hybrid",
+        groupLabel: "Preferred work modes",
+        choiceGroupKey: "work_mode",
+        placeholder: "",
+        autocomplete: "",
+        required: false,
+        disabled: false,
+        readOnly: false,
+        visible: true,
+        invalid: false,
+        validationMessage: "",
+        multiple: false,
+        value: "hybrid",
+        checked: optB,
+        options: [],
+        selectedOptionLabel: "",
+      },
+    ],
+    actions: [
+      {
+        index: 0,
+        tagName: "button",
+        role: "button",
+        label: "Submit application",
+        disabled: false,
+        visible: true,
+      },
+    ],
+    links: [],
+    headings: [{ level: 1, text: "Application" }],
+    clickables: [],
+    openedTabs: [],
+    loading: false,
+    validationErrors: [],
+    stepLabel: null,
+  });
+
+  const input = config(currentPage());
+  input.hands.observe = vi.fn(() =>
+    Promise.resolve(
+      buildApplyFormObservation(currentPage(), "2026-12-04T12:00:00.000Z"),
+    ),
+  );
+  input.hands.pressKey = vi.fn<NonNullable<ApplyPageHands["pressKey"]>>(() =>
+    Promise.resolve({ ok: true, observedValue: "Tab" }),
+  );
+  input.hands.setToggle = vi.fn<ApplyPageHands["setToggle"]>(
+    (ref, checked) => {
+      if (ref === "c2") optB = checked;
+      return Promise.resolve({ ok: true, observedValue: String(checked) });
+    },
+  );
+  input.hands.fillText = vi.fn<ApplyPageHands["fillText"]>((ref, text) => {
+    if (ref === "c0") city = text;
+    return Promise.resolve({ ok: true, observedValue: text });
+  });
+
+  const seenViews: string[] = [];
+  let turn = 0;
+  const scripted = model([
+    // Turn 1: Tab navigation key on prefilled c0 -> must stay page-prefilled.
+    { name: "press_key", args: { ref: "c0", key: "Tab" } },
+    // Turn 2: check sibling checkbox c2 -> c2 agent-set, prefilled sibling c1 stays page-prefilled.
+    { name: "set_checkbox", args: { ref: "c2", checked: true } },
+    // Turn 3: agent types c0 = "Tirana" -> agent-set; then page clears & restores "Tirana" across observe turns.
+    { name: "type", args: { ref: "c0", text: "Tirana" } },
+    { name: "observe", args: {} },
+    { name: "observe", args: {} },
+    done,
+  ]);
+
+  const result = await runApplyAgent(input, {
+    chatWithTools(messages, tools, options) {
+      const latest = String(messages.at(-1)?.content ?? "");
+      seenViews.push(latest);
+      turn += 1;
+      if (turn === 4) {
+        // Before first observe call: page clears c0.
+        city = "";
+      } else if (turn === 5) {
+        // Before second observe call: page restores "Tirana" on its own.
+        city = "Tirana";
+      }
+      return scripted.chatWithTools(messages, tools, options);
+    },
+  });
+
+  expect(result.outcome).toBe("prepared");
+  const line = (view: string, ref: string) =>
+    view
+      .split("\n")
+      .find((entry) => entry.trimStart().startsWith(`- ${ref} `)) ?? "";
+
+  expect(line(seenViews[1], "c0")).toContain("page-prefilled");
+  expect(line(seenViews[2], "c1")).toContain("page-prefilled");
+  expect(line(seenViews[2], "c2")).toContain("agent-set");
+  expect(line(seenViews[3], "c0")).toContain("agent-set");
+  // After page cleared c0 (turn 4) and later restored "Tirana" (turn 5), c0 is invalidated -> page-prefilled.
+  expect(line(seenViews[5], "c0")).toContain("page-prefilled");
+});
+
+test("records agent-set provenance for click with requireChange and omits provenance when redraw identity is ambiguous", async () => {
+  let radioYes = false;
+  let radioNo = true;
+  let cardOption = "";
+  let redrawn = false;
+  const source = page();
+  const buildPage = (): RawApplyPage => ({
+    ...source,
+    controls: redrawn
+      ? [
+          {
+            index: 0,
+            tagName: "input",
+            inputType: "text",
+            role: "",
+            id: "remounted-country-code",
+            name: "remounted-country-code",
+            label: "Dialing Prefix",
+            groupLabel: "",
+            placeholder: "",
+            autocomplete: "",
+            required: false,
+            invalid: false,
+            validationMessage: "",
+            disabled: false,
+            readOnly: false,
+            visible: true,
+            value: "Kosovo (+383)",
+            checked: false,
+            multiple: false,
+            options: [],
+            selectedOptionLabel: "",
+          },
+          {
+            index: 1,
+            tagName: "input",
+            inputType: "text",
+            role: "",
+            id: "dup-a",
+            name: "dup",
+            label: "Note",
+            groupLabel: "",
+            placeholder: "",
+            autocomplete: "",
+            required: false,
+            invalid: false,
+            validationMessage: "",
+            disabled: false,
+            readOnly: false,
+            visible: true,
+            value: "Alpha",
+            checked: false,
+            multiple: false,
+            options: [],
+            selectedOptionLabel: "",
+          },
+          {
+            index: 2,
+            tagName: "input",
+            inputType: "text",
+            role: "",
+            id: "dup-b",
+            name: "dup",
+            label: "Note",
+            groupLabel: "",
+            placeholder: "",
+            autocomplete: "",
+            required: false,
+            invalid: false,
+            validationMessage: "",
+            disabled: false,
+            readOnly: false,
+            visible: true,
+            value: "Beta",
+            checked: false,
+            multiple: false,
+            options: [],
+            selectedOptionLabel: "",
+          },
+        ]
+      : [
+          {
+            index: 0,
+            tagName: "input",
+            inputType: "radio",
+            role: "",
+            id: "auth-yes",
+            name: "work_auth",
+            label: "Yes",
+            groupLabel: "Authorized to work?",
+            choiceGroupKey: "work_auth",
+            placeholder: "",
+            autocomplete: "",
+            required: true,
+            invalid: false,
+            validationMessage: "",
+            disabled: false,
+            readOnly: false,
+            visible: true,
+            value: "yes",
+            checked: radioYes,
+            multiple: false,
+            options: [],
+            selectedOptionLabel: "",
+          },
+          {
+            index: 1,
+            tagName: "input",
+            inputType: "radio",
+            role: "",
+            id: "auth-no",
+            name: "work_auth",
+            label: "No",
+            groupLabel: "Authorized to work?",
+            choiceGroupKey: "work_auth",
+            placeholder: "",
+            autocomplete: "",
+            required: true,
+            invalid: false,
+            validationMessage: "",
+            disabled: false,
+            readOnly: false,
+            visible: true,
+            value: "no",
+            checked: radioNo,
+            multiple: false,
+            options: [],
+            selectedOptionLabel: "",
+          },
+          {
+            index: 2,
+            tagName: "input",
+            inputType: "text",
+            role: "",
+            id: "orig-country-code",
+            name: "orig-country-code",
+            label: "Country Phone Code",
+            groupLabel: "",
+            placeholder: "",
+            autocomplete: "",
+            required: false,
+            invalid: false,
+            validationMessage: "",
+            disabled: false,
+            readOnly: false,
+            visible: true,
+            value: cardOption,
+            checked: false,
+            multiple: false,
+            options: [],
+            selectedOptionLabel: "",
+          },
+        ],
+    clickables: redrawn
+      ? []
+      : [
+          {
+            index: 0,
+            label: "Kosovo (+383)",
+            tagName: "button",
+            role: "option",
+            visible: true,
+            disabled: false,
+            topOffset: 100,
+          },
+        ],
+  });
+
+  const input = config(source);
+  input.hands.observe = () =>
+    Promise.resolve(
+      buildApplyFormObservation(buildPage(), "2026-12-04T12:00:00.000Z"),
+    );
+  input.hands.clickElement = (ref) => {
+    if (ref === "c0") {
+      radioYes = true;
+      radioNo = false;
+    } else if (ref === "e0") {
+      cardOption = "Kosovo (+383)";
+    }
+    return Promise.resolve({ ok: true, observedValue: "clicked" });
+  };
+
+  const seenViews: string[] = [];
+  let turn = 0;
+  const scripted = model([
+    // Turn 1: no-op click on already-checked prefilled radio c1 -> stays page-prefilled.
+    { name: "click", args: { ref: "c1" } },
+    // Turn 2: click radio c0 -> becomes agent-set.
+    { name: "click", args: { ref: "c0" } },
+    // Turn 3: click clickable option e0 setting c2 -> c2 becomes agent-set.
+    { name: "click", args: { ref: "e0" } },
+    // Turn 4: observe after redraw changes c2's id/label and adds duplicate Note fields -> provenance omitted.
+    { name: "observe", args: {} },
+    done,
+  ]);
+
+  const result = await runApplyAgent(input, {
+    chatWithTools(messages, tools, options) {
+      seenViews.push(String(messages.at(-1)?.content ?? ""));
+      turn += 1;
+      if (turn === 4) redrawn = true;
+      return scripted.chatWithTools(messages, tools, options);
+    },
+  });
+
+  expect(result.outcome).toBe("prepared");
+  const line = (view: string, ref: string) =>
+    view
+      .split("\n")
+      .find((entry) => entry.trimStart().startsWith(`- ${ref} `)) ?? "";
+
+  expect(line(seenViews[1], "c1")).toContain("page-prefilled");
+  expect(line(seenViews[2], "c0")).toContain("agent-set");
+  expect(line(seenViews[3], "c2")).toContain("agent-set");
+  // Redrawn control with vanished agent-set identity omits provenance rather than mislabeling page-prefilled.
+  expect(line(seenViews[4], "c0")).not.toContain("page-prefilled");
+  expect(line(seenViews[4], "c0")).not.toContain("agent-set");
+  // Duplicate provenance keys also omit provenance.
+  expect(line(seenViews[4], "c1")).not.toContain("page-prefilled");
+  expect(line(seenViews[4], "c2")).not.toContain("page-prefilled");
 });

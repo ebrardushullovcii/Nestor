@@ -227,7 +227,7 @@ test.each([
             expect.arrayContaining(["type_keys", "press_key"]),
           );
           expect(String(messages[0]?.content)).toContain(
-            "Probe fields only with the person's real values",
+            "type_keys/press_key for searchable autocompletes (real values only)",
           );
           const seen = await hands.observe();
           const field = seen.controls.find(

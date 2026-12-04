@@ -1,4 +1,4 @@
-/** Work-eligibility rules shared by Fit and Apply. */
+/** Work-eligibility rules used by Fit scoring. */
 export const SHARED_WORK_ELIGIBILITY_RULES = [
   "First establish the employer's work arrangement, allowed locations, current-residence requirements and authorization rules from the posting and live form or observed employerPageLocation. An explicit employer hiring or residence rule for this role takes precedence over a conflicting board label. Region-limited remote requires an eligible location. Home-country remote permission applies only if the employer allows work from there. Employer-confirmed worldwide remote includes the person. Europe is broader than EU/EEA.",
   "Distinguish country-restricted physical residence or physical presence from legal work authorization. Current residence is where the person already lives. When preferredRelocationRegions is non-empty, relocation covers only those places. A potential move never satisfies a current-residence, physical-presence or existing right-to-work rule. If the employer requires current presence in a country and the person lives elsewhere, legal work authorization alone does not satisfy the physical-residence requirement. Treat it as a hard conflict. If the employer only asks about legal work authorization without requiring residence, use the country's authorization facts.",
@@ -7,29 +7,9 @@ export const SHARED_WORK_ELIGIBILITY_RULES = [
   "Check permit conditions against job type, hours and dates, including student and temporary permits. Decide existing work authorization and future sponsorship separately for each country. Relocation assistance does not grant authorization. Absence from the authorized-country list is unknown by itself.",
 ] as const;
 
-const APPLICATION_ONLY_ELIGIBILITY_INSTRUCTIONS = [
-  "Read each question's country scope separately. For the countries where the job is posted, use the employer's form or posting. For one selected country or open scope, prefer the person's explicit work-country decision for this application, then an unambiguous location in the form or posting, including a city or 'Remote, <country>'. Use any country the employer establishes. Headquarters, citizenship or residence alone cannot establish the work country.",
-  "For a multi-country question, apply each country's facts and choose the answer for the scope asked (any, all or one selected location). If the form allows, explain the country-specific answers and material unknowns. Keep that basis in groundedIn even for a single-choice field.",
-  "For worldwide remote, choose the person's single explicitly authorized country if the employer allows it. With several, choose the current country if authorized and allowed. Otherwise ask which country.",
-  "For work from home, report no sponsorship when the person's facts explicitly say so. For work inside another country, apply their terms for that country, including any need for and openness to sponsorship. Explain the actual arrangement when asked. Never claim authorization, a visa or residence beyond the person's facts.",
-  "Within the matched work country and permit conditions, explicit authorization answers Yes and explicit no-sponsorship answers No. Use residence facts for where they live and relocation facts for where they'd move. Keep all known answers even when several hiring countries are possible. Ask only for the missing country, condition or fact. Explain unresolved decisions using the job's country and relevant Profile fact.",
-] as const;
-
 export function buildSharedEligibilityGuidance(): string {
   return SHARED_WORK_ELIGIBILITY_RULES.join(" ");
 }
-
-/** Builds the complete eligibility instructions supplied to the application model. */
-export function buildApplicationEligibilityInstructions(): string {
-  return [
-    buildSharedEligibilityGuidance(),
-    ...APPLICATION_ONLY_ELIGIBILITY_INSTRUCTIONS,
-  ].join(" ");
-}
-
-/** Instructions supplied to the application model. */
-export const APPLICATION_ELIGIBILITY_INSTRUCTIONS =
-  buildApplicationEligibilityInstructions();
 
 /** Pairs the shared eligibility rules with the Fit verdict and score bands. */
 export function buildFitEligibilityInstructions(

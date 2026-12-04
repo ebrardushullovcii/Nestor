@@ -23,8 +23,8 @@ import {
   type BoundedPickerOptionsInput,
   type StoreContextPart,
 } from "./picker-options";
+import { observedCommittedCallingCode } from "./phone-answer";
 import { questionPrompt } from "./question-text";
-import { formWritingInstructions } from "./own-words";
 import {
   buildCoverLetterRequest,
   coverLetterDeliveryFor,
@@ -193,7 +193,9 @@ export function buildPendingQuestion(input: {
               input.siblings ?? input.observation.controls,
             ),
             instructionsHash: meaningHash(
-              formWritingInstructions(input.observation),
+              input.observation.bodyTextForQuestions ??
+                input.observation.bodyTextExcerpt ??
+                "",
             ),
           },
         }
@@ -375,7 +377,9 @@ function writeFacts(
       : "";
   const state = control
     ? (() => {
-        const next: NonNullable<ApplyWriteResult["controlState"]> = {
+        const next: NonNullable<ApplyWriteResult["controlState"]> & {
+          committedCallingCode?: string;
+        } = {
           present: true,
           value: control.value,
         };
@@ -399,6 +403,10 @@ function writeFacts(
           control.valueReadability === "unreadable"
         ) {
           next.valueReadability = control.valueReadability;
+        }
+        const committedCallingCode = observedCommittedCallingCode(control);
+        if (committedCallingCode) {
+          next.committedCallingCode = committedCallingCode;
         }
         return next;
       })()

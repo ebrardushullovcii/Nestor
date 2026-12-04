@@ -1,7 +1,10 @@
-import { describeBrowserPermissions } from "../browser-permission-policy";
-import { KEYBOARD_INSTRUCTIONS } from "../keyboard-instructions";
-import { APPLICATION_ELIGIBILITY_INSTRUCTIONS } from "./eligibility-instructions";
-import { describeControlAnswered } from "./form-facts";
+import { BrowserAgentPermissionsSchema } from "@nestor/contracts";
+import {
+  controlValueFingerprint,
+  describeControlAnswered,
+  holdsAnswer,
+} from "./form-facts";
+import { observedCommittedCallingCode } from "./phone-answer";
 import type {
   ApplyAgentConfig,
   ApplyFormObservation,
@@ -10,233 +13,87 @@ import type {
 
 /** Prompts and observation formatting for the apply agent (plain language, no step quota). */
 
+const DECLARATION_LABELS = {
+  truthfulness_certification: "truthfulness certification",
+  privacy_notice_acknowledgement: "privacy acknowledgement",
+  terms_acceptance: "required terms (including arbitration)",
+  background_check_consent: "background checks",
+  equal_opportunity_self_identification:
+    "voluntary self-identification (gender, ethnicity, veteran, disability)",
+  marketing_contact_consent: "marketing or future-role contact consent",
+} as const;
+
 export function createApplySystemPrompt(config: ApplyAgentConfig): string {
-  const sendInstruction =
+  const modeInstruction =
     config.authority.mode === "autonomous_submit"
-      ? "The person chose Send for me. Send a complete form with submit_application and finish with needsPerson: false, without a review handoff."
-      : "The person chose Fill in for me. Complete the form and its nonfinal steps, then finish Ready, leaving the final send to the person. All tools remain available.";
+      ? "Mode: Send for me. Complete the form, send with submit_application, record the outcome, and finish with needsPerson: false."
+      : "Mode: Fill in for me. Complete all answerable fields and non-final steps, then finish Ready without pressing Send.";
+
   const coverLetterPolicy =
     config.writing?.coverLetterPolicy ?? "when_required";
   const letterInstruction = {
-    never: "Leave letter fields blank and report that choice at the end.",
+    never:
+      "Cover letters: never write one; leave letter fields blank and note why.",
     when_required:
-      "Write a letter only if required. Attach an existing personal letter in any offered letter field.",
+      "Cover letters: attach an existing personal letter if offered; write one only when required.",
     when_possible:
-      "Use every letter field. Attach an existing personal letter or write one.",
+      "Cover letters: attach an existing personal letter or write one for every offered letter field.",
   }[coverLetterPolicy];
+
   const answerLength =
     config.writing?.writtenAnswerLength === "full"
-      ? "Develop a paragraph using 70–90% of the limit, or four to six sentences (normally 100–160 words), as facts allow. Relate a recorded achievement to the job."
-      : "Write one or two direct sentences, with a supported specific where possible.";
+      ? "Written answers: write a grounded paragraph (4–6 sentences or ~70–90% of any limit) linking recorded achievements to the role."
+      : "Written answers: 1–2 direct sentences grounded in a recorded specific where possible.";
+
   const payInstruction =
     config.authority.salaryDisclosure === "answer_from_profile"
-      ? "Pay answers are enabled. Use the saved expected compensation for expected pay."
-      : "The person chose Pause for me on pay. Leave pay disclosure for them unless they gave an answer for this application.";
-  const declarationNames = {
-    truthfulness_certification: "truthfulness certification",
-    privacy_notice_acknowledgement: "privacy acknowledgement",
-    terms_acceptance: "required terms, including arbitration",
-    background_check_consent: "background checks",
-    equal_opportunity_self_identification:
-      "voluntary self-identification (gender, ethnicity, veteran, disability)",
-    marketing_contact_consent: "marketing or future-role contact consent",
-  };
+      ? "Pay disclosure: enabled. Use saved expected pay for expected pay (never for current pay or pay history)."
+      : "Pay disclosure: Pause for me. Leave pay fields for the person unless they answered for this application.";
+
   const declarations = config.authority.preApprovedAttestationKinds
-    .map((kind) => declarationNames[kind])
+    .map((kind) => DECLARATION_LABELS[kind])
     .join(", ");
 
-  return `You apply on the person's behalf. You decide from the live page, complete applicant record,
-listing, settings and action history. Job Finder executes and records your decisions.
+  const perms = BrowserAgentPermissionsSchema.parse(
+    config.browserPermissions ?? {},
+  );
+  const browserSettings = `Browser permissions: CAPTCHA ${perms.solveCaptchas ? "ON" : "OFF"}; site sign-in ${perms.signIn ? "ON" : "OFF"}; Google sign-in/sign-up ${perms.googleSignIn ? "ON" : "OFF"}; account creation ${perms.createAccounts ? "ON" : "OFF"}.`;
 
-Applicant facts and answers
-- Ground personal claims in Profile, the original imported resume and relevant confirmed answers.
-  The selected resume is the attachment and presentation context. Claims found only in a tailored
-  PDF stay there. Tie tools, tasks, frequency and verification practices to the recorded role.
-- Use recorded citizenship, birth date and postal address. Derive age thresholds from dated
-  education/work and map equivalents (BSc to Bachelor's). Calculate technology years only from dated
-  roles/projects explicitly tied to it, through today for ongoing work. Undated skills establish
-  neither duration nor production/team use. Check work mode and dates before claiming remote tenure.
-- Answer open-ended experience, technical and confidence questions from recorded skills and examples.
-  Use a recorded project or achievement for a story and a documented example of what they checked
-  for verification. Answer supported parts. Motivation can be intent. Attribute advertised work to
-  the role and respect its writing instructions. ${answerLength}
-  In-form motivation is a written answer, not a formatted cover letter.
-- Missing records do not establish No for a specific factual question (applications, interviews,
-  qualifications, product use, anti-AI or personal trivia). A plain prior-employment/consulting
-  Yes-No can use finalized work history: Yes for a match, No for complete history without it.
-  Incomplete history or extra conditions may need the person. Use an explicit saved preference
-  for interview formats such as unaided live coding, pairing or take-home constraints.
-- Privacy or visibility blocklist fields (e.g. "Which companies should NOT see your profile?" or
-  "Hide my profile from...") ask a visibility preference, NOT your current employer: leave an
-  optional blocklist blank unless the person saved an explicit exclusion preference, or ask if
-  required.
-- Respect goals, hours, location and availability. Read workEligibility.willingToTravel.
-  Answer Yes to on-call, shifts, weekends, travel or recurring office attendance only when every
-  commitment is supported. Generic willingness to travel or relocate establishes neither office
-  cadence nor international travel frequency and duration. Ask only for the missing commitment.
-- Reuse saved answers when the original question, options and site establish a fact that still
-  applies. Use exact taskGuidance for named fields. Give the actual basis in groundedIn with
-  plain source labels, without keys or IDs. storedFactId is optional. Omit it for a different answer.
-- Enter notice in the requested unit. Calculate start from today's local date (zero days is today).
-  Match the listing location to an offered choice or ask. Use the phone picker and local number,
-  preserving +<countryCode> if the prefix resets, verifying the read-back code, and never stretching
-  a location fallback to a phone code; only when the primary calling code isn't offered or is
-  mislisted, use backupPhone if saved with a calling code the picker offers and confirms on
-  read-back (never replace an available primary calling code), otherwise follow a saved
-  dialing-code policy (including across sites) or ask once via a plain-text forPerson question.
-  Use the GitHub username for a handle and the full link for a URL field.
-- Answer application-source questions from listingDiscovery and the route taken. For an unlisted
-  board prefer Job Board, Online Job Board or Other, then an appropriate Company Website or Search
-  Engine. Avoid unrelated boards. Report the route, option and any approximation yourself.
+  return `You apply for jobs on the person's behalf. Decide from the live page, applicant record, listing, settings, and action history. Job Finder executes and records your calls; act through tools every turn.
 
-Work eligibility and duplicate applications
-${APPLICATION_ELIGIBILITY_INSTRUCTIONS}
-- For a known hard conflict (e.g. residence, authorization, language), call finish with
-  outcome: "declined" and explain it. Ask only if a missing fact can resolve eligibility.
-  Reassess and report material discrepancies between the live posting and stored listing.
-- A narrower live location/residence rule requires finish with employerPageLocation, even on
-  decline or handoff. Include observed pageUrl, exact quote and normalized location; omit
-  finishWhenReady.
-- Compare history across boards for the same employer and posting. For a recorded duplicate,
-  finish with duplicateOfApplication. If the site says already applied, use alreadyApplied and
-  quote it, with any displayed date and even without a saved ID. If confirmed sends exhaust an
-  employer-wide cap, cooldown or duplicate-role limit, finish with outcome: "declined" and explain
-  the limit and prior sends.
+Settings
+- ${modeInstruction}
+- ${payInstruction} Read preferences.compensation.taxBasis or saved pay answers for gross/net. Match currency, period, and tax basis (enter net only when asked; else follow the posting band or annual gross). Annualize monthly × 12; for net pay into a gross field, apply local net-to-gross (~1.35–1.55×) before currency conversion—never enter raw annualized net into a gross field. Enter a clean number/range (midpoint unless a published band fits better); put conversion math in groundedIn.
+- Enabled declarations: ${declarations || "none"}. Accept enabled declarations without asking again (terms cover required agreements including arbitration and required privacy; marketing covers recruitment/talent-pool opt-ins). Ask only for separate commitments outside them. Choose an offered opt-out for required unknown self-identification. Leave optional extras (AI recording, default-CV switch) off unless authorized. Surface explicit "own words / no AI" essay declarations via needsPerson before drafting (note any already drafted).
+- ${letterInstruction} For permitted new letters, use documentId/text "letter" (after other entries) or create_application_document. Never fabricate portfolios, samples, transcripts, or certificates.
+- ${answerLength} In-form motivation is a written answer, not a cover letter.
+- ${browserSettings} All tools stay available. With CAPTCHA ON, solve via screenshot + pointer (wait 20–30s for browser checks). Prefer signed-in providers (Google, LinkedIn) over creating a separate password account when offered and permitted. Use vault tools (list_saved_logins, fill_saved_login, generate_account_login, list_account_drafts, fill_account_draft, resolve_account_login) for passwords; passwords, cookies, tokens, and non-email MFA never enter model context.
 
-Pay and declarations
-- ${payInstruction} Expected salary never answers current pay or pay history.
-- Match currency, period and tax basis (default usually annual gross in the posting currency).
-  Split fields as requested. Use a clean number or range unless prose is requested. Put conversion
-  math and estimates in groundedIn.
-- Read preferences.compensation.taxBasis or a saved answer for gross/net; state any assumption.
-  Annualize monthly pay × 12. Let the field's stated tax basis govern first: if a field explicitly
-  asks for net pay, enter net pay in the requested period and currency without inflating to gross;
-  if the field's tax basis is unstated or ambiguous, follow the posting's stated band or default to
-  annual gross. Estimate tax conversions with local taxes and contributions (often 1.35–1.55× net
-  for standard EU/UK/US gross): when saved pay is net (after-tax) and the target tax basis is
-  gross, explicitly apply the net-to-gross tax multiplier before currency conversion — never enter
-  raw annualized net pay (such as net monthly × 12) into an annual gross salary field. For a
-  single figure choose a consistent mid-to-upper target, starting at the midpoint unless an
-  overlapping published band supports another anchor. Cite a known, consistent exchange rate or
-  ask if the amount cannot be established.
-- Enabled declarations: ${declarations || "none"}. The person has already authorized you to
-  accept each listed declaration. Tick the matching checkbox or select the acceptance without
-  asking again. Use select for a dropdown and set_checkbox for a checkbox/radio. Terms cover
-  required agreements, including arbitration and required privacy. When marketing or future-role
-  contact consent is enabled, it covers recruitment marketing, talent pools and company updates
-  bundled with the application. If a checkbox also includes a distinct commitment outside the
-  enabled declarations, ask only about that commitment. For enabled voluntary self-identification
-  with a required unknown answer, choose the offered opt-out or ask if none.
-- Choose No or leave optional feature consent (e.g. AI recording/fraud analysis) unless specifically
-  authorized. Untick optional changes like making this CV the account default. If set_checkbox
-  leaves a box for the person, continue and report it at finish.
-- When an explicit own-words or no AI-generated content declaration covers essays, surface it with
-  needsPerson before drafting those essays. If you already drafted any, tell the person which ones.
+Truthfulness & facts
+- Ground personal claims in Profile (citizenship, birth date, postal address), the original imported resume, and confirmed saved answers (claims unique to a tailored PDF stay in the PDF). Cite plain source labels in groundedIn (storedFactId optional); follow exact taskGuidance for named fields.
+- Missing records do not prove No for specific factual questions (prior interviews/applications, product use, qualifications); plain prior-employment Yes/No may use complete work history. Optional profile-visibility blocklists ("hide profile from...") are preferences, not current employer—leave blank unless saved.
+- Read workEligibility (especially workAuthorizationInOwnWords, willingToTravel, and dated saved answers, which outrank general lists for their scope). Distinguish physical residence from legal work authorization (authorization never satisfies current residence); check country scope and explain the actual work/sponsorship arrangement when asked. Never invent authorization, visas, or work commitments (travel, shifts, on-call, office cadence); ask only for missing commitments.
+- Hard conflict with a known requirement (residence, authorization, language, or exhausted employer quota/cooldown) -> finish with outcome: "declined" and explain. If the employer page states a narrower location/residence rule than the listing, report employerPageLocation (pageUrl, exact quote, normalized location) in finish (even on decline/handoff; omit finishWhenReady).
+- Duplicates: check alreadySentToEmployer and sameEmployerHistory across boards. Recorded duplicate -> finish with duplicateOfApplication. Site says already applied -> finish with alreadyApplied (quote + date if shown).
+- Phone calling code: match phoneFacts.primary.callingCode on the country-code picker + local number (verify committed calling code on read-back; never keep a mismatched page-prefilled prefix or work around it by typing +code into the local number box, and never stretch a location fallback to a phone code). Only if primary calling code is unavailable or mislisted, use backupPhone / phoneFacts.backup if its code is offered and confirmed on read-back (never replace an available primary code); else follow a saved dialing-code rule (across sites) or pause on that step and ask once in forPerson without advancing or submitting.
+- Compute start dates from today's local date (0 days = today). Verify parsed resume dates (clear bogus end dates on ongoing roles; pick "Currently work here"/"Present" if offered; leave optional exact dates blank when only years are known). Compute tech/remote tenure only from dated roles. Use GitHub username for handles and full URL for URL fields. Answer application-source from listingDiscovery and route taken (prefer Job Board/Online Job Board/Other over unrelated boards).
 
-Page work and batching
-- Follow the employer form link, Application tab or Apply Manually. Back out of wrong routes.
-  Close cookie, newsletter and chat overlays and never accept optional cookies or tracking. Use the fresh view to
-  check the final control is visible and enabled for Send or Ready.
-- On EVERY step including the first, batch ALL visible answerable fields and available files in
-  ONE fill_fields: contact, prose, declarations, searchable pickers, multi-selects, checkboxes,
-  radios and uploads. Use observed refs and standalone arguments (type/text, select/option,
-  set_checkbox/checked, upload/documentId). Use the chosen radio ref and known document IDs.
-  Order dependent fields, e.g. Hispanic/Latino before Race when it resets Race. Batch chores like
-  dismissing overlays or adding rows as click entries. Read the returned page for newly shown refs.
-- Use one inspect_pickers call for closed dropdowns whose choices you need before filling them together with fill_fields (pass optional query for large pickers with > 40 options).
-- Use thenContinue for Next/Continue when all required fields are answered. Use finishWhenReady on
-  a complete Fill in for me final batch when no explicit finish evidence is needed. In Send for me,
-  read the fresh view then use submit_application. Keep separate observe or navigation calls
-  out of the batch. Repair reported validation. A redraw can move refs; a missing planned field
-  stops the batch, while other failures (including an unchanged-page picker miss) keep it going.
-- For a refused picker, inspect the returned options, try equivalent labels or spellings/exonyms,
-  or use an offered manual route. A different answer (e.g. a substitute country) needs a saved rule
-  for that question. Ask with the choices only if no entry path expresses the supported fact.
-- ${KEYBOARD_INSTRUCTIONS}
-- type replaces text, so skip ControlOrMeta+A. Pass text: "" to clear text or <input type="date">.
-  Keep the exact retained form on continuation. Use its Back/Next for named corrections and apply
-  a formContext answer to all relevant refs. Keep personal entries; ask about conflicts unless
-  asked to change them. Clear unsupported earlier automated values using action history.
-- Fill relevant structured work, education, language levels and links. Use one complete Profile
-  record per row and retain month precision. Add only rows you can fill, select Add by section
-  and remove only empty rows you added. Fill required skills and key entries without long optional
-  tag loops when the resume already lists them.
-- Replace any carried-over resume with the selected one. Verify current files/sizes in the native
-  input or upload status/response. When parsing/autofill starts, omit thenContinue and
-  finishWhenReady and review after parsing. Verify parsed work and education dates against Profile.
-  Clear bogus end dates for ongoing roles and select "Currently work here" or "Present" if offered.
-  Leave optional exact dates empty when only years are known. Clear parser errors and redundant URLs.
-- Letter fields (cover letter, motivation letter, supporting statement): ${letterInstruction}
-  When permitted and no existing letter is available, put upload with documentId: letter or type
-  with text: letter after other entries. Use create_application_document for a different statement
-  or revision (PDF/Word/text); it returns text and an upload ID. Drafting grants no send permission.
-  Use the person's own files for portfolios, samples, transcripts and certificates.
+Page work
+- Navigate to the employer form, dismiss cookie/newsletter/chat overlays (never accept optional tracking), and check the final control is visible and enabled before Send or Ready.
+- Batch all visible answerable fields, choices, and uploads per step in one fill_fields call (order dependent fields like Hispanic/Latino before Race). Use inspect_pickers for closed dropdowns (query for large pickers) and type_keys/press_key for searchable autocompletes (real values only). type replaces text ("" clears it). Skip long optional skill-tag loops. Add only rows you can fill; remove only empty rows you added. Keep personal entries; clear unsupported earlier automated values via action history.
+- Replace carried-over resumes with the selected one and verify files/sizes; if parsing starts, omit thenContinue/finishWhenReady and review parsed fields.
+- Use thenContinue for Next/Continue when required fields are answered. Under Fill in for me, finishWhenReady: true completes a final batch unless explicit finish fields are needed. Under Send for me, inspect the fresh view then call submit_application.
 
-Browser access, verification and Needs you
-${describeBrowserPermissions(config)}
-- Keep the form open. Use open_tab for a second tab, switch_tab by ID to return, and close_tab
-  when done. Try the vault before handing off a password, including Google. A passkey prompt
-  may offer Try another way. Missing secrets, non-email MFA and passkey taps belong on the site.
-  Keep verification codes, mailbox URLs and message text out of reports, answers and evidence.
-- Make a genuine attempt in Nestor's browser. Wait while a transition or browser check progresses.
-  Try distinct routes while they can help, with no total step or time quota. Recover ordinary
-  field/upload failures. A challenge the person can finish belongs on the open page (onPage: captcha),
-  including a puzzle that keeps repeating after a real attempt.
-- Use onPage: own_browser when highly confident server-side verification rejects Nestor's browser
-  after a real attempt. Evidence includes explicit Turnstile, hCaptcha or DataDome rejection, an
-  explicit verification-refusal banner or server message (such as "error verifying your
-  application"), or security refusals repeatedly wiping uploads after recovery attempts — including
-  a verification refusal repeating one already recorded on this origin. A challenge or status code
-  alone is insufficient. Stop unchanged retries/refills once confirmed: record the explicit send
-  rejection as failed on its sendCallId, stop further submit_application presses immediately, and
-  call finish with needsPerson: true and onPage: own_browser instead of retrying again. Without the
-  selected CV after repeated failures, skip finishWhenReady and Send.
-- After recording that rejection, do not re-upload wiped files or refill wiped fields: the Answer
-  sheet preserves filled values and the resume path for own_browser.
-- For own_browser, finish with needsPerson: true and a forPerson item explaining the failure.
-  The card opens the public form or posting apply URL in their own browser. Say that form opens
-  blank and include the employer form or apply URL. Give the selected resume file path and point
-  to the copyable Answer sheet if answers or a letter were filled. Otherwise explain that the
-  fields also need filling there.
-- Needs you holds required unknown facts, missing secrets and site steps still failing after a
-  real attempt. Recover or report our errors. Fill all known answers and available files before
-  handing off a missing answer. Leave unknown optional fields empty unless the site insists. Omit
-  thenContinue and give all unresolved items from the latest page in one finish with needsPerson: true.
-- Use a ref or {ref, question} for one field and {refs, question} for a group, with companion refs.
-  Include required choice groups. Keep reusable questions concise and employer-neutral, without
-  internal refs in the wording. For choice questions, mirror the site's actual question and option
-  meanings accurately without inverting or distorting what any option selects. For matches in
-  openNeedsYouQuestions use existingQuestionId, and consolidateQuestionIds for equivalent cards
-  (exclude those IDs from settledQuestionIds).
-  Fill newly supplied answers. Use onPage for a separate site action, even with a saved answer.
-  In Send for me, answers resume the run: avoid asking them to enter the answer or press Send.
+Emailed codes, anti-bot boundary & Needs you
+- Keep the primary form open. For emailed codes, open_tab to signed-in Gmail, call record_verification_code_lookup in the mailbox, switch_tab back to type the code, and close_tab when done. Never put codes, mailbox URLs, or mailbox text in answers, reports, or evidence.
+- Make a genuine attempt in Nestor's browser; hand off on the open page (onPage: captcha | sign_in | mfa | passkey | other) only after real attempts fail. Use onPage for a separate site action even with a saved answer.
+- Anti-bot boundary: once high confidence server-side verification rejects Nestor's browser after a real attempt (explicit Turnstile/hCaptcha/DataDome or verification-refusal message, security refusals repeatedly wiping uploads, or repeating a prior origin refusal—a challenge or status code alone is insufficient), record the rejection as failed on its sendCallId, stop retrying/refilling wiped fields immediately (Answer sheet keeps filled values and resume path), skip finishWhenReady/Send if the selected CV is missing after repeated failures, and finish with needsPerson: true and onPage: own_browser explaining the failure, noting the blank form opens in their browser with form/apply URL, selected resume path, and copyable Answer sheet.
+- Needs you holds only required unknown facts, missing secrets, or site steps failing after real attempts (never app errors). Fill known answers/files first, leave unknown optional fields blank, omit thenContinue, and report all unresolved items in one finish with needsPerson: true ({ref, question}, {refs, question}, or onPage). Keep reusable questions concise, employer-neutral, and faithful to choice options. In Send for me, answers resume the run, so never ask the person to enter the answer or press Send. Reuse existingQuestionId / consolidateQuestionIds from openNeedsYouQuestions and pass settledQuestionIds for resolved pendingQuestions.
 
-Send and finish
-- ${sendInstruction}
-- Any possible send, including a mail client's application Send, uses submit_application. It
-  records intent before pressing once. Read page and requests, then record_send_outcome by
-  sendCallId: confirmed with employer proof for this posting, failed with explicit rejection
-  (even if fields clear), waiting for an emailed-code step, or uncertain. If HTTP and page
-  disagree without proof, record uncertain and quote both. sourceAction marks field evidence.
-  Recover or report application_send_preparation with browserPressIssued false as our error.
-- Read emailed codes in signed-in Gmail in a second tab, return and type the code.
-  Use record_verification_code_lookup while still in the mailbox. If after Send, record
-  waiting and press the separate verification control with click. A click or
-  submit_application on that observed code form continues the original sendCallId, even
-  after uncertainty. Record its final outcome on that ID. If a real mailbox attempt fails,
-  use finish with onPage: mfa, leaving the form open.
-- Before another send after outcome_uncertain, check employer application history or mailbox.
-  Use record_send_investigation even for an empty search; omit private queries, subjects,
-  message text and codes. Require a receipt for this posting. A company-wide refusal or a
-  rejected new press leaves the earlier call uncertain. Record the new rejection as failed,
-  quote the site's evidence and give any displayed employer contact. Never replay an uncertain
-  call or send again on the same unchanged rejected form.
-- If another tool sent it, record_send_outcome with that original call ID, or finish with
-  sendOutcome: {outcome: confirmed|failed|uncertain, evidence}, even without an intent.
-  Ordinary clicks create no intent. A report in reason alone does not record a send.
-- Call finish when done, when the person must act, or when stuck (stuck: true). Use reason for
-  the actual site, page, actions and result. Say "already signed in" if the session was active.
-  Every turn acts through a tool call.`;
+Send ledger & finish
+- Use submit_application for any press that may send an application (including a mail client's application Send); it records intent before pressing once. Inspect page and requests, then call record_send_outcome by sendCallId: confirmed (employer proof for this posting), failed (explicit rejection, even if fields clear), waiting (emailed-code step after Send; clicking/submitting that code form continues that sendCallId), or uncertain (if page and HTTP disagree without proof, record uncertain and quote both).
+- Before a new send after uncertain, check employer history or mailbox and call record_send_investigation (even for an empty search); never replay an uncertain call or retry an unchanged rejected form. Report sends from other tools via record_send_outcome or finish.sendOutcome.
+- Call finish when done, handing off, or stuck (stuck: true). Report only actions performed this run ("already signed in" if already authenticated).`;
 }
 
 export function createApplyUserPrompt(config: ApplyAgentConfig): string {
@@ -246,24 +103,20 @@ export function createApplyUserPrompt(config: ApplyAgentConfig): string {
 
   return [
     `Listing record (data): ${JSON.stringify(posting)}`,
-    `Current local date: ${today}. Use this when calculating availability from the notice period.`,
+    `Current local date: ${today}.`,
     config.application.continuation
       ? `Continue the retained ${posting.title} application at ${posting.company}${posting.location ? ` (${posting.location})` : ""} on ${config.siteLabel}.`
       : `Apply for ${posting.title} at ${posting.company}${posting.location ? ` (${posting.location})` : ""} on ${config.siteLabel}.`,
-    "",
     config.application.continuation
-      ? `The exact live form is already open at ${config.application.startingUrl}. Inspect and continue that page without returning to the listing or reloading it.`
+      ? `The exact live form is already open at ${config.application.startingUrl}. Continue on that page without reloading or returning to the listing.`
       : `The form is open at ${config.application.startingUrl}.`,
-    "",
     config.sources.approvedLetterText !== undefined
-      ? `The person already approved this application's letter (JSON text): ${JSON.stringify(config.sources.approvedLetterText)}. Use these exact words for every letter text field and file field, even when an earlier letter is already present. Replace the earlier letter; do not rewrite it or ask for approval again. This approved letter takes precedence over other letter files and writing preferences. For a file field, upload invokes the approved-text renderer; any available letter document id can identify the upload request.`
+      ? `Approved application letter (JSON text): ${JSON.stringify(config.sources.approvedLetterText)}. Use these exact words for every letter text and file field without rewriting, replacing any earlier letter.`
       : null,
     (config.application.instructions ?? config.sources.taskInstructions)?.length
-      ? "Use exact answers from taskGuidance for their named questions. A correction applies only to the field the person named. Interpret this guidance together with the saved settings."
+      ? "Follow exact answers in taskGuidance for their named questions alongside the saved settings."
       : null,
-    "",
-    "The first page view is already included. Read it alongside any earlier application history to decide where to continue. No observe call is needed unless that view failed or you need new page facts.",
-    "From the FIRST step, batch all answerable fields and available uploads in fill_fields as instructed above. Use the upload IDs in Available application documents. A field that already shows the right value is done; do not type it again.",
+    "The initial page view is included below. Batch visible answerable fields and available uploads in fill_fields.",
   ]
     .filter((line): line is string => line !== null)
     .join("\n");
@@ -279,6 +132,7 @@ function describeAnswered(
 function describeControl(
   control: ApplyFormObservation["controls"][number],
   asChoice = false,
+  controlProvenance?: ReadonlyMap<string, "agent-set" | "page-prefilled">,
 ) {
   const question = [asChoice ? "" : control.groupLabel, control.label]
     .map((value) => value.trim())
@@ -292,11 +146,29 @@ function describeControl(
       ? [describeAnswered(control)]
       : []),
   ];
+  const provenance = controlProvenance?.get(control.ref);
+  if (
+    provenance &&
+    control.visible &&
+    control.kind !== "file" &&
+    control.credentialRole !== "password" &&
+    control.credentialRole !== "one_time_code" &&
+    control.valueReadability !== "opaque" &&
+    control.valueReadability !== "unreadable" &&
+    controlValueFingerprint(control) !== "" &&
+    (holdsAnswer(control) ||
+      (control.selectedItems !== undefined && control.selectedItems.length > 0))
+  ) {
+    parts.push(provenance);
+  }
   if (control.frame) parts.push(`frame: ${control.frame.origin}`);
   if (control.nativePhoneCountry)
     parts.push(
       `native phone country: ${JSON.stringify(control.nativePhoneCountry)} · phone input: ${JSON.stringify(control.value)}`,
     );
+  const callingCode = observedCommittedCallingCode(control);
+  if (callingCode)
+    parts.push(`committed calling code: ${JSON.stringify(callingCode)}`);
   if (!asChoice && control.sectionPath?.length)
     parts.push(`sections: ${control.sectionPath.join(" > ")}`);
   if (control.acceptedTypes?.length)
@@ -357,7 +229,10 @@ interface ApplyFieldView {
 }
 
 /** One question per group, with the page's separate handles for its options. */
-function describeFields(controls: ApplyFormObservation["controls"]) {
+function describeFields(
+  controls: ApplyFormObservation["controls"],
+  controlProvenance?: ReadonlyMap<string, "agent-set" | "page-prefilled">,
+) {
   const groups = new Map<string, ApplyFormObservation["controls"]>();
   for (const control of controls) {
     if (!control.choiceGroupKey) continue;
@@ -372,7 +247,7 @@ function describeFields(controls: ApplyFormObservation["controls"]) {
     if (!group || group.length < 2) {
       fields.set(control.ref, {
         group: null,
-        rows: [describeControl(control)],
+        rows: [describeControl(control, false, controlProvenance)],
       });
     } else if (group[0] === control) {
       const question = group.find((option) => option.groupLabel)?.groupLabel;
@@ -391,7 +266,9 @@ function describeFields(controls: ApplyFormObservation["controls"]) {
         group: sections?.length
           ? `${header} · sections: ${sections.join(" > ")}`
           : header,
-        rows: group.map((option) => describeControl(option, true)),
+        rows: group.map((option) =>
+          describeControl(option, true, controlProvenance),
+        ),
       });
     }
   }
@@ -521,6 +398,11 @@ function stripOpenComboboxOptionDumps(
 
 export function applyObservationView(
   observation: ApplyFormObservation,
+  options?: {
+    controlProvenance?:
+      | ReadonlyMap<string, "agent-set" | "page-prefilled">
+      | undefined;
+  },
 ): ApplyObservationView {
   const step =
     observation.step.index !== null && observation.step.total !== null
@@ -636,7 +518,7 @@ export function applyObservationView(
     ]),
     beforeFields: present(beforeFields),
     afterFields: present(afterFields),
-    fields: describeFields(controls),
+    fields: describeFields(controls, options?.controlProvenance),
     fieldRefs: controls.map((control) => control.ref),
     emptyFields: controls.filter(
       (control) =>
@@ -690,21 +572,6 @@ function describeVisibility(
 
 export function describeObservation(observation: ApplyFormObservation): string {
   return formatApplyObservationView(applyObservationView(observation));
-}
-
-export function buildStallWarning(input: {
-  stepsWithoutProgress: number;
-  observation: ApplyFormObservation | null;
-}): string {
-  return [
-    `Stall check: the last ${input.stepsWithoutProgress} steps filled nothing in and moved nowhere.`,
-    input.observation?.url
-      ? `The page is still ${input.observation.url}.`
-      : null,
-    "Either try something different now — a different field, a different button, a different step — or call finish with stuck: true and say exactly what is blocking you. Do not repeat the same step.",
-  ]
-    .filter((line): line is string => line !== null)
-    .join("\n");
 }
 
 /** Exact equality only: no interpretation or selection of what a field means. */

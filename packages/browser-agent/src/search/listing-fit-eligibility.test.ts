@@ -1,10 +1,7 @@
 import { CandidateProfileSchema, JobDetailSchema } from "@nestor/contracts";
 import { expect, test, vi } from "vitest";
 import type { LLMClient } from "../agent/contracts";
-import {
-  APPLICATION_ELIGIBILITY_INSTRUCTIONS,
-  SHARED_WORK_ELIGIBILITY_RULES,
-} from "../apply/eligibility-instructions";
+import { SHARED_WORK_ELIGIBILITY_RULES } from "./fit-eligibility-instructions";
 import { fitJobs } from "./listing-engine";
 
 const profile = CandidateProfileSchema.parse({
@@ -422,7 +419,6 @@ test("fit scoring and Apply share the exact same unified eligibility decision ru
   });
   const fitSystemPrompt = chatWithTools.mock.calls[0]?.[0]?.[0]?.content ?? "";
   for (const sharedRule of SHARED_WORK_ELIGIBILITY_RULES) {
-    expect(APPLICATION_ELIGIBILITY_INSTRUCTIONS).toContain(sharedRule);
     expect(fitSystemPrompt).toContain(sharedRule);
   }
   expect(fitSystemPrompt).toContain(

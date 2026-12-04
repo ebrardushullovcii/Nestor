@@ -1,7 +1,7 @@
 import { CandidateProfileSchema } from "@nestor/contracts";
 import { expect, test } from "vitest";
 import { applicationOwnerFacts } from "../apply/application-facts";
-import { APPLICATION_ELIGIBILITY_INSTRUCTIONS } from "../apply/eligibility-instructions";
+import { createApplySystemPrompt } from "../apply/apply-prompts";
 import { buildListingFitPerson } from "./listing-fit-person";
 
 const rule =
@@ -36,11 +36,26 @@ test("fit and application models get the person's own work rule (R10)", () => {
   expect(facts.workEligibility).toMatchObject({
     workAuthorizationInOwnWords: rule,
   });
-  expect(APPLICATION_ELIGIBILITY_INSTRUCTIONS).toContain(
-    "workEligibility.workAuthorizationInOwnWords is the person's own account of where and how they may work",
-  );
-  expect(APPLICATION_ELIGIBILITY_INSTRUCTIONS).toContain(
-    "Explain the actual arrangement when asked.",
+  const applyPrompt = createApplySystemPrompt({
+    hands: {} as never,
+    authority: {
+      mode: "autonomous_submit",
+      submitAuthorized: true,
+      preApprovedAttestationKinds: [],
+      salaryDisclosure: "answer_from_profile",
+      allowedOrigins: [],
+    },
+    sources: {} as never,
+    application: {
+      jobId: "job-1",
+      applicationId: "app-1",
+      startingUrl: "https://jobs.example.test/apply/1",
+    },
+    siteLabel: "Example ATS",
+  });
+  expect(applyPrompt).toContain("workAuthorizationInOwnWords");
+  expect(applyPrompt).toContain(
+    "explain the actual work/sponsorship arrangement when asked",
   );
 });
 

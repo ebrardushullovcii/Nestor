@@ -9,7 +9,11 @@ import { questionLabel, questionPrompt } from "./question-text";
 import { currentCountryTimezone } from "./current-timezone";
 import { fieldNamesAnotherPerson, githubUsername } from "./github-username";
 import { requiresSavedNationalityAnswer } from "./person-nationality";
-import { phoneCallingCode, phoneCountryPicker } from "./phone-answer";
+import {
+  phoneCallingCode,
+  phoneCountryPicker,
+  phoneLocalNumber,
+} from "./phone-answer";
 import { workEligibilityForModel } from "../search/listing-fit-person";
 import type {
   ApplyAnswer,
@@ -127,6 +131,17 @@ export function applicationSavedAnswers(
 export function applicationOwnerFacts(sources: ApplyAnswerSources) {
   const profile = sources.profile;
   const { baseResume, ...profileFacts } = profile;
+  const primaryPhone =
+    profile.applicationIdentity.preferredPhone ?? profile.phone;
+  const phoneFact = (value: string | null | undefined) => {
+    const number = value?.trim();
+    if (!number) return null;
+    return {
+      number,
+      callingCode: phoneCallingCode(number),
+      localNumber: phoneLocalNumber(number),
+    };
+  };
   return {
     ...profileFacts,
     originalResume: {
@@ -142,8 +157,12 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
     },
     email: profile.applicationIdentity.preferredEmail ?? profile.email,
     secondaryEmail: profile.secondaryEmail,
-    phone: profile.applicationIdentity.preferredPhone ?? profile.phone,
+    phone: primaryPhone,
     backupPhone: profile.backupPhone,
+    phoneFacts: {
+      primary: phoneFact(primaryPhone),
+      backup: phoneFact(profile.backupPhone),
+    },
     location: {
       current: profile.currentLocation,
       city: profile.currentCity,
