@@ -41,22 +41,6 @@ export const VISUAL_PAGE_TOOL_DEFINITIONS: AgentLoopToolDefinition[] = [
         },
         required: ["action", "x", "y"],
         additionalProperties: false,
-        allOf: [
-          {
-            if: {
-              properties: { action: { const: "drag" } },
-              required: ["action"],
-            },
-            then: { required: ["endX", "endY"] },
-          },
-          {
-            if: {
-              properties: { action: { const: "hold" } },
-              required: ["action"],
-            },
-            then: { required: ["durationMs"] },
-          },
-        ],
       },
     },
   },

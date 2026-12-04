@@ -454,15 +454,46 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
                         pattern: "\\S",
                       },
                       existingQuestionId: { type: "integer", minimum: 1 },
+                    },
+                    required: ["ref"],
+                    additionalProperties: false,
+                  },
+                  {
+                    type: "object",
+                    properties: {
+                      ref: { type: "string", minLength: 1 },
+                      question: {
+                        type: "string",
+                        minLength: 1,
+                        pattern: "\\S",
+                      },
+                      existingQuestionId: { type: "integer", minimum: 1 },
                       consolidateQuestionIds: {
                         type: "array",
                         items: { type: "integer", minimum: 1 },
+                        description:
+                          "Other open question IDs asking for the same fact to merge into existingQuestionId. Requires existingQuestionId.",
                       },
                     },
-                    required: ["ref"],
-                    dependentRequired: {
-                      consolidateQuestionIds: ["existingQuestionId"],
+                    required: [
+                      "ref",
+                      "existingQuestionId",
+                      "consolidateQuestionIds",
+                    ],
+                    additionalProperties: false,
+                  },
+                  {
+                    type: "object",
+                    properties: {
+                      refs: {
+                        type: "array",
+                        items: { type: "string", minLength: 1 },
+                        minItems: 2,
+                      },
+                      question: { type: "string", minLength: 1 },
+                      existingQuestionId: { type: "integer", minimum: 1 },
                     },
+                    required: ["refs", "question"],
                     additionalProperties: false,
                   },
                   {
@@ -478,12 +509,16 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
                       consolidateQuestionIds: {
                         type: "array",
                         items: { type: "integer", minimum: 1 },
+                        description:
+                          "Other open question IDs asking for the same fact to merge into existingQuestionId. Requires existingQuestionId.",
                       },
                     },
-                    required: ["refs", "question"],
-                    dependentRequired: {
-                      consolidateQuestionIds: ["existingQuestionId"],
-                    },
+                    required: [
+                      "refs",
+                      "question",
+                      "existingQuestionId",
+                      "consolidateQuestionIds",
+                    ],
                     additionalProperties: false,
                   },
                   {
