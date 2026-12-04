@@ -764,10 +764,10 @@ export function rebaseProfileHistoryPaths(store: JobStore): void {
  */
 export function rebaseStoredDocumentPaths(store: JobStore): void {
   if (!profileDataDirectory(store)) return;
-  store.transaction(() => {
-    rebaseResumeTablePaths(store);
-    rebaseApplicationResumeArtifacts(store);
-    rebaseProfileResumeSource(store);
-    rebaseProfileHistoryPaths(store);
-  });
+  // Each helper opens a write transaction only when it actually has rows to
+  // update, avoiding unnecessary write locks/fsyncs on steady-state opens.
+  rebaseResumeTablePaths(store);
+  rebaseApplicationResumeArtifacts(store);
+  rebaseProfileResumeSource(store);
+  rebaseProfileHistoryPaths(store);
 }
