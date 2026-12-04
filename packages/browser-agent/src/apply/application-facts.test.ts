@@ -250,3 +250,42 @@ test("date of birth, postal address and citizenship reach the model as stored fa
     ),
   ).toBe(false);
 });
+
+test("backup phone and its calling code reach the model as stored facts when saved", () => {
+  const withBackup: ApplyAnswerSources = {
+    ...sources,
+    profile: {
+      ...sources.profile,
+      phone: "+1 202 555 0101",
+      backupPhone: "+44 7700 900123",
+    },
+  };
+  const facts = storedFacts(withBackup, { payDisclosed: false });
+  const byId = new Map(facts.map((fact) => [fact.sourceId, fact]));
+  expect(byId.get("profile.phone")).toMatchObject({
+    value: "+1 202 555 0101",
+    provenanceLabel: "your phone number",
+  });
+  expect(byId.get("profile.phone#callingCode")).toMatchObject({
+    value: "+1",
+    provenanceLabel: "the calling code in your saved international phone number",
+  });
+  expect(byId.get("profile.backupPhone")).toMatchObject({
+    value: "+44 7700 900123",
+    provenanceLabel: "your backup phone number",
+  });
+  expect(byId.get("profile.backupPhone#callingCode")).toMatchObject({
+    value: "+44",
+    provenanceLabel: "the calling code in your saved backup phone number",
+  });
+
+  const owner = applicationOwnerFacts(withBackup);
+  expect(owner.phone).toBe("+1 202 555 0101");
+  expect(owner.backupPhone).toBe("+44 7700 900123");
+
+  // Omitted backup phone stays out of storedFacts.
+  const withoutBackup = storedFacts(sources, { payDisclosed: false });
+  expect(
+    withoutBackup.some((fact) => /backupPhone/u.test(fact.sourceId)),
+  ).toBe(false);
+});

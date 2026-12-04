@@ -30,6 +30,7 @@ export function createSyntheticCandidateProfile() {
     email: "alex.vanguard@example.com",
     secondaryEmail: null,
     phone: null,
+    backupPhone: null,
     portfolioUrl: "https://example.com/alex",
     linkedinUrl: null,
     githubUrl: "https://example.com/alex/code",

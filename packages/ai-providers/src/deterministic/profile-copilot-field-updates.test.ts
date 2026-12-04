@@ -148,6 +148,12 @@ const fieldCommandRows: FieldCommandRow[] = [
     request: "set my phone to +386 44 555 123",
   },
   {
+    field: "backupPhone",
+    operation: "replace_identity_fields",
+    value: "+44 7700 900123",
+    request: "set my backup phone to +44 7700 900123",
+  },
+  {
     field: "currentCity",
     operation: "replace_identity_fields",
     value: "Prishtina",
@@ -586,6 +592,50 @@ describe("profile copilot generic field-update descriptors", () => {
     expect(findFieldOperation(reply.patchGroups, "phone")?.operation).toEqual({
       operation: "replace_identity_fields",
       value: { phone: "+386 44 111 2222" },
+    });
+  });
+
+  test("sets and clears backupPhone without colliding with primary phone", async () => {
+    const client = createDeterministicJobFinderAiClient();
+
+    const setReply = await client.reviseCandidateProfile(
+      buildBaseInput({
+        request:
+          "set my backup phone to +44 7700 900123 and my phone to +1 202 555 0101",
+      }),
+    );
+
+    expect(setReply.patchGroups).toHaveLength(2);
+    expect(
+      findFieldOperation(setReply.patchGroups, "backupPhone")?.operation,
+    ).toEqual({
+      operation: "replace_identity_fields",
+      value: { backupPhone: "+44 7700 900123" },
+    });
+    expect(findFieldOperation(setReply.patchGroups, "phone")?.operation).toEqual(
+      {
+        operation: "replace_identity_fields",
+        value: { phone: "+1 202 555 0101" },
+      },
+    );
+
+    const clearReply = await client.reviseCandidateProfile(
+      buildBaseInput({
+        profile: {
+          ...createProfile(),
+          phone: "+1 202 555 0101",
+          backupPhone: "+44 7700 900123",
+        },
+        request: "delete my backup phone",
+      }),
+    );
+
+    expect(clearReply.patchGroups).toHaveLength(1);
+    expect(
+      findFieldOperation(clearReply.patchGroups, "backupPhone")?.operation,
+    ).toEqual({
+      operation: "replace_identity_fields",
+      value: { backupPhone: null },
     });
   });
 

@@ -30,6 +30,7 @@ const profileEdit = PatchProfileInputSchema.parse({
     email: "taylor@example.test",
     secondaryEmail: "secondary@example.test",
     phone: "+3615550100",
+    backupPhone: "+44 7700 900123",
     portfolioUrl: "https://example.test/portfolio",
     linkedinUrl: "https://example.test/linkedin",
     githubUrl: "https://example.test/github",

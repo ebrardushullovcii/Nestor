@@ -64,6 +64,7 @@ const SHARED_BASICS_FIELD_LABELS = [
   "Years of experience",
   "Email",
   "Phone",
+  "Backup phone",
   "Date of birth",
   "Citizenship",
   "Street address",
@@ -160,6 +161,51 @@ describe("shared profile Basics field list", () => {
       streetAddress: "1 Synthetic Way",
       postalCode: "00000",
       currentLocation: "Cedar Park, TX 78613",
+    });
+  });
+
+  it("places an optional backup phone beside Phone and saves, edits and clears it", () => {
+    let form: ReturnType<typeof useForm<ProfileEditorValues>> | null = null;
+    const savedProfile = CandidateProfileSchema.parse({
+      ...profile,
+      phone: "+1 202 555 0101",
+      backupPhone: "+44 7700 900123",
+    });
+    function Harness() {
+      const profileForm = useForm<ProfileEditorValues>({
+        defaultValues: createProfileEditorValues(savedProfile),
+      });
+      form = profileForm;
+      return <ProfileCoreTab profileForm={profileForm} />;
+    }
+    render(<Harness />);
+
+    const phone = screen.getByLabelText<HTMLInputElement>("Phone");
+    const backup = screen.getByLabelText<HTMLInputElement>("Backup phone");
+    expect(phone.value).toBe("+1 202 555 0101");
+    expect(backup.value).toBe("+44 7700 900123");
+    expect(backup.placeholder).toBe("Optional");
+    // Same group, adjacent to Phone, with the hint saying when it is used.
+    expect(phone.closest("article")).toBe(backup.closest("article"));
+    const hint = document.getElementById(
+      backup.getAttribute("aria-describedby") ?? "",
+    );
+    expect(hint?.textContent).toContain("calling code");
+
+    fireEvent.change(backup, { target: { value: " +44 7700 900456 " } });
+    expect(
+      buildProfilePayload(savedProfile, form!.getValues()).payload,
+    ).toMatchObject({
+      phone: "+1 202 555 0101",
+      backupPhone: "+44 7700 900456",
+    });
+
+    fireEvent.change(backup, { target: { value: "" } });
+    const cleared = buildProfilePayload(savedProfile, form!.getValues());
+    expect(cleared.validationMessage).toBeUndefined();
+    expect(cleared.payload).toMatchObject({
+      phone: "+1 202 555 0101",
+      backupPhone: null,
     });
   });
 

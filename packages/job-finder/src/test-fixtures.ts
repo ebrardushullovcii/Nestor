@@ -155,6 +155,7 @@ export function createSeed(): TestSeed {
       email: "alex@example.com",
       secondaryEmail: null,
       phone: "+44 7700 900123",
+      backupPhone: null,
       portfolioUrl: "https://alex.example.com",
       linkedinUrl: "https://www.linkedin.com/in/alex-vanguard",
       githubUrl: null,
@@ -552,6 +553,7 @@ export function createFreshStartSeedProfile(): CandidateProfile {
     email: null,
     secondaryEmail: null,
     phone: null,
+    backupPhone: null,
     applicationIdentity: {
       ...profile.applicationIdentity,
       preferredEmail: null,

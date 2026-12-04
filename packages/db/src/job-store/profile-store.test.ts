@@ -460,3 +460,52 @@ test("date of birth, postal address and citizenship are stored, also in a file f
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("backup phone is stored and cleared, also in a file from before it existed", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "nestor-backup-phone-"));
+  const file = path.join(dir, "jobs.sqlite");
+  try {
+    const first = openJobStore(file);
+    createProfileStore(first).patch({
+      fields: { phone: "+1 202 555 0101" },
+    });
+    first.close();
+
+    // A file written before backup_phone existed: the column is absent.
+    const old = new DatabaseSync(file);
+    old.exec("ALTER TABLE profile DROP COLUMN backup_phone");
+    old.close();
+
+    const upgraded = openJobStore(file);
+    const profile = createProfileStore(upgraded);
+    expect(profile.read()).toMatchObject({
+      phone: "+1 202 555 0101",
+      backupPhone: null,
+    });
+
+    profile.replace({
+      ...profile.read(),
+      backupPhone: "+44 7700 900123",
+    });
+    upgraded.close();
+
+    const reopened = openJobStore(file);
+    const saved = createProfileStore(reopened);
+    expect(saved.read()).toMatchObject({
+      phone: "+1 202 555 0101",
+      backupPhone: "+44 7700 900123",
+    });
+
+    saved.patch({ fields: { backupPhone: null } });
+    reopened.close();
+
+    const afterClear = openJobStore(file);
+    expect(createProfileStore(afterClear).read()).toMatchObject({
+      phone: "+1 202 555 0101",
+      backupPhone: null,
+    });
+    afterClear.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

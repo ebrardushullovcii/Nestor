@@ -27,6 +27,8 @@ const PROFILE_BASICS_PERSONAL_HINT =
 const PROFILE_BASICS_CITIZENSHIP_HINT =
   "Every country you hold citizenship of, separated by commas. Put your passport country first.";
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/u;
+const PROFILE_BASICS_BACKUP_PHONE_HINT =
+  "Backup phone is optional. Applications use it only when a site's phone country list leaves out or mislists your main number's calling code.";
 
 const PROFILE_BASICS_SUMMARY_HINT =
   "This is the summary generated resumes use. Edit it here and every tailored resume starts from it.";
@@ -99,6 +101,7 @@ export function ProfileBasicsFields(props: {
   const summaryHintId = `${fieldId("professional-summary")}-hint`;
   const personalHintId = `${fieldId("personal")}-hint`;
   const citizenshipHintId = `${fieldId("citizenship")}-hint`;
+  const backupPhoneHintId = `${fieldId("backup-phone")}-hint`;
   // The picker holds YYYY-MM-DD; a date imported as the resume wrote it
   // stays readable and editable as text instead of showing an empty picker.
   const dateOfBirth = (
@@ -193,7 +196,7 @@ export function ProfileBasicsFields(props: {
       </BasicsGroup>
 
       <BasicsGroup title="Contact">
-        <div className="grid gap-(--gap-content) md:grid-cols-2">
+        <div className="grid gap-(--gap-content) md:grid-cols-3">
           <Field>
             <FieldLabel htmlFor={fieldId("email")}>Email</FieldLabel>
             <ProfileInput
@@ -223,7 +226,21 @@ export function ProfileBasicsFields(props: {
               {...register("identity.phone")}
             />
           </Field>
+          <Field>
+            <FieldLabel htmlFor={fieldId("backup-phone")}>
+              Backup phone
+            </FieldLabel>
+            <ProfileInput
+              aria-describedby={backupPhoneHintId}
+              id={fieldId("backup-phone")}
+              placeholder="Optional"
+              {...register("identity.backupPhone")}
+            />
+          </Field>
         </div>
+        <ProfileFieldHint id={backupPhoneHintId}>
+          {PROFILE_BASICS_BACKUP_PHONE_HINT}
+        </ProfileFieldHint>
       </BasicsGroup>
 
       <BasicsGroup title="Date of birth and citizenship">

@@ -180,6 +180,8 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
   { table: "profile", column: "date_of_birth", definition: "TEXT" },
   // Per-application timestamp when a saved answer matched an open question.
   { table: "applications", column: "answer_recheck_at", definition: "INTEGER" },
+  // Optional backup phone used when a form's picker omits or mislists the primary calling code; empty in older files.
+  { table: "profile", column: "backup_phone", definition: "TEXT" },
 ];
 
 const JOBS = `
