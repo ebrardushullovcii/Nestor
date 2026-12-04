@@ -3145,7 +3145,7 @@ it("history includes all application records and tracker interviews with provena
   );
 });
 
-it("Fit groups history by exact employer keys and omits junk labels and unconfirmed outcomes", () => {
+it("Fit groups history by exact employer keys, omits junk labels, and includes recorded outcomes", () => {
   const { jobs } = open();
   const at = "2026-11-23T12:00:00.000Z";
   const time = Date.parse(at);
@@ -3227,6 +3227,27 @@ it("Fit groups history by exact employer keys and omits junk labels and unconfir
         {
           priorSends: [{ ...posting(0), submittedAt: at }],
           priorStops: [{ ...posting(1), updatedAt: at, reason: capReason }],
+          recordedOutcomes: [
+            {
+              ...posting(4),
+              state: "closed",
+              postingClosed: true,
+              updatedAt: at,
+              reason: "That posting closed",
+            },
+            {
+              ...posting(3),
+              state: "failed",
+              updatedAt: at,
+              reason: "Site unavailable",
+            },
+            {
+              ...posting(2),
+              state: "uncertain",
+              updatedAt: at,
+              reason: "Send unconfirmed",
+            },
+          ],
         },
       ],
       [
@@ -3386,6 +3407,558 @@ it.each(["submit", "ledger", "person", "skip", "stop preparation"] as const)(
     expect(facts?.priorStops.map((stop) => stop.reason)).toEqual(
       stopped ? [reason] : [],
     );
+  },
+);
+
+it("readFitCompanyApplicationHistory includes dispositions, send_outcomes, recorded form URLs, tracker outcomes, and legal-form aliases", () => {
+  const { jobs, applications } = open();
+  const [sentNoApplyUrl, blockedAlias, failedQuota, ledgerDecline, trackedReject] =
+    add(jobs, 5, "found") as [number, number, number, number, number];
+  const at = "2026-12-01T12:00:00.000Z";
+  const time = Date.parse(at);
+
+  jobs
+    .sql("UPDATE jobs SET company=?, title=?, url=?, apply_url=NULL WHERE id=?")
+    .run(
+      "Soundsnap",
+      "Senior Full-Stack Engineer / Technical Lead",
+      "https://himalayas.test/companies/soundsnap/jobs/tech-lead",
+      sentNoApplyUrl,
+    );
+  jobs
+    .sql("UPDATE jobs SET company=?, title=? WHERE id=?")
+    .run(
+      "Proxify AB",
+      "Senior Fullstack Developer (React.js / Node.js)",
+      blockedAlias,
+    );
+  jobs
+    .sql("UPDATE jobs SET company=?, title=? WHERE id=?")
+    .run("Camunda Services GmbH", "Forward Deployed Engineer", failedQuota);
+  jobs
+    .sql("UPDATE jobs SET company=?, title=? WHERE id=?")
+    .run("Hostaway", "Senior Backend Engineer", ledgerDecline);
+  jobs
+    .sql("UPDATE jobs SET company=?, title=? WHERE id=?")
+    .run("Proxify", "Senior AI Engineer", trackedReject);
+
+  // 1. Submitted application with apply_url=NULL but recorded URLs in application_details
+  const sentAppId = (
+    jobs
+      .sql(
+        `INSERT INTO applications (job_id, mode, state, attempt, queued_at, updated_at, submitted_at)
+         VALUES (?, 'autonomous_submit', 'submitted', 1, ?, ?, ?) RETURNING id`,
+      )
+      .get(sentNoApplyUrl, time, time, time) as { id: number }
+  ).id;
+  jobs
+    .sql(
+      `INSERT INTO application_details (application_id, attempt, resume_artifact_json, execution_json, review_json, profile_digest)
+       VALUES (?, 1, '{}', ?, ?, 'digest')`,
+    )
+    .run(
+      sentAppId,
+      JSON.stringify({
+        stepReceipts: [
+          {
+            kind: "final",
+            url: "https://soundsnap.careers-page.test/jobs/15260662-5778-4c65-a2f7-e831a0dbbb71/apply",
+          },
+        ],
+      }),
+      JSON.stringify({
+        pageUrl:
+          "https://soundsnap.careers-page.test/jobs/15260662-5778-4c65-a2f7-e831a0dbbb71/apply?utm_source=himalayas",
+      }),
+    );
+
+  // 2. Proxify AB blocked disposition
+  jobs
+    .sql(
+      `INSERT INTO applications (job_id, mode, state, disposition, queued_at, updated_at, error)
+       VALUES (?, 'autonomous_submit', 'needs_you', 'blocked', ?, ?, ?)`,
+    )
+    .run(
+      blockedAlias,
+      time,
+      time,
+      "Proxify blocks a new application from this account.",
+    );
+
+  // 3. Camunda failed send with company-wide limit
+  jobs
+    .sql(
+      `INSERT INTO applications (job_id, mode, state, queued_at, updated_at, error)
+       VALUES (?, 'autonomous_submit', 'failed', ?, ?, ?)`,
+    )
+    .run(
+      failedQuota,
+      time,
+      time,
+      "We limit submissions to 2 per person within a 30-day period.",
+    );
+
+  // 4. send_outcomes with superseded uncertain + settled not_submitted evidence
+  jobs
+    .sql(
+      `INSERT INTO send_outcomes (id, job_id, value)
+       VALUES (?, ?, ?), (?, ?, ?)`,
+    )
+    .run(
+      "out_uncertain",
+      String(ledgerDecline),
+      JSON.stringify({
+        outcome: "outcome_uncertain",
+        attemptedAt: at,
+        idempotencyKey: "idem_1",
+        preflightId: "pf_1",
+        evidence: [{ summary: "Uncertain before refresh." }],
+      }),
+      "out_not_submitted",
+      String(ledgerDecline),
+      JSON.stringify({
+        outcome: "not_submitted",
+        attemptedAt: at,
+        idempotencyKey: "idem_1",
+        preflightId: "pf_1",
+        evidence: [
+          {
+            summary:
+              "<script>noise()</script>You've already applied for this job.",
+            destination: {
+              origin: "https://hostaway.recruitee.test",
+              safePath: "/o/senior-backend-engineer",
+            },
+          },
+        ],
+      }),
+    );
+
+  // 5. Tracker rejection + event under Proxify (alias of Proxify AB)
+  jobs
+    .sql(
+      `INSERT INTO tracker (job_id, status, status_at, applied_at)
+       VALUES (?, 'rejected', ?, NULL)`,
+    )
+    .run(trackedReject, time);
+  jobs
+    .sql(
+      `INSERT INTO tracker_events (job_id, kind, at, title, body)
+       VALUES (?, 'note', ?, 'Cooldown', 'Reapply after 6 months')`,
+    )
+    .run(trackedReject, time);
+
+  const history = readFitCompanyApplicationHistory(jobs, [
+    "Soundsnap",
+    "Proxify",
+    "Camunda",
+    "Hostaway",
+  ]);
+
+  expect(history.get("soundsnap")?.priorSends).toEqual([
+    expect.objectContaining({
+      company: "Soundsnap",
+      applyUrl: null,
+      submittedAt: at,
+      recordedUrls: [
+        "https://soundsnap.careers-page.test/jobs/15260662-5778-4c65-a2f7-e831a0dbbb71/apply",
+      ],
+    }),
+  ]);
+  expect(
+    applications
+      .history()
+      .applications.find((row) => row.id === sentAppId)?.recordedUrls,
+  ).toEqual([
+    "https://soundsnap.careers-page.test/jobs/15260662-5778-4c65-a2f7-e831a0dbbb71/apply",
+  ]);
+
+  expect(history.get("proxify")?.recordedOutcomes).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        company: "Proxify AB",
+        state: "blocked",
+        disposition: "blocked",
+        reason: "Proxify blocks a new application from this account.",
+      }),
+      expect.objectContaining({
+        company: "Proxify",
+        state: "tracker:rejected",
+        evidence: ["Cooldown: Reapply after 6 months"],
+      }),
+    ]),
+  );
+
+  expect(history.get("camunda")?.recordedOutcomes).toEqual([
+    expect.objectContaining({
+      company: "Camunda Services GmbH",
+      state: "failed",
+      reason: "We limit submissions to 2 per person within a 30-day period.",
+    }),
+  ]);
+
+  expect(history.get("hostaway")?.recordedOutcomes).toEqual([
+    expect.objectContaining({
+      company: "Hostaway",
+      state: "not_submitted",
+      recordedUrls: ["https://hostaway.recruitee.test/o/senior-backend-engineer"],
+      evidence: ["You've already applied for this job."],
+    }),
+  ]);
+});
+
+it("sanitizes tracker mailbox/verification text and strips URL credentials from Fit and Apply history", () => {
+  const { jobs, applications } = open();
+  const [jobId, ledgerOnlyJobId] = add(jobs, 2, "found") as [number, number];
+  const at = "2026-12-01T12:00:00.000Z";
+  const time = Date.parse(at);
+
+  jobs
+    .sql("UPDATE jobs SET company=?, title=?, url=?, apply_url=? WHERE id=?")
+    .run(
+      "SecureCo",
+      "Staff Security Engineer",
+      "https://user:supersecret@board.test/jobs/123?id=42&token=tok_abc&code=999111&auth=a1&key=k1&secret=s1&sig=g1&session=sess1&jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig123&password=pw1",
+      "https://alice:hunter2@ats.secureco.test/jobs/456?id=77&token=secret_tok&session_id=s99#access_token=frag",
+      jobId,
+    );
+  jobs
+    .sql("UPDATE jobs SET company=?, title=? WHERE id=?")
+    .run("SecureCo", "Platform Engineer", ledgerOnlyJobId);
+
+  const appId = (
+    jobs
+      .sql(
+        `INSERT INTO applications (job_id, mode, state, attempt, queued_at, updated_at, submitted_at)
+         VALUES (?, 'autonomous_submit', 'submitted', 1, ?, ?, ?) RETURNING id`,
+      )
+      .get(jobId, time, time, time) as { id: number }
+  ).id;
+  jobs
+    .sql(
+      `INSERT INTO application_details (application_id, attempt, resume_artifact_json, execution_json, review_json, profile_digest)
+       VALUES (?, 1, '{}', ?, ?, 'digest')`,
+    )
+    .run(
+      appId,
+      JSON.stringify({
+        stepReceipts: [
+          {
+            kind: "final",
+            url: "https://bob:pass123@ats.secureco.test/jobs/789/apply?id=88&token=t1&code=123456&secret=sec&sig=sigval&jwt=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig999",
+          },
+        ],
+      }),
+      JSON.stringify({
+        pageUrl: "https://mail.google.com/mail/u/0/#inbox/private-thread",
+      }),
+    );
+
+  jobs
+    .sql(
+      `UPDATE tracker SET status = 'replied', status_at = ?, applied_at = ?
+       WHERE job_id = ?`,
+    )
+    .run(time, time, jobId);
+  jobs
+    .sql(
+      `INSERT INTO tracker_events (job_id, kind, at, title, body)
+       VALUES (?, 'reply', ?, 'Mailbox reply', ?),
+              (?, 'note', ?, 'Verification note', ?)`,
+    )
+    .run(
+      jobId,
+      time,
+      "From: recruiter@secureco.test\nSubject: Your code 482913\nDear Ebrar, your verification code is 482913. Private mailbox body.",
+      jobId,
+      time + 1,
+      "Sent verification code 991822 to hr@secureco.test from https://mail.google.com/mail/u/0/#inbox/abc and https://u:p@ats.secureco.test/jobs/456?id=77&token=leak",
+    );
+
+  // Ledger-only outcome_uncertain and failed rows with EMPTY evidence stay preserved with their own outcome & attemptedAt.
+  const uncertainAt = "2026-12-01T14:00:00.000Z";
+  const failedAt = "2026-12-01T15:00:00.000Z";
+  jobs
+    .sql(
+      `INSERT INTO send_outcomes (id, job_id, value)
+       VALUES (?, ?, ?), (?, ?, ?)`,
+    )
+    .run(
+      "out_empty_uncertain",
+      String(ledgerOnlyJobId),
+      JSON.stringify({
+        outcome: "outcome_uncertain",
+        attemptedAt: uncertainAt,
+        idempotencyKey: "idem_empty_u",
+        preflightId: "pf_empty_u",
+        evidence: [],
+      }),
+      "out_empty_failed",
+      String(ledgerOnlyJobId),
+      JSON.stringify({
+        outcome: "failed",
+        attemptedAt: failedAt,
+        idempotencyKey: "idem_empty_f",
+        preflightId: "pf_empty_f",
+        evidence: [],
+      }),
+    );
+
+  const fitHistory = readFitCompanyApplicationHistory(jobs, ["SecureCo"]);
+  const serializedFit = JSON.stringify(fitHistory.get("secureco"));
+  for (const forbidden of [
+    "supersecret",
+    "hunter2",
+    "pass123",
+    "tok_abc",
+    "secret_tok",
+    "999111",
+    "482913",
+    "991822",
+    "recruiter@secureco.test",
+    "hr@secureco.test",
+    "mail.google.com",
+    "Private mailbox body",
+    "eyJhbGciOiJIUzI1NiJ9",
+    "token=",
+    "secret=",
+    "session=",
+    "password=",
+  ]) {
+    expect(serializedFit).not.toContain(forbidden);
+  }
+  expect(fitHistory.get("secureco")?.priorSends[0]).toMatchObject({
+    url: "https://board.test/jobs/123?id=42",
+    applyUrl: "https://ats.secureco.test/jobs/456?id=77",
+    recordedUrls: ["https://ats.secureco.test/jobs/789/apply?id=88"],
+  });
+
+  // Apply history also strips credentials from url, applyUrl, recordedUrls, and tracker events.
+  const fullHistory = applications.history();
+  const appHistory = fullHistory.applications.find((row) => row.id === appId);
+  expect(appHistory).toMatchObject({
+    url: "https://board.test/jobs/123?id=42",
+    applyUrl: "https://ats.secureco.test/jobs/456?id=77",
+    recordedUrls: ["https://ats.secureco.test/jobs/789/apply?id=88"],
+  });
+  const serializedHistory = JSON.stringify(fullHistory);
+  for (const forbidden of [
+    "u:p@",
+    "482913",
+    "991822",
+    "recruiter@secureco.test",
+    "hr@secureco.test",
+    "mail.google.com",
+    "Private mailbox body",
+    "eyJhbGciOiJIUzI1NiJ9",
+    "token=",
+    "secret=",
+    "session=",
+    "password=",
+  ]) {
+    expect(serializedHistory).not.toContain(forbidden);
+  }
+
+  // Ledger-only outcome_uncertain and failed entries with empty evidence are both preserved.
+  expect(fitHistory.get("secureco")?.recordedOutcomes).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        company: "SecureCo",
+        title: "Platform Engineer",
+        state: "uncertain",
+        outcome: "outcome_uncertain",
+        attemptedAt: uncertainAt,
+        updatedAt: uncertainAt,
+      }),
+      expect.objectContaining({
+        company: "SecureCo",
+        title: "Platform Engineer",
+        state: "failed",
+        outcome: "failed",
+        attemptedAt: failedAt,
+        updatedAt: failedAt,
+      }),
+    ]),
+  );
+});
+
+it("recordSubmission keeps an existing specific apply_url when receipt has no destination and never registers intermediate Continue receipts", () => {
+  const { jobs, applications } = open();
+  const specificApplyUrl = "https://careers.acme.test/jobs/2000";
+  const earlierContinueUrl = "https://careers.acme.test/jobs/999/apply";
+  const [jobId] = jobs.saveFoundJobs({
+    searchId: "s1",
+    jobs: [
+      {
+        title: "Staff Engineer",
+        company: "Acme",
+        location: "Remote",
+        workModes: ["remote"],
+        url: "https://board.test/jobs/acme-2000",
+        applyUrl: specificApplyUrl,
+        sourceId: "board",
+        sourceLabel: "Board",
+        sourceJobId: "acme-2000",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "Build systems.",
+      },
+    ],
+  }).added;
+  approveOriginalResumesForTests(jobs, [jobId!]);
+  applications.applyJobs({ selection: { ids: [jobId!] } });
+  const row = applications.claimNext()!;
+  jobs
+    .sql(
+      `INSERT INTO application_details (application_id, attempt, resume_artifact_json, execution_json, review_json, profile_digest)
+       VALUES (?, ?, '{}', ?, ?, 'digest')`,
+    )
+    .run(
+      row.id,
+      row.attempt,
+      JSON.stringify({
+        stepReceipts: [
+          { kind: "continue", url: earlierContinueUrl },
+          { kind: "final", url: "https://careers.acme.test/jobs/2000/apply" },
+        ],
+      }),
+      JSON.stringify({ pageUrl: "https://careers.acme.test/jobs/2000/apply" }),
+    );
+  expect(applications.beginSubmission(row.id, row.attempt)).toBe(true);
+  const at = "2026-12-01T12:00:00.000Z";
+  expect(
+    applications.recordSubmission(
+      row.id,
+      row.attempt,
+      SubmissionOutcomeRecordSchema.parse({
+        id: "outcome_no_dest",
+        preflightId: "pf_no_dest",
+        idempotencyKey: "idem_no_dest",
+        authorityEnvelopeId: "env_no_dest",
+        authorityRevision: 1,
+        jobId: String(jobId),
+        applicationRecordId: `application_${row.id}`,
+        runId: `application_run_${row.id}`,
+        resultId: `application_${row.id}_attempt_${row.attempt}`,
+        outcome: "submitted",
+        attemptedAt: at,
+        verifiedAt: at,
+        evidence: [
+          {
+            id: "ev_generic",
+            kind: "employer_site_state",
+            observedAt: at,
+            destination: {
+              origin: "https://careers.acme.test",
+              safePath: "/apply",
+            },
+            artifactRefId: null,
+            summary: "Application submitted.",
+          },
+        ],
+        retry: { eligible: false, blockReason: "submission_confirmed" },
+      }),
+    ),
+  ).toBe(true);
+
+  expect(jobs.getJob(jobId!)?.applyUrl).toBe(specificApplyUrl);
+  const keys = (
+    jobs.sql("SELECT key FROM job_keys WHERE job_id = ?").all(jobId!) as {
+      key: string;
+    }[]
+  ).map((entry) => entry.key);
+  expect(keys).not.toContain("url:careers.acme.test/jobs/999");
+});
+
+it.each(["block", "closed", "failed_submission"] as const)(
+  "invalidates normalized employer fits after %s",
+  (kind) => {
+    const { jobs, applications } = open();
+    const [original, sibling, unrelated] = add(jobs, 3) as [
+      number,
+      number,
+      number,
+    ];
+    jobs
+      .sql("UPDATE jobs SET company=? WHERE id=?")
+      .run("Proxify AB", original);
+    jobs.sql("UPDATE jobs SET company=? WHERE id=?").run("Proxify", sibling);
+    jobs.sql("UPDATE jobs SET company=? WHERE id=?").run("OtherCo", unrelated);
+    jobs.setStage([sibling, unrelated], "found");
+    jobs.setFit(
+      [sibling, unrelated].map((id) => ({
+        id,
+        score: 70,
+        summary: "Earlier fit",
+        reasons: [],
+        gaps: [],
+      })),
+    );
+    applications.applyJobs({ selection: { ids: [original] } });
+    const row = applications.claimNext()!;
+    if (kind === "block") {
+      expect(
+        applications.block(row.id, row.attempt, "Employer blocks this account."),
+      ).toBe(true);
+    } else if (kind === "closed") {
+      expect(
+        applications.finishPreparation({
+          id: row.id,
+          attempt: row.attempt,
+          state: "closed",
+          error: "Posting removed.",
+        }),
+      ).toBe(true);
+    } else {
+      applications.beginSubmission(row.id, row.attempt);
+      expect(
+        applications.recordSubmission(
+          row.id,
+          row.attempt,
+          SubmissionOutcomeRecordSchema.parse({
+            id: "failed-quota-receipt",
+            preflightId: "pf_quota",
+            idempotencyKey: "idem_quota",
+            authorityEnvelopeId: "env_quota",
+            authorityRevision: 1,
+            jobId: String(row.jobId),
+            applicationRecordId: `application_${row.id}`,
+            runId: `application_run_${row.id}`,
+            resultId: `application_${row.id}_attempt_${row.attempt}`,
+            outcome: "not_submitted",
+            attemptedAt: "2026-12-01T12:00:00.000Z",
+            verifiedAt: null,
+            evidence: [
+              {
+                id: "ev_1",
+                kind: "employer_site_state",
+                observedAt: "2026-12-01T12:00:00.000Z",
+                destination: {
+                  origin: "https://jobs.example.test",
+                  safePath: "/apply",
+                },
+                artifactRefId: null,
+                summary: "Employer quota exceeded.",
+              },
+            ],
+            browserAction: {
+              reason: "model_observed_outcome",
+              detail: "Employer quota exceeded.",
+              requestsAfterClick: [],
+            },
+            retry: { eligible: false, blockReason: "policy_decision" },
+          }),
+        ),
+      ).toBe(true);
+    }
+    expect(jobs.getJob(sibling)?.fitStale).toBe(true);
+    expect(jobs.getJob(unrelated)?.fitStale).toBe(false);
   },
 );
 

@@ -1,5 +1,9 @@
 import { EMPLOYER_SUFFIXES } from "@nestor/contracts";
 import {
+  sanitizeRecordedUrl,
+  stripUrlCredentials,
+} from "@nestor/core/run-trace";
+import {
   applicationJobFacts,
   applicationOwnerFacts,
   applicationSavedAnswers,
@@ -86,6 +90,12 @@ export function applicationResumeFactsMessage(
           origin: priorSiteSends.origin,
           outcomes: priorSiteSends.outcomes.map((entry) => ({
             ...entry,
+            ...(entry.postingUrl
+              ? {
+                  postingUrl:
+                    sanitizeRecordedUrl(entry.postingUrl) ?? undefined,
+                }
+              : {}),
             evidence: [
               ...new Set(
                 entry.evidence
@@ -240,11 +250,112 @@ export function isSameEmployer(
   );
 }
 
+const CANONICAL_POSTING_TAIL_SEGMENTS = new Set([
+  "application",
+  "apply",
+  "confirmation",
+]);
+const UUID_SEGMENT =
+  /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32})$/iu;
+const TRACKING_PARAMETERS = new Set([
+  "gh_src",
+  "lever-source",
+  "ref",
+  "referrer",
+  "source",
+  "sourceid",
+  "trackingid",
+  "trk",
+]);
+
+function hasPostingIdentifierSegment(segment: string): boolean {
+  if (UUID_SEGMENT.test(segment)) return true;
+  if (/^\d+$/u.test(segment)) return true;
+  if (/^[a-z0-9][a-z0-9_-]*$/iu.test(segment) && /\d/u.test(segment)) {
+    if (/^v\d{1,2}$/iu.test(segment)) return false;
+    return true;
+  }
+  return false;
+}
+
 function normalizedUrlKey(url: string | null | undefined): string | null {
   const parsed = URL.parse(url ?? "");
   if (!parsed) return null;
-  const pathname = parsed.pathname.replace(/\/+$/u, "") || "/";
-  return `${parsed.origin}${pathname}`;
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+  stripUrlCredentials(parsed);
+  for (const name of [...parsed.searchParams.keys()]) {
+    const lower = name.toLowerCase();
+    if (lower.startsWith("utm_") || TRACKING_PARAMETERS.has(lower)) {
+      parsed.searchParams.delete(name);
+    }
+  }
+  parsed.searchParams.sort();
+  const segments = parsed.pathname
+    .replace(/\/+$/u, "")
+    .split("/")
+    .filter(Boolean);
+  if (
+    segments.length >= 3 &&
+    CANONICAL_POSTING_TAIL_SEGMENTS.has(segments.at(-1)!.toLowerCase()) &&
+    hasPostingIdentifierSegment(segments.at(-2)!)
+  ) {
+    segments.pop();
+  }
+  const normalizedSegments = segments.map((segment, index) =>
+    index < segments.length - 1 || UUID_SEGMENT.test(segment)
+      ? segment.toLowerCase()
+      : segment,
+  );
+  const pathname = normalizedSegments.length
+    ? `/${normalizedSegments.join("/")}`
+    : "/";
+  const routeHash =
+    parsed.hash.startsWith("#/") || parsed.hash.startsWith("#!")
+      ? parsed.hash
+      : "";
+  return `${parsed.origin.toLowerCase()}${pathname}${parsed.search}${routeHash}`;
+}
+
+function hasMultipleEmployers(companies: readonly string[]): boolean {
+  for (let i = 0; i < companies.length; i++) {
+    for (let j = i + 1; j < companies.length; j++) {
+      if (!isSameEmployer(companies[i], companies[j])) return true;
+    }
+  }
+  return false;
+}
+
+function employersKnownAndIncompatible(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): boolean {
+  return (
+    employerTokens(left).length > 0 &&
+    employerTokens(right).length > 0 &&
+    !isSameEmployer(left, right)
+  );
+}
+
+function sanitizeApplicationRecordUrls<
+  T extends NonNullable<ApplyAnswerSources["history"]>["applications"][number],
+>(record: T): T {
+  const url = sanitizeRecordedUrl(record.url) ?? record.url;
+  const applyUrl = record.applyUrl
+    ? sanitizeRecordedUrl(record.applyUrl)
+    : null;
+  const recordedUrls = record.recordedUrls
+    ?.map((entry) => sanitizeRecordedUrl(entry))
+    .filter((entry): entry is string => Boolean(entry));
+  return {
+    ...record,
+    url,
+    applyUrl,
+    ...(record.recordedUrls !== undefined
+      ? recordedUrls?.length
+        ? { recordedUrls }
+        : { recordedUrls: undefined }
+      : {}),
+  };
 }
 
 function urlOrigin(url: string | null | undefined): string | null {
@@ -266,6 +377,7 @@ function recordUrls(
   return [
     application.applyUrl,
     application.url,
+    ...(application.recordedUrls ?? []),
     ...(application.submissionOutcome?.evidence.map(
       (item) => `${item.destination.origin}${item.destination.safePath}`,
     ) ?? []),
@@ -351,48 +463,57 @@ function modelHistory(
       | undefined;
   })[] = [];
   for (const application of applications) {
-    const record = { ...application, tracker: tracker.get(application.jobId) };
+    const sanitized = sanitizeApplicationRecordUrls(application);
+    const record = { ...sanitized, tracker: tracker.get(application.jobId) };
     tracker.delete(application.jobId);
     if (`application_${application.id}` === applicationRecordId)
       currentApplication = record;
     else nonCurrent.push(record);
   }
 
-  // Detect origins shared by multiple employers (e.g. hosted boards/ATS) so
-  // origin matching stays source-generic without pulling unrelated employers.
-  const companiesByOrigin = new Map<string, Set<string>>();
-  const companiesByTenant = new Map<string, Set<string>>();
-  for (const app of applications) {
-    const key = employerTokens(app.company).join(" ");
-    if (!key) continue;
-    for (const url of recordUrls(app)) {
-      const origin = urlOrigin(url);
-      if (!origin) continue;
-      let originCompanies = companiesByOrigin.get(origin);
-      if (!originCompanies) {
-        originCompanies = new Set();
-        companiesByOrigin.set(origin, originCompanies);
-      }
-      originCompanies.add(key);
-      const segment = firstPathSegment(url);
-      if (segment) {
-        const tenantKey = `${origin}/${segment}`;
-        let tenantCompanies = companiesByTenant.get(tenantKey);
-        if (!tenantCompanies) {
-          tenantCompanies = new Set();
-          companiesByTenant.set(tenantKey, tenantCompanies);
-        }
-        tenantCompanies.add(key);
-      }
-    }
-  }
-
+  // Detect origins/tenants shared by multiple distinct employers (order-
+  // independently, including the target company) so shared ATS hosts never
+  // leak records across employers.
   const targetCompany = currentApplication?.company ?? posting.company;
   const targetUrls = [
     startingUrl,
     currentApplication?.applyUrl,
     currentApplication?.url,
   ].filter((value): value is string => Boolean(value));
+  const companiesByOrigin = new Map<string, string[]>();
+  const companiesByTenant = new Map<string, string[]>();
+  const registerOriginCompany = (
+    company: string | null | undefined,
+    urls: readonly string[],
+  ) => {
+    const trimmed = company?.trim();
+    if (!trimmed || !employerTokens(trimmed).length) return;
+    for (const url of urls) {
+      const origin = urlOrigin(url);
+      if (!origin) continue;
+      let originCompanies = companiesByOrigin.get(origin);
+      if (!originCompanies) {
+        originCompanies = [];
+        companiesByOrigin.set(origin, originCompanies);
+      }
+      originCompanies.push(trimmed);
+      const segment = firstPathSegment(url);
+      if (segment) {
+        const tenantKey = `${origin}/${segment}`;
+        let tenantCompanies = companiesByTenant.get(tenantKey);
+        if (!tenantCompanies) {
+          tenantCompanies = [];
+          companiesByTenant.set(tenantKey, tenantCompanies);
+        }
+        tenantCompanies.push(trimmed);
+      }
+    }
+  };
+  registerOriginCompany(targetCompany, targetUrls);
+  for (const app of applications) {
+    registerOriginCompany(app.company, recordUrls(app));
+  }
+
   const targetNormalizedUrls = new Set(
     targetUrls.map(normalizedUrlKey).filter((v): v is string => Boolean(v)),
   );
@@ -401,13 +522,13 @@ function modelHistory(
   for (const url of targetUrls) {
     const origin = urlOrigin(url);
     if (!origin) continue;
-    if ((companiesByOrigin.get(origin)?.size ?? 0) <= 1) {
+    if (!hasMultipleEmployers(companiesByOrigin.get(origin) ?? [])) {
       targetSingleEmployerOrigins.add(origin);
     } else {
       const segment = firstPathSegment(url);
       if (segment) {
         const tenantKey = `${origin}/${segment}`;
-        if ((companiesByTenant.get(tenantKey)?.size ?? 0) <= 1) {
+        if (!hasMultipleEmployers(companiesByTenant.get(tenantKey) ?? [])) {
           targetTenantKeys.add(tenantKey);
         }
       }
@@ -424,6 +545,9 @@ function modelHistory(
       return true;
     }
     if (isSameEmployer(record.company, targetCompany)) return true;
+    if (employersKnownAndIncompatible(record.company, targetCompany)) {
+      return false;
+    }
     for (const url of recordUrls(record)) {
       const normalized = normalizedUrlKey(url);
       if (normalized && targetNormalizedUrls.has(normalized)) return true;
@@ -510,22 +634,39 @@ function modelHistory(
   const alreadySentToEmployer = sameEmployerApplications
     .filter(
       (record) =>
-        record.state === "submitted" ||
-        record.submissionOutcome?.outcome === "submitted",
+        (record.state === "submitted" ||
+          record.submissionOutcome?.outcome === "submitted") &&
+        !employersKnownAndIncompatible(record.company, targetCompany),
     )
-    .map((record) => ({
-      applicationId: record.id,
-      title: record.title,
-      submittedAt:
-        record.submittedAt ??
-        record.submissionOutcome?.verifiedAt ??
-        record.submissionOutcome?.attemptedAt ??
-        null,
-      sameTitle:
-        targetTitleKey.length > 0 &&
-        normalizeJobTitle(record.title) === targetTitleKey,
-    }))
+    .map((record) => {
+      const employerCompatible =
+        isSameEmployer(record.company, targetCompany) ||
+        (employerTokens(record.company).length === 0 &&
+          employerTokens(targetCompany).length === 0);
+      const samePostingUrl =
+        employerCompatible &&
+        recordUrls(record).some((url) => {
+          const normalized = normalizedUrlKey(url);
+          return Boolean(normalized && targetNormalizedUrls.has(normalized));
+        });
+      return {
+        applicationId: record.id,
+        title: record.title,
+        submittedAt:
+          record.submittedAt ??
+          record.submissionOutcome?.verifiedAt ??
+          record.submissionOutcome?.attemptedAt ??
+          null,
+        sameTitle:
+          targetTitleKey.length > 0 &&
+          normalizeJobTitle(record.title) === targetTitleKey,
+        ...(samePostingUrl ? { samePostingUrl: true } : {}),
+      };
+    })
     .sort((left, right) => {
+      const leftUrl = left.samePostingUrl === true;
+      const rightUrl = right.samePostingUrl === true;
+      if (leftUrl !== rightUrl) return leftUrl ? -1 : 1;
       if (left.sameTitle !== right.sameTitle) return left.sameTitle ? -1 : 1;
       return left.applicationId - right.applicationId;
     });
@@ -612,7 +753,7 @@ export function applicationModelFactsMessages(
         serializeApplicationData(applicationSavedAnswers(reusableAnswers))
       : undefined,
     job:
-      "Facts for this application. Follow the person's taskGuidance when supplied. alreadySentToEmployer (when present) lists prior confirmed submissions to this employer — check sameTitle entries immediately before filling or sending so you do not submit a duplicate posting (finish with duplicateOfApplication when it is the same posting). currentApplication is this run's own history. sameEmployerHistory holds full recorded applications and tracker entries for this employer, posting, or site origin — check confirmed submissions against any employer-wide quota or duplicate-role rule before filling or sending. Any savedAnswers here are scoped to an application; read them alongside the person's saved-answer library. Each record gives its storedFactId:\n" +
+      "Facts for this application. Follow the person's taskGuidance when supplied. alreadySentToEmployer (when present) lists prior confirmed submissions to this employer — check samePostingUrl or sameTitle entries immediately before filling or sending so you do not submit a duplicate posting (finish with duplicateOfApplication when it is the same posting). currentApplication is this run's own history. sameEmployerHistory holds full recorded applications and tracker entries for this employer, posting, or site origin — check confirmed submissions against any employer-wide quota or duplicate-role rule before filling or sending. Any savedAnswers here are scoped to an application; read them alongside the person's saved-answer library. Each record gives its storedFactId:\n" +
       serializeApplicationData(jobFacts) +
       (openNeedsYouQuestions?.length
         ? "\nOpen Needs you questions (openNeedsYouQuestions, data):\n" +

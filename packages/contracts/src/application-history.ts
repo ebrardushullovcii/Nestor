@@ -91,6 +91,8 @@ export interface CandidateApplicationHistory {
     source: "applications";
     url: string;
     applyUrl: string | null;
+    /** Recorded form or confirmation URLs from application_details when present. */
+    recordedUrls?: string[];
     /** Send facts for comparing postings. The full receipt is stored separately. */
     submissionOutcome:
       | (Pick<

@@ -11,15 +11,39 @@ interface FitHistoryPosting {
   title: string;
   url: string;
   applyUrl: string | null;
+  /** Additional recorded employer/form URLs from application details or send outcomes. */
+  recordedUrls?: readonly string[];
+}
+
+export interface FitCompanyRecordedOutcome extends FitHistoryPosting {
+  /** Effective state or outcome (e.g. failed, blocked, skipped, uncertain, closed, needs_you, not_submitted, tracker:rejected). */
+  state: string;
+  /** Original send-ledger outcome when sourced from send_outcomes (e.g. outcome_uncertain, not_submitted, failed). */
+  outcome?: string;
+  disposition?: string | null;
+  postingClosed?: boolean;
+  updatedAt: string;
+  attemptedAt?: string | null;
+  submittedAt?: string | null;
+  reason?: string | null;
+  /** Compacted recorded evidence summaries from submission_outcome_json, send_outcomes, or tracker events. */
+  evidence?: readonly string[];
 }
 
 /** Candidate history retrieved by employer name, with identities for comparison. */
 export interface FitCompanyApplicationHistory {
-  priorSends: readonly (FitHistoryPosting & { submittedAt: string | null })[];
+  priorSends: readonly (FitHistoryPosting & {
+    submittedAt: string | null;
+    evidence?: readonly string[];
+  })[];
   priorStops: readonly (FitHistoryPosting & {
     updatedAt: string;
     reason: string;
+    disposition?: string | null;
+    evidence?: readonly string[];
   })[];
+  /** Additional recorded employer outcomes (failed, blocked, uncertain, closed, send_outcomes, tracker). */
+  recordedOutcomes?: readonly FitCompanyRecordedOutcome[];
 }
 
 /** Observed list-page evidence. No fit or preference filtering has happened. */

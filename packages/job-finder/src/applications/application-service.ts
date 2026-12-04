@@ -68,6 +68,7 @@ import {
 } from "@nestor/db/job-store";
 import {
   sanitizeDurableMailboxEvidence,
+  sanitizeRecordedUrl,
   snapshotObservedMailboxTexts,
   traceApplyLifecycle,
   traceEvent,
@@ -316,6 +317,66 @@ function compactPriorSendEvidence(value: string): string {
   return `${trimmed || collapsed.slice(0, cutoff).trimEnd()}…`;
 }
 
+function isSpecificPriorSendUrl(url: string): boolean {
+  const parsed = URL.parse(url);
+  if (!parsed) return false;
+  return (
+    parsed.search.length > 1 ||
+    parsed.pathname.split("/").filter(Boolean).length >= 2
+  );
+}
+
+function isApiPathUrl(url: string): boolean {
+  const parsed = URL.parse(url);
+  if (!parsed) return false;
+  const lower = parsed.pathname.toLowerCase();
+  return lower.startsWith("/api/") || lower.includes("/api/v");
+}
+
+function pickAuthoritativePostingUrl(
+  app: CandidateApplicationHistory["applications"][number],
+  evidence: readonly { destination: { origin: string; safePath: string } }[],
+  origin: string,
+): string {
+  const safeApplyUrl = sanitizeRecordedUrl(app.applyUrl);
+  if (safeApplyUrl && isSpecificPriorSendUrl(safeApplyUrl)) {
+    return safeApplyUrl;
+  }
+  const outcomeUrls = [...evidence]
+    .reverse()
+    .map((item) =>
+      sanitizeRecordedUrl(
+        `${item.destination.origin}${item.destination.safePath}`,
+      ),
+    )
+    .filter((url): url is string => Boolean(url && isSpecificPriorSendUrl(url)));
+  const outcomeMatch =
+    outcomeUrls.find(
+      (url) => URL.parse(url)?.origin === origin && !isApiPathUrl(url),
+    ) ??
+    outcomeUrls.find((url) => !isApiPathUrl(url)) ??
+    outcomeUrls[0];
+  if (outcomeMatch) return outcomeMatch;
+
+  const recordedUrls = (app.recordedUrls ?? [])
+    .map((url) => sanitizeRecordedUrl(url))
+    .filter((url): url is string => Boolean(url));
+  const recordedMatch =
+    recordedUrls.find(
+      (url) =>
+        URL.parse(url)?.origin === origin &&
+        isSpecificPriorSendUrl(url) &&
+        !isApiPathUrl(url),
+    ) ??
+    recordedUrls.find(
+      (url) => isSpecificPriorSendUrl(url) && !isApiPathUrl(url),
+    ) ??
+    recordedUrls[0];
+  if (recordedMatch) return recordedMatch;
+
+  return safeApplyUrl ?? sanitizeRecordedUrl(app.url) ?? app.url;
+}
+
 /** Recorded site evidence is supplied as facts, without interpreting the site's words. */
 export async function readPriorSiteSendOutcomes(
   repository: Pick<
@@ -336,26 +397,36 @@ export async function readPriorSiteSendOutcomes(
   const byJobId = new Map(
     knownApplications.map((app) => [String(app.jobId), app]),
   );
-  // Track whether multiple distinct employers share this origin (e.g. a hosted
-  // job board/ATS) so unrelated employers' send history never leaks across
-  // employers on shared ATS hosts.
-  const distinctEmployersOnOrigin: string[] = [];
+  const parsedOutcomes = outcomes.flatMap((entry) => {
+    const parsed = SubmissionOutcomeRecordSchema.safeParse(entry);
+    return parsed.success ? [parsed.data] : [];
+  });
+
+  const preflightOriginById = new Map<string, string | null>();
+  const getPreflightOrigin = async (
+    preflightId: string,
+  ): Promise<string | null> => {
+    if (!preflightOriginById.has(preflightId)) {
+      const record = await repository.getSubmissionPreflightRecord(preflightId);
+      preflightOriginById.set(preflightId, record?.origin ?? null);
+    }
+    return preflightOriginById.get(preflightId) ?? null;
+  };
+
+  // Pre-collect ALL employers observed on `origin` (target company, known
+  // applications, and ledger records matching `origin`) and detect multiple
+  // distinct employers pairwise so detection is strictly order-independent.
+  const employersOnOrigin: string[] = [];
   const addOriginEmployer = (company: string | undefined) => {
     const name = company?.trim();
-    if (!name) return;
-    if (
-      !distinctEmployersOnOrigin.some((existing) =>
-        isSameEmployer(existing, name),
-      )
-    ) {
-      distinctEmployersOnOrigin.push(name);
-    }
+    if (name) employersOnOrigin.push(name);
   };
   addOriginEmployer(options?.company);
   for (const app of knownApplications) {
     const appOrigins = [
       URL.parse(app.applyUrl ?? "")?.origin,
       URL.parse(app.url)?.origin,
+      ...(app.recordedUrls?.map((url) => URL.parse(url)?.origin) ?? []),
       ...(app.submissionOutcome?.evidence.map(
         (item) => item.destination.origin,
       ) ?? []),
@@ -363,13 +434,36 @@ export async function readPriorSiteSendOutcomes(
     if (!appOrigins.includes(origin)) continue;
     addOriginEmployer(app.company);
   }
-  const multiEmployerOrigin = distinctEmployersOnOrigin.length > 1;
+  await Promise.all(
+    parsedOutcomes.map(async (record) => {
+      const app =
+        byRecordId.get(record.applicationRecordId) ??
+        byJobId.get(record.jobId) ??
+        undefined;
+      if (!app) return;
+      const evidenceOnOrigin = record.evidence.some(
+        (item) => item.destination.origin === origin,
+      );
+      if (evidenceOnOrigin) {
+        addOriginEmployer(app.company);
+        return;
+      }
+      if ((await getPreflightOrigin(record.preflightId)) === origin) {
+        addOriginEmployer(app.company);
+      }
+    }),
+  );
+  let multiEmployerOrigin = false;
+  for (let i = 0; i < employersOnOrigin.length && !multiEmployerOrigin; i++) {
+    for (let j = i + 1; j < employersOnOrigin.length; j++) {
+      if (!isSameEmployer(employersOnOrigin[i], employersOnOrigin[j])) {
+        multiEmployerOrigin = true;
+        break;
+      }
+    }
+  }
   const matchedApplicationIds = new Set<number>();
 
-  const parsedOutcomes = outcomes.flatMap((entry) => {
-    const parsed = SubmissionOutcomeRecordSchema.safeParse(entry);
-    return parsed.success ? [parsed.data] : [];
-  });
   const settledIdempotencyKeys = new Set<string>();
   const settledPreflightIds = new Set<string>();
   const submittedApplicationRecordIds = new Set<string>();
@@ -434,8 +528,7 @@ export async function readPriorSiteSendOutcomes(
       if (
         (browserAction?.detail ||
           (outcome === "submitted" && sameOriginEvidence.length === 0)) &&
-        (await repository.getSubmissionPreflightRecord(preflightId))?.origin ===
-          origin
+        (await getPreflightOrigin(preflightId)) === origin
       ) {
         preflightMatchesOrigin = true;
         if (browserAction?.detail)
@@ -470,7 +563,13 @@ export async function readPriorSiteSendOutcomes(
               submittedAt:
                 app.submittedAt ??
                 (outcome === "submitted" ? (verifiedAt ?? attemptedAt) : null),
-              postingUrl: app.applyUrl ?? app.url,
+              postingUrl: pickAuthoritativePostingUrl(
+                app,
+                outcome === "submitted"
+                  ? evidence
+                  : (app.submissionOutcome?.evidence ?? []),
+                origin,
+              ),
               state: app.state,
             }
           : outcome === "submitted" && verifiedAt
@@ -498,6 +597,7 @@ export async function readPriorSiteSendOutcomes(
     const appOrigins = [
       URL.parse(app.applyUrl ?? "")?.origin,
       URL.parse(app.url)?.origin,
+      ...(app.recordedUrls?.map((url) => URL.parse(url)?.origin) ?? []),
       ...(app.submissionOutcome?.evidence.map(
         (item) => item.destination.origin,
       ) ?? []),
@@ -524,7 +624,11 @@ export async function readPriorSiteSendOutcomes(
         app.submissionOutcome?.verifiedAt ??
         app.submissionOutcome?.attemptedAt ??
         null,
-      postingUrl: app.applyUrl ?? app.url,
+      postingUrl: pickAuthoritativePostingUrl(
+        app,
+        app.submissionOutcome?.evidence ?? [],
+        origin,
+      ),
       state: app.state,
     });
   }

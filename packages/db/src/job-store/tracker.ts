@@ -5,6 +5,7 @@ import {
   TrackerListQuerySchema,
   TrackerSelectionSchema,
   UpdateTrackerEventInputSchema,
+  normalizeEmployerKey,
   trackerFilterStatusValues,
   type AddTrackerEventInput,
   type TrackerEvent,
@@ -23,6 +24,7 @@ import {
 import { randomUUID } from "node:crypto";
 import type { SQLInputValue } from "node:sqlite";
 
+import { invalidateEmployerFits } from "./applications";
 import type { JobStore } from "./job-store";
 import { toIso, toTextMatch } from "./job-list";
 import { createRowUndo } from "./row-undo";
@@ -169,6 +171,19 @@ export function createTrackerStore(store: JobStore) {
       ids: ids && ids.length <= 200 ? ids : null,
       searchId: null,
     });
+  const invalidateEmployerFitsForJobs = (jobIds: readonly number[]) => {
+    if (!jobIds.length) return;
+    const rows = sql(
+      "SELECT DISTINCT company FROM jobs WHERE id IN (SELECT value FROM json_each(?))",
+    ).all(JSON.stringify([...new Set(jobIds)])) as { company: string }[];
+    const seen = new Set<string>();
+    for (const { company } of rows) {
+      const key = normalizeEmployerKey(company);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      invalidateEmployerFits(store, company, null);
+    }
+  };
 
   const counts = (): TrackerStatusCounts => {
     const result = Object.fromEntries(
@@ -247,7 +262,28 @@ export function createTrackerStore(store: JobStore) {
   return {
     counts,
     getRow,
-    undoChange: (id: number) => undo.undo(id),
+    undoChange(id: number) {
+      return store.transaction(() => {
+        const items = undo.changes(id);
+        const affectedJobIds = [
+          ...new Set(
+            items
+              .filter(
+                (item) =>
+                  item.target.table === "tracker" ||
+                  item.target.table === "tracker_events",
+              )
+              .map((item) => item.before?.job_id ?? item.after?.job_id)
+              .filter((jobId): jobId is number => typeof jobId === "number"),
+          ),
+        ];
+        const result = undo.undo(id);
+        if (result.changed > 0 && affectedJobIds.length > 0) {
+          invalidateEmployerFitsForJobs(affectedJobIds);
+        }
+        return result;
+      });
+    },
 
     list(input: TrackerListQueryInput = {}): TrackerPage {
       const query = TrackerListQuerySchema.parse(input);
@@ -359,7 +395,11 @@ export function createTrackerStore(store: JobStore) {
           change.capture({ table: "tracker_events", id }, null);
         }
         const receipt = change.finish();
-        if (current.length) changed(current.map((row) => row.job_id));
+        if (current.length) {
+          const changedIds = current.map((row) => row.job_id);
+          invalidateEmployerFitsForJobs(changedIds);
+          changed(changedIds);
+        }
         return { changed: current.length, ...receipt };
       });
     },
@@ -408,6 +448,7 @@ export function createTrackerStore(store: JobStore) {
             },
             null,
           );
+        invalidateEmployerFitsForJobs([event.jobId]);
         changed([event.jobId]);
         return { ...toEvent(getEvent(id)!), ...change.finish() };
       });
@@ -436,6 +477,7 @@ export function createTrackerStore(store: JobStore) {
               : null,
           patch.id,
         );
+        invalidateEmployerFitsForJobs([event.job_id]);
         changed([event.job_id]);
         return { ...toEvent(getEvent(patch.id)!), ...change.finish() };
       });
@@ -449,6 +491,7 @@ export function createTrackerStore(store: JobStore) {
         const change = undo.begin();
         change.capture({ table: "tracker_events", id });
         sql("DELETE FROM tracker_events WHERE id = ?").run(id);
+        invalidateEmployerFitsForJobs([event.job_id]);
         changed([event.job_id]);
         return { deleted: true, ...change.finish() };
       });

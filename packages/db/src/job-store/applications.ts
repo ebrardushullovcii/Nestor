@@ -40,17 +40,25 @@ import {
   type ApplyExecutionResult,
   type JobStage,
   type FitCompanyApplicationHistory,
+  type FitCompanyRecordedOutcome,
   type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
-import { traceEvent } from "@nestor/core/run-trace";
+import {
+  sanitizeDurableMailboxEvidence,
+  traceEvent,
+  traceSafe,
+} from "@nestor/core/run-trace";
 import type { SQLInputValue } from "node:sqlite";
 
 import type { JobStore } from "./job-store";
 import { APPLICATION_NOT_SENT_BY_PERSON } from "./application-schema";
 import {
   employerApplyTarget,
+  extractAuthoritativeSendUrl,
+  extractRecordedApplicationUrls,
   isSpecificApplyUrl,
   normalizeUrl,
+  sanitizeRecordedUrl,
 } from "./found-jobs";
 import { createProfileStore } from "./profile-store";
 import { toFilterSql, toIso } from "./job-list";
@@ -287,63 +295,51 @@ export function createApplicationStore(store: JobStore) {
   };
 
   /**
-   * Records the live employer requisition URL an application actually submitted
-   * on when it differs from or fills a missing stored `jobs.apply_url`, adding
-   * its canonical key without removing existing `job_keys`.
+   * Records the authoritative live employer requisition URL an application
+   * actually submitted on when `jobs.apply_url` is unset or non-specific,
+   * adding ONLY that authoritative URL's canonical key without overwriting an
+   * existing specific `jobs.apply_url` or registering intermediate receipts.
    */
   const recordAppliedRequisitionUrl = (
     jobId: number,
     applicationId: number,
     receipt: SubmissionOutcomeRecord,
   ): void => {
-    const candidates: string[] = [];
-    for (const entry of receipt.evidence) {
-      const origin = entry.destination?.origin?.trim();
-      const safePath = entry.destination?.safePath?.trim();
-      if (origin && safePath) candidates.push(`${origin}${safePath}`);
-    }
     const detail = sql(
       "SELECT execution_json, review_json FROM application_details WHERE application_id = ?",
     ).get(applicationId) as
       | { execution_json: string | null; review_json: string | null }
       | undefined;
-    if (detail?.execution_json) {
-      try {
-        const execution = JSON.parse(detail.execution_json) as {
-          stepReceipts?: { kind?: string; url?: string | null }[];
-        };
-        for (const step of execution.stepReceipts ?? []) {
-          if (step.kind === "final" && step.url) candidates.push(step.url);
-        }
-      } catch {
-        // Ignore malformed legacy execution JSON.
-      }
-    }
-    if (detail?.review_json) {
-      try {
-        const review = JSON.parse(detail.review_json) as {
-          pageUrl?: string | null;
-        };
-        if (review.pageUrl) candidates.push(review.pageUrl);
-      } catch {
-        // Ignore malformed legacy review JSON.
-      }
-    }
-    const resolvedUrl = candidates.find((candidate) =>
-      isSpecificApplyUrl(candidate),
-    );
-    if (!resolvedUrl) return;
+    const receiptJson = JSON.stringify(receipt);
+    const receiptDestinationUrl = extractAuthoritativeSendUrl({
+      outcomeJson: receiptJson,
+    });
+    const authoritativeUrl =
+      receiptDestinationUrl ??
+      extractAuthoritativeSendUrl({
+        executionJson: detail?.execution_json,
+        reviewJson: detail?.review_json,
+        outcomeJson: receiptJson,
+      });
+    if (!authoritativeUrl) return;
     const job = sql("SELECT url, apply_url FROM jobs WHERE id = ?").get(
       jobId,
     ) as { url: string; apply_url: string | null } | undefined;
     if (!job) return;
+    const hasSpecificStoredApplyUrl = Boolean(
+      job.apply_url && isSpecificApplyUrl(job.apply_url),
+    );
     if (
-      !job.apply_url ||
-      normalizeUrl(job.apply_url) !== normalizeUrl(resolvedUrl)
+      !hasSpecificStoredApplyUrl ||
+      (receiptDestinationUrl !== null &&
+        normalizeUrl(job.apply_url!) !== normalizeUrl(receiptDestinationUrl))
     ) {
-      sql("UPDATE jobs SET apply_url = ? WHERE id = ?").run(resolvedUrl, jobId);
+      sql("UPDATE jobs SET apply_url = ? WHERE id = ?").run(
+        authoritativeUrl,
+        jobId,
+      );
     }
-    const target = employerApplyTarget(job.url, resolvedUrl);
+    const target = employerApplyTarget(job.url, authoritativeUrl);
     if (target) {
       sql("INSERT OR IGNORE INTO job_keys (key, job_id) VALUES (?, ?)").run(
         `url:${target}`,
@@ -370,18 +366,43 @@ export function createApplicationStore(store: JobStore) {
     /** All stored application and hiring history, without list-view limits. */
     history(): CandidateApplicationHistory {
       const applications = (
-        sql(`SELECT ${COLUMNS}, j.url, j.apply_url FROM applications a
-        JOIN jobs j ON j.id = a.job_id ORDER BY a.id`).all() as (Row & {
+        sql(`SELECT ${COLUMNS}, j.url, j.apply_url, a.submission_outcome_json, d.execution_json, d.review_json
+        FROM applications a
+        JOIN jobs j ON j.id = a.job_id
+        LEFT JOIN application_details d ON d.application_id = a.id
+        ORDER BY a.id`).all() as (Row & {
           url: string;
           apply_url: string | null;
+          submission_outcome_json: string | null;
+          execution_json: string | null;
+          review_json: string | null;
         })[]
-      ).map((record) => ({
-        ...toRow(record),
-        source: "applications" as const,
-        url: record.url,
-        applyUrl: record.apply_url,
-        submissionOutcome: historyOutcome(this.getSubmissionReceipt(record.id)),
-      }));
+      ).map((record) => {
+        const safeUrl = sanitizeRecordedUrl(record.url) ?? record.url;
+        const safeApplyUrl = record.apply_url
+          ? (sanitizeRecordedUrl(record.apply_url) ?? null)
+          : null;
+        const known = new Set(
+          [safeUrl, safeApplyUrl]
+            .filter((value): value is string => Boolean(value))
+            .map(normalizeUrl),
+        );
+        const recordedUrls = extractRecordedApplicationUrls({
+          executionJson: record.execution_json,
+          reviewJson: record.review_json,
+          outcomeJson: record.submission_outcome_json,
+        }).filter((url) => !known.has(normalizeUrl(url)));
+        return {
+          ...toRow(record),
+          source: "applications" as const,
+          url: safeUrl,
+          applyUrl: safeApplyUrl,
+          ...(recordedUrls.length ? { recordedUrls } : {}),
+          submissionOutcome: historyOutcome(
+            this.getSubmissionReceipt(record.id),
+          ),
+        };
+      });
       const events = new Map<number, TrackerEvent[]>();
       for (const event of sql(
         "SELECT * FROM tracker_events ORDER BY at DESC, id DESC",
@@ -400,9 +421,15 @@ export function createApplicationStore(store: JobStore) {
           id: event.id,
           kind: event.kind,
           at: toIso(event.at),
-          title: event.title,
-          body: event.body,
-          place: event.place,
+          title: compactFitEvidenceText(event.title),
+          body:
+            event.body === null
+              ? null
+              : compactFitEvidenceText(event.body, { trackerBody: true }),
+          place:
+            event.place === null
+              ? null
+              : compactFitEvidenceText(event.place),
           dueAt: event.due_at === null ? null : toIso(event.due_at),
           doneAt: event.done_at === null ? null : toIso(event.done_at),
         };
@@ -1168,7 +1195,10 @@ export function createApplicationStore(store: JobStore) {
             id,
             attempt,
           ) as { job_id: number } | undefined;
-        if (row) changed([row.job_id]);
+        if (row) {
+          invalidateEmployerFits(store, getApplication(id)!.company, id);
+          changed([row.job_id]);
+        }
         return !!row;
       });
     },
@@ -1268,6 +1298,12 @@ export function createApplicationStore(store: JobStore) {
             receipt.resultId,
             submittedAtMs ?? Date.now(),
           );
+        }
+        if (
+          state === "submitted" ||
+          state === "uncertain" ||
+          state === "failed"
+        ) {
           invalidateEmployerFits(store, current.company, id);
         }
         changed([current.jobId]);
@@ -1329,8 +1365,8 @@ export function createApplicationStore(store: JobStore) {
             receipt.resultId,
             submittedAtMs ?? Date.now(),
           );
-          invalidateEmployerFits(store, current.company, id);
         }
+        invalidateEmployerFits(store, current.company, id);
         changed([current.jobId]);
         return true;
       });
@@ -1650,7 +1686,12 @@ export function createApplicationStore(store: JobStore) {
           }
         }
         if (row) {
-          if (input.state === "stopped" && nextError?.trim())
+          if (
+            input.state === "closed" ||
+            input.state === "failed" ||
+            (input.state === "stopped" && nextError?.trim()) ||
+            (row.state === "needs_you" && nextError?.trim())
+          )
             invalidateEmployerFits(
               store,
               getApplication(input.id)!.company,
@@ -1680,8 +1721,7 @@ export function createApplicationStore(store: JobStore) {
               Date.now(),
               task.task_id,
             );
-          if (reason.trim())
-            invalidateEmployerFits(store, getApplication(id)!.company, id);
+          invalidateEmployerFits(store, getApplication(id)!.company, id);
           changed([row.job_id]);
         }
         return !!row;
@@ -1695,7 +1735,11 @@ export function createApplicationStore(store: JobStore) {
         ).get(reason, Date.now(), id, attempt) as
           | { job_id: number }
           | undefined;
-        if (row) changed([row.job_id]);
+        if (row) {
+          if (reason.trim())
+            invalidateEmployerFits(store, getApplication(id)!.company, id);
+          changed([row.job_id]);
+        }
         return !!row;
       });
     },
@@ -1748,10 +1792,10 @@ export type SavedAnswersStore = ReturnType<typeof createSavedAnswersStore>;
  * Queue the employer's listings in the same transaction as the new history.
  * Keep the model's previous score visible until it can judge the new facts.
  */
-function invalidateEmployerFits(
+export function invalidateEmployerFits(
   store: JobStore,
   company: string,
-  triggerApplicationId: number,
+  triggerApplicationId?: number | null,
 ): void {
   const key = normalizeEmployerKey(company);
   if (!key) return;
@@ -1777,7 +1821,7 @@ function invalidateEmployerFits(
     company,
     jobIds,
     count: jobIds.length,
-    triggerApplicationId,
+    ...(triggerApplicationId != null ? { triggerApplicationId } : {}),
   });
   store.notify({
     cause: "application_fit",
@@ -1787,68 +1831,689 @@ function invalidateEmployerFits(
   });
 }
 
-/** Confirmed sends and reasons from stopped attempts for the employers in a fit batch. */
+const MAX_FIT_EVIDENCE_CHARS = 300;
+const RAW_MAILBOX_BLOCK_PATTERN =
+  /(?:^|\n)\s*(?:[-_]{3,}\s*(?:original message|forwarded message)\s*[-_]{3,}|on\s+.{3,80}\bwrote\s*:|(?:from|sender|reply-to)\s*:[^\n]*@[^\n]*\n\s*(?:to|cc|date|subject)\s*:)/iu;
+const EXTRA_EMAIL_HEADER_PATTERN =
+  /(^|[\r\n|;(]\s*)(to|cc|bcc|delivered-to|return-path|message-id)\s*:\s*([^\r\n|;]+)/giu;
+const EMBEDDED_URL_PATTERN = /\bhttps?:\/\/[^\s"'<>\\`]+/giu;
+const EMAIL_ADDRESS_PATTERN =
+  /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/gu;
+const VERIFICATION_CODE_PATTERNS: ReadonlyArray<[RegExp, string]> = [
+  [
+    /\b((?:verification|security|confirmation|sign[- ]?in|login|auth(?:entication)?|access|one[- ]?time|2fa|mfa|email)\s+(?:code|passcode|pin|token))\s*(?:is|:|=|#|-)?\s*(?=[A-Z0-9-]*\d)[A-Z0-9][A-Z0-9-]{3,15}\b/giu,
+    "$1 [code omitted]",
+  ],
+  [
+    /\b(otp|passcode|pin)\s*(?:code\s*)?(?:is|:|=|#|-)?\s*(?=[A-Z0-9-]*\d)[A-Z0-9][A-Z0-9-]{3,15}\b/giu,
+    "$1 [code omitted]",
+  ],
+  [
+    /\b(?=[A-Z0-9-]*\d)[A-Z0-9][A-Z0-9-]{3,11}\s+(is\s+your\s+(?:verification|security|confirmation|one[- ]?time|sign[- ]?in|login|otp)\s+(?:code|passcode|pin))\b/giu,
+    "[code omitted] $1",
+  ],
+  [
+    /\b(enter|use|type)\s+(?:the\s+)?(?:(?:\d+[- ]digit\s+)?(?:verification|security|one[- ]?time|confirmation)\s+)?(code|otp|passcode|pin)\s*(?:is|:|=)?\s*(?=[A-Z0-9-]*\d)[A-Z0-9][A-Z0-9-]{3,15}\b/giu,
+    "$1 $2 [code omitted]",
+  ],
+  [/\b(code)\s*(?:is|:|=)\s*\d{4,8}\b/giu, "$1 [code omitted]"],
+];
+
+function sanitizeFitEvidenceText(
+  value: string,
+  options?: { trackerBody?: boolean },
+): string {
+  const withoutScripts = value
+    .replace(/<(script|style|noscript)\b[^>]*>[\s\S]*?<\/\1>/giu, " ")
+    .replace(/<[^>]+>/gu, " ");
+  let text = withoutScripts;
+  // Drop quoted mailbox reply lines (`> ...`) and raw pasted email/forwarded
+  // message blocks in tracker bodies so mailbox excerpts never reach Fit.
+  if (options?.trackerBody && RAW_MAILBOX_BLOCK_PATTERN.test(text)) {
+    return "[mailbox text omitted]";
+  }
+  text = text.replace(/^\s*>.*$/gmu, "[mailbox text omitted]");
+  text = text.replace(EMBEDDED_URL_PATTERN, (rawUrl) => {
+    const trailing = rawUrl.match(/[.,;:!?)]+$/u)?.[0] ?? "";
+    const candidate = trailing ? rawUrl.slice(0, -trailing.length) : rawUrl;
+    const sanitized = sanitizeRecordedUrl(candidate);
+    return sanitized
+      ? `${sanitized}${trailing}`
+      : `[mailbox address omitted]${trailing}`;
+  });
+  text = sanitizeDurableMailboxEvidence(text);
+  text = String(traceSafe(text));
+  text = text.replace(
+    EXTRA_EMAIL_HEADER_PATTERN,
+    "$1$2: [mailbox text omitted]",
+  );
+  for (const [pattern, replacement] of VERIFICATION_CODE_PATTERNS) {
+    text = text.replace(pattern, replacement);
+  }
+  text = text.replace(EMAIL_ADDRESS_PATTERN, "[email omitted]");
+  text = text.replace(
+    /(?:\[mailbox text omitted\]\s*){2,}/gu,
+    "[mailbox text omitted] ",
+  );
+  return text;
+}
+
+function compactFitEvidenceText(
+  value: string,
+  options?: { trackerBody?: boolean },
+): string {
+  const sanitized = sanitizeFitEvidenceText(value, options);
+  const collapsed = sanitized.replace(/\s+/gu, " ").trim();
+  if (collapsed.length <= MAX_FIT_EVIDENCE_CHARS) return collapsed;
+  const cutoff = MAX_FIT_EVIDENCE_CHARS - 1;
+  const trimmed = collapsed
+    .slice(0, cutoff)
+    .replace(/\s+\S*$/u, "")
+    .trimEnd();
+  return `${trimmed || collapsed.slice(0, cutoff).trimEnd()}…`;
+}
+
+function sanitizeTrackerEventForFit(event: {
+  kind: string;
+  title: string;
+  body: string | null;
+}): string {
+  const title = compactFitEvidenceText(event.title);
+  if (!event.body?.trim()) return title;
+  const body = compactFitEvidenceText(event.body, { trackerBody: true });
+  if (!body) return title;
+  return compactFitEvidenceText(title ? `${title}: ${body}` : body);
+}
+
+function uniqueFitStrings(values: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of values) {
+    const clean = raw.trim();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    result.push(clean);
+  }
+  return result;
+}
+
+function mergeRecordedUrls(
+  existing: readonly string[] | undefined,
+  extra: readonly string[],
+  knownNormalized: ReadonlySet<string>,
+): string[] | undefined {
+  const seen = new Set<string>(knownNormalized);
+  const merged: string[] = [];
+  for (const url of [...(existing ?? []), ...extra]) {
+    const norm = normalizeUrl(url);
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+    merged.push(url);
+  }
+  return merged.length ? merged : undefined;
+}
+
+interface ParsedFitOutcome {
+  outcome: "submitted" | "outcome_uncertain" | "not_submitted" | "failed";
+  attemptedAt: string | null;
+  verifiedAt: string | null;
+  idempotencyKey: string | null;
+  preflightId: string | null;
+  applicationRecordId: string | null;
+  summaries: string[];
+}
+
+function parseFitOutcomeJson(raw: string | null): ParsedFitOutcome | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as {
+      outcome?: string;
+      attemptedAt?: string;
+      verifiedAt?: string | null;
+      idempotencyKey?: string;
+      preflightId?: string;
+      applicationRecordId?: string;
+      evidence?: Array<{ summary?: string }>;
+      browserAction?: { detail?: string };
+    };
+    if (
+      parsed.outcome !== "submitted" &&
+      parsed.outcome !== "outcome_uncertain" &&
+      parsed.outcome !== "not_submitted" &&
+      parsed.outcome !== "failed"
+    ) {
+      return null;
+    }
+    const evidenceSummaries = uniqueFitStrings(
+      (parsed.evidence ?? [])
+        .map((entry) =>
+          typeof entry.summary === "string"
+            ? compactFitEvidenceText(entry.summary)
+            : "",
+        )
+        .filter(Boolean),
+    );
+    const detail =
+      evidenceSummaries.length === 0 &&
+      typeof parsed.browserAction?.detail === "string"
+        ? compactFitEvidenceText(parsed.browserAction.detail)
+        : "";
+    return {
+      outcome: parsed.outcome,
+      attemptedAt:
+        typeof parsed.attemptedAt === "string" ? parsed.attemptedAt : null,
+      verifiedAt:
+        typeof parsed.verifiedAt === "string" ? parsed.verifiedAt : null,
+      idempotencyKey:
+        typeof parsed.idempotencyKey === "string"
+          ? parsed.idempotencyKey
+          : null,
+      preflightId:
+        typeof parsed.preflightId === "string" ? parsed.preflightId : null,
+      applicationRecordId:
+        typeof parsed.applicationRecordId === "string"
+          ? parsed.applicationRecordId
+          : null,
+      summaries: detail ? [detail] : evidenceSummaries,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Confirmed sends, stopped attempts, and recorded application/send/tracker
+ * outcomes for the employers in a fit batch, including recorded form URLs
+ * from application_details and send_outcomes.
+ */
 export function readFitCompanyApplicationHistory(
   store: JobStore,
   companies: readonly string[],
 ) {
   const names = new Set(companies.map(normalizeEmployerKey).filter(Boolean));
-  const history = new Map<
-    string,
-    {
-      priorSends: Array<FitCompanyApplicationHistory["priorSends"][number]>;
-      priorStops: Array<FitCompanyApplicationHistory["priorStops"][number]>;
+  type MutableFitHistory = {
+    priorSends: Array<{
+      company: string;
+      title: string;
+      url: string;
+      applyUrl: string | null;
+      recordedUrls?: string[];
+      submittedAt: string | null;
+      evidence?: string[];
+    }>;
+    priorStops: Array<{
+      company: string;
+      title: string;
+      url: string;
+      applyUrl: string | null;
+      recordedUrls?: string[];
+      updatedAt: string;
+      reason: string;
+      disposition?: string | null;
+      evidence?: string[];
+    }>;
+    recordedOutcomes: Array<{
+      company: string;
+      title: string;
+      url: string;
+      applyUrl: string | null;
+      recordedUrls?: string[];
+      state: string;
+      outcome?: string;
+      disposition?: string | null;
+      postingClosed?: boolean;
+      updatedAt: string;
+      attemptedAt?: string | null;
+      submittedAt?: string | null;
+      reason?: string | null;
+      evidence?: string[];
+    }>;
+  };
+  const working = new Map<string, MutableFitHistory>();
+  if (!names.size)
+    return new Map<string, FitCompanyApplicationHistory>();
+
+  const getFacts = (name: string): MutableFitHistory => {
+    let facts = working.get(name);
+    if (!facts) {
+      facts = { priorSends: [], priorStops: [], recordedOutcomes: [] };
+      working.set(name, facts);
     }
+    return facts;
+  };
+
+  const safePostingUrl = (url: string): string =>
+    sanitizeRecordedUrl(url) ?? url;
+  const safeApplyPostingUrl = (url: string | null): string | null =>
+    url ? (sanitizeRecordedUrl(url) ?? null) : null;
+
+  const sendByJobId = new Map<
+    number,
+    MutableFitHistory["priorSends"][number]
   >();
-  if (!names.size) return history;
+  const stopByJobId = new Map<
+    number,
+    MutableFitHistory["priorStops"][number]
+  >();
+  const outcomeByJobId = new Map<
+    number,
+    MutableFitHistory["recordedOutcomes"][number]
+  >();
+  const representedLedgerKeysByJobId = new Map<number, Set<string>>();
+  const markRepresentedLedgerKey = (
+    jobId: number,
+    parsed: ParsedFitOutcome | null,
+  ) => {
+    if (!parsed) return;
+    let keys = representedLedgerKeysByJobId.get(jobId);
+    if (!keys) {
+      keys = new Set<string>();
+      representedLedgerKeysByJobId.set(jobId, keys);
+    }
+    if (parsed.idempotencyKey) keys.add(`idem:${parsed.idempotencyKey}`);
+    if (parsed.preflightId) keys.add(`pf:${parsed.preflightId}`);
+  };
+  const isRepresentedLedgerKey = (
+    jobId: number,
+    parsed: ParsedFitOutcome,
+  ): boolean => {
+    const keys = representedLedgerKeysByJobId.get(jobId);
+    if (!keys) return false;
+    return Boolean(
+      (parsed.idempotencyKey && keys.has(`idem:${parsed.idempotencyKey}`)) ||
+        (parsed.preflightId && keys.has(`pf:${parsed.preflightId}`)),
+    );
+  };
+  const knownJobUrls = new Map<number, Set<string>>();
+  const registerKnownUrls = (
+    jobId: number,
+    url: string,
+    applyUrl: string | null,
+  ): Set<string> => {
+    let set = knownJobUrls.get(jobId);
+    if (!set) {
+      set = new Set(
+        [url, applyUrl]
+          .filter((value): value is string => Boolean(value))
+          .map(normalizeUrl),
+      );
+      knownJobUrls.set(jobId, set);
+    }
+    return set;
+  };
+
+  const settledIdempotencyKeys = new Set<string>();
+  const settledPreflightIds = new Set<string>();
+  const submittedJobIds = new Set<number>();
+  const submittedAppRecordIds = new Set<string>();
 
   const rows = store
     .sql(
-      `SELECT j.company, j.title, j.url, j.apply_url, a.state, a.submitted_at, a.updated_at,
-            CASE WHEN a.state='stopped' AND a.posting_closed=0 THEN a.error END AS stop_reason
-       FROM applications a JOIN jobs j ON j.id=a.job_id
-       WHERE a.state='submitted' OR a.submitted_at IS NOT NULL
-          OR (a.state='stopped' AND a.posting_closed=0 AND a.error IS NOT NULL)
+      `SELECT a.id, a.job_id, j.company, j.title, j.url, j.apply_url,
+              a.state, a.disposition, a.posting_closed, a.submitted_at, a.updated_at,
+              a.error, a.submission_outcome_json,
+              d.execution_json, d.review_json
+       FROM applications a
+       JOIN jobs j ON j.id = a.job_id
+       LEFT JOIN application_details d ON d.application_id = a.id
+       WHERE a.state IN ('submitted', 'stopped', 'failed', 'uncertain', 'needs_you')
+          OR a.submitted_at IS NOT NULL
+          OR a.disposition IS NOT NULL
+          OR a.posting_closed = 1
+          OR a.submission_outcome_json IS NOT NULL
        ORDER BY a.updated_at DESC, a.id DESC`,
     )
     .all() as {
+    id: number;
+    job_id: number;
     company: string;
     title: string;
     url: string;
     apply_url: string | null;
     state: string;
+    disposition: string | null;
+    posting_closed: number;
     submitted_at: number | null;
     updated_at: number;
-    stop_reason: string | null;
+    error: string | null;
+    submission_outcome_json: string | null;
+    execution_json: string | null;
+    review_json: string | null;
   }[];
+
   for (const row of rows) {
     const name = normalizeEmployerKey(row.company);
     if (!names.has(name)) continue;
-    const reason = row.stop_reason?.trim();
-    const sent = row.state === "submitted" || row.submitted_at !== null;
-    if (!sent && !reason) continue;
-    const facts = history.get(name) ?? {
-      priorSends: [],
-      priorStops: [],
-    };
-    history.set(name, facts);
+    const safeUrl = safePostingUrl(row.url);
+    const safeApplyUrl = safeApplyPostingUrl(row.apply_url);
+    const known = registerKnownUrls(row.job_id, safeUrl, safeApplyUrl);
+    const parsedOutcome = parseFitOutcomeJson(row.submission_outcome_json);
+    if (parsedOutcome && parsedOutcome.outcome !== "outcome_uncertain") {
+      if (parsedOutcome.idempotencyKey)
+        settledIdempotencyKeys.add(parsedOutcome.idempotencyKey);
+      if (parsedOutcome.preflightId)
+        settledPreflightIds.add(parsedOutcome.preflightId);
+    }
+    const recordedUrls = mergeRecordedUrls(
+      undefined,
+      extractRecordedApplicationUrls({
+        executionJson: row.execution_json,
+        reviewJson: row.review_json,
+        outcomeJson: row.submission_outcome_json,
+      }),
+      known,
+    );
+    const reason = row.error?.trim() ? compactFitEvidenceText(row.error) : null;
+    const sent =
+      row.state === "submitted" ||
+      row.submitted_at !== null ||
+      parsedOutcome?.outcome === "submitted";
+    const hasStopReason =
+      !sent && row.state === "stopped" && row.posting_closed === 0 && !!reason;
+    const hasRecordedOutcome =
+      !sent &&
+      !hasStopReason &&
+      (row.posting_closed === 1 ||
+        row.state === "failed" ||
+        row.state === "uncertain" ||
+        row.disposition !== null ||
+        (row.state === "needs_you" && !!reason) ||
+        parsedOutcome !== null);
+    if (!sent && !hasStopReason && !hasRecordedOutcome) continue;
+
+    const facts = getFacts(name);
     const posting = {
       company: row.company,
       title: row.title,
-      url: row.url,
-      applyUrl: row.apply_url,
+      url: safeUrl,
+      applyUrl: safeApplyUrl,
+      ...(recordedUrls ? { recordedUrls } : {}),
     };
-    if (sent)
-      facts.priorSends.push({
+    if (sent) {
+      submittedJobIds.add(row.job_id);
+      submittedAppRecordIds.add(`application_${row.id}`);
+      markRepresentedLedgerKey(row.job_id, parsedOutcome);
+      const entry = {
         ...posting,
-        submittedAt: row.submitted_at === null ? null : toIso(row.submitted_at),
-      });
-    if (reason)
-      facts.priorStops.push({
+        submittedAt:
+          row.submitted_at !== null
+            ? toIso(row.submitted_at)
+            : (parsedOutcome?.verifiedAt ?? parsedOutcome?.attemptedAt ?? null),
+        ...(parsedOutcome?.summaries.length
+          ? { evidence: parsedOutcome.summaries }
+          : {}),
+      };
+      facts.priorSends.push(entry);
+      if (!sendByJobId.has(row.job_id)) sendByJobId.set(row.job_id, entry);
+    } else if (hasStopReason && reason) {
+      markRepresentedLedgerKey(row.job_id, parsedOutcome);
+      const entry = {
         ...posting,
         updatedAt: toIso(row.updated_at),
         reason,
+        ...(row.disposition ? { disposition: row.disposition } : {}),
+        ...(parsedOutcome?.summaries.length
+          ? { evidence: parsedOutcome.summaries }
+          : {}),
+      };
+      facts.priorStops.push(entry);
+      if (!stopByJobId.has(row.job_id)) stopByJobId.set(row.job_id, entry);
+    } else if (hasRecordedOutcome) {
+      markRepresentedLedgerKey(row.job_id, parsedOutcome);
+      const entry: MutableFitHistory["recordedOutcomes"][number] = {
+        ...posting,
+        state:
+          row.posting_closed === 1
+            ? "closed"
+            : (row.disposition ?? row.state),
+        ...(row.disposition ? { disposition: row.disposition } : {}),
+        ...(row.posting_closed === 1 ? { postingClosed: true } : {}),
+        updatedAt: toIso(row.updated_at),
+        ...(reason ? { reason } : {}),
+        ...(parsedOutcome?.summaries.length
+          ? { evidence: parsedOutcome.summaries }
+          : {}),
+      };
+      facts.recordedOutcomes.push(entry);
+      if (!outcomeByJobId.has(row.job_id))
+        outcomeByJobId.set(row.job_id, entry);
+    }
+  }
+
+  // Include recorded send_outcomes (submitted, not_submitted, and unresolved
+  // uncertain sends) for matching employers, skipping stale uncertain rows.
+  const ledgerRows = (
+    store
+      .sql(
+        `SELECT j.id AS job_id, j.company, j.title, j.url, j.apply_url, s.value AS outcome_json
+         FROM send_outcomes s
+         JOIN jobs j ON CAST(j.id AS TEXT) = s.job_id
+         WHERE json_valid(s.value)
+         ORDER BY s.rowid DESC`,
+      )
+      .all() as {
+      job_id: number;
+      company: string;
+      title: string;
+      url: string;
+      apply_url: string | null;
+      outcome_json: string;
+    }[]
+  ).flatMap((row) => {
+    const name = normalizeEmployerKey(row.company);
+    if (!names.has(name)) return [];
+    const parsed = parseFitOutcomeJson(row.outcome_json);
+    if (!parsed) return [];
+    if (parsed.outcome !== "outcome_uncertain") {
+      if (parsed.idempotencyKey)
+        settledIdempotencyKeys.add(parsed.idempotencyKey);
+      if (parsed.preflightId) settledPreflightIds.add(parsed.preflightId);
+    }
+    if (parsed.outcome === "submitted") {
+      submittedJobIds.add(row.job_id);
+      if (parsed.applicationRecordId)
+        submittedAppRecordIds.add(parsed.applicationRecordId);
+    }
+    return [{ row, name, parsed }];
+  });
+
+  const seenLedgerOutcomes = new Set<string>();
+  for (const { row, name, parsed } of ledgerRows) {
+    if (
+      parsed.outcome === "outcome_uncertain" &&
+      ((parsed.idempotencyKey &&
+        settledIdempotencyKeys.has(parsed.idempotencyKey)) ||
+        (parsed.preflightId && settledPreflightIds.has(parsed.preflightId)) ||
+        submittedJobIds.has(row.job_id) ||
+        (parsed.applicationRecordId &&
+          submittedAppRecordIds.has(parsed.applicationRecordId)))
+    ) {
+      continue;
+    }
+    const safeUrl = safePostingUrl(row.url);
+    const safeApplyUrl = safeApplyPostingUrl(row.apply_url);
+    const known = registerKnownUrls(row.job_id, safeUrl, safeApplyUrl);
+    const extraUrls = extractRecordedApplicationUrls({
+      outcomeJson: row.outcome_json,
+    });
+    const facts = getFacts(name);
+    if (parsed.outcome === "submitted") {
+      const existing = sendByJobId.get(row.job_id);
+      if (existing) {
+        const mergedUrls = mergeRecordedUrls(
+          existing.recordedUrls,
+          extraUrls,
+          known,
+        );
+        if (mergedUrls) existing.recordedUrls = mergedUrls;
+        if (parsed.summaries.length) {
+          existing.evidence = uniqueFitStrings([
+            ...(existing.evidence ?? []),
+            ...parsed.summaries,
+          ]);
+        }
+      } else {
+        const recordedUrls = mergeRecordedUrls(undefined, extraUrls, known);
+        const entry = {
+          company: row.company,
+          title: row.title,
+          url: safeUrl,
+          applyUrl: safeApplyUrl,
+          ...(recordedUrls ? { recordedUrls } : {}),
+          submittedAt: parsed.verifiedAt ?? parsed.attemptedAt ?? null,
+          ...(parsed.summaries.length ? { evidence: parsed.summaries } : {}),
+        };
+        facts.priorSends.push(entry);
+        sendByJobId.set(row.job_id, entry);
+      }
+      continue;
+    }
+    const ledgerDedupKey = parsed.idempotencyKey
+      ? `${row.job_id}|${parsed.outcome}|idem:${parsed.idempotencyKey}`
+      : parsed.preflightId
+        ? `${row.job_id}|${parsed.outcome}|pf:${parsed.preflightId}`
+        : null;
+    if (ledgerDedupKey) {
+      if (seenLedgerOutcomes.has(ledgerDedupKey)) continue;
+      seenLedgerOutcomes.add(ledgerDedupKey);
+    }
+    const existingEntry = isRepresentedLedgerKey(row.job_id, parsed)
+      ? (outcomeByJobId.get(row.job_id) ?? stopByJobId.get(row.job_id))
+      : undefined;
+    if (existingEntry) {
+      const mergedUrls = mergeRecordedUrls(
+        existingEntry.recordedUrls,
+        extraUrls,
+        known,
+      );
+      if (mergedUrls) existingEntry.recordedUrls = mergedUrls;
+      if (parsed.summaries.length) {
+        existingEntry.evidence = uniqueFitStrings([
+          ...(existingEntry.evidence ?? []),
+          ...parsed.summaries,
+        ]);
+      }
+    } else {
+      const recordedUrls = mergeRecordedUrls(undefined, extraUrls, known);
+      const entry: MutableFitHistory["recordedOutcomes"][number] = {
+        company: row.company,
+        title: row.title,
+        url: safeUrl,
+        applyUrl: safeApplyUrl,
+        ...(recordedUrls ? { recordedUrls } : {}),
+        state:
+          parsed.outcome === "outcome_uncertain" ? "uncertain" : parsed.outcome,
+        outcome: parsed.outcome,
+        updatedAt: parsed.verifiedAt ?? parsed.attemptedAt ?? toIso(Date.now()),
+        ...(parsed.attemptedAt ? { attemptedAt: parsed.attemptedAt } : {}),
+        ...(parsed.summaries.length ? { evidence: parsed.summaries } : {}),
+      };
+      facts.recordedOutcomes.push(entry);
+    }
+  }
+
+  // Include recorded tracker outcomes (e.g. applied without an application row,
+  // rejected, interview, offer, withdrawn, replied, assessment, or dated employer events).
+  const trackerRows = store
+    .sql(
+      `SELECT t.job_id, j.company, j.title, j.url, j.apply_url,
+              t.status, t.status_at, t.applied_at
+       FROM tracker t
+       JOIN jobs j ON j.id = t.job_id
+       WHERE t.status IN ('applied', 'interview', 'interviewing', 'offer', 'rejected', 'withdrawn', 'replied', 'assessment', 'no_reply')
+          OR EXISTS (SELECT 1 FROM tracker_events e WHERE e.job_id = t.job_id)
+       ORDER BY t.status_at DESC, t.job_id DESC`,
+    )
+    .all() as {
+    job_id: number;
+    company: string;
+    title: string;
+    url: string;
+    apply_url: string | null;
+    status: string;
+    status_at: number;
+    applied_at: number | null;
+  }[];
+
+  for (const row of trackerRows) {
+    const name = normalizeEmployerKey(row.company);
+    if (!names.has(name)) continue;
+    const events = (
+      store
+        .sql(
+          "SELECT kind, title, body FROM tracker_events WHERE job_id = ? ORDER BY at DESC, id DESC",
+        )
+        .all(row.job_id) as {
+        kind: string;
+        title: string;
+        body: string | null;
+      }[]
+    )
+      .map(sanitizeTrackerEventForFit)
+      .filter(Boolean);
+    const facts = getFacts(name);
+    const safeUrl = safePostingUrl(row.url);
+    const safeApplyUrl = safeApplyPostingUrl(row.apply_url);
+    if (row.status === "applied") {
+      if (!sendByJobId.has(row.job_id)) {
+        const entry = {
+          company: row.company,
+          title: row.title,
+          url: safeUrl,
+          applyUrl: safeApplyUrl,
+          submittedAt:
+            row.applied_at === null ? null : toIso(row.applied_at),
+          ...(events.length ? { evidence: uniqueFitStrings(events) } : {}),
+        };
+        facts.priorSends.push(entry);
+        sendByJobId.set(row.job_id, entry);
+      } else if (events.length) {
+        const existing = sendByJobId.get(row.job_id)!;
+        existing.evidence = uniqueFitStrings([
+          ...(existing.evidence ?? []),
+          ...events,
+        ]);
+      }
+      continue;
+    }
+    if (
+      row.status === "rejected" ||
+      row.status === "interview" ||
+      row.status === "interviewing" ||
+      row.status === "offer" ||
+      row.status === "withdrawn" ||
+      row.status === "replied" ||
+      row.status === "assessment" ||
+      row.status === "no_reply" ||
+      events.length > 0
+    ) {
+      facts.recordedOutcomes.push({
+        company: row.company,
+        title: row.title,
+        url: safeUrl,
+        applyUrl: safeApplyUrl,
+        state: `tracker:${row.status}`,
+        updatedAt: toIso(row.status_at),
+        ...(row.applied_at !== null
+          ? { submittedAt: toIso(row.applied_at) }
+          : {}),
+        ...(events.length ? { evidence: uniqueFitStrings(events) } : {}),
       });
+    }
+  }
+
+  const history = new Map<string, FitCompanyApplicationHistory>();
+  for (const [name, facts] of working) {
+    history.set(name, {
+      priorSends: facts.priorSends,
+      priorStops: facts.priorStops,
+      ...(facts.recordedOutcomes.length
+        ? {
+            recordedOutcomes:
+              facts.recordedOutcomes as readonly FitCompanyRecordedOutcome[],
+          }
+        : {}),
+    });
   }
   return history;
 }

@@ -4,7 +4,12 @@ import {
   JobSearchPreferencesSchema,
 } from "@nestor/contracts";
 import { buildListingFitPerson } from "@nestor/browser-agent";
-import { fitContextFingerprint, fitContextInput } from "./fit-input";
+import {
+  fitContextFingerprint,
+  fitContextInput,
+  fitInputFingerprint,
+} from "./fit-input";
+import { JobDetailSchema } from "@nestor/contracts";
 import type { JobSearchContext } from "./types";
 
 const profile = CandidateProfileSchema.parse({
@@ -48,8 +53,8 @@ const context: JobSearchContext = {
   sourceInstructionArtifacts: [],
 };
 
-test("eligibility and company history judgments use scorer version 19", () => {
-  expect(fitContextInput(context).scorerVersion).toBe(19);
+test("eligibility and company history judgments use scorer version 20", () => {
+  expect(fitContextInput(context).scorerVersion).toBe(20);
 });
 
 test("limited permission fingerprints change with permission facts, not the calendar date", () => {
@@ -149,4 +154,58 @@ test("saved eligibility answers are fit facts: changing one judges saved jobs ag
       savedAnswers: [{ ...authorized.savedAnswers[0]!, answer: "No" }],
     }),
   );
+});
+
+test("fitInputFingerprint changes when recordedOutcomes or recordedUrls are added to employer history", () => {
+  const contextKey = fitContextFingerprint(context);
+  const job = JobDetailSchema.parse({
+    id: 1,
+    stage: "found",
+    stageNote: null,
+    stageChangedAt: "2026-12-01T00:00:00Z",
+    title: "Senior Engineer",
+    company: "Camunda",
+    location: "Remote",
+    workModes: ["remote"],
+    url: "https://board.test/camunda/1",
+    applyUrl: null,
+    description: "Build distributed workflows.",
+    foundAt: "2026-12-01T00:00:00Z",
+    seenAt: "2026-12-01T00:00:00Z",
+    sourceLabel: "Board",
+    sourceCount: 1,
+    postedAt: null,
+    searchId: null,
+    fitScore: null,
+    fitSummary: null,
+    salaryText: null,
+    seniority: null,
+    employmentType: null,
+    salary: null,
+    facts: {},
+    fit: null,
+    sightings: [],
+    summary: null,
+  });
+  const base = fitInputFingerprint(contextKey, job, {
+    priorSends: [],
+    priorStops: [],
+  });
+  const withOutcome = fitInputFingerprint(contextKey, job, {
+    priorSends: [],
+    priorStops: [],
+    recordedOutcomes: [
+      {
+        company: "Camunda Services GmbH",
+        title: "Forward Deployed Engineer",
+        url: "https://board.test/camunda/2",
+        applyUrl: null,
+        recordedUrls: ["https://jobs.ashby.test/camunda/2186512a/application"],
+        state: "failed",
+        updatedAt: "2026-12-01T10:00:00.000Z",
+        reason: "2 applications per 30 days limit.",
+      },
+    ],
+  });
+  expect(withOutcome).not.toBe(base);
 });

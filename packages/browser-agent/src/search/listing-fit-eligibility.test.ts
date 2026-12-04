@@ -1,7 +1,8 @@
 import { CandidateProfileSchema, JobDetailSchema } from "@nestor/contracts";
 import { expect, test, vi } from "vitest";
 import type { LLMClient } from "../agent/contracts";
-import { SHARED_WORK_ELIGIBILITY_RULES } from "./fit-eligibility-instructions";
+import { createApplySystemPrompt } from "../apply/apply-prompts";
+import { SHARED_WORK_ELIGIBILITY_RULES } from "../shared-eligibility";
 import { fitJobs } from "./listing-engine";
 
 const profile = CandidateProfileSchema.parse({
@@ -418,12 +419,36 @@ test("fit scoring and Apply share the exact same unified eligibility decision ru
     goals: { targetRoles: [], locations: [] },
   });
   const fitSystemPrompt = chatWithTools.mock.calls[0]?.[0]?.[0]?.content ?? "";
+  const applySystemPrompt = createApplySystemPrompt({
+    hands: {} as never,
+    authority: {
+      mode: "autonomous_submit",
+      submitAuthorized: true,
+      preApprovedAttestationKinds: [],
+      salaryDisclosure: "answer_from_profile",
+      allowedOrigins: [],
+    },
+    sources: {} as never,
+    application: {
+      jobId: "job-1",
+      applicationId: "app-1",
+      startingUrl: "https://jobs.example.test/apply/1",
+    },
+    siteLabel: "Example ATS",
+  });
   for (const sharedRule of SHARED_WORK_ELIGIBILITY_RULES) {
     expect(fitSystemPrompt).toContain(sharedRule);
+    expect(applySystemPrompt).toContain(sharedRule);
   }
+  const boardConfirmationRule =
+    "A board label alone cannot confirm or exclude any country — require employer confirmation before accepting a board's worldwide or region label.";
+  expect(fitSystemPrompt).toContain(boardConfirmationRule);
+  expect(applySystemPrompt).toContain(boardConfirmationRule);
   expect(fitSystemPrompt).toContain(
     "State hard country, residence or permit conflicts in both why and w.",
   );
+  expect(fitSystemPrompt).toContain("recordedOutcomes");
+  expect(fitSystemPrompt).toContain("recordedUrls");
 });
 
 test("fit batches emit byte-identical stable prompt prefixes regardless of caller property insertion order", async () => {
