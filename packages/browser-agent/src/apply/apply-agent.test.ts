@@ -6622,3 +6622,55 @@ test("fresh outcome_uncertain send counts as 1 uncertain and mailbox codes typed
   expect(JSON.stringify(capturedSubmitReview)).not.toContain("1947");
   expect(JSON.stringify(result.reviewFilled)).not.toContain("1947");
 });
+
+test("plain-string forPerson question when a phone dialing-code picker omits +383 produces a free-text Needs you card rather than trapping the person in wrong options", async () => {
+  const formPage = page({
+    url: "https://solstice.factorial.example/apply/full-stack",
+    controls: [
+      {
+        index: 0,
+        tagName: "select",
+        inputType: "select",
+        role: "",
+        id: "phone_prefix",
+        name: "phone_prefix",
+        label: "Prefijo telefónico",
+        groupLabel: "",
+        placeholder: "",
+        autocomplete: "",
+        required: true,
+        invalid: false,
+        validationMessage: "",
+        disabled: false,
+        readOnly: false,
+        visible: true,
+        value: "",
+        checked: false,
+        multiple: false,
+        options: ["Albania (+355)", "Spain (+34)", "Germany (+49)"],
+        selectedOptionLabel: "",
+      },
+    ],
+  });
+  const policyQuestion =
+    "When a phone dialing-code picker omits Kosovo (+383) and offers alternatives like Albania (+355) or Spain (+34), what should I do (pick a substitute, leave blank, or skip)?";
+  const client = model([
+    {
+      name: "finish",
+      args: {
+        reason:
+          "Phone dialing-code picker omits +383; asking the person once for their reusable policy.",
+        needsPerson: true,
+        forPerson: [policyQuestion],
+      },
+    },
+  ]);
+  const result = await runApplyAgent(config(formPage), client);
+  const pause = result.pauses.find((p) => p.code === "question_needs_you");
+  expect(pause?.questions).toHaveLength(1);
+  expect(pause?.questions?.[0]).toMatchObject({
+    prompt: policyQuestion,
+    answerControlType: "text",
+    answerOptions: [],
+  });
+});

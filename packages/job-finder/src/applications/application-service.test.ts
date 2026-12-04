@@ -7009,3 +7009,198 @@ it("checkUncertainSend runs a verification-only AI pass, never replays a send, a
   );
   expect(f.authorizeSending).not.toHaveBeenCalled();
 });
+
+it("missing phone dialing-code policy answered on Site A can be free-text, is supplied to Site B, and ordinary employer-specific answers stay site-scoped", async () => {
+  const f = await setup(5);
+  const [siteA, siteB, empA1, empA2, empB] = f.ids;
+  f.jobs
+    .sql("UPDATE jobs SET url=?, apply_url=? WHERE id=?")
+    .run(
+      "https://company-a.factorial.es/jobs/1",
+      "https://company-a.factorial.es/apply/1",
+      siteA!,
+    );
+  f.jobs
+    .sql("UPDATE jobs SET url=?, apply_url=? WHERE id=?")
+    .run(
+      "https://company-b.example.com/jobs/2",
+      "https://company-b.example.com/apply/2",
+      siteB!,
+    );
+  f.jobs
+    .sql("UPDATE jobs SET url=?, apply_url=? WHERE id=?")
+    .run(
+      "https://emp-a.example.com/jobs/1",
+      "https://emp-a.example.com/apply/1",
+      empA1!,
+    );
+  f.jobs
+    .sql("UPDATE jobs SET url=?, apply_url=? WHERE id=?")
+    .run(
+      "https://emp-a.example.com/jobs/2",
+      "https://emp-a.example.com/apply/2",
+      empA2!,
+    );
+  f.jobs
+    .sql("UPDATE jobs SET url=?, apply_url=? WHERE id=?")
+    .run(
+      "https://emp-b.example.com/jobs/3",
+      "https://emp-b.example.com/apply/3",
+      empB!,
+    );
+  const policyPrompt =
+    "When a phone dialing-code picker omits Kosovo (+383) and offers Albania (+355) or Spain (+34), what should I do?";
+  const policyAnswer =
+    "Skip applications whenever Kosovo (+383) is missing from the phone dialing-code picker.";
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: [siteA!] } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({
+      state: "paused",
+      summary: "Phone dialing-code picker omits +383.",
+      detail: "Asked person for reusable dialing-code policy.",
+      submittedAt: null,
+      outcome: null,
+      nextActionLabel: "Answer in Needs you",
+      questions: [
+        {
+          id: "named_missing_dialing_code_383",
+          prompt: policyPrompt,
+          kind: "other",
+          answerControlType: "text",
+          isRequired: true,
+          detectedAt: new Date().toISOString(),
+          answerOptions: [],
+          suggestedAnswers: [],
+          submittedAnswer: null,
+          status: "detected",
+        },
+      ],
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(f.applications.needsYou.list().rows).toHaveLength(1),
+  );
+  const taskA = f.applications.needsYou.list().rows[0]!;
+  expect(taskA.input).toBe("text");
+  expect(taskA.options).toEqual([]);
+
+  // Person saves an explicitly reusable free-text policy (not trapped in picker options)
+  const answered = f.applications.needsYou.answer({
+    id: taskA.id,
+    answer: policyAnswer,
+    remember: true,
+  });
+  expect(answered.resolved).toBe(true);
+  // Stop siteA so only siteB runs next
+  const appA = f.applications.listApplications().rows[0]!;
+  f.applications.stop(appA.id);
+
+  // Site B receives that saved policy in reusableAnswers and follows it without opening another Needs you card
+  const beforeSiteB = preparation.givenAnswers.length;
+  const beforeExecuteCalls = f.execute.mock.calls.length;
+  f.applications.applyJobs({ selection: { ids: [siteB!] } });
+  await vi.waitFor(() =>
+    expect(f.execute.mock.calls.length).toBeGreaterThan(beforeExecuteCalls),
+  );
+  const siteBApp = f.applications
+    .listApplications()
+    .rows.find((row) => row.jobId === siteB)!;
+  expect(siteBApp).toBeDefined();
+  const siteBExecuteInput = f.execute.mock.calls.at(-1)?.[1];
+  expect(siteBExecuteInput?.job.id).toBe(String(siteB));
+  expect(siteBExecuteInput?.job.canonicalUrl).toBe(
+    "https://company-b.example.com/jobs/2",
+  );
+  expect(preparation.givenAnswers.length).toBeGreaterThan(beforeSiteB);
+  const siteBReusable = preparation.givenAnswers.at(-1) ?? [];
+  const hasSavedPolicy = siteBReusable.some(
+    (saved) => saved.question === policyPrompt && saved.answer === policyAnswer,
+  );
+  expect(hasSavedPolicy).toBe(true);
+  // Model follows the supplied reusable policy directly (declines without opening a second Needs you card)
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse(
+      hasSavedPolicy
+        ? {
+            state: "cancelled",
+            summary: "Application not sent",
+            detail:
+              "Phone dialing-code picker omitted +383; followed saved policy to skip.",
+            submittedAt: null,
+            outcome: null,
+            nextActionLabel: null,
+            questions: [],
+          }
+        : ready(),
+    ),
+  );
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(siteBApp.id)?.state).toBe("stopped"),
+  );
+  expect(f.applications.needsYou.list().rows).toHaveLength(0);
+
+  // Ordinary employer-specific Needs you cards created through the service:
+  // answering Employer A's card resumes Employer A's second posting on the same
+  // origin while Employer B on a different origin stays paused.
+  const motivationQuestion = (id: string) =>
+    ApplyExecutionResultSchema.parse({
+      state: "paused",
+      summary: "Employer motivation needed.",
+      detail: "Asked employer-specific motivation.",
+      submittedAt: null,
+      outcome: null,
+      nextActionLabel: "Answer in Needs you",
+      questions: [
+        {
+          id,
+          prompt: "Why do you want to work here?",
+          kind: "other",
+          answerControlType: "text",
+          isRequired: true,
+          detectedAt: new Date().toISOString(),
+          answerOptions: [],
+          suggestedAnswers: [],
+          submittedAnswer: null,
+          status: "detected",
+        },
+      ],
+    });
+  for (const [idx, jobId] of [empA1!, empA2!, empB!].entries()) {
+    const prevCount = f.execute.mock.calls.length;
+    f.applications.applyJobs({ selection: { ids: [jobId] } });
+    await vi.waitFor(() =>
+      expect(f.execute.mock.calls.length).toBeGreaterThan(prevCount),
+    );
+    f.releases.shift()!(motivationQuestion(`q_motivation_${idx}`));
+  }
+  const appEmpA1 = f.applications
+    .listApplications()
+    .rows.find((row) => row.jobId === empA1)!;
+  const appEmpA2 = f.applications
+    .listApplications()
+    .rows.find((row) => row.jobId === empA2)!;
+  const appEmpB = f.applications
+    .listApplications()
+    .rows.find((row) => row.jobId === empB)!;
+  await vi.waitFor(() => {
+    expect(f.applications.getApplication(appEmpA1.id)?.state).toBe("needs_you");
+    expect(f.applications.getApplication(appEmpA2.id)?.state).toBe("needs_you");
+    expect(f.applications.getApplication(appEmpB.id)?.state).toBe("needs_you");
+  });
+  const empA1Task = f.applications.needsYou.forApplication(appEmpA1.id)[0]!;
+  expect(empA1Task).toBeDefined();
+
+  // Pause background claiming before answering so we observe exact queued wakeups
+  f.service.stop();
+  const resolvedA = f.applications.needsYou.answer({
+    id: empA1Task.id,
+    answer: "I love Employer A's mission.",
+    remember: true,
+  });
+  expect(resolvedA).toEqual({ resolved: true, queued: 2 });
+  expect(f.applications.getApplication(appEmpA1.id)?.state).toBe("queued");
+  expect(f.applications.getApplication(appEmpA2.id)?.state).toBe("queued");
+  expect(f.applications.getApplication(appEmpB.id)?.state).toBe("needs_you");
+});
