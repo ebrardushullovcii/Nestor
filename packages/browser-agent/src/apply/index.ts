@@ -97,3 +97,10 @@ export { isSameEmployer } from "./model-facts";
 export { requiresSavedNationalityAnswer } from "./person-nationality";
 
 export { replaceApprovedApplicationLetter } from "./approved-letter";
+export {
+  compactAfterPressObservations,
+  compactResponseText,
+  MAX_LIVE_RESPONSE_TEXT_CHARS,
+  MAX_REPLAY_RESPONSE_TEXT_CHARS,
+  summarizeHtmlResponse,
+} from "./response-text";

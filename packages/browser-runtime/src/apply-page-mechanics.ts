@@ -7,6 +7,7 @@ import {
 import {
   rememberVerificationSecret,
   setVerificationPagePrivate,
+  wasObservedInPrivateMailbox,
 } from "@nestor/core/run-trace";
 import { screenshotPage, pointerPage } from "./page-image-input";
 import { readPressability } from "./element-state";
@@ -3300,7 +3301,10 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
           },
           undefined,
         );
-        if (isVerificationCodeControl(metadata)) {
+        if (
+          isVerificationCodeControl(metadata) ||
+          wasObservedInPrivateMailbox(text)
+        ) {
           rememberVerificationSecret(text, ref);
           setVerificationTracePage(page, true);
         }
@@ -3369,7 +3373,10 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
           },
           undefined,
         );
-        if (isVerificationCodeControl(metadata)) {
+        if (
+          isVerificationCodeControl(metadata) ||
+          wasObservedInPrivateMailbox(value)
+        ) {
           rememberVerificationSecret(value, ref);
           setVerificationTracePage(page, true);
         }

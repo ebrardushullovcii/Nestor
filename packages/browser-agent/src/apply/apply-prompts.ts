@@ -8,13 +8,7 @@ import type {
   ApplyPlacement,
 } from "./types";
 
-/**
- * What the apply agent is told.
- *
- * The tone here is the tone the person sees in the activity trail, so it stays
- * in plain words throughout. The agent is told the goal and left to decide
- * when it is finished; there is no step quota anywhere in these prompts.
- */
+/** Prompts and observation formatting for the apply agent (plain language, no step quota). */
 
 export function createApplySystemPrompt(config: ApplyAgentConfig): string {
   const sendInstruction =
@@ -195,6 +189,8 @@ ${describeBrowserPermissions(config)}
   rejection as failed on its sendCallId, stop further submit_application presses immediately, and
   call finish with needsPerson: true and onPage: own_browser instead of retrying again. Without the
   selected CV after repeated failures, skip finishWhenReady and Send.
+- After recording that rejection, do not re-upload wiped files or refill wiped fields: the Answer
+  sheet preserves filled values and the resume path for own_browser.
 - For own_browser, finish with needsPerson: true and a forPerson item explaining the failure.
   The card opens the public form or posting apply URL in their own browser. Say that form opens
   blank and include the employer form or apply URL. Give the selected resume file path and point
@@ -407,11 +403,7 @@ function renderField({ group, rows }: ApplyFieldView): string {
     : lines.join("\n");
 }
 
-/**
- * Where each of several entries with one label sits, so five "Add" buttons
- * say which block each adds to. The section names it when the sections
- * differ, else the words nearest each.
- */
+/** Disambiguate repeated labels by section or nearby text. */
 function placesOfRepeatedLabels<
   T extends { label: string; section?: string; nearby?: string },
 >(entries: readonly T[]): Map<T, string> {
@@ -433,11 +425,7 @@ function placesOfRepeatedLabels<
   return places;
 }
 
-/** The page, written out for the model. Nothing here is a DOM handle. */
-/**
- * Page text keeps every word; runs of blank space between them (often most
- * of a rendered form's text) become one space or one line break.
- */
+/** Collapse blank runs in page text into single spaces or line breaks. */
 export function collapseBlankRuns(text: string): string {
   return text
     .replace(/[^\S\n]+/gu, " ")

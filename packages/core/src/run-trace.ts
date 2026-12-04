@@ -16,8 +16,10 @@ import {
   auxiliaryVerificationTraceIsOmitted,
   holdVerificationTrace,
   isVerificationMailboxUrl,
+  rememberVerificationSecret,
   verificationHistoryIsPrivate,
   verificationIsPrivate,
+  wasObservedInPrivateMailbox,
 } from "./verification-privacy.mjs";
 
 const verificationOmitted = "[verification history omitted]";
@@ -80,6 +82,9 @@ const traceEventLabels = new Set([
   "tool",
   "name",
   "outcome",
+  "sendCallId",
+  "by",
+  "kind",
   "abortReason",
   "abortOrigin",
   "idleReason",
@@ -169,6 +174,8 @@ const tracePayloads = new Set([
   "images",
   "pauses",
   "notes",
+  "detail",
+  "reason",
 ]);
 
 function isSafeLabel(value: unknown): value is string | null {
@@ -387,6 +394,14 @@ function traceRecord(value: unknown): Record<string, unknown> {
     : {};
 }
 export {
+  createResponseTextCompactor,
+  MAX_LIVE_RESPONSE_TEXT_CHARS,
+  MAX_REPLAY_RESPONSE_TEXT_CHARS,
+  type HtmlElementLike,
+  type HtmlParserAdapter,
+  type HtmlTextLike,
+} from "./response-text";
+export {
   setAuxiliaryVerificationTraceOmitted,
   isVerificationMailboxUrl,
   setVerificationPagePrivate,
@@ -396,6 +411,8 @@ export {
   markVerificationPrivate,
   verificationHistoryIsPrivate,
   rememberPrivateMailboxText,
+  snapshotObservedMailboxTexts,
+  redactObservedMailboxText,
   wasObservedInPrivateMailbox,
   hasRememberedVerificationSecrets,
   verificationIsPrivate,
@@ -403,6 +420,9 @@ export {
   rememberTraceValue,
   redactVerificationText,
   redactVerificationData,
+  isMailboxDerivedEvidence,
+  sanitizeDurableMailboxEvidence,
+  type DurableMailboxEvidenceOptions,
 } from "./verification-privacy.mjs";
 
 type ApplyLifecycleEvent =
@@ -536,6 +556,70 @@ export function traceApplyLifecycle(detail: ApplyLifecycleEvent): void {
   });
 }
 
+const MAILBOX_URL_PATTERN = /\bhttps?:\/\/[^\s"'<>\\`]+/giu;
+
+function containsMailboxUrl(value: unknown, seen = new WeakSet()): boolean {
+  if (typeof value === "string") {
+    const urls = value.match(MAILBOX_URL_PATTERN);
+    return Boolean(urls?.some(isVerificationMailboxUrl));
+  }
+  if (Array.isArray(value))
+    return value.some((item) => containsMailboxUrl(item, seen));
+  if (!value || typeof value !== "object") return false;
+  if (seen.has(value)) return false;
+  seen.add(value);
+  return Object.values(value).some((entry) => containsMailboxUrl(entry, seen));
+}
+
+function registerTypedMailboxCodes(detail: Record<string, unknown>): void {
+  const toolName =
+    typeof detail.name === "string"
+      ? detail.name
+      : typeof detail.tool === "string"
+        ? detail.tool
+        : "";
+  if (
+    toolName !== "type" &&
+    toolName !== "type_keys" &&
+    toolName !== "fill_fields" &&
+    toolName !== "press_key"
+  ) {
+    return;
+  }
+  const rawArgs = detail.arguments;
+  const parsed =
+    typeof rawArgs === "string"
+      ? (() => {
+          try {
+            return JSON.parse(rawArgs) as unknown;
+          } catch {
+            return null;
+          }
+        })()
+      : rawArgs;
+  const scan = (node: unknown): void => {
+    if (!node || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      for (const item of node) scan(item);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    const ref = typeof obj.ref === "string" ? obj.ref : undefined;
+    for (const key of ["text", "key", "value"] as const) {
+      const candidate = obj[key];
+      if (
+        typeof candidate === "string" &&
+        wasObservedInPrivateMailbox(candidate)
+      ) {
+        rememberVerificationSecret(candidate, ref);
+      }
+    }
+    if (Array.isArray(obj.fields)) scan(obj.fields);
+    if (Array.isArray(obj.actions)) scan(obj.actions);
+  };
+  scan(parsed);
+}
+
 /** Observation only: failures and observer return values never affect execution. */
 export function traceEvent(
   event: string,
@@ -543,15 +627,16 @@ export function traceEvent(
 ): void {
   const dir = process.env.NESTOR_RUN_TRACE_DIR;
   if (!dir) return;
-  const isModelOrToolExchange =
-    event.startsWith("provider_") ||
-    event.startsWith("model_turn") ||
-    event === "tool_call" ||
-    event === "tool_call_started";
-  const isPrivatePostMailboxEvent =
-    isModelOrToolExchange || event === "apply_outcome" || event === "ours";
+  const isModelExchange =
+    event.startsWith("provider_") || event.startsWith("model_turn");
+  const isToolExchange =
+    event === "tool_call" || event === "tool_call_started";
+  const isModelOrToolExchange = isModelExchange || isToolExchange;
   if (auxiliaryVerificationTraceIsOmitted() && !isModelOrToolExchange) return;
   try {
+    if (isToolExchange && verificationHistoryIsPrivate()) {
+      registerTypedMailboxCodes(detail);
+    }
     const record: Record<string, unknown> = {
       ...(process.env.NESTOR_VERIFY_NET || process.env.NESTOR_VERIFY_AI
         ? {
@@ -568,26 +653,30 @@ export function traceEvent(
       pid: process.pid,
       seq: ++sequence,
     };
-    if (
-      (auxiliaryVerificationTraceIsOmitted() ||
-        verificationHistoryIsPrivate()) &&
-      isPrivatePostMailboxEvent
-    ) {
+    const isMailboxLookupTool =
+      isToolExchange &&
+      (record.name === "record_verification_code_lookup" ||
+        record.tool === "record_verification_code_lookup");
+    const isPreMailboxOpenTabStart =
+      event === "tool_call_started" &&
+      record.name === "open_tab" &&
+      !auxiliaryVerificationTraceIsOmitted();
+    const shouldRedactEnvelope =
+      (auxiliaryVerificationTraceIsOmitted() && isModelOrToolExchange) ||
+      (verificationHistoryIsPrivate() && isModelExchange) ||
+      (isToolExchange &&
+        !isPreMailboxOpenTabStart &&
+        (isMailboxLookupTool || containsMailboxUrl(record)));
+    if (shouldRedactEnvelope) {
       writeTraceRecord(dir, redactVerificationTrace(record));
       return;
     }
-    // Hold verification-step facts until the codes used are known.
+    // Hold active verification-step facts until typed OTP codes are registered.
     if (verificationIsPrivate()) {
       const copy = cloneRecord(record);
       if (
         holdVerificationTrace((codeSeen) => {
-          const safe =
-            verificationHistoryIsPrivate() && isPrivatePostMailboxEvent
-              ? redactVerificationTrace(copy)
-              : codeSeen
-                ? withoutMailboxImages(copy)
-                : copy;
-          writeTraceRecord(dir, safe);
+          writeTraceRecord(dir, codeSeen ? withoutMailboxImages(copy) : copy);
         })
       )
         return;

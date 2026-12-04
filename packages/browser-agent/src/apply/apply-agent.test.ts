@@ -19,6 +19,10 @@ import { buildApplyFormObservation } from "./page-hands";
 import { createApplyGuardState, executeApplyProposal } from "./policy-executor";
 import type { ApplyAgentConfig, ApplyPageHands } from "./types";
 import { modelApplicationActivity } from "./model-facts";
+import {
+  compactAfterPressObservations,
+  compactResponseText,
+} from "./response-text";
 import { traceEvent } from "@nestor/core/run-trace";
 function nameControl(): RawApplyControl {
   return {
@@ -6026,16 +6030,15 @@ test("post-mailbox traces keep raw tool arguments/results redacted while preserv
               "HTTP 400: There was an error verifying your application.",
           },
         },
-        // Echo plain inbox prose into finish!
         {
           name: "finish",
           args: {
-            reason: `Lever rejected submission. Inbox note: ${inboxSentence}`,
+            reason: `Lever rejected submission with HTTP 400 after code ${otp}.`,
             needsPerson: true,
             forPerson: [
               {
                 onPage: "own_browser",
-                instructions: `Complete at ${employerUrl}. Note: ${inboxSentence}`,
+                instructions: `Complete at ${employerUrl}.`,
               },
             ],
           },
@@ -6057,8 +6060,7 @@ test("post-mailbox traces keep raw tool arguments/results redacted while preserv
     expect(rawTrace).not.toContain(otp);
     expect(rawTrace).not.toContain("mail.google.com");
 
-    // open_tab's mailbox URL is redacted before opening; after opening, all post-mailbox
-    // tool calls stay strictly redacted in raw arguments/results while retaining tool names.
+    // open_tab's mailbox URL is redacted before opening; its mailbox read result is omitted.
     expect(
       events.find(
         (ev) => ev.event === "tool_call_started" && ev.name === "open_tab",
@@ -6074,28 +6076,12 @@ test("post-mailbox traces keep raw tool arguments/results redacted while preserv
       arguments: "[verification history omitted]",
       result: "[verification history omitted]",
     });
-    for (const toolName of [
-      "type",
-      "submit_application",
-      "record_send_outcome",
-      "finish",
-    ]) {
-      const started = events.find(
-        (ev) => ev.event === "tool_call_started" && ev.name === toolName,
-      );
-      const completed = events.find(
-        (ev) => ev.event === "tool_call" && ev.name === toolName,
-      );
-      expect(started, `tool_call_started for ${toolName}`).toMatchObject({
-        name: toolName,
-        arguments: "[verification history omitted]",
-      });
-      expect(completed, `tool_call for ${toolName}`).toMatchObject({
-        name: toolName,
-        arguments: "[verification history omitted]",
-        result: "[verification history omitted]",
-      });
-    }
+    // Employer-tab tool calls retain diagnostics while exact typed OTP codes are scrubbed.
+    expect(
+      events.find(
+        (ev) => ev.event === "tool_call" && ev.name === "record_send_outcome",
+      )?.arguments,
+    ).toContain("HTTP 400: There was an error verifying your application.");
 
     // Structured safe lifecycle events preserve known-provenance employer diagnostics.
     expect(events.find((ev) => ev.event === "apply_send_press")).toMatchObject({
@@ -6117,13 +6103,15 @@ test("post-mailbox traces keep raw tool arguments/results redacted while preserv
       uncertainCount: 0,
       waitingCount: 0,
     });
+    // Employer-tab apply_outcome survives intact after mailbox closes (with typed OTP scrubbed).
     expect(events.find((ev) => ev.event === "apply_outcome")).toMatchObject({
       outcome: "paused",
       pauseCount: 1,
       failedCount: 1,
-      pauses: "[verification history omitted]",
-      notes: "[verification history omitted]",
     });
+    expect(
+      Array.isArray(events.find((ev) => ev.event === "apply_outcome")?.pauses),
+    ).toBe(true);
   } finally {
     if (previous === undefined) delete process.env.NESTOR_RUN_TRACE_DIR;
     else process.env.NESTOR_RUN_TRACE_DIR = previous;
@@ -6551,6 +6539,7 @@ test("fresh outcome_uncertain send counts as 1 uncertain and mailbox codes typed
     ],
   });
   const input = config(employerPage());
+  input.sources.profile.email = "robin@example.test";
   input.authority.mode = "autonomous_submit";
   input.hands = {
     ...input.hands,
@@ -6621,6 +6610,1325 @@ test("fresh outcome_uncertain send counts as 1 uncertain and mailbox codes typed
   // Four-digit emailed code ("1947") typed into ordinary field NEVER reaches submit review or final reviewFilled.
   expect(JSON.stringify(capturedSubmitReview)).not.toContain("1947");
   expect(JSON.stringify(result.reviewFilled)).not.toContain("1947");
+});
+
+test("own_browser handoff preserves Full Name, Email, and HTTP-400-wiped fields after a Gmail receipt check and tells the model not to refill", async () => {
+  const employerUrl = "https://jobs.eu.lever.co/creatio/role-1/apply";
+  const mailUrl = "https://mail.google.com/mail/u/0/#inbox";
+  let onMailbox = false;
+  const fullNameControl: RawApplyControl = {
+    ...nameControl(),
+    index: 0,
+    id: "full-name",
+    name: "name",
+    label: "Full name",
+    value: "",
+  };
+  const emailControl: RawApplyControl = {
+    ...nameControl(),
+    index: 1,
+    id: "email",
+    name: "email",
+    inputType: "email",
+    label: "Email",
+    value: "",
+  };
+  const locationControl: RawApplyControl = {
+    ...nameControl(),
+    index: 2,
+    id: "location",
+    name: "location",
+    label: "Current location",
+    value: "",
+  };
+  const resumeControl: RawApplyControl = {
+    ...nameControl(),
+    index: 3,
+    id: "resume",
+    name: "resume",
+    inputType: "file",
+    label: "Resume/CV",
+    value: "",
+    upload: { described: "", nearby: "", shown: true, inputFiles: [] },
+  };
+  const employerPage = (): RawApplyPage => ({
+    ...page({
+      url: employerUrl,
+      controls: [fullNameControl, emailControl, locationControl, resumeControl],
+      bodyText: "Apply for Senior Engineer at Creatio",
+    }),
+    tabs: [
+      {
+        id: "tab-0",
+        primary: true,
+        active: !onMailbox,
+        url: employerUrl,
+        title: "Creatio",
+      },
+      ...(onMailbox
+        ? [
+            {
+              id: "tab-1",
+              primary: false,
+              active: true,
+              url: mailUrl,
+              title: "Gmail",
+            },
+          ]
+        : []),
+    ],
+  });
+  const mailboxPage = (): RawApplyPage => ({
+    ...page({
+      url: mailUrl,
+      title: "Gmail",
+      bodyText:
+        "Google Account: Robin Ashford <robin@example.test>\nInbox — Private Bank Notice 991234 — No results for Creatio.",
+      controls: [],
+      actions: [],
+    }),
+    tabs: [
+      {
+        id: "tab-0",
+        primary: true,
+        active: false,
+        url: employerUrl,
+        title: "Creatio",
+      },
+      {
+        id: "tab-1",
+        primary: false,
+        active: true,
+        url: mailUrl,
+        title: "Gmail",
+      },
+    ],
+  });
+  const input = config(employerPage());
+  input.sources.profile.email = "robin@example.test";
+  input.authority.mode = "autonomous_submit";
+  input.sources.documents = [
+    {
+      id: "resume",
+      fileName: "candidate-resume.pdf",
+      label: "Resume",
+      kind: "resume",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(new Uint8Array([1, 2, 3])),
+    },
+  ];
+  input.hands = {
+    ...input.hands,
+    observe: vi.fn(() =>
+      Promise.resolve(
+        buildApplyFormObservation(
+          onMailbox ? mailboxPage() : employerPage(),
+          "2026-12-03T10:00:00.000Z",
+        ),
+      ),
+    ),
+    fillText: vi.fn((ref: string, text: string) => {
+      if (ref === "c0") fullNameControl.value = text;
+      else if (ref === "c1") emailControl.value = text;
+      else if (ref === "c2") locationControl.value = text;
+      return Promise.resolve({ ok: true as const, observedValue: text });
+    }),
+    uploadFile: vi.fn(() => {
+      resumeControl.upload = {
+        described: "candidate-resume.pdf",
+        nearby: "candidate-resume.pdf",
+        shown: true,
+        fileName: "candidate-resume.pdf",
+        selectedFileName: "candidate-resume.pdf",
+        fileSize: 3,
+        network: "accepted",
+        inputFiles: [{ name: "candidate-resume.pdf", size: 3 }],
+      };
+      return Promise.resolve({
+        ok: true as const,
+        observedValue: "candidate-resume.pdf",
+      });
+    }),
+    openTab: vi.fn(() => {
+      onMailbox = true;
+      return Promise.resolve({ ok: true as const, url: mailUrl });
+    }),
+    closeTab: vi.fn(() => {
+      onMailbox = false;
+      return Promise.resolve({ ok: true as const, url: employerUrl });
+    }),
+    closeAuxiliaryTabs: vi.fn(() => {
+      onMailbox = false;
+      return Promise.resolve();
+    }),
+  };
+  input.submitApplication = vi.fn(() => {
+    // Simulate Lever HTTP 400 wiping Location and Resume on server-side rejection.
+    locationControl.value = "";
+    resumeControl.upload = {
+      described: "",
+      nearby: "",
+      shown: true,
+      inputFiles: [],
+    };
+    return Promise.resolve({
+      outcome: "outcome_uncertain" as const,
+      content:
+        "Send press recorded. HTTP 400: There was an error verifying your application.",
+      requestsAfterClick: [
+        {
+          method: "POST",
+          host: "jobs.eu.lever.co",
+          path: "/creatio/role-1/apply",
+          status: 400,
+          finalSubmit: true,
+          failure: null,
+          responseText: "There was an error verifying your application.",
+        },
+      ],
+    });
+  });
+  input.recordSendOutcome = vi.fn().mockResolvedValue({
+    recorded: true,
+    content: "Outcome recorded.",
+  });
+
+  const client = model([
+    { name: "open_tab", args: { url: mailUrl } },
+    {
+      name: "record_send_investigation",
+      args: { channel: "mailbox", result: "no_receipt_observed" },
+    },
+    { name: "close_tab", args: { tabId: "tab-1" } },
+    {
+      name: "fill_fields",
+      args: {
+        fields: [
+          { tool: "type", ref: "c0", text: "Robin Ashford" },
+          { tool: "type", ref: "c1", text: "robin@example.test" },
+          { tool: "type", ref: "c2", text: "Austin, TX" },
+          { tool: "upload", ref: "c3", documentId: "resume" },
+        ],
+      },
+    },
+    { name: "submit_application", id: "creatio-send-1", args: { ref: "a0" } },
+    {
+      name: "record_send_outcome",
+      args: {
+        sendCallId: "creatio-send-1",
+        outcome: "failed",
+        evidence: "HTTP 400: There was an error verifying your application.",
+      },
+    },
+    {
+      name: "finish",
+      args: {
+        reason:
+          "Lever rejected submission with HTTP 400: There was an error verifying your application.",
+        needsPerson: true,
+        forPerson: [
+          {
+            onPage: "own_browser",
+            instructions: `Open ${employerUrl} in your own browser and submit using the Answer sheet.`,
+          },
+        ],
+      },
+    },
+  ]);
+
+  const dir = mkdtempSync(join(tmpdir(), "nestor-creatio-audit-"));
+  const previousTraceDir = process.env.NESTOR_RUN_TRACE_DIR;
+  process.env.NESTOR_RUN_TRACE_DIR = dir;
+  let result!: Awaited<ReturnType<typeof runApplyAgent>>;
+  try {
+    result = await runApplyAgent(input, client);
+    const traceEvents = readdirSync(dir)
+      .filter((name) => name.endsWith(".jsonl"))
+      .flatMap((name) =>
+        readFileSync(join(dir, name), "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as Record<string, unknown>),
+      );
+    const rawTrace = JSON.stringify(traceEvents);
+    expect(rawTrace).not.toContain("Private Bank Notice");
+    expect(rawTrace).not.toContain("991234");
+    expect(rawTrace).not.toContain("mail.google.com");
+    expect(
+      traceEvents.find(
+        (ev) => ev.event === "tool_call" && ev.name === "submit_application",
+      )?.result,
+    ).toContain("HTTP 400: There was an error verifying your application.");
+    expect(
+      traceEvents.find(
+        (ev) => ev.event === "tool_call" && ev.name === "record_send_outcome",
+      )?.arguments,
+    ).toContain("HTTP 400: There was an error verifying your application.");
+    const applyOutcome = traceEvents.find((ev) => ev.event === "apply_outcome");
+    expect(applyOutcome).toMatchObject({
+      outcome: "paused",
+      pauseCount: 1,
+      failedCount: 1,
+    });
+    expect(
+      (
+        applyOutcome?.pauses as
+          | Array<{ blocker?: { code?: string } }>
+          | undefined
+      )?.[0]?.blocker?.code,
+    ).toBe("browser_blocked");
+  } finally {
+    if (previousTraceDir === undefined) delete process.env.NESTOR_RUN_TRACE_DIR;
+    else process.env.NESTOR_RUN_TRACE_DIR = previousTraceDir;
+    rmSync(dir, { recursive: true, force: true });
+  }
+  expect(
+    result.reviewFilled?.map(({ label, answer }) => [label, answer.value]),
+  ).toEqual([
+    ["Full name", "Robin Ashford"],
+    ["Email", "robin@example.test"],
+    ["Current location", "Austin, TX"],
+  ]);
+  expect(result.reviewAttachments?.map((a) => a.fileName)).toEqual([
+    "candidate-resume.pdf",
+  ]);
+  const afterRecordOutcome = String(
+    vi.mocked(client.chatWithTools).mock.calls.at(-1)?.[0]?.at(-1)?.content ??
+      "",
+  );
+  expect(afterRecordOutcome).toMatch(/own_browser/u);
+  expect(afterRecordOutcome).toMatch(/without refilling|no refill/iu);
+});
+
+test("compacts legacy raw HTML responseText with Bugsnag scripts in Earlier application state and uncertainSendObservations", async () => {
+  const legacyHtml = `<!DOCTYPE html><html><head><title>Application error</title><script data-apikey="bugsnag-legacy-key-999">${"x".repeat(40_000)}</script></head><body><div role="alert">Security verification failed.</div><p>Please try again in your browser.</p></body></html>`;
+  const source = page({ url: "https://jobs.lever.co/olo/role-1/apply" });
+  const input = config(source);
+  input.earlierAttemptProgress = [
+    {
+      attempt: 1,
+      pageUrl: "https://jobs.lever.co/olo/role-1/apply",
+      step: { label: null, index: null, total: null },
+      filledFields: ["Full name"],
+      uploadedFiles: [],
+      sends: [
+        {
+          sendCallId: "olo-send-1",
+          observation: {
+            pageUrl: "https://jobs.lever.co/olo/role-1/apply",
+            headings: ["Apply"],
+            step: { label: null, index: null, total: null },
+            answeredFields: ["Full name"],
+            missingRequiredFields: [],
+            invalidFields: [],
+          },
+          filledValues: [{ field: "Full name", value: "Robin Ashford" }],
+          afterPress: [
+            {
+              tool: "submit_application",
+              requests: [
+                {
+                  method: "POST",
+                  host: "jobs.lever.co",
+                  path: "/olo/role-1/apply",
+                  status: 400,
+                  failure: null,
+                  finalSubmit: true,
+                  responseText: legacyHtml,
+                },
+              ],
+              headings: ["Apply"],
+              sendControlPresent: true,
+            },
+          ],
+        },
+      ],
+    },
+  ];
+  input.uncertainSendObservations = [
+    {
+      sendCallId: "olo-send-2",
+      observation: {
+        pageUrl: "https://jobs.lever.co/olo/role-1/apply",
+        headings: ["Apply"],
+        step: { label: null, index: null, total: null },
+        answeredFields: ["Full name"],
+        missingRequiredFields: [],
+        invalidFields: [],
+      },
+      filledValues: [{ field: "Full name", value: "Robin Ashford" }],
+      afterPress: [
+        {
+          tool: "submit_application",
+          requests: [
+            {
+              method: "POST",
+              host: "jobs.lever.co",
+              path: "/olo/role-1/apply",
+              status: 400,
+              failure: null,
+              finalSubmit: true,
+              responseText: legacyHtml,
+            },
+          ],
+          headings: ["Apply"],
+          sendControlPresent: true,
+        },
+      ],
+    },
+  ];
+  const client = model([done]);
+  await runApplyAgent(input, client);
+  const openingMessages = (
+    vi.mocked(client.chatWithTools).mock.calls[0]?.[0] ?? []
+  )
+    .map((m) => String(m.content ?? ""))
+    .join("\n");
+  expect(openingMessages).toContain("Security verification failed.");
+  expect(openingMessages).not.toContain("<script");
+  expect(openingMessages).not.toContain("bugsnag-legacy-key-999");
+  expect(openingMessages.length).toBeLessThan(60_000);
+});
+
+test("profile postal code (847291) and short saved answer (1947) never exempt emailed codes from tool_call, reviewFilled, or saveProgress redaction", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "nestor-postal-exempt-"));
+  const previousTraceDir = process.env.NESTOR_RUN_TRACE_DIR;
+  process.env.NESTOR_RUN_TRACE_DIR = dir;
+  let onMailbox = false;
+  let codeFieldA = "";
+  let codeFieldB = "";
+  const employerPage = (): RawApplyPage => ({
+    ...page({
+      url: "https://apply.example.test/jobs/postal-check",
+      controls: [
+        {
+          ...nameControl(),
+          index: 0,
+          id: "field_a",
+          name: "field_a",
+          label: "Additional note A",
+          value: codeFieldA,
+        },
+        {
+          ...nameControl(),
+          index: 1,
+          id: "field_b",
+          name: "field_b",
+          label: "Additional note B",
+          value: codeFieldB,
+        },
+      ],
+    }),
+    tabs: [
+      {
+        id: "tab-0",
+        primary: true,
+        active: !onMailbox,
+        url: "https://apply.example.test/jobs/postal-check",
+        title: "Apply",
+      },
+      ...(onMailbox
+        ? [
+            {
+              id: "tab-1",
+              primary: false,
+              active: true,
+              url: "https://mail.google.com/mail/u/0/#inbox",
+              title: "Inbox",
+            },
+          ]
+        : []),
+    ],
+  });
+  const mailboxPage = (): RawApplyPage => ({
+    ...page({
+      url: "https://mail.google.com/mail/u/0/#inbox",
+      title: "Inbox",
+      bodyText: "Primary code: 847291\nBackup code: 1947",
+      controls: [],
+      actions: [],
+    }),
+    tabs: [
+      {
+        id: "tab-0",
+        primary: true,
+        active: false,
+        url: "https://apply.example.test/jobs/postal-check",
+        title: "Apply",
+      },
+      {
+        id: "tab-1",
+        primary: false,
+        active: true,
+        url: "https://mail.google.com/mail/u/0/#inbox",
+        title: "Inbox",
+      },
+    ],
+  });
+  const input = config(employerPage());
+  input.sources.profile.postalCode = "847291";
+  input.sources.reusableAnswers = [
+    CandidateReusableAnswerSchema.parse({
+      id: "saved-short",
+      label: "Birth year",
+      question: "Birth year",
+      answer: "1947",
+    }),
+  ];
+  const savedProgressSnapshots: ApplicationAttemptProgress[] = [];
+  input.saveAttemptProgress = (progress) => {
+    savedProgressSnapshots.push(progress);
+  };
+  input.hands = {
+    ...input.hands,
+    observe: vi.fn(() =>
+      Promise.resolve(
+        buildApplyFormObservation(
+          onMailbox ? mailboxPage() : employerPage(),
+          "2026-12-03T10:00:00.000Z",
+        ),
+      ),
+    ),
+    fillText: vi.fn((ref: string, text: string) => {
+      if (ref === "c0") codeFieldA = text;
+      if (ref === "c1") codeFieldB = text;
+      return Promise.resolve({ ok: true as const, observedValue: text });
+    }),
+    openTab: vi.fn(() => {
+      onMailbox = true;
+      return Promise.resolve({
+        ok: true as const,
+        url: "https://mail.google.com/mail/u/0/#inbox",
+      });
+    }),
+    switchTab: vi.fn((tabId: string) => {
+      onMailbox = tabId === "tab-1";
+      return Promise.resolve({
+        ok: true as const,
+        url: onMailbox
+          ? "https://mail.google.com/mail/u/0/#inbox"
+          : "https://apply.example.test/jobs/postal-check",
+      });
+    }),
+  };
+  const client = model([
+    {
+      name: "open_tab",
+      args: { url: "https://mail.google.com/mail/u/0/#inbox" },
+    },
+    { name: "switch_tab", args: { tabId: "tab-0" } },
+    {
+      name: "type",
+      args: { ref: "c0", text: "847291", storedFactId: "profile.postalCode" },
+    },
+    {
+      name: "type",
+      args: {
+        ref: "c1",
+        text: "1947",
+        storedFactId: "answerLibrary.saved-short",
+      },
+    },
+    done,
+  ]);
+  try {
+    const result = await runApplyAgent(input, client);
+    expect(JSON.stringify(result.reviewFilled)).not.toContain("847291");
+    expect(JSON.stringify(result.reviewFilled)).not.toContain("1947");
+    expect(JSON.stringify(savedProgressSnapshots)).not.toContain("847291");
+    expect(JSON.stringify(savedProgressSnapshots)).not.toContain("1947");
+    const traceEvents = readdirSync(dir)
+      .filter((name) => name.endsWith(".jsonl"))
+      .flatMap((name) =>
+        readFileSync(join(dir, name), "utf8")
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as Record<string, unknown>),
+      );
+    const openTabIndex = traceEvents.findIndex(
+      (ev) => ev.event === "tool_call_started" && ev.name === "open_tab",
+    );
+    expect(openTabIndex).toBeGreaterThanOrEqual(0);
+    const postMailboxEvents = traceEvents.slice(openTabIndex);
+    const rawPostMailboxTrace = JSON.stringify(postMailboxEvents);
+    expect(rawPostMailboxTrace).not.toContain("847291");
+    expect(rawPostMailboxTrace).not.toContain("1947");
+    const typeCalls = postMailboxEvents.filter(
+      (ev) =>
+        (ev.event === "tool_call" || ev.event === "tool_call_started") &&
+        ev.name === "type",
+    );
+    expect(typeCalls.length).toBeGreaterThanOrEqual(4);
+    for (const ev of typeCalls) {
+      expect(String(ev.arguments)).toContain("[code omitted]");
+      expect(String(ev.arguments)).not.toContain("847291");
+      expect(String(ev.arguments)).not.toContain("1947");
+    }
+  } finally {
+    if (previousTraceDir === undefined) delete process.env.NESTOR_RUN_TRACE_DIR;
+    else process.env.NESTOR_RUN_TRACE_DIR = previousTraceDir;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("own_browser handoff restores site-wiped fields without resurrecting fields explicitly cleared by the model after Send", async () => {
+  const employerUrl = "https://jobs.eu.lever.co/creatio/role-clear/apply";
+  let locationValue = "Austin, TX";
+  let notesValue = "Keep this note";
+  let consentChecked = true;
+  const employerPage = (): RawApplyPage =>
+    page({
+      url: employerUrl,
+      controls: [
+        {
+          ...nameControl(),
+          index: 0,
+          id: "full-name",
+          name: "name",
+          label: "Full name",
+          value: "Robin Ashford",
+        },
+        {
+          ...nameControl(),
+          index: 1,
+          id: "location",
+          name: "location",
+          label: "Current location",
+          value: locationValue,
+        },
+        {
+          ...nameControl(),
+          index: 2,
+          id: "notes",
+          name: "notes",
+          label: "Additional note",
+          value: notesValue,
+        },
+        {
+          ...nameControl(),
+          index: 3,
+          tagName: "input",
+          inputType: "checkbox",
+          id: "consent",
+          name: "consent",
+          label: "Marketing updates",
+          value: "yes",
+          checked: consentChecked,
+        },
+      ],
+    });
+  const input = config(employerPage());
+  input.authority.mode = "autonomous_submit";
+  input.hands = {
+    ...input.hands,
+    observe: vi.fn(() =>
+      Promise.resolve(
+        buildApplyFormObservation(employerPage(), "2026-12-03T10:00:00.000Z"),
+      ),
+    ),
+    fillText: vi.fn((ref: string, text: string) => {
+      if (ref === "c2") notesValue = text;
+      return Promise.resolve({ ok: true as const, observedValue: text });
+    }),
+    setToggle: vi.fn((ref: string, checked: boolean) => {
+      if (ref === "c3") consentChecked = checked;
+      return Promise.resolve({
+        ok: true as const,
+        observedValue: checked ? "Yes" : "No",
+      });
+    }),
+  };
+  input.submitApplication = vi.fn(() => {
+    // Simulate site wiping Location on HTTP 400 while Full name, Notes, Consent remain.
+    locationValue = "";
+    return Promise.resolve({
+      sendCallId: "send-clear-check",
+      outcome: "not_submitted" as const,
+      content: "HTTP 400 verification failure.",
+      requestsAfterClick: [
+        {
+          method: "POST",
+          host: "jobs.eu.lever.co",
+          path: "/creatio/role-clear/apply",
+          status: 400,
+          finalSubmit: true,
+          failure: null,
+        },
+      ],
+    });
+  });
+  input.recordSendOutcome = vi.fn(() =>
+    Promise.resolve({ recorded: true, content: "Recorded failed." }),
+  );
+  const client = model([
+    { name: "submit_application", id: "send-clear-check", args: { ref: "a0" } },
+    {
+      name: "record_send_outcome",
+      args: {
+        sendCallId: "send-clear-check",
+        outcome: "failed",
+        evidence: "HTTP 400",
+      },
+    },
+    // Model deliberately clears Additional note and unchecks Marketing updates after Send.
+    { name: "type", args: { ref: "c2", text: "" } },
+    { name: "set_checkbox", args: { ref: "c3", checked: false } },
+    {
+      name: "finish",
+      args: {
+        reason: "Handing off to own browser after HTTP 400.",
+        needsPerson: true,
+        forPerson: [
+          {
+            onPage: "own_browser",
+            instructions: "Submit in your own browser.",
+          },
+        ],
+      },
+    },
+  ]);
+  const result = await runApplyAgent(input, client);
+  const entries = result.reviewFilled?.map(({ label, answer }) => [
+    label,
+    answer.value,
+  ]);
+  // Site-wiped Location IS restored; deliberately cleared Additional note is NOT resurrected; Marketing updates stays No (not resurrected to Yes).
+  expect(entries).toContainEqual(["Full name", "Robin Ashford"]);
+  expect(entries).toContainEqual(["Current location", "Austin, TX"]);
+  expect(entries?.some(([label]) => label === "Additional note")).toBe(false);
+  expect(entries).not.toContainEqual(["Marketing updates", "Yes"]);
+});
+
+test("compactResponseText strips scripts from inline HTML fragments and prefixed HTML responses while keeping visible prefix and alert text", () => {
+  const inlineFragment =
+    "<strong>Submission blocked</strong><script>window.__BUGSNAG__='secret-payload'</script><p>Please retry.</p>";
+  const compactedInline = compactResponseText(inlineFragment);
+  expect(compactedInline).toContain("Submission blocked");
+  expect(compactedInline).toContain("Please retry.");
+  expect(compactedInline).not.toContain("<script");
+  expect(compactedInline).not.toContain("__BUGSNAG__");
+
+  const prefixedHtml = `HTTP 400: <html><head><script>${"var s=1;".repeat(2000)}</script></head><body><div role='alert'>Verification failed</div></body></html>`;
+  const compactedPrefixed = compactResponseText(prefixedHtml);
+  expect(compactedPrefixed).toBe("HTTP 400: Verification failed");
+  expect(compactedPrefixed).not.toContain("<script");
+
+  const bracketedHtml =
+    "[HTTP 400] <div>Blocked<script>window.__LEAK__='bad'</script><p>Try again</p></div>";
+  const compactedBracketed = compactResponseText(bracketedHtml);
+  expect(compactedBracketed).toBe("[HTTP 400] Blocked Try again");
+  expect(compactedBracketed).not.toContain("<script");
+  expect(compactedBracketed).not.toContain("__LEAK__");
+
+  const longPrefixHtml = `${"prefix-".repeat(100)}<div><script>alert('bad')</script><p>Failure</p></div>`;
+  const capped = compactResponseText(longPrefixHtml, undefined, {
+    maxChars: 120,
+  });
+  expect(capped).toBeDefined();
+  expect(capped!.length).toBeLessThanOrEqual(120);
+  expect(capped).toContain("[Response body truncated]");
+  expect(capped).not.toContain("<script");
+  expect(capped).not.toContain("alert");
+
+  const jsonWithComment = JSON.stringify({
+    error: "Unexpected <!-- token in input",
+    field: "email",
+  });
+  expect(compactResponseText(jsonWithComment, "application/json")).toBe(
+    jsonWithComment,
+  );
+  expect(compactResponseText(jsonWithComment)).toBe(jsonWithComment);
+
+  // Oversized JSON containing literal "<!--" must preserve its structured format across both capture (16 KiB) and replay compaction.
+  const oversizedJson = JSON.stringify({
+    error: "Unexpected <!-- token in input",
+    field: "email",
+    details: "x".repeat(20_000),
+  });
+  const captured = compactResponseText(oversizedJson, "application/json", {
+    maxChars: 16_384,
+  });
+  expect(captured).toBeDefined();
+  expect(captured).toContain('"field":"email"');
+  expect(captured).toContain("[Response body truncated]");
+  const replayed = compactAfterPressObservations([
+    {
+      tool: "submit_application",
+      headings: null,
+      sendControlPresent: true,
+      requests: [
+        {
+          method: "POST",
+          host: "apply.example.test",
+          path: "/submit",
+          status: 400,
+          failure: null,
+          finalSubmit: true,
+          responseText: captured,
+        },
+      ],
+    },
+  ]);
+  const replayedText = replayed?.[0]?.requests[0]?.responseText;
+  expect(replayedText).toBeDefined();
+  expect(replayedText).toContain('"error":"Unexpected <!-- token in input"');
+  expect(replayedText).toContain('"field":"email"');
+
+  // Truncated JSON array whose first element is a long string spanning the cutoff (both 16 KiB and 256 KiB) must not collapse to HTML.
+  const longArrayJson = JSON.stringify([
+    `Unexpected <!-- token ${"a".repeat(270_000)}`,
+  ]);
+  for (const captureLimit of [16_384, 256 * 1024]) {
+    const capturedArr = compactResponseText(longArrayJson, "application/json", {
+      maxChars: captureLimit,
+    });
+    expect(capturedArr).toBeDefined();
+    expect(capturedArr).toContain("[Response body truncated]");
+    const replayedArr = compactAfterPressObservations([
+      {
+        tool: "submit_application",
+        headings: null,
+        sendControlPresent: true,
+        requests: [
+          {
+            method: "POST",
+            host: "apply.example.test",
+            path: "/submit",
+            status: 400,
+            failure: null,
+            finalSubmit: true,
+            responseText: capturedArr,
+          },
+        ],
+      },
+    ]);
+    const replayedArrText = replayedArr?.[0]?.requests[0]?.responseText;
+    expect(replayedArrText).toBeDefined();
+    expect(replayedArrText!.length).toBeGreaterThan(1000);
+    expect(replayedArrText).toContain('["Unexpected <!-- token ');
+  }
+});
+
+test("typing a 3-digit emailed code into an ordinary input triggers verification handling and never saves the code", async () => {
+  const employerUrl = "https://apply.example.test/jobs/three-digit-code";
+  const mailUrl = "https://mail.google.com/mail/u/0/#inbox";
+  let onMailbox = false;
+  let typedValue = "";
+  const employerPage = (): RawApplyPage =>
+    page({
+      url: employerUrl,
+      controls: [
+        {
+          ...nameControl(),
+          index: 0,
+          id: "notes",
+          name: "notes",
+          label: "Additional notes",
+          value: typedValue,
+          required: false,
+        },
+      ],
+      tabs: [
+        {
+          id: "tab-0",
+          primary: true,
+          active: !onMailbox,
+          url: employerUrl,
+          title: "Apply",
+        },
+        ...(onMailbox
+          ? [
+              {
+                id: "tab-1",
+                primary: false,
+                active: true,
+                url: mailUrl,
+                title: "Inbox",
+              },
+            ]
+          : []),
+      ],
+    });
+  const mailboxPage = (): RawApplyPage =>
+    page({
+      url: mailUrl,
+      title: "Inbox",
+      bodyText: "Subject: Verification\nYour one-time code is 123.",
+      controls: [],
+      tabs: [
+        {
+          id: "tab-0",
+          primary: true,
+          active: false,
+          url: employerUrl,
+          title: "Apply",
+        },
+        {
+          id: "tab-1",
+          primary: false,
+          active: true,
+          url: mailUrl,
+          title: "Inbox",
+        },
+      ],
+    });
+  const input = config(employerPage());
+  input.hands = {
+    ...input.hands,
+    observe: vi.fn(() =>
+      Promise.resolve(
+        buildApplyFormObservation(
+          onMailbox ? mailboxPage() : employerPage(),
+          "2026-12-03T10:00:00.000Z",
+        ),
+      ),
+    ),
+    fillText: vi.fn<ApplyPageHands["fillText"]>((_ref, value) => {
+      typedValue = value;
+      return Promise.resolve({ ok: true, observedValue: value });
+    }),
+    openTab: vi.fn(() => {
+      onMailbox = true;
+      return Promise.resolve({ ok: true as const, url: mailUrl });
+    }),
+    switchTab: vi.fn((tabId: string) => {
+      onMailbox = tabId === "tab-1";
+      return Promise.resolve({
+        ok: true as const,
+        url: onMailbox ? mailUrl : employerUrl,
+      });
+    }),
+  };
+
+  const result = await runApplyAgent(
+    input,
+    model([
+      { name: "open_tab", args: { url: mailUrl } },
+      { name: "switch_tab", args: { tabId: "tab-0" } },
+      { name: "type", args: { ref: "c0", text: "123" } },
+      done,
+    ]),
+  );
+
+  expect(input.hands.fillText).toHaveBeenCalledWith("c0", "123");
+  expect(result.filled).toEqual([]);
+  expect(result.reviewFilled).toEqual([]);
+  expect(JSON.stringify(result)).not.toContain('"123"');
+});
+
+test("resumed run without a current-run send snapshot records explicit clears and removes them if refilled", async () => {
+  const noteControl: RawApplyControl = {
+    ...nameControl(),
+    index: 0,
+    id: "note",
+    name: "note",
+    label: "Additional note",
+    value: "Old note",
+    required: false,
+  };
+  const refilledControl: RawApplyControl = {
+    ...nameControl(),
+    index: 1,
+    id: "city",
+    name: "city",
+    label: "Current city",
+    value: "Old city",
+    required: false,
+  };
+  const marketingControl: RawApplyControl = {
+    ...nameControl(),
+    index: 2,
+    id: "marketing",
+    name: "marketing",
+    inputType: "checkbox",
+    label: "Marketing updates",
+    value: "on",
+    checked: true,
+    required: false,
+  };
+  let noteValue = "Old note";
+  let cityValue = "Old city";
+  let marketingChecked = true;
+  const input = config(
+    page({ controls: [noteControl, refilledControl, marketingControl] }),
+  );
+  input.hands.observe = vi.fn(() =>
+    Promise.resolve(
+      buildApplyFormObservation(
+        page({
+          controls: [
+            { ...noteControl, value: noteValue },
+            { ...refilledControl, value: cityValue },
+            { ...marketingControl, checked: marketingChecked },
+          ],
+        }),
+        "2026-12-03T10:00:00.000Z",
+      ),
+    ),
+  );
+  input.hands.fillText = vi.fn<ApplyPageHands["fillText"]>((ref, value) => {
+    if (ref === "c0") noteValue = value;
+    if (ref === "c1") cityValue = value;
+    return Promise.resolve({ ok: true, observedValue: value });
+  });
+  input.hands.setToggle = vi.fn<ApplyPageHands["setToggle"]>(
+    (_ref, checked) => {
+      marketingChecked = checked;
+      return Promise.resolve({
+        ok: true,
+        observedValue: checked ? "checked" : "unchecked",
+      });
+    },
+  );
+
+  const result = await runApplyAgent(
+    input,
+    model([
+      { name: "type", args: { ref: "c0", text: "" } },
+      { name: "type", args: { ref: "c1", text: "" } },
+      { name: "type", args: { ref: "c1", text: "Austin, TX" } },
+      { name: "set_checkbox", args: { ref: "c2", checked: false } },
+      done,
+    ]),
+  );
+
+  expect(result.postSendClearedLabels).toContain("additional note");
+  expect(result.postSendClearedLabels).toContain("marketing updates");
+  expect(result.postSendClearedLabels).not.toContain("current city");
+  expect(
+    result.postSendClearedFieldKeys?.some((key) => key.includes("note")),
+  ).toBe(true);
+  expect(
+    result.postSendClearedFieldKeys?.some((key) => key.includes("marketing")),
+  ).toBe(true);
+  expect(
+    result.postSendClearedFieldKeys?.some((key) => key.includes("city")),
+  ).toBe(false);
+});
+
+test("own_browser handoff preserves a site-wiped keyed City answer when another keyed City field is deliberately cleared", async () => {
+  const city1Control: RawApplyControl = {
+    ...nameControl(),
+    index: 0,
+    id: "home_city",
+    name: "home_city",
+    label: "City",
+    value: "",
+    required: true,
+  };
+  const city2Control: RawApplyControl = {
+    ...nameControl(),
+    index: 1,
+    id: "work_city",
+    name: "work_city",
+    label: "City",
+    value: "",
+    required: false,
+  };
+  let city1 = "";
+  let city2 = "";
+  const buildCurrentPage = (): RawApplyPage =>
+    page({
+      controls: [
+        { ...city1Control, value: city1 },
+        { ...city2Control, value: city2 },
+      ],
+    });
+  const input = config(buildCurrentPage());
+  input.authority = {
+    ...input.authority,
+    mode: "autonomous_submit",
+    submitAuthorized: true,
+  };
+  input.hands.observe = vi.fn(() =>
+    Promise.resolve(
+      buildApplyFormObservation(buildCurrentPage(), "2026-12-03T10:00:00.000Z"),
+    ),
+  );
+  input.hands.fillText = vi.fn<ApplyPageHands["fillText"]>((ref, value) => {
+    if (ref === "c0") city1 = value;
+    if (ref === "c1") city2 = value;
+    return Promise.resolve({ ok: true, observedValue: value });
+  });
+  input.submitApplication = vi.fn(() => {
+    // Simulate site wiping home_city after an anti-bot HTTP 400 rejection.
+    city1 = "";
+    return Promise.resolve({
+      outcome: "not_submitted" as const,
+      sendCallId: "send-two-cities",
+      content: "HTTP 400 verification rejected; form wiped home_city.",
+    });
+  });
+  input.recordSendOutcome = vi.fn(() =>
+    Promise.resolve({ recorded: true, content: "Recorded failed." }),
+  );
+
+  const result = await runApplyAgent(
+    input,
+    model([
+      { name: "type", args: { ref: "c0", text: "Prishtina" } },
+      { name: "type", args: { ref: "c1", text: "London" } },
+      {
+        name: "submit_application",
+        id: "send-two-cities",
+        args: { ref: "a0" },
+      },
+      {
+        name: "record_send_outcome",
+        args: {
+          sendCallId: "send-two-cities",
+          outcome: "failed",
+          evidence: "HTTP 400",
+        },
+      },
+      // Model deliberately clears work_city (c1), NOT home_city (c0).
+      { name: "type", args: { ref: "c1", text: "" } },
+      {
+        name: "finish",
+        args: {
+          reason: "Site anti-bot rejected submission. Finish in your own browser.",
+          needsPerson: true,
+          forPerson: [
+            {
+              onPage: "own_browser",
+              instructions: "Submit in your own browser.",
+            },
+          ],
+        },
+      },
+    ]),
+  );
+
+  const cityValues = (result.reviewFilled ?? [])
+    .filter((entry) => entry.label === "City")
+    .map((entry) => entry.answer.value);
+  expect(cityValues).toEqual(["Prishtina"]);
+});
+
+test("site-rejected non-empty type preserves prior answer for own_browser handoff while explicit empty type still clears it", async () => {
+  const cityControl: RawApplyControl = {
+    ...nameControl(),
+    index: 0,
+    id: "home_city",
+    name: "home_city",
+    label: "City",
+    value: "",
+    required: true,
+  };
+  const noteControl: RawApplyControl = {
+    ...nameControl(),
+    index: 1,
+    id: "additional_note",
+    name: "additional_note",
+    label: "Additional note",
+    value: "",
+    required: false,
+  };
+  let city = "";
+  let note = "";
+  let rejectCityWrites = false;
+  const buildCurrentPage = (): RawApplyPage =>
+    page({
+      controls: [
+        { ...cityControl, value: city },
+        { ...noteControl, value: note },
+      ],
+    });
+  const input = config(buildCurrentPage());
+  input.authority = {
+    ...input.authority,
+    mode: "autonomous_submit",
+    submitAuthorized: true,
+  };
+  input.hands.observe = vi.fn(() =>
+    Promise.resolve(
+      buildApplyFormObservation(buildCurrentPage(), "2026-12-03T10:00:00.000Z"),
+    ),
+  );
+  input.hands.fillText = vi.fn<ApplyPageHands["fillText"]>((ref, value) => {
+    if (ref === "c0") {
+      // Simulate the site rejecting/wiping a non-empty retry back to "".
+      city = rejectCityWrites ? "" : value;
+      return Promise.resolve({ ok: true, observedValue: city });
+    }
+    if (ref === "c1") {
+      note = value;
+      return Promise.resolve({ ok: true, observedValue: note });
+    }
+    return Promise.resolve({ ok: true, observedValue: value });
+  });
+  input.submitApplication = vi.fn(() => {
+    rejectCityWrites = true;
+    city = "";
+    return Promise.resolve({
+      outcome: "not_submitted" as const,
+      sendCallId: "send-site-rejected-type",
+      content: "HTTP 400 verification rejected; form wiped City.",
+    });
+  });
+  input.recordSendOutcome = vi.fn(() =>
+    Promise.resolve({ recorded: true, content: "Recorded failed." }),
+  );
+
+  const result = await runApplyAgent(
+    input,
+    model([
+      { name: "type", args: { ref: "c0", text: "Prishtina" } },
+      { name: "type", args: { ref: "c1", text: "Remove me" } },
+      {
+        name: "submit_application",
+        id: "send-site-rejected-type",
+        args: { ref: "a0" },
+      },
+      {
+        name: "record_send_outcome",
+        args: {
+          sendCallId: "send-site-rejected-type",
+          outcome: "failed",
+          evidence: "HTTP 400",
+        },
+      },
+      // Non-empty retry on City is rejected/wiped to "" by the site: must preserve "Prishtina".
+      { name: "type", args: { ref: "c0", text: "Prishtina" } },
+      // Explicit clear on Additional note: must still clear it from handoff.
+      { name: "type", args: { ref: "c1", text: "" } },
+      {
+        name: "finish",
+        args: {
+          reason: "Site anti-bot rejected submission. Finish in your own browser.",
+          needsPerson: true,
+          forPerson: [
+            {
+              onPage: "own_browser",
+              instructions: "Submit in your own browser.",
+            },
+          ],
+        },
+      },
+    ]),
+  );
+
+  expect(
+    (result.reviewFilled ?? []).map((entry) => [entry.label, entry.answer.value]),
+  ).toEqual([["City", "Prishtina"]]);
+  expect(result.postSendClearedLabels ?? []).not.toContain("city");
+  expect(result.postSendClearedLabels ?? []).toContain("additional note");
+  expect(
+    (result.postSendClearedFieldKeys ?? []).some((key) =>
+      key.includes("city"),
+    ),
+  ).toBe(false);
+  expect(
+    (result.postSendClearedFieldKeys ?? []).some((key) =>
+      key.includes("note"),
+    ),
+  ).toBe(true);
+});
+
+test("detached-control ok:false non-empty type preserves latest accepted answer instead of reverting to stale pre-send value", async () => {
+  const cityControl: RawApplyControl = {
+    ...nameControl(),
+    index: 0,
+    id: "home_city",
+    name: "home_city",
+    label: "City",
+    value: "",
+    required: true,
+  };
+  let city = "";
+  let detachOnWrite = false;
+  const buildCurrentPage = (): RawApplyPage =>
+    page({
+      controls: [{ ...cityControl, value: city }],
+    });
+  const input = config(buildCurrentPage());
+  input.authority = {
+    ...input.authority,
+    mode: "autonomous_submit",
+    submitAuthorized: true,
+  };
+  input.hands.observe = vi.fn(() =>
+    Promise.resolve(
+      buildApplyFormObservation(buildCurrentPage(), "2026-12-03T10:00:00.000Z"),
+    ),
+  );
+  input.hands.fillText = vi.fn<ApplyPageHands["fillText"]>((ref, value) => {
+    if (ref === "c0") {
+      if (detachOnWrite) {
+        // Simulate site detaching/clearing the control on a refused write (ok: false).
+        city = "";
+        return Promise.resolve({
+          ok: false,
+          error: "Element was detached from the DOM.",
+          controlState: { present: false },
+        });
+      }
+      city = value;
+      return Promise.resolve({ ok: true, observedValue: city });
+    }
+    return Promise.resolve({ ok: true, observedValue: value });
+  });
+  input.submitApplication = vi.fn(() => {
+    return Promise.resolve({
+      outcome: "not_submitted" as const,
+      sendCallId: "send-detached-control-refused",
+      content: "HTTP 400 verification rejected.",
+    });
+  });
+  input.recordSendOutcome = vi.fn(() =>
+    Promise.resolve({ recorded: true, content: "Recorded failed." }),
+  );
+
+  let typeCalls = 0;
+  const baseFillText = input.hands.fillText;
+  input.hands.fillText = vi.fn<ApplyPageHands["fillText"]>((ref, value) => {
+    typeCalls += 1;
+    if (typeCalls === 3) detachOnWrite = true;
+    return baseFillText(ref, value);
+  });
+
+  const result = await runApplyAgent(
+    input,
+    model([
+      // 1. Pre-send value "Prishtina" captured in preSendReviewSnapshot.
+      { name: "type", args: { ref: "c0", text: "Prishtina" } },
+      {
+        name: "submit_application",
+        id: "send-detached-control-refused",
+        args: { ref: "a0" },
+      },
+      {
+        name: "record_send_outcome",
+        args: {
+          sendCallId: "send-detached-control-refused",
+          outcome: "failed",
+          evidence: "HTTP 400",
+        },
+      },
+      // 2. Post-send newer accepted value "Tirana" succeeds.
+      { name: "type", args: { ref: "c0", text: "Tirana" } },
+      // 3. Subsequent non-empty write fails with ok:false and clears/detaches control.
+      { name: "type", args: { ref: "c0", text: "Berlin" } },
+      {
+        name: "finish",
+        args: {
+          reason: "Site rejected submission. Finish in your own browser.",
+          needsPerson: true,
+          forPerson: [
+            {
+              onPage: "own_browser",
+              instructions: "Submit in your own browser.",
+            },
+          ],
+        },
+      },
+    ]),
+  );
+
+  // Handoff must keep the latest accepted answer ("Tirana"), NOT the stale pre-send "Prishtina".
+  expect(
+    (result.reviewFilled ?? []).map((entry) => [entry.label, entry.answer.value]),
+  ).toEqual([["City", "Tirana"]]);
 });
 
 test("plain-string forPerson question when a phone dialing-code picker omits +383 produces a free-text Needs you card rather than trapping the person in wrong options", async () => {

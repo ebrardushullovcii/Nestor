@@ -14,6 +14,7 @@ import {
   verificationIsPrivate,
   redactVerificationText,
   redactVerificationData,
+  sanitizeDurableMailboxEvidence,
 } from "@nestor/core/run-trace";
 import { createTabTools, signInSessionFacts } from "../tab-tools";
 import {
@@ -55,6 +56,10 @@ import {
   applicationSavedAnswers,
   serializeApplicationData,
 } from "./application-facts";
+import {
+  compactResponseText,
+  MAX_REPLAY_RESPONSE_TEXT_CHARS,
+} from "./response-text";
 import {
   applyObservationView,
   applyStepShape,
@@ -283,6 +288,16 @@ async function runApplyAgentPrivate(
       string,
       ApplyAgentResult["attachments"][number]
     >();
+  let preSendReviewSnapshot: {
+    filled: ApplyAgentResult["filled"];
+    attachments: ApplyAgentResult["attachments"];
+  } | null = null;
+  const postSendClearedFieldKeys = new Set<string>();
+  const postSendClearedLabels = new Set<string>();
+  const siteRejectedFilled = new Map<
+    string,
+    ApplyAgentResult["filled"][number]
+  >();
   const safeReviewFilled = (): ApplyAgentResult["filled"] =>
     [...reviewFilled.values()].filter(
       (entry) =>
@@ -761,14 +776,24 @@ async function runApplyAgentPrivate(
                 origin.host === request.host &&
                 !["GET", "HEAD", "OPTIONS"].includes(request.method),
             )
-            .map(({ path, responseText, failure, ...request }) => ({
-              ...request,
-              path: safeText(origin.origin + path).slice(origin.origin.length),
-              failure: failure === null ? null : safeText(failure),
-              ...(responseText === undefined
-                ? {}
-                : { responseText: safeText(responseText) }),
-            }))
+            .map(({ path, responseText, failure, ...request }) => {
+              const compactedResponse =
+                responseText === undefined
+                  ? undefined
+                  : compactResponseText(responseText, undefined, {
+                      maxChars: MAX_REPLAY_RESPONSE_TEXT_CHARS,
+                    });
+              return {
+                ...request,
+                path: safeText(origin.origin + path).slice(
+                  origin.origin.length,
+                ),
+                failure: failure === null ? null : safeText(failure),
+                ...(compactedResponse === undefined
+                  ? {}
+                  : { responseText: compactedResponse }),
+              };
+            })
         : [],
       headings: observation?.headings.map(({ text }) => safeText(text)) ?? null,
       sendControlPresent,
@@ -1359,7 +1384,7 @@ async function runApplyAgentPrivate(
     if (!primaryObservation) return;
     const url = URL.parse(primaryObservation.url ?? "");
     if (!url || !["http:", "https:"].includes(url.protocol)) return;
-    const values = [...reviewFilled.values()].map(({ label, answer }) => ({
+    const values = safeReviewFilled().map(({ label, answer }) => ({
       field: label,
       value: answer.value,
     }));
@@ -1749,7 +1774,7 @@ async function runApplyAgentPrivate(
       return "The send ledger is unavailable in this run.";
     const result = await config.recordSendOutcome({
       outcome: report.outcome,
-      evidence: redactVerificationText(report.evidence),
+      evidence: sanitizeDurableMailboxEvidence(report.evidence, "send_ledger"),
       sendCallId,
       ...(knownSendCallId === undefined ? { inferSendCallId: true } : {}),
       // The destination is the page the send was pressed on, such as the
@@ -1846,6 +1871,24 @@ async function runApplyAgentPrivate(
     // press is still open in the ledger.
     if (outcome.kind === "attached" && !auxiliaryTab(before))
       sendingForm = null;
+    if (
+      outcome.kind === "refused" &&
+      !auxiliaryTab(before) &&
+      proposal.tool === "type" &&
+      proposal.text.trim()
+    ) {
+      const control = before.controls.find((c) => c.ref === proposal.ref);
+      const fieldKey = control ? fieldKeyFor(before, control) : proposal.ref;
+      const latest = reviewFilled.get(fieldKey);
+      if (
+        latest &&
+        (!control ||
+          (isApplicantAnswerControl(control) &&
+            !isBackingChoiceControl(control, before.controls)))
+      ) {
+        siteRejectedFilled.set(fieldKey, latest);
+      }
+    }
     if (outcome.kind !== "filled")
       observe(
         outcome.observation,
@@ -1884,12 +1927,33 @@ async function runApplyAgentPrivate(
         ) {
           sendingForm = null;
           filled.push(entry);
-          if (!nonReadable && entry.answer.value.trim())
+          const resolvedLabel = latest?.label ?? entry.label;
+          const normalizedResolvedLabel =
+            normalizeFormQuestionPrompt(resolvedLabel);
+          const deliberatelyCleared =
+            (proposal.tool === "type" && !proposal.text.trim()) ||
+            (proposal.tool === "set_checkbox" && !proposal.checked);
+          if (deliberatelyCleared) {
+            postSendClearedFieldKeys.add(fieldKey);
+            if (normalizedResolvedLabel)
+              postSendClearedLabels.add(normalizedResolvedLabel);
+            siteRejectedFilled.delete(fieldKey);
+          } else if (!nonReadable && entry.answer.value.trim()) {
+            postSendClearedFieldKeys.delete(fieldKey);
+            if (normalizedResolvedLabel)
+              postSendClearedLabels.delete(normalizedResolvedLabel);
+            siteRejectedFilled.delete(fieldKey);
+          } else if (latest && !nonReadable) {
+            siteRejectedFilled.set(fieldKey, latest);
+          }
+          if (!nonReadable && entry.answer.value.trim()) {
             reviewFilled.set(fieldKey, {
               ...entry,
               ...(latest ? { label: latest.label } : {}),
             });
-          else reviewFilled.delete(fieldKey);
+          } else if (nonReadable || deliberatelyCleared) {
+            reviewFilled.delete(fieldKey);
+          }
         }
         // The write supplies provenance. The ensuing observation can still
         // reflect a different value if the site changed or cleared the field.
@@ -2094,6 +2158,8 @@ async function runApplyAgentPrivate(
           watchSend(callId, formOrigin);
         let browserActionStarted = false;
         const submitApplication = config.submitApplication;
+        const submitReviewFilled = safeReviewFilled();
+        const submitReviewAttachments = [...reviewAttachments.values()];
         let receipt: Awaited<ReturnType<typeof submitApplication>>;
         try {
           receipt = await submitApplication(
@@ -2115,8 +2181,8 @@ async function runApplyAgentPrivate(
                     invalidFields: fieldNames((control) => control.invalid),
                   },
                   review: {
-                    reviewFilled: safeReviewFilled(),
-                    reviewAttachments: [...reviewAttachments.values()],
+                    reviewFilled: submitReviewFilled,
+                    reviewAttachments: submitReviewAttachments,
                     reviewObservedFieldKeys: [...observedFields],
                   },
                 }
@@ -2155,6 +2221,14 @@ async function runApplyAgentPrivate(
           sendWatches.set(sendCallId, watch);
         }
         if (receipt.outcome) {
+          if (!auxiliaryTab(prePress)) {
+            preSendReviewSnapshot = {
+              filled: submitReviewFilled,
+              attachments: submitReviewAttachments,
+            };
+            postSendClearedFieldKeys.clear();
+            postSendClearedLabels.clear();
+          }
           sendToolCalls.set(callId, sendCallId);
           updateSendOutcome(
             sendCallId,
@@ -2817,7 +2891,10 @@ async function runApplyAgentPrivate(
         };
       const result = await config.recordSendOutcome({
         ...parsed.data,
-        evidence: redactVerificationText(parsed.data.evidence),
+        evidence: sanitizeDurableMailboxEvidence(
+          parsed.data.evidence,
+          "send_ledger",
+        ),
         pageUrl:
           pressedSends.get(parsed.data.sendCallId)?.url ?? page?.url ?? null,
         ...(parsed.data.outcome === "waiting"
@@ -2852,6 +2929,9 @@ async function runApplyAgentPrivate(
         ledgerSummary = [
           attemptSendSummaryFact(),
           parsed.data.outcome === "failed" ? failedSendFact(sendCallId) : "",
+          parsed.data.outcome === "failed"
+            ? "Previously filled answers and the selected resume remain preserved for an own_browser handoff; if server-side verification rejected this browser, call finish with needsPerson: true and onPage: own_browser right away without refilling wiped fields or re-uploading wiped files."
+            : "",
         ]
           .filter(Boolean)
           .join("\n");
@@ -3201,26 +3281,165 @@ async function runApplyAgentPrivate(
       pauses,
       notes,
     });
+    const ownBrowserHandoff = pauses.some(
+      (pause) => pause.blocker?.code === "browser_blocked",
+    );
+    const finalReviewFilled = (): ApplyAgentResult["filled"] => {
+      const current = safeReviewFilled();
+      if (
+        !ownBrowserHandoff ||
+        sendOutcome === "submitted" ||
+        (!preSendReviewSnapshot && siteRejectedFilled.size === 0)
+      ) {
+        return current;
+      }
+      const preserved = [
+        ...(preSendReviewSnapshot?.filled ?? []),
+        ...siteRejectedFilled.values(),
+      ];
+      const merged = new Map<string, ApplyAgentResult["filled"][number]>();
+      const labelCounts = new Map<string, number>();
+      for (const entry of preserved) {
+        const normalizedLabel = normalizeFormQuestionPrompt(entry.label);
+        if (normalizedLabel) {
+          labelCounts.set(
+            normalizedLabel,
+            (labelCounts.get(normalizedLabel) ?? 0) + 1,
+          );
+        }
+      }
+      for (const entry of preserved) {
+        const key = entry.fieldKey ?? entry.label;
+        const normalizedLabel = normalizeFormQuestionPrompt(entry.label);
+        const wasCleared = entry.fieldKey
+          ? postSendClearedFieldKeys.has(entry.fieldKey)
+          : Boolean(
+              normalizedLabel &&
+                postSendClearedLabels.has(normalizedLabel) &&
+                labelCounts.get(normalizedLabel) === 1,
+            );
+        if (wasCleared) {
+          continue;
+        }
+        if (
+          redactVerificationText(entry.answer.value) === entry.answer.value &&
+          !wasObservedInPrivateMailbox(entry.answer.value)
+        ) {
+          merged.set(key, entry);
+        }
+      }
+      for (const entry of current) {
+        const key = entry.fieldKey ?? entry.label;
+        if (!merged.has(key)) {
+          const normalized = normalizeFormQuestionPrompt(entry.label);
+          for (const [existingKey, existing] of merged) {
+            if (
+              (!entry.fieldKey || !existing.fieldKey) &&
+              normalizeFormQuestionPrompt(existing.label) === normalized
+            ) {
+              merged.delete(existingKey);
+              break;
+            }
+          }
+        }
+        merged.set(key, entry);
+      }
+      return [...merged.values()];
+    };
+    const finalReviewAttachments = (): ApplyAgentResult["attachments"] => {
+      const current = [...reviewAttachments.values()];
+      if (
+        !ownBrowserHandoff ||
+        sendOutcome === "submitted" ||
+        !preSendReviewSnapshot
+      ) {
+        return current;
+      }
+      const merged = new Map<
+        string,
+        ApplyAgentResult["attachments"][number]
+      >();
+      for (const entry of preSendReviewSnapshot.attachments) {
+        merged.set(entry.fieldKey ?? entry.controlLabel, entry);
+      }
+      for (const entry of current) {
+        merged.set(entry.fieldKey ?? entry.controlLabel, entry);
+      }
+      return [...merged.values()];
+    };
+    const sanitizedAlreadyApplied = alreadyApplied
+      ? {
+          ...alreadyApplied,
+          evidence: sanitizeDurableMailboxEvidence(
+            alreadyApplied.evidence,
+            "already_applied",
+          ),
+          ...(alreadyApplied.appliedDate
+            ? {
+                appliedDate: sanitizeDurableMailboxEvidence(
+                  alreadyApplied.appliedDate,
+                  "already_applied",
+                ),
+              }
+            : {}),
+        }
+      : undefined;
+    const sanitizedPauses = pauses.map((pause) => ({
+      ...pause,
+      summary: sanitizeDurableMailboxEvidence(pause.summary, "general"),
+      ...(pause.blocker
+        ? {
+            blocker: {
+              ...pause.blocker,
+              detail: sanitizeDurableMailboxEvidence(
+                pause.blocker.detail,
+                "general",
+              ),
+            },
+          }
+        : {}),
+    }));
+    const sanitizedReason = sanitizeDurableMailboxEvidence(
+      loop.finish?.reason ?? loop.reason,
+      sanitizedAlreadyApplied || outcome === "skipped"
+        ? "already_applied"
+        : "general",
+    );
+    const sanitizedNotes = [...notes, ...loop.turnNotes].map((entry) =>
+      sanitizeDurableMailboxEvidence(entry, "general"),
+    );
+    const sanitizedTimeline = timeline.map((entry) => ({
+      ...entry,
+      text: sanitizeDurableMailboxEvidence(entry.text, "general"),
+    }));
     return {
       outcome,
       ...(employerPageLocation ? { employerPageLocation } : {}),
       ...(waitingForVerification ? { verificationPending: true } : {}),
       ...(applicationClosed ? { applicationClosed: true } : {}),
       ...(duplicateOfApplication ? { duplicateOfApplication } : {}),
-      ...(alreadyApplied ? { alreadyApplied } : {}),
+      ...(sanitizedAlreadyApplied
+        ? { alreadyApplied: sanitizedAlreadyApplied }
+        : {}),
       ...(settledQuestionIds ? { settledQuestionIds } : {}),
-      reason: redactVerificationText(loop.finish?.reason ?? loop.reason),
+      reason: sanitizedReason,
       steps: loop.steps,
       finalUrl:
         (primaryObservation as ApplyFormObservation | null)?.url ?? null,
       filled,
       attachments,
-      reviewFilled: safeReviewFilled(),
+      reviewFilled: finalReviewFilled(),
       reviewObservedFieldKeys: [...observedFields],
-      reviewAttachments: [...reviewAttachments.values()],
-      pauses,
-      notes: [...notes, ...loop.turnNotes].map(redactVerificationText),
-      timeline,
+      reviewAttachments: finalReviewAttachments(),
+      ...(postSendClearedFieldKeys.size
+        ? { postSendClearedFieldKeys: [...postSendClearedFieldKeys] }
+        : {}),
+      ...(postSendClearedLabels.size
+        ? { postSendClearedLabels: [...postSendClearedLabels] }
+        : {}),
+      pauses: sanitizedPauses,
+      notes: sanitizedNotes,
+      timeline: sanitizedTimeline,
       modelTurns: timingRecord.snapshot().modelTurns,
       timing: timingRecord.snapshot(),
       readyToSend:
