@@ -848,10 +848,10 @@ describe("agent application preparation seam", () => {
       ),
     ).toBe(true);
     expect(seenMessages.join("\n")).toContain(
-      "Keep the exact retained form on continuation.",
+      "The exact live form is already open at",
     );
     expect(seenMessages.join("\n")).toContain(
-      "without returning to the listing or reloading it",
+      "Continue on that page without reloading or returning to the listing.",
     );
     expect(result.replay.checkpointUrls[0]).toBe(liveWizardUrl);
   });
@@ -2750,7 +2750,7 @@ test("production preparation gives recorded interview history to the model with 
   expect(observed.join(" ")).toContain('"id":404');
   expect(observed.join(" ")).toContain("Engineering interview");
   expect(observed.join(" ")).toContain(
-    "Missing records do not establish No for a specific factual question",
+    "Missing records do not prove No for specific factual questions",
   );
 });
 
