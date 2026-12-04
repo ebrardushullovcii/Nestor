@@ -97,6 +97,7 @@ function requireAtLeastOneField<TSchema extends z.ZodRawShape>(
 
 export const ProfileIdentityPatchFieldsSchema = requireAtLeastOneField(
   CandidateProfileSchema.pick({
+    backupPhone: true,
     citizenshipCountries: true,
     currentCity: true,
     currentCountry: true,

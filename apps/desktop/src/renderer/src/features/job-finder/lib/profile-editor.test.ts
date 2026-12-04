@@ -231,6 +231,51 @@ describe("profile editor application identity defaults", () => {
     );
   });
 
+  test("keeps a blank backup phone optional and saves it as null", () => {
+    const profile = createProfile();
+    const values = createProfileEditorValues(profile);
+
+    expect(values.identity.backupPhone).toBe("");
+    values.identity.backupPhone = "   ";
+
+    const result = buildProfilePayload(profile, values);
+
+    expect(result.validationMessage).toBeUndefined();
+    expect(result.payload?.backupPhone).toBeNull();
+    expect(hasProfileDraftChanges(profile, result.payload)).toBe(false);
+  });
+
+  test("loads, edits, saves and clears a backup phone beside the primary phone", () => {
+    const profile = CandidateProfileSchema.parse({
+      ...createProfile(),
+      phone: "+1 202 555 0101",
+      backupPhone: "+44 7700 900123",
+    });
+    const loaded = createProfileEditorValues(profile);
+
+    expect(loaded.identity.phone).toBe("+1 202 555 0101");
+    expect(loaded.identity.backupPhone).toBe("+44 7700 900123");
+    const untouched = buildProfilePayload(profile, loaded).payload;
+    expect(untouched?.backupPhone).toBe("+44 7700 900123");
+    expect(hasProfileDraftChanges(profile, untouched)).toBe(false);
+
+    const edited = createProfileEditorValues(profile);
+    edited.identity.backupPhone = "  +44 7700 900456  ";
+    const editedResult = buildProfilePayload(profile, edited);
+    expect(editedResult.validationMessage).toBeUndefined();
+    expect(editedResult.payload?.phone).toBe("+1 202 555 0101");
+    expect(editedResult.payload?.backupPhone).toBe("+44 7700 900456");
+    expect(hasProfileDraftChanges(profile, editedResult.payload)).toBe(true);
+
+    const cleared = createProfileEditorValues(profile);
+    cleared.identity.backupPhone = "";
+    const clearedResult = buildProfilePayload(profile, cleared);
+    expect(clearedResult.validationMessage).toBeUndefined();
+    expect(clearedResult.payload?.phone).toBe("+1 202 555 0101");
+    expect(clearedResult.payload?.backupPhone).toBeNull();
+    expect(hasProfileDraftChanges(profile, clearedResult.payload)).toBe(true);
+  });
+
   test.each([
     ["secondaryEmail", "Secondary email"],
     ["preferredEmail", "Preferred application email"],

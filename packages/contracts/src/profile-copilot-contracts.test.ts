@@ -245,6 +245,18 @@ describe("contracts profile copilot schemas", () => {
     ).toEqual({
       secondaryEmail: null,
     });
+    expect(
+      ProfileIdentityPatchFieldsSchema.parse({
+        backupPhone: "+44 7700 900123",
+      }),
+    ).toEqual({
+      backupPhone: "+44 7700 900123",
+    });
+    expect(
+      ProfileIdentityPatchFieldsSchema.parse({ backupPhone: null }),
+    ).toEqual({
+      backupPhone: null,
+    });
     expect(ProfileCoreListPatchFieldsSchema.parse({ skills: [] })).toEqual({
       skills: [],
     });
@@ -324,6 +336,7 @@ describe("contracts profile copilot schemas", () => {
         email: "alex@example.com",
         secondaryEmail: null,
         phone: null,
+        backupPhone: null,
         portfolioUrl: null,
         linkedinUrl: null,
         githubUrl: null,

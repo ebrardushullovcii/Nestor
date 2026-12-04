@@ -12,6 +12,7 @@ import type {
 
 export interface ProfileEditorValues {
   identity: {
+    backupPhone: string;
     citizenshipCountries: string;
     currentCity: string;
     currentCountry: string;

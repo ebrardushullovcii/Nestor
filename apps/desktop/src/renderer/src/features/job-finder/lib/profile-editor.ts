@@ -187,6 +187,7 @@ export function createProfileEditorValues(
   const values: ProfileEditorValues = {
     identity: {
       // One line, "Kosovo, Albania": a country name has no comma in it.
+      backupPhone: profile.backupPhone ?? "",
       citizenshipCountries: profile.citizenshipCountries.join(", "),
       currentCity: profile.currentCity ?? "",
       currentCountry: profile.currentCountry ?? "",
@@ -623,6 +624,7 @@ export function buildProfilePayload(
     email: values.identity.email.trim() || null,
     secondaryEmail: values.identity.secondaryEmail.trim() || null,
     phone: values.identity.phone.trim() || null,
+    backupPhone: values.identity.backupPhone.trim() || null,
     portfolioUrl: normalizePublicLinkUrl(values.identity.portfolioUrl) || null,
     linkedinUrl: values.identity.linkedinUrl.trim() || null,
     githubUrl: values.identity.githubUrl.trim() || null,

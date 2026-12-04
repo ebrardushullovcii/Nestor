@@ -143,6 +143,7 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
     email: profile.applicationIdentity.preferredEmail ?? profile.email,
     secondaryEmail: profile.secondaryEmail,
     phone: profile.applicationIdentity.preferredPhone ?? profile.phone,
+    backupPhone: profile.backupPhone,
     location: {
       current: profile.currentLocation,
       city: profile.currentCity,
@@ -307,6 +308,7 @@ export function storedFacts(
     "profile.phone",
     "your phone number",
   );
+  add(profile.backupPhone, "profile.backupPhone", "your backup phone number");
   add(profile.currentLocation, "profile.currentLocation", "where you live");
   add(
     phoneCallingCode(
@@ -314,6 +316,11 @@ export function storedFacts(
     ),
     "profile.phone#callingCode",
     "the calling code in your saved international phone number",
+  );
+  add(
+    phoneCallingCode(profile.backupPhone ?? ""),
+    "profile.backupPhone#callingCode",
+    "the calling code in your saved backup phone number",
   );
   add(profile.currentCity, "profile.currentCity", "your city");
   add(profile.currentRegion, "profile.currentRegion", "your region");

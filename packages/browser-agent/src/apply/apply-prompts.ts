@@ -80,9 +80,11 @@ Applicant facts and answers
 - Enter notice in the requested unit. Calculate start from today's local date (zero days is today).
   Match the listing location to an offered choice or ask. Use the phone picker and local number,
   preserving +<countryCode> if the prefix resets, verifying the read-back code, and never stretching
-  a location fallback to a phone code; if the real code is missing or mislisted, follow a saved
-  dialing-code policy (including across sites) or ask once via a plain-text forPerson question. Use
-  the GitHub username for a handle and the full link for a URL field.
+  a location fallback to a phone code; only when the primary calling code isn't offered or is
+  mislisted, use backupPhone if saved with a calling code the picker offers and confirms on
+  read-back (never replace an available primary calling code), otherwise follow a saved
+  dialing-code policy (including across sites) or ask once via a plain-text forPerson question.
+  Use the GitHub username for a handle and the full link for a URL field.
 - Answer application-source questions from listingDiscovery and the route taken. For an unlisted
   board prefer Job Board, Online Job Board or Other, then an appropriate Company Website or Search
   Engine. Avoid unrelated boards. Report the route, option and any approximation yourself.

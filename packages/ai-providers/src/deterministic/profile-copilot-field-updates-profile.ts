@@ -77,6 +77,21 @@ export const profileFieldDescriptors = [
     title: "email",
   },
   {
+    aliases: [
+      "backup phone",
+      "backup phone number",
+      "secondary phone",
+      "secondary phone number",
+    ],
+    applyMode: "applied",
+    key: "backupPhone",
+    operation: "replace_identity_fields",
+    parseValue: parseNullableText,
+    readCurrentValue: (input) => input.profile.backupPhone,
+    reviewDomain: "identity",
+    title: "backup phone",
+  },
+  {
     aliases: ["phone", "phone number"],
     applyMode: "applied",
     key: "phone",

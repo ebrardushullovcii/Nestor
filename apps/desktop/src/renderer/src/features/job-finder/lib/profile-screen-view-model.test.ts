@@ -49,6 +49,7 @@ function createBaseInput(
       yearsExperience: "8",
       email: "alex@example.test",
       phone: "",
+      backupPhone: "",
       currentCity: "Berlin",
       currentRegion: "",
       currentCountry: "Germany",

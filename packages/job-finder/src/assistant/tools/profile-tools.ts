@@ -218,6 +218,7 @@ function basics(profile: CandidateProfile) {
     shortValueProposition: profile.professionalSummary.shortValueProposition,
     email: profile.email,
     phone: profile.phone,
+    backupPhone: profile.backupPhone,
     currentLocation: profile.currentLocation,
     streetAddress: profile.streetAddress,
     postalCode: profile.postalCode,

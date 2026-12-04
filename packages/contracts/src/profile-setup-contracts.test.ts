@@ -236,6 +236,7 @@ describe("contracts profile setup schemas", () => {
         email: "alex@example.com",
         secondaryEmail: null,
         phone: "+44 000 0000",
+        backupPhone: null,
         portfolioUrl: null,
         linkedinUrl: null,
         githubUrl: null,
@@ -413,6 +414,7 @@ describe("contracts profile setup schemas", () => {
         email: "alex@example.com",
         secondaryEmail: null,
         phone: "+44 000 0000",
+        backupPhone: null,
         portfolioUrl: null,
         linkedinUrl: null,
         githubUrl: null,
@@ -566,6 +568,7 @@ describe("contracts profile setup schemas", () => {
         email: "alex@example.com",
         secondaryEmail: null,
         phone: "+44 000 0000",
+        backupPhone: null,
         portfolioUrl: null,
         linkedinUrl: null,
         githubUrl: null,
@@ -723,6 +726,7 @@ describe("contracts profile setup schemas", () => {
         email: "alex@example.com",
         secondaryEmail: null,
         phone: null,
+        backupPhone: null,
         portfolioUrl: null,
         linkedinUrl: null,
         githubUrl: null,
@@ -849,6 +853,7 @@ describe("contracts profile setup schemas", () => {
         email: "alex@example.com",
         secondaryEmail: null,
         phone: "+44 000 0000",
+        backupPhone: null,
         portfolioUrl: null,
         linkedinUrl: null,
         githubUrl: null,
@@ -1348,5 +1353,30 @@ describe("contracts profile setup schemas", () => {
     expect(readinessWithWorkMode.hasWorkModePreference).toBe(true);
     expect(readinessWithWorkMode.materiallyComplete).toBe(true);
     expect(getProfileSetupReadinessBlockers(readinessWithWorkMode)).toEqual([]);
+  });
+
+  test("defaults backupPhone to null, parses a valid backup phone, and allows clearing to null", () => {
+    const fresh = createFreshStartCandidateProfile();
+    expect(fresh.backupPhone).toBeNull();
+
+    const parsedDefault = CandidateProfileSchema.parse({
+      ...fresh,
+      backupPhone: undefined,
+    });
+    expect(parsedDefault.backupPhone).toBeNull();
+
+    const withBackup = CandidateProfileSchema.parse({
+      ...fresh,
+      phone: "+1 202 555 0101",
+      backupPhone: "+44 7700 900123",
+    });
+    expect(withBackup.phone).toBe("+1 202 555 0101");
+    expect(withBackup.backupPhone).toBe("+44 7700 900123");
+
+    const cleared = CandidateProfileSchema.parse({
+      ...withBackup,
+      backupPhone: null,
+    });
+    expect(cleared.backupPhone).toBeNull();
   });
 });

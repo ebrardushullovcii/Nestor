@@ -171,6 +171,7 @@ export function createProfile(): CandidateProfile {
     email: null,
     secondaryEmail: null,
     phone: null,
+    backupPhone: null,
     portfolioUrl: null,
     linkedinUrl: null,
     githubUrl: null,

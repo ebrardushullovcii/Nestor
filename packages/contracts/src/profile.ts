@@ -400,6 +400,7 @@ export const CandidateProfileSchema = z.object({
   email: NonEmptyStringSchema.nullable().default(null),
   secondaryEmail: NonEmptyStringSchema.nullable().default(null),
   phone: NonEmptyStringSchema.nullable().default(null),
+  backupPhone: NonEmptyStringSchema.nullable().default(null),
   portfolioUrl: NonEmptyStringSchema.nullable().default(null),
   linkedinUrl: NonEmptyStringSchema.nullable().default(null),
   githubUrl: NonEmptyStringSchema.nullable().default(null),
