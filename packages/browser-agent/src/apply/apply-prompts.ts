@@ -399,7 +399,9 @@ function stripOpenComboboxOptionDumps(
 export function applyObservationView(
   observation: ApplyFormObservation,
   options?: {
-    controlProvenance?: ReadonlyMap<string, "agent-set" | "page-prefilled">;
+    controlProvenance?:
+      | ReadonlyMap<string, "agent-set" | "page-prefilled">
+      | undefined;
   },
 ): ApplyObservationView {
   const step =
