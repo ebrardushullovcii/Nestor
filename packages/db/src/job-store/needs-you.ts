@@ -348,6 +348,10 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       ids: null,
       searchId: null,
     });
+  const bumpApplicationFactsRevision = () =>
+    sql(
+      `UPDATE application_facts_revision SET revision=revision+1, changed_at=? WHERE id=1`,
+    ).run(Date.now());
   const undo = createRowUndo(store, {
     journal: "form_answer_undo",
     cause: "application",
@@ -464,7 +468,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       task.id,
     );
     const queued = sql(
-      `UPDATE applications SET state = 'queued', queued_at = ?, updated_at = ?
+      `UPDATE applications SET state = 'queued', queued_at = ?, updated_at = ?, answer_recheck_at = NULL
        WHERE id IN (
          SELECT n.application_id FROM application_needs_you n
          JOIN applications a ON a.id = n.application_id
@@ -654,6 +658,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     country: string,
     origin: string,
     answer: string,
+    exactKeyOnly = false,
   ): number {
     // Application-model handoffs carry an ask reason and opt out of legacy
     // prompt reuse. The next application run decides what a saved fact answers.
@@ -666,10 +671,11 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         return queued;
       if (
         task.answer_key !== key &&
-        !(
-          task.reuse_prompt === 1 &&
-          savedQuestionMatches(prompt, task.prompt, answer)
-        )
+        (exactKeyOnly ||
+          !(
+            task.reuse_prompt === 1 &&
+            savedQuestionMatches(prompt, task.prompt, answer)
+          ))
       )
         return queued;
       if (
@@ -691,6 +697,47 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       }
       return queued + resolve(task, fitted);
     }, 0);
+  }
+  /**
+   * Mark only paused applications whose open non-file Needs you question
+   * shares this exact persisted answer key for a facts recheck, leaving
+   * unrelated paused applications untouched.
+   */
+  function markMatchingApplicationsForRecheck(
+    key: string,
+    country: string,
+  ): number {
+    const openRows = sql(
+      `SELECT DISTINCT a.id AS application_id, t.answer_key, t.country,
+         COALESCE(json_extract(n.question_context_json, '$.key'), t.answer_key) AS field_answer_key
+       FROM application_needs_you n
+       JOIN needs_you t ON t.id = n.task_id
+       JOIN applications a ON a.id = n.application_id
+       WHERE a.state = 'needs_you'
+         AND a.posting_closed = 0
+         AND a.disposition IS NULL
+         AND a.submitted_at IS NULL
+         AND t.kind = 'question'
+         AND t.input <> 'file'
+         AND t.resolved_at IS NULL`,
+    ).all() as Array<{
+      application_id: number;
+      answer_key: string;
+      country: string;
+      field_answer_key: string;
+    }>;
+    const matchedIds = new Set<number>();
+    for (const row of openRows) {
+      if (row.country !== country) continue;
+      if (row.answer_key === key || row.field_answer_key === key)
+        matchedIds.add(row.application_id);
+    }
+    if (!matchedIds.size) return 0;
+    const result = sql(
+      `UPDATE applications SET answer_recheck_at = ?
+       WHERE id IN (SELECT value FROM json_each(?)) AND state = 'needs_you'`,
+    ).run(Date.now(), JSON.stringify([...matchedIds]));
+    return Number(result.changes);
   }
 
   return {
@@ -852,7 +899,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
       return store.transaction(() => {
         const value = RememberFormAnswerInputSchema.parse(input);
         const id = writeAnswer(value);
-        if (!value.needsConfirmation)
+        if (!value.needsConfirmation) {
           resolveMatching(
             value.key,
             value.prompt,
@@ -860,6 +907,8 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
             value.scope.siteOrigin,
             value.answer,
           );
+          bumpApplicationFactsRevision();
+        }
         changed();
         return savedAnswer(id)!;
       });
@@ -1042,6 +1091,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           previous.site_origin,
           answer,
         );
+        bumpApplicationFactsRevision();
         changed();
         return true;
       });
@@ -1294,7 +1344,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
         return queued;
       });
     },
-    /** Reuse human answers for older reworded handovers, without overriding an exact refusal. */
+    /** Reuse saved human answers for older exact-key handovers, without overriding an exact refusal. */
     reconcileSavedQuestions(): number {
       return store.transaction(() => {
         const waiting = sql(`SELECT DISTINCT t.* FROM needs_you t
@@ -1307,24 +1357,33 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
             sql("SELECT 1 FROM needs_you_drafts WHERE task_id=?").get(task.id)
           )
             continue;
-          const saved = uniquePromptAnswer(
-            sql(`SELECT * FROM form_answers
+          const scopeSaved = sql(`SELECT * FROM form_answers
             WHERE needs_confirmation=0 AND country=? AND site_origin=? ORDER BY updated_at DESC,id DESC`).all(
-              task.country,
-              task.site_origin,
-            ) as SavedLookup[],
-            task.prompt,
+            task.country,
+            task.site_origin,
+          ) as SavedLookup[];
+          const exactKeySaved = scopeSaved.find(
+            (entry) => entry.answer_key === task.answer_key,
           );
           if (
-            !saved ||
-            normalizeFormQuestionPrompt(saved.prompt) ===
+            !exactKeySaved ||
+            !uniquePromptAnswer([exactKeySaved], task.prompt) ||
+            !uniquePromptAnswer(scopeSaved, task.prompt) ||
+            normalizeFormQuestionPrompt(exactKeySaved.prompt) ===
               normalizeFormQuestionPrompt(task.prompt)
           )
             continue;
-          if (!uniqueWaitingTarget(task, saved.prompt, saved.answer)) continue;
+          if (
+            !uniqueWaitingTarget(
+              task,
+              exactKeySaved.prompt,
+              exactKeySaved.answer,
+            )
+          )
+            continue;
           let answer: string;
           try {
-            answer = validateAnswer(task, saved.answer);
+            answer = validateAnswer(task, exactKeySaved.answer);
           } catch {
             continue;
           }
@@ -1701,7 +1760,10 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
             task.country,
             task.site_origin,
             answer,
+            true,
           );
+        if (value.remember)
+          markMatchingApplicationsForRecheck(task.answer_key, task.country);
         return { resolved: true, queued };
       });
     },
