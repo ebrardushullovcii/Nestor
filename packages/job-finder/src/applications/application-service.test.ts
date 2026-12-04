@@ -8054,3 +8054,66 @@ it("missing phone dialing-code policy answered on Site A can be free-text, is su
   expect(f.applications.getApplication(appEmpA2.id)?.state).toBe("queued");
   expect(f.applications.getApplication(appEmpB.id)?.state).toBe("needs_you");
 });
+
+it("startup reconciliation during service.start() keeps a reworded different-key Needs you card paused on the same site", async () => {
+  const f = await setup(2);
+  f.service.stop();
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  const appA = f.applications.claimNext()!;
+  const appB = f.applications.claimNext()!;
+  const askA = f.applications.needsYou.request(
+    {
+      applicationId: appA.id,
+      attempt: appA.attempt,
+      kind: "question",
+      fieldKey: "notice_a",
+      key: "notice_period_a",
+      scope: { siteOrigin: "https://replica.test" },
+      prompt: "What is your notice period?",
+      input: "text",
+      options: [],
+      reusePrompt: true,
+    },
+    { reuseAnswers: false },
+  );
+  if (askA.status !== "needs_you") throw new Error("Expected card A.");
+  const askB = f.applications.needsYou.request(
+    {
+      applicationId: appB.id,
+      attempt: appB.attempt,
+      kind: "question",
+      fieldKey: "notice_b",
+      key: "notice_period_b",
+      scope: { siteOrigin: "https://replica.test" },
+      prompt: "How much notice do you need to give?",
+      input: "text",
+      options: [],
+      reusePrompt: true,
+    },
+    { reuseAnswers: false },
+  );
+  if (askB.status !== "needs_you") throw new Error("Expected card B.");
+
+  // Answering + remembering Card A wakes only appA and leaves reworded Card B paused.
+  expect(
+    f.applications.needsYou.answer({
+      id: askA.task.id,
+      answer: "30 days",
+      remember: true,
+    }),
+  ).toEqual({ resolved: true, queued: 1 });
+  expect(f.applications.getApplication(appB.id)?.state).toBe("needs_you");
+
+  // Starting the service runs startup reconciliation (reconcileSavedQuestions);
+  // Card B must stay paused and never execute.
+  await f.service.start();
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  expect(f.applications.getApplication(appB.id)?.state).toBe("needs_you");
+  expect(f.applications.needsYou.details(askB.task.id)).not.toBeNull();
+  f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(appA.id)?.state).not.toBe("running"),
+  );
+  expect(f.execute).toHaveBeenCalledOnce();
+  expect(f.applications.getApplication(appB.id)?.state).toBe("needs_you");
+});

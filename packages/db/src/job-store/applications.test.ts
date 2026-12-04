@@ -320,12 +320,9 @@ it("fit reads the person's confirmed saved answers with their scope, not unconfi
     { country: "US" },
   );
   remember("guess", "Do you hold a security clearance?", "Yes", {}, true);
-  remember(
-    "site-referral",
-    "How did you hear about us?",
-    "Company Website",
-    { siteOrigin: "https://boards.greenhouse.io" },
-  );
+  remember("site-referral", "How did you hear about us?", "Company Website", {
+    siteOrigin: "https://boards.greenhouse.io",
+  });
   expect(readSavedFitAnswers(jobs)).toEqual([
     {
       question: "Are you legally authorized to work in the United States?",
@@ -900,7 +897,7 @@ it("conflicting saved meanings and duplicate current targets never pick the late
 });
 
 it.each(meanings.cases.slice(0, 4))(
-  "restart remembers reworded $saved without requeueing an uncertain send",
+  "restart remembers exact-key reworded $saved without waking a different key or requeueing an uncertain send",
   (entry) => {
     const folder = mkdtempSync(
       path.join(tmpdir(), "nestor-remembered-question-"),
@@ -908,35 +905,44 @@ it.each(meanings.cases.slice(0, 4))(
     folders.push(folder);
     const file = path.join(folder, "jobs.sqlite");
     const { jobs, applications } = open(file);
-    applications.applyJobs({ selection: { ids: add(jobs, 3) } });
-    const [first, exact, uncertain] = [
+    applications.applyJobs({ selection: { ids: add(jobs, 4) } });
+    const [first, differentKey, exact, uncertain] = [
+      applications.claimNext()!,
       applications.claimNext()!,
       applications.claimNext()!,
       applications.claimNext()!,
     ];
     const memory = applications.needsYou;
-    memory.remember({
-      key: "source",
-      prompt: entry.saved,
-      answer: entry.answer,
-      input: "text",
-      options: [],
-      scope: {},
-    });
-    for (const [row, prompt] of [
-      [first, entry.asked],
-      [exact, entry.saved],
-      [uncertain, entry.asked],
+    for (const siteOrigin of [
+      "https://first.test",
+      "https://other.test",
+      "https://exact.test",
+      "https://uncertain.test",
+    ]) {
+      memory.remember({
+        key: "source",
+        prompt: entry.saved,
+        answer: entry.answer,
+        input: "text",
+        options: [],
+        scope: { siteOrigin },
+      });
+    }
+    for (const [row, key, siteOrigin, prompt] of [
+      [first, "source", "https://first.test", entry.asked],
+      [differentKey, "other-key", "https://other.test", entry.asked],
+      [exact, "source", "https://exact.test", entry.saved],
+      [uncertain, "source", "https://uncertain.test", entry.asked],
     ] as const)
       expect(
         memory.request(
           question(row.id, row.attempt, {
-            key: `target-${row.id}`,
+            key,
             fieldKey: "target",
             prompt,
             input: "text",
             reusePrompt: true,
-            scope: {},
+            scope: { siteOrigin },
           }),
           { reuseAnswers: false },
         ).status,
@@ -948,6 +954,7 @@ it.each(meanings.cases.slice(0, 4))(
     const reopened = open(file).applications;
     expect(reopened.needsYou.reconcileSavedQuestions()).toBe(1);
     expect(reopened.getApplication(first.id)?.state).toBe("queued");
+    expect(reopened.getApplication(differentKey.id)?.state).toBe("needs_you");
     expect(reopened.getApplication(exact.id)?.state).toBe("needs_you");
     expect(reopened.getApplication(uncertain.id)?.state).toBe("uncertain");
     expect(reopened.needsYou.reconcileSavedQuestions()).toBe(0);
@@ -956,12 +963,12 @@ it.each(meanings.cases.slice(0, 4))(
     expect(
       reopened.needsYou.request(
         question(resumed.id, resumed.attempt, {
-          key: `target-${resumed.id}`,
+          key: "source",
           fieldKey: "target",
           prompt: entry.asked,
           input: "text",
           reusePrompt: true,
-          scope: {},
+          scope: { siteOrigin: "https://first.test" },
         }),
       ),
     ).toEqual({ status: "answered", answer: entry.answer });
@@ -977,46 +984,64 @@ it("restart keeps conflicting meanings, duplicate targets and unoffered answers 
     applications.claimNext()!,
   ];
   const memory = applications.needsYou;
-  memory.remember({
-    key: "notice-30",
-    prompt: "What is your notice period?",
-    answer: "30 days",
-    input: "text",
-    options: [],
-    scope: {},
-  });
-  memory.remember({
-    key: "notice-60",
-    prompt: "Required notice period",
-    answer: "60 days",
-    input: "text",
-    options: [],
-    scope: {},
-  });
-  for (const [row, fieldKey, input, options] of [
-    [conflict, "a", "text", []],
-    [duplicate, "b", "text", []],
-    [duplicate, "c", "text", []],
-    [choice, "d", "choice", ["60 days", "90 days"]],
+  const scopes = [
+    "https://conflict.test",
+    "https://duplicate.test",
+    "https://choice.test",
+  ] as const;
+  for (const siteOrigin of scopes) {
+    memory.remember({
+      key: "notice-30",
+      prompt: "What is your notice period?",
+      answer: "30 days",
+      input: "text",
+      options: [],
+      scope: { siteOrigin },
+    });
+    memory.remember({
+      key: "notice-60",
+      prompt: "Required notice period",
+      answer: "60 days",
+      input: "text",
+      options: [],
+      scope: { siteOrigin },
+    });
+  }
+  for (const [row, key, fieldKey, siteOrigin, input, options] of [
+    [conflict, "notice-30", "a", "https://conflict.test", "text", []],
+    [duplicate, "notice-30", "b", "https://duplicate.test", "text", []],
+    [duplicate, "notice-other", "c", "https://duplicate.test", "text", []],
+    [
+      choice,
+      "notice-30",
+      "d",
+      "https://choice.test",
+      "choice",
+      ["60 days", "90 days"],
+    ],
   ] as const)
     memory.request(
       question(row.id, row.attempt, {
-        key: fieldKey,
+        key,
         fieldKey,
         prompt: "How much notice do you need to give?",
         input,
         options: [...options],
         reusePrompt: true,
-        scope: {},
+        scope: { siteOrigin },
       }),
       { reuseAnswers: false },
     );
   expect(memory.reconcileSavedQuestions()).toBe(0);
   expect(applications.getApplication(conflict.id)?.state).toBe("needs_you");
   memory.forgetAnswers({
-    ids: [memory.getAnswerByKey({ key: "notice-60" })!.id],
+    ids: scopes.map(
+      (siteOrigin) =>
+        memory.getAnswerByKey({ key: "notice-60", scope: { siteOrigin } })!.id,
+    ),
   });
   expect(memory.reconcileSavedQuestions()).toBe(1);
+  expect(applications.getApplication(conflict.id)?.state).toBe("queued");
   expect(applications.getApplication(duplicate.id)?.state).toBe("needs_you");
   expect(applications.getApplication(choice.id)?.state).toBe("needs_you");
 });
@@ -3551,7 +3576,8 @@ it("recordSubmission persists the human-readable failure reason on model-observe
           safePath: "/apply",
         },
         artifactRefId: null,
-        summary: "Employer rejected the application due to a 30-day cooling limit.",
+        summary:
+          "Employer rejected the application due to a 30-day cooling limit.",
       },
     ],
     retry: { eligible: false, blockReason: "policy_decision" },
@@ -3561,7 +3587,9 @@ it("recordSubmission persists the human-readable failure reason on model-observe
       requestsAfterClick: [],
     },
   });
-  expect(applications.recordSubmission(row.id, row.attempt, receipt)).toBe(true);
+  expect(applications.recordSubmission(row.id, row.attempt, receipt)).toBe(
+    true,
+  );
   expect(applications.getApplication(row.id)).toMatchObject({
     state: "failed",
     error: "Employer rejected the application due to a 30-day cooling limit.",
@@ -3621,9 +3649,9 @@ it("always persists a non-empty fallback error when transitioning an application
 
   // 3. failBeforeSubmission -> failed with whitespace-only reason
   const row3 = applications.claimNext()!;
-  expect(
-    applications.failBeforeSubmission(row3.id, row3.attempt, "   "),
-  ).toBe(true);
+  expect(applications.failBeforeSubmission(row3.id, row3.attempt, "   ")).toBe(
+    true,
+  );
   expect(applications.getApplication(row3.id)).toMatchObject({
     state: "failed",
     error: "Application stopped with an unrecorded error before completion.",
@@ -4008,4 +4036,517 @@ it("finds a digest in application details before an asset row was written", () =
   expect(applications.resumePathsByHash(jobId, sha256)).toEqual([filePath]);
   expect(applications.resumePathsByHash(otherId, sha256)).toEqual([]);
   expect(applications.resumePathsByHash(jobId, "ab".repeat(32))).toEqual([]);
+});
+
+it("answering one Needs you question resumes only waiting applications across restart without waking unrelated applications, while keeping saved-answer reuse", () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "nestor-scoped-wakeup-"));
+  folders.push(folder);
+  const file = path.join(folder, "job-store.sqlite");
+  const first = open(file);
+  const savedAnswerEvents: JobChange[] = [];
+  first.jobs.onChange((change) => {
+    if (change.cause === "saved_answers") savedAnswerEvents.push(change);
+  });
+
+  // 4 jobs: Qatium (asks Spanish), SharedQatium (shares Spanish question),
+  // Canonical (asks unrelated high school math grade & open-source essay),
+  // LaterApp (starts later and reuses the saved Spanish answer).
+  const ids = add(first.jobs, 4);
+  const [qatiumJob, sharedJob, canonicalJob, laterJob] = ids as [
+    number,
+    number,
+    number,
+    number,
+  ];
+  first.applications.applyJobs({
+    selection: { ids: [qatiumJob, sharedJob, canonicalJob] },
+  });
+  const qatium = first.applications.claimNext()!;
+  const shared = first.applications.claimNext()!;
+  const canonical = first.applications.claimNext()!;
+
+  const qatiumAsk = first.applications.needsYou.request(
+    question(qatium.id, qatium.attempt, {
+      fieldKey: "spanish",
+      key: "spanish_proficiency",
+      scope: {},
+      prompt: "Do you speak Spanish?",
+      input: "boolean",
+      reusePrompt: false,
+      askReason: { kind: "no_source", detail: "Not in profile." },
+    }),
+    { reuseAnswers: false },
+  );
+  if (qatiumAsk.status !== "needs_you")
+    throw new Error("Expected Qatium card.");
+
+  // A second application waiting on the same question shares the task.
+  first.applications.needsYou.request(
+    question(shared.id, shared.attempt, {
+      fieldKey: "spanish",
+      key: "spanish_proficiency",
+      scope: {},
+      prompt: "Do you speak Spanish?",
+      input: "boolean",
+      reusePrompt: false,
+      askReason: { kind: "no_source", detail: "Not in profile." },
+    }),
+    { reuseAnswers: false },
+  );
+
+  // Unrelated application (Canonical) waiting on completely different questions.
+  const canonicalAsk = first.applications.needsYou.request(
+    question(canonical.id, canonical.attempt, {
+      fieldKey: "high_school_math",
+      key: "canonical_high_school_math_grade",
+      scope: {},
+      prompt: "What was your high school mathematics grade?",
+      input: "text",
+      reusePrompt: false,
+      askReason: { kind: "no_source", detail: "Not in profile." },
+    }),
+    { reuseAnswers: false },
+  );
+  if (canonicalAsk.status !== "needs_you")
+    throw new Error("Expected Canonical card.");
+
+  const answered = first.applications.needsYou.answer({
+    id: qatiumAsk.task.id,
+    answer: "Yes",
+    remember: true,
+  });
+  expect(answered).toEqual({ resolved: true, queued: 2 });
+  expect(savedAnswerEvents.length).toBeGreaterThanOrEqual(1);
+
+  // Before restart: Canonical must NOT be claimable even once factsRecheck settles.
+  const settledEligible = {
+    settledBy: Date.now() + 60_000,
+    activeIds: [] as number[],
+  };
+  expect(
+    first.applications.hasClaimableWork(new Set(), {
+      ...settledEligible,
+      activeIds: [qatium.id, shared.id],
+    }),
+  ).toBe(false);
+  expect(first.applications.getApplication(qatium.id)?.state).toBe("queued");
+  expect(first.applications.getApplication(shared.id)?.state).toBe("queued");
+  expect(first.applications.getApplication(canonical.id)?.state).toBe(
+    "needs_you",
+  );
+
+  // Simulate process restart by closing and reopening the SQLite store.
+  first.jobs.close();
+  stores.splice(stores.indexOf(first.jobs), 1);
+
+  const reopened = open(file);
+  const firstClaim = reopened.applications.claimNext(
+    new Set(),
+    settledEligible,
+  );
+  const secondClaim = reopened.applications.claimNext(
+    new Set(),
+    settledEligible,
+  );
+  expect([firstClaim?.id, secondClaim?.id].sort()).toEqual(
+    [qatium.id, shared.id].sort(),
+  );
+  // Canonical MUST NOT wake after restart!
+  expect(
+    reopened.applications.hasClaimableWork(new Set(), settledEligible),
+  ).toBe(false);
+  expect(
+    reopened.applications.claimNext(new Set(), settledEligible),
+  ).toBeNull();
+  expect(reopened.applications.getApplication(canonical.id)?.state).toBe(
+    "needs_you",
+  );
+
+  // Saved-answer reuse remains intact for a later application C.
+  reopened.applications.applyJobs({ selection: { ids: [laterJob] } });
+  const later = reopened.applications.claimNext(new Set(), settledEligible)!;
+  expect(later.id).not.toBe(canonical.id);
+  const reusable = readSavedApplicationAnswers(reopened.jobs);
+  expect(
+    reusable.some(
+      (entry) =>
+        entry.question === "Do you speak Spanish?" && entry.answer === "Yes",
+    ),
+  ).toBe(true);
+  expect(
+    reopened.applications.needsYou.request(
+      question(later.id, later.attempt, {
+        fieldKey: "spanish",
+        key: "spanish_proficiency",
+        scope: {},
+        prompt: "Do you speak Spanish?",
+        input: "boolean",
+        reusePrompt: false,
+      }),
+    ),
+  ).toEqual({ status: "answered", answer: "Yes" });
+});
+
+it("forgetting a saved answer never wakes unrelated paused applications, while standalone remember preserves applicant-fact recheck", () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "nestor-scoped-remember-"));
+  folders.push(folder);
+  const file = path.join(folder, "job-store.sqlite");
+  const first = open(file);
+  const ids = add(first.jobs, 2);
+  first.applications.applyJobs({ selection: { ids } });
+  const app1 = first.applications.claimNext()!;
+  const app2 = first.applications.claimNext()!;
+
+  const ask1 = first.applications.needsYou.request(
+    question(app1.id, app1.attempt, {
+      fieldKey: "sponsorship",
+      key: "sponsorship",
+      scope: { country: "US" },
+      prompt: "Will you need visa sponsorship?",
+      input: "boolean",
+      reusePrompt: false,
+      askReason: { kind: "no_source", detail: "Not in profile." },
+    }),
+    { reuseAnswers: false },
+  );
+  if (ask1.status !== "needs_you") throw new Error("Expected ask1 card.");
+  first.applications.needsYou.request(
+    question(app2.id, app2.attempt, {
+      fieldKey: "high_school_math",
+      key: "canonical_high_school_math_grade",
+      scope: {},
+      prompt: "What was your high school mathematics grade?",
+      input: "text",
+      reusePrompt: false,
+      askReason: { kind: "no_source", detail: "Not in profile." },
+    }),
+    { reuseAnswers: false },
+  );
+
+  // Answering app1 with remember:true saves the answer and only wakes app1;
+  // forgetting that saved answer later must not wake app2.
+  first.applications.needsYou.answer({
+    id: ask1.task.id,
+    answer: "No",
+    remember: true,
+  });
+  expect(
+    first.applications.needsYou.forgetAnswer("sponsorship", { country: "US" }),
+  ).toBe(true);
+
+  const eligible = {
+    settledBy: Date.now() + 60_000,
+    activeIds: [] as number[],
+  };
+  expect(first.applications.claimNext(new Set(), eligible)?.id).toBe(app1.id);
+  expect(first.applications.claimNext(new Set(), eligible)).toBeNull();
+  expect(first.applications.getApplication(app2.id)?.state).toBe("needs_you");
+
+  // Standalone Saved answers edit (free-form prompt like "Good contact hours"
+  // for "When can we call?") still schedules a durable facts recheck for the
+  // Apply model across restart.
+  first.applications.needsYou.remember({
+    key: "contact_hours",
+    prompt: "Good contact hours",
+    scope: {},
+    input: "text",
+    options: [],
+    answer: "Weekdays after 2 PM",
+  });
+
+  first.jobs.close();
+  stores.splice(stores.indexOf(first.jobs), 1);
+
+  const reopened = open(file);
+  const eligibleAfter = {
+    settledBy: Date.now() + 60_000,
+    activeIds: [] as number[],
+  };
+  expect(reopened.applications.claimNext(new Set(), eligibleAfter)?.id).toBe(
+    app2.id,
+  );
+});
+
+it("answering a job-specific Needs you question on the same ATS wakes only that application and never wakes another employer with a similar prompt", () => {
+  const folder = mkdtempSync(
+    path.join(tmpdir(), "nestor-same-ats-distinct-key-"),
+  );
+  folders.push(folder);
+  const file = path.join(folder, "job-store.sqlite");
+  const first = open(file);
+  const memory = first.applications.needsYou;
+  const ids = add(first.jobs, 2);
+  first.applications.applyJobs({ selection: { ids } });
+  const employerA = first.applications.claimNext()!;
+  const employerB = first.applications.claimNext()!;
+
+  const askA = memory.request(
+    question(employerA.id, employerA.attempt, {
+      fieldKey: "why_here_a",
+      key: "job_1_why_do_you_want_to_work_here",
+      scope: { siteOrigin: "https://boards.greenhouse.io" },
+      prompt: "Why do you want to work here?",
+      input: "text",
+      reusePrompt: false,
+      askReason: { kind: "no_source", detail: "Job-specific motivation question." },
+    }),
+    { reuseAnswers: false },
+  );
+  if (askA.status !== "needs_you") throw new Error("Expected employer A card.");
+
+  // Second employer on the exact same ATS asks the identical prompt under its own job-specific key.
+  memory.request(
+    question(employerB.id, employerB.attempt, {
+      fieldKey: "why_here_b",
+      key: "job_2_why_do_you_want_to_work_here",
+      scope: { siteOrigin: "https://boards.greenhouse.io" },
+      prompt: "Why do you want to work here?",
+      input: "text",
+      reusePrompt: false,
+      askReason: { kind: "no_source", detail: "Job-specific motivation question." },
+    }),
+    { reuseAnswers: false },
+  );
+
+  memory.answer({
+    id: askA.task.id,
+    answer: "Excited about Employer A's distributed database work.",
+    remember: true,
+  });
+
+  // Persist across restart and verify ONLY employerA wakes; employerB stays parked.
+  first.jobs.close();
+  stores.splice(stores.indexOf(first.jobs), 1);
+
+  const reopened = open(file);
+  const eligible = {
+    settledBy: Date.now() + 60_000,
+    activeIds: [] as number[],
+  };
+  expect(reopened.applications.claimNext(new Set(), eligible)?.id).toBe(
+    employerA.id,
+  );
+  expect(reopened.applications.claimNext(new Set(), eligible)).toBeNull();
+  expect(reopened.applications.getApplication(employerB.id)?.state).toBe(
+    "needs_you",
+  );
+});
+
+it("answering a Needs you question with remember:true wakes another application on a different ATS sharing the exact same answer_key across restart", () => {
+  const folder = mkdtempSync(
+    path.join(tmpdir(), "nestor-cross-ats-exact-key-"),
+  );
+  folders.push(folder);
+  const file = path.join(folder, "job-store.sqlite");
+  const first = open(file);
+  const memory = first.applications.needsYou;
+  const ids = add(first.jobs, 3);
+  first.applications.applyJobs({ selection: { ids } });
+  const greenhouseApp = first.applications.claimNext()!;
+  const leverApp = first.applications.claimNext()!;
+  const unrelatedApp = first.applications.claimNext()!;
+
+  const greenhouseAsk = memory.request(
+    question(greenhouseApp.id, greenhouseApp.attempt, {
+      fieldKey: "spanish_gh",
+      key: "spanish_proficiency",
+      scope: { siteOrigin: "https://boards.greenhouse.io" },
+      prompt: "Do you speak Spanish?",
+      input: "boolean",
+      reusePrompt: false,
+      askReason: { kind: "no_source", detail: "Not in profile." },
+    }),
+    { reuseAnswers: false },
+  );
+  if (greenhouseAsk.status !== "needs_you")
+    throw new Error("Expected Greenhouse card.");
+
+  // Different ATS origin, exact same persisted answer_key.
+  memory.request(
+    question(leverApp.id, leverApp.attempt, {
+      fieldKey: "spanish_lever",
+      key: "spanish_proficiency",
+      scope: { siteOrigin: "https://jobs.lever.co" },
+      prompt: "Do you speak Spanish?",
+      input: "boolean",
+      reusePrompt: false,
+      askReason: { kind: "no_source", detail: "Not in profile." },
+    }),
+    { reuseAnswers: false },
+  );
+
+  // Unrelated application waiting on a different question key.
+  memory.request(
+    question(unrelatedApp.id, unrelatedApp.attempt, {
+      fieldKey: "math_grade",
+      key: "canonical_math_grade",
+      scope: { siteOrigin: "https://boards.greenhouse.io" },
+      prompt: "What was your high school mathematics grade?",
+      input: "text",
+      reusePrompt: false,
+      askReason: { kind: "no_source", detail: "Not in profile." },
+    }),
+    { reuseAnswers: false },
+  );
+
+  memory.answer({ id: greenhouseAsk.task.id, answer: "Yes", remember: true });
+
+  // Close and reopen to prove Lever's recheck persists across restart while unrelated stays parked.
+  first.jobs.close();
+  stores.splice(stores.indexOf(first.jobs), 1);
+
+  const reopened = open(file);
+  const eligible = {
+    settledBy: Date.now() + 60_000,
+    activeIds: [] as number[],
+  };
+  const claimed1 = reopened.applications.claimNext(new Set(), eligible);
+  const claimed2 = reopened.applications.claimNext(new Set(), eligible);
+  expect([claimed1?.id, claimed2?.id].sort()).toEqual(
+    [greenhouseApp.id, leverApp.id].sort(),
+  );
+  expect(reopened.applications.claimNext(new Set(), eligible)).toBeNull();
+  expect(reopened.applications.getApplication(unrelatedApp.id)?.state).toBe(
+    "needs_you",
+  );
+});
+
+it("answering a reusePrompt=true card on the same ATS does not resolve or queue a distinct-key question with different options", () => {
+  const { jobs, applications } = open();
+  const memory = applications.needsYou;
+  const ids = add(jobs, 2);
+  applications.applyJobs({ selection: { ids } });
+  const appA = applications.claimNext()!;
+  const appB = applications.claimNext()!;
+  const askA = memory.request(
+    question(appA.id, appA.attempt, {
+      fieldKey: "source_a",
+      key: "source_a_key",
+      scope: { siteOrigin: "https://boards.greenhouse.io" },
+      prompt: "How did you hear about us?",
+      input: "choice",
+      options: ["LinkedIn", "Other"],
+      reusePrompt: true,
+    }),
+    { reuseAnswers: false },
+  );
+  if (askA.status !== "needs_you") throw new Error("Expected card A.");
+  const askB = memory.request(
+    question(appB.id, appB.attempt, {
+      fieldKey: "source_b",
+      key: "source_b_key",
+      scope: { siteOrigin: "https://boards.greenhouse.io" },
+      prompt: "How did you hear about us?",
+      input: "choice",
+      options: ["Referral", "Other"],
+      reusePrompt: true,
+    }),
+    { reuseAnswers: false },
+  );
+  if (askB.status !== "needs_you") throw new Error("Expected card B.");
+
+  const res = memory.answer({
+    id: askA.task.id,
+    answer: "Other",
+    remember: true,
+  });
+  expect(res).toEqual({ resolved: true, queued: 1 });
+  expect(applications.getApplication(appB.id)?.state).toBe("needs_you");
+  expect(memory.details(askB.task.id)).not.toBeNull();
+});
+
+it("answering and remembering Card A leaves a reworded Card B (different answer_key, same site) paused across both live answer and startup reconciliation while keeping saved-answer reuse", () => {
+  const folder = mkdtempSync(
+    path.join(tmpdir(), "nestor-reconcile-exact-key-"),
+  );
+  folders.push(folder);
+  const file = path.join(folder, "job-store.sqlite");
+  const first = open(file);
+  const memory = first.applications.needsYou;
+  const ids = add(first.jobs, 3);
+  const [jobA, jobB, jobC] = ids as [number, number, number];
+  first.applications.applyJobs({ selection: { ids: [jobA, jobB] } });
+  const appA = first.applications.claimNext()!;
+  const appB = first.applications.claimNext()!;
+
+  const askA = memory.request(
+    question(appA.id, appA.attempt, {
+      fieldKey: "notice_a",
+      key: "notice_period_a",
+      scope: { siteOrigin: "https://boards.greenhouse.io" },
+      prompt: "What is your notice period?",
+      input: "text",
+      reusePrompt: true,
+    }),
+    { reuseAnswers: false },
+  );
+  if (askA.status !== "needs_you") throw new Error("Expected card A.");
+
+  const askB = memory.request(
+    question(appB.id, appB.attempt, {
+      fieldKey: "notice_b",
+      key: "notice_period_b",
+      scope: { siteOrigin: "https://boards.greenhouse.io" },
+      prompt: "How much notice do you need to give?",
+      input: "text",
+      reusePrompt: true,
+    }),
+    { reuseAnswers: false },
+  );
+  if (askB.status !== "needs_you") throw new Error("Expected card B.");
+
+  // Live answer+remember on Card A resolves only Card A; reworded Card B stays paused.
+  expect(
+    memory.answer({
+      id: askA.task.id,
+      answer: "30 days",
+      remember: true,
+    }),
+  ).toEqual({ resolved: true, queued: 1 });
+  expect(first.applications.getApplication(appA.id)?.state).toBe("queued");
+  expect(first.applications.getApplication(appB.id)?.state).toBe("needs_you");
+  expect(memory.details(askB.task.id)).not.toBeNull();
+
+  // Startup reconciliation after reopening MUST NOT resolve or wake Card B.
+  first.jobs.close();
+  stores.splice(stores.indexOf(first.jobs), 1);
+
+  const reopened = open(file);
+  expect(reopened.applications.needsYou.reconcileSavedQuestions()).toBe(0);
+  expect(reopened.applications.getApplication(appB.id)?.state).toBe(
+    "needs_you",
+  );
+  expect(reopened.applications.needsYou.details(askB.task.id)).not.toBeNull();
+
+  const eligible = {
+    settledBy: Date.now() + 60_000,
+    activeIds: [] as number[],
+  };
+  expect(reopened.applications.claimNext(new Set(), eligible)?.id).toBe(appA.id);
+  expect(reopened.applications.claimNext(new Set(), eligible)).toBeNull();
+
+  // Saved-answer reuse during a normal application run remains intact.
+  const reusable = readSavedApplicationAnswers(reopened.jobs);
+  expect(
+    reusable.some(
+      (entry) =>
+        entry.question === "What is your notice period?" &&
+        entry.answer === "30 days",
+    ),
+  ).toBe(true);
+  reopened.applications.applyJobs({ selection: { ids: [jobC] } });
+  const appC = reopened.applications.claimNext(new Set(), eligible)!;
+  expect(appC.id).not.toBe(appB.id);
+  expect(
+    reopened.applications.needsYou.request(
+      question(appC.id, appC.attempt, {
+        fieldKey: "notice_c",
+        key: "notice_period_c",
+        scope: { siteOrigin: "https://boards.greenhouse.io" },
+        prompt: "How much notice do you need to give?",
+        input: "text",
+        reusePrompt: true,
+      }),
+    ),
+  ).toEqual({ status: "answered", answer: "30 days" });
 });

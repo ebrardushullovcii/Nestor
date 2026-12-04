@@ -148,8 +148,11 @@ type FactsRecheck = { settledBy: number; activeIds: Iterable<number> };
 const CLAIMABLE_APPLICATION = `(a.state = 'queued' OR (a.state='needs_you' AND (
   a.id IN (SELECT application_id FROM application_details WHERE access_recheck=2)
   OR (a.posting_closed=0 AND a.disposition IS NULL AND a.submitted_at IS NULL
-    AND EXISTS (SELECT 1 FROM application_facts_revision f
-      WHERE f.id=1 AND f.revision>a.facts_revision AND f.changed_at<=?)
+    AND (
+      EXISTS (SELECT 1 FROM application_facts_revision f
+        WHERE f.id=1 AND f.revision>a.facts_revision AND f.changed_at<=?)
+      OR (a.answer_recheck_at IS NOT NULL AND a.answer_recheck_at<=?)
+    )
     AND EXISTS (SELECT 1 FROM application_needs_you n JOIN needs_you t ON t.id=n.task_id
       WHERE n.application_id=a.id AND t.kind='question' AND t.input<>'file' AND t.resolved_at IS NULL))
 ))) AND ${HAS_READY_RESUME}
@@ -160,8 +163,10 @@ function claimParameters(
   rejectedIds: ReadonlySet<number>,
   factsRecheck?: FactsRecheck,
 ) {
+  const settledBy = factsRecheck?.settledBy ?? null;
   return [
-    factsRecheck?.settledBy ?? null,
+    settledBy,
+    settledBy,
     JSON.stringify(factsRecheck ? [...factsRecheck.activeIds] : []),
     NESTOR_REQUEST_REJECTED_MESSAGE,
     JSON.stringify([...rejectedIds]),
@@ -1008,7 +1013,8 @@ export function createApplicationStore(store: JobStore) {
         const row =
           sql(`UPDATE applications SET state='running', attempt=attempt+1,
           person_send=1, review_refill=0, send_request=COALESCE(?, send_request),
-          error=NULL, updated_at=?, facts_revision=(SELECT revision FROM application_facts_revision WHERE id=1)
+          error=NULL, updated_at=?, facts_revision=(SELECT revision FROM application_facts_revision WHERE id=1),
+          answer_recheck_at=NULL
           WHERE id=? AND attempt=? AND submitted_at IS NULL
           AND (? IS NULL OR COALESCE(send_request,'')<>?)
           AND (state='ready' OR (state='uncertain' AND ? IS NOT NULL))
@@ -1047,7 +1053,8 @@ export function createApplicationStore(store: JobStore) {
         const now = Date.now();
         const row =
           sql(`UPDATE applications SET state='queued', review_refill=0,
-          queued_at=?, updated_at=?, error=NULL, disposition=NULL, posting_closed=0
+          queued_at=?, updated_at=?, error=NULL, disposition=NULL, posting_closed=0,
+          answer_recheck_at=NULL
           WHERE id=? AND attempt=? AND state IN ('ready','needs_you','stopped','failed')
           AND submitted_at IS NULL
           AND COALESCE(json_extract(submission_outcome_json,'$.outcome'),'not_submitted')='not_submitted'
@@ -1513,6 +1520,7 @@ export function createApplicationStore(store: JobStore) {
         const row = sql(
           `UPDATE applications SET state = 'running', attempt = attempt + 1, updated_at = ?,
            facts_revision = (SELECT revision FROM application_facts_revision WHERE id=1),
+           answer_recheck_at = NULL,
            error = CASE WHEN error = ? THEN NULL ELSE error END
            WHERE id = (
              SELECT a.id FROM applications a JOIN jobs j ON j.id = a.job_id
@@ -1674,7 +1682,7 @@ export function createApplicationStore(store: JobStore) {
     stop(id: number): boolean {
       return store.transaction(() => {
         const row = sql(
-          `UPDATE applications SET state = 'stopped', updated_at = ?
+          `UPDATE applications SET state = 'stopped', updated_at = ?, answer_recheck_at = NULL
            WHERE id = ? AND state IN ('queued', 'running', 'needs_you', 'ready')
            RETURNING job_id, error`,
         ).get(Date.now(), id) as

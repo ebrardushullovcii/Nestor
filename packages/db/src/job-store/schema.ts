@@ -178,6 +178,8 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
   { table: "profile", column: "street_address", definition: "TEXT" },
   { table: "profile", column: "postal_code", definition: "TEXT" },
   { table: "profile", column: "date_of_birth", definition: "TEXT" },
+  // Per-application timestamp when a saved answer matched an open question.
+  { table: "applications", column: "answer_recheck_at", definition: "INTEGER" },
 ];
 
 const JOBS = `

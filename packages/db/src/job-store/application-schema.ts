@@ -87,7 +87,8 @@ CREATE TABLE IF NOT EXISTS applications (
   -- The call ID of the last send request from the sidebar, kept so the same
   -- call never starts a second send.
   send_request TEXT,
-  facts_revision INTEGER NOT NULL DEFAULT 0
+  facts_revision INTEGER NOT NULL DEFAULT 0,
+  answer_recheck_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS applications_by_updated ON applications(updated_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS applications_by_state ON applications(state, updated_at DESC, id DESC);
