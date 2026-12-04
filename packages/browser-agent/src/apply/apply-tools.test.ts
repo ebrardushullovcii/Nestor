@@ -1,10 +1,16 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+import { KEYBOARD_TOOL_DEFINITIONS } from "../keyboard-tools";
+import {
+  createVisualPageTools,
+  VISUAL_PAGE_TOOL_DEFINITIONS,
+} from "../visual-page-tools";
 import {
   FILL_FIELDS_TOOL_DEFINITION,
   getApplyToolDefinitions,
   parseFillFields,
   parseApplyProposal,
 } from "./apply-tools";
+import type { ApplyFormObservation, ApplyPageHands } from "./types";
 
 test("finish publishes the same nonblank prior-submission fields it parses", () => {
   const finish = getApplyToolDefinitions().find(
@@ -372,4 +378,189 @@ test("finish rejects needsPerson: true with empty or omitted forPerson so the mo
       }),
     ),
   ).toEqual({ ok: false, error: expectedError });
+});
+
+const UNSUPPORTED_RESPONSES_SCHEMA_KEYS = new Set([
+  "if",
+  "then",
+  "else",
+  "dependentRequired",
+]);
+
+function collectForbiddenSchemaPaths(
+  value: unknown,
+  path: string,
+  findings: string[],
+): void {
+  if (Array.isArray(value)) {
+    value.forEach((entry, index) => {
+      collectForbiddenSchemaPaths(entry, `${path}[${index}]`, findings);
+    });
+    return;
+  }
+  if (typeof value !== "object" || value === null) return;
+  for (const [key, entry] of Object.entries(value)) {
+    const nextPath = `${path}.${key}`;
+    if (UNSUPPORTED_RESPONSES_SCHEMA_KEYS.has(key)) {
+      findings.push(nextPath);
+    }
+    collectForbiddenSchemaPaths(entry, nextPath, findings);
+  }
+}
+
+test("apply, fill_fields, visual, and keyboard wire schemas avoid unsupported OpenAI Responses keywords", () => {
+  const definitions = [
+    ...getApplyToolDefinitions(),
+    FILL_FIELDS_TOOL_DEFINITION,
+    ...VISUAL_PAGE_TOOL_DEFINITIONS,
+    ...KEYBOARD_TOOL_DEFINITIONS,
+  ];
+  const findings: string[] = [];
+  for (const definition of definitions) {
+    collectForbiddenSchemaPaths(
+      definition.function.parameters,
+      definition.function.name,
+      findings,
+    );
+  }
+  expect(findings).toEqual([]);
+
+  const pointerTool = VISUAL_PAGE_TOOL_DEFINITIONS.find(
+    ({ function: definition }) => definition.name === "pointer",
+  );
+  expect(pointerTool?.function.parameters).not.toHaveProperty("allOf");
+  expect(pointerTool?.function.description).toContain(
+    "drag requires endX/endY; hold requires durationMs",
+  );
+
+  const finishTool = getApplyToolDefinitions().find(
+    ({ function: definition }) => definition.name === "finish",
+  );
+  const forPerson = finishTool?.function.parameters.properties.forPerson as {
+    items?: {
+      oneOf?: Array<{
+        type?: string;
+        required?: string[];
+        additionalProperties?: boolean;
+        properties?: Record<string, { description?: string }>;
+      }>;
+    };
+  };
+  const oneOfBranches = forPerson.items?.oneOf ?? [];
+  const consolidateBranches = oneOfBranches.filter(
+    (branch) => branch.properties?.consolidateQuestionIds !== undefined,
+  );
+  expect(consolidateBranches).toHaveLength(2);
+  for (const branch of consolidateBranches) {
+    expect(branch.required).toEqual(
+      expect.arrayContaining(["existingQuestionId", "consolidateQuestionIds"]),
+    );
+    expect(branch.properties?.consolidateQuestionIds?.description).toContain(
+      "existingQuestionId",
+    );
+  }
+  const matchesOneOfObjectBranch = (item: Record<string, unknown>) =>
+    oneOfBranches.filter((branch) => {
+      if (branch.type !== "object" || !branch.properties) return false;
+      const keys = Object.keys(item);
+      if (
+        branch.additionalProperties === false &&
+        keys.some((key) => !(key in branch.properties!))
+      ) {
+        return false;
+      }
+      return (branch.required ?? []).every((req) => req in item);
+    }).length === 1;
+  // Published wire schema and runtime validation agree on consolidation items.
+  expect(
+    matchesOneOfObjectBranch({ ref: "c1", consolidateQuestionIds: [2] }),
+  ).toBe(false);
+  expect(
+    matchesOneOfObjectBranch({
+      refs: ["c1", "c2"],
+      question: "What is your preferred work location?",
+      consolidateQuestionIds: [2],
+    }),
+  ).toBe(false);
+  expect(
+    matchesOneOfObjectBranch({
+      ref: "c1",
+      existingQuestionId: 1,
+      consolidateQuestionIds: [2],
+    }),
+  ).toBe(true);
+  expect(
+    matchesOneOfObjectBranch({
+      refs: ["c1", "c2"],
+      question: "What is your preferred work location?",
+      existingQuestionId: 1,
+      consolidateQuestionIds: [2],
+    }),
+  ).toBe(true);
+});
+
+test("runtime validation still enforces pointer drag/hold and finish consolidateQuestionIds requirements", async () => {
+  const pointer = vi.fn();
+  const hands = { pointer } as unknown as ApplyPageHands;
+  const observe = vi.fn(() => Promise.resolve({} as ApplyFormObservation));
+  const pointerTool = createVisualPageTools(hands, observe).find(
+    (tool) => tool.definition.function.name === "pointer",
+  )!;
+
+  for (const [args, expectedError] of [
+    [{ action: "drag", x: 10, y: 20 }, "endX and endY"],
+    [{ action: "drag", x: 10, y: 20, endX: 40 }, "endX and endY"],
+    [{ action: "drag", x: 10, y: 20, endY: 50 }, "endX and endY"],
+    [{ action: "hold", x: 10, y: 20 }, "durationMs"],
+  ] as const) {
+    const result = await pointerTool.execute(JSON.stringify(args), { step: 1 });
+    expect(result).toMatchObject({
+      kind: "ok",
+      status: "failed",
+      content: expect.stringContaining(expectedError) as string,
+    });
+  }
+  expect(pointer).not.toHaveBeenCalled();
+
+  for (const item of [
+    { ref: "c1", consolidateQuestionIds: [2] },
+    {
+      refs: ["c1", "c2"],
+      question: "What is your preferred work location?",
+      consolidateQuestionIds: [2],
+    },
+  ]) {
+    const parsed = parseApplyProposal(
+      "finish",
+      JSON.stringify({
+        reason: "Needs the person's answer.",
+        needsPerson: true,
+        forPerson: [item],
+      }),
+    );
+    expect(parsed.ok).toBe(false);
+    if (!parsed.ok) {
+      expect(parsed.error).toContain("existingQuestionId");
+    }
+  }
+
+  for (const item of [
+    { ref: "c1", existingQuestionId: 1, consolidateQuestionIds: [2] },
+    {
+      refs: ["c1", "c2"],
+      question: "What is your preferred work location?",
+      existingQuestionId: 1,
+      consolidateQuestionIds: [2],
+    },
+  ]) {
+    const parsed = parseApplyProposal(
+      "finish",
+      JSON.stringify({
+        reason: "Needs the person's answer.",
+        needsPerson: true,
+        forPerson: [item],
+      }),
+    );
+    expect(parsed.ok).toBe(true);
+  }
 });
