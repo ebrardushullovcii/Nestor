@@ -25,6 +25,11 @@ import {
 } from "@nestor/contracts";
 import type { JobStore } from "./job-store";
 import {
+  profileDataDirectory,
+  rebaseProfileResumeSource,
+  rebaseProfileResumeSourcePath,
+} from "./document-paths";
+import {
   createProfileRecords,
   PROFILE_RECORDS_SCHEMA,
 } from "./profile-records";
@@ -126,6 +131,8 @@ function initializeProfileStore(store: JobStore) {
       sourceFields,
     ),
   );
+  const dataDir = profileDataDirectory(store);
+  rebaseProfileResumeSource(store);
   store.transaction(() =>
     store
       .sql("INSERT OR IGNORE INTO profile_identity(id,profile_id) VALUES (1,?)")
@@ -172,6 +179,17 @@ function initializeProfileStore(store: JobStore) {
       | { fullName: string | null; email: string | null }
       | undefined;
     if (!identity?.fullName && !identity?.email) delete data.sourceIdentity;
+    if (typeof data.storagePath === "string" && data.storagePath) {
+      data.storagePath = rebaseProfileResumeSourcePath(
+        data.storagePath,
+        dataDir,
+        {
+          sourceId: typeof data.sourceId === "string" ? data.sourceId : null,
+          fileName: typeof data.fileName === "string" ? data.fileName : null,
+          sha256: typeof data.sha256 === "string" ? data.sha256 : null,
+        },
+      );
+    }
     return ResumeSourceDocumentSchema.parse({
       ...data,
       textContent:
@@ -357,10 +375,18 @@ function initializeProfileStore(store: JobStore) {
       ownership: StoredProfile["resumeIdentityOwnership"] = null,
     ): void {
       const parsed = ResumeSourceDocumentSchema.parse(document);
+      const resolvedStoragePath = parsed.storagePath
+        ? rebaseProfileResumeSourcePath(parsed.storagePath, dataDir, {
+            sourceId: parsed.id,
+            fileName: parsed.fileName,
+            sha256: parsed.sha256,
+          })
+        : parsed.storagePath;
       store.transaction(() => {
         const flat = flatten(
           {
             ...parsed,
+            storagePath: resolvedStoragePath,
             sourceId: parsed.id,
             ownership: ownership ?? {
               acknowledgedSourceFullName: null,

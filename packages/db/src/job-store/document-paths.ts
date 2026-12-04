@@ -1,0 +1,773 @@
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  type Dirent,
+} from "node:fs";
+import path from "node:path";
+
+import type { JobStore } from "./job-store";
+
+const PROFILE_DOCUMENT_ROOTS = ["documents", "exports"] as const;
+type ProfileDocumentRoot = (typeof PROFILE_DOCUMENT_ROOTS)[number];
+
+/**
+ * Subpaths that unambiguously belong to Nestor's managed profile layout.
+ * When a stored path points inside one of these subpaths and the exact
+ * relative file does not exist in the active profile, we must NOT collapse it
+ * to a bare basename lookup (which could cross-wire a missing UUID-scoped
+ * resume PDF to a different job's file of the same filename).
+ */
+const STRUCTURED_PROFILE_SUBPATHS: readonly string[] = [
+  "documents/resumes/",
+  "documents/candidate-assets/",
+  "documents/application-documents/",
+  "exports/",
+];
+
+const RESUME_PDF_FALLBACK_SUBDIRS: readonly string[] = [
+  "documents/resumes/generated",
+  "documents/resumes/applications",
+  "documents/resumes",
+  "exports",
+  "documents",
+];
+
+const RESUME_SOURCE_FALLBACK_SUBDIRS: readonly string[] = [
+  "documents/resumes",
+  "documents",
+  "exports",
+  "documents/resumes/generated",
+];
+
+const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/iu;
+
+const rebasedResumeStores = new WeakSet<JobStore>();
+const rebasedArtifactStores = new WeakSet<JobStore>();
+const rebasedProfileStores = new WeakSet<JobStore>();
+const rebasedProfileHistoryStores = new WeakSet<JobStore>();
+
+export interface RebaseProfileDocumentPathOptions {
+  /**
+   * Relative subdirectories under `dataDir` to search by basename when a dead
+   * unstructured absolute path (such as `/tmp/...`) has no matching profile
+   * subdirectory marker.
+   */
+  fallbackSubdirs?: readonly string[] | undefined;
+  /** Override platform detection (primarily for cross-OS unit tests). */
+  platform?: NodeJS.Platform | undefined;
+}
+
+export interface ProfileResumeSourcePathMetadata {
+  sourceId?: string | null | undefined;
+  fileName?: string | null | undefined;
+  sha256?: string | null | undefined;
+  /** Override platform detection (primarily for cross-OS unit tests). */
+  platform?: NodeJS.Platform | undefined;
+}
+
+export function profileDataDirectory(store: JobStore): string | null {
+  const rows = store.sql("PRAGMA database_list").all() as {
+    name: string;
+    file: string;
+  }[];
+  const mainFile = rows.find((row) => row.name === "main")?.file;
+  return mainFile ? path.dirname(mainFile) : null;
+}
+
+function isPathInsideDirectory(rootDir: string, targetPath: string): boolean {
+  const resolvedRoot = path.resolve(rootDir);
+  const resolvedTarget = path.resolve(targetPath);
+  const relative = path.relative(resolvedRoot, resolvedTarget);
+  return (
+    relative.length > 0 &&
+    relative !== ".." &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative)
+  );
+}
+
+function isRealPathInsideDirectory(
+  rootDir: string,
+  targetPath: string,
+): boolean {
+  try {
+    return isPathInsideDirectory(
+      realpathSync(rootDir),
+      realpathSync(targetPath),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isExistingRegularFile(filePath: string): boolean {
+  try {
+    return statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function isExistingContainedFile(rootDir: string, candidate: string): boolean {
+  return (
+    isPathInsideDirectory(rootDir, candidate) &&
+    isExistingRegularFile(candidate) &&
+    isRealPathInsideDirectory(rootDir, candidate)
+  );
+}
+
+function hasUnsafeTraversal(normalizedPath: string): boolean {
+  if (normalizedPath.includes("\0")) return true;
+  return normalizedPath.split("/").some((segment) => segment === "..");
+}
+
+function extractSafeSegments(subpath: string): string[] | null {
+  if (subpath.includes("\0")) return null;
+  const rawSegments = subpath.split("/").filter(Boolean);
+  if (rawSegments.length === 0) return null;
+  const segments: string[] = [];
+  for (const segment of rawSegments) {
+    if (segment === ".." || segment === ".") return null;
+    // Reject Windows drive specifiers embedded inside a relative subpath.
+    if (/^[A-Za-z]:/u.test(segment)) return null;
+    segments.push(segment);
+  }
+  return segments.length > 0 ? segments : null;
+}
+
+function extractSafeFileName(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.includes("\0")) return null;
+  const normalized = trimmed.replaceAll("\\", "/");
+  if (hasUnsafeTraversal(normalized)) return null;
+  const baseName = path.posix.basename(normalized);
+  if (
+    !baseName ||
+    baseName === "." ||
+    baseName === ".." ||
+    /^[A-Za-z]:/u.test(baseName)
+  ) {
+    return null;
+  }
+  return baseName;
+}
+
+function isAbsoluteAnyOs(storedPath: string): boolean {
+  return (
+    storedPath.startsWith("/") ||
+    storedPath.startsWith("\\\\") ||
+    /^[A-Za-z]:[\\/]/u.test(storedPath)
+  );
+}
+
+/**
+ * True when `storedPath` is an absolute path written in another OS's syntax
+ * (e.g., POSIX `/Users/...` on Windows, or Windows `C:\...` / `\\server\...` on
+ * macOS/Linux). On Windows, Node's `existsSync("/Users/...")` resolves against
+ * the current drive root; treating foreign-OS absolute paths as non-native
+ * guarantees they always rebase into the active profile when present.
+ */
+export function isForeignOsAbsolutePath(
+  storedPath: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (platform === "win32") {
+    return storedPath.startsWith("/") && !storedPath.startsWith("//");
+  }
+  return /^[A-Za-z]:[\\/]/u.test(storedPath) || storedPath.startsWith("\\\\");
+}
+
+interface RootMarkerMatch {
+  root: ProfileDocumentRoot;
+  index: number;
+  subpath: string;
+  isStructured: boolean;
+}
+
+function findRootMarkerMatches(normalizedPath: string): RootMarkerMatch[] {
+  const lowered = normalizedPath.toLowerCase();
+  const matches: RootMarkerMatch[] = [];
+  for (const root of PROFILE_DOCUMENT_ROOTS) {
+    const marker = `/${root}/`;
+    let searchFrom = lowered.length;
+    while (searchFrom >= 0) {
+      const index = lowered.lastIndexOf(marker, searchFrom);
+      if (index === -1) break;
+      const subpath = normalizedPath.slice(index + marker.length);
+      const loweredRelative = `${root}/${subpath.toLowerCase()}`;
+      const isStructured = STRUCTURED_PROFILE_SUBPATHS.some((prefix) =>
+        loweredRelative.startsWith(prefix),
+      );
+      matches.push({ root, index, subpath, isStructured });
+      searchFrom = index - 1;
+    }
+  }
+  matches.sort((left, right) => right.index - left.index);
+  return matches;
+}
+
+function sha256OfFile(filePath: string): string | null {
+  try {
+    return createHash("sha256").update(readFileSync(filePath)).digest("hex");
+  } catch {
+    return null;
+  }
+}
+
+function findFileBySha256InSubdirs(
+  dataDir: string,
+  subdirs: readonly string[],
+  expectedSha256: string,
+): string | null {
+  const targetDigest = expectedSha256.toLowerCase();
+  for (const subdir of subdirs) {
+    const folder = path.join(dataDir, ...subdir.split("/"));
+    if (!isPathInsideDirectory(dataDir, folder)) continue;
+    let entries: Dirent[];
+    try {
+      entries = readdirSync(folder, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    const fileNames = entries
+      .filter((entry) => entry.isFile() && !entry.isSymbolicLink())
+      .map((entry) => entry.name)
+      .sort();
+    for (const name of fileNames) {
+      const candidate = path.join(folder, name);
+      if (!isExistingContainedFile(dataDir, candidate)) continue;
+      if (sha256OfFile(candidate) === targetDigest) return candidate;
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves a stored profile document path against the active profile directory
+ * (`dataDir`) across OS and profile relocations.
+ *
+ * - Relative paths under `documents/...` or `exports/...` (with `/` or `\`
+ *   separators) always resolve into `dataDir` when traversal-free.
+ * - Absolute paths (POSIX or Windows) containing `/documents/...` or
+ *   `/exports/...` resolve into `dataDir` when the original path is from
+ *   another OS or no longer exists on disk and the active profile copy exists.
+ * - Dead unstructured absolute paths (such as `/tmp/...`, `/private/tmp/...`,
+ *   `/var/folders/...`, or temp/external paths) fall back to basename lookup
+ *   inside `options.fallbackSubdirs`.
+ * - Path traversal (`..`), null bytes, embedded drive prefixes, and symlinks
+ *   escaping `dataDir` are always rejected (returning `storedPath` unchanged).
+ */
+export function rebaseProfileDocumentPath(
+  storedPath: string,
+  dataDir: string | null,
+  options: RebaseProfileDocumentPathOptions = {},
+): string {
+  if (!dataDir || !storedPath) return storedPath;
+  const normalized = storedPath.replaceAll("\\", "/");
+  if (hasUnsafeTraversal(normalized)) return storedPath;
+
+  const platform = options.platform ?? process.platform;
+  const relativeCandidate = normalized.replace(/^(?:\.\/)+/u, "");
+  const loweredRelative = relativeCandidate.toLowerCase();
+
+  for (const root of PROFILE_DOCUMENT_ROOTS) {
+    const prefix = `${root}/`;
+    if (!loweredRelative.startsWith(prefix)) continue;
+    const segments = extractSafeSegments(
+      relativeCandidate.slice(prefix.length),
+    );
+    if (!segments) return storedPath;
+    const rebased = path.join(dataDir, root, ...segments);
+    if (!isPathInsideDirectory(dataDir, rebased)) return storedPath;
+    if (existsSync(rebased) && !isRealPathInsideDirectory(dataDir, rebased)) {
+      return storedPath;
+    }
+    return rebased;
+  }
+
+  const foreignOs = isForeignOsAbsolutePath(storedPath, platform);
+  const matches = findRootMarkerMatches(normalized);
+  let matchedStructuredRoot = false;
+
+  for (const match of matches) {
+    if (match.isStructured) matchedStructuredRoot = true;
+    const segments = extractSafeSegments(match.subpath);
+    if (!segments) continue;
+    const rebased = path.join(dataDir, match.root, ...segments);
+    if (!isPathInsideDirectory(dataDir, rebased)) continue;
+    if (!foreignOs && path.resolve(storedPath) === path.resolve(rebased)) {
+      return storedPath;
+    }
+    if (
+      (foreignOs || !existsSync(storedPath)) &&
+      isExistingContainedFile(dataDir, rebased)
+    ) {
+      return rebased;
+    }
+  }
+
+  if (matchedStructuredRoot) return storedPath;
+
+  const fallbackSubdirs = options.fallbackSubdirs ?? [];
+  if (
+    fallbackSubdirs.length > 0 &&
+    isAbsoluteAnyOs(storedPath) &&
+    (foreignOs || !existsSync(storedPath))
+  ) {
+    const baseName = extractSafeFileName(normalized);
+    if (baseName) {
+      for (const subdir of fallbackSubdirs) {
+        const candidate = path.join(dataDir, ...subdir.split("/"), baseName);
+        if (isExistingContainedFile(dataDir, candidate)) return candidate;
+      }
+    }
+  }
+
+  return storedPath;
+}
+
+/**
+ * Resolves a stored resume PDF path against the active profile data directory
+ * across OS moves, relocated `/documents/...` or `/exports/...` paths, and
+ * legacy `/tmp/...` paths whose original location no longer exists on disk.
+ */
+export function rebaseResumePdfPath(
+  storedPath: string,
+  dataDir: string | null,
+  options: Pick<RebaseProfileDocumentPathOptions, "platform"> = {},
+): string {
+  return rebaseProfileDocumentPath(storedPath, dataDir, {
+    fallbackSubdirs: RESUME_PDF_FALLBACK_SUBDIRS,
+    ...(options.platform ? { platform: options.platform } : {}),
+  });
+}
+
+/**
+ * Resolves `profile_resume_source.storage_path` against the active profile
+ * directory. Handles relocated `/documents/...` and `/exports/...` paths,
+ * relative paths, and dead `/tmp/...` or external absolute paths using the
+ * source's working-copy naming (`<timestamp>_<fileName>`), basename lookup in
+ * `documents/resumes/`, and optional SHA-256 matching inside the profile.
+ */
+export function rebaseProfileResumeSourcePath(
+  storedPath: string,
+  dataDir: string | null,
+  metadata: ProfileResumeSourcePathMetadata = {},
+): string {
+  if (!dataDir || !storedPath) return storedPath;
+  const normalized = storedPath.replaceAll("\\", "/");
+  if (hasUnsafeTraversal(normalized)) return storedPath;
+
+  const platform = metadata.platform ?? process.platform;
+  const direct = rebaseProfileDocumentPath(storedPath, dataDir, {
+    fallbackSubdirs: [],
+    platform,
+  });
+  if (direct !== storedPath) return direct;
+
+  if (!isAbsoluteAnyOs(storedPath)) return storedPath;
+  const foreignOs = isForeignOsAbsolutePath(storedPath, platform);
+  if (!foreignOs && existsSync(storedPath)) return storedPath;
+
+  // Preserve missing-file behavior when an already-structured profile path is absent.
+  const matches = findRootMarkerMatches(normalized);
+  if (matches.some((match) => match.isStructured)) return storedPath;
+
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  const addCandidate = (candidate: string) => {
+    const resolved = path.resolve(candidate);
+    if (seen.has(resolved)) return;
+    seen.add(resolved);
+    if (isExistingContainedFile(dataDir, candidate)) {
+      candidates.push(candidate);
+    }
+  };
+
+  const timestamp = metadata.sourceId
+    ? /^resume_(\d+)$/u.exec(metadata.sourceId)?.[1]
+    : null;
+  const safeMetaFileName = extractSafeFileName(metadata.fileName);
+  const safePathBaseName = extractSafeFileName(normalized);
+
+  if (timestamp && safeMetaFileName) {
+    addCandidate(
+      path.join(
+        dataDir,
+        "documents",
+        "resumes",
+        `${timestamp}_${safeMetaFileName}`,
+      ),
+    );
+  }
+  if (safePathBaseName) {
+    for (const subdir of RESUME_SOURCE_FALLBACK_SUBDIRS) {
+      addCandidate(path.join(dataDir, ...subdir.split("/"), safePathBaseName));
+    }
+  }
+  if (safeMetaFileName && safeMetaFileName !== safePathBaseName) {
+    for (const subdir of RESUME_SOURCE_FALLBACK_SUBDIRS) {
+      addCandidate(path.join(dataDir, ...subdir.split("/"), safeMetaFileName));
+    }
+  }
+
+  const normalizedSha =
+    metadata.sha256 && SHA256_HEX_PATTERN.test(metadata.sha256.trim())
+      ? metadata.sha256.trim().toLowerCase()
+      : null;
+
+  if (normalizedSha) {
+    for (const candidate of candidates) {
+      if (sha256OfFile(candidate) === normalizedSha) return candidate;
+    }
+    const shaMatch = findFileBySha256InSubdirs(
+      dataDir,
+      ["documents/resumes", "exports"],
+      normalizedSha,
+    );
+    if (shaMatch) return shaMatch;
+  }
+
+  return candidates[0] ?? storedPath;
+}
+
+function rebaseResumeBeforeJson(rawJson: string, dataDir: string): string {
+  try {
+    const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+    let changed = false;
+    if (typeof parsed.pdf_path === "string" && parsed.pdf_path) {
+      const rebased = rebaseResumePdfPath(parsed.pdf_path, dataDir);
+      if (rebased !== parsed.pdf_path) {
+        parsed.pdf_path = rebased;
+        changed = true;
+      }
+    }
+    if (typeof parsed.previous_json === "string" && parsed.previous_json) {
+      try {
+        const previous = JSON.parse(parsed.previous_json) as Record<
+          string,
+          unknown
+        >;
+        if (typeof previous.pdfPath === "string" && previous.pdfPath) {
+          const rebasedPrev = rebaseResumePdfPath(previous.pdfPath, dataDir);
+          if (rebasedPrev !== previous.pdfPath) {
+            previous.pdfPath = rebasedPrev;
+            parsed.previous_json = JSON.stringify(previous);
+            changed = true;
+          }
+        }
+      } catch {
+        // Leave malformed legacy nested JSON untouched.
+      }
+    }
+    return changed ? JSON.stringify(parsed) : rawJson;
+  } catch {
+    return rawJson;
+  }
+}
+
+export function rebaseProfileRevisionJson(
+  rawJson: string,
+  dataDir: string | null,
+): string {
+  if (!dataDir) return rawJson;
+  try {
+    const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+    let changed = false;
+    for (const field of ["snapshotProfile", "snapshotProfileAfter"] as const) {
+      const snapshot = parsed[field];
+      if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot))
+        continue;
+      const baseResume = (snapshot as Record<string, unknown>).baseResume;
+      if (
+        !baseResume ||
+        typeof baseResume !== "object" ||
+        Array.isArray(baseResume)
+      )
+        continue;
+      const resumeObj = baseResume as Record<string, unknown>;
+      if (typeof resumeObj.storagePath !== "string" || !resumeObj.storagePath)
+        continue;
+      const rebased = rebaseProfileResumeSourcePath(
+        resumeObj.storagePath,
+        dataDir,
+        {
+          sourceId: typeof resumeObj.id === "string" ? resumeObj.id : null,
+          fileName:
+            typeof resumeObj.fileName === "string" ? resumeObj.fileName : null,
+          sha256:
+            typeof resumeObj.sha256 === "string" ? resumeObj.sha256 : null,
+        },
+      );
+      if (rebased !== resumeObj.storagePath) {
+        resumeObj.storagePath = rebased;
+        changed = true;
+      }
+    }
+    return changed ? JSON.stringify(parsed) : rawJson;
+  } catch {
+    return rawJson;
+  }
+}
+
+/**
+ * Re-homes relocated paths in `resumes` (`pdf_path`, `previous_json`),
+ * `resume_pdf_assets` (`path`), and `resume_changes` (`before_json`).
+ */
+export function rebaseResumeTablePaths(store: JobStore): void {
+  const dataDir = profileDataDirectory(store);
+  if (!dataDir || rebasedResumeStores.has(store)) return;
+  rebasedResumeStores.add(store);
+  const { sql } = store;
+
+  const assetRows = sql(
+    "SELECT job_id, path, approved_at, sha256 FROM resume_pdf_assets",
+  ).all() as {
+    job_id: number;
+    path: string;
+    approved_at: number;
+    sha256: string;
+  }[];
+  const assetUpdates = assetRows
+    .map((row) => ({
+      row,
+      rebased: rebaseResumePdfPath(row.path, dataDir),
+    }))
+    .filter(({ row, rebased }) => rebased !== row.path);
+
+  const resumeRows = sql(
+    "SELECT job_id, pdf_path FROM resumes WHERE pdf_path IS NOT NULL",
+  ).all() as { job_id: number; pdf_path: string }[];
+  const resumeUpdates = resumeRows
+    .map((row) => ({
+      row,
+      rebased: rebaseResumePdfPath(row.pdf_path, dataDir),
+    }))
+    .filter(({ row, rebased }) => rebased !== row.pdf_path);
+
+  const previousRows = sql(
+    `SELECT job_id, previous_json, json_extract(previous_json, '$.pdfPath') AS pdf_path
+     FROM resumes
+     WHERE previous_json IS NOT NULL
+       AND json_valid(previous_json)
+       AND json_extract(previous_json, '$.pdfPath') IS NOT NULL`,
+  ).all() as { job_id: number; previous_json: string; pdf_path: string }[];
+  const previousUpdates = previousRows
+    .filter(
+      (row) => typeof row.pdf_path === "string" && row.pdf_path.length > 0,
+    )
+    .map((row) => ({
+      row,
+      rebased: rebaseResumePdfPath(row.pdf_path, dataDir),
+    }))
+    .filter(({ row, rebased }) => rebased !== row.pdf_path);
+
+  const changeRows = sql(
+    `SELECT id, before_json FROM resume_changes
+     WHERE json_valid(before_json)
+       AND (
+         json_extract(before_json, '$.pdf_path') IS NOT NULL
+         OR json_extract(before_json, '$.previous_json') IS NOT NULL
+       )`,
+  ).all() as { id: string; before_json: string }[];
+  const changeUpdates = changeRows
+    .map((row) => ({
+      row,
+      rebased: rebaseResumeBeforeJson(row.before_json, dataDir),
+    }))
+    .filter(({ row, rebased }) => rebased !== row.before_json);
+
+  if (
+    assetUpdates.length === 0 &&
+    resumeUpdates.length === 0 &&
+    previousUpdates.length === 0 &&
+    changeUpdates.length === 0
+  ) {
+    return;
+  }
+
+  store.transaction(() => {
+    for (const { row, rebased } of assetUpdates) {
+      sql(
+        "INSERT OR REPLACE INTO resume_pdf_assets(job_id,path,approved_at,sha256) VALUES(?,?,?,?)",
+      ).run(row.job_id, rebased, row.approved_at, row.sha256);
+      sql(
+        "DELETE FROM resume_pdf_assets WHERE job_id = ? AND path = ? AND approved_at = ?",
+      ).run(row.job_id, row.path, row.approved_at);
+    }
+    for (const { row, rebased } of resumeUpdates) {
+      sql(
+        "UPDATE resumes SET pdf_path = ? WHERE job_id = ? AND pdf_path = ?",
+      ).run(rebased, row.job_id, row.pdf_path);
+    }
+    for (const { row, rebased } of previousUpdates) {
+      sql(
+        `UPDATE resumes
+         SET previous_json = json_set(previous_json, '$.pdfPath', ?)
+         WHERE job_id = ? AND previous_json = ?`,
+      ).run(rebased, row.job_id, row.previous_json);
+    }
+    for (const { row, rebased } of changeUpdates) {
+      sql(
+        "UPDATE resume_changes SET before_json = ? WHERE id = ? AND before_json = ?",
+      ).run(rebased, row.id, row.before_json);
+    }
+  });
+}
+
+/**
+ * Re-homes relocated paths inside `application_details.resume_artifact_json`
+ * and `application_resume_archive.resume_artifact_json`, preserving valid JSON.
+ */
+export function rebaseApplicationResumeArtifacts(store: JobStore): void {
+  const dataDir = profileDataDirectory(store);
+  if (!dataDir || rebasedArtifactStores.has(store)) return;
+  rebasedArtifactStores.add(store);
+  const { sql } = store;
+
+  const detailRows = sql(
+    `SELECT application_id, json_extract(resume_artifact_json, '$.filePath') AS file_path
+     FROM application_details
+     WHERE json_valid(resume_artifact_json)
+       AND json_extract(resume_artifact_json, '$.filePath') IS NOT NULL`,
+  ).all() as { application_id: number; file_path: string }[];
+  const detailUpdates = detailRows
+    .filter((row) => typeof row.file_path === "string")
+    .map((row) => ({
+      applicationId: row.application_id,
+      oldPath: row.file_path,
+      rebased: rebaseResumePdfPath(row.file_path, dataDir),
+    }))
+    .filter(({ oldPath, rebased }) => rebased !== oldPath);
+
+  const archiveRows = sql(
+    `SELECT application_id, attempt, json_extract(resume_artifact_json, '$.filePath') AS file_path
+     FROM application_resume_archive
+     WHERE json_valid(resume_artifact_json)
+       AND json_extract(resume_artifact_json, '$.filePath') IS NOT NULL`,
+  ).all() as { application_id: number; attempt: number; file_path: string }[];
+  const archiveUpdates = archiveRows
+    .filter((row) => typeof row.file_path === "string")
+    .map((row) => ({
+      applicationId: row.application_id,
+      attempt: row.attempt,
+      oldPath: row.file_path,
+      rebased: rebaseResumePdfPath(row.file_path, dataDir),
+    }))
+    .filter(({ oldPath, rebased }) => rebased !== oldPath);
+
+  if (detailUpdates.length === 0 && archiveUpdates.length === 0) return;
+
+  store.transaction(() => {
+    for (const { applicationId, rebased } of detailUpdates) {
+      sql(
+        `UPDATE application_details
+         SET resume_artifact_json = json_set(resume_artifact_json, '$.filePath', ?)
+         WHERE application_id = ?`,
+      ).run(rebased, applicationId);
+    }
+    for (const { applicationId, attempt, rebased } of archiveUpdates) {
+      sql(
+        `UPDATE application_resume_archive
+         SET resume_artifact_json = json_set(resume_artifact_json, '$.filePath', ?)
+         WHERE application_id = ? AND attempt = ?`,
+      ).run(rebased, applicationId, attempt);
+    }
+  });
+}
+
+/**
+ * Re-homes `profile_resume_source.storage_path` inside the active profile
+ * directory without invalidating existing tailored resumes.
+ */
+export function rebaseProfileResumeSource(store: JobStore): void {
+  const dataDir = profileDataDirectory(store);
+  if (!dataDir || rebasedProfileStores.has(store)) return;
+  rebasedProfileStores.add(store);
+  const { sql } = store;
+
+  const row = sql(
+    `SELECT id, source_id, file_name, storage_path, sha256
+     FROM profile_resume_source
+     WHERE storage_path IS NOT NULL
+     LIMIT 1`,
+  ).get() as
+    | {
+        id: number;
+        source_id: string | null;
+        file_name: string | null;
+        storage_path: string;
+        sha256: string | null;
+      }
+    | undefined;
+  if (!row) return;
+
+  const rebased = rebaseProfileResumeSourcePath(row.storage_path, dataDir, {
+    sourceId: row.source_id,
+    fileName: row.file_name,
+    sha256: row.sha256,
+  });
+  if (rebased === row.storage_path) return;
+
+  store.transaction(() => {
+    sql(
+      "UPDATE profile_resume_source SET storage_path = ? WHERE id = ? AND storage_path = ?",
+    ).run(rebased, row.id, row.storage_path);
+  });
+}
+
+/**
+ * Re-homes `baseResume.storagePath` inside `profile_history` revision snapshots
+ * so restoring a prior revision never reverts to a dead cross-OS path.
+ */
+export function rebaseProfileHistoryPaths(store: JobStore): void {
+  const dataDir = profileDataDirectory(store);
+  if (!dataDir || rebasedProfileHistoryStores.has(store)) return;
+  rebasedProfileHistoryStores.add(store);
+  const { sql } = store;
+
+  const rows = sql(
+    `SELECT id, value FROM profile_history
+     WHERE json_valid(value)
+       AND (
+         json_extract(value, '$.snapshotProfile.baseResume.storagePath') IS NOT NULL
+         OR json_extract(value, '$.snapshotProfileAfter.baseResume.storagePath') IS NOT NULL
+       )`,
+  ).all() as { id: string; value: string }[];
+
+  const updates = rows
+    .map((row) => ({
+      row,
+      rebased: rebaseProfileRevisionJson(row.value, dataDir),
+    }))
+    .filter(({ row, rebased }) => rebased !== row.value);
+
+  if (updates.length === 0) return;
+
+  store.transaction(() => {
+    for (const { row, rebased } of updates) {
+      sql(
+        "UPDATE profile_history SET value = ? WHERE id = ? AND value = ?",
+      ).run(rebased, row.id, row.value);
+    }
+  });
+}
+
+/**
+ * Re-homes every stored document path across all Job Finder SQLite tables into
+ * the active profile folder. Idempotent and guarded per `JobStore` instance.
+ */
+export function rebaseStoredDocumentPaths(store: JobStore): void {
+  if (!profileDataDirectory(store)) return;
+  // Each helper opens a write transaction only when it actually has rows to
+  // update, avoiding unnecessary write locks/fsyncs on steady-state opens.
+  rebaseResumeTablePaths(store);
+  rebaseApplicationResumeArtifacts(store);
+  rebaseProfileResumeSource(store);
+  rebaseProfileHistoryPaths(store);
+}

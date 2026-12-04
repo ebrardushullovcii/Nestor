@@ -4,12 +4,23 @@ import path from "node:path";
 /** Resolve managed paths in a moved workspace without touching their old location. */
 function localExportPath(directory: string, value: string): string | null {
   const normalized = value.replaceAll("\\", "/");
-  const marker = "/documents/resumes/generated/";
-  const markerAt = normalized.toLowerCase().lastIndexOf(marker);
+  if (normalized.includes("\0") || normalized.split("/").includes("..")) {
+    return null;
+  }
+  const relativePrefix = "documents/resumes/generated/";
+  const marker = `/${relativePrefix}`;
+  const lowered = normalized.toLowerCase();
+  const markerAt = lowered.lastIndexOf(marker);
+  const relativeCandidate = normalized.replace(/^(?:\.\/)+/u, "");
   const resolved =
     markerAt >= 0
       ? path.resolve(directory, normalized.slice(markerAt + marker.length))
-      : path.resolve(value);
+      : relativeCandidate.toLowerCase().startsWith(relativePrefix)
+        ? path.resolve(
+            directory,
+            relativeCandidate.slice(relativePrefix.length),
+          )
+        : path.resolve(value);
   const relative = path.relative(directory, resolved);
   return relative &&
     relative !== ".." &&
