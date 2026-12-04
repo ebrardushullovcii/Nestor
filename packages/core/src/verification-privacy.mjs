@@ -14,6 +14,7 @@ export function withVerificationPrivacy(work) {
     mailboxTexts: [],
     mailboxExcerpts: new Map(),
     mailboxHeaderValues: new Set(),
+    mailboxSubjectValues: new Map(),
     traceValues: new Map(),
     boxes: "",
     boxValues: new Map(),
@@ -21,6 +22,10 @@ export function withVerificationPrivacy(work) {
     held: [],
   };
   state.redact = (text) => redactRememberedSecrets(text, state);
+  state.mailboxRedactor = {
+    hasHistory: () => state.privateHistory,
+    redact: (text) => redactObservedMailboxFromState(text, state),
+  };
   return contexts.run(state, async () => {
     try {
       return await work();
@@ -46,8 +51,6 @@ function releaseVerificationTrace(state) {
     }
   }
   state.mailboxTexts.length = 0;
-  state.mailboxExcerpts.clear();
-  state.mailboxHeaderValues.clear();
 }
 // A code typed one character per box is one secret: the joined characters.
 function closeBoxes(state) {
@@ -298,6 +301,7 @@ function isNonTrivialMailboxExcerpt(text) {
   const normalized = normalizeWhitespace(text);
   if (normalized.length < 8) return false;
   if (EMAIL_ADDRESS_PATTERN.test(normalized)) return true;
+  if (!normalizeWhitespace(stripMailboxHeaderDates(normalized))) return false;
   if (/^[A-Za-z]+$/u.test(normalized)) return false;
   const words = normalized.split(/\s+/u).filter(Boolean);
   if (words.length >= 3) return true;
@@ -336,6 +340,29 @@ function extractMailboxHeaderValues(text) {
   return values;
 }
 
+function extractMailboxSubjectValues(text) {
+  const values = new Set();
+  for (const rawLine of text.split(/\r?\n/u)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const header = /^subject\s*:\s*(.+)$/iu.exec(line);
+    if (!header?.[1]) continue;
+    const normalized = normalizeWhitespace(header[1]);
+    if (normalized.length >= 3) values.add(normalized);
+    const withoutTrailingPunct = normalized.replace(/[.!?;:]+$/u, "").trim();
+    if (withoutTrailingPunct.length >= 3) values.add(withoutTrailingPunct);
+  }
+  return values;
+}
+
+function compileQuotedMailboxSubjectPattern(subject) {
+  const pattern = subject
+    .split(/\s+/u)
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("\\s+");
+  return new RegExp(`(["'“”«»])${pattern}(["'“”«»])`, "giu");
+}
+
 function extractMailboxExcerpts(text) {
   const excerpts = new Set();
   for (const email of text.match(EMAIL_ADDRESS_GLOBAL_PATTERN) ?? []) {
@@ -343,7 +370,7 @@ function extractMailboxExcerpts(text) {
   }
   for (const rawLine of text.split(/\r?\n/u)) {
     const line = rawLine.trim();
-    if (!line) continue;
+    if (!line || /^date\s*:/iu.test(line)) continue;
     addMailboxExcerpt(excerpts, line);
     const header =
       /^(?:from|to|cc|bcc|sender|subject|reply-to)\s*:\s*(.+)$/iu.exec(line);
@@ -396,6 +423,16 @@ export function rememberPrivateMailboxText(text) {
       state.mailboxHeaderValues.add(headerValue);
     }
   }
+  for (const subjectValue of extractMailboxSubjectValues(trimmed)) {
+    const key = subjectValue.toLowerCase();
+    if (state.mailboxSubjectValues.has(key)) continue;
+    if (state.mailboxSubjectValues.size < 128) {
+      state.mailboxSubjectValues.set(
+        key,
+        compileQuotedMailboxSubjectPattern(subjectValue),
+      );
+    }
+  }
   for (const excerpt of extractMailboxExcerpts(trimmed)) {
     const key = excerpt.toLowerCase();
     if (state.mailboxExcerpts.has(key)) continue;
@@ -412,8 +449,7 @@ export function snapshotObservedMailboxTexts() {
   return texts?.length ? [...texts] : [];
 }
 
-export function redactObservedMailboxText(text) {
-  const state = contexts.getStore();
+function redactObservedMailboxFromState(text, state) {
   if (!state || typeof text !== "string" || !text) {
     return text;
   }
@@ -423,6 +459,11 @@ export function redactObservedMailboxText(text) {
     state.mailboxHeaderValues?.has(normalizedWhole)
   ) {
     return "[mailbox text omitted]";
+  }
+  if (state.mailboxSubjectValues?.size) {
+    for (const pattern of state.mailboxSubjectValues.values()) {
+      text = text.replace(pattern, "$1[mailbox text omitted]$2");
+    }
   }
   if (state.mailboxExcerpts.size === 0) {
     return text;
@@ -434,6 +475,10 @@ export function redactObservedMailboxText(text) {
     text = text.replace(pattern, "[mailbox text omitted]");
   }
   return text;
+}
+
+export function redactObservedMailboxText(text) {
+  return redactObservedMailboxFromState(text, contexts.getStore());
 }
 
 function stripMailboxHeaderDates(text) {
@@ -618,6 +663,9 @@ export function redactRememberedTraceValues(text) {
 export function verificationTextRedactor() {
   return activeStore()?.redact;
 }
+export function mailboxTextRedactor() {
+  return activeStore()?.mailboxRedactor;
+}
 export function redactVerificationData(value) {
   if (typeof value === "string") return redactVerificationText(value);
   if (Array.isArray(value)) return value.map(redactVerificationData);
@@ -634,102 +682,127 @@ export function redactVerificationData(value) {
 const MAILBOX_URL_MATCH = /\bhttps?:\/\/[^\s"'<>\\`]+/giu;
 const EMAIL_ADDRESS_PATTERN =
   /\b[^\s@<>()[\],;:"']+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/u;
-const EMAIL_HEADER_PATTERN =
-  /(?:^|[\r\n,;(\s|])(?:from|sender|subject|reply-to)\s*:/iu;
-const EXPLICIT_MAILBOX_SOURCE_PATTERN =
-  /\b(?:gmail|outlook|webmail|inbox|mailbox)\b/iu;
-const EMAIL_FROM_ADDRESS_PATTERN =
-  /\bfrom\s+[^\s@<>()[\],;:"']+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/iu;
-const QUOTED_SNIPPET_PATTERN = /["'“”«»][^"'“”«»]{2,}["'“”«»]/u;
-const EMAIL_METADATA_CUE_PATTERN = /\b(?:subject|sender|titled|re:|fwd?:)\b/iu;
+const EMAIL_ADDRESS_EXACT_PATTERN =
+  /^[^\s@<>()[\],;:"']+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/u;
+const RAW_SENDER_HEADER_PATTERN =
+  /(^|[\r\n|;(]\s*)(from|sender|reply-to)\s*:\s*([^\r\n|;]+)/giu;
+const RAW_SUBJECT_HEADER_PATTERN =
+  /(^|[\r\n|;(]\s*)(subject)\s*:\s*([^\r\n]+)/giu;
+const TRAILING_DATE_NOTE_PATTERN =
+  /(\s*\((?:applied|sent|received|dated|on)\b[^)]*\))$/iu;
 
-function matchesObservedMailboxTexts(text, observedMailboxTexts) {
-  const chunks = [];
-  const activeTexts = contexts.getStore()?.mailboxTexts;
-  if (activeTexts?.length) chunks.push(...activeTexts);
+function emailDomainOf(address) {
+  const at = address.lastIndexOf("@");
+  return at >= 0 ? address.slice(at) : "[mailbox text omitted]";
+}
+
+function redactRawEmailHeaders(text) {
+  // Only redact From:/Sender:/Reply-To: when the header carries an actual email
+  // address, so non-mailbox prose like "From: employer portal. Waitlisted." stays intact.
+  text = text.replace(
+    RAW_SENDER_HEADER_PATTERN,
+    (match, prefix, label, rawValue) => {
+      const emails = rawValue.match(EMAIL_ADDRESS_GLOBAL_PATTERN) ?? [];
+      if (emails.length === 0) return match;
+      const lastEmail = emails[emails.length - 1];
+      const lastEnd = rawValue.lastIndexOf(lastEmail) + lastEmail.length;
+      const afterEmail = rawValue.slice(lastEnd);
+      const trailingBoundary = /^\s*>\s*/u.exec(afterEmail)?.[0] ?? "";
+      const rest = afterEmail.slice(trailingBoundary.length);
+      const domains = [...new Set(emails.map(emailDomainOf))].join(", ");
+      return `${prefix}${label}: ${domains}${rest}`;
+    },
+  );
+  // Redact Subject: across the entire line (including semicolons), preserving
+  // any trailing parenthetical date note like "(applied November 28, 2026)".
+  return text.replace(
+    RAW_SUBJECT_HEADER_PATTERN,
+    (match, prefix, label, rawValue) => {
+      const trailingWhitespace = rawValue.match(/\s*$/u)?.[0] ?? "";
+      let value = rawValue.slice(0, rawValue.length - trailingWhitespace.length);
+      let suffix = "";
+      const dateNote = TRAILING_DATE_NOTE_PATTERN.exec(value);
+      if (dateNote?.[1]) {
+        suffix = dateNote[1];
+        value = value.slice(0, value.length - dateNote[1].length);
+      } else if (value.endsWith(")")) {
+        let depth = 0;
+        for (const ch of value) {
+          if (ch === "(") depth++;
+          else if (ch === ")") depth--;
+        }
+        if (depth < 0) {
+          value = value.slice(0, -1);
+          suffix = ")";
+        }
+      }
+      if (!value.trim()) return match;
+      return `${prefix}${label}: [mailbox text omitted]${suffix}${trailingWhitespace}`;
+    },
+  );
+}
+
+function redactObservedMailboxEvidence(text, observedMailboxTexts) {
+  const chunks = new Set();
+  for (const chunk of contexts.getStore()?.mailboxTexts ?? []) {
+    if (chunk) chunks.add(chunk);
+  }
   if (Array.isArray(observedMailboxTexts)) {
     for (const chunk of observedMailboxTexts) {
-      if (typeof chunk === "string" && chunk.trim()) chunks.push(chunk);
+      if (typeof chunk === "string" && chunk.trim()) chunks.add(chunk.trim());
     }
   }
-  if (chunks.length === 0) return false;
-  const normalizedText = normalizeWhitespace(text);
-  if (!normalizedText) return false;
-  const loweredText = normalizedText.toLowerCase();
+  if (chunks.size === 0) return text;
+  const headerValues = new Set();
+  const subjectValues = new Set();
   const excerpts = new Set();
   for (const chunk of chunks) {
-    const normalizedChunk = normalizeWhitespace(
-      stripMailboxHeaderDates(chunk),
-    ).toLowerCase();
-    if (normalizedText.length >= 8 && normalizedChunk.includes(loweredText)) {
-      return true;
+    for (const value of extractMailboxHeaderValues(chunk)) {
+      headerValues.add(value);
     }
-    if (extractMailboxHeaderValues(chunk).has(loweredText)) {
-      return true;
+    for (const subject of extractMailboxSubjectValues(chunk)) {
+      subjectValues.add(subject);
     }
     for (const excerpt of extractMailboxExcerpts(chunk)) {
       excerpts.add(excerpt);
     }
   }
-  for (const excerpt of excerpts) {
-    if (compileMailboxExcerptPattern(excerpt).test(normalizedText)) {
-      return true;
-    }
+  const normalizedWhole = normalizeWhitespace(text).toLowerCase();
+  if (normalizedWhole && headerValues.has(normalizedWhole)) {
+    return EMAIL_ADDRESS_EXACT_PATTERN.test(normalizedWhole)
+      ? emailDomainOf(normalizedWhole)
+      : "[mailbox text omitted]";
   }
-  return false;
-}
-
-export function isMailboxDerivedEvidence(text, options) {
-  if (typeof text !== "string" || !text.trim()) return false;
-  const urls = text.match(MAILBOX_URL_MATCH) ?? [];
-  if (urls.some(isVerificationMailboxUrl)) return true;
-  if (
-    text.includes("[mailbox address omitted]") ||
-    text.includes("[mailbox text omitted]")
-  ) {
-    return true;
+  for (const subject of [...subjectValues].sort((a, b) => b.length - a.length)) {
+    text = text.replace(
+      compileQuotedMailboxSubjectPattern(subject),
+      "$1[mailbox text omitted]$2",
+    );
   }
-  if (
-    /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(text.trim()) ||
-    (EMAIL_ADDRESS_PATTERN.test(text) && QUOTED_SNIPPET_PATTERN.test(text))
-  ) {
-    return true;
+  for (const excerpt of [...excerpts].sort((a, b) => b.length - a.length)) {
+    const replacement = EMAIL_ADDRESS_EXACT_PATTERN.test(excerpt)
+      ? emailDomainOf(excerpt)
+      : "[mailbox text omitted]";
+    text = text.replace(compileMailboxExcerptPattern(excerpt), replacement);
   }
-  if (EMAIL_HEADER_PATTERN.test(text)) return true;
-  if (EXPLICIT_MAILBOX_SOURCE_PATTERN.test(text)) return true;
-  if (EMAIL_FROM_ADDRESS_PATTERN.test(text)) return true;
-  if (
-    /\be-?mail\b/iu.test(text) &&
-    (QUOTED_SNIPPET_PATTERN.test(text) || EMAIL_METADATA_CUE_PATTERN.test(text))
-  ) {
-    return true;
-  }
-  if (matchesObservedMailboxTexts(text, options?.observedMailboxTexts)) {
-    return true;
-  }
-  return false;
+  return text;
 }
 
 /**
- * Scrub raw mailbox/Gmail sender addresses, subject lines, URLs, and body
- * excerpts before persisting durable application evidence or skip reasons.
- * Preserves clean non-mailbox employer-page evidence verbatim.
+ * Redact remembered secrets, mailbox URLs, explicit raw email headers, and
+ * verbatim observed mailbox excerpts in place while preserving the model's
+ * disposition and clean non-mailbox employer evidence.
  */
-export function sanitizeDurableMailboxEvidence(
-  text,
-  kind = "already_applied",
-  options,
-) {
-  if (typeof text !== "string") return text;
-  const redacted = redactRememberedTraceValues(redactVerificationText(text));
-  if (isMailboxDerivedEvidence(redacted, options)) {
-    if (kind === "already_applied") {
-      return "Mailbox confirmation indicated this application was already submitted.";
-    }
-    if (kind === "send_ledger") {
-      return "Mailbox confirmation checked (raw message text omitted).";
-    }
-    return "Mailbox lookup details omitted for privacy.";
-  }
-  return redacted;
+export function sanitizeDurableMailboxEvidence(text, options) {
+  if (typeof text !== "string" || !text) return text;
+  let result = text.replace(MAILBOX_URL_MATCH, (rawUrl) => {
+    const trailing = rawUrl.match(/[.,;:!?)]+$/u)?.[0] ?? "";
+    const url = trailing ? rawUrl.slice(0, -trailing.length) : rawUrl;
+    return isVerificationMailboxUrl(url)
+      ? `[mailbox address omitted]${trailing}`
+      : rawUrl;
+  });
+  result = redactRememberedTraceValues(redactVerificationText(result));
+  result = redactRawEmailHeaders(result);
+  return redactObservedMailboxEvidence(result, options?.observedMailboxTexts);
 }

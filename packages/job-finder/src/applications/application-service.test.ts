@@ -7570,77 +7570,140 @@ it("resumed own_browser handoff does not resurrect a field cleared in the resume
   );
 });
 
-it("never persists raw Gmail sender, subject, or body in durable alreadyApplied.evidence or skipReason while preserving clean employer-page evidence", async () => {
-  const f = await setup(2);
+it("preserves Gmail dispositions, Needs you handoffs, and appliedDate untouched while redacting raw mailbox headers, URLs, and observed excerpts in place", async () => {
+  const f = await setup(4);
   await f.service.start();
 
-  // First application: mailbox-derived alreadyApplied.evidence and skipReason containing raw Gmail metadata.
+  // 1. Negative/waitlist skip mentioning Gmail preserves exact disposition (never rewritten to "already submitted").
   f.applications.applyJobs({ selection: { ids: [f.ids[0]!] } });
   await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
-  const rawGmailEvidence =
-    'Gmail confirmation from apply@lemon.io with subject "Application to Lemon.io platform" stating "Thank you for applying to Lemon.io."';
+  const waitlistSkip = "Gmail had no receipt, employer says waitlisted";
   f.releases.shift()!({
     ...ready(),
     state: "cancelled",
-    detail: rawGmailEvidence,
-    summary: `From: apply@lemon.io | Subject: Application to Lemon.io platform`,
-    alreadyApplied: {
-      evidence: rawGmailEvidence,
-      appliedDate: "2026-11-10",
-    },
-    skipReason: rawGmailEvidence,
+    detail: waitlistSkip,
+    summary: waitlistSkip,
+    skipReason: waitlistSkip,
   });
 
-  // Second application: normal non-mailbox employer-page already-applied notice.
+  // 2. Needs you pause/blocker mentioning Gmail preserves full explanation.
+  const gmailHandoff =
+    "Please check Gmail for the employer's magic link and continue in your browser.";
+  preparation.notReadyToSend = true;
+  preparation.blocker = {
+    code: "site_login_required",
+    requiresPerson: true,
+    summary: gmailHandoff,
+    detail: gmailHandoff,
+    nextActionLabel: "Open the application",
+  };
   f.applications.applyJobs({ selection: { ids: [f.ids[1]!] } });
   await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  f.releases.shift()!({
+    ...ready(),
+    state: "paused",
+    detail: gmailHandoff,
+    summary: gmailHandoff,
+    blocker: {
+      code: "site_login_required",
+      summary: gmailHandoff,
+      detail: gmailHandoff,
+      url: "https://replica.test/verify",
+      questionIds: [],
+      sourceDebugEvidenceRefIds: [],
+    },
+  });
+  await vi.waitFor(() => {
+    const row = f.applications
+      .listApplications()
+      .rows.find((entry) => entry.jobId === f.ids[1]);
+    expect(row?.state).toBe("needs_you");
+  });
+  preparation.notReadyToSend = false;
+  preparation.blocker = null;
+
+  // 3. Explicit raw email headers + mailbox URL redact sensitive values in place while preserving appliedDate untouched.
+  f.applications.applyJobs({ selection: { ids: [f.ids[2]!] } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(3));
+  f.releases.shift()!({
+    ...ready(),
+    state: "cancelled",
+    detail:
+      "Checked https://mail.google.com/mail/u/0/#inbox/abc123; From: apply@lemon.io | Subject: Application to Lemon.io platform",
+    summary: "From: apply@lemon.io | Subject: Application to Lemon.io platform",
+    alreadyApplied: {
+      evidence:
+        "From: apply@lemon.io | Subject: Application to Lemon.io platform (applied November 28, 2026)",
+      appliedDate: "November 28, 2026",
+    },
+  });
+
+  // 4. Clean employer-page evidence (including contact email) stays verbatim.
+  f.applications.applyJobs({ selection: { ids: [f.ids[3]!] } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(4));
   const employerPageEvidence =
-    "You have already applied for this position on 2026-11-10.";
+    "Already applied on jobs.employer.test; contact recruiting@employer.test";
   f.releases.shift()!({
     ...ready(),
     state: "cancelled",
     detail: employerPageEvidence,
     alreadyApplied: {
       evidence: employerPageEvidence,
-      appliedDate: "2026-11-10",
+      appliedDate: "2026-11-28",
     },
   });
 
   await vi.waitFor(() =>
     expect(
       f.applications.listApplications({ state: "skipped" }).rows,
-    ).toHaveLength(2),
+    ).toHaveLength(3),
   );
 
-  const rows = f.applications.listApplications({ state: "skipped" }).rows;
-  const mailboxRow = rows.find((entry) => entry.jobId === f.ids[0])!;
-  const employerRow = rows.find((entry) => entry.jobId === f.ids[1])!;
-  const mailboxWork = f.applications.getWork(mailboxRow.id);
-  const employerWork = f.applications.getWork(employerRow.id);
+  const rows = f.applications.listApplications().rows;
+  const waitlistRow = rows.find((entry) => entry.jobId === f.ids[0])!;
+  const needsYouRow = rows.find((entry) => entry.jobId === f.ids[1])!;
+  const mailboxRow = rows.find((entry) => entry.jobId === f.ids[2])!;
+  const employerRow = rows.find((entry) => entry.jobId === f.ids[3])!;
 
-  // Raw Gmail sender/subject/body must NEVER appear in durable row.error or saved execution.
+  expect(waitlistRow.error).toBe(waitlistSkip);
+  expect(f.applications.getWork(waitlistRow.id)?.execution.skipReason).toBe(
+    waitlistSkip,
+  );
+  expect(waitlistRow.error).not.toContain("already submitted");
+
+  const needsYouWork = f.applications.getWork(needsYouRow.id);
+  expect(needsYouWork?.execution.summary).toBe(gmailHandoff);
+  expect(needsYouWork?.execution.detail).toBe(gmailHandoff);
+  expect(needsYouWork?.execution.blocker?.summary).toBe(gmailHandoff);
+  expect(needsYouWork?.execution.blocker?.detail).toBe(gmailHandoff);
+  expect(
+    f.applications.needsYou.accessForApplication(needsYouRow.id)[0]?.prompt,
+  ).toBe(gmailHandoff);
+
+  const mailboxWork = f.applications.getWork(mailboxRow.id);
   const serializedMailbox = JSON.stringify({ mailboxRow, mailboxWork });
   expect(serializedMailbox).not.toContain("apply@lemon.io");
   expect(serializedMailbox).not.toContain("Application to Lemon.io platform");
-  expect(serializedMailbox).not.toContain("Thank you for applying to Lemon.io");
+  expect(serializedMailbox).not.toContain("mail.google.com");
   expect(mailboxRow.error).toBe(
-    "Mailbox confirmation indicated this application was already submitted.",
+    "From: @lemon.io | Subject: [mailbox text omitted] (applied November 28, 2026)",
   );
-  expect(mailboxWork?.execution.alreadyApplied?.evidence).toBe(
-    "Mailbox confirmation indicated this application was already submitted.",
+  expect(mailboxWork?.execution.alreadyApplied?.appliedDate).toBe(
+    "November 28, 2026",
   );
-  expect(mailboxWork?.execution.skipReason).toBe(
-    "Mailbox confirmation indicated this application was already submitted.",
-  );
+  expect(mailboxWork?.execution.detail).toContain("[mailbox address omitted]");
 
-  // Normal employer-page already-applied text is preserved verbatim.
   expect(employerRow.error).toBe(employerPageEvidence);
-  expect(employerWork?.execution.alreadyApplied?.evidence).toBe(
-    employerPageEvidence,
-  );
+  expect(
+    f.applications.getWork(employerRow.id)?.execution.alreadyApplied?.evidence,
+  ).toBe(employerPageEvidence);
+  expect(
+    f.applications.getWork(employerRow.id)?.execution.alreadyApplied
+      ?.appliedDate,
+  ).toBe("2026-11-28");
 });
 
-it("scrubs bare sender address, bare subject, and bare body excerpt from mailbox-read runs across alreadyApplied, skipReason, error, and send-ledger evidence while keeping clean employer evidence verbatim", async () => {
+it("redacts observed mailbox sender, subject, and body excerpts in place across alreadyApplied, skipReason, error, and send-ledger evidence while keeping surrounding prose and clean employer evidence verbatim", async () => {
   const f = await setup(5);
   const guards = createSendGuards(f.jobs);
   f.deps.authorityRepository = guards;
@@ -7656,7 +7719,7 @@ it("scrubs bare sender address, bare subject, and bare body excerpt from mailbox
     bareBody,
   ].join("\n");
 
-  // 1. Bare sender address (no "Gmail" or "From:") in alreadyApplied.evidence, skipReason, and error.
+  // 1. Observed sender address in prose is redacted to its domain while preserving surrounding disposition.
   f.applications.applyJobs({ selection: { ids: [f.ids[0]!] } });
   await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
   await withVerificationPrivacy(async () => {
@@ -7671,16 +7734,16 @@ it("scrubs bare sender address, bare subject, and bare body excerpt from mailbox
   f.releases.shift()!({
     ...ready(),
     state: "cancelled",
-    detail: bareSender,
-    summary: bareSender,
+    detail: `Already applied on 2026-11-10 per email from ${bareSender}.`,
+    summary: `Confirmed via ${bareSender}`,
     alreadyApplied: {
-      evidence: bareSender,
+      evidence: `Already applied on 2026-11-10 per email from ${bareSender}.`,
       appliedDate: "2026-11-10",
     },
-    skipReason: bareSender,
+    skipReason: `Already applied per ${bareSender}`,
   });
 
-  // 2. Bare subject (no "Gmail", no "From:", no email address) in alreadyApplied.evidence, skipReason, and error.
+  // 2. Observed bare subject in alreadyApplied.evidence, skipReason, and error is redacted in place; appliedDate stays untouched.
   f.applications.applyJobs({ selection: { ids: [f.ids[1]!] } });
   await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
   await withVerificationPrivacy(async () => {
@@ -7695,16 +7758,16 @@ it("scrubs bare sender address, bare subject, and bare body excerpt from mailbox
   f.releases.shift()!({
     ...ready(),
     state: "cancelled",
-    detail: bareSubject,
+    detail: `Found receipt "${bareSubject}" on 2026-11-10.`,
     summary: bareSubject,
     alreadyApplied: {
-      evidence: bareSubject,
+      evidence: `Found receipt "${bareSubject}" on 2026-11-10.`,
       appliedDate: "2026-11-10",
     },
     skipReason: bareSubject,
   });
 
-  // 3. Bare body excerpt (no mailbox wording) in failed run error and send-ledger evidence.
+  // 3. Observed body excerpt in failed run error and send-ledger evidence is redacted in place.
   f.applications.applyJobs({ selection: { ids: [f.ids[2]!] } });
   await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(3));
   await withVerificationPrivacy(async () => {
@@ -7712,22 +7775,22 @@ it("scrubs bare sender address, bare subject, and bare body excerpt from mailbox
     await preparation.recordSendOutcome!({
       sendCallId: "send-bare-body",
       outcome: "failed",
-      evidence: bareBody,
+      evidence: `Submission failed after seeing ${bareBody}`,
       pageUrl: "https://jobs.example.test/apply/2",
     });
   });
   f.releases.shift()!({
     ...ready(),
     state: "failed",
-    detail: bareBody,
+    detail: `Failed after reading: ${bareBody}`,
     summary: bareBody,
   });
 
-  // 4. Clean employer-page evidence even in a run that also consulted mailbox must survive verbatim!
+  // 4. Clean employer-page evidence (including non-mailbox employer email) survives verbatim even after mailbox read.
   f.applications.applyJobs({ selection: { ids: [f.ids[3]!] } });
   await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(4));
   const cleanEmployerAlreadyApplied =
-    "You have already applied for this position on 2026-11-10.";
+    "Already applied on jobs.employer.test; contact recruiting@employer.test";
   const cleanEmployerSendEvidence =
     'Lever returned HTTP 400 "There was an error verifying your application."';
   await withVerificationPrivacy(async () => {
@@ -7749,7 +7812,7 @@ it("scrubs bare sender address, bare subject, and bare body excerpt from mailbox
     },
   });
 
-  // 5. Confirmed send-ledger evidence with bare sender/subject/body from mailbox-read run is also scrubbed.
+  // 5. Confirmed send-ledger evidence redacts observed sender/subject in place while preserving disposition.
   f.applications.applyJobs({ selection: { ids: [f.ids[4]!] } });
   await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(5));
   await withVerificationPrivacy(async () => {
@@ -7757,20 +7820,20 @@ it("scrubs bare sender address, bare subject, and bare body excerpt from mailbox
     await preparation.recordSendOutcome!({
       sendCallId: "send-confirmed-bare-sender",
       outcome: "uncertain",
-      evidence: bareSender,
+      evidence: `Checked mail from ${bareSender}`,
       pageUrl: "https://jobs.example.test/apply/4",
     });
     await preparation.recordSendOutcome!({
       sendCallId: "send-confirmed-bare-subject",
       outcome: "confirmed",
-      evidence: bareSubject,
+      evidence: `Confirmed by receipt "${bareSubject}"`,
       pageUrl: "https://jobs.example.test/apply/4",
     });
   });
   f.releases.shift()!({
     ...ready(),
     state: "ready",
-    detail: bareBody,
+    detail: `Receipt seen: ${bareBody}`,
     summary: bareBody,
   });
 
@@ -7808,40 +7871,40 @@ it("scrubs bare sender address, bare subject, and bare body excerpt from mailbox
   }
 
   expect(senderRow.error).toBe(
-    "Mailbox confirmation indicated this application was already submitted.",
+    "Already applied on 2026-11-10 per email from @lemon.io.",
   );
   expect(
     f.applications.getWork(senderRow.id)?.execution.alreadyApplied?.evidence,
-  ).toBe("Mailbox confirmation indicated this application was already submitted.");
+  ).toBe("Already applied on 2026-11-10 per email from @lemon.io.");
   expect(f.applications.getWork(senderRow.id)?.execution.skipReason).toBe(
-    "Mailbox confirmation indicated this application was already submitted.",
+    "Already applied per @lemon.io",
   );
   expect(subjectRow.error).toBe(
-    "Mailbox confirmation indicated this application was already submitted.",
+    'Found receipt "[mailbox text omitted]" on 2026-11-10.',
   );
   expect(
     f.applications.getWork(subjectRow.id)?.execution.alreadyApplied?.evidence,
-  ).toBe("Mailbox confirmation indicated this application was already submitted.");
+  ).toBe('Found receipt "[mailbox text omitted]" on 2026-11-10.');
   expect(
     f.applications.getWork(subjectRow.id)?.execution.alreadyApplied?.appliedDate,
   ).toBe("2026-11-10");
   expect(f.applications.getWork(subjectRow.id)?.execution.skipReason).toBe(
-    "Mailbox confirmation indicated this application was already submitted.",
+    "[mailbox text omitted]",
   );
   expect(bodyRow.error).toBe(
-    "Mailbox confirmation checked (raw message text omitted).",
+    "Submission failed after seeing [mailbox text omitted]",
   );
   expect(f.applications.getWork(bodyRow.id)?.execution.detail).toBe(
-    "Mailbox lookup details omitted for privacy.",
+    "Failed after reading: [mailbox text omitted]",
   );
 
-  // Verify send-ledger evidence records scrubbed mailbox items and preserved employer evidence.
+  // Verify send-ledger evidence records in-place redacted mailbox items and preserved employer evidence.
   const allOutcomes = await guards.listSubmissionOutcomeRecords();
   const outcomesFor = (jobId: number) =>
     allOutcomes.filter((entry) => entry.jobId === String(jobId));
 
   expect(outcomesFor(f.ids[2]!)[0]?.evidence[0]?.summary).toBe(
-    "Mailbox confirmation checked (raw message text omitted).",
+    "Submission failed after seeing [mailbox text omitted]",
   );
   expect(outcomesFor(f.ids[3]!)[0]?.evidence[0]?.summary).toBe(
     cleanEmployerSendEvidence,
@@ -7849,8 +7912,8 @@ it("scrubs bare sender address, bare subject, and bare body excerpt from mailbox
   expect(
     outcomesFor(f.ids[4]!).map((entry) => entry.evidence[0]?.summary),
   ).toEqual([
-    "Mailbox confirmation checked (raw message text omitted).",
-    "Mailbox confirmation checked (raw message text omitted).",
+    "Checked mail from @lemon.io",
+    'Confirmed by receipt "[mailbox text omitted]"',
   ]);
 
   // Clean employer-page already-applied evidence survives verbatim.

@@ -22,16 +22,16 @@ export function redactRememberedTraceValues(text: string): string;
 export function verificationTextRedactor():
   | ((text: string) => string)
   | undefined;
+export interface MailboxTextRedactor {
+  hasHistory: () => boolean;
+  redact: (text: string) => string;
+}
+export function mailboxTextRedactor(): MailboxTextRedactor | undefined;
 export function redactVerificationData<T>(value: T): T;
 export interface DurableMailboxEvidenceOptions {
   observedMailboxTexts?: readonly string[];
 }
-export function isMailboxDerivedEvidence(
-  text: string,
-  options?: DurableMailboxEvidenceOptions,
-): boolean;
 export function sanitizeDurableMailboxEvidence(
   text: string,
-  kind?: "already_applied" | "send_ledger" | "general",
   options?: DurableMailboxEvidenceOptions,
 ): string;

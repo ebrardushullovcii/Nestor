@@ -406,6 +406,8 @@ export {
   isVerificationMailboxUrl,
   setVerificationPagePrivate,
   verificationTextRedactor,
+  mailboxTextRedactor,
+  type MailboxTextRedactor,
   withVerificationPrivacy,
   holdVerificationTrace,
   markVerificationPrivate,
@@ -420,7 +422,6 @@ export {
   rememberTraceValue,
   redactVerificationText,
   redactVerificationData,
-  isMailboxDerivedEvidence,
   sanitizeDurableMailboxEvidence,
   type DurableMailboxEvidenceOptions,
 } from "./verification-privacy.mjs";

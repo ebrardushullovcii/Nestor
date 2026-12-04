@@ -1912,7 +1912,6 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             captureMailboxProvenance();
             const sanitizedEvidence = sanitizeDurableMailboxEvidence(
               decision.evidence,
-              "send_ledger",
               durableEvidenceOptions(),
             );
             const reportedKey = `model_report_${identity.applicationRecordId}_${decision.sendCallId}`;
@@ -2309,68 +2308,38 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     }
     captureMailboxProvenance();
     const evidenceOptions = durableEvidenceOptions();
-    const hasAlreadyAppliedOrSkip = Boolean(
-      result.alreadyApplied || result.skipReason,
-    );
-    const durableEvidenceKind = hasAlreadyAppliedOrSkip
-      ? "already_applied"
-      : "general";
     const sanitizedAlreadyApplied = result.alreadyApplied
       ? {
           ...result.alreadyApplied,
           evidence: sanitizeDurableMailboxEvidence(
             result.alreadyApplied.evidence,
-            "already_applied",
             evidenceOptions,
           ),
-          ...(result.alreadyApplied.appliedDate
-            ? {
-                appliedDate: sanitizeDurableMailboxEvidence(
-                  result.alreadyApplied.appliedDate,
-                  "already_applied",
-                  evidenceOptions,
-                ),
-              }
-            : {}),
         }
       : undefined;
     const sanitizedSkipReason =
       result.skipReason !== undefined && result.skipReason !== null
-        ? sanitizeDurableMailboxEvidence(
-            result.skipReason,
-            "already_applied",
-            evidenceOptions,
-          )
+        ? sanitizeDurableMailboxEvidence(result.skipReason, evidenceOptions)
         : result.skipReason;
     const sanitizedDetail =
       typeof result.detail === "string"
-        ? sanitizeDurableMailboxEvidence(
-            result.detail,
-            durableEvidenceKind,
-            evidenceOptions,
-          )
+        ? sanitizeDurableMailboxEvidence(result.detail, evidenceOptions)
         : result.detail;
     const sanitizedSummary =
       typeof result.summary === "string"
-        ? sanitizeDurableMailboxEvidence(
-            result.summary,
-            durableEvidenceKind,
-            evidenceOptions,
-          )
+        ? sanitizeDurableMailboxEvidence(result.summary, evidenceOptions)
         : result.summary;
     const sanitizedBlocker = result.blocker
       ? {
           ...result.blocker,
           summary: sanitizeDurableMailboxEvidence(
             result.blocker.summary,
-            durableEvidenceKind,
             evidenceOptions,
           ),
           detail:
             typeof result.blocker.detail === "string"
               ? sanitizeDurableMailboxEvidence(
                   result.blocker.detail,
-                  durableEvidenceKind,
                   evidenceOptions,
                 )
               : result.blocker.detail,
@@ -2536,13 +2505,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       const failureReason =
         sanitizedResult.detail?.trim() ||
         sanitizedResult.summary?.trim() ||
-        (result.blocker?.summary?.trim()
-          ? sanitizeDurableMailboxEvidence(
-              result.blocker.summary.trim(),
-              "general",
-              evidenceOptions,
-            )
-          : null) ||
+        sanitizedResult.blocker?.summary?.trim() ||
         (nextState === "failed" ? "The application could not finish." : null);
       applications.finishPreparation({
         id: row.id,
@@ -2747,13 +2710,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       const failureReason =
         sanitizedResult.detail?.trim() ||
         sanitizedResult.summary?.trim() ||
-        (result.blocker?.summary?.trim()
-          ? sanitizeDurableMailboxEvidence(
-              result.blocker.summary.trim(),
-              "general",
-              evidenceOptions,
-            )
-          : null) ||
+        sanitizedResult.blocker?.summary?.trim() ||
         (nextState === "failed" ? "The application could not finish." : null);
       applications.finishPreparation({
         id: row.id,
