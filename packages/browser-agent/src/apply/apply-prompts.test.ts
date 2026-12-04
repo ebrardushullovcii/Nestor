@@ -251,6 +251,15 @@ describe("createApplySystemPrompt", () => {
         "When an explicit own-words or no AI-generated content declaration covers essays, surface it with needsPerson before drafting those essays. If you already drafted any, tell the person which ones.",
       );
     });
+
+    it("separates phone dialing codes from country-list fallbacks and instructs ask-once policy reuse", () => {
+      expect(prompt).toMatch(
+        /preserving \+<countryCode> if the prefix resets, verifying the read-back code, and never stretching a location fallback to a phone code/iu,
+      );
+      expect(prompt).toMatch(
+        /if the real code is missing or mislisted, follow a saved dialing-code policy \(including across sites\) or ask once via a plain-text forPerson question/iu,
+      );
+    });
   });
 
   it("compacts oversized priorSiteSends evidence and omits empty priorSiteSends in resume facts", () => {
