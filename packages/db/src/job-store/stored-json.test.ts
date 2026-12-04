@@ -117,12 +117,13 @@ const fixtureDir = path.join(__dirname, "stored-json");
 
 describe("JSON the job store keeps", () => {
   it("covers every schema the store parses stored JSON with", () => {
-    // These two readers assemble an envelope around JSON-valued fields
+    // These readers assemble an envelope or rehydrate pooled sourceRefs
     // before parsing, rather than calling Schema.parse(JSON.parse(...)).
     // The send guards parse each table's rows through that table's entry.
     const parsed = new Set<string>([
       "ProfileEditsDraftSchema",
       "ProfileSetupStateSchema",
+      "ResumeDraftSchema",
     ]);
     const guards = readFileSync(path.join(__dirname, "send-guards.ts"), "utf8");
     for (const match of guards.matchAll(/([A-Za-z]+Schema)\.parse\(value\)/g))

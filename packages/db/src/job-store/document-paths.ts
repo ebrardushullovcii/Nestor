@@ -57,6 +57,12 @@ export interface RebaseProfileDocumentPathOptions {
    * subdirectory marker.
    */
   fallbackSubdirs?: readonly string[] | undefined;
+  /**
+   * Optional expected 64-hex SHA-256 digest. When provided, fallback resolution
+   * inside `fallbackSubdirs` only accepts a file whose SHA-256 matches, never
+   * cross-wiring to a different file that happens to share the same basename.
+   */
+  sha256?: string | null | undefined;
   /** Override platform detection (primarily for cross-OS unit tests). */
   platform?: NodeJS.Platform | undefined;
 }
@@ -211,6 +217,34 @@ function findRootMarkerMatches(normalizedPath: string): RootMarkerMatch[] {
   return matches;
 }
 
+interface ExpectedSha256 {
+  provided: boolean;
+  valid: string | null;
+}
+
+function parseExpectedSha256(
+  value: string | null | undefined,
+): ExpectedSha256 {
+  if (value === undefined || value === null) {
+    return { provided: false, valid: null };
+  }
+  const trimmed = value.trim();
+  if (!trimmed) return { provided: false, valid: null };
+  return {
+    provided: true,
+    valid: SHA256_HEX_PATTERN.test(trimmed) ? trimmed.toLowerCase() : null,
+  };
+}
+
+function matchesExpectedSha256(
+  filePath: string,
+  expected: ExpectedSha256,
+): boolean {
+  if (!expected.provided) return true;
+  if (!expected.valid) return false;
+  return sha256OfFile(filePath) === expected.valid;
+}
+
 function sha256OfFile(filePath: string): string | null {
   try {
     return createHash("sha256").update(readFileSync(filePath)).digest("hex");
@@ -272,6 +306,7 @@ export function rebaseProfileDocumentPath(
   if (hasUnsafeTraversal(normalized)) return storedPath;
 
   const platform = options.platform ?? process.platform;
+  const expectedSha = parseExpectedSha256(options.sha256);
   const relativeCandidate = normalized.replace(/^(?:\.\/)+/u, "");
   const loweredRelative = relativeCandidate.toLowerCase();
 
@@ -284,7 +319,10 @@ export function rebaseProfileDocumentPath(
     if (!segments) return storedPath;
     const rebased = path.join(dataDir, root, ...segments);
     if (!isPathInsideDirectory(dataDir, rebased)) return storedPath;
-    if (existsSync(rebased) && !isRealPathInsideDirectory(dataDir, rebased)) {
+    if (existsSync(rebased)) {
+      if (!isRealPathInsideDirectory(dataDir, rebased)) return storedPath;
+      if (!matchesExpectedSha256(rebased, expectedSha)) return storedPath;
+    } else if (expectedSha.provided && !expectedSha.valid) {
       return storedPath;
     }
     return rebased;
@@ -305,7 +343,8 @@ export function rebaseProfileDocumentPath(
     }
     if (
       (foreignOs || !existsSync(storedPath)) &&
-      isExistingContainedFile(dataDir, rebased)
+      isExistingContainedFile(dataDir, rebased) &&
+      matchesExpectedSha256(rebased, expectedSha)
     ) {
       return rebased;
     }
@@ -319,12 +358,24 @@ export function rebaseProfileDocumentPath(
     isAbsoluteAnyOs(storedPath) &&
     (foreignOs || !existsSync(storedPath))
   ) {
+    if (expectedSha.provided && !expectedSha.valid) return storedPath;
     const baseName = extractSafeFileName(normalized);
     if (baseName) {
       for (const subdir of fallbackSubdirs) {
         const candidate = path.join(dataDir, ...subdir.split("/"), baseName);
-        if (isExistingContainedFile(dataDir, candidate)) return candidate;
+        if (!isExistingContainedFile(dataDir, candidate)) continue;
+        if (matchesExpectedSha256(candidate, expectedSha)) {
+          return candidate;
+        }
       }
+    }
+    if (expectedSha.valid) {
+      const shaMatch = findFileBySha256InSubdirs(
+        dataDir,
+        fallbackSubdirs,
+        expectedSha.valid,
+      );
+      if (shaMatch) return shaMatch;
     }
   }
 
@@ -339,10 +390,11 @@ export function rebaseProfileDocumentPath(
 export function rebaseResumePdfPath(
   storedPath: string,
   dataDir: string | null,
-  options: Pick<RebaseProfileDocumentPathOptions, "platform"> = {},
+  options: Pick<RebaseProfileDocumentPathOptions, "platform" | "sha256"> = {},
 ): string {
   return rebaseProfileDocumentPath(storedPath, dataDir, {
     fallbackSubdirs: RESUME_PDF_FALLBACK_SUBDIRS,
+    ...(options.sha256 !== undefined ? { sha256: options.sha256 } : {}),
     ...(options.platform ? { platform: options.platform } : {}),
   });
 }
@@ -364,9 +416,11 @@ export function rebaseProfileResumeSourcePath(
   if (hasUnsafeTraversal(normalized)) return storedPath;
 
   const platform = metadata.platform ?? process.platform;
+  const expectedSha = parseExpectedSha256(metadata.sha256);
   const direct = rebaseProfileDocumentPath(storedPath, dataDir, {
     fallbackSubdirs: [],
     platform,
+    ...(metadata.sha256 !== undefined ? { sha256: metadata.sha256 } : {}),
   });
   if (direct !== storedPath) return direct;
 
@@ -377,6 +431,8 @@ export function rebaseProfileResumeSourcePath(
   // Preserve missing-file behavior when an already-structured profile path is absent.
   const matches = findRootMarkerMatches(normalized);
   if (matches.some((match) => match.isStructured)) return storedPath;
+
+  if (expectedSha.provided && !expectedSha.valid) return storedPath;
 
   const candidates: string[] = [];
   const seen = new Set<string>();
@@ -416,32 +472,52 @@ export function rebaseProfileResumeSourcePath(
     }
   }
 
-  const normalizedSha =
-    metadata.sha256 && SHA256_HEX_PATTERN.test(metadata.sha256.trim())
-      ? metadata.sha256.trim().toLowerCase()
-      : null;
-
-  if (normalizedSha) {
+  if (expectedSha.valid) {
     for (const candidate of candidates) {
-      if (sha256OfFile(candidate) === normalizedSha) return candidate;
+      if (sha256OfFile(candidate) === expectedSha.valid) return candidate;
     }
-    const shaMatch = findFileBySha256InSubdirs(
-      dataDir,
-      ["documents/resumes", "exports"],
-      normalizedSha,
+    return (
+      findFileBySha256InSubdirs(
+        dataDir,
+        RESUME_SOURCE_FALLBACK_SUBDIRS,
+        expectedSha.valid,
+      ) ?? storedPath
     );
-    if (shaMatch) return shaMatch;
   }
 
   return candidates[0] ?? storedPath;
 }
 
-function rebaseResumeBeforeJson(rawJson: string, dataDir: string): string {
+type AssetSha256Lookup = (
+  jobId: number | null,
+  pdfPath: string,
+  approvedAt: number | null,
+) => string | null;
+
+function rebaseResumeBeforeJson(
+  rawJson: string,
+  dataDir: string,
+  lookupAssetSha256?: AssetSha256Lookup,
+): string {
   try {
     const parsed = JSON.parse(rawJson) as Record<string, unknown>;
     let changed = false;
+    const jobId =
+      typeof parsed.job_id === "number" && Number.isInteger(parsed.job_id)
+        ? parsed.job_id
+        : null;
+    const approvedAt =
+      typeof parsed.approved_at === "number" && Number.isFinite(parsed.approved_at)
+        ? parsed.approved_at
+        : null;
     if (typeof parsed.pdf_path === "string" && parsed.pdf_path) {
-      const rebased = rebaseResumePdfPath(parsed.pdf_path, dataDir);
+      const pdfSha256 =
+        typeof parsed.pdf_sha256 === "string"
+          ? parsed.pdf_sha256
+          : (lookupAssetSha256?.(jobId, parsed.pdf_path, approvedAt) ?? null);
+      const rebased = rebaseResumePdfPath(parsed.pdf_path, dataDir, {
+        sha256: pdfSha256,
+      });
       if (rebased !== parsed.pdf_path) {
         parsed.pdf_path = rebased;
         changed = true;
@@ -454,7 +530,19 @@ function rebaseResumeBeforeJson(rawJson: string, dataDir: string): string {
           unknown
         >;
         if (typeof previous.pdfPath === "string" && previous.pdfPath) {
-          const rebasedPrev = rebaseResumePdfPath(previous.pdfPath, dataDir);
+          const prevApprovedAt =
+            typeof previous.approvedAt === "number" &&
+            Number.isFinite(previous.approvedAt)
+              ? previous.approvedAt
+              : null;
+          const prevSha256 =
+            typeof previous.pdfSha256 === "string"
+              ? previous.pdfSha256
+              : (lookupAssetSha256?.(jobId, previous.pdfPath, prevApprovedAt) ??
+                null);
+          const rebasedPrev = rebaseResumePdfPath(previous.pdfPath, dataDir, {
+            sha256: prevSha256,
+          });
           if (rebasedPrev !== previous.pdfPath) {
             previous.pdfPath = rebasedPrev;
             parsed.previous_json = JSON.stringify(previous);
@@ -536,49 +624,98 @@ export function rebaseResumeTablePaths(store: JobStore): void {
   const assetUpdates = assetRows
     .map((row) => ({
       row,
-      rebased: rebaseResumePdfPath(row.path, dataDir),
+      rebased: rebaseResumePdfPath(row.path, dataDir, { sha256: row.sha256 }),
     }))
     .filter(({ row, rebased }) => rebased !== row.path);
 
   const resumeRows = sql(
-    "SELECT job_id, pdf_path FROM resumes WHERE pdf_path IS NOT NULL",
-  ).all() as { job_id: number; pdf_path: string }[];
+    `SELECT r.job_id, r.pdf_path, f.sha256 AS pdf_sha256
+     FROM resumes r
+     LEFT JOIN resume_pdf_assets f
+       ON f.job_id = r.job_id
+      AND f.path = r.pdf_path
+      AND f.approved_at = r.approved_at
+     WHERE r.pdf_path IS NOT NULL`,
+  ).all() as { job_id: number; pdf_path: string; pdf_sha256: string | null }[];
   const resumeUpdates = resumeRows
     .map((row) => ({
       row,
-      rebased: rebaseResumePdfPath(row.pdf_path, dataDir),
+      rebased: rebaseResumePdfPath(row.pdf_path, dataDir, {
+        sha256: row.pdf_sha256,
+      }),
     }))
     .filter(({ row, rebased }) => rebased !== row.pdf_path);
 
   const previousRows = sql(
-    `SELECT job_id, previous_json, json_extract(previous_json, '$.pdfPath') AS pdf_path
-     FROM resumes
-     WHERE previous_json IS NOT NULL
-       AND json_valid(previous_json)
-       AND json_extract(previous_json, '$.pdfPath') IS NOT NULL`,
-  ).all() as { job_id: number; previous_json: string; pdf_path: string }[];
+    `SELECT r.job_id,
+            r.previous_json,
+            json_extract(r.previous_json, '$.pdfPath') AS pdf_path,
+            f.sha256 AS pdf_sha256
+     FROM resumes r
+     LEFT JOIN resume_pdf_assets f
+       ON f.job_id = r.job_id
+      AND f.path = json_extract(r.previous_json, '$.pdfPath')
+      AND f.approved_at = json_extract(r.previous_json, '$.approvedAt')
+     WHERE r.previous_json IS NOT NULL
+       AND json_valid(r.previous_json)
+       AND json_extract(r.previous_json, '$.pdfPath') IS NOT NULL`,
+  ).all() as {
+    job_id: number;
+    previous_json: string;
+    pdf_path: string;
+    pdf_sha256: string | null;
+  }[];
   const previousUpdates = previousRows
     .filter(
       (row) => typeof row.pdf_path === "string" && row.pdf_path.length > 0,
     )
     .map((row) => ({
       row,
-      rebased: rebaseResumePdfPath(row.pdf_path, dataDir),
+      rebased: rebaseResumePdfPath(row.pdf_path, dataDir, {
+        sha256: row.pdf_sha256,
+      }),
     }))
     .filter(({ row, rebased }) => rebased !== row.pdf_path);
 
+  const assetShaByKey = new Map<string, string>();
+  const assetShasByJobApproved = new Map<string, Set<string>>();
+  for (const row of assetRows) {
+    assetShaByKey.set(`${row.job_id}\0${row.approved_at}\0${row.path}`, row.sha256);
+    const jaKey = `${row.job_id}\0${row.approved_at}`;
+    let set = assetShasByJobApproved.get(jaKey);
+    if (!set) {
+      set = new Set();
+      assetShasByJobApproved.set(jaKey, set);
+    }
+    set.add(row.sha256);
+  }
+  const lookupAssetSha256: AssetSha256Lookup = (jobId, pdfPath, approvedAt) => {
+    if (jobId === null || approvedAt === null) return null;
+    const exact = assetShaByKey.get(`${jobId}\0${approvedAt}\0${pdfPath}`);
+    if (exact) return exact;
+    const candidates = assetShasByJobApproved.get(`${jobId}\0${approvedAt}`);
+    return candidates && candidates.size === 1
+      ? ([...candidates][0] ?? null)
+      : null;
+  };
+
   const changeRows = sql(
-    `SELECT id, before_json FROM resume_changes
+    `SELECT id, job_id, before_json FROM resume_changes
      WHERE json_valid(before_json)
        AND (
          json_extract(before_json, '$.pdf_path') IS NOT NULL
          OR json_extract(before_json, '$.previous_json') IS NOT NULL
        )`,
-  ).all() as { id: string; before_json: string }[];
+  ).all() as { id: string; job_id: number; before_json: string }[];
   const changeUpdates = changeRows
     .map((row) => ({
       row,
-      rebased: rebaseResumeBeforeJson(row.before_json, dataDir),
+      rebased: rebaseResumeBeforeJson(
+        row.before_json,
+        dataDir,
+        (parsedJobId, pdfPath, approvedAt) =>
+          lookupAssetSha256(parsedJobId ?? row.job_id, pdfPath, approvedAt),
+      ),
     }))
     .filter(({ row, rebased }) => rebased !== row.before_json);
 
@@ -631,33 +768,51 @@ export function rebaseApplicationResumeArtifacts(store: JobStore): void {
   const { sql } = store;
 
   const detailRows = sql(
-    `SELECT application_id, json_extract(resume_artifact_json, '$.filePath') AS file_path
+    `SELECT application_id,
+            json_extract(resume_artifact_json, '$.filePath') AS file_path,
+            json_extract(resume_artifact_json, '$.sha256') AS sha256
      FROM application_details
      WHERE json_valid(resume_artifact_json)
        AND json_extract(resume_artifact_json, '$.filePath') IS NOT NULL`,
-  ).all() as { application_id: number; file_path: string }[];
+  ).all() as {
+    application_id: number;
+    file_path: string;
+    sha256: string | null;
+  }[];
   const detailUpdates = detailRows
     .filter((row) => typeof row.file_path === "string")
     .map((row) => ({
       applicationId: row.application_id,
       oldPath: row.file_path,
-      rebased: rebaseResumePdfPath(row.file_path, dataDir),
+      rebased: rebaseResumePdfPath(row.file_path, dataDir, {
+        sha256: typeof row.sha256 === "string" ? row.sha256 : null,
+      }),
     }))
     .filter(({ oldPath, rebased }) => rebased !== oldPath);
 
   const archiveRows = sql(
-    `SELECT application_id, attempt, json_extract(resume_artifact_json, '$.filePath') AS file_path
+    `SELECT application_id,
+            attempt,
+            json_extract(resume_artifact_json, '$.filePath') AS file_path,
+            json_extract(resume_artifact_json, '$.sha256') AS sha256
      FROM application_resume_archive
      WHERE json_valid(resume_artifact_json)
        AND json_extract(resume_artifact_json, '$.filePath') IS NOT NULL`,
-  ).all() as { application_id: number; attempt: number; file_path: string }[];
+  ).all() as {
+    application_id: number;
+    attempt: number;
+    file_path: string;
+    sha256: string | null;
+  }[];
   const archiveUpdates = archiveRows
     .filter((row) => typeof row.file_path === "string")
     .map((row) => ({
       applicationId: row.application_id,
       attempt: row.attempt,
       oldPath: row.file_path,
-      rebased: rebaseResumePdfPath(row.file_path, dataDir),
+      rebased: rebaseResumePdfPath(row.file_path, dataDir, {
+        sha256: typeof row.sha256 === "string" ? row.sha256 : null,
+      }),
     }))
     .filter(({ oldPath, rebased }) => rebased !== oldPath);
 
