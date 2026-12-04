@@ -181,7 +181,11 @@ export async function choosePageOption(
             )
           : custom && result.ok && !committedCustomOption
             ? uncertain(
-                "The option was clicked in the list, but the field still appears empty/uncommitted; verify or select it again before submitting.",
+                controlState.valueReadability === "opaque"
+                  ? "The option was clicked in the list, and the field holds an opaque internal value whose visible label could not be read; verify or select it again before submitting."
+                  : controlState.valueReadability === "unreadable"
+                    ? "The option was clicked in the list, but the custom control's visible selection could not be read from the DOM; verify it before submitting."
+                    : "The option was clicked in the list, but the field still appears empty/uncommitted; verify or select it again before submitting.",
               )
             : result),
       controlState:
@@ -238,9 +242,13 @@ async function verifyCustomCommittedOption(
   popupMark: string | null,
 ): Promise<string | null> {
   const wanted = normalizeOptionLabel(observedValue);
-  const existingSelected = controlState.selectedOptions?.find(
-    (option) => normalizeOptionLabel(option) === wanted,
-  );
+  const existingSelected =
+    controlState.selectedOptions?.find(
+      (option) => normalizeOptionLabel(option) === wanted,
+    ) ??
+    controlState.selectedItems?.find(
+      (item) => normalizeOptionLabel(item) === wanted,
+    );
   if (existingSelected) return existingSelected;
   const domValue = (controlState.value ?? "").trim();
   if (domValue && normalizeOptionLabel(domValue) === wanted) {
@@ -278,7 +286,11 @@ export async function inspectPagePicker(
       element instanceof HTMLSelectElement
         ? Array.from(element.options)
             .filter((option) => !option.disabled && option.value !== "")
-            .map((option) => option.text.replace(/\s+/gu, " ").trim())
+            .map((option) =>
+              (option.label.trim() || option.text.trim())
+                .replace(/\s+/gu, " ")
+                .trim(),
+            )
         : null,
     undefined,
   );
@@ -515,7 +527,9 @@ async function chooseNativeOption(
           disabled: select.disabled,
           busy: select.getAttribute("aria-busy") === "true",
           options: Array.from(select.options).map((option) => ({
-            text: option.text,
+            text: (option.label.trim() || option.text.trim())
+              .replace(/\s+/gu, " ")
+              .trim(),
             value: option.value,
             disabled: option.disabled,
           })),
@@ -552,9 +566,21 @@ async function chooseNativeOption(
       }
       const chosen = await evaluatePresent(
         locator,
-        (element) =>
-          (element as HTMLSelectElement).selectedOptions[0]?.text ?? "",
-        undefined,
+        (element, targetIndex) => {
+          const select = element as HTMLSelectElement;
+          const labelOf = (option: HTMLOptionElement) =>
+            (option.label.trim() || option.text.trim())
+              .replace(/\s+/gu, " ")
+              .trim();
+          const selected = Array.from(select.selectedOptions);
+          const picked = selected.find(
+            (option) => option.index === targetIndex,
+          );
+          return picked
+            ? labelOf(picked)
+            : selected.map(labelOf).filter(Boolean).join(", ");
+        },
+        index,
       );
       const held = chosen.replace(/\s+/gu, " ").trim();
       return normalizeOptionLabel(chosen) === wanted
@@ -1376,23 +1402,40 @@ async function shownChoices(locator: Locator, popupMark?: string | null) {
         !node.closest('[hidden], [inert], [aria-hidden="true"]') &&
         getComputedStyle(node).visibility !== "hidden";
       const root = element.closest(
-        "[class*='__control'], [class*='-control'], .select-shell, [class*='select-shell'], [data-prompt]",
+        "[class*='__control'], [class*='-control'], .select-shell, [class*='select-shell'], [data-prompt], [data-automation-id*='multiSelect' i]",
       );
-      const chipNodes = root
+      const isChipActionButton = (node: HTMLElement) =>
+        node.matches(
+          "button, [role='button'], [aria-label*='remove' i], [aria-label*='clear' i], [aria-label*='delete' i], [class*='remove' i], [class*='clear' i], [class*='delete' i], [class*='close' i]",
+        );
+      const cleanChip = (node: HTMLElement) =>
+        (node.innerText ?? "")
+          .replace(/\s*[×✕]\s*$/u, "")
+          .replace(/\s+/gu, " ")
+          .trim();
+      const rawChipNodes = root
         ? [
             ...root.querySelectorAll<HTMLElement>(
-              "[class*='multi-value__label'], [class*='multiValue'] [class*='label' i], [role='listitem'], [class*='chip' i], [class*='pill' i], [class*='token' i]",
+              "[class*='multi-value__label'], [class*='multiValue'] [class*='label' i], [role='listitem'], [role='list'] li, [class*='chip' i], [class*='pill' i], [class*='token' i]",
             ),
-          ].filter((chip) => !inPopup(chip) && visible(chip))
+          ].filter(
+            (chip) =>
+              chip !== element &&
+              !chip.contains(element) &&
+              !inPopup(chip) &&
+              !isChipActionButton(chip) &&
+              visible(chip) &&
+              cleanChip(chip).length > 0,
+          )
         : [];
-      const chips = chipNodes
-        .map((chip) =>
-          (chip.innerText ?? "")
-            .replace(/\s*[×✕]\s*$/u, "")
-            .replace(/\s+/gu, " ")
-            .trim(),
-        )
-        .filter(Boolean);
+      const chipNodes = rawChipNodes.filter(
+        (chip) =>
+          chip.getAttribute("role") !== "list" &&
+          chip.tagName !== "UL" &&
+          chip.tagName !== "OL" &&
+          !rawChipNodes.some((other) => other !== chip && chip.contains(other)),
+      );
+      const chips = chipNodes.map(cleanChip).filter(Boolean);
       const editable =
         !element.matches(":disabled, [readonly], [aria-readonly='true']") &&
         (element instanceof HTMLInputElement ||
@@ -1429,7 +1472,12 @@ async function shownChoices(locator: Locator, popupMark?: string | null) {
   return {
     labels: [
       ...new Set(
-        [composite?.selectedOptionLabel ?? "", ...own.labels, ...held]
+        [
+          composite?.selectedOptionLabel ?? "",
+          ...(composite?.selectedItems ?? []),
+          ...own.labels,
+          ...held,
+        ]
           .map(clean)
           .filter(Boolean),
       ),
@@ -1470,7 +1518,8 @@ async function selectRow(
   let lookupCommitted = false;
   const matchingChoice = (shown: Awaited<ReturnType<typeof shownChoices>>) =>
     shown.labels.find(matches) ??
-    (matches(shown.value) &&
+    (shown.labels.length === 0 &&
+    matches(shown.value) &&
     (!shown.editable || shown.value !== before.value || lookupCommitted)
       ? shown.value
       : undefined);
@@ -1503,10 +1552,12 @@ async function selectRow(
   const retained = await shownChoices(locator, popupMark);
   const match = matchingChoice(retained);
   if (match) return { ok: true, observedValue: match };
-  const values = [
-    ...retained.labels,
-    ...(retained.value ? [retained.value] : []),
-  ];
+  const values =
+    retained.labels.length > 0
+      ? retained.labels
+      : retained.value
+        ? [retained.value]
+        : [];
 
   return {
     ok: false,

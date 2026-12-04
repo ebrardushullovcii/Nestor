@@ -1237,7 +1237,11 @@ async function runApplyAgentPrivate(
             reviewFilled.delete(fieldKey);
           continue;
         }
-      } else if (!control.answered) {
+      } else if (
+        !control.answered ||
+        control.valueReadability === "opaque" ||
+        control.valueReadability === "unreadable"
+      ) {
         // A field still on the form may have been cleared by the model, the
         // person or the site. Fields on other steps have no new observation.
         if (control.visible) reviewFilled.delete(fieldKey);
@@ -1870,6 +1874,9 @@ async function runApplyAgentPrivate(
           : outcome.filled.ref;
         const latest = reviewFilled.get(fieldKey);
         const entry = { ...outcome.filled, fieldKey };
+        const nonReadable =
+          outcome.valueReadability === "opaque" ||
+          outcome.valueReadability === "unreadable";
         if (
           !control ||
           (isApplicantAnswerControl(control) &&
@@ -1877,21 +1884,45 @@ async function runApplyAgentPrivate(
         ) {
           sendingForm = null;
           filled.push(entry);
-          if (entry.answer.value.trim())
+          if (!nonReadable && entry.answer.value.trim())
             reviewFilled.set(fieldKey, {
               ...entry,
               ...(latest ? { label: latest.label } : {}),
             });
-          else if (proposal.tool === "type") reviewFilled.delete(fieldKey);
+          else reviewFilled.delete(fieldKey);
         }
         // The write supplies provenance. The ensuing observation can still
         // reflect a different value if the site changed or cleared the field.
         observe(outcome.observation);
+        const requestedValue =
+          proposal.tool === "type"
+            ? proposal.text
+            : proposal.tool === "select"
+              ? proposal.option
+              : undefined;
         const requested =
-          proposal.tool === "type" && proposal.text !== entry.answer.value
-            ? ` (requested ${JSON.stringify(proposal.text)})`
+          requestedValue !== undefined && requestedValue !== entry.answer.value
+            ? ` (requested ${JSON.stringify(requestedValue)})`
             : "";
-        content = `${entry.label} now holds ${JSON.stringify(entry.answer.value)}${requested}.${outcome.stateNote ?? ""}`;
+        const afterControl =
+          "ref" in proposal
+            ? outcome.observation.controls.find((c) => c.ref === proposal.ref)
+            : undefined;
+        const searchQueryOnly =
+          proposal.tool === "type" &&
+          afterControl?.selectedItems !== undefined &&
+          afterControl.selectedItems.length === 0 &&
+          afterControl.value.trim().length > 0;
+        content =
+          outcome.valueReadability === "opaque"
+            ? `${entry.label} holds an opaque internal value whose visible label could not be read${requestedValue !== undefined ? ` (requested ${JSON.stringify(requestedValue)})` : ""}.${outcome.stateNote ?? ""}`
+            : outcome.valueReadability === "unreadable"
+              ? `${entry.label} selection could not be read back from the custom control${requestedValue !== undefined ? ` (requested ${JSON.stringify(requestedValue)})` : ""}.${outcome.stateNote ?? ""}`
+              : searchQueryOnly
+                ? `${entry.label} has search text ${JSON.stringify(afterControl.value.trim())}; nothing selected yet.${outcome.stateNote ?? ""}`
+                : !entry.answer.value.trim() && requestedValue?.trim()
+                  ? `${entry.label} is now empty (requested ${JSON.stringify(requestedValue)}).${outcome.stateNote ?? ""}`
+                  : `${entry.label} now holds ${JSON.stringify(entry.answer.value)}${requested}.${outcome.stateNote ?? ""}`;
         break;
       }
       case "attached": {

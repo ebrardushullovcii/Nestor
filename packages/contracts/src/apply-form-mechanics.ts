@@ -23,6 +23,28 @@ import type {
  * schemas: the values are transient page reads, not persisted state.
  */
 
+/**
+ * Whether the browser reader could observe a human-readable value or selection
+ * on this control, distinct from an empty control:
+ * - "readable": value/selection (or empty state) was read cleanly (default when omitted).
+ * - "opaque": the control holds a non-empty internal token (such as a UUID/WID)
+ *   without a readable visible label or held items.
+ * - "unreadable": a custom/composite/icon-only/shadow control whose selected
+ *   value could not be reliably read from DOM text/value/options.
+ */
+export type ApplyControlValueReadability =
+  | "readable"
+  | "opaque"
+  | "unreadable";
+
+const OPAQUE_CONTROL_VALUE_PATTERN =
+  /^(?:(?=\d*[a-f])[\da-f]{32}|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})$/iu;
+
+/** True when a trimmed string looks like an internal opaque ID (UUID or 32-hex WID with hex letters). */
+export function isOpaqueControlValue(value: string): boolean {
+  return OPAQUE_CONTROL_VALUE_PATTERN.test(value.trim());
+}
+
 /** Owning child document, without URL credentials, query or fragment. */
 export interface ApplyFrameOwner {
   origin: string;
@@ -103,6 +125,11 @@ export interface RawApplyControl {
    * value is then only the text typed to search.
    */
   selectedItems?: string[];
+  /**
+   * Present when the control's visible value/selection is opaque or unreadable,
+   * distinguishing it from a genuinely empty control.
+   */
+  valueReadability?: ApplyControlValueReadability;
   /** What a file input's own field shows about its upload. */
   upload?: RawApplyUpload;
 }
@@ -398,6 +425,8 @@ export type ApplyWriteResult = (
     checked?: boolean;
     selected?: boolean;
     selectedOptions?: string[];
+    selectedItems?: string[];
+    valueReadability?: ApplyControlValueReadability;
   };
   /** An incomplete list is still useful page evidence, never proof of absence. */
   optionList?: {

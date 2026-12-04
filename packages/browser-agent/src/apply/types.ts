@@ -22,6 +22,7 @@ import type {
   ApplyAgentTiming,
   ApplyAnswerTags,
   ApplyBlockedAttempt,
+  ApplyControlValueReadability,
   ApplyFormPathStep,
   ApplyFrameOwner,
   ApplyNavigationResult,
@@ -144,6 +145,8 @@ export interface ApplyFormControl {
    * chosen pills), when it has such a list; `value` is then search text.
    */
   selectedItems?: string[];
+  /** Present when the control's visible value/selection is opaque or unreadable, distinct from empty. */
+  valueReadability?: ApplyControlValueReadability;
   invalid: boolean;
   validationMessage: string;
   /** The browser's file selection and the site's upload display and responses. */

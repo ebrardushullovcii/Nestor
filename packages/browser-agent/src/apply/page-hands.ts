@@ -1,10 +1,14 @@
 import type {
+  ApplyControlValueReadability,
   ApplyRawPageHands,
   RawApplyControl,
   RawApplyPage,
   RawApplyPlacement,
 } from "@nestor/contracts";
-import { isVerificationCodeControl } from "@nestor/contracts";
+import {
+  isOpaqueControlValue,
+  isVerificationCodeControl,
+} from "@nestor/contracts";
 
 import {
   inferActionKind,
@@ -288,6 +292,21 @@ export function buildApplyFormObservation(
               ))
           ? ("identifier" as const)
           : null;
+    const selectedOptionLabel = rawControl.selectedOptionLabel.trim();
+    const hasReadableItems =
+      rawControl.selectedItems?.some((item) => item.trim().length > 0) ?? false;
+    const valueReadability: ApplyControlValueReadability | undefined =
+      credentialRole === "password" || credentialRole === "one_time_code"
+        ? undefined
+        : rawControl.valueReadability &&
+            rawControl.valueReadability !== "readable"
+          ? rawControl.valueReadability
+          : (kind === "select" || kind === "combobox") &&
+              !selectedOptionLabel &&
+              !hasReadableItems &&
+              isOpaqueControlValue(rawControl.value)
+            ? "opaque"
+            : undefined;
     const base: Omit<
       ApplyFormControl,
       "questionKind" | "answerControlType" | "answered"
@@ -394,10 +413,11 @@ export function buildApplyFormObservation(
       ...(rawControl.verificationCodeBox ? { verificationCodeBox: true } : {}),
       checked: rawControl.checked,
       options: rawControl.options,
-      selectedOptionLabel: rawControl.selectedOptionLabel,
+      selectedOptionLabel,
       ...(rawControl.selectedItems
         ? { selectedItems: [...rawControl.selectedItems] }
         : {}),
+      ...(valueReadability ? { valueReadability } : {}),
       invalid: rawControl.invalid,
       validationMessage: rawControl.validationMessage,
       ...(rawControl.upload ? { upload: rawControl.upload } : {}),
@@ -502,7 +522,7 @@ export function buildApplyFormObservation(
       JSON.stringify(raw.accountWindow ?? null),
       ...controls.map(
         (control) =>
-          `${control.ref}|${control.kind}|${normalizeSignal(control.label)}|${control.required}|${control.answered}`,
+          `${control.ref}|${control.kind}|${normalizeSignal(control.label)}|${control.required}|${control.answered}|${control.valueReadability ?? ""}`,
       ),
       ...actions.map(
         (action) =>

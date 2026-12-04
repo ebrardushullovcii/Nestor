@@ -27,6 +27,7 @@ export function createApplyProgressGuard(limit = 120) {
                   control.checked,
                   control.selectedOptionLabel,
                   control.selectedItems ?? null,
+                  control.valueReadability ?? null,
                   control.options,
                 ]),
                 actions: page.actions.map((action) => [

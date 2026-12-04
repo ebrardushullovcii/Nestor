@@ -206,3 +206,50 @@ export function hasRemainingApplicationStep(
         (action) => action.kind === "advance" && action.visible,
       );
 }
+
+/** What a field holds now, so the model can see its own answers took. */
+export function describeControlAnswered(
+  control: ApplyFormObservation["controls"][number],
+): string {
+  if (control.selectedItems && control.selectedItems.length > 0) {
+    const held = `${control.selectedItems.length} selected: ${control.selectedItems.map((item) => JSON.stringify(item)).join(", ")}`;
+    const typed = control.kind === "select" ? "" : control.value.trim();
+    return typed
+      ? `${held} · search text in the box: ${JSON.stringify(typed)}`
+      : held;
+  }
+  if (control.valueReadability === "opaque") {
+    const raw = control.value.trim();
+    return raw
+      ? `opaque internal value (${JSON.stringify(raw)}; visible label unreadable — not confirmed empty)`
+      : "opaque internal value (visible label unreadable — not confirmed empty)";
+  }
+  if (control.valueReadability === "unreadable") {
+    return "selection unreadable (custom control state could not be read from DOM; not confirmed empty)";
+  }
+  if (control.selectedItems) {
+    const typed = control.value.trim();
+    return typed
+      ? `nothing selected · search text in the box: ${JSON.stringify(typed)}`
+      : "nothing selected";
+  }
+  if (!holdsAnswer(control)) return "empty";
+  if (
+    control.credentialRole === "password" ||
+    control.credentialRole === "one_time_code" ||
+    control.kind === "file"
+  ) {
+    return "already answered";
+  }
+  const shown =
+    control.kind === "checkbox"
+      ? control.checked
+        ? "ticked"
+        : ""
+      : control.kind === "radio"
+        ? control.checked
+          ? "chosen"
+          : ""
+        : (control.selectedOptionLabel || control.value).trim();
+  return shown ? `answered: ${JSON.stringify(shown)}` : "already answered";
+}

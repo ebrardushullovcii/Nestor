@@ -1,6 +1,7 @@
 import {
   APPLY_CONTROL_SELECTOR,
   APPLY_LISTBOX_TRIGGER_SELECTOR,
+  isOpaqueControlValue,
   isVerificationCodeControl,
 } from "@nestor/contracts";
 import {
@@ -47,7 +48,10 @@ import {
 } from "./choose-page-option";
 import { watchControlRequests, type ControlRequests } from "./control-requests";
 import { withListboxesReader, type ListsBefore } from "./listbox-relation";
-import { collectCustomComboboxStates } from "./custom-combobox-state";
+import {
+  collectCustomComboboxStates,
+  type CustomComboboxState,
+} from "./custom-combobox-state";
 import {
   clickPresent,
   evaluatePresent,
@@ -543,6 +547,7 @@ async function readApplyFrame(frame: Frame, frameIndex: number) {
       currentOwner.pathname !== frameOwner.pathname
     )
       return null;
+    const enrichedControls = await enrichObservedControls(frame, controls);
     const actions = unplacedActions.map((action) => ({
       ...action,
       frame: frameOwner,
@@ -554,7 +559,10 @@ async function readApplyFrame(frame: Frame, frameIndex: number) {
       ...clickablePlacements[clickable.index],
     }));
     return {
-      controls: controls.map((control) => ({ ...control, frame: frameOwner })),
+      controls: enrichedControls.map((control) => ({
+        ...control,
+        frame: frameOwner,
+      })),
       actions,
       links: links.map((link) => ({ ...link, frame: frameOwner })),
       clickables,
@@ -1289,7 +1297,7 @@ export function collectApplyDocumentSnapshot(
       const clone = cloneLabel(element, (child) => child === omit);
       clone
         .querySelectorAll(
-          `input, textarea, select, svg, script, style, noscript, template, [hidden], [aria-hidden='true'], [role='option'], [role='listbox'], ${selectors.listboxTriggers}`,
+          `input, textarea, select, svg, script, style, noscript, template, [hidden], [aria-hidden='true'], [role='option'], [role='listbox'], [data-prompt] [role='list'], [data-automation-id*='selectedItem' i], [data-automation-id*='multiSelectSelected' i], ${selectors.listboxTriggers}`,
         )
         .forEach((control) => control.remove());
       return readLabelClone(clone);
@@ -2001,15 +2009,18 @@ export function collectApplyDocumentSnapshot(
         )
           break;
         const selected = select.selectedOptions[0];
+        const selectedText = selected
+          ? (selected.label.trim() || selected.text.trim())
+          : "";
         if (
           selected &&
           (select.autocomplete === "tel-country-code" ||
-            /(?:^|[\s(])\+[1-9]\d{0,2}(?!\d)/u.test(selected.label) ||
+            /(?:^|[\s(])\+[1-9]\d{0,2}(?!\d)/u.test(selectedText) ||
             /(?:calling|dial(?:ing|ling)?|country) code/iu.test(
               directLabel(select),
             ))
         ) {
-          return { label: selected.label, value: select.value };
+          return { label: selectedText, value: select.value };
         }
         break;
       }
@@ -2433,15 +2444,35 @@ export function collectApplyDocumentSnapshot(
                   ) &&
                   !(select.required && option.value === ""),
               )
-              .map((option) => option.label.trim())
+              .map((option) =>
+                (option.label.trim() || option.text.trim())
+                  .replace(/\s+/gu, " ")
+                  .trim(),
+              )
               .filter(Boolean)
           : customOptions(html),
-        selectedOptionLabel: verificationCodeBox
-          ? ""
-          : (selectedTriggerValue ??
-            select?.selectedOptions.item(0)?.label.trim() ??
-            element.getAttribute("aria-valuetext")?.trim() ??
-            ""),
+        ...(() => {
+          if (verificationCodeBox) return { selectedOptionLabel: "" };
+          if (select) {
+            const selectedLabels = Array.from(select.selectedOptions)
+              .map((option) =>
+                (option.label.trim() || option.text.trim())
+                  .replace(/\s+/gu, " ")
+                  .trim(),
+              )
+              .filter(Boolean);
+            return {
+              selectedOptionLabel: selectedLabels.join(", "),
+              ...(select.multiple ? { selectedItems: selectedLabels } : {}),
+            };
+          }
+          return {
+            selectedOptionLabel:
+              selectedTriggerValue ??
+              element.getAttribute("aria-valuetext")?.trim() ??
+              "",
+          };
+        })(),
         ...(input?.type === "file" ? { upload: readUpload(input) } : {}),
       };
     });
@@ -2630,56 +2661,7 @@ async function readRawApplyPageOnce(page: Page): Promise<RawApplyPage> {
   ]);
   const { controls } = snapshot;
 
-  // A list the page draws itself does not report its own selection, so it is
-  // read separately before anything decides the control is empty.
-  // One pass over the page for every list it draws itself, rather than one
-  // round trip each: a form with a dozen of them is read after every single
-  // field is filled in, and those round trips are the person's time.
-  const customIndexes = controls
-    .filter(
-      (control) =>
-        control.tagName !== "select" &&
-        (control.role === "combobox" || control.inputType === "combobox"),
-    )
-    .map((control) => control.index);
-  const customStates =
-    customIndexes.length > 0
-      ? await readCustomComboboxStates(page, customIndexes)
-      : new Map<
-          number,
-          { selectedOptionLabel: string; compositeVisible: boolean }
-        >();
-  // A search box whose choices sit beside it as items (Workday's prompts)
-  // holds those items; its own text is only what was typed to search.
-  const held = await readHeldItems(
-    page,
-    controls
-      .filter(
-        (control) =>
-          control.tagName !== "select" &&
-          (control.role === "combobox" ||
-            (["input", "textarea"].includes(control.tagName) &&
-              ["text", "search", "", "textarea"].includes(control.inputType))),
-      )
-      .map((control) => control.index),
-  );
-  const enrichedControls = controls.map((withHeld) => {
-    const items = held.get(withHeld.index);
-    const control = items ? { ...withHeld, selectedItems: items } : withHeld;
-    const custom = customStates.get(control.index);
-    if (!custom) {
-      return control;
-    }
-    const selectedOptionLabel =
-      custom.selectedOptionLabel || control.selectedOptionLabel;
-    return {
-      ...control,
-      selectedOptionLabel,
-      visible:
-        control.visible ||
-        (custom.compositeVisible && selectedOptionLabel.trim().length > 0),
-    };
-  });
+  const enrichedControls = await enrichObservedControls(page, controls);
 
   return {
     ...snapshot,
@@ -2688,6 +2670,108 @@ async function readRawApplyPageOnce(page: Page): Promise<RawApplyPage> {
     stepLabel,
     ...(summaryRows.length ? { summaryRows } : {}),
   };
+}
+
+function cleanObservedHeldItem(item: string): string {
+  return item
+    .replace(/,?\s*press\s+delete\s+to\s+clear\s+value\.?/giu, "")
+    .replace(/\s*[×✕]\s*$/u, "")
+    .replace(/\s+/gu, " ")
+    .trim();
+}
+
+async function enrichObservedControls(
+  root: Page | Frame,
+  controls: readonly RawApplyControl[],
+): Promise<RawApplyControl[]> {
+  // A list or custom picker the page draws itself does not report its own
+  // selection through native input.value, so read visible labels, held pills,
+  // and readability in one pass per frame.
+  const customIndexes = controls
+    .filter(
+      (control) =>
+        control.tagName !== "select" &&
+        !["checkbox", "radio", "file", "password"].includes(
+          control.inputType,
+        ) &&
+        !["checkbox", "radio"].includes(control.role),
+    )
+    .map((control) => control.index);
+  const heldIndexes = controls
+    .filter(
+      (control) =>
+        control.tagName !== "select" &&
+        (control.role === "combobox" ||
+          (["input", "textarea"].includes(control.tagName) &&
+            ["text", "search", "", "textarea"].includes(control.inputType))),
+    )
+    .map((control) => control.index);
+  const [customStates, held] = await Promise.all([
+    customIndexes.length > 0
+      ? readCustomComboboxStates(root, customIndexes)
+      : Promise.resolve(new Map<number, CustomComboboxState>()),
+    readHeldItems(root, heldIndexes),
+  ]);
+  return controls.map((rawControl) => {
+    const custom = customStates.get(rawControl.index);
+    const listboxHeld = held.get(rawControl.index);
+    const hasItemList =
+      listboxHeld !== undefined || Boolean(custom?.hasItemList);
+    const mergedItems = hasItemList
+      ? [
+          ...new Set(
+            [...(listboxHeld ?? []), ...(custom?.selectedItems ?? [])]
+              .map(cleanObservedHeldItem)
+              .filter((item) => item.length > 0),
+          ),
+        ]
+      : undefined;
+
+    const rawLabel = rawControl.selectedOptionLabel.trim();
+    const selectedOptionLabel =
+      rawControl.tagName === "select"
+        ? rawLabel
+        : custom?.selectedOptionLabel || rawLabel;
+
+    const effectiveItems = mergedItems ?? rawControl.selectedItems;
+    const hasReadableLabel = selectedOptionLabel.trim().length > 0;
+    const hasReadableItems = (effectiveItems?.length ?? 0) > 0;
+    const isChoiceLike =
+      rawControl.tagName === "select" ||
+      rawControl.role === "combobox" ||
+      rawControl.inputType === "combobox" ||
+      rawControl.inputType === "select" ||
+      Boolean(custom?.compositeVisible);
+
+    let valueReadability = rawControl.valueReadability;
+    if (!hasReadableLabel && !hasReadableItems) {
+      if (
+        isChoiceLike &&
+        (isOpaqueControlValue(rawControl.value) ||
+          Boolean(custom?.opaqueBackingValue))
+      ) {
+        valueReadability = "opaque";
+      } else if (custom?.unreadable) {
+        valueReadability = "unreadable";
+      }
+    }
+
+    return {
+      ...rawControl,
+      selectedOptionLabel,
+      ...(mergedItems !== undefined ? { selectedItems: mergedItems } : {}),
+      ...(valueReadability ? { valueReadability } : {}),
+      visible:
+        rawControl.visible ||
+        Boolean(
+          custom?.compositeVisible &&
+            (hasReadableLabel ||
+              hasReadableItems ||
+              custom.unreadable ||
+              Boolean(custom.opaqueBackingValue)),
+        ),
+    };
+  });
 }
 
 /**
@@ -2817,29 +2901,18 @@ async function adoptApplyPopup(
  * a widget-shape reading, not a rule about any particular site.
  */
 async function readCustomComboboxStates(
-  page: Page,
+  root: Page | Frame,
   indexes: readonly number[],
-): Promise<
-  Map<number, { selectedOptionLabel: string; compositeVisible: boolean }>
-> {
+): Promise<Map<number, CustomComboboxState>> {
   const wanted = new Set(indexes);
-  const states = await page
+  const states = await root
     .locator(APPLY_CONTROL_SELECTOR)
     .evaluateAll(collectCustomComboboxStates, [...wanted])
     .catch(
-      () =>
-        [] as ReadonlyArray<
-          readonly [
-            number,
-            { selectedOptionLabel: string; compositeVisible: boolean } | null,
-          ]
-        >,
+      () => [] as ReadonlyArray<readonly [number, CustomComboboxState | null]>,
     );
 
-  const byIndex = new Map<
-    number,
-    { selectedOptionLabel: string; compositeVisible: boolean }
-  >();
+  const byIndex = new Map<number, CustomComboboxState>();
   for (const [index, state] of states) {
     if (state) {
       byIndex.set(index, state);
@@ -2866,11 +2939,11 @@ const collectHeldItems = withListboxesReader(
 
 /** What each field holds in a list inside its own box, for fields that have one. */
 async function readHeldItems(
-  page: Page,
+  root: Page | Frame,
   indexes: readonly number[],
 ): Promise<Map<number, string[]>> {
   if (indexes.length === 0) return new Map();
-  const read = await page
+  const read = await root
     .locator(APPLY_CONTROL_SELECTOR)
     .evaluateAll(collectHeldItems, [...indexes])
     .catch(() => [] as ReadonlyArray<readonly [number, string[] | null]>);
