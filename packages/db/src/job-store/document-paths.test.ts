@@ -313,6 +313,73 @@ describe("cross-OS document path resolution helpers", () => {
         sha256: realHash,
       }),
     ).toBe(exportSource);
+
+    // When a valid 64-hex sha256 is supplied and no candidate matches, NEVER fall back
+    // to an arbitrary mismatched same-basename file — return storedPath unchanged.
+    const wrongHash = sha256("%PDF-1.4 completely-different-resume\n");
+    expect(
+      rebaseProfileResumeSourcePath("/tmp/Ebrar_CV.pdf", profileDir, {
+        sourceId: "resume_1758621600000",
+        fileName: "Ebrar_CV.pdf",
+        sha256: wrongHash,
+      }),
+    ).toBe("/tmp/Ebrar_CV.pdf");
+  });
+
+  it("honors optional sha256 on fallback resolution in rebaseResumePdfPath and rebaseProfileDocumentPath", () => {
+    const profileDir = createTempProfileDir("nestor-doc-pdf-sha-");
+    const wrongBytes = "%PDF-1.4 wrong-job-resume\n";
+    const rightBytes = "%PDF-1.4 right-job-resume\n";
+    const rightHash = sha256(rightBytes);
+    const missingHash = sha256("%PDF-1.4 missing-resume\n");
+
+    // Put a mismatched file with the same basename in the first fallback subdir,
+    // and the matching bytes in a later fallback subdir.
+    writeProfileFile(
+      profileDir,
+      "documents/resumes/generated/resume.pdf",
+      wrongBytes,
+    );
+    const matchingExport = writeProfileFile(
+      profileDir,
+      "exports/resume.pdf",
+      rightBytes,
+    );
+
+    // With matching sha256, skips the wrong-bytes file in generated/ and picks exports/resume.pdf.
+    expect(
+      rebaseResumePdfPath("/tmp/nestor-run/resume.pdf", profileDir, {
+        sha256: rightHash,
+      }),
+    ).toBe(matchingExport);
+
+    // Renamed file is also discovered by sha256 scan in fallback subdirs.
+    expect(
+      rebaseResumePdfPath("/tmp/nestor-run/other-name.pdf", profileDir, {
+        sha256: rightHash,
+      }),
+    ).toBe(matchingExport);
+
+    // When sha256 matches nothing, refuses to cross-wire to the mismatched same-basename file.
+    expect(
+      rebaseResumePdfPath("/tmp/nestor-run/resume.pdf", profileDir, {
+        sha256: missingHash,
+      }),
+    ).toBe("/tmp/nestor-run/resume.pdf");
+
+    // Direct rebaseProfileDocumentPath respects sha256 in the exact same way.
+    expect(
+      rebaseProfileDocumentPath("/tmp/nestor-run/resume.pdf", profileDir, {
+        fallbackSubdirs: ["documents/resumes/generated", "exports"],
+        sha256: rightHash,
+      }),
+    ).toBe(matchingExport);
+    expect(
+      rebaseProfileDocumentPath("/tmp/nestor-run/resume.pdf", profileDir, {
+        fallbackSubdirs: ["documents/resumes/generated", "exports"],
+        sha256: missingHash,
+      }),
+    ).toBe("/tmp/nestor-run/resume.pdf");
   });
 
   it("rejects path traversal, null bytes, embedded drive prefixes, empty subpaths, and escaping symlinks", () => {
@@ -415,9 +482,9 @@ describe("SQLite startup and read-time rebasing across all stored document colum
       "/Users/ebrardushullovci/NestorLive/profile/documents/resumes/applications/1760002_uuid3/ebrar-resume.pdf";
     const macPrevPdf =
       "/Users/ebrardushullovci/NestorLive/profile/documents/resumes/generated/1759999_uuid0/ebrar-resume.pdf";
-    const sha1 = "1".repeat(64);
-    const sha2 = "2".repeat(64);
-    const sha3 = "3".repeat(64);
+    const sha1 = sha256("%PDF-1.4 tailored-1\n");
+    const sha2 = sha256("%PDF-1.4 export-2\n");
+    const sha3 = sha256("%PDF-1.4 archive-3\n");
 
     // Seed a database simulating a Mac SQLite DB copied into the Windows profile folder.
     const seedStore = openJobStore(dbPath);
@@ -693,5 +760,309 @@ describe("SQLite startup and read-time rebasing across all stored document colum
       .run();
 
     expect(profileStore.read().baseResume.storagePath).toBe(activeSourcePdf);
+  });
+
+  it("threads stored sha256 across DB table rebasing and resume store helpers without cross-wiring mismatched files", () => {
+    const profileDir = createTempProfileDir("nestor-sha-db-rebase-");
+    const dbPath = path.join(profileDir, "job-finder.sqlite");
+
+    const job1Bytes = "%PDF-1.4 job-1-real\n";
+    const job1Sha = sha256(job1Bytes);
+    const job2Bytes = "%PDF-1.4 job-2-different\n";
+    const job2Sha = sha256(job2Bytes);
+    const missingSha = sha256("%PDF-1.4 never-copied\n");
+
+    const generatedShared = writeProfileFile(
+      profileDir,
+      "documents/resumes/generated/shared-name.pdf",
+      job1Bytes,
+    );
+    const exportedJob2 = writeProfileFile(
+      profileDir,
+      "exports/shared-name.pdf",
+      job2Bytes,
+    );
+
+    const deadJob1 = "/tmp/nestor-mac-run-1/shared-name.pdf";
+    const deadJob2 = "/tmp/nestor-mac-run-2/shared-name.pdf";
+    const deadMissing = "/tmp/nestor-mac-run-3/shared-name.pdf";
+
+    const seed = openJobStore(dbPath);
+    stores.push(seed);
+    createProfileStore(seed);
+    seed
+      .sql(
+        `INSERT INTO jobs(id,stage,stage_at,title,company,location,found_at,seen_at,source_label,url)
+         VALUES
+           (1,'resume',100,'Role 1','Acme','Remote',1,1,'Board','https://synthetic.test/jobs/1'),
+           (2,'resume',100,'Role 2','Acme','Remote',1,1,'Board','https://synthetic.test/jobs/2'),
+           (3,'resume',100,'Role 3','Acme','Remote',1,1,'Board','https://synthetic.test/jobs/3')`,
+      )
+      .run();
+    seed
+      .sql(
+        `INSERT INTO resumes(job_id,level,state,updated_at,approved_at,pdf_path)
+         VALUES
+           (1,'tailored','ready',200,200,?),
+           (2,'tailored','ready',200,200,?),
+           (3,'tailored','ready',200,200,?)`,
+      )
+      .run(deadJob1, deadJob2, deadMissing);
+    seed
+      .sql(
+        `INSERT INTO resume_pdf_assets(job_id,path,approved_at,sha256)
+         VALUES (1,?,200,?),(2,?,200,?),(3,?,200,?)`,
+      )
+      .run(deadJob1, job1Sha, deadJob2, job2Sha, deadMissing, missingSha);
+
+    seed
+      .sql(
+        `INSERT INTO applications(id,job_id,mode,state,attempt,queued_at,updated_at)
+         VALUES (10,1,'autonomous_submit','submitted',2,100,200),
+                (20,3,'autonomous_submit','submitted',1,100,200)`,
+      )
+      .run();
+    seed
+      .sql(
+        `INSERT INTO application_details(application_id,attempt,resume_artifact_json,profile_digest)
+         VALUES (10,2,?,'digest'),(20,1,?,'digest')`,
+      )
+      .run(
+        JSON.stringify({
+          id: "art-job2-match",
+          jobId: "1",
+          source: "tailored_export",
+          exportArtifactId: "exp-match",
+          fileName: "shared-name.pdf",
+          filePath: deadJob2,
+          sha256: job2Sha,
+          approvedAt: null,
+        }),
+        JSON.stringify({
+          id: "art-missing",
+          jobId: "3",
+          source: "tailored_export",
+          exportArtifactId: "exp-missing",
+          fileName: "shared-name.pdf",
+          filePath: deadMissing,
+          sha256: missingSha,
+          approvedAt: null,
+        }),
+      );
+    seed
+      .sql(
+        `INSERT INTO application_resume_archive(application_id,attempt,resume_artifact_json)
+         VALUES (10,1,?)`,
+      )
+      .run(
+        JSON.stringify({
+          id: "art-archive-mismatch",
+          jobId: "1",
+          source: "tailored_export",
+          fileName: "shared-name.pdf",
+          filePath: deadMissing,
+          sha256: missingSha,
+          approvedAt: null,
+        }),
+      );
+    seed.close();
+    stores.pop();
+
+    const reopened = openJobStore(dbPath);
+    stores.push(reopened);
+    const resumes = createResumeStore(reopened);
+    const applications = createApplicationStore(reopened);
+
+    // Job 1 matches generated/shared-name.pdf; Job 2 skips generated/ and matches exports/shared-name.pdf;
+    // Job 3 has a non-matching sha256 so it MUST NOT cross-wire to either file.
+    expect(resumes.get(1)?.pdfPath).toBe(generatedShared);
+    expect(resumes.get(2)?.pdfPath).toBe(exportedJob2);
+    expect(resumes.get(3)?.pdfPath).toBe(deadMissing);
+
+    // application_details & applicationResumeFile honor sha256.
+    expect(applications.getResumeArtifact(10, 2)?.filePath).toBe(exportedJob2);
+    expect(resumes.applicationResumeFile("exp-match")?.path).toBe(exportedJob2);
+    expect(applications.getResumeArtifact(20, 1)?.filePath).toBe(deadMissing);
+    expect(resumes.applicationResumeFile("exp-missing")?.path).toBe(
+      deadMissing,
+    );
+    // application_resume_archive with mismatched sha256 stays untouched.
+    expect(applications.getResumeArtifact(10, 1)?.filePath).toBe(deadMissing);
+
+    // approve and rememberPdfHash also honor sha256 on fallback paths.
+    reopened
+      .sql(
+        `INSERT INTO jobs(id,stage,stage_at,title,company,location,found_at,seen_at,source_label,url)
+         VALUES (4,'shortlisted',100,'Role 4','Acme','Remote',1,1,'Board','https://synthetic.test/jobs/4'),
+                (5,'resume',100,'Role 5','Acme','Remote',1,1,'Board','https://synthetic.test/jobs/5')`,
+      )
+      .run();
+    reopened
+      .sql(
+        `INSERT INTO resumes(job_id,level,state,updated_at,approved_at,pdf_path)
+         VALUES (4,'tailored','ready',200,NULL,NULL),
+                (5,'tailored','ready',200,200,?)`,
+      )
+      .run(deadJob2);
+
+    const approvedMismatch = resumes.approve(4, deadMissing, missingSha);
+    expect(approvedMismatch.pdfPath).toBe(deadMissing);
+
+    resumes.rememberPdfHash(5, job2Sha);
+    expect(resumes.get(5)?.pdfPath).toBe(exportedJob2);
+  });
+
+  it("enforces sha256 on relative and structured profile paths and fails closed on malformed digests", () => {
+    const profileDir = createTempProfileDir("nestor-sha-structured-");
+    const wrongBytes = "%PDF-1.4 wrong-structured-file\n";
+    const rightBytes = "%PDF-1.4 right-structured-file\n";
+    const rightSha = sha256(rightBytes);
+
+    const structuredRel = "documents/resumes/generated/job-1.pdf";
+    const structuredAbs = writeProfileFile(profileDir, structuredRel, wrongBytes);
+    const foreignStructured = "/Users/old/profile/documents/resumes/generated/job-1.pdf";
+    const deadUnstructured = "/tmp/old-run/job-1.pdf";
+
+    // Relative path with mismatched sha256 must NOT return the wrong file.
+    expect(
+      rebaseProfileDocumentPath(structuredRel, profileDir, {
+        sha256: rightSha,
+      }),
+    ).toBe(structuredRel);
+
+    // Relocated absolute path with /documents/ marker and mismatched sha256 must NOT return the wrong file.
+    expect(
+      rebaseResumePdfPath(foreignStructured, profileDir, {
+        platform: "win32",
+        sha256: rightSha,
+      }),
+    ).toBe(foreignStructured);
+
+    // rebaseProfileResumeSourcePath also honors sha256 on structured & relative paths.
+    expect(
+      rebaseProfileResumeSourcePath(foreignStructured, profileDir, {
+        platform: "win32",
+        sha256: rightSha,
+      }),
+    ).toBe(foreignStructured);
+    expect(
+      rebaseProfileResumeSourcePath(structuredRel, profileDir, {
+        sha256: rightSha,
+      }),
+    ).toBe(structuredRel);
+
+    // Malformed non-empty digest fails closed instead of enabling same-name fallback.
+    expect(
+      rebaseResumePdfPath(deadUnstructured, profileDir, {
+        platform: "win32",
+        sha256: "corrupt",
+      }),
+    ).toBe(deadUnstructured);
+    expect(
+      rebaseProfileResumeSourcePath(deadUnstructured, profileDir, {
+        platform: "win32",
+        fileName: "job-1.pdf",
+        sha256: "corrupt",
+      }),
+    ).toBe(deadUnstructured);
+    expect(
+      rebaseProfileDocumentPath(structuredRel, profileDir, {
+        sha256: "corrupt",
+      }),
+    ).toBe(structuredRel);
+
+    // Matching digest (including uppercase hex) still resolves cleanly.
+    const wrongShaUpper = sha256(wrongBytes).toUpperCase();
+    expect(
+      rebaseResumePdfPath(foreignStructured, profileDir, {
+        platform: "win32",
+        sha256: wrongShaUpper,
+      }),
+    ).toBe(structuredAbs);
+    expect(
+      rebaseProfileResumeSourcePath(foreignStructured, profileDir, {
+        platform: "win32",
+        sha256: wrongShaUpper,
+      }),
+    ).toBe(structuredAbs);
+  });
+
+  it("honors asset sha256 for nested previous_json inside resume_changes across undoChange and undoLevel", () => {
+    const profileDir = createTempProfileDir("nestor-sha-nested-undo-");
+    const dbPath = path.join(profileDir, "job-finder.sqlite");
+    const wrongBytes = "%PDF-1.4 wrong-same-name\n";
+    const rightBytes = "%PDF-1.4 original-approved\n";
+    const rightSha = sha256(rightBytes);
+
+    // Same-name wrong PDF in documents/resumes/generated; right PDF not present.
+    writeProfileFile(
+      profileDir,
+      "documents/resumes/generated/approved-prev.pdf",
+      wrongBytes,
+    );
+    const deadOriginal = "/tmp/old-host/approved-prev.pdf";
+
+    const seed = openJobStore(dbPath);
+    stores.push(seed);
+    seed
+      .sql(
+        `INSERT INTO jobs(id,stage,stage_at,title,company,location,found_at,seen_at,source_label,url)
+         VALUES(1,'shortlisted',100,'Role','Acme','Remote',1,1,'Board','https://synthetic.test/jobs/1')`,
+      )
+      .run();
+    const previousPayload = JSON.stringify({
+      changeId: "lvl-1",
+      level: "tailored",
+      draft: null,
+      approvedAt: 150,
+      pdfPath: deadOriginal,
+      afterStage: "shortlisted",
+      afterStageAt: 100,
+      afterMoveId: 0,
+    });
+    const beforePayload = JSON.stringify({
+      job_id: 1,
+      level: "aggressive",
+      state: "ready",
+      updated_at: 200,
+      error: null,
+      draft_json: null,
+      previous_json: previousPayload,
+      approved_at: null,
+      pdf_path: null,
+      pdf_sha256: null,
+    });
+    seed
+      .sql(
+        `INSERT INTO resumes(job_id,level,state,updated_at,draft_json,previous_json,approved_at,pdf_path)
+         VALUES(1,'aggressive','ready',250,NULL,NULL,NULL,NULL)`,
+      )
+      .run();
+    seed
+      .sql(
+        `INSERT INTO resume_pdf_assets(job_id,path,approved_at,sha256)
+         VALUES(1,?,150,?)`,
+      )
+      .run(deadOriginal, rightSha);
+    seed
+      .sql(
+        `INSERT INTO resume_changes(id,job_id,before_json,before_stage,before_stage_at,after_stage,after_stage_at,after_move_id,expected_updated_at)
+         VALUES('chg-nested-1',1,?,'shortlisted',100,'shortlisted',100,0,250)`,
+      )
+      .run(beforePayload);
+    seed.close();
+    stores.pop();
+
+    const reopened = openJobStore(dbPath);
+    stores.push(reopened);
+    const resumes = createResumeStore(reopened);
+
+    // Startup rebase MUST NOT rewrite deadOriginal to the wrong same-name PDF.
+    const undoneEdit = resumes.undoChange(1, "chg-nested-1");
+    expect(undoneEdit.levelChangeId).toBe("lvl-1");
+
+    const undoneLevel = resumes.undoLevel(1, "lvl-1");
+    expect(undoneLevel.pdfPath).toBe(deadOriginal);
+    expect(undoneLevel.pdfSha256).toBe(rightSha);
   });
 });

@@ -54,6 +54,8 @@ const RELEASED_COLUMNS: Record<string, string> = {
   needs_you_drafts: "task_id answer remember revision",
   needs_you_text: "prompt",
   resume_pdf_assets: "job_id path approved_at sha256",
+  resume_source_refs: "id hash payload_json",
+  resume_source_refs_meta: "id migrated reclaim_pending",
   resume_changes:
     "id job_id before_json before_stage after_stage expected_updated_at undone_at",
   profile:

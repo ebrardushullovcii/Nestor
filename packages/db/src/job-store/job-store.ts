@@ -62,6 +62,10 @@ import {
 import { importLegacyWorkspace } from "./legacy-workspace";
 import { rebaseStoredDocumentPaths } from "./document-paths";
 import {
+  migrateResumeSourceRefs,
+  reclaimMigratedResumeSpace,
+} from "./resume-source-refs";
+import {
   mergeSamePostings,
   type SamePostingMergeReport,
 } from "./same-postings";
@@ -324,9 +328,15 @@ export function openJobStore(
     migrateTrackerStatuses(db);
     for (const ddl of JOB_STORE_SCHEMA) db.exec(ddl);
     if (!found.empty) reconcileLegacyJobStore(db);
+    const sourceRefsMigration = !found.empty
+      ? migrateResumeSourceRefs(db, { skipIfMigrated: true })
+      : null;
     if (found.version < JOB_STORE_KEPT_FROM_VERSION)
       db.exec(`PRAGMA user_version = ${JOB_STORE_KEPT_FROM_VERSION}`);
     db.exec("COMMIT; PRAGMA foreign_keys = ON");
+    if (!inMemory && sourceRefsMigration) {
+      reclaimMigratedResumeSpace(db, sourceRefsMigration);
+    }
     if (!inMemory && process.platform !== "win32") {
       for (const suffix of ["", "-wal", "-shm"]) {
         try {

@@ -25,6 +25,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
 import { createSavedAnswersStore } from "./applications";
 import { profileDataDirectory, rebaseResumePdfPath } from "./document-paths";
+import { compactStoredResumeDraftJson } from "./resume-source-refs";
 import { openJobStore, type JobStore } from "./job-store";
 import { createProfileWorkspace } from "./profile-workspace";
 import { createPreferencesStore } from "./preferences-store";
@@ -365,14 +366,17 @@ export function importLegacyWorkspace(
             item.isApproved,
         );
         const exportedFilePath = exported
-          ? rebaseResumePdfPath(exported.filePath, dataDir)
+          ? rebaseResumePdfPath(exported.filePath, dataDir, {
+              sha256: exported.sha256,
+            })
           : null;
         let digest: string | null = null;
         if (exported && exportedFilePath && existsSync(exportedFilePath)) {
           const actual = createHash("sha256")
             .update(readFileSync(exportedFilePath))
             .digest("hex");
-          if (!exported.sha256 || actual === exported.sha256) digest = actual;
+          if (!exported.sha256 || actual === exported.sha256.trim().toLowerCase())
+            digest = actual;
         }
         const approved =
           draft.status === "approved" && digest
@@ -410,7 +414,7 @@ export function importLegacyWorkspace(
             id,
             level,
             ms(draft.updatedAt),
-            JSON.stringify(next),
+            compactStoredResumeDraftJson(store.sql, next),
             approved,
             approved ? exportedFilePath : null,
           ).changes;

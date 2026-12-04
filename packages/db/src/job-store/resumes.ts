@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import {
-  ResumeDraftSchema,
   type JobFilter,
   type JobListingFacts,
   type JobStage,
@@ -14,6 +13,7 @@ import {
 } from "@nestor/contracts";
 
 import type { JobStore } from "./job-store";
+import type { Statements } from "./statements";
 import { toFilterSql } from "./job-list";
 import {
   APPLICATION_NOT_SENT_BY_PERSON,
@@ -25,6 +25,12 @@ import {
   rebaseResumePdfPath,
   rebaseResumeTablePaths,
 } from "./document-paths";
+import {
+  compactDraftObjectForStorage,
+  compactStoredPreviousJson,
+  compactStoredResumeDraftJson,
+  parseStoredResumeDraft,
+} from "./resume-source-refs";
 
 export {
   profileDataDirectory,
@@ -65,9 +71,10 @@ type ResumeRow = {
 type PreviousResume = {
   changeId: string;
   level: ResumeLevel;
-  draft: ResumeDraft | null;
+  draft: unknown;
   approvedAt: number | null;
   pdfPath: string | null;
+  pdfSha256?: string | null;
   afterStage: JobStage;
   afterStageAt: number;
   afterMoveId: number;
@@ -78,7 +85,11 @@ const providerWaits = new WeakMap<JobStore, Set<number>>();
 const iso = (ms: number | null) =>
   ms === null ? null : new Date(ms).toISOString();
 
-function toStoredResume(row: ResumeRow, dataDir: string | null): StoredResume {
+function toStoredResume(
+  sql: Statements,
+  row: ResumeRow,
+  dataDir: string | null,
+): StoredResume {
   const previous = row.previous_json
     ? (JSON.parse(row.previous_json) as PreviousResume)
     : null;
@@ -88,13 +99,13 @@ function toStoredResume(row: ResumeRow, dataDir: string | null): StoredResume {
     state: row.state,
     approvedAt: iso(row.approved_at),
     error: row.error,
-    draft: row.draft_json
-      ? ResumeDraftSchema.parse(JSON.parse(row.draft_json))
-      : null,
+    draft: row.draft_json ? parseStoredResumeDraft(sql, row.draft_json) : null,
     updatedAt: new Date(row.updated_at).toISOString(),
     previousLevel: previous?.level ?? null,
     levelChangeId: previous?.changeId ?? null,
-    pdfPath: row.pdf_path ? rebaseResumePdfPath(row.pdf_path, dataDir) : null,
+    pdfPath: row.pdf_path
+      ? rebaseResumePdfPath(row.pdf_path, dataDir, { sha256: row.pdf_sha256 })
+      : null,
     pdfSha256: row.pdf_sha256,
   };
 }
@@ -182,7 +193,7 @@ export interface ResumeStore {
 export function createResumeStore(store: JobStore): ResumeStore {
   const { sql } = store;
   const dataDir = profileDataDirectory(store);
-  const toStored = (row: ResumeRow) => toStoredResume(row, dataDir);
+  const toStored = (row: ResumeRow) => toStoredResume(sql, row, dataDir);
   rebaseResumeTablePaths(store);
   rebaseApplicationResumeArtifacts(store);
   let waiting = providerWaits.get(store);
@@ -230,11 +241,18 @@ export function createResumeStore(store: JobStore): ResumeStore {
     const after = require(before.job_id);
     const undoId = randomUUID();
     const afterStage = stageStamp(before.job_id)!;
+    const compactedBefore: ResumeRow = {
+      ...before,
+      draft_json: before.draft_json
+        ? compactStoredResumeDraftJson(sql, before.draft_json)
+        : null,
+      previous_json: compactStoredPreviousJson(sql, before.previous_json),
+    };
     sql(`INSERT INTO resume_changes(id,job_id,before_json,before_stage,before_stage_at,after_stage,after_stage_at,after_move_id,expected_updated_at)
       VALUES(?,?,?,?,?,?,?,?,?)`).run(
       undoId,
       before.job_id,
-      JSON.stringify(before),
+      JSON.stringify(compactedBefore),
       beforeStage.stage,
       beforeStage.stage_at,
       afterStage.stage,
@@ -251,7 +269,9 @@ export function createResumeStore(store: JobStore): ResumeStore {
         "SELECT pdf_path, approved_at FROM resumes WHERE job_id = ? AND pdf_path IS NOT NULL AND approved_at IS NOT NULL",
       ).get(jobId) as { pdf_path: string; approved_at: number } | undefined;
       if (!row) return;
-      const resolvedPath = rebaseResumePdfPath(row.pdf_path, dataDir);
+      const resolvedPath = rebaseResumePdfPath(row.pdf_path, dataDir, {
+        sha256,
+      });
       if (resolvedPath !== row.pdf_path) {
         sql(
           "UPDATE resumes SET pdf_path = ? WHERE job_id = ? AND pdf_path = ?",
@@ -270,20 +290,37 @@ export function createResumeStore(store: JobStore): ResumeStore {
       ).map((row) => row.job_id);
     },
     pdfPathsInUse() {
-      return (
-        sql(
-          `SELECT pdf_path AS path FROM resumes WHERE pdf_path IS NOT NULL
-           UNION SELECT path FROM resume_pdf_assets
-           UNION SELECT json_extract(before_json, '$.pdf_path') FROM resume_changes
-             WHERE undone_at IS NULL AND json_extract(before_json, '$.pdf_path') IS NOT NULL
-           UNION SELECT json_extract(previous_json, '$.pdfPath') FROM resumes
-             WHERE json_extract(previous_json, '$.pdfPath') IS NOT NULL
-           UNION SELECT json_extract(resume_artifact_json, '$.filePath') FROM application_details
-             WHERE json_extract(resume_artifact_json, '$.filePath') IS NOT NULL
-           UNION SELECT json_extract(resume_artifact_json, '$.filePath') FROM application_resume_archive
-             WHERE json_extract(resume_artifact_json, '$.filePath') IS NOT NULL`,
-        ).all() as { path: string }[]
-      ).map((row) => rebaseResumePdfPath(row.path, dataDir));
+      const rows = sql(
+        `SELECT r.pdf_path AS path, f.sha256 AS sha256
+         FROM resumes r
+         LEFT JOIN resume_pdf_assets f
+           ON f.job_id = r.job_id AND f.path = r.pdf_path AND f.approved_at = r.approved_at
+         WHERE r.pdf_path IS NOT NULL
+         UNION SELECT path, sha256 FROM resume_pdf_assets
+         UNION SELECT json_extract(before_json, '$.pdf_path'), json_extract(before_json, '$.pdf_sha256')
+           FROM resume_changes
+           WHERE undone_at IS NULL AND json_extract(before_json, '$.pdf_path') IS NOT NULL
+         UNION SELECT json_extract(r.previous_json, '$.pdfPath'), f.sha256
+           FROM resumes r
+           LEFT JOIN resume_pdf_assets f
+             ON f.job_id = r.job_id
+            AND f.path = json_extract(r.previous_json, '$.pdfPath')
+            AND f.approved_at = json_extract(r.previous_json, '$.approvedAt')
+           WHERE json_extract(r.previous_json, '$.pdfPath') IS NOT NULL
+         UNION SELECT json_extract(resume_artifact_json, '$.filePath'), json_extract(resume_artifact_json, '$.sha256')
+           FROM application_details
+           WHERE json_extract(resume_artifact_json, '$.filePath') IS NOT NULL
+         UNION SELECT json_extract(resume_artifact_json, '$.filePath'), json_extract(resume_artifact_json, '$.sha256')
+           FROM application_resume_archive
+           WHERE json_extract(resume_artifact_json, '$.filePath') IS NOT NULL`,
+      ).all() as { path: string; sha256: string | null }[];
+      return [
+        ...new Set(
+          rows.map((row) =>
+            rebaseResumePdfPath(row.path, dataDir, { sha256: row.sha256 }),
+          ),
+        ),
+      ];
     },
     applicationResumeFile(identity) {
       const row = sql(
@@ -295,7 +332,12 @@ export function createResumeStore(store: JobStore): ResumeStore {
          LIMIT 1`,
       ).get(identity) as { path: string; sha256: string } | undefined;
       return row
-        ? { ...row, path: rebaseResumePdfPath(row.path, dataDir) }
+        ? {
+            ...row,
+            path: rebaseResumePdfPath(row.path, dataDir, {
+              sha256: row.sha256,
+            }),
+          }
         : null;
     },
     listUnwritten(limit, excludedIds = new Set()) {
@@ -420,7 +462,11 @@ export function createResumeStore(store: JobStore): ResumeStore {
         sql(
           `UPDATE resumes SET state = 'ready', error = NULL, draft_json = ?, updated_at = ?
            WHERE job_id = ?`,
-        ).run(draft ? JSON.stringify(draft) : null, Date.now(), jobId);
+        ).run(
+          draft ? compactStoredResumeDraftJson(sql, draft) : null,
+          Date.now(),
+          jobId,
+        );
         changed(jobId);
         return true;
       });
@@ -506,7 +552,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
         sql(
           `UPDATE resumes SET draft_json = ?, updated_at = ?, approved_at = NULL, pdf_path = NULL, previous_json = NULL
            WHERE job_id = ?`,
-        ).run(JSON.stringify(draft), now, jobId);
+        ).run(compactStoredResumeDraftJson(sql, draft), now, jobId);
         changed(jobId, stages);
         return recordChange(row, beforeStage);
       });
@@ -542,16 +588,25 @@ export function createResumeStore(store: JobStore): ResumeStore {
           );
         const before = JSON.parse(change.before_json) as ResumeRow;
         const restoredPdfPath = before.pdf_path
-          ? rebaseResumePdfPath(before.pdf_path, dataDir)
+          ? rebaseResumePdfPath(before.pdf_path, dataDir, {
+              sha256: before.pdf_sha256,
+            })
           : before.pdf_path;
+        const restoredDraftJson = before.draft_json
+          ? compactStoredResumeDraftJson(sql, before.draft_json)
+          : null;
+        const restoredPreviousJson = compactStoredPreviousJson(
+          sql,
+          before.previous_json,
+        );
         const now = Math.max(Date.now(), row.updated_at + 1);
         sql(`UPDATE resumes SET level=?,state=?,error=?,draft_json=?,previous_json=?,
           approved_at=?,pdf_path=?,updated_at=? WHERE job_id=?`).run(
           before.level,
           before.state,
           before.error,
-          before.draft_json,
-          before.previous_json,
+          restoredDraftJson,
+          restoredPreviousJson,
           before.approved_at,
           restoredPdfPath,
           now,
@@ -594,10 +649,12 @@ export function createResumeStore(store: JobStore): ResumeStore {
               changeId: randomUUID(),
               level: row.level,
               draft: row.draft_json
-                ? (JSON.parse(row.draft_json) as ResumeDraft)
+                ? compactDraftObjectForStorage(sql, JSON.parse(row.draft_json))
+                    .value
                 : null,
               approvedAt: row.approved_at,
               pdfPath: row.pdf_path,
+              pdfSha256: row.pdf_sha256,
               afterStage: stageStamp(jobId)!.stage,
               afterStageAt: stageStamp(jobId)!.stage_at,
               afterMoveId: moveMarker(jobId),
@@ -638,16 +695,36 @@ export function createResumeStore(store: JobStore): ResumeStore {
             "This resume changed since that level change. Later job moves were kept.",
           );
         const now = Date.now();
+        const previousSha =
+          previous.pdfSha256 ??
+          (previous.pdfPath && previous.approvedAt !== null
+            ? ((
+                sql(
+                  `SELECT sha256 FROM resume_pdf_assets
+                   WHERE job_id = ? AND path = ? AND approved_at = ?
+                   LIMIT 1`,
+                ).get(jobId, previous.pdfPath, previous.approvedAt) as
+                  | { sha256: string }
+                  | undefined
+              )?.sha256 ?? null)
+            : null);
         const restoredPdfPath = previous.pdfPath
-          ? rebaseResumePdfPath(previous.pdfPath, dataDir)
+          ? rebaseResumePdfPath(previous.pdfPath, dataDir, {
+              sha256: previousSha,
+            })
           : previous.pdfPath;
+        const restoredDraftJson = previous.draft
+          ? JSON.stringify(
+              compactDraftObjectForStorage(sql, previous.draft).value,
+            )
+          : null;
         sql(
           `UPDATE resumes SET level = ?, state = 'ready', error = NULL, draft_json = ?,
              updated_at = ?, previous_json = NULL, approved_at = ?, pdf_path = ?
            WHERE job_id = ?`,
         ).run(
           previous.level,
-          previous.draft ? JSON.stringify(previous.draft) : null,
+          restoredDraftJson,
           now,
           previous.approvedAt,
           restoredPdfPath,
@@ -693,7 +770,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
         const beforeStage = stageStamp(jobId)!;
         const now = Math.max(Date.now(), row.updated_at + 1);
         const resolvedPdfPath = pdfPath
-          ? rebaseResumePdfPath(pdfPath, dataDir)
+          ? rebaseResumePdfPath(pdfPath, dataDir, { sha256 })
           : pdfPath;
         sql(
           `UPDATE resumes SET approved_at = ?, pdf_path = ?, previous_json = NULL, updated_at = ?

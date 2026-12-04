@@ -218,7 +218,9 @@ export function createApplicationStore(store: JobStore) {
     rawJson: string,
   ): ApplicationResumeArtifact => {
     const parsed = ApplicationResumeArtifactSchema.parse(JSON.parse(rawJson));
-    const filePath = rebaseResumePdfPath(parsed.filePath, dataDir);
+    const filePath = rebaseResumePdfPath(parsed.filePath, dataDir, {
+      sha256: parsed.sha256,
+    });
     return filePath === parsed.filePath ? parsed : { ...parsed, filePath };
   };
 
@@ -727,7 +729,9 @@ export function createApplicationStore(store: JobStore) {
         FROM applications a JOIN application_details d ON d.application_id = a.id
         WHERE a.job_id = ? AND json_extract(d.resume_artifact_json, '$.sha256') = ? COLLATE NOCASE`)
         .all(jobId, digest, jobId, digest, jobId, digest)
-        .map((row) => rebaseResumePdfPath(String(row.path), dataDir));
+        .map((row) =>
+          rebaseResumePdfPath(String(row.path), dataDir, { sha256: digest }),
+        );
     },
 
     /** Job-level fallbacks without a send digest must predate or coincide with the press. */
@@ -742,7 +746,9 @@ export function createApplicationStore(store: JobStore) {
         sha256: string;
       }[];
       return rows.map((row) => ({
-        filePath: rebaseResumePdfPath(row.path, dataDir),
+        filePath: rebaseResumePdfPath(row.path, dataDir, {
+          sha256: row.sha256,
+        }),
         sha256: row.sha256.toLowerCase(),
       }));
     },
@@ -797,7 +803,9 @@ export function createApplicationStore(store: JobStore) {
       profileDigest: string,
     ): boolean {
       const parsed = ApplicationResumeArtifactSchema.parse(artifact);
-      const rebasedFilePath = rebaseResumePdfPath(parsed.filePath, dataDir);
+      const rebasedFilePath = rebaseResumePdfPath(parsed.filePath, dataDir, {
+        sha256: parsed.sha256,
+      });
       artifact =
         rebasedFilePath === parsed.filePath
           ? parsed
@@ -864,6 +872,7 @@ export function createApplicationStore(store: JobStore) {
       const rebasedArtifactPath = rebaseResumePdfPath(
         parsedArtifact.filePath,
         dataDir,
+        { sha256: parsedArtifact.sha256 },
       );
       const resumeArtifact =
         rebasedArtifactPath === parsedArtifact.filePath
