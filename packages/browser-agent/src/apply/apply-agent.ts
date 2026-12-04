@@ -77,7 +77,10 @@ import {
 } from "./apply-tools";
 import { buildCoverLetterRequest, isCoverLetterControl } from "./cover-letter";
 import { reviewFieldKey, screenKey } from "./form-replay";
-import { observedAttachmentLifecycle } from "./form-facts";
+import {
+  controlValueFingerprint,
+  observedAttachmentLifecycle,
+} from "./form-facts";
 import { questionLabel } from "./question-text";
 import {
   applicationModelFactsMessages,
@@ -327,6 +330,11 @@ async function runApplyAgentPrivate(
     notes: string[] = [];
   const fieldKeys = new Map<string, string>();
   const refFieldKeys = new Map<string, string>();
+  const agentSetControlValues = new Map<string, string>();
+  const agentSetKeysByScreen = new Map<string, Set<string>>();
+  const ambiguousControlValues = new Map<string, string>();
+  const seenScreenControlKeys = new Map<string, Set<string>>();
+  const unmatchedWriteOnScreen = new Set<string>();
   const reviewLabels = new Map<string, string>();
   const reviewLabel = (control: ApplyFormControl) => {
     const ownLabel = normalizeFormQuestionPrompt(
@@ -1344,6 +1352,186 @@ async function runApplyAgentPrivate(
       });
     }
   };
+  const provenanceKeyFor = (
+    observation: ApplyFormObservation,
+    control: ApplyFormControl,
+  ) => {
+    const base = fieldKeyFor(observation, control);
+    if (
+      (control.kind === "checkbox" || control.kind === "radio") &&
+      control.choiceGroupKey
+    ) {
+      const optionId =
+        normalizeFormQuestionPrompt(control.label || control.value) ||
+        control.ref;
+      return `${base}|opt:${optionId}`;
+    }
+    return base;
+  };
+  const countProvenanceKeys = (observation: ApplyFormObservation) => {
+    const counts = new Map<string, number>();
+    for (const c of observation.controls) {
+      const k = provenanceKeyFor(observation, c);
+      counts.set(k, (counts.get(k) ?? 0) + 1);
+    }
+    return counts;
+  };
+  const sameControlAfterRedraw = (a: ApplyFormControl, b: ApplyFormControl) =>
+    a.kind === b.kind &&
+    (Boolean(a.nativeIdentity && a.nativeIdentity === b.nativeIdentity) ||
+      Boolean(a.fileControlKey && a.fileControlKey === b.fileControlKey) ||
+      Boolean(
+        a.choiceGroupKey &&
+          a.choiceGroupKey === b.choiceGroupKey &&
+          normalizeFormQuestionPrompt(a.label || a.value) ===
+            normalizeFormQuestionPrompt(b.label || b.value),
+      ) ||
+      (!a.nativeIdentity &&
+        !b.nativeIdentity &&
+        Boolean(reviewLabel(a)) &&
+        reviewLabel(a) === reviewLabel(b)));
+  const setAgentProvenance = (screen: string, key: string, fp: string) => {
+    ambiguousControlValues.delete(key);
+    if (fp) {
+      agentSetControlValues.set(key, fp);
+      const set = agentSetKeysByScreen.get(screen) ?? new Set<string>();
+      set.add(key);
+      agentSetKeysByScreen.set(screen, set);
+    } else {
+      agentSetControlValues.delete(key);
+      agentSetKeysByScreen.get(screen)?.delete(key);
+    }
+  };
+  const recordAgentControlWrite = (
+    beforeObs: ApplyFormObservation | null,
+    afterObs: ApplyFormObservation,
+    targetRef: string,
+    options?: { requireChange?: boolean; fromClick?: boolean },
+  ) => {
+    if (auxiliaryTab(afterObs) || (beforeObs && auxiliaryTab(beforeObs)))
+      return;
+    const screen = screenKey(afterObs);
+    const afterCounts = countProvenanceKeys(afterObs);
+    const beforeControl = beforeObs?.controls.find((c) => c.ref === targetRef);
+    let afterControl: ApplyFormControl | undefined;
+    if (beforeObs && beforeControl) {
+      const beforeKey = provenanceKeyFor(beforeObs, beforeControl);
+      const matches = afterObs.controls.filter(
+        (c) => provenanceKeyFor(afterObs, c) === beforeKey,
+      );
+      if (matches.length === 1) afterControl = matches[0];
+      else if (matches.length > 1) {
+        unmatchedWriteOnScreen.add(screen);
+        return;
+      } else {
+        const refMatch = afterObs.controls.find((c) => c.ref === targetRef);
+        if (
+          refMatch &&
+          sameControlAfterRedraw(beforeControl, refMatch) &&
+          afterCounts.get(provenanceKeyFor(afterObs, refMatch)) === 1
+        )
+          afterControl = refMatch;
+        else {
+          if (screenKey(beforeObs) === screen)
+            unmatchedWriteOnScreen.add(screen);
+          return;
+        }
+      }
+    } else if (
+      options?.fromClick &&
+      beforeObs &&
+      screenKey(beforeObs) === screen
+    ) {
+      const beforeCounts = countProvenanceKeys(beforeObs);
+      const beforeByKey = new Map(
+        beforeObs.controls
+          .map((c) => [provenanceKeyFor(beforeObs, c), c] as const)
+          .filter(([k]) => beforeCounts.get(k) === 1),
+      );
+      const changed = afterObs.controls
+        .map((control) => {
+          const key = provenanceKeyFor(afterObs, control);
+          const prev = afterCounts.get(key) === 1 ? beforeByKey.get(key) : null;
+          const fp = controlValueFingerprint(control);
+          return prev && fp && fp !== controlValueFingerprint(prev)
+            ? { control, key, fp }
+            : null;
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null);
+      const singleGroup =
+        changed.length > 0 &&
+        changed.every(
+          (e) =>
+            e.control.choiceGroupKey &&
+            e.control.choiceGroupKey === changed[0]?.control.choiceGroupKey,
+        );
+      for (const e of changed) {
+        if (changed.length === 1 || singleGroup)
+          setAgentProvenance(screen, e.key, e.fp);
+        else {
+          agentSetControlValues.delete(e.key);
+          agentSetKeysByScreen.get(screen)?.delete(e.key);
+          ambiguousControlValues.set(e.key, e.fp);
+        }
+      }
+      return;
+    } else {
+      const refMatch = afterObs.controls.find((c) => c.ref === targetRef);
+      if (
+        refMatch &&
+        afterCounts.get(provenanceKeyFor(afterObs, refMatch)) === 1
+      )
+        afterControl = refMatch;
+    }
+    if (!afterControl) return;
+    const key = provenanceKeyFor(afterObs, afterControl);
+    if (afterCounts.get(key) !== 1) return;
+    const beforeFp = beforeControl ? controlValueFingerprint(beforeControl) : "";
+    const fp = controlValueFingerprint(afterControl);
+    if (options?.requireChange && fp === beforeFp) return;
+    setAgentProvenance(screen, key, fp);
+  };
+  const computeControlProvenance = (
+    observation: ApplyFormObservation,
+  ): ReadonlyMap<string, "agent-set" | "page-prefilled"> | undefined => {
+    if (auxiliaryTab(observation)) return undefined;
+    const screen = screenKey(observation);
+    const seenKeys = seenScreenControlKeys.get(screen) ?? new Set<string>();
+    const keyCounts = countProvenanceKeys(observation);
+    const screenAgentKeys = agentSetKeysByScreen.get(screen);
+    const redrawAmbiguous =
+      unmatchedWriteOnScreen.has(screen) ||
+      Boolean(
+        screenAgentKeys &&
+          [...screenAgentKeys].some((k) => !keyCounts.has(k)),
+      );
+    unmatchedWriteOnScreen.delete(screen);
+    const provenance = new Map<string, "agent-set" | "page-prefilled">();
+    for (const control of observation.controls) {
+      const key = provenanceKeyFor(observation, control);
+      const fp = controlValueFingerprint(control);
+      const recorded = agentSetControlValues.get(key);
+      if (recorded !== undefined && recorded !== fp) {
+        agentSetControlValues.delete(key);
+        screenAgentKeys?.delete(key);
+      }
+      if (
+        ambiguousControlValues.get(key) !== undefined &&
+        ambiguousControlValues.get(key) !== fp
+      )
+        ambiguousControlValues.delete(key);
+      const alreadySeen = seenKeys.has(key);
+      seenKeys.add(key);
+      if (keyCounts.get(key) !== 1 || !fp) continue;
+      if (recorded === fp) provenance.set(control.ref, "agent-set");
+      else if (ambiguousControlValues.get(key) === fp) continue;
+      else if (redrawAmbiguous && !alreadySeen)
+        ambiguousControlValues.set(key, fp);
+      else provenance.set(control.ref, "page-prefilled");
+    }
+    seenScreenControlKeys.set(screen, seenKeys);
+    return provenance;
+  };
   // Every page view written into the conversation, so the loop can fold the
   // ones the model has acted past on routes that support folding.
   const views = createViewLedger();
@@ -1351,7 +1539,9 @@ async function runApplyAgentPrivate(
   let lastView: ApplyObservationView | undefined;
   const describeView = (page: ApplyFormObservation, full = false): string => {
     modelActivity.throwIfAborted();
-    const view = applyObservationView(page);
+    const view = applyObservationView(page, {
+      controlProvenance: computeControlProvenance(page),
+    });
     const previous = lastView;
     const needsFullRefresh =
       full || !previous || view.pageKey !== previous.pageKey;
@@ -2372,6 +2562,21 @@ async function runApplyAgentPrivate(
       .map((c) => ({ field: questionPrompt(c), ...c.upload }));
     if (!auxiliaryTab(outcome.observation) && uploadFacts.length)
       note(`Upload facts: ${JSON.stringify(uploadFacts)}`);
+    if (
+      (proposal.tool === "type" ||
+        proposal.tool === "select" ||
+        proposal.tool === "set_checkbox" ||
+        proposal.tool === "upload" ||
+        proposal.tool === "click") &&
+      (outcome.kind === "filled" ||
+        outcome.kind === "attached" ||
+        outcome.kind === "moved")
+    ) {
+      recordAgentControlWrite(before, outcome.observation, proposal.ref, {
+        requireChange: proposal.tool === "click" || outcome.kind === "moved",
+        fromClick: proposal.tool === "click",
+      });
+    }
     saveProgress(page ?? outcome.observation);
     const selectResult = readLatestSelectResult();
     const nonStructuralOptionMiss =
@@ -2413,11 +2618,17 @@ async function runApplyAgentPrivate(
     readPage,
     describeView,
   );
+  let keyboardBefore: ApplyFormObservation | null = null;
   const keyboardTools = createKeyboardTools(
     config.hands,
     readPage,
     describeView,
     storeContextPart,
+    (after, ref, before) => {
+      recordAgentControlWrite(before ?? keyboardBefore, after, ref, {
+        requireChange: true,
+      });
+    },
   );
   const domainTools: AgentLoopTool[] = getApplyToolDefinitions().map(
     (definition) => ({
@@ -2431,7 +2642,10 @@ async function runApplyAgentPrivate(
             (tool) =>
               tool.definition.function.name === definition.function.name,
           );
-          if (visual) return visual.execute(raw, context);
+          if (visual) {
+            keyboardBefore = page;
+            return visual.execute(raw, context);
+          }
           const parsed = parseApplyProposal(definition.function.name, raw);
           if (!parsed.ok)
             return { kind: "ok", status: "failed", content: parsed.error };

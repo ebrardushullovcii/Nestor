@@ -460,7 +460,7 @@ function createHarnessModel(
   return {
     chatWithTools: (_messages, _tools, options) => {
       sendAllowed = !String(_messages[0]?.content).includes(
-        "The person chose Fill in for me",
+        "Mode: Fill in for me",
       );
       if (_tools[0]?.function.name === "report_answer_checks") {
         const asked = JSON.parse(String(_messages[1]?.content ?? "{}")) as {

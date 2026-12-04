@@ -51,7 +51,6 @@ export {
   type ApplyExecutionOutcome,
   type ApplyExecutorDeps,
 } from "./policy-executor";
-export { UNCONFIRMED_STEP_LABEL } from "./local-step-preflight";
 export {
   fileUploadProblems,
   STEP_HANDOVER_QUESTION_ID,

@@ -253,3 +253,42 @@ export function describeControlAnswered(
         : (control.selectedOptionLabel || control.value).trim();
   return shown ? `answered: ${JSON.stringify(shown)}` : "already answered";
 }
+
+/** Canonical fingerprint of the control's current committed observed value, or "" when empty. */
+export function controlValueFingerprint(
+  control: ApplyFormObservation["controls"][number],
+): string {
+  if (
+    control.credentialRole === "password" ||
+    control.credentialRole === "one_time_code" ||
+    control.valueReadability === "opaque" ||
+    control.valueReadability === "unreadable"
+  ) {
+    return "";
+  }
+  if (control.selectedItems !== undefined) {
+    const items = control.selectedItems
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0);
+    return items.length > 0 ? JSON.stringify(["items", items]) : "";
+  }
+  if (control.kind === "radio") {
+    return control.checked
+      ? JSON.stringify(["radio", (control.label || control.value).trim()])
+      : "";
+  }
+  if (control.kind === "checkbox") {
+    return control.checked ? "checked" : "";
+  }
+  if (control.kind === "file") {
+    const fileName = (control.upload?.fileName || control.value).trim();
+    return fileName ? JSON.stringify(["file", fileName]) : "";
+  }
+  if (control.kind === "select") {
+    if (!control.value.trim() && !control.answered) return "";
+    const selected = (control.selectedOptionLabel || control.value).trim();
+    return selected ? JSON.stringify(["value", selected]) : "";
+  }
+  const shown = (control.selectedOptionLabel || control.value).trim();
+  return shown ? JSON.stringify(["value", shown]) : "";
+}

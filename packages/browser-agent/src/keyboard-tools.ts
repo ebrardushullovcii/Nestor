@@ -69,6 +69,11 @@ export function createKeyboardTools(
   observe: () => Promise<ApplyFormObservation>,
   describe: (observation: ApplyFormObservation) => string = describeObservation,
   storeContextPart?: StoreContextPart,
+  onControlWrite?: (
+    after: ApplyFormObservation,
+    ref: string,
+    before?: ApplyFormObservation,
+  ) => void,
 ): AgentLoopTool[] {
   return KEYBOARD_TOOL_DEFINITIONS.map((definition) => ({
     definition,
@@ -88,6 +93,8 @@ export function createKeyboardTools(
       let result;
       let lead: string;
       let typedQuery: string | undefined;
+      let targetRef: string | undefined;
+      let beforeObs: ApplyFormObservation | undefined;
       let verificationWrite = false;
       if (definition.function.name === "type_keys") {
         const parsed = textInput.safeParse(args);
@@ -100,10 +107,11 @@ export function createKeyboardTools(
         if (!hands.typeKeys)
           throw new Error("This browser has no key-by-key typing mechanic.");
         const { ref, text, replace } = parsed.data;
+        targetRef = ref;
         typedQuery = text;
-        const before = await observe();
+        beforeObs = await observe();
         verificationWrite =
-          before.controls.find((c) => c.ref === ref)?.credentialRole ===
+          beforeObs.controls.find((c) => c.ref === ref)?.credentialRole ===
             "one_time_code" || wasObservedInPrivateMailbox(text);
         if (verificationWrite) rememberVerificationSecret(text, ref);
         result =
@@ -122,17 +130,24 @@ export function createKeyboardTools(
         if (!hands.pressKey)
           throw new Error("This browser has no key-press mechanic.");
         const { ref, key } = parsed.data;
-        if (ref && key.length === 1) {
-          const before = await observe();
-          verificationWrite =
-            before.controls.find((c) => c.ref === ref)?.credentialRole ===
-            "one_time_code";
-          if (verificationWrite) rememberVerificationSecret(key, ref);
+        targetRef = ref;
+        if (ref) {
+          beforeObs = await observe();
+          if (key.length === 1) {
+            verificationWrite =
+              beforeObs.controls.find((c) => c.ref === ref)?.credentialRole ===
+              "one_time_code";
+            if (verificationWrite) rememberVerificationSecret(key, ref);
+          }
         }
         result = await hands.pressKey(ref, key);
         lead = verificationWrite
           ? `Typed into verification input ${ref}.`
           : `Pressed ${key}${ref ? ` on ${ref}` : ""}.`;
+      }
+      const after = await observe();
+      if (result.ok && targetRef) {
+        onControlWrite?.(after, targetRef, beforeObs);
       }
       const optionFacts =
         !verificationWrite && result.optionList
@@ -151,7 +166,7 @@ export function createKeyboardTools(
         kind: "ok",
         status: result.ok ? "done" : "failed",
         progress: result.ok,
-        content: `${resultText}${state}${optionFacts}\n\nThe page now:\n\n${describe(await observe())}`,
+        content: `${resultText}${state}${optionFacts}\n\nThe page now:\n\n${describe(after)}`,
       };
     },
   }));

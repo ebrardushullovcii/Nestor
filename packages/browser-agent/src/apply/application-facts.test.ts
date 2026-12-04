@@ -8,6 +8,7 @@ import {
   serializeApplicationData,
   storedFacts,
 } from "./application-facts";
+import { phoneLocalNumber } from "./phone-answer";
 import type { ApplyAnswerSources, ApplyFormControl } from "./types";
 
 test("saved-answer model context keeps every confirmed answer and brings exact visible questions first", () => {
@@ -282,10 +283,55 @@ test("backup phone and its calling code reach the model as stored facts when sav
   const owner = applicationOwnerFacts(withBackup);
   expect(owner.phone).toBe("+1 202 555 0101");
   expect(owner.backupPhone).toBe("+44 7700 900123");
+  expect(owner.phoneFacts).toEqual({
+    primary: {
+      number: "+1 202 555 0101",
+      callingCode: "+1",
+      localNumber: "2025550101",
+    },
+    backup: {
+      number: "+44 7700 900123",
+      callingCode: "+44",
+      localNumber: "7700900123",
+    },
+  });
 
-  // Omitted backup phone stays out of storedFacts.
+  // Omitted backup phone stays out of storedFacts, and phoneFacts.backup serializes as null.
   const withoutBackup = storedFacts(sources, { payDisclosed: false });
   expect(
     withoutBackup.some((fact) => /backupPhone/u.test(fact.sourceId)),
   ).toBe(false);
+  const ownerWithoutBackup = applicationOwnerFacts(sources);
+  expect(ownerWithoutBackup.phoneFacts).toEqual({
+    primary: {
+      number: "+12025550123",
+      callingCode: "+1",
+      localNumber: "2025550123",
+    },
+    backup: null,
+  });
+  const serializedWithoutBackup = JSON.parse(
+    serializeApplicationData(ownerWithoutBackup),
+  ) as { phoneFacts?: { primary: unknown; backup: unknown } };
+  expect(serializedWithoutBackup.phoneFacts).toEqual({
+    primary: {
+      number: "+12025550123",
+      callingCode: "+1",
+      localNumber: "2025550123",
+    },
+    backup: null,
+  });
+
+  // Missing primary phone also surfaces as null; local-only numbers have null callingCode/localNumber.
+  const noPhones = applicationOwnerFacts({
+    ...sources,
+    profile: { ...sources.profile, phone: "", backupPhone: "" },
+  });
+  expect(noPhones.phoneFacts).toEqual({ primary: null, backup: null });
+
+  expect(phoneLocalNumber("+383 49 123 456")).toBe("49123456");
+  expect(phoneLocalNumber("+34 (612) 345-678")).toBe("612345678");
+  expect(phoneLocalNumber("+37761234567")).toBe("61234567");
+  expect(phoneLocalNumber("049 123 456")).toBeNull();
+  expect(phoneLocalNumber("")).toBeNull();
 });

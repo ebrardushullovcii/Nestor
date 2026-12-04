@@ -64,7 +64,7 @@ import {
   textCoveredBy,
   withoutRepeatedBlocks,
 } from "./prompt-material";
-import { buildFitEligibilityInstructions } from "../apply/eligibility-instructions";
+import { buildFitEligibilityInstructions } from "./fit-eligibility-instructions";
 import { withWarmSearchCache } from "./warm-search-cache";
 import { postingUrlKey } from "./known-listings";
 

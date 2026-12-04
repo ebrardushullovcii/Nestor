@@ -14,6 +14,7 @@ import {
   applyStepShape,
   describeObservation,
 } from "./apply-prompts";
+import { controlValueFingerprint } from "./form-facts";
 import { buildApplyFormObservation } from "./page-hands";
 import { createApplyGuardState, executeApplyProposal } from "./policy-executor";
 import { observedControlValue } from "./step-receipts";
@@ -174,6 +175,7 @@ describe("apply value readback and opaque/unreadable control facts", () => {
     if (outcome.kind !== "filled") return;
     expect(outcome.filled.answer.value).toBe("Kosovo (+386)");
     expect(outcome.stateNote).toContain('"selectedItems":["Kosovo (+386)"]');
+    expect(outcome.stateNote).toContain('"committedCallingCode":"+386"');
 
     // Full agent turn also reports the actual held value alongside requested option and stores it in reviewFilled.
     control.selectedItems = [];
@@ -649,5 +651,108 @@ describe("apply value readback and opaque/unreadable control facts", () => {
     expect(applyStepShape(withChip)).toBe(applyStepShape(empty));
     expect(applyStepShape(opaque)).toBe(applyStepShape(empty));
     expect(applyStepShape(unreadable)).toBe(applyStepShape(empty));
+  });
+
+  test("writeFacts reports committedCallingCode on tel inputs and omits it on non-phone fields, and controlValueFingerprint tracks committed values", async () => {
+    const telControl = makeControl({
+      index: 0,
+      tagName: "input",
+      inputType: "tel",
+      role: "",
+      id: "phone",
+      name: "phone",
+      label: "Phone number",
+      value: "",
+      phoneCallingCode: "+383",
+    });
+    const cityControl = makeControl({
+      index: 1,
+      tagName: "input",
+      inputType: "text",
+      role: "",
+      id: "city",
+      name: "city",
+      label: "City",
+      value: "",
+    });
+    const config = makeConfig(() => makeRawPage([telControl, cityControl]), {
+      fillText: (ref, text) => {
+        if (ref === "c0") telControl.value = text;
+        if (ref === "c1") cityControl.value = text;
+        return Promise.resolve({ ok: true, observedValue: text });
+      },
+    });
+
+    const telOutcome = await executeApplyProposal(
+      { tool: "type", ref: "c0", text: "49 123 456" },
+      "",
+      {
+        config,
+        now: () => new Date("2026-12-04T12:00:00.000Z"),
+        guardState: createApplyGuardState(),
+      },
+    );
+    expect(telOutcome.kind).toBe("filled");
+    if (telOutcome.kind === "filled") {
+      expect(telOutcome.stateNote).toContain('"committedCallingCode":"+383"');
+    }
+
+    const cityOutcome = await executeApplyProposal(
+      { tool: "type", ref: "c1", text: "Prishtina" },
+      "",
+      {
+        config,
+        now: () => new Date("2026-12-04T12:00:00.000Z"),
+        guardState: createApplyGuardState(),
+      },
+    );
+    expect(cityOutcome.kind).toBe("filled");
+    if (cityOutcome.kind === "filled") {
+      expect(cityOutcome.stateNote).not.toContain("committedCallingCode");
+    }
+
+    const obs = buildApplyFormObservation(
+      makeRawPage([
+        makeControl({ index: 0, selectedItems: ["Kosovo (+386)"], value: "" }),
+        makeControl({ index: 1, selectedItems: [], value: "+383" }),
+        makeControl({
+          index: 2,
+          tagName: "input",
+          inputType: "checkbox",
+          role: "",
+          label: "Consent",
+          checked: true,
+        }),
+        makeControl({
+          index: 3,
+          tagName: "input",
+          inputType: "file",
+          role: "",
+          label: "Resume",
+          value: "",
+          upload: {
+            shown: true,
+            fileName: "cv.pdf",
+            described: "",
+            nearby: "",
+          },
+        }),
+        makeControl({
+          index: 4,
+          value: "345b23e4528c4432af57172241a5f5eb",
+          valueReadability: "opaque",
+        }),
+      ]),
+      "2026-12-04T12:00:00.000Z",
+    );
+    expect(controlValueFingerprint(obs.controls[0])).toBe(
+      JSON.stringify(["items", ["Kosovo (+386)"]]),
+    );
+    expect(controlValueFingerprint(obs.controls[1])).toBe("");
+    expect(controlValueFingerprint(obs.controls[2])).toBe("checked");
+    expect(controlValueFingerprint(obs.controls[3])).toBe(
+      JSON.stringify(["file", "cv.pdf"]),
+    );
+    expect(controlValueFingerprint(obs.controls[4])).toBe("");
   });
 });

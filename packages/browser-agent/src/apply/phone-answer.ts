@@ -23,6 +23,123 @@ export function phoneCallingCode(number: string): string | null {
   return null;
 }
 
+/** National/local digits after an explicit international calling code. */
+export function phoneLocalNumber(number: string): string | null {
+  const code = phoneCallingCode(number);
+  if (!code) return null;
+  const local = number.replace(/\D/gu, "").slice(code.length - 1);
+  return local || null;
+}
+
+function extractCallingCodes(
+  text: string | undefined,
+  options?: { allowFullNumber?: boolean },
+): Set<string> {
+  const codes = new Set<string>();
+  const trimmed = text?.trim();
+  if (!trimmed) return codes;
+  if (options?.allowFullNumber) {
+    const fromFull = phoneCallingCode(trimmed);
+    if (fromFull) {
+      codes.add(fromFull);
+      return codes;
+    }
+  }
+  for (const match of trimmed.matchAll(
+    /(?<![\p{L}\p{N}_])\+([1-9]\d{0,2})(?!\d|:)/gu,
+  )) {
+    const code = match[1];
+    if (!code || !CALLING_CODES.has(code)) continue;
+    const before = trimmed.slice(0, match.index ?? 0);
+    if (/\b(?:utc|gmt)\s*$/iu.test(before)) continue;
+    const after = trimmed.slice((match.index ?? 0) + match[0].length);
+    if (
+      /^(?:%|\s*(?:years?|yrs?|months?|mos?|weeks?|days?|hours?|hrs?|k|m)\b)/iu.test(
+        after,
+      )
+    ) {
+      continue;
+    }
+    codes.add(`+${code}`);
+  }
+  return codes;
+}
+
+function isPhoneOrCallingCodeControl(control: ApplyFormControl): boolean {
+  if (
+    control.telInput ||
+    control.phoneCallingCode !== undefined ||
+    control.nativePhoneCountry !== undefined ||
+    isPhoneCodeControl(control)
+  ) {
+    return true;
+  }
+  const signal = normalizeFormQuestionPrompt(
+    [
+      control.label,
+      control.groupLabel,
+      control.placeholder,
+      ...(control.sectionPath ?? []),
+    ].join(" "),
+  );
+  return /\b(?:phone|telephone|tel|mobile|cell|calling code|country code|dial(?:l)?ing code|prefijo|vorwahl|indicatif)\b/u.test(
+    signal,
+  );
+}
+
+/** Unambiguous committed calling code currently held by this control, if any. */
+export function observedCommittedCallingCode(
+  control: ApplyFormControl,
+): string | null {
+  if (
+    control.credentialRole === "password" ||
+    control.credentialRole === "one_time_code" ||
+    control.kind === "file" ||
+    ((control.kind === "checkbox" || control.kind === "radio") &&
+      !control.checked) ||
+    !isPhoneOrCallingCodeControl(control)
+  ) {
+    return null;
+  }
+
+  const found = new Set<string>();
+  const addFrom = (
+    text: string | undefined,
+    options?: { allowFullNumber?: boolean },
+  ) => {
+    for (const code of extractCallingCodes(text, options)) {
+      found.add(code);
+    }
+  };
+
+  addFrom(control.phoneCallingCode);
+
+  if (control.nativePhoneCountry) {
+    addFrom(
+      `${control.nativePhoneCountry.label} ${control.nativePhoneCountry.value}`,
+    );
+  }
+
+  if (control.selectedItems !== undefined && control.selectedItems.length > 0) {
+    addFrom(control.selectedItems.join(" "));
+  }
+  if (control.selectedOptionLabel.trim()) {
+    addFrom(control.selectedOptionLabel);
+  }
+  if (
+    control.kind !== "combobox" &&
+    control.kind !== "select" &&
+    control.selectedItems === undefined &&
+    control.valueReadability !== "opaque" &&
+    control.valueReadability !== "unreadable" &&
+    control.value.trim()
+  ) {
+    addFrom(control.value, { allowFullNumber: true });
+  }
+
+  return found.size === 1 ? ([...found][0] ?? null) : null;
+}
+
 export function isPhoneCodeControl(control: ApplyFormControl): boolean {
   return (
     !fieldNamesAnotherPerson(control) &&
