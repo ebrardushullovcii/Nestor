@@ -15,6 +15,11 @@ import {
 import { createProfileStore } from "./profile-store";
 import { createPreferencesStore } from "./preferences-store";
 import type { JobStore } from "./job-store";
+import {
+  profileDataDirectory,
+  rebaseProfileHistoryPaths,
+  rebaseProfileRevisionJson,
+} from "./document-paths";
 export const PROFILE_WORKFLOW_SCHEMA = `
 CREATE TABLE IF NOT EXISTS profile_setup(id INTEGER PRIMARY KEY CHECK(id=1),status TEXT NOT NULL,current_step TEXT NOT NULL,completed_at TEXT,last_resumed_at TEXT,reviewed_steps TEXT);
 CREATE TABLE IF NOT EXISTS profile_setup_reviews(id TEXT PRIMARY KEY,position INTEGER NOT NULL,status TEXT NOT NULL,critical INTEGER NOT NULL,section TEXT NOT NULL,value TEXT NOT NULL);
@@ -51,6 +56,8 @@ type ProfileMethods = Pick<
 export function createProfileWorkspace(store: JobStore) {
   const profile = createProfileStore(store),
     preferences = createPreferencesStore(store);
+  const dataDir = profileDataDirectory(store);
+  rebaseProfileHistoryPaths(store);
   const imports = createProfileImportStore(store, profile, preferences);
   const changed = () =>
     store.notify({ cause: "profile", ids: [], stages: [], searchId: null });
@@ -80,7 +87,11 @@ export function createProfileWorkspace(store: JobStore) {
     store
       .sql("SELECT value FROM profile_history ORDER BY created_at DESC,id")
       .all()
-      .map((row) => ProfileRevisionSchema.parse(JSON.parse(String(row.value))));
+      .map((row) =>
+        ProfileRevisionSchema.parse(
+          JSON.parse(rebaseProfileRevisionJson(String(row.value), dataDir)),
+        ),
+      );
   const setup = () => readProfileSetupState(store);
   const writeSetup = (input: unknown) => {
     const next = ProfileSetupStateSchema.parse(input);

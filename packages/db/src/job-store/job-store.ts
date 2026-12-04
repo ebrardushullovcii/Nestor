@@ -60,6 +60,7 @@ import {
   type LegacyFitContext,
 } from "./fit";
 import { importLegacyWorkspace } from "./legacy-workspace";
+import { rebaseStoredDocumentPaths } from "./document-paths";
 import {
   mergeSamePostings,
   type SamePostingMergeReport,
@@ -82,6 +83,16 @@ export {
   ResumeChangedError,
   type ResumeStore,
 } from "./resumes";
+export {
+  isForeignOsAbsolutePath,
+  profileDataDirectory,
+  rebaseProfileDocumentPath,
+  rebaseProfileResumeSourcePath,
+  rebaseResumePdfPath,
+  rebaseStoredDocumentPaths,
+  type ProfileResumeSourcePathMetadata,
+  type RebaseProfileDocumentPathOptions,
+} from "./document-paths";
 
 const LOCATION_LABEL_PREFIX =
   /^(?:(?:work|office|job|role|hiring)\s+)?locations?\s*(?::|\s+-\s+|\s+(?=\S))/iu;
@@ -104,7 +115,12 @@ function normalizeSyncedEmployerLocation(
     if (cleaned) {
       return cleaned.length <= 120
         ? cleaned
-        : `${cleaned.slice(0, 117).replace(/\s+\S*$/u, "").trimEnd() || cleaned.slice(0, 117).trimEnd()}…`;
+        : `${
+            cleaned
+              .slice(0, 117)
+              .replace(/\s+\S*$/u, "")
+              .trimEnd() || cleaned.slice(0, 117).trimEnd()
+          }…`;
     }
   }
   const cleanedQuote = cleanLabel(evidence.quote);
@@ -683,6 +699,7 @@ export function openJobStore(
         options.legacyWorkspacePath,
         inMemory ? undefined : filePath,
       );
+    if (!inMemory && !found.empty) rebaseStoredDocumentPaths(store);
     return store;
   } catch (error) {
     store.close();

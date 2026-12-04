@@ -233,3 +233,37 @@ test("keeps the PDFs the job store's resumes and applications still point at", a
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("retains macOS and relative generated paths while ignoring traversal entries", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "resume-retention-cross-os-"));
+  const directory = path.join(root, "documents/resumes/generated");
+  try {
+    await mkdir(directory, { recursive: true });
+    for (const file of [
+      "mac-moved.pdf",
+      "relative-posix.pdf",
+      "relative-win.pdf",
+      "obsolete.pdf",
+    ]) {
+      await writeFile(path.join(directory, file), file);
+    }
+    const cleanup = createGeneratedResumeCleanup({
+      directory,
+      retainedPaths: () =>
+        Promise.resolve([
+          "/Users/ebrar/NestorLive/profile/documents/resumes/generated/mac-moved.pdf",
+          "documents/resumes/generated/relative-posix.pdf",
+          "documents\\resumes\\generated\\relative-win.pdf",
+          "documents/resumes/generated/../../outside.pdf",
+        ]),
+    });
+    await cleanup.prune();
+    expect((await readdir(directory)).sort()).toEqual([
+      "mac-moved.pdf",
+      "relative-posix.pdf",
+      "relative-win.pdf",
+    ]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

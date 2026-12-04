@@ -24,6 +24,7 @@ import { chmodSync, existsSync, readFileSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
 import { createSavedAnswersStore } from "./applications";
+import { profileDataDirectory, rebaseResumePdfPath } from "./document-paths";
 import { openJobStore, type JobStore } from "./job-store";
 import { createProfileWorkspace } from "./profile-workspace";
 import { createPreferencesStore } from "./preferences-store";
@@ -352,6 +353,7 @@ export function importLegacyWorkspace(
           );
         return id;
       };
+      const dataDir = profileDataDirectory(store);
       for (const draft of drafts.sort(
         (a, b) => ms(b.updatedAt) - ms(a.updatedAt),
       )) {
@@ -362,10 +364,13 @@ export function importLegacyWorkspace(
             item.format === "pdf" &&
             item.isApproved,
         );
+        const exportedFilePath = exported
+          ? rebaseResumePdfPath(exported.filePath, dataDir)
+          : null;
         let digest: string | null = null;
-        if (exported && existsSync(exported.filePath)) {
+        if (exported && exportedFilePath && existsSync(exportedFilePath)) {
           const actual = createHash("sha256")
-            .update(readFileSync(exported.filePath))
+            .update(readFileSync(exportedFilePath))
             .digest("hex");
           if (!exported.sha256 || actual === exported.sha256) digest = actual;
         }
@@ -407,14 +412,14 @@ export function importLegacyWorkspace(
             ms(draft.updatedAt),
             JSON.stringify(next),
             approved,
-            approved ? exported!.filePath : null,
+            approved ? exportedFilePath : null,
           ).changes;
         if (inserted && approved) {
           store
             .sql(
               "INSERT INTO resume_pdf_assets(job_id,path,approved_at,sha256) VALUES(?,?,?,?)",
             )
-            .run(id, exported!.filePath, approved, digest);
+            .run(id, exportedFilePath, approved, digest);
           if (store.getJob(id)?.stage === "shortlisted")
             store.setStage([id], "resume");
         }

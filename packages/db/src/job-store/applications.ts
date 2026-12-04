@@ -55,13 +55,12 @@ import {
 import { createProfileStore } from "./profile-store";
 import { toFilterSql, toIso } from "./job-list";
 import { createNeedsYouStore } from "./needs-you";
+import { CAN_QUEUE_BULK_APPLICATION, HAS_READY_RESUME } from "./resumes";
 import {
-  CAN_QUEUE_BULK_APPLICATION,
-  HAS_READY_RESUME,
   profileDataDirectory,
   rebaseApplicationResumeArtifacts,
   rebaseResumePdfPath,
-} from "./resumes";
+} from "./document-paths";
 
 const FAILED_APPLICATION_FALLBACK_ERROR =
   "Application stopped with an unrecorded error before completion.";
@@ -797,7 +796,12 @@ export function createApplicationStore(store: JobStore) {
       artifact: ApplicationResumeArtifact,
       profileDigest: string,
     ): boolean {
-      artifact = ApplicationResumeArtifactSchema.parse(artifact);
+      const parsed = ApplicationResumeArtifactSchema.parse(artifact);
+      const rebasedFilePath = rebaseResumePdfPath(parsed.filePath, dataDir);
+      artifact =
+        rebasedFilePath === parsed.filePath
+          ? parsed
+          : { ...parsed, filePath: rebasedFilePath };
       return store.transaction(() => {
         const row = getApplication(id);
         if (!row || row.attempt !== attempt || row.state !== "running")
@@ -854,9 +858,17 @@ export function createApplicationStore(store: JobStore) {
       id: number,
       work: Omit<ApplicationWork, "accessRecheck">,
     ): boolean {
-      const resumeArtifact = ApplicationResumeArtifactSchema.parse(
+      const parsedArtifact = ApplicationResumeArtifactSchema.parse(
         work.resumeArtifact,
       );
+      const rebasedArtifactPath = rebaseResumePdfPath(
+        parsedArtifact.filePath,
+        dataDir,
+      );
+      const resumeArtifact =
+        rebasedArtifactPath === parsedArtifact.filePath
+          ? parsedArtifact
+          : { ...parsedArtifact, filePath: rebasedArtifactPath };
       const execution = ApplyExecutionResultSchema.parse(work.execution);
       const review = ApplicationReviewCardSchema.nullable().parse(
         work.reviewCard,
@@ -1563,7 +1575,7 @@ export function createApplicationStore(store: JobStore) {
       const nextState = input.state === "closed" ? "stopped" : input.state;
       const nextError =
         nextState === "failed"
-          ? (input.error?.trim() || FAILED_APPLICATION_FALLBACK_ERROR)
+          ? input.error?.trim() || FAILED_APPLICATION_FALLBACK_ERROR
           : (input.error ?? null);
       return store.transaction(() => {
         // An open file item keeps the form in Needs you, never Ready.
@@ -1603,9 +1615,9 @@ export function createApplicationStore(store: JobStore) {
             );
         }
         if (row && input.state === "closed") {
-          const existingJob = sql(
-            "SELECT stage FROM jobs WHERE id = ?",
-          ).get(row.job_id) as { stage: JobStage } | undefined;
+          const existingJob = sql("SELECT stage FROM jobs WHERE id = ?").get(
+            row.job_id,
+          ) as { stage: JobStage } | undefined;
           const retired = sql(
             `UPDATE jobs
              SET stage = 'hidden',
