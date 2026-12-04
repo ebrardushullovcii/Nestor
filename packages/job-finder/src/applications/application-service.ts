@@ -9,6 +9,8 @@ import {
 import { APP_AI_ACCESS, type AiAccessWatch } from "../internal/ai-access-watch";
 import {
   buildApplyFormObservation,
+  compactAfterPressObservations,
+  compactResponseText,
   fileUploadProblems,
   isSameEmployer,
   questionPrompt,
@@ -65,6 +67,8 @@ import {
   type SendGuards,
 } from "@nestor/db/job-store";
 import {
+  sanitizeDurableMailboxEvidence,
+  snapshotObservedMailboxTexts,
   traceApplyLifecycle,
   traceEvent,
   traceSafe,
@@ -269,8 +273,40 @@ export interface PriorSiteSendOutcome {
 
 const MAX_PRIOR_SEND_EVIDENCE_CHARS = 300;
 
+function filterClearedReviewAnswers(
+  card: ApplicationReviewCard,
+  clearedKeys: readonly string[] | undefined,
+  clearedLabelList: readonly string[] | undefined,
+): ApplicationReviewCard {
+  const clearedFieldKeys = new Set(clearedKeys ?? []);
+  const clearedLabels = new Set(clearedLabelList ?? []);
+  if (!clearedFieldKeys.size && !clearedLabels.size) return card;
+  const questionCounts = new Map<string, number>();
+  for (const entry of card.answers) {
+    const normalizedQuestion = normalizeFormQuestionPrompt(entry.question);
+    questionCounts.set(
+      normalizedQuestion,
+      (questionCounts.get(normalizedQuestion) ?? 0) + 1,
+    );
+  }
+  return {
+    ...card,
+    answers: card.answers.filter((entry) => {
+      if (entry.fieldKey) {
+        return !clearedFieldKeys.has(entry.fieldKey);
+      }
+      const normalizedQuestion = normalizeFormQuestionPrompt(entry.question);
+      return !(
+        clearedLabels.has(normalizedQuestion) &&
+        questionCounts.get(normalizedQuestion) === 1
+      );
+    }),
+  };
+}
+
 function compactPriorSendEvidence(value: string): string {
-  const collapsed = value.replace(/\s+/gu, " ").trim();
+  const safe = compactResponseText(value) ?? value;
+  const collapsed = safe.replace(/\s+/gu, " ").trim();
   if (collapsed.length <= MAX_PRIOR_SEND_EVIDENCE_CHARS) return collapsed;
   const cutoff = MAX_PRIOR_SEND_EVIDENCE_CHARS - 1;
   const trimmed = collapsed
@@ -1437,9 +1473,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       : undefined;
     const sendFacts = ({
       review,
+      afterPress,
       ...snapshot
     }: NonNullable<ApplicationAttemptProgress["sends"]>[number]) => ({
       ...snapshot,
+      ...(afterPress
+        ? { afterPress: compactAfterPressObservations(afterPress) }
+        : {}),
       filledValues: review.answers.map(({ question, answer }) => ({
         field: question,
         value: answer,
@@ -1626,6 +1666,16 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const earlierStep = previous?.execution.stepReceipts?.findLast(
       (receipt) => receipt.kind === "final",
     );
+    const observedMailboxTexts = new Set<string>();
+    const captureMailboxProvenance = () => {
+      for (const chunk of snapshotObservedMailboxTexts()) {
+        observedMailboxTexts.add(chunk);
+      }
+    };
+    const durableEvidenceOptions = () =>
+      observedMailboxTexts.size > 0
+        ? { observedMailboxTexts: [...observedMailboxTexts] }
+        : undefined;
     let result: ApplyExecutionResult;
     try {
       result = await executeApplicationFlow(
@@ -1636,6 +1686,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           prepareApplicationForm: createApplyFormPreparer({
             history: applications.history(),
             onProgress: () => {
+              captureMailboxProvenance();
               persistUsageProgress();
             },
           reusableAnswers: [...savedAnswers, ...localAnswers()],
@@ -1858,6 +1909,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           },
           recordSendOutcome: async (decision) => {
             signal.throwIfAborted();
+            captureMailboxProvenance();
+            const sanitizedEvidence = sanitizeDurableMailboxEvidence(
+              decision.evidence,
+              "send_ledger",
+              durableEvidenceOptions(),
+            );
             const reportedKey = `model_report_${identity.applicationRecordId}_${decision.sendCallId}`;
             const repository = deps.authorityRepository;
             const reportOutcomeId = `resolution_${reportedKey}`;
@@ -1928,6 +1985,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                 resumeBytes: new Uint8Array(await readFile(artifact.filePath)),
                 decision: {
                   ...decision,
+                  evidence: sanitizedEvidence,
                   sendCallId: reportedKey,
                   pageUrl: decision.pageUrl ?? job.url,
                 },
@@ -1950,7 +2008,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               return {
                 recorded: true,
                 sendCallId: receipt.idempotencyKey,
-                content: `Recorded ${decision.outcome}: ${decision.evidence}. No browser action was issued; the original send had no prior intent.`,
+                content: `Recorded ${decision.outcome}: ${sanitizedEvidence}. No browser action was issued; the original send had no prior intent.`,
               };
             }
             if (
@@ -2024,7 +2082,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                     safePath: destination.pathname,
                   },
                   artifactRefId: null,
-                  summary: decision.evidence,
+                  summary: sanitizedEvidence,
                 },
               ],
               retry: {
@@ -2066,18 +2124,27 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             return {
               recorded: true,
               sendCallId: receipt.idempotencyKey,
-              content: `Recorded ${decision.outcome} for sendCallId=${receipt.idempotencyKey}: ${decision.evidence}. The form remains bound. This call ID remains consumed and will never be replayed.`,
+              content: `Recorded ${decision.outcome} for sendCallId=${receipt.idempotencyKey}: ${sanitizedEvidence}. The form remains bound. This call ID remains consumed and will never be replayed.`,
             };
           },
           onPrepared: (outcome) => {
+            captureMailboxProvenance();
             agent = outcome.result;
             currentReview = outcome.reviewCard;
+            const earlierBase = retainedReview ?? earlierReview;
+            const filteredEarlierBase = earlierBase
+              ? filterClearedReviewAnswers(
+                  earlierBase,
+                  outcome.result.postSendClearedFieldKeys,
+                  outcome.result.postSendClearedLabels,
+                )
+              : earlierBase;
             review =
               outcome.result.readyToSend ||
               ["submitted", "uncertain"].includes(outcome.result.outcome)
                 ? outcome.reviewCard
                 : mergeApplyReviewCards(
-                    retainedReview ?? earlierReview,
+                    filteredEarlierBase,
                     outcome.reviewCard,
                     {
                       freshPreparation:
@@ -2104,26 +2171,119 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const reviewSend = recordedSend ?? earlierSend[0];
     const snapshot = reviewSend
       ? reviewSend.resultId === identity.resultId
-        ? sendSnapshots.get(reviewSend.idempotencyKey)
+        ? (sendSnapshots.get(reviewSend.idempotencyKey) ??
+          snapshotFor(reviewSend))
         : snapshotFor(reviewSend)
       : undefined;
-    if (reviewSend) {
-      if (snapshot && (snapshot.review.answers.length || !review))
-        review = snapshot.review;
-      else if (
-        !snapshot &&
-        earlierSend.some(
-          (send) => send.idempotencyKey === reviewSend.idempotencyKey,
-        )
-      )
-        review =
-          previous &&
-          applicationIdentity(row.id, previous.attempt).resultId ===
-            reviewSend.resultId
-            ? previous.reviewCard
-            : null;
-    }
     const prepared = agent as ApplyAgentResult | null;
+    const isOwnBrowserHandoff = Boolean(
+      prepared?.pauses.some(
+        (pause) => pause.blocker?.code === "browser_blocked",
+      ),
+    );
+    const filterClearedSnapshotAnswers = (
+      card: ApplicationReviewCard,
+    ): ApplicationReviewCard =>
+      filterClearedReviewAnswers(
+        card,
+        prepared?.postSendClearedFieldKeys,
+        prepared?.postSendClearedLabels,
+      );
+    const supplementReviewFromSnapshot = (
+      base: ApplicationReviewCard,
+      current: ApplicationReviewCard | null,
+    ): ApplicationReviewCard => {
+      const filteredBase = filterClearedSnapshotAnswers(base);
+      if (!current) return filteredBase;
+      const currentFieldKeys = new Set(
+        current.answers
+          .map((entry) => entry.fieldKey)
+          .filter((key): key is string => Boolean(key)),
+      );
+      const currentKeylessQuestions = new Set(
+        current.answers
+          .filter((entry) => !entry.fieldKey)
+          .map((entry) => normalizeFormQuestionPrompt(entry.question)),
+      );
+      const currentAllQuestions = new Set(
+        current.answers.map((entry) =>
+          normalizeFormQuestionPrompt(entry.question),
+        ),
+      );
+      const missingAnswers = filteredBase.answers.filter((entry) => {
+        const normalizedQuestion = normalizeFormQuestionPrompt(entry.question);
+        if (entry.fieldKey) {
+          if (currentFieldKeys.has(entry.fieldKey)) return false;
+          return !currentKeylessQuestions.has(normalizedQuestion);
+        }
+        return !currentAllQuestions.has(normalizedQuestion);
+      });
+      const currentAttachmentKeys = new Set(
+        current.attachments.map(
+          (entry) => entry.fieldKey ?? normalizeFormQuestionPrompt(entry.field),
+        ),
+      );
+      const missingAttachments = filteredBase.attachments.filter((entry) => {
+        const key = entry.fieldKey ?? normalizeFormQuestionPrompt(entry.field);
+        return !currentAttachmentKeys.has(key);
+      });
+      if (!missingAnswers.length && !missingAttachments.length) return current;
+      return {
+        ...current,
+        answers: [...missingAnswers, ...current.answers],
+        attachments: [...missingAttachments, ...current.attachments],
+      };
+    };
+    if (reviewSend) {
+      if (reviewSend.outcome === "submitted") {
+        if (snapshot && (snapshot.review.answers.length || !review))
+          review = snapshot.review;
+        else if (
+          !snapshot &&
+          earlierSend.some(
+            (send) => send.idempotencyKey === reviewSend.idempotencyKey,
+          )
+        )
+          review =
+            previous &&
+            applicationIdentity(row.id, previous.attempt).resultId ===
+              reviewSend.resultId
+              ? previous.reviewCard
+              : null;
+      } else if (isOwnBrowserHandoff) {
+        if (snapshot) {
+          review = supplementReviewFromSnapshot(snapshot.review, review);
+        } else if (
+          !review &&
+          earlierSend.some(
+            (send) => send.idempotencyKey === reviewSend.idempotencyKey,
+          )
+        ) {
+          review =
+            previous &&
+            applicationIdentity(row.id, previous.attempt).resultId ===
+              reviewSend.resultId &&
+            previous.reviewCard
+              ? filterClearedSnapshotAnswers(previous.reviewCard)
+              : null;
+        }
+      } else if (reviewSend.outcome === "outcome_uncertain") {
+        if (snapshot && (snapshot.review.answers.length || !review))
+          review = snapshot.review;
+        else if (
+          !snapshot &&
+          earlierSend.some(
+            (send) => send.idempotencyKey === reviewSend.idempotencyKey,
+          )
+        )
+          review =
+            previous &&
+            applicationIdentity(row.id, previous.attempt).resultId ===
+              reviewSend.resultId
+              ? previous.reviewCard
+              : null;
+      }
+    }
     const settled = new Set(prepared?.settledQuestionIds);
     const settledIds = openQuestions
       .map(({ task }) => task.id)
@@ -2147,6 +2307,87 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           questions.push(question);
       }
     }
+    captureMailboxProvenance();
+    const evidenceOptions = durableEvidenceOptions();
+    const hasAlreadyAppliedOrSkip = Boolean(
+      result.alreadyApplied || result.skipReason,
+    );
+    const durableEvidenceKind = hasAlreadyAppliedOrSkip
+      ? "already_applied"
+      : "general";
+    const sanitizedAlreadyApplied = result.alreadyApplied
+      ? {
+          ...result.alreadyApplied,
+          evidence: sanitizeDurableMailboxEvidence(
+            result.alreadyApplied.evidence,
+            "already_applied",
+            evidenceOptions,
+          ),
+          ...(result.alreadyApplied.appliedDate
+            ? {
+                appliedDate: sanitizeDurableMailboxEvidence(
+                  result.alreadyApplied.appliedDate,
+                  "already_applied",
+                  evidenceOptions,
+                ),
+              }
+            : {}),
+        }
+      : undefined;
+    const sanitizedSkipReason =
+      result.skipReason !== undefined && result.skipReason !== null
+        ? sanitizeDurableMailboxEvidence(
+            result.skipReason,
+            "already_applied",
+            evidenceOptions,
+          )
+        : result.skipReason;
+    const sanitizedDetail =
+      typeof result.detail === "string"
+        ? sanitizeDurableMailboxEvidence(
+            result.detail,
+            durableEvidenceKind,
+            evidenceOptions,
+          )
+        : result.detail;
+    const sanitizedSummary =
+      typeof result.summary === "string"
+        ? sanitizeDurableMailboxEvidence(
+            result.summary,
+            durableEvidenceKind,
+            evidenceOptions,
+          )
+        : result.summary;
+    const sanitizedBlocker = result.blocker
+      ? {
+          ...result.blocker,
+          summary: sanitizeDurableMailboxEvidence(
+            result.blocker.summary,
+            durableEvidenceKind,
+            evidenceOptions,
+          ),
+          detail:
+            typeof result.blocker.detail === "string"
+              ? sanitizeDurableMailboxEvidence(
+                  result.blocker.detail,
+                  durableEvidenceKind,
+                  evidenceOptions,
+                )
+              : result.blocker.detail,
+        }
+      : result.blocker;
+    const sanitizedResult = {
+      ...result,
+      ...(sanitizedAlreadyApplied !== undefined
+        ? { alreadyApplied: sanitizedAlreadyApplied }
+        : {}),
+      ...(sanitizedSkipReason !== undefined
+        ? { skipReason: sanitizedSkipReason }
+        : {}),
+      ...(sanitizedDetail !== undefined ? { detail: sanitizedDetail } : {}),
+      ...(sanitizedSummary !== undefined ? { summary: sanitizedSummary } : {}),
+      ...(sanitizedBlocker !== undefined ? { blocker: sanitizedBlocker } : {}),
+    };
     if (
       !current(row) ||
       !jobs.transaction(() => {
@@ -2155,12 +2396,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             attempt: row.attempt,
             resumeArtifact: artifact,
             execution: {
-              ...result,
+              ...sanitizedResult,
               questions,
               // A run that never reached the form still keeps what earlier runs
               // learned about its pickers.
-              pickerAttempts: result.pickerAttempts?.length
-                ? result.pickerAttempts
+              pickerAttempts: sanitizedResult.pickerAttempts?.length
+                ? sanitizedResult.pickerAttempts
                 : (previous?.execution.pickerAttempts ?? []),
               applyUsageTotals: accumulateApplyUsage(
                 previous?.execution,
@@ -2215,7 +2456,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       recordedSend.browserAction?.reason !== "awaiting_email_verification"
     ) {
       const sendFailureReason =
-        result.detail?.trim() || result.summary?.trim() || null;
+        sanitizedResult.detail?.trim() ||
+        sanitizedResult.summary?.trim() ||
+        null;
       applications.beginSubmission(row.id, row.attempt);
       applications.recordSubmission(
         row.id,
@@ -2291,9 +2534,15 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       const nextState =
         result.blocker?.code === "application_closed" ? "closed" : "failed";
       const failureReason =
-        result.detail?.trim() ||
-        result.summary?.trim() ||
-        result.blocker?.summary?.trim() ||
+        sanitizedResult.detail?.trim() ||
+        sanitizedResult.summary?.trim() ||
+        (result.blocker?.summary?.trim()
+          ? sanitizeDurableMailboxEvidence(
+              result.blocker.summary.trim(),
+              "general",
+              evidenceOptions,
+            )
+          : null) ||
         (nextState === "failed" ? "The application could not finish." : null);
       applications.finishPreparation({
         id: row.id,
@@ -2304,7 +2553,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       await closePage(row.id, row.attempt);
       return;
     }
-    const skipReason = result.alreadyApplied?.evidence ?? result.skipReason;
+    const skipReason =
+      sanitizedResult.alreadyApplied?.evidence ?? sanitizedResult.skipReason;
     if (skipReason) {
       // Stop or a new attempt may have taken the row meanwhile; the skip is
       // then theirs to decide. A row still this run's never stays running.
@@ -2495,9 +2745,15 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             ? "stopped"
             : "failed";
       const failureReason =
-        result.detail?.trim() ||
-        result.summary?.trim() ||
-        result.blocker?.summary?.trim() ||
+        sanitizedResult.detail?.trim() ||
+        sanitizedResult.summary?.trim() ||
+        (result.blocker?.summary?.trim()
+          ? sanitizeDurableMailboxEvidence(
+              result.blocker.summary.trim(),
+              "general",
+              evidenceOptions,
+            )
+          : null) ||
         (nextState === "failed" ? "The application could not finish." : null);
       applications.finishPreparation({
         id: row.id,
@@ -2534,7 +2790,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         (sends || Boolean(prepared?.employerPageLocation))
       ) {
         const reason =
-          result.detail?.trim() || result.summary?.trim() || undefined;
+          sanitizedResult.detail?.trim() ||
+          sanitizedResult.summary?.trim() ||
+          undefined;
         applications.finishPreparation({
           id: row.id,
           attempt: row.attempt,
@@ -2550,7 +2808,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       await leaveForPerson(
         row,
         sends
-          ? `The model finished without sending: ${result.detail}`
+          ? `The model finished without sending: ${sanitizedResult.detail}`
           : undefined,
       );
     }
@@ -3420,10 +3678,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const uncertainSendObservations = earlierSend.flatMap((send) => {
       const snapshot = snapshotFor(send);
       if (!snapshot) return [];
-      const { review: snapshotReview, ...rest } = snapshot;
+      const { review: snapshotReview, afterPress, ...rest } = snapshot;
       return [
         {
           ...rest,
+          ...(afterPress
+            ? { afterPress: compactAfterPressObservations(afterPress) }
+            : {}),
           filledValues: snapshotReview.answers.map(({ question, answer }) => ({
             field: question,
             value: answer,

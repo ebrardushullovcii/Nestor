@@ -201,6 +201,10 @@ describe("createApplySystemPrompt", () => {
       expect(prompt).toContain(
         "Without the selected CV after repeated failures, skip finishWhenReady and Send",
       );
+      expect(prompt).toMatch(
+        /do not re-upload wiped files or refill wiped fields/iu,
+      );
+      expect(prompt).not.toContain("The filled page remains in Nestor");
       expect(prompt).toContain("onPage: captcha");
       expect(prompt).toContain(
         "For own_browser, finish with needsPerson: true and a forPerson item",

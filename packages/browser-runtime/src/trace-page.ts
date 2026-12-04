@@ -11,7 +11,6 @@ import {
   runTraceEnabled,
   traceArtifact,
   traceEvent,
-  verificationHistoryIsPrivate,
   verificationTextRedactor,
   wasObservedInPrivateMailbox,
 } from "@nestor/core/run-trace";
@@ -19,26 +18,38 @@ import {
 const bindings = new WeakMap<Page, string>();
 const privatePages = new WeakSet<Page>();
 const verificationPages = new WeakSet<Page>();
+const activeSecretWrites = new WeakMap<Page, number>();
 const verificationRedactors = new WeakMap<
   Page,
   Set<(text: string) => string>
 >();
-/** Private pages have no retained text or pixels. */
+const SECRET_WRITE_ACTIONS = new Set([
+  "fillText",
+  "typeKeys",
+  "pressKey",
+  "type",
+  "fill_fields",
+]);
+
+function attachCurrentVerificationRedactor(page: Page): void {
+  const redact = verificationTextRedactor();
+  if (!redact) return;
+  const redactors = verificationRedactors.get(page) ?? new Set();
+  redactors.add(redact);
+  verificationRedactors.set(page, redactors);
+}
+
+/** Private pages (such as mailbox tabs) have no retained text or pixels. */
 export function markPrivateTracePage(page: Page): void {
   privatePages.add(page);
 }
 export function setVerificationTracePage(page: Page, active: boolean): void {
   if (active) {
     verificationPages.add(page);
-    const redact = verificationTextRedactor();
-    if (redact) {
-      const redactors = verificationRedactors.get(page) ?? new Set();
-      redactors.add(redact);
-      verificationRedactors.set(page, redactors);
-    }
+    attachCurrentVerificationRedactor(page);
   } else verificationPages.delete(page);
 }
-/** Whether stored copies of this page must be skipped now. */
+/** Whether stored copies of this tab must be skipped now (tab-scoped). */
 export const pageTraceIsPrivate = (page: Page): boolean =>
   privatePages.has(page) ||
   verificationPages.has(page) ||
@@ -72,8 +83,6 @@ export function bindTracePage(
 
 const SECRET_FIELDS =
   'input[type="password"],input[name*="password" i],input[autocomplete*="password" i],input[autocomplete="one-time-code"],input[name*="otp" i],input[name*="mfa" i],input[name*="token" i],input[name*="verification" i],input[name*="security_code" i],input[id*="security_code" i],input[name*="security-code" i],input[id*="security-code" i],input[aria-label*="security code" i],input[name="code" i],input[name="passcode" i]';
-const POST_MAILBOX_TEXT_INPUTS =
-  "input:not([type='hidden']):not([type='checkbox']):not([type='radio']):not([type='button']):not([type='submit']):not([type='reset']):not([type='file']):not([type='range']):not([type='color']), textarea";
 
 /** Read only field metadata. The desktop also runs this in native page frames. */
 export function readVisibleVerificationInputs(elements?: Element[]) {
@@ -281,185 +290,6 @@ async function secretFieldMasks(
   return { masks, boxes, sensitive };
 }
 
-async function hasVisiblePostMailboxTextInput(page: Page): Promise<boolean> {
-  for (const frame of page.frames()) {
-    if (frame.isDetached()) continue;
-    try {
-      const visible = await frame.evaluate((selector) => {
-        const isVisible = (el: Element): boolean => {
-          if (el.getClientRects().length === 0) return false;
-          const ownStyle = getComputedStyle(el);
-          if (
-            ownStyle.display === "none" ||
-            ownStyle.visibility === "hidden" ||
-            ownStyle.opacity === "0"
-          )
-            return false;
-          for (
-            let node: Node | null =
-              el.parentElement ?? el.getRootNode();
-            node;
-            node =
-              node instanceof ShadowRoot
-                ? node.host
-                : node instanceof Element
-                  ? node.parentElement ?? node.getRootNode()
-                  : null
-          ) {
-            if (node instanceof Document) break;
-            if (node instanceof ShadowRoot) continue;
-            if (!(node instanceof Element)) break;
-            const style = getComputedStyle(node);
-            if (style.display === "none" || style.opacity === "0")
-              return false;
-          }
-          return true;
-        };
-        const check = (root: Document | ShadowRoot): boolean => {
-          for (const el of root.querySelectorAll(selector)) {
-            if (isVisible(el)) return true;
-          }
-          for (const el of root.querySelectorAll("*")) {
-            if (el.shadowRoot && check(el.shadowRoot)) return true;
-          }
-          return false;
-        };
-        return check(document);
-      }, POST_MAILBOX_TEXT_INPUTS);
-      if (visible) return true;
-    } catch (error) {
-      if (frame === page.mainFrame() || !isDetachedFrameError(frame, error))
-        return true;
-    }
-  }
-  return false;
-}
-
-async function watchTransientPostMailboxInputs(
-  page: Page,
-): Promise<() => Promise<boolean>> {
-  const watchId = `w_${Date.now()}_${Math.random().toString(36).slice(2)}`;
-  const watchedFrames: Frame[] = [];
-  for (const frame of page.frames()) {
-    if (frame.isDetached()) continue;
-    const attached = await frame
-      .evaluate(
-        ({ id, selector }) => {
-          type WatchEntry = {
-            seen: boolean;
-            observers: MutationObserver[];
-            observeRoot: (root: Document | ShadowRoot) => void;
-          };
-          const host = globalThis as unknown as {
-            __nestorInputWatches?: Map<string, WatchEntry>;
-            __nestorOrigAttachShadow?: typeof Element.prototype.attachShadow;
-          };
-          const map = (host.__nestorInputWatches ??= new Map());
-          const matchesAddedInput = (node: Node): boolean => {
-            if (!(node instanceof Element)) return false;
-            if (node.matches(selector)) return true;
-            if (node.querySelector(selector)) return true;
-            if (node.shadowRoot?.querySelector(selector)) return true;
-            for (const el of node.querySelectorAll("*")) {
-              if (el.shadowRoot?.querySelector(selector)) return true;
-            }
-            return false;
-          };
-          const observeRoot = (root: Document | ShadowRoot) => {
-            const observer = new MutationObserver((records) => {
-              for (const rec of records) {
-                if (rec.type === "attributes") {
-                  if (matchesAddedInput(rec.target)) {
-                    entry.seen = true;
-                    return;
-                  }
-                } else if (rec.type === "childList") {
-                  for (const added of rec.addedNodes) {
-                    if (matchesAddedInput(added)) {
-                      entry.seen = true;
-                      return;
-                    }
-                  }
-                }
-              }
-            });
-            observer.observe(root, {
-              childList: true,
-              subtree: true,
-              attributes: true,
-              attributeFilter: ["style", "class", "hidden", "type"],
-            });
-            entry.observers.push(observer);
-            for (const el of root.querySelectorAll("*")) {
-              if (el.shadowRoot) observeRoot(el.shadowRoot);
-            }
-          };
-          const entry: WatchEntry = { seen: false, observers: [], observeRoot };
-          observeRoot(document);
-          if (!host.__nestorOrigAttachShadow) {
-            const orig = Reflect.get(Element.prototype, "attachShadow") as (
-              this: Element,
-              init: ShadowRootInit,
-            ) => ShadowRoot;
-            host.__nestorOrigAttachShadow = orig;
-            Reflect.set(
-              Element.prototype,
-              "attachShadow",
-              function (this: Element, init: ShadowRootInit): ShadowRoot {
-                const shadow = Reflect.apply(orig, this, [init]);
-                for (const active of map.values()) {
-                  if (init.mode === "open") active.observeRoot(shadow);
-                  else active.seen = true;
-                }
-                return shadow;
-              },
-            );
-          }
-          map.set(id, entry);
-          return true;
-        },
-        { id: watchId, selector: POST_MAILBOX_TEXT_INPUTS },
-      )
-      .catch(() => false);
-    if (attached) watchedFrames.push(frame);
-  }
-  return async () => {
-    let seen = false;
-    for (const frame of watchedFrames) {
-      if (frame.isDetached()) continue;
-      const frameSeen = await frame
-        .evaluate((id) => {
-          type WatchEntry = {
-            seen: boolean;
-            observers: MutationObserver[];
-            observeRoot: (root: Document | ShadowRoot) => void;
-          };
-          const host = globalThis as unknown as {
-            __nestorInputWatches?: Map<string, WatchEntry>;
-            __nestorOrigAttachShadow?: typeof Element.prototype.attachShadow;
-          };
-          const map = host.__nestorInputWatches;
-          const entry = map?.get(id);
-          if (!entry) return false;
-          for (const observer of entry.observers) observer.disconnect();
-          map?.delete(id);
-          if (map && map.size === 0 && host.__nestorOrigAttachShadow) {
-            Reflect.set(
-              Element.prototype,
-              "attachShadow",
-              host.__nestorOrigAttachShadow,
-            );
-            delete host.__nestorOrigAttachShadow;
-          }
-          return entry.seen;
-        }, watchId)
-        .catch(() => true);
-      if (frameSeen) seen = true;
-    }
-    return seen;
-  };
-}
-
 /** Hidden native capture when embedded; CSS-sized Playwright capture otherwise. */
 export async function captureModelPageImage(
   page: Page,
@@ -527,52 +357,175 @@ async function capturePageTrace(
   if (pageTraceIsPrivate(page)) return omitSnapshot();
   try {
     const started = Date.now();
+    if (hasRememberedVerificationSecrets()) {
+      attachCurrentVerificationRedactor(page);
+    }
     const redactors = verificationRedactors.get(page);
+    const hasActiveSecrets =
+      hasRememberedVerificationSecrets() || (redactors?.size ?? 0) > 0;
     const redact = (value: string) => {
       for (const redactKnown of redactors ?? []) value = redactKnown(value);
       return redactVerificationText(value);
     };
-    const hasSecretVisibleInput = async (): Promise<boolean> => {
-      if (
-        !verificationHistoryIsPrivate() &&
-        !hasRememberedVerificationSecrets() &&
-        (redactors?.size ?? 0) === 0
-      )
+    const omitImageForAction =
+      (activeSecretWrites.get(page) ?? 0) > 0 ||
+      (hasActiveSecrets &&
+        (SECRET_WRITE_ACTIONS.has(action) || bytes !== undefined));
+    const hasRememberedSecretInVisibleInput = async (): Promise<boolean> => {
+      if (!hasActiveSecrets) {
         return false;
+      }
       for (const frame of page.frames()) {
-        if (frame.isDetached()) continue;
+        if (typeof frame.isDetached === "function" && frame.isDetached()) {
+          continue;
+        }
+        if (typeof frame.evaluate !== "function") continue;
         const values = await frame
           .evaluate(() => {
-            const found: string[] = [];
+            const out: string[] = [];
             const collect = (root: Document | ShadowRoot) => {
               for (const el of root.querySelectorAll(
                 "input:not([type='hidden']), textarea",
               )) {
-                if (el.getClientRects().length === 0) continue;
-                const val =
-                  el instanceof HTMLInputElement ||
-                  el instanceof HTMLTextAreaElement
-                    ? el.value
-                    : "";
-                if (val.length > 0) found.push(val);
+                if (
+                  (el instanceof HTMLInputElement ||
+                    el instanceof HTMLTextAreaElement) &&
+                  el.value &&
+                  el.getClientRects().length > 0 &&
+                  getComputedStyle(el).visibility !== "hidden"
+                ) {
+                  out.push(el.value);
+                }
               }
               for (const el of root.querySelectorAll("*")) {
                 if (el.shadowRoot) collect(el.shadowRoot);
               }
             };
             collect(document);
-            return found;
+            return out;
           })
           .catch(() => [] as string[]);
-        if (
-          values.some(
-            (value) =>
-              redact(value) !== value || wasObservedInPrivateMailbox(value),
-          )
-        )
-          return true;
+        if (values.some((value) => redact(value) !== value)) return true;
       }
       return false;
+    };
+    const startTransientCaptureWatch = async (): Promise<
+      () => Promise<boolean>
+    > => {
+      if (!hasActiveSecrets) return () => Promise.resolve(false);
+      const token = `__nestorTransientWatch_${started}_${Math.random().toString(36).slice(2)}`;
+      const watchedFrames: Frame[] = [];
+      for (const frame of page.frames()) {
+        if (
+          (typeof frame.isDetached === "function" && frame.isDetached()) ||
+          typeof frame.evaluate !== "function"
+        ) {
+          continue;
+        }
+        const installed = await frame
+          .evaluate((watchKey) => {
+            const host = window as unknown as Record<string, unknown>;
+            const observed: string[] = [];
+            const push = (text: string | null | undefined) => {
+              if (!text || observed.length >= 200) return;
+              const trimmed = text.trim();
+              if (trimmed) observed.push(trimmed);
+            };
+            const recordRecord = (record: MutationRecord) => {
+              if (record.type === "characterData") {
+                push(record.oldValue);
+                push(record.target.textContent);
+              } else if (record.type === "attributes") {
+                push(record.oldValue);
+                if (record.target instanceof Element) {
+                  push(record.target.getAttribute("value"));
+                }
+              } else {
+                for (const node of record.addedNodes) push(node.textContent);
+                for (const node of record.removedNodes) push(node.textContent);
+              }
+            };
+            const observeOpts: MutationObserverInit = {
+              childList: true,
+              subtree: true,
+              characterData: true,
+              characterDataOldValue: true,
+              attributes: true,
+              attributeFilter: ["value"],
+              attributeOldValue: true,
+            };
+            const observedRoots = new Set<Node>();
+            const observeTree = (root: Document | Element | ShadowRoot) => {
+              if (!observedRoots.has(root)) {
+                observedRoots.add(root);
+                observer.observe(root, observeOpts);
+              }
+              if (root instanceof Element && root.shadowRoot) {
+                observeTree(root.shadowRoot);
+              }
+              if ("querySelectorAll" in root) {
+                for (const el of root.querySelectorAll("*")) {
+                  if (el.shadowRoot) observeTree(el.shadowRoot);
+                }
+              }
+            };
+            const observer = new MutationObserver((records) => {
+              for (const record of records) {
+                recordRecord(record);
+                for (const node of record.addedNodes) {
+                  if (node instanceof Element) observeTree(node);
+                }
+              }
+            });
+            if (document.documentElement) {
+              observeTree(document.documentElement);
+            }
+            const onFieldEvent = (event: Event) => {
+              const target = event.target;
+              if (
+                target instanceof HTMLInputElement ||
+                target instanceof HTMLTextAreaElement
+              ) {
+                push(target.value);
+              }
+            };
+            document.addEventListener("input", onFieldEvent, true);
+            document.addEventListener("change", onFieldEvent, true);
+            host[watchKey] = () => {
+              for (const record of observer.takeRecords()) recordRecord(record);
+              observer.disconnect();
+              document.removeEventListener("input", onFieldEvent, true);
+              document.removeEventListener("change", onFieldEvent, true);
+              delete host[watchKey];
+              return observed;
+            };
+            return true;
+          }, token)
+          .catch(() => false);
+        if (installed) watchedFrames.push(frame);
+      }
+      return async () => {
+        let sawTransientSecret = false;
+        for (const frame of watchedFrames) {
+          if (typeof frame.isDetached === "function" && frame.isDetached()) {
+            continue;
+          }
+          const observed = await frame
+            .evaluate((watchKey) => {
+              const host = window as unknown as Record<
+                string,
+                (() => string[]) | undefined
+              >;
+              const stop = host[watchKey];
+              return typeof stop === "function" ? stop() : ([] as string[]);
+            }, token)
+            .catch(() => [] as string[]);
+          if (observed.some((value) => redact(value) !== value)) {
+            sawTransientSecret = true;
+          }
+        }
+        return sawTransientSecret;
+      };
     };
     // Secrets remain masked in all frames. Text collection never reads input values.
     const capture = await withBrowserReadLiveness(page, async () => {
@@ -581,59 +534,53 @@ async function capturePageTrace(
         (await verificationInputMasks(page)).length
       )
         return null;
-      const beforeSecretInVisibleInput = await hasSecretVisibleInput();
-      const beforeText = redactors
+      const beforeSecretInInput = await hasRememberedSecretInVisibleInput();
+      const beforeText = hasActiveSecrets
         ? await readVisibleText(page.locator("body"))
         : "";
-      const maskAllTextInputs =
-        verificationHistoryIsPrivate() ||
-        hasRememberedVerificationSecrets() ||
-        (redactors?.size ?? 0) > 0;
-      const beforeVisiblePostMailboxInput = maskAllTextInputs
-        ? await hasVisiblePostMailboxTextInput(page)
-        : false;
       const masks = await secretFieldMasks(page);
-      const stopTransientWatch =
-        maskAllTextInputs &&
-        !beforeVisiblePostMailboxInput &&
-        !beforeSecretInVisibleInput
-          ? await watchTransientPostMailboxInputs(page)
-          : null;
+      const skipImage = omitImageForAction || beforeSecretInInput;
+      const stopTransientWatch = skipImage
+        ? () => Promise.resolve(false)
+        : await startTransientCaptureWatch();
       let image: Uint8Array | null = null;
-      let transientInputSeen = false;
+      let transientSecretObserved = false;
       try {
-        image =
-          beforeVisiblePostMailboxInput || beforeSecretInVisibleInput
-            ? null
-            : bytes && !masks.sensitive && !maskAllTextInputs
-              ? bytes
-              : await captureMaskedPageImage(page, masks);
+        image = skipImage
+          ? null
+          : bytes && !masks.sensitive
+            ? bytes
+            : await captureMaskedPageImage(page, masks);
       } finally {
-        if (stopTransientWatch)
-          transientInputSeen = await stopTransientWatch();
+        transientSecretObserved = await stopTransientWatch();
       }
       const text = await readVisibleText(page.locator("body"));
       if ((await verificationInputMasks(page)).length) return null;
-      const afterSecretInVisibleInput =
-        beforeSecretInVisibleInput ||
-        beforeVisiblePostMailboxInput ||
-        transientInputSeen ||
-        (maskAllTextInputs && (await hasVisiblePostMailboxTextInput(page))) ||
-        (await hasSecretVisibleInput());
+      const afterSecretInInput =
+        beforeSecretInInput || (await hasRememberedSecretInVisibleInput());
       return {
         text,
         image,
         beforeText,
-        secretInVisibleInput: afterSecretInVisibleInput,
+        secretInVisibleInput: afterSecretInInput,
+        transientSecretObserved,
       };
     });
     if (pageTraceIsPrivate(page) || !capture) return omitSnapshot();
-    const { text, image, beforeText, secretInVisibleInput } = capture;
+    const {
+      text,
+      image,
+      beforeText,
+      secretInVisibleInput,
+      transientSecretObserved,
+    } = capture;
     const visibleText = redact(text);
-    // Text can be redacted by value, but an image of the echoed code cannot.
+    // Text can be redacted by value, but an image of an echoed/typed code cannot.
     const shot =
       image &&
+      !omitImageForAction &&
       !secretInVisibleInput &&
+      !transientSecretObserved &&
       text === visibleText &&
       beforeText === redact(beforeText)
         ? traceArtifact("shots", image, "png")
@@ -701,6 +648,26 @@ export function tracePageHands<T extends object>(page: Page, hands: T): T {
               });
             }
           });
+        const actionName = String(key);
+        const isSecretWrite =
+          SECRET_WRITE_ACTIONS.has(actionName) &&
+          (hasRememberedVerificationSecrets() ||
+            args.some(
+              (arg) =>
+                typeof arg === "string" && wasObservedInPrivateMailbox(arg),
+            ));
+        if (isSecretWrite) {
+          activeSecretWrites.set(
+            page,
+            (activeSecretWrites.get(page) ?? 0) + 1,
+          );
+        }
+        const releaseSecretWrite = () => {
+          if (!isSecretWrite) return;
+          const remaining = (activeSecretWrites.get(page) ?? 1) - 1;
+          if (remaining > 0) activeSecretWrites.set(page, remaining);
+          else activeSecretWrites.delete(page);
+        };
         try {
           const value: unknown = Reflect.apply(method, target, args);
           if (
@@ -710,12 +677,15 @@ export function tracePageHands<T extends object>(page: Page, hands: T): T {
             typeof value.then === "function"
           )
             return Promise.resolve(value).finally(() => {
-              void tracePage(page, String(key));
+              releaseSecretWrite();
+              void tracePage(page, actionName);
             });
-          void tracePage(page, String(key));
+          releaseSecretWrite();
+          void tracePage(page, actionName);
           return value;
         } catch (error) {
-          void tracePage(page, String(key));
+          releaseSecretWrite();
+          void tracePage(page, actionName);
           throw error;
         }
       };

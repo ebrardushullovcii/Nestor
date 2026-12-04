@@ -35,7 +35,12 @@ import {
   createSendGuards,
   openJobStore,
 } from "@nestor/db/job-store";
-import { traceApplyLifecycle, traceEvent } from "@nestor/core/run-trace";
+import {
+  rememberPrivateMailboxText,
+  traceApplyLifecycle,
+  traceEvent,
+  withVerificationPrivacy,
+} from "@nestor/core/run-trace";
 import type * as RunTrace from "@nestor/core/run-trace";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -97,6 +102,8 @@ const preparation = vi.hoisted(() => ({
   openNeedsYouQuestions:
     undefined as ApplicationPreparation.AgentApplicationPreparationInput["openNeedsYouQuestions"],
   settledQuestionIds: [] as number[],
+  postSendClearedFieldKeys: [] as string[],
+  postSendClearedLabels: [] as string[],
   /** The file field the run saw accepted on the form, if any. */
   attachedField: "Resume" as string | null,
   finalUrl: null as string | null,
@@ -106,6 +113,8 @@ const preparation = vi.hoisted(() => ({
     undefined as ApplicationPreparation.AgentApplicationPreparationInput["recordSendOutcome"],
   submitApplication:
     undefined as ApplicationPreparation.AgentApplicationPreparationInput["submitApplication"],
+  onProgress:
+    undefined as ApplicationPreparation.AgentApplicationPreparationInput["onProgress"],
 }));
 
 // The run trace is evidence only; tests read what it was told to record.
@@ -127,6 +136,7 @@ vi.mock("../internal/agent-application-preparation", async (importOriginal) => {
       preparation.readAnswers = input.readReusableAnswers;
       preparation.recordSendOutcome = input.recordSendOutcome;
       preparation.submitApplication = input.submitApplication;
+      preparation.onProgress = input.onProgress;
       preparation.givenAnswers.push(input.reusableAnswers ?? []);
       preparation.pendingQuestions = input.pendingQuestions;
       preparation.openNeedsYouQuestions = input.openNeedsYouQuestions;
@@ -166,6 +176,18 @@ vi.mock("../internal/agent-application-preparation", async (importOriginal) => {
             ? { employerPageLocation: preparation.employerPageLocation }
             : {}),
           settledQuestionIds: preparation.settledQuestionIds,
+          ...(preparation.postSendClearedFieldKeys.length
+            ? {
+                postSendClearedFieldKeys: [
+                  ...preparation.postSendClearedFieldKeys,
+                ],
+              }
+            : {}),
+          ...(preparation.postSendClearedLabels.length
+            ? {
+                postSendClearedLabels: [...preparation.postSendClearedLabels],
+              }
+            : {}),
           steps: 1,
           finalUrl:
             preparation.finalUrl ?? input.executionInput.job.canonicalUrl,
@@ -1491,6 +1513,8 @@ afterEach(async () => {
   preparation.technicalFailure = false;
   preparation.answers = [];
   preparation.settledQuestionIds = [];
+  preparation.postSendClearedFieldKeys = [];
+  preparation.postSendClearedLabels = [];
   preparation.attachedField = "Resume";
   preparation.recordAttachmentIdentity = false;
   vi.useRealTimers();
@@ -7008,6 +7032,832 @@ it("checkUncertainSend runs a verification-only AI pass, never replays a send, a
     "Checked Gmail and employer site; no confirmation or draft status found yet.",
   );
   expect(f.authorizeSending).not.toHaveBeenCalled();
+});
+
+it("compacts stored legacy raw HTML responseText in earlierAttemptProgress and uncertainSendObservations", async () => {
+  const f = await setup(1);
+  const jobId = f.ids[0]!;
+  const legacyHtml = `<!DOCTYPE html><html><head><title>Verification Error</title><script data-apikey="bugsnag-stored-key">${"y".repeat(90_000)}</script></head><body><div role="alert">Submission verification refused.</div></body></html>`;
+  f.applications.applyJobs({ selection: { ids: [jobId] } });
+  const attempt1 = f.applications.claimNext()!;
+  const identity1 = applicationIdentity(attempt1.id, attempt1.attempt);
+  const sendCallId = `send_legacy_html_${attempt1.id}`;
+  const uncertainReceipt = SubmissionOutcomeRecordSchema.parse({
+    id: `outcome_${sendCallId}`,
+    preflightId: `pre_${sendCallId}`,
+    idempotencyKey: sendCallId,
+    authorityEnvelopeId: `env_${sendCallId}`,
+    authorityRevision: 1,
+    ...identity1,
+    jobId: String(jobId),
+    outcome: "outcome_uncertain",
+    attemptedAt: "2026-12-01T10:00:00.000Z",
+    verifiedAt: null,
+    evidence: [
+      {
+        id: `ev_${sendCallId}`,
+        kind: "employer_site_state",
+        summary: "Uncertain send",
+        observedAt: "2026-12-01T10:00:00.000Z",
+        destination: {
+          origin: "https://replica.test",
+          safePath: "/jobs/0/apply",
+        },
+        artifactRefId: null,
+      },
+    ],
+    retry: { eligible: false, blockReason: "outcome_uncertain" },
+  });
+  Object.assign(f.deps.authorityRepository, {
+    listSubmissionOutcomeRecords: () => Promise.resolve([uncertainReceipt]),
+    getSubmissionIdempotencyRecord: () =>
+      Promise.resolve({ outcomeId: uncertainReceipt.id }),
+  });
+  f.applications.saveAttemptProgress(attempt1.id, attempt1.attempt, {
+    pageUrl: "https://replica.test/jobs/0/apply",
+    step: { label: null, index: null, total: null },
+    filledFields: ["Full name"],
+    uploadedFiles: [],
+    sends: [
+      {
+        sendCallId,
+        observation: {
+          pageUrl: "https://replica.test/jobs/0/apply",
+          headings: ["Apply"],
+          step: { label: null, index: null, total: null },
+          answeredFields: ["Full name"],
+          missingRequiredFields: [],
+          invalidFields: [],
+        },
+        review: ApplicationReviewCardSchema.parse({
+          siteLabel: "Replica",
+          pageUrl: "https://replica.test/jobs/0/apply",
+          answers: [],
+          attachments: [],
+          letter: null,
+          preparedAt: "2026-12-01T10:00:00.000Z",
+        }),
+        afterPress: [
+          {
+            tool: "submit_application",
+            requests: [
+              {
+                method: "POST",
+                host: "replica.test",
+                path: "/jobs/0/apply",
+                status: 400,
+                failure: null,
+                finalSubmit: true,
+                responseText: legacyHtml,
+              },
+            ],
+            headings: ["Apply"],
+            sendControlPresent: true,
+          },
+        ],
+      },
+      {
+        sendCallId: "settled_legacy_html",
+        observation: {
+          pageUrl: "https://replica.test/jobs/0/apply",
+          headings: ["Apply"],
+          step: { label: null, index: null, total: null },
+          answeredFields: ["Full name"],
+          missingRequiredFields: [],
+          invalidFields: [],
+        },
+        review: ApplicationReviewCardSchema.parse({
+          siteLabel: "Replica",
+          pageUrl: "https://replica.test/jobs/0/apply",
+          answers: [],
+          attachments: [],
+          letter: null,
+          preparedAt: "2026-12-01T09:50:00.000Z",
+        }),
+        afterPress: [
+          {
+            tool: "submit_application",
+            requests: [
+              {
+                method: "POST",
+                host: "replica.test",
+                path: "/jobs/0/apply",
+                status: 400,
+                failure: null,
+                finalSubmit: true,
+                responseText: legacyHtml,
+              },
+            ],
+            headings: ["Apply"],
+            sendControlPresent: true,
+          },
+        ],
+      },
+    ],
+  });
+  f.applications.recoverPreparation();
+  await f.service.start();
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  const uncertainResponse =
+    preparation.uncertainSendObservations?.[0]?.afterPress?.[0]?.requests?.[0]
+      ?.responseText ?? "";
+  const settledResponse =
+    preparation.previousProgress?.[0]?.sends?.[0]?.afterPress?.[0]
+      ?.requests?.[0]?.responseText ?? "";
+  for (const responseText of [uncertainResponse, settledResponse]) {
+    expect(responseText).toContain("Submission verification refused.");
+    expect(responseText).not.toContain("<script");
+    expect(responseText).not.toContain("bugsnag-stored-key");
+    expect(responseText.length).toBeLessThan(1_000);
+  }
+  f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(attempt1.id)?.state).toBe("ready"),
+  );
+});
+
+it("preserves Full Name and Email from final reviewCard alongside a partial Location-only send snapshot on own_browser handoff", async () => {
+  const f = await setup(1);
+  f.deps.authorityRepository = createSendGuards(f.jobs);
+  preparation.notReadyToSend = true;
+  preparation.answers = [
+    {
+      question: "Full Name",
+      answer: "Robin Ashford",
+      source: "your profile",
+      written: true,
+      groundedIn: ["profile.fullName"],
+    },
+    {
+      question: "Email",
+      answer: "robin@example.test",
+      source: "your profile",
+      written: true,
+      groundedIn: ["profile.email"],
+    },
+  ];
+  const instructions = "The site refused verification. Apply in your browser.";
+  preparation.blocker = {
+    code: "browser_blocked",
+    requiresPerson: true,
+    summary: instructions,
+    detail: instructions,
+    nextActionLabel: "Open in my browser",
+  };
+  const pageUrl = "https://replica.test/jobs/0/apply";
+  preparation.finalUrl = pageUrl;
+  const control = {
+    identity: { ref: "submit", signature: "d".repeat(64) },
+    ordinal: 0,
+    kind: "button" as const,
+    label: "Submit",
+    formIndex: -1,
+    action: { origin: "https://replica.test", safePath: "/jobs/0/apply" },
+  };
+  const observation = {
+    identity: { id: "form", revision: 1, digest: "b".repeat(64) },
+    page: control.action,
+    complete: true,
+    controls: [control],
+  };
+  Object.assign(f.browser, {
+    observeApplicationForm: () => Promise.resolve(observation),
+    executeExactlyOneFinalAction: () =>
+      Promise.resolve({
+        outcome: "outcome_uncertain" as const,
+        reason: "action_issued",
+        observation,
+        control,
+        facts: {
+          actionAttempted: true,
+          actionIssued: true,
+          actionCompleted: true,
+          pageBefore: observation.page,
+          pageAfter: observation.page,
+          urlChanged: false,
+          requestsObservedDuringAction: 0,
+          requestsAfterClick: [],
+        },
+      }),
+  });
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } }, "autonomous_submit");
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  const row = f.applications.listApplications().rows[0]!;
+  // Partial send snapshot contains ONLY Location.
+  const sent = await preparation.submitApplication!(
+    {
+      callId: "partial-send-snapshot",
+      actionRef: "submit",
+      actionLabel: "Submit",
+    },
+    {
+      observation: {
+        pageUrl,
+        headings: [],
+        step: { label: null, index: null, total: null },
+        answeredFields: ["Location"],
+        missingRequiredFields: [],
+        invalidFields: [],
+      },
+      review: {
+        reviewFilled: [
+          {
+            ref: "c2",
+            label: "Location",
+            control: "text",
+            questionKind: "other",
+            at: "2026-12-03T10:00:00.000Z",
+            answer: {
+              value: "Austin, TX",
+              kind: "other",
+              sourceId: "profile.currentLocation",
+              sourceKind: "profile",
+              provenanceLabel: "your profile",
+              groundedIn: ["profile.currentLocation"],
+            },
+          },
+        ],
+        reviewAttachments: [],
+      },
+    },
+  );
+  await preparation.recordSendOutcome!({
+    sendCallId: sent.sendCallId!,
+    outcome: "failed",
+    evidence: instructions,
+    pageUrl,
+  });
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({ ...ready(), state: "paused" }),
+  );
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(row.id)?.state).toBe("blocked"),
+  );
+  const answers =
+    f.applications
+      .getWork(row.id)
+      ?.reviewCard?.answers.map(({ question, answer }) => [question, answer]) ??
+    [];
+  expect(answers).toContainEqual(["Location", "Austin, TX"]);
+  expect(answers).toContainEqual(["Full Name", "Robin Ashford"]);
+  expect(answers).toContainEqual(["Email", "robin@example.test"]);
+});
+
+it("readPriorSiteSendOutcomes strips long HTML script blocks before truncating prior-site evidence", async () => {
+  const origin = "https://apply.replica.test";
+  const longScriptEvidence = `HTTP 400: <html><head><script>${"var bugsnag='huge';".repeat(500)}</script></head><body><div role="alert">Verification failed</div></body></html>`;
+  const repository = {
+    listSubmissionOutcomeRecords: () =>
+      Promise.resolve([
+        SubmissionOutcomeRecordSchema.parse({
+          id: "outcome_html_script_1",
+          preflightId: "preflight_html_script_1",
+          idempotencyKey: "send_html_script_1",
+          authorityEnvelopeId: "env_html_script_1",
+          authorityRevision: 1,
+          runId: "run_html_script_1",
+          applicationRecordId: "application_1",
+          jobId: "1",
+          resultId: "result_1",
+          outcome: "not_submitted",
+          attemptedAt: "2026-12-03T10:00:00.000Z",
+          verifiedAt: "2026-12-03T10:00:05.000Z",
+          evidence: [
+            {
+              id: "ev_1",
+              kind: "employer_site_state",
+              observedAt: "2026-12-03T10:00:05.000Z",
+              destination: { origin, safePath: "/jobs/1/apply" },
+              artifactRefId: null,
+              summary: longScriptEvidence,
+            },
+          ],
+          retry: { eligible: false, blockReason: "policy_decision" },
+        }),
+      ]),
+    getSubmissionPreflightRecord: () => Promise.resolve(null),
+  };
+  const outcomes = await readPriorSiteSendOutcomes(repository, origin);
+  expect(outcomes).toHaveLength(1);
+  expect(outcomes[0]?.evidence).toEqual(["HTTP 400: Verification failed"]);
+});
+
+it("resumed own_browser handoff does not resurrect a field cleared in the resumed run from the prior send snapshot", async () => {
+  const f = await setup(1);
+  f.deps.authorityRepository = createSendGuards(f.jobs);
+  preparation.notReadyToSend = true;
+  const pageUrl = "https://replica.test/jobs/0/apply";
+  preparation.finalUrl = pageUrl;
+  const control = {
+    identity: { ref: "submit", signature: "d".repeat(64) },
+    ordinal: 0,
+    kind: "button" as const,
+    label: "Submit",
+    formIndex: -1,
+    action: { origin: "https://replica.test", safePath: "/jobs/0/apply" },
+  };
+  const observation = {
+    identity: { id: "form", revision: 1, digest: "b".repeat(64) },
+    page: control.action,
+    complete: true,
+    controls: [control],
+  };
+  Object.assign(f.browser, {
+    observeApplicationForm: () => Promise.resolve(observation),
+    executeExactlyOneFinalAction: () =>
+      Promise.resolve({
+        outcome: "outcome_uncertain" as const,
+        reason: "action_issued",
+        observation,
+        control,
+        facts: {
+          actionAttempted: true,
+          actionIssued: true,
+          actionCompleted: true,
+          pageBefore: observation.page,
+          pageAfter: observation.page,
+          urlChanged: false,
+          requestsObservedDuringAction: 0,
+          requestsAfterClick: [],
+        },
+      }),
+  });
+
+  // Attempt 1: send snapshot contains Location, Full Name, and Additional note; pauses for person.
+  preparation.answers = [
+    {
+      question: "Full Name",
+      answer: "Robin Ashford",
+      source: "your profile",
+      written: true,
+      groundedIn: ["profile.fullName"],
+    },
+    {
+      question: "Additional note",
+      answer: "Old cover note",
+      source: "chosen for this application",
+      written: true,
+      groundedIn: [],
+    },
+  ];
+  preparation.blocker = {
+    code: "security_challenge",
+    requiresPerson: true,
+    summary: "Complete verification.",
+    detail: "Complete verification.",
+    nextActionLabel: "Open the application",
+  };
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } }, "autonomous_submit");
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  const row = f.applications.listApplications().rows[0]!;
+  const sent = await preparation.submitApplication!(
+    {
+      callId: "prior-run-send-snapshot",
+      actionRef: "submit",
+      actionLabel: "Submit",
+    },
+    {
+      observation: {
+        pageUrl,
+        headings: [],
+        step: { label: null, index: null, total: null },
+        answeredFields: ["Location", "Full Name", "Additional note"],
+        missingRequiredFields: [],
+        invalidFields: [],
+      },
+      review: {
+        reviewFilled: [
+          {
+            ref: "c0",
+            label: "Full Name",
+            control: "text",
+            questionKind: "other",
+            at: "2026-12-03T10:00:00.000Z",
+            answer: {
+              value: "Robin Ashford",
+              kind: "other",
+              sourceId: "profile.fullName",
+              sourceKind: "profile",
+              provenanceLabel: "your profile",
+              groundedIn: ["profile.fullName"],
+            },
+          },
+          {
+            ref: "c1",
+            label: "Location",
+            control: "text",
+            questionKind: "other",
+            at: "2026-12-03T10:00:00.000Z",
+            answer: {
+              value: "Austin, TX",
+              kind: "other",
+              sourceId: "profile.currentLocation",
+              sourceKind: "profile",
+              provenanceLabel: "your profile",
+              groundedIn: ["profile.currentLocation"],
+            },
+          },
+          {
+            ref: "c2",
+            label: "Additional note",
+            control: "text",
+            questionKind: "other",
+            at: "2026-12-03T10:00:00.000Z",
+            answer: {
+              value: "Old cover note",
+              kind: "other",
+              sourceId: "chosen.c2",
+              sourceKind: "generated",
+              provenanceLabel: "chosen for this application",
+              groundedIn: [],
+            },
+          },
+          {
+            ref: "c3",
+            fieldKey: "step1_city",
+            label: "City",
+            control: "text",
+            questionKind: "other",
+            at: "2026-12-03T10:00:00.000Z",
+            answer: {
+              value: "Prishtina",
+              kind: "other",
+              sourceId: "profile.currentLocation",
+              sourceKind: "profile",
+              provenanceLabel: "your profile",
+              groundedIn: ["profile.currentLocation"],
+            },
+          },
+          {
+            ref: "c4",
+            fieldKey: "step2_city",
+            label: "City",
+            control: "text",
+            questionKind: "other",
+            at: "2026-12-03T10:00:00.000Z",
+            answer: {
+              value: "London",
+              kind: "other",
+              sourceId: "chosen.c4",
+              sourceKind: "generated",
+              provenanceLabel: "chosen for this application",
+              groundedIn: [],
+            },
+          },
+        ],
+        reviewAttachments: [],
+      },
+    },
+  );
+  await preparation.recordSendOutcome!({
+    sendCallId: sent.sendCallId!,
+    outcome: "waiting",
+    evidence: "Site requested verification challenge before confirming submission.",
+    pageUrl,
+  });
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({ ...ready(), state: "paused" }),
+  );
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(row.id)?.state).toBe("needs_you"),
+  );
+  const handoffInstructions =
+    "Site still refuses verification. Finish in your own browser.";
+  preparation.answers = [
+    {
+      question: "Full Name",
+      answer: "Robin Ashford",
+      source: "your profile",
+      written: true,
+      groundedIn: ["profile.fullName"],
+    },
+  ];
+  preparation.postSendClearedFieldKeys = ["step2_city"];
+  preparation.postSendClearedLabels = ["city", "additional note"];
+  preparation.blocker = {
+    code: "browser_blocked",
+    requiresPerson: true,
+    summary: handoffInstructions,
+    detail: handoffInstructions,
+    nextActionLabel: "Open in my browser",
+  };
+  const taskId = f.applications.needsYou.list().rows[0]!.id;
+  await f.service.checkAccess(taskId);
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({ ...ready(), state: "paused" }),
+  );
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(row.id)?.attempt).toBe(2),
+  );
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(row.id)?.state).toBe("blocked"),
+  );
+
+  const answers =
+    f.applications
+      .getWork(row.id)
+      ?.reviewCard?.answers.map(({ question, answer }) => [question, answer]) ??
+    [];
+  expect(answers).toContainEqual(["Full Name", "Robin Ashford"]);
+  expect(answers).toContainEqual(["Location", "Austin, TX"]);
+  expect(answers).toContainEqual(["City", "Prishtina"]);
+  expect(answers).not.toContainEqual(["City", "London"]);
+  expect(answers.some(([question]) => question === "Additional note")).toBe(
+    false,
+  );
+});
+
+it("never persists raw Gmail sender, subject, or body in durable alreadyApplied.evidence or skipReason while preserving clean employer-page evidence", async () => {
+  const f = await setup(2);
+  await f.service.start();
+
+  // First application: mailbox-derived alreadyApplied.evidence and skipReason containing raw Gmail metadata.
+  f.applications.applyJobs({ selection: { ids: [f.ids[0]!] } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  const rawGmailEvidence =
+    'Gmail confirmation from apply@lemon.io with subject "Application to Lemon.io platform" stating "Thank you for applying to Lemon.io."';
+  f.releases.shift()!({
+    ...ready(),
+    state: "cancelled",
+    detail: rawGmailEvidence,
+    summary: `From: apply@lemon.io | Subject: Application to Lemon.io platform`,
+    alreadyApplied: {
+      evidence: rawGmailEvidence,
+      appliedDate: "2026-11-10",
+    },
+    skipReason: rawGmailEvidence,
+  });
+
+  // Second application: normal non-mailbox employer-page already-applied notice.
+  f.applications.applyJobs({ selection: { ids: [f.ids[1]!] } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  const employerPageEvidence =
+    "You have already applied for this position on 2026-11-10.";
+  f.releases.shift()!({
+    ...ready(),
+    state: "cancelled",
+    detail: employerPageEvidence,
+    alreadyApplied: {
+      evidence: employerPageEvidence,
+      appliedDate: "2026-11-10",
+    },
+  });
+
+  await vi.waitFor(() =>
+    expect(
+      f.applications.listApplications({ state: "skipped" }).rows,
+    ).toHaveLength(2),
+  );
+
+  const rows = f.applications.listApplications({ state: "skipped" }).rows;
+  const mailboxRow = rows.find((entry) => entry.jobId === f.ids[0])!;
+  const employerRow = rows.find((entry) => entry.jobId === f.ids[1])!;
+  const mailboxWork = f.applications.getWork(mailboxRow.id);
+  const employerWork = f.applications.getWork(employerRow.id);
+
+  // Raw Gmail sender/subject/body must NEVER appear in durable row.error or saved execution.
+  const serializedMailbox = JSON.stringify({ mailboxRow, mailboxWork });
+  expect(serializedMailbox).not.toContain("apply@lemon.io");
+  expect(serializedMailbox).not.toContain("Application to Lemon.io platform");
+  expect(serializedMailbox).not.toContain("Thank you for applying to Lemon.io");
+  expect(mailboxRow.error).toBe(
+    "Mailbox confirmation indicated this application was already submitted.",
+  );
+  expect(mailboxWork?.execution.alreadyApplied?.evidence).toBe(
+    "Mailbox confirmation indicated this application was already submitted.",
+  );
+  expect(mailboxWork?.execution.skipReason).toBe(
+    "Mailbox confirmation indicated this application was already submitted.",
+  );
+
+  // Normal employer-page already-applied text is preserved verbatim.
+  expect(employerRow.error).toBe(employerPageEvidence);
+  expect(employerWork?.execution.alreadyApplied?.evidence).toBe(
+    employerPageEvidence,
+  );
+});
+
+it("scrubs bare sender address, bare subject, and bare body excerpt from mailbox-read runs across alreadyApplied, skipReason, error, and send-ledger evidence while keeping clean employer evidence verbatim", async () => {
+  const f = await setup(5);
+  const guards = createSendGuards(f.jobs);
+  f.deps.authorityRepository = guards;
+  await f.service.start();
+
+  const bareSender = "apply@lemon.io";
+  const bareSubject = "Application to Lemon.io platform";
+  const bareBody =
+    "Thank you for applying to Lemon.io. Your profile is under review.";
+  const mailboxBody = [
+    `From: ${bareSender}`,
+    `Subject: ${bareSubject}`,
+    bareBody,
+  ].join("\n");
+
+  // 1. Bare sender address (no "Gmail" or "From:") in alreadyApplied.evidence, skipReason, and error.
+  f.applications.applyJobs({ selection: { ids: [f.ids[0]!] } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  await withVerificationPrivacy(async () => {
+    rememberPrivateMailboxText(mailboxBody);
+    await preparation.onProgress?.({
+      step: 1,
+      note: "checking mailbox",
+      progressSteps: 1,
+      elapsedMs: 10,
+    });
+  });
+  f.releases.shift()!({
+    ...ready(),
+    state: "cancelled",
+    detail: bareSender,
+    summary: bareSender,
+    alreadyApplied: {
+      evidence: bareSender,
+      appliedDate: "2026-11-10",
+    },
+    skipReason: bareSender,
+  });
+
+  // 2. Bare subject (no "Gmail", no "From:", no email address) in alreadyApplied.evidence, skipReason, and error.
+  f.applications.applyJobs({ selection: { ids: [f.ids[1]!] } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  await withVerificationPrivacy(async () => {
+    rememberPrivateMailboxText(mailboxBody);
+    await preparation.onProgress?.({
+      step: 1,
+      note: "checking mailbox",
+      progressSteps: 1,
+      elapsedMs: 10,
+    });
+  });
+  f.releases.shift()!({
+    ...ready(),
+    state: "cancelled",
+    detail: bareSubject,
+    summary: bareSubject,
+    alreadyApplied: {
+      evidence: bareSubject,
+      appliedDate: "2026-11-10",
+    },
+    skipReason: bareSubject,
+  });
+
+  // 3. Bare body excerpt (no mailbox wording) in failed run error and send-ledger evidence.
+  f.applications.applyJobs({ selection: { ids: [f.ids[2]!] } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(3));
+  await withVerificationPrivacy(async () => {
+    rememberPrivateMailboxText(mailboxBody);
+    await preparation.recordSendOutcome!({
+      sendCallId: "send-bare-body",
+      outcome: "failed",
+      evidence: bareBody,
+      pageUrl: "https://jobs.example.test/apply/2",
+    });
+  });
+  f.releases.shift()!({
+    ...ready(),
+    state: "failed",
+    detail: bareBody,
+    summary: bareBody,
+  });
+
+  // 4. Clean employer-page evidence even in a run that also consulted mailbox must survive verbatim!
+  f.applications.applyJobs({ selection: { ids: [f.ids[3]!] } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(4));
+  const cleanEmployerAlreadyApplied =
+    "You have already applied for this position on 2026-11-10.";
+  const cleanEmployerSendEvidence =
+    'Lever returned HTTP 400 "There was an error verifying your application."';
+  await withVerificationPrivacy(async () => {
+    rememberPrivateMailboxText(mailboxBody);
+    await preparation.recordSendOutcome!({
+      sendCallId: "send-clean-employer",
+      outcome: "failed",
+      evidence: cleanEmployerSendEvidence,
+      pageUrl: "https://jobs.example.test/apply/3",
+    });
+  });
+  f.releases.shift()!({
+    ...ready(),
+    state: "cancelled",
+    detail: cleanEmployerAlreadyApplied,
+    alreadyApplied: {
+      evidence: cleanEmployerAlreadyApplied,
+      appliedDate: "2026-11-10",
+    },
+  });
+
+  // 5. Confirmed send-ledger evidence with bare sender/subject/body from mailbox-read run is also scrubbed.
+  f.applications.applyJobs({ selection: { ids: [f.ids[4]!] } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(5));
+  await withVerificationPrivacy(async () => {
+    rememberPrivateMailboxText(mailboxBody);
+    await preparation.recordSendOutcome!({
+      sendCallId: "send-confirmed-bare-sender",
+      outcome: "uncertain",
+      evidence: bareSender,
+      pageUrl: "https://jobs.example.test/apply/4",
+    });
+    await preparation.recordSendOutcome!({
+      sendCallId: "send-confirmed-bare-subject",
+      outcome: "confirmed",
+      evidence: bareSubject,
+      pageUrl: "https://jobs.example.test/apply/4",
+    });
+  });
+  f.releases.shift()!({
+    ...ready(),
+    state: "ready",
+    detail: bareBody,
+    summary: bareBody,
+  });
+
+  await vi.waitFor(() => {
+    const all = f.applications.listApplications().rows;
+    expect(
+      all.filter(
+        (r) =>
+          r.state === "skipped" ||
+          r.state === "failed" ||
+          r.state === "submitted",
+      ),
+    ).toHaveLength(5);
+  });
+
+  const rows = f.applications.listApplications().rows;
+  const senderRow = rows.find((entry) => entry.jobId === f.ids[0])!;
+  const subjectRow = rows.find((entry) => entry.jobId === f.ids[1])!;
+  const bodyRow = rows.find((entry) => entry.jobId === f.ids[2])!;
+  const employerRow = rows.find((entry) => entry.jobId === f.ids[3])!;
+  const confirmedRow = rows.find((entry) => entry.jobId === f.ids[4])!;
+
+  for (const [label, row] of [
+    ["sender", senderRow],
+    ["subject", subjectRow],
+    ["body", bodyRow],
+    ["confirmed", confirmedRow],
+  ] as const) {
+    const work = f.applications.getWork(row.id);
+    const serialized = JSON.stringify({ row, work });
+    expect(serialized, label).not.toContain(bareSender);
+    expect(serialized, label).not.toContain(bareSubject);
+    expect(serialized, label).not.toContain("Thank you for applying to Lemon.io");
+    expect(serialized, label).not.toContain("Your profile is under review");
+  }
+
+  expect(senderRow.error).toBe(
+    "Mailbox confirmation indicated this application was already submitted.",
+  );
+  expect(
+    f.applications.getWork(senderRow.id)?.execution.alreadyApplied?.evidence,
+  ).toBe("Mailbox confirmation indicated this application was already submitted.");
+  expect(f.applications.getWork(senderRow.id)?.execution.skipReason).toBe(
+    "Mailbox confirmation indicated this application was already submitted.",
+  );
+  expect(subjectRow.error).toBe(
+    "Mailbox confirmation indicated this application was already submitted.",
+  );
+  expect(
+    f.applications.getWork(subjectRow.id)?.execution.alreadyApplied?.evidence,
+  ).toBe("Mailbox confirmation indicated this application was already submitted.");
+  expect(
+    f.applications.getWork(subjectRow.id)?.execution.alreadyApplied?.appliedDate,
+  ).toBe("2026-11-10");
+  expect(f.applications.getWork(subjectRow.id)?.execution.skipReason).toBe(
+    "Mailbox confirmation indicated this application was already submitted.",
+  );
+  expect(bodyRow.error).toBe(
+    "Mailbox confirmation checked (raw message text omitted).",
+  );
+  expect(f.applications.getWork(bodyRow.id)?.execution.detail).toBe(
+    "Mailbox lookup details omitted for privacy.",
+  );
+
+  // Verify send-ledger evidence records scrubbed mailbox items and preserved employer evidence.
+  const allOutcomes = await guards.listSubmissionOutcomeRecords();
+  const outcomesFor = (jobId: number) =>
+    allOutcomes.filter((entry) => entry.jobId === String(jobId));
+
+  expect(outcomesFor(f.ids[2]!)[0]?.evidence[0]?.summary).toBe(
+    "Mailbox confirmation checked (raw message text omitted).",
+  );
+  expect(outcomesFor(f.ids[3]!)[0]?.evidence[0]?.summary).toBe(
+    cleanEmployerSendEvidence,
+  );
+  expect(
+    outcomesFor(f.ids[4]!).map((entry) => entry.evidence[0]?.summary),
+  ).toEqual([
+    "Mailbox confirmation checked (raw message text omitted).",
+    "Mailbox confirmation checked (raw message text omitted).",
+  ]);
+
+  // Clean employer-page already-applied evidence survives verbatim.
+  expect(
+    f.applications.getWork(employerRow.id)?.execution.alreadyApplied?.evidence,
+  ).toBe(cleanEmployerAlreadyApplied);
+  expect(employerRow.error).toBe(cleanEmployerSendEvidence);
 });
 
 it("missing phone dialing-code policy answered on Site A can be free-text, is supplied to Site B, and ordinary employer-specific answers stay site-scoped", async () => {

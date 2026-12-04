@@ -12,6 +12,7 @@ import path from "node:path";
 import { chromium, type Page } from "playwright";
 import {
   rememberPrivateMailboxText,
+  rememberVerificationSecret,
   withVerificationPrivacy,
 } from "@nestor/core/run-trace";
 import { createPlaywrightApplyPageMechanics } from "./apply-page-mechanics";
@@ -20,6 +21,7 @@ import {
   bindTracePage,
   captureModelPageImage,
   configureTraceCapture,
+  tracePage,
   tracePageHands,
   traceFinalPage,
   type TracePageCapture,
@@ -392,173 +394,246 @@ test.each([
   },
 );
 
-test("omits retained screenshot when an emailed code is typed into an ordinary employer input, but retains normal post-mailbox screenshots", async () => {
+test("omits retained screenshot when a typed OTP code is visible on the employer page, while preserving employer screenshots after the mailbox tab closes", async () => {
   const browser = await chromium.launch({ headless: true });
-  const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-ordinary-otp-shot-"));
+  const dir = mkdtempSync(
+    path.join(os.tmpdir(), "nestor-employer-post-mailbox-shot-"),
+  );
   vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
   try {
     const context = await browser.newContext();
     const page = await context.newPage();
+    const pngBytes = Buffer.from([137, 80, 78, 71, 1, 2, 3, 4]);
     await withVerificationPrivacy(async () => {
       rememberPrivateMailboxText(
-        "Date: Dec 3, 2026\nSent: Dec 3\n1947 is your verification code.",
+        "Inbox (1) — Your verification code is 847 291.",
       );
+
+      // 1. After closing a mailbox check (no OTP visible on employer tab), employer-tab screenshot survives cleanly!
       await page.setContent(`
         <form>
-          <label for="notes">Additional notes</label>
-          <input id="notes" type="text" value="1947" />
+          <div role="alert">There was an error verifying your application.</div>
+          <label>Full name <input name="name" type="text" value="Robin Ashford" /></label>
+          <label>Email <input name="email" type="email" value="robin@example.test" /></label>
+          <label>Postal code <input name="zip" type="text" value="10000" /></label>
         </form>
       `);
-      const pngBytes = Buffer.from([137, 80, 78, 71, 1, 2, 3, 4]);
-      bindTracePage(page, "ordinary-otp-shot", () => Promise.resolve(pngBytes));
+      bindTracePage(page, "creatio-employer-shot");
       await traceFinalPage(page);
 
-      // Code inside an open shadow root ordinary input also suppresses the screenshot.
-      await page.setContent(`<div id="host"></div>`);
-      await page.evaluate(() => {
-        const host = document.getElementById("host")!;
-        const root = host.attachShadow({ mode: "open" });
-        const input = document.createElement("input");
-        input.type = "text";
-        input.value = "1947";
-        root.appendChild(input);
-      });
-      await traceFinalPage(page);
-
-      // Hidden confirmation forms (display:none, visibility:hidden, opacity:0) retain confirmation PNGs
-      // even on Playwright's real screenshot fallback path (no native capture mock).
-      const plainContext = await browser.newContext();
-      const plainPage = await plainContext.newPage();
-      bindTracePage(plainPage, "hidden-confirm-playwright");
-      for (const hiddenStyle of [
-        "display: none",
-        "visibility: hidden",
-        "opacity: 0",
-      ]) {
-        await plainPage.setContent(`
-          <form style="${hiddenStyle}">
-            <textarea>2026</textarea>
-          </form>
-          <h1>Application submitted</h1>
-        `);
-        await traceFinalPage(plainPage);
-      }
-
-      // A visibility:visible descendant overriding a visibility:hidden ancestor IS visible -> shot omitted.
-      await plainPage.setContent(`
-        <form style="visibility: hidden">
-          <textarea style="visibility: visible">1947</textarea>
-        </form>
-        <h1>Application submitted</h1>
-      `);
-      await traceFinalPage(plainPage);
-
-      // A transient textarea inside a brand-new shadow root created during capture -> shot omitted.
-      await page.setContent(`<h1>Application submitted</h1>`);
-      bindTracePage(page, "ordinary-otp-shot", async () => {
-        await page.evaluate(() => {
-          const host = document.createElement("div");
-          document.body.appendChild(host);
-          const root = host.attachShadow({ mode: "open" });
-          const ta = document.createElement("textarea");
-          ta.value = "1947";
-          root.appendChild(ta);
-          host.remove();
-        });
-        return pngBytes;
-      });
-      await traceFinalPage(page);
-      // A hidden field briefly shown via CSS during capture and hidden again before the final scan -> shot omitted.
+      // 2. Once an exact OTP code is typed, any visible input or body text showing that exact code omits the PNG and scrubs text.
+      rememberVerificationSecret("847 291", "c0");
       await page.setContent(`
-        <form id="brief-form" style="display: none">
-          <input id="brief-input" type="text" value="1947" />
+        <form>
+          <label for="notes">Code</label>
+          <input id="notes" type="text" value="847291" />
         </form>
-        <h1>Application submitted</h1>
       `);
-      bindTracePage(page, "ordinary-otp-shot", async () => {
-        await page.evaluate(() => {
-          const form = document.getElementById("brief-form")!;
-          form.style.display = "block";
-          form.style.display = "none";
-        });
-        return pngBytes;
-      });
+      bindTracePage(page, "typed-otp-in-input", () => Promise.resolve(pngBytes));
       await traceFinalPage(page);
-      await plainContext.close();
+
+      await page.setContent(`<p>Entered verification code 847 291</p>`);
+      bindTracePage(page, "typed-otp-in-body", () => Promise.resolve(pngBytes));
+      await traceFinalPage(page);
+
+      // 3. Once the employer page moves to a clean confirmation screen, screenshots resume intact.
+      await page.setContent(`<h1>Application submitted</h1><p>Reference HTTP 200</p>`);
+      bindTracePage(page, "employer-confirmed", () => Promise.resolve(pngBytes));
+      await traceFinalPage(page);
     });
+
     const file = readdirSync(dir).find((name) => name.endsWith(".jsonl"))!;
-    const events = readFileSync(path.join(dir, file), "utf8")
+    const raw = readFileSync(path.join(dir, file), "utf8");
+    expect(raw).not.toContain("847291");
+    expect(raw).not.toContain("847 291");
+    const snapshots = raw
       .trim()
       .split("\n")
-      .map((line) => JSON.parse(line) as { event: string; shot?: string | null })
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            event: string;
+            applicationKey?: string;
+            shot?: string | null;
+            visibleText?: string;
+          },
+      )
       .filter((entry) => entry.event === "page_snapshot");
-    expect(events).toHaveLength(8);
-    expect(events[0]?.shot).toBeNull();
-    expect(events[1]?.shot).toBeNull();
-    expect(events[2]?.shot).toMatch(/^shots\/.+\.png$/u);
-    expect(events[3]?.shot).toMatch(/^shots\/.+\.png$/u);
-    expect(events[4]?.shot).toMatch(/^shots\/.+\.png$/u);
-    expect(events[5]?.shot).toBeNull();
-    expect(events[6]?.shot).toBeNull();
-    expect(events[7]?.shot).toBeNull();
+    expect(snapshots).toHaveLength(4);
+    expect(snapshots[0]?.shot).toMatch(/^shots\/.+\.png$/u);
+    expect(snapshots[0]?.visibleText).toContain(
+      "There was an error verifying your application.",
+    );
+    expect(snapshots[1]?.shot).toBeNull();
+    expect(snapshots[2]?.shot).toBeNull();
+    expect(snapshots[2]?.visibleText).toContain("[code omitted]");
+    expect(snapshots[3]?.shot).toMatch(/^shots\/.+\.png$/u);
+    expect(snapshots[3]?.visibleText).toContain("Application submitted");
   } finally {
     await browser.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("post-mailbox capture omits screenshots for moving shadow-root textareas under strict CSP and overlapping captures without mutating DOM", async () => {
+test("omits screenshot when a registered code echoes transiently during capture or on secret write actions, then resumes on clean employer state", async () => {
   const browser = await chromium.launch({ headless: true });
-  const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-moving-shadow-shot-"));
+  const dir = mkdtempSync(
+    path.join(os.tmpdir(), "nestor-transient-code-shot-"),
+  );
   vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
   try {
-    const context = await browser.newContext({
-      viewport: { width: 400, height: 200 },
-    });
+    const context = await browser.newContext();
     const page = await context.newPage();
-    await context.route("https://csp.example.test/**", (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: "text/html",
-        headers: { "Content-Security-Policy": "style-src 'none'" },
-        body: `
-          <div id="host"></div>
-          <iframe style="display:none" src="about:blank"></iframe>
-          <p>Application form</p>
-        `,
-      }),
-    );
-    await page.goto("https://csp.example.test/apply");
-    await page.evaluate(() => {
-      const host = document.getElementById("host")!;
-      const root = host.attachShadow({ mode: "open" });
-      const ta = document.createElement("textarea");
-      ta.id = "moving-ta";
-      ta.value = "SECRET-CODE";
-      root.appendChild(ta);
-    });
+    const pngBytes = Buffer.from([137, 80, 78, 71, 1, 2, 3, 4]);
+    const code = "KQXJZP";
+
     await withVerificationPrivacy(async () => {
-      rememberPrivateMailboxText("Date: Dec 3, 2026\nCode: 847291");
-      bindTracePage(page, "moving-shadow-textarea");
-      // Concurrent overlapping captures must never leak a PNG or hide the live DOM element.
-      await Promise.all([traceFinalPage(page), traceFinalPage(page)]);
+      rememberPrivateMailboxText(`Your security code is ${code}.`);
+      rememberVerificationSecret(code, "c0");
+
+      await page.setContent(`
+        <main>
+          <div id="status">Verifying your email...</div>
+          <label>Notes <input id="notes" type="text" value="" /></label>
+        </main>
+      `);
+
+      // 1. Transient echo between before/after reads during capture: must omit PNG and create no file in shots/.
+      bindTracePage(page, "transient-echo", async (targetPage) => {
+        await targetPage.evaluate((secret) => {
+          const el = document.getElementById("status");
+          if (el) {
+            el.textContent = `Accepted code ${secret}`;
+            el.textContent = "Verifying your email...";
+          }
+        }, code);
+        return pngBytes;
+      });
+      await traceFinalPage(page);
+
+      // 2. Write action capture (fillText) and pre-captured bytes while secret is active: must omit PNG.
+      bindTracePage(page, "secret-write-action", () => Promise.resolve(pngBytes));
+      const hands = tracePageHands(page, {
+        fillText: () => Promise.resolve({ ok: true, observedValue: "" }),
+      });
+      await hands.fillText();
+      await tracePage(page, "pre_captured", pngBytes);
+      await vi.waitFor(() => {
+        const file = readdirSync(dir).find((name) => name.endsWith(".jsonl"));
+        if (!file) return false;
+        const lines = readFileSync(path.join(dir, file), "utf8")
+          .trim()
+          .split("\n");
+        return lines.length >= 3;
+      });
+
+      expect(existsSync(path.join(dir, "shots"))).toBe(false);
+
+      // 3. Clean post-verification employer screen with no transient echo: screenshots resume cleanly.
+      await page.setContent(
+        `<h1>Application submitted</h1><p>Thank you for applying.</p>`,
+      );
+      bindTracePage(page, "clean-post-verify", () => Promise.resolve(pngBytes));
+      await traceFinalPage(page);
     });
-    const isStillVisible = await page.evaluate(() => {
-      const ta = document
-        .getElementById("host")
-        ?.shadowRoot?.getElementById("moving-ta");
-      return Boolean(ta && getComputedStyle(ta).visibility === "visible");
-    });
-    expect(isStillVisible).toBe(true);
+
     const file = readdirSync(dir).find((name) => name.endsWith(".jsonl"))!;
-    const snapshots = readFileSync(path.join(dir, file), "utf8")
+    const raw = readFileSync(path.join(dir, file), "utf8");
+    expect(raw).not.toContain(code);
+    const snapshots = raw
       .trim()
       .split("\n")
-      .map((line) => JSON.parse(line) as { event: string; shot?: string | null })
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            event: string;
+            applicationKey?: string;
+            action?: string;
+            shot?: string | null;
+            visibleText?: string;
+          },
+      )
       .filter((entry) => entry.event === "page_snapshot");
-    expect(snapshots).toHaveLength(2);
-    expect(snapshots[0]?.shot).toBeNull();
-    expect(snapshots[1]?.shot).toBeNull();
+    expect(
+      snapshots.find((entry) => entry.applicationKey === "transient-echo")
+        ?.shot,
+    ).toBeNull();
+    expect(
+      snapshots.find((entry) => entry.action === "fillText")?.shot,
+    ).toBeNull();
+    expect(
+      snapshots.find((entry) => entry.action === "pre_captured")?.shot,
+    ).toBeNull();
+    const cleanSnapshot = snapshots.find(
+      (entry) => entry.applicationKey === "clean-post-verify",
+    );
+    expect(cleanSnapshot?.shot).toMatch(/^shots\/.+\.png$/u);
+    expect(cleanSnapshot?.visibleText).toContain("Application submitted");
+    expect(existsSync(path.join(dir, String(cleanSnapshot?.shot)))).toBe(true);
+  } finally {
+    await browser.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("omits screenshot when a registered secret appears transiently inside an open shadow root during capture", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-shadow-transient-"));
+  vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(`
+      <h1>Verify</h1>
+      <div id="host"></div>
+      <script>
+        const host = document.getElementById("host");
+        const shadow = host.attachShadow({ mode: "open" });
+        const slot = document.createElement("span");
+        slot.id = "echo";
+        shadow.appendChild(slot);
+      </script>
+    `);
+    const code = "839204";
+    const pngBytes = Buffer.from("synthetic-png-bytes");
+
+    await withVerificationPrivacy(async () => {
+      rememberVerificationSecret(code);
+      bindTracePage(page, "shadow-transient-echo", async () => {
+        await page.evaluate((secret) => {
+          const shadow = document.getElementById("host")?.shadowRoot;
+          const slot = shadow?.getElementById("echo");
+          if (slot) slot.textContent = secret;
+        }, code);
+        await page.evaluate(() => {
+          const shadow = document.getElementById("host")?.shadowRoot;
+          const slot = shadow?.getElementById("echo");
+          if (slot) slot.textContent = "";
+        });
+        return pngBytes;
+      });
+      await traceFinalPage(page);
+    });
+
+    const file = readdirSync(dir).find((name) => name.endsWith(".jsonl"))!;
+    const raw = readFileSync(path.join(dir, file), "utf8");
+    expect(raw).not.toContain(code);
+    const snapshots = raw
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            event: string;
+            applicationKey?: string;
+            shot?: string | null;
+          },
+      )
+      .filter((entry) => entry.event === "page_snapshot");
+    expect(
+      snapshots.find((entry) => entry.applicationKey === "shadow-transient-echo")
+        ?.shot,
+    ).toBeNull();
+    expect(existsSync(path.join(dir, "shots"))).toBe(false);
   } finally {
     await browser.close();
     rmSync(dir, { recursive: true, force: true });

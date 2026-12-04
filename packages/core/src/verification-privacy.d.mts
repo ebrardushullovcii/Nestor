@@ -6,6 +6,8 @@ export function setAuxiliaryVerificationTraceOmitted(omitted: boolean): void;
 export function auxiliaryVerificationTraceIsOmitted(): boolean;
 export function verificationHistoryIsPrivate(): boolean;
 export function rememberPrivateMailboxText(text: string): void;
+export function snapshotObservedMailboxTexts(): string[];
+export function redactObservedMailboxText(text: string): string;
 export function wasObservedInPrivateMailbox(value: string): boolean;
 export function hasRememberedVerificationSecrets(): boolean;
 export function isVerificationMailboxUrl(url: unknown): boolean;
@@ -21,3 +23,15 @@ export function verificationTextRedactor():
   | ((text: string) => string)
   | undefined;
 export function redactVerificationData<T>(value: T): T;
+export interface DurableMailboxEvidenceOptions {
+  observedMailboxTexts?: readonly string[];
+}
+export function isMailboxDerivedEvidence(
+  text: string,
+  options?: DurableMailboxEvidenceOptions,
+): boolean;
+export function sanitizeDurableMailboxEvidence(
+  text: string,
+  kind?: "already_applied" | "send_ledger" | "general",
+  options?: DurableMailboxEvidenceOptions,
+): string;

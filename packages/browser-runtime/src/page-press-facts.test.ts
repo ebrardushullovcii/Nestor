@@ -5,7 +5,11 @@ import {
 import { EventEmitter } from "node:events";
 import { chromium, type Page } from "playwright";
 import { afterEach, expect, test, vi } from "vitest";
-import { watchFormMutations, watchPagePress } from "./page-press-facts";
+import {
+  compactResponseText,
+  watchFormMutations,
+  watchPagePress,
+} from "./page-press-facts";
 
 afterEach(() => vi.useRealTimers());
 
@@ -476,4 +480,46 @@ test("passive POST resources and indefinite bodies release a send at headers, in
   ).toMatchObject([{ status: 204 }]);
   expect(text).not.toHaveBeenCalled();
   expect(page.eventNames()).toEqual([]);
+});
+
+test("compactResponseText strips scripts from inline HTML fragments and prefixed HTML bodies", () => {
+  const inline = compactResponseText(
+    "<strong>Blocked</strong><script>alert('bad')</script><p>Try again</p>",
+  );
+  expect(inline).toContain("Blocked");
+  expect(inline).toContain("Try again");
+  expect(inline).not.toContain("<script");
+  expect(inline).not.toContain("alert");
+
+  const prefixed = compactResponseText(
+    "HTTP 400: <html><head><script>var secret='x';</script></head><body><div role='alert'>Verification failed</div></body></html>",
+  );
+  expect(prefixed).toBe("HTTP 400: Verification failed");
+  expect(prefixed).not.toContain("<script");
+
+  const bracketed = compactResponseText(
+    "[HTTP 400] <div>Blocked<script>window.__LEAK__='x'</script><p>Retry later</p></div>",
+  );
+  expect(bracketed).toBe("[HTTP 400] Blocked Retry later");
+  expect(bracketed).not.toContain("<script");
+  expect(bracketed).not.toContain("__LEAK__");
+
+  const longPrefixHtml = `${"prefix-".repeat(100)}<div><script>alert('bad')</script><p>Failure</p></div>`;
+  const capped = compactResponseText(longPrefixHtml, undefined, {
+    maxChars: 120,
+  });
+  expect(capped).toBeDefined();
+  expect(capped!.length).toBeLessThanOrEqual(120);
+  expect(capped).toContain("[Response body truncated]");
+  expect(capped).not.toContain("<script");
+  expect(capped).not.toContain("alert");
+
+  const jsonWithComment = JSON.stringify({
+    error: "Unexpected <!-- token in input",
+    field: "email",
+  });
+  expect(compactResponseText(jsonWithComment, "application/json")).toBe(
+    jsonWithComment,
+  );
+  expect(compactResponseText(jsonWithComment)).toBe(jsonWithComment);
 });

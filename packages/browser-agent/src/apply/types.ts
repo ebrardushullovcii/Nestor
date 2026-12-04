@@ -631,6 +631,8 @@ export interface ApplyAgentResult {
   reviewFilled?: ApplyFilledControl[];
   reviewObservedFieldKeys?: string[];
   reviewAttachments?: ApplyAttachedDocument[];
+  postSendClearedFieldKeys?: string[];
+  postSendClearedLabels?: string[];
   pauses: ApplyPause[];
   /** Plain-sentence trail of what happened, oldest first. */
   notes: string[];

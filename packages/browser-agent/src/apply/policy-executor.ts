@@ -753,20 +753,14 @@ export async function executeApplyProposal(
       };
     }
     config.signal?.throwIfAborted();
-    const proposalSourceId = proposal.storedFactId ?? `chosen.${control.ref}`;
-    const proposalSaved = config.sources.reusableAnswers.find(
-      (a) => `answerLibrary.${a.id}` === proposalSourceId,
-    );
-    const isUngroundedPostMailboxCode =
+    const isObservedMailboxWrite =
       proposal.tool === "type" &&
       verificationHistoryIsPrivate() &&
-      !proposalSaved &&
-      !proposalSourceId.startsWith("profile.") &&
       wasObservedInPrivateMailbox(value);
     const isVerificationInput =
       control.credentialRole === "one_time_code" ||
       control.verificationCodeBox === true ||
-      isUngroundedPostMailboxCode;
+      isObservedMailboxWrite;
     if (isVerificationInput) rememberVerificationSecret(value, proposal.ref);
     const result =
       proposal.tool === "type"

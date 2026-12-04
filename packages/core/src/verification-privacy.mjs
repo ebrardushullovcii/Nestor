@@ -12,6 +12,8 @@ export function withVerificationPrivacy(work) {
     privateHistory: false,
     secrets: new Set(),
     mailboxTexts: [],
+    mailboxExcerpts: new Map(),
+    mailboxHeaderValues: new Set(),
     traceValues: new Map(),
     boxes: "",
     boxValues: new Map(),
@@ -35,7 +37,6 @@ function releaseVerificationTrace(state) {
   closeBoxes(state);
   state.active = false;
   state.private = false;
-  state.mailboxTexts.length = 0;
   const codeSeen = state.secrets.size > 0;
   for (const write of state.held.splice(0)) {
     try {
@@ -44,6 +45,9 @@ function releaseVerificationTrace(state) {
       /* Evidence never changes execution. */
     }
   }
+  state.mailboxTexts.length = 0;
+  state.mailboxExcerpts.clear();
+  state.mailboxHeaderValues.clear();
 }
 // A code typed one character per box is one secret: the joined characters.
 function closeBoxes(state) {
@@ -89,16 +93,349 @@ export function auxiliaryVerificationTraceIsOmitted() {
 export function verificationHistoryIsPrivate() {
   return contexts.getStore()?.privateHistory === true;
 }
+const EMAIL_ADDRESS_GLOBAL_PATTERN =
+  /\b[^\s@<>()[\],;:"']+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/gu;
+const COMMON_MAILBOX_WORDS = new Set([
+  "about",
+  "account",
+  "action",
+  "address",
+  "after",
+  "again",
+  "alert",
+  "always",
+  "application",
+  "applied",
+  "apply",
+  "april",
+  "august",
+  "auth",
+  "backup",
+  "before",
+  "below",
+  "between",
+  "browser",
+  "button",
+  "career",
+  "careers",
+  "check",
+  "click",
+  "close",
+  "code",
+  "codes",
+  "company",
+  "complete",
+  "confirm",
+  "confirmation",
+  "confirmed",
+  "contact",
+  "continue",
+  "copy",
+  "date",
+  "dear",
+  "december",
+  "decline",
+  "delete",
+  "details",
+  "email",
+  "emails",
+  "employer",
+  "english",
+  "enter",
+  "error",
+  "example",
+  "expired",
+  "expires",
+  "false",
+  "february",
+  "female",
+  "field",
+  "finish",
+  "first",
+  "form",
+  "friday",
+  "from",
+  "full",
+  "gmail",
+  "google",
+  "have",
+  "hello",
+  "help",
+  "here",
+  "home",
+  "hours",
+  "html",
+  "http",
+  "https",
+  "hybrid",
+  "inbox",
+  "info",
+  "information",
+  "invalid",
+  "january",
+  "jobs",
+  "july",
+  "june",
+  "last",
+  "later",
+  "letter",
+  "link",
+  "login",
+  "mail",
+  "mailbox",
+  "male",
+  "march",
+  "message",
+  "messages",
+  "minute",
+  "minutes",
+  "monday",
+  "month",
+  "more",
+  "name",
+  "never",
+  "next",
+  "none",
+  "note",
+  "notes",
+  "notice",
+  "november",
+  "null",
+  "number",
+  "october",
+  "once",
+  "online",
+  "only",
+  "onsite",
+  "open",
+  "other",
+  "outlook",
+  "page",
+  "part",
+  "passcode",
+  "password",
+  "pending",
+  "person",
+  "personal",
+  "phone",
+  "platform",
+  "please",
+  "position",
+  "prefer",
+  "previous",
+  "private",
+  "profile",
+  "received",
+  "reference",
+  "remote",
+  "reply",
+  "request",
+  "requested",
+  "required",
+  "reset",
+  "result",
+  "results",
+  "resume",
+  "review",
+  "role",
+  "saturday",
+  "save",
+  "search",
+  "security",
+  "send",
+  "sender",
+  "sent",
+  "september",
+  "settings",
+  "sign",
+  "signin",
+  "site",
+  "status",
+  "step",
+  "subject",
+  "submit",
+  "submitted",
+  "sunday",
+  "support",
+  "team",
+  "thank",
+  "thanks",
+  "that",
+  "their",
+  "there",
+  "these",
+  "this",
+  "thursday",
+  "time",
+  "today",
+  "token",
+  "tomorrow",
+  "true",
+  "tuesday",
+  "under",
+  "update",
+  "user",
+  "valid",
+  "verification",
+  "verify",
+  "verifying",
+  "waiting",
+  "webmail",
+  "wednesday",
+  "welcome",
+  "with",
+  "work",
+  "year",
+  "years",
+  "your",
+]);
+
+function normalizeWhitespace(text) {
+  return text.replace(/\s+/gu, " ").trim();
+}
+
+function isNonTrivialMailboxExcerpt(text) {
+  const normalized = normalizeWhitespace(text);
+  if (normalized.length < 8) return false;
+  if (EMAIL_ADDRESS_PATTERN.test(normalized)) return true;
+  if (/^[A-Za-z]+$/u.test(normalized)) return false;
+  const words = normalized.split(/\s+/u).filter(Boolean);
+  if (words.length >= 3) return true;
+  if (words.length === 2 && normalized.length >= 12) return true;
+  if (normalized.length >= 8 && /[\d:@]/u.test(normalized)) return true;
+  return false;
+}
+
+function addMailboxExcerpt(target, raw) {
+  const normalized = normalizeWhitespace(raw);
+  if (isNonTrivialMailboxExcerpt(normalized)) target.add(normalized);
+  const withoutTrailingPunct = normalized.replace(/[.!?;:]+$/u, "").trim();
+  if (
+    withoutTrailingPunct !== normalized &&
+    isNonTrivialMailboxExcerpt(withoutTrailingPunct)
+  ) {
+    target.add(withoutTrailingPunct);
+  }
+}
+
+function extractMailboxHeaderValues(text) {
+  const values = new Set();
+  for (const rawLine of text.split(/\r?\n/u)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const header =
+      /^(?:from|to|cc|bcc|sender|subject|reply-to)\s*:\s*(.+)$/iu.exec(line);
+    if (!header?.[1]) continue;
+    const normalized = normalizeWhitespace(header[1]);
+    if (normalized.length >= 3) values.add(normalized.toLowerCase());
+    const withoutTrailingPunct = normalized.replace(/[.!?;:]+$/u, "").trim();
+    if (withoutTrailingPunct.length >= 3) {
+      values.add(withoutTrailingPunct.toLowerCase());
+    }
+  }
+  return values;
+}
+
+function extractMailboxExcerpts(text) {
+  const excerpts = new Set();
+  for (const email of text.match(EMAIL_ADDRESS_GLOBAL_PATTERN) ?? []) {
+    addMailboxExcerpt(excerpts, email);
+  }
+  for (const rawLine of text.split(/\r?\n/u)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    addMailboxExcerpt(excerpts, line);
+    const header =
+      /^(?:from|to|cc|bcc|sender|subject|reply-to)\s*:\s*(.+)$/iu.exec(line);
+    const candidates = header ? [line, header[1]] : [line];
+    for (const candidate of candidates) {
+      addMailboxExcerpt(excerpts, candidate);
+      for (const segment of candidate.split(/\s+[—–|]\s+|\s+-\s+|;\s+/u)) {
+        addMailboxExcerpt(excerpts, segment);
+        for (const sentence of segment.split(/(?<=[.!?])\s+/u)) {
+          addMailboxExcerpt(excerpts, sentence);
+          for (const clause of sentence.split(/,\s+/u)) {
+            const normalizedClause = normalizeWhitespace(clause);
+            if (
+              normalizedClause.length >= 16 &&
+              normalizedClause.split(/\s+/u).length >= 3
+            ) {
+              addMailboxExcerpt(excerpts, normalizedClause);
+            }
+          }
+        }
+      }
+    }
+  }
+  return excerpts;
+}
+
+function compileMailboxExcerptPattern(excerpt) {
+  const pattern = excerpt
+    .split(/\s+/u)
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("\\s+");
+  return new RegExp(
+    `(?<![\\p{L}\\p{N}_-])${pattern}(?![\\p{L}\\p{N}_-])`,
+    "giu",
+  );
+}
+
 export function rememberPrivateMailboxText(text) {
   const state = activeStore();
   if (!state || typeof text !== "string") return;
   const trimmed = text.trim();
   if (!trimmed) return;
   state.privateHistory = true;
-  if (state.mailboxTexts.includes(trimmed)) return;
-  if (state.mailboxTexts.length >= 64) state.mailboxTexts.shift();
-  state.mailboxTexts.push(trimmed);
+  if (!state.mailboxTexts.includes(trimmed)) {
+    if (state.mailboxTexts.length >= 64) state.mailboxTexts.shift();
+    state.mailboxTexts.push(trimmed);
+  }
+  for (const headerValue of extractMailboxHeaderValues(trimmed)) {
+    if (state.mailboxHeaderValues.size < 256) {
+      state.mailboxHeaderValues.add(headerValue);
+    }
+  }
+  for (const excerpt of extractMailboxExcerpts(trimmed)) {
+    const key = excerpt.toLowerCase();
+    if (state.mailboxExcerpts.has(key)) continue;
+    if (state.mailboxExcerpts.size >= 256) {
+      const oldest = state.mailboxExcerpts.keys().next().value;
+      if (oldest !== undefined) state.mailboxExcerpts.delete(oldest);
+    }
+    state.mailboxExcerpts.set(key, compileMailboxExcerptPattern(excerpt));
+  }
 }
+
+export function snapshotObservedMailboxTexts() {
+  const texts = contexts.getStore()?.mailboxTexts;
+  return texts?.length ? [...texts] : [];
+}
+
+export function redactObservedMailboxText(text) {
+  const state = contexts.getStore();
+  if (!state || typeof text !== "string" || !text) {
+    return text;
+  }
+  const normalizedWhole = normalizeWhitespace(text).toLowerCase();
+  if (
+    normalizedWhole &&
+    state.mailboxHeaderValues?.has(normalizedWhole)
+  ) {
+    return "[mailbox text omitted]";
+  }
+  if (state.mailboxExcerpts.size === 0) {
+    return text;
+  }
+  const entries = [...state.mailboxExcerpts.entries()].sort(
+    (a, b) => b[0].length - a[0].length,
+  );
+  for (const [, pattern] of entries) {
+    text = text.replace(pattern, "[mailbox text omitted]");
+  }
+  return text;
+}
+
 function stripMailboxHeaderDates(text) {
   return text
     .replace(
@@ -117,21 +454,68 @@ export function wasObservedInPrivateMailbox(value) {
   const state = contexts.getStore();
   if (!state?.privateHistory || typeof value !== "string") return false;
   const trimmed = value.trim();
-  if (trimmed.length < 4) return false;
-  if (state.mailboxTexts.length > 0) {
-    const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const tokenPattern = new RegExp(
-      `(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`,
-      "u",
-    );
+  if (trimmed.length < 3) return false;
+  if (redactRememberedSecrets(trimmed, state) !== trimmed) return true;
+  const isDigitCodeLike =
+    /^(?=.*\d)[A-Za-z0-9_-]{3,}$/u.test(trimmed) ||
+    (/^[\d\p{Zs}\t-]+$/u.test(trimmed) &&
+      trimmed.replace(/\D/gu, "").length >= 3);
+  const isLettersOnlyCodeLike =
+    !isDigitCodeLike && /^[A-Za-z][A-Za-z_-]{3,}$/u.test(trimmed);
+  if (!isDigitCodeLike && !isLettersOnlyCodeLike) return false;
+  if (state.mailboxTexts.length === 0) return isDigitCodeLike;
+  const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const exactPattern = new RegExp(
+    `(?<![\\p{L}\\p{N}_-])${escaped}(?![\\p{L}\\p{N}_-])`,
+    "iu",
+  );
+  if (isDigitCodeLike) {
+    const digits = /^[\d\p{Zs}\t-]+$/u.test(trimmed)
+      ? trimmed.replace(/\D/gu, "")
+      : "";
+    const spacedDigitsPattern =
+      digits.length >= 3
+        ? new RegExp(
+            `(?<![\\p{L}\\p{N}_-])${digits.split("").join("[\\p{Zs}\\t-]*")}(?![\\p{L}\\p{N}_-])`,
+            "u",
+          )
+        : null;
     return state.mailboxTexts.some((chunk) => {
       const searchable = stripMailboxHeaderDates(chunk);
-      return trimmed.length >= 10
-        ? searchable.includes(trimmed)
-        : tokenPattern.test(searchable);
+      return (
+        exactPattern.test(searchable) ||
+        (spacedDigitsPattern ? spacedDigitsPattern.test(searchable) : false)
+      );
     });
   }
-  return /^(?=.*\d)[A-Za-z0-9-]{4,12}$/u.test(trimmed);
+  const explicitCodeCuePattern =
+    /(?:verification|security|confirmation|sign[- ]?in|login|one[- ]?time|pass|auth|access)?\s*(?:code|pin|otp|token)\s*(?:is|:|-|–)?\s*["'«“]?\s*$/iu;
+  const isCommonWord = COMMON_MAILBOX_WORDS.has(trimmed.toLowerCase());
+  const lettersPattern = new RegExp(
+    `(?<![\\p{L}\\p{N}_-])${escaped}(?![\\p{L}\\p{N}_-])`,
+    "giu",
+  );
+  return state.mailboxTexts.some((chunk) => {
+    const searchable = stripMailboxHeaderDates(chunk)
+      .replace(/Google Account:[^\r\n]*/giu, " ")
+      .replace(EMAIL_ADDRESS_GLOBAL_PATTERN, " ");
+    lettersPattern.lastIndex = 0;
+    for (
+      let match = lettersPattern.exec(searchable);
+      match !== null;
+      match = lettersPattern.exec(searchable)
+    ) {
+      const preceding = searchable.slice(
+        Math.max(0, match.index - 48),
+        match.index,
+      );
+      if (explicitCodeCuePattern.test(preceding)) return true;
+      // Ignore common words and plain Title-Case proper nouns outside explicit
+      // code cues while catching ALL-CAPS, mixed-case, hyphenated, and opaque codes.
+      if (!isCommonWord && !/^[A-Z][a-z]+$/u.test(match[0])) return true;
+    }
+    return false;
+  });
 }
 export function hasRememberedVerificationSecrets() {
   const state = contexts.getStore();
@@ -164,9 +548,17 @@ export function holdVerificationTrace(write) {
 }
 export function rememberVerificationSecret(value, ref) {
   const state = activeStore();
-  if (!state || !value) return;
+  if (!state || typeof value !== "string" || !value) return;
   state.private = true;
   state.secrets.add(value);
+  const trimmed = value.trim();
+  if (trimmed.length > 1) {
+    state.secrets.add(trimmed);
+    if (/^[\d\p{Zs}\t-]+$/u.test(trimmed)) {
+      const collapsed = trimmed.replace(/\D/gu, "");
+      if (collapsed.length >= 3) state.secrets.add(collapsed);
+    }
+  }
   if (value.length === 1) {
     if (ref) {
       state.boxValues.set(ref, value);
@@ -184,14 +576,22 @@ export function isVerificationBoxWrite(ref, value) {
   );
 }
 function redactRememberedSecrets(text, state) {
-  if (!state) return text;
+  if (!state || typeof text !== "string" || !text) return text;
   // Single-box digits are masked as the joined code; replacing a lone digit in
   // timestamps or IDs would destroy the ledger facts.
   const secrets = [...state.secrets, currentBoxCode(state)]
     .filter((secret) => secret.length > 1)
     .sort((a, b) => b.length - a.length);
-  for (const secret of secrets)
+  for (const secret of secrets) {
     text = text.split(secret).join("[code omitted]");
+    if (/^\d{3,}$/u.test(secret)) {
+      const spacedPattern = new RegExp(
+        `(?<![\\p{L}\\p{N}_-])${secret.split("").join("[\\p{Zs}\\t-]*")}(?![\\p{L}\\p{N}_-])`,
+        "gu",
+      );
+      text = text.replace(spacedPattern, "[code omitted]");
+    }
+  }
   return text;
 }
 export function redactVerificationText(text) {
@@ -229,4 +629,107 @@ export function redactVerificationData(value) {
       ]),
     );
   return value;
+}
+
+const MAILBOX_URL_MATCH = /\bhttps?:\/\/[^\s"'<>\\`]+/giu;
+const EMAIL_ADDRESS_PATTERN =
+  /\b[^\s@<>()[\],;:"']+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/u;
+const EMAIL_HEADER_PATTERN =
+  /(?:^|[\r\n,;(\s|])(?:from|sender|subject|reply-to)\s*:/iu;
+const EXPLICIT_MAILBOX_SOURCE_PATTERN =
+  /\b(?:gmail|outlook|webmail|inbox|mailbox)\b/iu;
+const EMAIL_FROM_ADDRESS_PATTERN =
+  /\bfrom\s+[^\s@<>()[\],;:"']+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/iu;
+const QUOTED_SNIPPET_PATTERN = /["'“”«»][^"'“”«»]{2,}["'“”«»]/u;
+const EMAIL_METADATA_CUE_PATTERN = /\b(?:subject|sender|titled|re:|fwd?:)\b/iu;
+
+function matchesObservedMailboxTexts(text, observedMailboxTexts) {
+  const chunks = [];
+  const activeTexts = contexts.getStore()?.mailboxTexts;
+  if (activeTexts?.length) chunks.push(...activeTexts);
+  if (Array.isArray(observedMailboxTexts)) {
+    for (const chunk of observedMailboxTexts) {
+      if (typeof chunk === "string" && chunk.trim()) chunks.push(chunk);
+    }
+  }
+  if (chunks.length === 0) return false;
+  const normalizedText = normalizeWhitespace(text);
+  if (!normalizedText) return false;
+  const loweredText = normalizedText.toLowerCase();
+  const excerpts = new Set();
+  for (const chunk of chunks) {
+    const normalizedChunk = normalizeWhitespace(
+      stripMailboxHeaderDates(chunk),
+    ).toLowerCase();
+    if (normalizedText.length >= 8 && normalizedChunk.includes(loweredText)) {
+      return true;
+    }
+    if (extractMailboxHeaderValues(chunk).has(loweredText)) {
+      return true;
+    }
+    for (const excerpt of extractMailboxExcerpts(chunk)) {
+      excerpts.add(excerpt);
+    }
+  }
+  for (const excerpt of excerpts) {
+    if (compileMailboxExcerptPattern(excerpt).test(normalizedText)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isMailboxDerivedEvidence(text, options) {
+  if (typeof text !== "string" || !text.trim()) return false;
+  const urls = text.match(MAILBOX_URL_MATCH) ?? [];
+  if (urls.some(isVerificationMailboxUrl)) return true;
+  if (
+    text.includes("[mailbox address omitted]") ||
+    text.includes("[mailbox text omitted]")
+  ) {
+    return true;
+  }
+  if (
+    /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(text.trim()) ||
+    (EMAIL_ADDRESS_PATTERN.test(text) && QUOTED_SNIPPET_PATTERN.test(text))
+  ) {
+    return true;
+  }
+  if (EMAIL_HEADER_PATTERN.test(text)) return true;
+  if (EXPLICIT_MAILBOX_SOURCE_PATTERN.test(text)) return true;
+  if (EMAIL_FROM_ADDRESS_PATTERN.test(text)) return true;
+  if (
+    /\be-?mail\b/iu.test(text) &&
+    (QUOTED_SNIPPET_PATTERN.test(text) || EMAIL_METADATA_CUE_PATTERN.test(text))
+  ) {
+    return true;
+  }
+  if (matchesObservedMailboxTexts(text, options?.observedMailboxTexts)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Scrub raw mailbox/Gmail sender addresses, subject lines, URLs, and body
+ * excerpts before persisting durable application evidence or skip reasons.
+ * Preserves clean non-mailbox employer-page evidence verbatim.
+ */
+export function sanitizeDurableMailboxEvidence(
+  text,
+  kind = "already_applied",
+  options,
+) {
+  if (typeof text !== "string") return text;
+  const redacted = redactRememberedTraceValues(redactVerificationText(text));
+  if (isMailboxDerivedEvidence(redacted, options)) {
+    if (kind === "already_applied") {
+      return "Mailbox confirmation indicated this application was already submitted.";
+    }
+    if (kind === "send_ledger") {
+      return "Mailbox confirmation checked (raw message text omitted).";
+    }
+    return "Mailbox lookup details omitted for privacy.";
+  }
+  return redacted;
 }

@@ -6,12 +6,21 @@ import {
   serializeApplicationData,
   storedFacts,
 } from "./application-facts";
+import {
+  compactAfterPressObservations,
+  compactResponseText,
+  MAX_REPLAY_RESPONSE_TEXT_CHARS,
+} from "./response-text";
 import type { ApplyAgentConfig, ApplyAnswerSources } from "./types";
 
 const MAX_PRIOR_SITE_SEND_EVIDENCE_CHARS = 300;
 
 function compactPriorSiteSendEvidence(value: string): string {
-  const collapsed = value.replace(/\s+/gu, " ").trim();
+  const safe =
+    compactResponseText(value, undefined, {
+      maxChars: MAX_REPLAY_RESPONSE_TEXT_CHARS,
+    }) ?? value;
+  const collapsed = safe.replace(/\s+/gu, " ").trim();
   if (collapsed.length <= MAX_PRIOR_SITE_SEND_EVIDENCE_CHARS) return collapsed;
   const cutoff = MAX_PRIOR_SITE_SEND_EVIDENCE_CHARS - 1;
   const trimmed = collapsed
@@ -19,6 +28,18 @@ function compactPriorSiteSendEvidence(value: string): string {
     .replace(/\s+\S*$/u, "")
     .trimEnd();
   return `${trimmed || collapsed.slice(0, cutoff).trimEnd()}…`;
+}
+
+function compactSendObservation<
+  T extends {
+    afterPress?: Parameters<typeof compactAfterPressObservations>[0];
+  },
+>(send: T): T {
+  if (!send.afterPress) return send;
+  return {
+    ...send,
+    afterPress: compactAfterPressObservations(send.afterPress),
+  };
 }
 
 export function applicationResumeFactsMessage(
@@ -40,12 +61,21 @@ export function applicationResumeFactsMessage(
     >;
   },
 ): string {
+  const compactedAttemptProgress = input.earlierAttemptProgress?.map(
+    (entry) =>
+      entry.sends
+        ? { ...entry, sends: entry.sends.map(compactSendObservation) }
+        : entry,
+  );
+  const compactedUncertainSends = input.uncertainSendObservations?.map(
+    compactSendObservation,
+  );
   const history = serializeApplicationData({
     replay: input.replay,
     earlierActivity: modelApplicationActivity(input.earlierActivity),
     earlierAttachments: input.earlierAttachments,
     pickerAttempts: input.initialPickerAttempts,
-    earlierAttemptProgress: input.earlierAttemptProgress,
+    earlierAttemptProgress: compactedAttemptProgress,
     pendingQuestions: input.pendingQuestions?.length
       ? input.pendingQuestions
       : undefined,
@@ -69,10 +99,10 @@ export function applicationResumeFactsMessage(
   return [
     "Earlier application state and actions (history only; choose any restoration yourself). Compare the earlier send and upload results with the current form to see what changed or whether the same refusal repeated. An earlierActivity detail with sameAs uses the exact text at that JSON Pointer in this object:",
     history,
-    ...(input.uncertainSendObservations?.length
+    ...(compactedUncertainSends?.length
       ? [
           "Recorded uncertain sends, with observations before each send and after its observed presses (data). Compare the URL, headings and form state with what you see now. A heading already present before the press does not establish an outcome. afterPress lists form-origin requests actually observed, including failures, and whether the send control remained present. Review earlierAttemptProgress.investigations for posting receipt checks. Before a new send, account for each open sendCallId using the employer site or mailbox.",
-          serializeApplicationData(input.uncertainSendObservations),
+          serializeApplicationData(compactedUncertainSends),
         ]
       : []),
     ...(compactPriorSiteSends
@@ -88,7 +118,7 @@ export function applicationResumeFactsMessage(
       : []),
     ...(input.earlierAttemptProgress?.length || input.replay?.formUrl
       ? [
-          "Earlier attempts may have left an unsent draft on the site, even if the browser now opens the posting. The earlier page, step, filled field values, uploaded files, and receipt investigations are historical observations. Use the current page and any draft the site offers to decide where to resume. Check what already exists before adding rows or uploading files again. An own_browser handoff opens the observed public form URL in the person's browser when available, or the posting's apply link otherwise. The filled page remains in Nestor. The person gets the recorded answers and file path to use on the fresh form.",
+          "Earlier attempts may have left an unsent draft on the site, even if the browser now opens the posting. The earlier page, step, filled field values, uploaded files, and receipt investigations are historical observations. Use the current page and any draft the site offers to decide where to resume. Check what already exists before adding rows or uploading files again. An own_browser handoff opens the observed public form URL in the person's browser when available, or the posting's apply link otherwise. The Answer sheet already preserves the filled values and selected resume path for the person's own browser; do not refill wiped fields or re-upload wiped files on a rejected Nestor tab before handing off with onPage: own_browser.",
         ]
       : []),
     "",
