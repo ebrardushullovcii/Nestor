@@ -7,12 +7,16 @@ import { isVerificationCodeControl } from "@nestor/contracts";
 import {
   hasRememberedVerificationSecrets,
   isVerificationMailboxUrl,
+  mailboxTextRedactor,
+  redactObservedMailboxText,
   redactVerificationText,
   runTraceEnabled,
   traceArtifact,
   traceEvent,
+  verificationHistoryIsPrivate,
   verificationTextRedactor,
   wasObservedInPrivateMailbox,
+  type MailboxTextRedactor,
 } from "@nestor/core/run-trace";
 
 const bindings = new WeakMap<Page, string>();
@@ -23,6 +27,7 @@ const verificationRedactors = new WeakMap<
   Page,
   Set<(text: string) => string>
 >();
+const mailboxRedactors = new WeakMap<Page, Set<MailboxTextRedactor>>();
 const SECRET_WRITE_ACTIONS = new Set([
   "fillText",
   "typeKeys",
@@ -39,6 +44,14 @@ function attachCurrentVerificationRedactor(page: Page): void {
   verificationRedactors.set(page, redactors);
 }
 
+function attachCurrentMailboxRedactor(page: Page): void {
+  const redactor = mailboxTextRedactor();
+  if (!redactor) return;
+  const redactors = mailboxRedactors.get(page) ?? new Set();
+  redactors.add(redactor);
+  mailboxRedactors.set(page, redactors);
+}
+
 /** Private pages (such as mailbox tabs) have no retained text or pixels. */
 export function markPrivateTracePage(page: Page): void {
   privatePages.add(page);
@@ -47,6 +60,7 @@ export function setVerificationTracePage(page: Page, active: boolean): void {
   if (active) {
     verificationPages.add(page);
     attachCurrentVerificationRedactor(page);
+    attachCurrentMailboxRedactor(page);
   } else verificationPages.delete(page);
 }
 /** Whether stored copies of this tab must be skipped now (tab-scoped). */
@@ -78,6 +92,7 @@ export function bindTracePage(
   if (capture) captures.set(page.context(), capture);
   if (runTraceEnabled()) {
     bindings.set(page, key);
+    attachCurrentMailboxRedactor(page);
   }
 }
 
@@ -360,12 +375,59 @@ async function capturePageTrace(
     if (hasRememberedVerificationSecrets()) {
       attachCurrentVerificationRedactor(page);
     }
+    attachCurrentMailboxRedactor(page);
     const redactors = verificationRedactors.get(page);
+    const pageMailboxRedactors = mailboxRedactors.get(page);
     const hasActiveSecrets =
       hasRememberedVerificationSecrets() || (redactors?.size ?? 0) > 0;
+    const hasPrivateMailboxHistory =
+      verificationHistoryIsPrivate() ||
+      [...(pageMailboxRedactors ?? [])].some((r) => r.hasHistory());
+    const shouldCheckChildFrameText =
+      hasActiveSecrets || hasPrivateMailboxHistory;
     const redact = (value: string) => {
       for (const redactKnown of redactors ?? []) value = redactKnown(value);
-      return redactVerificationText(value);
+      value = redactVerificationText(value);
+      for (const mailboxRedactor of pageMailboxRedactors ?? []) {
+        if (mailboxRedactor.hasHistory()) value = mailboxRedactor.redact(value);
+      }
+      return redactObservedMailboxText(value);
+    };
+    const readChildFrameTexts = async (): Promise<{
+      texts: string[];
+      unreadable: boolean;
+    }> => {
+      if (!shouldCheckChildFrameText || typeof page.frames !== "function") {
+        return { texts: [], unreadable: false };
+      }
+      const mainFrame =
+        typeof page.mainFrame === "function" ? page.mainFrame() : null;
+      const texts: string[] = [];
+      let unreadable = false;
+      for (const frame of page.frames()) {
+        if (frame === mainFrame) continue;
+        if (typeof frame.isDetached === "function" && frame.isDetached()) {
+          continue;
+        }
+        if (typeof frame.locator !== "function") {
+          unreadable = true;
+          continue;
+        }
+        try {
+          const body = frame.locator("body");
+          if (typeof body.count === "function" && (await body.count()) === 0) {
+            continue;
+          }
+          const frameText = await readVisibleText(body);
+          if (frameText) texts.push(frameText);
+        } catch (error) {
+          if (isDetachedFrameError(frame, error)) continue;
+          // Fail closed: an attached child frame we could not inspect may contain
+          // an echoed secret or mailbox excerpt, so omit the screenshot.
+          unreadable = true;
+        }
+      }
+      return { texts, unreadable };
     };
     const omitImageForAction =
       (activeSecretWrites.get(page) ?? 0) > 0 ||
@@ -535,11 +597,17 @@ async function capturePageTrace(
       )
         return null;
       const beforeSecretInInput = await hasRememberedSecretInVisibleInput();
-      const beforeText = hasActiveSecrets
+      const beforeText = shouldCheckChildFrameText
         ? await readVisibleText(page.locator("body"))
         : "";
+      const beforeChild = await readChildFrameTexts();
+      const beforeTextHasSecret =
+        beforeChild.unreadable ||
+        (beforeText !== "" && redact(beforeText) !== beforeText) ||
+        beforeChild.texts.some((frameText) => redact(frameText) !== frameText);
       const masks = await secretFieldMasks(page);
-      const skipImage = omitImageForAction || beforeSecretInInput;
+      const skipImage =
+        omitImageForAction || beforeSecretInInput || beforeTextHasSecret;
       const stopTransientWatch = skipImage
         ? () => Promise.resolve(false)
         : await startTransientCaptureWatch();
@@ -555,6 +623,7 @@ async function capturePageTrace(
         transientSecretObserved = await stopTransientWatch();
       }
       const text = await readVisibleText(page.locator("body"));
+      const afterChild = await readChildFrameTexts();
       if ((await verificationInputMasks(page)).length) return null;
       const afterSecretInInput =
         beforeSecretInInput || (await hasRememberedSecretInVisibleInput());
@@ -562,6 +631,9 @@ async function capturePageTrace(
         text,
         image,
         beforeText,
+        beforeChildTexts: beforeChild.texts,
+        afterChildTexts: afterChild.texts,
+        unreadableChildFrame: beforeChild.unreadable || afterChild.unreadable,
         secretInVisibleInput: afterSecretInInput,
         transientSecretObserved,
       };
@@ -571,16 +643,25 @@ async function capturePageTrace(
       text,
       image,
       beforeText,
+      beforeChildTexts,
+      afterChildTexts,
+      unreadableChildFrame,
       secretInVisibleInput,
       transientSecretObserved,
     } = capture;
     const visibleText = redact(text);
+    const childFrameTextHasSecret =
+      unreadableChildFrame ||
+      [...beforeChildTexts, ...afterChildTexts].some(
+        (frameText) => redact(frameText) !== frameText,
+      );
     // Text can be redacted by value, but an image of an echoed/typed code cannot.
     const shot =
       image &&
       !omitImageForAction &&
       !secretInVisibleInput &&
       !transientSecretObserved &&
+      !childFrameTextHasSecret &&
       text === visibleText &&
       beforeText === redact(beforeText)
         ? traceArtifact("shots", image, "png")
@@ -607,11 +688,13 @@ export async function traceFinalPage(page: Page): Promise<void> {
 /** Optional recording wraps the existing mechanics, preserving values/errors. */
 export function tracePageHands<T extends object>(page: Page, hands: T): T {
   if (!runTraceEnabled()) return hands;
+  attachCurrentMailboxRedactor(page);
   return new Proxy(hands, {
     get(target, key, receiver) {
       const method: unknown = Reflect.get(target, key, receiver);
       if (typeof method !== "function") return method;
       return (...args: unknown[]) => {
+        attachCurrentMailboxRedactor(page);
         if (key === "uploadFile")
           setImmediate(() => {
             const file = args[1];

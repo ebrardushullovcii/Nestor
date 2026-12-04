@@ -639,3 +639,152 @@ test("omits screenshot when a registered secret appears transiently inside an op
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("omits screenshot when a remembered secret echoes inside a child iframe while preserving screenshots for clean employer iframes", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "nestor-child-frame-shot-"));
+  vi.stubEnv("NESTOR_RUN_TRACE_DIR", dir);
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    const code = "619482";
+    const pngBytes = Buffer.from([137, 80, 78, 71, 1, 2, 3, 4]);
+
+    await withVerificationPrivacy(async () => {
+      const mailboxExcerpt = "Private inbox receipt for Senior Engineer.";
+      rememberPrivateMailboxText(
+        `From: alerts@employer.test\n${mailboxExcerpt}\nYour verification code is ${code}.`,
+      );
+
+      // a) Observed mailbox excerpt inside a child iframe omits the retained screenshot after mailbox closes.
+      await page.setContent(`
+        <h1>Employer Portal</h1>
+        <iframe srcdoc="<p>${mailboxExcerpt}</p>"></iframe>
+      `);
+      bindTracePage(page, "child-iframe-mailbox-excerpt", () =>
+        Promise.resolve(pngBytes),
+      );
+      await traceFinalPage(page);
+      expect(existsSync(path.join(dir, "shots"))).toBe(false);
+
+      // b) Remembered OTP echoed inside a child iframe omits the retained screenshot.
+      rememberVerificationSecret(code, "c0");
+      await page.setContent(`
+        <h1>Employer Verification</h1>
+        <iframe srcdoc="<p>Verification code ${code} accepted</p>"></iframe>
+      `);
+      bindTracePage(page, "child-iframe-secret", () =>
+        Promise.resolve(pngBytes),
+      );
+      await traceFinalPage(page);
+      expect(existsSync(path.join(dir, "shots"))).toBe(false);
+
+      // c) Clean child iframe after mailbox closes retains the screenshot intact.
+      await page.setContent(`
+        <h1>Employer Confirmation</h1>
+        <iframe srcdoc="<p>Application received for Senior Engineer.</p>"></iframe>
+      `);
+      bindTracePage(page, "child-iframe-clean", () =>
+        Promise.resolve(pngBytes),
+      );
+      await traceFinalPage(page);
+    });
+
+    // d) Post-scope release path (mailbox-only run, no OTP): traceFinalPage runs
+    // AFTER withVerificationPrivacy exits and still omits a screenshot whose child
+    // iframe echoes an observed mailbox excerpt.
+    const postScopePage = await browser.newPage();
+    const postScopeExcerpt = "Private post-scope inbox message for Staff Role.";
+    await withVerificationPrivacy(async () => {
+      bindTracePage(postScopePage, "post-scope-child-iframe", () =>
+        Promise.resolve(pngBytes),
+      );
+      rememberPrivateMailboxText(
+        `From: recruiting@employer.test\n${postScopeExcerpt}`,
+      );
+      await postScopePage.setContent(`
+        <h1>Employer Status</h1>
+        <iframe srcdoc="<p>${postScopeExcerpt}</p>"></iframe>
+      `);
+    });
+    await traceFinalPage(postScopePage);
+    await postScopePage.close();
+
+    // e) Attached child iframe whose read throws a non-detached error fails closed.
+    const unreadableFrame = {
+      isDetached: () => false,
+      evaluate: () => Promise.resolve([]),
+      locator: (selector: string) => {
+        if (selector === "body") {
+          throw new Error("cross-process frame read failed");
+        }
+        return {
+          count: () => Promise.resolve(0),
+          all: () => Promise.resolve([]),
+          evaluateAll: () => Promise.resolve([]),
+        };
+      },
+    };
+    const framesSpy = vi
+      .spyOn(page, "frames")
+      .mockReturnValue([
+        page.mainFrame(),
+        unreadableFrame as unknown as ReturnType<typeof page.mainFrame>,
+      ]);
+    try {
+      await withVerificationPrivacy(async () => {
+        rememberPrivateMailboxText(
+          "From: alerts@employer.test\nSubject: Receipt",
+        );
+        bindTracePage(page, "unreadable-child-iframe", () =>
+          Promise.resolve(pngBytes),
+        );
+        await traceFinalPage(page);
+      });
+    } finally {
+      framesSpy.mockRestore();
+    }
+
+    const file = readdirSync(dir).find((name) => name.endsWith(".jsonl"))!;
+    const raw = readFileSync(path.join(dir, file), "utf8");
+    expect(raw).not.toContain(code);
+    const snapshots = raw
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            event: string;
+            applicationKey?: string;
+            shot?: string | null;
+          },
+      )
+      .filter((entry) => entry.event === "page_snapshot");
+    expect(
+      snapshots.find(
+        (entry) => entry.applicationKey === "child-iframe-mailbox-excerpt",
+      )?.shot,
+    ).toBeNull();
+    expect(
+      snapshots.find((entry) => entry.applicationKey === "child-iframe-secret")
+        ?.shot,
+    ).toBeNull();
+    expect(
+      snapshots.find(
+        (entry) => entry.applicationKey === "post-scope-child-iframe",
+      )?.shot,
+    ).toBeNull();
+    expect(
+      snapshots.find(
+        (entry) => entry.applicationKey === "unreadable-child-iframe",
+      )?.shot,
+    ).toBeNull();
+    const cleanSnapshot = snapshots.find(
+      (entry) => entry.applicationKey === "child-iframe-clean",
+    );
+    expect(cleanSnapshot?.shot).toMatch(/^shots\/.+\.png$/u);
+    expect(existsSync(path.join(dir, String(cleanSnapshot?.shot)))).toBe(true);
+  } finally {
+    await browser.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

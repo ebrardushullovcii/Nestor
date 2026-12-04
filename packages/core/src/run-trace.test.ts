@@ -24,6 +24,7 @@ import {
   holdVerificationTrace,
   rememberVerificationSecret,
   rememberPrivateMailboxText,
+  snapshotObservedMailboxTexts,
   wasObservedInPrivateMailbox,
   redactVerificationData,
   sanitizeDurableMailboxEvidence,
@@ -1136,43 +1137,87 @@ test("mailbox-read outputs and verification-code lookups are redacted while prov
   }
 });
 
-test("sanitizeDurableMailboxEvidence scrubs raw Gmail sender, subject, headers, and URLs while preserving employer-page evidence", () => {
+test("sanitizeDurableMailboxEvidence redacts secrets, mailbox URLs, explicit email headers, and observed mailbox excerpts in place while preserving model prose and employer evidence", async () => {
+  // Negative/waitlist disposition and Needs you instructions mentioning Gmail stay intact verbatim.
   expect(
     sanitizeDurableMailboxEvidence(
-      'Gmail confirmation from apply@lemon.io with subject "Application to Lemon.io platform"',
-      "already_applied",
+      "Gmail had no receipt, employer says waitlisted",
     ),
-  ).toBe("Mailbox confirmation indicated this application was already submitted.");
+  ).toBe("Gmail had no receipt, employer says waitlisted");
   expect(
     sanitizeDurableMailboxEvidence(
-      "From: apply@lemon.io\nSubject: Application to Lemon.io platform\nWe received your application.",
-      "already_applied",
+      "Please check Gmail for the employer's magic link and continue in your browser.",
     ),
-  ).toBe("Mailbox confirmation indicated this application was already submitted.");
+  ).toBe(
+    "Please check Gmail for the employer's magic link and continue in your browser.",
+  );
+
+  // Mailbox URLs are redacted in place while preserving surrounding prose.
   expect(
     sanitizeDurableMailboxEvidence(
-      'apply@lemon.io — "Application to Lemon.io platform"',
-      "already_applied",
+      "Checked https://mail.google.com/mail/u/0/#inbox/abc123; no receipt found.",
     ),
-  ).toBe("Mailbox confirmation indicated this application was already submitted.");
+  ).toBe("Checked [mailbox address omitted]; no receipt found.");
+
+  // Explicit raw email headers redact sensitive values in place (keeping sender domain and date).
   expect(
     sanitizeDurableMailboxEvidence(
-      "Checked https://mail.google.com/mail/u/0/#inbox/abc123",
-      "general",
+      "From: apply@lemon.io\nSubject: Application to Lemon.io platform\nDate: 2026-11-10",
     ),
-  ).toBe("Mailbox lookup details omitted for privacy.");
+  ).toBe("From: @lemon.io\nSubject: [mailbox text omitted]\nDate: 2026-11-10");
+  expect(
+    sanitizeDurableMailboxEvidence(
+      "Already applied (From: Jane Doe <apply@lemon.io>; Subject: Application to Lemon.io platform)",
+    ),
+  ).toBe("Already applied (From: @lemon.io; Subject: [mailbox text omitted])");
+
+  // Clean employer-page evidence (including employer contact emails) stays verbatim.
+  expect(
+    sanitizeDurableMailboxEvidence(
+      "Already applied on jobs.employer.test; contact recruiting@employer.test",
+    ),
+  ).toBe(
+    "Already applied on jobs.employer.test; contact recruiting@employer.test",
+  );
   expect(
     sanitizeDurableMailboxEvidence(
       "You have already applied for this position on 2026-11-10.",
-      "already_applied",
     ),
   ).toBe("You have already applied for this position on 2026-11-10.");
+
+  // Remembered OTP codes and observed mailbox excerpts are redacted in place while preserving disposition, domain, and date.
+  let observedSnapshot: string[] = [];
+  await withVerificationPrivacy(() => {
+    rememberPrivateMailboxText(
+      [
+        "From: apply@lemon.io",
+        "Subject: Application to Lemon.io platform",
+        "November 28, 2026",
+        "Thank you for applying to Lemon.io. Your profile is under review.",
+        "Your security code is 847291.",
+      ].join("\n"),
+    );
+    rememberVerificationSecret("847291");
+    observedSnapshot = snapshotObservedMailboxTexts();
+    expect(
+      sanitizeDurableMailboxEvidence(
+        'Already applied on November 28, 2026 per Gmail from apply@lemon.io with subject "Application to Lemon.io platform" and code 847291.',
+      ),
+    ).toBe(
+      'Already applied on November 28, 2026 per Gmail from @lemon.io with subject "[mailbox text omitted]" and code [code omitted].',
+    );
+    return Promise.resolve();
+  });
+
+  // Post-run callers passing observedMailboxTexts redact observed excerpts in place after the async scope closes.
   expect(
     sanitizeDurableMailboxEvidence(
-      "An application with your email address has already been submitted.",
-      "already_applied",
+      'Already applied on 2026-11-28: email from apply@lemon.io stating "Thank you for applying to Lemon.io."',
+      { observedMailboxTexts: observedSnapshot },
     ),
-  ).toBe("An application with your email address has already been submitted.");
+  ).toBe(
+    'Already applied on 2026-11-28: email from @lemon.io stating "[mailbox text omitted]"',
+  );
 });
 
 test("isVerificationMailboxUrl recognizes common webmail hosts and path mailboxes without over-matching employer sites", () => {
@@ -1485,8 +1530,8 @@ test("redacts short mailbox Subject headers, Title-Case/common-word explicit sec
 
       // 1) Short Subject header value ("Offer") redacted in traceSafe and durable sanitizer
       expect(traceSafe("Offer")).toBe("[mailbox text omitted]");
-      expect(sanitizeDurableMailboxEvidence("Offer", "already_applied")).toBe(
-        "Mailbox confirmation indicated this application was already submitted.",
+      expect(sanitizeDurableMailboxEvidence("Offer")).toBe(
+        "[mailbox text omitted]",
       );
 
       // 2) Title-Case and common-word letters-only codes in explicit code context
@@ -1501,14 +1546,40 @@ test("redacts short mailbox Subject headers, Title-Case/common-word explicit sec
       // 3) Employer confirmation with an unrelated contact email survives verbatim
       const employerConfirm =
         "Application submitted. For questions contact recruiting@employer.test.";
-      expect(
-        sanitizeDurableMailboxEvidence(employerConfirm, "already_applied"),
-      ).toBe(employerConfirm);
-      expect(
-        sanitizeDurableMailboxEvidence(employerConfirm, "send_ledger"),
-      ).toBe(employerConfirm);
+      expect(sanitizeDurableMailboxEvidence(employerConfirm)).toBe(
+        employerConfirm,
+      );
       return Promise.resolve();
     });
+
+    // 4) Non-mailbox "From:" prose, semicolon subjects, parenthetical dates, and post-scope snapshots
+    expect(
+      sanitizeDurableMailboxEvidence(
+        "From: employer portal. The applicant is waitlisted.",
+      ),
+    ).toBe("From: employer portal. The applicant is waitlisted.");
+    expect(
+      sanitizeDurableMailboxEvidence(
+        "Subject: Private receipt; confidential role",
+      ),
+    ).toBe("Subject: [mailbox text omitted]");
+    expect(
+      sanitizeDurableMailboxEvidence(
+        "Subject: Private receipt (applied November 28, 2026)",
+      ),
+    ).toBe("Subject: [mailbox text omitted] (applied November 28, 2026)");
+    const savedSnapshot = ["Subject: Offer\nDate: November 28, 2026"];
+    expect(
+      sanitizeDurableMailboxEvidence('The email subject was "Offer".', {
+        observedMailboxTexts: savedSnapshot,
+      }),
+    ).toBe('The email subject was "[mailbox text omitted]".');
+    expect(
+      sanitizeDurableMailboxEvidence(
+        "The portal confirmed on Date: November 28, 2026.",
+        { observedMailboxTexts: savedSnapshot },
+      ),
+    ).toBe("The portal confirmed on Date: November 28, 2026.");
 
     const lines = traceLines(dir);
     const raw = JSON.stringify(lines);

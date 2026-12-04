@@ -1774,7 +1774,7 @@ async function runApplyAgentPrivate(
       return "The send ledger is unavailable in this run.";
     const result = await config.recordSendOutcome({
       outcome: report.outcome,
-      evidence: sanitizeDurableMailboxEvidence(report.evidence, "send_ledger"),
+      evidence: sanitizeDurableMailboxEvidence(report.evidence),
       sendCallId,
       ...(knownSendCallId === undefined ? { inferSendCallId: true } : {}),
       // The destination is the page the send was pressed on, such as the
@@ -2891,10 +2891,7 @@ async function runApplyAgentPrivate(
         };
       const result = await config.recordSendOutcome({
         ...parsed.data,
-        evidence: sanitizeDurableMailboxEvidence(
-          parsed.data.evidence,
-          "send_ledger",
-        ),
+        evidence: sanitizeDurableMailboxEvidence(parsed.data.evidence),
         pageUrl:
           pressedSends.get(parsed.data.sendCallId)?.url ?? page?.url ?? null,
         ...(parsed.data.outcome === "waiting"
@@ -3370,47 +3367,30 @@ async function runApplyAgentPrivate(
     const sanitizedAlreadyApplied = alreadyApplied
       ? {
           ...alreadyApplied,
-          evidence: sanitizeDurableMailboxEvidence(
-            alreadyApplied.evidence,
-            "already_applied",
-          ),
-          ...(alreadyApplied.appliedDate
-            ? {
-                appliedDate: sanitizeDurableMailboxEvidence(
-                  alreadyApplied.appliedDate,
-                  "already_applied",
-                ),
-              }
-            : {}),
+          evidence: sanitizeDurableMailboxEvidence(alreadyApplied.evidence),
         }
       : undefined;
     const sanitizedPauses = pauses.map((pause) => ({
       ...pause,
-      summary: sanitizeDurableMailboxEvidence(pause.summary, "general"),
+      summary: sanitizeDurableMailboxEvidence(pause.summary),
       ...(pause.blocker
         ? {
             blocker: {
               ...pause.blocker,
-              detail: sanitizeDurableMailboxEvidence(
-                pause.blocker.detail,
-                "general",
-              ),
+              detail: sanitizeDurableMailboxEvidence(pause.blocker.detail),
             },
           }
         : {}),
     }));
     const sanitizedReason = sanitizeDurableMailboxEvidence(
       loop.finish?.reason ?? loop.reason,
-      sanitizedAlreadyApplied || outcome === "skipped"
-        ? "already_applied"
-        : "general",
     );
     const sanitizedNotes = [...notes, ...loop.turnNotes].map((entry) =>
-      sanitizeDurableMailboxEvidence(entry, "general"),
+      sanitizeDurableMailboxEvidence(entry),
     );
     const sanitizedTimeline = timeline.map((entry) => ({
       ...entry,
-      text: sanitizeDurableMailboxEvidence(entry.text, "general"),
+      text: sanitizeDurableMailboxEvidence(entry.text),
     }));
     return {
       outcome,
