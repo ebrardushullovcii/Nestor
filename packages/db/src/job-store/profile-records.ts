@@ -177,11 +177,20 @@ export function createProfileRecords(
       );
       if (!changed.length) return;
       transaction(kind, () => {
+        const beforeSnapshot =
+          kind === "links"
+            ? null
+            : JSON.stringify(projectResumeRecordCollection(kind, all(kind)));
         for (const row of changed)
           store.sql(`UPDATE ${name} SET seq=-seq WHERE id=?`).run(row.id);
         for (const row of changed)
           store.sql(`UPDATE ${name} SET seq=? WHERE id=?`).run(row.seq, row.id);
-        invalidateUnapprovedProfileResumes(store);
+        if (
+          kind !== "links" &&
+          beforeSnapshot !==
+            JSON.stringify(projectResumeRecordCollection(kind, all(kind)))
+        )
+          invalidateUnapprovedProfileResumes(store);
         store.notify({ cause: "profile", ids: [], stages: [], searchId: null });
       });
     },
@@ -265,6 +274,10 @@ export function createProfileRecords(
         const previous = store
           .sql(`SELECT * FROM ${name} WHERE id=?`)
           .get(parsed.record.id) as Record<string, unknown> | undefined;
+        const previousProjected =
+          kind === "links" || !previous
+            ? null
+            : projectResumeRecord(rows(kind, [previous])[0]!);
         let changed = false;
         if (!previous) {
           store
@@ -300,7 +313,13 @@ export function createProfileRecords(
               field,
               record[field] as string[],
             ) || changed;
-        if (changed) invalidateUnapprovedProfileResumes(store);
+        if (
+          changed &&
+          kind !== "links" &&
+          JSON.stringify(previousProjected) !==
+            JSON.stringify(projectResumeRecord(parsed))
+        )
+          invalidateUnapprovedProfileResumes(store);
         if (changed)
           store.notify({
             cause: "profile",
@@ -313,6 +332,16 @@ export function createProfileRecords(
     },
     remove(kind: ProfileRecordCollection, id: string): boolean {
       return transaction(kind, () => {
+        const previous =
+          kind === "links"
+            ? undefined
+            : (store
+                .sql(`SELECT * FROM ${table(kind)} WHERE id=?`)
+                .get(id) as Record<string, unknown> | undefined);
+        const previousProjected =
+          kind === "links" || !previous
+            ? null
+            : projectResumeRecord(rows(kind, [previous])[0]!);
         const removed = store
           .sql(`DELETE FROM ${table(kind)} WHERE id=?`)
           .run(id).changes;
@@ -320,11 +349,16 @@ export function createProfileRecords(
         store
           .sql("DELETE FROM profile_items WHERE scope=? AND owner=?")
           .run(kind, id);
-        invalidateUnapprovedProfileResumes(store);
+        if (kind !== "links" && previousProjected !== null)
+          invalidateUnapprovedProfileResumes(store);
         store.notify({ cause: "profile", stages: [], ids: [], searchId: null });
         return true;
       });
     },
   };
 }
-import { invalidateUnapprovedProfileResumes } from "./profile-effects";
+import {
+  invalidateUnapprovedProfileResumes,
+  projectResumeRecord,
+  projectResumeRecordCollection,
+} from "./profile-effects";

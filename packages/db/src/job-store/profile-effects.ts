@@ -2,6 +2,8 @@ import type { JobStore } from "./job-store";
 import {
   buildResumeRenderHeader,
   ResumeDraftIdentitySchema,
+  type ProfileRecord,
+  type ProfileRecordCollection,
   type ResumeRenderProfile,
 } from "@nestor/contracts";
 
@@ -9,6 +11,150 @@ export const PROFILE_RESUME_STALE_REASON =
   "Profile details changed after approval and the resume needs a fresh review.";
 export const SETTINGS_RESUME_STALE_REASON =
   "Resume settings changed after approval and the resume needs a fresh review.";
+
+/**
+ * Non-header Profile scalar fields that actually feed resume writing or
+ * grounding. Header/contact fields are checked separately via
+ * `resumeRenderHeaderChanged`; non-rendered fields such as `backupPhone`,
+ * `secondaryEmail`, address/birth/timezone, and `workEligibility.*` stay out.
+ */
+export const RESUME_WRITER_SCALAR_FIELDS: ReadonlySet<string> = new Set([
+  "summary",
+  "yearsExperience",
+  "professionalSummary.shortValueProposition",
+  "professionalSummary.fullSummary",
+  "professionalSummary.leadershipSummary",
+  "professionalSummary.domainFocusSummary",
+  "narrative.professionalStory",
+  "narrative.nextChapterSummary",
+  "narrative.careerTransitionSummary",
+]);
+
+/**
+ * Profile list fields that actually feed resume writing or grounding.
+ * `applicationIdentity.preferredLinkIds` is checked via `resumeRenderHeaderChanged`;
+ * `citizenshipCountries` and `workEligibility.*` stay out.
+ */
+export const RESUME_WRITER_LIST_FIELDS: ReadonlySet<string> = new Set([
+  "targetRoles",
+  "locations",
+  "skills",
+  "skillGroups.coreSkills",
+  "skillGroups.tools",
+  "skillGroups.languagesAndFrameworks",
+  "skillGroups.softSkills",
+  "skillGroups.highlightedSkills",
+  "professionalSummary.careerThemes",
+  "professionalSummary.strengths",
+  "narrative.differentiators",
+  "narrative.motivationThemes",
+]);
+
+/** Whether the rendered resume header (name, headline, location, contact items) changed. */
+export function resumeRenderHeaderChanged(
+  before: ResumeRenderProfile,
+  after: ResumeRenderProfile,
+): boolean {
+  return (
+    JSON.stringify(buildResumeRenderHeader(before, { identity: null })) !==
+    JSON.stringify(buildResumeRenderHeader(after, { identity: null }))
+  );
+}
+
+/**
+ * Projects one profile record down to only the fields that feed rendered or
+ * written resumes. Returns `null` for unfinished draft records (`isDraft: true`)
+ * and for `links` (which are compared through `resumeRenderHeaderChanged`).
+ */
+export function projectResumeRecord(record: ProfileRecord): unknown {
+  switch (record.collection) {
+    case "experiences": {
+      const value = record.record;
+      if (value.isDraft) return null;
+      return {
+        companyName: value.companyName,
+        title: value.title,
+        employmentType: value.employmentType,
+        location: value.location,
+        workMode: value.workMode,
+        startDate: value.startDate,
+        endDate: value.endDate,
+        isCurrent: value.isCurrent,
+        summary: value.summary,
+        achievements: value.achievements,
+        skills: value.skills,
+        domainTags: value.domainTags,
+        peopleManagementScope: value.peopleManagementScope,
+        ownershipScope: value.ownershipScope,
+      };
+    }
+    case "education": {
+      const value = record.record;
+      if (value.isDraft) return null;
+      return {
+        schoolName: value.schoolName,
+        degree: value.degree,
+        fieldOfStudy: value.fieldOfStudy,
+        location: value.location,
+        startDate: value.startDate,
+        endDate: value.endDate,
+        summary: value.summary,
+      };
+    }
+    case "certifications": {
+      const value = record.record;
+      if (value.isDraft) return null;
+      return {
+        name: value.name,
+        issuer: value.issuer,
+        issueDate: value.issueDate,
+        expiryDate: value.expiryDate,
+      };
+    }
+    case "links":
+      return null;
+    case "projects": {
+      const value = record.record;
+      return {
+        name: value.name,
+        projectType: value.projectType,
+        role: value.role,
+        summary: value.summary,
+        outcome: value.outcome,
+        skills: value.skills,
+        projectUrl: value.projectUrl,
+        repositoryUrl: value.repositoryUrl,
+        caseStudyUrl: value.caseStudyUrl,
+      };
+    }
+    case "spokenLanguages": {
+      const value = record.record;
+      return {
+        language: value.language,
+        proficiency: value.proficiency,
+      };
+    }
+    case "proofBank": {
+      const value = record.record;
+      return {
+        claim: value.claim,
+        heroMetric: value.heroMetric,
+        supportingContext: value.supportingContext,
+      };
+    }
+  }
+}
+
+/** Projects an ordered collection to its active resume-relevant entries. */
+export function projectResumeRecordCollection(
+  kind: ProfileRecordCollection,
+  records: readonly ProfileRecord[],
+): unknown[] {
+  if (kind === "links") return [];
+  return records
+    .map((entry) => projectResumeRecord(entry))
+    .filter((projected) => projected !== null);
+}
 
 /** Runs inside the fact write, so no Apply reader can observe new facts with old approval. */
 export function invalidateProfileResumes(
@@ -35,11 +181,11 @@ export function invalidateProfileResumes(
     ids = JSON.stringify(rows.map((row) => row.job_id));
   store
     .sql(
-      `UPDATE resumes SET approved_at=NULL,pdf_path=NULL,previous_json=NULL,state='queued',error=NULL,updated_at=?,
+      `UPDATE resumes SET approved_at=NULL,pdf_path=NULL,previous_json=NULL,state='queued',error=NULL,updated_at=CASE WHEN ?>updated_at THEN ? ELSE updated_at+1 END,
  draft_json=CASE WHEN draft_json IS NULL THEN NULL ELSE json_set(draft_json,'$.status','stale','$.staleReason',?,'$.approvedAt',NULL,'$.approvedExportId',NULL,'$.updatedAt',?) END
  WHERE job_id IN (SELECT value FROM json_each(?))`,
     )
-    .run(now, reason, new Date(now).toISOString(), ids);
+    .run(now, now, reason, new Date(now).toISOString(), ids);
   store
     .sql(
       `UPDATE jobs SET stage='shortlisted',stage_at=? WHERE stage='resume' AND id IN (SELECT value FROM json_each(?))`,

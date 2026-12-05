@@ -2,6 +2,9 @@ import {
   invalidateProfileResumes,
   invalidateChangedProfileResumes,
   invalidateUnapprovedProfileResumes,
+  RESUME_WRITER_LIST_FIELDS,
+  RESUME_WRITER_SCALAR_FIELDS,
+  resumeRenderHeaderChanged,
 } from "./profile-effects";
 import {
   createFreshStartCandidateProfile,
@@ -114,13 +117,20 @@ function initializeProfileStore(store: JobStore) {
   function renderProfile(): ResumeRenderProfile {
     return ResumeRenderProfileSchema.parse({
       ...inflate({ ...fields(), ...lists() }),
-      links: records.all("links").map((row) => row.record),
+      links: records
+        .all("links")
+        .flatMap((row) =>
+          row.collection === "links" && !row.record.isDraft ? [row.record] : [],
+        ),
     });
   }
   function withResumeEffects<T>(write: () => T): T {
     const before = renderProfile();
     const result = write();
-    invalidateChangedProfileResumes(store, before, renderProfile());
+    const after = renderProfile();
+    if (resumeRenderHeaderChanged(before, after))
+      invalidateUnapprovedProfileResumes(store);
+    invalidateChangedProfileResumes(store, before, after);
     return result;
   }
   const source = createScalarValues(
@@ -336,12 +346,11 @@ function initializeProfileStore(store: JobStore) {
             });
         }
         const previousFields = values.read(Object.keys(nextFields));
-        let resumeChanged = Object.entries(nextFields).some(
+        let resumeWriterInputChanged = Object.entries(nextFields).some(
           ([key, value]) =>
             value !== undefined &&
             (value ?? null) !== (previousFields[key] ?? null) &&
-            !key.startsWith("workEligibility.") &&
-            !key.startsWith("applicationIdentity."),
+            RESUME_WRITER_SCALAR_FIELDS.has(key),
         );
         let changed = values.patch(nextFields, patch.expected);
         for (const [field, value] of Object.entries(patch.lists)) {
@@ -354,9 +363,15 @@ function initializeProfileStore(store: JobStore) {
             patch.expectedLists?.[field as keyof typeof patch.expectedLists],
           );
           changed = touched || changed;
-          resumeChanged ||= touched && !field.startsWith("workEligibility.");
+          resumeWriterInputChanged ||=
+            touched && RESUME_WRITER_LIST_FIELDS.has(field);
         }
-        if (resumeChanged) invalidateUnapprovedProfileResumes(store);
+        const afterRender = renderProfile();
+        if (
+          resumeWriterInputChanged ||
+          resumeRenderHeaderChanged(beforeRender, afterRender)
+        )
+          invalidateUnapprovedProfileResumes(store);
         if (changed)
           store.notify({
             cause: "profile",
@@ -364,7 +379,7 @@ function initializeProfileStore(store: JobStore) {
             ids: [],
             searchId: null,
           });
-        invalidateChangedProfileResumes(store, beforeRender, renderProfile());
+        invalidateChangedProfileResumes(store, beforeRender, afterRender);
         return overview();
       });
     },
@@ -407,12 +422,19 @@ function initializeProfileStore(store: JobStore) {
             Object.entries(flat).map(([key, value]) => [key, value ?? null]),
           ),
         );
-        const bodyChanged = store
+        const previousBody =
+          (
+            store
+              .sql("SELECT body FROM profile_resume_text WHERE id=1")
+              .get() as { body: string | null } | undefined
+          )?.body ?? null;
+        store
           .sql(
             "INSERT INTO profile_resume_text(id,body) VALUES (1,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body WHERE body IS NOT excluded.body",
           )
-          .run(parsed.textContent).changes;
-        changed = Boolean(bodyChanged) || changed;
+          .run(parsed.textContent);
+        const bodyChanged = previousBody !== (parsed.textContent ?? null);
+        changed = bodyChanged || changed;
         if (
           bodyChanged ||
           Object.keys(previous).some(

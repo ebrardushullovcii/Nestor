@@ -63,7 +63,10 @@ import {
 import { createProfileStore } from "./profile-store";
 import { toFilterSql, toIso } from "./job-list";
 import { createNeedsYouStore } from "./needs-you";
-import { CAN_QUEUE_BULK_APPLICATION, HAS_READY_RESUME } from "./resumes";
+import {
+  CAN_QUEUE_BULK_APPLICATION,
+  HAS_APPLY_READY_RESUME,
+} from "./resumes";
 import {
   profileDataDirectory,
   rebaseApplicationResumeArtifacts,
@@ -162,7 +165,7 @@ const CLAIMABLE_APPLICATION = `(a.state = 'queued' OR (a.state='needs_you' AND (
     )
     AND EXISTS (SELECT 1 FROM application_needs_you n JOIN needs_you t ON t.id=n.task_id
       WHERE n.application_id=a.id AND t.kind='question' AND t.input<>'file' AND t.resolved_at IS NULL))
-))) AND ${HAS_READY_RESUME}
+))) AND ${HAS_APPLY_READY_RESUME}
 AND a.id NOT IN (SELECT value FROM json_each(?))
 AND (a.error IS NOT ? OR a.id NOT IN (SELECT value FROM json_each(?)))`;
 
@@ -468,7 +471,7 @@ export function createApplicationStore(store: JobStore) {
         throw new Error("Apply takes the To review or Approved filter.");
       const filter = toFilterSql(selection.filter);
       return (
-        sql(`SELECT j.id FROM jobs j WHERE ${filter.where} AND ${HAS_READY_RESUME}
+        sql(`SELECT j.id FROM jobs j WHERE ${filter.where} AND ${HAS_APPLY_READY_RESUME}
         AND j.id NOT IN (SELECT value FROM json_each(?)) ORDER BY j.id`).all(
           ...filter.params,
           JSON.stringify(selection.except),
@@ -518,12 +521,12 @@ export function createApplicationStore(store: JobStore) {
           ).n;
         const total =
           selected && !bulk ? selected.length : count(matchingWhere);
-        const ready = count(`${matchingWhere} AND ${HAS_READY_RESUME}`);
+        const ready = count(`${matchingWhere} AND ${HAS_APPLY_READY_RESUME}`);
         const now = Date.now();
         const result = sql(
           `INSERT INTO applications (job_id, mode, state, queued_at, updated_at)
            SELECT j.id, ?, 'queued', ?, ? FROM jobs j
-           WHERE ${queueWhere} AND ${HAS_READY_RESUME}
+           WHERE ${queueWhere} AND ${HAS_APPLY_READY_RESUME}
            ON CONFLICT(job_id) DO UPDATE SET
              mode = excluded.mode, state = 'queued', queued_at = excluded.queued_at,
              updated_at = excluded.updated_at, error = NULL, disposition = NULL, posting_closed = 0
@@ -558,12 +561,12 @@ export function createApplicationStore(store: JobStore) {
               CASE
                 WHEN j.stage NOT IN ('shortlisted', 'resume') THEN 'job_moved'
                 WHEN r.state = 'failed' THEN 'resume_failed'
-                WHEN r.state IS NOT 'ready' THEN 'resume_waiting'
+                WHEN NOT (${HAS_APPLY_READY_RESUME}) THEN 'resume_waiting'
                 ELSE 'application_exists'
               END AS reason,
               CASE WHEN a.posting_closed = 1 THEN 'closed'
                 ELSE COALESCE(a.disposition, a.state) END AS applicationState,
-              CASE WHEN r.state IS NOT 'ready' THEN r.error ELSE a.error END AS detail
+              CASE WHEN NOT (${HAS_APPLY_READY_RESUME}) THEN r.error ELSE a.error END AS detail
               FROM jobs j
               LEFT JOIN resumes r ON r.job_id = j.id
               LEFT JOIN applications a ON a.job_id = j.id

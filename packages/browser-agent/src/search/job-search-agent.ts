@@ -1890,6 +1890,12 @@ async function runJobSearchAgentPrivate(
     benefits: postingTextList,
     postedAt: z.string().datetime().nullable().optional(),
     closedReason: z.string().trim().min(1).optional(),
+    rejection: z
+      .object({
+        category: ListingRejectionCategorySchema,
+        reason: z.string().trim().min(1),
+      })
+      .optional(),
     requestedListingMatch: z
       .object({ same: z.boolean(), reason: z.string().trim().min(1) })
       .optional(),
@@ -1972,6 +1978,23 @@ async function runJobSearchAgentPrivate(
                     minLength: 1,
                     pattern: "\\S",
                   },
+                  rejection: {
+                    type: "object",
+                    description:
+                      "Hard unavailability or ineligibility observed on this posting (closed, not_a_listing for waitlist/closed-intake/talent pool, place for explicit region/residence/work-authorization exclusion, person_exclusion for active employer cooldown or cap).",
+                    properties: {
+                      category: {
+                        type: "string",
+                        enum: ListingRejectionCategorySchema.options,
+                      },
+                      reason: {
+                        type: "string",
+                        minLength: 1,
+                        pattern: "\\S",
+                      },
+                    },
+                    required: ["category", "reason"],
+                  },
                   ...(config.requestedListing
                     ? {
                         requestedListingMatch: {
@@ -2016,8 +2039,11 @@ async function runJobSearchAgentPrivate(
         .safeParse(parseToolArguments(raw));
       if (!parsed.success) return { kind: "ok", content: parsed.error.message };
       const added: JobPosting[] = [];
-      for (const { closedReason, fullPostingText, ...facts } of parsed.data
+      for (const { closedReason, rejection, fullPostingText, ...facts } of parsed.data
         .jobs) {
+        const searchRejection = closedReason
+          ? { category: "closed" as const, reason: closedReason }
+          : rejection;
         const posting = toPosting({
           ...facts,
           sourceJobId: facts.sourceJobId ?? facts.canonicalUrl,
@@ -2028,9 +2054,7 @@ async function runJobSearchAgentPrivate(
           summary: null,
           applyPath: "unknown",
           easyApplyEligible: false,
-          ...(closedReason
-            ? { searchRejection: { category: "closed", reason: closedReason } }
-            : {}),
+          ...(searchRejection ? { searchRejection } : {}),
         });
         if (!posting)
           return {
@@ -2056,16 +2080,16 @@ async function runJobSearchAgentPrivate(
           : -1;
         const previous = existing >= 0 ? collected[existing] : undefined;
         const nextPosting =
-          previous?.searchRejection?.category === "closed" &&
-          !posting.searchRejection
+          previous?.searchRejection && !posting.searchRejection
             ? { ...posting, searchRejection: previous.searchRejection }
             : posting;
         if (
           existing >= 0 &&
           ((fullPostingText &&
             previous?.listingDetailFetch?.outcome !== "enriched") ||
-            (closedReason &&
-              previous?.searchRejection?.category !== "closed"))
+            (searchRejection &&
+              JSON.stringify(previous?.searchRejection ?? null) !==
+                JSON.stringify(searchRejection)))
         ) {
           collected[existing] = nextPosting;
           added.push(nextPosting);

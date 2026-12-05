@@ -7,6 +7,7 @@ import {
   type BrowserAgentPermissions,
   type CandidateProfile,
   type DiscoveryRunResult,
+  type FitCompanyApplicationHistory,
   type JobDetail,
   type JobListingFactsInput,
   type JobPosting,
@@ -63,6 +64,7 @@ export async function readListingInBrowser(
     sourceLabel: string;
     context: BrowserListingReadContext;
     signal: AbortSignal;
+    extraInstructions?: readonly string[];
   },
 ): Promise<DiscoveryRunResult> {
   if (!deps.browserRuntime.runAgentDiscovery)
@@ -99,6 +101,7 @@ export async function readListingInBrowser(
       "When this page shows only part of the vacancy and points to the employer's own posting, such as an Apply on company website link, open that posting and read the vacancy there. When the page already carries the vacancy's full description, finish normally with needsPerson: false even if the Apply button requires signing in or completing a profile — leave applicationUrl null when no direct employer apply URL exists.",
       "If a missing or expired vacancy redirects to the board's main jobs index or search home, keep the vacancy's requested URL and record it as unavailable with closedReason. Leave finish.listingIndexUrl unset. Use that field for a distinct sub-index represented by the card, such as an employer's multi-role page or a category directory, so the search can collect its vacancies separately.",
       "Only sign in or set needsPerson: true when the vacancy's own description cannot be read without the person. Use this browser's imported session and the saved vault sign-in or Google sign-in when needed. Attempt permitted sign-in and site checks before asking the person. Never ask for or expose a password the vault can type. If a real attempt still leaves the vacancy unreadable, hand off on the open page with exactly what happened.",
+      ...(input.extraInstructions ?? []),
     ],
     targetJobCount: 1,
     maxSteps: Number.MAX_SAFE_INTEGER,
@@ -113,6 +116,14 @@ export type PostingReader = (
   signal: AbortSignal,
 ) => Promise<JobPosting>;
 
+/** Recorded prior application snapshot for one posting, supplied as facts to the reader model. */
+export interface PriorPostingApplicationFact {
+  state: string;
+  postingClosed: boolean;
+  disposition: string | null;
+  error: string | null;
+}
+
 /** A saved job's posting, read by the model in Nestor's browser. */
 export function createBrowserPostingReader(
   deps: BrowserListingReadDeps & {
@@ -122,12 +133,59 @@ export function createBrowserPostingReader(
       searchPreferences: JobSearchPreferences;
       settings: JobFinderSettings;
     }>;
+    /** Recorded sends, stops, and outcomes for the employer, to verify active cooldowns or caps. */
+    readCompanyHistory?: (
+      company: string,
+    ) => FitCompanyApplicationHistory | undefined;
+    /** Recorded latest application snapshot for this posting, supplied as facts (not a code veto). */
+    readPriorApplication?: (
+      jobId: number,
+    ) => PriorPostingApplicationFact | undefined;
   },
 ): PostingReader {
   return async (job, signal) => {
     const { profile, searchPreferences } = await deps.readInputs();
     const sighting =
       job.sightings.find((entry) => entry.url === job.url) ?? job.sightings[0];
+    const companyHistory = deps.readCompanyHistory?.(job.company);
+    const extraInstructions: string[] = [
+      "Pre-writer posting verification: check whether this vacancy is currently open and accepting active applications for this candidate before a tailored resume is written. Report a rejection (via extract_jobs rejected or save_jobs_from_data closedReason/rejection) ONLY for hard unavailability or ineligibility: category 'closed' if the posting is closed, expired, filled, or removed; category 'not_a_listing' if it is a waitlist, closed intake, or talent pool not accepting active applications for an open role; category 'place' if the posting or employer page states an explicit country, region, physical-residence, or work-authorization restriction that excludes this candidate given their location and work eligibility; category 'person_exclusion' if the posting or employer states an active application cooldown, re-application waiting period, or exhausted application cap given the recorded company application history. Do not reject for ordinary role fit, skill gaps, salary, or preferences.",
+    ];
+    if (
+      companyHistory &&
+      (companyHistory.priorSends.length > 0 ||
+        companyHistory.priorStops.length > 0 ||
+        (companyHistory.recordedOutcomes?.length ?? 0) > 0)
+    ) {
+      extraInstructions.push(
+        `Recorded company application history for ${job.company} (facts for checking whether an employer cooldown or application cap applies): ${JSON.stringify(companyHistory)}`,
+      );
+    }
+    const priorApplication = deps.readPriorApplication?.(job.id);
+    if (priorApplication) {
+      extraInstructions.push(
+        `Stored prior application record for this posting (prior history only — verify current status directly on the live employer page before deciding whether to reject): ${JSON.stringify(priorApplication)}.`,
+      );
+    }
+    if (job.facts.employerPageLocation) {
+      extraInstructions.push(
+        `Previously observed employer-page location evidence for this posting: ${JSON.stringify(job.facts.employerPageLocation)}`,
+      );
+    }
+    const fitParts: string[] = [];
+    if (job.fitScore !== null) fitParts.push(`fitScore=${job.fitScore}`);
+    if (job.fitStale) fitParts.push("fitStale=true");
+    if (job.fit?.limit)
+      fitParts.push(`fitLimit=${JSON.stringify(job.fit.limit)}`);
+    if (job.fitShort?.trim())
+      fitParts.push(`fitShort=${JSON.stringify(job.fitShort.trim())}`);
+    const fitSummary = job.fit?.summary?.trim() || job.fitSummary?.trim();
+    if (fitSummary) fitParts.push(`fitSummary=${JSON.stringify(fitSummary)}`);
+    if (fitParts.length > 0) {
+      extraInstructions.push(
+        `Stored prior fit assessment for this posting (prior assessment only — verify eligibility directly on the live employer page before deciding whether to reject): ${fitParts.join("; ")}.`,
+      );
+    }
     const discovery = await readListingInBrowser(deps, {
       listing: {
         url: job.url,
@@ -146,11 +204,14 @@ export function createBrowserPostingReader(
         readBrowserPermissions: async () =>
           browserAgentPermissionsOf((await deps.readInputs()).settings),
       },
+      extraInstructions,
       signal,
     });
     signal.throwIfAborted();
     const read = discovery.jobs.filter(
-      (candidate) => candidate.listingDetailFetch?.outcome === "enriched",
+      (candidate) =>
+        Boolean(candidate.searchRejection) ||
+        candidate.listingDetailFetch?.outcome === "enriched",
     );
     // The reading model says which vacancy it read is the requested one.
     const posting =

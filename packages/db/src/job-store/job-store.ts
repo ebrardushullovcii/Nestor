@@ -86,6 +86,7 @@ export {
   createResumeStore,
   ResumeChangedError,
   type ResumeStore,
+  type ResumeWriteLease,
 } from "./resumes";
 export {
   isForeignOsAbsolutePath,

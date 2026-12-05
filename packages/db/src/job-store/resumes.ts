@@ -38,9 +38,27 @@ export {
   rebaseResumePdfPath,
 };
 
-/** Apply takes a ready resume from either Shortlisted tab, including Original. */
-export const HAS_READY_RESUME = `j.stage IN ('shortlisted', 'resume') AND EXISTS (
-  SELECT 1 FROM resumes r WHERE r.job_id = j.id AND r.state = 'ready')`;
+/** A shortlisted/approved job with a written resume in `ready` state (can be approved). */
+export const HAS_WRITTEN_READY_RESUME = `j.stage IN ('shortlisted', 'resume') AND EXISTS (
+  SELECT 1 FROM resumes r WHERE r.job_id = j.id AND r.state = 'ready'
+)`;
+
+/**
+ * Apply takes a ready resume from either Shortlisted tab, including Original.
+ * When `writeResumesOnShortlist` is off (0), a shortlisted job with no written
+ * resume yet (or a queued one) is also claimable so Apply can verify the live
+ * posting first and generate the resume on demand.
+ */
+export const HAS_APPLY_READY_RESUME = `j.stage IN ('shortlisted', 'resume') AND (
+  EXISTS (SELECT 1 FROM resumes r WHERE r.job_id = j.id AND r.state = 'ready')
+  OR (
+    COALESCE((SELECT write_resumes_on_shortlist FROM profile_settings WHERE id = 1), 1) = 0
+    AND NOT EXISTS (SELECT 1 FROM resumes r WHERE r.job_id = j.id AND r.state IN ('writing', 'failed'))
+  )
+)`;
+
+/** Written ready resume predicate (kept as an alias for callers expecting written readiness). */
+export const HAS_READY_RESUME = HAS_WRITTEN_READY_RESUME;
 
 /**
  * A bulk choice can start a new application or retry an ordinary failure or
@@ -81,6 +99,14 @@ type PreviousResume = {
 };
 type StageStamp = { stage: JobStage; stage_at: number };
 const providerWaits = new WeakMap<JobStore, Set<number>>();
+const activeWriteLeases = new WeakMap<JobStore, Map<number, string>>();
+
+/** Lease returned when an in-process writer claims a job's resume row. */
+export interface ResumeWriteLease {
+  level: ResumeLevel;
+  updatedAt: string;
+  token?: string;
+}
 
 const iso = (ms: number | null) =>
   ms === null ? null : new Date(ms).toISOString();
@@ -122,6 +148,7 @@ export interface ResumeStore {
   statuses(ids: readonly number[]): Map<number, ResumeStatus>;
   /** Ready resumes matching the whole filter, including beyond the loaded page. */
   countReady(filter: JobFilter, bulk?: boolean): number;
+  applyReadyIds(ids: readonly number[]): Set<number>;
   bulkApplyReadyIds(ids: readonly number[]): Set<number>;
   /** Each job's newest application Apply has not finished, for the ids on screen. */
   openApplications(ids: readonly number[]): Map<number, ShortlistedApplication>;
@@ -133,20 +160,36 @@ export interface ResumeStore {
    * resume is no longer waiting.
    */
   startWriting(jobId: number, level: ResumeLevel): ResumeLevel | null;
-  /** Keeps a finished write, unless the job left Shortlisted meanwhile. */
-  finishWriting(jobId: number, draft: ResumeDraft | null): boolean;
-  failWriting(jobId: number, error: string): void;
+  /**
+   * Claims a shortlisted job's resume for an active in-process writer and
+   * returns the exact lease (`level` + `updatedAt`) that guards finishing or
+   * requeuing this write.
+   */
+  startWritingLease(
+    jobId: number,
+    level: ResumeLevel,
+  ): (ResumeWriteLease & { token: string }) | null;
+  /** Releases an in-process active write lease without changing the DB row. */
+  releaseWriteLease(jobId: number, lease: ResumeWriteLease): void;
+  /** Keeps a finished write, unless the job left Shortlisted or the lease was superseded. */
+  finishWriting(
+    jobId: number,
+    draft: ResumeDraft | null,
+    lease?: ResumeWriteLease,
+  ): boolean;
+  failWriting(jobId: number, error: string, lease?: ResumeWriteLease): void;
   /** Shortlisted jobs whose resume failed, oldest failure first, with why. */
   listFailed(): { jobId: number; error: string | null }[];
   /** Puts a failed write back in the queue at its own level. True when it was failed. */
   requeueFailed(jobId: number): boolean;
   setProviderWaiting(jobId: number, waiting: boolean): void;
   /**
-   * Puts a stopped write back in the queue: one job's, or with no id every
-   * write a closed app left behind.
+   * Puts a stopped write back in the queue: one job's (optionally guarded by
+   * its lease), or with no id every orphaned write a closed app left behind
+   * (never clobbering active in-process leases).
    */
-  requeue(jobId?: number): void;
-  parkWriting(jobId: number, error: string): void;
+  requeue(jobId?: number, lease?: ResumeWriteLease): void;
+  parkWriting(jobId: number, error: string, lease?: ResumeWriteLease): void;
 
   /** The person's edit. It needs approving again. */
   saveDraft(
@@ -202,6 +245,31 @@ export function createResumeStore(store: JobStore): ResumeStore {
     providerWaits.set(store, waiting);
   }
   const providerWaiting = waiting;
+  let leases = activeWriteLeases.get(store);
+  if (!leases) {
+    leases = new Map();
+    activeWriteLeases.set(store, leases);
+  }
+  const activeLeases = leases;
+  const clearLease = (jobId: number, lease?: ResumeWriteLease) => {
+    if (!lease) {
+      activeLeases.delete(jobId);
+      return;
+    }
+    if (!lease.token || activeLeases.get(jobId) === lease.token) {
+      activeLeases.delete(jobId);
+    }
+  };
+  const leaseMatchesRow = (
+    row: ResumeRow | undefined,
+    lease?: ResumeWriteLease,
+  ): boolean => {
+    if (!row || row.state !== "writing") return false;
+    if (!lease) return true;
+    return row.level === lease.level && iso(row.updated_at) === lease.updatedAt;
+  };
+  const nextStamp = (previous?: number | null) =>
+    Math.max(Date.now(), (previous ?? 0) + 1);
   const read = (jobId: number) =>
     sql(
       `SELECT r.*, f.sha256 AS pdf_sha256 FROM resumes r LEFT JOIN resume_pdf_assets f ON f.job_id = r.job_id AND f.path = r.pdf_path AND f.approved_at = r.approved_at WHERE r.job_id = ?`,
@@ -374,18 +442,29 @@ export function createResumeStore(store: JobStore): ResumeStore {
 
     countReady(filter, bulk = false) {
       const { where, params } = toFilterSql(filter);
+      const readiness = bulk
+        ? HAS_APPLY_READY_RESUME
+        : HAS_WRITTEN_READY_RESUME;
       const eligible = bulk ? `AND ${CAN_QUEUE_BULK_APPLICATION}` : "";
       return (
         sql(
-          `SELECT count(*) AS n FROM jobs j WHERE ${where} AND ${HAS_READY_RESUME} ${eligible}`,
+          `SELECT count(*) AS n FROM jobs j WHERE ${where} AND ${readiness} ${eligible}`,
         ).get(...params) as { n: number }
       ).n;
+    },
+
+    applyReadyIds(ids) {
+      const rows = sql(
+        `SELECT j.id FROM jobs j WHERE j.id IN (SELECT value FROM json_each(?))
+          AND ${HAS_APPLY_READY_RESUME}`,
+      ).all(JSON.stringify(ids)) as { id: number }[];
+      return new Set(rows.map((row) => row.id));
     },
 
     bulkApplyReadyIds(ids) {
       const rows = sql(
         `SELECT j.id FROM jobs j WHERE j.id IN (SELECT value FROM json_each(?))
-          AND ${HAS_READY_RESUME} AND ${CAN_QUEUE_BULK_APPLICATION}`,
+          AND ${HAS_APPLY_READY_RESUME} AND ${CAN_QUEUE_BULK_APPLICATION}`,
       ).all(JSON.stringify(ids)) as { id: number }[];
       return new Set(rows.map((row) => row.id));
     },
@@ -444,29 +523,56 @@ export function createResumeStore(store: JobStore): ResumeStore {
         // An Undo or a finished write since this was queued wins.
         if (row && row.state !== "queued") return null;
         const writing = row?.level ?? level;
+        const now = nextStamp(row?.updated_at);
         sql(
           `INSERT INTO resumes (job_id, level, state, updated_at) VALUES (?, ?, 'writing', ?)
            ON CONFLICT (job_id) DO UPDATE SET state = 'writing', error = NULL, updated_at = excluded.updated_at`,
-        ).run(jobId, writing, Date.now());
+        ).run(jobId, writing, now);
         changed(jobId);
         return writing;
       });
     },
 
-    finishWriting(jobId, draft) {
+    startWritingLease(jobId, level) {
+      return store.transaction(() => {
+        if (stageOf(jobId) !== "shortlisted") return null;
+        const row = read(jobId);
+        // An Undo or a finished write since this was queued wins.
+        if (row && row.state !== "queued") return null;
+        const writing = row?.level ?? level;
+        const now = nextStamp(row?.updated_at);
+        const token = randomUUID();
+        sql(
+          `INSERT INTO resumes (job_id, level, state, updated_at) VALUES (?, ?, 'writing', ?)
+           ON CONFLICT (job_id) DO UPDATE SET state = 'writing', error = NULL, updated_at = excluded.updated_at`,
+        ).run(jobId, writing, now);
+        activeLeases.set(jobId, token);
+        changed(jobId);
+        return { level: writing, updatedAt: new Date(now).toISOString(), token };
+      });
+    },
+
+    releaseWriteLease(jobId, lease) {
+      clearLease(jobId, lease);
+    },
+
+    finishWriting(jobId, draft, lease) {
       return store.transaction(() => {
         const row = read(jobId);
-        if (stageOf(jobId) !== "shortlisted" || row?.state !== "writing") {
+        if (stageOf(jobId) !== "shortlisted" || !leaseMatchesRow(row, lease)) {
+          if (lease) clearLease(jobId, lease);
           return false;
         }
+        const now = nextStamp(row!.updated_at);
         sql(
           `UPDATE resumes SET state = 'ready', error = NULL, draft_json = ?, updated_at = ?
            WHERE job_id = ?`,
         ).run(
           draft ? compactStoredResumeDraftJson(sql, draft) : null,
-          Date.now(),
+          now,
           jobId,
         );
+        clearLease(jobId, lease);
         changed(jobId);
         return true;
       });
@@ -479,13 +585,20 @@ export function createResumeStore(store: JobStore): ResumeStore {
       if (before !== waiting) changed(jobId);
     },
 
-    failWriting(jobId, error) {
+    failWriting(jobId, error, lease) {
       store.transaction(() => {
+        const row = read(jobId);
+        if (!leaseMatchesRow(row, lease)) {
+          if (lease) clearLease(jobId, lease);
+          return;
+        }
+        const now = nextStamp(row!.updated_at);
         const result = sql(
           `UPDATE resumes SET state = 'failed', error = ?, updated_at = ?
            WHERE job_id = ? AND state = 'writing'
              AND EXISTS (SELECT 1 FROM jobs j WHERE j.id = resumes.job_id AND j.stage <> 'applied')`,
-        ).run(error, Date.now(), jobId);
+        ).run(error, now, jobId);
+        clearLease(jobId, lease);
         if (Number(result.changes) > 0) changed(jobId);
       });
     },
@@ -502,35 +615,73 @@ export function createResumeStore(store: JobStore): ResumeStore {
 
     requeueFailed(jobId) {
       return store.transaction(() => {
+        const row = read(jobId);
+        const now = nextStamp(row?.updated_at);
         const result = sql(
           `UPDATE resumes SET state = 'queued', error = NULL, updated_at = ?
            WHERE job_id = ? AND state = 'failed'`,
-        ).run(Date.now(), jobId);
+        ).run(now, jobId);
         if (Number(result.changes) === 0) return false;
         changed(jobId);
         return true;
       });
     },
 
-    requeue(jobId) {
-      if (jobId === undefined) {
-        sql(
-          "UPDATE resumes SET state = 'queued' WHERE state = 'writing'",
-        ).run();
-        return;
-      }
-      sql(
-        "UPDATE resumes SET state = 'queued' WHERE job_id = ? AND state = 'writing'",
-      ).run(jobId);
+    requeue(jobId, lease) {
+      store.transaction(() => {
+        if (jobId === undefined) {
+          const activeIds = JSON.stringify([...activeLeases.keys()]);
+          const rows = sql(
+            `SELECT job_id FROM resumes
+             WHERE state = 'writing'
+               AND job_id NOT IN (SELECT value FROM json_each(?))`,
+          ).all(activeIds) as { job_id: number }[];
+          if (rows.length === 0) return;
+          const now = Date.now();
+          const ids = rows.map((row) => row.job_id);
+          sql(
+            `UPDATE resumes
+             SET state = 'queued',
+                 updated_at = CASE WHEN ? > updated_at THEN ? ELSE updated_at + 1 END
+             WHERE state = 'writing'
+               AND job_id IN (SELECT value FROM json_each(?))`,
+          ).run(now, now, JSON.stringify(ids));
+          store.notify({
+            cause: "resume",
+            stages: ["shortlisted"],
+            ids,
+            searchId: null,
+          });
+          return;
+        }
+        const row = read(jobId);
+        if (!leaseMatchesRow(row, lease)) {
+          if (lease) clearLease(jobId, lease);
+          return;
+        }
+        const now = nextStamp(row!.updated_at);
+        const result = sql(
+          "UPDATE resumes SET state = 'queued', updated_at = ? WHERE job_id = ? AND state = 'writing'",
+        ).run(now, jobId);
+        clearLease(jobId, lease);
+        if (Number(result.changes) > 0) changed(jobId);
+      });
     },
 
-    parkWriting(jobId, error) {
+    parkWriting(jobId, error, lease) {
       store.transaction(() => {
+        const row = read(jobId);
+        if (!leaseMatchesRow(row, lease)) {
+          if (lease) clearLease(jobId, lease);
+          return;
+        }
+        const now = nextStamp(row!.updated_at);
         const result = sql(
           `UPDATE resumes SET state = 'queued', error = ?, updated_at = ?
            WHERE job_id = ? AND state = 'writing'`,
-        ).run(error, Date.now(), jobId);
-        if (result.changes) changed(jobId);
+        ).run(error, now, jobId);
+        clearLease(jobId, lease);
+        if (Number(result.changes) > 0) changed(jobId);
       });
     },
 
@@ -642,7 +793,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
     setLevel(jobId, level) {
       return store.transaction(() => {
         const row = read(jobId);
-        const now = Date.now();
+        const now = nextStamp(row?.updated_at);
         const stages = unapprove(jobId, now);
         const previous: PreviousResume | null = row
           ? {
@@ -667,6 +818,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
              error = NULL, updated_at = excluded.updated_at, previous_json = excluded.previous_json,
              approved_at = NULL, pdf_path = NULL`,
         ).run(jobId, level, now, previous ? JSON.stringify(previous) : null);
+        activeLeases.delete(jobId);
         changed(jobId, stages);
         return toStored(require(jobId));
       });
@@ -694,7 +846,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
           throw new ResumeChangedError(
             "This resume changed since that level change. Later job moves were kept.",
           );
-        const now = Date.now();
+        const now = nextStamp(row.updated_at);
         const previousSha =
           previous.pdfSha256 ??
           (previous.pdfPath && previous.approvedAt !== null
@@ -730,6 +882,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
           restoredPdfPath,
           jobId,
         );
+        activeLeases.delete(jobId);
         const stages: JobStage[] = ["shortlisted"];
         if (previous.approvedAt !== null && stageOf(jobId) === "shortlisted") {
           sql(

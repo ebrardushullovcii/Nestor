@@ -60,14 +60,12 @@ export function buildResumeDraftIdentity(
   profile: ResumeRenderProfile,
 ): ResumeDraftIdentity {
   const resolvedIdentity = resolveResumeContactIdentity(profile);
+  const activeLinks = profile.links.filter((link) => !link.isDraft && link.url);
   const preferredLinks = profile.applicationIdentity.preferredLinkIds
-    .map((linkId) =>
-      profile.links.find((link) => link.id === linkId && link.url),
-    )
+    .map((linkId) => activeLinks.find((link) => link.id === linkId))
     .filter((link): link is NonNullable<typeof link> => Boolean(link?.url));
-  const fallbackLinks = profile.links.filter(
+  const fallbackLinks = activeLinks.filter(
     (link) =>
-      link.url &&
       ["portfolio", "github", "website", "case_study"].includes(
         link.kind ?? "",
       ) &&
