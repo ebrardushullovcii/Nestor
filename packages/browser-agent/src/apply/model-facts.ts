@@ -336,10 +336,16 @@ function employersKnownAndIncompatible(
   );
 }
 
+type SanitizedHistoryApplication = Omit<
+  NonNullable<ApplyAnswerSources["history"]>["applications"][number],
+  "url"
+> & { url?: string };
+
 function sanitizeApplicationRecordUrls<
   T extends NonNullable<ApplyAnswerSources["history"]>["applications"][number],
->(record: T): T {
-  const url = sanitizeRecordedUrl(record.url) ?? record.url;
+>(record: T): Omit<T, "url"> & { url?: string } {
+  const { url: rawUrl, ...rest } = record;
+  const url = sanitizeRecordedUrl(rawUrl) ?? undefined;
   const applyUrl = record.applyUrl
     ? sanitizeRecordedUrl(record.applyUrl)
     : null;
@@ -347,8 +353,8 @@ function sanitizeApplicationRecordUrls<
     ?.map((entry) => sanitizeRecordedUrl(entry))
     .filter((entry): entry is string => Boolean(entry));
   return {
-    ...record,
-    url,
+    ...rest,
+    ...(url !== undefined ? { url } : {}),
     applyUrl,
     ...(record.recordedUrls !== undefined
       ? recordedUrls?.length
@@ -369,11 +375,7 @@ function firstPathSegment(url: string | null | undefined): string | null {
   return segment ? segment.toLowerCase() : null;
 }
 
-function recordUrls(
-  application: NonNullable<
-    ApplyAnswerSources["history"]
-  >["applications"][number],
-): string[] {
+function recordUrls(application: SanitizedHistoryApplication): string[] {
   return [
     application.applyUrl,
     application.url,
@@ -385,7 +387,7 @@ function recordUrls(
 }
 
 function compactUnrelatedApplication(
-  record: NonNullable<ApplyAnswerSources["history"]>["applications"][number] & {
+  record: SanitizedHistoryApplication & {
     tracker?:
       | NonNullable<ApplyAnswerSources["history"]>["tracker"][number]
       | undefined;
@@ -401,7 +403,7 @@ function compactUnrelatedApplication(
     state: record.state,
     submittedAt: record.submittedAt,
     updatedAt: record.updatedAt,
-    url: record.url,
+    ...(record.url !== undefined ? { url: record.url } : {}),
     applyUrl: record.applyUrl,
     ...(record.submissionOutcome
       ? {
@@ -449,15 +451,13 @@ function modelHistory(
     (a, b) => a.id - b.id,
   );
   let currentApplication:
-    | (NonNullable<ApplyAnswerSources["history"]>["applications"][number] & {
+    | (SanitizedHistoryApplication & {
         tracker?:
           | NonNullable<ApplyAnswerSources["history"]>["tracker"][number]
           | undefined;
       })
     | undefined;
-  const nonCurrent: (NonNullable<
-    ApplyAnswerSources["history"]
-  >["applications"][number] & {
+  const nonCurrent: (SanitizedHistoryApplication & {
     tracker?:
       | NonNullable<ApplyAnswerSources["history"]>["tracker"][number]
       | undefined;
@@ -476,7 +476,7 @@ function modelHistory(
   // leak records across employers.
   const targetCompany = currentApplication?.company ?? posting.company;
   const targetUrls = [
-    startingUrl,
+    sanitizeRecordedUrl(startingUrl),
     currentApplication?.applyUrl,
     currentApplication?.url,
   ].filter((value): value is string => Boolean(value));
@@ -510,7 +510,10 @@ function modelHistory(
     }
   };
   registerOriginCompany(targetCompany, targetUrls);
-  for (const app of applications) {
+  for (const app of [
+    ...(currentApplication ? [currentApplication] : []),
+    ...nonCurrent,
+  ]) {
     registerOriginCompany(app.company, recordUrls(app));
   }
 

@@ -1247,4 +1247,101 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     expect(read71?.siteInstructions.join("\n")).toContain("recordedOutcomes");
     expect(env.createResumeDraft).not.toHaveBeenCalled();
   });
+
+  it("propagates redirected/wrong-role mismatch with ZERO resume_writer calls even when full saved text exists, without marking the job closed or skipped", async () => {
+    const env = await setupApplyEnv({
+      writeResumesOnShortlist: false,
+      tailoringMode: "balanced",
+      readsByUrl: {
+        "https://replica.test/jobs/81": {
+          title: "Principal Finance Controller",
+          description:
+            "Own financial reporting and quarterly audits — this role is now closed.",
+          requestedListingMatch: {
+            same: false,
+            reason:
+              "The link redirected to a Principal Finance Controller vacancy instead of the requested engineer role.",
+          },
+          // Even when the redirected page is also closed, mismatch wins so the
+          // requested job is NOT wrongly marked closed or ineligible.
+          searchRejection: {
+            category: "closed",
+            reason: "The redirected finance role is closed.",
+          },
+        },
+        "https://replica.test/jobs/82": {
+          title: "Intern Office Coordinator",
+          description: "Support office logistics as a summer intern.",
+          requestedListingMatch: {
+            same: false,
+            reason:
+              "The link opened an intern coordinator page instead of the requested role.",
+          },
+        },
+      },
+    });
+
+    const [applyJobId, queueJobId] = env.store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        // Full saved description (saved === true!) on on-demand Apply:
+        makeJob(81, {
+          description:
+            "Full saved description for Senior TypeScript Engineer 81: build distributed backend services, lead architecture reviews, and mentor engineers.",
+          facts: { fullListingRead: true },
+        }),
+        // Full saved description with fullListingRead: false for background queue:
+        makeJob(82, {
+          description:
+            "Full saved description for Senior TypeScript Engineer 82: ship TypeScript APIs, own observability, and partner across teams.",
+          facts: { fullListingRead: false },
+        }),
+      ],
+    }).added as [number, number];
+
+    env.store.moveJobs({
+      selection: { ids: [applyJobId, queueJobId] },
+      to: "shortlisted",
+    });
+
+    // 1. On-demand Apply path: fails cleanly with mismatch message (not closed/skipped),
+    // makes ZERO resume_writer calls, ZERO executeApplicationFlow calls, and ZERO onError calls.
+    env.applications.applyJobs(
+      { selection: { ids: [applyJobId] } },
+      "confirm_before_submit",
+    );
+    await env.applicationService.start();
+
+    await vi.waitFor(
+      () => {
+        const app = env.applications.forJobs([applyJobId])[0];
+        expect(app?.state).toBe("failed");
+      },
+      { timeout: 10_000 },
+    );
+
+    const failedApp = env.applications.forJobs([applyJobId])[0]!;
+    expect(failedApp.state).toBe("failed");
+    expect(failedApp.error).toContain("The listing opened a different role:");
+    expect(failedApp.error).toContain("Principal Finance Controller");
+    expect(env.resumes.get(applyJobId)).toBeNull();
+    expect(env.onError).not.toHaveBeenCalled();
+    expect(env.createResumeDraft).not.toHaveBeenCalled();
+    expect(env.executeApplicationFlow).not.toHaveBeenCalled();
+
+    // 2. Background resumeService rewrite path with full saved description:
+    // fails cleanly with PostingMismatchError message and makes ZERO resume_writer calls.
+    env.resumeService.start();
+    env.resumeService.setLevel(queueJobId, "tailored");
+    await vi.waitFor(
+      () => {
+        expect(env.resumes.get(queueJobId)?.state).toBe("failed");
+      },
+      { timeout: 10_000 },
+    );
+    expect(env.resumes.get(queueJobId)?.error).toBe(
+      "The listing opened a different role: The link opened an intern coordinator page instead of the requested role. Check the job link before writing its resume.",
+    );
+    expect(env.createResumeDraft).not.toHaveBeenCalled();
+  });
 });

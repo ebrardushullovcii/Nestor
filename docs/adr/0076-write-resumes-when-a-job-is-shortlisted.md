@@ -1,6 +1,7 @@
 # ADR 0076: Write a resume when a job is shortlisted
 
 Status: superseded: shortlisting queues job-store resume rows for up to six adaptive writers, replacing intelligence.resumeOnShortlistJobIds and the old batch pipeline (588a399e, 28b98333).
+Note (M4, #655, `9b0fe015`): Apply now generates resumes on demand when no ready resume exists, running live pre-writer open/eligibility verification before invoking `resume_writer`.
 
 ## Context
 

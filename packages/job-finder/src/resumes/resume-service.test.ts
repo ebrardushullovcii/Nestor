@@ -427,6 +427,44 @@ describe("resumes on the store", () => {
     expect(write).not.toHaveBeenCalled();
   });
 
+  it("does not fall back to saved posting text when the reading model says the page is another role", async () => {
+    const browserRuntime = browserReads({
+      title: "Intern Operations Planner",
+      description: "Support the planning team as an intern.",
+      requestedListingMatch: {
+        same: false,
+        reason: "This page redirected to the intern vacancy, not the lead role.",
+      },
+    });
+    const base = createDeterministicJobFinderAiClient();
+    const write = vi.fn((input: Parameters<typeof base.createResumeDraft>[0]) =>
+      base.createResumeDraft(input),
+    );
+    const { store, service } = setup({
+      aiClient: { ...base, createResumeDraft: write },
+      browserRuntime,
+    });
+    const [id] = store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        {
+          ...found(3),
+          title: "Lead Operations Planner",
+          // Full saved description beyond heading, but fullListingRead: false triggers live read.
+          description:
+            "Lead quarterly capacity planning, coordinate global supply operations, and mentor senior planners across regions.",
+          facts: { fullListingRead: false },
+        },
+      ],
+    }).added;
+    store.moveJobs({ selection: { ids: [id!] }, to: "shortlisted" });
+    await waitFor(() => expect(service.get(id!).resume?.state).toBe("failed"));
+    expect(service.get(id!).resume?.error).toBe(
+      "The listing opened a different role: This page redirected to the intern vacancy, not the lead role. Check the job link before writing its resume.",
+    );
+    expect(write).not.toHaveBeenCalled();
+  });
+
   it("writes from a reworded posting title the reading model says is the same posting", async () => {
     const browserRuntime = browserReads({
       title: "Operations Planning Lead (m/w/d)",

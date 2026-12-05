@@ -2,6 +2,7 @@ import {
   createResumeListingReader,
   PostingClosedError,
   PostingIneligibleError,
+  PostingMismatchError,
 } from "./read-resume-listing";
 import { createResumeCommandReads } from "./resume-commands";
 import { editResumeDraft, dropsResumeContent } from "./edit-resume";
@@ -711,7 +712,8 @@ export function createResumeService(deps: ResumeServiceDeps) {
 function describeFailure(error: unknown): string {
   if (
     error instanceof PostingClosedError ||
-    error instanceof PostingIneligibleError
+    error instanceof PostingIneligibleError ||
+    error instanceof PostingMismatchError
   )
     return error.message;
   const access = getAiProviderAccessFailure(error);

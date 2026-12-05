@@ -66,9 +66,11 @@ import {
 import {
   createJobSitesStore,
   createResumeStore,
+  selectEffectiveSendOutcomes,
   type JobStore,
   type ResumeWriteLease,
   type SendGuards,
+  type SendKeyPointerForSelection,
 } from "@nestor/db/job-store";
 import {
   sanitizeDurableMailboxEvidence,
@@ -126,6 +128,7 @@ import {
   createResumeListingReader,
   PostingClosedError,
   PostingIneligibleError,
+  PostingMismatchError,
 } from "../resumes/read-resume-listing";
 import { createBrowserPostingReader } from "../internal/browser-listing-read";
 import {
@@ -170,7 +173,8 @@ export interface ApplicationServiceDeps {
       | "getApplicationAuthorityEnvelope"
       | "commitApplicationAuthorityEnvelope"
       | "replaceApplicationAuthorityEnvelope"
-    >;
+    > &
+    Partial<Pick<SendGuards, "listSubmissionIdempotencyRecords">>;
   readInputs(): Promise<{
     profile: CandidateProfile;
     settings: JobFinderSettings;
@@ -343,11 +347,7 @@ function pickAuthoritativePostingUrl(
   app: CandidateApplicationHistory["applications"][number],
   evidence: readonly { destination: { origin: string; safePath: string } }[],
   origin: string,
-): string {
-  const safeApplyUrl = sanitizeRecordedUrl(app.applyUrl);
-  if (safeApplyUrl && isSpecificPriorSendUrl(safeApplyUrl)) {
-    return safeApplyUrl;
-  }
+): string | undefined {
   const outcomeUrls = [...evidence]
     .reverse()
     .map((item) =>
@@ -363,6 +363,11 @@ function pickAuthoritativePostingUrl(
     outcomeUrls.find((url) => !isApiPathUrl(url)) ??
     outcomeUrls[0];
   if (outcomeMatch) return outcomeMatch;
+
+  const safeApplyUrl = sanitizeRecordedUrl(app.applyUrl);
+  if (safeApplyUrl && isSpecificPriorSendUrl(safeApplyUrl)) {
+    return safeApplyUrl;
+  }
 
   const recordedUrls = (app.recordedUrls ?? [])
     .map((url) => sanitizeRecordedUrl(url))
@@ -380,7 +385,78 @@ function pickAuthoritativePostingUrl(
     recordedUrls[0];
   if (recordedMatch) return recordedMatch;
 
-  return safeApplyUrl ?? sanitizeRecordedUrl(app.url) ?? app.url;
+  return safeApplyUrl ?? sanitizeRecordedUrl(app.url) ?? undefined;
+}
+
+/**
+ * Resolves the effective send outcome per idempotency key from the append-only
+ * ledger using the same shared `selectEffectiveSendOutcomes` rule as Fit and
+ * `sentPages`. Loads `send_keys` once via `listSubmissionIdempotencyRecords`
+ * when available instead of reloading the full key table per historical key,
+ * falling back to cached `getSubmissionIdempotencyRecord` calls only for
+ * minimal test stubs.
+ */
+async function selectEffectivePriorOutcomes(
+  repository: Partial<
+    Pick<
+      SendGuards,
+      "listSubmissionIdempotencyRecords" | "getSubmissionIdempotencyRecord"
+    >
+  >,
+  parsedOutcomes: readonly SubmissionOutcomeRecord[],
+): Promise<SubmissionOutcomeRecord[]> {
+  if (parsedOutcomes.length === 0) return [];
+
+  let keyPointers: SendKeyPointerForSelection[] = [];
+  if (repository.listSubmissionIdempotencyRecords) {
+    const records = await repository.listSubmissionIdempotencyRecords();
+    keyPointers = records.map((record) => ({
+      idempotencyKey: record.idempotencyKey,
+      preflightId: record.preflightId,
+      outcomeId: record.outcomeId,
+      outcome: record.outcome,
+    }));
+  } else if (repository.getSubmissionIdempotencyRecord) {
+    const distinctKeys = [
+      ...new Set(
+        parsedOutcomes
+          .map((record) => record.idempotencyKey.trim())
+          .filter((key) => key.length > 0),
+      ),
+    ];
+    const fetched = await Promise.all(
+      distinctKeys.map((key) =>
+        repository.getSubmissionIdempotencyRecord!(key),
+      ),
+    );
+    keyPointers = fetched.flatMap((record) =>
+      record
+        ? [
+            {
+              idempotencyKey: record.idempotencyKey,
+              preflightId: record.preflightId,
+              outcomeId: record.outcomeId,
+              outcome: record.outcome,
+            },
+          ]
+        : [],
+    );
+  }
+
+  return selectEffectiveSendOutcomes(
+    parsedOutcomes.map((record) => ({
+      id: record.id,
+      jobId: record.jobId,
+      outcome: record.outcome,
+      idempotencyKey: record.idempotencyKey,
+      preflightId: record.preflightId,
+      attemptedAt: record.attemptedAt,
+      verifiedAt: record.verifiedAt,
+      evidence: record.evidence,
+      item: record,
+    })),
+    keyPointers,
+  );
 }
 
 /** Recorded site evidence is supplied as facts, without interpreting the site's words. */
@@ -388,7 +464,13 @@ export async function readPriorSiteSendOutcomes(
   repository: Pick<
     SubmitPreparedApplicationRepository,
     "listSubmissionOutcomeRecords" | "getSubmissionPreflightRecord"
-  >,
+  > &
+    Partial<
+      Pick<
+        SendGuards,
+        "listSubmissionIdempotencyRecords" | "getSubmissionIdempotencyRecord"
+      >
+    >,
   origin: string,
   options?: {
     applications?: readonly CandidateApplicationHistory["applications"][number][];
@@ -403,10 +485,14 @@ export async function readPriorSiteSendOutcomes(
   const byJobId = new Map(
     knownApplications.map((app) => [String(app.jobId), app]),
   );
-  const parsedOutcomes = outcomes.flatMap((entry) => {
+  const allParsedOutcomes = outcomes.flatMap((entry) => {
     const parsed = SubmissionOutcomeRecordSchema.safeParse(entry);
     return parsed.success ? [parsed.data] : [];
   });
+  const parsedOutcomes = await selectEffectivePriorOutcomes(
+    repository,
+    allParsedOutcomes,
+  );
 
   const preflightOriginById = new Map<string, string | null>();
   const getPreflightOrigin = async (
@@ -472,25 +558,13 @@ export async function readPriorSiteSendOutcomes(
 
   const settledIdempotencyKeys = new Set<string>();
   const settledPreflightIds = new Set<string>();
-  const submittedApplicationRecordIds = new Set<string>();
-  const submittedJobIds = new Set<string>();
   for (const record of parsedOutcomes) {
     if (record.outcome !== "outcome_uncertain") {
-      settledIdempotencyKeys.add(record.idempotencyKey);
-      settledPreflightIds.add(record.preflightId);
-    }
-    if (record.outcome === "submitted") {
-      submittedApplicationRecordIds.add(record.applicationRecordId);
-      submittedJobIds.add(record.jobId);
-    }
-  }
-  for (const app of knownApplications) {
-    if (
-      app.state === "submitted" ||
-      app.submissionOutcome?.outcome === "submitted"
-    ) {
-      submittedApplicationRecordIds.add(`application_${app.id}`);
-      submittedJobIds.add(String(app.jobId));
+      if (record.idempotencyKey) {
+        settledIdempotencyKeys.add(record.idempotencyKey);
+      } else if (record.preflightId) {
+        settledPreflightIds.add(record.preflightId);
+      }
     }
   }
 
@@ -509,10 +583,8 @@ export async function readPriorSiteSendOutcomes(
       } = record;
       if (
         outcome === "outcome_uncertain" &&
-        (settledIdempotencyKeys.has(idempotencyKey) ||
-          settledPreflightIds.has(preflightId) ||
-          submittedApplicationRecordIds.has(applicationRecordId) ||
-          submittedJobIds.has(jobId))
+        ((idempotencyKey && settledIdempotencyKeys.has(idempotencyKey)) ||
+          (!idempotencyKey && settledPreflightIds.has(preflightId)))
       ) {
         return null;
       }
@@ -555,6 +627,15 @@ export async function readPriorSiteSendOutcomes(
         if (!sameOriginMatch || summaries.length === 0) return null;
       }
       if (app) matchedApplicationIds.add(app.id);
+      const postingUrl = app
+        ? pickAuthoritativePostingUrl(
+            app,
+            outcome === "submitted"
+              ? evidence
+              : (app.submissionOutcome?.evidence ?? []),
+            origin,
+          )
+        : undefined;
       return {
         outcome,
         attemptedAt,
@@ -569,13 +650,7 @@ export async function readPriorSiteSendOutcomes(
               submittedAt:
                 app.submittedAt ??
                 (outcome === "submitted" ? (verifiedAt ?? attemptedAt) : null),
-              postingUrl: pickAuthoritativePostingUrl(
-                app,
-                outcome === "submitted"
-                  ? evidence
-                  : (app.submissionOutcome?.evidence ?? []),
-                origin,
-              ),
+              ...(postingUrl ? { postingUrl } : {}),
               state: app.state,
             }
           : outcome === "submitted" && verifiedAt
@@ -617,6 +692,11 @@ export async function readPriorSiteSendOutcomes(
         ) ?? []
       ).filter(Boolean),
     );
+    const postingUrl = pickAuthoritativePostingUrl(
+      app,
+      app.submissionOutcome?.evidence ?? [],
+      origin,
+    );
     results.push({
       outcome: "submitted",
       attemptedAt:
@@ -630,11 +710,7 @@ export async function readPriorSiteSendOutcomes(
         app.submissionOutcome?.verifiedAt ??
         app.submissionOutcome?.attemptedAt ??
         null,
-      postingUrl: pickAuthoritativePostingUrl(
-        app,
-        app.submissionOutcome?.evidence ?? [],
-        origin,
-      ),
+      ...(postingUrl ? { postingUrl } : {}),
       state: app.state,
     });
   }
@@ -1266,6 +1342,17 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               state: "failed",
               error: error.message,
             });
+          return;
+        }
+        if (error instanceof PostingMismatchError) {
+          signal.throwIfAborted();
+          if (!current(row)) return;
+          applications.finishPreparation({
+            id: row.id,
+            attempt: row.attempt,
+            state: "failed",
+            error: error.message,
+          });
           return;
         }
         throw error;

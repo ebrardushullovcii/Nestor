@@ -23,6 +23,11 @@ export class PostingClosedError extends Error {
   override name = "PostingClosedError";
 }
 
+/** The posting link opened a different role than requested; no resume is written for it. */
+export class PostingMismatchError extends Error {
+  override name = "PostingMismatchError";
+}
+
 export type PostingIneligibleReasonKind =
   | "waitlisted"
   | "region_ineligible"
@@ -98,6 +103,7 @@ export function createResumeListingReader(deps: {
       if (
         error instanceof PostingClosedError ||
         error instanceof PostingIneligibleError ||
+        error instanceof PostingMismatchError ||
         getRejectedModelRequest(error)
       )
         throw error;
@@ -115,7 +121,7 @@ export function createResumeListingReader(deps: {
     // Check listing identity BEFORE searchRejection so a redirect to a
     // different rejected vacancy never closes or skips the requested job.
     if (posting.requestedListingMatch?.same === false)
-      throw new Error(
+      throw new PostingMismatchError(
         `The listing opened a different role: ${posting.requestedListingMatch.reason} Check the job link before writing its resume.`,
       );
     const rejection = posting.searchRejection;
