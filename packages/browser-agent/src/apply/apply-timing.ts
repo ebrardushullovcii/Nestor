@@ -169,9 +169,9 @@ export function createApplyTiming(now: () => Date) {
         measure("read_text", "pageReadMs", () => hands.readText(ref)),
       ...(hands.inspectPicker
         ? {
-            inspectPicker: (ref: string) =>
+            inspectPicker: (ref, options) =>
               measure("inspect_picker", "pageReadMs", () =>
-                hands.inspectPicker!(ref),
+                hands.inspectPicker!(ref, options),
               ),
           }
         : {}),
@@ -187,6 +187,14 @@ export function createApplyTiming(now: () => Date) {
         measure("type", "writeMs", () => hands.fillText(ref, value)),
       chooseOption: (ref, value) =>
         measure("select", "writeMs", () => hands.chooseOption(ref, value)),
+      ...(hands.selectOption
+        ? {
+            selectOption: (ref, value, options) =>
+              measure("select", "writeMs", () =>
+                hands.selectOption!(ref, value, options),
+              ),
+          }
+        : {}),
       setToggle: (ref, checked) =>
         measure("set_checkbox", "writeMs", () => hands.setToggle(ref, checked)),
       uploadFile: (ref, file) =>

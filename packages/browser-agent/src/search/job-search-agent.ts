@@ -2079,17 +2079,25 @@ async function runJobSearchAgentPrivate(
           ? collected.findIndex((job) => jobKey(job) === jobKey(posting))
           : -1;
         const previous = existing >= 0 ? collected[existing] : undefined;
-        const nextPosting =
-          previous?.searchRejection && !posting.searchRejection
-            ? { ...posting, searchRejection: previous.searchRejection }
-            : posting;
+        const nextPosting = {
+          ...posting,
+          ...(previous?.searchRejection && !posting.searchRejection
+            ? { searchRejection: previous.searchRejection }
+            : {}),
+          ...(previous?.requestedListingMatch && !posting.requestedListingMatch
+            ? { requestedListingMatch: previous.requestedListingMatch }
+            : {}),
+        };
         if (
           existing >= 0 &&
           ((fullPostingText &&
             previous?.listingDetailFetch?.outcome !== "enriched") ||
             (searchRejection &&
               JSON.stringify(previous?.searchRejection ?? null) !==
-                JSON.stringify(searchRejection)))
+                JSON.stringify(searchRejection)) ||
+            (posting.requestedListingMatch &&
+              JSON.stringify(previous?.requestedListingMatch ?? null) !==
+                JSON.stringify(posting.requestedListingMatch)))
         ) {
           collected[existing] = nextPosting;
           added.push(nextPosting);

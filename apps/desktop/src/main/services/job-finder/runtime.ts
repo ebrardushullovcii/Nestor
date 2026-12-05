@@ -511,7 +511,20 @@ async function createJobFinderRuntime(
   if (closing) throw new Error("Job Finder is closing.");
 
   installDiscoveryFeedWorkers();
-  // A posting a job lacks is read by the model in this browser, with its
+  let markRuntimeReady!: () => void;
+  const runtimeReady = new Promise<void>((resolve) => {
+    markRuntimeReady = resolve;
+  });
+  const waitForBrowserReady = usesEmbeddedBrowser
+    ? async () => {
+        await runtimeReady;
+        if (closing) throw new Error("Job Finder is closing.");
+        const embedded = await loadEmbeddedBrowser();
+        if (closing) throw new Error("Job Finder is closing.");
+        await embedded.waitUntilReady();
+      }
+    : undefined;
+  // A posting is verified live by the model in this browser, with its
   // sign-ins, the way search reads the listings it keeps.
   startResumeService({
     aiClient,
@@ -519,10 +532,7 @@ async function createJobFinderRuntime(
     browserRuntime,
     repository,
     isSearchActive: () => searchRunner?.isActive() ?? false,
-  });
-  let markRuntimeReady!: () => void;
-  const runtimeReady = new Promise<void>((resolve) => {
-    markRuntimeReady = resolve;
+    ...(waitForBrowserReady ? { waitForBrowserReady } : {}),
   });
   const applicationService = await startApplicationService({
     repository,
@@ -534,17 +544,7 @@ async function createJobFinderRuntime(
       const control = await repository.getActivityControl();
       return control.paused && control.pauseBehavior !== "finish_current";
     },
-    ...(usesEmbeddedBrowser
-      ? {
-          waitForBrowserReady: async () => {
-            await runtimeReady;
-            if (closing) throw new Error("Job Finder is closing.");
-            const embedded = await loadEmbeddedBrowser();
-            if (closing) throw new Error("Job Finder is closing.");
-            await embedded.waitUntilReady();
-          },
-        }
-      : {}),
+    ...(waitForBrowserReady ? { waitForBrowserReady } : {}),
   });
   let profileService: ProfileService;
   try {

@@ -53,7 +53,15 @@ export const HAS_APPLY_READY_RESUME = `j.stage IN ('shortlisted', 'resume') AND 
   EXISTS (SELECT 1 FROM resumes r WHERE r.job_id = j.id AND r.state = 'ready')
   OR (
     COALESCE((SELECT write_resumes_on_shortlist FROM profile_settings WHERE id = 1), 1) = 0
-    AND NOT EXISTS (SELECT 1 FROM resumes r WHERE r.job_id = j.id AND r.state IN ('writing', 'failed'))
+    AND NOT EXISTS (
+      SELECT 1 FROM resumes r
+      WHERE r.job_id = j.id
+        AND (r.state = 'writing' OR (r.state = 'failed' AND r.recoverable_read = 0))
+    )
+  )
+  OR EXISTS (
+    SELECT 1 FROM resumes r
+    WHERE r.job_id = j.id AND r.state = 'failed' AND r.recoverable_read = 1
   )
 )`;
 
@@ -79,6 +87,7 @@ type ResumeRow = {
   state: ResumeState;
   updated_at: number;
   error: string | null;
+  recoverable_read?: number;
   draft_json: string | null;
   previous_json: string | null;
   approved_at: number | null;
@@ -125,6 +134,9 @@ function toStoredResume(
     state: row.state,
     approvedAt: iso(row.approved_at),
     error: row.error,
+    ...(row.state === "failed" && row.recoverable_read === 1
+      ? { recoverableRead: true }
+      : {}),
     draft: row.draft_json ? parseStoredResumeDraft(sql, row.draft_json) : null,
     updatedAt: new Date(row.updated_at).toISOString(),
     previousLevel: previous?.level ?? null,
@@ -177,7 +189,12 @@ export interface ResumeStore {
     draft: ResumeDraft | null,
     lease?: ResumeWriteLease,
   ): boolean;
-  failWriting(jobId: number, error: string, lease?: ResumeWriteLease): void;
+  failWriting(
+    jobId: number,
+    error: string,
+    lease?: ResumeWriteLease,
+    options?: { recoverableRead?: boolean },
+  ): void;
   /** Shortlisted jobs whose resume failed, oldest failure first, with why. */
   listFailed(): { jobId: number; error: string | null }[];
   /** Puts a failed write back in the queue at its own level. True when it was failed. */
@@ -421,7 +438,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
 
     statuses(ids) {
       const rows = sql(
-        `SELECT job_id, level, state, approved_at, error FROM resumes
+        `SELECT job_id, level, state, approved_at, error, recoverable_read FROM resumes
          WHERE job_id IN (SELECT value FROM json_each(?))`,
       ).all(JSON.stringify(ids)) as ResumeRow[];
       return new Map(
@@ -434,6 +451,9 @@ export function createResumeStore(store: JobStore): ResumeStore {
             error: row.error,
             ...(row.state === "writing" && providerWaiting.has(row.job_id)
               ? { providerWaiting: true }
+              : {}),
+            ...(row.state === "failed" && row.recoverable_read === 1
+              ? { recoverableRead: true }
               : {}),
           },
         ]),
@@ -525,8 +545,8 @@ export function createResumeStore(store: JobStore): ResumeStore {
         const writing = row?.level ?? level;
         const now = nextStamp(row?.updated_at);
         sql(
-          `INSERT INTO resumes (job_id, level, state, updated_at) VALUES (?, ?, 'writing', ?)
-           ON CONFLICT (job_id) DO UPDATE SET state = 'writing', error = NULL, updated_at = excluded.updated_at`,
+          `INSERT INTO resumes (job_id, level, state, updated_at, recoverable_read) VALUES (?, ?, 'writing', ?, 0)
+           ON CONFLICT (job_id) DO UPDATE SET state = 'writing', error = NULL, recoverable_read = 0, updated_at = excluded.updated_at`,
         ).run(jobId, writing, now);
         changed(jobId);
         return writing;
@@ -543,8 +563,8 @@ export function createResumeStore(store: JobStore): ResumeStore {
         const now = nextStamp(row?.updated_at);
         const token = randomUUID();
         sql(
-          `INSERT INTO resumes (job_id, level, state, updated_at) VALUES (?, ?, 'writing', ?)
-           ON CONFLICT (job_id) DO UPDATE SET state = 'writing', error = NULL, updated_at = excluded.updated_at`,
+          `INSERT INTO resumes (job_id, level, state, updated_at, recoverable_read) VALUES (?, ?, 'writing', ?, 0)
+           ON CONFLICT (job_id) DO UPDATE SET state = 'writing', error = NULL, recoverable_read = 0, updated_at = excluded.updated_at`,
         ).run(jobId, writing, now);
         activeLeases.set(jobId, token);
         changed(jobId);
@@ -565,7 +585,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
         }
         const now = nextStamp(row!.updated_at);
         sql(
-          `UPDATE resumes SET state = 'ready', error = NULL, draft_json = ?, updated_at = ?
+          `UPDATE resumes SET state = 'ready', error = NULL, recoverable_read = 0, draft_json = ?, updated_at = ?
            WHERE job_id = ?`,
         ).run(
           draft ? compactStoredResumeDraftJson(sql, draft) : null,
@@ -585,7 +605,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
       if (before !== waiting) changed(jobId);
     },
 
-    failWriting(jobId, error, lease) {
+    failWriting(jobId, error, lease, options) {
       store.transaction(() => {
         const row = read(jobId);
         if (!leaseMatchesRow(row, lease)) {
@@ -593,11 +613,12 @@ export function createResumeStore(store: JobStore): ResumeStore {
           return;
         }
         const now = nextStamp(row!.updated_at);
+        const recoverable = options?.recoverableRead ? 1 : 0;
         const result = sql(
-          `UPDATE resumes SET state = 'failed', error = ?, updated_at = ?
+          `UPDATE resumes SET state = 'failed', error = ?, recoverable_read = ?, updated_at = ?
            WHERE job_id = ? AND state = 'writing'
              AND EXISTS (SELECT 1 FROM jobs j WHERE j.id = resumes.job_id AND j.stage <> 'applied')`,
-        ).run(error, now, jobId);
+        ).run(error, recoverable, now, jobId);
         clearLease(jobId, lease);
         if (Number(result.changes) > 0) changed(jobId);
       });
@@ -618,7 +639,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
         const row = read(jobId);
         const now = nextStamp(row?.updated_at);
         const result = sql(
-          `UPDATE resumes SET state = 'queued', error = NULL, updated_at = ?
+          `UPDATE resumes SET state = 'queued', error = NULL, recoverable_read = 0, updated_at = ?
            WHERE job_id = ? AND state = 'failed'`,
         ).run(now, jobId);
         if (Number(result.changes) === 0) return false;
@@ -812,10 +833,10 @@ export function createResumeStore(store: JobStore): ResumeStore {
             }
           : null;
         sql(
-          `INSERT INTO resumes (job_id, level, state, updated_at, previous_json)
-           VALUES (?, ?, 'queued', ?, ?)
+          `INSERT INTO resumes (job_id, level, state, updated_at, previous_json, recoverable_read)
+           VALUES (?, ?, 'queued', ?, ?, 0)
            ON CONFLICT (job_id) DO UPDATE SET level = excluded.level, state = 'queued',
-             error = NULL, updated_at = excluded.updated_at, previous_json = excluded.previous_json,
+             error = NULL, recoverable_read = 0, updated_at = excluded.updated_at, previous_json = excluded.previous_json,
              approved_at = NULL, pdf_path = NULL`,
         ).run(jobId, level, now, previous ? JSON.stringify(previous) : null);
         activeLeases.delete(jobId);
@@ -871,7 +892,7 @@ export function createResumeStore(store: JobStore): ResumeStore {
             )
           : null;
         sql(
-          `UPDATE resumes SET level = ?, state = 'ready', error = NULL, draft_json = ?,
+          `UPDATE resumes SET level = ?, state = 'ready', error = NULL, recoverable_read = 0, draft_json = ?,
              updated_at = ?, previous_json = NULL, approved_at = ?, pdf_path = ?
            WHERE job_id = ?`,
         ).run(

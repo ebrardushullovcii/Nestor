@@ -669,11 +669,20 @@ export function createApplyPageHands(
       : {}),
     chooseOption: (ref, optionLabel) =>
       mechanics.chooseOption(ref, optionLabel),
+    ...(mechanics.selectOption
+      ? {
+          selectOption: (ref, optionLabel, options) =>
+            mechanics.selectOption!(ref, optionLabel, options),
+        }
+      : {}),
     ...(mechanics.readOptions
       ? { readOptions: (ref: string) => mechanics.readOptions!(ref) }
       : {}),
     ...(mechanics.inspectPicker
-      ? { inspectPicker: (ref: string) => mechanics.inspectPicker!(ref) }
+      ? {
+          inspectPicker: (ref, options) =>
+            mechanics.inspectPicker!(ref, options),
+        }
       : {}),
     setToggle: (ref, checked) => mechanics.setToggle(ref, checked),
     uploadFile: (ref, file) => mechanics.uploadFile(ref, file),

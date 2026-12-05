@@ -1,4 +1,9 @@
-import { getRejectedModelRequest } from "@nestor/ai-providers";
+import {
+  getAiProviderAccessFailure,
+  getRejectedModelRequest,
+  isAiProviderRateLimited,
+  isAiServiceBusy,
+} from "@nestor/ai-providers";
 import type { JobDetail } from "@nestor/contracts";
 import type { JobStore, ResumeStore } from "@nestor/db/job-store";
 import type { PostingReader } from "../internal/browser-listing-read";
@@ -28,6 +33,20 @@ export class PostingMismatchError extends Error {
   override name = "PostingMismatchError";
 }
 
+/** The posting could not be read or verified live (e.g. bot wall or error page). */
+export class PostingUnreadableError extends Error {
+  override name = "PostingUnreadableError";
+}
+
+/** Live posting verification failed transiently (network/browser error, not a model verdict). */
+export class PostingVerificationTransientError extends Error {
+  override name = "PostingVerificationTransientError";
+
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+  }
+}
+
 export type PostingIneligibleReasonKind =
   | "waitlisted"
   | "region_ineligible"
@@ -49,30 +68,25 @@ export class PostingIneligibleError extends Error {
   }
 }
 
-function hasStoredEligibilityOrClosureHistory(
-  store: Pick<JobStore, "sql"> | undefined,
-  job: JobDetail,
-): boolean {
-  if (!job.fitStale && job.fit?.limit?.kind === "eligibility") return true;
-  if (!store) return false;
-  const prior = store
-    .sql(
-      `SELECT posting_closed, disposition FROM applications
-       WHERE job_id = ? ORDER BY id DESC LIMIT 1`,
-    )
-    .get(job.id) as
-    | { posting_closed: number; disposition: string | null }
-    | undefined;
-  return prior?.posting_closed === 1 || prior?.disposition === "skipped";
+/** True for recoverable live-read failures (unreadable bot walls / transient errors), never model verdicts. */
+export function isRecoverablePostingReadError(error: unknown): boolean {
+  return (
+    error instanceof PostingUnreadableError ||
+    error instanceof PostingVerificationTransientError
+  );
 }
 
 /**
- * Queued writing, on-demand Apply writing, and retired drafts all write from
- * the posting. Stored Fit and prior application history are passed to the live
- * reader model as facts rather than vetoing in code. Saved posting text is
- * reused in the background queue when complete and clean; Apply, explicit
- * user requests, missing/partial text, and postings with prior closure/skip/
- * eligibility history verify live before invoking `resume_writer`.
+ * Queued shortlist writing, manual rewrites, on-demand Apply writing, and
+ * retired drafts all verify the live posting before invoking `resume_writer`
+ * whenever a browser posting reader is configured. Stored Fit and prior
+ * application history are passed to the live reader model as facts rather than
+ * vetoing in code. Real verdicts (closed, ineligible, wrong-role) always throw
+ * with zero `resume_writer` calls. Recoverable read failures (`unreadable` bot
+ * walls and transient browser/read errors) throw typed recoverable errors on
+ * the shortlist path (0 `resume_writer` calls while keeping the job appliable)
+ * and may fall back to saved text on Apply when `fallbackToSavedOnReadError`
+ * is enabled so the Apply agent can judge on the live employer page.
  */
 export function createResumeListingReader(deps: {
   store?: Pick<JobStore, "sql">;
@@ -86,37 +100,60 @@ export function createResumeListingReader(deps: {
     options: {
       /** Read the posting even when its text is saved, to verify it is open and eligible. */
       readFirst?: boolean;
+      /**
+       * When true (Apply path), fall back to saved posting text on recoverable
+       * read errors (`unreadable` / transient browser errors) so Apply can open
+       * the live employer page and judge or hand off interactively. Never
+       * bypasses real model verdicts or AI provider failures.
+       */
+      fallbackToSavedOnReadError?: boolean;
     } = {},
   ) {
     const saved = hasPostingText(job, job.description);
-    const shouldVerifyLive =
-      Boolean(options.readFirst) ||
-      !saved ||
-      job.facts.fullListingRead === false ||
-      (Boolean(deps.readPosting) &&
-        hasStoredEligibilityOrClosureHistory(deps.store, job));
-    if (!shouldVerifyLive) return job;
+    if (!deps.readPosting) {
+      if (saved) return job;
+      throw new Error("Browser reading is unavailable.");
+    }
     try {
       return await readListing(job, signal);
     } catch (error) {
       signal.throwIfAborted();
       if (
-        error instanceof PostingClosedError ||
-        error instanceof PostingIneligibleError ||
-        error instanceof PostingMismatchError ||
-        getRejectedModelRequest(error)
-      )
-        throw error;
-      // A failed read never blocks a job whose own text is saved; the
-      // writer sees that this text may be partial.
-      if (saved) return job;
+        options.fallbackToSavedOnReadError &&
+        saved &&
+        isRecoverablePostingReadError(error)
+      ) {
+        return job;
+      }
       throw error;
     }
   };
 
   async function readListing(job: JobDetail, signal: AbortSignal) {
     if (!deps.readPosting) throw new Error("Browser reading is unavailable.");
-    const posting = await deps.readPosting(job, signal);
+    let posting;
+    try {
+      posting = await deps.readPosting(job, signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (
+        error instanceof PostingClosedError ||
+        error instanceof PostingIneligibleError ||
+        error instanceof PostingMismatchError ||
+        error instanceof PostingUnreadableError ||
+        error instanceof PostingVerificationTransientError ||
+        getRejectedModelRequest(error) ||
+        getAiProviderAccessFailure(error) ||
+        isAiProviderRateLimited(error) ||
+        isAiServiceBusy(error)
+      ) {
+        throw error;
+      }
+      throw new PostingVerificationTransientError(
+        error instanceof Error ? error.message : String(error),
+        { cause: error },
+      );
+    }
     signal.throwIfAborted();
     // Check listing identity BEFORE searchRejection so a redirect to a
     // different rejected vacancy never closes or skips the requested job.
@@ -145,9 +182,13 @@ export function createResumeListingReader(deps: {
           "cooldown",
           `The posting is excluded by employer history or cooldown: ${rejection.reason}`,
         );
+      if (rejection.category === "unreadable")
+        throw new PostingUnreadableError(
+          `The posting could not be verified: ${rejection.reason}`,
+        );
     }
     if (!hasPostingText(job, posting.description)) {
-      throw new Error(
+      throw new PostingUnreadableError(
         "The full listing could not be read. Try writing the resume again when the posting is available.",
       );
     }

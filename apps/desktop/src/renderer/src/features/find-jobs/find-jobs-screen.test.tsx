@@ -659,3 +659,25 @@ it("keeps Show all and Re-checking fit legible without single-line truncation in
   expect(rechecking.textContent).toBe("Re-checking fit for 5 jobs");
   expect(rechecking.className).toContain("inline-block");
 });
+
+it("limits prioritize_fit to a viewport-sized window of 36 visible rows", async () => {
+  const { added } = store.saveFoundJobs({
+    searchId: null,
+    jobs: Array.from({ length: 60 }, (_, index) => job(index + 10)),
+  });
+  store.setFit(
+    added.map((id) => ({
+      id,
+      score: 85,
+      summary: "Assessed fit",
+      reasons: [],
+      gaps: [],
+    })),
+  );
+  renderScreen();
+  await waitFor(() => {
+    const latest = fitViews.at(-1);
+    expect(latest).toBeDefined();
+    expect(latest!.length).toBe(36);
+  });
+});

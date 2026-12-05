@@ -444,6 +444,17 @@ export interface ApplyPickerOptions {
   totalCount: number | null;
 }
 
+export interface ApplyInspectPickerOptions {
+  query?: string | undefined;
+  signal?: AbortSignal | undefined;
+  onProgress?: (() => void) | undefined;
+}
+
+export interface ApplySelectOptionOptions {
+  signal?: AbortSignal | undefined;
+  onProgress?: (() => void) | undefined;
+}
+
 /** Where following a link left the browser. */
 export type ApplyNavigationResult =
   | { ok: true; url: string }
@@ -546,13 +557,22 @@ export interface ApplyRawPageHands {
     options?: { replace?: boolean },
   ) => Promise<ApplyWriteResult>;
   chooseOption: (ref: string, optionLabel: string) => Promise<ApplyWriteResult>;
+  /** Select one picker choice with optional cancellation and scan progress reporting. */
+  selectOption?: (
+    ref: string,
+    optionLabel: string,
+    options?: ApplySelectOptionOptions,
+  ) => Promise<ApplyWriteResult>;
   /**
    * The choices a list or dropdown offers, read by opening it and closing it
    * again without choosing. Null when the list could not be read.
    */
   readOptions?: (ref: string) => Promise<string[] | null>;
   /** Read one picker's choices without choosing. */
-  inspectPicker?: (ref: string) => Promise<ApplyPickerOptions>;
+  inspectPicker?: (
+    ref: string,
+    options?: ApplyInspectPickerOptions,
+  ) => Promise<ApplyPickerOptions>;
   setToggle: (ref: string, checked: boolean) => Promise<ApplyWriteResult>;
   uploadFile: (ref: string, file: ApplyUploadFile) => Promise<ApplyWriteResult>;
   clickAction: (ref: string) => Promise<ApplyWriteResult>;

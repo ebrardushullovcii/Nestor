@@ -1,6 +1,10 @@
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { choosePageOption, inspectPagePicker } from "./choose-page-option";
+import {
+  choosePageOption,
+  inspectPagePicker,
+  readWholeList,
+} from "./choose-page-option";
 
 let browser: Browser;
 beforeAll(async () => {
@@ -512,6 +516,1661 @@ test("readWholeList incrementally scrolls to collect lazily mounted middle rows"
       expect(inspected.options).toContain("Choice 050");
       expect(inspected.options).toContain("Choice 001");
       expect(inspected.options).toContain("Choice 100");
+    },
+  );
+}, 30_000);
+
+const floatingAjaxCatalogHtml = `
+  <style>
+    body { margin: 0; padding: 24px; font-family: sans-serif; }
+    #catalogTrigger {
+      display: inline-block;
+      width: 260px;
+      padding: 6px 10px;
+      border: 1px solid #999;
+      cursor: pointer;
+    }
+    .catalog-sheet {
+      position: absolute;
+      top: 64px;
+      left: 24px;
+      width: 280px;
+      background: #fff;
+      border: 1px solid #888;
+      z-index: 50;
+    }
+    .catalog-results {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      height: 180px;
+      overflow-y: auto;
+    }
+    .catalog-results li {
+      height: 28px;
+      line-height: 28px;
+      padding: 0 8px;
+    }
+  </style>
+  <span id="catalogTrigger" role="combobox" aria-haspopup="listbox" aria-expanded="false" tabindex="0">Select institution</span>
+  <script>
+    const totalItems = 5000;
+    const pageSize = 20;
+    const catalog = Array.from({ length: totalItems }, (_, i) =>
+      i === 4321 ? "Riinvest College" : "Institution " + String(i + 1).padStart(4, "0"),
+    );
+    window.pagesLoaded = 0;
+    window.lastQuery = "";
+    const trigger = document.getElementById("catalogTrigger");
+    let sheet = null;
+    let search = null;
+    let list = null;
+    let currentQuery = "";
+    let currentPage = 0;
+    let loadingMore = false;
+    let searchTimer = null;
+    let pageTimer = null;
+
+    function filteredCatalog() {
+      const q = currentQuery.trim().toLowerCase();
+      if (!q) return catalog;
+      return catalog.filter((item) => item.toLowerCase().includes(q));
+    }
+
+    function appendOption(label) {
+      const li = document.createElement("li");
+      li.setAttribute("role", "option");
+      li.textContent = label;
+      li.onmousedown = (e) => e.preventDefault();
+      li.onclick = () => {
+        trigger.textContent = label;
+        closeSheet();
+      };
+      list.appendChild(li);
+    }
+
+    function renderPage(reset) {
+      const items = filteredCatalog();
+      if (reset) {
+        list.replaceChildren();
+        currentPage = 0;
+      }
+      const start = currentPage * pageSize;
+      const slice = items.slice(start, start + pageSize);
+      for (const label of slice) appendOption(label);
+      currentPage++;
+      window.pagesLoaded++;
+    }
+
+    function closeSheet() {
+      if (searchTimer) clearTimeout(searchTimer);
+      if (pageTimer) clearTimeout(pageTimer);
+      loadingMore = false;
+      if (sheet) {
+        sheet.remove();
+        sheet = null;
+        search = null;
+        list = null;
+      }
+      trigger.setAttribute("aria-expanded", "false");
+    }
+
+    function openSheet() {
+      if (sheet) return;
+      sheet = document.createElement("div");
+      // Intentionally non-popup/non-menu class name to verify generic floating detection.
+      sheet.className = "catalog-sheet";
+      const box = document.createElement("div");
+      box.className = "catalog-filter";
+      search = document.createElement("input");
+      search.type = "search";
+      search.setAttribute("aria-label", "Filter institutions");
+      list = document.createElement("ul");
+      list.className = "catalog-results";
+      list.setAttribute("role", "listbox");
+      box.appendChild(search);
+      sheet.appendChild(box);
+      sheet.appendChild(list);
+      document.body.appendChild(sheet);
+      trigger.setAttribute("aria-expanded", "true");
+      currentQuery = "";
+      window.pagesLoaded = 0;
+      renderPage(true);
+      search.focus();
+
+      search.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") closeSheet();
+      });
+      search.addEventListener("input", () => {
+        currentQuery = search.value;
+        window.lastQuery = currentQuery;
+        if (searchTimer) clearTimeout(searchTimer);
+        if (pageTimer) clearTimeout(pageTimer);
+        loadingMore = false;
+        list.replaceChildren();
+        const loading = document.createElement("li");
+        loading.setAttribute("role", "option");
+        loading.textContent = "Searching…";
+        list.appendChild(loading);
+        searchTimer = setTimeout(() => {
+          renderPage(true);
+        }, 40);
+      });
+      list.addEventListener("scroll", () => {
+        const items = filteredCatalog();
+        if (loadingMore || currentPage * pageSize >= items.length) return;
+        if (list.scrollTop + list.clientHeight >= list.scrollHeight - 4) {
+          loadingMore = true;
+          const loading = document.createElement("li");
+          loading.setAttribute("role", "option");
+          loading.textContent = "Loading more results…";
+          list.appendChild(loading);
+          pageTimer = setTimeout(() => {
+            loading.remove();
+            loadingMore = false;
+            renderPage(false);
+          }, 80);
+        }
+      });
+    }
+
+    trigger.addEventListener("click", () => {
+      if (sheet) closeSheet();
+      else openSheet();
+    });
+  </script>
+`;
+
+test("floating AJAX-paginated 5,000-item catalog: query filters fast and unfiltered scan stops at remote pagination", async () => {
+  await withPage(floatingAjaxCatalogHtml, async (page) => {
+    const trigger = page.locator("#catalogTrigger");
+
+    // (a) Queried inspection searches the floating auto-focused input directly.
+    const tQueryStart = Date.now();
+    const queried = await inspectPagePicker(page, trigger, {
+      query: "Riinvest",
+    });
+    const queryMs = Date.now() - tQueryStart;
+    expect(queried).toEqual({
+      options: ["Riinvest College"],
+      searchable: true,
+      totalCount: null,
+    });
+    expect(queryMs).toBeLessThan(2_000);
+    expect(await page.locator(".catalog-sheet").count()).toBe(0);
+
+    // (b) Unfiltered inspection detects remote pagination instead of chasing 250 pages.
+    const tUnfilteredStart = Date.now();
+    const unfiltered = await inspectPagePicker(page, trigger);
+    const unfilteredMs = Date.now() - tUnfilteredStart;
+    expect(unfiltered.searchable).toBe(true);
+    expect(unfiltered.totalCount).toBeNull();
+    expect(unfiltered.options.length).toBeGreaterThanOrEqual(20);
+    expect(unfiltered.options.length).toBeLessThanOrEqual(40);
+    expect(unfiltered.options[0]).toBe("Institution 0001");
+    expect(unfilteredMs).toBeLessThan(3_000);
+    expect(await page.evaluate("window.pagesLoaded")).toBeLessThanOrEqual(2);
+    expect(await page.locator(".catalog-sheet").count()).toBe(0);
+
+    // Selecting via choosePageOption also uses the floating search input.
+    const chosen = await choosePageOption(page, trigger, "Riinvest College");
+    expect(chosen).toMatchObject({
+      ok: true,
+      observedValue: "Riinvest College",
+      controlState: { value: "Riinvest College" },
+    });
+  });
+}, 30_000);
+
+test("inline-input multi-select searchable combobox with 244 options scans and filters in < 2s", async () => {
+  await withPage(
+    `
+    <style>
+      #countryCombo {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px;
+        width: 280px;
+        min-height: 32px;
+        padding: 4px 8px;
+        border: 1px solid #999;
+      }
+      #countrySearch {
+        border: 0;
+        outline: none;
+        width: 140px;
+      }
+      #countryList {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        width: 280px;
+        height: 200px;
+        overflow-y: auto;
+        border: 1px solid #ccc;
+      }
+      #countryList li {
+        height: 28px;
+        line-height: 28px;
+        padding: 0 8px;
+      }
+      #countryList li.highlighted { background: #eef; }
+    </style>
+    <div class="select-shell">
+      <div id="countryCombo" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-controls="countryList">
+        <span id="pills" role="list"></span>
+        <input id="countrySearch" type="search" placeholder="Search countries">
+      </div>
+      <ul id="countryList" role="listbox" hidden></ul>
+    </div>
+    <script>
+      const countries = Array.from({ length: 244 }, (_, i) =>
+        i === 117 ? "Kosovo" : "Country " + String(i + 1).padStart(3, "0"),
+      );
+      const combo = document.getElementById("countryCombo");
+      const pills = document.getElementById("pills");
+      const search = document.getElementById("countrySearch");
+      const list = document.getElementById("countryList");
+
+      function render(filter) {
+        const q = filter.trim().toLowerCase();
+        list.replaceChildren();
+        const matches = q
+          ? countries.filter((c) => c.toLowerCase().includes(q))
+          : countries;
+        for (const name of matches) {
+          const li = document.createElement("li");
+          li.setAttribute("role", "option");
+          li.textContent = name;
+          li.onmousedown = (e) => e.preventDefault();
+          li.onclick = () => {
+            const pill = document.createElement("span");
+            pill.setAttribute("role", "listitem");
+            pill.textContent = name;
+            pills.appendChild(pill);
+            search.value = "";
+            close();
+          };
+          list.appendChild(li);
+        }
+      }
+
+      function open() {
+        render(search.value);
+        list.hidden = false;
+        combo.setAttribute("aria-expanded", "true");
+      }
+      function close() {
+        list.hidden = true;
+        combo.setAttribute("aria-expanded", "false");
+      }
+
+      combo.addEventListener("click", () => {
+        if (list.hidden) open();
+        search.focus();
+      });
+      search.addEventListener("input", () => {
+        if (list.hidden) open();
+        else render(search.value);
+      });
+      search.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") close();
+      });
+      // Simulate highlight/active-descendant churn on every scroll step (previously caused O(N^2)).
+      list.addEventListener("scroll", () => {
+        const rows = list.querySelectorAll("li[role='option']");
+        const idx = Math.min(rows.length - 1, Math.floor(list.scrollTop / 28));
+        list.querySelector(".highlighted")?.classList.remove("highlighted");
+        rows[idx]?.classList.add("highlighted");
+        combo.setAttribute("aria-activedescendant", "row-" + idx);
+      });
+    </script>
+    `,
+    async (page) => {
+      const combo = page.locator("#countryCombo");
+
+      const tQueryStart = Date.now();
+      const queried = await inspectPagePicker(page, combo, { query: "Kosovo" });
+      const queryMs = Date.now() - tQueryStart;
+      expect(queried).toEqual({
+        options: ["Kosovo"],
+        searchable: true,
+        totalCount: null,
+      });
+      expect(queryMs).toBeLessThan(2_000);
+      expect(await page.locator("#countrySearch").inputValue()).toBe("");
+
+      const tFullStart = Date.now();
+      const full = await inspectPagePicker(page, combo);
+      const fullMs = Date.now() - tFullStart;
+      expect(full.searchable).toBe(true);
+      expect(full.totalCount).toBe(244);
+      expect(full.options).toHaveLength(244);
+      expect(full.options).toContain("Kosovo");
+      expect(fullMs).toBeLessThan(2_000);
+
+      const chosen = await choosePageOption(page, combo, "Kosovo");
+      expect(chosen).toMatchObject({
+        ok: true,
+        observedValue: "Kosovo",
+      });
+    },
+  );
+}, 30_000);
+
+test("AbortSignal cleanly aborts an in-flight readWholeList and leaves the page usable", async () => {
+  await withPage(
+    `
+    <ul id="infiniteList" role="listbox" style="height:160px;overflow-y:auto;margin:0;padding:0;list-style:none"></ul>
+    <script>
+      const list = document.getElementById("infiniteList");
+      let count = 0;
+      function appendBatch() {
+        for (let i = 0; i < 20; i++) {
+          count++;
+          const li = document.createElement("li");
+          li.setAttribute("role", "option");
+          li.style.height = "28px";
+          li.textContent = "Row " + count;
+          list.appendChild(li);
+        }
+      }
+      appendBatch();
+      list.addEventListener("scroll", () => {
+        if (list.scrollTop + list.clientHeight >= list.scrollHeight - 4) {
+          appendBatch();
+        }
+      });
+    </script>
+    `,
+    async (page) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(new Error("cancelled")), 250);
+      const started = Date.now();
+      try {
+        await expect(
+          readWholeList(page.locator("#infiniteList"), "Never Matches", {
+            allowRemotePagination: true,
+            signal: controller.signal,
+          }),
+        ).rejects.toThrow("cancelled");
+      } finally {
+        clearTimeout(timer);
+      }
+      expect(Date.now() - started).toBeLessThan(2_000);
+
+      // Verify the page is still immediately responsive and no cancel globals leaked.
+      const leakedKeys = await page.evaluate(() =>
+        Object.keys(globalThis).filter((key) =>
+          key.startsWith("__nestorReadListCancel_"),
+        ),
+      );
+      expect(leakedKeys).toEqual([]);
+      expect(await page.evaluate(() => document.querySelectorAll("#infiniteList li").length)).toBeGreaterThan(20);
+    },
+  );
+}, 30_000);
+
+test("pre-populated editable and inline-input comboboxes preserve committed values and pre-typed text during inspectPagePicker", async () => {
+  await withPage(
+    `
+    <style>
+      .combo-wrap { position: relative; margin-bottom: 16px; }
+      ul[role="listbox"] { list-style: none; margin: 0; padding: 0; border: 1px solid #999; width: 220px; }
+      ul[role="listbox"] li { padding: 4px 8px; }
+    </style>
+    <div class="combo-wrap">
+      <input id="singleCombo" role="combobox" aria-controls="singleList" aria-expanded="false" value="France">
+      <input id="singleCode" type="hidden" value="FR">
+      <ul id="singleList" role="listbox" hidden></ul>
+    </div>
+    <div class="combo-wrap">
+      <div id="inlineSingleCombo" role="combobox" aria-controls="inlineSingleList" aria-expanded="false">
+        <input id="inlineSingleInput" type="text" value="France">
+      </div>
+      <input id="inlineSingleCode" type="hidden" value="FR">
+      <ul id="inlineSingleList" role="listbox" hidden></ul>
+    </div>
+    <div class="combo-wrap">
+      <div id="multiCombo" role="combobox" aria-multiselectable="true" aria-controls="multiList" aria-expanded="false">
+        <span id="multiPills" role="list"><span role="listitem">Albania</span></span>
+        <input id="multiInput" type="search" value="Fra">
+      </div>
+      <ul id="multiList" role="listbox" hidden></ul>
+    </div>
+    <script>
+      const countries = [
+        { code: "AL", label: "Albania" },
+        { code: "FR", label: "France" },
+        { code: "DE", label: "Germany" },
+        { code: "XK", label: "Kosovo" },
+      ];
+
+      function wireStrictSingle(trigger, input, hidden, list) {
+        let selected = { code: "FR", label: "France" };
+        function render(filter) {
+          const q = filter.trim().toLowerCase();
+          list.replaceChildren();
+          const items = q ? countries.filter((c) => c.label.toLowerCase().includes(q)) : countries;
+          for (const item of items) {
+            const li = document.createElement("li");
+            li.setAttribute("role", "option");
+            li.textContent = item.label;
+            li.onmousedown = (e) => e.preventDefault();
+            li.onclick = () => {
+              selected = item;
+              input.value = item.label;
+              hidden.value = item.code;
+              close();
+            };
+            list.appendChild(li);
+          }
+        }
+        function open() {
+          render("");
+          list.hidden = false;
+          trigger.setAttribute("aria-expanded", "true");
+        }
+        function close() {
+          list.hidden = true;
+          trigger.setAttribute("aria-expanded", "false");
+        }
+        trigger.addEventListener("click", () => { open(); input.focus(); });
+        input.addEventListener("input", () => {
+          // Strict combobox clears committed selection as soon as text is edited.
+          selected = null;
+          hidden.value = "";
+          render(input.value);
+          list.hidden = false;
+          trigger.setAttribute("aria-expanded", "true");
+        });
+        input.addEventListener("blur", () => {
+          close();
+          if (!selected) input.value = "";
+        });
+        input.addEventListener("keydown", (e) => {
+          if (e.key === "Escape") close();
+        });
+      }
+
+      wireStrictSingle(
+        document.getElementById("singleCombo"),
+        document.getElementById("singleCombo"),
+        document.getElementById("singleCode"),
+        document.getElementById("singleList"),
+      );
+      wireStrictSingle(
+        document.getElementById("inlineSingleCombo"),
+        document.getElementById("inlineSingleInput"),
+        document.getElementById("inlineSingleCode"),
+        document.getElementById("inlineSingleList"),
+      );
+
+      // Multi-select with committed pill and pre-typed search text.
+      const multiCombo = document.getElementById("multiCombo");
+      const multiPills = document.getElementById("multiPills");
+      const multiInput = document.getElementById("multiInput");
+      const multiList = document.getElementById("multiList");
+      function renderMulti(filter) {
+        const q = filter.trim().toLowerCase();
+        multiList.replaceChildren();
+        const items = q ? countries.filter((c) => c.label.toLowerCase().includes(q)) : countries;
+        for (const item of items) {
+          const li = document.createElement("li");
+          li.setAttribute("role", "option");
+          li.textContent = item.label;
+          li.onmousedown = (e) => e.preventDefault();
+          li.onclick = () => {
+            const pill = document.createElement("span");
+            pill.setAttribute("role", "listitem");
+            pill.textContent = item.label;
+            multiPills.appendChild(pill);
+            multiInput.value = "";
+            closeMulti();
+          };
+          multiList.appendChild(li);
+        }
+      }
+      function openMulti() {
+        renderMulti(multiInput.value);
+        multiList.hidden = false;
+        multiCombo.setAttribute("aria-expanded", "true");
+      }
+      function closeMulti() {
+        multiList.hidden = true;
+        multiCombo.setAttribute("aria-expanded", "false");
+      }
+      multiCombo.addEventListener("click", () => { openMulti(); multiInput.focus(); });
+      multiInput.addEventListener("input", () => { renderMulti(multiInput.value); multiList.hidden = false; multiCombo.setAttribute("aria-expanded", "true"); });
+      multiInput.addEventListener("blur", () => closeMulti());
+    </script>
+    `,
+    async (page) => {
+      // 1. Direct editable combobox with committed "France" / "FR".
+      const single = await inspectPagePicker(page, page.locator("#singleCombo"), {
+        query: "Germany",
+      });
+      expect(single.searchable).toBe(true);
+      expect(single.totalCount).toBeNull();
+      expect(single.options).toContain("Germany");
+      expect(await page.locator("#singleCombo").inputValue()).toBe("France");
+      expect(await page.locator("#singleCode").inputValue()).toBe("FR");
+      expect(await page.locator("#singleList").isHidden()).toBe(true);
+
+      // 2. Inline-input single-select combobox with committed "France" / "FR".
+      const inlineSingle = await inspectPagePicker(
+        page,
+        page.locator("#inlineSingleCombo"),
+        { query: "Germany" },
+      );
+      expect(inlineSingle.searchable).toBe(true);
+      expect(inlineSingle.totalCount).toBeNull();
+      expect(inlineSingle.options).toContain("Germany");
+      expect(await page.locator("#inlineSingleInput").inputValue()).toBe("France");
+      expect(await page.locator("#inlineSingleCode").inputValue()).toBe("FR");
+      expect(await page.locator("#inlineSingleList").isHidden()).toBe(true);
+
+      // 3. Multi-select combobox with existing pill and pre-typed "Fra" in search box.
+      const multi = await inspectPagePicker(page, page.locator("#multiCombo"), {
+        query: "Kosovo",
+      });
+      expect(multi).toEqual({
+        options: ["Kosovo"],
+        searchable: true,
+        totalCount: null,
+      });
+      expect(await page.locator("#multiInput").inputValue()).toBe("Fra");
+      expect(
+        await page.locator("#multiPills [role='listitem']").allTextContents(),
+      ).toEqual(["Albania"]);
+      expect(await page.locator("#multiList").isHidden()).toBe(true);
+    },
+  );
+}, 30_000);
+
+test("focus moving to an adjacent unrelated input on open never types into that unrelated field", async () => {
+  await withPage(
+    `
+    <div class="field-row">
+      <button id="deptPicker" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="deptList">
+        Choose department
+      </button>
+      <ul id="deptList" role="listbox" hidden>
+        <li role="option">Design</li>
+        <li role="option">Engineering</li>
+        <li role="option">Product</li>
+      </ul>
+      <input id="adjacentNotes" type="text" value="Keep my notes">
+    </div>
+    <script>
+      window.adjacentInputEvents = 0;
+      const trigger = document.getElementById("deptPicker");
+      const list = document.getElementById("deptList");
+      const notes = document.getElementById("adjacentNotes");
+      notes.addEventListener("input", () => { window.adjacentInputEvents++; });
+      function close() {
+        list.hidden = true;
+        trigger.setAttribute("aria-expanded", "false");
+      }
+      trigger.addEventListener("click", () => {
+        if (!list.hidden) {
+          close();
+          return;
+        }
+        list.hidden = false;
+        trigger.setAttribute("aria-expanded", "true");
+        // Simulate focus unexpectedly moving into an adjacent unrelated input.
+        notes.focus();
+      });
+      trigger.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+      for (const li of list.querySelectorAll("li")) {
+        li.addEventListener("click", () => {
+          trigger.textContent = li.textContent;
+          close();
+        });
+      }
+    </script>
+    `,
+    async (page) => {
+      const trigger = page.locator("#deptPicker");
+      const inspected = await inspectPagePicker(page, trigger, {
+        query: "Engineering",
+      });
+      expect(inspected).toEqual({
+        options: ["Design", "Engineering", "Product"],
+        searchable: false,
+        totalCount: 3,
+      });
+      expect(await page.locator("#adjacentNotes").inputValue()).toBe(
+        "Keep my notes",
+      );
+      expect(await page.evaluate("window.adjacentInputEvents")).toBe(0);
+
+      const chosen = await choosePageOption(page, trigger, "Engineering");
+      expect(chosen).toMatchObject({
+        ok: true,
+        observedValue: "Engineering",
+      });
+      expect(await page.locator("#adjacentNotes").inputValue()).toBe(
+        "Keep my notes",
+      );
+      expect(await page.evaluate("window.adjacentInputEvents")).toBe(0);
+    },
+  );
+}, 30_000);
+
+test("Escape only fires while list is confirmed open so enclosing modals stay open after inspectPagePicker and choosePageOption", async () => {
+  await withPage(
+    `
+    <dialog id="appModal" open>
+      <h2>Application Modal</h2>
+      <div>
+        <input id="blurPicker" role="combobox" aria-controls="blurList" aria-expanded="false" placeholder="Blur-closing picker">
+        <ul id="blurList" role="listbox" hidden>
+          <li role="option">Alpha</li>
+          <li role="option">Beta</li>
+        </ul>
+      </div>
+      <div>
+        <div id="escPicker" role="combobox" aria-controls="escList" aria-expanded="false" tabindex="0">
+          <input id="escSearch" type="search" placeholder="Escape-closing picker">
+        </div>
+        <ul id="escList" role="listbox" hidden>
+          <li role="option">Gamma</li>
+          <li role="option">Delta</li>
+        </ul>
+      </div>
+    </dialog>
+    <script>
+      window.modalEscapes = 0;
+      const modal = document.getElementById("appModal");
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          window.modalEscapes++;
+          modal.close();
+        }
+      });
+
+      // Picker 1: closes on blur & option click; does NOT handle Escape.
+      const blurInput = document.getElementById("blurPicker");
+      const blurList = document.getElementById("blurList");
+      blurInput.addEventListener("focus", () => {
+        blurList.hidden = false;
+        blurInput.setAttribute("aria-expanded", "true");
+      });
+      blurInput.addEventListener("click", () => {
+        blurList.hidden = false;
+        blurInput.setAttribute("aria-expanded", "true");
+      });
+      blurInput.addEventListener("blur", () => {
+        blurList.hidden = true;
+        blurInput.setAttribute("aria-expanded", "false");
+      });
+      for (const li of blurList.querySelectorAll("li")) {
+        li.onmousedown = (e) => e.preventDefault();
+        li.onclick = () => {
+          blurInput.value = li.textContent;
+          blurList.hidden = true;
+          blurInput.setAttribute("aria-expanded", "false");
+        };
+      }
+
+      // Picker 2: does NOT close on blur; closes on Escape with stopPropagation ONLY while open.
+      const escCombo = document.getElementById("escPicker");
+      const escSearch = document.getElementById("escSearch");
+      const escList = document.getElementById("escList");
+      const escOptions = ["Gamma", "Delta"];
+      function renderEsc(q) {
+        escList.replaceChildren();
+        const matches = q.trim()
+          ? escOptions.filter((o) => o.toLowerCase().includes(q.trim().toLowerCase()))
+          : escOptions;
+        for (const label of matches) {
+          const li = document.createElement("li");
+          li.setAttribute("role", "option");
+          li.textContent = label;
+          li.onmousedown = (e) => e.preventDefault();
+          li.onclick = () => {
+            escSearch.value = label;
+            escCombo.setAttribute("aria-valuetext", label);
+            escList.hidden = true;
+            escCombo.setAttribute("aria-expanded", "false");
+          };
+          escList.appendChild(li);
+        }
+      }
+      escCombo.addEventListener("click", () => {
+        renderEsc(escSearch.value);
+        escList.hidden = false;
+        escCombo.setAttribute("aria-expanded", "true");
+        escSearch.focus();
+      });
+      escSearch.addEventListener("input", () => {
+        renderEsc(escSearch.value);
+        escList.hidden = false;
+        escCombo.setAttribute("aria-expanded", "true");
+      });
+      escSearch.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && !escList.hidden) {
+          e.stopPropagation();
+          escList.hidden = true;
+          escCombo.setAttribute("aria-expanded", "false");
+        }
+      });
+    </script>
+    `,
+    async (page) => {
+      const modal = page.locator("#appModal");
+      const blurPicker = page.locator("#blurPicker");
+      const escPicker = page.locator("#escPicker");
+
+      expect(await inspectPagePicker(page, blurPicker)).toMatchObject({
+        options: ["Alpha", "Beta"],
+        searchable: true,
+      });
+      expect(await modal.evaluate((el) => (el as HTMLDialogElement).open)).toBe(true);
+      expect(await page.evaluate("window.modalEscapes")).toBe(0);
+
+      expect(await choosePageOption(page, blurPicker, "Beta")).toMatchObject({
+        ok: true,
+        observedValue: "Beta",
+      });
+      expect(await modal.evaluate((el) => (el as HTMLDialogElement).open)).toBe(true);
+      expect(await page.evaluate("window.modalEscapes")).toBe(0);
+
+      expect(await inspectPagePicker(page, escPicker, { query: "Del" })).toEqual({
+        options: ["Delta"],
+        searchable: true,
+        totalCount: null,
+      });
+      expect(await modal.evaluate((el) => (el as HTMLDialogElement).open)).toBe(true);
+      expect(await page.evaluate("window.modalEscapes")).toBe(0);
+
+      expect(await choosePageOption(page, escPicker, "Gamma")).toMatchObject({
+        ok: true,
+        observedValue: "Gamma",
+      });
+      expect(await modal.evaluate((el) => (el as HTMLDialogElement).open)).toBe(true);
+      expect(await page.evaluate("window.modalEscapes")).toBe(0);
+
+      // Even a failing choosePageOption (missing option) must leave the modal open.
+      expect(await choosePageOption(page, blurPicker, "Missing")).toMatchObject({
+        ok: false,
+      });
+      expect(await modal.evaluate((el) => (el as HTMLDialogElement).open)).toBe(true);
+      expect(await page.evaluate("window.modalEscapes")).toBe(0);
+    },
+  );
+}, 30_000);
+
+test("readWholeList recovers 100% of rows with honest complete:true on local dynamic-height virtualized and non-virtualized lists", async () => {
+  await withPage(
+    `
+    <style>
+      .scroller { width: 280px; height: 180px; overflow-y: auto; border: 1px solid #999; position: relative; }
+      #dynVirtualSpacer { position: relative; width: 100%; }
+      .vrow { position: absolute; left: 0; right: 0; box-sizing: border-box; padding: 4px 8px; }
+      #dynLocalList { list-style: none; margin: 0; padding: 0; }
+      #dynLocalList li { box-sizing: border-box; padding: 4px 8px; height: 28px; }
+    </style>
+    <div id="dynVirtual" class="scroller" role="listbox">
+      <div id="dynVirtualSpacer"></div>
+    </div>
+    <ul id="dynLocalList" class="scroller" role="listbox"></ul>
+    <script>
+      // (1) Client-side dynamic-height virtualized list: 90 items, estimated 28px -> measured 28..76px.
+      const total = 90;
+      const estimated = 28;
+      const actualHeights = Array.from({ length: total }, (_, i) => 28 + (i % 4) * 16);
+      const measured = new Array(total).fill(estimated);
+      const vScroller = document.getElementById("dynVirtual");
+      const vSpacer = document.getElementById("dynVirtualSpacer");
+
+      function offsets() {
+        const starts = new Array(total);
+        let y = 0;
+        for (let i = 0; i < total; i++) {
+          starts[i] = y;
+          y += measured[i];
+        }
+        return { starts, totalHeight: y };
+      }
+
+      function renderVirtual() {
+        let { starts, totalHeight } = offsets();
+        const top = vScroller.scrollTop;
+        const bottom = top + vScroller.clientHeight;
+        let changed = false;
+        let first = 0;
+        while (first < total && starts[first] + measured[first] < top - 40) first++;
+        let last = first;
+        while (last < total && starts[last] < bottom + 40) {
+          if (measured[last] !== actualHeights[last]) {
+            measured[last] = actualHeights[last];
+            changed = true;
+          }
+          last++;
+        }
+        if (changed) ({ starts, totalHeight } = offsets());
+        vSpacer.style.height = totalHeight + "px";
+        vSpacer.replaceChildren();
+        for (let i = first; i < Math.min(last + 1, total); i++) {
+          const row = document.createElement("div");
+          row.className = "vrow";
+          row.setAttribute("role", "option");
+          row.style.top = starts[i] + "px";
+          row.style.height = measured[i] + "px";
+          row.textContent = "Dynamic Item " + String(i + 1).padStart(3, "0");
+          vSpacer.appendChild(row);
+        }
+      }
+      renderVirtual();
+      vScroller.addEventListener("scroll", renderVirtual);
+
+      // (2) Non-virtualized list whose row heights expand dynamically on scroll (e.g. accordion/measure).
+      const localList = document.getElementById("dynLocalList");
+      for (let i = 0; i < 60; i++) {
+        const li = document.createElement("li");
+        li.setAttribute("role", "option");
+        li.textContent = "Expandable Row " + String(i + 1).padStart(3, "0");
+        localList.appendChild(li);
+      }
+      localList.addEventListener("scroll", () => {
+        const vr = localList.getBoundingClientRect();
+        for (const li of localList.querySelectorAll("li")) {
+          const r = li.getBoundingClientRect();
+          if (r.bottom >= vr.top && r.top <= vr.bottom) {
+            li.style.height = "64px";
+          }
+        }
+      });
+    </script>
+    `,
+    async (page) => {
+      const virtualRead = await readWholeList(page.locator("#dynVirtual"), null, {
+        allowRemotePagination: false,
+      });
+      expect(virtualRead.complete).toBe(true);
+      expect(virtualRead.options).toHaveLength(90);
+      expect(virtualRead.options[0]).toBe("Dynamic Item 001");
+      expect(virtualRead.options[44]).toBe("Dynamic Item 045");
+      expect(virtualRead.options[89]).toBe("Dynamic Item 090");
+
+      const localRead = await readWholeList(page.locator("#dynLocalList"), null, {
+        allowRemotePagination: false,
+      });
+      expect(localRead.complete).toBe(true);
+      expect(localRead.options).toHaveLength(60);
+      expect(localRead.options[0]).toBe("Expandable Row 001");
+      expect(localRead.options[59]).toBe("Expandable Row 060");
+    },
+  );
+}, 30_000);
+
+test("readWholeList recovers 100% of rows with honest complete:true on a 150ms debounced virtual list", async () => {
+  await withPage(
+    `
+    <style>
+      #debouncedList { width: 280px; height: 180px; overflow-y: auto; border: 1px solid #999; position: relative; }
+      #debouncedSpacer { position: relative; width: 100%; }
+      .drow { position: absolute; left: 0; right: 0; height: 28px; line-height: 28px; padding: 0 8px; }
+    </style>
+    <div id="debouncedList" role="listbox">
+      <div id="debouncedSpacer"></div>
+    </div>
+    <script>
+      const total = 60;
+      const rowHeight = 28;
+      const scroller = document.getElementById("debouncedList");
+      const spacer = document.getElementById("debouncedSpacer");
+      spacer.style.height = total * rowHeight + "px";
+
+      function renderWindow() {
+        const start = Math.max(0, Math.floor(scroller.scrollTop / rowHeight));
+        const end = Math.min(total, Math.ceil((scroller.scrollTop + scroller.clientHeight) / rowHeight) + 1);
+        spacer.replaceChildren();
+        for (let i = start; i < end; i++) {
+          const row = document.createElement("div");
+          row.className = "drow";
+          row.setAttribute("role", "option");
+          row.style.top = i * rowHeight + "px";
+          row.textContent = "Debounced " + String(i + 1).padStart(3, "0");
+          spacer.appendChild(row);
+        }
+      }
+      renderWindow();
+      let debounceTimer = null;
+      scroller.addEventListener("scroll", () => {
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(renderWindow, 150);
+      });
+    </script>
+    `,
+    async (page) => {
+      const read = await readWholeList(page.locator("#debouncedList"), null, {
+        allowRemotePagination: false,
+      });
+      expect(read.complete).toBe(true);
+      expect(read.options).toHaveLength(60);
+      for (let i = 1; i <= 60; i++) {
+        expect(read.options).toContain(`Debounced ${String(i).padStart(3, "0")}`);
+      }
+    },
+  );
+}, 30_000);
+
+test("mid-settle AbortSignal exits promptly with AbortError and cleans up listeners/globals", async () => {
+  await withPage(
+    `
+    <button id="slowTrigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="slowList">
+      Choose slow option
+    </button>
+    <ul id="slowList" role="listbox" aria-busy="true" hidden>
+      <li role="option">Loading…</li>
+    </ul>
+    <script>
+      const trigger = document.getElementById("slowTrigger");
+      const list = document.getElementById("slowList");
+      trigger.onclick = () => {
+        list.hidden = false;
+        trigger.setAttribute("aria-expanded", "true");
+      };
+      trigger.onkeydown = (e) => {
+        if (e.key === "Escape") {
+          list.hidden = true;
+          trigger.setAttribute("aria-expanded", "false");
+        }
+      };
+    </script>
+    `,
+    async (page) => {
+      const trigger = page.locator("#slowTrigger");
+
+      // (1) Abort during inspectPagePicker -> settle()
+      const inspectController = new AbortController();
+      const inspectTimer = setTimeout(() => inspectController.abort(), 180);
+      const inspectStarted = Date.now();
+      let inspectErr: unknown;
+      try {
+        await inspectPagePicker(page, trigger, {
+          signal: inspectController.signal,
+        });
+      } catch (err) {
+        inspectErr = err;
+      } finally {
+        clearTimeout(inspectTimer);
+      }
+      expect(inspectErr).toBeInstanceOf(Error);
+      expect((inspectErr as Error).name).toBe("AbortError");
+      expect(Date.now() - inspectStarted).toBeLessThan(1_500);
+
+      // (2) Abort during choosePageOption -> settle()
+      const chooseController = new AbortController();
+      const chooseTimer = setTimeout(() => chooseController.abort(), 180);
+      const chooseStarted = Date.now();
+      let chooseErr: unknown;
+      try {
+        await choosePageOption(page, trigger, "Never Arrives", {
+          signal: chooseController.signal,
+        });
+      } catch (err) {
+        chooseErr = err;
+      } finally {
+        clearTimeout(chooseTimer);
+      }
+      expect(chooseErr).toBeInstanceOf(Error);
+      expect((chooseErr as Error).name).toBe("AbortError");
+      expect(Date.now() - chooseStarted).toBeLessThan(1_500);
+
+      // Page stays usable and clean.
+      const leakedKeys = await page.evaluate(() =>
+        Object.keys(globalThis).filter((key) =>
+          key.startsWith("__nestorReadListCancel_"),
+        ),
+      );
+      expect(leakedKeys).toEqual([]);
+      expect(await page.locator("#slowList").isHidden()).toBe(true);
+    },
+  );
+}, 30_000);
+
+test("delayed no-match + post-clear select fallback on a remote paginated catalog keeps optionList.complete false", async () => {
+  await withPage(
+    floatingAjaxCatalogHtml
+      .replace(
+        `window.pagesLoaded = 0;`,
+        `window.pagesLoaded = 0; window.paginationAppends = 0;`,
+      )
+      .replace(
+        `const slice = items.slice(start, start + pageSize);
+      for (const label of slice) appendOption(label);`,
+        `const slice = items.slice(start, start + pageSize);
+      if (reset && slice.length === 0) {
+        const empty = document.createElement("li");
+        empty.textContent = "No results found";
+        list.appendChild(empty);
+      } else {
+        for (const label of slice) appendOption(label);
+      }`,
+      )
+      .replace(
+        `renderPage(false);`,
+        `window.paginationAppends++; renderPage(false);`,
+      ),
+    async (page) => {
+      const trigger = page.locator("#catalogTrigger");
+      const result = await choosePageOption(
+        page,
+        trigger,
+        "Atlantis University",
+      );
+      expect(result.ok).toBe(false);
+      expect(result.optionList?.complete).toBe(false);
+      expect(await page.evaluate("window.paginationAppends")).toBeLessThanOrEqual(1);
+      expect(await page.locator(".catalog-sheet").count()).toBe(0);
+    },
+  );
+}, 30_000);
+
+test("choosePageOption reports per-page onProgress during long multi-page scans", async () => {
+  await withPage(
+    `
+    <style>
+      #pagedList { list-style: none; margin: 0; padding: 0; width: 260px; height: 160px; overflow-y: auto; border: 1px solid #999; }
+      #pagedList li { height: 28px; line-height: 28px; padding: 0 8px; }
+    </style>
+    <button id="pagedTrigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="pagedList">
+      Select item
+    </button>
+    <ul id="pagedList" role="listbox" hidden></ul>
+    <script>
+      const trigger = document.getElementById("pagedTrigger");
+      const list = document.getElementById("pagedList");
+      const totalPages = 5;
+      const pageSize = 20;
+      let loadedPages = 0;
+      let loading = false;
+
+      function appendPage() {
+        const start = loadedPages * pageSize;
+        for (let i = 0; i < pageSize; i++) {
+          const li = document.createElement("li");
+          li.setAttribute("role", "option");
+          const label = "Item " + String(start + i + 1).padStart(3, "0");
+          li.textContent = label;
+          li.onclick = () => {
+            trigger.textContent = label;
+            list.hidden = true;
+            trigger.setAttribute("aria-expanded", "false");
+          };
+          list.appendChild(li);
+        }
+        loadedPages++;
+      }
+
+      trigger.onclick = () => {
+        if (loadedPages === 0) appendPage();
+        list.hidden = false;
+        trigger.setAttribute("aria-expanded", "true");
+      };
+      list.addEventListener("scroll", () => {
+        if (loading || loadedPages >= totalPages) return;
+        if (list.scrollTop + list.clientHeight >= list.scrollHeight - 4) {
+          loading = true;
+          setTimeout(() => {
+            appendPage();
+            loading = false;
+          }, 50);
+        }
+      });
+    </script>
+    `,
+    async (page) => {
+      let progressCalls = 0;
+      const result = await choosePageOption(
+        page,
+        page.locator("#pagedTrigger"),
+        "Item 095",
+        {
+          onProgress: () => {
+            progressCalls++;
+          },
+        },
+      );
+      expect(result).toMatchObject({
+        ok: true,
+        observedValue: "Item 095",
+      });
+      expect(progressCalls).toBeGreaterThanOrEqual(4);
+    },
+  );
+}, 30_000);
+
+test("inspectPagePicker never treats pre-existing inputs in a sibling dropdown-layout wrapper as the picker search box", async () => {
+  await withPage(
+    `
+    <div class="dropdown-layout">
+      <input id="coverLetter" type="text" aria-label="Cover letter" value="My cover note" />
+      <ul id="roleList" role="listbox" hidden>
+        <li role="option">Alpha</li>
+        <li role="option">Beta</li>
+      </ul>
+    </div>
+    <div class="dropdown-wrapper">
+      <button id="roleTrigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="roleList">
+        Pick option
+      </button>
+      <input id="pageSearch" type="search" aria-label="Site search" value="keep me" />
+    </div>
+    <script>
+      window.coverLetterInputs = 0;
+      window.pageSearchInputs = 0;
+      document.getElementById("coverLetter").addEventListener("input", () => {
+        window.coverLetterInputs++;
+      });
+      document.getElementById("pageSearch").addEventListener("input", () => {
+        window.pageSearchInputs++;
+      });
+      const trigger = document.getElementById("roleTrigger");
+      const list = document.getElementById("roleList");
+      trigger.onclick = () => {
+        const open = list.hidden;
+        list.hidden = !open;
+        trigger.setAttribute("aria-expanded", open ? "true" : "false");
+      };
+      trigger.onkeydown = (e) => {
+        if (e.key === "Escape") {
+          list.hidden = true;
+          trigger.setAttribute("aria-expanded", "false");
+        }
+      };
+    </script>
+    `,
+    async (page) => {
+      const inspected = await inspectPagePicker(
+        page,
+        page.locator("#roleTrigger"),
+        { query: "Beta" },
+      );
+      expect(inspected).toEqual({
+        options: ["Alpha", "Beta"],
+        searchable: false,
+        totalCount: 2,
+      });
+      expect(await page.evaluate("window.coverLetterInputs")).toBe(0);
+      expect(await page.evaluate("window.pageSearchInputs")).toBe(0);
+      expect(await page.locator("#coverLetter").inputValue()).toBe(
+        "My cover note",
+      );
+      expect(await page.locator("#pageSearch").inputValue()).toBe("keep me");
+    },
+  );
+}, 30_000);
+
+test("choosePageOption restores a pre-populated combobox's committed value when the requested label is not offered", async () => {
+  await withPage(
+    `
+    <label for="countryCombo">Country</label>
+    <input id="countryCombo" role="combobox" aria-expanded="false" aria-controls="countryList" value="Kosovo" />
+    <ul id="countryList" role="listbox" hidden></ul>
+    <script>
+      const items = ["Kosovo", "Germany", "Albania"];
+      const input = document.getElementById("countryCombo");
+      const list = document.getElementById("countryList");
+      window.committedValue = "Kosovo";
+
+      function render(filter) {
+        const needle = (filter || "").trim().toLowerCase();
+        list.innerHTML = "";
+        const matches = items.filter((item) => !needle || item.toLowerCase().includes(needle));
+        for (const label of matches) {
+          const li = document.createElement("li");
+          li.setAttribute("role", "option");
+          li.textContent = label;
+          if (label === window.committedValue) li.setAttribute("aria-selected", "true");
+          li.onclick = () => {
+            window.committedValue = label;
+            input.value = label;
+            list.hidden = true;
+            input.setAttribute("aria-expanded", "false");
+          };
+          list.appendChild(li);
+        }
+      }
+
+      input.addEventListener("click", () => {
+        render("");
+        list.hidden = false;
+        input.setAttribute("aria-expanded", "true");
+      });
+      input.addEventListener("input", () => {
+        window.committedValue = "";
+        render(input.value);
+        list.hidden = false;
+        input.setAttribute("aria-expanded", "true");
+      });
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          list.hidden = true;
+          input.setAttribute("aria-expanded", "false");
+        }
+      });
+    </script>
+    `,
+    async (page) => {
+      const result = await choosePageOption(
+        page,
+        page.locator("#countryCombo"),
+        "Mars",
+      );
+      expect(result).toMatchObject({
+        ok: false,
+        reason: "option_not_offered",
+      });
+      expect(await page.locator("#countryCombo").inputValue()).toBe("Kosovo");
+      expect(await page.evaluate("window.committedValue")).toBe("Kosovo");
+    },
+  );
+}, 30_000);
+
+test("mid-operation AbortSignal cleanup never hangs when requestAnimationFrame is suspended", async () => {
+  await withPage(
+    `
+    <button id="rafTrigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="rafList">
+      Select
+    </button>
+    <ul id="rafList" role="listbox" aria-busy="true" hidden>
+      <li role="option">Loading…</li>
+    </ul>
+    <script>
+      // Simulate a background/throttled tab where requestAnimationFrame never fires.
+      window.requestAnimationFrame = () => 0;
+      const trigger = document.getElementById("rafTrigger");
+      const list = document.getElementById("rafList");
+      trigger.onclick = () => {
+        list.hidden = false;
+        trigger.setAttribute("aria-expanded", "true");
+      };
+      trigger.onkeydown = (e) => {
+        if (e.key === "Escape") {
+          list.hidden = true;
+          trigger.setAttribute("aria-expanded", "false");
+        }
+      };
+    </script>
+    `,
+    async (page) => {
+      const trigger = page.locator("#rafTrigger");
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 150);
+      const started = Date.now();
+      let err: unknown;
+      try {
+        await inspectPagePicker(page, trigger, { signal: controller.signal });
+      } catch (caught) {
+        err = caught;
+      } finally {
+        clearTimeout(timer);
+      }
+      expect(err).toBeInstanceOf(Error);
+      expect((err as Error).name).toBe("AbortError");
+      expect(Date.now() - started).toBeLessThan(1_500);
+      expect(await page.locator("#rafList").isHidden()).toBe(true);
+    },
+  );
+}, 30_000);
+
+test("small 3-row debounced virtual list with 2-row viewport reads every row without claiming false early completeness", async () => {
+  await withPage(
+    `
+    <style>
+      #smallVirt { list-style: none; margin: 0; padding: 0; width: 220px; height: 80px; overflow-y: auto; position: relative; border: 1px solid #999; }
+      #smallVirtSpacer { height: 120px; position: relative; }
+      .vrow { position: absolute; left: 0; right: 0; height: 40px; line-height: 40px; padding: 0 8px; box-sizing: border-box; }
+    </style>
+    <button id="smallVirtTrigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="smallVirt">
+      Select
+    </button>
+    <div id="smallVirt" role="listbox" hidden>
+      <div id="smallVirtSpacer"></div>
+    </div>
+    <script>
+      const trigger = document.getElementById("smallVirtTrigger");
+      const list = document.getElementById("smallVirt");
+      const spacer = document.getElementById("smallVirtSpacer");
+      const items = ["Option One", "Option Two", "Option Three"];
+      let debounceTimer = null;
+
+      function renderWindow() {
+        const start = Math.floor(list.scrollTop / 40);
+        const end = Math.min(items.length, start + 2);
+        spacer.innerHTML = "";
+        for (let i = start; i < end; i++) {
+          const row = document.createElement("div");
+          row.className = "vrow";
+          row.setAttribute("role", "option");
+          row.style.top = (i * 40) + "px";
+          row.textContent = items[i];
+          spacer.appendChild(row);
+        }
+      }
+
+      trigger.onclick = () => {
+        list.hidden = false;
+        trigger.setAttribute("aria-expanded", "true");
+        renderWindow();
+      };
+      list.addEventListener("scroll", () => {
+        clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(renderWindow, 150);
+      });
+      trigger.onkeydown = (e) => {
+        if (e.key === "Escape") {
+          list.hidden = true;
+          trigger.setAttribute("aria-expanded", "false");
+        }
+      };
+    </script>
+    `,
+    async (page) => {
+      const inspected = await inspectPagePicker(
+        page,
+        page.locator("#smallVirtTrigger"),
+      );
+      expect(inspected).toEqual({
+        options: ["Option One", "Option Two", "Option Three"],
+        searchable: false,
+        totalCount: 3,
+      });
+    },
+  );
+}, 30_000);
+
+test("compact 3-row 16px debounced virtual list with 40px viewport reads all 3 rows", async () => {
+  await withPage(
+    `
+    <style>
+      #compactVirt { list-style: none; margin: 0; padding: 0; width: 220px; height: 40px; overflow-y: auto; position: relative; border: 1px solid #999; box-sizing: content-box; }
+      #compactVirtSpacer { height: 48px; position: relative; }
+      .cvrow { position: absolute; left: 0; right: 0; height: 16px; line-height: 16px; font-size: 12px; padding: 0 6px; box-sizing: border-box; }
+    </style>
+    <button id="compactVirtTrigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="compactVirt">
+      Select
+    </button>
+    <div id="compactVirt" role="listbox" hidden>
+      <div id="compactVirtSpacer"></div>
+    </div>
+    <script>
+      const trigger = document.getElementById("compactVirtTrigger");
+      const list = document.getElementById("compactVirt");
+      const spacer = document.getElementById("compactVirtSpacer");
+      const items = ["Tiny One", "Tiny Two", "Tiny Three"];
+      let debounceTimer = null;
+
+      function renderWindow() {
+        const start = list.scrollTop > 0 ? 1 : 0;
+        const end = Math.min(items.length, start + 2);
+        spacer.innerHTML = "";
+        for (let i = start; i < end; i++) {
+          const row = document.createElement("div");
+          row.className = "cvrow";
+          row.setAttribute("role", "option");
+          row.style.top = (i * 16) + "px";
+          row.textContent = items[i];
+          spacer.appendChild(row);
+        }
+      }
+
+      trigger.onclick = () => {
+        list.hidden = false;
+        trigger.setAttribute("aria-expanded", "true");
+        renderWindow();
+      };
+      list.addEventListener("scroll", () => {
+        clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(renderWindow, 150);
+      });
+      trigger.onkeydown = (e) => {
+        if (e.key === "Escape") {
+          list.hidden = true;
+          trigger.setAttribute("aria-expanded", "false");
+        }
+      };
+    </script>
+    `,
+    async (page) => {
+      const inspected = await inspectPagePicker(
+        page,
+        page.locator("#compactVirtTrigger"),
+      );
+      expect(inspected).toEqual({
+        options: ["Tiny One", "Tiny Two", "Tiny Three"],
+        searchable: false,
+        totalCount: 3,
+      });
+    },
+  );
+}, 30_000);
+
+test("choosePageOption retry after picker search input unmounts keeps pre-open ownership context and never types into an unrelated site search field", async () => {
+  await withPage(
+    `
+    <div class="dropdown-host">
+      <button id="swapTrigger" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="swapList">
+        Pick role
+      </button>
+      <input id="unrelatedSiteSearch" type="search" aria-label="Site search" value="keep untouched" />
+      <div id="swapSheet" class="dropdown-sheet" hidden>
+        <div id="searchSlot"></div>
+        <ul id="swapList" role="listbox"></ul>
+      </div>
+    </div>
+    <script>
+      window.unrelatedInputs = 0;
+      document.getElementById("unrelatedSiteSearch").addEventListener("input", () => {
+        window.unrelatedInputs++;
+      });
+      const trigger = document.getElementById("swapTrigger");
+      const sheet = document.getElementById("swapSheet");
+      const slot = document.getElementById("searchSlot");
+      const list = document.getElementById("swapList");
+
+      trigger.onclick = () => {
+        sheet.hidden = false;
+        trigger.setAttribute("aria-expanded", "true");
+        if (!slot.firstChild) {
+          const inp = document.createElement("input");
+          inp.type = "text";
+          inp.setAttribute("aria-label", "Filter roles");
+          inp.addEventListener("input", () => {
+            if (inp.value === "") {
+              // Simulate picker replacing/removing its search box on clear.
+              inp.remove();
+            }
+            list.innerHTML = "<li>No results found</li>";
+          });
+          slot.appendChild(inp);
+        }
+      };
+      trigger.onkeydown = (e) => {
+        if (e.key === "Escape") {
+          sheet.hidden = true;
+          trigger.setAttribute("aria-expanded", "false");
+        }
+      };
+    </script>
+    `,
+    async (page) => {
+      const result = await choosePageOption(
+        page,
+        page.locator("#swapTrigger"),
+        "Unicorn Architect",
+      );
+      expect(result.ok).toBe(false);
+      expect(await page.evaluate("window.unrelatedInputs")).toBe(0);
+      expect(await page.locator("#unrelatedSiteSearch").inputValue()).toBe(
+        "keep untouched",
+      );
+    },
+  );
+}, 30_000);
+
+test("choosePageOption rollback re-commits a pre-populated combobox even when its option list reloads asynchronously (200ms)", async () => {
+  await withPage(
+    `
+    <label for="asyncCountry">Country</label>
+    <input id="asyncCountry" role="combobox" aria-expanded="false" aria-controls="asyncCountryList" value="Kosovo" />
+    <ul id="asyncCountryList" role="listbox" hidden></ul>
+    <script>
+      const items = ["Kosovo", "Germany", "Albania"];
+      const input = document.getElementById("asyncCountry");
+      const list = document.getElementById("asyncCountryList");
+      window.committedAsyncCountry = "Kosovo";
+      let timer = null;
+
+      function scheduleRender(filter) {
+        clearTimeout(timer);
+        list.setAttribute("aria-busy", "true");
+        list.innerHTML = "<li role='option'>Loading…</li>";
+        list.hidden = false;
+        input.setAttribute("aria-expanded", "true");
+        timer = setTimeout(() => {
+          list.removeAttribute("aria-busy");
+          list.innerHTML = "";
+          const needle = (filter || "").trim().toLowerCase();
+          const matches = items.filter((item) => !needle || item.toLowerCase().includes(needle));
+          if (matches.length === 0) {
+            const empty = document.createElement("li");
+            empty.textContent = "No results found";
+            list.appendChild(empty);
+            return;
+          }
+          for (const label of matches) {
+            const li = document.createElement("li");
+            li.setAttribute("role", "option");
+            li.textContent = label;
+            if (label === window.committedAsyncCountry) li.setAttribute("aria-selected", "true");
+            li.onclick = () => {
+              window.committedAsyncCountry = label;
+              input.value = label;
+              list.hidden = true;
+              input.setAttribute("aria-expanded", "false");
+            };
+            list.appendChild(li);
+          }
+        }, 200);
+      }
+
+      input.addEventListener("click", () => scheduleRender(""));
+      input.addEventListener("input", () => {
+        window.committedAsyncCountry = "";
+        scheduleRender(input.value);
+      });
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          list.hidden = true;
+          input.setAttribute("aria-expanded", "false");
+        }
+      });
+    </script>
+    `,
+    async (page) => {
+      const result = await choosePageOption(
+        page,
+        page.locator("#asyncCountry"),
+        "Mars",
+      );
+      expect(result).toMatchObject({
+        ok: false,
+        reason: "option_not_offered",
+      });
+      expect(await page.locator("#asyncCountry").inputValue()).toBe("Kosovo");
+      expect(await page.evaluate("window.committedAsyncCountry")).toBe(
+        "Kosovo",
+      );
+    },
+  );
+}, 30_000);
+
+test("aborting choosePageOption mid-search still re-commits a pre-populated async combobox while throwing AbortError", async () => {
+  await withPage(
+    `
+    <label for="abortAsyncCountry">Country</label>
+    <input id="abortAsyncCountry" role="combobox" aria-expanded="false" aria-controls="abortAsyncCountryList" value="Kosovo" />
+    <ul id="abortAsyncCountryList" role="listbox" hidden></ul>
+    <script>
+      const items = ["Kosovo", "Germany", "Albania"];
+      const input = document.getElementById("abortAsyncCountry");
+      const list = document.getElementById("abortAsyncCountryList");
+      window.committedAbortAsyncCountry = "Kosovo";
+      let timer = null;
+
+      function scheduleRender(filter) {
+        clearTimeout(timer);
+        list.setAttribute("aria-busy", "true");
+        list.innerHTML = "<li role='option'>Loading…</li>";
+        list.hidden = false;
+        input.setAttribute("aria-expanded", "true");
+        const delay = (filter || "").trim().toLowerCase() === "mars" ? 2_500 : 180;
+        timer = setTimeout(() => {
+          list.removeAttribute("aria-busy");
+          list.innerHTML = "";
+          const needle = (filter || "").trim().toLowerCase();
+          const matches = items.filter((item) => !needle || item.toLowerCase().includes(needle));
+          for (const label of matches) {
+            const li = document.createElement("li");
+            li.setAttribute("role", "option");
+            li.textContent = label;
+            if (label === window.committedAbortAsyncCountry) li.setAttribute("aria-selected", "true");
+            li.onclick = () => {
+              window.committedAbortAsyncCountry = label;
+              input.value = label;
+              list.hidden = true;
+              input.setAttribute("aria-expanded", "false");
+            };
+            list.appendChild(li);
+          }
+        }, delay);
+      }
+
+      input.addEventListener("click", () => scheduleRender(""));
+      input.addEventListener("input", () => {
+        window.committedAbortAsyncCountry = "";
+        scheduleRender(input.value);
+      });
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          list.hidden = true;
+          input.setAttribute("aria-expanded", "false");
+        }
+      });
+    </script>
+    `,
+    async (page) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 500);
+      let caught: unknown;
+      try {
+        await choosePageOption(
+          page,
+          page.locator("#abortAsyncCountry"),
+          "Mars",
+          { signal: controller.signal },
+        );
+      } catch (err) {
+        caught = err;
+      } finally {
+        clearTimeout(timer);
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).name).toBe("AbortError");
+      expect(await page.locator("#abortAsyncCountry").inputValue()).toBe(
+        "Kosovo",
+      );
+      expect(await page.evaluate("window.committedAbortAsyncCountry")).toBe(
+        "Kosovo",
+      );
     },
   );
 }, 30_000);

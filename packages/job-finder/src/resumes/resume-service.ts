@@ -1,8 +1,11 @@
 import {
   createResumeListingReader,
+  isRecoverablePostingReadError,
   PostingClosedError,
   PostingIneligibleError,
   PostingMismatchError,
+  PostingUnreadableError,
+  PostingVerificationTransientError,
 } from "./read-resume-listing";
 import { createResumeCommandReads } from "./resume-commands";
 import { editResumeDraft, dropsResumeContent } from "./edit-resume";
@@ -90,6 +93,8 @@ export interface ResumeServiceDeps extends ResumeWriterDeps {
   readInputs(): Promise<ResumeWriterInputs>;
   /** Nestor's browser, where the model reads a posting the job lacks. */
   browserRuntime?: Pick<BrowserSessionRuntime, "runAgentDiscovery">;
+  /** Optional readiness barrier before live browser posting verification runs. */
+  waitForBrowserReady?: () => Promise<void>;
   /** Whether the AI account lets calls through; the app's own by default. */
   aiAccess?: AiAccessWatch;
   /** Optional live check for whether a job search is actively running (not parked). */
@@ -265,10 +270,29 @@ export function createResumeService(deps: ResumeServiceDeps) {
       runningLeases.set(jobId, lease);
       let settled = false;
       try {
-        const job =
-          lease.level === "original"
-            ? requireJob(jobId)
-            : await withListing(requireJob(jobId), signal);
+        let job = requireJob(jobId);
+        if (lease.level !== "original") {
+          if (deps.browserRuntime && deps.waitForBrowserReady) {
+            try {
+              await deps.waitForBrowserReady();
+            } catch (error) {
+              if (stopped || signal.aborted) return;
+              throw new PostingVerificationTransientError(
+                error instanceof Error ? error.message : String(error),
+                { cause: error },
+              );
+            }
+            if (
+              stopped ||
+              signal.aborted ||
+              store.getJob(jobId)?.stage !== "shortlisted"
+            )
+              return;
+          }
+          job = await withListing(requireJob(jobId), signal, {
+            readFirst: true,
+          });
+        }
         if (
           stopped ||
           signal.aborted ||
@@ -316,6 +340,34 @@ export function createResumeService(deps: ResumeServiceDeps) {
             pump();
           }, BUSY_RETRY_MS);
           resumes.requeue(jobId, lease);
+          settled = true;
+        } else if (error instanceof PostingClosedError) {
+          resumes.failWriting(jobId, describeFailure(error), lease);
+          store.transaction(() => {
+            const retired = store
+              .sql(
+                `UPDATE jobs
+                 SET stage = 'hidden',
+                     hide_owner = 'closed_listing',
+                     stage_at = ?,
+                     stage_note = 'Closed: this vacancy is no longer accepting applications.'
+                 WHERE id = ? AND stage = 'shortlisted'`,
+              )
+              .run(Date.now(), jobId);
+            if (Number(retired.changes) > 0) {
+              store.notify({
+                cause: "stage",
+                stages: ["shortlisted", "hidden"],
+                ids: [jobId],
+                searchId: null,
+              });
+            }
+          });
+          settled = true;
+        } else if (isRecoverablePostingReadError(error)) {
+          resumes.failWriting(jobId, describeFailure(error), lease, {
+            recoverableRead: true,
+          });
           settled = true;
         } else {
           resumes.failWriting(jobId, describeFailure(error), lease);
@@ -663,12 +715,19 @@ export function createResumeService(deps: ResumeServiceDeps) {
 
     /** Writes a failed or finished resume again at its own level. */
     rewrite(jobId: number) {
-      const level = resumes.get(jobId)?.level;
-      if (!level) {
+      const current = resumes.get(jobId);
+      if (!current) {
         pump(jobId);
         return null;
       }
-      return setLevel(jobId, level);
+      if (current.state === "failed") {
+        rejectedRequests.delete(jobId);
+        if (resumes.requeueFailed(jobId)) {
+          pump(jobId);
+          return resumes.get(jobId);
+        }
+      }
+      return setLevel(jobId, current.level);
     },
 
     async approve(jobId: number) {
@@ -713,7 +772,8 @@ function describeFailure(error: unknown): string {
   if (
     error instanceof PostingClosedError ||
     error instanceof PostingIneligibleError ||
-    error instanceof PostingMismatchError
+    error instanceof PostingMismatchError ||
+    error instanceof PostingUnreadableError
   )
     return error.message;
   const access = getAiProviderAccessFailure(error);

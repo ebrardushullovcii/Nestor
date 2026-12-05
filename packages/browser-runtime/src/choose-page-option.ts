@@ -1,11 +1,16 @@
 import { reportSelfLimitHit } from "@nestor/core";
-import type { ApplyPickerOptions, ApplyWriteResult } from "@nestor/contracts";
+import type {
+  ApplyInspectPickerOptions,
+  ApplyPickerOptions,
+  ApplySelectOptionOptions,
+  ApplyWriteResult,
+} from "@nestor/contracts";
 import {
   APPLY_CONTROL_SELECTOR,
   APPLY_LISTBOX_TRIGGER_SELECTOR,
   describeBrowserError,
 } from "@nestor/contracts";
-import type { Frame, Locator, Page } from "playwright";
+import type { Frame, JSHandle, Locator, Page } from "playwright";
 import { pressableLabel } from "./pressable-label";
 import { collectCustomComboboxStates } from "./custom-combobox-state";
 import {
@@ -81,8 +86,65 @@ const missing = (label: string, offeredOptions: string[]): ApplyWriteResult => {
 /** The list could not prove what it offers; never evidence that a choice is absent. */
 const uncertain = (error: string): ApplyWriteResult => ({ ok: false, error });
 
-const pause = (ms: number) =>
-  new Promise<void>((resolve) => setTimeout(resolve, ms));
+const pause = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal!.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+
+type PickerOpenContext = {
+  active: Element | null;
+  visibleInputs: Element[];
+};
+
+async function capturePickerOpenContext(
+  scope: Frame | Page,
+): Promise<JSHandle<PickerOpenContext> | null> {
+  return scope
+    .evaluateHandle(() => {
+      let active: Element | null = document.activeElement;
+      while (active?.shadowRoot?.activeElement) {
+        active = active.shadowRoot.activeElement;
+      }
+      const isDrawn = (node: Element) => {
+        if (node.getClientRects().length === 0) return false;
+        const style = getComputedStyle(node);
+        return (
+          !["hidden", "collapse"].includes(style.visibility) &&
+          style.opacity !== "0"
+        );
+      };
+      const visibleInputs: Element[] = [];
+      const roots: Array<Document | ShadowRoot> = [document];
+      for (let i = 0; i < roots.length; i++) {
+        for (const node of roots[i]!.querySelectorAll("*")) {
+          if (
+            node instanceof HTMLInputElement &&
+            node.matches(
+              "input[type='search'], input[type='text'], input:not([type])",
+            ) &&
+            isDrawn(node)
+          ) {
+            visibleInputs.push(node);
+          }
+          if (node.shadowRoot) roots.push(node.shadowRoot);
+        }
+      }
+      return { active, visibleInputs };
+    })
+    .catch(() => null);
+}
 
 /**
  * Reports the list's response to one requested choice, never chooses an
@@ -93,7 +155,11 @@ export async function choosePageOption(
   page: Page,
   locator: Locator,
   label: string,
+  options?: ApplySelectOptionOptions,
 ): Promise<ApplyWriteResult> {
+  const signal = options?.signal;
+  const onProgress = options?.onProgress;
+  signal?.throwIfAborted();
   watchPageSelfLimits(page);
   const requests = watchControlRequests(page, locator);
   let latest: ListState = {
@@ -114,6 +180,7 @@ export async function choosePageOption(
   let custom: { scope: Frame | Page; before: ListsBefore } | undefined;
   try {
     const frame = await requests.bound;
+    signal?.throwIfAborted();
     const isNative = await evaluatePresent(
       locator,
       (element) => element.tagName === "SELECT",
@@ -126,7 +193,13 @@ export async function choosePageOption(
     }
     let result: ApplyWriteResult;
     if (native) {
-      result = await chooseNativeOption(native, label, requests, report);
+      result = await chooseNativeOption(
+        native,
+        label,
+        requests,
+        report,
+        signal,
+      );
     } else {
       custom = {
         scope: frame ?? page,
@@ -139,15 +212,18 @@ export async function choosePageOption(
         requests,
         report,
         custom.before,
+        signal,
+        onProgress,
       );
     }
+    signal?.throwIfAborted();
     let popupMark: string | null = null;
     if (custom) {
       const list = await boundList(custom.scope, locator, custom.before, true);
       popupMark = list
         ? await attribute(list, LIST_MARK).catch(() => null)
         : null;
-      if (!result.ok) await closeList(locator, list);
+      if (!result.ok) await closeList(locator, list, signal);
       const state = list ? await readList(list) : null;
       const expanded = await attribute(locator, "aria-expanded");
       latest = {
@@ -209,8 +285,9 @@ export async function choosePageOption(
         custom.before,
         true,
       ).catch(() => null);
-      await closeList(locator, list);
+      await closeList(locator, list, signal).catch(() => undefined);
     }
+    signal?.throwIfAborted();
     return {
       ok: false,
       error: describeBrowserError(
@@ -275,11 +352,85 @@ export async function readPageOptions(
   return options.length ? options : null;
 }
 
+async function readInputValue(target: Locator): Promise<string> {
+  return evaluatePresent(
+    target,
+    (element) =>
+      element instanceof HTMLInputElement ||
+      element instanceof HTMLTextAreaElement
+        ? element.value
+        : (element.textContent ?? ""),
+    undefined,
+  );
+}
+
+/**
+ * True when typing into `searchInput` during a read-only inspection would
+ * overwrite a committed single-select value (as opposed to an empty search
+ * box, a floating popup filter, or pre-typed text in a multi-select whose
+ * committed selections live in pills/chips).
+ */
+async function searchInputHoldsCommittedValue(
+  locator: Locator,
+  searchInput: Locator,
+  priorValue: string,
+  list?: Locator | null,
+): Promise<boolean> {
+  if (!priorValue.trim()) return false;
+  const trigger = await presentControl(locator).catch(() => null);
+  if (!trigger) return false;
+  const searchEl =
+    searchInput === locator
+      ? trigger
+      : await presentControl(searchInput).catch(() => null);
+  const popupEl = list ? await presentControl(list).catch(() => null) : null;
+  try {
+    if (!searchEl) return false;
+    return await trigger
+      .evaluate(
+        (element, { inputEl, listEl }) => {
+          if (!(element instanceof Element) || !(inputEl instanceof Element))
+            return false;
+          const isOwnOrInline = element === inputEl || element.contains(inputEl);
+          if (!isOwnOrInline) return false;
+          if (
+            element.getAttribute("aria-multiselectable") === "true" ||
+            (listEl instanceof Element &&
+              listEl.getAttribute("aria-multiselectable") === "true")
+          ) {
+            return false;
+          }
+          const hasMultiSelectContainer = [
+            ...element.querySelectorAll(
+              "[role='list'], [role='listitem'], [class*='multi-value__label'], [class*='multiValue'] [class*='label' i], [class*='chip' i], [class*='pill' i], [class*='token' i]",
+            ),
+          ].some(
+            (node) =>
+              node !== inputEl &&
+              !node.contains(inputEl) &&
+              (!listEl || !listEl.contains(node)),
+          );
+          return !hasMultiSelectContainer;
+        },
+        { inputEl: searchEl, listEl: popupEl },
+      )
+      .catch(() => searchInput === locator);
+  } finally {
+    if (searchEl && searchEl !== trigger) await searchEl.dispose();
+    await popupEl?.dispose();
+    await trigger.dispose();
+  }
+}
+
 /** Open a picker, read its offered rows, and dismiss it without choosing. */
 export async function inspectPagePicker(
   page: Page,
   locator: Locator,
+  options?: ApplyInspectPickerOptions,
 ): Promise<ApplyPickerOptions> {
+  const signal = options?.signal;
+  const onProgress = options?.onProgress;
+  signal?.throwIfAborted();
   const native = await evaluatePresent(
     locator,
     (element) =>
@@ -295,19 +446,25 @@ export async function inspectPagePicker(
     undefined,
   );
   if (native) {
-    const options = native.filter((text) => !PLACEHOLDER.test(text));
-    return { options, searchable: false, totalCount: options.length };
+    const filtered = native.filter((text) => !PLACEHOLDER.test(text));
+    return { options: filtered, searchable: false, totalCount: filtered.length };
   }
   const requests = watchControlRequests(page, locator);
+  const query = options?.query?.trim() ?? "";
   try {
     const scope = (await requests.bound) ?? page;
+    signal?.throwIfAborted();
     let before = await openListsBefore(locator);
     const editable = await isEditablePicker(locator);
+    const typedSearch: { current: { input: Locator; restore: string } | null } =
+      { current: null };
+    let openContext: JSHandle<PickerOpenContext> | null = null;
     const dismiss = async () => {
       const list = await boundList(scope, locator, before, true).catch(
         () => null,
       );
-      await closeList(locator, list);
+      await closeList(locator, list, signal);
+      if (signal?.aborted) return;
       const stillOpen = async () =>
         (await attribute(locator, "aria-expanded").catch(() => null)) ===
           "true" ||
@@ -318,6 +475,100 @@ export async function inspectPagePicker(
       if (await stillOpen())
         throw new Error("The picker stayed open after dismissal.");
     };
+    const runQuerySearch = async (
+      searchInput: Locator,
+      currentList: Locator | null,
+    ): Promise<ApplyPickerOptions | null> => {
+      const normalizedQuery = normalizeOptionLabel(query);
+      const beforeState = currentList ? await readList(currentList) : null;
+      const beforeSignature =
+        beforeState?.visible && !beforeState.loading
+          ? JSON.stringify(beforeState.options)
+          : null;
+      const priorValue = await readInputValue(searchInput);
+      if (
+        await searchInputHoldsCommittedValue(
+          locator,
+          searchInput,
+          priorValue,
+          currentList,
+        )
+      ) {
+        return null;
+      }
+      typedSearch.current = {
+        input: searchInput,
+        restore: priorValue,
+      };
+      const searchStartedAt = Date.now();
+      if (priorValue === query) await replaceFieldText(searchInput, "");
+      await replaceFieldText(searchInput, query);
+      signal?.throwIfAborted();
+      let searched = await settle(
+        scope,
+        locator,
+        before,
+        null,
+        1_200,
+        true,
+        normalizedQuery,
+        requests,
+        undefined,
+        signal,
+      );
+      if (
+        needsEnterForSearch(
+          searched,
+          beforeSignature,
+          normalizedQuery,
+          requests.activity().lastAt >= searchStartedAt,
+        ) &&
+        (await pressEnterForSearch(searchInput, signal))
+      ) {
+        searched = await settle(
+          scope,
+          locator,
+          before,
+          null,
+          IDLE_MS,
+          true,
+          normalizedQuery,
+          requests,
+          undefined,
+          signal,
+        );
+      } else if (
+        searched.kind === "unsettled" ||
+        searched.kind === "unbound"
+      ) {
+        searched = await settle(
+          scope,
+          locator,
+          before,
+          null,
+          IDLE_MS,
+          true,
+          normalizedQuery,
+          requests,
+          undefined,
+          signal,
+        );
+      }
+      const failure = requests.lookupFailure();
+      if (failure) throw new Error(`The picker lookup failed: ${failure}`);
+      if (searched.kind === "empty") {
+        return { options: [], searchable: true, totalCount: null };
+      }
+      if (searched.kind !== "settled") {
+        throw new Error("The picker did not show a settled option list.");
+      }
+      const read = await readWholeList(searched.list, null, {
+        allowRemotePagination: false,
+        signal,
+        onProgress,
+      });
+      return { options: read.options, searchable: true, totalCount: null };
+    };
     try {
       // Dismissing an open menu lets the widget discard its own search text.
       // It avoids typing into controls that also hold a committed value.
@@ -325,7 +576,22 @@ export async function inspectPagePicker(
         await dismiss();
         before = await openListsBefore(locator);
       }
-      await openCustomList(scope, locator, before);
+      signal?.throwIfAborted();
+      openContext = await capturePickerOpenContext(scope);
+      await openCustomList(scope, locator, before, signal);
+      signal?.throwIfAborted();
+      const initialList = await boundList(scope, locator, before, true);
+      let searchInput = await findPickerSearchInput(
+        locator,
+        initialList,
+        openContext,
+      );
+      let preservedCommittedValue = false;
+      if (query && searchInput) {
+        const queried = await runQuerySearch(searchInput, initialList);
+        if (queried) return queried;
+        preservedCommittedValue = true;
+      }
       const shown = await settle(
         scope,
         locator,
@@ -335,24 +601,77 @@ export async function inspectPagePicker(
         false,
         "",
         requests,
+        undefined,
+        signal,
       );
       const failure = requests.lookupFailure();
       if (failure) throw new Error(`The picker lookup failed: ${failure}`);
       if (shown.kind !== "settled")
         throw new Error("The picker did not show a settled option list.");
-      const searchable =
-        editable || !!(await findPopupSearchInput(locator, shown.list));
-      const read = await readWholeList(shown.list, null);
+      searchInput =
+        searchInput ??
+        (await findPickerSearchInput(locator, shown.list, openContext));
+      if (query && searchInput && !preservedCommittedValue) {
+        const queried = await runQuerySearch(searchInput, shown.list);
+        if (queried) return queried;
+        preservedCommittedValue = true;
+      }
+      if (!preservedCommittedValue && searchInput) {
+        const currentValue = await readInputValue(searchInput).catch(() => "");
+        if (
+          await searchInputHoldsCommittedValue(
+            locator,
+            searchInput,
+            currentValue,
+            shown.list,
+          )
+        ) {
+          preservedCommittedValue = true;
+        }
+      }
+      const searchable = editable || searchInput !== null;
+      const scanStartedAt = Date.now();
+      const read = await readWholeList(shown.list, null, {
+        allowRemotePagination: !searchable,
+        signal,
+        onProgress,
+      });
+      const sawRemoteTraffic =
+        searchable &&
+        (requests.activity().lastAt >= scanStartedAt ||
+          requests.activity().pending);
       return {
         options: read.options,
         searchable,
         totalCount:
-          read.complete && !shown.state.hasExpandableBranches
+          read.complete &&
+          !sawRemoteTraffic &&
+          !shown.state.hasExpandableBranches &&
+          !preservedCommittedValue
             ? read.options.length
             : null,
       };
     } finally {
-      await dismiss();
+      await openContext?.dispose().catch(() => undefined);
+      if (typedSearch.current) {
+        const currentValue = await readInputValue(
+          typedSearch.current.input,
+        ).catch(() => null);
+        if (
+          currentValue !== null &&
+          currentValue !== typedSearch.current.restore
+        ) {
+          await replaceFieldText(
+            typedSearch.current.input,
+            typedSearch.current.restore,
+          ).catch(() => undefined);
+        }
+      }
+      if (signal?.aborted) {
+        await dismiss().catch(() => undefined);
+      } else {
+        await dismiss();
+      }
     }
   } finally {
     requests.stop();
@@ -371,20 +690,99 @@ function isEditablePicker(locator: Locator): Promise<boolean> {
   );
 }
 
+async function isListOpen(
+  locator: Locator,
+  list?: Locator | null,
+): Promise<boolean> {
+  const expanded = await attribute(locator, "aria-expanded").catch(() => null);
+  if (list) {
+    const visible = (await readList(list).catch(() => null))?.visible;
+    if (visible !== undefined) {
+      return expanded === "false" ? false : visible;
+    }
+  }
+  return expanded === "true";
+}
+
+async function waitNextFrame(
+  locator: Locator,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted) return;
+  await evaluatePresent(
+    locator,
+    () =>
+      new Promise<void>((resolve) => {
+        let settled = false;
+        let rafId: number | null = null;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(fallback);
+          if (rafId !== null && typeof cancelAnimationFrame === "function") {
+            cancelAnimationFrame(rafId);
+          }
+          resolve();
+        };
+        const fallback = setTimeout(finish, 32);
+        if (typeof requestAnimationFrame === "function") {
+          rafId = requestAnimationFrame(() => setTimeout(finish, 0));
+        } else {
+          setTimeout(finish, 0);
+        }
+      }),
+    undefined,
+  ).catch(() => undefined);
+}
+
+async function blurPickerControl(
+  locator: Locator,
+  search: Locator | null,
+): Promise<void> {
+  const blurred = await evaluatePresent(
+    locator,
+    (element) => {
+      const active = (element.getRootNode() as Document | ShadowRoot)
+        .activeElement;
+      if (!(active instanceof HTMLElement) || !element.contains(active))
+        return false;
+      active.blur();
+      return true;
+    },
+    undefined,
+  ).catch(() => false);
+  if (!blurred && search) {
+    await search
+      .evaluateAll((elements) => {
+        for (const element of elements) (element as HTMLElement).blur();
+      })
+      .catch(() => undefined);
+  }
+}
+
 /**
  * Leaves the picker the way a person leaves one they gave up on: focus moves
- * away, which closes its list and drops unfinished search text.
+ * away first, which closes most lists without dispatching Escape to an
+ * enclosing modal. Escape is only dispatched while the list is still confirmed
+ * open, and never a second time once it closes.
  */
 async function closeList(
   locator: Locator,
   list?: Locator | null,
+  signal?: AbortSignal,
 ): Promise<void> {
-  const open = list
-    ? (await readList(list).catch(() => null))?.visible
-    : (await attribute(locator, "aria-expanded").catch(() => null)) === "true";
-  if (open) {
+  if (!(await isListOpen(locator, list))) {
+    await blurPickerControl(locator, null);
+    return;
+  }
+  const search = await findPickerSearchInput(locator, list).catch(() => null);
+  await blurPickerControl(locator, search);
+  await waitNextFrame(locator, signal);
+  if (!(await isListOpen(locator, list))) return;
+  if (signal?.aborted) {
+    const primary = search && search !== locator ? search : locator;
     await evaluatePresent(
-      locator,
+      primary,
       (element) => {
         element.dispatchEvent(
           new KeyboardEvent("keydown", {
@@ -398,27 +796,81 @@ async function closeList(
       },
       undefined,
     ).catch(() => undefined);
+    await blurPickerControl(locator, search);
+    return;
   }
-  const blurred = await evaluatePresent(
+
+  const toggleableInDialog = await evaluatePresent(
     locator,
-    (element) => {
-      const active = (element.getRootNode() as Document | ShadowRoot)
-        .activeElement;
-      if (!(active instanceof HTMLElement) || !element.contains(active))
-        return false;
-      active.blur();
-      return true;
-    },
+    (element) =>
+      element.closest("dialog, [role='dialog'], [role='alertdialog']") !==
+        null &&
+      !(
+        element.matches("input, textarea, [contenteditable='true']") &&
+        !element.matches(
+          "input[type='button'], :disabled, [readonly], [aria-readonly='true']",
+        )
+      ),
     undefined,
   ).catch(() => false);
-  if (!blurred && list) {
-    const search = await findPopupSearchInput(locator, list).catch(() => null);
-    await search
-      ?.evaluateAll((elements) => {
-        for (const element of elements) (element as HTMLElement).blur();
-      })
-      .catch(() => undefined);
+  if (toggleableInDialog) {
+    await clickPresent(locator).catch(() => undefined);
+    await waitNextFrame(locator, signal);
+    if (!(await isListOpen(locator, list))) {
+      await blurPickerControl(locator, search);
+      return;
+    }
   }
+
+  const dispatchEscape = (element: Element) => {
+    element.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Escape",
+        code: "Escape",
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+      }),
+    );
+  };
+  const primary = search && search !== locator ? search : locator;
+  await evaluatePresent(primary, dispatchEscape, undefined).catch(
+    () => undefined,
+  );
+  await waitNextFrame(locator, signal);
+  if (!(await isListOpen(locator, list))) {
+    await blurPickerControl(locator, search);
+    return;
+  }
+
+  if (search && search !== locator) {
+    const triggerHandle = await presentControl(locator).catch(() => null);
+    const searchHandle = await presentControl(search).catch(() => null);
+    let triggerContainsSearch = false;
+    try {
+      if (triggerHandle && searchHandle) {
+        triggerContainsSearch = await triggerHandle
+          .evaluate(
+            (el, target) =>
+              el instanceof Element &&
+              target instanceof Element &&
+              el.contains(target),
+            searchHandle,
+          )
+          .catch(() => false);
+      }
+    } finally {
+      await searchHandle?.dispose();
+      await triggerHandle?.dispose();
+    }
+    if (!triggerContainsSearch && (await isListOpen(locator, list))) {
+      await evaluatePresent(locator, dispatchEscape, undefined).catch(
+        () => undefined,
+      );
+      await waitNextFrame(locator, signal);
+    }
+  }
+  await blurPickerControl(locator, search);
 }
 
 function lookupTiming(
@@ -452,11 +904,13 @@ export async function settleFieldLookup(
   locator: Locator,
   requests: ControlRequests,
   before: ListsBefore,
+  signal?: AbortSignal,
 ): Promise<ApplyWriteResult["optionList"]> {
   const scope = (await requests.bound) ?? page;
   let lastKey: string | null = null;
   let stableSince = Date.now();
   for (;;) {
+    signal?.throwIfAborted();
     if (!(await requests.controlIsPresent())) return undefined;
     const list = await boundList(scope, locator, before).catch(() => null);
     const state = list ? await readList(list) : null;
@@ -496,7 +950,7 @@ export async function settleFieldLookup(
         complete: false,
       };
     }
-    await pause(POLL_MS);
+    await pause(POLL_MS, signal);
   }
 }
 
@@ -513,11 +967,13 @@ async function chooseNativeOption(
   label: string,
   requests: ControlRequests,
   report: ListReport,
+  signal?: AbortSignal,
 ): Promise<ApplyWriteResult> {
   const wanted = normalizeOptionLabel(label);
   let lastKey = "";
   let stableSince = Date.now();
   for (;;) {
+    signal?.throwIfAborted();
     requests.checkPage();
     const state = await evaluatePresent(
       locator,
@@ -626,7 +1082,7 @@ async function chooseNativeOption(
         "The list had no choices to read yet, so whether it offers that option is unknown.",
       );
     }
-    await pause(POLL_MS);
+    await pause(POLL_MS, signal);
   }
 }
 
@@ -811,6 +1267,57 @@ async function readList(list: Locator): Promise<ListState | null> {
   };
 }
 
+export interface ReadWholeListOptions {
+  allowRemotePagination?: boolean | undefined;
+  signal?: AbortSignal | undefined;
+  onProgress?: (() => void) | undefined;
+}
+
+const READ_LIST_PROGRESS_BINDING = "__nestorReadListProgress";
+const progressDispatchers = new WeakMap<
+  Page,
+  { listeners: Map<string, () => void>; ready: Promise<boolean> }
+>();
+
+async function registerReadListProgress(
+  page: Page,
+  onProgress: () => void,
+): Promise<{ token: string; dispose: () => void } | null> {
+  let dispatcher = progressDispatchers.get(page);
+  if (!dispatcher) {
+    const listeners = new Map<string, () => void>();
+    const ready = page
+      .exposeFunction(READ_LIST_PROGRESS_BINDING, (token: string) => {
+        try {
+          listeners.get(token)?.();
+        } catch {
+          // Progress reporting must never interrupt list scanning.
+        }
+      })
+      .then(() => true)
+      .catch((error: unknown) => {
+        if (
+          error instanceof Error &&
+          /has been already registered/iu.test(error.message)
+        ) {
+          return true;
+        }
+        return false;
+      });
+    dispatcher = { listeners, ready };
+    progressDispatchers.set(page, dispatcher);
+  }
+  if (!(await dispatcher.ready)) return null;
+  const token = Math.random().toString(36).slice(2);
+  dispatcher.listeners.set(token, onProgress);
+  return {
+    token,
+    dispose: () => {
+      dispatcher!.listeners.delete(token);
+    },
+  };
+}
+
 /**
  * Reads a list to its end, scrolling the ones that draw only what is in view,
  * and stops early at the wanted choice.
@@ -818,191 +1325,701 @@ async function readList(list: Locator): Promise<ListState | null> {
 export async function readWholeList(
   list: Locator,
   wanted: string | null,
+  options?: ReadWholeListOptions,
 ): Promise<{ options: string[]; complete: boolean; found: string | null }> {
-  return evaluatePresent(
-    list,
-    withOptionReaders(
-      async (
-        element,
-        input: {
-          wanted: string | null;
-          loadingSource: string;
-          placeholderSource: string;
-          rowSelector: string;
-        },
-        nodes,
-        label,
-        rowElements,
-        rowLabelFn,
-      ) => {
-        const normalize = (value: string) =>
-          value.normalize("NFKC").replace(/\s+/gu, " ").trim().toLowerCase();
-        const loadingRow = new RegExp(input.loadingSource, "iu");
-        const placeholder = new RegExp(input.placeholderSource, "iu");
-        const wait = (ms: number) =>
-          new Promise<void>((resolve) => setTimeout(resolve, ms));
-        const drawn = (node: Element) =>
-          node.getClientRects().length > 0 &&
-          !["hidden", "collapse"].includes(getComputedStyle(node).visibility) &&
-          getComputedStyle(node).opacity !== "0";
-        const scrollable = (node: Element | null): node is HTMLElement =>
-          node instanceof HTMLElement &&
-          node.scrollHeight > node.clientHeight + 4 &&
-          /auto|scroll/u.test(getComputedStyle(node).overflowY);
-        // Scrolling a fully mounted list does not change its names. Reuse its
-        // DOM inventory and composed labels until a mutation changes them,
-        // rather than resolving every row's styles once per scroll position.
-        let changed = true;
-        let revision = 0;
-        let descendants: Element[] = [];
-        let rows: Element[] = [];
-        let labels = new WeakMap<Element, string>();
-        const observers = new Map<Node, MutationObserver>();
-        const watch = (root: Node) => {
-          if (observers.has(root)) return;
-          const observer = new MutationObserver(() => {
-            changed = true;
-          });
-          observer.observe(root, {
-            childList: true,
-            subtree: true,
-            attributes: true,
-            characterData: true,
-          });
-          observers.set(root, observer);
-        };
-        // Linked labels, ancestor state and stylesheet text can live outside
-        // the list. Shadow roots need their own observer.
-        watch(element.ownerDocument);
-        watch(element.getRootNode());
-        const refresh = () => {
-          for (const observer of observers.values())
-            if (observer.takeRecords().length) changed = true;
-          // Attaching a shadow root itself emits no mutation record.
-          if (
-            !changed &&
-            descendants.some(
-              (node) => node.shadowRoot && !observers.has(node.shadowRoot),
-            )
-          )
-            changed = true;
-          if (!changed) return;
-          descendants = nodes(element, watch);
-          rows = rowElements(descendants, input.rowSelector, drawn);
-          labels = new WeakMap<Element, string>();
-          revision++;
-          changed = false;
-        };
-        const rowLabel = (option: Element) => {
-          let text = labels.get(option);
-          if (text === undefined) {
-            text = rowLabelFn(option, label);
-            labels.set(option, text);
-          }
-          return text;
-        };
-        try {
-          refresh();
-          const scroller =
-            descendants.find(scrollable) ??
-            [
-              element.parentElement,
-              element.parentElement?.parentElement ?? null,
-            ].find(scrollable) ??
-            null;
-          const seen = new Map<string, string>();
-          const choices = new Map<string, string>();
-          let collectedRevision = -1;
-          let lastFound: string | null = null;
-          const collect = (): string | null => {
-            refresh();
-            if (collectedRevision === revision) return lastFound;
-            collectedRevision = revision;
-            let found: string | null = null;
-            for (const option of rows) {
-              if (option.getClientRects().length === 0) continue;
-              const text = rowLabel(option);
-              if (!text || loadingRow.test(text)) continue;
-              const key = normalize(text);
-              if (!seen.has(key)) seen.set(key, text);
-              if (
-                placeholder.test(text) ||
-                option.closest("[aria-disabled='true'], [disabled]") !== null
-              )
-                continue;
-              if (!choices.has(key)) choices.set(key, text);
-              if (key === input.wanted) found ??= text;
-            }
-            lastFound = found;
-            return found;
-          };
-          // A list that draws only some of its rows says how many it has
-          // (aria-setsize) or where a row sits (aria-posinset).
-          const windowed = () =>
-            rows.some(
-              (option) =>
-                option.getAttribute("aria-setsize") === "-1" ||
-                Number(option.getAttribute("aria-setsize") ?? 0) > seen.size ||
-                Number(option.getAttribute("aria-posinset") ?? 0) > seen.size,
+  const signal = options?.signal;
+  const onProgress = options?.onProgress;
+  signal?.throwIfAborted();
+  const allowRemotePagination = options?.allowRemotePagination ?? true;
+  const element = await presentControl(list);
+  const ownerFrame =
+    typeof element.ownerFrame === "function"
+      ? await element.ownerFrame().catch(() => null)
+      : null;
+  const targetPage =
+    typeof list.page === "function" ? list.page() : null;
+  const progressBinding =
+    onProgress && targetPage
+      ? await registerReadListProgress(targetPage, onProgress)
+      : null;
+  const cancelKey = signal
+    ? `__nestorReadListCancel_${Math.random().toString(36).slice(2)}`
+    : null;
+  const onAbort = () => {
+    if (!cancelKey) return;
+    const target = ownerFrame ?? targetPage;
+    void target
+      ?.evaluate((key: string) => {
+        const scope = globalThis as Record<string, unknown>;
+        scope[key] = true;
+        const wake = scope[`${key}_wake`];
+        if (typeof wake === "function") (wake as () => void)();
+      }, cancelKey)
+      .catch(() => undefined);
+  };
+  if (signal && cancelKey) {
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) onAbort();
+  }
+  try {
+    const evaluate = element.evaluate.bind(element) as <Arg, Result>(
+      read: (element: Element, arg: Arg) => Result | Promise<Result>,
+      arg: Arg,
+    ) => Promise<Result>;
+    const result = await evaluate(
+      withOptionReaders(
+        async (
+          element,
+          input: {
+            wanted: string | null;
+            loadingSource: string;
+            placeholderSource: string;
+            rowSelector: string;
+            allowRemotePagination: boolean;
+            cancelKey: string | null;
+            progressToken: string | null;
+            progressBinding: string;
+          },
+          nodes,
+          label,
+          rowElements,
+          rowLabelFn,
+        ) => {
+          const normalize = (value: string) =>
+            value.normalize("NFKC").replace(/\s+/gu, " ").trim().toLowerCase();
+          const loadingRow = new RegExp(input.loadingSource, "iu");
+          const placeholder = new RegExp(input.placeholderSource, "iu");
+          const isCancelled = () =>
+            Boolean(
+              input.cancelKey &&
+                (globalThis as Record<string, unknown>)[input.cancelKey],
             );
-          const done = (complete: boolean, found: string | null) => ({
-            options: [...choices.values()],
-            complete: found === null && complete && !windowed(),
-            found,
-          });
-          let found = collect();
-          if (found !== null || !scroller) return done(true, found);
-          scroller.scrollTop = 0;
-          // Background Chromium coalesces native scroll events until a frame.
-          // Notify the virtual list at each position before advancing, so its
-          // render callback sees every window rather than only the last one.
-          scroller.dispatchEvent(new Event("scroll"));
-          await wait(120);
-          while (true) {
-            found = collect();
-            if (found !== null) return done(true, found);
-            const atEnd =
-              scroller.scrollTop + scroller.clientHeight >=
-              scroller.scrollHeight - 2;
-            if (atEnd) {
-              // A list that loads more at its end gets a moment to do so.
-              const height = scroller.scrollHeight;
-              const size = seen.size;
-              for (let waited = 0; waited < 1_000; waited += 200) {
-                await wait(200);
-                found = collect();
-                if (found !== null) return done(true, found);
-                if (scroller.scrollHeight > height || seen.size > size) break;
+          let wakeCancel: (() => void) | null = null;
+          let wakeMutation: (() => void) | null = null;
+          if (input.cancelKey) {
+            (globalThis as Record<string, unknown>)[`${input.cancelKey}_wake`] =
+              () => {
+                wakeCancel?.();
+              };
+          }
+          const wait = (ms: number) =>
+            new Promise<void>((resolve) => {
+              if (isCancelled()) {
+                resolve();
+                return;
               }
-              if (scroller.scrollHeight <= height && seen.size <= size) {
-                const loading = rows.some((option) =>
-                  loadingRow.test(rowLabel(option)),
-                );
-                return done(!loading, null);
+              let settled = false;
+              const finish = () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                if (wakeCancel === finish) wakeCancel = null;
+                resolve();
+              };
+              const timer = setTimeout(finish, ms);
+              wakeCancel = finish;
+            });
+          const nextTick = () =>
+            new Promise<void>((resolve) => {
+              if (isCancelled()) {
+                resolve();
+                return;
+              }
+              let settled = false;
+              let rafId: number | null = null;
+              const finish = () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                if (
+                  rafId !== null &&
+                  typeof cancelAnimationFrame === "function"
+                ) {
+                  cancelAnimationFrame(rafId);
+                }
+                if (wakeCancel === finish) wakeCancel = null;
+                resolve();
+              };
+              const timer = setTimeout(finish, 16);
+              if (typeof requestAnimationFrame === "function") {
+                rafId = requestAnimationFrame(finish);
+              }
+              wakeCancel = finish;
+            });
+          const drawn = (node: Element) => {
+            if (node.getClientRects().length === 0) return false;
+            const style = getComputedStyle(node);
+            return (
+              !["hidden", "collapse"].includes(style.visibility) &&
+              style.opacity !== "0"
+            );
+          };
+          const scrollable = (node: Element | null): node is HTMLElement =>
+            node instanceof HTMLElement &&
+            node.scrollHeight > node.clientHeight + 4 &&
+            /auto|scroll/u.test(getComputedStyle(node).overflowY);
+          // Observe only the list (plus open shadow roots and referenced
+          // aria-labelledby targets) so unrelated document/highlight churn
+          // never forces O(N^2) style and label re-scans across scroll steps.
+          let structureChanged = true;
+          let labelsChanged = false;
+          let domMutated = false;
+          let revision = 0;
+          let descendants: Element[] = [];
+          let rows: Element[] = [];
+          let rowSet = new Set<Element>();
+          const labels = new WeakMap<Element, string>();
+          const observers = new Map<Node, MutationObserver>();
+          const linkedObservers = new Map<Node, MutationObserver>();
+          const linkedToRows = new Map<Element, Set<Element>>();
+          const ATTRIBUTE_FILTER = [
+            "role",
+            "hidden",
+            "inert",
+            "disabled",
+            "aria-disabled",
+            "aria-hidden",
+            "aria-label",
+            "aria-labelledby",
+            "aria-setsize",
+            "aria-posinset",
+            "aria-busy",
+            "style",
+            "class",
+          ];
+          const invalidateNodeLabels = (target: Node) => {
+            const el = target instanceof Element ? target : target.parentElement;
+            if (!el) return;
+            const row = el.closest(input.rowSelector);
+            if (row) labels.delete(row);
+            const labelAncestor = el.closest("label");
+            if (labelAncestor) {
+              for (const inp of labelAncestor.querySelectorAll(
+                "input[type='checkbox'], input[type='radio']",
+              )) {
+                labels.delete(inp);
               }
             }
-            const beforeScroll = scroller.scrollTop;
-            scroller.scrollTop += Math.max(scroller.clientHeight * 0.8, 40);
-            scroller.dispatchEvent(new Event("scroll"));
-            await wait(120);
-            if (scroller.scrollTop === beforeScroll) {
-              // The requested scroll did not move. Return the observed options
-              // as incomplete so the model can choose another interaction.
-              return done(false, collect());
+            for (
+              let cur: Element | null = el;
+              cur && cur !== element;
+              cur = cur.parentElement
+            ) {
+              if (cur.shadowRoot) {
+                for (const r of rows) {
+                  if (cur.shadowRoot.contains(r)) labels.delete(r);
+                }
+              }
+            }
+            if (labels.has(el)) labels.delete(el);
+          };
+          const handleListRecords = (records: MutationRecord[]) => {
+            for (const record of records) {
+              if (record.type === "childList") {
+                structureChanged = true;
+                domMutated = true;
+                invalidateNodeLabels(record.target);
+                continue;
+              }
+              if (record.type === "characterData") {
+                labelsChanged = true;
+                domMutated = true;
+                invalidateNodeLabels(record.target);
+                continue;
+              }
+              if (record.type === "attributes") {
+                const attr = record.attributeName;
+                if (attr === "aria-label" || attr === "aria-labelledby") {
+                  labelsChanged = true;
+                  domMutated = true;
+                  invalidateNodeLabels(record.target);
+                  if (attr === "aria-labelledby") structureChanged = true;
+                  continue;
+                }
+                if (attr === "style" || attr === "class") {
+                  if (
+                    record.target instanceof Element &&
+                    rowSet.has(record.target)
+                  ) {
+                    // Highlight/active-row class churn on a still-visible row
+                    // does not alter its label or the rest of the list.
+                    if (!drawn(record.target)) {
+                      structureChanged = true;
+                      domMutated = true;
+                    }
+                    continue;
+                  }
+                  structureChanged = true;
+                  domMutated = true;
+                  continue;
+                }
+                structureChanged = true;
+                domMutated = true;
+              }
+            }
+            if (domMutated) wakeMutation?.();
+          };
+          const watch = (root: Node) => {
+            if (observers.has(root)) return;
+            const observer = new MutationObserver(handleListRecords);
+            observer.observe(root, {
+              childList: true,
+              subtree: true,
+              attributes: true,
+              attributeFilter: ATTRIBUTE_FILTER,
+              characterData: true,
+            });
+            observers.set(root, observer);
+          };
+          const watchLinked = (target: Element) => {
+            if (linkedObservers.has(target)) return;
+            const observer = new MutationObserver(() => {
+              const affected = linkedToRows.get(target);
+              if (affected) {
+                for (const row of affected) labels.delete(row);
+              }
+              labelsChanged = true;
+              domMutated = true;
+              wakeMutation?.();
+            });
+            observer.observe(target, {
+              childList: true,
+              subtree: true,
+              attributes: true,
+              characterData: true,
+            });
+            linkedObservers.set(target, observer);
+          };
+          const syncLinkedLabels = (currentRows: Element[]) => {
+            for (const row of currentRows) {
+              const ids = (row.getAttribute("aria-labelledby") ?? "")
+                .trim()
+                .split(/\s+/u)
+                .filter(Boolean);
+              if (!ids.length) continue;
+              const root = row.getRootNode();
+              for (const id of ids) {
+                const target =
+                  (root instanceof Document || root instanceof ShadowRoot
+                    ? root.getElementById(id)
+                    : null) ?? row.ownerDocument.getElementById(id);
+                if (!target) continue;
+                let mapped = linkedToRows.get(target);
+                if (!mapped) {
+                  mapped = new Set<Element>();
+                  linkedToRows.set(target, mapped);
+                }
+                mapped.add(row);
+                watchLinked(target);
+              }
+            }
+          };
+          const drainMutations = () => {
+            for (const observer of observers.values()) {
+              const records = observer.takeRecords();
+              if (records.length) handleListRecords(records);
+            }
+            for (const [target, observer] of linkedObservers.entries()) {
+              if (observer.takeRecords().length) {
+                const affected = linkedToRows.get(target as Element);
+                if (affected) {
+                  for (const row of affected) labels.delete(row);
+                }
+                labelsChanged = true;
+                domMutated = true;
+              }
+            }
+            // Attaching a shadow root itself emits no mutation record.
+            if (
+              !structureChanged &&
+              descendants.some(
+                (node) => node.shadowRoot && !observers.has(node.shadowRoot),
+              )
+            ) {
+              structureChanged = true;
+              domMutated = true;
+            }
+          };
+          watch(element);
+          const refresh = () => {
+            drainMutations();
+            if (!structureChanged && !labelsChanged) return;
+            if (structureChanged) {
+              descendants = nodes(element, watch);
+              rows = rowElements(descendants, input.rowSelector, drawn);
+              rowSet = new Set(rows);
+              syncLinkedLabels(rows);
+              structureChanged = false;
+            }
+            labelsChanged = false;
+            revision++;
+          };
+          const rowLabel = (option: Element) => {
+            let text = labels.get(option);
+            if (text === undefined) {
+              text = rowLabelFn(option, label);
+              labels.set(option, text);
+            }
+            return text;
+          };
+          try {
+            refresh();
+            const scroller =
+              descendants.find(scrollable) ??
+              [
+                element.parentElement,
+                element.parentElement?.parentElement ?? null,
+              ].find(scrollable) ??
+              null;
+            const isLoading = () =>
+              element.getAttribute("aria-busy") === "true" ||
+              (scroller !== null &&
+                scroller !== element &&
+                scroller.getAttribute("aria-busy") === "true") ||
+              descendants.some(
+                (node) =>
+                  node.matches("[aria-busy='true'], [role='progressbar']") &&
+                  drawn(node),
+              ) ||
+              rows.some((option) => loadingRow.test(rowLabel(option)));
+            const waitForMutation = (ms: number) =>
+              new Promise<void>((resolve) => {
+                if (isCancelled() || domMutated || isLoading()) {
+                  resolve();
+                  return;
+                }
+                let settled = false;
+                const finish = () => {
+                  if (settled) return;
+                  settled = true;
+                  clearTimeout(timer);
+                  if (wakeCancel === finish) wakeCancel = null;
+                  if (wakeMutation === finish) wakeMutation = null;
+                  resolve();
+                };
+                const timer = setTimeout(finish, ms);
+                wakeCancel = finish;
+                wakeMutation = finish;
+              });
+            const seen = new Map<string, string>();
+            const choices = new Map<string, string>();
+            let collectedRevision = -1;
+            let lastFound: string | null = null;
+            const collect = (): string | null => {
+              refresh();
+              if (collectedRevision === revision) return lastFound;
+              collectedRevision = revision;
+              let found: string | null = null;
+              for (const option of rows) {
+                if (option.getClientRects().length === 0) continue;
+                const text = rowLabel(option);
+                if (!text || loadingRow.test(text)) continue;
+                const key = normalize(text);
+                if (!seen.has(key)) seen.set(key, text);
+                if (
+                  placeholder.test(text) ||
+                  option.closest("[aria-disabled='true'], [disabled]") !== null
+                )
+                  continue;
+                if (!choices.has(key)) choices.set(key, text);
+                if (key === input.wanted) found ??= text;
+              }
+              lastFound = found;
+              return found;
+            };
+            // A list that draws only some of its rows says how many it has
+            // (aria-setsize) or where a row sits (aria-posinset).
+            const windowed = () =>
+              rows.some(
+                (option) =>
+                  option.getAttribute("aria-setsize") === "-1" ||
+                  Number(option.getAttribute("aria-setsize") ?? 0) >
+                    seen.size ||
+                  Number(option.getAttribute("aria-posinset") ?? 0) > seen.size,
+              );
+            const isVirtualizedScroller = (): boolean => {
+              if (!scroller || rows.length === 0) return false;
+              if (windowed()) return true;
+              const vr = scroller.getBoundingClientRect();
+              if (vr.height < scroller.clientHeight - 2) return false;
+              let minTop = Infinity;
+              let maxBottom = -Infinity;
+              let sumHeights = 0;
+              let measuredRows = 0;
+              for (const row of rows) {
+                const rect = row.getBoundingClientRect();
+                if (rect.height <= 0) continue;
+                measuredRows++;
+                sumHeights += rect.height;
+                if (rect.top < minTop) minTop = rect.top;
+                if (rect.bottom > maxBottom) maxBottom = rect.bottom;
+              }
+              if (
+                measuredRows === 0 ||
+                !Number.isFinite(minTop) ||
+                !Number.isFinite(maxBottom)
+              )
+                return false;
+              const avgRowHeight = sumHeights / measuredRows;
+              const renderedSpan = Math.max(maxBottom - minTop, sumHeights);
+              const scrollerStyle = getComputedStyle(scroller);
+              const paddingY =
+                (parseFloat(scrollerStyle.paddingTop) || 0) +
+                (parseFloat(scrollerStyle.paddingBottom) || 0);
+              const unrenderedGap =
+                scroller.scrollHeight - paddingY - renderedSpan;
+              return unrenderedGap > Math.max(avgRowHeight * 0.65, 8);
+            };
+            const viewportCovered = (): boolean => {
+              if (!scroller) return true;
+              if (rows.length === 0) return false;
+              const vr = scroller.getBoundingClientRect();
+              if (vr.height <= 0) return true;
+              let minTop = Infinity;
+              let maxBottom = -Infinity;
+              let count = 0;
+              for (const row of rows) {
+                const rect = row.getBoundingClientRect();
+                if (rect.height <= 0) continue;
+                if (rect.bottom > vr.top + 1 && rect.top < vr.bottom - 1) {
+                  count++;
+                  if (rect.top < minTop) minTop = rect.top;
+                  if (rect.bottom > maxBottom) maxBottom = rect.bottom;
+                }
+              }
+              if (count === 0) return false;
+              const fitsWithoutScroll =
+                scroller.scrollHeight <= scroller.clientHeight + 2;
+              if (fitsWithoutScroll) return true;
+              const gapLimit = Math.min(vr.height * 0.35, 90);
+              if (maxBottom < vr.bottom - gapLimit) return false;
+              if (scroller.scrollTop > 40 && minTop > vr.top + gapLimit)
+                return false;
+              return true;
+            };
+            let virtualized = false;
+            let sawUncoveredGap = false;
+            let consecutiveStaticVirtualSteps = 0;
+            const done = (complete: boolean, found: string | null) => ({
+              options: [...choices.values()],
+              complete:
+                found === null && complete && !windowed() && !sawUncoveredGap,
+              found,
+            });
+            let lastProgressSeen = 0;
+            let scrollSteps = 0;
+            let lastProgressStep = 0;
+            const emitProgressIfAdvanced = () => {
+              if (!input.progressToken || seen.size <= lastProgressSeen) return;
+              lastProgressSeen = seen.size;
+              lastProgressStep = scrollSteps;
+              const reportProgress = (globalThis as Record<string, unknown>)[
+                input.progressBinding
+              ];
+              if (typeof reportProgress === "function") {
+                void Promise.resolve(
+                  (reportProgress as (token: string) => unknown)(
+                    input.progressToken,
+                  ),
+                ).catch(() => undefined);
+              }
+            };
+            const settleScrollStep = async () => {
+              await nextTick();
+              if (isCancelled()) return;
+              drainMutations();
+              refresh();
+              virtualized ||= isVirtualizedScroller();
+              if (!input.allowRemotePagination && isLoading()) return;
+              if (virtualized) {
+                const needsCoverageWait = !viewportCovered();
+                if (
+                  !domMutated &&
+                  !isLoading() &&
+                  (needsCoverageWait || consecutiveStaticVirtualSteps < 2)
+                ) {
+                  await waitForMutation(260);
+                  if (isCancelled()) return;
+                  drainMutations();
+                  refresh();
+                }
+                if (!domMutated && !isLoading() && !viewportCovered()) {
+                  await waitForMutation(750);
+                  if (isCancelled()) return;
+                  drainMutations();
+                  refresh();
+                }
+                if (domMutated && !isLoading()) {
+                  consecutiveStaticVirtualSteps = 0;
+                  // Allow one frame for layout/ResizeObserver height updates
+                  // in dynamic-height virtualized lists.
+                  await nextTick();
+                  if (isCancelled()) return;
+                  drainMutations();
+                  refresh();
+                } else if (!isLoading()) {
+                  consecutiveStaticVirtualSteps++;
+                }
+                if (!isLoading() && !viewportCovered()) {
+                  sawUncoveredGap = true;
+                }
+              } else if (domMutated || isLoading()) {
+                await wait(isLoading() ? 120 : 16);
+                if (isCancelled()) return;
+                drainMutations();
+                refresh();
+              }
+            };
+            let found = collect();
+            lastProgressSeen = seen.size;
+            if (found !== null || !scroller)
+              return done(!isLoading(), found);
+            if (isCancelled()) return done(false, null);
+            virtualized ||= isVirtualizedScroller();
+            if (scroller.scrollTop !== 0 || rows.length === 0) {
+              domMutated = false;
+              scroller.scrollTop = 0;
+              // Background Chromium coalesces native scroll events until a frame.
+              // Notify the virtual list at each position before advancing, so its
+              // render callback sees every window rather than only the last one.
+              scroller.dispatchEvent(new Event("scroll"));
+              await settleScrollStep();
+            }
+            const initialFirstRow = rows[0] ?? null;
+            let endSettledAtScrollTop: number | null = null;
+            while (true) {
+              if (isCancelled()) return done(false, null);
+              found = collect();
+              if (found !== null) {
+                emitProgressIfAdvanced();
+                return done(true, found);
+              }
+              if (scrollSteps - lastProgressStep >= 5) {
+                emitProgressIfAdvanced();
+              }
+              if (!input.allowRemotePagination && isLoading()) {
+                return done(false, null);
+              }
+              const atEnd =
+                scroller.scrollTop + scroller.clientHeight >=
+                scroller.scrollHeight - 2;
+              if (atEnd) {
+                const height = scroller.scrollHeight;
+                const size = seen.size;
+                if (!input.allowRemotePagination) {
+                  if (isLoading()) return done(false, null);
+                  if (
+                    scrollSteps > 0 &&
+                    !domMutated &&
+                    endSettledAtScrollTop !== scroller.scrollTop &&
+                    (virtualized ||
+                      isVirtualizedScroller() ||
+                      !viewportCovered())
+                  ) {
+                    endSettledAtScrollTop = scroller.scrollTop;
+                    await waitForMutation(260);
+                    if (isCancelled()) return done(false, null);
+                    drainMutations();
+                    refresh();
+                    if (isLoading() || scroller.scrollHeight > height + 4) {
+                      return done(false, null);
+                    }
+                    found = collect();
+                    if (found !== null) {
+                      emitProgressIfAdvanced();
+                      return done(true, found);
+                    }
+                    if (
+                      scroller.scrollTop + scroller.clientHeight <
+                      scroller.scrollHeight - 2
+                    ) {
+                      continue;
+                    }
+                  }
+                  return done(true, null);
+                }
+                // A list that loads more at its end gets a moment to do so.
+                for (let waited = 0; waited < 1_000; waited += 200) {
+                  await wait(200);
+                  if (isCancelled()) return done(false, null);
+                  found = collect();
+                  if (found !== null) {
+                    emitProgressIfAdvanced();
+                    return done(true, found);
+                  }
+                  if (scroller.scrollHeight > height || seen.size > size) break;
+                }
+                if (scroller.scrollHeight <= height && seen.size <= size) {
+                  return done(!isLoading(), null);
+                }
+                emitProgressIfAdvanced();
+              }
+              const beforeScroll = scroller.scrollTop;
+              const beforeHeight = scroller.scrollHeight;
+              const beforeRowCount = rows.length;
+              const wasNearEnd =
+                beforeScroll + scroller.clientHeight >=
+                beforeHeight - Math.max(scroller.clientHeight * 0.5, 40);
+              domMutated = false;
+              scroller.scrollTop += Math.max(scroller.clientHeight * 0.8, 40);
+              scrollSteps++;
+              scroller.dispatchEvent(new Event("scroll"));
+              await settleScrollStep();
+              if (isCancelled()) return done(false, null);
+              if (!input.allowRemotePagination) {
+                if (isLoading()) return done(false, null);
+                const hitEndAfterScroll =
+                  scroller.scrollTop + scroller.clientHeight >=
+                  beforeHeight - 4;
+                if (
+                  (wasNearEnd || hitEndAfterScroll) &&
+                  initialFirstRow !== null &&
+                  initialFirstRow.isConnected &&
+                  rows.length > beforeRowCount &&
+                  scroller.scrollHeight >
+                    beforeHeight + Math.max(scroller.clientHeight * 0.5, 40)
+                ) {
+                  return done(false, null);
+                }
+              }
+              if (scroller.scrollTop === beforeScroll) {
+                // The requested scroll did not move. Return the observed options
+                // as incomplete so the model can choose another interaction.
+                return done(false, collect());
+              }
+            }
+          } finally {
+            for (const observer of observers.values()) observer.disconnect();
+            for (const observer of linkedObservers.values())
+              observer.disconnect();
+            if (input.cancelKey) {
+              const scope = globalThis as Record<string, unknown>;
+              delete scope[input.cancelKey];
+              delete scope[`${input.cancelKey}_wake`];
             }
           }
-        } finally {
-          for (const observer of observers.values()) observer.disconnect();
-        }
+        },
+      ),
+      {
+        wanted,
+        loadingSource: LOADING_ROW.source,
+        placeholderSource: PLACEHOLDER.source,
+        rowSelector: OPTION_ROW_SELECTOR,
+        allowRemotePagination,
+        cancelKey,
+        progressToken: progressBinding?.token ?? null,
+        progressBinding: READ_LIST_PROGRESS_BINDING,
       },
-    ),
-    {
-      wanted,
-      loadingSource: LOADING_ROW.source,
-      placeholderSource: PLACEHOLDER.source,
-      rowSelector: OPTION_ROW_SELECTOR,
-    },
-  );
+    );
+    signal?.throwIfAborted();
+    return result;
+  } finally {
+    progressBinding?.dispose();
+    if (signal && cancelKey) {
+      signal.removeEventListener("abort", onAbort);
+    }
+    await element.dispose();
+  }
 }
 
 /** One attribute of the observed control, never a wait for it to reappear. */
@@ -1156,6 +2173,7 @@ async function openCustomList(
   scope: Frame | Page,
   locator: Locator,
   before: ListsBefore,
+  signal?: AbortSignal,
 ): Promise<void> {
   const isOpen = async () => {
     const expanded = await attribute(locator, "aria-expanded");
@@ -1166,8 +2184,10 @@ async function openCustomList(
 
   // A click could close an already-open picker. On some comboboxes it only
   // focuses the input, so use the keyboard to open the popup if still closed.
+  signal?.throwIfAborted();
   if (await isOpen()) return;
-  await clickPresent(locator);
+  await clickPresent(locator, signal);
+  signal?.throwIfAborted();
   if (await isOpen()) return;
   const element = await presentControl(locator);
   try {
@@ -1182,6 +2202,7 @@ async function openCustomList(
         return "Space";
       return null;
     });
+    signal?.throwIfAborted();
     if (key) await element.press(key, { timeout: 0 });
   } finally {
     await element.dispose();
@@ -1315,10 +2336,12 @@ async function pressRow(list: Locator, text: string): Promise<void> {
 async function expandCollapsedBranches(
   list: Locator,
   wanted: string,
+  signal?: AbortSignal,
 ): Promise<void> {
   const MAX_ROUNDS = 3;
   const MAX_CLICKS_PER_ROUND = 12;
   for (let round = 0; round < MAX_ROUNDS; round++) {
+    signal?.throwIfAborted();
     const step = await evaluatePresent(
       list,
       withOptionReaders(
@@ -1373,7 +2396,7 @@ async function expandCollapsedBranches(
       },
     ).catch(() => ({ found: false, expanded: 0 }));
     if (step.found || step.expanded === 0) return;
-    await pause(200);
+    await pause(200, signal);
   }
 }
 
@@ -1509,9 +2532,12 @@ async function selectRow(
   list: Locator,
   locator: Locator,
   text: string,
+  signal?: AbortSignal,
 ): Promise<ApplyWriteResult> {
+  signal?.throwIfAborted();
   const popupMark = await attribute(list, LIST_MARK).catch(() => null);
   const before = await shownChoices(locator, popupMark);
+  signal?.throwIfAborted();
   await pressRow(list, text);
   const wanted = normalizeOptionLabel(text);
   const matches = (value: string) => normalizeOptionLabel(value) === wanted;
@@ -1530,6 +2556,7 @@ async function selectRow(
   let lastKey = "";
   let stableSince = pressedAt;
   for (;;) {
+    signal?.throwIfAborted();
     const popup = await readList(list);
     lookupCommitted ||=
       popup?.visible === false ||
@@ -1545,10 +2572,10 @@ async function selectRow(
       Date.now() - pressedAt >= IDLE_MS
     )
       break;
-    await pause(POLL_MS);
+    await pause(POLL_MS, signal);
     shown = await shownChoices(locator, popupMark);
   }
-  await closeList(locator, list);
+  await closeList(locator, list, signal);
   const retained = await shownChoices(locator, popupMark);
   const match = matchingChoice(retained);
   if (match) return { ok: true, observedValue: match };
@@ -1583,6 +2610,7 @@ async function settle(
   query: string,
   requests: ControlRequests,
   report: ListReport = () => undefined,
+  signal?: AbortSignal,
 ): Promise<
   | { kind: "found"; list: Locator; text: string }
   | { kind: "settled"; list: Locator; state: ListState }
@@ -1594,12 +2622,16 @@ async function settle(
   let stableSince = Date.now();
   let bound = false;
   for (;;) {
+    signal?.throwIfAborted();
     requests.checkPage();
     const list = await boundList(scope, locator, before, true);
+    signal?.throwIfAborted();
     const state = list ? await readList(list) : null;
+    signal?.throwIfAborted();
     const busy =
       (state?.loading ?? false) ||
       (await attribute(locator, "aria-busy")) === "true";
+    signal?.throwIfAborted();
     const key = JSON.stringify({ state, busy });
     if (key !== lastKey) {
       lastKey = key;
@@ -1619,7 +2651,7 @@ async function settle(
       );
       if (text && state.visible) return { kind: "found", list, text };
       if (state.visible && !busy && stableFor >= STABLE_MS) {
-        if (wanted === null) {
+        if (wanted === null && !searched) {
           // Visible choices can settle while unrelated requests in the same
           // frame are still active. Give empty lists time to populate.
           if (
@@ -1664,7 +2696,7 @@ async function settle(
       });
       return bound ? { kind: "unsettled" } : { kind: "unbound" };
     }
-    await pause(POLL_MS);
+    await pause(POLL_MS, signal);
   }
 }
 
@@ -1675,7 +2707,10 @@ async function chooseCustomOption(
   requests: ControlRequests,
   report: ListReport,
   before: ListsBefore,
+  signal?: AbortSignal,
+  onProgress?: () => void,
 ): Promise<ApplyWriteResult> {
+  signal?.throwIfAborted();
   const selected = (
     await locator.evaluateAll(collectCustomComboboxStates, [0])
   )[0]?.[1]?.selectedOptionLabel;
@@ -1683,7 +2718,11 @@ async function chooseCustomOption(
     selected &&
     normalizeOptionLabel(selected) === normalizeOptionLabel(label)
   ) {
-    await closeList(locator, await boundList(scope, locator, before, true));
+    await closeList(
+      locator,
+      await boundList(scope, locator, before, true),
+      signal,
+    );
     const retained = (await shownChoices(locator)).labels.find(
       (value) => normalizeOptionLabel(value) === normalizeOptionLabel(label),
     );
@@ -1700,6 +2739,8 @@ async function chooseCustomOption(
     requests,
     report,
     before,
+    signal,
+    onProgress,
   );
 }
 
@@ -1750,7 +2791,11 @@ function guardPickerEnter(input: Element): AbortController {
   return controller;
 }
 
-async function pressEnterForSearch(searchInput: Locator): Promise<boolean> {
+async function pressEnterForSearch(
+  searchInput: Locator,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  signal?.throwIfAborted();
   const activeDescendant = await attribute(
     searchInput,
     "aria-activedescendant",
@@ -1759,6 +2804,7 @@ async function pressEnterForSearch(searchInput: Locator): Promise<boolean> {
   const element = await presentControl(searchInput).catch(() => null);
   if (!element) return false;
   try {
+    signal?.throwIfAborted();
     const guard = await element.evaluateHandle(guardPickerEnter);
     try {
       await element.press("Enter", { timeout: 0 });
@@ -1774,77 +2820,301 @@ async function pressEnterForSearch(searchInput: Locator): Promise<boolean> {
   }
 }
 
-async function findPopupSearchInput(
+const PICKER_SEARCH_MARK = "data-nestor-popup-search";
+
+/**
+ * Source-generic search input detection for a picker:
+ * (a) editable trigger itself,
+ * (b) visible editable search/text input directly inside the trigger control,
+ * (c) single editable search/text input inside the nearest floating/popup root
+ *     around `list` (stopping before body/html/form and rejecting unrelated
+ *     form controls),
+ * (d) activeElement when opening moved focus into a visible editable search/text
+ *     input inside that floating popup root or inside the trigger's own wrapper.
+ */
+async function findPickerSearchInput(
   locator: Locator,
-  list: Locator,
+  list?: Locator | null,
+  openContext?: JSHandle<PickerOpenContext> | null,
 ): Promise<Locator | null> {
+  if (await isEditablePicker(locator).catch(() => false)) return locator;
   const trigger = await presentControl(locator).catch(() => null);
   if (!trigger) return null;
-  const popup = await presentControl(list).catch(() => null);
+  const popup = list ? await presentControl(list).catch(() => null) : null;
   try {
-    if (!popup) return null;
-    const mark = await popup
+    const mark = await trigger
       .evaluate(
-        (element, { control, controlSelector }) => {
+        (
+          element,
+          { popupEl, previousContext, hasPreviousContext, controlSelector, markAttr },
+        ) => {
           if (!(element instanceof Element)) return null;
-          const ancestor = element.closest(
-            "dialog, [role='dialog'], [role='menu'], [popover], [class*='popup' i], [class*='menu' i], [class*='popover' i]",
-          );
-          const searchInputs = (container: Element) =>
-            [
-              ...container.querySelectorAll(
-                "input[type='search'], input[type='text'], input:not([type])",
-              ),
-            ].filter(
-              (node) =>
-                node !== control &&
-                node.getClientRects().length > 0 &&
-                !node.matches(":disabled, [readonly], [aria-readonly='true']"),
+          const previousActive = previousContext?.active ?? null;
+          const previousVisibleInputs = previousContext?.visibleInputs ?? [];
+          const parentOf = (node: Element): Element | null => {
+            if (node.parentElement) return node.parentElement;
+            const root = node.getRootNode();
+            return root instanceof ShadowRoot ? root.host : null;
+          };
+          const isDrawn = (node: Element) => {
+            if (node.getClientRects().length === 0) return false;
+            const style = getComputedStyle(node);
+            return (
+              !["hidden", "collapse"].includes(style.visibility) &&
+              style.opacity !== "0"
             );
-          let [input] = searchInputs(element);
-          if (ancestor && !ancestor.contains(control)) {
-            [input] = searchInputs(ancestor);
-          } else if (
-            !input &&
-            ancestor &&
-            !ancestor.matches("form, dialog, [role='dialog']")
-          ) {
-            // An inline popup may wrap the trigger and its search field. An
-            // ancestor containing other form fields is too broad to search.
-            const [search, ...others] = searchInputs(ancestor);
+          };
+          const isVisiblySized = (node: Element) => {
+            if (!isDrawn(node)) return false;
+            const rect = node.getBoundingClientRect();
+            return rect.width > 2 || rect.height > 2;
+          };
+          const isEditableSearchInput = (
+            node: Element | null,
+          ): node is HTMLInputElement =>
+            node instanceof HTMLInputElement &&
+            node !== element &&
+            node.matches(
+              "input[type='search'], input[type='text'], input:not([type])",
+            ) &&
+            isDrawn(node) &&
+            !node.matches(":disabled, [readonly], [aria-readonly='true']");
+          const queryDeep = (root: Element, selector: string): Element[] => {
+            const out: Element[] = [];
+            const scopes: Array<Element | ShadowRoot> = [root];
+            if (root.shadowRoot) scopes.push(root.shadowRoot);
+            for (let i = 0; i < scopes.length; i++) {
+              const scope = scopes[i]!;
+              for (const node of scope.querySelectorAll("*")) {
+                if (node.matches(selector)) out.push(node);
+                if (node.shadowRoot) scopes.push(node.shadowRoot);
+              }
+            }
+            return out;
+          };
+          const searchInputs = (container: Element) =>
+            queryDeep(
+              container,
+              "input[type='search'], input[type='text'], input:not([type])",
+            ).filter(isEditableSearchInput);
+          const hasUnrelatedControls = (
+            container: Element,
+            allowed: Element,
+          ) =>
+            queryDeep(container, controlSelector).some(
+              (node) =>
+                node !== allowed &&
+                !allowed.contains(node) &&
+                node !== element &&
+                !element.contains(node) &&
+                (!popupEl || (node !== popupEl && !popupEl.contains(node))) &&
+                isVisiblySized(node),
+            );
+          const tokenList = (node: Element | null, attr: string) =>
+            (node?.getAttribute(attr) ?? "")
+              .trim()
+              .split(/\s+/u)
+              .filter(Boolean);
+          const linksToPicker = (candidate: Element): boolean => {
+            const popupId = popupEl instanceof Element ? popupEl.id.trim() : "";
+            if (popupId) {
+              if (
+                tokenList(candidate, "aria-controls").includes(popupId) ||
+                tokenList(candidate, "aria-owns").includes(popupId)
+              ) {
+                return true;
+              }
+            }
+            const candidateId = candidate.id?.trim() ?? "";
+            if (candidateId) {
+              if (
+                tokenList(element, "aria-controls").includes(candidateId) ||
+                tokenList(element, "aria-owns").includes(candidateId)
+              ) {
+                return true;
+              }
+            }
+            const activeDescendant = candidate
+              .getAttribute("aria-activedescendant")
+              ?.trim();
+            if (activeDescendant && popupEl) {
+              const root = candidate.getRootNode();
+              const target =
+                (root instanceof Document || root instanceof ShadowRoot
+                  ? root.getElementById(activeDescendant)
+                  : null) ??
+                candidate.ownerDocument.getElementById(activeDescendant);
+              if (target && popupEl.contains(target)) return true;
+            }
+            return false;
+          };
+          const wasVisibleBefore = (candidate: Element): boolean =>
+            hasPreviousContext && previousVisibleInputs.includes(candidate);
+          const isFloatingRoot = (node: Element) => {
+            const position = getComputedStyle(node).position;
+            if (position === "fixed" || position === "absolute") return true;
+            if (node instanceof HTMLDialogElement && node.open) return true;
+            try {
+              if (node.matches(":popover-open")) return true;
+            } catch {
+              // Popover pseudo-class unsupported.
+            }
+            return false;
+          };
+          const isPopupContainer = (node: Element) =>
+            isFloatingRoot(node) ||
+            node.matches(
+              "dialog, [role='dialog'], [role='menu'], [popover], [class*='popup' i], [class*='menu' i], [class*='popover' i], [class*='dropdown' i]",
+            );
+          const isPickerOwnedInput = (candidate: Element) =>
+            linksToPicker(candidate) || !wasVisibleBefore(candidate);
+          const markInput = (input: Element) => {
+            const existing =
+              input.getAttribute(markAttr) ||
+              Math.random().toString(36).slice(2);
+            input.setAttribute(markAttr, existing);
+            return existing;
+          };
+
+          // (b) Inline editable search input directly inside the trigger control.
+          const inlineInputs = searchInputs(element).filter(
+            (node) => !popupEl || !popupEl.contains(node),
+          );
+          if (inlineInputs.length === 1) {
+            return markInput(inlineInputs[0]!);
+          }
+
+          // (c) Nearest floating/popup root around list (stopping before body/html/form).
+          let floatingRoot: Element | null = null;
+          if (popupEl instanceof Element) {
+            const direct = searchInputs(popupEl);
             if (
-              search &&
-              others.length === 0 &&
-              ![...ancestor.querySelectorAll(controlSelector)].some(
-                (node) =>
-                  node !== search &&
-                  node !== control &&
-                  !control.contains(node) &&
-                  !element.contains(node) &&
-                  node.getClientRects().length > 0,
-              )
+              direct.length === 1 &&
+              !hasUnrelatedControls(popupEl, direct[0]!)
             ) {
-              input = search;
+              return markInput(direct[0]!);
+            }
+            for (
+              let at: Element | null = parentOf(popupEl);
+              at && !at.matches("body, html, form");
+              at = parentOf(at)
+            ) {
+              const containsControl = at.contains(element);
+              if (!containsControl) {
+                if (isPopupContainer(at)) {
+                  const found = searchInputs(at);
+                  if (
+                    found.length === 1 &&
+                    !hasUnrelatedControls(at, found[0]!) &&
+                    isPickerOwnedInput(found[0]!)
+                  ) {
+                    return markInput(found[0]!);
+                  }
+                  if (!floatingRoot && isFloatingRoot(at)) {
+                    floatingRoot = at;
+                  }
+                }
+              } else if (
+                !at.matches(
+                  "form, dialog, [role='dialog'], [role='alertdialog'], main, section, fieldset, article, nav, aside",
+                ) &&
+                at.matches(
+                  "[role='menu'], [popover], [class*='popup' i], [class*='menu' i], [class*='popover' i], [class*='dropdown' i]",
+                )
+              ) {
+                const found = searchInputs(at);
+                if (
+                  found.length === 1 &&
+                  !hasUnrelatedControls(at, found[0]!) &&
+                  isPickerOwnedInput(found[0]!)
+                ) {
+                  return markInput(found[0]!);
+                }
+              }
             }
           }
-          if (!input) return null;
-          const mark =
-            input.getAttribute("data-nestor-popup-search") ||
-            Math.random().toString(36).slice(2);
-          input.setAttribute("data-nestor-popup-search", mark);
-          return mark;
+
+          // (d) Focus moved into a visible editable search input inside the
+          // floating popup root or newly revealed / ARIA-linked inside the
+          // trigger's own control wrapper (never an already-visible unrelated field).
+          let active: Element | null = element.ownerDocument.activeElement;
+          while (active?.shadowRoot?.activeElement) {
+            active = active.shadowRoot.activeElement;
+          }
+          const focusMoved = !hasPreviousContext || active !== previousActive;
+          if (focusMoved && isEditableSearchInput(active)) {
+            if (
+              element.contains(active) ||
+              (popupEl instanceof Element && popupEl.contains(active))
+            ) {
+              return markInput(active);
+            }
+            if (
+              floatingRoot &&
+              floatingRoot.contains(active) &&
+              !hasUnrelatedControls(floatingRoot, active) &&
+              isPickerOwnedInput(active)
+            ) {
+              return markInput(active);
+            }
+            if (popupEl instanceof Element) {
+              for (
+                let at: Element | null = parentOf(popupEl);
+                at && !at.matches("body, html, form");
+                at = parentOf(at)
+              ) {
+                if (!at.contains(element) && at.contains(active)) {
+                  if (
+                    isPopupContainer(at) &&
+                    !hasUnrelatedControls(at, active) &&
+                    isPickerOwnedInput(active)
+                  ) {
+                    return markInput(active);
+                  }
+                  break;
+                }
+              }
+            }
+            if (hasPreviousContext) {
+              for (
+                let at: Element | null = parentOf(element);
+                at &&
+                !at.matches(
+                  "body, html, form, dialog, [role='dialog'], [role='alertdialog'], main, section, fieldset, article, nav, aside",
+                );
+                at = parentOf(at)
+              ) {
+                if (at.contains(active)) {
+                  if (
+                    !hasUnrelatedControls(at, active) &&
+                    (linksToPicker(active) || !wasVisibleBefore(active))
+                  ) {
+                    return markInput(active);
+                  }
+                  break;
+                }
+              }
+            }
+          }
+
+          return null;
         },
         {
-          control: trigger,
+          popupEl: popup,
+          previousContext: openContext ?? null,
+          hasPreviousContext: openContext !== undefined && openContext !== null,
           controlSelector: `${APPLY_CONTROL_SELECTOR}, [role='switch']`,
+          markAttr: PICKER_SEARCH_MARK,
         },
       )
       .catch(() => null);
-    return mark
-      ? ((await popup.ownerFrame()) ?? list.page()).locator(
-          `[data-nestor-popup-search="${mark}"]`,
-        )
-      : null;
+    if (!mark) return null;
+    const ownerFrame =
+      (popup ? await popup.ownerFrame().catch(() => null) : null) ??
+      (await trigger.ownerFrame().catch(() => null));
+    return (ownerFrame ?? locator.page()).locator(
+      `[${PICKER_SEARCH_MARK}="${mark}"]`,
+    );
   } finally {
     await trigger.dispose();
     await popup?.dispose();
@@ -1892,232 +3162,381 @@ async function chooseFromList(
   requests: ControlRequests,
   report: ListReport,
   before: ListsBefore,
+  signal?: AbortSignal,
+  onProgress?: () => void,
 ): Promise<ApplyWriteResult> {
+  signal?.throwIfAborted();
   const wanted = normalizeOptionLabel(label);
   // Open it, type enough of the answer for the list to narrow to it, then
   // take the choice that says it. Typing first is what makes a list of two
   // hundred countries usable at all.
-  await openCustomList(scope, locator, before);
-  const initialList = await boundList(scope, locator, before, true);
-  let searchInput: Locator | null = searchable ? locator : null;
-  if (!searchInput && initialList) {
-    searchInput = await findPopupSearchInput(locator, initialList);
-  }
-  const hasSearch = searchInput !== null;
-  let beforeSearchSignature: string | null = null;
-  let searchStartedAt = Date.now();
-  if (hasSearch && searchInput) {
-    // Use an exact row the picker already offers before typing a query that
-    // might look identical to the committed value.
-    const list = initialList ?? (await boundList(scope, locator, before, true));
-    const shown = list ? await readList(list) : null;
-    if (list && shown?.visible && !shown.loading) {
-      report(shown);
-      const exact = shown.options.find(
-        (option) => normalizeOptionLabel(option) === wanted,
+  const openContext = await capturePickerOpenContext(scope);
+  let searchInput: Locator | null = null;
+  let initialList: Locator | null = null;
+  let priorCommittedValue: { input: Locator; value: string } | null = null;
+  let mutatedSearchInput = false;
+  let outcome: ApplyWriteResult | null = null;
+  try {
+    await openCustomList(scope, locator, before, signal);
+    signal?.throwIfAborted();
+    initialList = await boundList(scope, locator, before, true);
+    searchInput = searchable
+      ? locator
+      : await findPickerSearchInput(locator, initialList, openContext);
+    const hasSearch = searchInput !== null;
+    let beforeSearchSignature: string | null = null;
+    let searchStartedAt = Date.now();
+    if (hasSearch && searchInput) {
+      const priorValue = await readInputValue(searchInput);
+      const committedBefore = await searchInputHoldsCommittedValue(
+        locator,
+        searchInput,
+        priorValue,
+        initialList,
       );
-      if (exact) return selectRow(list, locator, exact);
-      beforeSearchSignature = JSON.stringify(shown.options);
+      if (committedBefore && priorValue) {
+        priorCommittedValue = { input: searchInput, value: priorValue };
+      }
+      // Use an exact row the picker already offers before typing a query that
+      // might disturb or clear a committed value.
+      const list =
+        initialList ?? (await boundList(scope, locator, before, true));
+      const shown = list ? await readList(list) : null;
+      if (list && shown?.visible && !shown.loading) {
+        report(shown);
+        const exact = shown.options.find(
+          (option) => normalizeOptionLabel(option) === wanted,
+        );
+        if (exact) {
+          outcome = await selectRow(list, locator, exact, signal);
+          return outcome;
+        }
+        if (committedBefore) {
+          const initialScan = await readWholeList(list, wanted, {
+            allowRemotePagination: false,
+            signal,
+            onProgress,
+          });
+          if (initialScan.found) {
+            outcome = await selectRow(list, locator, initialScan.found, signal);
+            return outcome;
+          }
+        }
+        beforeSearchSignature = JSON.stringify(shown.options);
+      }
+      // Replacing identical search text otherwise produces no React change.
+      // Clear this element first, without dismissing its list or parent modal.
+      searchStartedAt = Date.now();
+      mutatedSearchInput = true;
+      if (priorValue === label) await replaceFieldText(searchInput, "");
+      await replaceFieldText(searchInput, label);
+      signal?.throwIfAborted();
     }
-    // Replacing identical search text otherwise produces no React change.
-    // Clear this element first, without dismissing its list or parent modal.
-    const typed = await evaluatePresent(
-      searchInput,
-      (element) =>
-        element instanceof HTMLInputElement ||
-        element instanceof HTMLTextAreaElement
-          ? element.value
-          : (element.textContent ?? ""),
-      undefined,
-    );
-    searchStartedAt = Date.now();
-    if (typed === label) await replaceFieldText(searchInput, "");
-    await replaceFieldText(searchInput, label);
-  }
-  let first = await settle(
-    scope,
-    locator,
-    before,
-    wanted,
-    hasSearch ? 1_200 : IDLE_MS,
-    hasSearch,
-    wanted,
-    requests,
-    report,
-  );
-  // Some searchable prompts (e.g. Enter-to-search hierarchical prompts) do not
-  // filter or search until Enter is pressed, leaving the popup unopened, empty,
-  // showing "No Items.", or holding unchanged options. Press Enter once when
-  // typing alone did not filter and no active option is highlighted.
-  if (hasSearch && searchInput && first.kind !== "found") {
-    const shouldPressEnter = needsEnterForSearch(
-      first,
-      beforeSearchSignature,
+    let first = await settle(
+      scope,
+      locator,
+      before,
       wanted,
-      requests.activity().lastAt >= searchStartedAt,
+      hasSearch ? 1_200 : IDLE_MS,
+      hasSearch,
+      wanted,
+      requests,
+      report,
+      signal,
     );
-    if (shouldPressEnter && (await pressEnterForSearch(searchInput))) {
-      first = await settle(
-        scope,
-        locator,
-        before,
+    // Some searchable prompts (e.g. Enter-to-search hierarchical prompts) do not
+    // filter or search until Enter is pressed, leaving the popup unopened, empty,
+    // showing "No Items.", or holding unchanged options. Press Enter once when
+    // typing alone did not filter and no active option is highlighted.
+    if (hasSearch && searchInput && first.kind !== "found") {
+      const shouldPressEnter = needsEnterForSearch(
+        first,
+        beforeSearchSignature,
         wanted,
-        IDLE_MS,
-        true,
-        wanted,
-        requests,
-        report,
+        requests.activity().lastAt >= searchStartedAt,
       );
-    } else if (first.kind === "unsettled" || first.kind === "unbound") {
-      first = await settle(
-        scope,
-        locator,
-        before,
-        wanted,
-        IDLE_MS,
-        true,
-        wanted,
-        requests,
-        report,
-      );
-    }
-  }
-  if (first.kind === "found") return selectRow(first.list, locator, first.text);
-  if (first.kind === "unbound")
-    return uncertain(
-      "The picker did not identify its option list, so its choices could not be confirmed.",
-    );
-  const offered = new Map<string, string>();
-  const collect = (options: readonly string[]) => {
-    for (const option of options)
-      if (!offered.has(normalizeOptionLabel(option)))
-        offered.set(normalizeOptionLabel(option), option);
-  };
-  if (first.kind === "settled") {
-    if (first.state.hasExpandableBranches) {
-      await expandCollapsedBranches(first.list, wanted);
-    }
-    const read = await readWholeList(first.list, wanted);
-    report(
-      {
-        visible: true,
-        loading: false,
-        noResults: false,
-        options: read.options,
-      },
-      !hasSearch && read.complete,
-    );
-    if (read.found) return selectRow(first.list, locator, read.found);
-    collect(read.options);
-    if (!read.complete && !hasSearch) {
-      return uncertain(
-        "The option list was too long to read to its end, so its choices could not be confirmed.",
-      );
-    }
-    if (!hasSearch) {
-      return read.options.length > 0
-        ? missing(label, read.options)
-        : uncertain("The list had no selectable choices to confirm.");
-    }
-  } else if (first.kind === "unsettled" || !hasSearch) {
-    return uncertain(
-      "The option list did not finish loading, so its choices could not be confirmed.",
-    );
-  }
-  // Preserve the existing full-list order when clearing exposes all choices.
-  // Some pickers close when their search is cleared. Reopen to read the
-  // unfiltered choices before reporting what the site offered.
-  await replaceFieldText(searchInput!, "").catch(() => undefined);
-  await openCustomList(scope, locator, before);
-  const listed = await settle(
-    scope,
-    locator,
-    before,
-    wanted,
-    3_000,
-    false,
-    wanted,
-    requests,
-    report,
-  );
-  if (listed.kind === "found")
-    return selectRow(listed.list, locator, listed.text);
-  if (listed.kind === "settled" && listed.state.hasExpandableBranches) {
-    await expandCollapsedBranches(listed.list, wanted);
-  }
-  const whole =
-    listed.kind === "settled" ? await readWholeList(listed.list, wanted) : null;
-  if (whole?.found && listed.kind === "settled")
-    return selectRow(listed.list, locator, whole.found);
-  if (whole?.complete && whole.options.length > 0) {
-    return missing(label, whole.options);
-  }
-  // A spelling variant can be visible after the full query. When that query
-  // offers nothing, broaden it with a few literal prefixes of the answer.
-  // Only the model may decide whether a returned row means the same thing.
-  if (!searchable && searchInput && (await searchInput.count()) === 0) {
-    const list = await boundList(scope, locator, before, true);
-    searchInput = list ? await findPopupSearchInput(locator, list) : null;
-  }
-  if (offered.size === 0 && searchInput) {
-    for (const query of shorterSearches(label)) {
-      const beforeShortList = await boundList(scope, locator, before, true);
-      const beforeShortState = beforeShortList
-        ? await readList(beforeShortList)
-        : null;
-      const beforeShortSignature =
-        beforeShortState?.visible && !beforeShortState.loading
-          ? JSON.stringify(beforeShortState.options)
-          : null;
-      const shortStartedAt = Date.now();
-      await replaceFieldText(searchInput, query);
-      let searched = await settle(
-        scope,
-        locator,
-        before,
-        wanted,
-        1_200,
-        true,
-        normalizeOptionLabel(query),
-        requests,
-        report,
-      );
-      if (
-        needsEnterForSearch(
-          searched,
-          beforeShortSignature,
-          normalizeOptionLabel(query),
-          requests.activity().lastAt >= shortStartedAt,
-        ) &&
-        (await pressEnterForSearch(searchInput))
-      ) {
-        searched = await settle(
+      if (shouldPressEnter && (await pressEnterForSearch(searchInput, signal))) {
+        first = await settle(
           scope,
           locator,
           before,
           wanted,
           IDLE_MS,
           true,
+          wanted,
+          requests,
+          report,
+          signal,
+        );
+      } else if (first.kind === "unsettled" || first.kind === "unbound") {
+        first = await settle(
+          scope,
+          locator,
+          before,
+          wanted,
+          IDLE_MS,
+          true,
+          wanted,
+          requests,
+          report,
+          signal,
+        );
+      }
+    }
+    if (first.kind === "found") {
+      outcome = await selectRow(first.list, locator, first.text, signal);
+      return outcome;
+    }
+    if (first.kind === "unbound") {
+      outcome = uncertain(
+        "The picker did not identify its option list, so its choices could not be confirmed.",
+      );
+      return outcome;
+    }
+    const offered = new Map<string, string>();
+    const collect = (options: readonly string[]) => {
+      for (const option of options)
+        if (!offered.has(normalizeOptionLabel(option)))
+          offered.set(normalizeOptionLabel(option), option);
+    };
+    if (first.kind === "settled") {
+      if (first.state.hasExpandableBranches) {
+        await expandCollapsedBranches(first.list, wanted, signal);
+      }
+      const read = await readWholeList(first.list, wanted, {
+        signal,
+        onProgress,
+      });
+      report(
+        {
+          visible: true,
+          loading: false,
+          noResults: false,
+          options: read.options,
+        },
+        !hasSearch && read.complete,
+      );
+      if (read.found) {
+        outcome = await selectRow(first.list, locator, read.found, signal);
+        return outcome;
+      }
+      collect(read.options);
+      if (!read.complete && !hasSearch) {
+        outcome = uncertain(
+          "The option list was too long to read to its end, so its choices could not be confirmed.",
+        );
+        return outcome;
+      }
+      if (!hasSearch) {
+        outcome =
+          read.options.length > 0
+            ? missing(label, read.options)
+            : uncertain("The list had no selectable choices to confirm.");
+        return outcome;
+      }
+    } else if (first.kind === "unsettled" || !hasSearch) {
+      outcome = uncertain(
+        "The option list did not finish loading, so its choices could not be confirmed.",
+      );
+      return outcome;
+    }
+    // Preserve the existing full-list order when clearing exposes all choices.
+    // Some pickers close when their search is cleared. Reopen to read the
+    // unfiltered choices before reporting what the site offered.
+    signal?.throwIfAborted();
+    await replaceFieldText(searchInput!, "").catch(() => undefined);
+    await openCustomList(scope, locator, before, signal);
+    const listed = await settle(
+      scope,
+      locator,
+      before,
+      wanted,
+      3_000,
+      false,
+      wanted,
+      requests,
+      report,
+      signal,
+    );
+    if (listed.kind === "found") {
+      outcome = await selectRow(listed.list, locator, listed.text, signal);
+      return outcome;
+    }
+    if (listed.kind === "settled" && listed.state.hasExpandableBranches) {
+      await expandCollapsedBranches(listed.list, wanted, signal);
+    }
+    const postClearScanStartedAt = Date.now();
+    const whole =
+      listed.kind === "settled"
+        ? await readWholeList(listed.list, wanted, {
+            allowRemotePagination: !hasSearch,
+            signal,
+            onProgress,
+          })
+        : null;
+    if (whole?.found && listed.kind === "settled") {
+      outcome = await selectRow(listed.list, locator, whole.found, signal);
+      return outcome;
+    }
+    const postClearSawRemoteTraffic =
+      hasSearch &&
+      (requests.activity().lastAt >= postClearScanStartedAt ||
+        requests.activity().pending);
+    const wholeComplete = Boolean(
+      whole?.complete && !postClearSawRemoteTraffic,
+    );
+    if (whole) {
+      // A searchable picker's post-clear scan with remote pagination disabled
+      // never proves catalog completeness; keep optionList.complete honest.
+      report(
+        {
+          visible: true,
+          loading: false,
+          noResults: false,
+          options: whole.options,
+        },
+        !hasSearch && wholeComplete,
+      );
+    }
+    if (wholeComplete && whole && whole.options.length > 0) {
+      outcome = missing(label, whole.options);
+      return outcome;
+    }
+    // A spelling variant can be visible after the full query. When that query
+    // offers nothing, broaden it with a few literal prefixes of the answer.
+    // Only the model may decide whether a returned row means the same thing.
+    if (!searchable && searchInput && (await searchInput.count()) === 0) {
+      const list = await boundList(scope, locator, before, true);
+      searchInput = await findPickerSearchInput(locator, list, openContext);
+    }
+    if (offered.size === 0 && searchInput) {
+      for (const query of shorterSearches(label)) {
+        signal?.throwIfAborted();
+        const beforeShortList = await boundList(scope, locator, before, true);
+        const beforeShortState = beforeShortList
+          ? await readList(beforeShortList)
+          : null;
+        const beforeShortSignature =
+          beforeShortState?.visible && !beforeShortState.loading
+            ? JSON.stringify(beforeShortState.options)
+            : null;
+        const shortStartedAt = Date.now();
+        await replaceFieldText(searchInput, query);
+        let searched = await settle(
+          scope,
+          locator,
+          before,
+          wanted,
+          1_200,
+          true,
           normalizeOptionLabel(query),
           requests,
           report,
+          signal,
         );
-      }
-      if (searched.kind === "found")
-        return selectRow(searched.list, locator, searched.text);
-      if (searched.kind === "settled") {
-        if (searched.state.hasExpandableBranches) {
-          await expandCollapsedBranches(searched.list, wanted);
+        if (
+          needsEnterForSearch(
+            searched,
+            beforeShortSignature,
+            normalizeOptionLabel(query),
+            requests.activity().lastAt >= shortStartedAt,
+          ) &&
+          (await pressEnterForSearch(searchInput, signal))
+        ) {
+          searched = await settle(
+            scope,
+            locator,
+            before,
+            wanted,
+            IDLE_MS,
+            true,
+            normalizeOptionLabel(query),
+            requests,
+            report,
+            signal,
+          );
         }
-        const read = await readWholeList(searched.list, wanted);
-        if (read.found) return selectRow(searched.list, locator, read.found);
-        collect(read.options);
+        if (searched.kind === "found") {
+          outcome = await selectRow(
+            searched.list,
+            locator,
+            searched.text,
+            signal,
+          );
+          return outcome;
+        }
+        if (searched.kind === "settled") {
+          if (searched.state.hasExpandableBranches) {
+            await expandCollapsedBranches(searched.list, wanted, signal);
+          }
+          const read = await readWholeList(searched.list, wanted, {
+            signal,
+            onProgress,
+          });
+          if (read.found) {
+            outcome = await selectRow(
+              searched.list,
+              locator,
+              read.found,
+              signal,
+            );
+            return outcome;
+          }
+          collect(read.options);
+        }
       }
     }
+    outcome =
+      offered.size > 0
+        ? missing(label, [...offered.values()])
+        : uncertain(
+            "The list offered no selectable choices after searching, so its choices could not be confirmed.",
+          );
+    return outcome;
+  } finally {
+    try {
+      if (mutatedSearchInput && priorCommittedValue && !outcome?.ok) {
+        const { input, value } = priorCommittedValue;
+        const current = await readInputValue(input).catch(() => null);
+        if (current !== value) {
+          await replaceFieldText(input, value).catch(() => undefined);
+        }
+        // Always run a short non-aborted cleanup settle even when `signal` is
+        // already aborted so restoring visible text also re-commits the option
+        // in widgets that clear their internal selection on input change.
+        const cleanupController = new AbortController();
+        const cleanupTimer = setTimeout(() => cleanupController.abort(), 1_500);
+        try {
+          const normalizedPrior = normalizeOptionLabel(value);
+          await waitNextFrame(locator, cleanupController.signal);
+          const restored = await settle(
+            scope,
+            locator,
+            before,
+            normalizedPrior,
+            1_200,
+            true,
+            normalizedPrior,
+            requests,
+            undefined,
+            cleanupController.signal,
+          ).catch(() => null);
+          if (restored?.kind === "found") {
+            await pressRow(restored.list, restored.text).catch(() => undefined);
+          } else if (restored?.kind === "settled") {
+            const exactPrior = restored.state.options.find(
+              (option) => normalizeOptionLabel(option) === normalizedPrior,
+            );
+            if (exactPrior) {
+              await pressRow(restored.list, exactPrior).catch(() => undefined);
+            }
+          }
+        } finally {
+          clearTimeout(cleanupTimer);
+        }
+      }
+    } finally {
+      await openContext?.dispose().catch(() => undefined);
+    }
   }
-  return offered.size > 0
-    ? missing(label, [...offered.values()])
-    : uncertain(
-        "The list offered no selectable choices after searching, so its choices could not be confirmed.",
-      );
 }

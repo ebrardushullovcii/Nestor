@@ -38,6 +38,7 @@ export const ResumeStatusSchema = z.object({
   approvedAt: z.string().nullable(),
   error: z.string().nullable(),
   providerWaiting: z.boolean().optional(),
+  recoverableRead: z.boolean().optional(),
 });
 export type ResumeStatus = z.infer<typeof ResumeStatusSchema>;
 

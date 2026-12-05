@@ -182,11 +182,17 @@ function toRow(record: RowRecord, listView = false): JobRow {
     fitScore: record.fit_score >= 0 ? record.fit_score : null,
     fitSummary: record.fit_summary,
     fitShort: record.fit_short,
-    // View-deferred saved-answer-only rows (fit_stale = 4) never background-refresh;
-    // keep showing their real fit label in lists instead of "Earlier score".
-    fitStale: listView
-      ? record.fit_stale !== 0 && record.fit_stale !== 4
-      : Boolean(record.fit_stale),
+    // View-deferred rows (fit_stale = 4), retired legacy fit_stale = 3 rows,
+    // and already-applied rows never background-refresh; keep showing their
+    // real fit label in lists (and on applied jobs) instead of "Earlier score".
+    fitStale:
+      record.stage === "applied"
+        ? false
+        : listView
+          ? record.fit_stale !== 0 &&
+            record.fit_stale !== 3 &&
+            record.fit_stale !== 4
+          : record.fit_stale !== 0 && record.fit_stale !== 3,
     postedAt: record.posted_at > 0 ? toIso(record.posted_at) : null,
     foundAt: toIso(record.found_at),
     searchId: record.found_by,
@@ -391,7 +397,7 @@ export function getJob(
        d.seniority, d.employment_type, d.salary_min, d.salary_max,
        d.salary_currency, d.facts_json, d.fit_json
      FROM jobs j JOIN job_details d ON d.job_id = j.id WHERE j.id = ?
-     ${forFit ? `AND ${ELIGIBLE_FOR_FIT}` : ""}`,
+     ${forFit ? `AND j.stage <> 'applied' AND j.hide_owner IS NOT 'closed_listing' AND ${ELIGIBLE_FOR_FIT}` : ""}`,
   ).get(id) as DetailRecord | undefined;
   if (!record) return null;
   const sightings = sql(

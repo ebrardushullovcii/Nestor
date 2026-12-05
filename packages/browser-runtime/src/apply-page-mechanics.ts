@@ -3429,12 +3429,41 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
         };
       }
     },
+    selectOption: async (
+      ref,
+      optionLabel,
+      options,
+    ): Promise<ApplyWriteResult> => {
+      options?.signal?.throwIfAborted();
+      const locator = controlLocator(page, ref);
+      if (!locator) {
+        return {
+          ok: false,
+          error: `No control named ${ref} on this page.`,
+          controlState: { present: false },
+        };
+      }
+      try {
+        return await choosePageOption(page, locator, optionLabel, options);
+      } catch (error) {
+        options?.signal?.throwIfAborted();
+        return {
+          ok: false,
+          error: describeWriteFailure(
+            error,
+            "The picker could not select that option.",
+          ),
+          controlState: await controlResultState(locator),
+        };
+      }
+    },
     readOptions: async (ref) => {
       const locator = controlLocator(page, ref);
       if (!locator) return null;
       return readPageOptions(page, locator).catch(() => null);
     },
-    inspectPicker: async (ref) => {
+    inspectPicker: async (ref, options) => {
+      options?.signal?.throwIfAborted();
       const locator = controlLocator(page, ref);
       if (!locator)
         throw new Error(`Stale or missing control ${ref}; observe again.`);
@@ -3451,7 +3480,7 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
       );
       if (!isPicker)
         throw new Error("This control does not identify a picker.");
-      return inspectPagePicker(page, locator);
+      return inspectPagePicker(page, locator, options);
     },
     setToggle: async (ref, checked): Promise<ApplyWriteResult> => {
       if (/^s\d+$/u.test(ref)) return setClosedShadowToggle(page, ref, checked);
@@ -3920,6 +3949,33 @@ export function createPlaywrightApplyPageSession(input: {
       // The page may load the list that depends on this choice.
       await markPrepareOnlyPickerChoice(page, [optionLabel, value ?? ""]);
       return mechanics.chooseOption(ref, optionLabel);
+    },
+    selectOption: async (ref, optionLabel, options) => {
+      options?.signal?.throwIfAborted();
+      const control = controlLocator(page, ref);
+      const value = control
+        ? await control
+            .evaluate((element, label) => {
+              if (!(element instanceof HTMLSelectElement)) return null;
+              const wanted = label.trim();
+              return (
+                [...element.options].find(
+                  (option) =>
+                    option.label.trim() === wanted ||
+                    option.text.trim() === wanted,
+                )?.value ?? null
+              );
+            }, optionLabel)
+            .catch(() => null)
+        : null;
+      if (value?.trim())
+        await registerPrepareOnlyPreparedValue(page, value).catch(
+          () => undefined,
+        );
+      await markPrepareOnlyPickerChoice(page, [optionLabel, value ?? ""]);
+      return mechanics.selectOption
+        ? mechanics.selectOption(ref, optionLabel, options)
+        : mechanics.chooseOption(ref, optionLabel);
     },
     uploadFile: async (ref, file) => {
       const control = controlLocator(page, ref);

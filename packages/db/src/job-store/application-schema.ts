@@ -88,7 +88,8 @@ CREATE TABLE IF NOT EXISTS applications (
   -- call never starts a second send.
   send_request TEXT,
   facts_revision INTEGER NOT NULL DEFAULT 0,
-  answer_recheck_at INTEGER
+  answer_recheck_at INTEGER,
+  prior_verdict_json TEXT
 );
 CREATE INDEX IF NOT EXISTS applications_by_updated ON applications(updated_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS applications_by_state ON applications(state, updated_at DESC, id DESC);

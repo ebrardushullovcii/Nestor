@@ -257,6 +257,16 @@ async function runApplyAgentPrivate(
           latestSelectResult = result;
           return result;
         }),
+      ...(hands.selectOption
+        ? {
+            selectOption: (...args) =>
+              withFieldAction("select", async () => {
+                const result = await hands.selectOption!(...args);
+                latestSelectResult = result;
+                return result;
+              }),
+          }
+        : {}),
       setToggle: (...args) =>
         withFieldAction("set_checkbox", () => hands.setToggle(...args)),
       uploadFile: (...args) =>
@@ -2001,8 +2011,12 @@ async function runApplyAgentPrivate(
     callId: string = randomUUID(),
     includePage = true,
     onUploadAttempt?: (attempt: UploadAttemptRecord) => void,
+    toolContext?: { signal?: AbortSignal; onProgress?: () => void },
   ): Promise<AgentLoopToolOutcome> => {
-    signal.throwIfAborted();
+    const proposalSignal = toolContext?.signal
+      ? AbortSignal.any([signal, toolContext.signal])
+      : signal;
+    proposalSignal.throwIfAborted();
     let before = page ?? (await readPage());
     // A mailbox is transient. Finish and any on-page handoff belong to the
     // still-bound application form, including when mailbox retrieval failed.
@@ -2040,11 +2054,15 @@ async function runApplyAgentPrivate(
       receipts.wrote(before, proposal.ref);
     latestSelectResult = null;
     const outcome = await executeApplyProposal(proposal, before.signature, {
-      config: runConfig,
+      config:
+        proposalSignal === runConfig.signal
+          ? runConfig
+          : { ...runConfig, signal: proposalSignal },
       now,
       guardState,
       storeContextPart,
       seenObservation: before,
+      ...(toolContext?.onProgress ? { onProgress: toolContext.onProgress } : {}),
       openSendForClick: (observation, ref) => {
         const id = openSendForPress(observation, ref, "continuation");
         if (id) sendToolCalls.set(callId, id);
@@ -2674,6 +2692,9 @@ async function runApplyAgentPrivate(
           return runProposal(
             parsed.proposal,
             modelCallIds.get(`${definition.function.name}|${raw}`)?.shift(),
+            true,
+            undefined,
+            context,
           );
         }),
     }),
@@ -2806,6 +2827,7 @@ async function runApplyAgentPrivate(
               `${batchCallId}:${index}`,
               false,
               captureUpload,
+              context,
             );
             let uploadSiteRejected =
               step.tool === "upload" &&
@@ -2830,6 +2852,7 @@ async function runApplyAgentPrivate(
                 `${batchCallId}:${index}`,
                 false,
                 captureUpload,
+                context,
               );
               uploadSiteRejected =
                 step.tool === "upload" &&

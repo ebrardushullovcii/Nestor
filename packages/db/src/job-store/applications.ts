@@ -532,6 +532,22 @@ export function createApplicationStore(store: JobStore) {
            SELECT j.id, ?, 'queued', ?, ? FROM jobs j
            WHERE ${queueWhere} AND ${HAS_APPLY_READY_RESUME}
            ON CONFLICT(job_id) DO UPDATE SET
+             prior_verdict_json = CASE
+               WHEN applications.posting_closed = 1
+                 OR applications.disposition IS NOT NULL
+                 OR COALESCE(trim(applications.error), '') <> ''
+               THEN json_object(
+                 'state', CASE
+                   WHEN applications.posting_closed = 1 THEN 'closed'
+                   WHEN applications.disposition = 'skipped' THEN 'skipped'
+                   ELSE applications.state
+                 END,
+                 'postingClosed', applications.posting_closed = 1,
+                 'disposition', applications.disposition,
+                 'error', applications.error
+               )
+               ELSE applications.prior_verdict_json
+             END,
              mode = excluded.mode, state = 'queued', queued_at = excluded.queued_at,
              updated_at = excluded.updated_at, error = NULL, disposition = NULL, posting_closed = 0
            WHERE applications.state IN ('stopped', 'failed')
@@ -1107,7 +1123,24 @@ export function createApplicationStore(store: JobStore) {
       return store.transaction(() => {
         const now = Date.now();
         const row =
-          sql(`UPDATE applications SET state='queued', review_refill=0,
+          sql(`UPDATE applications SET
+          prior_verdict_json = CASE
+            WHEN posting_closed = 1
+              OR disposition IS NOT NULL
+              OR COALESCE(trim(error), '') <> ''
+            THEN json_object(
+              'state', CASE
+                WHEN posting_closed = 1 THEN 'closed'
+                WHEN disposition = 'skipped' THEN 'skipped'
+                ELSE state
+              END,
+              'postingClosed', posting_closed = 1,
+              'disposition', disposition,
+              'error', error
+            )
+            ELSE prior_verdict_json
+          END,
+          state='queued', review_refill=0,
           queued_at=?, updated_at=?, error=NULL, disposition=NULL, posting_closed=0,
           answer_recheck_at=NULL
           WHERE id=? AND attempt=? AND state IN ('ready','needs_you','stopped','failed')

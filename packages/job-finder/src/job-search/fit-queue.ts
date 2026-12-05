@@ -472,6 +472,14 @@ export function createFitQueue(
       }
       requests.signal.throwIfAborted();
       await persist(updates);
+      // A completed provider response that returned at least one fit has
+      // already written the shared prompt prefix to cache; one omitted job ID
+      // should not re-cool the prefix and serialize subsequent batches.
+      const completedAt = requests.now();
+      if (updates.length > 0) {
+        batchPrefix.warmedAt = completedAt;
+        batchPrefix.warmWithSingleJob = false;
+      }
       // Superseded returned judgments are not technical omissions.
       for (const update of updates) answered.add(update.id);
       const missing = asked.filter((job) => !answered.has(job.id));
@@ -486,7 +494,7 @@ export function createFitQueue(
       }
       // A stream delta reports progress, not a completed cache write. Keep
       // the first batch alone until its request has completed successfully.
-      batchPrefix.warmedAt = requests.now();
+      batchPrefix.warmedAt = completedAt;
       batchPrefix.warmWithSingleJob = false;
       if (tracing) {
         traceEvent("fit_batch_completed", {
@@ -502,7 +510,7 @@ export function createFitQueue(
               ? (100 * cachedInputTokens) / inputTokens
               : null,
           reasoningTokens,
-          durationMs: Math.max(0, batchPrefix.warmedAt - startedAt),
+          durationMs: Math.max(0, completedAt - startedAt),
         });
       }
     } catch (error) {

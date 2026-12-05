@@ -128,8 +128,14 @@ export function withAccountWindowSession(input: {
     fillText: (ref, value) => active().fillText(ref, value),
     typeKeys: (ref, text, options) => active().typeKeys!(ref, text, options),
     chooseOption: (ref, value) => active().chooseOption(ref, value),
+    selectOption: (ref, value, options) => {
+      const hands = active();
+      return hands.selectOption
+        ? hands.selectOption(ref, value, options)
+        : hands.chooseOption(ref, value);
+    },
     readOptions: async (ref) => (await active().readOptions?.(ref)) ?? null,
-    inspectPicker: async (ref) => {
+    inspectPicker: async (ref, options) => {
       const hands = active();
       // The batch uses refs from one observation. Keep them bound to that
       // window even when the opener and popup assign the same control refs.
@@ -137,7 +143,7 @@ export function withAccountWindowSession(input: {
         throw new Error(
           "Stale page: the account window changed; observe again.",
         );
-      return hands.inspectPicker!(ref);
+      return hands.inspectPicker!(ref, options);
     },
     setToggle: (ref, value) => active().setToggle(ref, value),
     uploadFile: (ref, file) => active().uploadFile(ref, file),

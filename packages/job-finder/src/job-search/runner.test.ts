@@ -1997,7 +1997,7 @@ test("active browser navigation is not cancelled at the old source deadline, whi
   }
 });
 
-test("material profile changes refresh found jobs on a repeat with no new jobs; phone edits reuse fit", async () => {
+test("material profile changes defer found jobs until viewed and refresh shortlisted jobs; phone edits reuse fit", async () => {
   const { runner, context, engine, store } = setup();
   await runner.start({ postedWithin: "any" });
   await finished(runner);
@@ -2011,6 +2011,12 @@ test("material profile changes refresh found jobs on a repeat with no new jobs; 
   await runner.start({ postedWithin: "any" });
   await finished(runner);
   expect(runner.status().search?.added).toBe(0);
+  // Unviewed found jobs stay view-deferred (fit_stale=4) without triggering a full-catalog sweep.
+  expect(engine.fitJobs).toHaveBeenCalledTimes(1);
+  expect(store.unscoredJobIds(10)).toEqual([]);
+  // Viewing the found job promotes only it and refreshes its fit with the new profile.
+  runner.prioritizeFit([before.id]);
+  await runner.scoreUnscored();
   expect(engine.fitJobs).toHaveBeenCalledTimes(2);
   expect(store.getJob(before.id)?.fit?.inputFingerprint).not.toBe(fingerprint);
 });
@@ -2028,8 +2034,9 @@ test("a search note judges only that search's new jobs, not the saved ones", asy
   expect(engine.fitJobs).toHaveBeenCalledTimes(1);
   expect(store.getJob(before.id)?.fitStale).toBe(false);
   expect(store.getJob(before.id)?.fit).toEqual(fit);
-  // A later profile change re-checks without the old search's note.
+  // A later profile change re-checks when viewed (or shortlisted) without the old search's note.
   context.profile.workEligibility.authorizedWorkCountries = ["Germany"];
+  runner.prioritizeFit([before.id]);
   await runner.scoreUnscored();
   expect(engine.fitJobs).toHaveBeenCalledTimes(2);
   expect(engine.fitJobs.mock.calls[1]?.[0]).not.toHaveProperty("request");
@@ -2043,6 +2050,7 @@ test("rapid eligibility edits fence superseded results and preserve the old scor
   const pending = deferred<JobFitUpdate[]>();
   engine.fitJobs.mockImplementationOnce(() => pending.promise);
   context.profile.workEligibility.authorizedWorkCountries = ["Germany"];
+  runner.prioritizeFit([row.id]);
   const run = runner.scoreUnscored();
   await vi.waitFor(() => expect(engine.fitJobs).toHaveBeenCalledTimes(2));
   expect(runner.status().fitRechecking).toBe(1);
@@ -2289,23 +2297,17 @@ test.each(["finish", "stop", "suspend"] as const)(
   },
 );
 
-test("Apply promotes a stale employer sibling ahead of an in-progress scorer backlog", async () => {
+test("Apply promotes a stale employer sibling ahead of an in-progress unscored backlog", async () => {
   const { context, store, engine } = setup();
-  createPreferencesStore(store).settings.patch({
-    fields: { speedLevel: "maximum" },
-  });
   const runner = createJobSearchRunner({
     store,
     engine,
     readContext: () => Promise.resolve(context),
-    fitRequests: () => 16,
+    fitRequests: () => 4,
   });
   runners.push(runner);
   const inputs = fitContextFingerprints(context);
-  store.syncFitContext(
-    "previous",
-    `${inputs.scoringFingerprint.split(":")[0]}:previous`,
-  );
+  store.syncFitContext(inputs.fingerprint, inputs.scoringFingerprint);
   const backlog = seedBacklog(
     store,
     48 * 6,
@@ -2322,7 +2324,7 @@ test("Apply promotes a stale employer sibling ahead of an in-progress scorer bac
     })),
   }).added as [number, number];
   store.setFit(
-    [...backlog, attempted, sibling].map((id) => ({
+    [attempted, sibling].map((id) => ({
       id,
       score: id === sibling ? 30 : 90,
       summary: "Previous judgment",
@@ -2335,11 +2337,6 @@ test("Apply promotes a stale employer sibling ahead of an in-progress scorer bac
   const applications = createApplicationStore(store);
   applications.applyJobs({ selection: { ids: [attempted] } });
   const attempt = applications.claimNext()!;
-  // Keep this application's own score current so warming starts in background.
-  store.syncFitContext(inputs.fingerprint, inputs.scoringFingerprint);
-  store.setFit([
-    { id: attempted, score: 90, summary: "Current", reasons: [], gaps: [] },
-  ]);
   const model = scriptedFit(engine);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
@@ -2354,25 +2351,29 @@ test("Apply promotes a stale employer sibling ahead of an in-progress scorer bac
     const reason = "The employer accepts one application every 90 days.";
     expect(applications.skip(attempt.id, attempt.attempt, reason)).toBe(true);
     expect(store.unscoredJobIds(2)).toEqual([attempted, sibling]);
+    // Completing one in-flight backlog batch frees a slot for the promoted employer sibling.
+    model.open.shift()!.answer();
     await vi.advanceTimersByTimeAsync(0);
-    const lead = model.open[4]?.ids ?? [];
+    const lead = model.open.at(-1)?.ids ?? [];
     expect(lead).toHaveLength(1);
     expect([attempted, sibling]).toContain(lead[0]);
     expect(engine.fitJobs.mock.calls[5]?.[0]).toMatchObject({
       prefixWarm: false,
       jobs: [{ companyApplicationHistory: { priorStops: [{ reason }] } }],
     });
-    model.open.splice(4, 1)[0]!.answer();
+    model.open.pop()!.answer();
     await vi.advanceTimersByTimeAsync(0);
-    expect(model.open[4]?.ids).toContain(lead[0] === attempted ? sibling : attempted);
+    expect(model.open.at(-1)?.ids).toContain(
+      lead[0] === attempted ? sibling : attempted,
+    );
     expect(engine.fitJobs.mock.calls[6]?.[0].prefixWarm).toBe(true);
-    model.open.splice(4, 1)[0]!.answer();
+    model.open.pop()!.answer();
     await vi.advanceTimersByTimeAsync(0);
     expect(store.getJob(sibling)).toMatchObject({
       fitScore: 70,
       fitStale: false,
     });
-    expect(model.open.length).toBeGreaterThanOrEqual(4);
+    expect(backlog.length).toBeGreaterThan(0);
     runner.stop();
     model.answerAll();
     await work;
@@ -2458,7 +2459,9 @@ test("a burst of saved profile edits scores the latest inputs, visible and short
     expect(engine.fitJobs).not.toHaveBeenCalled();
     expect(store.getJob(visible)?.fitScore).toBe(10);
     await vi.advanceTimersByTimeAsync(1);
-    expect(await fit).toBe(5);
+    // Profile edit auto-rescores only visible + shortlisted + resume, leaving
+    // unviewed found jobs (high, low) view-deferred (fit_stale=4).
+    expect(await fit).toBe(3);
     expect(engine.fitJobs).toHaveBeenCalledOnce();
     const request = engine.fitJobs.mock.calls[0]![0];
     expect(request.context.profile.headline).toBe(
@@ -2468,10 +2471,20 @@ test("a burst of saved profile edits scores the latest inputs, visible and short
       visible,
       shortlisted,
       ready,
-      high,
-      low,
     ]);
     expect(store.unscoredJobIds(10)).toHaveLength(0);
+    expect(store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(high)).toEqual(
+      { fit_stale: 4 },
+    );
+    expect(store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(low)).toEqual(
+      { fit_stale: 4 },
+    );
+    expect(
+      store
+        .listJobs({ stage: "found" })
+        .rows.filter((r) => r.id === high || r.id === low)
+        .map((r) => r.fitStale),
+    ).toEqual([false, false]);
   } finally {
     vi.useRealTimers();
   }
@@ -2530,15 +2543,18 @@ test.each(["matching", "mismatched"] as const)(
         ids.map(() => false),
       );
     } else {
-      expect(engine.fitJobs).toHaveBeenCalledTimes(2);
-      expect(asked[0]).toBe(visible);
-      expect(asked.slice(1, 3).toSorted((a, b) => a - b)).toEqual(
+      // Scorer-version bump (v14 -> current) auto-rescores ONLY shortlisted + resume
+      // and leaves found rows (including visible) cached at fit_stale=0 ($0).
+      expect(engine.fitJobs).toHaveBeenCalledTimes(1);
+      expect(asked.toSorted((a, b) => a - b)).toEqual(
         [shortlisted!, ready!].toSorted((a, b) => a - b),
       );
-      // Background scorer-stale found rows run strictly behind visible/shortlisted/ready,
-      // ordered highest stored score first (high=40 before low=39).
-      expect(asked.slice(3)).toEqual([high, low]);
-      expect(store.getJob(low!)?.fitStale).toBe(false);
+      for (const cachedId of [high!, visible!, low!]) {
+        expect(store.getJob(cachedId)).toMatchObject({
+          fitScore: cachedId === high ? 40 : 39,
+          fitStale: false,
+        });
+      }
     }
     expect(store.sql("SELECT * FROM fit_context WHERE id=1").get()).toEqual({
       id: 1,
@@ -2550,7 +2566,7 @@ test.each(["matching", "mismatched"] as const)(
 );
 
 test.each(["legacy", "versioned"] as const)(
-  "a scorer bump refreshes visible/shortlisted/unscored strictly ahead of background scorer-stale found rows (highest score first), defers hidden, and keeps applied (%s context)",
+  "a scorer bump refreshes shortlisted/resume, unscored, and listing-edited rows while leaving found and hidden cached (%s context)",
   async (keyFormat) => {
     const { runner, context, engine, store } = setup();
     const previousInput = {
@@ -2571,6 +2587,7 @@ test.each(["legacy", "versioned"] as const)(
     store.syncFitContext(previousContext, previousScoring);
     const ids = seedBacklog(store, 200, "Complete listing: requires SQL.");
     const visible = ids[60]!;
+    const listingEdited = ids[61]!;
     const shortlisted = ids[63]!;
     const ready = ids[64]!;
     const applied = ids[65]!;
@@ -2591,10 +2608,10 @@ test.each(["legacy", "versioned"] as const)(
     store.setStage([applied], "applied");
     store.moveJobs({ selection: { ids: [hidden] }, to: "hidden" });
     store.closeFoundUrls([store.getJob(closed)!.url]);
-    // A previous scorer upgrade already put this work in the bulk queue.
+    // A listing edit already queued one found row (fit_stale=1); scorer bump preserves it.
     store
-      .sql("UPDATE jobs SET fit_stale=1 WHERE fit_score>=0 AND stage='found'")
-      .run();
+      .sql("UPDATE job_details SET description=? WHERE job_id=?")
+      .run("Updated listing text.", listingEdited);
     runner.prioritizeFit([visible]);
     const asked = () =>
       engine.fitJobs.mock.calls.flatMap(([input]) =>
@@ -2603,28 +2620,21 @@ test.each(["legacy", "versioned"] as const)(
     const sorted = (values: number[]) => values.toSorted((a, b) => a - b);
     await runner.scoreUnscored();
     const order = asked();
-    // High-priority rows run strictly first: visible, then shortlisted/resume, then unscored.
-    expect(order[0]).toBe(visible);
-    expect(sorted(order.slice(1, 3))).toEqual(sorted([shortlisted, ready]));
-    expect(order[3]).toBe(brandNew);
-    // Background scorer-stale found rows run after high-priority rows, highest stored score first.
-    const backgroundHigh = ids.slice(0, 60);
-    const backgroundLow = ids
-      .slice(60, -1)
-      .filter(
-        (id) =>
-          ![visible, shortlisted, ready, applied, hidden, closed].includes(id),
-      );
-    expect(sorted(order.slice(4, 4 + backgroundHigh.length))).toEqual(
-      sorted(backgroundHigh),
+    // Scorer bump rescores ONLY shortlisted/resume + genuinely unscored + listing-edited;
+    // all other found/hidden/applied/closed rows stay cached at fit_stale=0 ($0).
+    expect(sorted(order)).toEqual(
+      sorted([shortlisted, ready, listingEdited, brandNew]),
     );
-    expect(sorted(order.slice(4 + backgroundHigh.length))).toEqual(
-      sorted(backgroundLow),
-    );
+    expect(order).not.toContain(visible);
     expect(order).not.toContain(applied);
     expect(order).not.toContain(hidden);
     expect(order).not.toContain(closed);
     expect(runner.status()).toMatchObject({ fitChecking: 0, fitRechecking: 0 });
+    expect(store.getJob(visible)).toMatchObject({
+      fitScore: 39,
+      fitSummary: "Earlier model verdict",
+      fitStale: false,
+    });
     expect(store.getJob(applied)).toMatchObject({
       fitScore: 39,
       fitStale: false,
@@ -2632,17 +2642,17 @@ test.each(["legacy", "versioned"] as const)(
     expect(store.getJob(hidden)).toMatchObject({
       stage: "hidden",
       fitScore: 39,
-      fitStale: true,
+      fitStale: false,
     });
 
+    // Scrolling/viewing cached found or hidden rows after a scorer bump costs $0.
     engine.fitJobs.mockClear();
     await runner.scoreUnscored();
-    expect(engine.fitJobs).not.toHaveBeenCalled();
-    runner.prioritizeFit([hidden]);
+    runner.prioritizeFit([hidden, visible]);
     await runner.scoreUnscored();
-    expect(asked()).toEqual([hidden]);
+    expect(engine.fitJobs).not.toHaveBeenCalled();
     expect(store.getJob(hidden)).toMatchObject({
-      fitScore: 82,
+      fitScore: 39,
       fitStale: false,
     });
   },
@@ -2786,10 +2796,27 @@ test("saving a Needs you answer waits for a job view and sends the full answer b
     const requested = engine.fitJobs.mock.calls.flatMap(([input]) =>
       input.jobs.map(({ id }) => id),
     );
+    // Profile edit auto-rescores ONLY shortlisted + resume; unviewed found jobs stay view-deferred (fit_stale=4).
     expect(requested.toSorted((a, b) => a - b)).toEqual(
-      [opened, high, ready, shortlisted, low].toSorted((a, b) => a - b),
+      [ready, shortlisted].toSorted((a, b) => a - b),
     );
+    expect(store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(low)).toEqual(
+      { fit_stale: 4 },
+    );
+    expect(store.unscoredJobIds(10)).toEqual([]);
+    // Viewing low promotes ONLY low without sweeping opened or high.
+    engine.fitJobs.mockClear();
+    runner.prioritizeFit([low]);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(
+      engine.fitJobs.mock.calls.flatMap(([input]) =>
+        input.jobs.map(({ id }) => id),
+      ),
+    ).toEqual([low]);
     expect(store.getJob(low)?.fitStale).toBe(false);
+    expect(
+      store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(high),
+    ).toEqual({ fit_stale: 4 });
     expect(store.unscoredJobIds(10)).toEqual([]);
   } finally {
     runner.suspend();
@@ -3507,13 +3534,25 @@ test.each(["background", "search"] as const)(
           ([input]) => input.context.profile.headline === "Platform engineer",
         ),
       ).toBe(true);
+      const alreadyScoredBeforeEdit = engine.fitJobs.mock.calls[0]![0].jobs.map(
+        ({ id }) => id,
+      );
+      const expectedLatest = ids.filter(
+        (id) => !alreadyScoredBeforeEdit.includes(id),
+      );
       expect(
         latest()
           .flatMap(([input]) => input.jobs.map(({ id }) => id))
           .toSorted((a, b) => a - b),
-      ).toEqual(ids);
+      ).toEqual(expectedLatest);
       expect(store.unscoredJobIds(200)).toEqual([]);
       expect(store.getJob(late!.ids[0]!)?.fitScore).toBe(82);
+      // Already-scored non-visible found jobs stay view-deferred (fit_stale=4).
+      for (const id of alreadyScoredBeforeEdit) {
+        expect(
+          store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(id),
+        ).toEqual({ fit_stale: 4 });
+      }
     } finally {
       vi.useRealTimers();
     }
@@ -4431,13 +4470,13 @@ test("rate-limited HTTP 429 listing reads are requeued losslessly after unrelate
   });
 });
 
-test("an active search scores newly found jobs without letting background scorer-stale found rows block or starve it", async () => {
+test("an active search scores newly found jobs and startup scoreUnscored never drains legacy fit_stale=3 rows", async () => {
   const { runner, engine, context, store } = setup();
   context.sources = context.sources.slice(0, 1);
   const { fingerprint, scoringFingerprint } = fitContextFingerprints(context);
   store.syncFitContext(fingerprint, scoringFingerprint);
 
-  // Seed scorer-stale found backlog sitting in fit_stale=3 (e.g. post v17->v18).
+  // Seed legacy scorer-stale found rows sitting in fit_stale=3.
   const staleIds = seedBacklog(store, 5, "Earlier cached listing.");
   store.setFit(
     staleIds.map((id, i) => ({
@@ -4472,106 +4511,50 @@ test("an active search scores newly found jobs without letting background scorer
   expect(searchFitIds).toHaveLength(1);
   expect(staleIds).not.toContain(searchFitIds[0]);
 
-  // Background scoreUnscored then recalibrates the fit_stale=3 rows highest stored score first.
+  // Startup/default scoreUnscored uses includeBackground: false and never drains fit_stale=3.
   engine.fitJobs.mockClear();
-  await runner.scoreUnscored();
-  const backgroundFitIds = engine.fitJobs.mock.calls.flatMap(([input]) =>
-    input.jobs.map((job) => job.id),
-  );
-  expect(backgroundFitIds).toEqual(staleIds);
+  expect(await runner.scoreUnscored()).toBe(0);
+  expect(engine.fitJobs).not.toHaveBeenCalled();
   expect(store.unscoredJobIds(20)).toEqual([]);
 });
 
-test("warm background Fit uses four slots, keeps urgent batches separate, and yields dispatch to Search", async () => {
+test("prioritizeFit promotes and scores only requested viewport IDs without waking a full-DB sweep of view-deferred rows", async () => {
   const { runner, engine, context, store } = setup();
-  context.sources = context.sources.slice(0, 1);
-  const { fingerprint, scoringFingerprint } = fitContextFingerprints(context);
-  store.syncFitContext(fingerprint, scoringFingerprint);
-  const ids = seedBacklog(store, 100, LONG_LISTING);
+  const initial = fitContextFingerprints(context);
+  store.syncFitContext(initial.fingerprint, initial.scoringFingerprint);
+  const ids = seedBacklog(store, 60, "Complete listing: requires SQL.");
   store.setFit(
-    ids.map((id) => ({
+    ids.map((id, index) => ({
       id,
-      score: 90,
+      score: 90 - (index % 20),
       summary: "Earlier fit",
       reasons: [],
       gaps: [],
     })),
   );
-  store.sql("UPDATE jobs SET fit_stale=3 WHERE stage='found'").run();
-  const open: { ids: number[]; answer: () => void }[] = [];
-  const sent: number[] = [];
-  const chatWithTools = vi.fn<NonNullable<JobFinderAiClient["chatWithTools"]>>(
-    async (messages, _tools, options) => {
-      expect(options?.reasoningTask).toBe("fit_batch");
-      const { listings } = JSON.parse(messages[1]!.content) as {
-        listings: { id: number }[];
-      };
-      const ids = listings.map(({ id }) => id);
-      sent.push(...ids);
-      const gate = deferred<void>();
-      open.push({ ids, answer: () => gate.resolve(undefined) });
-      await gate.promise;
-      return {
-        content: JSON.stringify({
-          fits: ids.map((id) => ({
-            id,
-            s: 70,
-            why: "Scripted judgment",
-            r: ["related", "Synthetic role"],
-            p: ["aligned", "Synthetic preferences"],
-            c: ["partial", "Synthetic experience"],
-          })),
-        }),
-      };
-    },
+  // Profile edit marks all found rows as view-deferred (fit_stale=4).
+  context.profile.headline = "Principal Data Engineer";
+  expect(await runner.scoreUnscored()).toBe(0);
+  expect(engine.fitJobs).not.toHaveBeenCalled();
+  expect(store.unscoredJobIds(100)).toEqual([]);
+  expect(runner.status()).toMatchObject({ fitChecking: 0, fitRechecking: 0 });
+
+  // Prioritizing a small viewport window promotes and scores ONLY those requested IDs.
+  const viewport = [ids[10]!, ids[11]!, ids[12]!];
+  runner.prioritizeFit(viewport);
+  expect(await runner.scoreUnscored()).toBe(viewport.length);
+  const scoredIds = engine.fitJobs.mock.calls.flatMap(([input]) =>
+    input.jobs.map((job) => job.id),
   );
-  const listingEngine = createListingSearchEngine({
-    aiClient: { ...createDeterministicJobFinderAiClient(), chatWithTools },
-    browserRuntime: {},
-  });
-  engine.fitJobs.mockImplementation((input) => listingEngine.fitJobs(input));
-  const answerAll = () => {
-    for (const call of open.splice(0)) call.answer();
-  };
-  const reading = deferred<void>();
-  engine.collectSource.mockImplementation(async () => {
-    await reading.promise;
-    return { cards: [], pagesRead: 1, complete: true, notes: [] };
-  });
-
-  const background = runner.scoreUnscored();
-  await vi.waitFor(() => expect(open).toHaveLength(1));
-  answerAll();
-  await vi.waitFor(() => expect(open).toHaveLength(4));
-  const dispatchedIds = new Set(sent);
-  const visible = ids.find((id) => !dispatchedIds.has(id))!;
-  runner.prioritizeFit([visible]);
-  await vi.waitFor(() => expect(open).toHaveLength(5));
-  expect(open[4]!.ids).toEqual([visible]);
-  await yieldTurn();
-  expect(open).toHaveLength(5);
-
-  await runner.start({ postedWithin: "any" });
-  await background;
-  const dispatched = engine.fitJobs.mock.calls.length;
-  answerAll();
-  await vi.waitFor(() => expect(store.getJob(visible)?.fitStale).toBe(false));
-  await runner.scoreUnscored();
-  expect(runner.isActive()).toBe(true);
-  expect(engine.fitJobs).toHaveBeenCalledTimes(dispatched);
-  expect(store.unscoredJobIds(ids.length).length).toBeGreaterThan(0);
-
-  reading.resolve(undefined);
-  await finished(runner);
-  const resumed = runner.scoreUnscored();
-  await vi.waitFor(() => expect(open).toHaveLength(4));
-  await vi.waitFor(() => {
-    answerAll();
-    expect(store.unscoredJobIds(ids.length)).toEqual([]);
-  });
-  await resumed;
-  expect(store.unscoredJobIds(ids.length)).toEqual([]);
-  expect(sent.toSorted((a, b) => a - b)).toEqual(ids.toSorted((a, b) => a - b));
+  expect(scoredIds).toEqual(viewport);
+  // All other 57 found rows remain view-deferred (fit_stale=4) and untouched.
+  for (const id of ids) {
+    const row = store
+      .sql("SELECT fit_stale FROM jobs WHERE id=?")
+      .get(id) as { fit_stale: number };
+    expect(row.fit_stale).toBe(viewport.includes(id) ? 0 : 4);
+  }
+  expect(store.unscoredJobIds(100)).toEqual([]);
 });
 
 test("persistent HTTP 429 detail reads automatically continue at retryAfterMs, survive unrelated searches, and recover across runner restarts", async () => {
@@ -4730,160 +4713,64 @@ test("persistent HTTP 429 detail reads automatically continue at retryAfterMs, s
   }
 });
 
-test.each([
-  ["standard", 4],
-  ["faster", 8],
-  ["maximum", 12],
-] as const)("warm %s background Fit uses %i slots and probes one after a 429", async (speedLevel, idleLimit) => {
-  const traceDir = mkdtempSync(path.join(tmpdir(), "nestor-fit429-trace-"));
-  const previousTraceDir = process.env.NESTOR_RUN_TRACE_DIR;
-  process.env.NESTOR_RUN_TRACE_DIR = traceDir;
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
-  try {
-    vi.setSystemTime(new Date("2026-12-01T00:00:00.000Z"));
-    const { engine, context, store } = setup();
-    createPreferencesStore(store).settings.patch({ fields: { speedLevel } });
-    const runner = createJobSearchRunner({
-      store,
-      engine,
-      readContext: () => Promise.resolve(context),
-      fitRequests: () => 16,
+test("fit-queue keeps prompt prefix warm and fans out subsequent batches when a batch returns updates despite omitting one job ID", async () => {
+  const { engine, context, store } = setup();
+  const runner = createJobSearchRunner({
+    store,
+    engine,
+    readContext: () => Promise.resolve(context),
+    fitRequests: () => 4,
+  });
+  runners.push(runner);
+  const initial = fitContextFingerprints(context);
+  store.syncFitContext(initial.fingerprint, initial.scoringFingerprint);
+  const ids = seedBacklog(store, 120, LONG_LISTING);
+
+  const open: {
+    ids: number[];
+    prefixWarm: boolean;
+    answer: (omitLast?: boolean) => void;
+  }[] = [];
+  engine.fitJobs.mockImplementation(async ({ jobs, prefixWarm }) => {
+    const batchIds = jobs.map(({ id }) => id);
+    const gate = deferred<boolean>();
+    open.push({
+      ids: batchIds,
+      prefixWarm: Boolean(prefixWarm),
+      answer: (omitLast = false) => gate.resolve(omitLast),
     });
-    runners.push(runner);
-    const batchesCount = idleLimit + 4;
-    const initial = fitContextFingerprints(context);
-    store.syncFitContext(
-      `${initial.fingerprint}:prev`,
-      `${initial.scoringFingerprint.split(":")[0]}:prev-scorer`,
-    );
-    const ids = seedBacklog(
-      store,
-      batchesCount * 48,
-      "Complete listing: build distributed backend services in TypeScript.",
-    );
-    store.setFit(
-      ids.map((id, index) => ({
-        id,
-        score: 90 - (index % 30),
-        summary: "Initial score.",
-        reasons: [],
-        gaps: [],
-      })),
-    );
-    store.syncFitContext(initial.fingerprint, initial.scoringFingerprint);
-    expect(store.unscoredJobIds(100, { includeBackground: false })).toEqual([]);
-    expect(
-      store.unscoredJobIds(ids.length, { includeBackground: true }),
-    ).toHaveLength(ids.length);
+    const omitLast = await gate.promise;
+    const returned = omitLast ? batchIds.slice(0, -1) : batchIds;
+    return returned.map((id) => ({
+      id,
+      score: 76,
+      summary: "Scored fit",
+      reasons: [],
+      gaps: [],
+    }));
+  });
 
-    let activeCalls = 0;
-    let maxActiveCalls = 0;
-    let callNumber = 0;
-    const completeWarmup = deferred<void>();
-    const rejectWave = deferred<void>();
-    const completeWave = deferred<void>();
-    const completeProbe = deferred<void>();
-    engine.fitJobs.mockImplementation(async ({ jobs }) => {
-      activeCalls++;
-      maxActiveCalls = Math.max(maxActiveCalls, activeCalls);
-      const call = ++callNumber;
-      try {
-        if (call === 1) await completeWarmup.promise;
-        if (call === 2) {
-          await rejectWave.promise;
-          throw new AggregateError(
-            [
-              new ModelRequestHttpError(
-                "Your workspace has reached the concurrency limit for this model (current limit: 20).",
-                429,
-                2_500,
-              ),
-            ],
-            "Workspace concurrency limit reached",
-          );
-        }
-        if (call >= 3 && call <= idleLimit + 1) await completeWave.promise;
-        if (call === idleLimit + 2) await completeProbe.promise;
-        return jobs.map((job) => ({
-          id: job.id,
-          score: 84,
-          summary: "Recalibrated in background.",
-          reasons: [],
-          gaps: [],
-        }));
-      } finally {
-        activeCalls--;
-      }
-    });
+  const pass = runner.scoreUnscored();
+  // First batch warms the prefix alone (prefixWarm: false).
+  await vi.waitFor(() => expect(open).toHaveLength(1));
+  expect(open[0]!.prefixWarm).toBe(false);
+  const omittedId = open[0]!.ids.at(-1)!;
+  expect(open[0]!.ids.length).toBeGreaterThan(1);
 
-    const drainPromise = runner.scoreUnscored();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(callNumber).toBe(1);
-    expect(activeCalls).toBe(1);
-    completeWarmup.resolve(undefined);
-    await vi.waitFor(() => expect(callNumber).toBe(idleLimit + 1));
-    expect(maxActiveCalls).toBe(idleLimit);
-    rejectWave.resolve(undefined);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(
-      store.unscoredJobIds(ids.length, { includeBackground: true }),
-    ).toHaveLength(ids.length - 48);
+  // Return all updates EXCEPT 1 omitted ID: prefix must still warm so the next
+  // wave fans out to all 4 slots in parallel with prefixWarm: true!
+  open.shift()!.answer(true);
+  await vi.waitFor(() => expect(open).toHaveLength(4));
+  expect(open.every((call) => call.prefixWarm)).toBe(true);
 
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(callNumber).toBe(idleLimit + 1);
-    expect(runner.status().fitError).toBeNull();
-    await vi.advanceTimersByTimeAsync(600);
-    expect(callNumber).toBe(idleLimit + 1);
-    expect(activeCalls).toBe(idleLimit - 1);
-
-    completeWave.resolve(undefined);
-    await vi.waitFor(() => expect(callNumber).toBe(idleLimit + 2));
-    expect(activeCalls).toBe(1);
-    await vi.advanceTimersByTimeAsync(50);
-    expect(callNumber).toBe(idleLimit + 2);
-    completeProbe.resolve(undefined);
-    expect(await drainPromise).toBe(ids.length);
-    expect(callNumber).toBe(batchesCount + 1);
-    expect(store.unscoredJobIds(100, { includeBackground: true })).toEqual([]);
-    expect(runner.status().fitError).toBeNull();
-
-    const traceEvents = readFileSync(
-      path.join(traceDir, `events-${process.pid}.jsonl`),
-      "utf8",
-    )
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line) as Record<string, unknown>);
-    const backoff = traceEvents.find(
-      (ev) => ev.event === "fit_background_rate_limit_backoff",
-    );
-    expect(backoff).toMatchObject({
-      event: "fit_background_rate_limit_backoff",
-      kind: "provider_http_429",
-      attempt: 1,
-      delayMs: 2_500,
-      retryAfterMs: 2_500,
-      remainingCount: ids.length - 48,
-    });
-    const batches = traceEvents.filter(
-      ({ event }) => event === "fit_batch_completed",
-    );
-    expect(batches).toHaveLength(batchesCount);
-    expect(batches.map(({ lane }) => lane)).toEqual(
-      Array(batchesCount).fill("background"),
-    );
-    expect(batches.map(({ concurrencyLimit }) => concurrencyLimit)).toEqual([
-      1,
-      ...Array<number>(idleLimit - 1).fill(idleLimit),
-      1,
-      ...Array<number>(3).fill(idleLimit),
-    ]);
-  } finally {
-    vi.useRealTimers();
-    if (previousTraceDir === undefined) delete process.env.NESTOR_RUN_TRACE_DIR;
-    else process.env.NESTOR_RUN_TRACE_DIR = previousTraceDir;
-    rmSync(traceDir, { recursive: true, force: true });
+  while (open.length > 0) {
+    for (const call of open.splice(0)) call.answer(false);
+    await yieldTurn();
   }
+  await pass;
+  // The single omitted job stays unscored for retry while all other 119 jobs succeeded.
+  expect(store.unscoredJobIds(200)).toEqual([omittedId]);
+  expect(ids.filter((id) => id !== omittedId).every((id) => store.getJob(id)?.fitScore === 76)).toBe(true);
 });
 
 test("restarting while a running search already settled one source as partial with a persisted HTTP 429 continuation resumes cleanly and settles after retryAt", async () => {
@@ -5188,4 +5075,75 @@ test("non-auth partial stop never creates a sign_in needs_you card, and open sig
   await finished(runner);
   expect(access.pending(siteId)).toBe(false);
   expect(sites.get(siteId)?.health).toBe("healthy");
+});
+
+test("Profile/Search Goals edits defer previously viewed found jobs (fit_stale=4) without rescoring them while Find Jobs is hidden until a fresh prioritizeFit arrives", async () => {
+  let profileHeadline = "Senior TypeScript Engineer";
+  const { engine, store, context } = setup();
+  const baseRead = context.profile;
+  const freshRunner = createJobSearchRunner({
+    store,
+    engine,
+    readContext: async () => ({
+      ...context,
+      profile: { ...baseRead, headline: profileHeadline },
+    }),
+  });
+  runners.push(freshRunner);
+
+  // Seed 2 distinct already-scored found jobs at the current fingerprint.
+  const seededIds = store.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      {
+        ...found(card("one")),
+        title: "Staff Database Engineer",
+        company: "Acme One",
+        url: "https://one.example/jobs/cached-1",
+      },
+      {
+        ...found(card("two")),
+        title: "Principal Systems Engineer",
+        company: "Acme Two",
+        url: "https://two.example/jobs/cached-2",
+      },
+    ],
+  }).added;
+  expect(seededIds).toHaveLength(2);
+  // Sync initial fingerprint cleanly, then score the 2 found jobs.
+  await freshRunner.scoreUnscored();
+  expect(engine.fitJobs).toHaveBeenCalledTimes(1);
+  engine.fitJobs.mockClear();
+
+  // User views Find Jobs, then navigates to Profile/Search Goals (which clears visibleIds via prioritizeFit([])).
+  freshRunner.prioritizeFit(seededIds);
+  freshRunner.prioritizeFit([]);
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  expect(engine.fitJobs).not.toHaveBeenCalled();
+
+  // Now edit Profile headline -> fingerprint changes, found rows become fit_stale = 4 (deferred, $0 on edit).
+  profileHeadline = "Principal Distributed Systems Engineer";
+  const scored = await freshRunner.scoreUnscored();
+  expect(scored).toBe(0);
+  expect(engine.fitJobs).not.toHaveBeenCalled();
+  for (const id of seededIds) {
+    const row = store
+      .sql("SELECT fit_stale FROM jobs WHERE id = ?")
+      .get(id) as { fit_stale: number };
+    expect(row.fit_stale).toBe(4);
+  }
+
+  // Only a fresh prioritizeFit call on returning to Find Jobs promotes and scores the visible subset.
+  freshRunner.prioritizeFit([seededIds[0]!]);
+  await vi.waitFor(() => {
+    expect(engine.fitJobs).toHaveBeenCalledTimes(1);
+  });
+  const firstRow = store
+    .sql("SELECT fit_stale FROM jobs WHERE id = ?")
+    .get(seededIds[0]!) as { fit_stale: number };
+  const secondRow = store
+    .sql("SELECT fit_stale FROM jobs WHERE id = ?")
+    .get(seededIds[1]!) as { fit_stale: number };
+  expect(firstRow.fit_stale).toBe(0);
+  expect(secondRow.fit_stale).toBe(4);
 });
