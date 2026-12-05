@@ -1774,6 +1774,307 @@ test("a label change on a resolving ref does not stop fill_fields", async () => 
   expect(result.filled).toHaveLength(2);
   expect(source.controls[1]?.value).toBe("Second");
 });
+test("fill_fields stops remaining entries when an upload is rejected, throws, or rejects on the last entry with finishWhenReady", async () => {
+  const makeSource = () =>
+    page({
+      controls: [
+        { ...nameControl(), index: 0, label: "Full name", value: "" },
+        {
+          ...nameControl(),
+          index: 1,
+          inputType: "file",
+          label: "Resume",
+          value: "",
+        },
+        {
+          ...nameControl(),
+          index: 2,
+          inputType: "checkbox",
+          label: "Privacy acknowledgement",
+          value: "",
+          checked: false,
+        },
+      ],
+    });
+
+  // 1. Mid-batch HTTP 403 upload rejection stops trailing checkbox write.
+  const source1 = makeSource();
+  const input1 = config(source1);
+  input1.sources.documents = [
+    {
+      id: "doc_1",
+      kind: "resume",
+      label: "Resume PDF",
+      fileName: "resume.pdf",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(new Uint8Array([1, 2, 3])),
+    },
+  ];
+  const toggleSpy1 = vi.spyOn(input1.hands, "setToggle");
+  const uploadSpy1 = vi.fn().mockImplementation(async () => {
+    source1.controls[1]!.upload = {
+      described: "",
+      nearby: "",
+      shown: false,
+      network: "rejected",
+      error: "HTTP 403 security verification rejected upload",
+      requests: [{ endpoint: "/upload", status: 403, blocked: true }],
+    };
+    return { ok: false, error: "The site cleared the uploaded file." };
+  });
+  input1.hands.uploadFile = uploadSpy1;
+  const result1 = await runApplyAgent(
+    input1,
+    model([
+      {
+        name: "fill_fields",
+        args: {
+          fields: [
+            { tool: "type", ref: "c0", text: "Ada" },
+            { tool: "upload", ref: "c1", documentId: "doc_1" },
+            { tool: "set_checkbox", ref: "c2", checked: true },
+          ],
+        },
+      },
+      done,
+    ]),
+  );
+  expect(uploadSpy1).toHaveBeenCalledTimes(1);
+  expect(source1.controls[0]?.value).toBe("Ada");
+  expect(toggleSpy1).not.toHaveBeenCalled();
+  expect(source1.controls[2]?.checked).toBe(false);
+  expect(result1.filled.some((entry) => entry.label === "Full name")).toBe(
+    true,
+  );
+
+  // 2. Thrown file read during upload stops trailing checkbox write.
+  const source2 = makeSource();
+  const input2 = config(source2);
+  input2.sources.documents = [
+    {
+      id: "doc_1",
+      kind: "resume",
+      label: "Resume PDF",
+      fileName: "resume.pdf",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.reject(new Error("disk read failed")),
+    },
+  ];
+  const toggleSpy2 = vi.spyOn(input2.hands, "setToggle");
+  await runApplyAgent(
+    input2,
+    model([
+      {
+        name: "fill_fields",
+        args: {
+          fields: [
+            { tool: "type", ref: "c0", text: "Ada" },
+            { tool: "upload", ref: "c1", documentId: "doc_1" },
+            { tool: "set_checkbox", ref: "c2", checked: true },
+          ],
+        },
+      },
+      done,
+    ]),
+  );
+  expect(toggleSpy2).not.toHaveBeenCalled();
+
+  // 3. HTTP 403 upload rejection on the LAST entry prevents finishWhenReady from ending without another model turn.
+  const source3 = makeSource();
+  const input3 = config(source3);
+  input3.sources.documents = [
+    {
+      id: "doc_1",
+      kind: "resume",
+      label: "Resume PDF",
+      fileName: "resume.pdf",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(new Uint8Array([1, 2, 3])),
+    },
+  ];
+  const uploadSpy3 = vi.fn().mockImplementation(async () => {
+    source3.controls[1]!.upload = {
+      described: "",
+      nearby: "",
+      shown: true,
+      network: "rejected",
+      error: "HTTP 403 upload rejected",
+      requests: [{ endpoint: "/upload", status: 403, blocked: true }],
+    };
+    return { ok: true, observedValue: "resume.pdf" };
+  });
+  input3.hands.uploadFile = uploadSpy3;
+  const client3 = model([
+    {
+      name: "fill_fields",
+      args: {
+        fields: [
+          { tool: "type", ref: "c0", text: "Ada" },
+          { tool: "upload", ref: "c1", documentId: "doc_1" },
+        ],
+        finishWhenReady: true,
+      },
+    },
+    done,
+  ]);
+  await runApplyAgent(input3, client3);
+  expect(uploadSpy3).toHaveBeenCalledTimes(1);
+  expect(client3.chatWithTools).toHaveBeenCalledTimes(2);
+});
+test("fill_fields binds upload halt to the current step, skips redraw retry on site rejection, and distinguishes internal failures", async () => {
+  const makeSource = () =>
+    page({
+      controls: [
+        { ...nameControl(), index: 0, label: "Full name", value: "" },
+        {
+          ...nameControl(),
+          index: 1,
+          inputType: "file",
+          label: "Resume",
+          value: "",
+        },
+        {
+          ...nameControl(),
+          index: 2,
+          inputType: "checkbox",
+          label: "Privacy acknowledgement",
+          value: "",
+          checked: false,
+        },
+      ],
+    });
+  const doc = {
+    id: "doc_1",
+    kind: "resume" as const,
+    label: "Resume PDF",
+    fileName: "resume.pdf",
+    mimeType: "application/pdf",
+    loadBytes: () => Promise.resolve(new Uint8Array([1, 2, 3])),
+  };
+
+  // 1. Earlier rejected upload on the same screen does NOT stop a later good upload.
+  const source1 = makeSource();
+  const input1 = config(source1);
+  input1.sources.documents = [doc];
+  let attempt1 = 0;
+  input1.hands.uploadFile = vi.fn().mockImplementation(async () => {
+    attempt1 += 1;
+    if (attempt1 === 1) {
+      source1.controls[1]!.upload = {
+        described: "",
+        nearby: "",
+        shown: false,
+        network: "rejected",
+        error: "HTTP 403 rejected",
+        requests: [{ endpoint: "/upload", status: 403, blocked: true }],
+      };
+      return { ok: false, error: "Upload rejected." };
+    }
+    source1.controls[1]!.value = "resume.pdf";
+    source1.controls[1]!.upload = {
+      described: "",
+      nearby: "",
+      shown: true,
+      fileName: "resume.pdf",
+      network: "accepted",
+      requests: [{ endpoint: "/upload", status: 200, blocked: false }],
+    };
+    return { ok: true, observedValue: "resume.pdf" };
+  });
+  const toggleSpy1 = vi.spyOn(input1.hands, "setToggle");
+  await runApplyAgent(
+    input1,
+    model([
+      { name: "upload", args: { ref: "c1", documentId: "doc_1" } },
+      {
+        name: "fill_fields",
+        args: {
+          fields: [
+            { tool: "upload", ref: "c1", documentId: "doc_1" },
+            { tool: "set_checkbox", ref: "c2", checked: true },
+          ],
+        },
+      },
+      done,
+    ]),
+  );
+  expect(toggleSpy1).toHaveBeenCalledTimes(1);
+  expect(toggleSpy1).toHaveBeenCalledWith("c2", true);
+
+  // 2. Site-rejected upload whose file input redraws returns immediately WITHOUT a redraw retry.
+  const source2 = makeSource();
+  const input2 = config(source2);
+  input2.sources.documents = [doc];
+  const uploadSpy2 = vi.fn().mockImplementation(async () => {
+    // Simulate site wiping & redrawing the file input with a new index (c1 -> c9) after HTTP 403.
+    source2.controls[1] = {
+      ...source2.controls[1]!,
+      index: 9,
+      value: "",
+      upload: {
+        described: "",
+        nearby: "",
+        shown: false,
+        network: "rejected",
+        error: "HTTP 403 anti-bot wipe",
+        requests: [{ endpoint: "/upload", status: 403, blocked: true }],
+      },
+    };
+    return { ok: false, error: "The site cleared the uploaded file." };
+  });
+  input2.hands.uploadFile = uploadSpy2;
+  const toggleSpy2 = vi.spyOn(input2.hands, "setToggle");
+  const client2 = model([
+    {
+      name: "fill_fields",
+      args: {
+        fields: [
+          { tool: "upload", ref: "c1", documentId: "doc_1" },
+          { tool: "set_checkbox", ref: "c2", checked: true },
+        ],
+      },
+    },
+    done,
+  ]);
+  await runApplyAgent(input2, client2);
+  expect(uploadSpy2).toHaveBeenCalledTimes(1);
+  expect(toggleSpy2).not.toHaveBeenCalled();
+  const secondTurnMessages2 =
+    vi.mocked(client2.chatWithTools).mock.calls[1]?.[0] ?? [];
+  const toolReply2 = secondTurnMessages2
+    .filter((m) => m.role === "tool")
+    .map((m) => String(m.content))
+    .join("\n");
+  expect(toolReply2).toContain("the site rejected or cleared the upload");
+
+  // 3. Internal upload failure (e.g., unknown documentId, no site rejection) is NOT misreported as a site rejection.
+  const source3 = makeSource();
+  const input3 = config(source3);
+  input3.sources.documents = [doc];
+  const toggleSpy3 = vi.spyOn(input3.hands, "setToggle");
+  const client3 = model([
+    {
+      name: "fill_fields",
+      args: {
+        fields: [
+          { tool: "upload", ref: "c1", documentId: "missing_doc_id" },
+          { tool: "set_checkbox", ref: "c2", checked: true },
+        ],
+      },
+    },
+    done,
+  ]);
+  await runApplyAgent(input3, client3);
+  expect(toggleSpy3).not.toHaveBeenCalled();
+  const secondTurnMessages3 =
+    vi.mocked(client3.chatWithTools).mock.calls[1]?.[0] ?? [];
+  const toolReply3 = secondTurnMessages3
+    .filter((m) => m.role === "tool")
+    .map((m) => String(m.content))
+    .join("\n");
+  expect(toolReply3).toContain("the upload failed; inspect the updated page before continuing");
+  expect(toolReply3).not.toContain("the site rejected or cleared the upload");
+});
 test.each(["prepare_only", "autonomous_submit"] as const)(
   "%s executes security, submit-shaped, cookie and history clicks without a policy veto",
   async (mode) => {

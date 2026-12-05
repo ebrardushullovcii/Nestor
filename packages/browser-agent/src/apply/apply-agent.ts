@@ -596,18 +596,31 @@ async function runApplyAgentPrivate(
     fileName: string;
   }> = [];
   let priorOriginFailedSends = 0;
-  const uploadAttempts = new Map<
-    string,
-    Array<{
-      field: string;
-      documentId: string;
-      method: string | undefined;
-      result: string;
-      siteMessage: string | undefined;
-      network: NonNullable<ApplyFormControl["upload"]>["network"];
-      requests: NonNullable<ApplyFormControl["upload"]>["requests"];
-    }>
-  >();
+  type UploadAttemptRecord = {
+    field: string;
+    documentId: string;
+    method: string | undefined;
+    result: string;
+    siteMessage: string | undefined;
+    network: NonNullable<ApplyFormControl["upload"]>["network"];
+    requests: NonNullable<ApplyFormControl["upload"]>["requests"];
+  };
+  const isObservedUploadRejection = (
+    attempt: UploadAttemptRecord | null,
+  ): boolean =>
+    Boolean(
+      attempt &&
+        (attempt.network === "rejected" ||
+          attempt.requests?.some(
+            (req) =>
+              (req.status !== null &&
+                req.status !== undefined &&
+                req.status >= 400) ||
+              req.blocked ||
+              Boolean(req.guardRefusal),
+          )),
+    );
+  const uploadAttempts = new Map<string, UploadAttemptRecord[]>();
   // Each press of a send control, by call ID: when, and the page it was on.
   const pressedSends = new Map<string, RecordedSendPress>();
   const sendToolCalls = new Map<string, string>();
@@ -1987,6 +2000,7 @@ async function runApplyAgentPrivate(
     proposal: ApplyProposal,
     callId: string = randomUUID(),
     includePage = true,
+    onUploadAttempt?: (attempt: UploadAttemptRecord) => void,
   ): Promise<AgentLoopToolOutcome> => {
     signal.throwIfAborted();
     let before = page ?? (await readPage());
@@ -2524,25 +2538,30 @@ async function runApplyAgentPrivate(
     }
     if ("openSendPress" in outcome && outcome.openSendPress)
       content += ` This press continued sendCallId=${outcome.openSendPress.sendCallId}.`;
-    if (
-      proposal.tool === "upload" &&
-      !auxiliaryTab(before) &&
-      !auxiliaryTab(outcome.observation)
-    ) {
+    if (proposal.tool === "upload") {
       const original = before.controls.find(
         (control) => control.ref === proposal.ref,
       );
-      const current =
+      const fileControls = outcome.observation.controls.filter(
+        (control) => control.kind === "file",
+      );
+      const exactCurrent =
         original &&
-        outcome.observation.controls.find(
-          (control) =>
-            control.kind === "file" &&
-            (original.fileControlKey
-              ? control.fileControlKey === original.fileControlKey
-              : control.ref === original.ref &&
-                control.label === original.label),
+        fileControls.find((control) =>
+          original.fileControlKey
+            ? control.fileControlKey === original.fileControlKey
+            : control.ref === original.ref && control.label === original.label,
         );
-      const attempt = {
+      const samePromptMatches =
+        !exactCurrent && original && !original.fileControlKey
+          ? fileControls.filter(
+              (control) => questionPrompt(control) === questionPrompt(original),
+            )
+          : [];
+      const current =
+        exactCurrent ??
+        (samePromptMatches.length === 1 ? samePromptMatches[0] : undefined);
+      const attempt: UploadAttemptRecord = {
         field: original ? questionPrompt(original) : proposal.ref,
         documentId: proposal.documentId,
         method: proposal.method,
@@ -2551,11 +2570,14 @@ async function runApplyAgentPrivate(
         network: current?.upload?.network,
         requests: current?.upload?.requests,
       };
-      const screen = screenKey(before);
-      const history = uploadAttempts.get(screen) ?? [];
-      history.push(attempt);
-      uploadAttempts.set(screen, history);
-      note(`Upload result on ${screen}: ${JSON.stringify(attempt)}`);
+      onUploadAttempt?.(attempt);
+      if (!auxiliaryTab(before) && !auxiliaryTab(outcome.observation)) {
+        const screen = screenKey(before);
+        const history = uploadAttempts.get(screen) ?? [];
+        history.push(attempt);
+        uploadAttempts.set(screen, history);
+        note(`Upload result on ${screen}: ${JSON.stringify(attempt)}`);
+      }
     }
     const uploadFacts = outcome.observation.controls
       .filter((c) => c.upload)
@@ -2772,14 +2794,27 @@ async function runApplyAgentPrivate(
             };
           }
           try {
+            let stepUploadAttempt: UploadAttemptRecord | null = null;
+            const captureUpload =
+              step.tool === "upload"
+                ? (attempt: UploadAttemptRecord) => {
+                    stepUploadAttempt = attempt;
+                  }
+                : undefined;
             let result = await runProposal(
               step,
               `${batchCallId}:${index}`,
               false,
+              captureUpload,
             );
+            let uploadSiteRejected =
+              step.tool === "upload" &&
+              isObservedUploadRejection(stepUploadAttempt);
             // The page redrew this field while the entry ran: run it once on
-            // the redrawn field, the first attempt on the live control.
+            // the redrawn field, the first attempt on the live control — but
+            // never retry an upload the site already rejected.
             const after =
+              !uploadSiteRejected &&
               result.kind === "ok" &&
               result.status === "failed" &&
               "ref" in step &&
@@ -2789,11 +2824,16 @@ async function runApplyAgentPrivate(
                 : null;
             if (after) {
               step = { ...step, ref: after } as ApplyProposal;
+              stepUploadAttempt = null;
               result = await runProposal(
                 step,
                 `${batchCallId}:${index}`,
                 false,
+                captureUpload,
               );
+              uploadSiteRejected =
+                step.tool === "upload" &&
+                isObservedUploadRejection(stepUploadAttempt);
             }
             if (result.kind !== "ok") {
               const remaining = notAttempted(
@@ -2817,6 +2857,24 @@ async function runApplyAgentPrivate(
             lines.push(
               `${index + 1}. ${step.tool}${ref ? ` ${ref}` : ""}${plannedRef && ref && plannedRef !== ref ? ` (planned as ${plannedRef}; the page redrew that field)` : ""}: ${result.content}`,
             );
+            if (
+              step.tool === "upload" &&
+              (uploadSiteRejected || result.status === "failed")
+            ) {
+              entryFailed = true;
+              if (index + 1 < steps.length) {
+                const reason = uploadSiteRejected
+                  ? "the site rejected or cleared the upload; inspect the updated page before continuing"
+                  : "the upload failed; inspect the updated page before continuing";
+                lines.push(...notAttempted(index + 1, reason));
+                return {
+                  kind: "ok",
+                  status: "failed",
+                  content: `${lines.join("\n")}\n\n${page ? describeView(page) : "Page unavailable."}`,
+                  progress: index > 0 || Boolean(result.progress),
+                };
+              }
+            }
           } catch (error) {
             context.signal?.throwIfAborted();
             entryFailed = true;
@@ -2831,6 +2889,17 @@ async function runApplyAgentPrivate(
                 "The page could not be read; observe again.",
               );
               lines.push(`The page read failed: ${reason}`);
+            }
+            if (step.tool === "upload" && index + 1 < steps.length) {
+              const reason =
+                "the upload failed; inspect the updated page before continuing";
+              lines.push(...notAttempted(index + 1, reason));
+              return {
+                kind: "ok",
+                status: "failed",
+                content: `${lines.join("\n")}\n\n${page ? describeView(page) : "Page unavailable."}`,
+                progress: index > 0,
+              };
             }
           }
         }
