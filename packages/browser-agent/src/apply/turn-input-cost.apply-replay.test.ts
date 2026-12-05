@@ -512,5 +512,195 @@ test("surfaces alreadySentToEmployer with sameTitle=true first and excludes non-
   ]);
 });
 
+test("recognizes already-sent postings missing applyUrl via recordedUrls and trailing /apply normalization", () => {
+  const input = sources();
+  input.posting.company = "Soundsnap";
+  input.posting.title = "Senior Full-Stack Engineer / Technical Lead (Remote)";
+  const at = "2026-11-27T02:28:08Z";
+  const messages = applicationModelFactsMessages(
+    {
+      ...input,
+      history: {
+        applications: [
+          {
+            source: "applications",
+            id: 46,
+            jobId: 5161,
+            mode: "autonomous_submit",
+            title: "Senior Full-Stack Engineer / Technical Lead",
+            company: "Soundsnap",
+            location: "Remote",
+            state: "submitted",
+            attempt: 2,
+            queuedAt: at,
+            updatedAt: at,
+            submittedAt: at,
+            error: null,
+            url: "https://himalayas.test/companies/soundsnap/jobs/senior-full-stack-engineer-technical-lead",
+            applyUrl: null,
+            recordedUrls: [
+              "https://soundsnap.careers-page.test/jobs/15260662-5778-4c65-a2f7-e831a0dbbb71/apply?utm_source=himalayas",
+            ],
+            submissionOutcome: null,
+          },
+          {
+            source: "applications",
+            id: 99,
+            jobId: 4415,
+            mode: "autonomous_submit",
+            title: "Senior Full-Stack Engineer / Technical Lead (Remote)",
+            company: "Soundsnap",
+            location: "Remote",
+            state: "running",
+            attempt: 1,
+            queuedAt: at,
+            updatedAt: at,
+            submittedAt: null,
+            error: null,
+            url: "https://wellfound.test/jobs/5034676-senior-full-stack-engineer-technical-lead-remote",
+            applyUrl:
+              "https://soundsnap.careers-page.test/jobs/15260662-5778-4c65-a2f7-e831a0dbbb71",
+            submissionOutcome: null,
+          },
+        ],
+        tracker: [],
+      },
+    },
+    true,
+    "application_99",
+    undefined,
+    "https://soundsnap.careers-page.test/jobs/15260662-5778-4c65-a2f7-e831a0dbbb71",
+  );
+  const jobData = messageData<{
+    alreadySentToEmployer: Array<{
+      applicationId: number;
+      title: string;
+      submittedAt: string | null;
+      sameTitle: boolean;
+      samePostingUrl?: boolean;
+    }>;
+    sameEmployerHistory: Array<{ id: number }>;
+  }>(messages.job);
+  expect(jobData.alreadySentToEmployer).toEqual([
+    {
+      applicationId: 46,
+      title: "Senior Full-Stack Engineer / Technical Lead",
+      submittedAt: at,
+      sameTitle: false,
+      samePostingUrl: true,
+    },
+  ]);
+  expect(jobData.sameEmployerHistory.map((row) => row.id)).toContain(46);
+});
+
+test("keeps distinct query-param postings and distinct employers apart on shared ATS hosts and strips URL credentials", () => {
+  const input = sources();
+  input.posting.company = "Beta Corp";
+  input.posting.title = "Backend Engineer";
+  const at = "2026-12-01T10:00:00Z";
+
+  const messages = applicationModelFactsMessages(
+    {
+      ...input,
+      history: {
+        applications: [
+          {
+            source: "applications",
+            id: 101,
+            jobId: 1001,
+            mode: "autonomous_submit",
+            title: "Backend Engineer",
+            company: "Alpha Corp",
+            location: "Remote",
+            state: "submitted",
+            attempt: 1,
+            queuedAt: at,
+            updatedAt: at,
+            submittedAt: at,
+            error: null,
+            url: "https://user:secret@shared-ats.test/jobs/view?id=111&token=leak123",
+            applyUrl:
+              "https://shared-ats.test/jobs/view?id=111&utm_source=board&session=s1",
+            recordedUrls: [
+              "https://u:p@shared-ats.test/jobs/view?id=111&code=999999&key=k1",
+            ],
+            submissionOutcome: null,
+          },
+          {
+            source: "applications",
+            id: 102,
+            jobId: 1002,
+            mode: "autonomous_submit",
+            title: "Staff Engineer",
+            company: "Beta Corp",
+            location: "Remote",
+            state: "submitted",
+            attempt: 1,
+            queuedAt: at,
+            updatedAt: at,
+            submittedAt: at,
+            error: null,
+            url: "https://shared-ats.test/jobs/view?id=333&token=beta_secret",
+            applyUrl: "https://shared-ats.test/tenant/openings",
+            submissionOutcome: null,
+          },
+          {
+            source: "applications",
+            id: 103,
+            jobId: 1003,
+            mode: "autonomous_submit",
+            title: "Backend Engineer",
+            company: "Beta Corp",
+            location: "Remote",
+            state: "running",
+            attempt: 1,
+            queuedAt: at,
+            updatedAt: at,
+            submittedAt: null,
+            error: null,
+            url: "https://shared-ats.test/jobs/view?id=222",
+            applyUrl: "https://shared-ats.test/tenant/openings/application",
+            submissionOutcome: null,
+          },
+        ],
+        tracker: [],
+      },
+    },
+    true,
+    "application_103",
+    undefined,
+    "https://shared-ats.test/jobs/view?id=222",
+  );
+
+  expect(messages.job).not.toContain("user:secret");
+  expect(messages.job).not.toContain("leak123");
+  expect(messages.job).not.toContain("beta_secret");
+  expect(messages.job).not.toContain("999999");
+
+  const jobData = messageData<{
+    alreadySentToEmployer: Array<{
+      applicationId: number;
+      title: string;
+      sameTitle: boolean;
+      samePostingUrl?: boolean;
+    }>;
+    sameEmployerHistory: Array<{ id: number; url: string }>;
+  }>(messages.job);
+
+  // Alpha Corp (different employer on shared-ats.test) MUST NOT appear in Beta Corp's alreadySentToEmployer or sameEmployerHistory.
+  expect(jobData.alreadySentToEmployer).toEqual([
+    {
+      applicationId: 102,
+      title: "Staff Engineer",
+      submittedAt: at,
+      sameTitle: false,
+    },
+  ]);
+  expect(jobData.sameEmployerHistory.map((row) => row.id)).toEqual([102]);
+  expect(jobData.sameEmployerHistory[0]?.url).toBe(
+    "https://shared-ats.test/jobs/view?id=333",
+  );
+});
+
 // 24 visible controls and a 13k-character body, matching the real form's sizes.
 // Every profile value, answer, URL and document here is synthetic.

@@ -3,7 +3,9 @@ import {
   boardOf,
   compatibleApplyTargetEmployer,
   employerApplyTarget,
+  extractAuthoritativeSendUrl,
   isNonPostingApplyUrl,
+  isSpecificApplyUrl,
   normalizeUrl,
   rolePrefix,
   samePostingCandidates,
@@ -136,10 +138,12 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
   }
 
   const allJobs = sql(
-    "SELECT id, company, url, apply_url, stage, hide_owner FROM jobs ORDER BY id",
+    "SELECT id, company, title, location, url, apply_url, stage, hide_owner FROM jobs ORDER BY id",
   ).all() as {
     id: number;
     company: string;
+    title: string;
+    location: string;
     url: string;
     apply_url: string | null;
     stage: JobStage;
@@ -149,6 +153,14 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
   const jobOwnUrlNorm = new Map(
     allJobs.map((job) => [job.id, normalizeUrl(job.url)]),
   );
+  const jobUrlsForAlias = (first: number, second: number): string[] =>
+    (
+      sql(
+        `SELECT url FROM jobs WHERE id IN (?, ?)
+         UNION
+         SELECT url FROM job_sightings WHERE job_id IN (?, ?)`,
+      ).all(first, second, first, second) as { url: string }[]
+    ).map((row) => row.url);
 
   for (const row of sql(
     `SELECT key, job_id FROM job_keys
@@ -211,6 +223,82 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
     if (target) registerCanonical(target, job.id, job.company, false);
   }
 
+  // Link submitted applications missing a specific `apply_url` using ONLY their
+  // authoritative send URL (confirmed/submitted send_outcomes destination,
+  // final stepReceipt, or review_json.pageUrl) so already-sent postings merge
+  // with active duplicates without absorbing unrelated intermediate visits.
+  const registerRecordedSubmittedUrl = (
+    jobId: number,
+    authoritativeUrl: string | null,
+  ) => {
+    if (!authoritativeUrl) return;
+    const job = jobsById.get(jobId);
+    if (!job) return;
+    const target = employerApplyTarget(job.url, authoritativeUrl);
+    if (!target) return;
+    registerCanonical(target, job.id, job.company, false);
+    addKey.run(`url:${target}`, job.id);
+    if (!job.apply_url || !isSpecificApplyUrl(job.apply_url)) {
+      sql("UPDATE jobs SET apply_url = ? WHERE id = ?").run(
+        authoritativeUrl,
+        job.id,
+      );
+      job.apply_url = authoritativeUrl;
+    }
+  };
+  for (const row of sql(
+    `SELECT a.job_id, a.submission_outcome_json AS outcome_json,
+            d.execution_json, d.review_json
+     FROM applications a
+     LEFT JOIN application_details d ON d.application_id = a.id
+     WHERE a.state = 'submitted' OR a.submitted_at IS NOT NULL
+     ORDER BY a.id`,
+  ).all() as {
+    job_id: number;
+    outcome_json: string | null;
+    execution_json: string | null;
+    review_json: string | null;
+  }[]) {
+    registerRecordedSubmittedUrl(
+      row.job_id,
+      extractAuthoritativeSendUrl({
+        executionJson: row.execution_json,
+        reviewJson: row.review_json,
+        outcomeJson: row.outcome_json,
+      }),
+    );
+  }
+  for (const row of sql(
+    `SELECT j.id AS job_id, s.value AS outcome_json
+     FROM send_outcomes s
+     JOIN jobs j ON CAST(j.id AS TEXT) = s.job_id
+     WHERE json_valid(s.value) AND json_extract(s.value, '$.outcome') = 'submitted'
+     ORDER BY j.id`,
+  ).all() as { job_id: number; outcome_json: string }[]) {
+    registerRecordedSubmittedUrl(
+      row.job_id,
+      extractAuthoritativeSendUrl({ outcomeJson: row.outcome_json }),
+    );
+  }
+
+  // Link listings whose followed redirect URL was also saved as a separate job.
+  const followedCanonicalUrls = new Set<string>();
+  for (const row of sql(
+    `SELECT job_id, json_extract(facts_json, '$.applyLinkFollowedUrl') AS followed_url
+     FROM job_details
+     WHERE json_valid(facts_json)
+       AND json_extract(facts_json, '$.applyLinkFollowedUrl') IS NOT NULL
+     ORDER BY job_id`,
+  ).all() as { job_id: number; followed_url: string }[]) {
+    const job = jobsById.get(row.job_id);
+    if (!job || !row.followed_url || isNonPostingApplyUrl(row.followed_url))
+      continue;
+    const norm = normalizeUrl(row.followed_url);
+    if (!norm) continue;
+    followedCanonicalUrls.add(norm);
+    registerCanonical(norm, job.id, job.company, false);
+  }
+
   for (const [normUrl, members] of canonicalGroups) {
     if (members.size < 2) {
       const soleId = members.keys().next().value;
@@ -238,6 +326,9 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
       const [first, second] = left < right ? [left, right] : [right, left];
       const pair = `${first}:${second}`;
       if (apart.has(pair)) continue;
+      const aliasUrls = followedCanonicalUrls.has(normUrl)
+        ? jobUrlsForAlias(first, second)
+        : [];
       references ??= jobReferences(sql);
       const result = mergePair(sql, references, first, second, {
         allowResumeOverlap: true,
@@ -248,6 +339,8 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
       } else {
         mergedInto.set(result.merged, result.kept);
         addKey.run(`url:${normUrl}`, result.kept);
+        for (const url of aliasUrls)
+          addKey.run(`alias:${normalizeUrl(url)}`, result.kept);
         report.merged.push(result);
       }
     }
@@ -292,12 +385,42 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
       report.merged.push(result);
     }
   }
+  // Ensure every surviving job carries a normalized legal-form role key so
+  // aliases such as "Proxify" and "Proxify AB" land in one role group.
+  // Jobs just untangled had corrupted metadata; wait for their own page read.
+  const untangledIds = new Set(report.untangled.map((entry) => entry.id));
+  const existingRoleKeys = new Map<number, string[]>();
+  for (const row of sql(
+    "SELECT key, job_id FROM job_keys WHERE key >= 'role:' AND key < 'role;'",
+  ).all() as { key: string; job_id: number }[]) {
+    const keys = existingRoleKeys.get(row.job_id) ?? [];
+    keys.push(row.key);
+    existingRoleKeys.set(row.job_id, keys);
+  }
   for (const job of sql(
-    `SELECT id, company, title FROM jobs j WHERE NOT EXISTS (
-       SELECT 1 FROM job_keys k WHERE k.job_id = j.id AND k.key >= 'role:' AND k.key < 'role;')`,
+    "SELECT id, company, title FROM jobs ORDER BY id",
   ).all() as { id: number; company: string; title: string }[]) {
+    if (untangledIds.has(job.id)) continue;
     const prefix = rolePrefix(job.company, job.title);
-    if (prefix) addKey.run(`${prefix}${job.id}`, job.id);
+    const currentKeys = existingRoleKeys.get(job.id) ?? [];
+    if (!prefix) {
+      if (currentKeys.length) {
+        sql(
+          "DELETE FROM job_keys WHERE job_id = ? AND key >= 'role:' AND key < 'role;'",
+        ).run(job.id);
+      }
+      continue;
+    }
+    const hasNormalized = currentKeys.some((key) => key.startsWith(prefix));
+    const hasStale = currentKeys.some((key) => !key.startsWith(prefix));
+    if (hasStale) {
+      sql(
+        "DELETE FROM job_keys WHERE job_id = ? AND key >= 'role:' AND key < 'role;'",
+      ).run(job.id);
+      addKey.run(`${prefix}${job.id}`, job.id);
+    } else if (!hasNormalized) {
+      addKey.run(`${prefix}${job.id}`, job.id);
+    }
   }
   const groups = new Map<string, number[]>();
   for (const row of sql(
@@ -310,9 +433,17 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
   }
   for (const [prefix, ids] of groups) {
     if (ids.length < 2) continue;
-    for (const id of [...ids].sort((a, b) => a - b)) {
+    // Cross-board collapse for distinct-board sightings sharing normalized
+    // employer+title. Same-board or shared generic-portal postings without
+    // posting-level evidence stay distinct.
+    const surviving = [
+      ...new Set(ids.map(resolve).filter((id) => Boolean(exists.get(id)))),
+    ].sort((a, b) => a - b);
+    if (surviving.length < 2) continue;
+    for (const id of surviving) {
       if (!exists.get(id)) continue;
       const own = savedPostingFacts(sql, id);
+      const ownJob = jobsById.get(id);
       // Only earlier jobs: a later one meets this job from its own turn.
       const candidates = samePostingCandidates(
         sql,
@@ -321,6 +452,12 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
         own.targets,
         id,
         own.sent,
+        {
+          sourceIds: own.sourceIds,
+          portals: own.portals,
+          portalPostingKeys: own.portalPostingKeys,
+          location: ownJob?.location,
+        },
       ).filter((other) => other < id);
       if (candidates.length !== 1) continue;
       const other = candidates[0]!;
@@ -331,7 +468,10 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
       if ("tables" in result) {
         apart.add(pair);
         report.keptApart.push({ ids: [other, id], tables: result.tables });
-      } else report.merged.push(result);
+      } else {
+        mergedInto.set(result.merged, result.kept);
+        report.merged.push(result);
+      }
     }
   }
   if (report.merged.length > 0) {

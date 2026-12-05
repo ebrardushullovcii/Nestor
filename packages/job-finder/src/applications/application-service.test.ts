@@ -7343,6 +7343,126 @@ it("readPriorSiteSendOutcomes strips long HTML script blocks before truncating p
   expect(outcomes[0]?.evidence).toEqual(["HTTP 400: Verification failed"]);
 });
 
+it("readPriorSiteSendOutcomes matches submitted applications missing applyUrl via recordedUrls", async () => {
+  const origin = "https://soundsnap.careers-page.test";
+  const recordedUrl = `${origin}/jobs/15260662-5778-4c65-a2f7-e831a0dbbb71/apply`;
+  const repository = {
+    listSubmissionOutcomeRecords: () => Promise.resolve([]),
+    getSubmissionPreflightRecord: () => Promise.resolve(null),
+  };
+  const outcomes = await readPriorSiteSendOutcomes(repository, origin, {
+    company: "Soundsnap",
+    applications: [
+      {
+        source: "applications",
+        id: 46,
+        jobId: 5161,
+        mode: "autonomous_submit",
+        title: "Senior Full-Stack Engineer / Technical Lead",
+        company: "Soundsnap",
+        location: "Remote",
+        state: "submitted",
+        attempt: 2,
+        queuedAt: "2026-11-27T02:20:00.000Z",
+        updatedAt: "2026-11-27T02:28:08.000Z",
+        submittedAt: "2026-11-27T02:28:08.000Z",
+        error: null,
+        url: "https://himalayas.test/companies/soundsnap/jobs/tech-lead",
+        applyUrl: null,
+        recordedUrls: [recordedUrl],
+        submissionOutcome: null,
+      },
+    ],
+  });
+  expect(outcomes).toEqual([
+    expect.objectContaining({
+      outcome: "submitted",
+      applicationId: 46,
+      company: "Soundsnap",
+      postingUrl: recordedUrl,
+    }),
+  ]);
+});
+
+it("readPriorSiteSendOutcomes detects multi-employer origins order-independently and prefers authoritative sanitized postingUrl", async () => {
+  const origin = "https://shared-ats.test";
+  const at = "2026-12-01T12:00:00.000Z";
+  const alphaApp = {
+    source: "applications" as const,
+    id: 1,
+    jobId: 11,
+    mode: "autonomous_submit" as const,
+    title: "Engineer",
+    company: "Alpha",
+    location: "Remote",
+    state: "submitted" as const,
+    attempt: 1,
+    queuedAt: at,
+    updatedAt: at,
+    submittedAt: at,
+    error: null,
+    url: `${origin}/jobs/11`,
+    applyUrl: null,
+    submissionOutcome: null,
+  };
+  const alphaCloudApp = {
+    ...alphaApp,
+    id: 2,
+    jobId: 12,
+    company: "Alpha Cloud",
+    url: `${origin}/jobs/12`,
+  };
+  const alphaHealthApp = {
+    ...alphaApp,
+    id: 3,
+    jobId: 13,
+    company: "Alpha Health",
+    url: "https://board.test/jobs/13",
+    recordedUrls: [
+      "https://user:pw@other-board.test/intermediate/999?token=secret",
+      `${origin}/jobs/2000/apply?token=tok123&id=2000`,
+    ],
+    submissionOutcome: {
+      outcome: "submitted" as const,
+      attemptedAt: at,
+      verifiedAt: at,
+      evidence: [
+        {
+          kind: "employer_site_state" as const,
+          observedAt: at,
+          destination: { origin, safePath: "/jobs/2000/apply" },
+          summary: "Confirmed.",
+        },
+      ],
+    },
+  };
+  const repository = {
+    listSubmissionOutcomeRecords: () => Promise.resolve([]),
+    getSubmissionPreflightRecord: () => Promise.resolve(null),
+  };
+
+  // Both orders (Alpha first vs Alpha Health first) MUST detect multi-employer
+  // origin pairwise and exclude Alpha Cloud while returning Alpha Health's
+  // authoritative sanitized postingUrl (never the intermediate recordedUrls[0]).
+  for (const order of [
+    [alphaApp, alphaCloudApp, alphaHealthApp],
+    [alphaHealthApp, alphaCloudApp, alphaApp],
+  ]) {
+    const outcomes = await readPriorSiteSendOutcomes(repository, origin, {
+      company: "Alpha Health",
+      applications: order,
+    });
+    expect(outcomes.map((entry) => entry.applicationId)).not.toContain(2);
+    expect(outcomes).toContainEqual(
+      expect.objectContaining({
+        applicationId: 3,
+        company: "Alpha Health",
+        postingUrl: `${origin}/jobs/2000/apply`,
+      }),
+    );
+  }
+});
+
 it("resumed own_browser handoff does not resurrect a field cleared in the resumed run from the prior send snapshot", async () => {
   const f = await setup(1);
   f.deps.authorityRepository = createSendGuards(f.jobs);

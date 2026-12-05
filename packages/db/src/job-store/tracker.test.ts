@@ -318,6 +318,67 @@ describe("applications tracker", () => {
     expect(tracker.counts().applied).toBe(205);
   });
 
+  it("invalidates normalized employer fits when tracker status or events change", () => {
+    const { store, tracker, ids, send } = sent(3);
+    const [tracked, sibling, unrelated] = ids as [number, number, number];
+    store.sql("UPDATE jobs SET company=? WHERE id=?").run("Proxify AB", tracked);
+    store.sql("UPDATE jobs SET company=? WHERE id=?").run("Proxify", sibling);
+    store.sql("UPDATE jobs SET company=? WHERE id=?").run("OtherCo", unrelated);
+    send([tracked]);
+    store.setStage([sibling, unrelated], "found");
+    const markFresh = () =>
+      store.setFit(
+        [sibling, unrelated].map((id) => ({
+          id,
+          score: 75,
+          summary: "Earlier fit",
+          reasons: [],
+          gaps: [],
+        })),
+      );
+    const fitEvents: { cause: string; ids: number[] | null }[] = [];
+    store.onChange((change) => {
+      if (change.cause === "application_fit") {
+        fitEvents.push({ cause: change.cause, ids: change.ids });
+      }
+    });
+
+    // 1. Tracker status update invalidates normalized employer sibling and emits application_fit.
+    markFresh();
+    tracker.setStatus([tracked], "rejected");
+    expect(store.getJob(sibling)?.fitStale).toBe(true);
+    expect(store.getJob(unrelated)?.fitStale).toBe(false);
+    expect(fitEvents.at(-1)?.ids).toEqual([sibling]);
+
+    // 2. Adding, updating, and deleting tracker events invalidate normalized employer sibling.
+    markFresh();
+    const added = tracker.addEvent({
+      jobId: tracked,
+      kind: "note",
+      title: "Cooldown",
+      body: "Reapply in 6 months",
+    });
+    expect(store.getJob(sibling)?.fitStale).toBe(true);
+    expect(store.getJob(unrelated)?.fitStale).toBe(false);
+
+    markFresh();
+    tracker.updateEvent({ id: added.id, body: "Reapply in 3 months" });
+    expect(store.getJob(sibling)?.fitStale).toBe(true);
+    expect(store.getJob(unrelated)?.fitStale).toBe(false);
+
+    markFresh();
+    const deleted = tracker.deleteEvent(added.id);
+    expect(deleted.deleted).toBe(true);
+    expect(store.getJob(sibling)?.fitStale).toBe(true);
+    expect(store.getJob(unrelated)?.fitStale).toBe(false);
+
+    // 3. Undoing a tracker event change also invalidates sibling fit.
+    markFresh();
+    tracker.undoChange(deleted.undoId!);
+    expect(store.getJob(sibling)?.fitStale).toBe(true);
+    expect(store.getJob(unrelated)?.fitStale).toBe(false);
+  });
+
   it("reads every sort's page in index order, without sorting the rows", () => {
     const { store } = sent(1);
     const plan = (sql: string, ...params: (string | number)[]) =>

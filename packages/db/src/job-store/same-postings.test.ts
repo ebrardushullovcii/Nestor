@@ -2,7 +2,7 @@ import type { FoundJob } from "@nestor/contracts";
 import { afterEach, expect, it } from "vitest";
 
 import { createApplicationStore } from "./applications";
-import { employerApplyTarget } from "./found-jobs";
+import { employerApplyTarget, normalizeUrl } from "./found-jobs";
 import {
   approveOriginalResumesForTests,
   openJobStore,
@@ -941,4 +941,557 @@ it("rebuilds mixed-case job_keys and merges exact canonical-URL duplicate pairs 
   expect(secondReport.merged).toEqual([]);
   expect(secondReport.keptApart).toHaveLength(1);
   expect(secondReport.keptApart[0]?.ids).toEqual([appA, appB]);
+});
+
+it("links submitted sends missing apply_url via recorded /apply and /confirmation URLs across title variants", () => {
+  const store = open();
+  const now = Date.now();
+  const [appliedId] = store.saveFoundJobs({
+    searchId: "s1",
+    jobs: [
+      posting({
+        title: "Senior Full-Stack Engineer / Technical Lead",
+        company: "Soundsnap",
+        url: "https://himalayas.test/companies/soundsnap/jobs/senior-full-stack-engineer-technical-lead",
+        applyUrl: null,
+        sourceId: "himalayas",
+        sourceLabel: "Himalayas",
+      }),
+    ],
+  }).added;
+  store.setStage([appliedId!], "applied");
+  const appId = (
+    store
+      .sql(
+        `INSERT INTO applications (job_id, mode, state, attempt, queued_at, updated_at, submitted_at)
+         VALUES (?, 'autonomous_submit', 'submitted', 1, ?, ?, ?) RETURNING id`,
+      )
+      .get(appliedId!, now, now, now) as { id: number }
+  ).id;
+  store
+    .sql(
+      `INSERT INTO application_details (application_id, attempt, resume_artifact_json, execution_json, review_json, profile_digest)
+       VALUES (?, 1, '{}', ?, ?, 'digest')`,
+    )
+    .run(
+      appId,
+      JSON.stringify({
+        stepReceipts: [
+          {
+            kind: "final",
+            url: "https://soundsnap.careers-page.test/jobs/15260662-5778-4c65-a2f7-e831a0dbbb71/apply",
+          },
+        ],
+      }),
+      JSON.stringify({
+        pageUrl:
+          "https://soundsnap.careers-page.test/jobs/15260662-5778-4c65-a2f7-e831a0dbbb71/apply?utm_source=himalayas&ref=himalayas",
+      }),
+    );
+
+  // Pre-existing active duplicate with "(Remote)" appended to title and base requisition apply_url
+  const dupId = (
+    store
+      .sql(
+        `INSERT INTO jobs (stage, stage_at, title, company, location, found_at, seen_at, source_label, url, apply_url)
+         VALUES ('found', ?, 'Senior Full-Stack Engineer / Technical Lead (Remote)', 'Soundsnap', 'Remote', ?, ?, 'Wellfound',
+                 'https://wellfound.test/jobs/5034676-senior-full-stack-engineer-technical-lead-remote',
+                 'https://soundsnap.careers-page.test/jobs/15260662-5778-4c65-a2f7-e831a0dbbb71')
+         RETURNING id`,
+      )
+      .get(now, now, now) as { id: number }
+  ).id;
+  store
+    .sql("INSERT INTO job_details (job_id, description) VALUES (?, 'Listing')")
+    .run(dupId);
+
+  const report = store.mergeSamePostings();
+  expect(report.merged).toEqual([{ kept: appliedId, merged: dupId }]);
+  expect(store.getJob(dupId)).toBeNull();
+  expect(store.getJob(appliedId!)).toMatchObject({
+    stage: "applied",
+    applyUrl:
+      "https://soundsnap.careers-page.test/jobs/15260662-5778-4c65-a2f7-e831a0dbbb71/apply",
+  });
+  expect(store.mergeSamePostings()).toEqual({
+    untangled: [],
+    merged: [],
+    keptApart: [],
+  });
+
+  // Freshly discovered listing on another board with the same requisition URL also merges directly into appliedId.
+  const fresh = store.saveFoundJobs({
+    searchId: "s2",
+    jobs: [
+      posting({
+        title: "Senior Full-Stack Engineer / Technical Lead (Remote Europe)",
+        company: "Soundsnap",
+        url: "https://remoteok.test/jobs/soundsnap-tech-lead",
+        applyUrl:
+          "https://soundsnap.careers-page.test/jobs/15260662-5778-4c65-a2f7-e831a0dbbb71/confirmation",
+        sourceId: "remoteok",
+        sourceLabel: "RemoteOK",
+      }),
+    ],
+  });
+  expect(fresh.added).toEqual([]);
+  expect(fresh.ids).toEqual([appliedId]);
+});
+
+it("collapses legal-form agency aliases and same-board reposts while preserving distinct company requisitions", () => {
+  const store = open();
+  const now = Date.now();
+  const insertLegacy = (input: {
+    stage?: string;
+    title: string;
+    company: string;
+    location: string;
+    url: string;
+    applyUrl?: string | null;
+    sourceId: string;
+    sourceLabel: string;
+    facts?: Record<string, unknown>;
+  }) => {
+    const id = (
+      store
+        .sql(
+          `INSERT INTO jobs (stage, stage_at, title, company, location, found_at, seen_at, source_label, url, apply_url)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        )
+        .get(
+          input.stage ?? "found",
+          now,
+          input.title,
+          input.company,
+          input.location,
+          now,
+          now,
+          input.sourceLabel,
+          input.url,
+          input.applyUrl ?? null,
+        ) as { id: number }
+    ).id;
+    store
+      .sql(
+        "INSERT INTO job_details (job_id, description, facts_json) VALUES (?, 'Listing', ?)",
+      )
+      .run(id, JSON.stringify(input.facts ?? {}));
+    store
+      .sql(
+        `INSERT INTO job_sightings (job_id, url, site, source_id, source_label, apply_url, seen_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        input.url,
+        `${new URL(input.url).host}/${new URL(input.url).pathname.split("/").find(Boolean) ?? ""}`,
+        input.sourceId,
+        input.sourceLabel,
+        input.applyUrl ?? null,
+        now,
+      );
+    store
+      .sql("INSERT OR IGNORE INTO job_keys (key, job_id) VALUES (?, ?)")
+      .run(
+        `role:${input.company.toLowerCase()}|${input.title.toLowerCase().replace(/[^\p{L}\p{N}+#]+/gu, " ").trim()}|${id}`,
+        id,
+      );
+    return id;
+  };
+
+  // Proxify & Proxify AB: 4 copies of the exact same role across workingnomads + weworkremotely
+  const prox1 = insertLegacy({
+    title: "Senior Fullstack Developer (React.js / Node.js)",
+    company: "Proxify",
+    location: "EMEA, CET +/- 3 hours",
+    url: "https://www.workingnomads.test/jobs/senior-fullstack-developer-reactjs-nodejs-proxify-1925629",
+    applyUrl: "https://www.workingnomads.test/job/go/1925629/",
+    sourceId: "wn",
+    sourceLabel: "workingnomads",
+  });
+  const prox2 = insertLegacy({
+    title: "Senior Fullstack Developer (React.js / Node.js)",
+    company: "Proxify",
+    location: "EMEA, CET +/- 3 hours",
+    url: "https://www.workingnomads.test/jobs/senior-fullstack-developer-reactjs-nodejs-proxify-2007974",
+    applyUrl:
+      "https://career.proxify.test/apply?utm_source=workingnomads&utm_campaign=senior_fullstack",
+    sourceId: "wn",
+    sourceLabel: "workingnomads",
+    facts: {
+      applyLinkFollowedUrl: "https://www.workingnomads.test/job/go/2007974/",
+    },
+  });
+  const prox3 = insertLegacy({
+    stage: "shortlisted",
+    title: "Senior Fullstack Developer (React.js / Node.js)",
+    company: "Proxify AB",
+    location: "Anywhere in the World",
+    url: "https://weworkremotely.test/remote-jobs/proxify-ab-senior-fullstack-developer-react-js-node-js-6",
+    applyUrl:
+      "https://career.proxify.test/apply?utm_source=weworkremotely&utm_campaign=senior_fullstack",
+    sourceId: "wwr",
+    sourceLabel: "weworkremotely",
+  });
+  const prox4 = insertLegacy({
+    title: "Senior Fullstack Developer (React.js / Node.js)",
+    company: "Proxify",
+    location: "Time zone: CET (+/- 3 hours)",
+    url: "https://www.workingnomads.test/job/go/2007974/",
+    applyUrl: null,
+    sourceId: "wn",
+    sourceLabel: "workingnomads",
+  });
+
+  // Canonical: distinct requisitions (distinct titles AND distinct Greenhouse job IDs) MUST remain separate.
+  const canon1 = insertLegacy({
+    title: "Web Developer",
+    company: "Canonical",
+    location: "Remote",
+    url: "https://www.workingnomads.test/jobs/web-developer-canonical-1",
+    applyUrl: "https://job-boards.greenhouse.test/canonical/jobs/1111111",
+    sourceId: "wn",
+    sourceLabel: "workingnomads",
+  });
+  const canon2 = insertLegacy({
+    title: "Senior Web Engineer",
+    company: "Canonical",
+    location: "Remote",
+    url: "https://www.workingnomads.test/jobs/senior-web-engineer-canonical-2",
+    applyUrl: "https://job-boards.greenhouse.test/canonical/jobs/2222222",
+    sourceId: "wn",
+    sourceLabel: "workingnomads",
+  });
+  const canon3 = insertLegacy({
+    title: "Senior Juju Software Engineer (Go)",
+    company: "Canonical",
+    location: "Remote",
+    url: "https://www.workingnomads.test/jobs/senior-juju-canonical-3",
+    applyUrl: "https://job-boards.greenhouse.test/canonical/jobs/5566674",
+    sourceId: "wn",
+    sourceLabel: "workingnomads",
+  });
+  const canon4 = insertLegacy({
+    title: "Senior Juju Software Engineer (Go)",
+    company: "Canonical",
+    location: "Berlin, Germany",
+    url: "https://www.arbeitnow.test/jobs/companies/canonical-managed-posts/senior-juju-424305",
+    applyUrl:
+      "https://job-boards.greenhouse.test/canonical_managed_posts/jobs/8372082",
+    sourceId: "arbeitnow",
+    sourceLabel: "arbeitnow",
+  });
+
+  const report = store.mergeSamePostings();
+  expect(report.keptApart).toEqual([]);
+  // Proxify copies linked by posting-level evidence (prox4 via applyLinkFollowedUrl,
+  // prox2 + prox3 across boards via normalized Proxify/Proxify AB alias + shared
+  // utm_campaign=senior_fullstack) collapse into prox3 (shortlisted), while
+  // unlinked same-board listing prox1 stays distinct.
+  expect(store.getJob(prox3)?.stage).toBe("shortlisted");
+  expect(store.getJob(prox3)?.sightings).toHaveLength(3);
+  expect(store.getJob(prox1)).not.toBeNull();
+  expect(store.getJob(prox2)).toBeNull();
+  expect(store.getJob(prox4)).toBeNull();
+
+  // All 4 distinct Canonical requisitions remain untouched.
+  for (const id of [canon1, canon2, canon3, canon4]) {
+    expect(store.getJob(id)).not.toBeNull();
+  }
+
+  // Second run is strictly idempotent (no untangling of collapsed reposts).
+  expect(store.mergeSamePostings()).toEqual({
+    untangled: [],
+    merged: [],
+    keptApart: [],
+  });
+});
+
+it("only strips trailing /apply, /application, or /confirmation when the preceding segment carries a posting identifier", () => {
+  const uuid = "15260662-5778-4c65-a2f7-e831a0dbbb71";
+  expect(
+    normalizeUrl(`https://soundsnap.careers-page.test/jobs/${uuid}/apply`),
+  ).toBe(normalizeUrl(`https://soundsnap.careers-page.test/jobs/${uuid}`));
+  expect(
+    normalizeUrl(`https://jobs.ashbyhq.test/camunda/${uuid}/application`),
+  ).toBe(normalizeUrl(`https://jobs.ashbyhq.test/camunda/${uuid}`));
+  expect(normalizeUrl("https://ats.test/tenant/openings/application")).toBe(
+    "ats.test/tenant/openings/application",
+  );
+  expect(normalizeUrl("https://ats.test/tenant/openings")).toBe(
+    "ats.test/tenant/openings",
+  );
+
+  const store = open();
+  const saved = store.saveFoundJobs({
+    searchId: "s1",
+    jobs: [
+      posting({
+        company: "Tenant Corp",
+        title: "Backend Engineer",
+        url: "https://ats.test/tenant/openings",
+        sourceId: "ats",
+        sourceJobId: "req-100",
+      }),
+      posting({
+        company: "Tenant Corp",
+        title: "Frontend Engineer",
+        url: "https://ats.test/tenant/openings/application",
+        sourceId: "ats",
+        sourceJobId: "req-200",
+      }),
+    ],
+  });
+  expect(saved.added).toHaveLength(2);
+  expect(saved.merged).toEqual([]);
+  expect(store.mergeSamePostings().merged).toEqual([]);
+});
+
+it("never merges distinct same-board sourceJobIds or distinct city locations sharing a generic /apply portal", () => {
+  const store = open();
+  // 1. Two same-board jobs with identical employer, title, and location but distinct sourceJobIds.
+  const sameBoard = store.saveFoundJobs({
+    searchId: "s1",
+    jobs: [
+      posting({
+        company: "Acme Agency",
+        title: "Senior Platform Engineer",
+        location: "Remote",
+        url: "https://board.test/jobs/acme-platform-101",
+        applyUrl: "https://careers.acme.test/apply",
+        sourceId: "board",
+        sourceJobId: "req-101",
+      }),
+      posting({
+        company: "Acme Agency",
+        title: "Senior Platform Engineer",
+        location: "Remote",
+        url: "https://board.test/jobs/acme-platform-202",
+        applyUrl: "https://careers.acme.test/apply",
+        sourceId: "board",
+        sourceJobId: "req-202",
+      }),
+    ],
+  });
+  expect(sameBoard.added).toHaveLength(2);
+  expect(sameBoard.merged).toEqual([]);
+  expect(store.mergeSamePostings().merged).toEqual([]);
+
+  // 2. Berlin and London openings pointing to the same generic /apply portal stay apart
+  // across both live ingestion (same-board and cross-board) and startup merge.
+  const cities = store.saveFoundJobs({
+    searchId: "s2",
+    jobs: [
+      posting({
+        company: "Global Corp",
+        title: "Fullstack Engineer",
+        location: "Berlin, Germany",
+        url: "https://board-a.test/jobs/global-berlin",
+        applyUrl: "https://careers.global.test/apply",
+        sourceId: "board-a",
+        sourceJobId: null,
+      }),
+      posting({
+        company: "Global Corp",
+        title: "Fullstack Engineer",
+        location: "London, UK",
+        url: "https://board-a.test/jobs/global-london",
+        applyUrl: "https://careers.global.test/apply",
+        sourceId: "board-a",
+        sourceJobId: null,
+      }),
+      posting({
+        company: "Global Corp",
+        title: "Fullstack Engineer",
+        location: "Paris, France",
+        url: "https://board-b.test/jobs/global-paris",
+        applyUrl: "https://careers.global.test/apply",
+        sourceId: "board-b",
+        sourceJobId: null,
+      }),
+    ],
+  });
+  expect(cities.added).toHaveLength(3);
+  expect(cities.merged).toEqual([]);
+  expect(store.mergeSamePostings().merged).toEqual([]);
+  expect(
+    store
+      .sql("SELECT key FROM job_keys WHERE key LIKE 'alias:%'")
+      .all(),
+  ).toEqual([]);
+
+  // 3. Same-title + same-location roles behind a shared generic /apply portal
+  // stay distinct (both same-board and cross-board) unless posting-level
+  // evidence links them.
+  const sameLocPortal = store.saveFoundJobs({
+    searchId: "s3",
+    jobs: [
+      posting({
+        company: "Shared Portal Co",
+        title: "Senior Backend Engineer",
+        location: "Berlin, Germany",
+        url: "https://board-a.test/jobs/shared-portal-team-payments",
+        applyUrl: "https://careers.shared-portal.test/apply",
+        sourceId: "board-a",
+        sourceJobId: null,
+      }),
+      posting({
+        company: "Shared Portal Co",
+        title: "Senior Backend Engineer",
+        location: "Berlin, Germany",
+        url: "https://board-a.test/jobs/shared-portal-team-growth",
+        applyUrl: "https://careers.shared-portal.test/apply",
+        sourceId: "board-a",
+        sourceJobId: null,
+      }),
+      posting({
+        company: "Shared Portal Co",
+        title: "Senior Backend Engineer",
+        location: "Berlin, Germany",
+        url: "https://board-b.test/jobs/shared-portal-team-infra",
+        applyUrl: "https://careers.shared-portal.test/apply",
+        sourceId: "board-b",
+        sourceJobId: null,
+      }),
+    ],
+  });
+  expect(sameLocPortal.added).toHaveLength(3);
+  expect(sameLocPortal.merged).toEqual([]);
+  expect(store.mergeSamePostings().merged).toEqual([]);
+
+  // Same-title + same-location roles with DIFFERENT posting-level portal
+  // campaign tokens also stay distinct.
+  const distinctCampaigns = store.saveFoundJobs({
+    searchId: "s4",
+    jobs: [
+      posting({
+        company: "Multi Team Agency",
+        title: "Senior Backend Engineer",
+        location: "Remote",
+        url: "https://board-a.test/jobs/mta-payments",
+        applyUrl:
+          "https://careers.mta.test/apply?utm_source=board_a&utm_campaign=payments_backend",
+        sourceId: "board-a",
+        sourceJobId: null,
+      }),
+      posting({
+        company: "Multi Team Agency AB",
+        title: "Senior Backend Engineer",
+        location: "Remote",
+        url: "https://board-b.test/jobs/mta-infra",
+        applyUrl:
+          "https://careers.mta.test/apply?utm_source=board_b&utm_campaign=infra_backend",
+        sourceId: "board-b",
+        sourceJobId: null,
+      }),
+    ],
+  });
+  expect(distinctCampaigns.added).toHaveLength(2);
+  expect(distinctCampaigns.merged).toEqual([]);
+  expect(store.mergeSamePostings().merged).toEqual([]);
+});
+
+it("uses only the authoritative final send URL for backfill and strong keys, never absorbing an earlier Continue receipt", () => {
+  const store = open();
+  const now = Date.now();
+  const [submittedJobId] = store.saveFoundJobs({
+    searchId: "s1",
+    jobs: [
+      posting({
+        company: "Acme Corp",
+        title: "Staff Engineer",
+        url: "https://board-a.test/jobs/acme-2000",
+        applyUrl: null,
+        sourceId: "board-a",
+        sourceLabel: "Board A",
+      }),
+    ],
+  }).added;
+  store.setStage([submittedJobId!], "applied");
+  const appId = (
+    store
+      .sql(
+        `INSERT INTO applications (job_id, mode, state, attempt, queued_at, updated_at, submitted_at)
+         VALUES (?, 'autonomous_submit', 'submitted', 1, ?, ?, ?) RETURNING id`,
+      )
+      .get(submittedJobId!, now, now, now) as { id: number }
+  ).id;
+  store
+    .sql(
+      `INSERT INTO application_details (application_id, attempt, resume_artifact_json, execution_json, review_json, profile_digest)
+       VALUES (?, 1, '{}', ?, ?, 'digest')`,
+    )
+    .run(
+      appId,
+      JSON.stringify({
+        stepReceipts: [
+          {
+            kind: "continue",
+            url: "https://careers.acme.test/jobs/999/apply",
+          },
+          {
+            kind: "final",
+            url: "https://careers.acme.test/jobs/2000/apply",
+          },
+        ],
+      }),
+      JSON.stringify({
+        pageUrl: "https://careers.acme.test/jobs/2000/apply",
+      }),
+    );
+
+  // Pre-existing separate requisition 999 must NOT be absorbed by submittedJobId.
+  const [req999Id] = store.saveFoundJobs({
+    searchId: "s1",
+    jobs: [
+      posting({
+        company: "Acme Corp",
+        title: "Senior Engineer (Requisition 999)",
+        url: "https://board-b.test/jobs/acme-999",
+        applyUrl: "https://careers.acme.test/jobs/999",
+        sourceId: "board-b",
+        sourceLabel: "Board B",
+      }),
+    ],
+  }).added;
+
+  const report = store.mergeSamePostings();
+  expect(report.merged).toEqual([]);
+  expect(store.getJob(req999Id!)).not.toBeNull();
+  expect(store.getJob(submittedJobId!)?.applyUrl).toBe(
+    "https://careers.acme.test/jobs/2000/apply",
+  );
+
+  // Fresh ingestion of requisition 999 stays separate; requisition 2000 merges into submittedJobId.
+  const fresh999 = store.saveFoundJobs({
+    searchId: "s2",
+    jobs: [
+      posting({
+        company: "Acme Corp",
+        title: "Senior Engineer (Requisition 999 Copy)",
+        url: "https://board-c.test/jobs/acme-999-copy",
+        applyUrl: "https://careers.acme.test/jobs/999",
+        sourceId: "board-c",
+        sourceLabel: "Board C",
+      }),
+    ],
+  });
+  expect(fresh999.ids).toEqual([req999Id]);
+  expect(fresh999.ids).not.toEqual([submittedJobId]);
+
+  const fresh2000 = store.saveFoundJobs({
+    searchId: "s2",
+    jobs: [
+      posting({
+        company: "Acme Corp",
+        title: "Staff Engineer (Remote)",
+        url: "https://board-c.test/jobs/acme-2000-copy",
+        applyUrl: "https://careers.acme.test/jobs/2000",
+        sourceId: "board-c",
+        sourceLabel: "Board C",
+      }),
+    ],
+  });
+  expect(fresh2000.added).toEqual([]);
+  expect(fresh2000.ids).toEqual([submittedJobId]);
 });

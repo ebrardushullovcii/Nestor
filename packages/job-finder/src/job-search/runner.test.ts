@@ -2125,6 +2125,13 @@ test("Fit reads confirmed sends and Apply skips across employer suffixes", async
   const priorSends = [
     { ...historyPosting(sent), submittedAt: new Date(timestamp).toISOString() },
   ];
+  const recordedOutcomes = [
+    {
+      ...historyPosting(uncertain),
+      state: "uncertain",
+      updatedAt: new Date(timestamp).toISOString(),
+    },
+  ];
 
   engine.fitJobs.mockImplementationOnce(({ jobs }) => {
     expect(
@@ -2132,6 +2139,7 @@ test("Fit reads confirmed sends and Apply skips across employer suffixes", async
     ).toEqual({
       priorSends,
       priorStops: [],
+      recordedOutcomes,
     });
     expect(jobs.find(({ id }) => id === fresh)).not.toHaveProperty(
       "companyApplicationHistory",
@@ -2159,8 +2167,10 @@ test("Fit reads confirmed sends and Apply skips across employer suffixes", async
             ...historyPosting(skipped),
             updatedAt: applications.getApplication(skippedRow.id)?.updatedAt,
             reason,
+            disposition: "skipped",
           },
         ],
+        recordedOutcomes,
       });
     return Promise.resolve(
       jobs.map(({ id }) => ({

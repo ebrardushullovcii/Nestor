@@ -12,6 +12,11 @@ export const runTraceEnabled = (): boolean =>
 
 import { traceSafe } from "./trace-redaction.mjs";
 export { traceSafe };
+export {
+  isOpaqueUrlSecretValue,
+  sanitizeRecordedUrl,
+  stripUrlCredentials,
+} from "./url-sanitization";
 import {
   auxiliaryVerificationTraceIsOmitted,
   holdVerificationTrace,
