@@ -13,7 +13,6 @@ import {
 import {
   approveOriginalResumesForTests,
   createJobSitesStore,
-  createPreferencesStore,
   createProfileStore,
   createResumeStore,
   createSearchSourcesStore,
@@ -5084,10 +5083,11 @@ test("Profile/Search Goals edits defer previously viewed found jobs (fit_stale=4
   const freshRunner = createJobSearchRunner({
     store,
     engine,
-    readContext: async () => ({
-      ...context,
-      profile: { ...baseRead, headline: profileHeadline },
-    }),
+    readContext: () =>
+      Promise.resolve({
+        ...context,
+        profile: { ...baseRead, headline: profileHeadline },
+      }),
   });
   runners.push(freshRunner);
 

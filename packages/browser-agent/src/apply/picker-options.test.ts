@@ -1,7 +1,6 @@
 import { createContextParts } from "@nestor/agent-runtime";
 import {
   CandidateProfileSchema,
-  type ApplyPickerOptions,
   type ApplyWriteResult,
 } from "@nestor/contracts";
 import { describe, expect, it, vi } from "vitest";
@@ -675,7 +674,7 @@ describe("bounded giant combobox serialization", () => {
     const result = await runApplyAgent(config, client);
     expect(result.reason).toBe("Inspected picker.");
     expect(inspectPicker).toHaveBeenCalledTimes(1);
-    const [ref, opts] = inspectPicker.mock.calls[0]!;
+    const [ref, opts] = inspectPicker.mock.calls[0];
     expect(ref).toBe("c0");
     expect(opts?.query).toBe("Riinvest");
     expect(opts?.signal).toBeInstanceOf(AbortSignal);
@@ -788,7 +787,7 @@ describe("bounded giant combobox serialization", () => {
     const result = await runApplyAgent(agentConfig, client);
     expect(result.reason).toBe("Selected school.");
     expect(agentSelectOption).toHaveBeenCalledTimes(1);
-    const [ref, option, opts] = agentSelectOption.mock.calls[0]!;
+    const [ref, option, opts] = agentSelectOption.mock.calls[0];
     expect(ref).toBe("c0");
     expect(option).toBe("University of Oxford");
     expect(opts?.signal).toBeInstanceOf(AbortSignal);

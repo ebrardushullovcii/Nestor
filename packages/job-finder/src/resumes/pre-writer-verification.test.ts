@@ -1450,8 +1450,10 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     expect(env.resumes.get(controlId)).toMatchObject({
       level: "aggressive",
       state: "ready",
-      draft: expect.objectContaining({ writerVersion: RESUME_WRITER_VERSION }),
     });
+    expect(env.resumes.get(controlId)?.draft?.writerVersion).toBe(
+      RESUME_WRITER_VERSION,
+    );
     expect(env.resumes.get(closedId)?.error).toContain("The posting is closed:");
     expect(env.store.getJob(closedId)?.stage).toBe("hidden");
     expect(env.store.getJob(closedId)?.stageNote).toContain("Closed:");
@@ -1861,15 +1863,17 @@ describe("pre-writer posting verification and on-demand resumes", () => {
 
     // Even under write_resumes_on_shortlist = 1, Apply can queue and retryPreparation accepts recoverableRead === true.
     let failFirstApply = true;
-    env.executeApplicationFlow.mockImplementationOnce(async () => {
+    env.executeApplicationFlow.mockImplementationOnce(() => {
       if (failFirstApply) {
         failFirstApply = false;
-        throw new Error("Transient tab crash");
+        return Promise.reject(new Error("Transient tab crash"));
       }
-      return ApplyExecutionResultSchema.parse({
-        outcome: "prepared",
-        detail: "Prepared after retry.",
-      });
+      return Promise.resolve(
+        ApplyExecutionResultSchema.parse({
+          outcome: "prepared",
+          detail: "Prepared after retry.",
+        }),
+      );
     });
 
     const queued = env.applications.applyJobs({ selection: { ids: [jobId] } });

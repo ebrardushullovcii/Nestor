@@ -86,15 +86,23 @@ const missing = (label: string, offeredOptions: string[]): ApplyWriteResult => {
 /** The list could not prove what it offers; never evidence that a choice is absent. */
 const uncertain = (error: string): ApplyWriteResult => ({ ok: false, error });
 
+const abortError = (reason: unknown): Error =>
+  reason instanceof Error
+    ? reason
+    : new DOMException(
+        typeof reason === "string" ? reason : "Aborted",
+        "AbortError",
+      );
+
 const pause = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
     if (signal?.aborted) {
-      reject(signal.reason);
+      reject(abortError(signal.reason));
       return;
     }
     const onAbort = () => {
       clearTimeout(timer);
-      reject(signal!.reason);
+      reject(abortError(signal?.reason));
     };
     const timer = setTimeout(() => {
       signal?.removeEventListener("abort", onAbort);
@@ -1313,7 +1321,7 @@ async function registerReadListProgress(
   return {
     token,
     dispose: () => {
-      dispatcher!.listeners.delete(token);
+      dispatcher.listeners.delete(token);
     },
   };
 }
