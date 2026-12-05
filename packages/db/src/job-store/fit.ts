@@ -1,13 +1,12 @@
 import { JobFitSchema, type JobFitSummary } from "@nestor/contracts";
 import type { Statements } from "./statements";
 
-// fit_stale: 0 = current, 1 = ready to recheck (high priority), 2 = legacy
-// deferred backlog, 3 = scorer-stale (found rows refresh in background behind
-// high-priority rows; hidden rows wait for a view), 4 = saved-answer-only
-// change waiting strictly for a view.
+// fit_stale: 0 = current/cached, 1 = ready to recheck (high priority),
+// 2 = legacy deferred backlog, 3 = retired legacy scorer-stale (migrated to 0),
+// 4 = view-deferred (profile/goals edit on found/hidden, or saved-answer edit)
+// waiting strictly for a viewport request.
 export const READY_FOR_FIT = "(j.fit_score=-1 OR j.fit_stale IN (1,2))";
-export const BACKGROUND_SCORER_STALE = "(j.stage='found' AND j.fit_stale=3)";
-export const ELIGIBLE_FOR_FIT = `(${READY_FOR_FIT} OR ${BACKGROUND_SCORER_STALE})`;
+export const ELIGIBLE_FOR_FIT = READY_FOR_FIT;
 
 export interface LegacyFitContext {
   fingerprint: string;
@@ -53,21 +52,30 @@ export function syncFitContext(
     fingerprint,
     scoringFingerprint,
   );
-  // A scorer update retires old answers. Refresh shortlisted jobs immediately
-  // (fit_stale=1) and queue found rows as low-priority background work
-  // (fit_stale=3, highest stored score first); hidden rows wait for a view.
-  // Saved-answer-only edits wait for a view (fit_stale=4). Profile and goal
-  // changes still refresh the whole affected catalog immediately.
-  const stale = scorerChanged
-    ? "CASE WHEN j.stage IN ('shortlisted','resume') THEN 1 ELSE 3 END"
-    : onlySavedAnswers
-      ? "4"
-      : "1";
-  // An answer-only change also preserves work due for a listing edit, scorer refresh or view.
-  sql(`UPDATE jobs AS j SET fit_stale=${stale}
-    WHERE j.fit_score>=0 AND j.stage IN ('found','shortlisted','resume','hidden')
-    AND j.hide_owner IS NOT 'closed_listing'
-    ${onlySavedAnswers ? `AND j.fit_stale NOT IN (3,4) AND NOT ${READY_FOR_FIT}` : ""}`).run();
+  // Scorer-version bump: auto-rescore only shortlisted/resume (fit_stale=1) and
+  // leave found/hidden cached at their existing fit_stale (0 for cached rows).
+  // Saved-answer-only edits stay view-deferred (fit_stale=4).
+  // Profile / Search Goals edits auto-rescore shortlisted/resume (fit_stale=1)
+  // and mark non-closed found/hidden view-deferred (fit_stale=4), preserving
+  // any row already queued for a listing edit or employer-history change.
+  if (scorerChanged) {
+    sql(`UPDATE jobs AS j SET fit_stale=1
+      WHERE j.fit_score>=0 AND j.stage IN ('shortlisted','resume')
+      AND j.hide_owner IS NOT 'closed_listing'`).run();
+  } else if (onlySavedAnswers) {
+    sql(`UPDATE jobs AS j SET fit_stale=4
+      WHERE j.fit_score>=0 AND j.stage IN ('found','shortlisted','resume','hidden')
+      AND j.hide_owner IS NOT 'closed_listing'
+      AND j.fit_stale <> 4 AND NOT ${READY_FOR_FIT}`).run();
+  } else {
+    sql(`UPDATE jobs AS j SET fit_stale=CASE
+        WHEN j.stage IN ('shortlisted','resume') THEN 1
+        WHEN j.fit_stale IN (1,2) THEN j.fit_stale
+        ELSE 4
+      END
+      WHERE j.fit_score>=0 AND j.stage IN ('found','shortlisted','resume','hidden')
+      AND j.hide_owner IS NOT 'closed_listing'`).run();
+  }
   return true;
 }
 
@@ -78,7 +86,7 @@ export function requestDeferredFits(
 ): number[] {
   if (!ids.length) return [];
   return (
-    sql(`UPDATE jobs SET fit_stale=1 WHERE fit_stale IN (3,4) AND stage<>'applied'
+    sql(`UPDATE jobs SET fit_stale=1 WHERE fit_stale=4 AND stage<>'applied'
       AND hide_owner IS NOT 'closed_listing'
       AND id IN (SELECT value FROM json_each(?)) RETURNING id`).all(
       JSON.stringify(ids),
@@ -92,14 +100,13 @@ export function unscoredJobIds(
   options?: { includeBackground?: boolean },
 ): number[] {
   const filter =
-    options?.includeBackground === false ? READY_FOR_FIT : ELIGIBLE_FOR_FIT;
+    options?.includeBackground === true ? ELIGIBLE_FOR_FIT : READY_FOR_FIT;
   return (
     sql(`SELECT j.id FROM jobs j
       WHERE (j.stage IN ('found','shortlisted','resume') OR
-        (j.stage='hidden' AND (j.hide_owner='age_retention' OR j.fit_score>=0)) OR
-        (j.stage='applied' AND j.fit_stale=1))
+        (j.stage='hidden' AND (j.hide_owner='age_retention' OR j.fit_score>=0)))
         AND j.hide_owner IS NOT 'closed_listing' AND ${filter}
-      ORDER BY (${READY_FOR_FIT}) DESC, j.stage IN ('shortlisted','resume') DESC, j.fit_score DESC, j.found_at DESC LIMIT ?`).all(
+      ORDER BY j.stage IN ('shortlisted','resume') DESC, j.fit_score DESC, j.found_at DESC LIMIT ?`).all(
       limit,
     ) as { id: number }[]
   ).map((row) => row.id);
@@ -111,7 +118,8 @@ export function fitCounts(sql: Statements): {
 } {
   return sql(`SELECT count(*) AS checking,
     coalesce(sum(CASE WHEN fit_score >= 0 THEN 1 ELSE 0 END),0) AS rechecking
-    FROM jobs j WHERE j.stage='found' AND ${ELIGIBLE_FOR_FIT}`).get() as {
+    FROM jobs j
+    WHERE j.stage='found' AND j.hide_owner IS NOT 'closed_listing' AND ${READY_FOR_FIT}`).get() as {
     checking: number;
     rechecking: number;
   };

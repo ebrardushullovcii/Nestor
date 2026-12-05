@@ -1953,4 +1953,132 @@ describe("legacy state startup reconciliation", () => {
       }
     });
   });
+
+  it("clears legacy fit_stale=3 rows back to 0 idempotently on open while preserving fit_score, fit_summary, fit_json, and fit_stale=1/2/4", () => {
+    withFile((file) => {
+      const store = openJobStore(file);
+      const { added } = store.saveFoundJobs({
+        searchId: null,
+        jobs: [
+          foundJob(1),
+          foundJob(2),
+          foundJob(3),
+          foundJob(4),
+          foundJob(5),
+          foundJob(6),
+        ],
+      });
+      const [
+        legacyFound,
+        legacyHidden,
+        urgentStale1,
+        legacyDeferred2,
+        viewDeferred4,
+        unscored,
+      ] = added as [number, number, number, number, number, number];
+      store.setFit([
+        {
+          id: legacyFound,
+          score: 84,
+          summary: "Cached found fit",
+          reasons: ["Strong match"],
+          gaps: [],
+        },
+        {
+          id: legacyHidden,
+          score: 41,
+          summary: "Cached hidden fit",
+          reasons: [],
+          gaps: ["Role mismatch"],
+        },
+        {
+          id: urgentStale1,
+          score: 77,
+          summary: "Queued urgent fit",
+          reasons: [],
+          gaps: [],
+        },
+        {
+          id: legacyDeferred2,
+          score: 30,
+          summary: "Legacy deferred fit",
+          reasons: [],
+          gaps: [],
+        },
+        {
+          id: viewDeferred4,
+          score: 72,
+          summary: "View deferred fit",
+          reasons: [],
+          gaps: [],
+        },
+      ]);
+      store.moveJobs({ selection: { ids: [legacyHidden] }, to: "hidden" });
+      store.sql("UPDATE jobs SET fit_stale = 3 WHERE id IN (?, ?)").run(
+        legacyFound,
+        legacyHidden,
+      );
+      store.sql("UPDATE jobs SET fit_stale = 1 WHERE id = ?").run(urgentStale1);
+      store
+        .sql("UPDATE jobs SET fit_stale = 2 WHERE id = ?")
+        .run(legacyDeferred2);
+      store
+        .sql("UPDATE jobs SET fit_stale = 4 WHERE id = ?")
+        .run(viewDeferred4);
+      store.close();
+
+      for (const pass of [1, 2]) {
+        const reopened = openJobStore(file);
+        try {
+          const rowOf = (id: number) =>
+            reopened
+              .sql("SELECT fit_score, fit_summary, fit_stale FROM jobs WHERE id = ?")
+              .get(id) as {
+              fit_score: number;
+              fit_summary: string | null;
+              fit_stale: number;
+            };
+          expect(rowOf(legacyFound)).toEqual({
+            fit_score: 84,
+            fit_summary: "Cached found fit",
+            fit_stale: 0,
+          });
+          expect(reopened.getJob(legacyFound)?.fit).toMatchObject({
+            score: 84,
+            summary: "Cached found fit",
+            reasons: ["Strong match"],
+          });
+          expect(rowOf(legacyHidden)).toEqual({
+            fit_score: 41,
+            fit_summary: "Cached hidden fit",
+            fit_stale: 0,
+          });
+          expect(rowOf(urgentStale1)).toMatchObject({
+            fit_score: 77,
+            fit_stale: 1,
+          });
+          expect(rowOf(legacyDeferred2)).toMatchObject({
+            fit_score: 30,
+            fit_stale: 2,
+          });
+          expect(rowOf(viewDeferred4)).toMatchObject({
+            fit_score: 72,
+            fit_stale: 4,
+          });
+          expect(rowOf(unscored)).toMatchObject({
+            fit_score: -1,
+            fit_stale: 0,
+          });
+          expect(reopened.unscoredJobIds(20)).toEqual([
+            urgentStale1,
+            legacyDeferred2,
+            unscored,
+          ]);
+          expect(pass).toBeGreaterThan(0);
+        } finally {
+          reopened.close();
+        }
+      }
+    });
+  });
 });

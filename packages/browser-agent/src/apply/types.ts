@@ -383,6 +383,7 @@ export interface ApplyPageHands {
   fillText: (ref: string, value: string) => Promise<ApplyWriteResult>;
   typeKeys?: ApplyRawPageHands["typeKeys"];
   chooseOption: (ref: string, optionLabel: string) => Promise<ApplyWriteResult>;
+  selectOption?: ApplyRawPageHands["selectOption"];
   readOptions?: ApplyRawPageHands["readOptions"];
   inspectPicker?: ApplyRawPageHands["inspectPicker"];
   setToggle: (ref: string, checked: boolean) => Promise<ApplyWriteResult>;

@@ -136,7 +136,6 @@ function setup(
         searchPreferences: seed.searchPreferences,
         settings: seed.settings,
       }),
-    browserRuntime: browserReads(new Error("offline")),
     ...overrides,
   });
   let closed = false;
@@ -158,15 +157,21 @@ const waitFor = (assertion: () => void) =>
 const stageOf = (store: JobStore, id: number) => store.getJob(id)?.stage;
 
 describe("resumes on the store", () => {
-  it("reads a title-only job's script-rendered posting in Nestor's browser, then reuses it", async () => {
+  it("reads a title-only job's script-rendered posting in Nestor's browser, and verifies live again on rewrite", async () => {
     // Teambase on Workable: the saved text is the title, and the posting
     // exists only once the site's script has rendered it.
     const body =
       "Deliver features end-to-end across API, UI, database and tests in ASP.NET MVC 5 and .NET 10 with Vue 3 on Azure.";
-    const browserRuntime = browserReads({
-      description: body,
-      keySkills: ["C#", "Vue 3"],
-    });
+    const browserRuntime = browserReads(
+      {
+        description: body,
+        keySkills: ["C#", "Vue 3"],
+      },
+      {
+        description: body,
+        keySkills: ["C#", "Vue 3"],
+      },
+    );
     const base = createDeterministicJobFinderAiClient();
     const createResumeDraft = vi.fn(
       (input: Parameters<typeof base.createResumeDraft>[0]) =>
@@ -204,7 +209,7 @@ describe("resumes on the store", () => {
     });
     service.rewrite(id!);
     await waitFor(() => expect(createResumeDraft).toHaveBeenCalledTimes(2));
-    expect(browserRuntime.runAgentDiscovery).toHaveBeenCalledOnce();
+    expect(browserRuntime.runAgentDiscovery).toHaveBeenCalledTimes(2);
   });
   it.each(["light", "tailored", "aggressive"] as const)(
     "%s writes a fresh replica draft without turning listing customers into skills",
@@ -298,10 +303,13 @@ describe("resumes on the store", () => {
       expect(skills).not.toContain("Cedar Shipping");
     },
   );
-  it("reads a partial card's posting before writing, then reuses it", async () => {
+  it("reads a partial card's posting before writing, and verifies live again on rewrite", async () => {
     const body =
       "Actual complete requirements, including accessibility and design systems.";
-    const browserRuntime = browserReads({ description: body });
+    const browserRuntime = browserReads(
+      { description: body },
+      { description: body },
+    );
     const { store, service } = setup({ browserRuntime });
     const [id] = store.saveFoundJobs({
       searchId: null,
@@ -313,12 +321,19 @@ describe("resumes on the store", () => {
     expect(store.getJob(id!)?.description).toBe(body);
     expect(store.getJob(id!)?.facts.fullListingRead).toBe(true);
     service.rewrite(id!);
+    await waitFor(() =>
+      expect(browserRuntime.runAgentDiscovery).toHaveBeenCalledTimes(2),
+    );
     await waitFor(() => expect(service.get(id!).resume?.state).toBe("ready"));
-    expect(browserRuntime.runAgentDiscovery).toHaveBeenCalledOnce();
   });
 
-  it("writes from the saved card when its posting cannot be read", async () => {
-    const browserRuntime = browserReads(new Error("Posting unavailable"));
+  it("fails closed without calling resume_writer when live verification fails, even with saved text", async () => {
+    const body =
+      "Verified open posting requirements for TypeScript and React systems.";
+    const browserRuntime = browserReads(
+      new Error("Posting unavailable"),
+      { description: body },
+    );
     const base = createDeterministicJobFinderAiClient();
     const write = vi.fn((input: Parameters<typeof base.createResumeDraft>[0]) =>
       base.createResumeDraft(input),
@@ -329,21 +344,25 @@ describe("resumes on the store", () => {
     });
     const [id] = store.saveFoundJobs({
       searchId: null,
-      jobs: [{ ...found(2), facts: { fullListingRead: false } }],
+      jobs: [{ ...found(2), facts: { fullListingRead: true } }],
     }).added;
     store.moveJobs({ selection: { ids: [id!] }, to: "shortlisted" });
-    await waitFor(() => expect(service.get(id!).resume?.state).toBe("ready"));
+    await waitFor(() => expect(service.get(id!).resume?.state).toBe("failed"));
     expect(browserRuntime.runAgentDiscovery).toHaveBeenCalledOnce();
-    expect(write.mock.calls[0]?.[0].job.description).toBe(
-      found(2).description.trim(),
-    );
-    expect(write.mock.calls[0]?.[0].job.detailQuality).toBe("partial_detail");
-    expect(store.getJob(id!)?.facts.fullListingRead).toBe(false);
+    expect(write).not.toHaveBeenCalled();
+    expect(service.get(id!).resume?.error).toContain("Posting unavailable");
+
+    service.rewrite(id!);
+    await waitFor(() => expect(service.get(id!).resume?.state).toBe("ready"));
+    expect(browserRuntime.runAgentDiscovery).toHaveBeenCalledTimes(2);
+    expect(write).toHaveBeenCalledOnce();
+    expect(write.mock.calls[0]?.[0].job.description).toBe(body);
   });
 
-  it("writes from a saved posting body without reading the site again", async () => {
-    // Teambase: a URL add stored the rendered body but no read flag.
-    const browserRuntime = browserReads(new Error("must not be read"));
+  it("verifies live before writing even when a full saved posting body exists", async () => {
+    const body =
+      "Live verified posting body confirming this role is open for applications.";
+    const browserRuntime = browserReads({ description: body });
     const base = createDeterministicJobFinderAiClient();
     const write = vi.fn((input: Parameters<typeof base.createResumeDraft>[0]) =>
       base.createResumeDraft(input),
@@ -358,10 +377,8 @@ describe("resumes on the store", () => {
     }).added;
     store.moveJobs({ selection: { ids: [id!] }, to: "shortlisted" });
     await waitFor(() => expect(service.get(id!).resume?.state).toBe("ready"));
-    expect(browserRuntime.runAgentDiscovery).not.toHaveBeenCalled();
-    expect(write.mock.calls[0]?.[0].job.description).toBe(
-      found(2).description.trim(),
-    );
+    expect(browserRuntime.runAgentDiscovery).toHaveBeenCalledOnce();
+    expect(write.mock.calls[0]?.[0].job.description).toBe(body);
     expect(write.mock.calls[0]?.[0].job.detailQuality).toBe("detail_enriched");
   });
 

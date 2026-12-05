@@ -957,7 +957,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
    */
   const isResumeApplyReady = (jobId: number): boolean => {
     const resume = resumes.get(jobId);
-    if (resume?.state === "ready") return true;
+    if (
+      resume?.state === "ready" ||
+      (resume?.state === "failed" && resume.recoverableRead === true)
+    )
+      return true;
     if (resume?.state === "writing" || resume?.state === "failed") return false;
     const row = jobs
       .sql(
@@ -1234,9 +1238,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       searchPreferences,
       sourceInstructionArtifacts = [],
     } = await deps.readInputs();
-    const onDemandAllowed = !writesResumesOnShortlist(settings);
+    const recoverableReadRetry =
+      resume?.state === "failed" && resume.recoverableRead === true;
+    const onDemandAllowed =
+      !writesResumesOnShortlist(settings) || recoverableReadRetry;
     const needsOnDemandResume =
-      onDemandAllowed && (!resume || resume.state === "queued");
+      onDemandAllowed &&
+      (!resume || resume.state === "queued" || recoverableReadRetry);
     if (!needsOnDemandResume && resume?.state !== "ready")
       throw new Error(
         "This job's resume is being written again. Apply again once it is ready.",
@@ -1249,6 +1257,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       resume?.level ??
       resolveProfileResumeLevel({ searchPreferences, settings });
     if (needsOnDemandResume && targetLevel === "original") {
+      if (recoverableReadRetry) resumes.requeueFailed(row.jobId);
       const originalLease = resumes.startWritingLease(row.jobId, "original");
       if (originalLease) {
         if (originalLease.level === "original") {
@@ -1292,9 +1301,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                     const prior = jobs
                       .sql(
                         `SELECT state, posting_closed, disposition, error FROM applications
-                         WHERE job_id = ? ORDER BY id DESC LIMIT 1`,
+                         WHERE job_id = ? AND id <> ? ORDER BY id DESC LIMIT 1`,
                       )
-                      .get(jobId) as
+                      .get(jobId, row.id) as
                       | {
                           state: string;
                           posting_closed: number;
@@ -1302,20 +1311,146 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                           error: string | null;
                         }
                       | undefined;
-                    return prior
-                      ? {
-                          state: prior.state,
-                          postingClosed: prior.posting_closed === 1,
-                          disposition: prior.disposition,
-                          error: prior.error,
+                    if (prior) {
+                      return {
+                        state: prior.state,
+                        postingClosed: prior.posting_closed === 1,
+                        disposition: prior.disposition,
+                        error: prior.error,
+                      };
+                    }
+                    // applyJobs / retryPreparation reuse the single applications row per
+                    // job_id on retry (resetting error/disposition/posting_closed). Read the
+                    // preserved prior_verdict_json first, then retained execution_json (using
+                    // the real ApplyExecutionResult schema) or latest tracker note.
+                    const retained = jobs
+                      .sql(
+                        `SELECT prior_verdict_json FROM applications WHERE id = ?`,
+                      )
+                      .get(row.id) as
+                      | { prior_verdict_json: string | null }
+                      | undefined;
+                    if (retained?.prior_verdict_json) {
+                      try {
+                        const parsed = JSON.parse(
+                          retained.prior_verdict_json,
+                        ) as {
+                          state?: string;
+                          postingClosed?: boolean | number;
+                          disposition?: string | null;
+                          error?: string | null;
+                        };
+                        const postingClosed = Boolean(parsed.postingClosed);
+                        const disposition = parsed.disposition ?? null;
+                        return {
+                          state: postingClosed
+                            ? "closed"
+                            : disposition === "skipped"
+                              ? "skipped"
+                              : (parsed.state ?? "stopped"),
+                          postingClosed,
+                          disposition,
+                          error: parsed.error ?? null,
+                        };
+                      } catch {
+                        // Malformed legacy JSON should not block live verification.
+                      }
+                    }
+                    if (row.attempt > 1) {
+                      const priorDetail = jobs
+                        .sql(
+                          `SELECT execution_json FROM application_details
+                           WHERE application_id = ? AND attempt < ?
+                           ORDER BY attempt DESC LIMIT 1`,
+                        )
+                        .get(row.id, row.attempt) as
+                        | { execution_json: string | null }
+                        | undefined;
+                      if (priorDetail?.execution_json) {
+                        try {
+                          const parsed = JSON.parse(
+                            priorDetail.execution_json,
+                          ) as {
+                            state?: string;
+                            skipReason?: string | null;
+                            blocker?: {
+                              code?: string;
+                              summary?: string;
+                              detail?: string | null;
+                            } | null;
+                            summary?: string;
+                            detail?: string;
+                          };
+                          const blockerObj =
+                            parsed.blocker &&
+                            typeof parsed.blocker === "object"
+                              ? parsed.blocker
+                              : null;
+                          const skipReason =
+                            typeof parsed.skipReason === "string" &&
+                            parsed.skipReason.trim()
+                              ? parsed.skipReason.trim()
+                              : null;
+                          const postingClosed =
+                            blockerObj?.code === "application_closed";
+                          const priorError =
+                            skipReason ||
+                            blockerObj?.detail?.trim() ||
+                            blockerObj?.summary?.trim() ||
+                            parsed.detail?.trim() ||
+                            parsed.summary?.trim() ||
+                            null;
+                          return {
+                            state: postingClosed
+                              ? "closed"
+                              : skipReason
+                                ? "skipped"
+                                : (parsed.state ?? "stopped"),
+                            postingClosed,
+                            disposition: skipReason
+                              ? "skipped"
+                              : blockerObj && !postingClosed
+                                ? "blocked"
+                                : null,
+                            error: priorError,
+                          };
+                        } catch {
+                          // Malformed legacy JSON should not block live verification.
                         }
-                      : undefined;
+                      }
+                      const priorNote = jobs
+                        .sql(
+                          `SELECT title, body FROM tracker_events
+                           WHERE job_id = ? ORDER BY at DESC, id DESC LIMIT 1`,
+                        )
+                        .get(jobId) as
+                        | { title: string; body: string | null }
+                        | undefined;
+                      if (priorNote) {
+                        const sanitizedTitle = sanitizeDurableMailboxEvidence(
+                          priorNote.title,
+                        );
+                        const sanitizedBody = priorNote.body
+                          ? sanitizeDurableMailboxEvidence(priorNote.body)
+                          : null;
+                        return {
+                          state: "stopped",
+                          postingClosed: false,
+                          disposition: null,
+                          error: sanitizedBody
+                            ? `${sanitizedTitle}: ${sanitizedBody}`
+                            : sanitizedTitle,
+                        };
+                      }
+                    }
+                    return undefined;
                   },
                 }),
               }
             : {}),
         })(job, signal, {
           readFirst: true,
+          fallbackToSavedOnReadError: true,
         });
       } catch (error) {
         if (error instanceof PostingClosedError) {
@@ -1368,6 +1503,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         searchPreferences: writeSearchPreferences,
       });
       if (needsOnDemandResume) {
+        if (recoverableReadRetry) resumes.requeueFailed(row.jobId);
         const lease = resumes.startWritingLease(row.jobId, freshTargetLevel);
         if (!lease) {
           const latest = resumes.get(row.jobId);

@@ -61,6 +61,7 @@ import { useAssistantListView } from "../job-lists/use-assistant-list-view";
 import { useAssistantContextSource } from "../job-finder/assistant/assistant-provider";
 
 const TABS: readonly TriageStage[] = ["found", "shortlisted", "hidden"];
+const PRIORITIZE_FIT_WINDOW = 36;
 const SORTS: Record<TriageStage, readonly JobSort[]> = {
   found: ["best_fit", "newest", "posted"],
   shortlisted: ["recent", "best_fit", "posted"],
@@ -236,7 +237,7 @@ export function FindJobsScreen() {
         .filter((row) => row.id !== activeId)
         .map((row) => row.id);
       if (activeId !== null) ids.unshift(activeId);
-      reportFitView(ids.slice(0, 200));
+      reportFitView(ids.slice(0, PRIORITIZE_FIT_WINDOW));
     },
     [activeId, reportFitView, visibility],
   );

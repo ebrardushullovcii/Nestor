@@ -183,6 +183,18 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
   { table: "applications", column: "answer_recheck_at", definition: "INTEGER" },
   // Optional backup phone used when a form's picker omits or mislists the primary calling code; empty in older files.
   { table: "profile", column: "backup_phone", definition: "TEXT" },
+  // 1 when shortlist pre-writer verification hit a recoverable read error (bot wall / transient error), keeping the job appliable.
+  {
+    table: "resumes",
+    column: "recoverable_read",
+    definition: "INTEGER NOT NULL DEFAULT 0",
+  },
+  // Snapshot of the previous terminal verdict/reason preserved when applyJobs or retryPreparation reuses the applications row.
+  {
+    table: "applications",
+    column: "prior_verdict_json",
+    definition: "TEXT",
+  },
 ];
 
 const JOBS = `
@@ -365,6 +377,7 @@ CREATE TABLE IF NOT EXISTS resumes (
   state TEXT NOT NULL CHECK (state IN ('queued', 'writing', 'ready', 'failed')),
   updated_at INTEGER NOT NULL,
   error TEXT,
+  recoverable_read INTEGER NOT NULL DEFAULT 0,
   draft_json TEXT,
   -- What the last level change replaced, for its Undo: {level, draft, approvedAt, pdfPath}
   previous_json TEXT,
@@ -1407,6 +1420,14 @@ WHERE state = 'failed'
   );
 `;
 
+const RECONCILE_LEGACY_SCORER_STALE_FIT_SQL = `
+-- 12. Clear legacy scorer-stale (fit_stale = 3) rows back to cached (fit_stale = 0),
+-- preserving cached fit_score/fit_summary/fit_json and leaving fit_stale = 1, 2, 4 intact.
+UPDATE jobs
+SET fit_stale = 0
+WHERE fit_stale = 3;
+`;
+
 function tableHasRows(db: DatabaseSync, table: string): boolean {
   return Boolean(db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get());
 }
@@ -1452,6 +1473,7 @@ export function reconcileLegacyJobStore(db: DatabaseSync): void {
   if (hasJobs && tableHasRows(db, "resumes"))
     db.exec(RECONCILE_STALE_RESUMES_SQL);
   if (hasJobs) {
+    db.exec(RECONCILE_LEGACY_SCORER_STALE_FIT_SQL);
     db.exec(
       "UPDATE job_stage_counts SET n = (SELECT COUNT(*) FROM jobs WHERE jobs.stage = job_stage_counts.stage);",
     );

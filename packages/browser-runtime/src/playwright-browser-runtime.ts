@@ -2553,13 +2553,21 @@ export function createBrowserAgentRuntime(
             optionLabel,
           ),
         ),
+      selectOption: (ref, optionLabel, options) =>
+        onReadyPage((page) =>
+          createPlaywrightApplyPageMechanics(page).selectOption!(
+            ref,
+            optionLabel,
+            options,
+          ),
+        ),
       readOptions: (ref) =>
         onReadyPage((page) =>
           createPlaywrightApplyPageMechanics(page).readOptions!(ref),
         ),
-      inspectPicker: (ref) =>
+      inspectPicker: (ref, options) =>
         onReadyPage((page) =>
-          createPlaywrightApplyPageMechanics(page).inspectPicker!(ref),
+          createPlaywrightApplyPageMechanics(page).inspectPicker!(ref, options),
         ),
       setToggle: (ref, checked) =>
         onReadyPage((page) =>

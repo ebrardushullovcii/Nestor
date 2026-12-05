@@ -60,6 +60,7 @@ export interface ApplyExecutorDeps {
   now: () => Date;
   guardState: ApplyGuardState;
   storeContextPart?: StoreContextPart;
+  onProgress?: () => void;
   openSendForClick?: (
     observation: ApplyFormObservation,
     ref: string,
@@ -562,6 +563,7 @@ export async function executeApplyProposal(
     const controls = new Map(
       observation.controls.map((control) => [control.ref, control]),
     );
+    const proposalQuery = proposal.query?.trim() || undefined;
     for (const ref of new Set(proposal.refs)) {
       config.signal?.throwIfAborted();
       const control = controls.get(ref);
@@ -570,13 +572,23 @@ export async function executeApplyProposal(
           ref,
           error: "Stale or missing control; observe again.",
         });
+        deps.onProgress?.();
         continue;
       }
       const label = questionPrompt(control);
       try {
-        const inspected = await inspectPicker(ref);
-        const query =
-          proposal.query?.trim() || control.value.trim() || undefined;
+        const inspectOptions =
+          proposalQuery || config.signal || deps.onProgress
+            ? {
+                ...(proposalQuery ? { query: proposalQuery } : {}),
+                ...(config.signal ? { signal: config.signal } : {}),
+                ...(deps.onProgress ? { onProgress: deps.onProgress } : {}),
+              }
+            : undefined;
+        const inspected = inspectOptions
+          ? await inspectPicker(ref, inspectOptions)
+          : await inspectPicker(ref);
+        const query = proposalQuery || control.value.trim() || undefined;
         pickers.push({
           ref,
           label,
@@ -595,6 +607,8 @@ export async function executeApplyProposal(
             "The picker could not be inspected.",
           ),
         });
+      } finally {
+        deps.onProgress?.();
       }
     }
     return {
@@ -650,11 +664,24 @@ export async function executeApplyProposal(
         });
       } else {
         config.signal?.throwIfAborted();
+        const selectOptions =
+          config.signal || deps.onProgress
+            ? {
+                ...(config.signal ? { signal: config.signal } : {}),
+                ...(deps.onProgress ? { onProgress: deps.onProgress } : {}),
+              }
+            : undefined;
         result =
           proposal.tool === "type"
             ? await config.hands.fillText(proposal.ref, proposal.text)
             : proposal.tool === "select"
-              ? await config.hands.chooseOption(proposal.ref, proposal.option)
+              ? config.hands.selectOption
+                ? await config.hands.selectOption(
+                    proposal.ref,
+                    proposal.option,
+                    selectOptions,
+                  )
+                : await config.hands.chooseOption(proposal.ref, proposal.option)
               : await config.hands.setToggle(proposal.ref, proposal.checked);
       }
       const after = await config.hands.observe();
@@ -770,11 +797,24 @@ export async function executeApplyProposal(
       control.verificationCodeBox === true ||
       isObservedMailboxWrite;
     if (isVerificationInput) rememberVerificationSecret(value, proposal.ref);
+    const selectOptions =
+      config.signal || deps.onProgress
+        ? {
+            ...(config.signal ? { signal: config.signal } : {}),
+            ...(deps.onProgress ? { onProgress: deps.onProgress } : {}),
+          }
+        : undefined;
     const result =
       proposal.tool === "type"
         ? await config.hands.fillText(proposal.ref, value)
         : proposal.tool === "select"
-          ? await config.hands.chooseOption(proposal.ref, value)
+          ? config.hands.selectOption
+            ? await config.hands.selectOption(
+                proposal.ref,
+                value,
+                selectOptions,
+              )
+            : await config.hands.chooseOption(proposal.ref, value)
           : await config.hands.setToggle(proposal.ref, proposal.checked);
     const after = await config.hands.observe();
     const factOptions = {

@@ -183,7 +183,7 @@ export function createJobSearchRunner(
       scoringFingerprint,
       legacyContext,
     );
-    deps.store.requestDeferredFits(visibleIds);
+    if (visibleIds.length) deps.store.requestDeferredFits(visibleIds);
     return changed;
   };
   const enqueueSavedFits = (
@@ -269,21 +269,7 @@ export function createJobSearchRunner(
       refreshed = true;
       const fits = active?.fits ?? recoveryQueue;
       if (fits) {
-        if (fits === recoveryQueue && recoveryBackgroundIds) {
-          const urgent = new Set(
-            deps.store.unscoredJobIds(Number.MAX_SAFE_INTEGER, {
-              includeBackground: false,
-            }),
-          );
-          const all = deps.store.unscoredJobIds(Number.MAX_SAFE_INTEGER, {
-            includeBackground: true,
-          });
-          recoveryBackgroundIds.clear();
-          for (const id of all) {
-            if (!urgent.has(id)) recoveryBackgroundIds.add(id);
-          }
-        }
-        enqueueSavedFits(fits, contextChanged, fits === recoveryQueue);
+        enqueueSavedFits(fits, contextChanged, false);
       }
     } catch {
       if (profileFitTimer === timer) {
@@ -328,7 +314,7 @@ export function createJobSearchRunner(
   const retryRefusedFit = (): boolean => {
     if (!fitRefused || fitLifetime.signal.aborted || fitRequestRejected)
       return false;
-    if (!deps.store.unscoredJobIds(1, { includeBackground: true }).length) {
+    if (!deps.store.unscoredJobIds(1, { includeBackground: false }).length) {
       fitRefused = false;
       return false;
     }
@@ -1240,7 +1226,8 @@ export function createJobSearchRunner(
         (fits.needsAnotherPass ||
           (!nothingReadable &&
             !fitError &&
-            deps.store.unscoredJobIds(1).length > 0))
+            deps.store.unscoredJobIds(1, { includeBackground: false }).length >
+              0))
       )
         scheduleFit(
           FIT_RETRY_INITIAL_MS,
@@ -1722,25 +1709,20 @@ export function createJobSearchRunner(
               let hadUnansweredJobs = false;
               let backgroundRateLimitAttempts = 0;
 
-              // Search takes over dispatch at begin(). Between searches, give
-              // the warmed background lane a bounded share of Fit's slots.
+              // Search takes over dispatch at begin(). Startup and viewport-triggered
+              // passes only drain READY_FOR_FIT rows (includeBackground: false), never
+              // waking a full-DB background sweep.
               while (
                 !controller.signal.aborted &&
                 !fitRequestRejected &&
                 !fitRefused
               ) {
-                const urgentIds = new Set(
-                  deps.store.unscoredJobIds(Number.MAX_SAFE_INTEGER, {
-                    includeBackground: false,
-                  }),
-                );
-                const allIds = deps.store.unscoredJobIds(
+                const ids = deps.store.unscoredJobIds(
                   Number.MAX_SAFE_INTEGER,
-                  { includeBackground: true },
+                  { includeBackground: false },
                 );
-                const backgroundIds = new Set(
-                  allIds.filter((id) => !urgentIds.has(id)),
-                );
+                if (!ids.length) break;
+                const backgroundIds = new Set<number>();
 
                 const passController = new AbortController();
                 const forwardAbort = () => passController.abort();
@@ -1797,7 +1779,7 @@ export function createJobSearchRunner(
                 recoveryQueue = fits;
                 recoveryBackgroundIds = backgroundIds;
                 try {
-                  fits.refresh(allIds, visibleIds, false);
+                  fits.refresh(ids, visibleIds, false);
                   await fits.drain();
                 } finally {
                   controller.signal.removeEventListener("abort", forwardAbort);
@@ -1832,7 +1814,7 @@ export function createJobSearchRunner(
                         );
                   const remainingCount = deps.store.unscoredJobIds(
                     Number.MAX_SAFE_INTEGER,
-                    { includeBackground: true },
+                    { includeBackground: false },
                   ).length;
                   traceEvent("fit_background_rate_limit_backoff", {
                     kind: "provider_http_429",

@@ -65,6 +65,7 @@ export async function readListingInBrowser(
     context: BrowserListingReadContext;
     signal: AbortSignal;
     extraInstructions?: readonly string[];
+    extraHostnames?: readonly string[];
   },
 ): Promise<DiscoveryRunResult> {
   if (!deps.browserRuntime.runAgentDiscovery)
@@ -94,7 +95,12 @@ export async function readListingInBrowser(
       freshness: "any",
       sourceIds: [input.sourceId],
     },
-    navigationHostnames: [new URL(input.listing.url).hostname],
+    navigationHostnames: [
+      ...new Set([
+        new URL(input.listing.url).hostname,
+        ...(input.extraHostnames ?? []),
+      ]),
+    ],
     siteLabel: input.sourceLabel,
     siteInstructions: [
       "Read the supplied vacancy in full, including every requirement and any direct application link shown. This is a search listing read only, not an application and not a fit decision: retain this vacancy regardless of its expected fit. Preserve its complete text in description. Missing metadata is unknown, not a reason to drop a vacancy. Do not apply.",
@@ -149,8 +155,28 @@ export function createBrowserPostingReader(
       job.sightings.find((entry) => entry.url === job.url) ?? job.sightings[0];
     const companyHistory = deps.readCompanyHistory?.(job.company);
     const extraInstructions: string[] = [
-      "Pre-writer posting verification: check whether this vacancy is currently open and accepting active applications for this candidate before a tailored resume is written. Report a rejection (via extract_jobs rejected or save_jobs_from_data closedReason/rejection) ONLY for hard unavailability or ineligibility: category 'closed' if the posting is closed, expired, filled, or removed; category 'not_a_listing' if it is a waitlist, closed intake, or talent pool not accepting active applications for an open role; category 'place' if the posting or employer page states an explicit country, region, physical-residence, or work-authorization restriction that excludes this candidate given their location and work eligibility; category 'person_exclusion' if the posting or employer states an active application cooldown, re-application waiting period, or exhausted application cap given the recorded company application history. Do not reject for ordinary role fit, skill gaps, salary, or preferences.",
+      "Pre-writer posting verification: check whether this vacancy is currently open and accepting active applications for this candidate before a tailored resume is written. Even if full description text is visible on the page, confirm current live open and eligibility status (do not stop early on cached board text if the employer application destination is closed or restricted). Report a rejection (via extract_jobs rejected or save_jobs_from_data closedReason/rejection) ONLY for hard unavailability or ineligibility: category 'closed' if the posting is closed, expired, filled, or removed; category 'not_a_listing' if it is a waitlist, closed intake, or talent pool not accepting active applications for an open role; category 'place' if the posting or employer page states an explicit country, region, physical-residence, or work-authorization restriction that excludes this candidate given their location and work eligibility; category 'person_exclusion' if the posting or employer states an active application cooldown, re-application waiting period, or exhausted application cap given the recorded company application history; category 'unreadable' if the live posting cannot be loaded or verified. Do not reject for ordinary role fit, skill gaps, salary, or preferences.",
     ];
+    const extraHostnames: string[] = [];
+    const applyUrl = job.applyUrl?.trim();
+    if (applyUrl && applyUrl !== job.url) {
+      const parsedApplyUrl = URL.parse(applyUrl);
+      if (
+        parsedApplyUrl &&
+        (parsedApplyUrl.protocol === "http:" ||
+          parsedApplyUrl.protocol === "https:")
+      ) {
+        extraHostnames.push(parsedApplyUrl.hostname);
+        extraInstructions.push(
+          `Direct employer application URL on record for this posting: ${applyUrl}. If the board page does not itself confirm live application availability (for example, an aggregator listing whose description text stays cached), open this employer URL (or follow the page's Apply link) to confirm the posting is still open and eligible while keeping the complete vacancy description in description.`,
+        );
+      }
+    }
+    if (job.stageNote?.trim()) {
+      extraInstructions.push(
+        `Stored stage note for this posting (prior note only — verify current status directly on the live page): ${JSON.stringify(job.stageNote.trim())}.`,
+      );
+    }
     if (
       companyHistory &&
       (companyHistory.priorSends.length > 0 ||
@@ -205,11 +231,13 @@ export function createBrowserPostingReader(
           browserAgentPermissionsOf((await deps.readInputs()).settings),
       },
       extraInstructions,
+      ...(extraHostnames.length > 0 ? { extraHostnames } : {}),
       signal,
     });
     signal.throwIfAborted();
     const read = discovery.jobs.filter(
       (candidate) =>
+        candidate.requestedListingMatch?.same === false ||
         Boolean(candidate.searchRejection) ||
         candidate.listingDetailFetch?.outcome === "enriched",
     );

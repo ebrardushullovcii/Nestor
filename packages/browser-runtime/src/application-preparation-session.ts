@@ -30,6 +30,17 @@ export function guardApplicationPreparationSession(
     readPage: () => guard(() => session.readPage()),
     fillText: (ref, value) => guard(() => session.fillText(ref, value)),
     chooseOption: (ref, value) => guard(() => session.chooseOption(ref, value)),
+    ...(session.selectOption
+      ? {
+          selectOption: (
+            ref: string,
+            value: string,
+            options?: Parameters<
+              NonNullable<ApplyPageSession["selectOption"]>
+            >[2],
+          ) => guard(() => session.selectOption!(ref, value, options)),
+        }
+      : {}),
     ...(session.readOptions
       ? {
           readOptions: (ref: string) => guard(() => session.readOptions!(ref)),
@@ -37,8 +48,12 @@ export function guardApplicationPreparationSession(
       : {}),
     ...(session.inspectPicker
       ? {
-          inspectPicker: (ref: string) =>
-            guard(() => session.inspectPicker!(ref)),
+          inspectPicker: (
+            ref: string,
+            options?: Parameters<
+              NonNullable<ApplyPageSession["inspectPicker"]>
+            >[1],
+          ) => guard(() => session.inspectPicker!(ref, options)),
         }
       : {}),
     setToggle: (ref, checked) => guard(() => session.setToggle(ref, checked)),

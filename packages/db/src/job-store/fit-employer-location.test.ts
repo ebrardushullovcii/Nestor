@@ -23,15 +23,22 @@ const listing: FoundJob = {
   description: "Maintain the deployment platform.",
 };
 
-test("employer evidence stays in the urgent fit queue after a job moves to Applied", () => {
+test("employer evidence queues non-applied jobs for urgent fit while excluding already-applied jobs from background rescoring", () => {
   const store = openJobStore(":memory:");
   try {
     const {
-      added: [changed, historical, neverScored],
+      added: [activeResume, movedToApplied, historical, neverScored],
     } = store.saveFoundJobs({
       searchId: null,
       jobs: [
         listing,
+        {
+          ...listing,
+          title: "Staff Engineer",
+          url: "https://board.example.test/jobs/applied-one",
+          applyUrl: "https://employer.example.test/jobs/applied-one",
+          sourceJobId: "applied-one",
+        },
         {
           ...listing,
           title: "Support Engineer",
@@ -48,7 +55,7 @@ test("employer evidence stays in the urgent fit queue after a job moves to Appli
         },
       ],
     });
-    const scoredIds = [changed!, historical!];
+    const scoredIds = [activeResume!, movedToApplied!, historical!];
     store.syncFitContext("original-profile");
     store.setFit(
       scoredIds.map((id) => ({
@@ -59,28 +66,34 @@ test("employer evidence stays in the urgent fit queue after a job moves to Appli
         gaps: [],
       })),
     );
+    store.setStage([activeResume!], "resume");
     store.setStage([historical!, neverScored!], "applied");
     const evidence = {
       pageUrl: "https://employer.example.test/jobs/one",
       quote: "Remote, Canada; Remote, United States",
     };
-    store.recordEmployerPageLocation(changed!, evidence);
-    expect(store.getJob(changed!)).toMatchObject({
+    store.recordEmployerPageLocation(activeResume!, evidence);
+    store.recordEmployerPageLocation(movedToApplied!, {
+      pageUrl: "https://employer.example.test/jobs/applied-one",
+      quote: "Remote, Canada; Remote, United States",
+    });
+    expect(store.getJob(activeResume!)).toMatchObject({
       location: "Remote, Canada; Remote, United States",
       facts: {
         listingLocation: "Remote, Worldwide",
         employerPageLocation: evidence,
       },
     });
-    store.setStage([changed!], "applied");
+    store.setStage([movedToApplied!], "applied");
 
     store.syncFitContext("updated-profile");
+    // Non-applied resume job stays durably queued; already-applied rows are never background-rescored.
     expect(store.unscoredJobIds(10, { includeBackground: false })).toEqual([
-      changed,
+      activeResume,
     ]);
-    expect(store.unscoredJobIds(10)).toEqual([changed]);
-    expect(store.getJobForFit(changed!)).toMatchObject({
-      stage: "applied",
+    expect(store.unscoredJobIds(10)).toEqual([activeResume]);
+    expect(store.getJobForFit(activeResume!)).toMatchObject({
+      stage: "resume",
       location: "Remote, Canada; Remote, United States",
       fitStale: true,
       facts: {
@@ -88,11 +101,18 @@ test("employer evidence stays in the urgent fit queue after a job moves to Appli
         employerPageLocation: evidence,
       },
     });
+    expect(store.getJobForFit(movedToApplied!)).toBeNull();
+    expect(store.getJob(movedToApplied!)).toMatchObject({
+      stage: "applied",
+      location: "Remote, Canada; Remote, United States",
+      fitScore: 78,
+      fitStale: false,
+    });
     expect(store.getJob(historical!)?.fitStale).toBe(false);
 
     store.setFit([
       {
-        id: changed!,
+        id: activeResume!,
         score: 25,
         summary: "Employer limits remote eligibility",
         reasons: [],
@@ -100,8 +120,8 @@ test("employer evidence stays in the urgent fit queue after a job moves to Appli
       },
     ]);
     expect(store.unscoredJobIds(10)).toEqual([]);
-    expect(store.getJob(changed!)).toMatchObject({
-      stage: "applied",
+    expect(store.getJob(activeResume!)).toMatchObject({
+      stage: "resume",
       location: "Remote, Canada; Remote, United States",
       fitScore: 25,
       fitStale: false,

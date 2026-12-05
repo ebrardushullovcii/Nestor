@@ -1,7 +1,12 @@
 import { createContextParts } from "@nestor/agent-runtime";
-import type { ApplyPickerOptions, ApplyWriteResult } from "@nestor/contracts";
+import {
+  CandidateProfileSchema,
+  type ApplyWriteResult,
+} from "@nestor/contracts";
 import { describe, expect, it, vi } from "vitest";
+import type { LLMClient } from "../agent/contracts";
 import { createKeyboardTools } from "../keyboard-tools";
+import { runApplyAgent } from "./apply-agent";
 import { buildApplyFormObservation } from "./page-hands";
 import {
   formatBoundedOptionList,
@@ -71,12 +76,15 @@ function schoolObservation(value = ""): ApplyFormObservation {
 function makeConfig(overrides: {
   fillText?: (ref: string, text: string) => Promise<ApplyWriteResult>;
   chooseOption?: (ref: string, option: string) => Promise<ApplyWriteResult>;
-  inspectPicker?: (ref: string) => Promise<ApplyPickerOptions>;
+  selectOption?: ApplyAgentConfig["hands"]["selectOption"];
+  inspectPicker?: ApplyAgentConfig["hands"]["inspectPicker"];
   value?: () => string;
+  signal?: AbortSignal;
 }): ApplyAgentConfig {
   const observe = () =>
     Promise.resolve(schoolObservation(overrides.value?.() ?? ""));
   return {
+    ...(overrides.signal ? { signal: overrides.signal } : {}),
     hands: {
       observe,
       readText: () => Promise.resolve(""),
@@ -93,6 +101,9 @@ function makeConfig(overrides: {
       chooseOption:
         overrides.chooseOption ??
         (() => Promise.resolve({ ok: true, observedValue: "" })),
+      ...(overrides.selectOption
+        ? { selectOption: overrides.selectOption }
+        : {}),
       setToggle: () => Promise.resolve({ ok: true, observedValue: "checked" }),
       uploadFile: () => Promise.resolve({ ok: true, observedValue: "cv.pdf" }),
       scroll: () => Promise.resolve({ ok: true, observedValue: "scrolled" }),
@@ -526,5 +537,260 @@ describe("bounded giant combobox serialization", () => {
     expect(view.totalOptionCount).toBeNull();
     expect(view.observedOptionCount).toBe(1);
     expect(view.options).toEqual(["Only Observed Option"]);
+  });
+
+  it("forwards proposal.query and signal to inspectPicker and reports onProgress per inspected ref", async () => {
+    const controller = new AbortController();
+    const inspectPicker = vi.fn<
+      NonNullable<ApplyAgentConfig["hands"]["inspectPicker"]>
+    >(() =>
+      Promise.resolve({
+        searchable: true,
+        totalCount: null,
+        options: ["Riinvest College"],
+      }),
+    );
+    const onProgress = vi.fn();
+    const config = makeConfig({ inspectPicker, signal: controller.signal });
+
+    const outcome = await executeApplyProposal(
+      {
+        tool: "inspect_pickers",
+        refs: ["c0", "c999"],
+        query: "  Riinvest  ",
+      },
+      "",
+      {
+        config,
+        now: () => new Date("2026-12-03T12:00:00.000Z"),
+        guardState: createApplyGuardState(),
+        onProgress,
+      },
+    );
+
+    expect(outcome.kind).toBe("read");
+    expect(inspectPicker).toHaveBeenCalledTimes(1);
+    expect(inspectPicker).toHaveBeenCalledWith("c0", {
+      query: "Riinvest",
+      signal: controller.signal,
+      onProgress,
+    });
+    expect(onProgress).toHaveBeenCalledTimes(2);
+    const parsed = JSON.parse(outcome.kind === "read" ? outcome.text : "{}") as {
+      pickers: Array<{
+        ref: string;
+        options?: string[];
+        searchable?: boolean;
+        totalCount?: number | null;
+        error?: string;
+      }>;
+    };
+    expect(parsed.pickers).toEqual([
+      {
+        ref: "c0",
+        label: "Education — School",
+        options: ["Riinvest College"],
+        searchable: true,
+        totalCount: null,
+      },
+      {
+        ref: "c999",
+        error: "Stale or missing control; observe again.",
+      },
+    ]);
+  });
+
+  it("threads tool context signal and proposal.query through runApplyAgent into inspectPicker", async () => {
+    let abortedDuringCall: boolean | undefined;
+    const inspectPicker = vi.fn<
+      NonNullable<ApplyAgentConfig["hands"]["inspectPicker"]>
+    >((_ref, options) => {
+      abortedDuringCall = options?.signal?.aborted;
+      return Promise.resolve({
+        searchable: true,
+        totalCount: null,
+        options: ["Riinvest College"],
+      });
+    });
+    const config = makeConfig({ inspectPicker });
+    config.sources.profile = CandidateProfileSchema.parse({
+      id: "candidate_test",
+      firstName: "Robin",
+      lastName: "Ashford",
+      fullName: "Robin Ashford",
+      headline: "Engineer",
+      summary: "Builds internal tools.",
+      currentLocation: "Remote",
+      yearsExperience: 5,
+      baseResume: {
+        id: "resume_test",
+        fileName: "resume.txt",
+        uploadedAt: "2026-09-01T09:00:00.000Z",
+        textContent: "Engineer resume.",
+        textUpdatedAt: "2026-09-01T09:00:00.000Z",
+        extractionStatus: "ready",
+      },
+    });
+    let turn = 0;
+    const client: LLMClient = {
+      chatWithTools: () => {
+        turn += 1;
+        if (turn === 1) {
+          return Promise.resolve({
+            content: "",
+            toolCalls: [
+              {
+                id: "call-inspect",
+                type: "function",
+                function: {
+                  name: "inspect_pickers",
+                  arguments: JSON.stringify({
+                    refs: ["c0"],
+                    query: "Riinvest",
+                  }),
+                },
+              },
+            ],
+          });
+        }
+        return Promise.resolve({
+          content: "",
+          toolCalls: [
+            {
+              id: "call-finish",
+              type: "function",
+              function: {
+                name: "finish",
+                arguments: JSON.stringify({
+                  reason: "Inspected picker.",
+                }),
+              },
+            },
+          ],
+        });
+      },
+    };
+
+    const result = await runApplyAgent(config, client);
+    expect(result.reason).toBe("Inspected picker.");
+    expect(inspectPicker).toHaveBeenCalledTimes(1);
+    const [ref, opts] = inspectPicker.mock.calls[0];
+    expect(ref).toBe("c0");
+    expect(opts?.query).toBe("Riinvest");
+    expect(opts?.signal).toBeInstanceOf(AbortSignal);
+    expect(typeof opts?.onProgress).toBe("function");
+    expect(abortedDuringCall).toBe(false);
+  });
+
+  it("threads signal and onProgress through executeApplyProposal and runApplyAgent into selectOption", async () => {
+    const controller = new AbortController();
+    const onProgress = vi.fn();
+    let selected = "";
+    const selectOption = vi.fn<
+      NonNullable<ApplyAgentConfig["hands"]["selectOption"]>
+    >((_ref, option, options) => {
+      options?.onProgress?.();
+      selected = option;
+      return Promise.resolve({ ok: true, observedValue: option });
+    });
+    const config = makeConfig({
+      selectOption,
+      value: () => selected,
+      signal: controller.signal,
+    });
+
+    const outcome = await executeApplyProposal(
+      { tool: "select", ref: "c0", option: "University of Oxford" },
+      "",
+      {
+        config,
+        now: () => new Date("2026-12-03T12:00:00.000Z"),
+        guardState: createApplyGuardState(),
+        onProgress,
+      },
+    );
+    expect(outcome.kind).toBe("filled");
+    expect(selectOption).toHaveBeenCalledWith("c0", "University of Oxford", {
+      signal: controller.signal,
+      onProgress,
+    });
+    expect(onProgress).toHaveBeenCalledTimes(1);
+
+    // Also verify runApplyAgent wires its tool-context signal + onProgress into selectOption.
+    selected = "";
+    const agentSelectOption = vi.fn<
+      NonNullable<ApplyAgentConfig["hands"]["selectOption"]>
+    >((_ref, option, options) => {
+      options?.onProgress?.();
+      selected = option;
+      return Promise.resolve({ ok: true, observedValue: option });
+    });
+    const agentConfig = makeConfig({
+      selectOption: agentSelectOption,
+      value: () => selected,
+    });
+    agentConfig.sources.profile = CandidateProfileSchema.parse({
+      id: "candidate_test",
+      firstName: "Robin",
+      lastName: "Ashford",
+      fullName: "Robin Ashford",
+      headline: "Engineer",
+      summary: "Builds internal tools.",
+      currentLocation: "Remote",
+      yearsExperience: 5,
+      baseResume: {
+        id: "resume_test",
+        fileName: "resume.txt",
+        uploadedAt: "2026-09-01T09:00:00.000Z",
+        textContent: "Engineer resume.",
+        textUpdatedAt: "2026-09-01T09:00:00.000Z",
+        extractionStatus: "ready",
+      },
+    });
+    let turn = 0;
+    const client: LLMClient = {
+      chatWithTools: () => {
+        turn += 1;
+        if (turn === 1) {
+          return Promise.resolve({
+            content: "",
+            toolCalls: [
+              {
+                id: "call-select",
+                type: "function",
+                function: {
+                  name: "select",
+                  arguments: JSON.stringify({
+                    ref: "c0",
+                    option: "University of Oxford",
+                  }),
+                },
+              },
+            ],
+          });
+        }
+        return Promise.resolve({
+          content: "",
+          toolCalls: [
+            {
+              id: "call-finish",
+              type: "function",
+              function: {
+                name: "finish",
+                arguments: JSON.stringify({ reason: "Selected school." }),
+              },
+            },
+          ],
+        });
+      },
+    };
+    const result = await runApplyAgent(agentConfig, client);
+    expect(result.reason).toBe("Selected school.");
+    expect(agentSelectOption).toHaveBeenCalledTimes(1);
+    const [ref, option, opts] = agentSelectOption.mock.calls[0];
+    expect(ref).toBe("c0");
+    expect(option).toBe("University of Oxford");
+    expect(opts?.signal).toBeInstanceOf(AbortSignal);
+    expect(typeof opts?.onProgress).toBe("function");
   });
 });
