@@ -10,7 +10,9 @@ import {
 import { toWorkModeMask } from "./job-list";
 import { joinSavedJobs } from "./same-postings";
 import {
+  effectiveSubmittedLedgerOutcomes,
   hasSentApplication,
+  parseCanonicalJobId,
   sentElsewhere,
   sentPages,
   sentThroughPosting,
@@ -267,6 +269,30 @@ export function sanitizeApplyUrl(
   return trimmed;
 }
 
+const GENERIC_PORTAL_PATH_SEGMENTS = new Set([
+  "apply",
+  "application",
+  "applications",
+  "career",
+  "careers",
+  "en",
+  "en-gb",
+  "en-us",
+  "eu",
+  "de",
+  "fr",
+  "uk",
+  "us",
+  "hiring",
+  "job",
+  "jobs",
+  "join",
+  "join-us",
+  "openings",
+  "positions",
+  "work",
+]);
+
 /**
  * An apply link identifies a job only when it points at one form, not at a
  * careers home page or a generic login/error/blog page that every job shares.
@@ -276,10 +302,19 @@ export function isSpecificApplyUrl(url: string): boolean {
   try {
     if (isNonPostingApplyUrl(url)) return false;
     const parsed = withoutTracking(url);
+    const hasSpecificParam = [...parsed.searchParams.keys()].some(
+      (key) => key.toLowerCase() !== "campaign",
+    );
+    const segments = parsed.pathname
+      .toLowerCase()
+      .split("/")
+      .filter(Boolean);
+    const hasSpecificPath =
+      segments.length >= 2 &&
+      !segments.every((segment) => GENERIC_PORTAL_PATH_SEGMENTS.has(segment));
     return (
       (parsed.protocol === "http:" || parsed.protocol === "https:") &&
-      (parsed.search.length > 1 ||
-        parsed.pathname.split("/").filter(Boolean).length >= 2)
+      (hasSpecificParam || hasSpecificPath)
     );
   } catch {
     return false;
@@ -540,22 +575,36 @@ export function offBoardApplyPortal(
     if (sameHostSite(listingUrl, applyUrl)) return null;
     const hasPath = parsed.pathname.split("/").filter(Boolean).length >= 1;
     if (!hasPath && parsed.search.length <= 1) return null;
-    return normalizeUrl(applyUrl);
+    for (const key of [...parsed.searchParams.keys()]) {
+      if (key.toLowerCase() === "campaign") {
+        parsed.searchParams.delete(key);
+      }
+    }
+    return normalizeUrl(parsed.href);
   } catch {
     return null;
   }
 }
 
 const PORTAL_POSTING_PARAMS = [
-  "utm_campaign",
-  "campaign",
   "role",
+  "role_id",
   "position",
+  "position_id",
   "job",
+  "job_id",
+  "jobid",
   "opening",
+  "opening_id",
+  "posting",
+  "posting_id",
+  "req",
+  "req_id",
+  "requisition",
+  "requisition_id",
 ] as const;
 
-const GENERIC_PORTAL_CAMPAIGN_VALUES = new Set([
+const GENERIC_PORTAL_POSTING_VALUES = new Set([
   "apply",
   "careers",
   "default",
@@ -569,11 +618,15 @@ const GENERIC_PORTAL_CAMPAIGN_VALUES = new Set([
 ]);
 
 /**
- * Extracts posting-level identity carried on a generic off-board apply portal
- * URL (such as a role-specific `utm_campaign=senior_fullstack` parameter).
- * Returns null for bare generic portals like `https://careers.co/apply` so two
- * distinct same-title/same-location roles behind one portal stay separate
- * unless posting-level evidence links them.
+ * Extracts posting-level identity carried on an off-board apply portal URL
+ * when explicit posting evidence is present: a posting/role/job/opening/req
+ * identifier query parameter, or a canonical path / SPA hash route segment
+ * containing a posting identifier.
+ *
+ * Bare marketing/campaign parameters (`utm_campaign`, `campaign`) alone never
+ * qualify as posting-level identity, so two distinct roles sharing a generic
+ * portal and marketing tag (e.g. `https://careers.co/apply?utm_campaign=...`)
+ * stay separate unless corroborating posting-level evidence links them.
  */
 export function offBoardPortalPostingKey(
   listingUrl: string,
@@ -583,12 +636,36 @@ export function offBoardPortalPostingKey(
   if (!portal || !applyUrl) return null;
   try {
     const parsed = stripUrlCredentials(new URL(applyUrl.trim()));
+    const withoutCampaign = new URL(parsed.href);
+    for (const key of [...withoutCampaign.searchParams.keys()]) {
+      if (key.toLowerCase() === "campaign") {
+        withoutCampaign.searchParams.delete(key);
+      }
+    }
+    const portalKey = normalizeUrl(withoutCampaign.href);
     for (const param of PORTAL_POSTING_PARAMS) {
       const raw = parsed.searchParams.get(param)?.trim().toLowerCase();
-      if (!raw || raw.length < 3 || GENERIC_PORTAL_CAMPAIGN_VALUES.has(raw)) {
+      if (
+        !raw ||
+        (raw.length < 3 && !/^\d+$/u.test(raw)) ||
+        GENERIC_PORTAL_POSTING_VALUES.has(raw)
+      ) {
         continue;
       }
-      return `${portal}|${param}=${raw}`;
+      return `${portalKey}|${param}=${raw}`;
+    }
+    const pathSegments = parsed.pathname.split("/").filter(Boolean);
+    if (pathSegments.some(hasPostingIdentifierSegment)) {
+      return `${portalKey}|path=${portalKey}`;
+    }
+    if (parsed.hash.startsWith("#/") || parsed.hash.startsWith("#!")) {
+      const hashSegments = parsed.hash
+        .slice(2)
+        .split(/[/?#]/u)
+        .filter(Boolean);
+      if (hashSegments.some(hasPostingIdentifierSegment)) {
+        return `${portalKey}|hash=${parsed.hash.toLowerCase()}`;
+      }
     }
     return null;
   } catch {
@@ -813,29 +890,23 @@ export function findSentJobsByRecordedUrl(
       matched.add(row.job_id);
     }
   }
-  const ledgerRows = sql(
-    `SELECT j.id AS job_id, j.company, j.url, s.value AS outcome_json
-     FROM send_outcomes s
-     JOIN jobs j ON CAST(j.id AS TEXT) = s.job_id
-     WHERE json_valid(s.value) AND json_extract(s.value, '$.outcome') = 'submitted'`,
-  ).all() as {
-    job_id: number;
-    company: string;
-    url: string;
-    outcome_json: string;
-  }[];
-  for (const row of ledgerRows) {
-    if (matched.has(row.job_id)) continue;
-    if (!compatibleApplyTargetEmployer(row.company, company)) continue;
+  const jobLookup = sql("SELECT id, company, url FROM jobs WHERE id = ?");
+  for (const row of effectiveSubmittedLedgerOutcomes(sql)) {
+    const jobId = parseCanonicalJobId(row.jobId);
+    if (jobId === null || matched.has(jobId)) continue;
+    const job = jobLookup.get(jobId) as
+      | { id: number; company: string; url: string }
+      | undefined;
+    if (!job || !compatibleApplyTargetEmployer(job.company, company)) continue;
     const authoritativeUrl = extractAuthoritativeSendUrl({
-      outcomeJson: row.outcome_json,
+      outcomeJson: row.value,
     });
     if (
       authoritativeUrl &&
       (normalizeUrl(authoritativeUrl) === targetNormUrl ||
-        employerApplyTarget(row.url, authoritativeUrl) === targetNormUrl)
+        employerApplyTarget(job.url, authoritativeUrl) === targetNormUrl)
     ) {
-      matched.add(row.job_id);
+      matched.add(job.id);
     }
   }
   return [...matched].sort((a, b) => a - b);
@@ -1008,7 +1079,7 @@ export function samePostingCandidates(
     ) {
       // Two listings that only share a generic off-board portal (e.g.
       // `careers.co/apply`) stay distinct unless posting-level evidence links
-      // them (e.g. matching portal role/campaign identifier) and locations match.
+      // them (e.g. matching portal role/posting identifier) and locations match.
       if (
         !hasSetIntersection(options.portalPostingKeys, saved.portalPostingKeys)
       ) {

@@ -72,6 +72,10 @@ import {
   rebaseApplicationResumeArtifacts,
   rebaseResumePdfPath,
 } from "./document-paths";
+import {
+  effectiveLedgerOutcomes,
+  parseCanonicalJobId,
+} from "./sent-postings";
 
 const FAILED_APPLICATION_FALLBACK_ERROR =
   "Application stopped with an unrecorded error before completion.";
@@ -381,7 +385,7 @@ export function createApplicationStore(store: JobStore) {
           review_json: string | null;
         })[]
       ).map((record) => {
-        const safeUrl = sanitizeRecordedUrl(record.url) ?? record.url;
+        const safeUrl = sanitizeRecordedUrl(record.url) ?? "";
         const safeApplyUrl = record.apply_url
           ? (sanitizeRecordedUrl(record.apply_url) ?? null)
           : null;
@@ -2038,7 +2042,7 @@ export function readFitCompanyApplicationHistory(
     priorSends: Array<{
       company: string;
       title: string;
-      url: string;
+      url?: string;
       applyUrl: string | null;
       recordedUrls?: string[];
       submittedAt: string | null;
@@ -2047,7 +2051,7 @@ export function readFitCompanyApplicationHistory(
     priorStops: Array<{
       company: string;
       title: string;
-      url: string;
+      url?: string;
       applyUrl: string | null;
       recordedUrls?: string[];
       updatedAt: string;
@@ -2058,7 +2062,7 @@ export function readFitCompanyApplicationHistory(
     recordedOutcomes: Array<{
       company: string;
       title: string;
-      url: string;
+      url?: string;
       applyUrl: string | null;
       recordedUrls?: string[];
       state: string;
@@ -2085,8 +2089,8 @@ export function readFitCompanyApplicationHistory(
     return facts;
   };
 
-  const safePostingUrl = (url: string): string =>
-    sanitizeRecordedUrl(url) ?? url;
+  const safePostingUrl = (url: string): string | undefined =>
+    sanitizeRecordedUrl(url) ?? undefined;
   const safeApplyPostingUrl = (url: string | null): string | null =>
     url ? (sanitizeRecordedUrl(url) ?? null) : null;
 
@@ -2130,7 +2134,7 @@ export function readFitCompanyApplicationHistory(
   const knownJobUrls = new Map<number, Set<string>>();
   const registerKnownUrls = (
     jobId: number,
-    url: string,
+    url: string | undefined,
     applyUrl: string | null,
   ): Set<string> => {
     let set = knownJobUrls.get(jobId);
@@ -2147,8 +2151,6 @@ export function readFitCompanyApplicationHistory(
 
   const settledIdempotencyKeys = new Set<string>();
   const settledPreflightIds = new Set<string>();
-  const submittedJobIds = new Set<number>();
-  const submittedAppRecordIds = new Set<string>();
 
   const rows = store
     .sql(
@@ -2192,10 +2194,11 @@ export function readFitCompanyApplicationHistory(
     const known = registerKnownUrls(row.job_id, safeUrl, safeApplyUrl);
     const parsedOutcome = parseFitOutcomeJson(row.submission_outcome_json);
     if (parsedOutcome && parsedOutcome.outcome !== "outcome_uncertain") {
-      if (parsedOutcome.idempotencyKey)
+      if (parsedOutcome.idempotencyKey) {
         settledIdempotencyKeys.add(parsedOutcome.idempotencyKey);
-      if (parsedOutcome.preflightId)
+      } else if (parsedOutcome.preflightId) {
         settledPreflightIds.add(parsedOutcome.preflightId);
+      }
     }
     const recordedUrls = mergeRecordedUrls(
       undefined,
@@ -2228,13 +2231,11 @@ export function readFitCompanyApplicationHistory(
     const posting = {
       company: row.company,
       title: row.title,
-      url: safeUrl,
+      ...(safeUrl ? { url: safeUrl } : {}),
       applyUrl: safeApplyUrl,
       ...(recordedUrls ? { recordedUrls } : {}),
     };
     if (sent) {
-      submittedJobIds.add(row.job_id);
-      submittedAppRecordIds.add(`application_${row.id}`);
       markRepresentedLedgerKey(row.job_id, parsedOutcome);
       const entry = {
         ...posting,
@@ -2283,41 +2284,50 @@ export function readFitCompanyApplicationHistory(
     }
   }
 
-  // Include recorded send_outcomes (submitted, not_submitted, and unresolved
-  // uncertain sends) for matching employers, skipping stale uncertain rows.
-  const ledgerRows = (
-    store
-      .sql(
-        `SELECT j.id AS job_id, j.company, j.title, j.url, j.apply_url, s.value AS outcome_json
-         FROM send_outcomes s
-         JOIN jobs j ON CAST(j.id AS TEXT) = s.job_id
-         WHERE json_valid(s.value)
-         ORDER BY s.rowid DESC`,
-      )
-      .all() as {
-      job_id: number;
-      company: string;
-      title: string;
-      url: string;
-      apply_url: string | null;
-      outcome_json: string;
-    }[]
-  ).flatMap((row) => {
-    const name = normalizeEmployerKey(row.company);
+  // Include effective recorded send_outcomes (submitted, not_submitted, and
+  // unresolved uncertain sends) for matching employers, skipping historical
+  // revisions superseded in send_keys and stale uncertain rows.
+  const readLedgerJob = store.sql(
+    "SELECT id, company, title, url, apply_url FROM jobs WHERE id = ?",
+  );
+  const ledgerRows = effectiveLedgerOutcomes(store.sql).flatMap((entry) => {
+    const jobId = parseCanonicalJobId(entry.jobId);
+    if (jobId === null) return [];
+    const job = readLedgerJob.get(jobId) as
+      | {
+          id: number;
+          company: string;
+          title: string;
+          url: string;
+          apply_url: string | null;
+        }
+      | undefined;
+    if (!job) return [];
+    const name = normalizeEmployerKey(job.company);
     if (!names.has(name)) return [];
-    const parsed = parseFitOutcomeJson(row.outcome_json);
+    const parsed = parseFitOutcomeJson(entry.value);
     if (!parsed) return [];
     if (parsed.outcome !== "outcome_uncertain") {
-      if (parsed.idempotencyKey)
+      if (parsed.idempotencyKey) {
         settledIdempotencyKeys.add(parsed.idempotencyKey);
-      if (parsed.preflightId) settledPreflightIds.add(parsed.preflightId);
+      } else if (parsed.preflightId) {
+        settledPreflightIds.add(parsed.preflightId);
+      }
     }
-    if (parsed.outcome === "submitted") {
-      submittedJobIds.add(row.job_id);
-      if (parsed.applicationRecordId)
-        submittedAppRecordIds.add(parsed.applicationRecordId);
-    }
-    return [{ row, name, parsed }];
+    return [
+      {
+        row: {
+          job_id: job.id,
+          company: job.company,
+          title: job.title,
+          url: job.url,
+          apply_url: job.apply_url,
+          outcome_json: entry.value,
+        },
+        name,
+        parsed,
+      },
+    ];
   });
 
   const seenLedgerOutcomes = new Set<string>();
@@ -2326,10 +2336,9 @@ export function readFitCompanyApplicationHistory(
       parsed.outcome === "outcome_uncertain" &&
       ((parsed.idempotencyKey &&
         settledIdempotencyKeys.has(parsed.idempotencyKey)) ||
-        (parsed.preflightId && settledPreflightIds.has(parsed.preflightId)) ||
-        submittedJobIds.has(row.job_id) ||
-        (parsed.applicationRecordId &&
-          submittedAppRecordIds.has(parsed.applicationRecordId)))
+        (!parsed.idempotencyKey &&
+          parsed.preflightId &&
+          settledPreflightIds.has(parsed.preflightId)))
     ) {
       continue;
     }
@@ -2360,7 +2369,7 @@ export function readFitCompanyApplicationHistory(
         const entry = {
           company: row.company,
           title: row.title,
-          url: safeUrl,
+          ...(safeUrl ? { url: safeUrl } : {}),
           applyUrl: safeApplyUrl,
           ...(recordedUrls ? { recordedUrls } : {}),
           submittedAt: parsed.verifiedAt ?? parsed.attemptedAt ?? null,
@@ -2401,7 +2410,7 @@ export function readFitCompanyApplicationHistory(
       const entry: MutableFitHistory["recordedOutcomes"][number] = {
         company: row.company,
         title: row.title,
-        url: safeUrl,
+        ...(safeUrl ? { url: safeUrl } : {}),
         applyUrl: safeApplyUrl,
         ...(recordedUrls ? { recordedUrls } : {}),
         state:
@@ -2462,7 +2471,7 @@ export function readFitCompanyApplicationHistory(
         const entry = {
           company: row.company,
           title: row.title,
-          url: safeUrl,
+          ...(safeUrl ? { url: safeUrl } : {}),
           applyUrl: safeApplyUrl,
           submittedAt:
             row.applied_at === null ? null : toIso(row.applied_at),
@@ -2493,7 +2502,7 @@ export function readFitCompanyApplicationHistory(
       facts.recordedOutcomes.push({
         company: row.company,
         title: row.title,
-        url: safeUrl,
+        ...(safeUrl ? { url: safeUrl } : {}),
         applyUrl: safeApplyUrl,
         state: `tracker:${row.status}`,
         updatedAt: toIso(row.status_at),

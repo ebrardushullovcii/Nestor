@@ -9,7 +9,7 @@ import type {
 interface FitHistoryPosting {
   company: string;
   title: string;
-  url: string;
+  url?: string;
   applyUrl: string | null;
   /** Additional recorded employer/form URLs from application details or send outcomes. */
   recordedUrls?: readonly string[];

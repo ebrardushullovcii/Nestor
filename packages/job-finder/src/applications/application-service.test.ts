@@ -24,6 +24,7 @@ import {
   type ResumeLevel,
   type FoundJob,
   type RawApplyPage,
+  type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
 import { createApplicationStore } from "@nestor/db/applications";
 import {
@@ -7463,6 +7464,271 @@ it("readPriorSiteSendOutcomes detects multi-employer origins order-independently
   }
 });
 
+it("readPriorSiteSendOutcomes omits postingUrl when applyUrl, recordedUrls, and url are all rejected by sanitizeRecordedUrl", async () => {
+  const origin = "https://apply.rejected-url.test";
+  const at = "2026-12-02T10:00:00.000Z";
+  const rejectedApps = [
+    {
+      source: "applications" as const,
+      id: 91,
+      jobId: 901,
+      mode: "autonomous_submit" as const,
+      title: "JS URL Role",
+      company: "Rejected URL Co",
+      location: "Remote",
+      state: "submitted" as const,
+      attempt: 1,
+      queuedAt: at,
+      updatedAt: at,
+      submittedAt: at,
+      error: null,
+      url: "javascript:alert(1)",
+      applyUrl: "file:///etc/passwd",
+      recordedUrls: ["https://mail.google.com/mail/u/0/#inbox/secret"],
+      submissionOutcome: null,
+    },
+    {
+      source: "applications" as const,
+      id: 92,
+      jobId: 902,
+      mode: "autonomous_submit" as const,
+      title: "Mailbox URL Role",
+      company: "Rejected URL Co",
+      location: "Remote",
+      state: "submitted" as const,
+      attempt: 1,
+      queuedAt: at,
+      updatedAt: at,
+      submittedAt: at,
+      error: null,
+      url: "https://mail.google.com/mail/u/0/#inbox/abc",
+      applyUrl: "mailto:jobs@rejected-url.test",
+      recordedUrls: ["javascript:void(0)"],
+      submissionOutcome: null,
+    },
+  ];
+  const repository = {
+    listSubmissionOutcomeRecords: () =>
+      Promise.resolve([
+        {
+          id: "outcome-91",
+          preflightId: "preflight-91",
+          idempotencyKey: "application_91_attempt_1",
+          applicationRecordId: "application_91",
+          jobId: "901",
+          runId: "application_run_91",
+          resultId: "application_91_attempt_1",
+          outcome: "submitted" as const,
+          attemptedAt: at,
+          verifiedAt: at,
+          evidence: [
+            {
+              kind: "employer_site_state" as const,
+              observedAt: at,
+              destination: { origin, safePath: "/" },
+              summary: "Application submitted.",
+            },
+          ],
+        },
+      ]),
+    getSubmissionPreflightRecord: () => Promise.resolve(null),
+  };
+
+  const outcomes = await readPriorSiteSendOutcomes(repository, origin, {
+    company: "Rejected URL Co",
+    applications: rejectedApps,
+  });
+
+  expect(outcomes).toHaveLength(2);
+  for (const outcome of outcomes) {
+    expect(outcome.postingUrl).toBeUndefined();
+    expect("postingUrl" in outcome).toBe(false);
+  }
+  const serialized = JSON.stringify(outcomes);
+  expect(serialized).not.toContain("javascript:");
+  expect(serialized).not.toContain("file:///");
+  expect(serialized).not.toContain("mail.google.com");
+  expect(serialized).not.toContain("mailto:");
+});
+
+it("readPriorSiteSendOutcomes honors effective send_keys revisions, keeps distinct effective uncertain keys visible, and prefers receipt evidence URL", async () => {
+  const origin = "https://jobs.ashby.test";
+  const t1 = "2026-12-01T10:00:00.000Z";
+  const t2 = "2026-12-01T10:02:00.000Z";
+  const t3 = "2026-12-01T10:05:00.000Z";
+
+  const makeOutcome = (
+    id: string,
+    idempotencyKey: string,
+    preflightId: string,
+    outcome: "submitted" | "not_submitted" | "outcome_uncertain",
+    safePath: string,
+    summary: string,
+    attemptedAt: string,
+    verifiedAt: string | null,
+  ) => ({
+    id,
+    preflightId,
+    idempotencyKey,
+    authorityEnvelopeId: "auth_1",
+    authorityRevision: 1,
+    runId: "run_1",
+    jobId: "700",
+    resultId: "application_700_attempt_1",
+    applicationRecordId: "application_700",
+    outcome,
+    attemptedAt,
+    verifiedAt,
+    evidence: [
+      {
+        id: `ev_${id}`,
+        kind: "employer_site_state" as const,
+        observedAt: verifiedAt ?? attemptedAt,
+        destination: { origin, safePath },
+        artifactRefId: null,
+        summary,
+      },
+    ],
+    retry:
+      outcome === "submitted"
+        ? { eligible: false, blockReason: "submission_confirmed" as const }
+        : outcome === "outcome_uncertain"
+          ? { eligible: false, blockReason: "outcome_uncertain" as const }
+          : { eligible: true, blockReason: null },
+  });
+
+  // Key 1: submitted -> not_submitted (superseded confirmation must NOT leak)
+  const k1Old = makeOutcome(
+    "out_k1_old",
+    "idem_k1",
+    "pf_k1",
+    "submitted",
+    "/acme/role-1/application",
+    "Premature confirmation.",
+    t1,
+    t1,
+  );
+  const k1New = makeOutcome(
+    "out_k1_new",
+    "idem_k1",
+    "pf_k1",
+    "not_submitted",
+    "/acme/role-1/application",
+    "Revised to not submitted.",
+    t1,
+    t2,
+  );
+  // Key 2: submitted -> outcome_uncertain (must surface outcome_uncertain, not old submitted)
+  const k2Old = makeOutcome(
+    "out_k2_old",
+    "idem_k2",
+    "pf_k2",
+    "submitted",
+    "/acme/role-2/application",
+    "Old unverified submit.",
+    t1,
+    t1,
+  );
+  const k2New = makeOutcome(
+    "out_k2_new",
+    "idem_k2",
+    "pf_k2",
+    "outcome_uncertain",
+    "/acme/role-2/application",
+    "Revised to uncertain after site check.",
+    t1,
+    null,
+  );
+  // Key 3: distinct confirmed submitted send on the same job (must stay confirmed AND not hide Key 2)
+  const k3Confirmed = makeOutcome(
+    "out_k3_ok",
+    "idem_k3",
+    "pf_k3",
+    "submitted",
+    "/acme/role-3/application",
+    "Confirmed on employer portal.",
+    t3,
+    t3,
+  );
+
+  const keyPointers = new Map<
+    string,
+    { outcomeId: string; outcome: "submitted" | "not_submitted" | "outcome_uncertain" }
+  >([
+    ["idem_k1", { outcomeId: "out_k1_new", outcome: "not_submitted" }],
+    ["idem_k2", { outcomeId: "out_k2_new", outcome: "outcome_uncertain" }],
+    ["idem_k3", { outcomeId: "out_k3_ok", outcome: "submitted" }],
+  ]);
+
+  const repository = {
+    listSubmissionOutcomeRecords: () =>
+      Promise.resolve([k1Old, k1New, k2Old, k2New, k3Confirmed]),
+    getSubmissionPreflightRecord: () => Promise.resolve(null),
+    getSubmissionIdempotencyRecord: (idempotencyKey: string) => {
+      const pointer = keyPointers.get(idempotencyKey);
+      return Promise.resolve(
+        pointer
+          ? ({
+              id: `key_${idempotencyKey}`,
+              idempotencyKey,
+              preflightId: `pf_${idempotencyKey}`,
+              authorityEnvelopeId: "auth_1",
+              authorityRevision: 1,
+              runId: "run_1",
+              jobId: "700",
+              resultId: "application_700_attempt_1",
+              applicationRecordId: "application_700",
+              status:
+                pointer.outcome === "outcome_uncertain"
+                  ? "outcome_uncertain"
+                  : "resolved",
+              revision: 2,
+              createdAt: t1,
+              updatedAt: t3,
+              armedAt: t1,
+              revokedAt: null,
+              outcomeId: pointer.outcomeId,
+              outcome: pointer.outcome,
+            } as const)
+          : null,
+      );
+    },
+  };
+
+  const outcomes = await readPriorSiteSendOutcomes(repository, origin, {
+    company: "Acme",
+    applications: [
+      {
+        source: "applications" as const,
+        id: 700,
+        jobId: 700,
+        mode: "autonomous_submit" as const,
+        title: "Staff Engineer",
+        company: "Acme",
+        location: "Remote",
+        state: "submitted" as const,
+        attempt: 3,
+        queuedAt: t1,
+        updatedAt: t3,
+        submittedAt: t3,
+        error: null,
+        url: "https://board.test/jobs/700",
+        applyUrl: `${origin}/acme/current-other-form/application`,
+        submissionOutcome: null,
+      },
+    ],
+  });
+
+  expect(outcomes.map((o) => [o.outcome, o.evidence[0]])).toEqual([
+    ["not_submitted", "Revised to not submitted."],
+    ["outcome_uncertain", "Revised to uncertain after site check."],
+    ["submitted", "Confirmed on employer portal."],
+  ]);
+  expect(
+    outcomes.find((o) => o.outcome === "submitted")?.postingUrl,
+  ).toBe(`${origin}/acme/role-3/application`);
+});
+
 it("resumed own_browser handoff does not resurrect a field cleared in the resumed run from the prior send snapshot", async () => {
   const f = await setup(1);
   f.deps.authorityRepository = createSendGuards(f.jobs);
@@ -8299,4 +8565,155 @@ it("startup reconciliation during service.start() keeps a reworded different-key
   );
   expect(f.execute).toHaveBeenCalledOnce();
   expect(f.applications.getApplication(appB.id)?.state).toBe("needs_you");
+});
+
+it("readPriorSiteSendOutcomes loads send_keys once via listSubmissionIdempotencyRecords and matches Fit on missing/wrong-key fallbacks", async () => {
+  const origin = "https://jobs.ashby.test";
+  const makeOutcome = (
+    overrides: Partial<SubmissionOutcomeRecord> & {
+      id: string;
+      idempotencyKey: string;
+      preflightId: string;
+      jobId: string;
+      outcome: SubmissionOutcomeRecord["outcome"];
+    },
+  ): SubmissionOutcomeRecord => ({
+    authorityEnvelopeId: `application_${overrides.jobId}`,
+    authorityRevision: 1,
+    runId: `application_run_${overrides.jobId}`,
+    resultId: `application_${overrides.jobId}_attempt_1`,
+    applicationRecordId: `application_${overrides.jobId}`,
+    attemptedAt: "2026-12-01T10:00:00.000Z",
+    verifiedAt: null,
+    evidence: [
+      {
+        id: `ev_${overrides.id}`,
+        kind: "employer_site_state",
+        observedAt: overrides.verifiedAt ?? "2026-12-01T10:00:00.000Z",
+        destination: { origin, safePath: `/co/job-${overrides.jobId}/apply` },
+        artifactRefId: null,
+        summary: `summary for ${overrides.id}`,
+      },
+    ],
+    retry: {
+      eligible: overrides.outcome === "not_submitted",
+      blockReason:
+        overrides.outcome === "submitted"
+          ? "submission_confirmed"
+          : overrides.outcome === "outcome_uncertain"
+            ? "outcome_uncertain"
+            : null,
+    },
+    browserAction: {
+      reason: "model_observed_outcome",
+      detail: `detail for ${overrides.id}`,
+      actionAttempted: true,
+      actionIssued: true,
+      actionCompleted: true,
+    },
+    ...overrides,
+  });
+
+  // Two distinct historical keys:
+  // - key_a has a wrong-key pointer (pointing to key_b's outcome!) so key_a must
+  //   fall back by latest timestamp (picking out_a_newer over out_z_older).
+  // - key_b has a valid pointer to out_b_rev (not_submitted), superseding out_b_sub.
+  const outcomes: SubmissionOutcomeRecord[] = [
+    makeOutcome({
+      id: "out_a_newer",
+      idempotencyKey: "key_a",
+      preflightId: "pf_a",
+      jobId: "101",
+      outcome: "submitted",
+      verifiedAt: "2026-12-01T10:05:00.000Z",
+    }),
+    makeOutcome({
+      id: "out_z_older",
+      idempotencyKey: "key_a",
+      preflightId: "pf_a",
+      jobId: "101",
+      outcome: "not_submitted",
+      verifiedAt: "2026-12-01T10:01:00.000Z",
+    }),
+    makeOutcome({
+      id: "out_b_sub",
+      idempotencyKey: "key_b",
+      preflightId: "pf_b",
+      jobId: "102",
+      outcome: "submitted",
+      verifiedAt: "2026-12-01T10:00:00.000Z",
+    }),
+    makeOutcome({
+      id: "out_b_rev",
+      idempotencyKey: "key_b",
+      preflightId: "pf_b",
+      jobId: "102",
+      outcome: "not_submitted",
+      verifiedAt: "2026-12-01T10:02:00.000Z",
+    }),
+  ];
+
+  const listKeys = vi.fn().mockResolvedValue([
+    {
+      id: "sk_a",
+      idempotencyKey: "key_a",
+      preflightId: "pf_a",
+      authorityEnvelopeId: "application_101",
+      authorityRevision: 1,
+      runId: "application_run_101",
+      jobId: "101",
+      resultId: "application_101_attempt_1",
+      applicationRecordId: "application_101",
+      status: "resolved",
+      revision: 4,
+      createdAt: "2026-12-01T10:00:00.000Z",
+      updatedAt: "2026-12-01T10:02:00.000Z",
+      armedAt: "2026-12-01T10:00:00.000Z",
+      outcomeId: "out_b_rev",
+      outcome: "not_submitted",
+      revokedAt: null,
+    },
+    {
+      id: "sk_b",
+      idempotencyKey: "key_b",
+      preflightId: "pf_b",
+      authorityEnvelopeId: "application_102",
+      authorityRevision: 1,
+      runId: "application_run_102",
+      jobId: "102",
+      resultId: "application_102_attempt_1",
+      applicationRecordId: "application_102",
+      status: "resolved",
+      revision: 4,
+      createdAt: "2026-12-01T10:00:00.000Z",
+      updatedAt: "2026-12-01T10:02:00.000Z",
+      armedAt: "2026-12-01T10:00:00.000Z",
+      outcomeId: "out_b_rev",
+      outcome: "not_submitted",
+      revokedAt: null,
+    },
+  ]);
+  const getKey = vi.fn();
+
+  const prior = await readPriorSiteSendOutcomes(
+    {
+      listSubmissionOutcomeRecords: vi.fn().mockResolvedValue(outcomes),
+      getSubmissionPreflightRecord: vi.fn().mockResolvedValue(null),
+      listSubmissionIdempotencyRecords: listKeys,
+      getSubmissionIdempotencyRecord: getKey,
+    },
+    origin,
+  );
+
+  expect(listKeys).toHaveBeenCalledTimes(1);
+  expect(getKey).not.toHaveBeenCalled();
+  expect(
+    prior.map((item) => ({
+      outcome: item.outcome,
+      evidence: item.evidence[0],
+    })),
+  ).toEqual([
+    { outcome: "submitted", evidence: "summary for out_a_newer" },
+    { outcome: "not_submitted", evidence: "summary for out_b_rev" },
+  ]);
 });

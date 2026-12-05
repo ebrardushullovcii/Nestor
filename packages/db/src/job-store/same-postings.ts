@@ -11,7 +11,12 @@ import {
   samePostingCandidates,
   savedPostingFacts,
 } from "./found-jobs";
-import { sentPages, sentThrough } from "./sent-postings";
+import {
+  effectiveSubmittedLedgerOutcomes,
+  parseCanonicalJobId,
+  sentPages,
+  sentThrough,
+} from "./sent-postings";
 import type { Statements } from "./statements";
 
 export interface SamePostingMerge {
@@ -268,16 +273,18 @@ export function mergeSamePostings(sql: Statements): SamePostingMergeReport {
       }),
     );
   }
-  for (const row of sql(
-    `SELECT j.id AS job_id, s.value AS outcome_json
-     FROM send_outcomes s
-     JOIN jobs j ON CAST(j.id AS TEXT) = s.job_id
-     WHERE json_valid(s.value) AND json_extract(s.value, '$.outcome') = 'submitted'
-     ORDER BY j.id`,
-  ).all() as { job_id: number; outcome_json: string }[]) {
+  const submittedLedgerRows = effectiveSubmittedLedgerOutcomes(sql)
+    .flatMap((row) => {
+      const jobId = parseCanonicalJobId(row.jobId);
+      return jobId !== null && jobsById.has(jobId)
+        ? [{ jobId, outcomeJson: row.value }]
+        : [];
+    })
+    .sort((left, right) => left.jobId - right.jobId);
+  for (const row of submittedLedgerRows) {
     registerRecordedSubmittedUrl(
-      row.job_id,
-      extractAuthoritativeSendUrl({ outcomeJson: row.outcome_json }),
+      row.jobId,
+      extractAuthoritativeSendUrl({ outcomeJson: row.outcomeJson }),
     );
   }
 
