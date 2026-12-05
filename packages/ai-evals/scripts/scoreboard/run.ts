@@ -23,11 +23,10 @@ import type { Run } from "./types.ts";
 
 const root = path.resolve(import.meta.dirname, "../../../..");
 const heavy = path.join(os.homedir(), "Projects/nestor-agent-work/bin/heavy");
-// Driver migration is confined to this constant. No journey imports the skill.
+// Isolated-app driver lookup is confined to this constant.
 const DRIVER_PATHS = [
   "packages/ai-evals/scripts/isolated-app/cli.mjs",
   "packages/ai-evals/scripts/isolated-app/lib/cli.mjs",
-  ".claude/skills/verify-nestor/bin/lib/cli.mjs",
 ];
 const args = parseArgs({
   options: {

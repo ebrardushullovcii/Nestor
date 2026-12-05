@@ -33,7 +33,7 @@ Question audit rules are deliberately visible in `report.ts`. They classify know
 
 During setup the isolated driver holds its configured replica GET reads. Stop aborts those requests normally; setup then releases the hold before the measured search starts. The release survives the scenario's app restart. The driver currently matches its base origin exactly, so distinct replica aliases can return early results during setup. The journey records the retained inventory before the measured search without deleting results. Alias-aware setup holding belongs to the separate isolated-driver change.
 
-The driver location is confined to `DRIVER_PATHS` in `run.ts`, preferring `packages/ai-evals/scripts/isolated-app/` and falling back to the old verify-nestor driver. Journey code is self-contained here and has no imports from the removable skill.
+The driver location is confined to `DRIVER_PATHS` in `run.ts` under `packages/ai-evals/scripts/isolated-app/`. Journey code is self-contained here.
 
 `--scenario workday-prompts` sends one application on `/workday-prompts/apply/1` (Send for me), the five-step Workday-shaped replica: prompts whose results open only after Enter, chosen items kept as pills beside the search box, a phone code that already holds a pill, and Skills needing five or more. Its setup imports Jamie with a full-stack record listing seven skills (`resume-import-workday-prompts.txt`). It passes when the app records the send, the replica accepted exactly one POST, and every submitted skill (at least five) is one of the record's. The submitted source, phone code and veteran answer are reported.
 
