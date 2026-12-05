@@ -1115,7 +1115,7 @@ it("collapses legal-form agency aliases and same-board reposts while preserving 
     location: "EMEA, CET +/- 3 hours",
     url: "https://www.workingnomads.test/jobs/senior-fullstack-developer-reactjs-nodejs-proxify-2007974",
     applyUrl:
-      "https://career.proxify.test/apply?utm_source=workingnomads&utm_campaign=senior_fullstack",
+      "https://career.proxify.test/apply?utm_source=workingnomads&utm_campaign=senior_fullstack&role=senior_fullstack",
     sourceId: "wn",
     sourceLabel: "workingnomads",
     facts: {
@@ -1129,7 +1129,7 @@ it("collapses legal-form agency aliases and same-board reposts while preserving 
     location: "Anywhere in the World",
     url: "https://weworkremotely.test/remote-jobs/proxify-ab-senior-fullstack-developer-react-js-node-js-6",
     applyUrl:
-      "https://career.proxify.test/apply?utm_source=weworkremotely&utm_campaign=senior_fullstack",
+      "https://career.proxify.test/apply?utm_source=weworkremotely&utm_campaign=senior_fullstack&role=senior_fullstack",
     sourceId: "wwr",
     sourceLabel: "weworkremotely",
   });
@@ -1186,7 +1186,7 @@ it("collapses legal-form agency aliases and same-board reposts while preserving 
   expect(report.keptApart).toEqual([]);
   // Proxify copies linked by posting-level evidence (prox4 via applyLinkFollowedUrl,
   // prox2 + prox3 across boards via normalized Proxify/Proxify AB alias + shared
-  // utm_campaign=senior_fullstack) collapse into prox3 (shortlisted), while
+  // explicit role=senior_fullstack param) collapse into prox3 (shortlisted), while
   // unlinked same-board listing prox1 stays distinct.
   expect(store.getJob(prox3)?.stage).toBe("shortlisted");
   expect(store.getJob(prox3)?.sightings).toHaveLength(3);
@@ -1494,4 +1494,126 @@ it("uses only the authoritative final send URL for backfill and strong keys, nev
   });
   expect(fresh2000.added).toEqual([]);
   expect(fresh2000.ids).toEqual([submittedJobId]);
+});
+
+it("never collapses distinct listings behind a generic portal sharing only bare utm_campaign or campaign, while linking listings with corroborating posting evidence", () => {
+  const store = open();
+
+  // 1. Bare utm_campaign alone on a generic /apply portal must NOT collapse across boards.
+  const bareUtm = store.saveFoundJobs({
+    searchId: "s1",
+    jobs: [
+      posting({
+        company: "Campaign Portal Co",
+        title: "Senior Fullstack Engineer",
+        location: "Remote",
+        url: "https://board-a.test/jobs/campaign-portal-team-a",
+        applyUrl:
+          "https://careers.campaign-portal.test/apply?utm_source=board_a&utm_campaign=senior_fullstack",
+        sourceId: "board-a",
+        sourceJobId: null,
+      }),
+      posting({
+        company: "Campaign Portal Co AB",
+        title: "Senior Fullstack Engineer",
+        location: "Remote",
+        url: "https://board-b.test/jobs/campaign-portal-team-b",
+        applyUrl:
+          "https://careers.campaign-portal.test/apply?utm_source=board_b&utm_campaign=senior_fullstack",
+        sourceId: "board-b",
+        sourceJobId: null,
+      }),
+    ],
+  });
+  expect(bareUtm.added).toHaveLength(2);
+  expect(bareUtm.merged).toEqual([]);
+  expect(store.mergeSamePostings().merged).toEqual([]);
+
+  // 2. Bare campaign param alone on a generic /apply portal must NOT collapse either.
+  const bareCampaign = store.saveFoundJobs({
+    searchId: "s2",
+    jobs: [
+      posting({
+        company: "Campaign Param Co",
+        title: "Senior Fullstack Engineer",
+        location: "Remote",
+        url: "https://board-a.test/jobs/campaign-param-team-a",
+        applyUrl:
+          "https://careers.campaign-param.test/apply?campaign=senior_fullstack",
+        sourceId: "board-a",
+        sourceJobId: null,
+      }),
+      posting({
+        company: "Campaign Param Co",
+        title: "Senior Fullstack Engineer",
+        location: "Remote",
+        url: "https://board-b.test/jobs/campaign-param-team-b",
+        applyUrl:
+          "https://careers.campaign-param.test/apply?campaign=senior_fullstack",
+        sourceId: "board-b",
+        sourceJobId: null,
+      }),
+    ],
+  });
+  expect(bareCampaign.added).toHaveLength(2);
+  expect(bareCampaign.merged).toEqual([]);
+  expect(store.mergeSamePostings().merged).toEqual([]);
+
+  // 3. Explicit posting-level param (role / job_id) DOES link across boards.
+  const explicitParam = store.saveFoundJobs({
+    searchId: "s3",
+    jobs: [
+      posting({
+        company: "Explicit Param Co",
+        title: "Senior Fullstack Engineer",
+        location: "Remote",
+        url: "https://board-a.test/jobs/explicit-param-1",
+        applyUrl:
+          "https://careers.explicit-param.test/apply?utm_campaign=q4&role=senior_fullstack",
+        sourceId: "board-a",
+        sourceJobId: null,
+      }),
+      posting({
+        company: "Explicit Param Co Ltd",
+        title: "Senior Fullstack Engineer",
+        location: "Remote",
+        url: "https://board-b.test/jobs/explicit-param-2",
+        applyUrl:
+          "https://careers.explicit-param.test/apply?utm_campaign=spring&role=senior_fullstack",
+        sourceId: "board-b",
+        sourceJobId: null,
+      }),
+    ],
+  });
+  expect(explicitParam.added).toHaveLength(1);
+  expect(explicitParam.merged).toEqual(explicitParam.added);
+
+  // 4. Corroborating SPA hash route with posting ID DOES link across boards.
+  const hashPosting = store.saveFoundJobs({
+    searchId: "s4",
+    jobs: [
+      posting({
+        company: "Hash Portal Co",
+        title: "Senior Fullstack Engineer",
+        location: "Remote",
+        url: "https://board-a.test/jobs/hash-portal-1",
+        applyUrl:
+          "https://careers.hash-portal.test/apply?utm_campaign=q4#/jobs/req-4201",
+        sourceId: "board-a",
+        sourceJobId: null,
+      }),
+      posting({
+        company: "Hash Portal Co",
+        title: "Senior Fullstack Engineer",
+        location: "Remote",
+        url: "https://board-b.test/jobs/hash-portal-2",
+        applyUrl:
+          "https://careers.hash-portal.test/apply?utm_campaign=spring#/jobs/req-4201",
+        sourceId: "board-b",
+        sourceJobId: null,
+      }),
+    ],
+  });
+  expect(hashPosting.added).toHaveLength(1);
+  expect(hashPosting.merged).toEqual(hashPosting.added);
 });

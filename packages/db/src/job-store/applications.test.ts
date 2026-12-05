@@ -5202,3 +5202,393 @@ it("queues and claims shortlisted jobs without pre-written resumes when writeRes
   ).toEqual(new Set([unwritten, queued]));
   expect(applications.claimNext()).toBeNull();
 });
+
+it("readFitCompanyApplicationHistory honors effective send_outcomes revisions and preserves distinct confirmed keys", () => {
+  const { jobs } = open();
+  const [notSubJob, uncJob, mixedJob] = add(jobs, 3, "found") as [
+    number,
+    number,
+    number,
+  ];
+  const t1 = "2026-12-01T10:00:00.000Z";
+  const t2 = "2026-12-01T10:05:00.000Z";
+
+  jobs
+    .sql("UPDATE jobs SET company=?, title=? WHERE id=?")
+    .run("RevFitNotSub", "Senior Engineer", notSubJob);
+  jobs
+    .sql("UPDATE jobs SET company=?, title=? WHERE id=?")
+    .run("RevFitUncertain", "Staff Engineer", uncJob);
+  jobs
+    .sql("UPDATE jobs SET company=?, title=? WHERE id=?")
+    .run("RevFitMixed", "Principal Engineer", mixedJob);
+
+  const insertKey = jobs.sql(
+    "INSERT INTO send_keys (id, idempotency_key, preflight_id, value) VALUES (?, ?, ?, ?)",
+  );
+  const insertOutcome = jobs.sql(
+    "INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)",
+  );
+
+  // 1. submitted -> not_submitted via send_keys revision
+  insertOutcome.run(
+    "out_ns_old",
+    String(notSubJob),
+    JSON.stringify({
+      id: "out_ns_old",
+      outcome: "submitted",
+      idempotencyKey: "idem_ns",
+      preflightId: "pf_ns",
+      attemptedAt: t1,
+      verifiedAt: t1,
+      evidence: [
+        {
+          summary: "Stale initial submission.",
+          destination: {
+            origin: "https://jobs.ashby.test",
+            safePath: "/revfitnotsub/stale-role/application",
+          },
+        },
+      ],
+    }),
+  );
+  insertOutcome.run(
+    "out_ns_rev",
+    String(notSubJob),
+    JSON.stringify({
+      id: "out_ns_rev",
+      outcome: "not_submitted",
+      idempotencyKey: "idem_ns",
+      preflightId: "pf_ns",
+      attemptedAt: t1,
+      verifiedAt: t2,
+      evidence: [
+        {
+          summary: "Confirmed not submitted on employer site.",
+          destination: {
+            origin: "https://jobs.ashby.test",
+            safePath: "/revfitnotsub/stale-role/application",
+          },
+        },
+      ],
+    }),
+  );
+  insertKey.run(
+    "key_ns",
+    "idem_ns",
+    "pf_ns",
+    JSON.stringify({
+      id: "key_ns",
+      idempotencyKey: "idem_ns",
+      preflightId: "pf_ns",
+      status: "resolved",
+      outcomeId: "out_ns_rev",
+      outcome: "not_submitted",
+    }),
+  );
+
+  // 2. submitted -> outcome_uncertain via send_keys revision
+  insertOutcome.run(
+    "out_unc_old",
+    String(uncJob),
+    JSON.stringify({
+      id: "out_unc_old",
+      outcome: "submitted",
+      idempotencyKey: "idem_unc",
+      preflightId: "pf_unc",
+      attemptedAt: t1,
+      verifiedAt: t1,
+      evidence: [
+        {
+          summary: "Stale optimistic submission.",
+          destination: {
+            origin: "https://jobs.ashby.test",
+            safePath: "/revfituncertain/role/application",
+          },
+        },
+      ],
+    }),
+  );
+  insertOutcome.run(
+    "out_unc_rev",
+    String(uncJob),
+    JSON.stringify({
+      id: "out_unc_rev",
+      outcome: "outcome_uncertain",
+      idempotencyKey: "idem_unc",
+      preflightId: "pf_unc",
+      attemptedAt: t1,
+      verifiedAt: null,
+      evidence: [
+        {
+          summary: "Revised back to uncertain.",
+          destination: {
+            origin: "https://jobs.ashby.test",
+            safePath: "/revfituncertain/role/application",
+          },
+        },
+      ],
+    }),
+  );
+  insertKey.run(
+    "key_unc",
+    "idem_unc",
+    "pf_unc",
+    JSON.stringify({
+      id: "key_unc",
+      idempotencyKey: "idem_unc",
+      preflightId: "pf_unc",
+      status: "outcome_uncertain",
+      outcomeId: "out_unc_rev",
+      outcome: "outcome_uncertain",
+    }),
+  );
+
+  // 3. Same job with revised-away key AND distinct confirmed submitted key
+  insertOutcome.run(
+    "out_mix_rev_old",
+    String(mixedJob),
+    JSON.stringify({
+      id: "out_mix_rev_old",
+      outcome: "submitted",
+      idempotencyKey: "idem_mix_rev",
+      preflightId: "pf_mix_rev",
+      attemptedAt: t1,
+      verifiedAt: t1,
+      evidence: [
+        {
+          summary: "Revised-away send.",
+          destination: {
+            origin: "https://jobs.ashby.test",
+            safePath: "/revfitmixed/revised-away/application",
+          },
+        },
+      ],
+    }),
+  );
+  insertOutcome.run(
+    "out_mix_rev_new",
+    String(mixedJob),
+    JSON.stringify({
+      id: "out_mix_rev_new",
+      outcome: "not_submitted",
+      idempotencyKey: "idem_mix_rev",
+      preflightId: "pf_mix_rev",
+      attemptedAt: t1,
+      verifiedAt: t2,
+      evidence: [
+        {
+          summary: "First attempt was not submitted.",
+          destination: {
+            origin: "https://jobs.ashby.test",
+            safePath: "/revfitmixed/revised-away/application",
+          },
+        },
+      ],
+    }),
+  );
+  insertKey.run(
+    "key_mix_rev",
+    "idem_mix_rev",
+    "pf_mix_rev",
+    JSON.stringify({
+      id: "key_mix_rev",
+      idempotencyKey: "idem_mix_rev",
+      preflightId: "pf_mix_rev",
+      status: "resolved",
+      outcomeId: "out_mix_rev_new",
+      outcome: "not_submitted",
+    }),
+  );
+  insertOutcome.run(
+    "out_mix_ok",
+    String(mixedJob),
+    JSON.stringify({
+      id: "out_mix_ok",
+      outcome: "submitted",
+      idempotencyKey: "idem_mix_ok",
+      preflightId: "pf_mix_ok",
+      attemptedAt: t2,
+      verifiedAt: t2,
+      evidence: [
+        {
+          summary: "Second attempt confirmed submitted.",
+          destination: {
+            origin: "https://jobs.ashby.test",
+            safePath: "/revfitmixed/confirmed-role/application",
+          },
+        },
+      ],
+    }),
+  );
+  insertKey.run(
+    "key_mix_ok",
+    "idem_mix_ok",
+    "pf_mix_ok",
+    JSON.stringify({
+      id: "key_mix_ok",
+      idempotencyKey: "idem_mix_ok",
+      preflightId: "pf_mix_ok",
+      status: "resolved",
+      outcomeId: "out_mix_ok",
+      outcome: "submitted",
+    }),
+  );
+
+  const history = readFitCompanyApplicationHistory(jobs, [
+    "RevFitNotSub",
+    "RevFitUncertain",
+    "RevFitMixed",
+  ]);
+
+  expect(history.get("revfitnotsub")?.priorSends).toEqual([]);
+  expect(history.get("revfitnotsub")?.recordedOutcomes).toEqual([
+    expect.objectContaining({
+      state: "not_submitted",
+      outcome: "not_submitted",
+      evidence: ["Confirmed not submitted on employer site."],
+    }),
+  ]);
+
+  expect(history.get("revfituncertain")?.priorSends).toEqual([]);
+  expect(history.get("revfituncertain")?.recordedOutcomes).toEqual([
+    expect.objectContaining({
+      state: "uncertain",
+      outcome: "outcome_uncertain",
+      evidence: ["Revised back to uncertain."],
+    }),
+  ]);
+
+  expect(history.get("revfitmixed")?.priorSends).toEqual([
+    expect.objectContaining({
+      submittedAt: t2,
+      recordedUrls: ["https://jobs.ashby.test/revfitmixed/confirmed-role/application"],
+      evidence: ["Second attempt confirmed submitted."],
+    }),
+  ]);
+});
+
+it("never falls back to raw unsanitized jobs.url in applications.history or readFitCompanyApplicationHistory when sanitizeRecordedUrl rejects the URL", () => {
+  const { jobs, applications } = open();
+  const [mailboxJob, jsJob] = add(jobs, 2, "found") as [number, number];
+  const at = Date.parse("2026-12-01T12:00:00.000Z");
+
+  jobs
+    .sql("UPDATE jobs SET company=?, title=?, url=? WHERE id=?")
+    .run(
+      "LeakGuardCo",
+      "Security Engineer",
+      "https://mail.google.com/mail/u/0/#inbox/private-token-123",
+      mailboxJob,
+    );
+  jobs
+    .sql("UPDATE jobs SET company=?, title=?, url=? WHERE id=?")
+    .run("LeakGuardCo", "AppSec Engineer", "javascript:alert(1)", jsJob);
+
+  jobs
+    .sql(
+      `INSERT INTO applications (job_id, mode, state, attempt, queued_at, updated_at, submitted_at)
+       VALUES (?, 'autonomous_submit', 'submitted', 1, ?, ?, ?),
+              (?, 'autonomous_submit', 'failed', 1, ?, ?, NULL)`,
+    )
+    .run(mailboxJob, at, at, at, jsJob, at, at);
+
+  const appHistory = applications.history();
+  expect(
+    appHistory.applications.map((entry) => ({
+      jobId: entry.jobId,
+      url: entry.url,
+    })),
+  ).toEqual([
+    { jobId: mailboxJob, url: "" },
+    { jobId: jsJob, url: "" },
+  ]);
+
+  const fitHistory = readFitCompanyApplicationHistory(jobs, ["LeakGuardCo"]);
+  const serialized = JSON.stringify(fitHistory.get("leakguardco"));
+  expect(serialized).not.toContain("mail.google.com");
+  expect(serialized).not.toContain("private-token-123");
+  expect(serialized).not.toContain("javascript:alert(1)");
+  expect(serialized).not.toContain('"url":""');
+  expect(fitHistory.get("leakguardco")?.priorSends[0]?.url).toBeUndefined();
+  expect("url" in (fitHistory.get("leakguardco")?.priorSends[0] ?? {})).toBe(
+    false,
+  );
+  expect(
+    fitHistory.get("leakguardco")?.recordedOutcomes?.[0]?.url,
+  ).toBeUndefined();
+  expect(
+    "url" in (fitHistory.get("leakguardco")?.recordedOutcomes?.[0] ?? {}),
+  ).toBe(false);
+});
+
+it("readFitCompanyApplicationHistory keeps an effective outcome_uncertain key visible when a different key for the same job was confirmed", () => {
+  const { jobs } = open();
+  const [jobId] = add(jobs, 1, "found") as [number];
+  const at1 = "2026-12-01T10:00:00.000Z";
+  const at2 = "2026-12-01T10:05:00.000Z";
+
+  jobs
+    .sql("UPDATE jobs SET company=?, title=?, url=? WHERE id=?")
+    .run(
+      "DualKeyCo",
+      "Platform Engineer",
+      "https://board.test/jobs/dual-key",
+      jobId,
+    );
+
+  jobs
+    .sql(
+      `INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?), (?, ?, ?)`,
+    )
+    .run(
+      "out_confirmed_key_a",
+      String(jobId),
+      JSON.stringify({
+        outcome: "submitted",
+        attemptedAt: at1,
+        verifiedAt: at1,
+        idempotencyKey: "idem_key_a",
+        preflightId: "pf_key_a",
+        evidence: [
+          {
+            summary: "Key A confirmed submitted.",
+            destination: {
+              origin: "https://jobs.ashby.test",
+              safePath: "/dualkeyco/role-a/application",
+            },
+          },
+        ],
+      }),
+      "out_uncertain_key_b",
+      String(jobId),
+      JSON.stringify({
+        outcome: "outcome_uncertain",
+        attemptedAt: at2,
+        verifiedAt: null,
+        idempotencyKey: "idem_key_b",
+        preflightId: "pf_key_b",
+        evidence: [
+          {
+            summary: "Key B still uncertain after network drop.",
+            destination: {
+              origin: "https://jobs.ashby.test",
+              safePath: "/dualkeyco/role-b/application",
+            },
+          },
+        ],
+      }),
+    );
+
+  const history = readFitCompanyApplicationHistory(jobs, ["DualKeyCo"]).get(
+    "dualkeyco",
+  );
+  expect(history?.priorSends).toHaveLength(1);
+  expect(history?.recordedOutcomes).toEqual([
+    expect.objectContaining({
+      state: "uncertain",
+      outcome: "outcome_uncertain",
+      evidence: ["Key B still uncertain after network drop."],
+    }),
+  ]);
+});
