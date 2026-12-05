@@ -25,7 +25,8 @@ const readOwnListboxItems = withListboxReader(
 function cleanHeldItem(value: string): string {
   return value
     .replace(/,?\s*press\s+delete\s+to\s+clear\s+value\.?/giu, "")
-    .replace(/\s*[×✕]\s*$/u, "")
+    .replace(/^\s*[×✕✖✗✘]\s*/u, "")
+    .replace(/\s*[×✕✖✗✘]\s*$/u, "")
     .replace(/\s+/gu, " ")
     .trim();
 }

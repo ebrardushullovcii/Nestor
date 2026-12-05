@@ -88,9 +88,6 @@ test("employer evidence queues non-applied jobs for urgent fit while excluding a
 
     store.syncFitContext("updated-profile");
     // Non-applied resume job stays durably queued; already-applied rows are never background-rescored.
-    expect(store.unscoredJobIds(10, { includeBackground: false })).toEqual([
-      activeResume,
-    ]);
     expect(store.unscoredJobIds(10)).toEqual([activeResume]);
     expect(store.getJobForFit(activeResume!)).toMatchObject({
       stage: "resume",

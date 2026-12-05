@@ -2174,3 +2174,342 @@ test("aborting choosePageOption mid-search still re-commits a pre-populated asyn
     },
   );
 }, 30_000);
+
+test("inspectPagePicker and choosePageOption treat non-disabled empty sentinel rows as empty results while preserving real options", async () => {
+  await withPage(
+    `
+    <label for="sentinelSearch">Skills</label>
+    <input id="sentinelSearch" role="combobox" aria-expanded="false" aria-controls="sentinelList" />
+    <ul id="sentinelList" role="listbox" hidden></ul>
+
+    <label for="alwaysEmpty">Empty Picker</label>
+    <input id="alwaysEmpty" role="combobox" aria-expanded="false" aria-controls="alwaysEmptyList" />
+    <ul id="alwaysEmptyList" role="listbox" hidden>
+      <li role="option">No results found</li>
+    </ul>
+
+    <script>
+      const catalog = [
+        "No preference",
+        "None of the above",
+        "I have no results yet",
+        "No options trading experience",
+        "Searching for a job",
+        "No match",
+        "No matches",
+        "TypeScript",
+      ];
+      const sentinelMessages = {
+        "zzz1": "No results found",
+        "zzz2": "No options available",
+        "zzz3": "No matches found",
+        "zzz4": "No matching options",
+        "zzz5": "Nothing found",
+        "zzz6": "0 results",
+      };
+      const input = document.getElementById("sentinelSearch");
+      const list = document.getElementById("sentinelList");
+
+      function render(filter) {
+        const needle = (filter || "").trim().toLowerCase();
+        list.innerHTML = "";
+        const sentinel = sentinelMessages[needle];
+        const matches = sentinel
+          ? []
+          : catalog.filter((item) => !needle || item.toLowerCase().includes(needle));
+        if (matches.length === 0) {
+          const li = document.createElement("li");
+          li.setAttribute("role", "option");
+          li.textContent = sentinel || "No results found";
+          list.appendChild(li);
+          return;
+        }
+        for (const label of matches) {
+          const li = document.createElement("li");
+          li.setAttribute("role", "option");
+          li.textContent = label;
+          li.onclick = () => {
+            input.value = label;
+            list.hidden = true;
+            input.setAttribute("aria-expanded", "false");
+          };
+          list.appendChild(li);
+        }
+      }
+
+      input.addEventListener("click", () => {
+        list.hidden = false;
+        input.setAttribute("aria-expanded", "true");
+        render(input.value);
+      });
+      input.addEventListener("input", () => {
+        list.hidden = false;
+        input.setAttribute("aria-expanded", "true");
+        render(input.value);
+      });
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          list.hidden = true;
+          input.setAttribute("aria-expanded", "false");
+        }
+      });
+
+      const emptyInput = document.getElementById("alwaysEmpty");
+      const emptyList = document.getElementById("alwaysEmptyList");
+      emptyInput.addEventListener("click", () => {
+        emptyList.hidden = false;
+        emptyInput.setAttribute("aria-expanded", "true");
+      });
+      emptyInput.addEventListener("input", () => {
+        emptyList.hidden = false;
+        emptyInput.setAttribute("aria-expanded", "true");
+      });
+      emptyInput.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          emptyList.hidden = true;
+          emptyInput.setAttribute("aria-expanded", "false");
+        }
+      });
+    </script>
+    `,
+    async (page) => {
+      // Unfiltered inspection preserves genuine labels containing "no", "no results", "no options".
+      const full = await inspectPagePicker(
+        page,
+        page.locator("#sentinelSearch"),
+      );
+      expect(full.options).toEqual([
+        "No preference",
+        "None of the above",
+        "I have no results yet",
+        "No options trading experience",
+        "Searching for a job",
+        "No match",
+        "No matches",
+        "TypeScript",
+      ]);
+
+      // Filtered queries rendering non-disabled <li role="option"> sentinel rows report options: [].
+      for (const query of ["zzz1", "zzz2", "zzz3", "zzz4", "zzz5", "zzz6"]) {
+        const inspected = await inspectPagePicker(
+          page,
+          page.locator("#sentinelSearch"),
+          { query },
+        );
+        expect(inspected).toEqual({
+          options: [],
+          searchable: true,
+          totalCount: null,
+        });
+      }
+
+      // Opening a picker whose only row is a non-disabled <li role="option">No results found</li> reports 0 options.
+      const emptyInspected = await inspectPagePicker(
+        page,
+        page.locator("#alwaysEmpty"),
+      );
+      expect(emptyInspected.options).toEqual([]);
+
+      // choosePageOption never reports "No results found" as an offered choice.
+      const missingResult = await choosePageOption(
+        page,
+        page.locator("#sentinelSearch"),
+        "UnicornLang",
+      );
+      expect(missingResult.ok).toBe(false);
+      if (!missingResult.ok) {
+        expect(missingResult.offeredOptions).not.toContain("No results found");
+        expect(missingResult.offeredOptions).toContain("TypeScript");
+      }
+      expect(missingResult.optionList?.options).not.toContain(
+        "No results found",
+      );
+
+      // Selecting a genuinely offered "No match" or "No matches" option works
+      // end-to-end even when filtering leaves it as the sole enabled row.
+      const noMatchChoice = await choosePageOption(
+        page,
+        page.locator("#sentinelSearch"),
+        "No match",
+      );
+      expect(noMatchChoice.ok).toBe(true);
+      if (noMatchChoice.ok) {
+        expect(noMatchChoice.observedValue).toBe("No match");
+      }
+      const noMatchesChoice = await choosePageOption(
+        page,
+        page.locator("#sentinelSearch"),
+        "No matches",
+      );
+      expect(noMatchesChoice.ok).toBe(true);
+      if (noMatchesChoice.ok) {
+        expect(noMatchesChoice.observedValue).toBe("No matches");
+      }
+
+      // On a picker that only ever shows "No results found", choosePageOption reports 0 options.
+      const emptyChoice = await choosePageOption(
+        page,
+        page.locator("#alwaysEmpty"),
+        "UnicornLang",
+      );
+      expect(emptyChoice.ok).toBe(false);
+      expect(emptyChoice.optionList?.options).toEqual([]);
+    },
+  );
+}, 30_000);
+
+test("choosePageOption strips leading and trailing close-button glyphs and child remove nodes from multi-select chips", async () => {
+  await withPage(
+    `
+    <div class="select-shell" id="chipShell">
+      <label for="skillCombo">Skills</label>
+      <ul class="selected-chips" role="list" id="skillChips"></ul>
+      <input id="skillCombo" role="combobox" aria-expanded="false" aria-controls="skillList" aria-multiselectable="true" />
+      <ul id="skillList" role="listbox" aria-multiselectable="true" hidden>
+        <li role="option" data-style="leading-glyph">React</li>
+        <li role="option" data-style="leading-remove-span">Kosovo (under UNSCR 1244/99)</li>
+        <li role="option" data-style="trailing-glyph">TypeScript</li>
+        <li role="option" data-style="leading-close-anchor">x86 Architecture</li>
+        <li role="option" data-style="leading-glyph">Next.js</li>
+      </ul>
+    </div>
+
+    <div class="held-listbox-shell">
+      <label for="heldCombo">Frameworks</label>
+      <ul role="listbox" aria-label="Selected frameworks" id="heldListbox"></ul>
+      <input id="heldCombo" role="combobox" aria-expanded="false" aria-controls="frameworkPopup" />
+      <ul id="frameworkPopup" role="listbox" style="position:absolute" hidden>
+        <li role="option">React</li>
+      </ul>
+    </div>
+
+    <script>
+      const input = document.getElementById("skillCombo");
+      const list = document.getElementById("skillList");
+      const chips = document.getElementById("skillChips");
+      input.addEventListener("click", () => {
+        list.hidden = false;
+        input.setAttribute("aria-expanded", "true");
+      });
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          list.hidden = true;
+          input.setAttribute("aria-expanded", "false");
+        }
+      });
+      list.addEventListener("click", (event) => {
+        const option = event.target.closest("[role=option]");
+        if (!option) return;
+        const label = option.textContent.trim();
+        const style = option.getAttribute("data-style");
+        const li = document.createElement("li");
+        li.setAttribute("role", "listitem");
+        li.className = "chip";
+        if (style === "leading-glyph") {
+          li.textContent = "× " + label;
+        } else if (style === "leading-remove-span") {
+          li.innerHTML = '<span class="chip-remove">×</span> ' + label;
+        } else if (style === "trailing-glyph") {
+          li.textContent = label + " ×";
+        } else if (style === "leading-close-anchor") {
+          li.innerHTML = '<a class="chip-close">✕</a>' + label;
+        }
+        chips.appendChild(li);
+        input.value = "";
+        list.hidden = true;
+        input.setAttribute("aria-expanded", "false");
+      });
+
+      const heldInput = document.getElementById("heldCombo");
+      const heldPopup = document.getElementById("frameworkPopup");
+      const heldListbox = document.getElementById("heldListbox");
+      heldInput.addEventListener("click", () => {
+        heldPopup.hidden = false;
+        heldInput.setAttribute("aria-expanded", "true");
+      });
+      heldInput.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          heldPopup.hidden = true;
+          heldInput.setAttribute("aria-expanded", "false");
+        }
+      });
+      heldPopup.addEventListener("click", (event) => {
+        const option = event.target.closest("[role=option]");
+        if (!option) return;
+        const li = document.createElement("li");
+        li.setAttribute("role", "option");
+        li.textContent = "× " + option.textContent.trim();
+        heldListbox.appendChild(li);
+        heldInput.value = "";
+        heldPopup.hidden = true;
+        heldInput.setAttribute("aria-expanded", "false");
+      });
+    </script>
+    `,
+    async (page) => {
+      for (const label of [
+        "React",
+        "Kosovo (under UNSCR 1244/99)",
+        "TypeScript",
+        "x86 Architecture",
+        "Next.js",
+      ]) {
+        const chosen = await choosePageOption(
+          page,
+          page.locator("#skillCombo"),
+          label,
+        );
+        expect(chosen.ok).toBe(true);
+        if (chosen.ok) {
+          expect(chosen.observedValue).toBe(label);
+        }
+      }
+
+      // Inline held [role="listbox"] chip with leading "× " also commits cleanly in shownChoices.
+      const heldChosen = await choosePageOption(
+        page,
+        page.locator("#heldCombo"),
+        "React",
+      );
+      expect(heldChosen.ok).toBe(true);
+      if (heldChosen.ok) {
+        expect(heldChosen.observedValue).toBe("React");
+      }
+    },
+  );
+}, 30_000);
+
+test("inspectPagePicker treats 'Searching for results…' as a loading notice rather than a selectable option", async () => {
+  await withPage(
+    `
+    <label for="asyncSearch">School</label>
+    <input id="asyncSearch" role="combobox" aria-expanded="false" aria-controls="asyncList" />
+    <ul id="asyncList" role="listbox" hidden></ul>
+    <script>
+      const input = document.getElementById("asyncSearch");
+      const list = document.getElementById("asyncList");
+      input.addEventListener("click", () => {
+        list.hidden = false;
+        input.setAttribute("aria-expanded", "true");
+        list.innerHTML = '<li role="option">Searching for results…</li>';
+        setTimeout(() => {
+          list.innerHTML = '<li role="option">MIT</li><li role="option">Stanford</li>';
+        }, 180);
+      });
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+          list.hidden = true;
+          input.setAttribute("aria-expanded", "false");
+        }
+      });
+    </script>
+    `,
+    async (page) => {
+      const inspected = await inspectPagePicker(
+        page,
+        page.locator("#asyncSearch"),
+      );
+      expect(inspected.options).toEqual(["MIT", "Stanford"]);
+    },
+  );
+}, 30_000);

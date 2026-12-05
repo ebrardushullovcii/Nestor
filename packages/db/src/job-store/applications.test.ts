@@ -3381,9 +3381,7 @@ it.each(["submit", "ledger", "person", "skip", "stop preparation"] as const)(
       approved,
       ...(stopped ? [original] : []),
     ];
-    expect(
-      new Set(jobs.unscoredJobIds(10, { includeBackground: false })),
-    ).toEqual(new Set(invalidated));
+    expect(new Set(jobs.unscoredJobIds(10))).toEqual(new Set(invalidated));
     for (const id of invalidated)
       expect(jobs.getJob(id)).toMatchObject({
         fitScore: 52,

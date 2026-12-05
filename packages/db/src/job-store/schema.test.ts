@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { addMissingColumns, openJobStore } from "./job-store";
+import { invalidateEmployerFits } from "./applications";
 import { JOB_STORE_ADDED_COLUMNS, JOB_STORE_SCHEMA } from "./schema";
 
 /**
@@ -332,9 +333,12 @@ describe("job store schema", () => {
       for (const { table, column } of JOB_STORE_ADDED_COLUMNS) {
         const users = old
           .prepare(
-            "SELECT type, name FROM sqlite_master WHERE type IN ('index', 'trigger') AND tbl_name = ? AND sql LIKE ?",
+            "SELECT type, name FROM sqlite_master WHERE type IN ('index', 'trigger') AND (tbl_name = ? OR (type = 'trigger' AND sql LIKE ?)) AND sql LIKE ?",
           )
-          .all(table, `%${column}%`) as { type: string; name: string }[];
+          .all(table, `%${table}%`, `%${column}%`) as {
+          type: string;
+          name: string;
+        }[];
         for (const { type, name } of users)
           old.exec(`DROP ${type.toUpperCase()} "${name}"`);
         old.exec(`ALTER TABLE "${table}" DROP COLUMN "${column}"`);
@@ -2078,6 +2082,77 @@ describe("legacy state startup reconciliation", () => {
         } finally {
           reopened.close();
         }
+      }
+    });
+  });
+
+  it("upgrades existing-DB listing triggers and preserves fit_stale=5 across listing edits, employer invalidation, and location updates", () => {
+    withFile((file) => {
+      const initial = openJobStore(file);
+      const [id] = initial.saveFoundJobs({
+        searchId: null,
+        jobs: [foundJob(91)],
+      }).added as [number];
+      initial.setFit([
+        {
+          id,
+          score: 75,
+          summary: "Cached",
+          short: "Cached",
+          reasons: [],
+          gaps: [],
+        },
+      ]);
+      // Simulate a pre-M7 database whose listing triggers still set fit_stale=1 unconditionally.
+      initial.db.exec(`
+        DROP TRIGGER IF EXISTS listing_fit_stale;
+        DROP TRIGGER IF EXISTS listing_row_fit_stale;
+        CREATE TRIGGER listing_fit_stale AFTER UPDATE OF description ON job_details
+        WHEN OLD.description IS NOT NEW.description
+        BEGIN UPDATE jobs SET fit_stale=1 WHERE id=NEW.job_id; END;
+        CREATE TRIGGER listing_row_fit_stale AFTER UPDATE OF title ON jobs
+        WHEN OLD.title IS NOT NEW.title
+        BEGIN UPDATE jobs SET fit_stale=1 WHERE id=NEW.id; END;
+      `);
+      initial.close();
+
+      // Reopening upgrades triggers idempotently on existing DBs.
+      const store = openJobStore(file);
+      try {
+        store.queueSavedJobsRescore("found");
+        const staleOf = () =>
+          (
+            store
+              .sql("SELECT fit_stale FROM jobs WHERE id = ?")
+              .get(id) as { fit_stale: number }
+          ).fit_stale;
+        expect(staleOf()).toBe(5);
+
+        // Listing detail edit trigger must preserve fit_stale=5.
+        store
+          .sql("UPDATE job_details SET description = ? WHERE job_id = ?")
+          .run("Updated richer description.", id);
+        expect(staleOf()).toBe(5);
+
+        // Listing row edit trigger must preserve fit_stale=5.
+        store
+          .sql("UPDATE jobs SET title = ? WHERE id = ?")
+          .run("Updated Senior Engineer", id);
+        expect(staleOf()).toBe(5);
+
+        // Employer-history invalidation must preserve fit_stale=5.
+        invalidateEmployerFits(store, store.getJob(id)!.company);
+        expect(staleOf()).toBe(5);
+
+        // Employer-page location update must preserve fit_stale=5.
+        store.recordEmployerPageLocation(id, {
+          location: "Berlin, Germany",
+          pageUrl: "https://employer.example.test/jobs/91",
+          quote: "Location: Berlin, Germany (Hybrid)",
+        });
+        expect(staleOf()).toBe(5);
+      } finally {
+        store.close();
       }
     });
   });

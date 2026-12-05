@@ -56,9 +56,14 @@ export function normalizeOptionLabel(value: string): string {
 const PLACEHOLDER =
   /^[-–—\s.…]*(?:(?:please\s+)?(?:select|choose|pick)\b.*)?$/iu;
 // A row a list shows while it fetches is not one of its choices.
-const LOADING_ROW = /^(?:loading|searching|fetching|please wait)\b/iu;
+// Anchored to standalone loading notices so genuine choices like "Searching for a job" are kept.
+const LOADING_ROW =
+  /^\s*(?:loading|searching|fetching|please wait)(?:\s+(?:for|more))?(?:\s+(?:results?|options?|items?|matches|data|entries|pages?))?[\s.…]*$/iu;
+// A whole-row empty-state sentinel rendered inside a listbox/menu (not a real option).
+const NO_RESULTS_ROW =
+  /^\s*(?:no\s+(?:matching\s+)?(?:results?|options?|matches|items?)(?:\s+(?:found|available|to\s+(?:display|show)|returned))?|nothing\s+found|0\s+(?:results?|options?|matches|items?)(?:\s+(?:found|available))?)\s*[.!…]*\s*$/iu;
 const NO_RESULTS =
-  /\bno (?:options|results|matches|items)(?: found| available)?\b|\b0 results\b/iu;
+  /\bno\s+(?:matching\s+)?(?:options?|results?|matches|items?)(?:\s+(?:found|available|to\s+(?:display|show)|returned))?\b|\bnothing\s+found\b|\b0\s+(?:results?|options?|matches|items?)\b/iu;
 
 const missing = (label: string, offeredOptions: string[]): ApplyWriteResult => {
   const wanted = normalizeOptionLabel(label);
@@ -572,6 +577,7 @@ export async function inspectPagePicker(
       }
       const read = await readWholeList(searched.list, null, {
         allowRemotePagination: false,
+        filterHint: query,
         signal,
         onProgress,
       });
@@ -1204,7 +1210,10 @@ function withOptionReaders<Arg, Result>(
   return compile();
 }
 
-async function readList(list: Locator): Promise<ListState | null> {
+async function readList(
+  list: Locator,
+  filterHint?: string | null,
+): Promise<ListState | null> {
   const read = await evaluatePresent(
     list,
     withOptionReaders(
@@ -1229,6 +1238,13 @@ async function readList(list: Locator): Promise<ListState | null> {
           text: rowLabelFn(option, label),
           disabled:
             option.closest("[aria-disabled='true'], [disabled]") !== null,
+          notice:
+            option.matches(
+              "[role='status'], [role='alert'], [class*='empty' i], [class*='no-result' i], [class*='noresult' i], [class*='no-option' i], [class*='nooption' i], [class*='message' i]",
+            ) ||
+            option.closest(
+              "[role='status'], [role='alert'], [class*='empty' i], [class*='no-result' i], [class*='noresult' i], [class*='no-option' i], [class*='nooption' i]",
+            ) !== null,
           expandable:
             option.getAttribute("aria-expanded") === "false" ||
             option.querySelector("[aria-expanded='false']") !== null,
@@ -1260,9 +1276,42 @@ async function readList(list: Locator): Promise<ListState | null> {
     },
   ).catch(() => null);
   if (!read) return null;
-  const options = read.options
-    .filter(({ text, disabled }) => !disabled && !PLACEHOLDER.test(text))
+  const enabledCandidates = read.options.filter(
+    ({ text, disabled }) =>
+      !disabled && !PLACEHOLDER.test(text) && !LOADING_ROW.test(text),
+  );
+  const normalizedHint = filterHint ? normalizeOptionLabel(filterHint) : "";
+  const matchesFilterHint = (text: string, notice: boolean) =>
+    !notice &&
+    Boolean(normalizedHint) &&
+    normalizeOptionLabel(text).includes(normalizedHint);
+  // Only suppress an enabled row matching NO_RESULTS_ROW when it is marked as a
+  // notice/empty state OR every enabled row in the list is an empty-results
+  // sentinel that does not match the active search query/requested option
+  // (so a selectable choice like "No match" / "No matches" stays intact even
+  // when filtering leaves it as the sole enabled row).
+  const allEmptySentinels =
+    enabledCandidates.length > 0 &&
+    enabledCandidates.every(
+      ({ text, notice }) =>
+        NO_RESULTS_ROW.test(text) && !matchesFilterHint(text, notice),
+    );
+  const options = enabledCandidates
+    .filter(
+      ({ text, notice }) =>
+        !(
+          NO_RESULTS_ROW.test(text) &&
+          (notice || (allEmptySentinels && !matchesFilterHint(text, notice)))
+        ),
+    )
     .map(({ text }) => text);
+  const hasNoResultsRow = read.options.some(
+    ({ text, disabled, notice }) =>
+      NO_RESULTS_ROW.test(text) &&
+      (disabled ||
+        notice ||
+        (allEmptySentinels && !matchesFilterHint(text, notice))),
+  );
   return {
     visible: read.visible,
     // A menu whose only content is its "Loading..." notice is still fetching.
@@ -1270,13 +1319,16 @@ async function readList(list: Locator): Promise<ListState | null> {
       read.loading ||
       (read.options.length === 0 && LOADING_ROW.test(read.menuText.trim())),
     options,
-    noResults: options.length === 0 && NO_RESULTS.test(read.menuText),
+    noResults:
+      options.length === 0 &&
+      (hasNoResultsRow || NO_RESULTS.test(read.menuText)),
     hasExpandableBranches: read.hasExpandableBranches,
   };
 }
 
 export interface ReadWholeListOptions {
   allowRemotePagination?: boolean | undefined;
+  filterHint?: string | null | undefined;
   signal?: AbortSignal | undefined;
   onProgress?: (() => void) | undefined;
 }
@@ -1380,8 +1432,10 @@ export async function readWholeList(
           element,
           input: {
             wanted: string | null;
+            filterHint: string;
             loadingSource: string;
             placeholderSource: string;
+            noResultsRowSource: string;
             rowSelector: string;
             allowRemotePagination: boolean;
             cancelKey: string | null;
@@ -1397,6 +1451,7 @@ export async function readWholeList(
             value.normalize("NFKC").replace(/\s+/gu, " ").trim().toLowerCase();
           const loadingRow = new RegExp(input.loadingSource, "iu");
           const placeholder = new RegExp(input.placeholderSource, "iu");
+          const noResultsRow = new RegExp(input.noResultsRowSource, "iu");
           const isCancelled = () =>
             Boolean(
               input.cancelKey &&
@@ -1718,19 +1773,57 @@ export async function readWholeList(
               if (collectedRevision === revision) return lastFound;
               collectedRevision = revision;
               let found: string | null = null;
+              const visibleRows: {
+                option: Element;
+                text: string;
+                disabled: boolean;
+                notice: boolean;
+              }[] = [];
               for (const option of rows) {
                 if (option.getClientRects().length === 0) continue;
                 const text = rowLabel(option);
                 if (!text || loadingRow.test(text)) continue;
-                const key = normalize(text);
-                if (!seen.has(key)) seen.set(key, text);
+                visibleRows.push({
+                  option,
+                  text,
+                  disabled:
+                    option.closest("[aria-disabled='true'], [disabled]") !==
+                    null,
+                  notice:
+                    option.matches(
+                      "[role='status'], [role='alert'], [class*='empty' i], [class*='no-result' i], [class*='noresult' i], [class*='no-option' i], [class*='nooption' i], [class*='message' i]",
+                    ) ||
+                    option.closest(
+                      "[role='status'], [role='alert'], [class*='empty' i], [class*='no-result' i], [class*='noresult' i], [class*='no-option' i], [class*='nooption' i]",
+                    ) !== null,
+                });
+              }
+              const enabledRows = visibleRows.filter(
+                (row) => !row.disabled && !placeholder.test(row.text),
+              );
+              const matchesHint = (row: { text: string; notice: boolean }) =>
+                !row.notice &&
+                Boolean(input.filterHint) &&
+                normalize(row.text).includes(input.filterHint);
+              const allEmptySentinels =
+                seen.size === 0 &&
+                enabledRows.length > 0 &&
+                enabledRows.every(
+                  (row) => noResultsRow.test(row.text) && !matchesHint(row),
+                );
+              for (const row of visibleRows) {
                 if (
-                  placeholder.test(text) ||
-                  option.closest("[aria-disabled='true'], [disabled]") !== null
+                  noResultsRow.test(row.text) &&
+                  (row.disabled ||
+                    row.notice ||
+                    (allEmptySentinels && !matchesHint(row)))
                 )
                   continue;
-                if (!choices.has(key)) choices.set(key, text);
-                if (key === input.wanted) found ??= text;
+                const key = normalize(row.text);
+                if (!seen.has(key)) seen.set(key, row.text);
+                if (placeholder.test(row.text) || row.disabled) continue;
+                if (!choices.has(key)) choices.set(key, row.text);
+                if (key === input.wanted) found ??= row.text;
               }
               lastFound = found;
               return found;
@@ -2010,8 +2103,12 @@ export async function readWholeList(
       ),
       {
         wanted,
+        filterHint: options?.filterHint
+          ? normalizeOptionLabel(options.filterHint)
+          : (wanted ?? ""),
         loadingSource: LOADING_ROW.source,
         placeholderSource: PLACEHOLDER.source,
+        noResultsRowSource: NO_RESULTS_ROW.source,
         rowSelector: OPTION_ROW_SELECTOR,
         allowRemotePagination,
         cancelKey,
@@ -2439,11 +2536,21 @@ async function shownChoices(locator: Locator, popupMark?: string | null) {
         node.matches(
           "button, [role='button'], [aria-label*='remove' i], [aria-label*='clear' i], [aria-label*='delete' i], [class*='remove' i], [class*='clear' i], [class*='delete' i], [class*='close' i]",
         );
-      const cleanChip = (node: HTMLElement) =>
-        (node.innerText ?? "")
-          .replace(/\s*[×✕]\s*$/u, "")
+      const cleanChip = (node: HTMLElement) => {
+        const clone = node.cloneNode(true) as HTMLElement;
+        for (const noise of clone.querySelectorAll(
+          "button, [role='button'], svg, [aria-hidden='true'], [aria-label*='remove' i], [aria-label*='clear' i], [aria-label*='delete' i], [class*='remove' i], [class*='clear' i], [class*='delete' i], [class*='close' i], script, style, noscript, template",
+        )) {
+          noise.remove();
+        }
+        const raw = (clone.textContent ?? "").trim() || (node.innerText ?? "");
+        return raw
+          .replace(/,?\s*press\s+delete\s+to\s+clear\s+value\.?/giu, "")
+          .replace(/^\s*[×✕✖✗✘]\s*/u, "")
+          .replace(/\s*[×✕✖✗✘]\s*$/u, "")
           .replace(/\s+/gu, " ")
           .trim();
+      };
       const rawChipNodes = root
         ? [
             ...root.querySelectorAll<HTMLElement>(
@@ -2500,6 +2607,13 @@ async function shownChoices(locator: Locator, popupMark?: string | null) {
         (await listFacts(locator)).filter((list) => list.mark !== popupMark),
       ) ?? []);
   const clean = (value: string) => value.replace(/\s+/gu, " ").trim();
+  const cleanHeldItem = (value: string) =>
+    value
+      .replace(/,?\s*press\s+delete\s+to\s+clear\s+value\.?/giu, "")
+      .replace(/^\s*[×✕✖✗✘]\s*/u, "")
+      .replace(/\s*[×✕✖✗✘]\s*$/u, "")
+      .replace(/\s+/gu, " ")
+      .trim();
   return {
     labels: [
       ...new Set(
@@ -2507,7 +2621,7 @@ async function shownChoices(locator: Locator, popupMark?: string | null) {
           composite?.selectedOptionLabel ?? "",
           ...(composite?.selectedItems ?? []),
           ...own.labels,
-          ...held,
+          ...held.map(cleanHeldItem),
         ]
           .map(clean)
           .filter(Boolean),
@@ -3209,7 +3323,7 @@ async function chooseFromList(
       // might disturb or clear a committed value.
       const list =
         initialList ?? (await boundList(scope, locator, before, true));
-      const shown = list ? await readList(list) : null;
+      const shown = list ? await readList(list, wanted) : null;
       if (list && shown?.visible && !shown.loading) {
         report(shown);
         const exact = shown.options.find(

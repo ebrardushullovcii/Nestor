@@ -121,7 +121,7 @@ test("a proven match streams before an uncertain profession finishes and is emit
 
 test("completed model batches stream while another batch is still pending", async () => {
   const last = deferred<Awaited<ReturnType<LLMClient["chatWithTools"]>>>();
-  const cards = Array.from({ length: 121 }, (_, i) =>
+  const cards = Array.from({ length: 26 }, (_, i) =>
     card(`Interface Specialist ${i}`),
   );
   const onRelated = vi.fn<
@@ -131,7 +131,7 @@ test("completed model batches stream while another batch is still pending", asyn
     .fn<LLMClient["chatWithTools"]>()
     .mockResolvedValueOnce({
       content: JSON.stringify({
-        keep: cards.slice(0, 120).map((_, index) => ({ index, verdict: 1 })),
+        keep: cards.slice(0, 25).map((_, index) => ({ index, verdict: 1 })),
       }),
     })
     .mockImplementationOnce(() => last.promise);
@@ -142,7 +142,7 @@ test("completed model batches stream while another batch is still pending", asyn
     client: { chatWithTools },
   });
   await vi.waitFor(() =>
-    expect(onRelated).toHaveBeenCalledWith(cards.slice(0, 120)),
+    expect(onRelated).toHaveBeenCalledWith(cards.slice(0, 25)),
   );
   last.resolve({ content: '{"keep":[{"index":0,"verdict":1}]}' });
   expect((await work).related).toEqual(cards);
@@ -152,7 +152,7 @@ test("completed model batches stream while another batch is still pending", asyn
     (
       JSON.parse(messages[1].content) as { titles: [number, string][] }
     ).titles.map(([index]) => index);
-  expect(titleIndices(full)).toEqual(Array.from({ length: 120 }, (_, i) => i));
+  expect(titleIndices(full)).toEqual(Array.from({ length: 25 }, (_, i) => i));
   expect(titleIndices(tail)).toEqual([0]);
   expect(full[0].content).toContain(
     'Return {"keep":[{"index":0,"verdict":1},{"index":1,"verdict":0}]}',
@@ -174,7 +174,7 @@ test("completed model batches stream while another batch is still pending", asyn
 
 test("cold listing screen releases its other lanes after the first request completes", async () => {
   const first = deferred<Awaited<ReturnType<LLMClient["chatWithTools"]>>>();
-  const cards = Array.from({ length: 241 }, (_, i) =>
+  const cards = Array.from({ length: 51 }, (_, i) =>
     card(`Interface Specialist ${i}`),
   );
   const answer = (length: number) => ({
@@ -185,7 +185,7 @@ test("cold listing screen releases its other lanes after the first request compl
   const chatWithTools = vi
     .fn<LLMClient["chatWithTools"]>()
     .mockImplementationOnce(() => first.promise)
-    .mockResolvedValueOnce(answer(120))
+    .mockResolvedValueOnce(answer(25))
     .mockResolvedValueOnce(answer(1));
   const work = screenCards({
     cards,
@@ -205,7 +205,7 @@ test("cold listing screen releases its other lanes after the first request compl
     onStream?.({ type: "reasoning_delta", text: "Reading the cards." });
     await Promise.resolve();
     expect(chatWithTools).toHaveBeenCalledOnce();
-    first.resolve(answer(120));
+    first.resolve(answer(25));
     await vi.waitFor(() => expect(chatWithTools).toHaveBeenCalledTimes(3));
     const lead = JSON.stringify({ goals }).slice(0, -1);
     for (const [messages, , options] of chatWithTools.mock.calls) {
@@ -213,10 +213,67 @@ test("cold listing screen releases its other lanes after the first request compl
       expect(messages[1].content.startsWith(lead)).toBe(true);
     }
   } finally {
-    first.resolve(answer(120));
+    first.resolve(answer(25));
     await work;
   }
   expect((await work).related).toEqual(cards);
+});
+
+test("screenCards chunks large title lists into 25-title batches with up to 4 concurrent lanes and streams early batches", async () => {
+  const cards = Array.from({ length: 105 }, (_, i) =>
+    card(`Platform Role ${i}`),
+  );
+  const pendingBatches = Array.from({ length: 5 }, () =>
+    deferred<Awaited<ReturnType<LLMClient["chatWithTools"]>>>(),
+  );
+  let active = 0;
+  let peakActive = 0;
+  let callIndex = 0;
+  const batchSizes: number[] = [];
+  const onRelated = vi.fn<
+    NonNullable<Parameters<typeof screenCards>[0]["onRelated"]>
+  >(() => Promise.resolve());
+  const chatWithTools = vi.fn<LLMClient["chatWithTools"]>(async (messages) => {
+    const myIndex = callIndex++;
+    const parsed = JSON.parse(messages[1].content) as { titles: unknown[] };
+    batchSizes.push(parsed.titles.length);
+    active += 1;
+    peakActive = Math.max(peakActive, active);
+    try {
+      return await pendingBatches[myIndex].promise;
+    } finally {
+      active -= 1;
+    }
+  });
+  const keepAll = (length: number) => ({
+    content: JSON.stringify({
+      keep: Array.from({ length }, (_, index) => ({ index, verdict: 1 })),
+    }),
+  });
+  const work = screenCards({
+    cards,
+    goals,
+    onRelated,
+    client: { chatWithTools },
+  });
+  await vi.waitFor(() => expect(chatWithTools).toHaveBeenCalledTimes(4));
+  expect(peakActive).toBe(4);
+  expect(batchSizes).toEqual([25, 25, 25, 25]);
+  // Resolve the first batch while the other 3 lanes are still running.
+  pendingBatches[0].resolve(keepAll(25));
+  await vi.waitFor(() =>
+    expect(onRelated).toHaveBeenCalledWith(cards.slice(0, 25)),
+  );
+  // The 5th batch starts in the freed lane immediately.
+  await vi.waitFor(() => expect(chatWithTools).toHaveBeenCalledTimes(5));
+  expect(batchSizes[4]).toBe(5);
+  pendingBatches[1].resolve(keepAll(25));
+  pendingBatches[2].resolve(keepAll(25));
+  pendingBatches[3].resolve(keepAll(25));
+  pendingBatches[4].resolve(keepAll(5));
+  const result = await work;
+  expect(result.related).toEqual(cards);
+  expect(onRelated.mock.calls.flatMap(([batch]) => batch)).toHaveLength(105);
 });
 
 test("an ambiguous title the model asks to read streams after its full-text judgment with its captured page", async () => {

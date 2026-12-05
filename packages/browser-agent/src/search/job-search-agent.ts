@@ -558,7 +558,7 @@ type ExtractedJobs = Awaited<ReturnType<JobExtractor["extractJobsFromPage"]>>;
  */
 const PART_MAX_JOBS = 60;
 const PART_MIN_SPLIT_CHARS = 600;
-const PAGE_READ_CONCURRENCY = 4;
+const PAGE_READ_CONCURRENCY = 6;
 const MS_PER_DAY = 86_400_000;
 
 function configuredRecencyWindowDays(config: AgentConfig): number | null {
@@ -1035,7 +1035,7 @@ async function runJobSearchAgentPrivate(
   let readContentRevision = 0;
   let decisionRevision = 0;
   const mechanicallyPending = (job: JobPosting) =>
-    pendingMechanical.has(jobKey(job));
+    pendingMechanical.size > 0 && pendingMechanical.has(jobKey(job));
   const savedCount = () =>
     collected.filter((job) => !mechanicallyPending(job) && !job.searchRejection)
       .length;
@@ -1200,31 +1200,38 @@ async function runJobSearchAgentPrivate(
     });
   };
 
-  const checkpoint = async (): Promise<void> => {
-    if (!config.onCheckpoint || verificationIsPrivate()) return;
-    checkpointRevision += 1;
-    for (const url of pageTools.state.visitedUrls.slice(visitedChecked))
-      if (/^https?:/iu.test(url) && traceSafe(url) === url)
-        safeVisitedUrls.add(url);
-    visitedChecked = pageTools.state.visitedUrls.length;
-    const currentUrl = pageTools.state.observation?.url;
-    if (currentUrl && safeVisitedUrls.has(currentUrl))
-      lastCheckpointUrl = currentUrl;
-    const snapshot: BrowserAgentRunCheckpoint = {
-      revision: checkpointRevision,
-      savedAt: now().toISOString(),
-      currentUrl: lastCheckpointUrl,
-      lastStableUrl: lastCheckpointUrl,
-      stepCount: steps,
-      collectedJobs: collected.filter((job) => !mechanicallyPending(job)),
-      visitedUrls: [...safeVisitedUrls],
-      remainingWork: remainingWork.map((work) => String(traceSafe(work))),
-      unreadPages: [...pendingPageReads]
-        .filter(([url]) => /^https?:/iu.test(url) && traceSafe(url) === url)
-        .map(([url, parts]) => ({ url, parts })),
-      phaseEvidence: SourceDebugPhaseEvidenceSchema.parse({}),
-    };
-    await config.onCheckpoint(snapshot);
+  let checkpointQueue: Promise<void> = Promise.resolve();
+  const checkpoint = (): Promise<void> => {
+    if (!config.onCheckpoint || verificationIsPrivate())
+      return Promise.resolve();
+    const run = checkpointQueue.then(async () => {
+      if (!config.onCheckpoint || verificationIsPrivate()) return;
+      checkpointRevision += 1;
+      for (const url of pageTools.state.visitedUrls.slice(visitedChecked))
+        if (/^https?:/iu.test(url) && traceSafe(url) === url)
+          safeVisitedUrls.add(url);
+      visitedChecked = pageTools.state.visitedUrls.length;
+      const currentUrl = pageTools.state.observation?.url;
+      if (currentUrl && safeVisitedUrls.has(currentUrl))
+        lastCheckpointUrl = currentUrl;
+      const snapshot: BrowserAgentRunCheckpoint = {
+        revision: checkpointRevision,
+        savedAt: now().toISOString(),
+        currentUrl: lastCheckpointUrl,
+        lastStableUrl: lastCheckpointUrl,
+        stepCount: steps,
+        collectedJobs: collected.filter((job) => !mechanicallyPending(job)),
+        visitedUrls: [...safeVisitedUrls],
+        remainingWork: remainingWork.map((work) => String(traceSafe(work))),
+        unreadPages: [...pendingPageReads]
+          .filter(([url]) => /^https?:/iu.test(url) && traceSafe(url) === url)
+          .map(([url, parts]) => ({ url, parts })),
+        phaseEvidence: SourceDebugPhaseEvidenceSchema.parse({}),
+      };
+      await config.onCheckpoint(snapshot);
+    });
+    checkpointQueue = run.catch(() => undefined);
+    return run;
   };
 
   const toPosting = (
@@ -1409,16 +1416,14 @@ async function runJobSearchAgentPrivate(
         // page holds every card loaded so far, and re-reading all of them
         // after each scroll took minutes per call (R8 Wellfound, Working
         // Nomads). A card the model is deciding on again is read again.
-        const savedThisRun = new Set(
-          collected
-            .filter((job) => !mechanicallyPending(job))
-            .map((job) => postingUrlKey(job.canonicalUrl)),
-        );
         const lookupKnownUrls = config.lookupKnownUrls;
         const unseen = await omitKnownListingItems(pageText, async (urls) =>
           [
             ...(lookupKnownUrls ? await lookupKnownUrls(urls) : []),
-            ...urls.filter((url) => savedThisRun.has(postingUrlKey(url))),
+            ...urls.filter((url) => {
+              const key = `url:${postingUrlKey(url)}`;
+              return known.has(key) && !pendingMechanical.has(key);
+            }),
           ].filter((url) => !rejections.has(postingUrlKey(url))),
         );
         pageText = unseen.text;
@@ -1520,11 +1525,145 @@ async function runJobSearchAgentPrivate(
               : send(),
         );
       };
-      emit("extract_jobs", `Reading the jobs on ${observation.url}.`);
-      const retryingPage = pendingPageReads.has(observation.url);
-      pendingPageReads.set(observation.url, 1);
+      const pageUrl = observation.url;
+      emit("extract_jobs", `Reading the jobs on ${pageUrl}.`);
+      const retryingPage = pendingPageReads.has(pageUrl);
+      pendingPageReads.set(pageUrl, 1);
       // Make the in-flight page durable before extraction can refuse or abort.
       if (config.inventoryOnly && !retryingPage) await checkpoint();
+      // A rejection whose address matches nothing read here is reported back,
+      // never a reason to drop the rest of the page's saves.
+      const unmatchedRejections = new Set(rejections.keys());
+      const added: JobPosting[] = [];
+      const skipped: string[] = [];
+      const ignoredBefore = outsideCatalogAttempts;
+      const ingestExtracted = (partials: ExtractedJobs): number => {
+        let partAdded = 0;
+        for (const partial of partials) {
+          const key = postingUrlKey(partial.canonicalUrl ?? "");
+          const decision = rejections.get(key);
+          const posting = toPosting(
+            normalizeExtractedJobSourceId({
+              ...partial,
+              ...(decision ? { searchRejection: decision } : {}),
+            }),
+          );
+          if (posting && decision) unmatchedRejections.delete(key);
+          if (posting) posting.producingPageUrl = pageUrl;
+          if (
+            posting?.description &&
+            !posting.needsRenderedPage &&
+            pageType === "job_detail"
+          ) {
+            // The extractor chooses this vacancy's text from the landed page.
+            // Assigning the whole page here attached blogs, board chrome and
+            // other postings to the requested vacancy after a redirect.
+            posting.detailQuality = "detail_enriched";
+            posting.listingDetailFetch = {
+              attemptedAt: now().toISOString(),
+              outcome: "enriched",
+              method: "page_text",
+              detail: "Read this listing page in full.",
+            };
+          }
+          // A saved identity is a duplicate even when a later page cannot
+          // supply its own posting link. Do not count it as rejected as well.
+          if (posting && known.has(jobKey(posting))) {
+            const key = jobKey(posting);
+            const index = collected.findIndex((job) => jobKey(job) === key);
+            const previous = collected[index];
+            // A duplicate identity must not freeze an earlier model verdict.
+            // An explicit decision, or a model read of the posting itself,
+            // can correct a provisional result-page rejection.
+            const rejectionChanged =
+              JSON.stringify(previous?.searchRejection ?? null) !==
+              JSON.stringify(posting.searchRejection ?? null);
+            const lateRejectionApplied =
+              Boolean(posting.searchRejection) && rejectionChanged;
+            const factsChanged = Boolean(
+              previous &&
+                !previous.searchRejection &&
+                !posting.searchRejection &&
+                (posting.description.length > previous.description.length ||
+                  posting.applicationUrl !== previous.applicationUrl ||
+                  posting.title !== previous.title ||
+                  posting.company !== previous.company ||
+                  posting.location !== previous.location),
+            );
+            if (
+              previous &&
+              (pendingMechanical.delete(key) ||
+                posting.listingDetailFetch?.outcome === "enriched" ||
+                lateRejectionApplied ||
+                factsChanged ||
+                (decision && rejectionChanged))
+            ) {
+              collected[index] = posting;
+              decisionRevision += 1;
+              added.push(posting);
+              partAdded += 1;
+              continue;
+            }
+            if (!duplicateKeys.has(key)) {
+              duplicateKeys.add(key);
+              duplicateListings += 1;
+              duplicateListingPageUrls.push(pageUrl);
+            }
+            continue;
+          }
+          if (!posting) {
+            unreadableListings.push({
+              title: partial.title ?? "Unreadable listing",
+              url: pageUrl,
+              category: "unreadable",
+              reason: "The listing had no usable title or address.",
+            });
+          } else if (keep(posting)) {
+            // A later read can recover an identity rejected on an earlier page.
+            for (
+              let index = unreadableListings.length - 1;
+              index >= 0;
+              index -= 1
+            ) {
+              if (unreadableListings[index]?.url === posting.canonicalUrl) {
+                unreadableListings.splice(index, 1);
+              }
+            }
+            added.push(posting);
+            partAdded += 1;
+          }
+        }
+        return partAdded;
+      };
+      let lastCheckpointedAddedCount = 0;
+      let checkpointPump: Promise<void> | null = null;
+      let checkpointDirty = false;
+      let streamingCheckpointError: Error | null = null;
+      const triggerStreamingCheckpoint = () => {
+        if (!config.onCheckpoint || verificationIsPrivate()) return;
+        checkpointDirty = true;
+        if (checkpointPump) return;
+        checkpointPump = (async () => {
+          try {
+            while (checkpointDirty) {
+              checkpointDirty = false;
+              const countSnapshot = added.length;
+              await checkpoint();
+              lastCheckpointedAddedCount = countSnapshot;
+            }
+          } catch (error) {
+            streamingCheckpointError =
+              error instanceof Error ? error : new Error(String(error));
+            checkpointDirty = false;
+          } finally {
+            checkpointPump = null;
+          }
+        })();
+      };
+      const flushStreamingCheckpoints = async (): Promise<void> => {
+        if (checkpointPump) await checkpointPump;
+        if (streamingCheckpointError) throw streamingCheckpointError;
+      };
       const pageRead = await (async () =>
         pageType === "job_detail"
           ? {
@@ -1538,99 +1677,36 @@ async function runJobSearchAgentPrivate(
               pageText,
               read,
               context.signal,
+              (partJobs, { moreWorkRemaining }) => {
+                const partAdded = ingestExtracted(partJobs);
+                if (partAdded > 0 && moreWorkRemaining) {
+                  emit(
+                    "extract_jobs",
+                    describeSave(added, added.length).split("\n")[0] ??
+                      "Saved.",
+                  );
+                  triggerStreamingCheckpoint();
+                }
+              },
             ))();
+      if (pageType === "job_detail") ingestExtracted(pageRead.found);
+      await flushStreamingCheckpoints();
       const unread = pageRead.unreadParts;
+      const unreadBefore = pendingPageReads.get(observation.url);
       if (unread > 0) pendingPageReads.set(observation.url, unread);
       else pendingPageReads.delete(observation.url);
+      const unreadChanged =
+        pendingPageReads.get(observation.url) !== unreadBefore;
       const found = pageRead.found;
-      // A rejection whose address matches nothing read here is reported back,
-      // never a reason to drop the rest of the page's saves.
-      const unmatchedRejections = new Set(rejections.keys());
-      const added: JobPosting[] = [];
-      const skipped: string[] = [];
-      const ignoredBefore = outsideCatalogAttempts;
-      for (const partial of found) {
-        const key = postingUrlKey(partial.canonicalUrl ?? "");
-        const decision = rejections.get(key);
-        const posting = toPosting(
-          normalizeExtractedJobSourceId({
-            ...partial,
-            ...(decision ? { searchRejection: decision } : {}),
-          }),
-        );
-        if (posting && decision) unmatchedRejections.delete(key);
-        if (posting) posting.producingPageUrl = observation.url;
-        if (
-          posting?.description &&
-          !posting.needsRenderedPage &&
-          pageType === "job_detail"
-        ) {
-          // The extractor chooses this vacancy's text from the landed page.
-          // Assigning the whole page here attached blogs, board chrome and
-          // other postings to the requested vacancy after a redirect.
-          posting.detailQuality = "detail_enriched";
-          posting.listingDetailFetch = {
-            attemptedAt: now().toISOString(),
-            outcome: "enriched",
-            method: "page_text",
-            detail: "Read this listing page in full.",
-          };
-        }
-        // A saved identity is a duplicate even when a later page cannot
-        // supply its own posting link. Do not count it as rejected as well.
-        if (posting && known.has(jobKey(posting))) {
-          const key = jobKey(posting);
-          const index = collected.findIndex((job) => jobKey(job) === key);
-          const previous = collected[index];
-          // A duplicate identity must not freeze an earlier model verdict.
-          // An explicit decision, or a model read of the posting itself,
-          // can correct a provisional result-page rejection.
-          if (
-            previous &&
-            (pendingMechanical.delete(key) ||
-              posting.listingDetailFetch?.outcome === "enriched" ||
-              (decision &&
-                JSON.stringify(previous.searchRejection ?? null) !==
-                  JSON.stringify(posting.searchRejection ?? null)))
-          ) {
-            collected[index] = posting;
-            decisionRevision += 1;
-            added.push(posting);
-            continue;
-          }
-          if (!duplicateKeys.has(key)) {
-            duplicateKeys.add(key);
-            duplicateListings += 1;
-            duplicateListingPageUrls.push(observation.url);
-          }
-          continue;
-        }
-        if (!posting) {
-          unreadableListings.push({
-            title: partial.title ?? "Unreadable listing",
-            url: observation.url,
-            category: "unreadable",
-            reason: "The listing had no usable title or address.",
-          });
-        } else if (keep(posting)) {
-          // A later read can recover an identity rejected on an earlier page.
-          for (
-            let index = unreadableListings.length - 1;
-            index >= 0;
-            index -= 1
-          ) {
-            if (unreadableListings[index]?.url === posting.canonicalUrl) {
-              unreadableListings.splice(index, 1);
-            }
-          }
-          added.push(posting);
-        }
-      }
       const updatedWork =
         config.inventoryOnly && Array.isArray(args.remainingWork);
       if (updatedWork) remainingWork = asStringList(args.remainingWork);
-      if (added.length > 0 || updatedWork || config.inventoryOnly)
-        await checkpoint();
+      const needsFinalCheckpoint =
+        updatedWork ||
+        config.inventoryOnly ||
+        added.length > lastCheckpointedAddedCount ||
+        (lastCheckpointedAddedCount > 0 && unreadChanged);
+      if (needsFinalCheckpoint) await checkpoint();
       emit(
         "extract_jobs",
         describeSave(added, found.length).split("\n")[0] ?? "Saved.",
@@ -2075,23 +2151,37 @@ async function runJobSearchAgentPrivate(
               "The model supplied this listing's complete text from read data.",
           };
         else posting.detailQuality = "card_only";
-        const existing = known.has(jobKey(posting))
-          ? collected.findIndex((job) => jobKey(job) === jobKey(posting))
+        const key = jobKey(posting);
+        const existing = known.has(key)
+          ? collected.findIndex((job) => jobKey(job) === key)
           : -1;
         const previous = existing >= 0 ? collected[existing] : undefined;
-        const nextPosting = {
+        // A non-authoritative card-only repeat keeps an earlier explicit
+        // rejection; a live full posting read without a rejection clears a
+        // stale rejection so the posting becomes open.
+        const preservePreviousRejection =
+          !fullPostingText &&
+          Boolean(previous?.searchRejection) &&
+          !posting.searchRejection;
+        const nextPosting: JobPosting = {
           ...posting,
-          ...(previous?.searchRejection && !posting.searchRejection
+          ...(preservePreviousRejection && previous?.searchRejection
             ? { searchRejection: previous.searchRejection }
             : {}),
           ...(previous?.requestedListingMatch && !posting.requestedListingMatch
             ? { requestedListingMatch: previous.requestedListingMatch }
             : {}),
         };
+        const clearedRejection =
+          fullPostingText &&
+          Boolean(previous?.searchRejection) &&
+          !posting.searchRejection;
         if (
           existing >= 0 &&
-          ((fullPostingText &&
-            previous?.listingDetailFetch?.outcome !== "enriched") ||
+          (pendingMechanical.delete(key) ||
+            (fullPostingText &&
+              previous?.listingDetailFetch?.outcome !== "enriched") ||
+            clearedRejection ||
             (searchRejection &&
               JSON.stringify(previous?.searchRejection ?? null) !==
                 JSON.stringify(searchRejection)) ||
@@ -2100,6 +2190,7 @@ async function runJobSearchAgentPrivate(
                 JSON.stringify(posting.requestedListingMatch)))
         ) {
           collected[existing] = nextPosting;
+          decisionRevision += 1;
           added.push(nextPosting);
         } else if (keep(nextPosting)) added.push(nextPosting);
       }
@@ -2620,6 +2711,10 @@ async function runJobSearchAgentPrivate(
       excludedCanonicalUrls?: readonly string[],
     ) => Promise<ExtractedJobs>,
     signal?: AbortSignal,
+    onPartJobs?: (
+      jobs: ExtractedJobs,
+      state: { moreWorkRemaining: boolean },
+    ) => void,
   ): Promise<{
     found: ExtractedJobs;
     unreadParts: number;
@@ -2628,15 +2723,65 @@ async function runJobSearchAgentPrivate(
   }> {
     const links = observation.links.filter((link) => link.visible);
     const pageUrl = observation.url ?? "";
+    const parts = pagePartsForReading({
+      pageText: hands.readLinkedText
+        ? pageText
+        : withoutRepeatedBlocks(pageText),
+      links,
+      pageUrl,
+      inlineLinks: Boolean(hands.readLinkedText),
+    });
+    const seenSignature = new Map<string, string>();
+    const foundIndexByKey = new Map<string, number>();
+    const found: ExtractedJobs = [];
+    const emitJobs = (
+      batch: ExtractedJobs,
+      moreWorkRemaining: boolean,
+    ): void => {
+      const fresh: ExtractedJobs = [];
+      for (const job of batch) {
+        const key = job.canonicalUrl
+          ? `url:${job.canonicalUrl}`
+          : `title:${job.title}\n${job.company}`;
+        const sig = JSON.stringify([
+          job.searchRejection ?? null,
+          job.description,
+          job.applicationUrl ?? null,
+          job.title,
+          job.company,
+          job.location,
+          job.postedAt ?? null,
+        ]);
+        const prevSig = seenSignature.get(key);
+        if (prevSig === sig) continue;
+        seenSignature.set(key, sig);
+        const existingIdx = foundIndexByKey.get(key);
+        if (existingIdx !== undefined) {
+          found[existingIdx] = job;
+        } else {
+          foundIndexByKey.set(key, found.length);
+          found.push(job);
+        }
+        fresh.push(job);
+      }
+      if (fresh.length > 0) onPartJobs?.(fresh, { moreWorkRemaining });
+    };
+    let remainingTopParts = parts.length;
     let freshReads = 0;
-    const readPart = async (part: {
-      text: string;
-      window: string;
-    }): Promise<PagePartRead> => {
+    const readPart = async (
+      part: {
+        text: string;
+        window: string;
+      },
+      hasSiblingAfter = false,
+    ): Promise<PagePartRead> => {
       signal?.throwIfAborted();
       const key = fingerprint([pageUrl, part.text]);
       const cached = pageReadCache.get(key);
-      if (cached && !cached.failures.length) return cached;
+      if (cached && !cached.failures.length) {
+        emitJobs(cached.jobs, remainingTopParts > 1 || hasSiblingAfter);
+        return cached;
+      }
       const partLinks = linksInText(part.window, links, pageUrl);
       const linkedKey =
         partLinks.length > 0
@@ -2650,6 +2795,7 @@ async function runJobSearchAgentPrivate(
       if (linkedRead) {
         const result = { jobs: linkedRead, failures: [] };
         pageReadCache.set(key, result);
+        emitJobs(result.jobs, remainingTopParts > 1 || hasSiblingAfter);
         return result;
       }
       freshReads += 1;
@@ -2668,7 +2814,12 @@ async function runJobSearchAgentPrivate(
           const batch = await read(part.text, PART_MAX_JOBS, [...returned]);
           const count = jobs.length;
           append(batch);
-          if (batch.length < PART_MAX_JOBS) break;
+          const continuing = batch.length >= PART_MAX_JOBS;
+          emitJobs(
+            batch,
+            continuing || remainingTopParts > 1 || hasSiblingAfter,
+          );
+          if (!continuing) break;
           if (jobs.length === count)
             throw new Error(
               "The page reader repeated the same full batch. Read this page again to finish the remaining listings.",
@@ -2697,8 +2848,11 @@ async function runJobSearchAgentPrivate(
             error instanceof Error ? error.message : String(error),
           );
         } else {
-          for (const half of halves) {
-            const child = await readPart(half);
+          for (const [index, half] of halves.entries()) {
+            const child = await readPart(
+              half,
+              hasSiblingAfter || index < halves.length - 1,
+            );
             append(child.jobs);
             failures.push(...child.failures);
           }
@@ -2721,22 +2875,20 @@ async function runJobSearchAgentPrivate(
         linkedPartReads.set(linkedKey, jobs);
       return result;
     };
-    const parts = pagePartsForReading({
-      pageText: hands.readLinkedText
-        ? pageText
-        : withoutRepeatedBlocks(pageText),
-      links,
-      pageUrl,
-      inlineLinks: Boolean(hands.readLinkedText),
-    });
-    const settled = await mapWithLimit(parts, PAGE_READ_CONCURRENCY, (part) =>
-      readPart(part),
+    const settled = await mapWithLimit(
+      parts,
+      PAGE_READ_CONCURRENCY,
+      async (part) => {
+        try {
+          return await readPart(part, false);
+        } finally {
+          remainingTopParts -= 1;
+        }
+      },
     );
     signal?.throwIfAborted();
     const readFailures: string[] = [];
     let unreadParts = 0;
-    const seen = new Set<string>();
-    const found: ExtractedJobs = [];
     for (const entry of settled) {
       if (entry.status === "rejected") {
         const error: unknown = entry.reason;
@@ -2752,14 +2904,7 @@ async function runJobSearchAgentPrivate(
         unreadParts += 1;
         readFailures.push(...entry.value.failures);
       }
-      for (const job of entry.value.jobs) {
-        const key = job.canonicalUrl
-          ? `url:${job.canonicalUrl}`
-          : `title:${job.title}\n${job.company}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        found.push(job);
-      }
+      emitJobs(entry.value.jobs, false);
     }
     return {
       found,

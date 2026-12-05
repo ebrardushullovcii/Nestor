@@ -1306,19 +1306,14 @@ it.each(["light", "tailored", "aggressive"] as const)(
   },
 );
 
-it("limits automatic background resume writers to 1 while a job search is running, without blocking explicit rewrites", async () => {
-  let active = 0;
-  let peak = 0;
+it("defers automatic background resume writers while a job search is running, without blocking explicit rewrites", async () => {
   const releases: Array<() => void> = [];
   const base = createDeterministicJobFinderAiClient();
   const createResumeDraft = vi.fn(
     async (input: Parameters<typeof base.createResumeDraft>[0]) => {
-      active += 1;
-      peak = Math.max(peak, active);
       await new Promise<void>((resolve) => {
         releases.push(resolve);
       });
-      active -= 1;
       return base.createResumeDraft(input);
     },
   );
@@ -1331,17 +1326,15 @@ it("limits automatic background resume writers to 1 while a job search is runnin
     jobs: [found(10), found(11), found(12)],
   }).added;
   store.moveJobs({ selection: { ids }, to: "shortlisted" });
-  await waitFor(() => expect(createResumeDraft).toHaveBeenCalledTimes(1));
-  // Wait briefly past AUTOMATIC_START_DELAY_MS to ensure siblings stay deferred during search.
-  await new Promise((resolve) => setTimeout(resolve, 1_700));
-  expect(createResumeDraft).toHaveBeenCalledTimes(1);
-  expect(peak).toBe(1);
+  // Wait past AUTOMATIC_START_DELAY_MS and SEARCH_RECHECK_MS: zero automatic writers may start during search.
+  await new Promise((resolve) => setTimeout(resolve, 2_200));
+  expect(createResumeDraft).not.toHaveBeenCalled();
 
   // Explicit user-triggered rewrite still starts immediately even while search is running.
   service.rewrite(ids[1]!);
-  await waitFor(() => expect(createResumeDraft).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(createResumeDraft).toHaveBeenCalledTimes(1));
 
-  // Finish the search and release in-flight writers; remaining queued job starts automatically.
+  // Finish the search and release in-flight explicit writer; deferred shortlisted jobs start automatically.
   store.searches.finish(search.id, "done");
   while (releases.length > 0) releases.shift()!();
   await waitFor(() => expect(createResumeDraft).toHaveBeenCalledTimes(3));
@@ -1461,6 +1454,7 @@ it("does not let search recheck timer bypass provider rate-limit backoff", async
   vi.useFakeTimers();
   try {
     let attempts = 0;
+    let searchActive = true;
     const base = createDeterministicJobFinderAiClient();
     const createResumeDraft = vi.fn(
       (input: Parameters<typeof base.createResumeDraft>[0]) => {
@@ -1475,7 +1469,7 @@ it("does not let search recheck timer bypass provider rate-limit backoff", async
     );
     const { store, service } = setup({
       aiClient: { ...base, createResumeDraft },
-      isSearchActive: () => true,
+      isSearchActive: () => searchActive,
     });
     const ids = store.saveFoundJobs({
       searchId: null,
@@ -1483,24 +1477,77 @@ it("does not let search recheck timer bypass provider rate-limit backoff", async
     }).added;
     store.moveJobs({ selection: { ids }, to: "shortlisted" });
 
-    // Start first job after AUTOMATIC_START_DELAY_MS (1.5s); second job defers and
-    // schedules searchRecheckTimer (5s). First job immediately hits 429 and arms
-    // retryTimer (30s), clearing searchRecheckTimer.
-    await vi.advanceTimersByTimeAsync(2_000);
+    // Both automatic jobs defer while search is active and arm searchRecheckTimer.
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(createResumeDraft).not.toHaveBeenCalled();
+
+    // Explicit rewrite hits 429 and arms retryTimer (30s), clearing searchRecheckTimer.
+    service.rewrite(ids[0]!);
+    await vi.advanceTimersByTimeAsync(0);
     expect(createResumeDraft).toHaveBeenCalledTimes(1);
 
-    // Advance well past SEARCH_RECHECK_MS (5s) but before BUSY_RETRY_MS (30s):
-    // no early retry should fire during provider backoff.
+    // Search ends during provider backoff; advancing past SEARCH_RECHECK_MS (2s)
+    // but before BUSY_RETRY_MS (30s) must not fire any early retry.
+    searchActive = false;
     await vi.advanceTimersByTimeAsync(15_000);
     expect(createResumeDraft).toHaveBeenCalledTimes(1);
 
-    // Once the 30s backoff expires, both queued jobs resume sequentially (1 at a time)
-    // and finish cleanly (1 failed 429 attempt + 2 successful writes = 3 calls).
+    // Once the 30s backoff expires, both queued jobs resume and finish cleanly
+    // (1 failed 429 attempt + 2 successful writes = 3 calls).
     await vi.advanceTimersByTimeAsync(20_000);
     expect(createResumeDraft).toHaveBeenCalledTimes(3);
     expect(
       ids.every((jobId) => service.get(jobId).resume?.state === "ready"),
     ).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("defers an automatic shortlist write if Quick Search starts during readInputs before paid work", async () => {
+  vi.useFakeTimers();
+  try {
+    const seed = createSeed();
+    let searchActive = false;
+    let triggerSearchOnNextRead = false;
+    const base = createDeterministicJobFinderAiClient();
+    const createResumeDraft = vi.fn(
+      (input: Parameters<typeof base.createResumeDraft>[0]) =>
+        base.createResumeDraft(input),
+    );
+    const { store, service } = setup({
+      aiClient: { ...base, createResumeDraft },
+      isSearchActive: () => searchActive,
+      readInputs: () => {
+        if (triggerSearchOnNextRead) {
+          // Simulate Quick Search starting while readInputs is running for the write.
+          searchActive = true;
+          triggerSearchOnNextRead = false;
+        }
+        return Promise.resolve({
+          profile: seed.profile,
+          searchPreferences: seed.searchPreferences,
+          settings: seed.settings,
+        });
+      },
+    });
+    const [id] = store.saveFoundJobs({
+      searchId: null,
+      jobs: [found(52)],
+    }).added as [number];
+    triggerSearchOnNextRead = true;
+    store.moveJobs({ selection: { ids: [id] }, to: "shortlisted" });
+
+    // Wait past the shortlist debounce: search started during readInputs, so
+    // paid resume_writer must NOT start while search is active.
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(createResumeDraft).not.toHaveBeenCalled();
+
+    // Once search finishes, the deferred automatic write resumes and succeeds.
+    searchActive = false;
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(createResumeDraft).toHaveBeenCalledTimes(1);
+    expect(service.get(id).resume?.state).toBe("ready");
   } finally {
     vi.useRealTimers();
   }

@@ -1449,7 +1449,6 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               }
             : {}),
         })(job, signal, {
-          readFirst: true,
           fallbackToSavedOnReadError: true,
         });
       } catch (error) {

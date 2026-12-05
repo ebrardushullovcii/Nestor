@@ -113,9 +113,6 @@ test("scorer-version bump queues only shortlisted/resume (fit_stale=1) and leave
 
   const ordered = store.unscoredJobIds(20);
   expect(ordered).toEqual([resumeStage, shortlisted, listingEdited, brandNew]);
-  expect(store.unscoredJobIds(20, { includeBackground: true })).toEqual(
-    ordered,
-  );
   expect(store.getJobForFit(foundHigh)).toBeNull();
   expect(store.getJobForFit(hiddenCached)).toBeNull();
   expect(store.getJobForFit(shortlisted)?.id).toBe(shortlisted);
@@ -224,9 +221,6 @@ test("already-applied rows and legacy fit_stale=3 rows are excluded from unscore
   store.sql("UPDATE jobs SET fit_stale=1 WHERE id=?").run(queuedFound);
 
   expect(store.unscoredJobIds(10)).toEqual([queuedFound]);
-  expect(store.unscoredJobIds(10, { includeBackground: true })).toEqual([
-    queuedFound,
-  ]);
   expect(store.getJobForFit(appliedJob)).toBeNull();
   expect(store.getJobForFit(legacyStale3)).toBeNull();
   expect(store.getJobForFit(queuedFound)?.id).toBe(queuedFound);
@@ -273,4 +267,341 @@ test("saved-answer-only context changes stay view-deferred (fit_stale=4) without
       .listJobs({ stage: "found" })
       .rows.find((row) => row.id === second)?.fitStale,
   ).toBe(false);
+});
+
+test("previewSavedJobsRescore and queueSavedJobsRescore respect scope, preserve cached rankings, and exclude applied/closed/shortlisted/resume/unscored-person-hidden rows", () => {
+  const saved = store.saveFoundJobs({
+    searchId: null,
+    jobs: Array.from({ length: 10 }, (_, index) => ({
+      ...job(index + 1),
+      description: `Detailed listing description ${index + 1}. `.repeat(30),
+    })),
+  });
+  const [
+    foundCached,
+    foundDeferred,
+    foundAlreadyQueued,
+    foundUnscored,
+    hiddenCached,
+    hiddenDeferred,
+    hiddenClosed,
+    hiddenUnscoredPerson,
+    shortlistedJob,
+    appliedJob,
+  ] = saved.added as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  const ageHidden = store.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      {
+        ...job(11),
+        hiddenReason:
+          "Posted more than 30 days ago; this search kept newer listings. You can show it again.",
+        hideOwner: "age_retention",
+      },
+    ],
+  }).hidden[0]!;
+
+  store.syncFitContext("ctx-rescore-1", "profileA:20");
+  store.setFit([
+    {
+      id: foundCached,
+      score: 91,
+      summary: "Strong match",
+      short: "Strong match",
+      reasons: [],
+      gaps: [],
+    },
+    {
+      id: foundDeferred,
+      score: 84,
+      summary: "Good match",
+      short: "Good match",
+      reasons: [],
+      gaps: [],
+    },
+    {
+      id: foundAlreadyQueued,
+      score: 77,
+      summary: "Queued match",
+      short: "Queued match",
+      reasons: [],
+      gaps: [],
+    },
+    {
+      id: hiddenCached,
+      score: 68,
+      summary: "Hidden cached",
+      short: "Hidden cached",
+      reasons: [],
+      gaps: [],
+    },
+    {
+      id: hiddenDeferred,
+      score: 62,
+      summary: "Hidden deferred",
+      short: "Hidden deferred",
+      reasons: [],
+      gaps: [],
+    },
+    {
+      id: hiddenClosed,
+      score: 80,
+      summary: "Closed listing",
+      short: "Closed listing",
+      reasons: [],
+      gaps: [],
+    },
+    {
+      id: shortlistedJob,
+      score: 95,
+      summary: "Shortlisted",
+      short: "Shortlisted",
+      reasons: [],
+      gaps: [],
+    },
+    {
+      id: appliedJob,
+      score: 88,
+      summary: "Applied",
+      short: "Applied",
+      reasons: [],
+      gaps: [],
+    },
+  ]);
+
+  store.moveJobs({
+    selection: { ids: [hiddenCached, hiddenDeferred, hiddenUnscoredPerson] },
+    to: "hidden",
+  });
+  store.closeFoundUrls([store.getJob(hiddenClosed)!.url]);
+  store.setStage([shortlistedJob], "shortlisted");
+  store.setStage([appliedJob], "applied");
+  store.sql("UPDATE jobs SET fit_stale=4 WHERE id IN (?, ?)").run(
+    foundDeferred,
+    hiddenDeferred,
+  );
+  store.sql("UPDATE jobs SET fit_stale=1 WHERE id=?").run(foundAlreadyQueued);
+
+  const foundPreview = store.previewSavedJobsRescore("found");
+  expect(foundPreview).toMatchObject({
+    scope: "found",
+    rowCount: 4,
+    foundCount: 4,
+    hiddenCount: 0,
+    cachedCount: 1,
+    deferredCount: 1,
+    alreadyQueuedCount: 2,
+    estimatedBatches: 1,
+    estimatedCachedInputTokens: 0,
+    estimatedOutputTokens: 4_000,
+    modelLabel: "deepseek-v4.1-flash",
+  });
+  expect(foundPreview.estimatedInputTokens).toBeGreaterThan(2_400);
+  expect(foundPreview.estimatedListCostUsd).toBeGreaterThan(0);
+  expect(foundPreview.estimatedAllowanceUsd).toBeGreaterThan(0);
+  expect(foundPreview.estimatedAllowanceUsd).toBeLessThan(
+    foundPreview.estimatedListCostUsd,
+  );
+
+  const allPreview = store.previewSavedJobsRescore("found_and_hidden");
+  expect(allPreview).toMatchObject({
+    scope: "found_and_hidden",
+    rowCount: 7,
+    foundCount: 4,
+    hiddenCount: 3, // hiddenCached + hiddenDeferred + ageHidden (excludes hiddenClosed & hiddenUnscoredPerson)
+    cachedCount: 2,
+    deferredCount: 2,
+    alreadyQueuedCount: 3,
+    estimatedBatches: 1,
+    estimatedOutputTokens: 7_000,
+  });
+
+  const changes: Array<{ cause: string; stages: string[] }> = [];
+  const off = store.onChange((change) =>
+    changes.push({ cause: change.cause, stages: change.stages }),
+  );
+  try {
+    // Queue only "found" scope first: hidden stays cached/deferred.
+    const queuedFound = store.queueSavedJobsRescore("found");
+    expect(queuedFound).toEqual({ queued: 2, alreadyQueued: 2 });
+    expect(changes).toEqual([{ cause: "fit", stages: ["found"] }]);
+
+    const staleOf = (id: number) =>
+      (store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(id) as {
+        fit_stale: number;
+      }).fit_stale;
+    expect(staleOf(foundCached)).toBe(5);
+    expect(staleOf(foundDeferred)).toBe(5);
+    expect(staleOf(foundAlreadyQueued)).toBe(5);
+    expect(staleOf(hiddenCached)).toBe(0);
+    expect(staleOf(hiddenDeferred)).toBe(4);
+    expect(staleOf(hiddenClosed)).toBe(0);
+    expect(staleOf(shortlistedJob)).toBe(0);
+    expect(staleOf(appliedJob)).toBe(0);
+
+    // Cached rankings remain intact (never wiped to -1) and fitForceRescore is exposed.
+    expect(store.getJob(foundCached)).toMatchObject({
+      fitScore: 91,
+      fitSummary: "Strong match",
+      fitShort: "Strong match",
+      fitStale: true,
+      fitForceRescore: true,
+    });
+    expect(store.getJobForFit(foundCached)?.fitForceRescore).toBe(true);
+    expect(store.backgroundFitJobIds(20)).toEqual(
+      expect.arrayContaining([foundCached, foundDeferred, foundAlreadyQueued]),
+    );
+    expect(store.backgroundFitJobIds(20)).not.toContain(hiddenDeferred);
+    expect(store.getJob(foundDeferred)).toMatchObject({
+      fitScore: 84,
+      fitSummary: "Good match",
+      fitShort: "Good match",
+      fitStale: true,
+      fitForceRescore: true,
+    });
+
+    // Discloses baseline rate assumptions when configured scorer differs from OpenCode Go Flash.
+    const altModelPreview = store.previewSavedJobsRescore("found", {
+      model: "claude-sonnet-5-5",
+      provider: "https://api.anthropic.com",
+    });
+    expect(altModelPreview.modelLabel).toBe("claude-sonnet-5-5");
+    expect(altModelPreview.usesBaselinePricing).toBe(true);
+    expect(altModelPreview.pricingAssumption).toContain("claude-sonnet-5-5");
+    // OpenCode Zen (non-Go) and unrelated hosts with "/opencode" must NOT get the Go label.
+    const zenPreview = store.previewSavedJobsRescore("found", {
+      model: "deepseek-v4.1-flash",
+      provider: "https://opencode.ai/zen/v1",
+    });
+    expect(zenPreview.usesBaselinePricing).toBe(true);
+    const proxyPreview = store.previewSavedJobsRescore("found", {
+      model: "deepseek-v4.1-flash",
+      provider: "https://proxy.example.com/opencode/zen/go/v1",
+    });
+    expect(proxyPreview.usesBaselinePricing).toBe(true);
+    const goPreview = store.previewSavedJobsRescore("found", {
+      model: "deepseek-v4.1-flash",
+      provider: "https://opencode.ai/zen/go/v1",
+    });
+    expect(goPreview.usesBaselinePricing).toBe(false);
+    expect(goPreview.pricingAssumption).toContain("OpenCode Go");
+    // Unknown / omitted / blank scorer route must disclose baseline pricing.
+    expect(foundPreview.usesBaselinePricing).toBe(true);
+    expect(
+      store.previewSavedJobsRescore("found", { model: "", provider: "" })
+        .usesBaselinePricing,
+    ).toBe(true);
+    expect(
+      store.previewSavedJobsRescore("found", {
+        model: "deepseek-v4.1-flash",
+        provider: "",
+      }).usesBaselinePricing,
+    ).toBe(true);
+
+    // Re-running queueSavedJobsRescore("found") when everything is already pending returns queued: 0, alreadyQueued: 4, and emits no redundant change.
+    expect(store.queueSavedJobsRescore("found")).toEqual({
+      queued: 0,
+      alreadyQueued: 4,
+    });
+    expect(changes).toHaveLength(1);
+
+    // Now queue "found_and_hidden": queues hiddenCached & hiddenDeferred without touching closed/applied/shortlisted/unscored-person-hidden.
+    const queuedAll = store.queueSavedJobsRescore("found_and_hidden");
+    expect(queuedAll).toEqual({ queued: 2, alreadyQueued: 5 });
+    expect(changes[1]).toEqual({ cause: "fit", stages: ["hidden"] });
+    expect(staleOf(hiddenCached)).toBe(5);
+    expect(staleOf(hiddenDeferred)).toBe(5);
+    expect(staleOf(hiddenClosed)).toBe(0);
+    expect(staleOf(hiddenUnscoredPerson)).toBe(0);
+    expect(staleOf(shortlistedJob)).toBe(0);
+    expect(staleOf(appliedJob)).toBe(0);
+
+    const pendingIds = store.unscoredJobIds(20);
+    expect(pendingIds).toEqual(
+      expect.arrayContaining([
+        foundCached,
+        foundDeferred,
+        foundAlreadyQueued,
+        foundUnscored,
+        hiddenCached,
+        hiddenDeferred,
+        ageHidden,
+      ]),
+    );
+    expect(pendingIds).not.toContain(hiddenClosed);
+    expect(pendingIds).not.toContain(hiddenUnscoredPerson);
+    expect(pendingIds).not.toContain(shortlistedJob);
+    expect(pendingIds).not.toContain(appliedJob);
+  } finally {
+    off();
+  }
+});
+
+test("previewSavedJobsRescore returns zeroed preview on empty store and realistic OpenCode Go allowance on 8,033 found jobs", () => {
+  expect(store.previewSavedJobsRescore("found")).toMatchObject({
+    scope: "found",
+    rowCount: 0,
+    foundCount: 0,
+    hiddenCount: 0,
+    cachedCount: 0,
+    deferredCount: 0,
+    alreadyQueuedCount: 0,
+    estimatedBatches: 0,
+    estimatedInputTokens: 0,
+    estimatedCachedInputTokens: 0,
+    estimatedOutputTokens: 0,
+    estimatedListCostUsd: 0,
+    estimatedAllowanceUsd: 0,
+    modelLabel: "deepseek-v4.1-flash",
+    usesBaselinePricing: true,
+  });
+
+  // Seed 8,033 realistic found jobs directly in one transaction to verify scale, batching, warm-prefix caching, and OpenCode Go allowance math.
+  const description = "Build distributed TypeScript services and APIs. ".repeat(
+    32,
+  ); // ~1,472 chars
+  const now = Date.now();
+  store.transaction(() => {
+    const insertJob = store.sql(
+      `INSERT INTO jobs (stage, stage_at, title, company, location, work_modes, fit_score, fit_stale, posted_at, found_at, seen_at, source_label, url)
+       VALUES ('found', ?, 'Senior Software Engineer', 'Acme Corp', 'Remote', 1, 78, 0, 0, ?, ?, 'Board', ?)`,
+    );
+    const insertDetails = store.sql(
+      `INSERT INTO job_details (job_id, description, facts_json) VALUES (?, ?, '{}')`,
+    );
+    for (let i = 1; i <= 8_033; i++) {
+      const id = Number(
+        insertJob.run(now, now, now, `https://board.example.test/bulk/${i}`)
+          .lastInsertRowid,
+      );
+      insertDetails.run(id, description);
+    }
+  });
+
+  const preview = store.previewSavedJobsRescore("found");
+  expect(preview.rowCount).toBe(8_033);
+  expect(preview.foundCount).toBe(8_033);
+  expect(preview.cachedCount).toBe(8_033);
+  expect(preview.estimatedBatches).toBeGreaterThanOrEqual(168);
+  expect(preview.estimatedCachedInputTokens).toBeGreaterThan(0);
+  expect(preview.estimatedInputTokens).toBeGreaterThan(
+    preview.estimatedCachedInputTokens,
+  );
+  expect(preview.estimatedOutputTokens).toBe(8_033_000);
+  // Lands in the realistic ~$4–$6 list / ~$2.5–$3.5 OpenCode Go allowance range.
+  expect(preview.estimatedListCostUsd).toBeGreaterThanOrEqual(4.0);
+  expect(preview.estimatedListCostUsd).toBeLessThanOrEqual(6.0);
+  expect(preview.estimatedAllowanceUsd).toBeGreaterThanOrEqual(2.5);
+  expect(preview.estimatedAllowanceUsd).toBeLessThanOrEqual(3.6);
 });

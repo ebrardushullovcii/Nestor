@@ -102,6 +102,7 @@ export function createSearchPipeline(input: {
   browser(
     source: SourceWork,
     work: (signal: AbortSignal) => Promise<void>,
+    kind?: "collect" | "read",
   ): void;
   onPersistentRateLimit?: (continuation: {
     source: SourceWork;
@@ -228,6 +229,15 @@ export function createSearchPipeline(input: {
       }
     }
     // Every sighting above is merged before a fit request gets its job id.
+    if (saved.ids && saved.ids.length === kept.length) {
+      const addedSet = new Set(saved.added);
+      for (const [index, id] of saved.ids.entries()) {
+        const savedJob = kept[index]!;
+        const key = `${savedJob.sourceId}\n${savedJob.url}`;
+        savedInRunIds.set(key, id);
+        if (addedSet.has(id)) savedInRunAddedIds.set(key, id);
+      }
+    }
     if (!inWindow) return;
     input.count({
       found: jobs.length,
@@ -241,6 +251,15 @@ export function createSearchPipeline(input: {
       ),
     );
   };
+  // Latest live card updates for URLs that already left `waves` (entered
+  // screening/reading or already saved), so late closures, rejections, and
+  // changed same-URL facts never drop model verdicts or bypass screening.
+  const lateClosedKeys = new Set<string>();
+  const lateRejectedKeys = new Set<string>();
+  const lateCardUpdates = new Map<string, ListingCard>();
+  const savedInRunKeys = new Set<string>();
+  const savedInRunIds = new Map<string, number>();
+  const savedInRunAddedIds = new Map<string, number>();
   const finishRead = (
     cards: readonly ListingCard[],
     result: ReadListingResult,
@@ -274,16 +293,47 @@ export function createSearchPipeline(input: {
         ]);
         const markedClosed = [...urls].some(
           (url) =>
-            closedCardKeys.has(`${rawJob.sourceId}\n${url}`) || closed.has(url),
+            closedCardKeys.has(`${rawJob.sourceId}\n${url}`) ||
+            closed.has(url) ||
+            lateClosedKeys.has(`${rawJob.sourceId}\n${url}`),
         );
-        const job: FoundJob =
-          markedClosed && !rawJob.hiddenReason?.startsWith("Closed:")
+        if (
+          !markedClosed &&
+          [...urls].some((url) =>
+            lateRejectedKeys.has(`${rawJob.sourceId}\n${url}`),
+          )
+        ) {
+          continue;
+        }
+        if (markedClosed) closed.add(rawJob.url);
+        const lateUpdate = [...urls]
+          .map((url) => lateCardUpdates.get(`${rawJob.sourceId}\n${url}`))
+          .find(Boolean);
+        const enrichedRaw: FoundJob =
+          !markedClosed &&
+          lateUpdate?.listingText &&
+          lateUpdate.listingText.length > rawJob.description.length
             ? {
                 ...rawJob,
+                description: lateUpdate.listingText,
+                ...(lateUpdate.providerFacts?.facts
+                  ? {
+                      facts: {
+                        ...rawJob.facts,
+                        ...lateUpdate.providerFacts.facts,
+                      },
+                    }
+                  : {}),
+              }
+            : rawJob;
+        const job: FoundJob =
+          markedClosed && !enrichedRaw.hiddenReason?.startsWith("Closed:")
+            ? {
+                ...enrichedRaw,
                 hiddenReason:
                   "Closed: this vacancy is no longer accepting applications.",
               }
-            : rawJob;
+            : enrichedRaw;
         const older = beforeCutoff(job.postedAt);
         if (older) olderJobs.push(job);
         else {
@@ -292,6 +342,7 @@ export function createSearchPipeline(input: {
         }
         for (const url of urls) {
           const key = `${job.sourceId}\n${url}`;
+          if (!markedClosed) savedInRunKeys.add(key);
           inWindowByCard.set(key, !older || inWindowByCard.get(key) === true);
           if (job.facts?.fullListingRead === true) details.set(key, true);
           else if (
@@ -519,7 +570,9 @@ export function createSearchPipeline(input: {
     }
   };
   const readInBrowser = (source: SourceWork, group: readonly ListingCard[]) => {
-    input.browser(source, async (browserSignal) => {
+    input.browser(
+      source,
+      async (browserSignal) => {
       // Each listing is kept as soon as its browser read ends, so a
       // restart does not lose the reads a long group had finished.
       const handled = new Set<ListingCard>();
@@ -592,7 +645,7 @@ export function createSearchPipeline(input: {
       }
       // A reader that does not hand listings over returns them all.
       if (handled.size === 0) keep(group, result);
-    });
+    }, "read");
   };
   const readDone = (
     relatedCards: readonly ListingCard[],
@@ -1067,8 +1120,11 @@ export function createSearchPipeline(input: {
       failure = error instanceof Error ? error.message : String(error);
     }
     if (lane === "http" && (failure !== null || inventory?.requiresBrowser)) {
-      input.browser(source, (browserSignal) =>
-        collectIndex(source, url, "browser", browserSignal, complete),
+      input.browser(
+        source,
+        (browserSignal) =>
+          collectIndex(source, url, "browser", browserSignal, complete),
+        "collect",
       );
       return;
     }
@@ -1089,23 +1145,174 @@ export function createSearchPipeline(input: {
       inventory?.complete === true && !inventory.needsYou && failure === null,
     );
   };
+  const acceptedCardEvidence = new Map<
+    string,
+    {
+      closed: boolean;
+      rejected: boolean;
+      enriched: boolean;
+      textLen: number;
+      factsSig: string;
+    }
+  >();
+  const cardEvidenceSnapshot = (card: ListingCard) => ({
+    closed: Boolean(card.closed),
+    rejected: Boolean(card.searchRejection),
+    enriched: Boolean(card.providerFacts || card.listingText),
+    textLen: (card.listingText ?? card.text).length,
+    factsSig: JSON.stringify([
+      card.title,
+      card.text,
+      card.listingText ?? null,
+      card.postedAt ?? null,
+      card.searchRejection ?? null,
+      card.providerFacts ?? null,
+    ]),
+  });
   const accept = async (source: SourceWork, cards: readonly ListingCard[]) => {
     const quick = sourceSettings(settings, source).depth === "quick";
     const chunk = quick ? QUICK_REVIEW_INTERVAL : 400;
     for (let offset = 0; offset < cards.length; offset += chunk) {
       const fresh: ListingCard[] = [];
+      const updatedWaiting: ListingCard[] = [];
+      const newlyClosedUrls: string[] = [];
       for (const card of cards.slice(offset, offset + chunk)) {
-        if (source.urls.has(card.url)) continue;
-        source.urls.add(card.url);
-        fresh.push(card);
+        const key = `${source.target.id}\n${card.url}`;
+        const nextSnap = cardEvidenceSnapshot(card);
+        if (!source.urls.has(card.url)) {
+          source.urls.add(card.url);
+          acceptedCardEvidence.set(key, nextSnap);
+          fresh.push(card);
+          continue;
+        }
+        const prevSnap = acceptedCardEvidence.get(key);
+        const becameClosed = nextSnap.closed && !prevSnap?.closed;
+        const becameEnriched =
+          nextSnap.enriched &&
+          (!prevSnap?.enriched || nextSnap.textLen > prevSnap.textLen);
+        const factsChanged =
+          prevSnap !== undefined && nextSnap.factsSig !== prevSnap.factsSig;
+        const rejectionChanged =
+          prevSnap !== undefined && nextSnap.rejected !== prevSnap.rejected;
+        if (!becameClosed && !becameEnriched && !factsChanged && !rejectionChanged)
+          continue;
+        acceptedCardEvidence.set(key, nextSnap);
+        if (becameClosed) newlyClosedUrls.push(card.url);
+        // Replace waiting wave card if still queued so screening/reading sees
+        // the latest live evidence without double-counting source.row.cards.
+        const dropped = waves.drop(source.target.id, [card.url]);
+        if (dropped.length > 0) {
+          updatedWaiting.push(card);
+        } else {
+          if (nextSnap.closed) lateClosedKeys.add(key);
+          else lateClosedKeys.delete(key);
+          if (nextSnap.rejected && !nextSnap.closed) {
+            lateRejectedKeys.add(key);
+            // If this run already persisted a brand-new row to Found before
+            // the late searchRejection arrived, move it out of Found with the
+            // model's rejection reason so the verdict is not dropped.
+            const addedId = savedInRunAddedIds.get(key);
+            if (addedId !== undefined) {
+              const updated = deps.store
+                .sql(
+                  "UPDATE jobs SET stage = 'hidden', stage_at = ?, stage_note = ? WHERE id = ? AND stage = 'found'",
+                )
+                .run(
+                  Date.now(),
+                  card.searchRejection?.reason ??
+                    "Excluded by live listing verification.",
+                  addedId,
+                );
+              if (updated.changes) {
+                deps.store.notify({
+                  cause: "stage",
+                  stages: ["found", "hidden"],
+                  ids: [addedId],
+                  searchId: input.searchId,
+                });
+              }
+            }
+          } else {
+            lateRejectedKeys.delete(key);
+          }
+          if ((becameEnriched || factsChanged) && !nextSnap.closed && !nextSnap.rejected) {
+            lateCardUpdates.set(key, card);
+            // Only update rows that already passed screening and were saved in
+            // this run; never save a listing the screening model rejected.
+            if (savedInRunKeys.has(key)) {
+              const pf = card.providerFacts;
+              const existingId = savedInRunIds.get(key);
+              const existingJob =
+                existingId !== undefined ? deps.store.getJob(existingId) : null;
+              if (pf || existingJob) {
+                const fullListingRead =
+                  pf?.facts?.fullListingRead === true ||
+                  Boolean(card.listingText?.trim());
+                save(
+                  [
+                    {
+                      title: card.title,
+                      company: pf?.company ?? existingJob!.company,
+                      location: pf?.location ?? existingJob!.location,
+                      workModes: pf?.workModes ?? existingJob!.workModes,
+                      url: card.url,
+                      applyUrl:
+                        pf?.applyUrl ?? existingJob?.applyUrl ?? null,
+                      sourceId: card.sourceId,
+                      sourceLabel: card.sourceLabel,
+                      sourceJobId: card.sourceJobId ?? null,
+                      postedAt:
+                        pf?.postedAt ??
+                        card.postedAt ??
+                        existingJob?.postedAt ??
+                        null,
+                      description:
+                        card.listingText ??
+                        (card.text.length > (existingJob?.description.length ?? 0)
+                          ? card.text
+                          : (existingJob?.description ?? card.text)),
+                      ...(pf?.facts || fullListingRead
+                        ? {
+                            facts: {
+                              ...(pf?.facts ?? {}),
+                              ...(fullListingRead
+                                ? { fullListingRead: true }
+                                : {}),
+                            },
+                          }
+                        : {}),
+                      summary: existingJob?.summary ?? null,
+                      seniority: existingJob?.seniority ?? null,
+                      employmentType:
+                        pf?.employmentType ?? existingJob?.employmentType ?? null,
+                      salaryText:
+                        pf?.salaryText ?? existingJob?.salaryText ?? null,
+                      salaryMin: existingJob?.salary?.min ?? null,
+                      salaryMax: existingJob?.salary?.max ?? null,
+                      salaryCurrency: existingJob?.salary?.currency ?? null,
+                    },
+                  ],
+                  !beforeCutoff(
+                    pf?.postedAt ?? card.postedAt ?? existingJob?.postedAt,
+                  ),
+                );
+              }
+            }
+          }
+        }
       }
-      const closed = fresh
-        .filter((card) => card.closed)
-        .map((card) => card.url);
+      const closed = [
+        ...newlyClosedUrls,
+        ...fresh.filter((card) => card.closed).map((card) => card.url),
+      ];
       if (closed.length) deps.store.closeFoundUrls(closed);
-      source.row.cards += fresh.length;
-      input.write(source);
-      await waves.push(fresh);
+      if (fresh.length) {
+        source.row.cards += fresh.length;
+        input.write(source);
+      }
+      if (fresh.length || updatedWaiting.length) {
+        await waves.push([...fresh, ...updatedWaiting]);
+      }
       // Acceptance is durable. Screening is queue work, never a browser
       // tool's silent connection, in either search depth.
     }

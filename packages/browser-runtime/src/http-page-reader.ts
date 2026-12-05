@@ -73,7 +73,7 @@ export function createHttpPageReader(
   } = {},
 ): ReadDiscoveryPostingPage {
   const request = options.fetch ?? globalThis.fetch;
-  const queue = createHostQueue({ limit: 16, perHost: 2 });
+  const queue = createHostQueue({ limit: 16, perHost: 4 });
   const pacing = new Map<string, { until: number; wait: number }>();
   const refused = (
     host: string,

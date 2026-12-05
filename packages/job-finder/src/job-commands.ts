@@ -118,6 +118,10 @@ export function createJobCommandRunner(deps: {
   search?: () => Promise<JobSearchControl>;
   /** The runner if it already exists, so status reads never start it. */
   currentSearch?: () => JobSearchControl | null;
+  /** Resolved AI scorer model/provider metadata for cost preview disclosure. */
+  readScorerRoute?: () =>
+    | { model?: string | null; provider?: string | null }
+    | Promise<{ model?: string | null; provider?: string | null }>;
 }): RunJobCommand {
   const { store } = deps;
   const sites = createJobSitesStore(store);
@@ -214,6 +218,22 @@ export function createJobCommandRunner(deps: {
       const runner = await search();
       void runner.scoreUnscored(true).catch(() => undefined);
       return runner.status();
+    },
+    rescore_saved_preview: async ({ scope }) => {
+      const route = deps.readScorerRoute
+        ? await Promise.resolve(deps.readScorerRoute()).catch(() => undefined)
+        : undefined;
+      return store.previewSavedJobsRescore(scope, route);
+    },
+    rescore_saved_jobs: async ({ scope }) => {
+      const { queued, alreadyQueued } = store.queueSavedJobsRescore(scope);
+      const total = queued + alreadyQueued;
+      if (total === 0) {
+        return { queued: 0, status: status() };
+      }
+      const runner = await search();
+      void runner.scoreUnscored(true).catch(() => undefined);
+      return { queued: total, status: runner.status() };
     },
     search_status: () => status(),
     list_search_sources: (query) => createSearchSourcesStore(store).list(query),

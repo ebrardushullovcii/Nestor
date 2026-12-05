@@ -1,12 +1,32 @@
-import { JobFitSchema, type JobFitSummary } from "@nestor/contracts";
+import {
+  JobFitSchema,
+  type JobFitSummary,
+  type JobStage,
+  type RescoreSavedJobsPreview,
+  type RescoreSavedScope,
+} from "@nestor/contracts";
 import type { Statements } from "./statements";
 
 // fit_stale: 0 = current/cached, 1 = ready to recheck (high priority),
 // 2 = legacy deferred backlog, 3 = retired legacy scorer-stale (migrated to 0),
 // 4 = view-deferred (profile/goals edit on found/hidden, or saved-answer edit)
-// waiting strictly for a viewport request.
-export const READY_FOR_FIT = "(j.fit_score=-1 OR j.fit_stale IN (1,2))";
-export const ELIGIBLE_FOR_FIT = READY_FOR_FIT;
+// waiting strictly for a viewport request,
+// 5 = explicit user-requested fresh re-score (bypasses fingerprint reuse once).
+export const READY_FOR_FIT = "(j.fit_score=-1 OR j.fit_stale IN (1,2,5))";
+
+const RESCORE_BATCH_TOKENS = 50_000;
+const RESCORE_BATCH_JOBS = 48;
+const RESCORE_CHARS_PER_TOKEN = 3.5;
+const RESCORE_BATCH_JOB_MARGIN_TOKENS = 500;
+const RESCORE_WIRE_JOB_WRAPPER_TOKENS = 120;
+const RESCORE_BASE_PREFIX_TOKENS = 2_400;
+const RESCORE_MIN_BATCH_ROOM_TOKENS = 5_000;
+const RESCORE_OUTPUT_TOKENS_PER_JOB = 1_000;
+const RESCORE_RATE_INPUT_UNCACHED_PER_1M = 0.15;
+const RESCORE_RATE_INPUT_CACHED_PER_1M = 0.003;
+const RESCORE_RATE_OUTPUT_PER_1M = 0.6;
+const RESCORE_OPENCODE_GO_ALLOWANCE_MULTIPLIER = 0.6;
+const RESCORE_MODEL_LABEL = "deepseek-v4.1-flash";
 
 export interface LegacyFitContext {
   fingerprint: string;
@@ -59,7 +79,7 @@ export function syncFitContext(
   // and mark non-closed found/hidden view-deferred (fit_stale=4), preserving
   // any row already queued for a listing edit or employer-history change.
   if (scorerChanged) {
-    sql(`UPDATE jobs AS j SET fit_stale=1
+    sql(`UPDATE jobs AS j SET fit_stale=CASE WHEN j.fit_stale=5 THEN 5 ELSE 1 END
       WHERE j.fit_score>=0 AND j.stage IN ('shortlisted','resume')
       AND j.hide_owner IS NOT 'closed_listing'`).run();
   } else if (onlySavedAnswers) {
@@ -69,6 +89,7 @@ export function syncFitContext(
       AND j.fit_stale <> 4 AND NOT ${READY_FOR_FIT}`).run();
   } else {
     sql(`UPDATE jobs AS j SET fit_stale=CASE
+        WHEN j.fit_stale = 5 THEN 5
         WHEN j.stage IN ('shortlisted','resume') THEN 1
         WHEN j.fit_stale IN (1,2) THEN j.fit_stale
         ELSE 4
@@ -94,22 +115,231 @@ export function requestDeferredFits(
   ).map((row) => row.id);
 }
 
-export function unscoredJobIds(
-  sql: Statements,
-  limit: number,
-  options?: { includeBackground?: boolean },
-): number[] {
-  const filter =
-    options?.includeBackground === true ? ELIGIBLE_FOR_FIT : READY_FOR_FIT;
+export function unscoredJobIds(sql: Statements, limit: number): number[] {
   return (
     sql(`SELECT j.id FROM jobs j
       WHERE (j.stage IN ('found','shortlisted','resume') OR
         (j.stage='hidden' AND (j.hide_owner='age_retention' OR j.fit_score>=0)))
-        AND j.hide_owner IS NOT 'closed_listing' AND ${filter}
-      ORDER BY j.stage IN ('shortlisted','resume') DESC, j.fit_score DESC, j.found_at DESC LIMIT ?`).all(
+        AND j.hide_owner IS NOT 'closed_listing' AND ${READY_FOR_FIT}
+      ORDER BY j.stage IN ('shortlisted','resume') DESC,
+        CASE WHEN j.fit_stale = 5 THEN 1 ELSE 0 END ASC,
+        j.fit_score DESC, j.found_at DESC LIMIT ?`).all(
       limit,
     ) as { id: number }[]
   ).map((row) => row.id);
+}
+
+/** Ready rows belonging to bulk background/explicit re-score passes (never view-deferred fit_stale=4). */
+export function backgroundFitJobIds(sql: Statements, limit: number): number[] {
+  return (
+    sql(`SELECT j.id FROM jobs j
+      WHERE (j.stage IN ('found','shortlisted','resume') OR
+        (j.stage='hidden' AND (j.hide_owner='age_retention' OR j.fit_score>=0)))
+        AND j.hide_owner IS NOT 'closed_listing' AND j.fit_stale IN (2, 5)
+      ORDER BY j.fit_score DESC, j.found_at DESC LIMIT ?`).all(limit) as {
+      id: number;
+    }[]
+  ).map((row) => row.id);
+}
+
+function roundUsd(value: number): number {
+  return Math.round(value * 10_000) / 10_000;
+}
+
+function savedRescoreWhere(scope: RescoreSavedScope): string {
+  const stageFilter =
+    scope === "found_and_hidden"
+      ? "(j.stage = 'found' OR (j.stage = 'hidden' AND (j.hide_owner = 'age_retention' OR j.fit_score >= 0)))"
+      : "j.stage = 'found'";
+  return `${stageFilter} AND j.hide_owner IS NOT 'closed_listing' AND coalesce(j.stage_note, '') NOT LIKE 'Closed:%'`;
+}
+
+function estimateFitPrefixTokens(sql: Statements): number {
+  const row = sql(
+    `SELECT
+       coalesce((SELECT sum(length(value)) FROM profile_items), 0) +
+       coalesce((SELECT length(body) FROM profile_resume_text WHERE id = 1), 0) +
+       coalesce((SELECT sum(length(prompt) + length(answer)) FROM form_answers), 0)
+       AS chars`,
+  ).get() as { chars: number } | undefined;
+  const chars = row?.chars ?? 0;
+  return Math.min(
+    RESCORE_BATCH_TOKENS - RESCORE_MIN_BATCH_ROOM_TOKENS,
+    Math.ceil(chars / RESCORE_CHARS_PER_TOKEN) + RESCORE_BASE_PREFIX_TOKENS,
+  );
+}
+
+export interface RescorePreviewRouteInfo {
+  model?: string | null;
+  provider?: string | null;
+}
+
+function isOpenCodeGoProvider(provider: string): boolean {
+  if (!provider) return false;
+  try {
+    const parsed = new URL(provider);
+    const host = parsed.hostname.toLowerCase();
+    const isOpenCodeHost =
+      host === "opencode.ai" || host.endsWith(".opencode.ai");
+    return isOpenCodeHost && /\/go(?:\/|$)/iu.test(parsed.pathname);
+  } catch {
+    return /^opencode[\s_-]+go$/iu.test(provider);
+  }
+}
+
+function describeRescorePricing(route?: RescorePreviewRouteInfo): {
+  modelLabel: string;
+  pricingAssumption: string;
+  usesBaselinePricing: boolean;
+} {
+  const configuredModel = route?.model?.trim() || "";
+  const configuredProvider = route?.provider?.trim() || "";
+  const isFlash =
+    Boolean(configuredModel) &&
+    /deepseek[-_.\s]?v4\.1[-_.\s]?flash/iu.test(configuredModel);
+  const isOpenCodeGo = isOpenCodeGoProvider(configuredProvider);
+  if (isFlash && isOpenCodeGo) {
+    return {
+      modelLabel: configuredModel,
+      pricingAssumption:
+        "Estimated from off-peak OpenCode Go Flash rates ($0.15/1M uncached in, $0.003/1M cached in, $0.60/1M out, 0.6× allowance); peak or plan multipliers may differ.",
+      usesBaselinePricing: false,
+    };
+  }
+  const activeLabel = configuredModel || RESCORE_MODEL_LABEL;
+  return {
+    modelLabel: activeLabel,
+    pricingAssumption: configuredModel
+      ? `Estimated using OpenCode Go Flash baseline rates; your configured scorer (${activeLabel}) may bill at different rates.`
+      : "Estimated using OpenCode Go Flash baseline rates ($0.15/1M uncached in, $0.003/1M cached in, $0.60/1M out, 0.6× allowance); active scorer pricing could not be verified and may differ.",
+    usesBaselinePricing: true,
+  };
+}
+
+export function previewSavedJobsRescore(
+  sql: Statements,
+  scope: RescoreSavedScope = "found",
+  route?: RescorePreviewRouteInfo,
+): RescoreSavedJobsPreview {
+  const where = savedRescoreWhere(scope);
+  const pricing = describeRescorePricing(route);
+  const stats = sql(
+    `SELECT
+       count(*) AS rowCount,
+       coalesce(sum(CASE WHEN j.stage = 'found' THEN 1 ELSE 0 END), 0) AS foundCount,
+       coalesce(sum(CASE WHEN j.stage = 'hidden' THEN 1 ELSE 0 END), 0) AS hiddenCount,
+       coalesce(sum(CASE WHEN j.fit_score >= 0 AND j.fit_stale = 0 THEN 1 ELSE 0 END), 0) AS cachedCount,
+       coalesce(sum(CASE WHEN j.fit_score >= 0 AND j.fit_stale = 4 THEN 1 ELSE 0 END), 0) AS deferredCount,
+       coalesce(sum(CASE WHEN ${READY_FOR_FIT} THEN 1 ELSE 0 END), 0) AS alreadyQueuedCount,
+       coalesce(sum(length(d.description) + length(j.title) + length(j.location)), 0) AS totalListingChars
+     FROM jobs j
+     JOIN job_details d ON d.job_id = j.id
+     WHERE ${where}
+       AND (${READY_FOR_FIT} OR (j.fit_score >= 0 AND j.fit_stale IN (0, 4)))`,
+  ).get() as {
+    rowCount: number;
+    foundCount: number;
+    hiddenCount: number;
+    cachedCount: number;
+    deferredCount: number;
+    alreadyQueuedCount: number;
+    totalListingChars: number;
+  };
+  const rowCount = stats.rowCount;
+  if (rowCount === 0) {
+    return {
+      scope,
+      rowCount: 0,
+      foundCount: 0,
+      hiddenCount: 0,
+      cachedCount: 0,
+      deferredCount: 0,
+      alreadyQueuedCount: 0,
+      estimatedBatches: 0,
+      estimatedInputTokens: 0,
+      estimatedCachedInputTokens: 0,
+      estimatedOutputTokens: 0,
+      estimatedListCostUsd: 0,
+      estimatedAllowanceUsd: 0,
+      ...pricing,
+    };
+  }
+  const prefixTokens = estimateFitPrefixTokens(sql);
+  const roomPerBatch = Math.max(
+    RESCORE_MIN_BATCH_ROOM_TOKENS,
+    RESCORE_BATCH_TOKENS - prefixTokens,
+  );
+  const totalBatchJobTokens =
+    Math.ceil(stats.totalListingChars / RESCORE_CHARS_PER_TOKEN) +
+    rowCount * RESCORE_BATCH_JOB_MARGIN_TOKENS;
+  const estimatedBatches = Math.min(
+    rowCount,
+    Math.max(
+      1,
+      Math.ceil(rowCount / RESCORE_BATCH_JOBS),
+      Math.ceil(totalBatchJobTokens / roomPerBatch),
+    ),
+  );
+  const uncachedInputTokens =
+    prefixTokens +
+    Math.ceil(stats.totalListingChars / RESCORE_CHARS_PER_TOKEN) +
+    rowCount * RESCORE_WIRE_JOB_WRAPPER_TOKENS;
+  const estimatedCachedInputTokens =
+    estimatedBatches > 1 ? (estimatedBatches - 1) * prefixTokens : 0;
+  const estimatedInputTokens = uncachedInputTokens + estimatedCachedInputTokens;
+  const estimatedOutputTokens = rowCount * RESCORE_OUTPUT_TOKENS_PER_JOB;
+  const rawListCostUsd =
+    (uncachedInputTokens / 1_000_000) * RESCORE_RATE_INPUT_UNCACHED_PER_1M +
+    (estimatedCachedInputTokens / 1_000_000) *
+      RESCORE_RATE_INPUT_CACHED_PER_1M +
+    (estimatedOutputTokens / 1_000_000) * RESCORE_RATE_OUTPUT_PER_1M;
+  return {
+    scope,
+    rowCount,
+    foundCount: stats.foundCount,
+    hiddenCount: stats.hiddenCount,
+    cachedCount: stats.cachedCount,
+    deferredCount: stats.deferredCount,
+    alreadyQueuedCount: stats.alreadyQueuedCount,
+    estimatedBatches,
+    estimatedInputTokens,
+    estimatedCachedInputTokens,
+    estimatedOutputTokens,
+    estimatedListCostUsd: roundUsd(rawListCostUsd),
+    estimatedAllowanceUsd: roundUsd(
+      rawListCostUsd * RESCORE_OPENCODE_GO_ALLOWANCE_MULTIPLIER,
+    ),
+    ...pricing,
+  };
+}
+
+export function queueSavedJobsRescore(
+  sql: Statements,
+  scope: RescoreSavedScope = "found",
+): { queued: number; alreadyQueued: number; stages: JobStage[] } {
+  const where = savedRescoreWhere(scope);
+  const { alreadyQueued } = sql(
+    `SELECT count(*) AS alreadyQueued FROM jobs j
+     WHERE ${where} AND ${READY_FOR_FIT}`,
+  ).get() as { alreadyQueued: number };
+  // Mark newly queued (fit_stale IN (0, 4)) AND upgrade already-queued scored
+  // rows (fit_stale IN (1, 2)) to fit_stale = 5 so explicit user re-scores
+  // always request a fresh judgment instead of reusing the prior fingerprint,
+  // while keeping cached fit_score/fit_summary visible until new scores arrive.
+  const updated = sql(
+    `UPDATE jobs AS j SET fit_stale = 5
+     WHERE ${where} AND j.fit_score >= 0 AND j.fit_stale IN (0, 4)
+     RETURNING stage`,
+  ).all() as { stage: JobStage }[];
+  const upgraded = sql(
+    `UPDATE jobs AS j SET fit_stale = 5
+     WHERE ${where} AND j.fit_score >= 0 AND j.fit_stale IN (1, 2)
+     RETURNING stage`,
+  ).all() as { stage: JobStage }[];
+  const stages = [
+    ...new Set([...updated, ...upgraded].map((row) => row.stage)),
+  ];
+  return { queued: updated.length, alreadyQueued, stages };
 }
 
 export function fitCounts(sql: Statements): {

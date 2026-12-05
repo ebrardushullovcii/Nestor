@@ -14,6 +14,7 @@ import {
   JobSearchSourceQuerySchema,
   type JobSearchSourcePage,
   MoveJobsInputSchema,
+  RescoreSavedInputSchema,
   UndoMoveInputSchema,
   type JobChange,
   type JobDetail,
@@ -22,6 +23,8 @@ import {
   type JobSearchStatus,
   type JobStageCounts,
   type MoveJobsResult,
+  type RescoreSavedJobsPreview,
+  type RescoreSavedJobsResult,
 } from "./jobs";
 
 import {
@@ -162,6 +165,18 @@ export const JOB_COMMANDS = {
       "Retries unfinished fit scoring using saved full listings, without reading job sites again. Keeps completed scores and returns at once. Stop search also stops this work.",
     input: NoInputSchema,
   },
+  rescore_saved_preview: {
+    effect: "read",
+    description:
+      "Counts non-closed saved jobs in the chosen scope (found, or found_and_hidden) and estimates fit batches, token usage, list cost, and OpenCode Go allowance before starting an explicit re-score.",
+    input: RescoreSavedInputSchema,
+  },
+  rescore_saved_jobs: {
+    effect: "external",
+    description:
+      "Queues non-closed saved jobs in the chosen scope (found, or found_and_hidden) for an explicit fit re-score while keeping existing rankings visible until each new judgment arrives. Never includes applied or closed listings. Returns queued count and current status.",
+    input: RescoreSavedInputSchema,
+  },
   list_search_sources: {
     effect: "read",
     description:
@@ -208,6 +223,8 @@ export interface JobCommandOutputs extends ProfileCommandOutputs {
   keep_reading: JobSearchStatus;
   stop_search: JobSearchStatus;
   retry_fit: JobSearchStatus;
+  rescore_saved_preview: RescoreSavedJobsPreview;
+  rescore_saved_jobs: RescoreSavedJobsResult;
   search_status: JobSearchStatus;
   list_search_sources: JobSearchSourcePage;
 }

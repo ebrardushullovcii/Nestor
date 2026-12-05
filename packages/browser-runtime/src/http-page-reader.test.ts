@@ -396,3 +396,32 @@ test("an excessively long Retry-After settles immediately with structured rateLi
     vi.useRealTimers();
   }
 });
+
+test("runs up to 4 concurrent HTTP reads per host while queuing the 5th", async () => {
+  let active = 0;
+  let peak = 0;
+  const releases: Array<() => void> = [];
+  const request = vi.fn<typeof fetch>(async () => {
+    active += 1;
+    peak = Math.max(peak, active);
+    await new Promise<void>((resolve) => {
+      releases.push(resolve);
+    });
+    active -= 1;
+    return new Response("<main>Listing</main>");
+  });
+  const read = createHttpPageReader({ fetch: request });
+  const pending = Array.from({ length: 5 }, (_, i) =>
+    read(`https://board.example.test/jobs/${i + 1}`, {}),
+  );
+  await vi.waitFor(() => expect(releases).toHaveLength(4));
+  expect(active).toBe(4);
+  expect(peak).toBe(4);
+  expect(request).toHaveBeenCalledTimes(4);
+
+  releases.shift()!();
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(5));
+  while (releases.length > 0) releases.shift()!();
+  expect(await Promise.all(pending)).toHaveLength(5);
+  expect(peak).toBe(4);
+});

@@ -3133,10 +3133,10 @@ test("a new search note keeps the wire prefix warm and changes the score's input
   }
 });
 
-test("discovery coalesces trickling fit work and flushes visible jobs or a drain immediately", async () => {
+test("discovery flushes the first fresh lead batch promptly, coalesces subsequent priority trickles, and flushes visible jobs or a drain immediately", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const { context, engine, store } = setup();
-  const ids = seedBacklog(store, 7, "Complete listing: requires SQL.");
+  const ids = seedBacklog(store, 8, "Complete listing: requires SQL.");
   const controller = new AbortController();
   const queue = createFitQueue(
     { store, engine, readContext: () => Promise.resolve(context) },
@@ -3149,23 +3149,31 @@ test("discovery coalesces trickling fit work and flushes visible jobs or a drain
   const batches = () =>
     engine.fitJobs.mock.calls.map(([input]) => input.jobs.map(({ id }) => id));
   try {
-    for (const id of ids.slice(0, 4)) {
+    // First single fresh job coalesces briefly (250ms) instead of waiting 25s.
+    queue.enqueue([ids[0]!]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(batches()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(batches()).toEqual([[ids[0]!]]);
+
+    // Subsequent trickling priority jobs coalesce up to the shorter priority wait (3s).
+    for (const id of ids.slice(1, 4)) {
       queue.enqueue([id]);
-      await vi.advanceTimersByTimeAsync(6_000);
-      expect(batches()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(900);
+      expect(batches()).toHaveLength(1);
     }
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(batches()).toEqual([ids.slice(0, 4)]);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(batches()[1]).toEqual(ids.slice(1, 4));
 
     queue.enqueue(ids.slice(4, 6));
     const visible = ids[5]!;
     queue.prioritize([visible]);
     await vi.advanceTimersByTimeAsync(0);
-    expect(batches()[1]).toEqual([visible, ids[4]]);
+    expect(batches()[2]).toEqual([visible, ids[4]]);
 
     queue.enqueue(ids.slice(6));
     await queue.drain();
-    expect(batches()[2]).toEqual(ids.slice(6));
+    expect(batches()[3]).toEqual(ids.slice(6));
     expect(queue.scored).toBe(ids.length);
   } finally {
     controller.abort();
@@ -4510,7 +4518,7 @@ test("an active search scores newly found jobs and startup scoreUnscored never d
   expect(searchFitIds).toHaveLength(1);
   expect(staleIds).not.toContain(searchFitIds[0]);
 
-  // Startup/default scoreUnscored uses includeBackground: false and never drains fit_stale=3.
+  // Startup/default scoreUnscored drains only READY_FOR_FIT rows and never drains fit_stale=3.
   engine.fitJobs.mockClear();
   expect(await runner.scoreUnscored()).toBe(0);
   expect(engine.fitJobs).not.toHaveBeenCalled();
@@ -5146,4 +5154,750 @@ test("Profile/Search Goals edits defer previously viewed found jobs (fit_stale=4
     .get(seededIds[1]!) as { fit_stale: number };
   expect(firstRow.fit_stale).toBe(0);
   expect(secondRow.fit_stale).toBe(4);
+});
+
+test("first fresh search wave dispatches a fast 2-job lead batch immediately to warm the prefix before fanning out remaining jobs", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { context, engine, store } = setup();
+  const ids = seedBacklog(store, 40, LONG_LISTING);
+  const controller = new AbortController();
+  const model = scriptedFit(engine);
+  const queue = createFitQueue(
+    { store, engine, readContext: () => Promise.resolve(context) },
+    context,
+    controller.signal,
+    4,
+    () => {},
+    () => {},
+  );
+  try {
+    // Enqueueing a fresh wave dispatches a 2-job cold lead batch immediately (0ms wait).
+    queue.enqueue(ids.slice(0, 6));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(model.open).toHaveLength(1);
+    expect(model.open[0]!.ids).toEqual(ids.slice(0, 2));
+    expect(engine.fitJobs.mock.calls[0]![0].prefixWarm).toBe(false);
+
+    // More jobs arrive while the 2-job lead batch is warming the prefix.
+    queue.enqueue(ids.slice(6));
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(model.open).toHaveLength(1);
+
+    // Completing the 2-job lead batch warms the prefix and immediately fans out full batches in parallel.
+    model.answerAll();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(model.open).toHaveLength(4);
+    expect(
+      engine.fitJobs.mock.calls.slice(1).every(([input]) => input.prefixWarm),
+    ).toBe(true);
+    expect(model.open[0]!.ids.length).toBeGreaterThan(2);
+
+    const drain = queue.drain();
+    while (model.open.length) {
+      model.answerAll();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    await drain;
+    expect(queue.scored).toBe(ids.length);
+  } finally {
+    controller.abort();
+    vi.useRealTimers();
+  }
+});
+
+test("a newly started search wires current visibleIds into its fit queue immediately", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { engine, runner, store } = setup();
+  const holdSource = deferred<Awaited<ReturnType<JobSearchEngine["collectSource"]>>>();
+  const seeded = seedBacklog(store, 4, "Complete listing: requires SQL.");
+  const visibleId = seeded[2]!;
+  engine.collectSource.mockImplementation(() => holdSource.promise);
+  const model = scriptedFit(engine);
+
+  try {
+    // Set visibleIds BEFORE starting the search.
+    runner.prioritizeFit([visibleId]);
+    await runner.start({ depth: "quick", postedWithin: "any" });
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Visible row dispatches immediately at search start ahead of non-visible unscored rows,
+    // without waiting on any partial-batch timer.
+    expect(model.open).toHaveLength(1);
+    expect(model.open[0]!.ids[0]).toBe(visibleId);
+
+    holdSource.resolve({ cards: [], pagesRead: 1, complete: true, notes: [] });
+    model.answerAll();
+    await vi.advanceTimersByTimeAsync(0);
+    while (model.open.length) {
+      model.answerAll();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    await finished(runner);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("streamed readInBrowser detail reads run while the same host holds its browser collection slot", async () => {
+  const { engine, store, context } = setup();
+  context.sources = context.sources.slice(0, 1);
+  const target = context.sources[0]!;
+  const streamedCard = card(target.id, "Streamed Browser Role");
+  const holdCollection = deferred<void>();
+  const browserReadStarted = deferred<void>();
+
+  engine.collectSource.mockImplementation(async ({ lane, onCards }) => {
+    if (lane === "http") {
+      return {
+        cards: [],
+        pagesRead: 1,
+        complete: false,
+        requiresBrowser: true,
+        notes: ["Needs browser"],
+      };
+    }
+    await onCards?.([streamedCard]);
+    // Keep holding the browser collection slot for this host until the streamed
+    // browser detail read has proven it can start without waiting for collection to end.
+    await holdCollection.promise;
+    return {
+      cards: [streamedCard],
+      pagesRead: 1,
+      complete: true,
+      notes: [],
+    };
+  });
+
+  engine.readListings.mockImplementation(({ cards, lane }) => {
+    if (lane === "http") {
+      return Promise.resolve({
+        jobs: [],
+        failures: cards.map((row) => ({
+          url: row.url,
+          reason: "Needs browser rendering",
+          requiresBrowser: true,
+        })),
+      });
+    }
+    browserReadStarted.resolve();
+    return Promise.resolve({
+      jobs: cards.map((row) => ({
+        ...found(row),
+        facts: { fullListingRead: true },
+      })),
+      failures: [],
+    });
+  });
+
+  const runner = createJobSearchRunner({
+    store,
+    engine,
+    readContext: () => Promise.resolve(context),
+    concurrency: { browser: 2 },
+  });
+  runners.push(runner);
+
+  await runner.start({ depth: "quick", postedWithin: "any" });
+  // Must resolve BEFORE holdCollection is released — proving detail reads are not blocked
+  // behind the host's ongoing browser collection slot.
+  await vi.waitFor(async () => {
+    await browserReadStarted.promise;
+  });
+  expect(store.listJobs({ stage: "found" }).total).toBe(1);
+
+  holdCollection.resolve();
+  await finished(runner);
+  expect(store.listJobs({ stage: "found" }).rows[0]?.fitScore).toBe(82);
+});
+
+test("explicit rescore_saved_jobs invokes fitJobs even when inputFingerprint matches and clears fitForceRescore", async () => {
+  const { engine, store, context } = setup();
+  const [jobId] = store.saveFoundJobs({
+    searchId: null,
+    jobs: [found(card("site-a", "Senior TypeScript Engineer"))],
+  }).added as [number];
+
+  const runner = createJobSearchRunner({
+    store,
+    engine,
+    readContext: () => Promise.resolve(context),
+  });
+  runners.push(runner);
+
+  // Initial scoring persists inputFingerprint with score 82.
+  await runner.scoreUnscored(true);
+  expect(engine.fitJobs).toHaveBeenCalledTimes(1);
+  expect(store.getJob(jobId)?.fitScore).toBe(82);
+  expect(store.getJob(jobId)?.fit?.inputFingerprint).toBeTruthy();
+
+  // Explicit user re-score marks fit_stale = 5 (fitForceRescore = true) and MUST call fitJobs again
+  // even though profile, listing, and company history fingerprints are unchanged.
+  engine.fitJobs.mockImplementationOnce(({ jobs }) =>
+    Promise.resolve(
+      jobs.map((job) => ({
+        id: job.id,
+        score: 94,
+        summary: "Fresh explicit judgment",
+        short: "Fresh",
+        reasons: ["Updated"],
+        gaps: [],
+      })),
+    ),
+  );
+  const queued = store.queueSavedJobsRescore("found");
+  expect(queued).toEqual({ queued: 1, alreadyQueued: 0 });
+  expect(store.getJobForFit(jobId)?.fitForceRescore).toBe(true);
+
+  await runner.scoreUnscored(true);
+  expect(engine.fitJobs).toHaveBeenCalledTimes(2);
+  expect(store.getJob(jobId)?.fitScore).toBe(94);
+  expect(store.getJob(jobId)?.fitStale).toBe(false);
+  expect(store.getJob(jobId)?.fitForceRescore).toBeUndefined();
+});
+
+test("explicit scoreUnscored(true) during active recovery picks up newly queued rescore rows before exiting", async () => {
+  const { engine, store, context } = setup();
+  const [firstId, secondId] = store.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      {
+        ...found({
+          ...card("site-a", "First Recovery Role"),
+          url: "https://site-a.example/jobs/recovery-1",
+        }),
+        sourceJobId: "recovery-1",
+      },
+      {
+        ...found({
+          ...card("site-a", "Second Cached Role"),
+          url: "https://site-a.example/jobs/recovery-2",
+        }),
+        sourceJobId: "recovery-2",
+      },
+    ],
+  }).added as [number, number];
+
+  // Mark second job already scored & cached so initial recovery only snapshots firstId.
+  store.setFit([
+    {
+      id: secondId,
+      score: 70,
+      summary: "Cached",
+      short: "Cached",
+      reasons: [],
+      gaps: [],
+    },
+  ]);
+
+  const firstGate = deferred<void>();
+  const scoredIds: number[] = [];
+  engine.fitJobs.mockImplementation(async ({ jobs }) => {
+    if (jobs.some((j) => j.id === firstId)) await firstGate.promise;
+    for (const j of jobs) scoredIds.push(j.id);
+    return jobs.map((job) => ({
+      id: job.id,
+      score: 88,
+      summary: "Scored",
+      short: "Scored",
+      reasons: [],
+      gaps: [],
+    }));
+  });
+
+  const runner = createJobSearchRunner({
+    store,
+    engine,
+    readContext: () => Promise.resolve(context),
+  });
+  runners.push(runner);
+
+  const recoveryPromise = runner.scoreUnscored(false);
+  await vi.waitFor(() => expect(engine.fitJobs).toHaveBeenCalledTimes(1));
+
+  // While firstId is still in flight inside recovery, the person explicitly queues secondId.
+  store.queueSavedJobsRescore("found");
+  void runner.scoreUnscored(true);
+
+  firstGate.resolve();
+  await recoveryPromise;
+
+  expect(scoredIds).toEqual(expect.arrayContaining([firstId, secondId]));
+  expect(store.getJob(secondId)?.fitScore).toBe(88);
+  expect(store.getJob(secondId)?.fitStale).toBe(false);
+});
+
+test("saved visible fit dispatch does not consume the fresh discovery lead batch", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const { engine, store, context } = setup();
+    context.sources = context.sources.slice(0, 1);
+    const target = context.sources[0]!;
+
+    // Pre-existing saved job in the visible viewport.
+    const [savedVisibleId] = store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        {
+          ...found({
+            ...card(target.id, "Pre-existing Visible Role"),
+            url: `https://${target.id}.example/jobs/saved-visible`,
+          }),
+          sourceJobId: "saved-visible",
+        },
+      ],
+    }).added as [number];
+
+    const holdCollection = deferred<void>();
+    const freshA: ListingCard = {
+      ...card(target.id, "Fresh Lead A"),
+      url: `https://${target.id}.example/jobs/fresh-a`,
+    };
+    const freshB: ListingCard = {
+      ...card(target.id, "Fresh Lead B"),
+      url: `https://${target.id}.example/jobs/fresh-b`,
+    };
+    const dispatchedBatches: number[][] = [];
+    let emitFresh!: (cards: ListingCard[]) => Promise<void>;
+
+    engine.collectSource.mockImplementation(async ({ onCards }) => {
+      emitFresh = (cards) => onCards?.(cards) ?? Promise.resolve();
+      await holdCollection.promise;
+      return {
+        cards: [freshA, freshB],
+        pagesRead: 1,
+        complete: true,
+        notes: [],
+      };
+    });
+    engine.readListings.mockImplementation(({ cards }) =>
+      Promise.resolve({
+        jobs: cards.map((item) => ({
+          ...found(item),
+          sourceJobId: item.cardFingerprint,
+        })),
+        failures: [],
+      }),
+    );
+    engine.fitJobs.mockImplementation(({ jobs }) => {
+      dispatchedBatches.push(jobs.map((j) => j.id));
+      return Promise.resolve(
+        jobs.map((job) => ({
+          id: job.id,
+          score: 85,
+          summary: "Good",
+          short: "Good",
+          reasons: [],
+          gaps: [],
+        })),
+      );
+    });
+
+    const runner = createJobSearchRunner({
+      store,
+      engine,
+      readContext: () => Promise.resolve(context),
+    });
+    runners.push(runner);
+    runner.prioritizeFit([savedVisibleId]);
+
+    await runner.start({ depth: "quick", postedWithin: "any" });
+    await vi.waitFor(() =>
+      expect(dispatchedBatches).toContainEqual([savedVisibleId]),
+    );
+
+    // Now 2 fresh jobs arrive (not in visibleIds): they must STILL flush immediately
+    // as the fresh lead batch instead of waiting 3,000ms.
+    await emitFresh([freshA, freshB]);
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(dispatchedBatches.length).toBe(2);
+    expect(dispatchedBatches[1]).toHaveLength(2);
+
+    holdCollection.resolve();
+    await vi.advanceTimersByTimeAsync(500);
+    await finished(runner);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("enforces a shared searchPages cap across browser collection and streamed browser detail reads together", async () => {
+  const { engine, store, context } = setup();
+  // Two browser sites with searchPages = 2: both sites hold collection slots,
+  // and site 1 streams a card requiring readInBrowser. Total active browser
+  // pages across collect + read must NEVER exceed 2 (the person's setting).
+  const site1 = context.sources[0]!;
+  const streamedCard: ListingCard = {
+    ...card(site1.id, "Shared Cap Streamed Role"),
+    url: `https://${site1.id}.example/jobs/shared-cap-1`,
+  };
+  let activeBrowserPages = 0;
+  let peakBrowserPages = 0;
+  const bothCollecting = deferred<void>();
+  let collectingCount = 0;
+  const releaseSite2 = deferred<void>();
+  const readStarted = deferred<void>();
+
+  engine.collectSource.mockImplementation(async ({ target, lane, onCards }) => {
+    if (lane === "http") {
+      return {
+        cards: [],
+        pagesRead: 1,
+        complete: false,
+        requiresBrowser: true,
+        notes: ["Needs browser"],
+      };
+    }
+    activeBrowserPages++;
+    peakBrowserPages = Math.max(peakBrowserPages, activeBrowserPages);
+    try {
+      collectingCount++;
+      if (collectingCount === 2) bothCollecting.resolve();
+      if (target.id === site1.id) {
+        await bothCollecting.promise;
+        await onCards?.([streamedCard]);
+        // Wait briefly while site2 still holds the 2nd slot: readInBrowser must
+        // wait rather than pushing total active pages to 3.
+        await new Promise((r) => setTimeout(r, 150));
+        releaseSite2.resolve();
+        await readStarted.promise;
+        return {
+          cards: [streamedCard],
+          pagesRead: 1,
+          complete: true,
+          notes: [],
+        };
+      }
+      await releaseSite2.promise;
+      return { cards: [], pagesRead: 1, complete: true, notes: [] };
+    } finally {
+      activeBrowserPages--;
+    }
+  });
+  engine.readListings.mockImplementation(({ cards, lane }) => {
+    if (lane === "http") {
+      return Promise.resolve({
+        jobs: [],
+        failures: cards.map((c) => ({
+          url: c.url,
+          reason: "Needs browser",
+          requiresBrowser: true,
+        })),
+      });
+    }
+    activeBrowserPages++;
+    peakBrowserPages = Math.max(peakBrowserPages, activeBrowserPages);
+    readStarted.resolve();
+    try {
+      return Promise.resolve({
+        jobs: cards.map((c) => ({ ...found(c), sourceJobId: c.cardFingerprint })),
+        failures: [],
+      });
+    } finally {
+      activeBrowserPages--;
+    }
+  });
+
+  const runner = createJobSearchRunner({
+    store,
+    engine,
+    readContext: () => Promise.resolve(context),
+    browserPages: () => 2,
+  });
+  runners.push(runner);
+
+  await runner.start({ depth: "quick", postedWithin: "any" });
+  await finished(runner);
+  expect(peakBrowserPages).toBeLessThanOrEqual(2);
+  expect(store.findKnownUrls([streamedCard.url])).toEqual([streamedCard.url]);
+});
+
+test("keeps bulk fit_stale=5 rows out of active Quick Search fits and drains them in post-search recovery", async () => {
+  const { engine, store, context } = setup();
+  context.sources = context.sources.slice(0, 1);
+  const target = context.sources[0]!;
+
+  // Seed two cached saved jobs and mark them for explicit bulk re-score (fit_stale=5).
+  const [bulkA, bulkB] = store.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      {
+        ...found({
+          ...card(target.id, "Bulk Cached Role A"),
+          url: `https://${target.id}.example/jobs/bulk-a`,
+        }),
+        sourceJobId: "bulk-a",
+      },
+      {
+        ...found({
+          ...card(target.id, "Bulk Cached Role B"),
+          url: `https://${target.id}.example/jobs/bulk-b`,
+        }),
+        sourceJobId: "bulk-b",
+      },
+    ],
+  }).added as [number, number];
+  store.setFit([
+    {
+      id: bulkA,
+      score: 70,
+      summary: "Old A",
+      short: "Old A",
+      reasons: [],
+      gaps: [],
+    },
+    {
+      id: bulkB,
+      score: 65,
+      summary: "Old B",
+      short: "Old B",
+      reasons: [],
+      gaps: [],
+    },
+  ]);
+  store.queueSavedJobsRescore("found");
+  expect(store.backgroundFitJobIds(10)).toEqual(
+    expect.arrayContaining([bulkA, bulkB]),
+  );
+
+  const freshCard: ListingCard = {
+    ...card(target.id, "Fresh Quick Search Role"),
+    url: `https://${target.id}.example/jobs/fresh-qs`,
+  };
+  const holdCollect = deferred<void>();
+  const scoredDuringSearch: number[] = [];
+  let searchFinished = false;
+
+  engine.collectSource.mockImplementation(async () => {
+    await holdCollect.promise;
+    return {
+      cards: [freshCard],
+      pagesRead: 1,
+      complete: true,
+      notes: [],
+    };
+  });
+  engine.readListings.mockImplementation(({ cards }) =>
+    Promise.resolve({
+      jobs: cards.map((c) => ({ ...found(c), sourceJobId: c.cardFingerprint })),
+      failures: [],
+    }),
+  );
+  engine.fitJobs.mockImplementation(({ jobs }) => {
+    if (!searchFinished) {
+      for (const j of jobs) scoredDuringSearch.push(j.id);
+    }
+    return Promise.resolve(
+      jobs.map((job) => ({
+        id: job.id,
+        score: 89,
+        summary: "Fresh score",
+        short: "Fresh",
+        reasons: [],
+        gaps: [],
+      })),
+    );
+  });
+
+  const runner = createJobSearchRunner({
+    store,
+    engine,
+    readContext: () => Promise.resolve(context),
+  });
+  runners.push(runner);
+
+  await runner.start({ depth: "quick", postedWithin: "any" });
+  // Trigger explicit scoreUnscored(true) while Quick Search is active (simulating
+  // confirming Re-score during an active search).
+  void runner.scoreUnscored(true);
+  holdCollect.resolve();
+  await finished(runner);
+  searchFinished = true;
+
+  // Bulk fit_stale=5 rows must NOT have been scored inside active Quick Search fits.
+  expect(scoredDuringSearch).not.toContain(bulkA);
+  expect(scoredDuringSearch).not.toContain(bulkB);
+  expect(store.getJobForFit(bulkA)?.fitForceRescore).toBe(true);
+  expect(store.getJobForFit(bulkB)?.fitForceRescore).toBe(true);
+
+  // Post-search recovery drains the fit_stale=5 rows cleanly.
+  await runner.scoreUnscored(true);
+  expect(store.getJob(bulkA)?.fitScore).toBe(89);
+  expect(store.getJob(bulkB)?.fitScore).toBe(89);
+  expect(store.getJob(bulkA)?.fitStale).toBe(false);
+  expect(store.getJob(bulkB)?.fitStale).toBe(false);
+});
+
+test("in-flight automatic fit response never consumes an explicit queueSavedJobsRescore", async () => {
+  const { engine, store, context } = setup();
+  const [jobId] = store.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      {
+        ...found({
+          ...card("site-a", "In-Flight Force Rescore Role"),
+          url: "https://site-a.example/jobs/in-flight-force",
+        }),
+        sourceJobId: "in-flight-force",
+      },
+    ],
+  }).added as [number];
+  // Seed an initial cached score, then mark stale=1 (automatic pending score).
+  store.setFit([
+    {
+      id: jobId,
+      score: 60,
+      summary: "Initial",
+      short: "Initial",
+      reasons: [],
+      gaps: [],
+    },
+  ]);
+  store.sql("UPDATE jobs SET fit_stale = 1 WHERE id = ?").run(jobId);
+
+  const firstGate = deferred<void>();
+  let callCount = 0;
+  engine.fitJobs.mockImplementation(async ({ jobs }) => {
+    callCount++;
+    const currentCall = callCount;
+    if (currentCall === 1) await firstGate.promise;
+    return jobs.map((job) => ({
+      id: job.id,
+      score: currentCall === 1 ? 65 : 92,
+      summary: currentCall === 1 ? "Stale auto" : "Fresh explicit",
+      short: currentCall === 1 ? "Stale" : "Fresh",
+      reasons: [],
+      gaps: [],
+    }));
+  });
+
+  const runner = createJobSearchRunner({
+    store,
+    engine,
+    readContext: () => Promise.resolve(context),
+  });
+  runners.push(runner);
+
+  const recovery = runner.scoreUnscored(false);
+  await vi.waitFor(() => expect(callCount).toBe(1));
+
+  // While the automatic score is still in flight, the person explicitly confirms Re-score saved jobs.
+  store.queueSavedJobsRescore("found");
+  expect(store.getJobForFit(jobId)?.fitForceRescore).toBe(true);
+  void runner.scoreUnscored(true);
+
+  firstGate.resolve();
+  await recovery;
+
+  expect(callCount).toBe(2);
+  expect(store.getJob(jobId)?.fitScore).toBe(92);
+  expect(store.getJob(jobId)?.fitSummary).toBe("Fresh explicit");
+  expect(store.getJob(jobId)?.fitStale).toBe(false);
+});
+
+test("viewport deferred fit enqueue does not consume the fresh discovery lead batch", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const { engine, store, context } = setup();
+    context.sources = context.sources.slice(0, 1);
+    const target = context.sources[0]!;
+
+    // Seed a view-deferred (fit_stale=4) saved job that prioritizeFit will wake via requestDeferredFits -> enqueue({ fresh: false }).
+    const [deferredSavedId] = store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        {
+          ...found({
+            ...card(target.id, "Deferred Viewport Role"),
+            url: `https://${target.id}.example/jobs/deferred-viewport`,
+          }),
+          sourceJobId: "deferred-viewport",
+        },
+      ],
+    }).added as [number];
+    store.setFit([
+      {
+        id: deferredSavedId,
+        score: 72,
+        summary: "Old score",
+        short: "Old",
+        reasons: [],
+        gaps: [],
+      },
+    ]);
+    store.sql("UPDATE jobs SET fit_stale = 4 WHERE id = ?").run(deferredSavedId);
+
+    const holdCollection = deferred<void>();
+    const freshA: ListingCard = {
+      ...card(target.id, "Fresh Discovery Lead 1"),
+      url: `https://${target.id}.example/jobs/fresh-lead-1`,
+    };
+    const freshB: ListingCard = {
+      ...card(target.id, "Fresh Discovery Lead 2"),
+      url: `https://${target.id}.example/jobs/fresh-lead-2`,
+    };
+    const dispatchedBatches: number[][] = [];
+    let emitFresh!: (cards: ListingCard[]) => Promise<void>;
+
+    engine.collectSource.mockImplementation(async ({ onCards }) => {
+      emitFresh = (cards) => onCards?.(cards) ?? Promise.resolve();
+      await holdCollection.promise;
+      return {
+        cards: [freshA, freshB],
+        pagesRead: 1,
+        complete: true,
+        notes: [],
+      };
+    });
+    engine.readListings.mockImplementation(({ cards }) =>
+      Promise.resolve({
+        jobs: cards.map((item) => ({
+          ...found(item),
+          sourceJobId: item.cardFingerprint,
+        })),
+        failures: [],
+      }),
+    );
+    engine.fitJobs.mockImplementation(({ jobs }) => {
+      dispatchedBatches.push(jobs.map((j) => j.id));
+      return Promise.resolve(
+        jobs.map((job) => ({
+          id: job.id,
+          score: 86,
+          summary: "Scored",
+          short: "Scored",
+          reasons: [],
+          gaps: [],
+        })),
+      );
+    });
+
+    const runner = createJobSearchRunner({
+      store,
+      engine,
+      readContext: () => Promise.resolve(context),
+    });
+    runners.push(runner);
+
+    await runner.start({ depth: "quick", postedWithin: "any" });
+    // Scroll brings deferredSavedId into view -> prioritizeFit calls enqueue(requested, { fresh: false }).
+    runner.prioritizeFit([deferredSavedId]);
+    await vi.waitFor(() =>
+      expect(dispatchedBatches).toContainEqual([deferredSavedId]),
+    );
+    // Scroll away before fresh discovery jobs arrive.
+    runner.prioritizeFit([]);
+
+    await emitFresh([freshA, freshB]);
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(dispatchedBatches.length).toBe(2);
+    expect(dispatchedBatches[1]).toHaveLength(2);
+
+    holdCollection.resolve();
+    await vi.advanceTimersByTimeAsync(500);
+    await finished(runner);
+  } finally {
+    vi.useRealTimers();
+  }
 });

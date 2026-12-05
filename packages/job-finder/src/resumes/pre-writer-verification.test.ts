@@ -35,6 +35,7 @@ import { createApplicationService } from "../applications/application-service";
 import type { AiAccessWatch } from "../internal/ai-access-watch";
 import { seedResumeDraft } from "../internal/resume-workspace-structure";
 import { createSeed } from "../test-fixtures";
+import { createResumeListingReader } from "./read-resume-listing";
 import { createResumeService } from "./resume-service";
 import { RESUME_WRITER_VERSION } from "./write-resume";
 
@@ -1042,7 +1043,7 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     });
   });
 
-  it("does not short-circuit stored fit.limit.kind === 'eligibility' on readFirst: true (on-demand Apply), passing fit facts to the live reader so eligible live pages succeed and ineligible live pages reject with 0 writer calls", async () => {
+  it("does not short-circuit stored fit.limit.kind === 'eligibility' on on-demand Apply live verification, passing fit facts to the live reader so eligible live pages succeed and ineligible live pages reject with 0 writer calls", async () => {
     const env = await setupApplyEnv({
       writeResumesOnShortlist: false,
       tailoringMode: "balanced",
@@ -2117,5 +2118,458 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     expect(instructions).not.toContain("recruiting@employer.test");
     expect(instructions).not.toContain("FMfcgzGtwzSecretMsg");
     expect(instructions).not.toContain("https://mail.google.com/mail/u/0/");
+  });
+
+  it("clears stale closed_listing state on the same posting when live verification confirms it is open", async () => {
+    let closedNow = true;
+    const env = await setupApplyEnv({
+      writeResumesOnShortlist: false,
+      tailoringMode: "balanced",
+      readsByUrl: {
+        "https://replica.test/jobs/115": () =>
+          closedNow
+            ? {
+                description: "This posting is temporarily closed.",
+                searchRejection: {
+                  category: "closed",
+                  reason: "Vacancy temporarily closed.",
+                },
+              }
+            : {
+                description:
+                  "Reopened remote TypeScript engineer role building reliable services.",
+              },
+      },
+    });
+
+    const [jobId] = env.store.saveFoundJobs({
+      searchId: null,
+      jobs: [makeJob(115)],
+    }).added as [number];
+    env.store.moveJobs({ selection: { ids: [jobId] }, to: "shortlisted" });
+    env.applications.applyJobs({ selection: { ids: [jobId] } });
+    await env.applicationService.start();
+
+    await vi.waitFor(
+      () => {
+        expect(env.applications.forJobs([jobId])[0]?.state).toBe("closed");
+      },
+      { timeout: 10_000 },
+    );
+    expect(env.store.getJob(jobId)?.stage).toBe("hidden");
+    expect(env.store.getJob(jobId)?.stageNote).toContain("Closed:");
+    expect(
+      env.store.sql("SELECT hide_owner FROM jobs WHERE id = ?").get(jobId),
+    ).toEqual({ hide_owner: "closed_listing" });
+
+    // Direct live verification via createResumeListingReader on a hidden/closed_listing
+    // job clears the stale closed_listing state and restores it to shortlisted.
+    const changes: Array<{ cause: string; stages: string[] }> = [];
+    const off = env.store.onChange((change) =>
+      changes.push({ cause: change.cause, stages: change.stages }),
+    );
+    try {
+      const withListing = createResumeListingReader({
+        store: env.store,
+        resumes: env.resumes,
+        readPosting: (job) =>
+          Promise.resolve({
+            ...env.seed.savedJobs[0]!,
+            canonicalUrl: job.url,
+            title: job.title,
+            company: job.company,
+            location: job.location,
+            description:
+              "Reopened remote TypeScript engineer role building reliable services.",
+            requestedListingMatch: {
+              same: true,
+              reason: "Same vacancy confirmed open.",
+            },
+          }),
+      });
+      const updated = await withListing(
+        env.store.getJob(jobId)!,
+        new AbortController().signal,
+      );
+      expect(updated.stage).toBe("shortlisted");
+      expect(updated.stageNote).toBeNull();
+      expect(env.store.getJob(jobId)?.stage).toBe("shortlisted");
+      expect(env.store.getJob(jobId)?.stageNote).toBeNull();
+      expect(
+        env.store.sql("SELECT hide_owner FROM jobs WHERE id = ?").get(jobId),
+      ).toEqual({ hide_owner: null });
+      expect(changes).toContainEqual({
+        cause: "stage",
+        stages: ["hidden", "shortlisted"],
+      });
+    } finally {
+      off();
+    }
+
+    // Re-applying on the reopened same posting passes prior closed verdict as facts,
+    // confirms live open status, writes the resume, and reaches ready.
+    closedNow = false;
+    env.applications.applyJobs({ selection: { ids: [jobId] } });
+    await vi.waitFor(
+      () => {
+        expect(env.applications.forJobs([jobId])[0]?.state).toBe("ready");
+      },
+      { timeout: 10_000 },
+    );
+    const secondRead = env.discoveryCalls[1]!;
+    expect(secondRead.siteInstructions.join("\n")).toContain('"state":"closed"');
+    expect(secondRead.siteInstructions.join("\n")).toContain(
+      '"postingClosed":true',
+    );
+    expect(env.createResumeDraft).toHaveBeenCalledTimes(1);
+    expect(env.resumes.get(jobId)?.state).toBe("ready");
+  });
+
+  it("restores a closed Found job back to found (never shortlisted) and refuses to clear closure on an unverified redirect", async () => {
+    const env = await setupApplyEnv({
+      writeResumesOnShortlist: false,
+      tailoringMode: "balanced",
+    });
+    const [foundId, redirectedId] = env.store.saveFoundJobs({
+      searchId: null,
+      jobs: [makeJob(116), makeJob(117)],
+    }).added as [number, number];
+
+    // Both jobs were auto-closed from Found (never shortlisted).
+    env.store.closeFoundUrls([
+      env.store.getJob(foundId)!.url,
+      env.store.getJob(redirectedId)!.url,
+    ]);
+    expect(env.store.getJob(foundId)?.stage).toBe("hidden");
+    expect(env.store.getJob(redirectedId)?.stage).toBe("hidden");
+
+    // 1. Live read confirming the same Found posting is open restores stage='found' (NOT 'shortlisted').
+    const sameReader = createResumeListingReader({
+      store: env.store,
+      resumes: env.resumes,
+      readPosting: (job) =>
+        Promise.resolve({
+          ...env.seed.savedJobs[0]!,
+          canonicalUrl: job.url,
+          title: job.title,
+          company: job.company,
+          location: job.location,
+          description:
+            "Open remote TypeScript engineer role with full requirements.",
+        }),
+    });
+    const reopenedFound = await sameReader(
+      env.store.getJob(foundId)!,
+      new AbortController().signal,
+    );
+    expect(reopenedFound.stage).toBe("found");
+    expect(reopenedFound.stageNote).toBeNull();
+    expect(env.store.getJob(foundId)?.stage).toBe("found");
+
+    // 2. Live read that redirected to a different URL (or different hash route)
+    // WITHOUT requestedListingMatch.same === true must throw PostingMismatchError
+    // and leave description and closed_listing untouched.
+    const originalDescription = env.store.getJob(redirectedId)!.description;
+    const redirectedReader = createResumeListingReader({
+      store: env.store,
+      resumes: env.resumes,
+      readPosting: (job) =>
+        Promise.resolve({
+          ...env.seed.savedJobs[0]!,
+          canonicalUrl: "https://replica.test/jobs/different-role-999",
+          applicationUrl: "https://replica.test/apply/different-role-999",
+          title: job.title,
+          company: job.company,
+          location: job.location,
+          description:
+            "Different vacancy text at a redirected destination without identity confirmation.",
+        }),
+    });
+    await expect(
+      redirectedReader(
+        env.store.getJob(redirectedId)!,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow(/different URL/u);
+    expect(env.store.getJob(redirectedId)?.stage).toBe("hidden");
+    expect(env.store.getJob(redirectedId)?.stageNote).toContain("Closed:");
+    expect(env.store.getJob(redirectedId)?.description).toBe(
+      originalDescription,
+    );
+    expect(
+      env.store.sql("SELECT hide_owner FROM jobs WHERE id = ?").get(redirectedId),
+    ).toEqual({ hide_owner: "closed_listing" });
+
+    // 3. SPA hash route mismatch (/jobs#/two vs closed /jobs#/one) must NOT reopen or overwrite.
+    const [hashJobId] = env.store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        {
+          title: "Hash Route Engineer",
+          company: "Hash Co",
+          location: "Remote",
+          workModes: ["remote"],
+          url: "https://spa.example.test/jobs#/one",
+          applyUrl: null,
+          sourceId: "spa",
+          sourceLabel: "SPA",
+          sourceJobId: "hash-1",
+          postedAt: null,
+          salaryText: null,
+          salaryMin: null,
+          salaryMax: null,
+          salaryCurrency: null,
+          seniority: null,
+          employmentType: null,
+          summary: null,
+          description: "Original hash one description.",
+        },
+      ],
+    }).added as [number];
+    env.store.closeFoundUrls(["https://spa.example.test/jobs#/one"]);
+    const hashReader = createResumeListingReader({
+      store: env.store,
+      resumes: env.resumes,
+      readPosting: (job) =>
+        Promise.resolve({
+          ...env.seed.savedJobs[0]!,
+          canonicalUrl: "https://spa.example.test/jobs#/two",
+          applicationUrl: null,
+          title: job.title,
+          company: job.company,
+          location: job.location,
+          description: "Different vacancy at hash two.",
+        }),
+    });
+    await expect(
+      hashReader(env.store.getJob(hashJobId)!, new AbortController().signal),
+    ).rejects.toThrow(/different URL/u);
+    expect(env.store.getJob(hashJobId)?.stage).toBe("hidden");
+    expect(env.store.getJob(hashJobId)?.description).toBe(
+      "Original hash one description.",
+    );
+
+    // 4. Verified reopening clears stale closed-posting state on applications/resumes
+    // so reopening the store (RECONCILE_CLOSED_JOBS_SQL) never hides it again.
+    const [reconcileId] = env.store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        {
+          title: "Reconcile Reopen Role",
+          company: "Reconcile Co",
+          location: "Remote",
+          workModes: ["remote"],
+          url: "https://replica.test/jobs/reconcile-reopen",
+          applyUrl: null,
+          sourceId: "replica",
+          sourceLabel: "Replica",
+          sourceJobId: "reconcile-reopen",
+          postedAt: null,
+          salaryText: null,
+          salaryMin: null,
+          salaryMax: null,
+          salaryCurrency: null,
+          seniority: null,
+          employmentType: null,
+          summary: null,
+          description: "Original role.",
+        },
+      ],
+    }).added as [number];
+    env.store.moveJobs({ selection: { ids: [reconcileId] }, to: "shortlisted" });
+    env.store
+      .sql(
+        `INSERT INTO resumes (job_id, level, state, error, updated_at)
+         VALUES (?, 'tailored', 'failed', 'The posting is closed: archived.', ?)`,
+      )
+      .run(reconcileId, Date.now());
+    env.store
+      .sql(
+        `UPDATE jobs
+         SET closed_from_stage = 'shortlisted',
+             stage = 'hidden',
+             hide_owner = 'closed_listing',
+             stage_note = 'Closed: archived.'
+         WHERE id = ?`,
+      )
+      .run(reconcileId);
+    const reopenReader = createResumeListingReader({
+      store: env.store,
+      resumes: env.resumes,
+      readPosting: (job) =>
+        Promise.resolve({
+          ...env.seed.savedJobs[0]!,
+          canonicalUrl: job.url,
+          applicationUrl: null,
+          title: job.title,
+          company: job.company,
+          location: job.location,
+          description: "Reopened live role description with full qualifications.",
+          requestedListingMatch: { same: true, reason: "Verified open." },
+        }),
+    });
+    const reopenedRow = await reopenReader(
+      env.store.getJob(reconcileId)!,
+      new AbortController().signal,
+    );
+    expect(reopenedRow.stage).toBe("shortlisted");
+    // Reopening records verified_open_at strictly past the old closed resume timestamp
+    // so startup RECONCILE_CLOSED_JOBS_SQL keeps it shortlisted while preserving history.
+    const rowTimestamps = env.store
+      .sql(
+        `SELECT j.verified_open_at AS verifiedOpenAt, r.updated_at AS resumeAt
+         FROM jobs j JOIN resumes r ON r.job_id = j.id
+         WHERE j.id = ?`,
+      )
+      .get(reconcileId) as { verifiedOpenAt: number | null; resumeAt: number };
+    expect(rowTimestamps.verifiedOpenAt).toBeGreaterThan(rowTimestamps.resumeAt);
+
+    // 5. Manual moveJobs restore followed by a verified live open read stamps
+    // verified_open_at unconditionally so next-boot RECONCILE_CLOSED_JOBS_SQL keeps it open.
+    const [manualRestoreId] = env.store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        {
+          title: "Manual Restore Role",
+          company: "Restore Co",
+          location: "Remote",
+          workModes: ["remote"],
+          url: "https://replica.test/jobs/manual-restore",
+          applyUrl: null,
+          sourceId: "replica",
+          sourceLabel: "Replica",
+          sourceJobId: "manual-restore",
+          postedAt: null,
+          salaryText: null,
+          salaryMin: null,
+          salaryMax: null,
+          salaryCurrency: null,
+          seniority: null,
+          employmentType: null,
+          summary: null,
+          description: "Original role.",
+        },
+      ],
+    }).added as [number];
+    env.store
+      .sql(
+        `INSERT INTO resumes (job_id, level, state, error, updated_at)
+         VALUES (?, 'tailored', 'failed', 'The posting is closed: old.', ?)`,
+      )
+      .run(manualRestoreId, Date.now());
+    // Person manually restores via moveJobs (clears hide_owner & stage_note before live read).
+    env.store.moveJobs({
+      selection: { ids: [manualRestoreId] },
+      to: "shortlisted",
+    });
+    await reopenReader(
+      env.store.getJob(manualRestoreId)!,
+      new AbortController().signal,
+    );
+    const manualTs = env.store
+      .sql(
+        `SELECT j.verified_open_at AS verifiedOpenAt, r.updated_at AS resumeAt
+         FROM jobs j JOIN resumes r ON r.job_id = j.id
+         WHERE j.id = ?`,
+      )
+      .get(manualRestoreId) as { verifiedOpenAt: number | null; resumeAt: number };
+    expect(manualTs.verifiedOpenAt).toBeGreaterThan(manualTs.resumeAt);
+
+    // 6. A shared generic portal applicationUrl alone does NOT count as vacancy-specific
+    // identity proof to reopen a closed job.
+    const [portalId] = env.store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        {
+          title: "Portal Role One",
+          company: "Acme Corp",
+          location: "Remote",
+          workModes: ["remote"],
+          url: "https://board.example.test/jobs/portal-1",
+          applyUrl: "https://boards.greenhouse.io/acme",
+          sourceId: "board",
+          sourceLabel: "Board",
+          sourceJobId: "portal-1",
+          postedAt: null,
+          salaryText: null,
+          salaryMin: null,
+          salaryMax: null,
+          salaryCurrency: null,
+          seniority: null,
+          employmentType: null,
+          summary: null,
+          description: "Original closed portal role one.",
+        },
+      ],
+    }).added as [number];
+    env.store.closeFoundUrls(["https://board.example.test/jobs/portal-1"]);
+    const genericPortalReader = createResumeListingReader({
+      store: env.store,
+      resumes: env.resumes,
+      readPosting: (job) =>
+        Promise.resolve({
+          ...env.seed.savedJobs[0]!,
+          canonicalUrl: "https://board.example.test/jobs/portal-other",
+          applicationUrl: "https://boards.greenhouse.io/acme",
+          title: job.title,
+          company: job.company,
+          location: job.location,
+          description: "Other role sharing generic company portal applyUrl.",
+        }),
+    });
+    await expect(
+      genericPortalReader(
+        env.store.getJob(portalId)!,
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow(/different URL/u);
+    expect(env.store.getJob(portalId)?.stage).toBe("hidden");
+    expect(env.store.getJob(portalId)?.description).toBe(
+      "Original closed portal role one.",
+    );
+
+    // 7. Duplicate-retired rows stay hidden and are NOT reopened by closure logic.
+    const [dupId] = env.store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        {
+          title: "Duplicate Retired Role",
+          company: "Dup Co",
+          location: "Remote",
+          workModes: ["remote"],
+          url: "https://replica.test/jobs/dup-retired",
+          applyUrl: null,
+          sourceId: "replica",
+          sourceLabel: "Replica",
+          sourceJobId: "dup-retired",
+          postedAt: null,
+          salaryText: null,
+          salaryMin: null,
+          salaryMax: null,
+          salaryCurrency: null,
+          seniority: null,
+          employmentType: null,
+          summary: null,
+          description: "Duplicate posting.",
+        },
+      ],
+    }).added as [number];
+    env.store
+      .sql(
+        `UPDATE jobs
+         SET stage = 'hidden',
+             hide_owner = 'closed_listing',
+             stage_note = 'Duplicate of an existing applied posting.'
+         WHERE id = ?`,
+      )
+      .run(dupId);
+    await reopenReader(
+      env.store.getJob(dupId)!,
+      new AbortController().signal,
+    );
+    expect(env.store.getJob(dupId)?.stage).toBe("hidden");
+    expect(env.store.getJob(dupId)?.stageNote).toBe(
+      "Duplicate of an existing applied posting.",
+    );
   });
 });

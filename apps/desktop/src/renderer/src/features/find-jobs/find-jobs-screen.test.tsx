@@ -681,3 +681,75 @@ it("limits prioritize_fit to a viewport-sized window of 36 visible rows", async 
     expect(latest!.length).toBe(36);
   });
 });
+
+it("offers Re-score saved jobs in the header, previews before running and keeps list keys quiet while it is open", async () => {
+  type Run = (name: string, input: unknown) => Promise<unknown>;
+  const jobs = (window as unknown as { nestor: { jobs: { run: Run } } }).nestor
+    .jobs;
+  const base = jobs.run;
+  const rescoreCalls: [string, unknown][] = [];
+  const moves: unknown[] = [];
+  jobs.run = (name: string, input: unknown) => {
+    if (name === "rescore_saved_preview") {
+      rescoreCalls.push([name, input]);
+      return Promise.resolve({
+        scope: "found",
+        rowCount: 3,
+        foundCount: 3,
+        hiddenCount: 0,
+        cachedCount: 3,
+        deferredCount: 0,
+        alreadyQueuedCount: 0,
+        estimatedBatches: 1,
+        estimatedInputTokens: 4000,
+        estimatedCachedInputTokens: 0,
+        estimatedOutputTokens: 600,
+        estimatedListCostUsd: 0.002,
+        estimatedAllowanceUsd: 0.001,
+        modelLabel: "deepseek-v4.1-flash",
+      });
+    }
+    if (name === "rescore_saved_jobs") rescoreCalls.push([name, input]);
+    if (name === "move_jobs") moves.push(input);
+    return base(name, input);
+  };
+  renderScreen();
+  await waitFor(() => expect(openTitle()).not.toBeNull());
+  const header = document.querySelector<HTMLElement>(
+    "[data-page-header-actions]",
+  )!;
+  fireEvent.click(
+    within(header).getByRole("button", { name: "Re-score saved jobs" }),
+  );
+  const dialog = screen.getByRole("dialog", { name: "Re-score saved jobs" });
+  expect(await within(dialog).findByText("3 jobs")).toBeTruthy();
+  expect(within(dialog).getByText("<$0.01 OpenCode Go allowance")).toBeTruthy();
+  // A list shortcut pressed with the preview open moves nothing.
+  fireEvent.keyDown(document.body, { key: "s" });
+  fireEvent.keyDown(document.body, { key: "h" });
+  await act(() => Promise.resolve());
+  expect(moves).toEqual([]);
+  expect(rescoreCalls).toEqual([["rescore_saved_preview", { scope: "found" }]]);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("dialog", { name: "Re-score saved jobs" }),
+    ).toBeNull(),
+  );
+  expect(rescoreCalls.map(([name]) => name)).not.toContain(
+    "rescore_saved_jobs",
+  );
+  // Closed, the same key works again.
+  fireEvent.keyDown(document.body, { key: "s" });
+  await waitFor(() => expect(moves).toHaveLength(1));
+});
+
+it("does not offer Re-score saved jobs when nothing is saved in Found or Hidden", async () => {
+  store.close();
+  store = openJobStore(":memory:");
+  renderScreen();
+  expect(await screen.findByText("No jobs yet")).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: "Re-score saved jobs" }),
+  ).toBeNull();
+});
