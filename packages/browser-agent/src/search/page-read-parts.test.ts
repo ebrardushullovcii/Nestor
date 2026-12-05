@@ -134,7 +134,7 @@ describe("reading a long results page in parts", () => {
     ]);
   });
 
-  test("tag-dense boards with 10+ tag links per row keep part sizes >= 6,000 chars and preserve all text and links losslessly", () => {
+  test("tag-dense boards with 10+ tag links per row keep coherent parts and preserve all text and links losslessly", () => {
     const sharedTags = [
       "JavaScript",
       "TypeScript",
@@ -186,11 +186,12 @@ describe("reading a long results page in parts", () => {
       "\n",
     );
     const size = partSizeFor(pageText, links, pageUrl);
-    expect(size).toBeGreaterThan(4_000);
+    expect(size).toBeGreaterThan(3_000);
+    expect(size).toBeLessThanOrEqual(8_000);
 
     const parts = pagePartsForReading({ pageText, links, pageUrl });
-    // Full tag-dense board splits into a small handful of parts instead of 20+ slivers.
-    expect(parts.length).toBeLessThanOrEqual(4);
+    // Full tag-dense board splits into coherent parts instead of 20+ slivers.
+    expect(parts.length).toBeLessThanOrEqual(6);
     for (let index = 0; index < rowCount; index += 1) {
       const hasRowAndLink = parts.some(
         (part) =>

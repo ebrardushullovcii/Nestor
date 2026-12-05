@@ -860,4 +860,56 @@ describe("browser reader value readback and opaque/unreadable controls", () => {
       await page.close();
     }
   }, 30_000);
+
+  test("strips leading and trailing close-button glyphs and child remove nodes from multi-select chips while preserving x letters", async () => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(`
+        <main><form>
+          <div class="select-shell">
+            <label for="multi-skills">Skills</label>
+            <ul role="list" class="chip-list">
+              <li role="listitem" class="chip">× React</li>
+              <li role="listitem" class="chip"><span class="chip-remove">×</span> Kosovo (under UNSCR 1244/99)</li>
+              <li role="listitem" class="chip">TypeScript ×</li>
+              <li role="listitem" class="chip"><a class="chip-close">✕</a>x86 Architecture</li>
+              <li role="listitem" class="chip">Next.js ✖</li>
+            </ul>
+            <input id="multi-skills" role="combobox" value="">
+          </div>
+
+          <div class="held-listbox-wrap">
+            <label for="held-listbox-input">Locations</label>
+            <ul role="listbox" aria-label="Selected locations">
+              <li role="option">× Kosovo (under UNSCR 1244/99)</li>
+              <li role="option">UX Research ×</li>
+            </ul>
+            <input id="held-listbox-input" type="text" value="">
+          </div>
+        </form></main>
+      `);
+
+      const mechanics = createPlaywrightApplyPageMechanics(page);
+      const raw = await mechanics.readPage();
+
+      const multiSkills = raw.controls.find((c) => c.id === "multi-skills");
+      expect(multiSkills?.selectedItems).toEqual([
+        "React",
+        "Kosovo (under UNSCR 1244/99)",
+        "TypeScript",
+        "x86 Architecture",
+        "Next.js",
+      ]);
+
+      const heldLocations = raw.controls.find(
+        (c) => c.id === "held-listbox-input",
+      );
+      expect(heldLocations?.selectedItems).toEqual([
+        "Kosovo (under UNSCR 1244/99)",
+        "UX Research",
+      ]);
+    } finally {
+      await page.close();
+    }
+  }, 30_000);
 });

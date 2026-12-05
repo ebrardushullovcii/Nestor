@@ -61,14 +61,15 @@ export function collectCustomComboboxStates(
   const cleanChipText = (node: HTMLElement): string => {
     const clone = node.cloneNode(true) as HTMLElement;
     for (const noise of clone.querySelectorAll(
-      "button, svg, [aria-hidden='true'], script, style, noscript, template",
+      "button, [role='button'], svg, [aria-hidden='true'], [aria-label*='remove' i], [aria-label*='clear' i], [aria-label*='delete' i], [class*='remove' i], [class*='clear' i], [class*='delete' i], [class*='close' i], script, style, noscript, template",
     )) {
       noise.remove();
     }
     const raw = (clone.textContent ?? "").trim() || (node.innerText ?? "");
     return raw
       .replace(/,?\s*press\s+delete\s+to\s+clear\s+value\.?/giu, "")
-      .replace(/\s*[×✕]\s*$/u, "")
+      .replace(/^\s*[×✕✖✗✘]\s*/u, "")
+      .replace(/\s*[×✕✖✗✘]\s*$/u, "")
       .replace(/\s+/gu, " ")
       .trim();
   };
@@ -305,10 +306,10 @@ export function collectCustomComboboxStates(
           (item) =>
             Boolean(
               item.querySelector(
-                "button, [aria-label*='remove' i], [aria-label*='clear' i], [aria-label*='delete' i]",
+                "button, [role='button'], [aria-label*='remove' i], [aria-label*='clear' i], [aria-label*='delete' i], [class*='remove' i], [class*='clear' i], [class*='delete' i], [class*='close' i]",
               ),
             ) ||
-            /(?:[×✕]|press\s+delete\s+to\s+clear)/iu.test(
+            /(?:[×✕✖✗✘]|press\s+delete\s+to\s+clear)/iu.test(
               item.textContent ?? "",
             ),
         );

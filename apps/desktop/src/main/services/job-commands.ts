@@ -114,6 +114,16 @@ export async function runJobCommand<K extends JobCommandName>(
     store: getJobStore(),
     search: getSearchService,
     currentSearch: () => searchService,
+    readScorerRoute: async () => {
+      const { createDesktopJobFinderAiClient } = await import(
+        "./job-finder/runtime"
+      );
+      const status = createDesktopJobFinderAiClient().getStatus();
+      return {
+        model: status.model,
+        provider: status.baseUrl ?? status.label,
+      };
+    },
   });
   return runner(name, input);
 }

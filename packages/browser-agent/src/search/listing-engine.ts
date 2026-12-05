@@ -1055,14 +1055,16 @@ export async function screenCards(
     6,
     readDuties,
   );
+  const screenBatchSize = 25;
+  const screenBatchConcurrency = 4;
   await mapConcurrent(
     batches(
       unresolved.filter((key) => !allGone(key)),
-      120,
+      screenBatchSize,
       weight,
       360000,
     ),
-    3,
+    screenBatchConcurrency,
     (batch) => judge(batch, "card"),
   );
   const checks = [...readRequests].filter((key) => !failedTitles.has(key));
@@ -1070,11 +1072,11 @@ export async function screenCards(
   await mapConcurrent(
     batches(
       checks.filter((key) => !allGone(key)),
-      120,
+      screenBatchSize,
       weight,
       360000,
     ),
-    3,
+    screenBatchConcurrency,
     (batch) => judge(batch, "duties"),
   );
   for (const key of failedTitles.keys()) {

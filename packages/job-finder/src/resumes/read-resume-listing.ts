@@ -5,7 +5,11 @@ import {
   isAiServiceBusy,
 } from "@nestor/ai-providers";
 import type { JobDetail } from "@nestor/contracts";
-import type { JobStore, ResumeStore } from "@nestor/db/job-store";
+import {
+  isSpecificApplyUrl,
+  type JobStore,
+  type ResumeStore,
+} from "@nestor/db/job-store";
 import type { PostingReader } from "../internal/browser-listing-read";
 
 const words = (value: string) =>
@@ -89,7 +93,7 @@ export function isRecoverablePostingReadError(error: unknown): boolean {
  * is enabled so the Apply agent can judge on the live employer page.
  */
 export function createResumeListingReader(deps: {
-  store?: Pick<JobStore, "sql">;
+  store?: Pick<JobStore, "sql"> & Partial<Pick<JobStore, "notify">>;
   resumes: Pick<ResumeStore, "saveListing">;
   readPosting?: PostingReader;
 }) {
@@ -98,8 +102,6 @@ export function createResumeListingReader(deps: {
     job: JobDetail,
     signal: AbortSignal,
     options: {
-      /** Read the posting even when its text is saved, to verify it is open and eligible. */
-      readFirst?: boolean;
       /**
        * When true (Apply path), fall back to saved posting text on recoverable
        * read errors (`unreadable` / transient browser errors) so Apply can open
@@ -192,6 +194,76 @@ export function createResumeListingReader(deps: {
         "The full listing could not be read. Try writing the resume again when the posting is available.",
       );
     }
+    const normalizeUrlKey = (value: string | null | undefined): string | null => {
+      if (!value?.trim()) return null;
+      try {
+        const parsed = new URL(value.trim());
+        // Preserve pathname case and non-empty hash routes (e.g. /jobs#/one vs /jobs#/two);
+        // only normalize scheme/host case and strip trailing slashes on non-root paths.
+        const pathname = parsed.pathname.replace(/\/+$/u, "") || "/";
+        const hash = parsed.hash.length > 1 ? parsed.hash : "";
+        return `${parsed.origin.toLowerCase()}${pathname}${parsed.search}${hash}`;
+      } catch {
+        return value.trim().replace(/\/+$/u, "");
+      }
+    };
+    const jobListingUrlKeys = new Set(
+      [job.url, ...job.sightings.map((s) => s.url)]
+        .map(normalizeUrlKey)
+        .filter((key): key is string => Boolean(key)),
+    );
+    const jobSpecificApplyUrlKeys = new Set(
+      [job.applyUrl, ...job.sightings.map((s) => s.applyUrl)]
+        .filter((url): url is string => Boolean(url && isSpecificApplyUrl(url)))
+        .map(normalizeUrlKey)
+        .filter((key): key is string => Boolean(key)),
+    );
+    const postingCanonicalKey = normalizeUrlKey(posting.canonicalUrl);
+    const postingApplyKey =
+      posting.applicationUrl && isSpecificApplyUrl(posting.applicationUrl)
+        ? normalizeUrlKey(posting.applicationUrl)
+        : null;
+    const postingUrlMatches =
+      Boolean(
+        postingCanonicalKey &&
+          (jobListingUrlKeys.has(postingCanonicalKey) ||
+            jobSpecificApplyUrlKeys.has(postingCanonicalKey)),
+      ) ||
+      Boolean(
+        postingApplyKey &&
+          (jobSpecificApplyUrlKeys.has(postingApplyKey) ||
+            jobListingUrlKeys.has(postingApplyKey)),
+      );
+    const samePostingEstablished =
+      posting.requestedListingMatch?.same === true || postingUrlMatches;
+    const storedClosureRow = deps.store
+      ? (deps.store
+          .sql(
+            "SELECT stage, hide_owner, stage_note FROM jobs WHERE id = ?",
+          )
+          .get(job.id) as
+          | {
+              stage: JobDetail["stage"];
+              hide_owner: string | null;
+              stage_note: string | null;
+            }
+          | undefined)
+      : undefined;
+    const isDuplicateRetired = Boolean(
+      (storedClosureRow?.stage_note ?? job.stageNote)?.startsWith("Duplicate "),
+    );
+    const isCurrentlyClosed =
+      !isDuplicateRetired &&
+      Boolean(
+        job.stageNote?.startsWith("Closed:") ||
+          storedClosureRow?.stage_note?.startsWith("Closed:") ||
+          storedClosureRow?.hide_owner === "closed_listing",
+      );
+    if (isCurrentlyClosed && !samePostingEstablished) {
+      throw new PostingMismatchError(
+        "The listing opened a different URL without confirming it is the same posting. Check the job link before writing its resume.",
+      );
+    }
     const fromPosting = (value: string[], fallback: string[]) =>
       value.length > 0 ? value : fallback;
     const facts = {
@@ -212,6 +284,94 @@ export function createResumeListingReader(deps: {
       ),
     };
     resumes.saveListing(job.id, posting.description, facts);
+    if (deps.store && samePostingEstablished) {
+      // Advance verified_open_at unconditionally past any historical closed
+      // application/resume timestamps so startup RECONCILE_CLOSED_JOBS_SQL
+      // respects this verified live open read even after a manual moveJobs
+      // restore, without erasing historical application/resume facts or
+      // reopening duplicate-retired rows.
+      const latestTs = deps.store
+        .sql(
+          `SELECT MAX(ts) AS maxTs FROM (
+             SELECT updated_at AS ts FROM applications WHERE job_id = ?
+             UNION ALL
+             SELECT updated_at AS ts FROM resumes WHERE job_id = ?
+             UNION ALL
+             SELECT stage_at AS ts FROM jobs WHERE id = ?
+           )`,
+        )
+        .get(job.id, job.id, job.id) as { maxTs: number | null } | undefined;
+      const reopenedAt = Math.max(Date.now(), (latestTs?.maxTs ?? 0) + 1);
+      const updatedRow = deps.store
+        .sql(
+          `UPDATE jobs
+           SET stage = CASE
+                 WHEN stage = 'hidden'
+                   AND hide_owner = 'closed_listing'
+                   AND COALESCE(stage_note, '') NOT LIKE 'Duplicate %' THEN
+                   COALESCE(
+                     closed_from_stage,
+                     CASE
+                       WHEN EXISTS (SELECT 1 FROM resumes WHERE job_id = jobs.id)
+                         OR EXISTS (
+                           SELECT 1
+                           FROM job_move_items m
+                           JOIN job_moves mv ON mv.id = m.move_id
+                           WHERE m.job_id = jobs.id AND mv.to_stage = 'shortlisted'
+                         )
+                       THEN 'shortlisted'
+                       ELSE 'found'
+                     END
+                   )
+                 ELSE stage
+               END,
+               stage_at = CASE
+                 WHEN stage = 'hidden'
+                   AND hide_owner = 'closed_listing'
+                   AND COALESCE(stage_note, '') NOT LIKE 'Duplicate %' THEN ?
+                 ELSE stage_at
+               END,
+               verified_open_at = ?,
+               closed_from_stage = CASE
+                 WHEN hide_owner = 'closed_listing'
+                   AND COALESCE(stage_note, '') NOT LIKE 'Duplicate %' THEN NULL
+                 ELSE closed_from_stage
+               END,
+               hide_owner = CASE
+                 WHEN hide_owner = 'closed_listing'
+                   AND COALESCE(stage_note, '') NOT LIKE 'Duplicate %' THEN NULL
+                 ELSE hide_owner
+               END,
+               stage_note = CASE
+                 WHEN (hide_owner = 'closed_listing' AND COALESCE(stage_note, '') NOT LIKE 'Duplicate %')
+                   OR stage_note LIKE 'Closed:%' THEN NULL
+                 ELSE stage_note
+               END
+           WHERE id = ?
+           RETURNING stage, stage_note`,
+        )
+        .get(reopenedAt, reopenedAt, job.id) as
+        | { stage: JobDetail["stage"]; stage_note: string | null }
+        | undefined;
+      if (isCurrentlyClosed && updatedRow) {
+        deps.store.notify?.({
+          cause: "stage",
+          stages:
+            job.stage !== updatedRow.stage
+              ? [job.stage, updatedRow.stage]
+              : [updatedRow.stage],
+          ids: [job.id],
+          searchId: null,
+        });
+        return {
+          ...job,
+          stage: updatedRow.stage,
+          stageNote: updatedRow.stage_note,
+          description: posting.description,
+          facts,
+        };
+      }
+    }
     return { ...job, description: posting.description, facts };
   }
 }

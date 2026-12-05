@@ -33,7 +33,11 @@ import type {
  */
 const BATCH_TOKENS = 50_000;
 const BATCH_JOBS = 48;
-const FIT_PARTIAL_BATCH_WAIT_MS = 25_000;
+/** Small first batch for fresh search discoveries so scoring finishes fast and warms the shared prompt prefix. */
+const FIT_LEAD_BATCH_JOBS = 2;
+const FIT_LEAD_BATCH_WAIT_MS = 250;
+const FIT_PRIORITY_PARTIAL_WAIT_MS = 3_000;
+const FIT_BACKGROUND_PARTIAL_WAIT_MS = 25_000;
 const FIT_PREFIX_TTL_MS = 4 * 60_000;
 const BACKGROUND_FIT_IDLE_LIMIT = { standard: 4, faster: 8, maximum: 12 };
 
@@ -69,6 +73,8 @@ interface FitBatch {
   entries: { job: JobDetail; queuedAt: number }[];
   lane: FitLane;
   concurrencyLimit: number;
+  lead?: boolean;
+  freshIds?: ReadonlySet<number>;
 }
 
 /**
@@ -154,6 +160,7 @@ export function createFitQueue(
   },
 ) {
   const pending = new Map<number, number>();
+  const freshIds = new Set<number>();
   const addPending = (id: number, queuedAt = requests.now()) =>
     pending.set(id, Math.min(queuedAt, pending.get(id) ?? queuedAt));
   const seen = new Set<number>();
@@ -178,9 +185,20 @@ export function createFitQueue(
         Number(employerPriority.has(b)) - Number(employerPriority.has(a)) ||
         Number(laneFor(a) === "background") -
           Number(laneFor(b) === "background") ||
+        Number(freshIds.has(b)) - Number(freshIds.has(a)) ||
         (savedOrder.get(a) ?? savedOrder.size) -
           (savedOrder.get(b) ?? savedOrder.size),
     );
+  const hasPendingFresh = () => {
+    for (const id of pending.keys())
+      if (freshIds.has(id) && laneFor(id) !== "background") return true;
+    return false;
+  };
+  const hasPendingPriority = () => {
+    for (const id of pending.keys())
+      if (laneFor(id) !== "background") return true;
+    return false;
+  };
   /** Listings this queue is waiting on because another queue asked first. */
   const waiting = new Map<number, Promise<void>>();
   const stopped = new Promise<void>((resolve) => {
@@ -215,10 +233,13 @@ export function createFitQueue(
   };
   signal.addEventListener("abort", stopWatchingApplicationFits, { once: true });
   let partialTimer: ReturnType<typeof setTimeout> | null = null;
+  let partialTimerWaitMs: number | null = null;
   let partialReady = false;
+  let freshLeadDispatched = false;
   const clearTimer = () => {
     if (partialTimer) clearTimeout(partialTimer);
     partialTimer = null;
+    partialTimerWaitMs = null;
     partialReady = false;
   };
   signal.addEventListener("abort", clearTimer, { once: true });
@@ -274,6 +295,9 @@ export function createFitQueue(
 
   const judge = async (batch: FitBatch, prefixWasWarm: boolean) => {
     const jobs = batch.entries.map(({ job }) => job);
+    const forcedAtDispatch = new Set(
+      jobs.filter((job) => job.fitForceRescore).map((job) => job.id),
+    );
     let release!: () => void;
     const flight = new Promise<void>((resolve) => {
       release = resolve;
@@ -295,8 +319,11 @@ export function createFitQueue(
       // An edit can arrive while this batch is reading its inputs, before
       // the request is sent. Return its IDs to the queue to be ordered anew.
       if (requests.paused) {
-        for (const { job, queuedAt } of batch.entries)
+        for (const { job, queuedAt } of batch.entries) {
           addPending(job.id, queuedAt);
+          if (batch.freshIds?.has(job.id)) freshIds.add(job.id);
+        }
+        if (batch.lead) freshLeadDispatched = false;
         return;
       }
       const contextKey = fitContextFingerprint(current, settings?.note);
@@ -319,7 +346,10 @@ export function createFitQueue(
       const answered = new Set<number>();
       // A stored answer for these exact inputs is the judgment; a stale flag
       // from a change that left them as they were is not a reason to pay again.
+      // Explicit user-requested re-scores (`fitForceRescore`) intentionally
+      // bypass fingerprint reuse once so the model issues a fresh judgment.
       const kept = jobs.flatMap((job) =>
+        !job.fitForceRescore &&
         job.fit &&
         job.fitScore !== null &&
         job.fit.inputFingerprint === fingerprints.get(job.id)
@@ -327,8 +357,15 @@ export function createFitQueue(
           : [],
       );
       if (kept.length) {
-        deps.store.setFit(kept);
-        for (const fit of kept) answered.add(fit.id);
+        // Re-check DB force flag before reusing a prior fingerprint in case an
+        // explicit user re-score arrived while liveContext() was awaiting.
+        const reusable = kept.filter(
+          (fit) => !deps.store.getJobForFit(fit.id)?.fitForceRescore,
+        );
+        if (reusable.length) {
+          deps.store.setFit(reusable);
+          for (const fit of reusable) answered.add(fit.id);
+        }
       }
       let asked = jobs.filter((job) => !answered.has(job.id));
       if (!asked.length) return;
@@ -341,7 +378,11 @@ export function createFitQueue(
       const prefixWarm = isWarm(prefix);
       if (prefix?.active && !prefixWarm) {
         for (const { job, queuedAt } of batch.entries)
-          if (!answered.has(job.id)) addPending(job.id, queuedAt);
+          if (!answered.has(job.id)) {
+            addPending(job.id, queuedAt);
+            if (batch.freshIds?.has(job.id)) freshIds.add(job.id);
+          }
+        if (batch.lead) freshLeadDispatched = false;
         return;
       }
       const batchPrefix = prefix ?? {
@@ -381,7 +422,7 @@ export function createFitQueue(
         const latestKey = fitContextFingerprint(latest, settings?.note);
         const currentJobs = newUpdates.map((update) => ({
           update,
-          job: deps.store.getJob(update.id),
+          job: deps.store.getJobForFit(update.id),
         }));
         const latestHistory = readFitCompanyApplicationHistory(
           deps.store,
@@ -389,6 +430,14 @@ export function createFitQueue(
         );
         const valid = currentJobs.flatMap(({ update, job }) => {
           if (answered.has(update.id)) return [];
+          // If the user explicitly queued a forced re-score while this
+          // non-forced automatic request was in flight, never let the stale
+          // response clear fit_stale=5; re-queue so the scorer runs fresh.
+          if (job?.fitForceRescore && !forcedAtDispatch.has(update.id)) {
+            deferred = true;
+            addPending(update.id);
+            return [];
+          }
           const fingerprint = fingerprints.get(update.id);
           if (
             !job ||
@@ -545,20 +594,26 @@ export function createFitQueue(
   };
 
   /**
-   * The next batch from the front of the queue. A batch short of the budget
-   * waits for more listings unless the queue is draining, a listing is
-   * visible, or new employer history invalidated its score.
+   * The next batch from the front of the queue. The first fresh discovery batch
+   * flushes promptly at up to FIT_LEAD_BATCH_JOBS so inference finishes fast
+   * and warms the shared prompt prefix. Subsequent short batches wait briefly
+   * for more listings unless the queue is draining, a listing is visible, or
+   * new employer history invalidated its score.
    * An unusually long listing goes alone with its full evidence.
    */
   const takeBatch = (
     draining: boolean,
+    flushPartial: boolean,
   ): FitBatch | { blockedAt: number } | null => {
     const entries: FitBatch["entries"] = [];
     let lane: FitLane | undefined;
     let concurrencyLimit = limit;
     let tokens = overhead,
       full = false,
-      employerChanged = false;
+      employerChanged = false,
+      lead = false;
+    const allowLeadBatch =
+      !freshLeadDispatched && !draining && hasPendingFresh();
     for (const id of orderedPending()) {
       const jobLane = laneFor(id);
       if (lane && (lane === "background") !== (jobLane === "background")) {
@@ -573,6 +628,7 @@ export function createFitQueue(
       if (flight) awaitFlight(id, queuedAt, flight);
       if (!eligible(job)) {
         pending.delete(id);
+        freshIds.delete(id);
         continue;
       }
       if (!lane) {
@@ -580,6 +636,7 @@ export function createFitQueue(
         concurrencyLimit = Math.min(limit, options?.laneLimit?.(lane) ?? limit);
         if (requests.sent.size >= concurrencyLimit)
           return { blockedAt: concurrencyLimit };
+        lead = allowLeadBatch && lane === "priority" && freshIds.has(id);
       }
       const cost = estimate(job);
       if (entries.length && tokens + cost > BATCH_TOKENS) {
@@ -595,6 +652,10 @@ export function createFitQueue(
       entries.push({ job, queuedAt });
       employerChanged ||= employerPriority.has(id);
       tokens += cost;
+      if (lead && entries.length === FIT_LEAD_BATCH_JOBS) {
+        full = true;
+        break;
+      }
       if (entries.length === BATCH_JOBS) {
         if (entries.length < pending.size)
           reportFitLimit(
@@ -612,17 +673,32 @@ export function createFitQueue(
     }
     if (
       !lane ||
-      (!full && !draining && lane !== "visible" && !employerChanged)
+      (!full &&
+        !draining &&
+        !flushPartial &&
+        lane !== "visible" &&
+        !employerChanged)
     )
       return null;
-    for (const { job } of entries) pending.delete(job.id);
-    return { entries, lane, concurrencyLimit };
+    const batchFreshIds = new Set<number>();
+    for (const { job } of entries) {
+      pending.delete(job.id);
+      if (freshIds.delete(job.id)) batchFreshIds.add(job.id);
+    }
+    return {
+      entries,
+      lane,
+      concurrencyLimit,
+      ...(lead ? { lead: true } : {}),
+      ...(batchFreshIds.size > 0 ? { freshIds: batchFreshIds } : {}),
+    };
   };
 
   const pump = () => {
     if (signal.aborted) {
       clearTimer();
       pending.clear();
+      freshIds.clear();
       requests.wake.delete(pump);
       return;
     }
@@ -633,14 +709,14 @@ export function createFitQueue(
       return;
     }
     const prefix =
-      lastPrefix?.revision === deps.store.fitRevision()
+      lastPrefix && lastPrefix.revision === deps.store.fitRevision()
         ? requests.prefixes.get(lastPrefix.key)
         : undefined;
     const canUsePrefix = () =>
       isWarm(prefix) || (!readingContext && !prefix?.active);
     let blocked = false;
     while (pending.size && canUsePrefix()) {
-      const batch = takeBatch(drainers > 0 || partialReady);
+      const batch = takeBatch(drainers > 0, partialReady);
       if (batch === null) break;
       if ("blockedAt" in batch) {
         blocked = true;
@@ -660,6 +736,8 @@ export function createFitQueue(
         break;
       }
       clearTimer();
+      if (batch.lead || (batch.freshIds && batch.freshIds.size > 0))
+        freshLeadDispatched = true;
       const task = judge(batch, isWarm(prefix))
         .catch((error: unknown) => {
           if (!signal.aborted) onError(error);
@@ -674,13 +752,27 @@ export function createFitQueue(
     if (pending.size && (blocked || !canUsePrefix())) requests.wake.add(pump);
     else requests.wake.delete(pump);
     if (!pending.size || drainers) clearTimer();
-    else if (!partialTimer && !partialReady) {
-      partialTimer = setTimeout(() => {
-        partialTimer = null;
-        partialReady = true;
-        pump();
-      }, FIT_PARTIAL_BATCH_WAIT_MS);
-      partialTimer.unref();
+    else if (!partialReady) {
+      const waitMs =
+        !freshLeadDispatched && hasPendingFresh()
+          ? FIT_LEAD_BATCH_WAIT_MS
+          : hasPendingPriority()
+            ? FIT_PRIORITY_PARTIAL_WAIT_MS
+            : FIT_BACKGROUND_PARTIAL_WAIT_MS;
+      if (
+        !partialTimer ||
+        (partialTimerWaitMs !== null && waitMs < partialTimerWaitMs)
+      ) {
+        if (partialTimer) clearTimeout(partialTimer);
+        partialTimerWaitMs = waitMs;
+        partialTimer = setTimeout(() => {
+          partialTimer = null;
+          partialTimerWaitMs = null;
+          partialReady = true;
+          pump();
+        }, waitMs);
+        partialTimer.unref();
+      }
     }
   };
 
@@ -688,11 +780,7 @@ export function createFitQueue(
     if (change.cause !== "application_fit") return;
     // A large invalidation omits IDs from its notification. The durable
     // ready lane is the source of truth in that case.
-    const ids =
-      change.ids ??
-      deps.store.unscoredJobIds(Number.MAX_SAFE_INTEGER, {
-        includeBackground: false,
-      });
+    const ids = change.ids ?? deps.store.unscoredJobIds(Number.MAX_SAFE_INTEGER);
     for (const id of ids) {
       employerPriority.add(id);
       addPending(id);
@@ -717,8 +805,10 @@ export function createFitQueue(
     get hadUnansweredJobs() {
       return unanswered;
     },
-    enqueue(ids: readonly number[]) {
+    enqueue(ids: readonly number[], enqueueOptions?: { fresh?: boolean }) {
       if (signal.aborted) return;
+      const isFresh = enqueueOptions?.fresh !== false;
+      let added = false;
       for (const id of ids)
         if (
           !seen.has(id) ||
@@ -727,8 +817,11 @@ export function createFitQueue(
             deps.store.getJobForFit(id)?.fitStale)
         ) {
           seen.add(id);
+          if (isFresh) freshIds.add(id);
           addPending(id);
+          added = true;
         }
+      if (!added) return;
       pump();
       onProgress();
     },

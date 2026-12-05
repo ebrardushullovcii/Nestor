@@ -2676,7 +2676,8 @@ async function readRawApplyPageOnce(page: Page): Promise<RawApplyPage> {
 function cleanObservedHeldItem(item: string): string {
   return item
     .replace(/,?\s*press\s+delete\s+to\s+clear\s+value\.?/giu, "")
-    .replace(/\s*[×✕]\s*$/u, "")
+    .replace(/^\s*[×✕✖✗✘]\s*/u, "")
+    .replace(/\s*[×✕✖✗✘]\s*$/u, "")
     .replace(/\s+/gu, " ")
     .trim();
 }
@@ -3869,6 +3870,36 @@ export function createPlaywrightApplyPageSession(input: {
           ? 1
           : 0;
 
+  const prepareOptionSelection = async (
+    ref: string,
+    optionLabel: string,
+  ): Promise<void> => {
+    // A native select sends its option's value ("PT"), not the label the
+    // run declared ("Portugal"): the guard has to know both.
+    const control = controlLocator(page, ref);
+    const value = control
+      ? await control
+          .evaluate((element, label) => {
+            if (!(element instanceof HTMLSelectElement)) return null;
+            const wanted = label.trim();
+            return (
+              [...element.options].find(
+                (option) =>
+                  option.label.trim() === wanted ||
+                  option.text.trim() === wanted,
+              )?.value ?? null
+            );
+          }, optionLabel)
+          .catch(() => null)
+      : null;
+    if (value?.trim())
+      await registerPrepareOnlyPreparedValue(page, value).catch(
+        () => undefined,
+      );
+    // The page may load the list that depends on this choice.
+    await markPrepareOnlyPickerChoice(page, [optionLabel, value ?? ""]);
+  };
+
   const session: ApplyPageSession = {
     ...mechanics,
     clickAuthorizedFormAction: mechanics.clickAuthorizedFormAction!,
@@ -3924,55 +3955,12 @@ export function createPlaywrightApplyPageSession(input: {
       return mechanics.setToggle(ref, checked);
     },
     chooseOption: async (ref, optionLabel) => {
-      // A native select sends its option's value ("PT"), not the label the
-      // run declared ("Portugal"): the guard has to know both.
-      const control = controlLocator(page, ref);
-      const value = control
-        ? await control
-            .evaluate((element, label) => {
-              if (!(element instanceof HTMLSelectElement)) return null;
-              const wanted = label.trim();
-              return (
-                [...element.options].find(
-                  (option) =>
-                    option.label.trim() === wanted ||
-                    option.text.trim() === wanted,
-                )?.value ?? null
-              );
-            }, optionLabel)
-            .catch(() => null)
-        : null;
-      if (value?.trim())
-        await registerPrepareOnlyPreparedValue(page, value).catch(
-          () => undefined,
-        );
-      // The page may load the list that depends on this choice.
-      await markPrepareOnlyPickerChoice(page, [optionLabel, value ?? ""]);
+      await prepareOptionSelection(ref, optionLabel);
       return mechanics.chooseOption(ref, optionLabel);
     },
     selectOption: async (ref, optionLabel, options) => {
       options?.signal?.throwIfAborted();
-      const control = controlLocator(page, ref);
-      const value = control
-        ? await control
-            .evaluate((element, label) => {
-              if (!(element instanceof HTMLSelectElement)) return null;
-              const wanted = label.trim();
-              return (
-                [...element.options].find(
-                  (option) =>
-                    option.label.trim() === wanted ||
-                    option.text.trim() === wanted,
-                )?.value ?? null
-              );
-            }, optionLabel)
-            .catch(() => null)
-        : null;
-      if (value?.trim())
-        await registerPrepareOnlyPreparedValue(page, value).catch(
-          () => undefined,
-        );
-      await markPrepareOnlyPickerChoice(page, [optionLabel, value ?? ""]);
+      await prepareOptionSelection(ref, optionLabel);
       return mechanics.selectOption
         ? mechanics.selectOption(ref, optionLabel, options)
         : mechanics.chooseOption(ref, optionLabel);

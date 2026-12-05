@@ -23,8 +23,12 @@ import { sourceWork } from "./source-work";
 import type { JobSearchContext, JobSearchRunnerDeps } from "./types";
 
 const stores: ReturnType<typeof openJobStore>[] = [];
+const controllers: AbortController[] = [];
+const runners: ReturnType<typeof createJobSearchRunner>[] = [];
 afterEach(() => {
   vi.unstubAllEnvs();
+  for (const controller of controllers.splice(0)) controller.abort();
+  for (const runner of runners.splice(0)) runner.suspend();
   for (const store of stores.splice(0)) store.close();
 });
 
@@ -116,6 +120,7 @@ test("persistent HTTP 429 after in-run requeue notifies durable continuation and
     },
   };
   const controller = new AbortController();
+  controllers.push(controller);
   const fits = createFitQueue(
     deps,
     context,
@@ -292,6 +297,7 @@ test("rehydrated card referencing an unknown sourceId recovers with explicit dia
       },
     };
     const controller = new AbortController();
+    controllers.push(controller);
     const fits = createFitQueue(
       deps,
       context,
@@ -451,6 +457,7 @@ test("missing source on discovered sub-index reports search_missing_source witho
       },
     };
     const controller = new AbortController();
+    controllers.push(controller);
     const fits = createFitQueue(
       deps,
       context,
@@ -666,6 +673,7 @@ test.each(["month", "week", "any"] as const)(
     let alreadySavedCount = 0;
     let found = 0;
     const controller = new AbortController();
+    controllers.push(controller);
     const fits = createFitQueue(
       deps,
       context,
@@ -816,6 +824,7 @@ test.each([
         ),
       },
     });
+    runners.push(runner);
     try {
       const started = await runner.start({ postedWithin: "any" });
       await vi.waitFor(
@@ -929,6 +938,7 @@ test("a listing explicitly marked closed by the search agent is never persisted 
     },
   };
   const controller = new AbortController();
+  controllers.push(controller);
   const fits = createFitQueue(
     deps,
     context,
@@ -1114,6 +1124,7 @@ test("per-source search summary surfaces already saved/merged count when read li
       fitJobs: vi.fn<JobSearchEngine["fitJobs"]>(() => Promise.resolve([])),
     },
   });
+  runners.push(runner);
 
   const started = await runner.start({ depth: "quick", postedWithin: "any" });
   await vi.waitFor(() => {
@@ -1129,4 +1140,445 @@ test("per-source search summary surfaces already saved/merged count when read li
   expect(row?.message).toContain(
     "Persisted: 2 read; 1 added; 1 already saved/merged.",
   );
+});
+
+test("accepts updated closure or enriched evidence for an already-streamed URL without double-counting cards", async () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const target = JobDiscoveryTargetSchema.parse({
+    id: "stream-board",
+    label: "Stream Board",
+    startingUrl: "https://stream.example.test/jobs",
+  });
+  const context: JobSearchContext = {
+    profile: CandidateProfileSchema.parse({
+      id: "synthetic",
+      firstName: "Robin",
+      lastName: "Ashford",
+      fullName: "Robin Ashford",
+      headline: "Platform Engineer",
+      summary: null,
+      currentLocation: "Remote",
+      yearsExperience: 7,
+      baseResume: {
+        id: "resume",
+        fileName: "synthetic.txt",
+        uploadedAt: "2026-11-30T00:00:00.000Z",
+      },
+    }),
+    searchPreferences: JobSearchPreferencesSchema.parse({
+      targetRoles: ["Platform Engineer"],
+      locations: ["Remote"],
+      minimumSalaryUsd: null,
+      approvalMode: "review_before_submit",
+      tailoringMode: "balanced",
+    }),
+    sources: [target],
+    sourceInstructionArtifacts: [],
+  };
+  const cardUrl = "https://stream.example.test/jobs/role-99";
+  const thinCard: ListingCard = {
+    url: cardUrl,
+    title: "Platform Engineer",
+    text: "Platform Engineer — Stream Co",
+    cardFingerprint: "fp-99",
+    sourceId: target.id,
+    sourceLabel: target.label,
+  };
+  const closedUpdate: ListingCard = {
+    ...thinCard,
+    closed: true,
+    searchRejection: { category: "closed", reason: "Vacancy closed on live page." },
+  };
+
+  const runner = createJobSearchRunner({
+    store,
+    readContext: () => Promise.resolve(context),
+    engine: {
+      collectSource: vi.fn<JobSearchEngine["collectSource"]>(
+        async ({ onCards }) => {
+          // Early checkpoint streams the thin card first; final inventory marks it closed.
+          await onCards?.([thinCard]);
+          return {
+            cards: [closedUpdate],
+            pagesRead: 1,
+            complete: true,
+            notes: [],
+          };
+        },
+      ),
+      screenCards: vi.fn<JobSearchEngine["screenCards"]>(({ cards }) =>
+        Promise.resolve({
+          related: cards.filter((c) => !c.closed && !c.searchRejection),
+          seen: [],
+          skipped: 0,
+        }),
+      ),
+      readListings: vi.fn<JobSearchEngine["readListings"]>(({ cards }) =>
+        Promise.resolve({
+          jobs: cards.map((card) => ({
+            title: card.title,
+            company: "Stream Co",
+            location: "Remote",
+            workModes: ["remote"],
+            url: card.url,
+            applyUrl: null,
+            sourceId: card.sourceId,
+            sourceLabel: card.sourceLabel,
+            sourceJobId: "99",
+            postedAt: null,
+            salaryText: null,
+            salaryMin: null,
+            salaryMax: null,
+            salaryCurrency: null,
+            seniority: null,
+            employmentType: null,
+            summary: null,
+            description: "Full description",
+            facts: { fullListingRead: true },
+          })),
+          failures: [],
+        }),
+      ),
+      fitJobs: vi.fn<JobSearchEngine["fitJobs"]>(() => Promise.resolve([])),
+    },
+  });
+  runners.push(runner);
+
+  const started = await runner.start({ depth: "quick", postedWithin: "any" });
+  await vi.waitFor(() => {
+    const latest = store.searches.get(started.id);
+    expect(latest?.finishedAt).not.toBeNull();
+  });
+
+  const row = createSearchSourcesStore(store).get(started.id, target.id);
+  // Card count must remain 1 (not double-counted), and the job must not stay open in Found.
+  expect(row?.cards).toBe(1);
+  expect(store.listJobs({ stage: "found" }).total).toBe(0);
+});
+
+test("late closures/rejections during in-flight screening or reading never land in Found, and late enrichment never saves a screening-rejected card", async () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const target = JobDiscoveryTargetSchema.parse({
+    id: "race-board",
+    label: "Race Board",
+    startingUrl: "https://race.example.test/jobs",
+  });
+  const context: JobSearchContext = {
+    profile: CandidateProfileSchema.parse({
+      id: "synthetic",
+      firstName: "Robin",
+      lastName: "Ashford",
+      fullName: "Robin Ashford",
+      headline: "Platform Engineer",
+      summary: null,
+      currentLocation: "Remote",
+      yearsExperience: 7,
+      baseResume: {
+        id: "resume",
+        fileName: "synthetic.txt",
+        uploadedAt: "2026-11-30T00:00:00.000Z",
+      },
+    }),
+    searchPreferences: JobSearchPreferencesSchema.parse({
+      targetRoles: ["Platform Engineer"],
+      locations: ["Remote"],
+      minimumSalaryUsd: null,
+      approvalMode: "review_before_submit",
+      tailoringMode: "balanced",
+    }),
+    sources: [target],
+    sourceInstructionArtifacts: [],
+  };
+
+  const closedCard: ListingCard = {
+    url: "https://race.example.test/jobs/late-closed",
+    title: "Platform Engineer (Late Close)",
+    text: "Platform Engineer at Race Co",
+    cardFingerprint: "fp-late-closed",
+    sourceId: target.id,
+    sourceLabel: target.label,
+  };
+  const rejectedCard: ListingCard = {
+    url: "https://race.example.test/jobs/late-rejected",
+    title: "Platform Engineer (Late Reject)",
+    text: "Platform Engineer at Race Co",
+    cardFingerprint: "fp-late-rejected",
+    sourceId: target.id,
+    sourceLabel: target.label,
+  };
+  const screenRejectedCard: ListingCard = {
+    url: "https://race.example.test/jobs/screen-rejected",
+    title: "Office Coordinator",
+    text: "Office Coordinator at Race Co",
+    cardFingerprint: "fp-screen-rejected",
+    sourceId: target.id,
+    sourceLabel: target.label,
+  };
+
+  let releaseRead!: () => void;
+  const readGate = new Promise<void>((resolve) => {
+    releaseRead = resolve;
+  });
+  let readStartedResolve!: () => void;
+  const readStarted = new Promise<void>((resolve) => {
+    readStartedResolve = resolve;
+  });
+
+  const runner = createJobSearchRunner({
+    store,
+    readContext: () => Promise.resolve(context),
+    engine: {
+      collectSource: vi.fn<JobSearchEngine["collectSource"]>(
+        async ({ onCards }) => {
+          await onCards?.([closedCard, rejectedCard, screenRejectedCard]);
+          // Wait until screening finished and readListings is actively in flight for the two related cards.
+          await readStarted;
+          // Emit late updates AFTER waves.drop returns []:
+          // 1) closedCard became closed; 2) rejectedCard got searchRejection;
+          // 3) screenRejectedCard (rejected by screening model!) got enriched providerFacts.
+          const finalCards: ListingCard[] = [
+            {
+              ...closedCard,
+              closed: true,
+              searchRejection: { category: "closed", reason: "Closed live." },
+            },
+            {
+              ...rejectedCard,
+              searchRejection: {
+                category: "place",
+                reason: "US-only on live page.",
+              },
+            },
+            {
+              ...screenRejectedCard,
+              listingText: "Detailed Office Coordinator duties and perks.",
+              providerFacts: {
+                company: "Race Co",
+                location: "Remote",
+                workModes: ["remote"],
+                employmentType: null,
+                postedAt: null,
+                salaryText: null,
+                applyUrl: null,
+              },
+            },
+          ];
+          await onCards?.(finalCards);
+          releaseRead();
+          return {
+            cards: finalCards,
+            pagesRead: 1,
+            complete: true,
+            notes: [],
+          };
+        },
+      ),
+      screenCards: vi.fn<JobSearchEngine["screenCards"]>(({ cards }) =>
+        Promise.resolve({
+          related: cards.filter((c) => c.url !== screenRejectedCard.url),
+          seen: cards
+            .filter((c) => c.url === screenRejectedCard.url)
+            .map((c) => ({
+              url: c.url,
+              cardFingerprint: c.cardFingerprint,
+              roleGoalsKey: "roles",
+              verdict: "unrelated" as const,
+            })),
+          skipped: 0,
+        }),
+      ),
+      readListings: vi.fn<JobSearchEngine["readListings"]>(async ({ cards }) => {
+        readStartedResolve();
+        await readGate;
+        return {
+          jobs: cards.map((card, i) => ({
+            title: card.title,
+            company: "Race Co",
+            location: "Remote",
+            workModes: ["remote"],
+            url: card.url,
+            applyUrl: null,
+            sourceId: card.sourceId,
+            sourceLabel: card.sourceLabel,
+            sourceJobId: `race-${i}`,
+            postedAt: null,
+            salaryText: null,
+            salaryMin: null,
+            salaryMax: null,
+            salaryCurrency: null,
+            seniority: null,
+            employmentType: null,
+            summary: null,
+            description: "Full description",
+            facts: { fullListingRead: true },
+          })),
+          failures: [],
+        };
+      }),
+      fitJobs: vi.fn<JobSearchEngine["fitJobs"]>(() => Promise.resolve([])),
+    },
+  });
+  runners.push(runner);
+
+  const started = await runner.start({ depth: "quick", postedWithin: "any" });
+  await vi.waitFor(() => {
+    const latest = store.searches.get(started.id);
+    expect(latest?.finishedAt).not.toBeNull();
+  });
+
+  // None of the three (late-closed, late-rejected, screening-rejected+enriched) may end up open in Found.
+  expect(store.listJobs({ stage: "found" }).total).toBe(0);
+  expect(store.findKnownUrls([screenRejectedCard.url])).toEqual([]);
+  expect(store.findKnownUrls([rejectedCard.url])).toEqual([]);
+});
+
+test("post-persistence late searchRejection hides a newly saved job and post-persistence changed same-URL facts update it", async () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const target = JobDiscoveryTargetSchema.parse({
+    id: "post-save-board",
+    label: "Post Save Board",
+    startingUrl: "https://postsave.example.test/jobs",
+  });
+  const context: JobSearchContext = {
+    profile: CandidateProfileSchema.parse({
+      id: "synthetic",
+      firstName: "Robin",
+      lastName: "Ashford",
+      fullName: "Robin Ashford",
+      headline: "Platform Engineer",
+      summary: null,
+      currentLocation: "Remote",
+      yearsExperience: 7,
+      baseResume: {
+        id: "resume",
+        fileName: "synthetic.txt",
+        uploadedAt: "2026-11-30T00:00:00.000Z",
+      },
+    }),
+    searchPreferences: JobSearchPreferencesSchema.parse({
+      targetRoles: ["Platform Engineer"],
+      locations: ["Remote"],
+      minimumSalaryUsd: null,
+      approvalMode: "review_before_submit",
+      tailoringMode: "balanced",
+    }),
+    sources: [target],
+    sourceInstructionArtifacts: [],
+  };
+
+  const rejectLaterCard: ListingCard = {
+    url: "https://postsave.example.test/jobs/reject-later",
+    title: "Platform Engineer (Reject Later)",
+    text: "Platform Engineer at PostSave Co",
+    cardFingerprint: "fp-reject-later",
+    sourceId: target.id,
+    sourceLabel: target.label,
+  };
+  const updateFactsCard: ListingCard = {
+    url: "https://postsave.example.test/jobs/update-facts",
+    title: "Platform Engineer (Original Title)",
+    text: "Original short card text",
+    cardFingerprint: "fp-update-facts",
+    sourceId: target.id,
+    sourceLabel: target.label,
+  };
+
+  let savedResolve!: () => void;
+  const bothSaved = new Promise<void>((resolve) => {
+    savedResolve = resolve;
+  });
+
+  const runner = createJobSearchRunner({
+    store,
+    readContext: () => Promise.resolve(context),
+    engine: {
+      collectSource: vi.fn<JobSearchEngine["collectSource"]>(
+        async ({ onCards }) => {
+          await onCards?.([rejectLaterCard, updateFactsCard]);
+          // Wait until both jobs are ALREADY persisted in SQLite.
+          await bothSaved;
+          const lateCards: ListingCard[] = [
+            {
+              ...rejectLaterCard,
+              searchRejection: {
+                category: "place",
+                reason: "US-only verified on employer page.",
+              },
+            },
+            {
+              ...updateFactsCard,
+              title: "Staff Platform Engineer (Updated Title)",
+              listingText:
+                "Updated comprehensive full listing text with distributed systems requirements.",
+            },
+          ];
+          await onCards?.(lateCards);
+          return {
+            cards: lateCards,
+            pagesRead: 1,
+            complete: true,
+            notes: [],
+          };
+        },
+      ),
+      screenCards: vi.fn<JobSearchEngine["screenCards"]>(({ cards }) =>
+        Promise.resolve({ related: [...cards], seen: [], skipped: 0 }),
+      ),
+      readListings: vi.fn<JobSearchEngine["readListings"]>(({ cards }) => {
+        setTimeout(() => savedResolve(), 20);
+        return Promise.resolve({
+          jobs: cards.map((card, i) => ({
+            title: card.title,
+            company: "PostSave Co",
+            location: "Remote",
+            workModes: ["remote"],
+            url: card.url,
+            applyUrl: null,
+            sourceId: card.sourceId,
+            sourceLabel: card.sourceLabel,
+            sourceJobId: `ps-${i}`,
+            postedAt: null,
+            salaryText: "$140,000 - $180,000",
+            salaryMin: 140_000,
+            salaryMax: 180_000,
+            salaryCurrency: "USD",
+            seniority: null,
+            employmentType: null,
+            summary: null,
+            description: "Initial short description",
+            facts: { fullListingRead: true },
+          })),
+          failures: [],
+        });
+      }),
+      fitJobs: vi.fn<JobSearchEngine["fitJobs"]>(() => Promise.resolve([])),
+    },
+  });
+  runners.push(runner);
+
+  const started = await runner.start({ depth: "quick", postedWithin: "any" });
+  await vi.waitFor(
+    () => {
+      const latest = store.searches.get(started.id);
+      expect(latest?.finishedAt).not.toBeNull();
+    },
+    { timeout: 5_000 },
+  );
+
+  const foundRows = store.listJobs({ stage: "found" }).rows;
+  expect(foundRows).toHaveLength(1);
+  expect(foundRows[0]!.title).toBe("Staff Platform Engineer (Updated Title)");
+  const keptDetail = store.getJob(foundRows[0]!.id);
+  expect(keptDetail?.description).toContain("Updated comprehensive full listing");
+  expect(keptDetail?.salary).toEqual({
+    min: 140_000,
+    max: 180_000,
+    currency: "USD",
+  });
+  const hiddenRows = store.listJobs({ stage: "hidden" }).rows;
+  expect(hiddenRows).toHaveLength(1);
+  expect(hiddenRows[0]!.stageNote).toBe("US-only verified on employer page.");
 });

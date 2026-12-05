@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { setMaxListeners } from "node:events";
 import {
   getAiProviderAccessFailure,
@@ -167,6 +168,7 @@ export function createJobSearchRunner(
   let rateLimitContinuation: ReturnType<typeof setTimeout> | null = null;
   let recoveryQueue: FitQueue | null = null;
   let recoveryBackgroundIds: Set<number> | null = null;
+  let recoveryRefreshRequested = false;
   let recoveryError: string | null = null;
   let fitRequestRejected = false;
   const providerWaits = new Set<object>();
@@ -189,15 +191,17 @@ export function createJobSearchRunner(
   const enqueueSavedFits = (
     fits: FitQueue,
     contextChanged = false,
-    includeBackground = false,
+    excludeBackground = false,
   ) => {
-    fits.refresh(
-      deps.store.unscoredJobIds(Number.MAX_SAFE_INTEGER, {
-        includeBackground,
-      }),
-      visibleIds,
-      contextChanged,
-    );
+    const background = excludeBackground
+      ? new Set(deps.store.backgroundFitJobIds(Number.MAX_SAFE_INTEGER))
+      : null;
+    const ids = background?.size
+      ? deps.store
+          .unscoredJobIds(Number.MAX_SAFE_INTEGER)
+          .filter((id) => !background.has(id))
+      : deps.store.unscoredJobIds(Number.MAX_SAFE_INTEGER);
+    fits.refresh(ids, visibleIds, contextChanged);
   };
   // Only quitting cancels a fit request already sent; Stop and a new search
   // end what each queue takes next.
@@ -269,7 +273,7 @@ export function createJobSearchRunner(
       refreshed = true;
       const fits = active?.fits ?? recoveryQueue;
       if (fits) {
-        enqueueSavedFits(fits, contextChanged, false);
+        enqueueSavedFits(fits, contextChanged, fits === active?.fits);
       }
     } catch {
       if (profileFitTimer === timer) {
@@ -314,7 +318,7 @@ export function createJobSearchRunner(
   const retryRefusedFit = (): boolean => {
     if (!fitRefused || fitLifetime.signal.aborted || fitRequestRejected)
       return false;
-    if (!deps.store.unscoredJobIds(1, { includeBackground: false }).length) {
+    if (!deps.store.unscoredJobIds(1).length) {
       fitRefused = false;
       return false;
     }
@@ -635,10 +639,168 @@ export function createJobSearchRunner(
       limit: concurrency(deps.concurrency?.sources, 12),
       perHost: concurrency(deps.concurrency?.perHost, 2),
     });
-    const browser = createHostQueue({
-      limit: concurrency(deps.concurrency?.browser ?? deps.browserPages?.(), 2),
-      perHost: 1,
-    });
+    const browserLimit = concurrency(
+      deps.concurrency?.browser ?? deps.browserPages?.(),
+      2,
+    );
+    // Keep collect and read lanes separate for ordering (so streamed detail
+    // reads never queue behind a long collection backlog), while strictly
+    // enforcing the person's shared searchPages cap across both lanes together.
+    const browserPool = (() => {
+      type Entry = {
+        start(): void;
+        signal: AbortSignal;
+        reject(reason: Error): void;
+        detach(): void;
+      };
+      type HostBucket = { active: number; entries: Entry[] };
+      const lanes = {
+        read: { hosts: new Map<string, HostBucket>(), turn: 0 },
+        collect: { hosts: new Map<string, HostBucket>(), turn: 0 },
+      };
+      let totalActive = 0;
+      const idleWaiters: (() => void)[] = [];
+      const countQueued = () => {
+        let total = 0;
+        for (const lane of [lanes.read, lanes.collect])
+          for (const bucket of lane.hosts.values()) total += bucket.entries.length;
+        return total;
+      };
+      const pumpLane = (lane: {
+        hosts: Map<string, HostBucket>;
+        turn: number;
+      }) => {
+        const keys = [...lane.hosts.keys()];
+        for (
+          let checked = 0;
+          totalActive < browserLimit && checked < keys.length;
+          checked++
+        ) {
+          const key = keys[(lane.turn + checked) % keys.length]!;
+          const bucket = lane.hosts.get(key)!;
+          while (
+            bucket.entries.length &&
+            bucket.active < 1 &&
+            totalActive < browserLimit
+          ) {
+            const entry = bucket.entries.shift()!;
+            if (entry.signal.aborted) {
+              entry.detach();
+              entry.reject(new Error("Cancelled"));
+              continue;
+            }
+            bucket.active++;
+            totalActive++;
+            entry.start();
+          }
+        }
+        lane.turn = keys.length ? (lane.turn + 1) % keys.length : 0;
+      };
+      const pump = () => {
+        pumpLane(lanes.read);
+        pumpLane(lanes.collect);
+        if (totalActive === 0 && countQueued() === 0) {
+          for (const resolve of idleWaiters.splice(0)) resolve();
+        }
+      };
+      return {
+        get active() {
+          return totalActive;
+        },
+        get queued() {
+          return countQueued();
+        },
+        idle() {
+          return totalActive === 0 && countQueued() === 0
+            ? Promise.resolve()
+            : new Promise<void>((resolve) => {
+                idleWaiters.push(resolve);
+              });
+        },
+        run<T>(
+          kind: "collect" | "read",
+          host: string,
+          entrySignal: AbortSignal,
+          work: () => Promise<T>,
+        ): Promise<T> {
+          entrySignal.throwIfAborted();
+          const lane = lanes[kind];
+          let bucket = lane.hosts.get(host);
+          if (!bucket) {
+            bucket = { active: 0, entries: [] };
+            lane.hosts.set(host, bucket);
+          }
+          const group = bucket;
+          if (totalActive >= browserLimit || group.active >= 1) {
+            traceEvent("host_queue_wait", {
+              kind: "queued",
+              totalLimit: browserLimit,
+              perHostLimit: 1,
+              active: totalActive,
+              hostActive: group.active,
+            });
+          }
+          const runInCallerContext = AsyncLocalStorage.snapshot();
+          return new Promise<T>((resolve, reject) => {
+            let started = false;
+            let settled = false;
+            const finish = () => {
+              if (settled) return false;
+              settled = true;
+              entrySignal.removeEventListener("abort", cancel);
+              if (started) {
+                totalActive--;
+                group.active--;
+              } else {
+                const idx = group.entries.indexOf(entry);
+                if (idx >= 0) group.entries.splice(idx, 1);
+              }
+              pump();
+              return true;
+            };
+            const cancel = () => {
+              if (finish())
+                reject(
+                  entrySignal.reason instanceof Error
+                    ? entrySignal.reason
+                    : new Error("Cancelled"),
+                );
+            };
+            const entry: Entry = {
+              signal: entrySignal,
+              reject,
+              detach: () => entrySignal.removeEventListener("abort", cancel),
+              start: () => {
+                started = true;
+                runInCallerContext(() => {
+                  void Promise.resolve()
+                    .then(() => {
+                      entrySignal.throwIfAborted();
+                      return work();
+                    })
+                    .then(
+                      (value) => {
+                        if (finish()) resolve(value);
+                      },
+                      (error: unknown) => {
+                        if (finish())
+                          reject(
+                            error instanceof Error
+                              ? error
+                              : new Error(String(error)),
+                          );
+                      },
+                    );
+                });
+              },
+            };
+            entrySignal.addEventListener("abort", cancel, { once: true });
+            group.entries.push(entry);
+            pump();
+          });
+        },
+      };
+    })();
     let fitError: string | null = null;
     let providerAccessError: string | null = null;
     const fits = createFitQueue(
@@ -661,12 +823,13 @@ export function createJobSearchRunner(
       () => notify(),
       sentFits,
     );
+    if (visibleIds.length) fits.prioritize(visibleIds);
     run.fits = fits;
     run.queueProgress = () => ({
       httpActive: http.active,
       httpQueued: http.queued,
-      browserActive: browser.active,
-      browserQueued: browser.queued,
+      browserActive: browserPool.active,
+      browserQueued: browserPool.queued,
       fitActive: fits.activeCount,
       fitQueued: fits.pendingCount,
     });
@@ -862,24 +1025,36 @@ export function createJobSearchRunner(
     const browserTask = (
       source: SourceWork,
       work: (signal: AbortSignal) => Promise<void>,
+      kind: "collect" | "read" = "collect",
     ) => {
       if (!current(source)) return;
       source.row.lane = "browser";
-      if (!settledState(source.row.state)) {
+      if (
+        !settledState(source.row.state) &&
+        (kind === "collect" || source.collected)
+      ) {
         source.row.phase = "browser";
         source.row.state = "waiting";
       }
       write(source);
-      void browser
-        .run(new URL(source.target.startingUrl).hostname, signal, async () => {
-          if (!current(source)) return;
-          if (!settledState(source.row.state)) {
-            source.row.state = "searching";
-            source.row.phase = "browser";
-          }
-          write(source);
-          await abortable(work(signal), signal);
-        })
+      void browserPool
+        .run(
+          kind,
+          new URL(source.target.startingUrl).hostname,
+          signal,
+          async () => {
+            if (!current(source)) return;
+            if (
+              !settledState(source.row.state) &&
+              (kind === "collect" || source.collected)
+            ) {
+              source.row.state = "searching";
+              source.row.phase = "browser";
+            }
+            write(source);
+            await abortable(work(signal), signal);
+          },
+        )
         .catch((error: unknown) => {
           if (!current(source)) return;
           attemptFailed(source, error);
@@ -1178,15 +1353,15 @@ export function createJobSearchRunner(
       run.enqueue = enqueue;
       await pipeline.start();
       run.setReady(fits);
-      if (!sentFits.paused) enqueueSavedFits(fits, false, false);
+      if (!sentFits.paused) enqueueSavedFits(fits, false, true);
       for (;;) {
-        await abortable(Promise.all([http.idle(), browser.idle()]), signal);
+        await abortable(Promise.all([http.idle(), browserPool.idle()]), signal);
         await pipeline.drain();
-        if (http.active || browser.active) continue;
-        await abortable(Promise.all([http.idle(), browser.idle()]), signal);
+        if (http.active || browserPool.active) continue;
+        await abortable(Promise.all([http.idle(), browserPool.idle()]), signal);
         await pipeline.drain();
         await fits.drain();
-        if (!http.active && !browser.active) break;
+        if (!http.active && !browserPool.active) break;
       }
       signal.throwIfAborted();
       flush();
@@ -1226,8 +1401,7 @@ export function createJobSearchRunner(
         (fits.needsAnotherPass ||
           (!nothingReadable &&
             !fitError &&
-            deps.store.unscoredJobIds(1, { includeBackground: false }).length >
-              0))
+            deps.store.unscoredJobIds(1).length > 0))
       )
         scheduleFit(
           FIT_RETRY_INITIAL_MS,
@@ -1645,7 +1819,7 @@ export function createJobSearchRunner(
       const fits = active ? active.fits : recoveryQueue;
       if (fits) {
         fits.prioritize(ids);
-        if (requested.length) fits.enqueue(requested);
+        if (requested.length) fits.enqueue(requested, { fresh: false });
       } else if (requested.length && !fitRefused && !continuation) {
         scheduleFit();
       }
@@ -1657,7 +1831,27 @@ export function createJobSearchRunner(
       }
       if (fitLifetime.signal.aborted || fitRequestRejected)
         return Promise.resolve(0);
-      if (recovery) return recovery.result;
+      if (recovery) {
+        if (trigger === true) {
+          recoveryRefreshRequested = true;
+          const live = recoveryQueue;
+          if (live) {
+            const refreshedIds = deps.store.unscoredJobIds(
+              Number.MAX_SAFE_INTEGER,
+            );
+            if (recoveryBackgroundIds) {
+              for (const id of deps.store.backgroundFitJobIds(
+                Number.MAX_SAFE_INTEGER,
+              ))
+                recoveryBackgroundIds.add(id);
+            }
+            if (refreshedIds.length) live.refresh(refreshedIds, visibleIds, true);
+          } else if (active?.fits && !active.controller.signal.aborted) {
+            enqueueSavedFits(active.fits, true, true);
+          }
+        }
+        return recovery.result;
+      }
       if (trigger === false) {
         if (fitAccessBlocked()) return Promise.resolve(0);
       } else {
@@ -1687,7 +1881,7 @@ export function createJobSearchRunner(
               // Use the live queue, so recovery and discovery cannot score a job twice.
               if (run && !run.controller.signal.aborted && liveFits) {
                 const before = liveFits.scored;
-                enqueueSavedFits(liveFits, contextChanged, false);
+                enqueueSavedFits(liveFits, contextChanged, true);
                 await liveFits.drain();
                 if (liveFits.needsAnotherPass && !controller.signal.aborted)
                   scheduleFit(
@@ -1710,19 +1904,19 @@ export function createJobSearchRunner(
               let backgroundRateLimitAttempts = 0;
 
               // Search takes over dispatch at begin(). Startup and viewport-triggered
-              // passes only drain READY_FOR_FIT rows (includeBackground: false), never
-              // waking a full-DB background sweep.
+              // passes only drain READY_FOR_FIT rows, never waking a full-DB
+              // background sweep.
               while (
                 !controller.signal.aborted &&
                 !fitRequestRejected &&
                 !fitRefused
               ) {
-                const ids = deps.store.unscoredJobIds(
-                  Number.MAX_SAFE_INTEGER,
-                  { includeBackground: false },
-                );
+                const ids = deps.store.unscoredJobIds(Number.MAX_SAFE_INTEGER);
                 if (!ids.length) break;
-                const backgroundIds = new Set<number>();
+                recoveryRefreshRequested = false;
+                const backgroundIds = new Set<number>(
+                  deps.store.backgroundFitJobIds(Number.MAX_SAFE_INTEGER),
+                );
 
                 const passController = new AbortController();
                 const forwardAbort = () => passController.abort();
@@ -1814,7 +2008,6 @@ export function createJobSearchRunner(
                         );
                   const remainingCount = deps.store.unscoredJobIds(
                     Number.MAX_SAFE_INTEGER,
-                    { includeBackground: false },
                   ).length;
                   traceEvent("fit_background_rate_limit_backoff", {
                     kind: "provider_http_429",
@@ -1825,6 +2018,10 @@ export function createJobSearchRunner(
                     reason: hit.message,
                   });
                   await sleepAbortable(delayMs, controller.signal);
+                  continue;
+                }
+                if (recoveryRefreshRequested) {
+                  recoveryRefreshRequested = false;
                   continue;
                 }
                 break;

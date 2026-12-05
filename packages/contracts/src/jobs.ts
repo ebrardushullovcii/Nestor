@@ -231,6 +231,8 @@ export const JobDetailSchema = JobRowSchema.extend({
     .nullable(),
   facts: JobListingFactsSchema,
   fit: JobFitSchema.nullable(),
+  /** True when the person explicitly requested a fresh Fit judgment even if inputs match. */
+  fitForceRescore: z.boolean().optional(),
   sightings: z.array(JobSightingSchema),
 });
 export type JobDetail = z.infer<typeof JobDetailSchema>;
@@ -542,3 +544,54 @@ export const JobFitSummarySchema = z.object({
   ),
 });
 export type JobFitSummary = z.infer<typeof JobFitSummarySchema>;
+
+export const rescoreSavedScopeValues = ["found", "found_and_hidden"] as const;
+export const RescoreSavedScopeSchema = z.enum(rescoreSavedScopeValues);
+export type RescoreSavedScope = z.infer<typeof RescoreSavedScopeSchema>;
+
+export const RescoreSavedInputSchema = z
+  .object({
+    scope: RescoreSavedScopeSchema.default("found"),
+  })
+  .strict();
+export type RescoreSavedInput = z.infer<typeof RescoreSavedInputSchema>;
+export type RescoreSavedInputValue = z.input<typeof RescoreSavedInputSchema>;
+
+/**
+ * Preview of an explicit saved-job re-score pass over non-closed rows in scope.
+ * `estimatedInputTokens` is total input tokens (uncached + cached), matching
+ * `ModelTokenUsage.inputTokens`; `estimatedCachedInputTokens` is the warm-prefix
+ * cached subset on batches after batch 1.
+ */
+export const RescoreSavedJobsPreviewSchema = z.object({
+  scope: RescoreSavedScopeSchema,
+  /** Total non-closed eligible rows in scope that will be scored (cached + deferred + alreadyQueued). */
+  rowCount: z.number().int().nonnegative(),
+  foundCount: z.number().int().nonnegative(),
+  hiddenCount: z.number().int().nonnegative(),
+  cachedCount: z.number().int().nonnegative(),
+  deferredCount: z.number().int().nonnegative(),
+  alreadyQueuedCount: z.number().int().nonnegative(),
+  estimatedBatches: z.number().int().nonnegative(),
+  estimatedInputTokens: z.number().int().nonnegative(),
+  estimatedCachedInputTokens: z.number().int().nonnegative(),
+  estimatedOutputTokens: z.number().int().nonnegative(),
+  estimatedListCostUsd: z.number().nonnegative(),
+  estimatedAllowanceUsd: z.number().nonnegative(),
+  modelLabel: z.string(),
+  /** Plain-language disclosure of the rate assumptions behind the allowance estimate. */
+  pricingAssumption: z.string().optional(),
+  /** True when the configured scorer differs from the OpenCode Go Flash baseline rates used here. */
+  usesBaselinePricing: z.boolean().optional(),
+});
+export type RescoreSavedJobsPreview = z.infer<
+  typeof RescoreSavedJobsPreviewSchema
+>;
+
+export const RescoreSavedJobsResultSchema = z.object({
+  queued: z.number().int().nonnegative(),
+  status: JobSearchStatusSchema,
+});
+export type RescoreSavedJobsResult = z.infer<
+  typeof RescoreSavedJobsResultSchema
+>;

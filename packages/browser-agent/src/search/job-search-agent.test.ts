@@ -3275,6 +3275,7 @@ describe("reading pages for less", () => {
 
   test.each([false, true])("keeps the first sixty postings when continuation fails (retry: %s)", async (retry) => {
     const page = longBoard(61);
+    page.bodyText = page.links.map(({ label }) => label).join("\n");
     page.links = [];
     const postings = Array.from({ length: 61 }, (_, index) =>
       posting(`Platform Engineer ${index}`, `Employer ${index}`, String(index)),
@@ -4492,7 +4493,7 @@ test("extractJobsFromPage sends small results-page parts concurrently and keeps 
     }),
   };
 
-  // The first four parts can all reach the provider while the lead is pending.
+  // The first six parts can all reach the provider while the lead is pending.
   const manyLinks = Array.from({ length: 140 }, (_, index) => ({
     index,
     label: `Senior Fullstack Engineer ${index}`,
@@ -4527,17 +4528,306 @@ test("extractJobsFromPage sends small results-page parts concurrently and keeps 
 
   try {
     await vi.waitFor(() =>
-      expect(extractor.extractJobsFromPage).toHaveBeenCalledTimes(4),
+      expect(extractor.extractJobsFromPage).toHaveBeenCalledTimes(6),
     );
   } finally {
     releaseWave();
   }
   const result = await running;
-  expect(maxConcurrent).toBe(4);
-  expect(callCount).toBeGreaterThan(4);
+  expect(maxConcurrent).toBe(6);
+  expect(callCount).toBeGreaterThan(6);
   expect(result.jobs.map(({ title }) => title)).toEqual(
     Array.from({ length: callCount }, (_, index) => `Role ${index + 1}`),
   );
+});
+
+test("readResultsPage streams completed parts immediately via serialized checkpoints without double-counting overlapping cards", async () => {
+  const manyLinks = Array.from({ length: 90 }, (_, index) => ({
+    index,
+    label: `Senior Fullstack Engineer ${index}`,
+    href: `https://jobs.example.test/jobs/${index}`,
+    target: "",
+    visible: true,
+    topOffset: index * 40,
+  }));
+  const longText = [
+    "Jobs",
+    ...manyLinks.map(
+      (entry, index) =>
+        `${entry.label}\nEmployer ${index}\n${"Distributed TypeScript platform work. ".repeat(6)}`,
+    ),
+  ].join("\n\n");
+  const page = rawPage({
+    url: "https://jobs.example.test/jobs",
+    bodyText: longText,
+    links: manyLinks,
+  });
+
+  let releaseSlowPart!: () => void;
+  const slowPartPending = new Promise<void>((resolve) => {
+    releaseSlowPart = resolve;
+  });
+  let slowPartCalled = false;
+  let fastPartsResolved = 0;
+
+  // Return an overlapping posting ("overlap-boundary") from both part 1 and part 2
+  // to verify cross-part streaming deduplication and no duplicateListings inflation.
+  const overlap = posting("Boundary Engineer", "Acme", "overlap-boundary");
+  let partCalls = 0;
+  const extractor: JobExtractor = {
+    extractJobsFromPage: vi.fn(async () => {
+      const myPart = ++partCalls;
+      if (myPart === 1) {
+        slowPartCalled = true;
+        await slowPartPending;
+        return [overlap, posting("Slow Part Role", "Acme", "slow-1")];
+      }
+      fastPartsResolved += 1;
+      if (myPart === 2) {
+        return [overlap, posting("Fast Part Role 2", "Acme", "fast-2")];
+      }
+      return [posting(`Fast Part Role ${myPart}`, "Acme", `fast-${myPart}`)];
+    }),
+  };
+
+  let activeCheckpoints = 0;
+  let maxActiveCheckpoints = 0;
+  let releaseFirstStreamedCheckpoint!: () => void;
+  const firstStreamedCheckpointGate = new Promise<void>((resolve) => {
+    releaseFirstStreamedCheckpoint = resolve;
+  });
+  const checkpoints: BrowserAgentRunCheckpoint[] = [];
+  const onCheckpoint = vi.fn(async (snapshot: BrowserAgentRunCheckpoint) => {
+    activeCheckpoints += 1;
+    maxActiveCheckpoints = Math.max(maxActiveCheckpoints, activeCheckpoints);
+    checkpoints.push(snapshot);
+    try {
+      // Hold the first checkpoint with jobs briefly to prove serialization
+      // when sibling parts complete concurrently.
+      if (snapshot.collectedJobs.length > 0 && checkpoints.length === 2) {
+        await firstStreamedCheckpointGate;
+      }
+    } finally {
+      activeCheckpoints -= 1;
+    }
+  });
+
+  const answers: string[] = [];
+  const model = scripted([
+    { name: "extract_jobs", args: { pageType: "search_results" } },
+    { name: "finish", args: { reason: "Done." } },
+  ]);
+  const running = runJobSearchAgent({
+    hands: hands({ current: page }),
+    config: config({ inventoryOnly: true, retainAllFound: true, onCheckpoint }),
+    llmClient: {
+      chatWithTools: (messages, tools, options) => {
+        const last = messages.at(-1);
+        if (last?.role === "tool") answers.push(last.content);
+        return model.chatWithTools(messages, tools, options);
+      },
+    },
+    jobExtractor: extractor,
+  });
+
+  // Fast parts must trigger onCheckpoint with their cards BEFORE slow part 1 finishes.
+  await vi.waitFor(() => {
+    expect(slowPartCalled).toBe(true);
+    expect(fastPartsResolved).toBeGreaterThanOrEqual(2);
+    expect(
+      checkpoints.some((cp) =>
+        cp.collectedJobs.some((job) => job.sourceJobId === "fast-2"),
+      ),
+    ).toBe(true);
+  });
+  // Slow part has NOT resolved yet, so its job must not be present yet.
+  expect(
+    checkpoints.some((cp) =>
+      cp.collectedJobs.some((job) => job.sourceJobId === "slow-1"),
+    ),
+  ).toBe(false);
+
+  releaseFirstStreamedCheckpoint();
+  releaseSlowPart();
+  const result = await running;
+
+  expect(maxActiveCheckpoints).toBe(1);
+  expect(result.duplicateListings).toBe(0);
+  expect(result.incomplete).toBe(false);
+  expect(
+    result.jobs.filter((job) => job.sourceJobId === "overlap-boundary"),
+  ).toHaveLength(1);
+  expect(result.jobs.some((job) => job.sourceJobId === "slow-1")).toBe(true);
+  expect(result.jobs.some((job) => job.sourceJobId === "fast-2")).toBe(true);
+  // Final checkpoint after completion clears unreadPages and retains every job once.
+  const finalCheckpoint = checkpoints.at(-1);
+  expect(finalCheckpoint?.unreadPages).toEqual([]);
+  expect(finalCheckpoint?.collectedJobs).toHaveLength(result.jobs.length);
+  expect(answers[0]).toContain(`Saved ${result.jobs.length} new postings`);
+  expect(answers[0]).not.toContain("already saved");
+});
+
+test.each([
+  { label: "card_only closed rejection", initialFull: false, initialClosed: "Marked closed on stale board card." },
+  { label: "enriched closed rejection", initialFull: true, initialClosed: "Marked closed on earlier full read." },
+  { label: "card_only place rejection", initialFull: false, initialRejection: { category: "place" as const, reason: "Card claimed US only." } },
+])(
+  "save_jobs_from_data clears stale $label when a live fullPostingText=true read confirms the posting is open",
+  async ({ initialFull, initialClosed, initialRejection }) => {
+    const baseJob = {
+      canonicalUrl: "https://jobs.example.test/jobs/recovered-1",
+      title: "Senior Full Stack Engineer",
+      company: "Synthetic Employer",
+      location: "Remote (Worldwide)",
+      description: "Initial card summary.",
+    };
+    const onCheckpoint = vi.fn<(checkpoint: BrowserAgentRunCheckpoint) => void>();
+    const answers: string[] = [];
+    const model = scripted([
+      {
+        name: "save_jobs_from_data",
+        args: {
+          jobs: [
+            {
+              ...baseJob,
+              fullPostingText: initialFull,
+              ...(initialClosed ? { closedReason: initialClosed } : {}),
+              ...(initialRejection ? { rejection: initialRejection } : {}),
+            },
+          ],
+        },
+      },
+      // Non-authoritative card-only repeat must NOT erase the explicit rejection.
+      {
+        name: "save_jobs_from_data",
+        args: {
+          jobs: [
+            {
+              ...baseJob,
+              description: "Repeated card snippet without rejection.",
+              fullPostingText: false,
+            },
+          ],
+        },
+      },
+      // Authoritative live full read without rejection clears the stale rejection to open.
+      {
+        name: "save_jobs_from_data",
+        args: {
+          jobs: [
+            {
+              ...baseJob,
+              description:
+                "Complete live posting: open and accepting worldwide remote applicants.",
+              fullPostingText: true,
+            },
+          ],
+        },
+      },
+      { name: "finish", args: { reason: "Verified posting is open." } },
+    ]);
+    const result = await runJobSearchAgent({
+      hands: hands({ current: rawPage({ bodyText: "Live feed" }) }),
+      config: config({ onCheckpoint }),
+      llmClient: {
+        chatWithTools: (messages, tools, options) => {
+          const last = messages.at(-1);
+          if (last?.role === "tool") answers.push(last.content);
+          return model.chatWithTools(messages, tools, options);
+        },
+      },
+      jobExtractor: { extractJobsFromPage: vi.fn(() => Promise.resolve([])) },
+    });
+
+    // Turn 2 (card-only repeat) must not overwrite or report a new save.
+    expect(answers[1]).toContain("Saved no new postings");
+    // Turn 3 (fullPostingText=true open read) must clear the stale rejection and report the open save.
+    expect(answers[2]).toContain("Saved 1 new posting");
+    expect(answers[2]).toContain("1 saved so far.");
+    expect(result.jobs).toHaveLength(1);
+    expect(result.jobs[0]).toMatchObject({
+      canonicalUrl: baseJob.canonicalUrl,
+      description:
+        "Complete live posting: open and accepting worldwide remote applicants.",
+    });
+    expect(result.jobs[0]?.listingDetailFetch?.outcome).toBe("enriched");
+    expect(result.jobs[0]?.searchRejection).toBeUndefined();
+    expect(
+      onCheckpoint.mock.calls.at(-1)?.[0]?.collectedJobs[0]?.searchRejection,
+    ).toBeUndefined();
+  },
+);
+
+test("extract_jobs preserves stale rejection on card-only search_results repeat and clears it on live job_detail read", async () => {
+  const onCheckpoint = vi.fn<(checkpoint: BrowserAgentRunCheckpoint) => void>();
+  const answers: string[] = [];
+  const model = scripted([
+    {
+      name: "save_jobs_from_data",
+      args: {
+        jobs: [
+          {
+            canonicalUrl: "https://jobs.example.test/jobs/j1",
+            title: "Platform Engineer",
+            company: "Northwind",
+            location: "Remote",
+            description: "Stale index card.",
+            fullPostingText: false,
+            closedReason: "Stale index said closed.",
+          },
+        ],
+      },
+    },
+    // Non-authoritative card-only search_results repeat must NOT erase the rejection.
+    { name: "extract_jobs", args: { pageType: "search_results" } },
+    {
+      name: "navigate",
+      args: { url: "https://jobs.example.test/jobs/j1" },
+    },
+    // Live job_detail read confirms the vacancy is open and clears searchRejection.
+    { name: "extract_jobs", args: { pageType: "job_detail" } },
+    { name: "finish", args: { reason: "Confirmed open on detail page." } },
+  ]);
+  const result = await runJobSearchAgent({
+    hands: hands({ current: rawPage() }),
+    config: config({ onCheckpoint }),
+    llmClient: {
+      chatWithTools: (messages, tools, options) => {
+        const last = messages.at(-1);
+        if (last?.role === "tool") answers.push(last.content);
+        return model.chatWithTools(messages, tools, options);
+      },
+    },
+    jobExtractor: {
+      extractJobsFromPage: ({ pageType }) =>
+        Promise.resolve([
+          {
+            ...posting("Platform Engineer", "Northwind", "j1"),
+            description:
+              pageType === "job_detail"
+                ? "Full live job description: actively hiring."
+                : "Card snippet on search results.",
+          },
+        ]),
+    },
+  });
+
+  // search_results repeat did not overwrite the stale rejection.
+  expect(answers[1]).toContain("Saved no new postings");
+  // job_detail live read cleared the stale rejection and saved the open posting.
+  expect(answers[3]).toContain("Saved 1 new posting");
+  expect(answers[3]).toContain("1 saved so far.");
+  expect(result.jobs).toHaveLength(1);
+  expect(result.jobs[0]).toMatchObject({
+    canonicalUrl: "https://jobs.example.test/jobs/j1",
+    description: "Full live job description: actively hiring.",
+    detailQuality: "detail_enriched",
+  });
+  expect(result.jobs[0]?.listingDetailFetch?.outcome).toBe("enriched");
+  expect(result.jobs[0]?.searchRejection).toBeUndefined();
+  expect(
+    onCheckpoint.mock.calls.at(-1)?.[0]?.collectedJobs[0]?.searchRejection,
+  ).toBeUndefined();
 });
 
 test("drives compactionMaxChars dynamically from the active model context window without a hardcoded 450k cap", async () => {

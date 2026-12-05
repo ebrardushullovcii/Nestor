@@ -35,34 +35,132 @@ import { APPLY_LISTBOX_TRIGGER_SELECTOR } from "@nestor/contracts";
 
 type ListboxReader = (control: Element, mark: string) => ListboxFacts[];
 
-/** Self-contained: serialized into the page. */
-function readListboxFacts(
-  control: Element,
-  mark: string,
+/**
+ * Self-contained: serialized into the page. Hoists per-frame DOM discovery
+ * (roots, visible listboxes, aria-controls/aria-owns ownership map, list rects,
+ * rows, signatures, and ancestor floating/field caches) once per pass so
+ * reading N controls is O(DOM_SIZE + N * L) instead of O(N * DOM_SIZE).
+ */
+function createListboxReader(
+  initialElements: readonly Element[],
   listboxTriggerSelector: string,
-): ListboxFacts[] {
+): ListboxReader {
+  interface CachedList {
+    element: Element;
+    root: Document | ShadowRoot;
+    items: string[];
+    heldItems: string[];
+    signature: string;
+    rect: DOMRect;
+    labelledBy: Set<string>;
+    externalFieldByAncestor: Map<Element, boolean>;
+  }
+
+  const cleanHeldRowText = (row: Element): string => {
+    const clone = row.cloneNode(true) as Element;
+    for (const noise of clone.querySelectorAll(
+      "button, [role='button'], svg, [aria-hidden='true'], [aria-label*='remove' i], [aria-label*='clear' i], [aria-label*='delete' i], [class*='remove' i], [class*='clear' i], [class*='delete' i], [class*='close' i], script, style, noscript, template",
+    )) {
+      noise.remove();
+    }
+    const raw =
+      (clone.textContent ?? "").replace(/\s+/gu, " ").trim() ||
+      (row as HTMLElement).innerText?.replace(/\s+/gu, " ").trim() ||
+      row.getAttribute("aria-label")?.trim() ||
+      "";
+    return raw
+      .replace(/,?\s*press\s+delete\s+to\s+clear\s+value\.?/giu, "")
+      .replace(/^\s*[×✕✖✗✘]\s*/u, "")
+      .replace(/\s*[×✕✖✗✘]\s*$/u, "")
+      .replace(/\s+/gu, " ")
+      .trim();
+  };
+
   const parentOf = (node: Element): Element | null => {
     if (node.parentElement) return node.parentElement;
     const root = node.getRootNode();
     return root instanceof ShadowRoot ? root.host : null;
   };
-  const chain = new Set<Element>();
-  for (let at: Element | null = control; at; at = parentOf(at)) chain.add(at);
   const shown = (node: Element) =>
     node.getClientRects().length > 0 &&
     getComputedStyle(node).visibility !== "hidden";
-  const roots: Array<Document | ShadowRoot> = [document];
-  const own = control.getRootNode();
-  if (own instanceof ShadowRoot) roots.push(own);
-  for (let index = 0; index < roots.length; index++)
-    for (const node of roots[index]!.querySelectorAll("*"))
-      if (node.shadowRoot && !roots.includes(node.shadowRoot))
-        roots.push(node.shadowRoot);
-  const lists = [
-    ...new Set(
-      roots.flatMap((root) => [
-        ...root.querySelectorAll("[role='listbox']"),
-        ...[...root.querySelectorAll("[role='option']")].flatMap((row) => {
+  // Fields a person types into or picks from; a list's own rows may hold
+  // checkboxes, and only listbox buttons are fields.
+  const field = `input:not([type='hidden']):not([type='button']):not([type='submit']):not([type='reset']):not([type='image']):not([type='checkbox']):not([type='radio']):not([type='file']), select, textarea, [role='combobox'], [role='textbox'], [role='spinbutton'], [contenteditable='true'], ${listboxTriggerSelector}`;
+
+  const roots: Array<Document | ShadowRoot> = [];
+  const rootSet = new Set<Document | ShadowRoot>();
+  const listSet = new Set<Element>();
+  const listEntries: CachedList[] = [];
+  const ownersByRootAndId = new Map<
+    Document | ShadowRoot,
+    Map<string, Set<Element>>
+  >();
+  let ownersScannedUpTo = 0;
+  const floatingCache = new Map<Element, boolean>();
+  const depthCache = new Map<Element, number>();
+  let initialized = false;
+
+  const isFloatingNode = (node: Element): boolean => {
+    const cached = floatingCache.get(node);
+    if (cached !== undefined) return cached;
+    let floating = false;
+    const position = getComputedStyle(node).position;
+    if (position === "fixed" || position === "absolute") floating = true;
+    if (node instanceof HTMLDialogElement && node.open) floating = true;
+    if (!floating) {
+      try {
+        if (node.matches(":popover-open")) floating = true;
+      } catch {
+        // A browser without popovers has none open.
+      }
+    }
+    floatingCache.set(node, floating);
+    return floating;
+  };
+
+  const depthOf = (node: Element | null): number => {
+    if (!node) return 0;
+    const cached = depthCache.get(node);
+    if (cached !== undefined) return cached;
+    const depth = 1 + depthOf(parentOf(node));
+    depthCache.set(node, depth);
+    return depth;
+  };
+
+  const hasExternalField = (entry: CachedList, ancestor: Element): boolean => {
+    const cached = entry.externalFieldByAncestor.get(ancestor);
+    if (cached !== undefined) return cached;
+    let found = false;
+    for (const node of ancestor.querySelectorAll(field)) {
+      if (!entry.element.contains(node)) {
+        found = true;
+        break;
+      }
+    }
+    entry.externalFieldByAncestor.set(ancestor, found);
+    return found;
+  };
+
+  const scanRoot = (root: Document | ShadowRoot): void => {
+    if (rootSet.has(root)) return;
+    const queue: Array<Document | ShadowRoot> = [root];
+    rootSet.add(root);
+    roots.push(root);
+    for (let index = 0; index < queue.length; index++) {
+      const current = queue[index]!;
+      for (const node of current.querySelectorAll("*")) {
+        if (node.shadowRoot && !rootSet.has(node.shadowRoot)) {
+          rootSet.add(node.shadowRoot);
+          roots.push(node.shadowRoot);
+          queue.push(node.shadowRoot);
+        }
+      }
+    }
+    for (const current of queue) {
+      const candidates: Element[] = [
+        ...current.querySelectorAll("[role='listbox']"),
+        ...[...current.querySelectorAll("[role='option']")].flatMap((row) => {
           const parent = row.parentElement;
           return parent &&
             !parent.matches("body, html") &&
@@ -70,118 +168,215 @@ function readListboxFacts(
             ? [parent]
             : [];
         }),
-      ]),
-    ),
-  ].filter(
-    (list) => list !== control && !list.contains(control) && shown(list),
-  );
-  const named = new Set(
-    [
-      ...(control.getAttribute("aria-controls") ?? "").split(/\s+/u),
-      ...(control.getAttribute("aria-owns") ?? "").split(/\s+/u),
-    ].filter(Boolean),
-  );
-  const activeId = control.getAttribute("aria-activedescendant");
-  const opensList =
-    control.matches(listboxTriggerSelector) ||
-    control.matches(
-      "[role='combobox']:not(input, textarea, [contenteditable='true'])",
-    );
-  const active = activeId
-    ? ((own as Document | ShadowRoot).getElementById?.(activeId) ??
-      document.getElementById(activeId))
-    : null;
-  // Fields a person types into or picks from; a list's own rows may hold
-  // checkboxes, and only listbox buttons are fields.
-  const field = `input:not([type='hidden']):not([type='button']):not([type='submit']):not([type='reset']):not([type='image']):not([type='checkbox']):not([type='radio']):not([type='file']), select, textarea, [role='combobox'], [role='textbox'], [role='spinbutton'], [contenteditable='true'], ${listboxTriggerSelector}`;
-  const box = control.getBoundingClientRect();
-  return lists.map((list) => {
-    if (!list.getAttribute(mark))
-      list.setAttribute(mark, Math.random().toString(36).slice(2));
-    const rows = [...list.querySelectorAll("[role='option']")].filter(shown);
-    const items = rows
-      .map(
-        (row) =>
-          (row as HTMLElement).innerText?.replace(/\s+/gu, " ").trim() ||
-          row.getAttribute("aria-label")?.trim() ||
-          "",
-      )
-      .filter(Boolean);
-    let floating = false;
-    let at: Element | null = list;
-    for (; at && !chain.has(at); at = parentOf(at)) {
-      const position = getComputedStyle(at).position;
-      if (position === "fixed" || position === "absolute") floating = true;
-      if (at instanceof HTMLDialogElement && at.open) floating = true;
-      try {
-        if (at.matches(":popover-open")) floating = true;
-      } catch {
-        // A browser without popovers has none open.
+      ];
+      for (const list of candidates) {
+        if (listSet.has(list)) continue;
+        listSet.add(list);
+        if (!shown(list)) continue;
+        const rows = [...list.querySelectorAll("[role='option']")].filter(
+          shown,
+        );
+        const items = rows
+          .map(
+            (row) =>
+              (row as HTMLElement).innerText?.replace(/\s+/gu, " ").trim() ||
+              row.getAttribute("aria-label")?.trim() ||
+              "",
+          )
+          .filter(Boolean);
+        const heldItems = rows.map(cleanHeldRowText).filter(Boolean);
+        listEntries.push({
+          element: list,
+          root: current,
+          items,
+          heldItems,
+          signature: `${rows.length}|${(list.textContent ?? "").replace(/\s+/gu, " ").trim().slice(0, 4_000)}`,
+          rect: list.getBoundingClientRect(),
+          labelledBy: new Set(
+            (list.getAttribute("aria-labelledby") ?? "")
+              .split(/\s+/u)
+              .filter(Boolean),
+          ),
+          externalFieldByAncestor: new Map(),
+        });
       }
     }
-    let depth = 0;
-    for (let up = at; up; up = parentOf(up)) depth++;
-    let relation: ListboxRelation = floating ? "popup" : "other";
-    if (
-      (list.id && named.has(list.id)) ||
-      (opensList &&
-        control.id &&
-        (list.getAttribute("aria-labelledby") ?? "")
-          .split(/\s+/u)
-          .includes(control.id)) ||
-      (active !== null && list.contains(active))
-    )
-      relation = "owned";
-    else if (
-      list.id &&
-      roots.some((root) =>
-        [...root.querySelectorAll("[aria-controls], [aria-owns]")].some(
-          (owner) =>
-            owner !== control &&
-            ["aria-controls", "aria-owns"].some((name) =>
-              (owner.getAttribute(name) ?? "").split(/\s+/u).includes(list.id),
-            ),
-        ),
-      )
-    )
-      relation = "other";
-    else if (!floating)
-      for (let up = parentOf(list); up; up = parentOf(up)) {
-        if (chain.has(up)) {
-          // A field's own held-item box is a wrapper around the control, not
-          // document.body/html beside an explicitly aria-controls/owns listbox.
-          if (!opensList && named.size > 0 && up.matches("body, html")) break;
-          // A listbox button exposes choices, whereas an input may sit
-          // beside a separate, always-visible list of its selected items.
-          relation = opensList ? "popup" : "own";
-          break;
-        }
-        if (
-          [...up.querySelectorAll(field)].some((node) => !list.contains(node))
-        )
-          break;
+  };
+
+  const ensureOwners = (): void => {
+    while (ownersScannedUpTo < roots.length) {
+      const current = roots[ownersScannedUpTo++]!;
+      let byId = ownersByRootAndId.get(current);
+      if (!byId) {
+        byId = new Map<string, Set<Element>>();
+        ownersByRootAndId.set(current, byId);
       }
-    const rect = list.getBoundingClientRect();
-    const gap = Math.max(rect.top - box.bottom, box.top - rect.bottom, 0);
-    const across =
-      Math.min(rect.right, box.right) - Math.max(rect.left, box.left);
-    return {
-      mark: list.getAttribute(mark)!,
-      relation,
-      signature: `${rows.length}|${(list.textContent ?? "").replace(/\s+/gu, " ").trim().slice(0, 4_000)}`,
-      depth,
-      adjacent: gap <= 64 && across > 0,
-      items,
-    };
-  });
+      for (const owner of current.querySelectorAll(
+        "[aria-controls], [aria-owns]",
+      )) {
+        for (const name of ["aria-controls", "aria-owns"] as const) {
+          const raw = owner.getAttribute(name);
+          if (!raw) continue;
+          for (const id of raw.split(/\s+/u)) {
+            if (!id) continue;
+            let owners = byId.get(id);
+            if (!owners) {
+              owners = new Set<Element>();
+              byId.set(id, owners);
+            }
+            owners.add(owner);
+          }
+        }
+      }
+    }
+  };
+
+  return (control: Element, mark: string): ListboxFacts[] => {
+    if (!initialized) {
+      initialized = true;
+      scanRoot(document);
+      for (const element of initialElements) {
+        const ownRoot = element.getRootNode();
+        if (ownRoot instanceof ShadowRoot) scanRoot(ownRoot);
+      }
+    }
+    const own = control.getRootNode();
+    if (own instanceof ShadowRoot && !rootSet.has(own)) {
+      scanRoot(own);
+    }
+    if (listEntries.length === 0) return [];
+    ensureOwners();
+
+    const chain = new Set<Element>();
+    for (let at: Element | null = control; at; at = parentOf(at)) chain.add(at);
+    const named = new Set(
+      [
+        ...(control.getAttribute("aria-controls") ?? "").split(/\s+/u),
+        ...(control.getAttribute("aria-owns") ?? "").split(/\s+/u),
+      ].filter(Boolean),
+    );
+    const activeId = control.getAttribute("aria-activedescendant");
+    const opensList =
+      control.matches(listboxTriggerSelector) ||
+      control.matches(
+        "[role='combobox']:not(input, textarea, [contenteditable='true'])",
+      );
+    const active = activeId
+      ? ((own as Document | ShadowRoot).getElementById?.(activeId) ??
+        document.getElementById(activeId))
+      : null;
+    const box = control.getBoundingClientRect();
+
+    const orderedEntries =
+      own instanceof ShadowRoot
+        ? [
+            ...listEntries.filter((entry) => entry.root === own),
+            ...listEntries.filter((entry) => entry.root !== own),
+          ]
+        : listEntries;
+    const ownNamedLocalIds = new Set<string>();
+    if (own instanceof ShadowRoot && named.size > 0) {
+      for (const id of named) {
+        if (own.getElementById(id)) ownNamedLocalIds.add(id);
+      }
+    }
+    const ownHasLabelledMatch =
+      opensList &&
+      Boolean(control.id) &&
+      (orderedEntries.some(
+        (entry) => entry.root === own && entry.labelledBy.has(control.id),
+      ) ||
+        (own instanceof ShadowRoot &&
+          (() => {
+            const escaped =
+              typeof CSS !== "undefined" && typeof CSS.escape === "function"
+                ? CSS.escape(control.id)
+                : control.id.replace(/["\\]/gu, "\\$&");
+            try {
+              return own.querySelector(`[aria-labelledby~="${escaped}"]`) !== null;
+            } catch {
+              return false;
+            }
+          })()));
+
+    const facts: ListboxFacts[] = [];
+    for (const entry of orderedEntries) {
+      const list = entry.element;
+      if (list === control || list.contains(control)) continue;
+      let markValue = list.getAttribute(mark);
+      if (!markValue) {
+        markValue = Math.random().toString(36).slice(2);
+        list.setAttribute(mark, markValue);
+      }
+      let floating = false;
+      let at: Element | null = list;
+      for (; at && !chain.has(at); at = parentOf(at)) {
+        if (isFloatingNode(at)) floating = true;
+      }
+      const depth = depthOf(at);
+      let relation: ListboxRelation = floating ? "popup" : "other";
+      const sameRoot = entry.root === own;
+      const rootOwners = list.id
+        ? ownersByRootAndId.get(entry.root)?.get(list.id)
+        : undefined;
+      const ownedByOther = Boolean(
+        rootOwners &&
+          (rootOwners.size > 1 ||
+            (rootOwners.size === 1 && !rootOwners.has(control))),
+      );
+      const shadowedCrossRoot =
+        !sameRoot &&
+        (Boolean(list.id && ownNamedLocalIds.has(list.id)) ||
+          (ownHasLabelledMatch &&
+            Boolean(control.id) &&
+            entry.labelledBy.has(control.id)));
+      const matchesNamed =
+        Boolean(list.id && named.has(list.id)) &&
+        (sameRoot || (!ownNamedLocalIds.has(list.id) && entry.root === document));
+      const matchesLabelled =
+        opensList &&
+        Boolean(control.id) &&
+        entry.labelledBy.has(control.id) &&
+        (sameRoot || (!ownHasLabelledMatch && entry.root === document));
+      if (
+        matchesNamed ||
+        matchesLabelled ||
+        (active !== null && list.contains(active))
+      )
+        relation = "owned";
+      else if (ownedByOther || shadowedCrossRoot) relation = "other";
+      else if (!floating)
+        for (let up = parentOf(list); up; up = parentOf(up)) {
+          if (chain.has(up)) {
+            // A field's own held-item box is a wrapper around the control, not
+            // document.body/html beside an explicitly aria-controls/owns listbox.
+            if (!opensList && named.size > 0 && up.matches("body, html")) break;
+            // A listbox button exposes choices, whereas an input may sit
+            // beside a separate, always-visible list of its selected items.
+            relation = opensList ? "popup" : "own";
+            break;
+          }
+          if (hasExternalField(entry, up)) break;
+        }
+      const rect = entry.rect;
+      const gap = Math.max(rect.top - box.bottom, box.top - rect.bottom, 0);
+      const across =
+        Math.min(rect.right, box.right) - Math.max(rect.left, box.left);
+      facts.push({
+        mark: markValue,
+        relation,
+        signature: entry.signature,
+        depth,
+        adjacent: gap <= 64 && across > 0,
+        items: [...(relation === "own" ? entry.heldItems : entry.items)],
+      });
+    }
+    return facts;
+  };
 }
 
 /** Each list's signature before an action, by its mark. */
 export type ListsBefore = Readonly<Record<string, string>>;
-
-const listboxReader = `(element,mark)=>(
-  ${readListboxFacts.toString()}
-)(element,mark,${JSON.stringify(APPLY_LISTBOX_TRIGGER_SELECTOR)})`;
 
 /**
  * The list a field's lookup answers in. A list the field names comes first.
@@ -233,7 +428,7 @@ export function withListboxReader<Arg, Result>(
 ): (element: Element, arg: Arg) => Result {
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
   const compile = new Function(
-    `return (element,arg)=>(${read.toString()})(element,arg,${listboxReader})`,
+    `return (element,arg)=>{const facts=(${createListboxReader.toString()})([element],${JSON.stringify(APPLY_LISTBOX_TRIGGER_SELECTOR)});return (${read.toString()})(element,arg,facts);}`,
   ) as () => (element: Element, arg: Arg) => Result;
   return compile();
 }
@@ -244,7 +439,7 @@ export function withListboxesReader<Arg, Result>(
 ): (elements: Element[], arg: Arg) => Result {
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
   const compile = new Function(
-    `return (elements,arg)=>(${read.toString()})(elements,arg,${listboxReader})`,
+    `return (elements,arg)=>{const facts=(${createListboxReader.toString()})(elements,${JSON.stringify(APPLY_LISTBOX_TRIGGER_SELECTOR)});return (${read.toString()})(elements,arg,facts);}`,
   ) as () => (elements: Element[], arg: Arg) => Result;
   return compile();
 }

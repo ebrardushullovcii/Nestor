@@ -14,6 +14,8 @@ import {
   type JobStage,
   type JobStageCounts,
   type MoveJobsResult,
+  type RescoreSavedJobsPreview,
+  type RescoreSavedScope,
   type SaveFoundJobsResult,
   type SeenListingCard,
   type ListingCard,
@@ -24,7 +26,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { normalizeUrl, writeFoundJobs } from "./found-jobs";
+import { isSpecificApplyUrl, normalizeUrl, writeFoundJobs } from "./found-jobs";
 import { countJobs, getJob, listJobs, readStageCounts } from "./job-list";
 import {
   CHANGE_ID_LIMIT,
@@ -50,14 +52,18 @@ import {
   rememberListingCardReads,
 } from "./listing-card-evidence";
 import {
+  backgroundFitJobIds,
   syncFitContext,
   fitCounts,
   fitSummary,
+  previewSavedJobsRescore,
+  queueSavedJobsRescore,
   restoreAgeHidden,
   migrateHideOwners,
   requestDeferredFits,
   unscoredJobIds,
   type LegacyFitContext,
+  type RescorePreviewRouteInfo,
 } from "./fit";
 import { importLegacyWorkspace } from "./legacy-workspace";
 import { rebaseStoredDocumentPaths } from "./document-paths";
@@ -70,6 +76,7 @@ import {
   type SamePostingMergeReport,
 } from "./same-postings";
 
+export { isSpecificApplyUrl };
 export { createProfileStore, type ProfileStore } from "./profile-store";
 export {
   createPreferencesStore,
@@ -177,12 +184,19 @@ export interface JobStore {
   fitCounts(): { checking: number; rechecking: number };
   fitRevision(): string;
   fitSummary(minFit: number): JobFitSummary;
+  previewSavedJobsRescore(
+    scope?: RescoreSavedScope,
+    route?: RescorePreviewRouteInfo,
+  ): RescoreSavedJobsPreview;
+  queueSavedJobsRescore(scope?: RescoreSavedScope): {
+    queued: number;
+    alreadyQueued: number;
+  };
   restoreAgeHidden(cutoff: number | null): number;
   /** Saved jobs ready for a first score or a recheck. */
-  unscoredJobIds(
-    limit: number,
-    options?: { includeBackground?: boolean },
-  ): number[];
+  unscoredJobIds(limit: number): number[];
+  /** Ready rows belonging to bulk background/explicit re-score passes (never fit_stale=4). */
+  backgroundFitJobIds(limit: number): number[];
   readonly searches: JobSearches;
   /** Indexed identity lookup before discovery reads a saved listing again. */
   findKnownUrls(urls: readonly string[]): string[];
@@ -519,7 +533,7 @@ export function openJobStore(
           ) as { id: number }[];
         if (!rows.length) return 0;
         const ids = rows.map((row) => row.id);
-        sql(`UPDATE jobs SET stage = 'hidden', hide_owner='closed_listing', stage_at = ?, stage_note = 'Closed: this vacancy is no longer accepting applications.'
+        sql(`UPDATE jobs SET closed_from_stage = 'found', stage = 'hidden', hide_owner='closed_listing', stage_at = ?, stage_note = 'Closed: this vacancy is no longer accepting applications.'
           WHERE id IN (SELECT value FROM json_each(?)) AND (stage = 'found' OR hide_owner='age_retention')`).run(
           Date.now(),
           JSON.stringify(ids),
@@ -593,11 +607,11 @@ export function openJobStore(
         const syncedLocation = normalizeSyncedEmployerLocation(evidence);
         const { stage } = syncedLocation
           ? (sql(
-              "UPDATE jobs SET location=?, fit_stale=1 WHERE id=? RETURNING stage",
+              "UPDATE jobs SET location=?, fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=? RETURNING stage",
             ).get(syncedLocation, jobId) as { stage: JobStage })
-          : (sql("UPDATE jobs SET fit_stale=1 WHERE id=? RETURNING stage").get(
-              jobId,
-            ) as { stage: JobStage });
+          : (sql(
+              "UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=? RETURNING stage",
+            ).get(jobId) as { stage: JobStage });
         notify({ cause: "fit", stages: [stage], ids: [jobId], searchId: null });
       });
     },
@@ -629,6 +643,25 @@ export function openJobStore(
       return `${String(profileRevision ?? "")}:${fitEvidenceRevision}`;
     },
     fitSummary: (floor) => fitSummary(sql, floor),
+    previewSavedJobsRescore: (scope = "found", route) =>
+      previewSavedJobsRescore(sql, scope, route),
+    queueSavedJobsRescore(scope = "found") {
+      return transaction(() => {
+        const result = queueSavedJobsRescore(sql, scope);
+        if (result.queued > 0) {
+          notify({
+            cause: "fit",
+            stages: result.stages,
+            ids: null,
+            searchId: null,
+          });
+        }
+        return {
+          queued: result.queued,
+          alreadyQueued: result.alreadyQueued,
+        };
+      });
+    },
     restoreAgeHidden(cutoff) {
       return transaction(() => {
         const n = restoreAgeHidden(sql, cutoff);
@@ -642,7 +675,8 @@ export function openJobStore(
         return n;
       });
     },
-    unscoredJobIds: (limit, options) => unscoredJobIds(sql, limit, options),
+    unscoredJobIds: (limit) => unscoredJobIds(sql, limit),
+    backgroundFitJobIds: (limit) => backgroundFitJobIds(sql, limit),
     searches,
 
     listJobs: (query, stages) =>

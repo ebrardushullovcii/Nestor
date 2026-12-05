@@ -82,6 +82,12 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
       "TEXT CHECK (hide_owner IN ('person','age_retention','closed_listing'))",
   },
   {
+    table: "jobs",
+    column: "closed_from_stage",
+    definition:
+      "TEXT CHECK (closed_from_stage IN ('found','shortlisted','resume'))",
+  },
+  {
     table: "searches",
     column: "already_saved",
     definition: "INTEGER NOT NULL DEFAULT 0",
@@ -195,6 +201,12 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "prior_verdict_json",
     definition: "TEXT",
   },
+  // Epoch ms when a live open verification confirmed the same posting is open, so startup reconciliation keeps it open.
+  {
+    table: "jobs",
+    column: "verified_open_at",
+    definition: "INTEGER",
+  },
 ];
 
 const JOBS = `
@@ -205,6 +217,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   -- why it is in its stage when the app put it there (a search hid it)
   stage_note TEXT,
   hide_owner TEXT CHECK (hide_owner IN ('person','age_retention','closed_listing')),
+  closed_from_stage TEXT CHECK (closed_from_stage IN ('found','shortlisted','resume')),
+  verified_open_at INTEGER,
   title TEXT NOT NULL,
   company TEXT NOT NULL,
   location TEXT NOT NULL,
@@ -291,23 +305,23 @@ CREATE TABLE IF NOT EXISTS job_details (
 );
 CREATE TRIGGER IF NOT EXISTS listing_fit_stale AFTER UPDATE OF description, seniority, employment_type, salary_min, salary_max, salary_currency ON job_details
 WHEN OLD.description IS NOT NEW.description OR OLD.seniority IS NOT NEW.seniority OR OLD.employment_type IS NOT NEW.employment_type OR OLD.salary_min IS NOT NEW.salary_min OR OLD.salary_max IS NOT NEW.salary_max OR OLD.salary_currency IS NOT NEW.salary_currency
-BEGIN UPDATE jobs SET fit_stale=1 WHERE id=NEW.job_id; END;
+BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id; END;
 CREATE TRIGGER IF NOT EXISTS listing_row_fit_stale AFTER UPDATE OF title, company, location, work_modes, salary_text ON jobs
 WHEN OLD.title IS NOT NEW.title OR OLD.company IS NOT NEW.company OR OLD.location IS NOT NEW.location OR OLD.work_modes IS NOT NEW.work_modes OR OLD.salary_text IS NOT NEW.salary_text
-BEGIN UPDATE jobs SET fit_stale=1 WHERE id=NEW.id; END;
+BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.id; END;
 CREATE TRIGGER IF NOT EXISTS listing_read_fit_stale AFTER UPDATE OF facts_json ON job_details
 WHEN json_extract(OLD.facts_json, '$.fullListingRead') IS NOT json_extract(NEW.facts_json, '$.fullListingRead')
-BEGIN UPDATE jobs SET fit_stale=1 WHERE id=NEW.job_id; END;
+BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id; END;
 CREATE TRIGGER IF NOT EXISTS listing_card_fit_stale AFTER UPDATE OF facts_json ON job_details
 WHEN json_extract(OLD.facts_json, '$.listingCardText') IS NOT json_extract(NEW.facts_json, '$.listingCardText')
  OR json_extract(OLD.facts_json, '$.listingLocation') IS NOT json_extract(NEW.facts_json, '$.listingLocation')
-BEGIN UPDATE jobs SET fit_stale=1 WHERE id=NEW.job_id; END;
+BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id; END;
 CREATE TRIGGER IF NOT EXISTS listing_apply_url_fit_stale AFTER UPDATE OF apply_url ON jobs
 WHEN OLD.apply_url IS NOT NEW.apply_url
-BEGIN UPDATE jobs SET fit_stale=1 WHERE id=NEW.id; END;
+BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.id; END;
 CREATE TRIGGER IF NOT EXISTS listing_date_fit_stale AFTER UPDATE OF posted_at ON jobs
 WHEN OLD.posted_at IS NOT NEW.posted_at
-BEGIN UPDATE jobs SET fit_stale=1 WHERE id=NEW.id; END;
+BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.id; END;
 
 -- Each site that lists the job. A job seen on two sites is one job.
 CREATE TABLE IF NOT EXISTS job_sightings (
@@ -658,7 +672,11 @@ const RECONCILE_CLOSED_JOBS_SQL = `
 -- closed stage_note, or closed-posting error without a submitted application).
 -- Matches job-store.ts closeFoundUrls convention (stage='hidden', hide_owner='closed_listing').
 UPDATE jobs
-SET stage = 'hidden',
+SET closed_from_stage = CASE
+      WHEN stage IN ('found', 'shortlisted', 'resume') THEN stage
+      ELSE closed_from_stage
+    END,
+    stage = 'hidden',
     hide_owner = 'closed_listing',
     stage_at = CAST(unixepoch('subsec') * 1000 AS INTEGER),
     stage_note = CASE
@@ -677,6 +695,7 @@ WHERE stage IN ('shortlisted', 'resume')
       SELECT 1 FROM applications a
       WHERE a.job_id = jobs.id
         AND a.submitted_at IS NULL
+        AND (jobs.verified_open_at IS NULL OR a.updated_at > jobs.verified_open_at)
         AND (
           a.posting_closed = 1
           OR a.error LIKE 'The posting is closed:%'
@@ -687,6 +706,7 @@ WHERE stage IN ('shortlisted', 'resume')
       SELECT 1 FROM resumes r
       WHERE r.job_id = jobs.id
         AND r.state = 'failed'
+        AND (jobs.verified_open_at IS NULL OR r.updated_at > jobs.verified_open_at)
         AND r.error LIKE '%The posting is closed:%'
     )
   );
@@ -1432,12 +1452,61 @@ function tableHasRows(db: DatabaseSync, table: string): boolean {
   return Boolean(db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get());
 }
 
+const LISTING_FIT_STALE_TRIGGERS_SQL = `
+DROP TRIGGER IF EXISTS listing_fit_stale;
+DROP TRIGGER IF EXISTS listing_row_fit_stale;
+DROP TRIGGER IF EXISTS listing_read_fit_stale;
+DROP TRIGGER IF EXISTS listing_card_fit_stale;
+DROP TRIGGER IF EXISTS listing_apply_url_fit_stale;
+DROP TRIGGER IF EXISTS listing_date_fit_stale;
+CREATE TRIGGER listing_fit_stale AFTER UPDATE OF description, seniority, employment_type, salary_min, salary_max, salary_currency ON job_details
+WHEN OLD.description IS NOT NEW.description OR OLD.seniority IS NOT NEW.seniority OR OLD.employment_type IS NOT NEW.employment_type OR OLD.salary_min IS NOT NEW.salary_min OR OLD.salary_max IS NOT NEW.salary_max OR OLD.salary_currency IS NOT NEW.salary_currency
+BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id; END;
+CREATE TRIGGER listing_row_fit_stale AFTER UPDATE OF title, company, location, work_modes, salary_text ON jobs
+WHEN OLD.title IS NOT NEW.title OR OLD.company IS NOT NEW.company OR OLD.location IS NOT NEW.location OR OLD.work_modes IS NOT NEW.work_modes OR OLD.salary_text IS NOT NEW.salary_text
+BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.id; END;
+CREATE TRIGGER listing_read_fit_stale AFTER UPDATE OF facts_json ON job_details
+WHEN json_extract(OLD.facts_json, '$.fullListingRead') IS NOT json_extract(NEW.facts_json, '$.fullListingRead')
+BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id; END;
+CREATE TRIGGER listing_card_fit_stale AFTER UPDATE OF facts_json ON job_details
+WHEN json_extract(OLD.facts_json, '$.listingCardText') IS NOT json_extract(NEW.facts_json, '$.listingCardText')
+ OR json_extract(OLD.facts_json, '$.listingLocation') IS NOT json_extract(NEW.facts_json, '$.listingLocation')
+BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id; END;
+CREATE TRIGGER listing_apply_url_fit_stale AFTER UPDATE OF apply_url ON jobs
+WHEN OLD.apply_url IS NOT NEW.apply_url
+BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.id; END;
+CREATE TRIGGER listing_date_fit_stale AFTER UPDATE OF posted_at ON jobs
+WHEN OLD.posted_at IS NOT NEW.posted_at
+BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.id; END;
+`;
+
+function upgradeListingFitStaleTriggers(db: DatabaseSync): void {
+  const outdated = db
+    .prepare(
+      `SELECT 1 FROM sqlite_master
+       WHERE type = 'trigger'
+         AND name IN (
+           'listing_fit_stale',
+           'listing_row_fit_stale',
+           'listing_read_fit_stale',
+           'listing_card_fit_stale',
+           'listing_apply_url_fit_stale',
+           'listing_date_fit_stale'
+         )
+         AND sql NOT LIKE '%fit_stale=5%'
+       LIMIT 1`,
+    )
+    .get();
+  if (outdated) db.exec(LISTING_FIT_STALE_TRIGGERS_SQL);
+}
+
 /**
  * Runs idempotent legacy-state reconciliation on an existing database, skipping
  * empty tables so normal opens and unit tests stay fast while existing databases
  * reconcile completely.
  */
 export function reconcileLegacyJobStore(db: DatabaseSync): void {
+  upgradeListingFitStaleTriggers(db);
   const hasJobs = tableHasRows(db, "jobs");
   const hasApplications = tableHasRows(db, "applications");
   const hasNeedsYou = tableHasRows(db, "needs_you");

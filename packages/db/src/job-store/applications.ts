@@ -1705,7 +1705,11 @@ export function createApplicationStore(store: JobStore) {
           ) as { stage: JobStage } | undefined;
           const retired = sql(
             `UPDATE jobs
-             SET stage = 'hidden',
+             SET closed_from_stage = CASE
+                   WHEN stage IN ('found', 'shortlisted', 'resume') THEN stage
+                   ELSE 'found'
+                 END,
+                 stage = 'hidden',
                  hide_owner = 'closed_listing',
                  stage_at = ?,
                  stage_note = 'Closed: this vacancy is no longer accepting applications.'
@@ -1850,7 +1854,7 @@ export function invalidateEmployerFits(
   if (!matching.length) return;
 
   const rows = sql(
-    `UPDATE jobs SET fit_stale = 1
+    `UPDATE jobs SET fit_stale = CASE WHEN fit_stale = 5 THEN 5 ELSE 1 END
      WHERE stage IN ('found', 'shortlisted', 'resume')
        AND company IN (SELECT value FROM json_each(?))
      RETURNING id, stage`,

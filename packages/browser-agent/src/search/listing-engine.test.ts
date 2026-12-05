@@ -2079,10 +2079,10 @@ test("a truncated screen batch is left retryable while other title batches compl
       ),
     },
   });
-  expect(result.failed).toHaveLength(120);
+  expect(result.failed).toHaveLength(25);
   expect(result.seen).toEqual([]);
   expect(result.related.map((row) => row.title)).toEqual(
-    cards.slice(120).map((row) => row.title),
+    cards.slice(25).map((row) => row.title),
   );
 });
 
@@ -2168,7 +2168,7 @@ test("malformed screening retries only its unfinished titles in small groups", a
   });
   expect(result.failed).toEqual([]);
   expect(result.related).toHaveLength(121);
-  expect(calls).toBe(8);
+  expect(calls).toBe(7);
 });
 
 test("ambiguous provider titles include cached full duties in their first judgment", async () => {

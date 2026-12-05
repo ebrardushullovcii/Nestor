@@ -53,9 +53,9 @@ import {
 
 /** Resumes written at once; it drops toward two when the AI says it is busy. */
 const MAX_WRITERS = 6;
-/** Background resume concurrency while a job search is actively running. */
-const MAX_WRITERS_DURING_SEARCH = 1;
-const SEARCH_RECHECK_MS = 5_000;
+/** Background resume concurrency while a job search is actively running (deferred so shortlist reads/writes never contend with Quick Search). */
+const MAX_WRITERS_DURING_SEARCH = 0;
+const SEARCH_RECHECK_MS = 2_000;
 const AUTOMATIC_START_DELAY_MS = 1_500;
 /** How long a write the AI turned away waits before the queue tries again. */
 const BUSY_RETRY_MS = 30_000;
@@ -258,6 +258,14 @@ export function createResumeService(deps: ResumeServiceDeps) {
         store.getJob(jobId)?.stage !== "shortlisted"
       )
         return;
+      if (
+        !immediate &&
+        isSearchRunning() &&
+        activeAutoWriters > MAX_WRITERS_DURING_SEARCH
+      ) {
+        deferredForSearch = true;
+        return;
+      }
       if (!hasResumeWriterEvidence(inputs.profile)) {
         if (readAtRevision === profileRevision) waitingForProfile = true;
         return;
@@ -289,9 +297,15 @@ export function createResumeService(deps: ResumeServiceDeps) {
             )
               return;
           }
-          job = await withListing(requireJob(jobId), signal, {
-            readFirst: true,
-          });
+          if (
+            !immediate &&
+            isSearchRunning() &&
+            activeAutoWriters > MAX_WRITERS_DURING_SEARCH
+          ) {
+            deferredForSearch = true;
+            return;
+          }
+          job = await withListing(requireJob(jobId), signal);
         }
         if (
           stopped ||
@@ -299,6 +313,14 @@ export function createResumeService(deps: ResumeServiceDeps) {
           store.getJob(jobId)?.stage !== "shortlisted"
         )
           return;
+        if (
+          !immediate &&
+          isSearchRunning() &&
+          activeAutoWriters > MAX_WRITERS_DURING_SEARCH
+        ) {
+          deferredForSearch = true;
+          return;
+        }
         const draft = await writeResume(deps, {
           ...inputs,
           job,
@@ -347,7 +369,8 @@ export function createResumeService(deps: ResumeServiceDeps) {
             const retired = store
               .sql(
                 `UPDATE jobs
-                 SET stage = 'hidden',
+                 SET closed_from_stage = 'shortlisted',
+                     stage = 'hidden',
                      hide_owner = 'closed_listing',
                      stage_at = ?,
                      stage_note = 'Closed: this vacancy is no longer accepting applications.'
