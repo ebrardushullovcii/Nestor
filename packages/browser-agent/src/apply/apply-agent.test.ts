@@ -1811,8 +1811,8 @@ test("fill_fields stops remaining entries when an upload is rejected, throws, or
     },
   ];
   const toggleSpy1 = vi.spyOn(input1.hands, "setToggle");
-  const uploadSpy1 = vi.fn().mockImplementation(async () => {
-    source1.controls[1]!.upload = {
+  const uploadSpy1 = vi.fn().mockImplementation(() => {
+    source1.controls[1].upload = {
       described: "",
       nearby: "",
       shown: false,
@@ -1820,7 +1820,10 @@ test("fill_fields stops remaining entries when an upload is rejected, throws, or
       error: "HTTP 403 security verification rejected upload",
       requests: [{ endpoint: "/upload", status: 403, blocked: true }],
     };
-    return { ok: false, error: "The site cleared the uploaded file." };
+    return Promise.resolve({
+      ok: false,
+      error: "The site cleared the uploaded file.",
+    });
   });
   input1.hands.uploadFile = uploadSpy1;
   const result1 = await runApplyAgent(
@@ -1892,8 +1895,8 @@ test("fill_fields stops remaining entries when an upload is rejected, throws, or
       loadBytes: () => Promise.resolve(new Uint8Array([1, 2, 3])),
     },
   ];
-  const uploadSpy3 = vi.fn().mockImplementation(async () => {
-    source3.controls[1]!.upload = {
+  const uploadSpy3 = vi.fn().mockImplementation(() => {
+    source3.controls[1].upload = {
       described: "",
       nearby: "",
       shown: true,
@@ -1901,7 +1904,7 @@ test("fill_fields stops remaining entries when an upload is rejected, throws, or
       error: "HTTP 403 upload rejected",
       requests: [{ endpoint: "/upload", status: 403, blocked: true }],
     };
-    return { ok: true, observedValue: "resume.pdf" };
+    return Promise.resolve({ ok: true, observedValue: "resume.pdf" });
   });
   input3.hands.uploadFile = uploadSpy3;
   const client3 = model([
@@ -1957,10 +1960,10 @@ test("fill_fields binds upload halt to the current step, skips redraw retry on s
   const input1 = config(source1);
   input1.sources.documents = [doc];
   let attempt1 = 0;
-  input1.hands.uploadFile = vi.fn().mockImplementation(async () => {
+  input1.hands.uploadFile = vi.fn().mockImplementation(() => {
     attempt1 += 1;
     if (attempt1 === 1) {
-      source1.controls[1]!.upload = {
+      source1.controls[1].upload = {
         described: "",
         nearby: "",
         shown: false,
@@ -1968,10 +1971,10 @@ test("fill_fields binds upload halt to the current step, skips redraw retry on s
         error: "HTTP 403 rejected",
         requests: [{ endpoint: "/upload", status: 403, blocked: true }],
       };
-      return { ok: false, error: "Upload rejected." };
+      return Promise.resolve({ ok: false, error: "Upload rejected." });
     }
-    source1.controls[1]!.value = "resume.pdf";
-    source1.controls[1]!.upload = {
+    source1.controls[1].value = "resume.pdf";
+    source1.controls[1].upload = {
       described: "",
       nearby: "",
       shown: true,
@@ -1979,7 +1982,7 @@ test("fill_fields binds upload halt to the current step, skips redraw retry on s
       network: "accepted",
       requests: [{ endpoint: "/upload", status: 200, blocked: false }],
     };
-    return { ok: true, observedValue: "resume.pdf" };
+    return Promise.resolve({ ok: true, observedValue: "resume.pdf" });
   });
   const toggleSpy1 = vi.spyOn(input1.hands, "setToggle");
   await runApplyAgent(
@@ -2005,10 +2008,10 @@ test("fill_fields binds upload halt to the current step, skips redraw retry on s
   const source2 = makeSource();
   const input2 = config(source2);
   input2.sources.documents = [doc];
-  const uploadSpy2 = vi.fn().mockImplementation(async () => {
+  const uploadSpy2 = vi.fn().mockImplementation(() => {
     // Simulate site wiping & redrawing the file input with a new index (c1 -> c9) after HTTP 403.
     source2.controls[1] = {
-      ...source2.controls[1]!,
+      ...source2.controls[1],
       index: 9,
       value: "",
       upload: {
@@ -2020,7 +2023,10 @@ test("fill_fields binds upload halt to the current step, skips redraw retry on s
         requests: [{ endpoint: "/upload", status: 403, blocked: true }],
       },
     };
-    return { ok: false, error: "The site cleared the uploaded file." };
+    return Promise.resolve({
+      ok: false,
+      error: "The site cleared the uploaded file.",
+    });
   });
   input2.hands.uploadFile = uploadSpy2;
   const toggleSpy2 = vi.spyOn(input2.hands, "setToggle");

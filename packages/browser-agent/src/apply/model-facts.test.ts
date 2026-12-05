@@ -143,8 +143,8 @@ describe("model-facts URL sanitization", () => {
     expect("url" in jobFacts.currentApplication).toBe(false);
     expect(jobFacts.currentApplication.applyUrl).toBeNull();
     expect("recordedUrls" in jobFacts.currentApplication).toBe(false);
-    expect("url" in jobFacts.sameEmployerHistory[0]!).toBe(false);
-    expect(jobFacts.sameEmployerHistory[0]!.applyUrl).toBeNull();
+    expect("url" in jobFacts.sameEmployerHistory[0]).toBe(false);
+    expect(jobFacts.sameEmployerHistory[0].applyUrl).toBeNull();
 
     // Unrelated history block omits rejected `url` too.
     const partialText = messages.partialHistory ?? "";
