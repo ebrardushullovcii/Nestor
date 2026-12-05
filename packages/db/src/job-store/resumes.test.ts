@@ -646,3 +646,60 @@ it("sourceRefs migration propagates SQLite write errors for rollback and retries
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("guards finishWriting and requeue with write leases, emits notify on requeue, and preserves active in-process leases on bulk requeue", () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const resumes = createResumeStore(store);
+  for (const id of [1, 2]) {
+    store
+      .sql(
+        `INSERT INTO jobs(id,stage,stage_at,title,company,location,found_at,seen_at,source_label,url)
+         VALUES(?,'shortlisted',1,'Engineer','Northfield','Remote',1,1,'Board',?)`,
+      )
+      .run(id, `https://synthetic.test/jobs/${id}`);
+  }
+
+  const events: Array<{ cause: string; ids: number[] | null }> = [];
+  store.onChange((change) => {
+    events.push({ cause: change.cause, ids: change.ids });
+  });
+
+  // Start an in-process lease on job 1 and an orphaned (crash-simulated) writing row on job 2.
+  const lease1 = resumes.startWritingLease(1, "aggressive")!;
+  expect(lease1).toMatchObject({ level: "aggressive" });
+  resumes.startWriting(2, "tailored");
+
+  // Bulk requeue() recovers orphaned job 2 without clobbering active in-process lease on job 1.
+  events.length = 0;
+  resumes.requeue();
+  expect(resumes.get(1)?.state).toBe("writing");
+  expect(resumes.get(2)?.state).toBe("queued");
+  expect(events).toEqual([{ cause: "resume", ids: [2] }]);
+
+  // User switches job 1 to "light" while lease1 ("aggressive") was still in flight.
+  resumes.setLevel(1, "light");
+  const lease2 = resumes.startWritingLease(1, "light")!;
+  expect(lease2.level).toBe("light");
+
+  // Stale lease1 cannot finish or requeue job 1's newer "light" write.
+  expect(resumes.finishWriting(1, null, lease1)).toBe(false);
+  expect(resumes.get(1)).toMatchObject({ level: "light", state: "writing" });
+  events.length = 0;
+  resumes.requeue(1, lease1);
+  expect(resumes.get(1)).toMatchObject({ level: "light", state: "writing" });
+  expect(events).toEqual([]);
+
+  // Requeuing with the current lease2 transitions to 'queued' and notifies listeners.
+  resumes.requeue(1, lease2);
+  expect(resumes.get(1)).toMatchObject({ level: "light", state: "queued" });
+  expect(events).toEqual([{ cause: "resume", ids: [1] }]);
+
+  // Releasing an active lease allows bulk requeue() to recover it on restart.
+  const lease3 = resumes.startWritingLease(1, "light")!;
+  resumes.releaseWriteLease(1, lease3);
+  events.length = 0;
+  resumes.requeue();
+  expect(resumes.get(1)).toMatchObject({ level: "light", state: "queued" });
+  expect(events).toEqual([{ cause: "resume", ids: [1] }]);
+});

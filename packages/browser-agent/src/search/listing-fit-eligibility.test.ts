@@ -2,7 +2,11 @@ import { CandidateProfileSchema, JobDetailSchema } from "@nestor/contracts";
 import { expect, test, vi } from "vitest";
 import type { LLMClient } from "../agent/contracts";
 import { createApplySystemPrompt } from "../apply/apply-prompts";
-import { SHARED_WORK_ELIGIBILITY_RULES } from "../shared-eligibility";
+import {
+  buildSharedEligibilityGuidance,
+  SHARED_WORK_ELIGIBILITY_RULES,
+} from "../shared-eligibility";
+import { createJobSearchPrompts } from "./job-search-prompts";
 import { fitJobs } from "./listing-engine";
 
 const profile = CandidateProfileSchema.parse({
@@ -795,3 +799,27 @@ test.each(["advertised window", "provider rejection"])(
     expect(fits.map(({ id }) => id)).toEqual([1, 2]);
   },
 );
+
+test("pre-writer listing reader embeds shared-eligibility.ts verbatim", () => {
+  const shared = buildSharedEligibilityGuidance();
+  const prompts = createJobSearchPrompts({
+    requestedListing: {
+      url: "https://jobs.example.test/role-1",
+      title: "Senior Engineer",
+      text: "Remote role",
+    },
+    startingUrls: ["https://jobs.example.test/role-1"],
+    userProfile: profile,
+    searchPreferences: {
+      targetRoles: ["Software Engineer"],
+      locations: ["Remote"],
+    },
+    promptContext: { siteLabel: "Example" },
+    maxSteps: 10,
+    targetJobCount: 1,
+  } as Parameters<typeof createJobSearchPrompts>[0]);
+  expect(prompts.system).toContain(shared);
+  for (const rule of SHARED_WORK_ELIGIBILITY_RULES) {
+    expect(prompts.system).toContain(rule);
+  }
+});

@@ -65,6 +65,7 @@ export const ShortlistedRowSchema = JobRowSchema.extend({
   resume: ResumeStatusSchema.nullable(),
   application: ShortlistedApplicationSchema.nullable(),
   canApplyInBulk: z.boolean(),
+  canApply: z.boolean().optional(),
 });
 export type ShortlistedRow = z.infer<typeof ShortlistedRowSchema>;
 

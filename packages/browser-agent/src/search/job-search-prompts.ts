@@ -1,5 +1,6 @@
 import { describeBrowserPermissions } from "../browser-permission-policy";
 import { KEYBOARD_INSTRUCTIONS } from "../keyboard-instructions";
+import { buildSharedEligibilityGuidance } from "../shared-eligibility";
 import type { AgentConfig } from "../types";
 import { workEligibilityForModel } from "./listing-fit-person";
 
@@ -115,7 +116,9 @@ export function createJobSearchPrompts(
         "Read the supplied posting address; record the vacancy's full text, current unavailability or where it led. This is a search listing read only, not an application.",
         "Read the supplied address without judging fit. Keep the requested listing identity separate from the page you land on. A redirect may show a login, the employer's application page, a closed notice or a board; give that evidence to the page reader. Preserve this vacancy's own text and any direct application link shown; a login redirect is not a listing or application URL. When the vacancy's full description is readable on the page, finish normally with needsPerson: false even if the Apply button requires signing in, creating an account or completing a profile — leave applicationUrl null when no direct employer apply URL exists. Whether a vacancy you read is the requested posting is your judgment, given with requestedListingMatch when you save it from page data: the same vacancy under a reworded or translated title is the same posting; another vacancy is not. A failed read concerns this listing alone. Never apply.",
         LISTING_INDEX_GUIDANCE,
-        "For an unavailable vacancy, use save_jobs_from_data with its requested URL, the facts known from the card, and closedReason describing the observed evidence. If the full posting text is missing, use fullPostingText: false and the available card text. Finish with needsPerson: false for an unavailable vacancy.",
+        "For an unavailable vacancy, use save_jobs_from_data with its requested URL, the facts known from the card, and closedReason describing the observed evidence (or rejection with category 'closed', 'not_a_listing' for a waitlist/closed-intake/talent pool, 'place' for an explicit country/region/residence/work-authorization exclusion, or 'person_exclusion' for an active employer cooldown or cap). If the full posting text is missing, use fullPostingText: false and the available card text. Finish with needsPerson: false for an unavailable or ineligible vacancy.",
+        `Where the person lives, may work and would move (for verifying explicit hiring-region or work-authorization exclusions when asked): ${JSON.stringify(wherePersonCanWork(config))}.`,
+        buildSharedEligibilityGuidance(),
         describeBrowserPermissions(config),
         "Only sign in or set needsPerson: true when the vacancy's own description cannot be read without the person. Use the browser's imported session, prepare_saved_sign_in for a vault login, and the observed Google sign-in controls when needed. Passwords stay in the vault. Attempt sign-in and site checks before handing off a missing secret, non-email MFA or a real attempt that still failed on the open page. Finish with the exact outcome for this vacancy.",
       ].join("\n"),

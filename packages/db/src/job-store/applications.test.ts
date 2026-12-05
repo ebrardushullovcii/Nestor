@@ -26,6 +26,7 @@ import {
 } from "./applications";
 import {
   approveOriginalResumesForTests,
+  createPreferencesStore,
   createProfileStore,
   createResumeStore,
   openJobStore,
@@ -5122,4 +5123,82 @@ it("answering and remembering Card A leaves a reworded Card B (different answer_
       }),
     ),
   ).toEqual({ status: "answered", answer: "30 days" });
+});
+
+it("queues and claims shortlisted jobs without pre-written resumes when writeResumesOnShortlist is off", () => {
+  const { jobs, applications } = open();
+  const preferences = createPreferencesStore(jobs);
+  preferences.settings.patch({ fields: { writeResumesOnShortlist: false } });
+  const resumes = createResumeStore(jobs);
+
+  const ids = jobs.saveFoundJobs({
+    searchId: null,
+    jobs: [1, 2, 3, 4].map((index) => ({
+      title: `Engineer ${index}`,
+      company: `Employer ${index}`,
+      location: "Remote",
+      workModes: ["remote"],
+      url: `https://replica.test/jobs/ondemand-${index}`,
+      applyUrl: `https://replica.test/apply/ondemand-${index}`,
+      sourceId: "replica",
+      sourceLabel: "Replica",
+      sourceJobId: `ondemand-${index}`,
+      postedAt: null,
+      salaryText: null,
+      salaryMin: null,
+      salaryMax: null,
+      salaryCurrency: null,
+      seniority: null,
+      employmentType: null,
+      summary: null,
+      description: "Build distributed services in TypeScript.",
+    })),
+  }).added;
+  const [unwritten, queued, writing, failed] = ids;
+  jobs.setStage(ids, "shortlisted");
+  resumes.startWriting(queued!, "tailored");
+  resumes.requeue(queued);
+  resumes.startWriting(writing!, "tailored");
+  resumes.startWriting(failed!, "tailored");
+  resumes.failWriting(failed!, "The posting is closed.");
+
+  const filter = JobFilterSchema.parse({ stage: "shortlisted" });
+  // countReady(filter, false) strictly counts written ready resumes (used by Approve);
+  // countReady(filter, true) and applyReadyIds/bulkApplyReadyIds include unwritten/queued jobs for on-demand Apply.
+  expect(resumes.countReady(filter)).toBe(0);
+  expect(resumes.countReady(filter, true)).toBe(2);
+  expect(resumes.applyReadyIds(ids)).toEqual(new Set([unwritten!, queued!]));
+  expect(resumes.bulkApplyReadyIds(ids)).toEqual(new Set([unwritten!, queued!]));
+
+  const firstQueue = applications.applyJobs({ selection: { ids } });
+  expect(firstQueue).toMatchObject({
+    queued: 2,
+    unchanged: 0,
+    notReady: 2,
+    queuedJobIds: [unwritten, queued],
+    skipped: [
+      { jobId: writing, reason: "resume_waiting" },
+      {
+        jobId: failed,
+        reason: "resume_failed",
+        detail: "The posting is closed.",
+      },
+    ],
+  });
+
+  // Queueing the unwritten job again reports application_exists, not resume_waiting.
+  const duplicateQueue = applications.applyJobs({
+    selection: { ids: [unwritten!] },
+  });
+  expect(duplicateQueue).toMatchObject({
+    queued: 0,
+    unchanged: 1,
+    notReady: 0,
+    skipped: [{ jobId: unwritten, reason: "application_exists" }],
+  });
+
+  expect(
+    new Set([applications.claimNext()?.jobId, applications.claimNext()?.jobId]),
+  ).toEqual(new Set([unwritten, queued]));
+  expect(applications.claimNext()).toBeNull();
 });

@@ -33,10 +33,12 @@ import {
   isUploadRepairPrompt,
   isWebPageUrl,
   jobSiteTarget,
+  normalizeEmployerKey,
   normalizeFormQuestionPrompt,
   NESTOR_REQUEST_REJECTED_MESSAGE,
   SubmissionOutcomeRecordSchema,
   UPLOAD_ATTACHED_ANSWER,
+  writesResumesOnShortlist,
   type ApplicationAttestationKind,
   type ApplicationAttemptProgress,
   type ApplicationAuthorityEnvelope,
@@ -57,6 +59,7 @@ import {
   type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
 import {
+  readFitCompanyApplicationHistory,
   readSavedApplicationAnswers,
   type ApplicationStore,
 } from "@nestor/db/applications";
@@ -64,6 +67,7 @@ import {
   createJobSitesStore,
   createResumeStore,
   type JobStore,
+  type ResumeWriteLease,
   type SendGuards,
 } from "@nestor/db/job-store";
 import {
@@ -113,6 +117,7 @@ import type {
   JobFinderDocumentManager,
 } from "../internal/workspace-service-contracts";
 import {
+  resolveProfileResumeLevel,
   RESUME_WRITER_VERSION,
   toResumeJob,
   writeResume,
@@ -120,6 +125,7 @@ import {
 import {
   createResumeListingReader,
   PostingClosedError,
+  PostingIneligibleError,
 } from "../resumes/read-resume-listing";
 import { createBrowserPostingReader } from "../internal/browser-listing-read";
 import {
@@ -820,6 +826,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
   };
   const resumes = createResumeStore(jobs);
   const active = new Map<number, AbortController>();
+  const activeWriteLeases = new Map<number, ResumeWriteLease>();
   const personSends = new Map<number, Set<AbortController>>();
   const waiting = new Map<number, number>();
   /** When each waiting page is read next, and until when it is read closely. */
@@ -872,12 +879,23 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
    * oldest as the check while it still refuses. Each is tried once per
    * recovery; the queue runs them at its normal pace.
    */
+  const isResumeApplyReady = (jobId: number): boolean => {
+    const resume = resumes.get(jobId);
+    if (resume?.state === "ready") return true;
+    if (resume?.state === "writing" || resume?.state === "failed") return false;
+    const row = jobs
+      .sql(
+        "SELECT write_resumes_on_shortlist AS write_on_shortlist FROM profile_settings WHERE id = 1",
+      )
+      .get() as { write_on_shortlist: number | null } | undefined;
+    return row?.write_on_shortlist === 0;
+  };
   const retryRefusedApplications = (only?: "oldest"): boolean => {
     if (stopped) return false;
     let queued = false;
     for (const row of applications.listWorkInState("failed", -1)) {
       if (!isAiProviderAccessMessage(row.error)) continue;
-      if (resumes.get(row.jobId)?.state !== "ready") continue;
+      if (!isResumeApplyReady(row.jobId)) continue;
       if (applications.retryPreparation(row.id, row.attempt)) queued = true;
       if (queued && only) break;
     }
@@ -910,7 +928,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       active.has(row.id) ||
       !applications.needsYou.openFactQuestions(row.id).length ||
       applications.needsYou.accessForApplication(row.id).length ||
-      resumes.get(row.jobId)?.state !== "ready"
+      !isResumeApplyReady(row.jobId)
     )
       return;
     const previous = applications.getWork(row.id)?.profileDigest;
@@ -1132,64 +1150,265 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     // The resume at the person's chosen level, approved or not: approval is
     // their own marker and is recorded with the file, never a condition.
     let resume = resumes.get(row.jobId);
-    if (!job || resume?.state !== "ready")
-      throw new Error(
-        "This job's resume is being written again. Apply again once it is ready.",
-      );
+    if (!job)
+      throw new Error("This job is no longer saved.");
     const {
       profile: savedProfile,
       settings,
       searchPreferences,
       sourceInstructionArtifacts = [],
     } = await deps.readInputs();
+    const onDemandAllowed = !writesResumesOnShortlist(settings);
+    const needsOnDemandResume =
+      onDemandAllowed && (!resume || resume.state === "queued");
+    if (!needsOnDemandResume && resume?.state !== "ready")
+      throw new Error(
+        "This job's resume is being written again. Apply again once it is ready.",
+      );
     const profile = savedProfile;
     const behavior = AiBehaviorPreferenceSchema.parse(
       settings.aiBehavior ?? {},
     ).applying;
-    // A ready PDF can predate the current writer. Rewrite at the person's
-    // chosen level before loading any attachment, including an approved PDF.
-    // The posting is read first: one found closed gets no resume written.
+    const targetLevel =
+      resume?.level ??
+      resolveProfileResumeLevel({ searchPreferences, settings });
+    if (needsOnDemandResume && targetLevel === "original") {
+      const originalLease = resumes.startWritingLease(row.jobId, "original");
+      if (originalLease) {
+        if (originalLease.level === "original") {
+          resumes.finishWriting(row.jobId, null, originalLease);
+        } else {
+          resumes.requeue(row.jobId, originalLease);
+        }
+      }
+      resume = resumes.get(row.jobId);
+      if (!resume || resume.state !== "ready")
+        throw new Error(
+          "This job's resume is being written again. Apply again once it is ready.",
+        );
+    }
+    // Verify live posting status (closed, waitlist/closed-intake,
+    // region-ineligibility, employer cooldown) BEFORE invoking resume_writer,
+    // both for on-demand resume generation and for retiring legacy drafts.
+    const needsLegacyRewrite =
+      !needsOnDemandResume &&
+      resume!.level !== "original" &&
+      resume!.draft?.writerVersion !== RESUME_WRITER_VERSION;
     if (
-      resume.level !== "original" &&
-      resume.draft?.writerVersion !== RESUME_WRITER_VERSION
+      (needsOnDemandResume && targetLevel !== "original") ||
+      needsLegacyRewrite
     ) {
       try {
         job = await createResumeListingReader({
+          store: jobs,
           resumes,
-          readPosting: createBrowserPostingReader({
-            browserRuntime: browser,
-            aiClient: deps.aiClient,
-            readInputs: () => deps.readInputs(),
-          }),
-        })(job, signal, { readFirst: true });
-      } catch (error) {
-        if (!(error instanceof PostingClosedError)) throw error;
-        signal.throwIfAborted();
-        if (!current(row)) return;
-        applications.finishPreparation({
-          id: row.id,
-          attempt: row.attempt,
-          state: "closed",
-          error: error.message,
+          ...(browser.runAgentDiscovery
+            ? {
+                readPosting: createBrowserPostingReader({
+                  browserRuntime: browser,
+                  aiClient: deps.aiClient,
+                  readInputs: () => deps.readInputs(),
+                  readCompanyHistory: (company) =>
+                    readFitCompanyApplicationHistory(jobs, [company]).get(
+                      normalizeEmployerKey(company),
+                    ),
+                  readPriorApplication: (jobId) => {
+                    const prior = jobs
+                      .sql(
+                        `SELECT state, posting_closed, disposition, error FROM applications
+                         WHERE job_id = ? ORDER BY id DESC LIMIT 1`,
+                      )
+                      .get(jobId) as
+                      | {
+                          state: string;
+                          posting_closed: number;
+                          disposition: string | null;
+                          error: string | null;
+                        }
+                      | undefined;
+                    return prior
+                      ? {
+                          state: prior.state,
+                          postingClosed: prior.posting_closed === 1,
+                          disposition: prior.disposition,
+                          error: prior.error,
+                        }
+                      : undefined;
+                  },
+                }),
+              }
+            : {}),
+        })(job, signal, {
+          readFirst: true,
         });
-        return;
+      } catch (error) {
+        if (error instanceof PostingClosedError) {
+          signal.throwIfAborted();
+          if (!current(row)) return;
+          applications.finishPreparation({
+            id: row.id,
+            attempt: row.attempt,
+            state: "closed",
+            error: error.message,
+          });
+          return;
+        }
+        if (error instanceof PostingIneligibleError) {
+          signal.throwIfAborted();
+          if (!current(row)) return;
+          if (
+            !applications.skip(row.id, row.attempt, error.message) &&
+            current(row)
+          )
+            applications.finishPreparation({
+              id: row.id,
+              attempt: row.attempt,
+              state: "failed",
+              error: error.message,
+            });
+          return;
+        }
+        throw error;
       }
-      const draft = await writeResume(deps, {
-        profile,
-        settings,
-        searchPreferences,
-        job,
-        level: resume.level,
-        signal,
-      });
+      const freshInputs = await deps.readInputs();
       signal.throwIfAborted();
       if (!current(row)) return;
-      if (!draft)
-        throw new Error(
-          "The resume writer returned no draft. Nothing was attached.",
-        );
-      resume = resumes.saveDraft(row.jobId, draft, resume.updatedAt);
+      const writeProfile = freshInputs.profile;
+      const writeSettings = freshInputs.settings;
+      const writeSearchPreferences = freshInputs.searchPreferences;
+      const freshTargetLevel = resolveProfileResumeLevel({
+        settings: writeSettings,
+        searchPreferences: writeSearchPreferences,
+      });
+      if (needsOnDemandResume) {
+        const lease = resumes.startWritingLease(row.jobId, freshTargetLevel);
+        if (!lease) {
+          const latest = resumes.get(row.jobId);
+          if (latest?.state === "ready") {
+            resume = latest;
+          } else {
+            throw new Error(
+              "This job's resume is being written again. Apply again once it is ready.",
+            );
+          }
+        } else {
+          activeWriteLeases.set(row.jobId, lease);
+          const writeController = new AbortController();
+          const onParentAbort = () => writeController.abort(signal.reason);
+          if (signal.aborted) writeController.abort(signal.reason);
+          else signal.addEventListener("abort", onParentAbort, { once: true });
+          let supersededByResumeChange = false;
+          const stopWatchingLease = jobs.onChange((change) => {
+            if (
+              change.cause !== "resume" ||
+              (change.ids !== null && !change.ids.includes(row.jobId))
+            )
+              return;
+            const currentRow = jobs
+              .sql("SELECT level, state, updated_at FROM resumes WHERE job_id = ?")
+              .get(row.jobId) as
+              | { level: string; state: string; updated_at: number }
+              | undefined;
+            if (
+              !currentRow ||
+              currentRow.state !== "writing" ||
+              currentRow.level !== lease.level ||
+              new Date(currentRow.updated_at).toISOString() !== lease.updatedAt
+            ) {
+              supersededByResumeChange = true;
+              writeController.abort();
+            }
+          });
+          let settled = false;
+          try {
+            if (lease.level === "original") {
+              if (resumes.finishWriting(row.jobId, null, lease)) {
+                settled = true;
+              }
+            } else {
+              let draft: Awaited<ReturnType<typeof writeResume>>;
+              try {
+                draft = await writeResume(deps, {
+                  profile: writeProfile,
+                  settings: writeSettings,
+                  searchPreferences: writeSearchPreferences,
+                  job,
+                  level: lease.level,
+                  signal: writeController.signal,
+                });
+              } catch (writeError) {
+                if (supersededByResumeChange && !signal.aborted) {
+                  draft = null;
+                } else {
+                  throw writeError;
+                }
+              }
+              signal.throwIfAborted();
+              if (!current(row)) return;
+              if (!supersededByResumeChange) {
+                if (!draft) {
+                  throw new Error(
+                    "The resume writer returned no draft. Nothing was attached.",
+                  );
+                }
+                if (resumes.finishWriting(row.jobId, draft, lease)) {
+                  settled = true;
+                }
+              }
+            }
+          } finally {
+            stopWatchingLease();
+            signal.removeEventListener("abort", onParentAbort);
+            if (activeWriteLeases.get(row.jobId) === lease) {
+              activeWriteLeases.delete(row.jobId);
+            }
+            if (!settled) {
+              resumes.requeue(row.jobId, lease);
+            }
+          }
+          if (!settled) {
+            const latest = resumes.get(row.jobId);
+            if (latest?.state === "ready") {
+              resume = latest;
+            } else if (jobs.getJob(row.jobId)?.stage !== "shortlisted") {
+              throw new Error(
+                "This job left Shortlisted while its resume was being written.",
+              );
+            } else {
+              throw new Error(
+                "This job's resume is being written again. Apply again once it is ready.",
+              );
+            }
+          } else {
+            resume = resumes.get(row.jobId);
+            if (!resume || resume.state !== "ready")
+              throw new Error(
+                "This job's resume is being written again. Apply again once it is ready.",
+              );
+          }
+        }
+      } else {
+        const draft = await writeResume(deps, {
+          profile: writeProfile,
+          settings: writeSettings,
+          searchPreferences: writeSearchPreferences,
+          job,
+          level: resume!.level,
+          signal,
+        });
+        signal.throwIfAborted();
+        if (!current(row)) return;
+        if (!draft)
+          throw new Error(
+            "The resume writer returned no draft. Nothing was attached.",
+          );
+        resume = resumes.saveDraft(row.jobId, draft, resume!.updatedAt);
+      }
     }
+    if (!resume)
+      throw new Error(
+        "This job's resume is being written again. Apply again once it is ready.",
+      );
     let previous = applications.getWork(row.id);
     // An interrupted run can have a file on the employer's form before it
     // has saved any execution result. Reuse the recorded file independently.
@@ -3384,6 +3603,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             recordPersonSend(row, row.attempt, press.pressedAt, press.pageUrl);
         }) ?? null;
       applications.recoverPreparation();
+      resumes.requeue();
       applications.needsYou.reconcileSavedQuestions();
       for (const state of ["ready", "needs_you"] as const)
         for (const row of applications.listWorkInState(state, null))
@@ -3391,6 +3611,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       unsubscribe = jobs.onChange((change) => {
         if (change.cause === "settings") {
           void refreshDeclarationQuestions().catch(onError);
+          wake();
           return;
         }
         if (
@@ -3439,6 +3660,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       unsubscribePersonSend = null;
       if (timer) clearInterval(timer);
       timer = null;
+      for (const [jobId, lease] of activeWriteLeases) {
+        resumes.releaseWriteLease(jobId, lease);
+      }
+      activeWriteLeases.clear();
       for (const controller of active.values()) controller.abort();
       for (const controller of uncertainCheckControllers.values())
         controller.abort();
@@ -3513,7 +3738,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     reportSendByPerson,
     retryPreparation(id: number): boolean {
       const row = applications.getApplication(id);
-      if (!row || resumes.get(row.jobId)?.state !== "ready") return false;
+      if (!row || !isResumeApplyReady(row.jobId)) return false;
       const queued = applications.retryPreparation(id, row.attempt);
       if (queued) wake();
       return queued;

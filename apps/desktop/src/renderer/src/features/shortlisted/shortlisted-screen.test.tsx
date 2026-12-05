@@ -11,6 +11,7 @@ import {
 } from "@nestor/contracts";
 import {
   approveOriginalResumesForTests,
+  createPreferencesStore,
   createResumeStore,
   openJobStore,
   type JobStore,
@@ -78,8 +79,14 @@ beforeEach(() => {
     nestor: {
       jobs: {
         onChange,
-        run: (name: string) =>
-          Promise.resolve(name === "stage_counts" ? store.stageCounts() : null),
+        run: (name: string, input?: { stage?: "shortlisted" | "resume"; text?: string }) =>
+          Promise.resolve(
+            name === "stage_counts"
+              ? store.stageCounts()
+              : name === "count_jobs"
+                ? { total: store.countJobs({ stage: input?.stage ?? "shortlisted", text: input?.text ?? "" }) }
+                : null,
+          ),
       },
       resumes: {
         run: (name: string, input: { jobId?: number } & JobListQueryInput) =>
@@ -798,4 +805,134 @@ it("updates the header as original resumes become ready and queues both in one c
   expect(
     screen.getByText("Resume writing failed. Could not read the source file."),
   ).toBeTruthy();
+});
+
+it("keeps Approve disabled on unwritten jobs while enabling Apply, updates allApplying, supports single-job retry on stopped/skipped unwritten jobs, and refreshes on settings change when writeResumesOnShortlist is off", async () => {
+  const preferences = createPreferencesStore(store);
+  preferences.settings.patch({ fields: { writeResumesOnShortlist: false } });
+  const applications = createApplicationStore(store);
+  const resumes = createResumeStore(store);
+  const applyJobs = vi.fn(
+    (input: Parameters<typeof applications.applyJobs>[0]) =>
+      Promise.resolve(applications.applyJobs(input)),
+  );
+  Object.assign(window.nestor, {
+    jobFinder: {
+      applyJobs,
+      applicationsForJobs: () => Promise.resolve([]),
+      onApplicationsChange: () => () => undefined,
+    },
+  });
+
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <ShortlistedScreen />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+
+  // Header shows all 3 unwritten jobs ready for on-demand Apply.
+  expect(
+    await screen.findByRole("button", { name: "Apply to all 3 jobs" }),
+  ).toHaveProperty("disabled", false);
+
+  const list = screen.getByRole("region", { name: "Resumes to review" });
+  fireEvent.click(within(list).getByRole("button", { name: "Select" }));
+
+  // Select All: Approve must stay disabled (0 written ready resumes), while Apply is enabled for 3.
+  const selectAll = await within(list).findByRole("checkbox", {
+    name: /Select all/i,
+  });
+  fireEvent.click(selectAll);
+  const approveButton = await within(list).findByRole("button", {
+    name: "Approve 0 of 3 selected",
+  });
+  expect(approveButton).toHaveProperty("disabled", true);
+  const bulkApplyButton = within(list).getByRole("button", {
+    name: "Apply to 3 selected",
+  });
+  expect(bulkApplyButton).toHaveProperty("disabled", false);
+
+  // Unchecking 1 unwritten job keeps Approve at 0 (disabled) and updates Apply to 2.
+  const rowCheckboxes = within(list).getAllByRole("checkbox", {
+    name: /^Select Instructional Designer /,
+  });
+  fireEvent.click(rowCheckboxes[0]!);
+  expect(
+    await within(list).findByRole("button", {
+      name: "Approve 0 of 2 selected",
+    }),
+  ).toHaveProperty("disabled", true);
+  expect(
+    within(list).getByRole("button", { name: "Apply to 2 selected" }),
+  ).toHaveProperty("disabled", false);
+
+  // Exit select mode, then queue all 3 unwritten jobs so allApplying activates without written resumes.
+  fireEvent.click(within(list).getByRole("button", { name: "Done" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Apply to all 3 jobs" }),
+  );
+  expect(
+    await screen.findByRole("button", { name: "Applying to 3 jobs" }),
+  ).toHaveProperty("disabled", true);
+
+  // Mark job 1 as skipped (excluded from bulk Apply, eligible for explicit single-job retry).
+  const [firstId] = ids as [number, number, number];
+  act(() => {
+    const claimed = applications.claimNext()!;
+    if (claimed.jobId === firstId) {
+      applications.skip(claimed.id, claimed.attempt, "Prior skip reason.");
+    } else {
+      let next = applications.claimNext();
+      while (next) {
+        if (next.jobId === firstId) {
+          applications.skip(next.id, next.attempt, "Prior skip reason.");
+          break;
+        }
+        next = applications.claimNext();
+      }
+    }
+  });
+  expect(resumes.get(firstId)).toBeNull();
+
+  // Selecting only the skipped unwritten job enables single-job Apply retry (Apply 1), while Approve stays disabled.
+  fireEvent.click(within(list).getByRole("button", { name: "Select" }));
+  const firstCheckbox = await within(list).findByRole("checkbox", {
+    name: `Select ${store.getJob(firstId)!.title}`,
+  });
+  fireEvent.click(firstCheckbox);
+  expect(
+    await within(list).findByRole("button", {
+      name: "Approve 0 of 1 selected",
+    }),
+  ).toHaveProperty("disabled", true);
+  const retrySingleApply = within(list).getByRole("button", {
+    name: "Apply to 1 selected",
+  });
+  expect(retrySingleApply).toHaveProperty("disabled", false);
+  fireEvent.click(retrySingleApply);
+  await waitFor(() =>
+    expect(applyJobs).toHaveBeenLastCalledWith({
+      selection: { ids: [firstId] },
+    }),
+  );
+
+  // Toggling writeResumesOnShortlist back ON (settings change) refreshes counts immediately!
+  act(() => {
+    for (const row of applications.forJobs(ids)) {
+      applications.stop(row.id);
+    }
+  });
+  // With writeResumesOnShortlist still false and all stopped (no error), header allows applying to all 3.
+  expect(
+    await screen.findByRole("button", { name: "Apply to all 3 jobs" }),
+  ).toHaveProperty("disabled", false);
+
+  act(() => {
+    preferences.settings.patch({ fields: { writeResumesOnShortlist: true } });
+  });
+  expect(
+    await screen.findByRole("button", { name: "No resumes ready to apply" }),
+  ).toHaveProperty("disabled", true);
 });

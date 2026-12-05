@@ -164,7 +164,9 @@ export function ShortlistedScreen() {
         limit,
       }),
     refreshOn: (change) =>
-      change.stages.includes("shortlisted") || change.stages.includes("resume"),
+      change.cause === "settings" ||
+      change.stages.includes("shortlisted") ||
+      change.stages.includes("resume"),
   });
   const {
     selectedCount,
@@ -188,6 +190,10 @@ export function ShortlistedScreen() {
   const readyTotal = list.readyResumeCount ?? 0;
   const bulkReadyRows = list.rows.filter((row) => row.canApplyInBulk);
   const bulkReadyTotal = list.bulkApplyReadyCount ?? 0;
+  const singleApplyReadyRows = list.rows.filter(
+    (row) =>
+      row.canApply ?? (row.canApplyInBulk || row.resume?.state === "ready"),
+  );
   // Explicit selections and exclusions only come from loaded rows.
   const readySelected = selection.all
     ? Math.max(
@@ -204,7 +210,7 @@ export function ShortlistedScreen() {
       )
     : selection.loadedAll || selection.ids.size > 1
       ? bulkReadyRows.filter((row) => selection.ids.has(row.id)).length
-      : readySelected;
+      : singleApplyReadyRows.filter((row) => selection.ids.has(row.id)).length;
   const readyToApply = selectedCount > 0 ? applySelected : bulkReadyTotal;
   const notReadyToApprove = selectedCount - readySelected;
 
@@ -691,21 +697,23 @@ export function ShortlistedScreen() {
 
   const jobsText = (count: number, capped = false) =>
     `${count.toLocaleString()}${capped ? "+" : ""} ${count === 1 ? "job" : "jobs"}`;
-  // The ready resumes here already have active applications.
+  const activeApplicationRows = list.rows.filter(
+    ({ application }) =>
+      application?.status === "applying" ||
+      application?.status === "ready" ||
+      application?.status === "needs_you",
+  );
+  // Every apply-ready job across all matching pages already has an active application.
   const allApplying =
     selectedCount === 0 &&
-    readyTotal > 0 &&
-    readyRows.length === readyTotal &&
-    readyRows.every(
-      ({ application }) =>
-        application?.status === "applying" ||
-        application?.status === "ready" ||
-        application?.status === "needs_you",
-    );
+    bulkReadyTotal === 0 &&
+    activeApplicationRows.length > 0 &&
+    (readyTotal === 0 || readyRows.length === readyTotal || list.nextCursor !== null);
   // The pending label follows where each one really is: an application
   // waiting on an answer or a Send is no longer "applying".
   const appliesBy = (status: "applying" | "ready" | "needs_you") =>
-    readyRows.filter((row) => row.application?.status === status).length;
+    activeApplicationRows.filter((row) => row.application?.status === status)
+      .length;
   const applyingLabel = (() => {
     const parts = [
       appliesBy("applying") > 0
@@ -720,7 +728,7 @@ export function ShortlistedScreen() {
     ].filter(Boolean);
     return parts.length > 0
       ? parts.join(" · ")
-      : `Applying to ${jobsText(readyRows.length)}`;
+      : `Applying to ${jobsText(activeApplicationRows.length)}`;
   })();
   const applyLabel = allApplying
     ? applyingLabel
