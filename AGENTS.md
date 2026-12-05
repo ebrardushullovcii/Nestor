@@ -18,14 +18,13 @@ Local-first Electron monorepo (pnpm + turbo) with two modules: `Job Finder` and 
 
 ## Boundaries
 
-Package ownership and data flow: `docs/ARCHITECTURE.md`.
+Package ownership and data flow: `docs/ARCHITECTURE.md`. Mechanical import boundaries and `no-explicit-any` are enforced in `eslint.config.mjs`.
 
-- Renderer talks to Electron main only through the typed preload bridge; never expose raw Node or Electron primitives to it.
-- Shared types, schemas, DTOs and IPC payloads come from `packages/contracts`. No `any`, no untyped IPC, no deep cross-package imports.
+- Never expose raw Node or Electron primitives through the typed preload bridge; shared types, schemas, DTOs and IPC payloads come from `packages/contracts`, with no untyped IPC or deep cross-package imports.
 - Discovery, source-debug and apply preparation stay source-generic: no per-board route builders, query maps, triage overrides or policy branches in shared orchestration (ADR 0007; `pnpm source-generic:check`). Reusable provider adapters are fine.
-- `packages/browser-agent` owns browser workflow policy, prompts and structured outputs; `packages/browser-runtime` stays generic. Renderer and Electron layers don't depend on browser-agent internals.
+- `packages/browser-agent` owns browser workflow policy, prompts and structured outputs; `packages/browser-runtime` stays generic.
 - `packages/agent-runtime` is product-neutral: no domain schemas, writes go to reversible drafts, it never executes external actions, and persisted typed state is the memory, not the model conversation.
-- Persistence stays behind repository interfaces in `packages/db`; no SQL or storage details reach the renderer.
+- Persistence stays behind repository interfaces in `packages/db`.
 - Native code lives behind `packages/os-integration`, and only when Electron APIs are insufficient.
 
 ## Website
