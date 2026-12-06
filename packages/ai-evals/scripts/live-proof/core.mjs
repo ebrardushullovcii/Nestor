@@ -877,29 +877,32 @@ function hasTailoredResumeArtifact(resumeArtifact, resumeRow) {
   return true;
 }
 
-function formHadResumeUploadControl(execution, review) {
-  const questions = Array.isArray(execution?.questions)
-    ? execution.questions
-    : [];
+function isWordCopyResumeDocumentId(docId, artifactId) {
+  return Boolean(artifactId && docId === `document_asset_${artifactId}_docx`);
+}
+
+function isExplicitNonResumeAttachment(attachment, artifactId) {
+  const aDocId = String(attachment.documentId ?? "").trim();
+  if (isWordCopyResumeDocumentId(aDocId, artifactId)) return false;
+  const aDocIdLower = aDocId.toLowerCase();
   if (
-    questions.some(
-      (q) =>
-        q &&
-        typeof q === "object" &&
-        (q.answerControlType === "file" || q.kind === "resume"),
-    )
+    aDocIdLower &&
+    aDocIdLower.startsWith("document_") &&
+    aDocIdLower !== "document_resume" &&
+    !aDocIdLower.startsWith("document_resume_")
   ) {
     return true;
   }
-  const observedKeys = Array.isArray(review?.observedFieldKeys)
-    ? review.observedFieldKeys
-    : [];
+  const fieldLabel =
+    `${attachment.field ?? ""} ${attachment.label ?? ""} ${attachment.fieldKey ?? ""}`
+      .trim()
+      .toLowerCase();
   if (
-    observedKeys.some((key) =>
-      /(?:^|[^a-z])(?:resume|cv|file|upload)(?:$|[^a-z])/i.test(
-        String(key ?? ""),
-      ),
-    )
+    fieldLabel &&
+    /\b(?:cover[\s_-]*letter|motivation[\s_-]*letter|portfolio|transcript|certificate|writing[\s_-]*sample|work[\s_-]*sample|reference)\b/i.test(
+      fieldLabel,
+    ) &&
+    !/\b(?:resume|cv|curriculum[\s_-]*vitae)\b/i.test(fieldLabel)
   ) {
     return true;
   }
@@ -910,11 +913,7 @@ function attachmentMatchesReadyResume(attachment, expected) {
   const aDocId = String(attachment.documentId ?? "").trim();
   const aDocIdLower = aDocId.toLowerCase();
   // Explicitly non-resume documents (cover letters, assets, attachments) must never match via basename/stem.
-  if (
-    aDocIdLower &&
-    aDocIdLower.startsWith("document_") &&
-    !aDocIdLower.startsWith("document_resume")
-  ) {
+  if (isExplicitNonResumeAttachment(attachment, expected.artifactId)) {
     return false;
   }
 
@@ -939,7 +938,9 @@ function attachmentMatchesReadyResume(attachment, expected) {
     expected.artifactId &&
     aDocId &&
     (aDocId === expected.artifactId ||
-      aDocId === `document_resume_${expected.artifactId}`)
+      aDocId === `document_resume_${expected.artifactId}` ||
+      (isWordCopyResumeDocumentId(aDocId, expected.artifactId) &&
+        (!aExt || aExt === ".docx" || aExt === ".doc")))
   ) {
     return true;
   }
@@ -952,12 +953,9 @@ function attachmentMatchesReadyResume(attachment, expected) {
   }
 
   if (!expected.expectsSpecificFile) {
-    // When both pdf_path and resumeArtifact are absent, never credit an arbitrary attachment
-    // (such as a cover letter); require an explicit resume documentId.
-    return (
-      aDocIdLower === "document_resume" ||
-      aDocIdLower.startsWith("document_resume_")
-    );
+    // Fail closed when neither pdf_path nor resumeArtifact metadata is present
+    // (production uses document_resume_* for original_upload as well).
+    return false;
   }
 
   if (expected.readyPdfPath && aPath && aPath === expected.readyPdfPath) {
@@ -1038,8 +1036,11 @@ function evaluateReadyResumeUsage({
         ).trim(),
       ),
   );
+  const resumeCandidateAttachments = validAttachments.filter(
+    (attachment) => !isExplicitNonResumeAttachment(attachment, artifactId),
+  );
 
-  if (validAttachments.length > 0) {
+  if (resumeCandidateAttachments.length > 0) {
     if (isOriginalResumeArtifact(resumeArtifact)) {
       return { eligible: true, used: false };
     }
@@ -1062,15 +1063,15 @@ function evaluateReadyResumeUsage({
       artifactId,
       expectsSpecificFile,
     };
-    const matched = validAttachments.some((attachment) =>
+    const matched = resumeCandidateAttachments.some((attachment) =>
       attachmentMatchesReadyResume(attachment, expected),
     );
     return { eligible: true, used: matched };
   }
 
-  // Exclude pre-upload stopped / closed / declined runs (no resume uploaded) from the
-  // ready_resume_unused denominator, while stopped/failed runs that uploaded a wrong resume
-  // were already flagged above.
+  // Exclude pre-upload stopped / closed / declined runs (no resume uploaded, even if a
+  // non-resume document like a cover letter was present) from the ready_resume_unused
+  // denominator, while stopped/failed runs that uploaded a wrong resume were already flagged above.
   const isPreUploadStoppedOrDeclined =
     appRow.state === "stopped" ||
     appRow.state === "closed" ||
@@ -1084,7 +1085,7 @@ function evaluateReadyResumeUsage({
   }
 
   // ADR 0079 own_browser handoffs preserve the ready tailored resume path on the handoff card
-  // even when anti-bot verification wiped uploads (attachments: []).
+  // even when anti-bot verification wiped uploads (attachments: [] or only non-resume docs).
   if (isOwnBrowserHandoff(appRow, tasks, execution, auditEntry)) {
     const hasCardTailoredResume =
       hasTailoredResumeArtifact(resumeArtifact, resumeRow) &&
@@ -1092,17 +1093,8 @@ function evaluateReadyResumeUsage({
     return { eligible: true, used: hasCardTailoredResume };
   }
 
-  // Submitted forms with no recorded upload control (modern review.attachments defaults to []):
-  // credit only when a matching tailored resumeArtifact was bound and no upload control was skipped.
-  if (appRow.state === "submitted") {
-    const hasTailored = hasTailoredResumeArtifact(resumeArtifact, resumeRow);
-    if (!hasTailored) return { eligible: true, used: false };
-    if (formHadResumeUploadControl(execution, review)) {
-      return { eligible: true, used: false };
-    }
-    return { eligible: true, used: true };
-  }
-
+  // Fail closed for submitted / non-own_browser runs without a matching resume attachment;
+  // genuinely upload-free submitted forms are attested explicitly via audit readyResumeUsed: true.
   return { eligible: true, used: false };
 }
 

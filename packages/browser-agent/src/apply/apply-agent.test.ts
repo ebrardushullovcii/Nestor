@@ -1308,22 +1308,37 @@ test("finish rejects cross-item same-survivor collision, duplicate consolidateQu
             { id: 14, jobId: 24, title: "Engineer", company: "Example" },
           ],
         },
+        {
+          id: 76,
+          prompt: "Earliest availability?",
+          input: "text",
+          options: [],
+          siteOrigin: "https://apply.example.test",
+          applications: [
+            { id: 15, jobId: 25, title: "Engineer", company: "Example" },
+          ],
+        },
       ],
     },
   );
 
   const client = model([
-    // Turn 1: two distinct items name the same survivor 71, repeat dup 72, and overlap settledQuestionIds=[71];
+    // Turn 1: two distinct items name the same survivor 71, repeat dup 76 across items, and overlap
+    // settledQuestionIds with BOTH existingQuestionId (71) and consolidateQuestionIds (72);
     // item 3 has choice survivor 73 with incompatible boolean dup 75 AND compatible choice dup 74.
     {
       name: "finish",
       args: {
         reason: "Dates and region needed.",
         needsPerson: true,
-        settledQuestionIds: [71],
+        settledQuestionIds: [71, 72],
         forPerson: [
-          { ref: "c0", existingQuestionId: 71, consolidateQuestionIds: [72] },
-          { ref: "c1", existingQuestionId: 71, consolidateQuestionIds: [72] },
+          {
+            ref: "c0",
+            existingQuestionId: 71,
+            consolidateQuestionIds: [72, 76],
+          },
+          { ref: "c1", existingQuestionId: 71, consolidateQuestionIds: [76] },
           {
             ref: "c2",
             existingQuestionId: 73,
@@ -1339,7 +1354,7 @@ test("finish rejects cross-item same-survivor collision, duplicate consolidateQu
         reason: "Dates and region needed.",
         needsPerson: true,
         forPerson: [
-          { ref: "c0", existingQuestionId: 71, consolidateQuestionIds: [72] },
+          { ref: "c0", existingQuestionId: 71, consolidateQuestionIds: [76] },
           { ref: "c1" },
           { ref: "c2", existingQuestionId: 73, consolidateQuestionIds: [74] },
         ],
@@ -1359,14 +1374,19 @@ test("finish rejects cross-item same-survivor collision, duplicate consolidateQu
   );
   expect(toolError).toContain("already used by another item");
   expect(toolError).toContain("already consolidates into 71");
-  expect(toolError).toContain("settledQuestionIds");
+  expect(toolError).toContain(
+    "existingQuestionId=71 is also listed in settledQuestionIds",
+  );
+  expect(toolError).toContain(
+    "consolidateQuestionIds includes 72, which is also listed in settledQuestionIds",
+  );
   // Incompatible boolean dup 75 is flagged, while compatible choice dup 74 is NOT falsely tainted!
   expect(toolError).toContain("consolidateQuestionIds includes 75");
   expect(toolError).not.toContain("consolidateQuestionIds includes 74");
   expect(result.pauses[0]?.questions).toHaveLength(3);
   expect(result.pauses[0]?.questions?.[0]).toMatchObject({
     existingQuestionId: 71,
-    consolidateQuestionIds: [72],
+    consolidateQuestionIds: [76],
   });
   expect(result.pauses[0]?.questions?.[2]).toMatchObject({
     existingQuestionId: 73,

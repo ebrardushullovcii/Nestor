@@ -1182,7 +1182,7 @@ describe("live-proof ready_resume_unused matching, eligibility, pre-start cancel
         "d2",
       );
 
-      // App 3: Format conversion .pdf -> .docx with different sha256 and matching stem -> USED (eligible, 0)
+      // App 3: Production Word copy document_asset_${artifact.id}_docx (.docx) with different sha256 -> USED (eligible, 0)
       const t3 = base + 3_000;
       insertJob.run(
         3,
@@ -1222,7 +1222,13 @@ describe("live-proof ready_resume_unused matching, eligibility, pre-start cancel
         JSON.stringify({
           pageUrl: "https://boards.greenhouse.io/co3/jobs/3",
           answers: [],
-          attachments: [{ fileName: "tailored-3.docx", savedSha256: shaC }],
+          attachments: [
+            {
+              documentId: "document_asset_resume_3_abc_docx",
+              fileName: "cv-copy.docx",
+              savedSha256: shaC,
+            },
+          ],
         }),
         "d3",
       );
@@ -1273,7 +1279,7 @@ describe("live-proof ready_resume_unused matching, eligibility, pre-start cancel
         "d4",
       );
 
-      // App 5: Null pdf_path + null resumeArtifact with arbitrary cover-letter attachment -> REJECTED (eligible, 1)
+      // App 5: Null pdf_path + null resumeArtifact MUST fail closed even with document_resume_* -> REJECTED (eligible, 1)
       const t5 = base + 5_000;
       insertJob.run(
         5,
@@ -1306,7 +1312,12 @@ describe("live-proof ready_resume_unused matching, eligibility, pre-start cancel
         JSON.stringify({
           pageUrl: "https://boards.greenhouse.io/co5/jobs/5",
           answers: [],
-          attachments: [{ fileName: "cover-letter.pdf" }],
+          attachments: [
+            {
+              documentId: "document_resume_resume_5",
+              fileName: "resume.pdf",
+            },
+          ],
         }),
         "d5",
       );
@@ -1354,7 +1365,7 @@ describe("live-proof ready_resume_unused matching, eligibility, pre-start cancel
         "d6",
       );
 
-      // App 7: ADR-0079 own_browser handoff (attachments: []) surfacing tailored resumeArtifact.filePath -> CREDITED (eligible, 0)
+      // App 7: ADR-0079 own_browser handoff with ONLY a non-resume cover letter still surfaces tailored resumeArtifact.filePath -> CREDITED (eligible, 0)
       const t7 = base + 7_000;
       insertJob.run(
         7,
@@ -1390,12 +1401,18 @@ describe("live-proof ready_resume_unused matching, eligibility, pre-start cancel
             { question: "Full name", answer: "Ali Vanguard" },
             { question: "Email", answer: "ali@example.test" },
           ],
-          attachments: [],
+          attachments: [
+            {
+              documentId: "document_letter_7",
+              fileName: "cover-letter.pdf",
+              field: "Cover Letter",
+            },
+          ],
         }),
         "d7",
       );
 
-      // App 8: Pre-upload declined stopped run (attempt=1, attachments: []) -> EXCLUDED from ready_resume_unused, STAYS in started/submitRate!
+      // App 8: Pre-upload declined stopped run (attempt=1) with ONLY a non-resume cover letter -> EXCLUDED from ready_resume_unused, STAYS in started/submitRate!
       const t8 = base + 8_000;
       insertJob.run(
         8,
@@ -1422,7 +1439,13 @@ describe("live-proof ready_resume_unused matching, eligibility, pre-start cancel
         JSON.stringify({
           pageUrl: "https://boards.greenhouse.io/co8/jobs/8",
           answers: [],
-          attachments: [],
+          attachments: [
+            {
+              documentId: "document_attachment_8",
+              fileName: "cover-letter.pdf",
+              field: "Cover Letter",
+            },
+          ],
         }),
         "d8",
       );
@@ -1459,7 +1482,7 @@ describe("live-proof ready_resume_unused matching, eligibility, pre-start cancel
         "d9",
       );
 
-      // App 10: Submitted form with NO upload control recorded (attachments: [], tailored resumeArtifact) -> CREDITED (eligible, 0)
+      // App 10: Submitted form with attachments: [] and NO audit override -> FAILS CLOSED (eligible, 1)
       const t10 = base + 10_000;
       insertJob.run(
         10,
@@ -1503,7 +1526,7 @@ describe("live-proof ready_resume_unused matching, eligibility, pre-start cancel
         "d10",
       );
 
-      // App 11: Submitted form that HAD a resume upload control (observedFieldKeys) yet attachments: [] -> FLAGGED (eligible, 1)
+      // App 11: Submitted form where original_upload overrides a ready tailored resume -> FLAGGED (eligible, 1)
       const t11 = base + 11_000;
       insertJob.run(
         11,
@@ -1532,17 +1555,16 @@ describe("live-proof ready_resume_unused matching, eligibility, pre-start cancel
       insertDetails.run(
         11,
         JSON.stringify({
-          source: "tailored_export",
-          level: "tailored",
-          filePath: "/tmp/tailored-11.pdf",
-          fileName: "tailored-11.pdf",
+          source: "original_upload",
+          level: "original",
+          filePath: "/tmp/base-cv.pdf",
+          fileName: "base-cv.pdf",
         }),
         usageJson,
         JSON.stringify({
           pageUrl: "https://boards.greenhouse.io/co11/jobs/11",
-          observedFieldKeys: ["full_name", "resume_upload"],
           answers: [],
-          attachments: [],
+          attachments: [{ fileName: "base-cv.pdf" }],
         }),
         "d11",
       );
@@ -1591,26 +1613,57 @@ describe("live-proof ready_resume_unused matching, eligibility, pre-start cancel
     expect(sanitizedAppRows[11]?.started).toBe(0);
 
     // Eligible tailored ready resumes: 9 total (excludes level=original App 6, pre-upload stopped App 8, pre-start cancelled App 12).
-    // Used (4): App 1 (document_resume_), App 3 (.pdf->.docx), App 7 (ADR-0079 own_browser card path), App 10 (no upload control).
-    // Unused (5): App 2 (conflicting SHA-256), App 4 (document_letter_), App 5 (null pdf_path + null artifact), App 9 (stopped with wrong upload), App 11 (skipped upload control).
+    // Used (3): App 1 (document_resume_), App 3 (document_asset_${id}_docx), App 7 (ADR-0079 own_browser card path despite cover letter).
+    // Unused (6): App 2 (conflicting SHA-256), App 4 (document_letter_), App 5 (null pdf_path + null artifact fails closed),
+    //             App 9 (stopped with wrong upload), App 10 (submitted attachments: [] fails closed without audit), App 11 (original_upload override).
     expect(proof.metrics.readyResumeUnused).toMatchObject({
-      numerator: 5,
+      numerator: 6,
       denominator: 9,
     });
     expect(sanitizedAppRows.map((row) => row.ready_resume_unused)).toEqual([
       0, // App 1: document_resume_ match
       1, // App 2: conflicting savedSha256 on same .pdf
-      0, // App 3: .pdf -> .docx conversion stem match
+      0, // App 3: production Word copy document_asset_${id}_docx
       1, // App 4: non-resume document_letter_ prefix
-      1, // App 5: null pdf_path + null resumeArtifact
+      1, // App 5: null pdf_path + null resumeArtifact fails closed
       0, // App 6: intentional level="original"
-      0, // App 7: ADR-0079 own_browser handoff carrying tailored path
-      0, // App 8: pre-upload declined stopped (excluded)
+      0, // App 7: ADR-0079 own_browser handoff carrying tailored path (cover-letter-only attachments)
+      0, // App 8: pre-upload declined stopped (cover-letter-only attachments, excluded)
       1, // App 9: stopped with wrong uploaded resume
-      0, // App 10: submitted with no upload control recorded
-      1, // App 11: submitted skipping recorded upload control
+      1, // App 10: submitted with attachments: [] fails closed without audit override
+      1, // App 11: submitted with original_upload overriding tailored ready resume
       0, // App 12: never-claimed pre-start cancellation
     ]);
+
+    // Attesting App 10 via explicit audit override (readyResumeUsed: true) flips it from unused to used (5/9).
+    const overrideAuditPath = path.join(dir, "audit-upload-free.json");
+    writeFileSync(
+      overrideAuditPath,
+      JSON.stringify({
+        applications: [
+          {
+            app_id: 10,
+            job_id: 10,
+            classification: "verified-clean",
+            findings: [],
+            readyResumeUsed: true,
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const attested = computeCohortProof({
+      dbPath,
+      auditFiles: [overrideAuditPath],
+      sinceIso: "2026-12-05T00:00:00.000Z",
+      untilIso: "2026-12-06T00:00:00.000Z",
+      gitSha: "25499bff3",
+    });
+    expect(attested.proof.metrics.readyResumeUnused).toMatchObject({
+      numerator: 5,
+      denominator: 9,
+    });
+    expect(attested.sanitizedAppRows[9]?.ready_resume_unused).toBe(0);
   });
 
   test("overallPass passes on 0/0 NOT_APPLICABLE and pre-upload declines, and FAILS on any measured FAIL in ready_resume_unused, avoidable_needs_you, or complete_own_browser_handoffs", () => {
@@ -1641,6 +1694,7 @@ describe("live-proof ready_resume_unused matching, eligibility, pre-start cancel
     const runScenario = (
       seedExtra: (db: DatabaseSync, base: number) => void,
       auditApps: Array<Record<string, unknown>>,
+      thresholdOverrides: Record<string, unknown> = {},
     ) => {
       const dir = makeTempDir("live-proof-overall-");
       const dbPath = path.join(dir, "job-finder.sqlite");
@@ -1760,7 +1814,9 @@ describe("live-proof ready_resume_unused matching, eligibility, pre-start cancel
       const thresholdsPath = path.join(dir, "thresholds.json");
       writeFileSync(
         thresholdsPath,
-        JSON.stringify({ thresholds: baseThresholds }),
+        JSON.stringify({
+          thresholds: { ...baseThresholds, ...thresholdOverrides },
+        }),
         "utf8",
       );
 
@@ -1899,5 +1955,63 @@ describe("live-proof ready_resume_unused matching, eligibility, pre-start cancel
       verdict: "FAIL",
     });
     expect(handoffFail.overallPass).toBe(false);
+
+    // 5. Measured FAIL on quick_search_ttfr_median_ms with minQuickSearches: 0 (required: false) MUST still fail overallPass!
+    const ttfrFail = runScenario(
+      () => {},
+      [
+        {
+          app_id: 1,
+          job_id: 1,
+          classification: "verified-clean",
+          findings: [],
+        },
+      ],
+      {
+        minQuickSearches: 0,
+        minQuickSearchBoards: 0,
+        quickSearchTtfrMedianMsMax: 500, // measured median is 1000ms > 500ms
+      },
+    );
+    expect(
+      ttfrFail.verdicts.find(
+        (v: { id: string }) => v.id === "quick_search_ttfr_median_ms",
+      ),
+    ).toMatchObject({
+      required: false,
+      verdict: "FAIL",
+    });
+    expect(ttfrFail.overallPass).toBe(false);
+
+    // 6. ready_resume_unused_rate 0/0 -> NOT_APPLICABLE passes overallPass!
+    const zeroTailoredProof = runScenario(
+      (db) => {
+        db.prepare(
+          `UPDATE resumes SET level = 'original' WHERE job_id = 1`,
+        ).run();
+      },
+      [
+        {
+          app_id: 1,
+          job_id: 1,
+          classification: "verified-clean",
+          findings: [],
+        },
+      ],
+    );
+    expect(zeroTailoredProof.metrics.readyResumeUnused).toMatchObject({
+      numerator: 0,
+      denominator: 0,
+      rate: null,
+    });
+    expect(
+      zeroTailoredProof.verdicts.find(
+        (v: { id: string }) => v.id === "ready_resume_unused_rate",
+      ),
+    ).toMatchObject({
+      required: false,
+      verdict: "NOT_APPLICABLE",
+    });
+    expect(zeroTailoredProof.overallPass).toBe(true);
   });
 });
