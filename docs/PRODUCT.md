@@ -2,7 +2,7 @@
 
 Nestor is one local-first desktop app. Job Finder is the product. Live Assistant is parked until the owner approves Job Finder.
 
-This is the owner's scope, in their terms (2026-10-25). Where an older doc or ADR disagrees, this file wins.
+This is the owner's scope, in their terms (2026-10-25). Where an older doc or ADR disagrees, this file wins — except [ADR 0079](adr/0079-job-finder-is-a-harness.md), which governs Job Finder's harness mechanics, permissions, and Needs you rules wherever older prose disagrees.
 
 ## The rule
 
@@ -22,7 +22,7 @@ Someone imports a resume, finds lots of relevant jobs, gets a good resume for ea
 - **Find jobs:** a few simple choices before each search — which sites, how to search, what to keep — replace the Search plans screen; how picky is the list's fit floor, which the next search records. Searches run in the background, the app stays usable, jobs show up as they're found with fit scores and duplicates merged, and a repeat search adds only new ones. Triage is fast: list and detail, keys or clicks, select some or all, shortlist, hide, Undo, and easy ways to move things back.
 - **Shortlisted:** the resume starts writing the moment a job is shortlisted, at the Profile level, many at once. The AI fixes its own flagged problems, with no chores for the person. Apply works as soon as a resume is written, approved or not; approving it is the person's own marker.
 - **Resume editor:** editing, preview, PDF/export and approval.
-- **Apply:** one setting — either fill everything and leave it for the person's click, or send it for them. Apply one, the selected ones, the page or all, in background tabs, several at once but never unlimited. Only sign-in, CAPTCHA, MFA and questions it really can't answer come to the person, asked once and remembered.
+- **Apply:** one setting — either fill everything and leave it for the person's click, or send it for them. Apply one, the selected ones, the page or all, in background tabs, several at once but never unlimited. Needs you receives only what the person alone has: a missing fact not in their profile, resume, or saved answers (asked once and remembered); a secret the vault lacks (such as non-email MFA); or a sign-in, CAPTCHA/anti-bot check, or submission step that still fails after a real attempt, handed off on the open page or in the person's own browser ([ADR 0079](adr/0079-job-finder-is-a-harness.md)).
 - **Needs you:** the one place for what only the person can do. Form answers live only here.
 - **Applications:** a real tracker, with statuses, replies and interviews, built for about 200 applications a week.
 - **Settings:** shorter, with one home per setting.
@@ -34,8 +34,8 @@ Original, Light, Tailored, Aggressive, exactly as they are now. Don't reword Agg
 
 ## Applying and pacing
 
-- Send for me is the person's authorization. Final submission, account creation, credentials, CAPTCHA and MFA otherwise stay the person's unless they authorize the step (ADR 0012, ADR 0024). Routine application declarations, including background-check consent, are on by default and the person can turn any off (ADR 0027).
-- Pacing is automatic, so job sites don't block the person, but never slower than needed. There is no daily-limit setting. The send guards stay.
+- Send for me is the person's authorization, and the person's settings act as instructions for the in-app model ([ADR 0079](adr/0079-job-finder-is-a-harness.md)). Sign-ins, account creation, emailed verification codes, required agreements, and CAPTCHA/anti-bot checks are attempted within those permissions rather than paused up front; Needs you holds only what the person alone has (a missing fact, a secret the vault lacks, non-email MFA, creating a new Google account, or a step that still fails after a real attempt, handed off on the open page or in the person's own browser).
+- Pacing is automatic without artificial step, turn, retry, or wall-clock budgets, and never slower than needed. The send guards (single send path, send ledger recording intent and outcome, no automatic replay after an uncertain send), exact receipts/lineage, and any numeric limits the person sets stay.
 
 ## Cut
 

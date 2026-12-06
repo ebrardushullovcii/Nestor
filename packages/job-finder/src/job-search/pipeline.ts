@@ -1215,7 +1215,7 @@ export function createSearchPipeline(input: {
             if (addedId !== undefined) {
               const updated = deps.store
                 .sql(
-                  "UPDATE jobs SET stage = 'hidden', stage_at = ?, stage_note = ? WHERE id = ? AND stage = 'found'",
+                  "UPDATE jobs SET stage = 'hidden', hide_owner = 'person', stage_at = ?, stage_note = ? WHERE id = ? AND stage = 'found'",
                 )
                 .run(
                   Date.now(),

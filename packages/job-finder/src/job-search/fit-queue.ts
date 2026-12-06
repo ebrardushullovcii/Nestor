@@ -201,6 +201,7 @@ export function createFitQueue(
   };
   /** Listings this queue is waiting on because another queue asked first. */
   const waiting = new Map<number, Promise<void>>();
+  const waitingMeta = new Map<number, { queuedAt: number; fresh: boolean }>();
   const stopped = new Promise<void>((resolve) => {
     if (signal.aborted) resolve();
     else signal.addEventListener("abort", () => resolve(), { once: true });
@@ -397,7 +398,10 @@ export function createFitQueue(
         const [first, ...rest] = asked;
         const remaining = new Set(rest.map((job) => job.id));
         for (const { job, queuedAt } of batch.entries)
-          if (remaining.has(job.id)) addPending(job.id, queuedAt);
+          if (remaining.has(job.id)) {
+            addPending(job.id, queuedAt);
+            if (batch.freshIds?.has(job.id)) freshIds.add(job.id);
+          }
         asked = [first!];
       }
       activePrefix = batchPrefix;
@@ -580,14 +584,34 @@ export function createFitQueue(
   };
 
   /** Takes the listing up again once the other queue's request has answered. */
-  const awaitFlight = (id: number, queuedAt: number, flight: Promise<void>) => {
+  const awaitFlight = (
+    id: number,
+    queuedAt: number,
+    fresh: boolean,
+    flight: Promise<void>,
+  ) => {
+    const existing = waitingMeta.get(id);
+    if (existing) {
+      existing.queuedAt = Math.min(existing.queuedAt, queuedAt);
+      existing.fresh ||= fresh;
+    } else {
+      waitingMeta.set(id, { queuedAt, fresh });
+    }
     if (waiting.has(id)) return;
     waiting.set(
       id,
       flight.then(() => {
         waiting.delete(id);
+        const meta = waitingMeta.get(id);
+        waitingMeta.delete(id);
         if (signal.aborted) return;
-        addPending(id, queuedAt);
+        const job = deps.store.getJobForFit(id);
+        if (!eligible(job)) {
+          watchApplicationFitsWhileBusy();
+          return;
+        }
+        if (meta?.fresh) freshIds.add(id);
+        addPending(id, meta?.queuedAt ?? queuedAt);
         pump();
       }),
     );
@@ -623,9 +647,10 @@ export function createFitQueue(
         break;
       }
       const queuedAt = pending.get(id)!;
+      const wasFresh = freshIds.has(id);
       const flight = requests.inFlight.get(id);
       const job = flight ? null : deps.store.getJobForFit(id);
-      if (flight) awaitFlight(id, queuedAt, flight);
+      if (flight) awaitFlight(id, queuedAt, wasFresh, flight);
       if (!eligible(job)) {
         pending.delete(id);
         freshIds.delete(id);
@@ -699,6 +724,7 @@ export function createFitQueue(
       clearTimer();
       pending.clear();
       freshIds.clear();
+      waitingMeta.clear();
       requests.wake.delete(pump);
       return;
     }
@@ -780,7 +806,8 @@ export function createFitQueue(
     if (change.cause !== "application_fit") return;
     // A large invalidation omits IDs from its notification. The durable
     // ready lane is the source of truth in that case.
-    const ids = change.ids ?? deps.store.unscoredJobIds(Number.MAX_SAFE_INTEGER);
+    const ids =
+      change.ids ?? deps.store.unscoredJobIds(Number.MAX_SAFE_INTEGER);
     for (const id of ids) {
       employerPriority.add(id);
       addPending(id);

@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 2,
+  "pricingPerMillionTokensUsd": {
+    "model": "deepseek-v4.1-flash",
+    "input": 0.15,
+    "cachedInput": 0.003,
+    "output": 0.6
+  },
+  "thresholds": {
+    "minCohortStarts": 50,
+    "submitRateOverallMin": 0.5,
+    "submitRateSupportedAtsMin": 0.65,
+    "handsFreeRateOverallMin": 0.4,
+    "handsFreeRateOverallWilsonLowMin": 0.398,
+    "handsFreeRateSupportedAtsMin": 0.55,
+    "wrongContactIdentityRateMax": 0.0,
+    "auditCoverageMin": 1.0,
+    "duplicateSendCountMax": 0,
+    "uncertainSendCountMax": 0,
+    "ledgerParityMismatchCountMax": 0,
+    "avoidableNeedsYouRateMax": 0.1,
+    "closedJobWriterCallsMax": 0,
+    "readyResumeUnusedRateMax": 0.05,
+    "completeOwnBrowserHandoffsMin": 0.9,
+    "minQuickSearches": 1,
+    "minQuickSearchBoards": 1,
+    "quickSearchTtfrMedianMsMax": 144000,
+    "maxTotalSpendUsd": 10.0,
+    "spendPerStartUsdMax": 0.5,
+    "spendPerSendUsdMax": 1.0
+  }
+}
