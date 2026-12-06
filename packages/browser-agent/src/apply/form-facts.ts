@@ -16,10 +16,25 @@ function fileNameBoundaryPattern(fileName: string): RegExp {
   );
 }
 
+const UPLOAD_FAILURE_OR_REMOVAL_CONTEXT_RE =
+  /\b(?:failed\s+to\s+upload|upload\s+failed|could\s+not\s+(?:be\s+)?upload(?:ed)?|unable\s+to\s+upload|failed\s+to\s+attach|could\s+not\s+(?:be\s+)?attach(?:ed)?|upload\s+error|was\s+rejected|rejected|invalid\s+file|unsupported\s+file|too\s+large|exceeds\s+(?:the\s+)?(?:max|maximum|file\s+size)|was\s+removed|has\s+been\s+removed|removed\s+successfully|file\s+deleted)\b/i;
+
+function textShowsFilePositively(text: string, pattern: RegExp): boolean {
+  if (!text || !pattern.test(text)) return false;
+  for (const segment of text.split(/(?:\r?\n|(?<=[.!?])\s+)/u)) {
+    if (!segment || !pattern.test(segment)) continue;
+    if (!UPLOAD_FAILURE_OR_REMOVAL_CONTEXT_RE.test(segment)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * True when an exact previously uploaded filename is visibly shown on the
  * current form observation, including forms that hide or unmount the file input
- * once a file is already attached on the server.
+ * once a file is already attached on the server. Rejects error/removal messages
+ * such as `"resume.pdf failed to upload"`.
  */
 export function isFileNameVisiblyPresentOnForm(
   observation: ApplyFormObservation,
@@ -28,30 +43,41 @@ export function isFileNameVisiblyPresentOnForm(
   const trimmed = fileName.trim();
   if (!trimmed) return false;
   const pattern = fileNameBoundaryPattern(trimmed);
+  if (observation.validationErrors.some((error) => pattern.test(error))) {
+    return false;
+  }
   if (
-    pattern.test(observation.bodyTextForQuestions ?? "") ||
-    pattern.test(observation.bodyTextExcerpt)
+    textShowsFilePositively(observation.bodyTextForQuestions ?? "", pattern) ||
+    textShowsFilePositively(observation.bodyTextExcerpt, pattern)
   ) {
     return true;
   }
-  if (observation.headings.some((heading) => pattern.test(heading.text))) {
-    return true;
-  }
   if (
-    observation.summaryRows?.some(
-      (row) => pattern.test(row.label) || pattern.test(row.value),
+    observation.headings.some((heading) =>
+      textShowsFilePositively(heading.text, pattern),
     )
   ) {
     return true;
   }
   if (
-    observation.links.some((link) => link.visible && pattern.test(link.label))
+    observation.summaryRows?.some(
+      (row) =>
+        textShowsFilePositively(row.label, pattern) ||
+        textShowsFilePositively(row.value, pattern),
+    )
+  ) {
+    return true;
+  }
+  if (
+    observation.links.some(
+      (link) => link.visible && textShowsFilePositively(link.label, pattern),
+    )
   ) {
     return true;
   }
   if (
     observation.clickables.some(
-      (item) => item.visible && pattern.test(item.label),
+      (item) => item.visible && textShowsFilePositively(item.label, pattern),
     )
   ) {
     return true;
@@ -60,15 +86,26 @@ export function isFileNameVisiblyPresentOnForm(
   return observation.controls.some((control) => {
     if (control.kind === "file") {
       const upload = control.upload;
+      if (
+        upload?.error ||
+        upload?.ariaInvalid ||
+        upload?.network === "rejected"
+      )
+        return false;
       return Boolean(
         upload?.fileName?.toLowerCase() === lower ||
         upload?.inputFiles?.some((file) => file.name.toLowerCase() === lower) ||
-        (upload && pattern.test(`${upload.described}\n${upload.nearby}`)),
+        (upload &&
+          textShowsFilePositively(
+            `${upload.described}\n${upload.nearby}`,
+            pattern,
+          )),
       );
     }
     return Boolean(
       control.visible &&
-      (pattern.test(control.label) || pattern.test(control.value)),
+      (textShowsFilePositively(control.label, pattern) ||
+        textShowsFilePositively(control.value, pattern)),
     );
   });
 }

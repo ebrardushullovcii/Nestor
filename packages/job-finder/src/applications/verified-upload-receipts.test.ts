@@ -1,0 +1,432 @@
+import {
+  ApplicationResumeArtifactSchema,
+  ApplicationReviewCardSchema,
+  type ApplicationAttemptProgress,
+  type ApplicationResumeArtifact,
+} from "@nestor/contracts";
+import { describe, expect, it } from "vitest";
+import {
+  buildAttemptUploadReceiptsFromProgress,
+  buildAttemptUploadReceiptsFromReview,
+  collectVerifiedUploadReceipts,
+  selectReviewWithSendSnapshot,
+} from "./verified-upload-receipts";
+
+const SHA_A = "a".repeat(64);
+const SHA_B = "b".repeat(64);
+const SHA_C = "c".repeat(64);
+
+function makeArtifact(
+  id: string,
+  fileName: string,
+  sha256: string,
+): ApplicationResumeArtifact {
+  return ApplicationResumeArtifactSchema.parse({
+    id,
+    jobId: "319",
+    source: "tailored_export",
+    sourceDocumentId: null,
+    exportArtifactId: `export_${id}`,
+    fileName,
+    filePath: `/tmp/${id}/${fileName}`,
+    sha256,
+    approvedAt: "2026-12-05T10:00:00.000Z",
+    level: "tailored",
+  });
+}
+
+describe("verified-upload-receipts", () => {
+  it("resolves explicit documentId authoritatively before priorReceipts so a regenerated same-filename resume keeps shaB instead of shaA", () => {
+    const art1 = makeArtifact("art1", "Candidate_Resume.pdf", SHA_A);
+    const art2 = makeArtifact("art2", "Candidate_Resume.pdf", SHA_B);
+    const findResumeArtifact = (artifactId: string) =>
+      artifactId === art1.id ? art1 : artifactId === art2.id ? art2 : null;
+
+    const priorReceipts = buildAttemptUploadReceiptsFromProgress({
+      progress: {
+        pageUrl: "https://careers.jobscore.com/careers/acme/jobs/319/apply",
+        uploadedFiles: [
+          {
+            field: "Resume",
+            fileName: "Candidate_Resume.pdf",
+            documentId: `document_resume_${art1.id}`,
+          },
+        ],
+      },
+      attempt: 1,
+      currentArtifact: art1,
+      attachmentArtifacts: [],
+      findResumeArtifact,
+    });
+    expect(priorReceipts).toEqual([
+      expect.objectContaining({
+        documentId: `document_resume_${art1.id}`,
+        savedSha256: SHA_A,
+      }),
+    ]);
+
+    // Attempt 2 uploads regenerated art2 with the exact same filename.
+    // Explicit documentId must resolve shaB from art2, NEVER inherit shaA from priorReceipts.
+    const attempt2Receipts = buildAttemptUploadReceiptsFromProgress({
+      progress: {
+        pageUrl: "https://careers.jobscore.com/careers/acme/jobs/319/apply",
+        uploadedFiles: [
+          {
+            field: "Resume",
+            fileName: "Candidate_Resume.pdf",
+            documentId: `document_resume_${art2.id}`,
+          },
+        ],
+      },
+      attempt: 2,
+      currentArtifact: art2,
+      attachmentArtifacts: [],
+      findResumeArtifact,
+      priorReceipts,
+    });
+    expect(attempt2Receipts).toEqual([
+      expect.objectContaining({
+        documentId: `document_resume_${art2.id}`,
+        savedSha256: SHA_B,
+        origin: "https://careers.jobscore.com",
+        pageUrl: "https://careers.jobscore.com/careers/acme/jobs/319/apply",
+      }),
+    ]);
+
+    // Even if findResumeArtifact misses art2, a conflicting priorReceipt documentId
+    // must NEVER donate its savedSha256 via filename fallback.
+    const unknownArt = makeArtifact("art3", "Candidate_Resume.pdf", SHA_C);
+    const conflictingReceipts = buildAttemptUploadReceiptsFromProgress({
+      progress: {
+        pageUrl: "https://careers.jobscore.com/careers/acme/jobs/319/apply",
+        uploadedFiles: [
+          {
+            field: "Resume",
+            fileName: "Candidate_Resume.pdf",
+            documentId: "document_resume_unarchived_id",
+          },
+        ],
+      },
+      attempt: 3,
+      currentArtifact: unknownArt,
+      attachmentArtifacts: [],
+      findResumeArtifact: () => null,
+      priorReceipts,
+    });
+    expect(conflictingReceipts).toEqual([
+      expect.objectContaining({
+        documentId: "document_resume_unarchived_id",
+      }),
+    ]);
+    expect(conflictingReceipts[0]?.savedSha256).toBeUndefined();
+  });
+
+  it("does not stamp currentArtifact onto an earlier legacy attempt lacking documentId", () => {
+    const currentArtifact = makeArtifact("art2", "Resume.pdf", SHA_B);
+    const earlierAttemptProgress: (ApplicationAttemptProgress & {
+      attempt: number;
+    })[] = [
+      {
+        attempt: 1,
+        pageUrl: "https://careers.jobscore.com/careers/acme/jobs/319/apply",
+        step: { label: null, index: null, total: null },
+        filledFields: [],
+        uploadedFiles: [
+          {
+            field: "Resume",
+            fileName: "Resume.pdf",
+          },
+        ],
+      },
+    ];
+
+    const collected = collectVerifiedUploadReceipts({
+      currentAttempt: 2,
+      earlierAttemptProgress,
+      previousReview: null,
+      previousAttempt: undefined,
+      currentArtifact,
+      attachmentArtifacts: [],
+      findResumeArtifact: () => null,
+    });
+
+    expect(collected).toHaveLength(1);
+    expect(collected[0]).toMatchObject({
+      origin: "https://careers.jobscore.com",
+      pageUrl: "https://careers.jobscore.com/careers/acme/jobs/319/apply",
+      field: "Resume",
+      fileName: "Resume.pdf",
+      retained: true,
+    });
+    expect(collected[0]?.documentId).toBeUndefined();
+    expect(collected[0]?.savedSha256).toBeUndefined();
+  });
+
+  it("fails closed when previousReview.pageUrl is null and no attempt origin is known", () => {
+    const currentArtifact = makeArtifact("art1", "Resume.pdf", SHA_A);
+    const previousReview = ApplicationReviewCardSchema.parse({
+      siteLabel: "JobScore",
+      pageUrl: null,
+      answers: [],
+      attachments: [
+        {
+          label: "Your CV",
+          fileName: "Resume.pdf",
+          field: "Resume",
+          documentId: `document_resume_${currentArtifact.id}`,
+          savedSha256: SHA_A,
+        },
+      ],
+      preparedAt: "2026-12-05T10:00:00.000Z",
+    });
+
+    const collected = collectVerifiedUploadReceipts({
+      currentAttempt: 2,
+      earlierAttemptProgress: [],
+      previousReview,
+      previousAttempt: 1,
+      currentArtifact,
+      attachmentArtifacts: [],
+      findResumeArtifact: () => currentArtifact,
+    });
+
+    expect(collected).toEqual([]);
+  });
+
+  it("preserves Origin A after cross-origin navigation instead of stamping Origin B", () => {
+    const art1 = makeArtifact("art1", "Tailored.pdf", SHA_A);
+    const findResumeArtifact = () => art1;
+
+    // Upload happened on Origin A, then primaryObservation navigated to Origin B.
+    const progressReceipts = buildAttemptUploadReceiptsFromProgress({
+      progress: {
+        pageUrl: "https://origin-b.example/confirmation",
+        uploadedFiles: [
+          {
+            field: "Resume",
+            fileName: "Tailored.pdf",
+            documentId: `document_resume_${art1.id}`,
+            origin: "https://origin-a.example",
+            pageUrl: "https://origin-a.example/jobs/319/apply",
+          },
+        ],
+      },
+      attempt: 1,
+      currentArtifact: art1,
+      attachmentArtifacts: [],
+      findResumeArtifact,
+    });
+    expect(progressReceipts).toEqual([
+      expect.objectContaining({
+        origin: "https://origin-a.example",
+        pageUrl: "https://origin-a.example/jobs/319/apply",
+        savedSha256: SHA_A,
+      }),
+    ]);
+
+    // Same for review card attachments carrying Origin A in fieldKey while review.pageUrl is Origin B.
+    const reviewReceipts = buildAttemptUploadReceiptsFromReview({
+      attachments: [
+        {
+          fieldKey:
+            "https://origin-a.example/jobs/319/apply|1|field:file:resume|Resume",
+          label: "Your CV",
+          fileName: "Tailored.pdf",
+          field: "Resume",
+          documentId: `document_resume_${art1.id}`,
+          savedSha256: SHA_A,
+        },
+      ],
+      pageUrl: "https://origin-b.example/thanks",
+      attempt: 1,
+      currentArtifact: art1,
+      attachmentArtifacts: [],
+      findResumeArtifact,
+    });
+    expect(reviewReceipts).toEqual([
+      expect.objectContaining({
+        origin: "https://origin-a.example",
+        pageUrl: "https://origin-a.example/jobs/319/apply",
+      }),
+    ]);
+  });
+
+  it("durably invalidates prior receipts after explicit deletion or replacement without losing uploads across stopped attempts", () => {
+    const art1 = makeArtifact("art1", "old-resume.pdf", SHA_A);
+    const art2 = makeArtifact("art2", "new-resume.pdf", SHA_B);
+    const findResumeArtifact = (artifactId: string) =>
+      artifactId === art1.id ? art1 : artifactId === art2.id ? art2 : null;
+    const jobUrl = "https://careers.jobscore.com/careers/acme/jobs/319/apply";
+
+    // 1. Explicit deletion in Attempt 2 invalidates Attempt 1's upload (including previousReview from Attempt 1).
+    const attempt1Review = ApplicationReviewCardSchema.parse({
+      siteLabel: "JobScore",
+      pageUrl: jobUrl,
+      answers: [],
+      attachments: [
+        {
+          label: "Your CV",
+          fileName: "old-resume.pdf",
+          field: "Resume",
+          documentId: `document_resume_${art1.id}`,
+          savedSha256: SHA_A,
+        },
+      ],
+      preparedAt: "2026-12-05T10:00:00.000Z",
+    });
+    const afterDeletion = collectVerifiedUploadReceipts({
+      currentAttempt: 3,
+      earlierAttemptProgress: [
+        {
+          attempt: 1,
+          pageUrl: jobUrl,
+          step: { label: null, index: null, total: null },
+          filledFields: [],
+          uploadedFiles: [
+            {
+              field: "Resume",
+              fileName: "old-resume.pdf",
+              documentId: `document_resume_${art1.id}`,
+            },
+          ],
+          uploadReceipts: [
+            {
+              field: "Resume",
+              label: "Your CV",
+              fileName: "old-resume.pdf",
+              documentId: `document_resume_${art1.id}`,
+              savedSha256: SHA_A,
+              origin: "https://careers.jobscore.com",
+              pageUrl: jobUrl,
+            },
+          ],
+        },
+        {
+          attempt: 2,
+          pageUrl: jobUrl,
+          step: { label: null, index: null, total: null },
+          filledFields: [],
+          uploadedFiles: [],
+          invalidatedUploadReceipts: [
+            {
+              origin: "https://careers.jobscore.com",
+              pageUrl: jobUrl,
+              field: "Resume",
+              fileName: "old-resume.pdf",
+              reason: "removed",
+            },
+          ],
+        },
+      ],
+      previousReview: attempt1Review,
+      previousAttempt: 1,
+      currentArtifact: art2,
+      attachmentArtifacts: [],
+      findResumeArtifact,
+    });
+    expect(afterDeletion).toEqual([]);
+
+    // 2. Replacement in Attempt 2 supersedes Attempt 1's old-resume.pdf so Attempt 3 sees only new-resume.pdf.
+    const afterReplacement = collectVerifiedUploadReceipts({
+      currentAttempt: 3,
+      earlierAttemptProgress: [
+        {
+          attempt: 1,
+          pageUrl: jobUrl,
+          step: { label: null, index: null, total: null },
+          filledFields: [],
+          uploadedFiles: [
+            {
+              field: "Resume",
+              fileName: "old-resume.pdf",
+              documentId: `document_resume_${art1.id}`,
+            },
+          ],
+          uploadReceipts: [
+            {
+              field: "Resume",
+              label: "Your CV",
+              fileName: "old-resume.pdf",
+              documentId: `document_resume_${art1.id}`,
+              savedSha256: SHA_A,
+              origin: "https://careers.jobscore.com",
+              pageUrl: jobUrl,
+            },
+          ],
+        },
+        {
+          attempt: 2,
+          pageUrl: jobUrl,
+          step: { label: null, index: null, total: null },
+          filledFields: [],
+          uploadedFiles: [
+            {
+              field: "Resume",
+              fileName: "new-resume.pdf",
+              documentId: `document_resume_${art2.id}`,
+            },
+          ],
+          uploadReceipts: [
+            {
+              field: "Resume",
+              label: "Your CV",
+              fileName: "new-resume.pdf",
+              documentId: `document_resume_${art2.id}`,
+              savedSha256: SHA_B,
+              origin: "https://careers.jobscore.com",
+              pageUrl: jobUrl,
+            },
+          ],
+          invalidatedUploadReceipts: [
+            {
+              origin: "https://careers.jobscore.com",
+              pageUrl: jobUrl,
+              field: "Resume",
+              fileName: "old-resume.pdf",
+              reason: "replaced",
+            },
+          ],
+        },
+      ],
+      previousReview: null,
+      previousAttempt: undefined,
+      currentArtifact: art2,
+      attachmentArtifacts: [],
+      findResumeArtifact,
+    });
+    expect(afterReplacement).toEqual([
+      expect.objectContaining({
+        fileName: "new-resume.pdf",
+        documentId: `document_resume_${art2.id}`,
+        savedSha256: SHA_B,
+        origin: "https://careers.jobscore.com",
+        pageUrl: jobUrl,
+        retained: true,
+      }),
+    ]);
+  });
+
+  it("preserves snapshot attachments when the final submitted step had zero text answers", () => {
+    const emptyReview = ApplicationReviewCardSchema.parse({
+      siteLabel: "JobScore",
+      pageUrl: "https://careers.jobscore.com/careers/acme/jobs/319/apply",
+      answers: [],
+      attachments: [],
+      preparedAt: "2026-12-05T10:00:00.000Z",
+    });
+    const snapshotReview = ApplicationReviewCardSchema.parse({
+      ...emptyReview,
+      attachments: [
+        {
+          label: "Your CV",
+          fileName: "Resume.pdf",
+          field: "Resume",
+          savedSha256: SHA_A,
+          retained: true,
+        },
+      ],
+    });
+    const selected = selectReviewWithSendSnapshot(snapshotReview, emptyReview);
+    expect(selected?.attachments).toEqual(snapshotReview.attachments);
+  });
+});

@@ -571,6 +571,8 @@ export interface EarlierAttachment {
 export interface PriorUploadReceipt extends EarlierAttachment {
   /** Page origin on which the upload was verified in an earlier attempt. */
   origin?: string | undefined;
+  /** Sanitized page URL (origin + path) where the upload was verified. */
+  pageUrl?: string | undefined;
 }
 
 export interface ApplyAttachedDocument {

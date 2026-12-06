@@ -37,6 +37,7 @@ import {
   type ApplicationAfterPressObservation,
   type ApplicationAttemptProgress,
   type ApplicationAttemptQuestion,
+  type ApplicationUploadInvalidation,
   type ApplyPersonRequest,
   type ApplyFinishSendOutcome,
   type ApplyWriteResult,
@@ -87,7 +88,9 @@ import { reviewFieldKey, screenKey } from "./form-replay";
 import {
   clearSupersededAttachmentsOnUpload,
   reconcileTrackedAttachments,
+  sanitizeUploadPageUrl,
   seedPriorUploadReceipts,
+  serializeProgressUploadedFiles,
   type LiveUploadStatus,
   type RetainedAttachmentSeen,
   type TrackedAttemptedAttachment,
@@ -485,6 +488,9 @@ async function runApplyAgentPrivate(
         },
         screen,
         origin: observation.origin,
+        ...(sanitizeUploadPageUrl(observation.url)
+          ? { pageUrl: sanitizeUploadPageUrl(observation.url) }
+          : {}),
         frame: JSON.stringify(control.frame),
         controlKey: control.fileControlKey,
         ref: control.ref,
@@ -509,6 +515,7 @@ async function runApplyAgentPrivate(
       retainedAttachmentsSeen,
       screenUploadStatuses,
       uploadResets,
+      invalidatedUploads,
     });
   };
   const timeline = (input.earlierActivity ?? []).map((entry) => ({
@@ -538,6 +545,7 @@ async function runApplyAgentPrivate(
   const retainedAttachmentsSeen = new Map<string, RetainedAttachmentSeen>();
   const screenUploadStatuses = new Map<string, LiveUploadStatus[]>();
   const uploadResets: RetainedAttachmentSeen[] = [];
+  const invalidatedUploads = new Map<string, ApplicationUploadInvalidation>();
   let priorOriginFailedSends = 0;
   type UploadAttemptRecord = {
     field: string;
@@ -1565,19 +1573,21 @@ async function runApplyAgentPrivate(
       field: label,
       value: answer.value,
     }));
+    const currentPageUrl = url.origin + url.pathname;
     const progress = redactVerificationData({
-      pageUrl: url.origin + url.pathname,
+      pageUrl: currentPageUrl,
       step: primaryObservation.step,
       filledFields: [...new Set(values.map(({ field }) => field))],
       filledValues: values,
       ...(investigations.length ? { investigations: [...investigations] } : {}),
-      uploadedFiles: [...reviewAttachments.values()].map(
-        ({ controlLabel, fileName, documentId }) => ({
-          field: controlLabel,
-          fileName,
-          ...(documentId === undefined ? {} : { documentId }),
-        }),
-      ),
+      uploadedFiles: serializeProgressUploadedFiles({
+        reviewAttachments,
+        attemptedAttachments,
+        currentPageUrl,
+      }),
+      ...(invalidatedUploads.size
+        ? { invalidatedUploadReceipts: [...invalidatedUploads.values()] }
+        : {}),
     });
     const snapshot = JSON.stringify(progress);
     if (snapshot === lastSavedProgress) return;
@@ -2241,11 +2251,15 @@ async function runApplyAgentPrivate(
           reviewAttachments,
           retainedAttachmentsSeen,
           priorUploadReceipts,
+          invalidatedUploads,
         });
         attemptedAttachments.set(fieldKey, {
           entry,
           screen,
           origin: before.origin,
+          ...(sanitizeUploadPageUrl(before.url)
+            ? { pageUrl: sanitizeUploadPageUrl(before.url) }
+            : {}),
           frame,
           controlKey: control?.fileControlKey,
           ref: control?.ref ?? "",

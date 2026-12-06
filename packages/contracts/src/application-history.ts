@@ -56,9 +56,23 @@ export const ApplicationSendInvestigationSchema = z
 export const ApplicationUploadReceiptSchema =
   ApplicationReviewAttachmentSchema.extend({
     origin: z.string().url().optional(),
+    pageUrl: z.string().url().optional(),
   }).strict();
 export type ApplicationUploadReceipt = z.infer<
   typeof ApplicationUploadReceiptSchema
+>;
+
+export const ApplicationUploadInvalidationSchema = z
+  .object({
+    origin: z.string().url(),
+    pageUrl: z.string().url().optional(),
+    field: z.string().min(1).optional(),
+    fileName: z.string().min(1),
+    reason: z.enum(["removed", "replaced", "rejected"]),
+  })
+  .strict();
+export type ApplicationUploadInvalidation = z.infer<
+  typeof ApplicationUploadInvalidationSchema
 >;
 
 /** Last observed application page and form activity before a run ended. */
@@ -75,10 +89,16 @@ export const ApplicationAttemptProgressSchema = z.object({
       field: z.string(),
       fileName: z.string(),
       documentId: z.string().optional(),
+      origin: z.string().url().optional(),
+      pageUrl: z.string().url().optional(),
     }),
   ),
   /** Verified upload receipts persisted per attempt, independent of page retention. */
   uploadReceipts: z.array(ApplicationUploadReceiptSchema).optional(),
+  /** Explicit upload removals, replacements, or rejections observed in this attempt. */
+  invalidatedUploadReceipts: z
+    .array(ApplicationUploadInvalidationSchema)
+    .optional(),
   /** Recorded before a send can consume this call, independently of later page reads. */
   sends: z
     .array(

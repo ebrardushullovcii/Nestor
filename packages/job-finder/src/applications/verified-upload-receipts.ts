@@ -1,14 +1,30 @@
 import {
   ApplicationUploadReceiptSchema,
+  normalizeFormQuestionPrompt,
   type ApplicationAttemptProgress,
   type ApplicationResumeArtifact,
   type ApplicationReviewAttachment,
   type ApplicationReviewCard,
+  type ApplicationUploadInvalidation,
   type ApplicationUploadReceipt,
 } from "@nestor/contracts";
 
 const RESUME_DOCUMENT_PREFIX = "document_resume_";
 const ASSET_DOCUMENT_PREFIX = "document_asset_";
+
+const TRAILING_STEP_SEGMENTS = new Set([
+  "apply",
+  "application",
+  "applymanually",
+  "review",
+  "submit",
+  "form",
+  "resume",
+  "cv",
+  "experience",
+  "questions",
+  "confirm",
+]);
 
 export interface AttachmentArtifactSummary {
   assetId: string;
@@ -31,6 +47,78 @@ export function originOfUrl(
   }
 }
 
+export function sanitizePageUrl(
+  url: string | null | undefined,
+): string | undefined {
+  if (!url) return undefined;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "http:" || parsed.protocol === "https:"
+      ? `${parsed.origin}${parsed.pathname}`
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function pageUrlFromFieldKey(fieldKey: string | undefined): string | undefined {
+  if (!fieldKey) return undefined;
+  return sanitizePageUrl(fieldKey.split("|")[0]);
+}
+
+function normalizedPostingScopeSegments(pathname: string): string[] {
+  const segments = pathname.toLowerCase().split("/").filter(Boolean);
+  while (
+    segments.length > 1 &&
+    TRAILING_STEP_SEGMENTS.has(segments[segments.length - 1] ?? "")
+  ) {
+    segments.pop();
+  }
+  return segments;
+}
+
+function postingScopesOverlap(
+  leftPageUrl: string | undefined,
+  rightPageUrl: string | undefined,
+): boolean {
+  if (!leftPageUrl || !rightPageUrl) return true;
+  let leftParsed: URL;
+  let rightParsed: URL;
+  try {
+    leftParsed = new URL(leftPageUrl);
+    rightParsed = new URL(rightPageUrl);
+  } catch {
+    return false;
+  }
+  if (leftParsed.origin !== rightParsed.origin) return false;
+  const leftRaw = leftParsed.pathname.toLowerCase().split("/").filter(Boolean);
+  const rightRaw = rightParsed.pathname
+    .toLowerCase()
+    .split("/")
+    .filter(Boolean);
+  if (leftRaw.length === 0 || rightRaw.length === 0) return true;
+  const leftScope = normalizedPostingScopeSegments(leftParsed.pathname);
+  const rightScope = normalizedPostingScopeSegments(rightParsed.pathname);
+  const shorter =
+    leftScope.length <= rightScope.length ? leftScope : rightScope;
+  const longer = leftScope.length <= rightScope.length ? rightScope : leftScope;
+  if (shorter.length === 1) {
+    return (
+      leftScope.length === rightScope.length && leftScope[0] === rightScope[0]
+    );
+  }
+  return shorter.every((segment, index) => longer[index] === segment);
+}
+
+function sameNonEmptyPrompt(
+  left: string | undefined,
+  right: string | undefined,
+): boolean {
+  const a = normalizeFormQuestionPrompt(left ?? "");
+  const b = normalizeFormQuestionPrompt(right ?? "");
+  return a.length > 0 && a === b;
+}
+
 function resolveAttachmentIdentity(input: {
   fileName: string;
   field: string;
@@ -39,6 +127,7 @@ function resolveAttachmentIdentity(input: {
   savedSha256?: string;
   origin?: string;
   attempt: number;
+  allowCurrentArtifactFilenameFallback: boolean;
   currentArtifact: ApplicationResumeArtifact;
   attachmentArtifacts: readonly AttachmentArtifactSummary[];
   findResumeArtifact: (
@@ -56,6 +145,7 @@ function resolveAttachmentIdentity(input: {
     field,
     origin,
     attempt,
+    allowCurrentArtifactFilenameFallback,
     currentArtifact,
     attachmentArtifacts,
     findResumeArtifact,
@@ -64,20 +154,9 @@ function resolveAttachmentIdentity(input: {
   let documentId = input.documentId;
   let savedSha256 = input.savedSha256?.toLowerCase();
   let label = input.label?.trim() || "";
-
   const lowerName = fileName.toLowerCase();
-  const priorMatch = priorReceipts?.find(
-    (receipt) =>
-      (!origin || !receipt.origin || receipt.origin === origin) &&
-      ((documentId && receipt.documentId === documentId) ||
-        receipt.fileName.toLowerCase() === lowerName),
-  );
-  if (priorMatch) {
-    documentId ??= priorMatch.documentId;
-    savedSha256 ??= priorMatch.savedSha256?.toLowerCase();
-    if (!label) label = priorMatch.label;
-  }
 
+  // 1. Authoritative explicit documentId resolution FIRST.
   if (documentId?.startsWith(RESUME_DOCUMENT_PREFIX)) {
     const artifactId = documentId.slice(RESUME_DOCUMENT_PREFIX.length);
     const matchedArtifact =
@@ -97,7 +176,27 @@ function resolveAttachmentIdentity(input: {
       savedSha256 ??= matchedAsset.sha256.toLowerCase();
       if (!label) label = matchedAsset.prompt;
     }
-  } else if (!documentId) {
+  }
+
+  // 2. Prior receipt fallback SECOND: when documentId is present, only match
+  // the exact same documentId so a regenerated same-filename resume never
+  // inherits an older attempt's SHA-256.
+  const priorMatch = priorReceipts?.find((receipt) => {
+    if (origin && receipt.origin && receipt.origin !== origin) return false;
+    if (documentId) {
+      return receipt.documentId === documentId;
+    }
+    return receipt.fileName.toLowerCase() === lowerName;
+  });
+  if (priorMatch) {
+    documentId ??= priorMatch.documentId;
+    savedSha256 ??= priorMatch.savedSha256?.toLowerCase();
+    if (!label) label = priorMatch.label;
+  }
+
+  // 3. Filename fallback ONLY for the live current attempt when no documentId
+  // was provided (never stamp currentArtifact onto an earlier legacy attempt).
+  if (!documentId && allowCurrentArtifactFilenameFallback) {
     if (currentArtifact.fileName.toLowerCase() === lowerName) {
       documentId = `${RESUME_DOCUMENT_PREFIX}${currentArtifact.id}`;
       savedSha256 ??= currentArtifact.sha256?.toLowerCase();
@@ -123,11 +222,13 @@ function resolveAttachmentIdentity(input: {
 
 /**
  * Convert an in-flight progress snapshot's verified `uploadedFiles` into
- * durable `ApplicationUploadReceipt` entries with origin and SHA-256 metadata.
+ * durable `ApplicationUploadReceipt` entries preserving each upload's own
+ * origin, posting page URL, and SHA-256 metadata.
  */
 export function buildAttemptUploadReceiptsFromProgress(input: {
   progress: Pick<ApplicationAttemptProgress, "pageUrl" | "uploadedFiles">;
   attempt: number;
+  allowCurrentArtifactFilenameFallback?: boolean;
   currentArtifact: ApplicationResumeArtifact;
   attachmentArtifacts: readonly AttachmentArtifactSummary[];
   findResumeArtifact: (
@@ -136,18 +237,29 @@ export function buildAttemptUploadReceiptsFromProgress(input: {
   ) => ApplicationResumeArtifact | null;
   priorReceipts?: readonly ApplicationUploadReceipt[];
 }): ApplicationUploadReceipt[] {
-  const origin = originOfUrl(input.progress.pageUrl);
+  const fallbackPageUrl = sanitizePageUrl(input.progress.pageUrl);
+  const fallbackOrigin = originOfUrl(fallbackPageUrl);
+  const allowFallback = input.allowCurrentArtifactFilenameFallback ?? true;
   const receipts: ApplicationUploadReceipt[] = [];
   for (const file of input.progress.uploadedFiles) {
     const field = file.field.trim() || "Resume";
     const fileName = file.fileName.trim();
     if (!fileName) continue;
+    const filePageUrl = sanitizePageUrl(file.pageUrl);
+    const origin =
+      originOfUrl(file.origin) ??
+      originOfUrl(filePageUrl) ??
+      (file.origin ? undefined : fallbackOrigin);
+    const pageUrl =
+      filePageUrl ??
+      (origin && origin === fallbackOrigin ? fallbackPageUrl : undefined);
     const identity = resolveAttachmentIdentity({
       fileName,
       field,
       ...(file.documentId ? { documentId: file.documentId } : {}),
       ...(origin ? { origin } : {}),
       attempt: input.attempt,
+      allowCurrentArtifactFilenameFallback: allowFallback,
       currentArtifact: input.currentArtifact,
       attachmentArtifacts: input.attachmentArtifacts,
       findResumeArtifact: input.findResumeArtifact,
@@ -161,6 +273,7 @@ export function buildAttemptUploadReceiptsFromProgress(input: {
         ...(identity.documentId ? { documentId: identity.documentId } : {}),
         ...(identity.savedSha256 ? { savedSha256: identity.savedSha256 } : {}),
         ...(origin ? { origin } : {}),
+        ...(pageUrl ? { pageUrl } : {}),
       }),
     );
   }
@@ -175,6 +288,7 @@ export function buildAttemptUploadReceiptsFromReview(input: {
   attachments: readonly ApplicationReviewAttachment[];
   pageUrl: string | null | undefined;
   attempt: number;
+  allowCurrentArtifactFilenameFallback?: boolean;
   currentArtifact: ApplicationResumeArtifact;
   attachmentArtifacts: readonly AttachmentArtifactSummary[];
   findResumeArtifact: (
@@ -183,9 +297,12 @@ export function buildAttemptUploadReceiptsFromReview(input: {
   ) => ApplicationResumeArtifact | null;
   priorReceipts?: readonly ApplicationUploadReceipt[];
 }): ApplicationUploadReceipt[] {
-  const origin = originOfUrl(input.pageUrl);
+  const fallbackPageUrl = sanitizePageUrl(input.pageUrl);
+  const allowFallback = input.allowCurrentArtifactFilenameFallback ?? true;
   const receipts: ApplicationUploadReceipt[] = [];
   for (const attachment of input.attachments) {
+    const pageUrl = pageUrlFromFieldKey(attachment.fieldKey) ?? fallbackPageUrl;
+    const origin = originOfUrl(pageUrl);
     const identity = resolveAttachmentIdentity({
       fileName: attachment.fileName,
       field: attachment.field,
@@ -196,6 +313,7 @@ export function buildAttemptUploadReceiptsFromReview(input: {
         : {}),
       ...(origin ? { origin } : {}),
       attempt: input.attempt,
+      allowCurrentArtifactFilenameFallback: allowFallback,
       currentArtifact: input.currentArtifact,
       attachmentArtifacts: input.attachmentArtifacts,
       findResumeArtifact: input.findResumeArtifact,
@@ -211,6 +329,7 @@ export function buildAttemptUploadReceiptsFromReview(input: {
         ...(identity.savedSha256 ? { savedSha256: identity.savedSha256 } : {}),
         ...(attachment.retained ? { retained: true as const } : {}),
         ...(origin ? { origin } : {}),
+        ...(pageUrl ? { pageUrl } : {}),
       }),
     );
   }
@@ -220,9 +339,12 @@ export function buildAttemptUploadReceiptsFromReview(input: {
 /**
  * Collect verified per-application upload receipts across all earlier attempts,
  * independent of `keptPage` so an interrupted or stopped intermediate attempt
- * cannot erase an earlier attempt's verified upload record.
+ * cannot erase an earlier attempt's verified upload record, while explicit
+ * deletions/rejections/replacements durably invalidate prior receipts.
+ * Fails closed when a receipt has no known origin.
  */
 export function collectVerifiedUploadReceipts(input: {
+  currentAttempt: number;
   earlierAttemptProgress: readonly (ApplicationAttemptProgress & {
     attempt: number;
   })[];
@@ -235,28 +357,105 @@ export function collectVerifiedUploadReceipts(input: {
     throughAttempt: number,
   ) => ApplicationResumeArtifact | null;
 }): ApplicationUploadReceipt[] {
-  const byOriginAndFile = new Map<string, ApplicationUploadReceipt>();
+  const byKey = new Map<string, ApplicationUploadReceipt>();
+
+  const applyInvalidations = (
+    invalidations: readonly ApplicationUploadInvalidation[] | undefined,
+  ) => {
+    if (!invalidations?.length) return;
+    for (const inv of invalidations) {
+      const invFileLower = inv.fileName.toLowerCase();
+      for (const [key, existing] of byKey) {
+        if (existing.origin !== inv.origin) continue;
+        if (existing.fileName.toLowerCase() !== invFileLower) continue;
+        if (!postingScopesOverlap(existing.pageUrl, inv.pageUrl)) continue;
+        byKey.delete(key);
+      }
+    }
+  };
+
   const record = (receipt: ApplicationUploadReceipt) => {
-    const key = `${receipt.origin ?? ""}|${receipt.fileName.toLowerCase()}`;
-    byOriginAndFile.set(key, {
+    if (!receipt.origin) return;
+    const receiptFileLower = receipt.fileName.toLowerCase();
+    // Supersede any earlier receipt occupying the same slot on the same origin
+    // and posting scope when replaced by a different file or documentId.
+    for (const [key, existing] of byKey) {
+      if (existing.origin !== receipt.origin) continue;
+      if (!postingScopesOverlap(existing.pageUrl, receipt.pageUrl)) continue;
+      const sameFile = existing.fileName.toLowerCase() === receiptFileLower;
+      const sameField = sameNonEmptyPrompt(existing.field, receipt.field);
+      const bothResumeDocs = Boolean(
+        existing.documentId?.startsWith(RESUME_DOCUMENT_PREFIX) &&
+        receipt.documentId?.startsWith(RESUME_DOCUMENT_PREFIX),
+      );
+      if (sameFile || sameField || bothResumeDocs) {
+        byKey.delete(key);
+      }
+    }
+    const scopeKey = receipt.pageUrl ?? receipt.origin;
+    byKey.set(`${scopeKey}|${receiptFileLower}`, {
       ...receipt,
       retained: true as const,
     });
   };
 
-  for (const entry of input.earlierAttemptProgress) {
-    const entryOrigin = originOfUrl(entry.pageUrl);
+  const applyPreviousReview = () => {
+    if (!input.previousReview?.attachments.length || !input.previousAttempt) {
+      return;
+    }
+    const fromReview = buildAttemptUploadReceiptsFromReview({
+      attachments: input.previousReview.attachments,
+      pageUrl: input.previousReview.pageUrl,
+      attempt: input.previousAttempt,
+      allowCurrentArtifactFilenameFallback:
+        input.previousAttempt >= input.currentAttempt,
+      currentArtifact: input.currentArtifact,
+      attachmentArtifacts: input.attachmentArtifacts,
+      findResumeArtifact: input.findResumeArtifact,
+    });
+    for (const receipt of fromReview) record(receipt);
+  };
+
+  const sortedProgress = [...input.earlierAttemptProgress].sort(
+    (a, b) => a.attempt - b.attempt,
+  );
+  let previousReviewApplied = false;
+
+  for (const entry of sortedProgress) {
+    if (
+      !previousReviewApplied &&
+      input.previousAttempt !== undefined &&
+      entry.attempt > input.previousAttempt
+    ) {
+      applyPreviousReview();
+      previousReviewApplied = true;
+    }
+
+    const allowFallback = entry.attempt >= input.currentAttempt;
+    const entryPageUrl = sanitizePageUrl(entry.pageUrl);
+    const entryOrigin = originOfUrl(entryPageUrl);
+
+    applyInvalidations(entry.invalidatedUploadReceipts);
+
     const coveredFiles = new Set<string>();
     for (const receipt of entry.uploadReceipts ?? []) {
-      const origin = receipt.origin ?? entryOrigin;
+      const pageUrl =
+        sanitizePageUrl(receipt.pageUrl) ??
+        pageUrlFromFieldKey(receipt.fieldKey) ??
+        (receipt.origin && receipt.origin !== entryOrigin
+          ? undefined
+          : entryPageUrl);
+      const origin = originOfUrl(receipt.origin) ?? originOfUrl(pageUrl);
+      if (!origin) continue;
       const identity = resolveAttachmentIdentity({
         fileName: receipt.fileName,
         field: receipt.field,
         label: receipt.label,
         ...(receipt.documentId ? { documentId: receipt.documentId } : {}),
         ...(receipt.savedSha256 ? { savedSha256: receipt.savedSha256 } : {}),
-        ...(origin ? { origin } : {}),
+        origin,
         attempt: entry.attempt,
+        allowCurrentArtifactFilenameFallback: allowFallback,
         currentArtifact: input.currentArtifact,
         attachmentArtifacts: input.attachmentArtifacts,
         findResumeArtifact: input.findResumeArtifact,
@@ -272,7 +471,8 @@ export function collectVerifiedUploadReceipts(input: {
           ...(identity.savedSha256
             ? { savedSha256: identity.savedSha256 }
             : {}),
-          ...(origin ? { origin } : {}),
+          origin,
+          ...(pageUrl ? { pageUrl } : {}),
         }),
       );
     }
@@ -284,27 +484,29 @@ export function collectVerifiedUploadReceipts(input: {
           uploadedFiles: [uploaded],
         },
         attempt: entry.attempt,
+        allowCurrentArtifactFilenameFallback: allowFallback,
         currentArtifact: input.currentArtifact,
         attachmentArtifacts: input.attachmentArtifacts,
         findResumeArtifact: input.findResumeArtifact,
       });
       for (const receipt of receipts) record(receipt);
     }
+
+    if (
+      !previousReviewApplied &&
+      input.previousAttempt !== undefined &&
+      entry.attempt === input.previousAttempt
+    ) {
+      applyPreviousReview();
+      previousReviewApplied = true;
+    }
   }
 
-  if (input.previousReview?.attachments.length && input.previousAttempt) {
-    const fromReview = buildAttemptUploadReceiptsFromReview({
-      attachments: input.previousReview.attachments,
-      pageUrl: input.previousReview.pageUrl,
-      attempt: input.previousAttempt,
-      currentArtifact: input.currentArtifact,
-      attachmentArtifacts: input.attachmentArtifacts,
-      findResumeArtifact: input.findResumeArtifact,
-    });
-    for (const receipt of fromReview) record(receipt);
+  if (!previousReviewApplied) {
+    applyPreviousReview();
   }
 
-  return [...byOriginAndFile.values()];
+  return [...byKey.values()];
 }
 
 /**

@@ -1993,6 +1993,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       throughAttempt: number,
     ) => applications.findResumeArtifact(row.id, artifactId, throughAttempt);
     const verifiedUploadReceipts = collectVerifiedUploadReceipts({
+      currentAttempt: row.attempt,
       earlierAttemptProgress,
       previousReview: earlierReview,
       previousAttempt: previous?.attempt,
@@ -2173,8 +2174,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       if (!card?.attachments.length) return;
       const receipts = buildAttemptUploadReceiptsFromReview({
         attachments: card.attachments,
-        pageUrl:
-          card.pageUrl ?? attemptProgress?.pageUrl ?? startingUrl ?? target,
+        pageUrl: card.pageUrl ?? attemptProgress?.pageUrl,
         attempt: row.attempt,
         currentArtifact: artifact,
         attachmentArtifacts,
@@ -2380,10 +2380,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                 sends,
                 usage: _usage,
                 uploadReceipts: _uploadReceipts,
+                invalidatedUploadReceipts: _invalidatedUploadReceipts,
                 ...progress
               }) => {
                 void _usage;
                 void _uploadReceipts;
+                void _invalidatedUploadReceipts;
                 const settledSends = sends
                   ?.filter(
                     ({ sendCallId }) => !uncertainSendIds.has(sendCallId),
