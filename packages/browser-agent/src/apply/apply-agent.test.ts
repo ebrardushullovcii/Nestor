@@ -10611,3 +10611,148 @@ test("scopes cross-attempt receipts to the same posting path on shared ATS origi
     }),
   ]);
 });
+
+test("keeps a prior upload receipt intact when a replacement upload is rejected and ignores failure text in a matched file control's nearby text", async () => {
+  const jobUrl = "https://careers.jobscore.com/careers/acme/jobs/319/apply";
+  const oldFileName = "ebrar-original-319.pdf";
+  const badFileName = "ebrar-replacement-bad.pdf";
+  const oldDigest = createHash("sha256").update("original-319").digest("hex");
+  const priorReceipt = {
+    origin: "https://careers.jobscore.com",
+    pageUrl: jobUrl,
+    field: "Resume",
+    label: "Tailored resume",
+    fileName: oldFileName,
+    documentId: "document_resume_old_319",
+    savedSha256: oldDigest,
+  };
+
+  // 1. Error text in upload.nearby next to a matched file control MUST NOT seed retention.
+  const errorNearbyControl: RawApplyControl = {
+    ...nameControl(),
+    id: "resume-upload",
+    name: "resume",
+    inputType: "file",
+    label: "Resume",
+    value: "",
+    upload: {
+      fileName: "",
+      described: "",
+      nearby: `${oldFileName} failed to upload`,
+      shown: false,
+      inputFiles: [],
+    },
+  };
+  const errorNearbyResult = await runApplyAgent(
+    config(page({ url: jobUrl, controls: [errorNearbyControl] }), {
+      earlierAttachments: [],
+      priorUploadReceipts: [priorReceipt],
+    }),
+    model([done]),
+  );
+  expect(errorNearbyResult.reviewAttachments).toEqual([]);
+
+  // 2. Rejected replacement on a matched control keeps the original receipt intact and records no "replaced" invalidation.
+  const replacementControl: RawApplyControl = {
+    ...nameControl(),
+    id: "resume-upload",
+    name: "resume",
+    inputType: "file",
+    label: "Resume",
+    value: "",
+    upload: {
+      fileName: oldFileName,
+      selectedFileName: oldFileName,
+      described: "",
+      nearby: `Current file: ${oldFileName}`,
+      shown: true,
+      network: "accepted",
+      inputFiles: [{ name: oldFileName, size: 128 }],
+    },
+  };
+  let replacementRejected = false;
+  const saved: ApplicationAttemptProgress[] = [];
+  const replaceInput = config(
+    page({ url: jobUrl, controls: [replacementControl] }),
+    {
+      earlierAttachments: [],
+      priorUploadReceipts: [priorReceipt],
+      saveAttemptProgress: (progress) => {
+        saved.push(progress);
+      },
+    },
+  );
+  replaceInput.sources.documents = [
+    {
+      id: "document_resume_bad_319",
+      fileName: badFileName,
+      label: "Tailored resume",
+      kind: "resume",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(new Uint8Array([9, 8, 7])),
+    },
+  ];
+  replaceInput.hands.observe = () =>
+    Promise.resolve(
+      buildApplyFormObservation(
+        page({
+          url: jobUrl,
+          bodyText: `Current file: ${oldFileName}`,
+          controls: [replacementControl],
+          uploads: replacementRejected
+            ? [{ fileName: badFileName, network: "rejected" as const }]
+            : [],
+        }),
+        replaceInput.now!().toISOString(),
+      ),
+    );
+  replaceInput.hands.uploadFile = () => {
+    replacementRejected = true;
+    // Server rejects the replacement while keeping the original file attached.
+    replacementControl.upload = {
+      fileName: oldFileName,
+      selectedFileName: oldFileName,
+      described: "",
+      nearby: `Current file: ${oldFileName}\n${badFileName} failed to upload`,
+      shown: true,
+      network: "accepted",
+      inputFiles: [{ name: oldFileName, size: 128 }],
+    };
+    return Promise.resolve({ ok: true, observedValue: badFileName });
+  };
+
+  const replaceResult = await runApplyAgent(
+    replaceInput,
+    model([
+      {
+        name: "upload",
+        args: { ref: "c0", documentId: "document_resume_bad_319" },
+      },
+      done,
+    ]),
+  );
+
+  expect(replaceResult.reviewAttachments).toEqual([
+    expect.objectContaining({
+      fileName: oldFileName,
+      documentId: "document_resume_old_319",
+      savedSha256: oldDigest,
+      retained: true,
+    }),
+  ]);
+  const allInvalidations = saved.flatMap(
+    (progress) => progress.invalidatedUploadReceipts ?? [],
+  );
+  expect(
+    allInvalidations.some(
+      (inv) => inv.fileName === oldFileName && inv.reason === "replaced",
+    ),
+  ).toBe(false);
+  expect(allInvalidations).toContainEqual(
+    expect.objectContaining({
+      origin: "https://careers.jobscore.com",
+      fileName: badFileName,
+      reason: "rejected",
+    }),
+  );
+});

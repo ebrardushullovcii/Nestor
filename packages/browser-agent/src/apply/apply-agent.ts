@@ -515,6 +515,7 @@ async function runApplyAgentPrivate(
       retainedAttachmentsSeen,
       screenUploadStatuses,
       uploadResets,
+      priorUploadReceipts,
       invalidatedUploads,
     });
   };
@@ -2240,7 +2241,7 @@ async function runApplyAgentPrivate(
         attachments.push(entry);
         const screen = screenKey(before);
         const frame = JSON.stringify(control?.frame);
-        clearSupersededAttachmentsOnUpload({
+        const pendingReplaced = clearSupersededAttachmentsOnUpload({
           fieldKey,
           entry,
           screen,
@@ -2251,7 +2252,6 @@ async function runApplyAgentPrivate(
           reviewAttachments,
           retainedAttachmentsSeen,
           priorUploadReceipts,
-          invalidatedUploads,
         });
         attemptedAttachments.set(fieldKey, {
           entry,
@@ -2263,6 +2263,7 @@ async function runApplyAgentPrivate(
           frame,
           controlKey: control?.fileControlKey,
           ref: control?.ref ?? "",
+          ...(pendingReplaced ? { pendingReplaced } : {}),
         });
         reconcileAttachments(outcome.observation);
         content = reviewAttachments.has(fieldKey)

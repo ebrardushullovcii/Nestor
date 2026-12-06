@@ -143,7 +143,10 @@ export function observedAttachmentState(
         upload?.inputFiles?.some((file) => sameName(file.name)))) ||
     (network !== "pending" &&
       upload &&
-      shownName.test(`${upload.described}\n${upload.nearby}`))
+      textShowsFilePositively(
+        `${upload.described}\n${upload.nearby}`,
+        shownName,
+      ))
   )
     return "retained";
   return "unconfirmed";
@@ -189,7 +192,11 @@ export function observedAttachmentLifecycle(
     Boolean(
       sameName(upload?.fileName) ||
       upload?.inputFiles?.some((file) => sameName(file.name)) ||
-      (upload && shownName.test(`${upload.described}\n${upload.nearby}`)),
+      (upload &&
+        textShowsFilePositively(
+          `${upload.described}\n${upload.nearby}`,
+          shownName,
+        )),
     );
   const presentInControl =
     state === "retained" ||

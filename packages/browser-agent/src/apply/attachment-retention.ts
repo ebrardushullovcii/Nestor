@@ -17,6 +17,14 @@ import type {
   PriorUploadReceipt,
 } from "./types";
 
+export interface PendingReplacedUpload {
+  invalidations: ApplicationUploadInvalidation[];
+  supersededAttemptKeys: string[];
+  supersededPriorReceipts: PriorUploadReceipt[];
+  previousControlAttempt?: TrackedAttemptedAttachment | undefined;
+  previousControlWasRetained?: boolean | undefined;
+}
+
 export interface TrackedAttemptedAttachment {
   entry: ApplyAgentResult["attachments"][number];
   screen: string;
@@ -26,6 +34,7 @@ export interface TrackedAttemptedAttachment {
   controlKey: string | undefined;
   ref: string;
   observedWithoutControl?: true;
+  pendingReplaced?: PendingReplacedUpload | undefined;
 }
 
 export interface LiveUploadStatus {
@@ -194,6 +203,31 @@ function isRejectedInObservationUploads(
   );
 }
 
+function isPriorFileStillKeptAfterReplacementRejection(
+  observation: ApplyFormObservation,
+  prevFileName: string,
+  field: ApplyFormControl | undefined,
+): boolean {
+  if (isRejectedInObservationUploads(observation, prevFileName)) return false;
+  if (field) {
+    if (
+      observedAttachmentLifecycle(observation, prevFileName, field).state ===
+      "retained"
+    ) {
+      return true;
+    }
+    const lower = prevFileName.toLowerCase();
+    const upload = field.upload;
+    if (
+      upload?.fileName?.toLowerCase() === lower ||
+      upload?.inputFiles?.some((file) => file.name.toLowerCase() === lower)
+    ) {
+      return true;
+    }
+  }
+  return isFileNameVisiblyPresentOnForm(observation, prevFileName);
+}
+
 /**
  * Match persisted cross-attempt upload receipts on the same origin and posting
  * scope when the exact uploaded filename is visibly present on the form (even
@@ -331,6 +365,7 @@ export function reconcileTrackedAttachments(input: {
   retainedAttachmentsSeen: Map<string, RetainedAttachmentSeen>;
   screenUploadStatuses: Map<string, LiveUploadStatus[]>;
   uploadResets: RetainedAttachmentSeen[];
+  priorUploadReceipts?: Set<PriorUploadReceipt>;
   invalidatedUploads?: Map<string, ApplicationUploadInvalidation>;
 }): void {
   const {
@@ -342,6 +377,7 @@ export function reconcileTrackedAttachments(input: {
     retainedAttachmentsSeen,
     screenUploadStatuses,
     uploadResets,
+    priorUploadReceipts,
     invalidatedUploads,
   } = input;
   const current = screenKey(observation);
@@ -376,11 +412,12 @@ export function reconcileTrackedAttachments(input: {
         )
       : [];
     const sameNamed = attempt.observedWithoutControl
-      ? fileControls.filter((control) =>
-          sameNonEmptyPrompt(
-            questionPrompt(control),
-            attempt.entry.controlLabel,
-          ),
+      ? fileControls.filter(
+          (control) =>
+            sameNonEmptyPrompt(
+              questionPrompt(control),
+              attempt.entry.controlLabel,
+            ) && !attemptedAttachments.has(fieldKeyFor(observation, control)),
         )
       : [];
     const field =
@@ -446,6 +483,31 @@ export function reconcileTrackedAttachments(input: {
       continue;
     }
 
+    const restorePreviousIfKept = (
+      pending: PendingReplacedUpload | undefined,
+      controlForCheck: ApplyFormControl | undefined,
+    ): boolean => {
+      const prev = pending?.previousControlAttempt;
+      if (!prev || !pending?.previousControlWasRetained) return false;
+      if (
+        !isPriorFileStillKeptAfterReplacementRejection(
+          observation,
+          prev.entry.fileName,
+          controlForCheck,
+        )
+      ) {
+        return false;
+      }
+      attemptedAttachments.set(key, prev);
+      reviewAttachments.set(key, prev.entry);
+      retainedAttachmentsSeen.set(key, {
+        screen: current,
+        field: prev.entry.controlLabel || prev.entry.fileName,
+        fileName: prev.entry.fileName,
+      });
+      return true;
+    };
+
     const lifecycle = observedAttachmentLifecycle(
       observation,
       attempt.entry.fileName,
@@ -460,6 +522,8 @@ export function reconcileTrackedAttachments(input: {
           ...(lifecycle.error ? { error: lifecycle.error } : {}),
         });
       }
+      const pending = attempt.pendingReplaced;
+      attempt.pendingReplaced = undefined;
       retainedAttachmentsSeen.delete(key);
       reviewAttachments.delete(key);
       recordInvalidation(invalidatedUploads, {
@@ -469,6 +533,7 @@ export function reconcileTrackedAttachments(input: {
         fileName: attempt.entry.fileName,
         reason: "rejected",
       });
+      restorePreviousIfKept(pending, undefined);
       continue;
     }
     if (field && lifecycle.state !== "retained") {
@@ -488,6 +553,7 @@ export function reconcileTrackedAttachments(input: {
         confirmedBefore &&
         lifecycle.state !== "rejected" &&
         lifecycle.presentInControl;
+      let restoredPrevious = false;
       if (!lifecycle.presentInControl && retainedAttachmentsSeen.has(key)) {
         const removed = retainedAttachmentsSeen.get(key)!;
         uploadResets.push({
@@ -496,6 +562,9 @@ export function reconcileTrackedAttachments(input: {
           fileName: removed.fileName,
         });
         retainedAttachmentsSeen.delete(key);
+        if (lifecycle.state === "rejected") {
+          attempt.pendingReplaced = undefined;
+        }
         recordInvalidation(invalidatedUploads, {
           origin: attempt.origin,
           pageUrl: attemptPageUrl,
@@ -504,6 +573,8 @@ export function reconcileTrackedAttachments(input: {
           reason: lifecycle.state === "rejected" ? "rejected" : "removed",
         });
       } else if (lifecycle.state === "rejected") {
+        const pending = attempt.pendingReplaced;
+        attempt.pendingReplaced = undefined;
         recordInvalidation(invalidatedUploads, {
           origin: attempt.origin,
           pageUrl: attemptPageUrl,
@@ -511,8 +582,9 @@ export function reconcileTrackedAttachments(input: {
           fileName: attempt.entry.fileName,
           reason: "rejected",
         });
+        restoredPrevious = restorePreviousIfKept(pending, field);
       }
-      if (!keepConfirmedInControl) {
+      if (!keepConfirmedInControl && !restoredPrevious) {
         reviewAttachments.delete(key);
       }
       continue;
@@ -533,6 +605,25 @@ export function reconcileTrackedAttachments(input: {
         controlLabel ?? attempt.entry.controlLabel ?? attempt.entry.fileName,
       fileName: attempt.entry.fileName,
     });
+    if (attempt.pendingReplaced) {
+      for (const supersededKey of attempt.pendingReplaced
+        .supersededAttemptKeys) {
+        if (supersededKey === key) continue;
+        attemptedAttachments.delete(supersededKey);
+        reviewAttachments.delete(supersededKey);
+        retainedAttachmentsSeen.delete(supersededKey);
+      }
+      if (priorUploadReceipts) {
+        for (const supersededReceipt of attempt.pendingReplaced
+          .supersededPriorReceipts) {
+          priorUploadReceipts.delete(supersededReceipt);
+        }
+      }
+      for (const inv of attempt.pendingReplaced.invalidations) {
+        recordInvalidation(invalidatedUploads, inv);
+      }
+      attempt.pendingReplaced = undefined;
+    }
     clearInvalidation(
       invalidatedUploads,
       attempt.origin,
@@ -545,7 +636,10 @@ export function reconcileTrackedAttachments(input: {
 }
 
 /**
- * Clear stale or replaced attachment records when a new upload targets a slot.
+ * Prepare superseded attachment cleanup when a new upload targets a slot.
+ * Durable `"replaced"` invalidations and removal of different-filename prior
+ * receipts are deferred until `reconcileTrackedAttachments` confirms the
+ * replacement upload was retained/accepted.
  */
 export function clearSupersededAttachmentsOnUpload(input: {
   fieldKey: string;
@@ -558,8 +652,7 @@ export function clearSupersededAttachmentsOnUpload(input: {
   reviewAttachments: Map<string, ApplyAgentResult["attachments"][number]>;
   retainedAttachmentsSeen: Map<string, RetainedAttachmentSeen>;
   priorUploadReceipts: Set<PriorUploadReceipt>;
-  invalidatedUploads?: Map<string, ApplicationUploadInvalidation>;
-}): void {
+}): PendingReplacedUpload | undefined {
   const {
     fieldKey,
     entry,
@@ -571,9 +664,14 @@ export function clearSupersededAttachmentsOnUpload(input: {
     reviewAttachments,
     retainedAttachmentsSeen,
     priorUploadReceipts,
-    invalidatedUploads,
   } = input;
+  const pendingInvalidations: ApplicationUploadInvalidation[] = [];
+  const supersededAttemptKeys: string[] = [];
+  const supersededPriorReceipts: PriorUploadReceipt[] = [];
+
   const existingOnField = attemptedAttachments.get(fieldKey);
+  let previousControlAttempt: TrackedAttemptedAttachment | undefined;
+  let previousControlWasRetained = false;
   if (
     existingOnField &&
     (existingOnField.entry.fileName.toLowerCase() !==
@@ -581,18 +679,24 @@ export function clearSupersededAttachmentsOnUpload(input: {
       existingOnField.entry.documentId !== entry.documentId ||
       existingOnField.entry.savedSha256 !== entry.savedSha256)
   ) {
+    previousControlAttempt = existingOnField;
+    previousControlWasRetained =
+      reviewAttachments.has(fieldKey) || retainedAttachmentsSeen.has(fieldKey);
     reviewAttachments.delete(fieldKey);
     retainedAttachmentsSeen.delete(fieldKey);
     if (
+      existingOnField.origin &&
       existingOnField.entry.fileName.toLowerCase() !==
-      entry.fileName.toLowerCase()
+        entry.fileName.toLowerCase()
     ) {
-      recordInvalidation(invalidatedUploads, {
+      const pageUrl =
+        existingOnField.pageUrl ??
+        pageUrlFromFieldKey(existingOnField.entry.fieldKey);
+      const field = existingOnField.entry.controlLabel.trim();
+      pendingInvalidations.push({
         origin: existingOnField.origin,
-        pageUrl:
-          existingOnField.pageUrl ??
-          pageUrlFromFieldKey(existingOnField.entry.fieldKey),
-        field: existingOnField.entry.controlLabel,
+        ...(pageUrl ? { pageUrl } : {}),
+        ...(field ? { field } : {}),
         fileName: existingOnField.entry.fileName,
         reason: "replaced",
       });
@@ -624,20 +728,24 @@ export function clearSupersededAttachmentsOnUpload(input: {
       supersedesPrior(previous.entry)
     ) {
       if (
-        previous.entry.fileName.toLowerCase() !== entry.fileName.toLowerCase()
+        previous.entry.fileName.toLowerCase() === entry.fileName.toLowerCase()
       ) {
-        recordInvalidation(invalidatedUploads, {
+        attemptedAttachments.delete(key);
+        reviewAttachments.delete(key);
+        retainedAttachmentsSeen.delete(key);
+      } else {
+        supersededAttemptKeys.push(key);
+        const pageUrl =
+          previous.pageUrl ?? pageUrlFromFieldKey(previous.entry.fieldKey);
+        const field = previous.entry.controlLabel.trim();
+        pendingInvalidations.push({
           origin: previous.origin,
-          pageUrl:
-            previous.pageUrl ?? pageUrlFromFieldKey(previous.entry.fieldKey),
-          field: previous.entry.controlLabel,
+          ...(pageUrl ? { pageUrl } : {}),
+          ...(field ? { field } : {}),
           fileName: previous.entry.fileName,
           reason: "replaced",
         });
       }
-      attemptedAttachments.delete(key);
-      reviewAttachments.delete(key);
-      retainedAttachmentsSeen.delete(key);
       continue;
     }
     if (
@@ -654,18 +762,39 @@ export function clearSupersededAttachmentsOnUpload(input: {
   }
   for (const receipt of priorUploadReceipts) {
     if (origin && receipt.origin === origin && supersedesPrior(receipt)) {
-      if (receipt.fileName.toLowerCase() !== entry.fileName.toLowerCase()) {
-        recordInvalidation(invalidatedUploads, {
+      if (receipt.fileName.toLowerCase() === entry.fileName.toLowerCase()) {
+        priorUploadReceipts.delete(receipt);
+      } else {
+        supersededPriorReceipts.push(receipt);
+        const pageUrl =
+          receipt.pageUrl ?? pageUrlFromFieldKey(receipt.fieldKey);
+        const field = receipt.field.trim();
+        pendingInvalidations.push({
           origin: receipt.origin,
-          pageUrl: receipt.pageUrl ?? pageUrlFromFieldKey(receipt.fieldKey),
-          field: receipt.field,
+          ...(pageUrl ? { pageUrl } : {}),
+          ...(field ? { field } : {}),
           fileName: receipt.fileName,
           reason: "replaced",
         });
       }
-      priorUploadReceipts.delete(receipt);
     }
   }
+  if (
+    !pendingInvalidations.length &&
+    !supersededAttemptKeys.length &&
+    !supersededPriorReceipts.length &&
+    !previousControlAttempt
+  ) {
+    return undefined;
+  }
+  return {
+    invalidations: pendingInvalidations,
+    supersededAttemptKeys,
+    supersededPriorReceipts,
+    ...(previousControlAttempt
+      ? { previousControlAttempt, previousControlWasRetained }
+      : {}),
+  };
 }
 
 /**

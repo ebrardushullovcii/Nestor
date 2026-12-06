@@ -11,6 +11,7 @@ import {
   buildAttemptUploadReceiptsFromProgress,
   buildAttemptUploadReceiptsFromReview,
   collectVerifiedUploadReceipts,
+  filterInvalidatedUploadReceipts,
   selectReviewWithSendSnapshot,
 } from "./verified-upload-receipts";
 import {
@@ -2154,6 +2155,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       attemptUploadReceipts = buildAttemptUploadReceiptsFromProgress({
         progress,
         attempt: row.attempt,
+        allowCurrentArtifactFilenameFallback: false,
         currentArtifact: artifact,
         attachmentArtifacts,
         findResumeArtifact: findResumeArtifactForUpload,
@@ -2172,15 +2174,19 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       card: ApplicationReviewCard | null,
     ) => {
       if (!card?.attachments.length) return;
-      const receipts = buildAttemptUploadReceiptsFromReview({
-        attachments: card.attachments,
-        pageUrl: card.pageUrl ?? attemptProgress?.pageUrl,
-        attempt: row.attempt,
-        currentArtifact: artifact,
-        attachmentArtifacts,
-        findResumeArtifact: findResumeArtifactForUpload,
-        priorReceipts: verifiedUploadReceipts,
-      });
+      const receipts = filterInvalidatedUploadReceipts(
+        buildAttemptUploadReceiptsFromReview({
+          attachments: card.attachments,
+          pageUrl: card.pageUrl ?? attemptProgress?.pageUrl,
+          attempt: row.attempt,
+          allowCurrentArtifactFilenameFallback: false,
+          currentArtifact: artifact,
+          attachmentArtifacts,
+          findResumeArtifact: findResumeArtifactForUpload,
+          priorReceipts: verifiedUploadReceipts,
+        }),
+        attemptProgress?.invalidatedUploadReceipts,
+      );
       if (!receipts.length) return;
       attemptUploadReceipts = receipts;
       const usage = usageRecorder.snapshot();
