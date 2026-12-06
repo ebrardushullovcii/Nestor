@@ -730,7 +730,12 @@ test.each(["month", "week", "any"] as const)(
 );
 
 test.each([
-  ["readListings billing error (HTTP 402)", "readListings", 402, "Insufficient balance"],
+  [
+    "readListings billing error (HTTP 402)",
+    "readListings",
+    402,
+    "Insufficient balance",
+  ],
   ["fitJobs auth error (HTTP 401)", "fitJobs", 401, "Invalid API key"],
 ] as const)(
   "search aborted by AI provider %s finishes as failed instead of done",
@@ -1188,7 +1193,10 @@ test("accepts updated closure or enriched evidence for an already-streamed URL w
   const closedUpdate: ListingCard = {
     ...thinCard,
     closed: true,
-    searchRejection: { category: "closed", reason: "Vacancy closed on live page." },
+    searchRejection: {
+      category: "closed",
+      reason: "Vacancy closed on live page.",
+    },
   };
 
   const runner = createJobSearchRunner({
@@ -1389,34 +1397,36 @@ test("late closures/rejections during in-flight screening or reading never land 
           skipped: 0,
         }),
       ),
-      readListings: vi.fn<JobSearchEngine["readListings"]>(async ({ cards }) => {
-        readStartedResolve();
-        await readGate;
-        return {
-          jobs: cards.map((card, i) => ({
-            title: card.title,
-            company: "Race Co",
-            location: "Remote",
-            workModes: ["remote"],
-            url: card.url,
-            applyUrl: null,
-            sourceId: card.sourceId,
-            sourceLabel: card.sourceLabel,
-            sourceJobId: `race-${i}`,
-            postedAt: null,
-            salaryText: null,
-            salaryMin: null,
-            salaryMax: null,
-            salaryCurrency: null,
-            seniority: null,
-            employmentType: null,
-            summary: null,
-            description: "Full description",
-            facts: { fullListingRead: true },
-          })),
-          failures: [],
-        };
-      }),
+      readListings: vi.fn<JobSearchEngine["readListings"]>(
+        async ({ cards }) => {
+          readStartedResolve();
+          await readGate;
+          return {
+            jobs: cards.map((card, i) => ({
+              title: card.title,
+              company: "Race Co",
+              location: "Remote",
+              workModes: ["remote"],
+              url: card.url,
+              applyUrl: null,
+              sourceId: card.sourceId,
+              sourceLabel: card.sourceLabel,
+              sourceJobId: `race-${i}`,
+              postedAt: null,
+              salaryText: null,
+              salaryMin: null,
+              salaryMax: null,
+              salaryCurrency: null,
+              seniority: null,
+              employmentType: null,
+              summary: null,
+              description: "Full description",
+              facts: { fullListingRead: true },
+            })),
+            failures: [],
+          };
+        },
+      ),
       fitJobs: vi.fn<JobSearchEngine["fitJobs"]>(() => Promise.resolve([])),
     },
   });
@@ -1572,7 +1582,9 @@ test("post-persistence late searchRejection hides a newly saved job and post-per
   expect(foundRows).toHaveLength(1);
   expect(foundRows[0]!.title).toBe("Staff Platform Engineer (Updated Title)");
   const keptDetail = store.getJob(foundRows[0]!.id);
-  expect(keptDetail?.description).toContain("Updated comprehensive full listing");
+  expect(keptDetail?.description).toContain(
+    "Updated comprehensive full listing",
+  );
   expect(keptDetail?.salary).toEqual({
     min: 140_000,
     max: 180_000,
@@ -1581,4 +1593,151 @@ test("post-persistence late searchRejection hides a newly saved job and post-per
   const hiddenRows = store.listJobs({ stage: "hidden" }).rows;
   expect(hiddenRows).toHaveLength(1);
   expect(hiddenRows[0]!.stageNote).toBe("US-only verified on employer page.");
+  const hiddenRow = store
+    .sql("SELECT stage, hide_owner, stage_note FROM jobs WHERE id = ?")
+    .get(hiddenRows[0]!.id) as
+    | { stage: string; hide_owner: string | null; stage_note: string | null }
+    | undefined;
+  expect(hiddenRow).toEqual({
+    stage: "hidden",
+    hide_owner: "person",
+    stage_note: "US-only verified on employer page.",
+  });
+});
+
+test("post-persistence late searchRejection keeps stage guard when job already left found", async () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const target = JobDiscoveryTargetSchema.parse({
+    id: "guard-board",
+    label: "Guard Board",
+    startingUrl: "https://guard.example.test/jobs",
+  });
+  const context: JobSearchContext = {
+    profile: CandidateProfileSchema.parse({
+      id: "synthetic",
+      firstName: "Robin",
+      lastName: "Ashford",
+      fullName: "Robin Ashford",
+      headline: "Platform Engineer",
+      summary: null,
+      currentLocation: "Remote",
+      yearsExperience: 7,
+      baseResume: {
+        id: "resume",
+        fileName: "synthetic.txt",
+        uploadedAt: "2026-11-30T00:00:00.000Z",
+      },
+    }),
+    searchPreferences: JobSearchPreferencesSchema.parse({
+      targetRoles: ["Platform Engineer"],
+      locations: ["Remote"],
+      minimumSalaryUsd: null,
+      approvalMode: "review_before_submit",
+      tailoringMode: "balanced",
+    }),
+    sources: [target],
+    sourceInstructionArtifacts: [],
+  };
+
+  const card: ListingCard = {
+    url: "https://guard.example.test/jobs/shortlisted-first",
+    title: "Platform Engineer (Shortlisted First)",
+    text: "Platform Engineer at Guard Co",
+    cardFingerprint: "fp-guard",
+    sourceId: target.id,
+    sourceLabel: target.label,
+  };
+
+  let savedResolve!: () => void;
+  const saved = new Promise<void>((resolve) => {
+    savedResolve = resolve;
+  });
+
+  const runner = createJobSearchRunner({
+    store,
+    readContext: () => Promise.resolve(context),
+    engine: {
+      collectSource: vi.fn<JobSearchEngine["collectSource"]>(
+        async ({ onCards }) => {
+          await onCards?.([card]);
+          await saved;
+          const found = store.listJobs({ stage: "found" }).rows;
+          expect(found).toHaveLength(1);
+          store.moveJobs({
+            selection: { ids: [found[0]!.id] },
+            to: "shortlisted",
+          });
+          const lateCard: ListingCard = {
+            ...card,
+            searchRejection: {
+              category: "place",
+              reason: "Late place rejection.",
+            },
+          };
+          await onCards?.([lateCard]);
+          return {
+            cards: [lateCard],
+            pagesRead: 1,
+            complete: true,
+            notes: [],
+          };
+        },
+      ),
+      screenCards: vi.fn<JobSearchEngine["screenCards"]>(({ cards }) =>
+        Promise.resolve({ related: [...cards], seen: [], skipped: 0 }),
+      ),
+      readListings: vi.fn<JobSearchEngine["readListings"]>(({ cards }) => {
+        setTimeout(() => savedResolve(), 20);
+        return Promise.resolve({
+          jobs: cards.map((entry, i) => ({
+            title: entry.title,
+            company: "Guard Co",
+            location: "Remote",
+            workModes: ["remote"],
+            url: entry.url,
+            applyUrl: null,
+            sourceId: entry.sourceId,
+            sourceLabel: entry.sourceLabel,
+            sourceJobId: `g-${i}`,
+            postedAt: null,
+            salaryText: null,
+            salaryMin: null,
+            salaryMax: null,
+            salaryCurrency: null,
+            seniority: null,
+            employmentType: null,
+            summary: null,
+            description: "Platform engineering role.",
+            facts: { fullListingRead: true },
+          })),
+          failures: [],
+        });
+      }),
+      fitJobs: vi.fn<JobSearchEngine["fitJobs"]>(() => Promise.resolve([])),
+    },
+  });
+  runners.push(runner);
+
+  const started = await runner.start({ depth: "quick", postedWithin: "any" });
+  await vi.waitFor(
+    () => {
+      const latest = store.searches.get(started.id);
+      expect(latest?.finishedAt).not.toBeNull();
+    },
+    { timeout: 5_000 },
+  );
+
+  const shortlisted = store.listJobs({ stage: "shortlisted" }).rows;
+  expect(shortlisted).toHaveLength(1);
+  const row = store
+    .sql("SELECT stage, hide_owner, stage_note FROM jobs WHERE id = ?")
+    .get(shortlisted[0]!.id) as
+    | { stage: string; hide_owner: string | null; stage_note: string | null }
+    | undefined;
+  expect(row).toEqual({
+    stage: "shortlisted",
+    hide_owner: null,
+    stage_note: null,
+  });
 });

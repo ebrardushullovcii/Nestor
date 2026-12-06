@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "pricingPerMillionTokensUsd": {
+    "input": 0.25,
+    "cachedInput": 0.025,
+    "output": 0.5,
+    "reasoning": 0.5
+  },
+  "thresholds": {
+    "submitRateOverallMin": 0.5,
+    "submitRateSupportedAtsMin": 0.65,
+    "handsFreeRateOverallMin": 0.4,
+    "handsFreeRateSupportedAtsMin": 0.55,
+    "wrongContactIdentityRateMax": 0.0,
+    "auditCoverageMin": 0.8,
+    "duplicateSendCountMax": 0,
+    "ledgerParityMismatchCountMax": 0,
+    "avoidableNeedsYouRateMax": 0.1,
+    "closedJobWriterCallsMax": 0,
+    "readyResumeUnusedRateMax": 0.05,
+    "completeOwnBrowserHandoffsMin": 0.9,
+    "quickSearchTtfrMedianMsMax": 15000,
+    "spendPerStartUsdMax": 0.5,
+    "spendPerSendUsdMax": 1.0
+  }
+}

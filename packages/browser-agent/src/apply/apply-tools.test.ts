@@ -564,3 +564,14 @@ test("runtime validation still enforces pointer drag/hold and finish consolidate
     expect(parsed.ok).toBe(true);
   }
 });
+
+test("fill_fields description matches upload-halt and ordinary-field-continuation behavior", () => {
+  const description = FILL_FIELDS_TOOL_DEFINITION.function.description;
+  expect(description).toContain(
+    "A failed or site-rejected upload halts remaining batch entries",
+  );
+  expect(description).toContain("thenContinue");
+  expect(description).toContain("finishWhenReady");
+  expect(description).toContain("returns a fresh page read");
+  expect(description).toContain("independent ordinary field errors");
+});

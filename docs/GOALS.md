@@ -72,13 +72,18 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) and [ADR 0007](adr/0007-source-generic-br
   such as photo, date of birth, marital status, government IDs, and salary
   history unless the user opts in.
 - Applying has one user setting: fill everything and leave it for the person's
-  click, or send it for them. Sending acts only inside an explicit, inspectable,
-  revocable authority envelope. CAPTCHA and anti-bot challenges are never
-  bypassed; unavailable credentials or MFA, unknown eligibility facts, unseen
-  material attestations, ambiguous controls, and actions outside the saved policy
-  pause for the user instead of being guessed. Every external write and submit
-  attempt keeps exact lineage and a truthful receipt; internal flags never prove
-  a site outcome. See ADR 0012.
+  click, or send it for them ("Send for me" is the authorization). The person's
+  settings act as instructions to the in-app model rather than code-enforced
+  preflights or mode vetoes; sign-ins, account creation, required agreements,
+  emailed verification codes, and CAPTCHA or anti-bot checks are attempted
+  within those permissions rather than paused up front. Needs you holds only
+  what the person alone has: a fact not in their profile, resume, or saved
+  answers; a secret the vault lacks (including non-email MFA); or a step that
+  still fails after a real attempt, handed off on the open page or to the
+  person's own browser. Every send keeps send guards (a single send path, a
+  send ledger recording intent and outcome, and no automatic replay after an
+  uncertain outcome), exact lineage, and a truthful receipt; internal flags or
+  solved challenges never prove a site outcome. See [ADR 0079](adr/0079-job-finder-is-a-harness.md).
 - Local persistence, backup, reset, and corruption recovery stay honest:
   a database-only backup never claims to restore documents or browser state,
   reset names its irreversible commit point, and corruption recovery validates a

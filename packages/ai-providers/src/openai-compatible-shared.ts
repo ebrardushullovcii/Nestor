@@ -316,13 +316,6 @@ function selectGroundedResumeBullets(
   fallbackBullets: readonly string[],
   canonicalBullets: readonly string[],
   rewriteContext: ResumeRewriteContext,
-  _allowedScope:
-    | {
-        scope: "experience" | "project";
-        profileRecordId: string;
-      }
-    | undefined,
-  maxBullets = 3,
 ): string[] {
   const canonicalCandidates = uniqueStrings([
     ...fallbackBullets,
@@ -350,11 +343,9 @@ function selectGroundedResumeBullets(
   );
   // The model wrote this entry's bullets; the saved ones fill in only when it
   // wrote none.
-  return (
-    selectedBullets.length > 0
-      ? selectedBullets
-      : uniqueStrings(fallbackBullets)
-  ).slice(0, maxBullets);
+  return selectedBullets.length > 0
+    ? selectedBullets
+    : uniqueStrings(fallbackBullets);
 }
 
 function selectCanonicalStringList(
@@ -450,13 +441,6 @@ function entryConflictsWithFallback(
 
   return false;
 }
-
-/**
- * The writer decides how much of a role this job needs: the most relevant
- * role can carry more than the built-in three, and the achievements it leaves
- * out stay on the person's draft, hidden.
- */
-const WRITER_MAX_BULLETS_PER_ROLE = 6;
 
 /** Record IDs of the roles or projects the writer left off for this job. */
 function collectWriterHiddenRecordIds(entries: unknown): Set<string> {
@@ -604,8 +588,6 @@ function normalizeExperienceEntries(
       fallbackEntry.bullets,
       canonicalEvidence?.bullets ?? [],
       rewriteContext,
-      allowedScope,
-      WRITER_MAX_BULLETS_PER_ROLE,
     );
 
     return {
@@ -723,7 +705,6 @@ function normalizeProjectEntries(
           ),
         ),
         rewriteContext,
-        allowedScope,
       ),
     };
   });
@@ -814,8 +795,6 @@ export function completeTailoredResumeDraft(
     fallback.experienceHighlights,
     fallback.experienceHighlights,
     rewriteContext,
-    undefined,
-    Math.max(3, fallback.experienceHighlights.length),
   );
   const coreSkills =
     sanitizedCoreSkills.length > 0 ? sanitizedCoreSkills : fallback.coreSkills;
