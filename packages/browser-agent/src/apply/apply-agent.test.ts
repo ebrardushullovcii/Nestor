@@ -10721,15 +10721,26 @@ test("keeps a prior upload receipt intact when a replacement upload is rejected 
     return Promise.resolve({ ok: true, observedValue: badFileName });
   };
 
-  const replaceResult = await runApplyAgent(
-    replaceInput,
-    model([
-      {
-        name: "upload",
-        args: { ref: "c0", documentId: "document_resume_bad_319" },
-      },
-      done,
-    ]),
+  const replaceClient = model([
+    {
+      name: "upload",
+      args: { ref: "c0", documentId: "document_resume_bad_319" },
+    },
+    done,
+  ]);
+  const replaceResult = await runApplyAgent(replaceInput, replaceClient);
+
+  const secondTurnMessages =
+    vi.mocked(replaceClient.chatWithTools).mock.calls[1]?.[0] ?? [];
+  const uploadToolMessage = secondTurnMessages.find(
+    (message) => message.role === "tool",
+  );
+  expect(uploadToolMessage?.content).toBeDefined();
+  expect(String(uploadToolMessage?.content)).not.toContain(
+    `Attached ${badFileName}`,
+  );
+  expect(String(uploadToolMessage?.content)).toContain(
+    "The page has not confirmed it is attached",
   );
 
   expect(replaceResult.reviewAttachments).toEqual([

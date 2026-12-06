@@ -11,6 +11,7 @@ import {
   buildAttemptUploadReceiptsFromProgress,
   buildAttemptUploadReceiptsFromReview,
   collectVerifiedUploadReceipts,
+  filterInvalidatedReviewAttachments,
   filterInvalidatedUploadReceipts,
   selectReviewWithSendSnapshot,
 } from "./verified-upload-receipts";
@@ -2515,17 +2516,23 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                         retainedReview,
                         recorded,
                       )!.attachments;
+                    const filteredRecorded =
+                      filterInvalidatedReviewAttachments(
+                        recorded,
+                        attemptProgress?.invalidatedUploadReceipts,
+                        prePress.observation.pageUrl,
+                      ) ?? recorded;
                     sendSnapshots.set(sendCallId, {
                       sendCallId,
                       observation: prePress.observation,
-                      review: recorded,
+                      review: filteredRecorded,
                     });
                     saveProgress(
                       attemptProgress ?? {
                         pageUrl: prePress.observation.pageUrl,
                         step: prePress.observation.step,
                         filledFields: prePress.observation.answeredFields,
-                        uploadedFiles: recorded.attachments.map(
+                        uploadedFiles: filteredRecorded.attachments.map(
                           ({ field, fileName, documentId }) => ({
                             field,
                             fileName,
@@ -2534,7 +2541,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                         ),
                       },
                     );
-                    persistReviewUploadReceipts(recorded);
+                    persistReviewUploadReceipts(filteredRecorded);
                   }
                   return runApplicationSubmissionRuntime(runtimeInput);
                 },
@@ -2800,9 +2807,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                     outcome.result.postSendClearedLabels,
                   )
                 : earlierBase;
-              review =
+              review = filterInvalidatedReviewAttachments(
                 outcome.result.readyToSend ||
-                ["submitted", "uncertain"].includes(outcome.result.outcome)
+                  ["submitted", "uncertain"].includes(outcome.result.outcome)
                   ? retainedReview && outcome.reviewCard
                     ? {
                         ...outcome.reviewCard,
@@ -2825,7 +2832,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                             "ready_to_send",
                           ].includes(outcome.result.outcome),
                       },
-                    );
+                    ),
+                attemptProgress?.invalidatedUploadReceipts,
+                attemptProgress?.pageUrl,
+              );
               persistReviewUploadReceipts(review ?? outcome.reviewCard);
             },
           }),
@@ -3061,7 +3071,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               ),
               answerDependencies: answerDependencies.snapshot(),
             },
-            reviewCard: review,
+            reviewCard: filterInvalidatedReviewAttachments(
+              review,
+              attemptProgress?.invalidatedUploadReceipts,
+              attemptProgress?.pageUrl,
+            ),
             authorityEnvelopeId: envelope?.id ?? null,
             profileDigest,
           })

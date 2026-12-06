@@ -337,6 +337,21 @@ export function buildAttemptUploadReceiptsFromReview(input: {
   return receipts;
 }
 
+function matchesUploadInvalidation(
+  target: {
+    origin?: string | undefined;
+    pageUrl?: string | undefined;
+    fileName: string;
+  },
+  inv: ApplicationUploadInvalidation,
+): boolean {
+  return (
+    target.origin === inv.origin &&
+    target.fileName.toLowerCase() === inv.fileName.toLowerCase() &&
+    postingScopesOverlap(target.pageUrl, inv.pageUrl)
+  );
+}
+
 /**
  * Filter out any receipt matching an explicit removal, rejection, or
  * replacement invalidation on the same origin and posting scope.
@@ -348,13 +363,34 @@ export function filterInvalidatedUploadReceipts(
   if (!invalidations?.length) return [...receipts];
   return receipts.filter(
     (receipt) =>
-      !invalidations.some(
-        (inv) =>
-          receipt.origin === inv.origin &&
-          receipt.fileName.toLowerCase() === inv.fileName.toLowerCase() &&
-          postingScopesOverlap(receipt.pageUrl, inv.pageUrl),
-      ),
+      !invalidations.some((inv) => matchesUploadInvalidation(receipt, inv)),
   );
+}
+
+/**
+ * Filter out any review-card attachment matching an explicit removal,
+ * rejection, or replacement invalidation on the same origin and posting scope.
+ */
+export function filterInvalidatedReviewAttachments(
+  card: ApplicationReviewCard | null,
+  invalidations: readonly ApplicationUploadInvalidation[] | undefined,
+  fallbackPageUrl?: string | null,
+): ApplicationReviewCard | null {
+  if (!card || !card.attachments.length || !invalidations?.length) return card;
+  const fallbackSanitized = sanitizePageUrl(card.pageUrl ?? fallbackPageUrl);
+  const attachments = card.attachments.filter((attachment) => {
+    const pageUrl =
+      pageUrlFromFieldKey(attachment.fieldKey) ?? fallbackSanitized;
+    const origin = originOfUrl(pageUrl);
+    return !invalidations.some((inv) =>
+      matchesUploadInvalidation(
+        { origin, pageUrl, fileName: attachment.fileName },
+        inv,
+      ),
+    );
+  });
+  if (attachments.length === card.attachments.length) return card;
+  return { ...card, attachments };
 }
 
 /**

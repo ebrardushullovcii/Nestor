@@ -9,6 +9,7 @@ import {
   buildAttemptUploadReceiptsFromProgress,
   buildAttemptUploadReceiptsFromReview,
   collectVerifiedUploadReceipts,
+  filterInvalidatedReviewAttachments,
   filterInvalidatedUploadReceipts,
   selectReviewWithSendSnapshot,
 } from "./verified-upload-receipts";
@@ -568,6 +569,12 @@ describe("verified-upload-receipts", () => {
     ];
 
     // Persisting review receipts at the end of Attempt 2 filters out the removed attachment.
+    const filteredReviewCard = filterInvalidatedReviewAttachments(
+      mergedKeptPageReview,
+      invalidations,
+    );
+    expect(filteredReviewCard?.attachments).toEqual([]);
+
     const filteredReviewReceipts = filterInvalidatedUploadReceipts(
       buildAttemptUploadReceiptsFromReview({
         attachments: mergedKeptPageReview.attachments,

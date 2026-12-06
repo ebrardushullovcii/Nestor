@@ -9518,3 +9518,82 @@ it("persists verified upload receipts across interrupted and stopped attempts (k
     }),
   ]);
 });
+
+it("does not carry a removed attachment forward on the saved review card across a keptPage continuation or resurrect it in Attempt 3", async () => {
+  const f = await setup(1);
+  preparation.earlierFiles.length = 0;
+  preparation.priorUploadReceipts.length = 0;
+  preparation.answers = [];
+  preparation.attachedField = "Resume";
+  preparation.notReadyToSend = true;
+  f.browser.transferApplicationPageBinding.mockResolvedValue(true);
+
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+
+  const appRow1 = f.applications.listApplications().rows[0]!;
+  const jobUrl = f.execute.mock.calls[0]![1].job.canonicalUrl;
+  const jobOrigin = new URL(jobUrl).origin;
+  const originalArtifact = f.execute.mock.calls[0]![1].resumeArtifact;
+
+  // Attempt 1 attaches resume.pdf and finishes ready with it on the saved review card.
+  preparation.saveProgress!({
+    pageUrl: jobUrl,
+    step: { label: "Application", index: 1, total: 1 },
+    filledFields: [],
+    uploadedFiles: [
+      {
+        field: "Resume",
+        fileName: "resume.pdf",
+        documentId: `document_resume_${originalArtifact.id}`,
+      },
+    ],
+  });
+  f.releases.shift()!(ready());
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(appRow1.id)?.state).toBe("ready"),
+  );
+  expect(f.applications.getWork(appRow1.id)?.reviewCard?.attachments).toEqual([
+    expect.objectContaining({ fileName: "resume.pdf" }),
+  ]);
+
+  // Attempt 2 continues on the kept page, removes resume.pdf, and finishes ready with no attachments.
+  preparation.attachedField = null;
+  expect(f.service.retryPreparation(appRow1.id)).toBe(true);
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  expect(preparation.earlierFiles.at(-1)).toEqual([
+    expect.objectContaining({ fileName: "resume.pdf" }),
+  ]);
+  preparation.saveProgress!({
+    pageUrl: jobUrl,
+    step: { label: "Application", index: 1, total: 1 },
+    filledFields: [],
+    uploadedFiles: [],
+    invalidatedUploadReceipts: [
+      {
+        origin: jobOrigin,
+        pageUrl: jobUrl,
+        field: "Resume",
+        fileName: "resume.pdf",
+        reason: "removed",
+      },
+    ],
+  });
+  f.releases.shift()!(ready());
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(appRow1.id)?.state).toBe("ready"),
+  );
+  // Attempt 2's saved review card must NOT carry the removed attachment forward from retainedReview.
+  expect(f.applications.getWork(appRow1.id)?.reviewCard?.attachments).toEqual(
+    [],
+  );
+
+  // Attempt 3 must NOT resurrect resume.pdf as a verified prior upload receipt.
+  f.browser.transferApplicationPageBinding.mockResolvedValue(false);
+  expect(f.service.retryPreparation(appRow1.id)).toBe(true);
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(3));
+  expect(preparation.priorUploadReceipts.at(-1)).toEqual([]);
+  f.service.stop();
+  f.releases.shift()!();
+});

@@ -2266,7 +2266,14 @@ async function runApplyAgentPrivate(
           ...(pendingReplaced ? { pendingReplaced } : {}),
         });
         reconcileAttachments(outcome.observation);
-        content = reviewAttachments.has(fieldKey)
+        const retained = reviewAttachments.get(fieldKey);
+        const attachedThisUpload = Boolean(
+          retained &&
+          retained.fileName.toLowerCase() === entry.fileName.toLowerCase() &&
+          retained.documentId === entry.documentId &&
+          retained.savedSha256 === entry.savedSha256,
+        );
+        content = attachedThisUpload
           ? `Attached ${entry.fileName} to ${entry.controlLabel}.`
           : `The browser gave ${entry.fileName} to ${entry.controlLabel}. The page has not confirmed it is attached; inspect the returned upload facts.`;
         break;
