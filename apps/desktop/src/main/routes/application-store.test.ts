@@ -34,6 +34,7 @@ const mocks = vi.hoisted(() => ({
   openExternal: vi.fn(),
   getJob: vi.fn(),
   getSubmissionOutcomeRecord: vi.fn(),
+  listSubmissionOutcomeRecords: vi.fn(),
   getSubmissionIdempotencyRecord: vi.fn(),
   resolveSubmissionOutcome:
     vi.fn<(input: SubmissionOutcomeResolutionInput) => Promise<unknown>>(),
@@ -70,6 +71,7 @@ vi.mock("../services/job-store", () => ({
 vi.mock("../services/send-guards", () => ({
   getSendGuards: () => ({
     getSubmissionOutcomeRecord: mocks.getSubmissionOutcomeRecord,
+    listSubmissionOutcomeRecords: mocks.listSubmissionOutcomeRecords,
     getSubmissionIdempotencyRecord: mocks.getSubmissionIdempotencyRecord,
     resolveSubmissionOutcome: mocks.resolveSubmissionOutcome,
   }),
@@ -103,7 +105,10 @@ import { readApplicationRecord } from "./application-record";
 import { executeApplicationStoreCommand } from "./application-store";
 import { runNeedsYouCommand } from "./needs-you";
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.listSubmissionOutcomeRecords.mockResolvedValue([]);
+});
 
 it("routes a blocked posting to the system browser or to its retained application on request", async () => {
   const blockedUrl = "https://apply.example.test/posting/apply";
@@ -548,7 +553,9 @@ describe("application commands in main", () => {
         mocks.getSubmissionReceipt.mockReturnValue({
           ...receipt,
           resultId: "application_5_attempt_2",
-          evidence: [{ ...receipt.evidence[0]!, kind: "operator_confirmation" }],
+          evidence: [
+            { ...receipt.evidence[0]!, kind: "operator_confirmation" },
+          ],
         });
         const review = {
           siteLabel: "Replica",
@@ -626,7 +633,9 @@ describe("application commands in main", () => {
 
     it("keeps mismatched preparation metadata out when no PDF matches the preflight digest", async () => {
       const artifact = await writePdf("preparation.pdf", "wrong digest");
-      const preflightHash = createHash("sha256").update("sent PDF").digest("hex");
+      const preflightHash = createHash("sha256")
+        .update("sent PDF")
+        .digest("hex");
       mocks.getResumeArtifact.mockReturnValue({
         ...artifact,
         fileName: "preparation.pdf",
@@ -1103,5 +1112,185 @@ describe("application commands in main", () => {
     await expect(
       executeApplicationStoreCommand("stop-application", { id: 3 }),
     ).rejects.toMatchObject({ name: "ZodError" });
+  });
+
+  it.each([false, true])(
+    "report-application-send settles EVERY unsettled outcome_uncertain key on a two-key application (sent=%s)",
+    async (sent) => {
+      const origin = "https://apply.example.test";
+      const at1 = "2026-12-01T10:00:00.000Z";
+      const at2 = "2026-12-01T10:05:00.000Z";
+      const makeEntry = (index: 1 | 2, at: string) => {
+        const lineage = {
+          preflightId: `preflight_${index}`,
+          idempotencyKey: `send_${index}`,
+          authorityEnvelopeId: `authority_${index}`,
+          authorityRevision: 1,
+          runId: "application_run_3",
+          jobId: "12",
+          resultId: "application_3_attempt_1",
+          applicationRecordId: "application_3",
+        };
+        const outcome = SubmissionOutcomeRecordSchema.parse({
+          ...lineage,
+          id: `uncertain_${index}`,
+          outcome: "outcome_uncertain",
+          attemptedAt: at,
+          verifiedAt: null,
+          evidence: [
+            {
+              id: `ev_${index}`,
+              kind: "employer_site_state",
+              observedAt: at,
+              destination: { origin, safePath: "/posting/apply" },
+              artifactRefId: null,
+              summary: `Uncertain press #${index}`,
+            },
+          ],
+          retry: { eligible: false, blockReason: "outcome_uncertain" },
+        });
+        const key = SubmissionIdempotencyRecordSchema.parse({
+          ...lineage,
+          id: `idempotency_${index}`,
+          status: "outcome_uncertain",
+          revision: 4,
+          createdAt: at,
+          updatedAt: at,
+          armedAt: at,
+          outcomeId: outcome.id,
+          outcome: outcome.outcome,
+          revokedAt: null,
+        });
+        return { outcome, key };
+      };
+      const first = makeEntry(1, at1);
+      const second = makeEntry(2, at2);
+      const outcomesById = new Map([
+        [first.outcome.id, first.outcome],
+        [second.outcome.id, second.outcome],
+      ]);
+      const keysById = new Map([
+        [first.key.idempotencyKey, first.key],
+        [second.key.idempotencyKey, second.key],
+      ]);
+
+      mocks.getApplication.mockReturnValue({
+        id: 3,
+        attempt: 1,
+        jobId: 12,
+        state: "uncertain",
+      });
+      mocks.getSubmissionReceipt.mockReturnValue(second.outcome);
+      mocks.getWork.mockReturnValue(null);
+      mocks.getJob.mockReturnValue({
+        url: origin + "/posting",
+        applyUrl: origin + "/posting/apply",
+      });
+      mocks.getSubmissionOutcomeRecord.mockImplementation((id: string) =>
+        Promise.resolve(outcomesById.get(id) ?? null),
+      );
+      mocks.listSubmissionOutcomeRecords.mockImplementation(() =>
+        Promise.resolve([...outcomesById.values()]),
+      );
+      mocks.getSubmissionIdempotencyRecord.mockImplementation((key: string) =>
+        Promise.resolve(keysById.get(key) ?? null),
+      );
+      mocks.canResolveUncertainSend.mockReturnValue(true);
+      mocks.resolveSubmissionOutcome.mockImplementation(
+        async (input: SubmissionOutcomeResolutionInput) => {
+          await Promise.resolve();
+          const currentKey = keysById.get(input.outcome.idempotencyKey)!;
+          const updatedKey = {
+            ...currentKey,
+            status: "resolved" as const,
+            revision: currentKey.revision + 1,
+            outcome: input.outcome.outcome,
+            outcomeId: input.outcome.id,
+          };
+          keysById.set(updatedKey.idempotencyKey, updatedKey);
+          outcomesById.set(input.outcome.id, input.outcome);
+          return {
+            status: "recorded",
+            outcome: input.outcome,
+            idempotency: updatedKey,
+          };
+        },
+      );
+
+      await expect(
+        executeApplicationStoreCommand("report-application-send", {
+          id: 3,
+          sent,
+        }),
+      ).resolves.toBe(true);
+
+      expect(mocks.resolveSubmissionOutcome).toHaveBeenCalledTimes(2);
+      // Verify ZERO unsettled outcome_uncertain keys remain across both keys.
+      const finalStates = [...keysById.values()].map((entry) => [
+        entry.idempotencyKey,
+        entry.outcome,
+      ]);
+      expect(finalStates).toEqual([
+        ["send_1", "not_submitted"],
+        ["send_2", sent ? "submitted" : "not_submitted"],
+      ]);
+    },
+  );
+
+  it("resolve-uncertain-send allows and settles a legacy needs_you row holding an unsettled ledger key even when its latest receipt is not_submitted", async () => {
+    const origin = "https://apply.example.test";
+    const at = "2026-12-01T10:00:00.000Z";
+    const uncertainOutcome = SubmissionOutcomeRecordSchema.parse({
+      id: "uncertain_legacy_68",
+      preflightId: "pf_1",
+      idempotencyKey: "send_1",
+      authorityEnvelopeId: "env_1",
+      authorityRevision: 1,
+      runId: "application_run_68",
+      jobId: "6691",
+      resultId: "application_68_attempt_1",
+      applicationRecordId: "application_68",
+      outcome: "outcome_uncertain",
+      attemptedAt: at,
+      verifiedAt: null,
+      evidence: [],
+      retry: { eligible: false, blockReason: "outcome_uncertain" },
+    });
+    const failedLatestReceipt = SubmissionOutcomeRecordSchema.parse({
+      ...uncertainOutcome,
+      id: "failed_latest_68",
+      preflightId: "pf_2",
+      idempotencyKey: "send_2",
+      outcome: "not_submitted",
+      verifiedAt: "2026-12-01T10:02:00.000Z",
+      retry: { eligible: false, blockReason: "policy_decision" },
+    });
+    mocks.getApplication.mockReturnValue({
+      id: 68,
+      attempt: 1,
+      jobId: 6691,
+      state: "needs_you",
+    });
+    mocks.getSubmissionReceipt.mockReturnValue(failedLatestReceipt);
+    mocks.listSubmissionOutcomeRecords.mockResolvedValue([
+      uncertainOutcome,
+      failedLatestReceipt,
+    ]);
+    mocks.getSubmissionIdempotencyRecord.mockImplementation((key: string) =>
+      Promise.resolve({
+        outcomeId:
+          key === "send_1" ? uncertainOutcome.id : failedLatestReceipt.id,
+      }),
+    );
+    mocks.reportSendByPerson.mockResolvedValue(true);
+
+    await expect(
+      executeApplicationStoreCommand("resolve-uncertain-send", {
+        id: 68,
+        sent: false,
+      }),
+    ).resolves.toBe(true);
+    expect(mocks.reportSendByPerson).toHaveBeenCalledExactlyOnceWith(68, false);
+    expect(origin).toBeTruthy();
   });
 });

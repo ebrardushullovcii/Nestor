@@ -29,8 +29,13 @@ import {
 import { readApplicationRecord } from "./application-record";
 import { shell, type IpcMain } from "electron";
 
+import {
+  listUnsettledApplicationSends,
+  settleAllUnsettledApplicationSends,
+} from "@nestor/job-finder/applications";
 import { getApplicationStore } from "../services/job-finder/application-store";
 import { getJobStore } from "../services/job-store";
+import { getSendGuards } from "../services/send-guards";
 import { isDesktopTestApiEnabled } from "../services/job-finder/test-api";
 import { getApplicationService } from "../services/applications";
 import {
@@ -139,15 +144,26 @@ export async function executeApplicationStoreCommand(
           : ResolveUncertainSendInputSchema
       ).parse(input);
       const row = store.getApplication(id);
+      if (!row || row.state === "submitted") return false;
+      const receipt = store.getSubmissionReceipt(id);
+      const guards = getSendGuards();
+      const applicationRecordId = `application_${id}`;
+      const effectiveUnsettled = await listUnsettledApplicationSends(guards, {
+        jobId: String(row.jobId),
+        applicationRecordId,
+      });
+      const hasUnsettledLedgerKeys =
+        receipt?.outcome === "outcome_uncertain" ||
+        effectiveUnsettled.length > 0;
       if (
-        !row ||
-        row.state === "submitted" ||
-        (actionId === "resolve-uncertain-send" && row.state !== "uncertain")
+        actionId === "resolve-uncertain-send" &&
+        row.state !== "uncertain" &&
+        !hasUnsettledLedgerKeys
       )
         return false;
-      // A send the app made keeps an authority record, settled with the row.
-      // The person's own press, or a send the app closed during, has none.
-      const receipt = store.getSubmissionReceipt(id);
+      // A send the app made keeps authority records, settled with the row.
+      // Settle EVERY unsettled key for this application, not just the latest
+      // receipt, including legacy needs_you/stopped rows with unsettled keys.
       if (receipt?.outcome === "outcome_uncertain") {
         const { getJobFinderApplicationAuthorityService } =
           await import("../services/job-finder");
@@ -159,8 +175,47 @@ export async function executeApplicationStoreCommand(
               confirmedOnEmployerSite: true,
             },
           );
-        if (status !== "missing")
-          return status === "recorded" || status === "duplicate";
+        if (status !== "missing") {
+          const ok = status === "recorded" || status === "duplicate";
+          if (
+            ok &&
+            effectiveUnsettled.some((entry) => entry.id !== receipt.id)
+          ) {
+            const job = getJobStore().getJob(row.jobId);
+            const fallbackUrl =
+              store.getWork(id)?.reviewCard?.pageUrl ??
+              job?.applyUrl ??
+              job?.url ??
+              null;
+            const destination =
+              receipt.evidence[0]?.destination ??
+              (fallbackUrl && URL.canParse(fallbackUrl)
+                ? (() => {
+                    const parsed = new URL(fallbackUrl);
+                    return {
+                      origin: parsed.origin,
+                      safePath: parsed.pathname,
+                    };
+                  })()
+                : null);
+            // receipt.id is already resolved to submitted/not_submitted above;
+            // every additional unsettled key on the same application settles to
+            // not_submitted so no duplicate submitted key is ever recorded.
+            await settleAllUnsettledApplicationSends({
+              repository: guards,
+              jobId: String(row.jobId),
+              applicationRecordId,
+              resolution: "not_submitted",
+              evidenceKind: "operator_confirmation",
+              summary: sent
+                ? "User verified submission on the employer site; this earlier uncertain attempt did not separately submit."
+                : "User verified on the employer site that this application was not submitted.",
+              destination,
+              excludeOutcomeIds: new Set([receipt.id]),
+            });
+          }
+          return ok;
+        }
       }
       await startJobFinderRuntime();
       return ApplicationCommandResultSchema.parse(

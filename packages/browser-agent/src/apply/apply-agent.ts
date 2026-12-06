@@ -61,6 +61,12 @@ import {
   MAX_REPLAY_RESPONSE_TEXT_CHARS,
 } from "./response-text";
 import {
+  aggregateSendOutcome,
+  buildCanonicalProfileIdentity,
+  isCanonicalProfileIdentityValue,
+  selectSendLedgerUpdate,
+} from "./send-outcome-state";
+import {
   applyObservationView,
   applyStepShape,
   createApplySystemPrompt,
@@ -311,11 +317,14 @@ async function runApplyAgentPrivate(
     string,
     ApplyAgentResult["filled"][number]
   >();
+  const profileIdentity = buildCanonicalProfileIdentity(input.sources.profile);
+  const isPrivateReviewValue = (value: string): boolean =>
+    redactVerificationText(value) !== value ||
+    (!isCanonicalProfileIdentityValue(value, profileIdentity) &&
+      wasObservedInPrivateMailbox(value));
   const safeReviewFilled = (): ApplyAgentResult["filled"] =>
     [...reviewFilled.values()].filter(
-      (entry) =>
-        redactVerificationText(entry.answer.value) === entry.answer.value &&
-        !wasObservedInPrivateMailbox(entry.answer.value),
+      (entry) => !isPrivateReviewValue(entry.answer.value),
     );
   const attemptedAttachments = new Map<
     string,
@@ -620,15 +629,15 @@ async function runApplyAgentPrivate(
   ): boolean =>
     Boolean(
       attempt &&
-        (attempt.network === "rejected" ||
-          attempt.requests?.some(
-            (req) =>
-              (req.status !== null &&
-                req.status !== undefined &&
-                req.status >= 400) ||
-              req.blocked ||
-              Boolean(req.guardRefusal),
-          )),
+      (attempt.network === "rejected" ||
+        attempt.requests?.some(
+          (req) =>
+            (req.status !== null &&
+              req.status !== undefined &&
+              req.status >= 400) ||
+            req.blocked ||
+            Boolean(req.guardRefusal),
+        )),
     );
   const uploadAttempts = new Map<string, UploadAttemptRecord[]>();
   // Each press of a send control, by call ID: when, and the page it was on.
@@ -1131,9 +1140,7 @@ async function runApplyAgentPrivate(
     sendDecisions.set(id, outcome === "confirmed" ? "submitted" : outcome);
     if (outcome === "confirmed" || outcome === "failed")
       lateSendRequests.delete(id);
-    sendOutcome = [...sendDecisions.values()].includes("submitted")
-      ? "submitted"
-      : ([...sendDecisions.values()].at(-1) ?? null);
+    sendOutcome = aggregateSendOutcome(sendDecisions.values());
     if (sendingForm?.sendCallId === id && outcome === "failed") {
       sendingForm = null;
       if (primaryObservation) {
@@ -1160,6 +1167,7 @@ async function runApplyAgentPrivate(
       label: "Application activity",
     });
   };
+  let formObservationSeq = 0;
   const observe = (next: ApplyFormObservation, afterSend?: string) => {
     const activeAuxiliary = auxiliaryTab(next);
     verificationLookup.observe(activeAuxiliary);
@@ -1180,6 +1188,7 @@ async function runApplyAgentPrivate(
     setVerificationPagePrivate(codeControl !== undefined);
     page = next;
     if (activeAuxiliary) return;
+    formObservationSeq += 1;
     seedRetainedAttachments(next);
     primaryObservation = next;
     const prior = input.priorWaitingSend;
@@ -1304,10 +1313,7 @@ async function runApplyAgentPrivate(
         continue;
       }
       const value = observedControlValue(control, next.controls);
-      if (
-        redactVerificationText(value) !== value ||
-        wasObservedInPrivateMailbox(value)
-      ) {
+      if (isPrivateReviewValue(value)) {
         reviewFilled.delete(fieldKey);
         continue;
       }
@@ -1342,11 +1348,7 @@ async function runApplyAgentPrivate(
       ? []
       : (next.summaryRows ?? [])
     ).entries()) {
-      if (
-        redactVerificationText(row.value) !== row.value ||
-        wasObservedInPrivateMailbox(row.value)
-      )
-        continue;
+      if (isPrivateReviewValue(row.value)) continue;
       const label = normalizeFormQuestionPrompt(row.label);
       const peers = [...reviewFilled.values()].filter(
         (entry) =>
@@ -1405,9 +1407,9 @@ async function runApplyAgentPrivate(
       Boolean(a.fileControlKey && a.fileControlKey === b.fileControlKey) ||
       Boolean(
         a.choiceGroupKey &&
-          a.choiceGroupKey === b.choiceGroupKey &&
-          normalizeFormQuestionPrompt(a.label || a.value) ===
-            normalizeFormQuestionPrompt(b.label || b.value),
+        a.choiceGroupKey === b.choiceGroupKey &&
+        normalizeFormQuestionPrompt(a.label || a.value) ===
+          normalizeFormQuestionPrompt(b.label || b.value),
       ) ||
       (!a.nativeIdentity &&
         !b.nativeIdentity &&
@@ -1509,7 +1511,9 @@ async function runApplyAgentPrivate(
     if (!afterControl) return;
     const key = provenanceKeyFor(afterObs, afterControl);
     if (afterCounts.get(key) !== 1) return;
-    const beforeFp = beforeControl ? controlValueFingerprint(beforeControl) : "";
+    const beforeFp = beforeControl
+      ? controlValueFingerprint(beforeControl)
+      : "";
     const fp = controlValueFingerprint(afterControl);
     if (options?.requireChange && fp === beforeFp) return;
     setAgentProvenance(screen, key, fp);
@@ -1525,8 +1529,7 @@ async function runApplyAgentPrivate(
     const redrawAmbiguous =
       unmatchedWriteOnScreen.has(screen) ||
       Boolean(
-        screenAgentKeys &&
-          [...screenAgentKeys].some((k) => !keyCounts.has(k)),
+        screenAgentKeys && [...screenAgentKeys].some((k) => !keyCounts.has(k)),
       );
     unmatchedWriteOnScreen.delete(screen);
     const provenance = new Map<string, "agent-set" | "page-prefilled">();
@@ -2062,7 +2065,9 @@ async function runApplyAgentPrivate(
       guardState,
       storeContextPart,
       seenObservation: before,
-      ...(toolContext?.onProgress ? { onProgress: toolContext.onProgress } : {}),
+      ...(toolContext?.onProgress
+        ? { onProgress: toolContext.onProgress }
+        : {}),
       openSendForClick: (observation, ref) => {
         const id = openSendForPress(observation, ref, "continuation");
         if (id) sendToolCalls.set(callId, id);
@@ -3162,7 +3167,7 @@ async function runApplyAgentPrivate(
       function: {
         name: "record_send_outcome",
         description:
-          "Record a send you observed. Use waiting when the site asks for an emailed code after Send. Retrieve the code in a second tab, return to type it, and click its verification control. Record failed on the sendCallId if the form shows an explicit error or rejects verification. A company-wide duplicate refusal or an HTTP 422 or 429 rejecting a new submission does not confirm an earlier uncertain send for this posting. Require an employer-page or mailbox receipt that identifies this posting. Quote the employer page and response when they disagree, without codes or private mailbox text. This tool never sends or retries anything. For sends by another tool, use its original tool call ID.",
+          "Record a send you observed. Use waiting when the site asks for an emailed code after Send; retrieve the code in a second tab, return to type it, and click its verification control. Record failed on the sendCallId if the form shows an explicit error, a Turnstile/verification-blocked press, or if checking the employer's applied list and mailbox via record_send_investigation confirms this posting was not submitted. A company-wide duplicate refusal or HTTP 422/429 rejecting a new submission does not confirm an earlier uncertain send; require an employer-page or mailbox receipt identifying this posting. Quote page and response when they disagree, without codes or mailbox text. Never sends or retries. For other-tool sends, use that tool call ID.",
         parameters: {
           type: "object",
           properties: {
@@ -3440,6 +3445,7 @@ async function runApplyAgentPrivate(
                 "start",
                 auxiliaryTab(page)?.id ?? null,
               );
+            const formObsBefore = formObservationSeq;
             let result: AgentLoopToolOutcome;
             try {
               result =
@@ -3468,13 +3474,18 @@ async function runApplyAgentPrivate(
             const send = unresolvedSendsFact();
             const lineage = actionLineageFact();
             const latestSend = send || (lastSendFact ? noOpenSends : "");
+            const observedForm = formObservationSeq > formObsBefore;
+            const sendUpdate = selectSendLedgerUpdate({
+              appendOnlyHistory,
+              unresolvedFact: send,
+              latestSend,
+              lastSendFact,
+              observedForm,
+            });
             const update = [
               ...(appendOnlyHistory
-                ? [
-                    latestSend !== lastSendFact ? latestSend : "",
-                    lineage !== lastLineageFact ? lineage : "",
-                  ]
-                : [send, lineage]),
+                ? [sendUpdate, lineage !== lastLineageFact ? lineage : ""]
+                : [sendUpdate, lineage]),
               ...takeLateSendRequests(),
             ]
               .filter(Boolean)
@@ -3533,13 +3544,18 @@ async function runApplyAgentPrivate(
       signal,
       now,
     });
-    const waitingForVerification =
-      [...sendDecisions.values()].at(-1) === "waiting";
+    const waitingEntry =
+      sendOutcome === "waiting"
+        ? [...sendDecisions]
+            .reverse()
+            .find(([, decision]) => decision === "waiting")
+        : undefined;
+    const waitingForVerification = Boolean(waitingEntry);
     if (
-      waitingForVerification &&
+      waitingEntry &&
       pauses.some(({ blocker }) => blocker?.code === "multi_factor_required")
     ) {
-      const sendCallId = [...sendDecisions.keys()].at(-1)!;
+      const [sendCallId] = waitingEntry;
       const press = pressedSends.get(sendCallId);
       traceApplyLifecycle({
         event: "verification_wait",
@@ -3618,8 +3634,8 @@ async function runApplyAgentPrivate(
           ? postSendClearedFieldKeys.has(entry.fieldKey)
           : Boolean(
               normalizedLabel &&
-                postSendClearedLabels.has(normalizedLabel) &&
-                labelCounts.get(normalizedLabel) === 1,
+              postSendClearedLabels.has(normalizedLabel) &&
+              labelCounts.get(normalizedLabel) === 1,
             );
         if (wasCleared) {
           continue;
@@ -3658,10 +3674,7 @@ async function runApplyAgentPrivate(
       ) {
         return current;
       }
-      const merged = new Map<
-        string,
-        ApplyAgentResult["attachments"][number]
-      >();
+      const merged = new Map<string, ApplyAgentResult["attachments"][number]>();
       for (const entry of preSendReviewSnapshot.attachments) {
         merged.set(entry.fieldKey ?? entry.controlLabel, entry);
       }
