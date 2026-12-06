@@ -50,6 +50,7 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type * as ApplicationPreparation from "../internal/agent-application-preparation";
 import { createSeed } from "../test-fixtures";
+import { currentSendOutcomes } from "../internal/current-send-outcomes";
 import { seedResumeDraft } from "../internal/resume-workspace-structure";
 import { RESUME_WRITER_VERSION } from "../resumes/write-resume";
 import {
@@ -345,72 +346,96 @@ it("an emailed step after Send stays waiting and hands off on its kept form inst
   );
 });
 
-it.each([
-  { outcome: "failed", recorded: "not_submitted" },
-  { outcome: "uncertain", recorded: "outcome_uncertain" },
-] as const)(
-  "a step handed to the person after a $outcome send reaches Needs you on its open page",
-  async ({ outcome, recorded }) => {
-    const f = await setup(1);
-    const guards = createSendGuards(f.jobs);
-    f.deps.authorityRepository = guards;
-    preparation.notReadyToSend = true;
-    const pageUrl = "https://replica.test/apply";
-    const handedOff = () =>
-      ApplyExecutionResultSchema.parse({
-        ...ready(),
-        state: "paused",
-        detail: "Please complete the Current location picker on this page.",
-        questions: [
-          {
-            id: "current_location",
-            prompt: "Current location",
-            kind: "location",
-            answerControlType: "text",
-            isRequired: true,
-            detectedAt: new Date().toISOString(),
-            currentFieldBinding: {
-              pageUrl,
-              targetHash: "a".repeat(64),
-              instructionsHash: "b".repeat(64),
-            },
+it("a step handed to the person after a failed send reaches Needs you on its open page, while an uncertain send commits uncertain", async () => {
+  const f = await setup(2);
+  const guards = createSendGuards(f.jobs);
+  f.deps.authorityRepository = guards;
+  preparation.notReadyToSend = true;
+  const pageUrl = "https://replica.test/apply";
+  const handedOff = () =>
+    ApplyExecutionResultSchema.parse({
+      ...ready(),
+      state: "paused",
+      detail: "Please complete the Current location picker on this page.",
+      questions: [
+        {
+          id: "current_location",
+          prompt: "Current location",
+          kind: "location",
+          answerControlType: "text",
+          isRequired: true,
+          detectedAt: new Date().toISOString(),
+          currentFieldBinding: {
+            pageUrl,
+            targetHash: "a".repeat(64),
+            instructionsHash: "b".repeat(64),
           },
-        ],
-      });
-    await f.service.start();
-    f.applications.applyJobs({ selection: { ids: f.ids } });
-    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
-    const row = f.applications.listApplications().rows[0]!;
-    expect(
-      await preparation.recordSendOutcome!({
-        sendCallId: "location-picker-send",
-        outcome,
-        evidence: "Submit left the form open on its required location field.",
-        pageUrl,
-      }),
-    ).toMatchObject({ recorded: true });
-    f.releases.shift()!(handedOff());
-    await vi.waitFor(() =>
-      expect(f.applications.getApplication(row.id)?.state).toBe("needs_you"),
-    );
-    const needs = f.applications.needsYou.list();
-    expect(needs.total).toBe(1);
-    expect(needs.rows[0]).toMatchObject({ prompt: "Current location" });
-    // The ledger keeps the one consumed call and its outcome; nothing replayed it.
-    expect(f.applications.getSubmissionReceipt(row.id)?.outcome).toBe(recorded);
-    expect(await guards.listSubmissionArmedMarkers()).toHaveLength(1);
-    // The person's answer continues on the same open page.
-    f.applications.needsYou.answer({
-      id: needs.rows[0]!.id,
-      answer: "Prishtina, Kosovo",
-      remember: false,
+        },
+      ],
     });
-    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
-    expect(await guards.listSubmissionArmedMarkers()).toHaveLength(1);
-  },
-);
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: [f.ids[0]!] } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  const failedRow = f.applications.listApplications().rows[0]!;
+  expect(
+    await preparation.recordSendOutcome!({
+      sendCallId: "location-picker-send-failed",
+      outcome: "failed",
+      evidence: "Submit left the form open on its required location field.",
+      pageUrl,
+    }),
+  ).toMatchObject({ recorded: true });
+  f.releases.shift()!(handedOff());
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(failedRow.id)?.state).toBe(
+      "needs_you",
+    ),
+  );
+  const needs = f.applications.needsYou.list();
+  expect(needs.total).toBe(1);
+  expect(needs.rows[0]).toMatchObject({ prompt: "Current location" });
+  expect(f.applications.getSubmissionReceipt(failedRow.id)?.outcome).toBe(
+    "not_submitted",
+  );
+  expect(await guards.listSubmissionArmedMarkers()).toHaveLength(1);
+  // The person's answer continues on the same open page.
+  f.applications.needsYou.answer({
+    id: needs.rows[0]!.id,
+    answer: "Prishtina, Kosovo",
+    remember: false,
+  });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(failedRow.id)?.state).toBe("ready"),
+  );
 
-it("a challenge handed to the person after an unconfirmed send reaches Needs you", async () => {
+  // When a non-waiting send remains outcome_uncertain, handing off a step
+  // commits state='uncertain' instead of hiding the unsettled key behind needs_you.
+  f.applications.applyJobs({ selection: { ids: [f.ids[1]!] } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(3));
+  const uncertainRow = f.applications.forJobs([f.ids[1]!])[0]!;
+  expect(
+    await preparation.recordSendOutcome!({
+      sendCallId: "location-picker-send-uncertain",
+      outcome: "uncertain",
+      evidence: "Submit left the form open with ambiguous network response.",
+      pageUrl,
+    }),
+  ).toMatchObject({ recorded: true });
+  f.releases.shift()!(handedOff());
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(uncertainRow.id)?.state).toBe(
+      "uncertain",
+    ),
+  );
+  expect(f.applications.getSubmissionReceipt(uncertainRow.id)?.outcome).toBe(
+    "outcome_uncertain",
+  );
+  expect(await guards.listSubmissionArmedMarkers()).toHaveLength(2);
+});
+
+it("a challenge handed to the person after an unconfirmed non-waiting send commits uncertain rather than hiding behind Needs you", async () => {
   const f = await setup(1);
   const guards = createSendGuards(f.jobs);
   f.deps.authorityRepository = guards;
@@ -434,11 +459,8 @@ it("a challenge handed to the person after an unconfirmed send reaches Needs you
   });
   f.releases.shift()!();
   await vi.waitFor(() =>
-    expect(f.applications.getApplication(row.id)?.state).toBe("needs_you"),
+    expect(f.applications.getApplication(row.id)?.state).toBe("uncertain"),
   );
-  expect(f.applications.needsYou.list().rows[0]).toMatchObject({
-    kind: "captcha",
-  });
   expect(f.applications.getSubmissionReceipt(row.id)?.outcome).toBe(
     "outcome_uncertain",
   );
@@ -589,7 +611,9 @@ it("reconnects an emailed verification handoff after restart and settles the ori
   await restarted.checkAccess(task!.id);
   await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
   expect(f.browser.reloadApplicationPageBinding).not.toHaveBeenCalled();
-  expect(f.browser.transferApplicationPageBinding).toHaveBeenCalledExactlyOnceWith(
+  expect(
+    f.browser.transferApplicationPageBinding,
+  ).toHaveBeenCalledExactlyOnceWith(
     "target_site",
     original!.resultId,
     applicationIdentity(row.id, row.attempt + 1).resultId,
@@ -1187,7 +1211,9 @@ it("scopes all outcomes on multi-employer ATS hosts, prunes superseded uncertain
   const secondAt = "2026-12-01T09:00:00.000Z";
   const hugeDump = `HTTP 422 Verification failed. ${"page-body-noise ".repeat(600)}`;
   const makeRecord = (
-    overrides: Partial<Parameters<typeof SubmissionOutcomeRecordSchema.parse>[0]>,
+    overrides: Partial<
+      Parameters<typeof SubmissionOutcomeRecordSchema.parse>[0]
+    >,
   ) =>
     SubmissionOutcomeRecordSchema.parse({
       id: "rec-1",
@@ -4029,7 +4055,8 @@ it.each([
         true,
       );
       expect(f.applications.getApplication(row.id)).toMatchObject({
-        state: index === 0 ? "submitted" : "stopped",
+        state:
+          index === 0 ? "submitted" : state === "closed" ? "closed" : "stopped",
         mode: "autonomous_submit",
         attempt: row.attempt,
       });
@@ -4688,7 +4715,21 @@ it("keeps the recorded answer sheet when a failed send has an empty snapshot", a
     expect(f.applications.getApplication(row.id)?.state).toBe("blocked"),
   );
   expect(f.applications.getWork(row.id)?.reviewCard).toMatchObject({
-    answers: [{ question: "Country", answer: "Canada" }],
+    answers: [
+      {
+        question: "Full name",
+        answer: "Alex Vanguard",
+        source: "your profile",
+        groundedIn: ["Profile full name"],
+      },
+      {
+        question: "Email",
+        answer: "alex@example.com",
+        source: "your profile",
+        groundedIn: ["Profile email"],
+      },
+      { question: "Country", answer: "Canada" },
+    ],
     attachments: [{ field: "Resume", fileName: "resume.pdf" }],
   });
   expect(f.applications.needsYou.list().rows[0]?.blockedUrl).toBe(pageUrl);
@@ -5446,7 +5487,10 @@ it("Send for me passes submit_when_ready without dead recheck plumbing and dedup
         actionIssued: true,
         actionCompleted: true,
         pageBefore: observation.page,
-        pageAfter: { origin: "https://replica.test", safePath: "/jobs/0/thanks" },
+        pageAfter: {
+          origin: "https://replica.test",
+          safePath: "/jobs/0/thanks",
+        },
         urlChanged: true,
         requestsObservedDuringAction: 1,
         requestsAfterClick: [],
@@ -5499,9 +5543,9 @@ it("Send for me passes submit_when_ready without dead recheck plumbing and dedup
   const outcomes = await guards.listSubmissionOutcomeRecords({
     jobId: String(f.ids[0]!),
   });
-  expect(outcomes.filter((entry) => entry.outcome === "submitted")).toHaveLength(
-    1,
-  );
+  expect(
+    outcomes.filter((entry) => entry.outcome === "submitted"),
+  ).toHaveLength(1);
   expect(outcomes).toHaveLength(1);
 });
 
@@ -6798,7 +6842,9 @@ it("avoids duplicating a long run summary across multi-question Needs You siblin
     expect(task.askReason?.detail).not.toBe(longSummary);
   }
   const namedRow = f.jobs
-    .sql("SELECT reuse_prompt FROM needs_you WHERE prompt LIKE '%product team%'")
+    .sql(
+      "SELECT reuse_prompt FROM needs_you WHERE prompt LIKE '%product team%'",
+    )
     .get() as { reuse_prompt: number };
   expect(namedRow.reuse_prompt).toBe(0);
 });
@@ -6898,7 +6944,9 @@ it("checkUncertainSend runs a verification-only AI pass, never replays a send, a
   }
   while (f.releases.length) f.releases.shift()!();
   await vi.waitFor(() =>
-    expect(f.applications.listApplications({ state: "uncertain" }).rows).toHaveLength(3),
+    expect(
+      f.applications.listApplications({ state: "uncertain" }).rows,
+    ).toHaveLength(3),
   );
   const initialExecutions = f.execute.mock.calls.length;
 
@@ -6986,7 +7034,8 @@ it("checkUncertainSend runs a verification-only AI pass, never replays a send, a
   await preparation.recordSendOutcome!({
     sendCallId: `send_call_${appNotSent!.id}`,
     outcome: "failed",
-    evidence: "Employer portal lists this role as an unsubmitted draft; no Gmail receipt.",
+    evidence:
+      "Employer portal lists this role as an unsubmitted draft; no Gmail receipt.",
     pageUrl: "https://replica.test/portal",
   });
   f.releases.shift()!();
@@ -7011,7 +7060,8 @@ it("checkUncertainSend runs a verification-only AI pass, never replays a send, a
   await preparation.recordSendOutcome!({
     sendCallId: `send_call_${appStillUncertain!.id}`,
     outcome: "uncertain",
-    evidence: "Checked Gmail and employer site; no confirmation or draft status found yet.",
+    evidence:
+      "Checked Gmail and employer site; no confirmation or draft status found yet.",
     pageUrl: "https://replica.test/status",
   });
   f.releases.shift()!();
@@ -7173,7 +7223,7 @@ it("compacts stored legacy raw HTML responseText in earlierAttemptProgress and u
   }
   f.releases.shift()!();
   await vi.waitFor(() =>
-    expect(f.applications.getApplication(attempt1.id)?.state).toBe("ready"),
+    expect(f.applications.getApplication(attempt1.id)?.state).toBe("uncertain"),
   );
 });
 
@@ -7653,7 +7703,10 @@ it("readPriorSiteSendOutcomes honors effective send_keys revisions, keeps distin
 
   const keyPointers = new Map<
     string,
-    { outcomeId: string; outcome: "submitted" | "not_submitted" | "outcome_uncertain" }
+    {
+      outcomeId: string;
+      outcome: "submitted" | "not_submitted" | "outcome_uncertain";
+    }
   >([
     ["idem_k1", { outcomeId: "out_k1_new", outcome: "not_submitted" }],
     ["idem_k2", { outcomeId: "out_k2_new", outcome: "outcome_uncertain" }],
@@ -7724,9 +7777,9 @@ it("readPriorSiteSendOutcomes honors effective send_keys revisions, keeps distin
     ["outcome_uncertain", "Revised to uncertain after site check."],
     ["submitted", "Confirmed on employer portal."],
   ]);
-  expect(
-    outcomes.find((o) => o.outcome === "submitted")?.postingUrl,
-  ).toBe(`${origin}/acme/role-3/application`);
+  expect(outcomes.find((o) => o.outcome === "submitted")?.postingUrl).toBe(
+    `${origin}/acme/role-3/application`,
+  );
 });
 
 it("resumed own_browser handoff does not resurrect a field cleared in the resumed run from the prior send snapshot", async () => {
@@ -7900,7 +7953,8 @@ it("resumed own_browser handoff does not resurrect a field cleared in the resume
   await preparation.recordSendOutcome!({
     sendCallId: sent.sendCallId!,
     outcome: "waiting",
-    evidence: "Site requested verification challenge before confirming submission.",
+    evidence:
+      "Site requested verification challenge before confirming submission.",
     pageUrl,
   });
   f.releases.shift()!(
@@ -8252,7 +8306,9 @@ it("redacts observed mailbox sender, subject, and body excerpts in place across 
     const serialized = JSON.stringify({ row, work });
     expect(serialized, label).not.toContain(bareSender);
     expect(serialized, label).not.toContain(bareSubject);
-    expect(serialized, label).not.toContain("Thank you for applying to Lemon.io");
+    expect(serialized, label).not.toContain(
+      "Thank you for applying to Lemon.io",
+    );
     expect(serialized, label).not.toContain("Your profile is under review");
   }
 
@@ -8272,7 +8328,8 @@ it("redacts observed mailbox sender, subject, and body excerpts in place across 
     f.applications.getWork(subjectRow.id)?.execution.alreadyApplied?.evidence,
   ).toBe('Found receipt "[mailbox text omitted]" on 2026-11-10.');
   expect(
-    f.applications.getWork(subjectRow.id)?.execution.alreadyApplied?.appliedDate,
+    f.applications.getWork(subjectRow.id)?.execution.alreadyApplied
+      ?.appliedDate,
   ).toBe("2026-11-10");
   expect(f.applications.getWork(subjectRow.id)?.execution.skipReason).toBe(
     "[mailbox text omitted]",
@@ -8715,5 +8772,314 @@ it("readPriorSiteSendOutcomes loads send_keys once via listSubmissionIdempotency
   ).toEqual([
     { outcome: "submitted", evidence: "summary for out_a_newer" },
     { outcome: "not_submitted", evidence: "summary for out_b_rev" },
+  ]);
+});
+
+it("checkUncertainSend and resolveUncertainByPerson settle TWO uncertain keys on one application (including legacy needs_you/stopped rows) to zero unsettled keys without pressing Send", async () => {
+  const f = await setup(4);
+  const guards = createSendGuards(f.jobs);
+  f.deps.authorityRepository = guards;
+  preparation.notReadyToSend = true;
+  const pageUrl = "https://replica.test/apply";
+  await f.service.start();
+
+  const seedTwoUncertainKeys = async (
+    jobId: number,
+    prefix: string,
+    expectedExecutions: number,
+  ) => {
+    f.applications.applyJobs({ selection: { ids: [jobId] } });
+    await vi.waitFor(() =>
+      expect(f.execute).toHaveBeenCalledTimes(expectedExecutions),
+    );
+    const row = f.applications.forJobs([jobId])[0]!;
+    const first = await preparation.recordSendOutcome!({
+      sendCallId: `${prefix}_key_1`,
+      outcome: "uncertain",
+      evidence: "Uncertain send #1",
+      pageUrl,
+    });
+    const second = await preparation.recordSendOutcome!({
+      sendCallId: `${prefix}_key_2`,
+      outcome: "uncertain",
+      evidence: "Uncertain send #2",
+      pageUrl,
+    });
+    expect(first.recorded).toBe(true);
+    expect(second.recorded).toBe(true);
+    f.releases.shift()!();
+    await vi.waitFor(() =>
+      expect(f.applications.getApplication(row.id)?.state).toBe("uncertain"),
+    );
+    return {
+      row,
+      k1: first.sendCallId!,
+      k2: second.sendCallId!,
+    };
+  };
+
+  const app1 = await seedTwoUncertainKeys(f.ids[0]!, "app1", 1);
+  const app2 = await seedTwoUncertainKeys(f.ids[1]!, "app2", 2);
+  const app3 = await seedTwoUncertainKeys(f.ids[2]!, "app3", 3);
+  const app4 = await seedTwoUncertainKeys(f.ids[3]!, "app4", 4);
+
+  // Simulate legacy hidden-uncertain rows for app2 (blocked), app3 (needs_you), app4 (stopped).
+  f.jobs
+    .sql(
+      "UPDATE applications SET state='needs_you', disposition='blocked' WHERE id=?",
+    )
+    .run(app2.row.id);
+  f.jobs
+    .sql(
+      "UPDATE applications SET state='needs_you', disposition=NULL WHERE id=?",
+    )
+    .run(app3.row.id);
+  f.jobs
+    .sql("UPDATE applications SET state='stopped', disposition=NULL WHERE id=?")
+    .run(app4.row.id);
+
+  const initialExecutions = f.execute.mock.calls.length;
+
+  // 1) checkUncertainSend on app1 with TWO uncertain keys -> model settles one to failed, BOTH keys become not_submitted.
+  const check1Promise = f.service.checkUncertainSend(app1.row.id);
+  await vi.waitFor(() =>
+    expect(f.execute).toHaveBeenCalledTimes(initialExecutions + 1),
+  );
+  const refusedSend = await preparation.submitApplication!({
+    callId: "never-press-send",
+    actionRef: "submit",
+    actionLabel: "Submit",
+  });
+  expect(refusedSend.outcome).toBeNull();
+  await preparation.recordSendOutcome!({
+    sendCallId: app1.k2,
+    outcome: "failed",
+    evidence: "Employer applied list and Gmail confirm no submission.",
+    pageUrl,
+  });
+  f.releases.shift()!();
+  const check1 = await check1Promise;
+  expect(check1).toMatchObject({
+    checked: true,
+    state: "failed",
+    outcome: "not_submitted",
+  });
+  const app1Effective = await currentSendOutcomes(
+    guards,
+    await guards.listSubmissionOutcomeRecords({
+      jobId: String(app1.row.jobId),
+    }),
+  );
+  expect(
+    app1Effective.filter((o) => o.outcome === "outcome_uncertain"),
+  ).toHaveLength(0);
+  expect(app1Effective.map((o) => o.outcome)).toEqual([
+    "not_submitted",
+    "not_submitted",
+  ]);
+  expect(app1.k1).not.toBe(app1.k2);
+
+  // 2) checkUncertainSend on legacy blocked row (app2) with TWO uncertain keys -> confirmed settles 1 submitted + 1 not_submitted (zero duplicates!).
+  const check2Promise = f.service.checkUncertainSend(app2.row.id);
+  await vi.waitFor(() =>
+    expect(f.execute).toHaveBeenCalledTimes(initialExecutions + 2),
+  );
+  await preparation.recordSendOutcome!({
+    sendCallId: app2.k2,
+    outcome: "confirmed",
+    evidence: "Confirmation email in Gmail matches this exact role.",
+    pageUrl,
+  });
+  f.releases.shift()!();
+  const check2 = await check2Promise;
+  expect(check2).toMatchObject({
+    checked: true,
+    state: "submitted",
+    outcome: "submitted",
+  });
+  expect(f.jobs.getJob(app2.row.jobId)?.stage).toBe("applied");
+  const app2Effective = await currentSendOutcomes(
+    guards,
+    await guards.listSubmissionOutcomeRecords({
+      jobId: String(app2.row.jobId),
+    }),
+  );
+  expect(
+    app2Effective.filter((o) => o.outcome === "outcome_uncertain"),
+  ).toHaveLength(0);
+  expect(app2Effective.filter((o) => o.outcome === "submitted")).toHaveLength(
+    1,
+  );
+  expect(
+    app2Effective.filter((o) => o.outcome === "not_submitted"),
+  ).toHaveLength(1);
+  expect(app2.k1).not.toBe(app2.k2);
+
+  // 3) resolveUncertainByPerson(false) on legacy needs_you row (app3) settles ALL unsettled keys to not_submitted.
+  expect(await f.service.resolveUncertainByPerson(app3.row.id, false)).toBe(
+    true,
+  );
+  expect(f.applications.getApplication(app3.row.id)?.state).toBe("stopped");
+  const app3Effective = await currentSendOutcomes(
+    guards,
+    await guards.listSubmissionOutcomeRecords({
+      jobId: String(app3.row.jobId),
+    }),
+  );
+  expect(
+    app3Effective.filter((o) => o.outcome === "outcome_uncertain"),
+  ).toHaveLength(0);
+  expect(app3Effective.map((o) => o.outcome)).toEqual([
+    "not_submitted",
+    "not_submitted",
+  ]);
+
+  // 4) resolveUncertainByPerson(true) on legacy stopped row (app4) settles 1 submitted + 1 not_submitted (zero duplicates!).
+  expect(await f.service.resolveUncertainByPerson(app4.row.id, true)).toBe(
+    true,
+  );
+  expect(f.applications.getApplication(app4.row.id)?.state).toBe("submitted");
+  const app4Effective = await currentSendOutcomes(
+    guards,
+    await guards.listSubmissionOutcomeRecords({
+      jobId: String(app4.row.jobId),
+    }),
+  );
+  expect(
+    app4Effective.filter((o) => o.outcome === "outcome_uncertain"),
+  ).toHaveLength(0);
+  expect(app4Effective.filter((o) => o.outcome === "submitted")).toHaveLength(
+    1,
+  );
+  expect(
+    app4Effective.filter((o) => o.outcome === "not_submitted"),
+  ).toHaveLength(1);
+  expect(f.authorizeSending).not.toHaveBeenCalled();
+});
+
+it("commits state='uncertain' when outcome_uncertain precedes an own_browser pause (even after a later failed send), while not_submitted + own_browser commits blocked", async () => {
+  const f = await setup(2);
+  const guards = createSendGuards(f.jobs);
+  f.deps.authorityRepository = guards;
+  preparation.notReadyToSend = true;
+  const pageUrl = "https://replica.test/jobs/0/apply";
+  preparation.finalUrl = pageUrl;
+  preparation.blocker = {
+    code: "browser_blocked",
+    requiresPerson: true,
+    summary: "Turnstile verification blocked Nestor's browser.",
+    detail: "Open this application in your own browser to finish.",
+    nextActionLabel: "Open in my browser",
+  };
+  await f.service.start();
+
+  // App 1: send #1 uncertain, send #2 failed, then own_browser pause -> MUST commit state='uncertain'.
+  f.applications.applyJobs({ selection: { ids: [f.ids[0]!] } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  const rowUncertain = f.applications.forJobs([f.ids[0]!])[0]!;
+  await preparation.recordSendOutcome!({
+    sendCallId: "send-1-uncertain",
+    outcome: "uncertain",
+    evidence: "First send did not return a clear receipt.",
+    pageUrl,
+  });
+  await preparation.recordSendOutcome!({
+    sendCallId: "send-2-failed",
+    outcome: "failed",
+    evidence: "Second send was blocked by Turnstile verification.",
+    pageUrl,
+  });
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({ ...ready(), state: "paused" }),
+  );
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(rowUncertain.id)?.state).toBe(
+      "uncertain",
+    ),
+  );
+  expect(f.applications.getSubmissionReceipt(rowUncertain.id)?.outcome).toBe(
+    "outcome_uncertain",
+  );
+
+  // App 2: send #1 settled to failed (not_submitted), then own_browser pause -> commits blocked.
+  f.applications.applyJobs({ selection: { ids: [f.ids[1]!] } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  const rowBlocked = f.applications.forJobs([f.ids[1]!])[0]!;
+  await preparation.recordSendOutcome!({
+    sendCallId: "send-1-failed",
+    outcome: "failed",
+    evidence: "Turnstile verification explicitly refused submission.",
+    pageUrl,
+  });
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({ ...ready(), state: "paused" }),
+  );
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(rowBlocked.id)?.state).toBe("blocked"),
+  );
+});
+
+it("supplements missing canonical Profile Full name and Email on own_browser handoff reviewCard when OAuth pre-filled them without editable inputs", async () => {
+  const f = await setup(1);
+  f.deps.authorityRepository = createSendGuards(f.jobs);
+  preparation.notReadyToSend = true;
+  preparation.answers = [
+    {
+      question: "Current location",
+      answer: "Berlin, Germany",
+      source: "your profile",
+      written: false,
+      groundedIn: ["profile.currentLocation"],
+    },
+    {
+      question: "Salary expectations",
+      answer: "80000 EUR",
+      source: "your saved answers",
+      written: false,
+      groundedIn: ["saved.salary"],
+    },
+  ];
+  preparation.blocker = {
+    code: "browser_blocked",
+    requiresPerson: true,
+    summary: "Turnstile blocked automated submit.",
+    detail: "Finish in your own browser.",
+    nextActionLabel: "Open in my browser",
+  };
+  preparation.finalUrl = "https://replica.test/jobs/0/apply";
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  const row = f.applications.listApplications().rows[0]!;
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({ ...ready(), state: "paused" }),
+  );
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(row.id)?.state).toBe("blocked"),
+  );
+  const reviewCard = f.applications.getWork(row.id)?.reviewCard;
+  expect(reviewCard?.answers).toEqual([
+    expect.objectContaining({
+      question: "Full name",
+      answer: "Alex Vanguard",
+      source: "your profile",
+      written: false,
+      groundedIn: ["Profile full name"],
+    }),
+    expect.objectContaining({
+      question: "Email",
+      answer: "alex@example.com",
+      source: "your profile",
+      written: false,
+      groundedIn: ["Profile email"],
+    }),
+    expect.objectContaining({
+      question: "Current location",
+      answer: "Berlin, Germany",
+    }),
+    expect.objectContaining({
+      question: "Salary expectations",
+      answer: "80000 EUR",
+    }),
   ]);
 });

@@ -1,0 +1,966 @@
+import type { JobFinderAiClient } from "@nestor/ai-providers";
+import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
+import {
+  ApplicationAuthorityEnvelopeSchema,
+  SubmissionIdempotencyRecordSchema,
+  SubmissionOutcomeRecordSchema,
+  serializeApplicationAuthorityDecisionPolicyForDigest,
+  type ApplyExecutionResult,
+  type FoundJob,
+  type RawApplyPage,
+} from "@nestor/contracts";
+import { createApplicationStore } from "@nestor/db/applications";
+import {
+  createResumeStore,
+  createSendGuards,
+  openJobStore,
+} from "@nestor/db/job-store";
+import { createHash } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+
+import { currentSendOutcomes } from "../internal/current-send-outcomes";
+import { createSeed } from "../test-fixtures";
+import {
+  applicationIdentity,
+  createApplicationService,
+} from "./application-service";
+import { settleAllUnsettledApplicationSends } from "./uncertain-send-settlement";
+
+const cleanups: (() => void | Promise<void>)[] = [];
+afterEach(async () => {
+  while (cleanups.length) await cleanups.pop()!();
+});
+
+function scriptedAiClient(
+  calls: ReadonlyArray<{
+    name: string;
+    args:
+      | Record<string, unknown>
+      | ((
+          messages: ReadonlyArray<{ role: string; content?: unknown }>,
+        ) => Record<string, unknown>);
+    id?: string;
+  }>,
+): JobFinderAiClient {
+  let index = 0;
+  return {
+    getStatus: () => ({
+      provider: "openai",
+      model: "gpt-test",
+      ready: true,
+      configured: true,
+      modelContextWindowTokens: 64_000,
+    }),
+    chatWithTools: vi.fn(
+      (messages: ReadonlyArray<{ role: string; content?: unknown }>) => {
+        const next = calls[index++];
+        if (!next) {
+          const lastTool = messages.filter((m) => m.role === "tool").at(-1);
+          return Promise.reject(
+            new Error(
+              `Unexpected model turn #${index}; last tool result: ${JSON.stringify(lastTool)}`,
+            ),
+          );
+        }
+        const resolvedArgs =
+          typeof next.args === "function" ? next.args(messages) : next.args;
+        return Promise.resolve({
+          content: "",
+          toolCalls: [
+            {
+              id: next.id ?? `tool_${index}`,
+              type: "function" as const,
+              function: {
+                name: next.name,
+                arguments: JSON.stringify(resolvedArgs),
+              },
+            },
+          ],
+        });
+      },
+    ),
+  } as unknown as JobFinderAiClient;
+}
+
+function makeRawPage(overrides: Partial<RawApplyPage> = {}): RawApplyPage {
+  return {
+    url: "https://replica.test/jobs/0/apply",
+    title: "Apply for Senior Engineer",
+    bodyText: "Complete your application form below.",
+    headings: [{ level: 1, text: "Apply" }],
+    controls: [
+      {
+        index: 0,
+        tagName: "input",
+        inputType: "text",
+        role: "",
+        id: "location",
+        name: "location",
+        label: "Location",
+        groupLabel: "",
+        placeholder: "",
+        autocomplete: "",
+        required: true,
+        invalid: false,
+        validationMessage: "",
+        disabled: false,
+        readOnly: false,
+        visible: true,
+        value: "Berlin, Germany",
+        checked: false,
+        multiple: false,
+        options: [],
+        selectedOptionLabel: "",
+        formIndex: 0,
+      },
+    ],
+    actions: [
+      {
+        index: 0,
+        label: "Submit application",
+        submitsForm: true,
+        formIndex: 0,
+        disabled: false,
+        visible: true,
+      },
+    ],
+    clickables: [],
+    links: [],
+    openedTabs: [],
+    validationErrors: [],
+    stepLabel: null,
+    loading: false,
+    tabs: [
+      {
+        id: "primary",
+        url: overrides.url ?? "https://replica.test/jobs/0/apply",
+        title: "Apply",
+        active: true,
+        primary: true,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+async function setupUnmockedEnv(options: {
+  rawPage: RawApplyPage;
+  aiClient: JobFinderAiClient;
+  clickElementSpy?: ReturnType<typeof vi.fn>;
+  jobCount?: number;
+}) {
+  const dir = await mkdtemp(path.join(tmpdir(), "nestor-uncertain-e2e-"));
+  const jobs = openJobStore(path.join(dir, "jobs.sqlite"));
+  const applications = createApplicationStore(jobs);
+  const guards = createSendGuards(jobs);
+  const resumes = createResumeStore(jobs);
+  const seed = createSeed();
+  const pdfPath = path.join(dir, "resume.pdf");
+  const pdfBytes = Buffer.from("%PDF-1.4\n% synthetic test resume\n");
+  await writeFile(pdfPath, pdfBytes);
+  const pdfSha256 = createHash("sha256").update(pdfBytes).digest("hex");
+  const profile = {
+    ...seed.profile,
+    fullName: "Alex Vanguard",
+    firstName: "Alex",
+    lastName: "Vanguard",
+    email: "alex@example.com",
+    baseResume: {
+      ...seed.profile.baseResume,
+      fileName: "resume.pdf",
+      storagePath: pdfPath,
+      sha256: pdfSha256,
+    },
+  };
+
+  const count = options.jobCount ?? 1;
+  const now = new Date().toISOString();
+  const ids = jobs.saveFoundJobs({
+    searchId: null,
+    jobs: Array.from(
+      { length: count },
+      (_, i): FoundJob => ({
+        title: `Role ${i}`,
+        company: "Replica Co",
+        location: "Berlin, Germany",
+        workModes: ["remote"],
+        url: `https://replica.test/jobs/${i}`,
+        applyUrl: `https://replica.test/jobs/${i}/apply`,
+        sourceId: "replica",
+        sourceLabel: "Replica",
+        sourceJobId: String(i),
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "Synthetic role for settlement regression test.",
+      }),
+    ),
+  }).added;
+  jobs.setStage(ids, "shortlisted");
+  for (const id of ids) {
+    resumes.startWriting(id, "original");
+    resumes.finishWriting(id, null);
+    resumes.approve(id, null);
+  }
+
+  const clickElement =
+    options.clickElementSpy ??
+    vi.fn(() =>
+      Promise.resolve({ ok: true as const, observedValue: "clicked" }),
+    );
+
+  const fakeSession = {
+    readPage: () => Promise.resolve(options.rawPage),
+    navigate: (url: string) => Promise.resolve({ ok: true as const, url }),
+    clickElement,
+    pressKey: () =>
+      Promise.resolve({ ok: true as const, observedValue: "pressed" }),
+    scroll: () => Promise.resolve({ ok: true as const, observedValue: "ok" }),
+    wait: () => Promise.resolve({ ok: true as const, observedValue: "ok" }),
+    goBack: () =>
+      Promise.resolve({ ok: true as const, url: options.rawPage.url }),
+    readText: () => Promise.resolve({ ok: true as const, text: "" }),
+    fillText: (_ref: string, value: string) =>
+      Promise.resolve({ ok: true as const, observedValue: value }),
+    chooseOption: (_ref: string, value: string) =>
+      Promise.resolve({ ok: true as const, observedValue: value }),
+    setToggle: (_ref: string, checked: boolean) =>
+      Promise.resolve({ ok: true as const, observedValue: String(checked) }),
+    uploadFile: () =>
+      Promise.resolve({ ok: true as const, observedValue: "resume.pdf" }),
+    clickAction: () =>
+      Promise.resolve({ ok: true as const, observedValue: "clicked" }),
+    followLink: () =>
+      Promise.resolve({ ok: true as const, url: options.rawPage.url }),
+    readIntermediateWriteCount: () => 0,
+    assertUrlAllowed: () => {},
+  };
+
+  const control = {
+    identity: { ref: "a0", signature: "a".repeat(64) },
+    ordinal: 0,
+    kind: "button" as const,
+    label: "Submit application",
+    formIndex: 0,
+    action: { origin: "https://replica.test", safePath: "/jobs/0/apply" },
+  };
+  const observation = {
+    identity: { id: "form", revision: 1, digest: "b".repeat(64) },
+    page: control.action,
+    complete: true,
+    controls: [control],
+  };
+
+  const browser: BrowserSessionRuntime = {
+    executeApplicationFlow: vi.fn<
+      NonNullable<BrowserSessionRuntime["executeApplicationFlow"]>
+    >(async (_source, flowInput): Promise<ApplyExecutionResult> => {
+      return await flowInput.prepareApplicationForm({
+        session: fakeSession as never,
+        currentUrl: options.rawPage.url ?? "https://replica.test/jobs/0/apply",
+        startedAt: new Date().toISOString(),
+        signal: new AbortController().signal,
+        onProgress: () => {},
+      });
+    }),
+    observeApplicationForm: vi.fn(() => Promise.resolve(observation)),
+    executeExactlyOneFinalAction: vi.fn(() =>
+      Promise.resolve({
+        outcome: "outcome_uncertain" as const,
+        reason: "action_issued" as const,
+        observation,
+        control,
+        facts: {
+          actionAttempted: true,
+          actionIssued: true,
+          actionCompleted: true,
+          pageBefore: observation.page,
+          pageAfter: observation.page,
+          urlChanged: false,
+          requestsObservedDuringAction: 0,
+          requestsAfterClick: [],
+        },
+      }),
+    ),
+    openSession: vi.fn(() => Promise.resolve({ opened: true })),
+    hasApplicationPageBinding: vi.fn(() => Promise.resolve(false)),
+    readApplicationPageBinding: vi.fn(() => Promise.resolve(null)),
+    releaseApplicationPageBinding: vi.fn(() => Promise.resolve()),
+    focusRetainedApplicationPage: vi.fn(() => Promise.resolve(false)),
+    handApplicationPageToPerson: vi.fn(() => Promise.resolve()),
+  } as unknown as BrowserSessionRuntime;
+
+  let authorityCommitted = false;
+  const authorizeSending = vi.fn(
+    async ({
+      artifact,
+      application,
+    }: {
+      artifact: { sha256?: string | null };
+      application: { jobId: number };
+    }) => {
+      const content = {
+        version: 1 as const,
+        answerPolicy: {
+          approvedAnswerSnapshot: { revision: 1, digest: "b".repeat(64) },
+          unknownRequiredQuestion: "pause_for_user" as const,
+          unknownEligibility: "pause_for_user" as const,
+          unknownLegalRequirement: "pause_for_user" as const,
+          preApprovedAttestationKinds: [],
+          salaryDisclosure: "pause_for_user" as const,
+        },
+        stopConditions: {
+          unavailableCredentials: "pause_for_user" as const,
+          loginRequired: "pause_for_user" as const,
+          mfaRequired: "pause_for_user" as const,
+          captcha: "pause_for_user" as const,
+          antiBot: "pause_for_user" as const,
+          accountCreation: "pause_for_user" as const,
+          staleObservation: "pause_for_user" as const,
+          ambiguousFinalControl: "pause_for_user" as const,
+          originDrift: "pause_for_user" as const,
+          outcomeUncertain: "stop_no_retry" as const,
+        },
+      };
+      const envelope = ApplicationAuthorityEnvelopeSchema.parse({
+        id: `env_${application.jobId}`,
+        mode: "autonomous_submit",
+        status: "active",
+        revision: 1,
+        scope: { campaignId: null, jobIds: [String(application.jobId)] },
+        maxApplicationsPerRun: 1,
+        intermediateMutationsAuthorized: true,
+        accountCreationAuthorized: false,
+        revokedAt: null,
+        allowedResumeSha256: [artifact.sha256 ?? pdfSha256],
+        allowedOrigins: ["https://replica.test"],
+        createdAt: now,
+        expiresAt: "2030-01-01T00:00:00.000Z",
+        decisionPolicy: {
+          ...content,
+          revision: 1,
+          digest: createHash("sha256")
+            .update(
+              serializeApplicationAuthorityDecisionPolicyForDigest(content),
+            )
+            .digest("hex"),
+        },
+      });
+      if (!authorityCommitted) {
+        authorityCommitted = true;
+        await guards.commitApplicationAuthorityEnvelope({
+          envelope,
+          expectedRevision: null,
+        });
+      }
+      return envelope;
+    },
+  );
+
+  const service = createApplicationService({
+    jobs,
+    applications,
+    browser,
+    documentManager: {
+      renderResumeArtifact: () =>
+        Promise.resolve({
+          fileName: "resume.pdf",
+          storagePath: pdfPath,
+          format: "pdf",
+          sha256: pdfSha256,
+        }),
+    } as never,
+    authorityRepository: guards,
+    aiClient: options.aiClient,
+    authorizeSending: authorizeSending as never,
+    isPaused: () => Promise.resolve(false),
+    isHoldingCurrent: () => Promise.resolve(false),
+    readInputs: () =>
+      Promise.resolve({
+        profile,
+        settings: seed.settings,
+        searchPreferences: seed.searchPreferences,
+      }),
+  });
+
+  cleanups.push(async () => {
+    service.stop();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    jobs.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  return {
+    jobs,
+    applications,
+    guards,
+    service,
+    browser,
+    ids,
+    clickElement,
+    authorizeSending,
+  };
+}
+
+it("P0 receipt-only check through real createApplyFormPreparer + runApplyAgent blocks waiting arming, fresh submit, and continuation click", async () => {
+  const verifyUrl = "https://replica.test/jobs/0/verify";
+  const rawPage = makeRawPage({
+    url: verifyUrl,
+    bodyText: "Enter the emailed code and press Verify & Submit.",
+    controls: [
+      {
+        index: 0,
+        tagName: "input",
+        inputType: "text",
+        role: "",
+        id: "otp",
+        name: "otp",
+        label: "Verification code",
+        groupLabel: "",
+        placeholder: "",
+        autocomplete: "one-time-code",
+        required: true,
+        invalid: false,
+        validationMessage: "",
+        disabled: false,
+        readOnly: false,
+        visible: true,
+        value: "123456",
+        checked: false,
+        multiple: false,
+        options: [],
+        selectedOptionLabel: "",
+        formIndex: 0,
+      },
+    ],
+    actions: [
+      {
+        index: 0,
+        label: "Verify & Submit",
+        submitsForm: true,
+        formIndex: 0,
+        disabled: false,
+        visible: true,
+      },
+    ],
+  });
+
+  const aiClient = scriptedAiClient([
+    // Try arming waiting continuation first.
+    {
+      name: "record_send_outcome",
+      args: {
+        sendCallId: "real_check_key_1",
+        outcome: "waiting",
+        evidence: "Verification input visible.",
+      },
+    },
+    // Try submit_application continuation press.
+    { name: "submit_application", id: "repress-check", args: { ref: "a0" } },
+    // Try raw click continuation press on verification submit button.
+    { name: "click", id: "click-verify-check", args: { ref: "a0" } },
+    // Now perform legitimate receipt-only check and settle to failed.
+    {
+      name: "record_send_investigation",
+      args: { channel: "employer_site", result: "no_receipt_observed" },
+    },
+    {
+      name: "record_send_outcome",
+      args: {
+        sendCallId: "real_check_key_1",
+        outcome: "failed",
+        evidence: "Employer applied list shows no submission.",
+      },
+    },
+    {
+      name: "finish",
+      args: {
+        reason: "Verified no submission on employer portal.",
+      },
+    },
+  ]);
+
+  const env = await setupUnmockedEnv({ rawPage, aiClient });
+  env.applications.applyJobs({ selection: { ids: [env.ids[0]!] } });
+  const row = env.applications.claimNext()!;
+  const identity = applicationIdentity(row.id, row.attempt);
+  const at = "2026-12-01T10:00:00.000Z";
+  const uncertain = SubmissionOutcomeRecordSchema.parse({
+    id: "out_real_check_1",
+    preflightId: "pf_real_check_1",
+    idempotencyKey: "real_check_key_1",
+    authorityEnvelopeId: "env_real_check_1",
+    authorityRevision: 1,
+    ...identity,
+    jobId: String(row.jobId),
+    outcome: "outcome_uncertain",
+    attemptedAt: at,
+    verifiedAt: null,
+    evidence: [
+      {
+        id: "ev_real_check_1",
+        kind: "employer_site_state",
+        observedAt: at,
+        destination: {
+          origin: "https://replica.test",
+          safePath: "/jobs/0/apply",
+        },
+        artifactRefId: null,
+        summary: "Uncertain initial send.",
+      },
+    ],
+    retry: { eligible: false, blockReason: "outcome_uncertain" },
+  });
+  // Seed real SQLite send_keys + send_outcomes via jobs.sql so guards resolves it.
+  const keyRecord = SubmissionIdempotencyRecordSchema.parse({
+    id: "sk_real_check_1",
+    idempotencyKey: uncertain.idempotencyKey,
+    preflightId: uncertain.preflightId,
+    authorityEnvelopeId: uncertain.authorityEnvelopeId,
+    authorityRevision: 1,
+    ...identity,
+    jobId: String(row.jobId),
+    status: "outcome_uncertain",
+    revision: 1,
+    createdAt: at,
+    updatedAt: at,
+    armedAt: at,
+    outcomeId: uncertain.id,
+    outcome: "outcome_uncertain",
+    revokedAt: null,
+  });
+  env.jobs
+    .sql(
+      `INSERT INTO send_keys (id, idempotency_key, preflight_id, value)
+       VALUES (?, ?, ?, ?)`,
+    )
+    .run(
+      keyRecord.id,
+      keyRecord.idempotencyKey,
+      keyRecord.preflightId,
+      JSON.stringify(keyRecord),
+    );
+  env.jobs
+    .sql(
+      `INSERT INTO send_outcomes (id, job_id, value)
+       VALUES (?, ?, ?)`,
+    )
+    .run(uncertain.id, String(row.jobId), JSON.stringify(uncertain));
+  env.applications.beginSubmission(row.id, row.attempt);
+  env.applications.recordSubmission(row.id, row.attempt, uncertain);
+
+  const checkResult = await env.service.checkUncertainSend(row.id);
+
+  // Real browser session clickElement MUST NEVER have fired!
+  expect(env.clickElement).not.toHaveBeenCalled();
+  expect(env.authorizeSending).not.toHaveBeenCalled();
+  expect(checkResult).toMatchObject({
+    checked: true,
+    state: "failed",
+    outcome: "not_submitted",
+  });
+  const effective = await currentSendOutcomes(
+    env.guards,
+    await env.guards.listSubmissionOutcomeRecords({
+      jobId: String(row.jobId),
+    }),
+  );
+  expect(effective.map((o) => o.outcome)).toEqual(["not_submitted"]);
+});
+
+it("P1 end-to-end scripted flow: uncertain press -> record_send_investigation -> record_send_outcome(failed) -> finish(own_browser) leaves 0 uncertain keys, state=needs_you/blocked, and Profile Name+Email on reviewCard", async () => {
+  // Form has ONLY Location input (no editable Full Name / Email inputs, simulating OAuth pre-fill).
+  const rawPage = makeRawPage();
+  let capturedSendCallId = "";
+  const extractSendCallId = (
+    messages: ReadonlyArray<{ role: string; content?: unknown }>,
+  ): string => {
+    if (capturedSendCallId) return capturedSendCallId;
+    for (const message of [...messages].reverse()) {
+      if (message.role !== "tool") continue;
+      const content =
+        typeof message.content === "string" ? message.content : "";
+      const match = content.match(/sendCallId=([^\s,;]+)/u);
+      if (match?.[1]) {
+        capturedSendCallId = match[1];
+        return capturedSendCallId;
+      }
+    }
+    throw new Error(
+      "Expected submit_application tool result to report sendCallId=",
+    );
+  };
+  const aiClient = scriptedAiClient([
+    { name: "submit_application", id: "e2e_press_1", args: { ref: "a0" } },
+    {
+      name: "record_send_outcome",
+      args: (messages) => ({
+        sendCallId: extractSendCallId(messages),
+        outcome: "uncertain",
+        evidence: "Form stayed open without clear receipt.",
+      }),
+    },
+    {
+      name: "record_send_investigation",
+      args: { channel: "employer_site", result: "no_receipt_observed" },
+    },
+    {
+      name: "record_send_outcome",
+      args: (messages) => ({
+        sendCallId: extractSendCallId(messages),
+        outcome: "failed",
+        evidence: "Employer applied list confirms no submission.",
+      }),
+    },
+    {
+      name: "finish",
+      args: {
+        reason: "Turnstile verification blocked Nestor's browser.",
+        needsPerson: true,
+        forPerson: [
+          {
+            onPage: "own_browser",
+            instructions: "Finish this application in your own browser.",
+          },
+        ],
+      },
+    },
+  ]);
+
+  const env = await setupUnmockedEnv({ rawPage, aiClient });
+  await env.service.start();
+  env.applications.applyJobs(
+    { selection: { ids: [env.ids[0]!] } },
+    "autonomous_submit",
+  );
+  const row = env.applications.forJobs([env.ids[0]!])[0]!;
+
+  await vi.waitFor(() =>
+    expect(env.applications.getApplication(row.id)?.state).toBe("blocked"),
+  );
+  const work = env.applications.getWork(row.id);
+  expect(work?.execution.state).toBe("paused");
+  expect(work?.execution.blocker?.code).toBe("browser_blocked");
+
+  // Zero effective outcome_uncertain keys in SQLite send ledger.
+  const effective = await currentSendOutcomes(
+    env.guards,
+    await env.guards.listSubmissionOutcomeRecords({
+      jobId: String(row.jobId),
+    }),
+  );
+  expect(
+    effective.filter((entry) => entry.outcome === "outcome_uncertain"),
+  ).toHaveLength(0);
+  expect(effective.map((entry) => entry.outcome)).toEqual(["not_submitted"]);
+
+  // Full name + Email supplemented from Profile on own_browser reviewCard.
+  const reviewAnswers =
+    env.applications.getWork(row.id)?.reviewCard?.answers ?? [];
+  expect(reviewAnswers).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        question: "Full name",
+        answer: "Alex Vanguard",
+        source: "your profile",
+        groundedIn: ["Profile full name"],
+      }),
+      expect.objectContaining({
+        question: "Email",
+        answer: "alex@example.com",
+        source: "your profile",
+        groundedIn: ["Profile email"],
+      }),
+      expect.objectContaining({
+        question: "Location",
+        answer: "Berlin, Germany",
+      }),
+    ]),
+  );
+});
+
+it("P0/P1 settlement safety: preserves waiting OTP keys and per-key destinations, projects already-submitted sibling, preserves posting_closed, settles legacy failed rows, requires exact multi-key attribution, and preserves legacy pointerless outcomes", async () => {
+  const aiClient = scriptedAiClient([
+    // With 2 unsettled keys, unknown sendCallId MUST be refused (no silent substitution).
+    {
+      name: "record_send_outcome",
+      args: {
+        sendCallId: "unknown_guessed_key",
+        outcome: "failed",
+        evidence: "Checking ambiguous attribution refusal.",
+      },
+    },
+    {
+      name: "finish",
+      args: { reason: "Could not attribute ambiguous sendCallId." },
+    },
+  ]);
+  const env = await setupUnmockedEnv({
+    rawPage: makeRawPage(),
+    aiClient,
+    jobCount: 4,
+  });
+
+  const insertKeyAndOutcome = (
+    rowId: number,
+    jobId: number,
+    attempt: number,
+    opts: {
+      key: string;
+      outcome: "submitted" | "outcome_uncertain" | "not_submitted";
+      at: string;
+      origin: string;
+      safePath: string;
+      waiting?: boolean;
+      skipSendKey?: boolean;
+      danglingPointer?: boolean;
+    },
+  ) => {
+    const identity = applicationIdentity(rowId, attempt);
+    const rec = SubmissionOutcomeRecordSchema.parse({
+      id: `out_${opts.key}`,
+      preflightId: `pf_${opts.key}`,
+      idempotencyKey: opts.key,
+      authorityEnvelopeId: `env_${opts.key}`,
+      authorityRevision: 1,
+      ...identity,
+      jobId: String(jobId),
+      outcome: opts.outcome,
+      attemptedAt: opts.at,
+      verifiedAt: opts.outcome === "outcome_uncertain" ? null : opts.at,
+      evidence: [
+        {
+          id: `ev_${opts.key}`,
+          kind: "employer_site_state",
+          observedAt: opts.at,
+          destination: { origin: opts.origin, safePath: opts.safePath },
+          artifactRefId: null,
+          summary: `Recorded ${opts.key}`,
+        },
+      ],
+      retry: {
+        eligible: false,
+        blockReason:
+          opts.outcome === "submitted"
+            ? "submission_confirmed"
+            : opts.outcome === "not_submitted"
+              ? "policy_decision"
+              : "outcome_uncertain",
+      },
+      ...(opts.waiting
+        ? { browserAction: { reason: "awaiting_email_verification" as const } }
+        : {}),
+    });
+    if (!opts.skipSendKey) {
+      const keyRec = SubmissionIdempotencyRecordSchema.parse({
+        id: `sk_${opts.key}`,
+        idempotencyKey: opts.key,
+        preflightId: rec.preflightId,
+        authorityEnvelopeId: rec.authorityEnvelopeId,
+        authorityRevision: 1,
+        ...identity,
+        jobId: String(jobId),
+        status:
+          opts.outcome === "outcome_uncertain"
+            ? "outcome_uncertain"
+            : "resolved",
+        revision: 1,
+        createdAt: opts.at,
+        updatedAt: opts.at,
+        armedAt: opts.at,
+        outcomeId: opts.danglingPointer ? "missing_outcome_id" : rec.id,
+        outcome: opts.outcome,
+        revokedAt: null,
+      });
+      env.jobs
+        .sql(
+          `INSERT INTO send_keys (id, idempotency_key, preflight_id, value)
+           VALUES (?, ?, ?, ?)`,
+        )
+        .run(
+          keyRec.id,
+          keyRec.idempotencyKey,
+          keyRec.preflightId,
+          JSON.stringify(keyRec),
+        );
+    }
+    env.jobs
+      .sql(
+        `INSERT INTO send_outcomes (id, job_id, value)
+         VALUES (?, ?, ?)`,
+      )
+      .run(rec.id, String(jobId), JSON.stringify(rec));
+    return rec;
+  };
+
+  env.applications.applyJobs({ selection: { ids: env.ids } });
+  const r0 = env.applications.claimNext()!;
+  const r1 = env.applications.claimNext()!;
+  const r2 = env.applications.claimNext()!;
+  const r3 = env.applications.claimNext()!;
+
+  // Case A (r0): waiting OTP key + non-waiting key with own destination + already-submitted sibling!
+  const r0Waiting = insertKeyAndOutcome(r0.id, r0.jobId, r0.attempt, {
+    key: "r0_waiting_otp",
+    outcome: "outcome_uncertain",
+    at: "2026-12-01T10:00:00.000Z",
+    origin: "https://otp.example.test",
+    safePath: "/verify",
+    waiting: true,
+  });
+  const r0Sibling = insertKeyAndOutcome(r0.id, r0.jobId, r0.attempt, {
+    key: "r0_nonwaiting_sibling",
+    outcome: "outcome_uncertain",
+    at: "2026-12-01T10:01:00.000Z",
+    origin: "https://original-sibling.example.test",
+    safePath: "/sibling-form",
+  });
+  const r0Submitted = insertKeyAndOutcome(r0.id, r0.jobId, r0.attempt, {
+    key: "r0_already_submitted",
+    outcome: "submitted",
+    at: "2026-12-01T10:02:00.000Z",
+    origin: "https://confirmed.example.test",
+    safePath: "/done",
+  });
+  const settledR0 = await settleAllUnsettledApplicationSends({
+    repository: env.guards,
+    jobId: String(r0.jobId),
+    applicationRecordId: `application_${r0.id}`,
+    resolution: "not_submitted",
+    evidenceKind: "operator_confirmation",
+    summary: "Settled non-waiting sibling.",
+    destination: { origin: "https://caller.example.test", safePath: "/other" },
+  });
+  expect(settledR0.allSettled).toBe(true);
+  // Already-submitted sibling MUST be selected as primaryOutcome!
+  expect(settledR0.primaryOutcome?.id).toBe(r0Submitted.id);
+  expect(settledR0.primaryOutcome?.outcome).toBe("submitted");
+  // Waiting OTP key MUST remain untouched; non-waiting sibling preserves its OWN destination URL!
+  expect(settledR0.effectiveAfter.unsettledWaiting.map((o) => o.id)).toEqual([
+    r0Waiting.id,
+  ]);
+  const updatedSibling = settledR0.effectiveAfter.notSubmitted.find(
+    (o) => o.idempotencyKey === r0Sibling.idempotencyKey,
+  );
+  expect(updatedSibling?.evidence[0]?.destination).toEqual({
+    origin: "https://original-sibling.example.test",
+    safePath: "/sibling-form",
+  });
+  // Calling reportSendByPerson(false) on r0 projects to submitted (never downgrades to stopped).
+  expect(await env.service.reportSendByPerson(r0.id, false)).toBe(true);
+  expect(env.applications.getApplication(r0.id)?.state).toBe("submitted");
+
+  // Case B (r1): closed posting (posting_closed=1) settled to not_submitted preserves closed state!
+  const r1Uncertain = insertKeyAndOutcome(r1.id, r1.jobId, r1.attempt, {
+    key: "r1_closed_uncertain",
+    outcome: "outcome_uncertain",
+    at: "2026-12-01T10:00:00.000Z",
+    origin: "https://replica.test",
+    safePath: "/jobs/1/apply",
+  });
+  env.applications.beginSubmission(r1.id, r1.attempt);
+  env.applications.recordSubmission(r1.id, r1.attempt, r1Uncertain);
+  env.jobs
+    .sql("UPDATE applications SET posting_closed = 1 WHERE id = ?")
+    .run(r1.id);
+  expect(await env.service.reportSendByPerson(r1.id, false)).toBe(true);
+  expect(env.applications.getApplication(r1.id)?.state).toBe("closed");
+
+  // Case C (r2): legacy failed row with an uncertain receipt settles via canResolveUncertainSend / resolveUncertainSend.
+  const r2Uncertain = insertKeyAndOutcome(r2.id, r2.jobId, r2.attempt, {
+    key: "r2_failed_row_uncertain",
+    outcome: "outcome_uncertain",
+    at: "2026-12-01T10:00:00.000Z",
+    origin: "https://replica.test",
+    safePath: "/jobs/2/apply",
+  });
+  env.applications.beginSubmission(r2.id, r2.attempt);
+  env.applications.recordSubmission(r2.id, r2.attempt, r2Uncertain);
+  env.jobs
+    .sql("UPDATE applications SET state = 'failed' WHERE id = ?")
+    .run(r2.id);
+  expect(env.applications.canResolveUncertainSend(r2.id, r2Uncertain)).toBe(
+    true,
+  );
+  expect(
+    env.applications.resolveUncertainSend(r2.id, {
+      ...r2Uncertain,
+      id: "r2_settled_not_sent",
+      outcome: "not_submitted",
+      verifiedAt: "2026-12-01T10:05:00.000Z",
+      retry: { eligible: false, blockReason: "policy_decision" },
+    }),
+  ).toBe(true);
+  expect(env.applications.getApplication(r2.id)?.state).toBe("stopped");
+
+  // Case D (r3): 2 unsettled keys -> runCheckUncertainSend refuses unknown sendCallId (exact key attribution!).
+  const r3Key1 = insertKeyAndOutcome(r3.id, r3.jobId, r3.attempt, {
+    key: "r3_ambig_1",
+    outcome: "outcome_uncertain",
+    at: "2026-12-01T10:00:00.000Z",
+    origin: "https://replica.test",
+    safePath: "/jobs/3/apply",
+  });
+  const r3Key2 = insertKeyAndOutcome(r3.id, r3.jobId, r3.attempt, {
+    key: "r3_ambig_2",
+    outcome: "outcome_uncertain",
+    at: "2026-12-01T10:01:00.000Z",
+    origin: "https://replica.test",
+    safePath: "/jobs/3/apply",
+  });
+  env.applications.beginSubmission(r3.id, r3.attempt);
+  env.applications.recordSubmission(r3.id, r3.attempt, r3Key2);
+  await env.service.checkUncertainSend(r3.id);
+  // Both keys MUST remain outcome_uncertain because unknown_guessed_key was rejected!
+  const r3Effective = await currentSendOutcomes(
+    env.guards,
+    await env.guards.listSubmissionOutcomeRecords({ jobId: String(r3.jobId) }),
+  );
+  expect(
+    r3Effective
+      .filter((o) => o.outcome === "outcome_uncertain")
+      .map((o) => o.idempotencyKey)
+      .sort(),
+  ).toEqual([r3Key1.idempotencyKey, r3Key2.idempotencyKey]);
+
+  // Case E: currentSendOutcomes preserves legacy pointerless & dangling-pointer outcomes (sent-postings parity).
+  const legacyNoKey = insertKeyAndOutcome(r2.id, r2.jobId, r2.attempt, {
+    key: "legacy_no_send_key",
+    outcome: "outcome_uncertain",
+    at: "2026-12-01T11:00:00.000Z",
+    origin: "https://replica.test",
+    safePath: "/legacy-1",
+    skipSendKey: true,
+  });
+  const legacyDangling = insertKeyAndOutcome(r2.id, r2.jobId, r2.attempt, {
+    key: "legacy_dangling_key",
+    outcome: "outcome_uncertain",
+    at: "2026-12-01T11:01:00.000Z",
+    origin: "https://replica.test",
+    safePath: "/legacy-2",
+    danglingPointer: true,
+  });
+  const legacyEffective = await currentSendOutcomes(
+    env.guards,
+    await env.guards.listSubmissionOutcomeRecords({ jobId: String(r2.jobId) }),
+  );
+  const effectiveIds = new Set(legacyEffective.map((o) => o.id));
+  expect(effectiveIds.has(legacyNoKey.id)).toBe(true);
+  expect(effectiveIds.has(legacyDangling.id)).toBe(true);
+
+  // Also ensure SubmissionIdempotencyRecordSchema import stays clean if unused — verify dangling pointer record itself exists.
+  const danglingKeyRecord = await env.guards.getSubmissionIdempotencyRecord(
+    legacyDangling.idempotencyKey,
+  );
+  expect(
+    SubmissionIdempotencyRecordSchema.parse(danglingKeyRecord).outcomeId,
+  ).toBe("missing_outcome_id");
+});

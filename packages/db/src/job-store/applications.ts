@@ -63,19 +63,13 @@ import {
 import { createProfileStore } from "./profile-store";
 import { toFilterSql, toIso } from "./job-list";
 import { createNeedsYouStore } from "./needs-you";
-import {
-  CAN_QUEUE_BULK_APPLICATION,
-  HAS_APPLY_READY_RESUME,
-} from "./resumes";
+import { CAN_QUEUE_BULK_APPLICATION, HAS_APPLY_READY_RESUME } from "./resumes";
 import {
   profileDataDirectory,
   rebaseApplicationResumeArtifacts,
   rebaseResumePdfPath,
 } from "./document-paths";
-import {
-  effectiveLedgerOutcomes,
-  parseCanonicalJobId,
-} from "./sent-postings";
+import { effectiveLedgerOutcomes, parseCanonicalJobId } from "./sent-postings";
 
 const FAILED_APPLICATION_FALLBACK_ERROR =
   "Application stopped with an unrecorded error before completion.";
@@ -200,8 +194,13 @@ function settlesUncertainSend(
   return (
     row.submittedAt === null &&
     (row.state === "uncertain" ||
-      // A hand-off shows as Needs you, or as Blocked for a site step.
-      ((row.state === "needs_you" || row.state === "blocked") &&
+      // A hand-off, stopped, failed, or closed row still carrying an unconfirmed
+      // send can still be settled by the person's check on the employer site.
+      ((row.state === "needs_you" ||
+        row.state === "blocked" ||
+        row.state === "stopped" ||
+        row.state === "failed" ||
+        row.state === "closed") &&
         receipt?.outcome === "outcome_uncertain"))
   );
 }
@@ -219,6 +218,31 @@ function isOwnSendLineage(
     outcome.applicationRecordId === `application_${row.id}` &&
     outcome.runId === `application_run_${row.id}` &&
     outcome.resultId === resultId
+  );
+}
+
+function isOwnApplicationAttemptLineage(
+  row: Pick<ApplicationRow, "id" | "jobId" | "attempt">,
+  outcome: Pick<
+    SubmissionOutcomeRecord,
+    "jobId" | "applicationRecordId" | "runId" | "resultId"
+  >,
+): boolean {
+  if (
+    outcome.jobId !== String(row.jobId) ||
+    outcome.applicationRecordId !== `application_${row.id}` ||
+    outcome.runId !== `application_run_${row.id}`
+  ) {
+    return false;
+  }
+  const match = /^application_(\d+)_attempt_(\d+)$/u.exec(outcome.resultId);
+  if (!match) return false;
+  const attempt = Number(match[2]);
+  return (
+    Number(match[1]) === row.id &&
+    Number.isSafeInteger(attempt) &&
+    attempt >= 0 &&
+    attempt <= row.attempt
   );
 }
 
@@ -434,9 +458,7 @@ export function createApplicationStore(store: JobStore) {
               ? null
               : compactFitEvidenceText(event.body, { trackerBody: true }),
           place:
-            event.place === null
-              ? null
-              : compactFitEvidenceText(event.place),
+            event.place === null ? null : compactFitEvidenceText(event.place),
           dueAt: event.due_at === null ? null : toIso(event.due_at),
           doneAt: event.done_at === null ? null : toIso(event.done_at),
         };
@@ -1122,8 +1144,7 @@ export function createApplicationStore(store: JobStore) {
     retryPreparation(id: number, attempt: number): boolean {
       return store.transaction(() => {
         const now = Date.now();
-        const row =
-          sql(`UPDATE applications SET
+        const row = sql(`UPDATE applications SET
           prior_verdict_json = CASE
             WHEN posting_closed = 1
               OR disposition IS NOT NULL
@@ -1147,8 +1168,8 @@ export function createApplicationStore(store: JobStore) {
           AND submitted_at IS NULL
           AND COALESCE(json_extract(submission_outcome_json,'$.outcome'),'not_submitted')='not_submitted'
           RETURNING job_id`).get(now, now, id, attempt) as
-            | { job_id: number }
-            | undefined;
+          | { job_id: number }
+          | undefined;
         if (row) {
           sql(
             `UPDATE tracker SET status = 'applying', status_at = ?
@@ -1205,17 +1226,25 @@ export function createApplicationStore(store: JobStore) {
     beginSubmission(
       id: number,
       attempt: number,
-      options?: { newSendDecision?: boolean },
+      options?: { newSendDecision?: boolean; settleUnsettled?: boolean },
     ): boolean {
       return store.transaction(() => {
-        const row =
-          sql(`UPDATE applications SET state = 'submitting', updated_at = ?
-          WHERE id = ? AND attempt = ? AND (state IN ('running', 'ready') OR (state = 'uncertain' AND ? = 1)) RETURNING job_id`).get(
-            Date.now(),
-            id,
-            attempt,
-            options?.newSendDecision ? 1 : 0,
-          ) as { job_id: number } | undefined;
+        const settleUnsettled = options?.settleUnsettled ? 1 : 0;
+        const row = sql(`UPDATE applications SET state = 'submitting',
+            disposition = CASE WHEN ? = 1 THEN NULL ELSE disposition END,
+            updated_at = ?
+          WHERE id = ? AND attempt = ? AND (
+            state IN ('running', 'ready')
+            OR (state = 'uncertain' AND ? = 1)
+            OR (state IN ('uncertain', 'needs_you', 'blocked', 'stopped', 'failed') AND submitted_at IS NULL AND ? = 1)
+          ) RETURNING job_id`).get(
+          settleUnsettled,
+          Date.now(),
+          id,
+          attempt,
+          options?.newSendDecision ? 1 : 0,
+          settleUnsettled,
+        ) as { job_id: number } | undefined;
         if (row) changed([row.job_id]);
         return !!row;
       });
@@ -1282,10 +1311,14 @@ export function createApplicationStore(store: JobStore) {
       receipt = SubmissionOutcomeRecordSchema.parse(receipt);
       return store.transaction(() => {
         const current = getApplication(id);
+        const rawRow = sql("SELECT state FROM applications WHERE id = ?").get(
+          id,
+        ) as { state: string } | undefined;
+        const rawState = rawRow?.state ?? current?.state ?? "";
         if (
           !current ||
           current.attempt !== attempt ||
-          !["ready", "needs_you", "submitting"].includes(current.state)
+          !["ready", "needs_you", "submitting"].includes(rawState)
         )
           return false;
         if (
@@ -1319,9 +1352,18 @@ export function createApplicationStore(store: JobStore) {
           receipt.outcome === "submitted"
             ? Date.parse(receipt.verifiedAt!)
             : null;
-        sql(`UPDATE applications SET state = ?, submitted_at = ?, updated_at = ?,
+        const clearDisposition =
+          state === "submitted" || state === "uncertain" || state === "failed";
+        // Preserve posting_closed when settling a closed posting to not_submitted
+        // so closed postings never re-offer Apply.
+        const clearPostingClosed =
+          state === "submitted" || state === "uncertain";
+        sql(`UPDATE applications SET state = ?, disposition = CASE WHEN ? = 1 THEN NULL ELSE disposition END,
+          posting_closed = CASE WHEN ? = 1 THEN 0 ELSE posting_closed END, submitted_at = ?, updated_at = ?,
           submission_outcome_id = ?, submission_outcome_json = ?, error = ? WHERE id = ?`).run(
           state,
+          clearDisposition ? 1 : 0,
+          clearPostingClosed ? 1 : 0,
           submittedAtMs,
           Date.now(),
           receipt.id,
@@ -1472,7 +1514,7 @@ export function createApplicationStore(store: JobStore) {
         )
           return false;
         if (
-          !isOwnSendLineage(current, outcome) &&
+          !isOwnApplicationAttemptLineage(current, outcome) &&
           !this.canResolveUncertainSend(id, outcome)
         )
           throw new Error(
@@ -1481,9 +1523,14 @@ export function createApplicationStore(store: JobStore) {
         const sent = outcome.outcome === "submitted";
         const submittedAtMs =
           sent && outcome.verifiedAt ? Date.parse(outcome.verifiedAt) : null;
-        sql(`UPDATE applications SET state = ?, disposition = NULL, posting_closed = 0, submitted_at = ?, updated_at = ?,
+        // Preserve posting_closed when settling to not_submitted so closed jobs
+        // never reopen to stopped/Apply.
+        sql(`UPDATE applications SET state = ?, disposition = NULL,
+          posting_closed = CASE WHEN ? = 1 THEN 0 ELSE posting_closed END,
+          submitted_at = ?, updated_at = ?,
           submission_outcome_id = ?, submission_outcome_json = ?, error = ? WHERE id = ?`).run(
           sent ? "submitted" : "stopped",
+          sent ? 1 : 0,
           submittedAtMs,
           Date.now(),
           outcome.id,
@@ -2114,8 +2161,7 @@ export function readFitCompanyApplicationHistory(
     }>;
   };
   const working = new Map<string, MutableFitHistory>();
-  if (!names.size)
-    return new Map<string, FitCompanyApplicationHistory>();
+  if (!names.size) return new Map<string, FitCompanyApplicationHistory>();
 
   const getFacts = (name: string): MutableFitHistory => {
     let facts = working.get(name);
@@ -2165,7 +2211,7 @@ export function readFitCompanyApplicationHistory(
     if (!keys) return false;
     return Boolean(
       (parsed.idempotencyKey && keys.has(`idem:${parsed.idempotencyKey}`)) ||
-        (parsed.preflightId && keys.has(`pf:${parsed.preflightId}`)),
+      (parsed.preflightId && keys.has(`pf:${parsed.preflightId}`)),
     );
   };
   const knownJobUrls = new Map<number, Set<string>>();
@@ -2304,9 +2350,7 @@ export function readFitCompanyApplicationHistory(
       const entry: MutableFitHistory["recordedOutcomes"][number] = {
         ...posting,
         state:
-          row.posting_closed === 1
-            ? "closed"
-            : (row.disposition ?? row.state),
+          row.posting_closed === 1 ? "closed" : (row.disposition ?? row.state),
         ...(row.disposition ? { disposition: row.disposition } : {}),
         ...(row.posting_closed === 1 ? { postingClosed: true } : {}),
         updatedAt: toIso(row.updated_at),
@@ -2510,8 +2554,7 @@ export function readFitCompanyApplicationHistory(
           title: row.title,
           ...(safeUrl ? { url: safeUrl } : {}),
           applyUrl: safeApplyUrl,
-          submittedAt:
-            row.applied_at === null ? null : toIso(row.applied_at),
+          submittedAt: row.applied_at === null ? null : toIso(row.applied_at),
           ...(events.length ? { evidence: uniqueFitStrings(events) } : {}),
         };
         facts.priorSends.push(entry);

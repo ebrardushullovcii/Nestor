@@ -29,8 +29,13 @@ import {
 import { readApplicationRecord } from "./application-record";
 import { shell, type IpcMain } from "electron";
 
+import {
+  readPartitionedApplicationSends,
+  settleAllUnsettledApplicationSends,
+} from "@nestor/job-finder/applications";
 import { getApplicationStore } from "../services/job-finder/application-store";
 import { getJobStore } from "../services/job-store";
+import { getSendGuards } from "../services/send-guards";
 import { isDesktopTestApiEnabled } from "../services/job-finder/test-api";
 import { getApplicationService } from "../services/applications";
 import {
@@ -139,18 +144,77 @@ export async function executeApplicationStoreCommand(
           : ResolveUncertainSendInputSchema
       ).parse(input);
       const row = store.getApplication(id);
+      if (!row || row.state === "submitted") return false;
+      const receipt = store.getSubmissionReceipt(id);
+      const guards = getSendGuards();
+      const applicationRecordId = `application_${id}`;
+      const effectiveBefore = await readPartitionedApplicationSends(guards, {
+        jobId: String(row.jobId),
+        applicationRecordId,
+      });
+      const hasUnsettledLedgerKeys =
+        receipt?.outcome === "outcome_uncertain" ||
+        effectiveBefore.unsettled.length > 0;
       if (
-        !row ||
-        row.state === "submitted" ||
-        (actionId === "resolve-uncertain-send" && row.state !== "uncertain")
+        actionId === "resolve-uncertain-send" &&
+        row.state !== "uncertain" &&
+        !hasUnsettledLedgerKeys
       )
         return false;
-      // A send the app made keeps an authority record, settled with the row.
-      // The person's own press, or a send the app closed during, has none.
-      const receipt = store.getSubmissionReceipt(id);
+      const resolveFallbackDestination = () => {
+        const job = getJobStore().getJob(row.jobId);
+        const fallbackUrl =
+          store.getWork(id)?.reviewCard?.pageUrl ??
+          job?.applyUrl ??
+          job?.url ??
+          null;
+        return (
+          receipt?.evidence[0]?.destination ??
+          (fallbackUrl && URL.canParse(fallbackUrl)
+            ? (() => {
+                const parsed = new URL(fallbackUrl);
+                return {
+                  origin: parsed.origin,
+                  safePath: parsed.pathname,
+                };
+              })()
+            : null)
+        );
+      };
+      // If an already-submitted sibling exists in the effective ledger, settle
+      // remaining non-waiting uncertain siblings to not_submitted and project
+      // the row to that submitted receipt (never downgrade to stopped).
+      const alreadySubmitted = effectiveBefore.submitted[0] ?? null;
+      if (alreadySubmitted) {
+        const siblingResult = await settleAllUnsettledApplicationSends({
+          repository: guards,
+          jobId: String(row.jobId),
+          applicationRecordId,
+          resolution: "not_submitted",
+          evidenceKind: "operator_confirmation",
+          summary:
+            "Submission was already confirmed under another send call for this posting; this uncertain attempt did not separately submit.",
+          destination: resolveFallbackDestination(),
+        });
+        if (!siblingResult.allSettled) return false;
+        if (typeof store.reportSendByPerson === "function") {
+          return store.reportSendByPerson(id, alreadySubmitted);
+        }
+        await startJobFinderRuntime();
+        return ApplicationCommandResultSchema.parse(
+          await (await getApplicationService()).reportSendByPerson(id, true),
+        );
+      }
+      // A send the app made keeps authority records, settled with the row.
+      // Settle EVERY non-waiting unsettled key for this application (preserving
+      // active waiting OTP keys and each key's own destination URL), and fail
+      // closed if any sibling write fails or is skipped.
       if (receipt?.outcome === "outcome_uncertain") {
         const { getJobFinderApplicationAuthorityService } =
           await import("../services/job-finder");
+        const nonWaitingSiblings = effectiveBefore.unsettledNonWaiting.filter(
+          (entry) => entry.id !== receipt.id,
+        );
         const { status } =
           await getJobFinderApplicationAuthorityService().resolveSubmissionOutcome(
             {
@@ -159,8 +223,43 @@ export async function executeApplicationStoreCommand(
               confirmedOnEmployerSite: true,
             },
           );
-        if (status !== "missing")
-          return status === "recorded" || status === "duplicate";
+        if (status !== "missing") {
+          const ok = status === "recorded" || status === "duplicate";
+          if (!ok) return false;
+          if (nonWaitingSiblings.length > 0) {
+            // receipt.id is already resolved to submitted/not_submitted above;
+            // settle every additional non-waiting unsettled key to not_submitted
+            // while preserving each key's own destination and any waiting OTP key.
+            const siblingResult = await settleAllUnsettledApplicationSends({
+              repository: guards,
+              jobId: String(row.jobId),
+              applicationRecordId,
+              resolution: "not_submitted",
+              evidenceKind: "operator_confirmation",
+              summary: sent
+                ? "User verified submission on the employer site; this earlier uncertain attempt did not separately submit."
+                : "User verified on the employer site that this application was not submitted.",
+              destination: resolveFallbackDestination(),
+              excludeOutcomeIds: new Set([receipt.id]),
+            });
+            if (
+              !siblingResult.allSettled ||
+              siblingResult.settledCount < nonWaitingSiblings.length ||
+              siblingResult.effectiveAfter.unsettledNonWaiting.length > 0
+            ) {
+              return false;
+            }
+            const postSubmitted = siblingResult.effectiveAfter.submitted[0];
+            if (
+              postSubmitted &&
+              store.getApplication(id)?.state !== "submitted" &&
+              typeof store.reportSendByPerson === "function"
+            ) {
+              store.reportSendByPerson(id, postSubmitted);
+            }
+          }
+          return true;
+        }
       }
       await startJobFinderRuntime();
       return ApplicationCommandResultSchema.parse(

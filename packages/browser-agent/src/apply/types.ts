@@ -760,6 +760,10 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
         filledValues?: ApplicationAttemptProgress["filledValues"];
       }[]
     | undefined;
+  /** Unresolved non-waiting send call IDs from earlier attempts for this posting. */
+  priorUncertainSendIds?: readonly string[] | undefined;
+  /** Verification-only receipt check: never execute fresh sends or send continuations. */
+  receiptOnly?: boolean | undefined;
   /** A waiting intent on the exact primary form retained from an earlier attempt. */
   priorWaitingSend?:
     | {
