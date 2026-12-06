@@ -135,3 +135,46 @@ export function isCanonicalProfileIdentityValue(
   }
   return false;
 }
+
+const IDENTITY_FIELD_DISQUALIFIER_PATTERN =
+  /\b(?:company|employer|school|university|college|institution|organization|organisation|agency|project|file|document|user\s*name|username|account|reference|referee|manager|supervisor|recruiter|contact\s+person|emergency|code|token|otp|pin|verification|security|password|passkey)\b/u;
+
+const APPLICANT_NAME_LABEL_PATTERN =
+  /\b(?:full name|first name|last name|surname|family name|given name|middle name|preferred name|your name|applicant name|candidate name|legal name|name|nombre|vorname|nachname)\b/u;
+
+const APPLICANT_NAME_COMPOUND_PATTERN =
+  /\bname\b.*\b(?:first|last|full|given|family|middle|legal)\b/u;
+
+const APPLICANT_EMAIL_LABEL_PATTERN = /\b(?:e-?mail|correo)\b/u;
+
+const APPLICANT_PHONE_LABEL_PATTERN =
+  /\b(?:phone|mobile|telephone|tel|cell|telefon|handy)\b/u;
+
+/**
+ * Check whether a form field label specifically asks for the applicant's own
+ * identity (name, email, or phone). Only identity fields may exempt canonical
+ * Profile identity values from mailbox-heuristic redaction, so an OTP or code
+ * that happens to match a first name is still redacted on non-identity fields.
+ */
+export function isApplicantIdentityFieldLabel(label: string): boolean {
+  const trimmed = label.trim();
+  if (!trimmed) return false;
+  const raw = trimmed.toLowerCase();
+  const leaf = (
+    trimmed.includes("—") ? (trimmed.split("—").at(-1) ?? trimmed) : trimmed
+  )
+    .trim()
+    .toLowerCase();
+  if (
+    IDENTITY_FIELD_DISQUALIFIER_PATTERN.test(leaf) ||
+    IDENTITY_FIELD_DISQUALIFIER_PATTERN.test(raw)
+  ) {
+    return false;
+  }
+  return (
+    APPLICANT_NAME_LABEL_PATTERN.test(leaf) ||
+    APPLICANT_NAME_COMPOUND_PATTERN.test(raw) ||
+    APPLICANT_EMAIL_LABEL_PATTERN.test(leaf) ||
+    APPLICANT_PHONE_LABEL_PATTERN.test(leaf)
+  );
+}

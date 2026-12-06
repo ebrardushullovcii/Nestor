@@ -235,7 +235,9 @@ describe("createApplySystemPrompt", () => {
       expect(prompt).toContain(
         "a challenge or status code alone is insufficient",
       );
-      expect(prompt).toContain("stop retrying/refilling wiped fields immediately");
+      expect(prompt).toContain(
+        "stop retrying/refilling wiped fields immediately",
+      );
       expect(prompt).not.toContain("two explicit");
       expect(prompt).not.toContain("repeated HTTP 400");
       expect(prompt).toContain("onPage: own_browser");
@@ -252,8 +254,9 @@ describe("createApplySystemPrompt", () => {
 
     it("checks uncertain sends, reuses the same intent for email verification and respects the saved send choice", () => {
       expect(prompt).toContain(
-        "Before a new send after uncertain, check employer history or mailbox and call record_send_investigation",
+        "Before a new send after uncertain, check employer history or mailbox and call record_send_investigation (logs check), then record_send_outcome on that sendCallId (settles to confirmed/failed; empty mailbox/challenge alone stays uncertain)",
       );
+      expect(prompt).toContain("for this posting");
       expect(prompt).toContain("record_send_outcome by sendCallId");
       expect(prompt).toContain(
         "For emailed codes, open_tab to signed-in Gmail, call record_verification_code_lookup in the mailbox, switch_tab back to type the code, and close_tab when done",
@@ -711,7 +714,9 @@ describe("createApplySystemPrompt", () => {
   it("extracts committed calling codes factually across phone widgets and ignores non-phone fields", () => {
     const rawControl = (
       index: number,
-      overrides: Partial<Parameters<typeof buildApplyFormObservation>[0]["controls"][number]>,
+      overrides: Partial<
+        Parameters<typeof buildApplyFormObservation>[0]["controls"][number]
+      >,
     ) => ({
       index,
       tagName: "input",
@@ -756,20 +761,93 @@ describe("createApplySystemPrompt", () => {
       );
 
     const obs = makeObs([
-      rawControl(0, { role: "combobox", label: "Country Phone Code*", selectedItems: ["Kosovo (+386)"] }),
-      rawControl(1, { role: "combobox", label: "Country Phone Code*", value: "+383", selectedItems: [] }),
-      rawControl(2, { role: "combobox", label: "Country", groupLabel: "Phone*", value: "Kosovo +383", selectedOptionLabel: "Kosovo +383" }),
-      rawControl(3, { tagName: "select", inputType: "select", label: "Prefijo telefónico", value: "ES", options: ["España (+34)"], selectedOptionLabel: "España (+34)" }),
-      rawControl(4, { inputType: "tel", label: "Phone", value: "49 123 456", phoneCallingCode: "+383" }),
-      rawControl(5, { inputType: "tel", label: "Phone", value: "61234567", nativePhoneCountry: { label: "Monaco (+377)", value: "MC" } }),
-      rawControl(6, { label: "Additional notes", value: "Worked with +44 engineers" }),
-      rawControl(7, { tagName: "select", inputType: "select", label: "Timezone", value: "West Africa (+1:00)", options: ["West Africa (+1:00)"], selectedOptionLabel: "West Africa (+1:00)" }),
-      rawControl(8, { tagName: "select", inputType: "select", label: "Experience level", value: "5+", options: ["5+ years"], selectedOptionLabel: "5+ years" }),
-      rawControl(9, { inputType: "tel", label: "Phone", value: "+383 44 123 456", nativePhoneCountry: { label: "Kosovo (+386)", value: "XK" } }),
-      rawControl(10, { role: "combobox", label: "Country Phone Code*", selectedItems: ["Kosovo (+386)"], selectedOptionLabel: "Kosovo (+383)" }),
-      rawControl(11, { role: "combobox", label: "Country Phone Code*", value: "+383" }),
-      rawControl(12, { role: "combobox", label: "Country Phone Code*", value: "Kosovo (+383)" }),
-      rawControl(13, { tagName: "select", inputType: "select", label: "Country Phone Code*", value: "+383", selectedOptionLabel: "" }),
+      rawControl(0, {
+        role: "combobox",
+        label: "Country Phone Code*",
+        selectedItems: ["Kosovo (+386)"],
+      }),
+      rawControl(1, {
+        role: "combobox",
+        label: "Country Phone Code*",
+        value: "+383",
+        selectedItems: [],
+      }),
+      rawControl(2, {
+        role: "combobox",
+        label: "Country",
+        groupLabel: "Phone*",
+        value: "Kosovo +383",
+        selectedOptionLabel: "Kosovo +383",
+      }),
+      rawControl(3, {
+        tagName: "select",
+        inputType: "select",
+        label: "Prefijo telefónico",
+        value: "ES",
+        options: ["España (+34)"],
+        selectedOptionLabel: "España (+34)",
+      }),
+      rawControl(4, {
+        inputType: "tel",
+        label: "Phone",
+        value: "49 123 456",
+        phoneCallingCode: "+383",
+      }),
+      rawControl(5, {
+        inputType: "tel",
+        label: "Phone",
+        value: "61234567",
+        nativePhoneCountry: { label: "Monaco (+377)", value: "MC" },
+      }),
+      rawControl(6, {
+        label: "Additional notes",
+        value: "Worked with +44 engineers",
+      }),
+      rawControl(7, {
+        tagName: "select",
+        inputType: "select",
+        label: "Timezone",
+        value: "West Africa (+1:00)",
+        options: ["West Africa (+1:00)"],
+        selectedOptionLabel: "West Africa (+1:00)",
+      }),
+      rawControl(8, {
+        tagName: "select",
+        inputType: "select",
+        label: "Experience level",
+        value: "5+",
+        options: ["5+ years"],
+        selectedOptionLabel: "5+ years",
+      }),
+      rawControl(9, {
+        inputType: "tel",
+        label: "Phone",
+        value: "+383 44 123 456",
+        nativePhoneCountry: { label: "Kosovo (+386)", value: "XK" },
+      }),
+      rawControl(10, {
+        role: "combobox",
+        label: "Country Phone Code*",
+        selectedItems: ["Kosovo (+386)"],
+        selectedOptionLabel: "Kosovo (+383)",
+      }),
+      rawControl(11, {
+        role: "combobox",
+        label: "Country Phone Code*",
+        value: "+383",
+      }),
+      rawControl(12, {
+        role: "combobox",
+        label: "Country Phone Code*",
+        value: "Kosovo (+383)",
+      }),
+      rawControl(13, {
+        tagName: "select",
+        inputType: "select",
+        label: "Country Phone Code*",
+        value: "+383",
+        selectedOptionLabel: "",
+      }),
     ]);
 
     expect(obs.controls.map(observedCommittedCallingCode)).toEqual([
@@ -806,11 +884,28 @@ describe("createApplySystemPrompt", () => {
 
     const provObs = makeObs([
       rawControl(0, { label: "Full name", value: "Robin Ashford" }),
-      rawControl(1, { role: "combobox", label: "Country Phone Code*", selectedItems: ["Kosovo (+386)"] }),
+      rawControl(1, {
+        role: "combobox",
+        label: "Country Phone Code*",
+        selectedItems: ["Kosovo (+386)"],
+      }),
       rawControl(2, { label: "City", value: "" }),
-      rawControl(3, { inputType: "password", label: "Password", autocomplete: "current-password", value: "secret" }),
-      rawControl(4, { inputType: "file", label: "Resume", value: "resume.pdf" }),
-      rawControl(5, { role: "combobox", label: "Country*", value: "345b23e4528c4432af57172241a5f5eb" }),
+      rawControl(3, {
+        inputType: "password",
+        label: "Password",
+        autocomplete: "current-password",
+        value: "secret",
+      }),
+      rawControl(4, {
+        inputType: "file",
+        label: "Resume",
+        value: "resume.pdf",
+      }),
+      rawControl(5, {
+        role: "combobox",
+        label: "Country*",
+        value: "345b23e4528c4432af57172241a5f5eb",
+      }),
     ]);
     const provRendered = formatApplyObservationView(
       applyObservationView(provObs, {
@@ -826,7 +921,9 @@ describe("createApplySystemPrompt", () => {
     );
     expect(lineFor(provRendered, "c0")).toContain("agent-set");
     expect(lineFor(provRendered, "c1")).toContain("page-prefilled");
-    expect(lineFor(provRendered, "c1")).toContain('committed calling code: "+386"');
+    expect(lineFor(provRendered, "c1")).toContain(
+      'committed calling code: "+386"',
+    );
     expect(lineFor(provRendered, "c2")).not.toContain("page-prefilled");
     expect(lineFor(provRendered, "c3")).not.toContain("page-prefilled");
     expect(lineFor(provRendered, "c4")).not.toContain("agent-set");

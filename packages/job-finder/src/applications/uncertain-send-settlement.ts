@@ -127,16 +127,16 @@ export function partitionEffectiveApplicationSends(
   };
 }
 
-/** List every effective unsettled outcome_uncertain record for an application. */
-export async function listUnsettledApplicationSends(
+/** Read and partition all effective send outcomes for one application. */
+export async function readPartitionedApplicationSends(
   repository: SendSettlementReader,
   input: { jobId: string; applicationRecordId: string },
-): Promise<SubmissionOutcomeRecord[]> {
+): Promise<PartitionedApplicationSends> {
   if (
     typeof repository.listSubmissionOutcomeRecords !== "function" ||
     typeof repository.getSubmissionIdempotencyRecord !== "function"
   ) {
-    return [];
+    return partitionEffectiveApplicationSends([], input.applicationRecordId);
   }
   const effective = await currentSendOutcomes(
     {
@@ -148,7 +148,15 @@ export async function listUnsettledApplicationSends(
   return partitionEffectiveApplicationSends(
     effective,
     input.applicationRecordId,
-  ).unsettled;
+  );
+}
+
+/** List every effective unsettled outcome_uncertain record for an application. */
+export async function listUnsettledApplicationSends(
+  repository: SendSettlementReader,
+  input: { jobId: string; applicationRecordId: string },
+): Promise<SubmissionOutcomeRecord[]> {
+  return (await readPartitionedApplicationSends(repository, input)).unsettled;
 }
 
 interface SettleAllUnsettledApplicationSendsInput {
@@ -163,6 +171,11 @@ interface SettleAllUnsettledApplicationSendsInput {
   primarySendCallId?: string | null;
   excludeOutcomeIds?: ReadonlySet<string>;
   excludeSendCallIds?: ReadonlySet<string>;
+  /**
+   * Waiting OTP keys (`awaiting_email_verification`) are skipped by default so
+   * settling a different uncertain key never overwrites an active OTP step.
+   */
+  includeWaiting?: boolean;
   browserActionReason?: "model_observed_outcome";
   now?: string;
   onRecorded?: (
@@ -174,51 +187,72 @@ interface SettleAllUnsettledApplicationSendsInput {
 interface SettleAllUnsettledApplicationSendsResult {
   primaryOutcome: SubmissionOutcomeRecord | null;
   settledCount: number;
+  targetCount: number;
+  failedCount: number;
+  allSettled: boolean;
   outcomes: SubmissionOutcomeRecord[];
+  effectiveAfter: PartitionedApplicationSends;
 }
 
 /**
- * Settle EVERY effective unsettled outcome_uncertain key for one application so
- * no dangling uncertain key remains in the send ledger.
+ * Settle effective unsettled non-waiting `outcome_uncertain` keys for one
+ * application without overwriting active waiting OTP keys or replacing each
+ * key's own destination URL.
  *
- * When resolving to "submitted", at most ONE key is marked "submitted" (unless
- * another key is already "submitted"); every remaining unsettled key for the
- * same application resolves to "not_submitted" so duplicate submissions are
- * never fabricated.
+ * When resolving to "submitted" (or when an already-submitted sibling exists in
+ * the effective ledger), at most ONE key is marked "submitted" and that
+ * submitted receipt is always returned as `primaryOutcome` so callers never
+ * fall back to a `not_submitted` sibling and downgrade an applied row.
  */
 export async function settleAllUnsettledApplicationSends(
   input: SettleAllUnsettledApplicationSendsInput,
 ): Promise<SettleAllUnsettledApplicationSendsResult> {
+  const emptyPartition = partitionEffectiveApplicationSends(
+    [],
+    input.applicationRecordId,
+  );
   if (
     typeof input.repository.listSubmissionOutcomeRecords !== "function" ||
     typeof input.repository.getSubmissionIdempotencyRecord !== "function" ||
     typeof input.repository.resolveSubmissionOutcome !== "function"
   ) {
-    return { primaryOutcome: null, settledCount: 0, outcomes: [] };
+    return {
+      primaryOutcome: null,
+      settledCount: 0,
+      targetCount: 0,
+      failedCount: 0,
+      allSettled: true,
+      outcomes: [],
+      effectiveAfter: emptyPartition,
+    };
   }
-  const effective = await currentSendOutcomes(
-    {
-      getSubmissionIdempotencyRecord:
-        input.repository.getSubmissionIdempotencyRecord.bind(input.repository),
-    },
-    await input.repository.listSubmissionOutcomeRecords({ jobId: input.jobId }),
-  );
-  const partitioned = partitionEffectiveApplicationSends(
-    effective,
-    input.applicationRecordId,
-  );
-  const unsettled = partitioned.unsettled.filter(
+  const partitioned = await readPartitionedApplicationSends(input.repository, {
+    jobId: input.jobId,
+    applicationRecordId: input.applicationRecordId,
+  });
+  const existingSubmitted = partitioned.submitted[0] ?? null;
+  const candidatePool = input.includeWaiting
+    ? partitioned.unsettled
+    : partitioned.unsettledNonWaiting;
+  const unsettled = candidatePool.filter(
     (entry) =>
       !input.excludeOutcomeIds?.has(entry.id) &&
       !input.excludeSendCallIds?.has(entry.idempotencyKey),
   );
   if (unsettled.length === 0) {
-    return { primaryOutcome: null, settledCount: 0, outcomes: [] };
+    return {
+      primaryOutcome: existingSubmitted,
+      settledCount: 0,
+      targetCount: 0,
+      failedCount: 0,
+      allSettled: true,
+      outcomes: [],
+      effectiveAfter: partitioned,
+    };
   }
 
-  const alreadySubmitted = partitioned.submitted.length > 0;
   const primary =
-    input.resolution === "submitted" && !alreadySubmitted
+    input.resolution === "submitted" && !existingSubmitted
       ? ((input.primarySendCallId
           ? unsettled.find(
               (entry) => entry.idempotencyKey === input.primarySendCallId,
@@ -231,16 +265,25 @@ export async function settleAllUnsettledApplicationSends(
     input.siblingNotSubmittedSummary ??
     "Submission was confirmed under another send call for this posting; this earlier uncertain attempt did not separately submit.";
   const settledOutcomes: SubmissionOutcomeRecord[] = [];
+  let failedCount = 0;
 
   for (const entry of unsettled) {
     const ledger = await input.repository.getSubmissionIdempotencyRecord(
       entry.idempotencyKey,
     );
-    if (!ledger || ledger.outcomeId !== entry.id) continue;
+    if (!ledger || ledger.outcomeId !== entry.id) {
+      failedCount += 1;
+      continue;
+    }
 
+    // Preserve each key's own destination URL; only fall back to the caller's
+    // destination when the earlier record has none.
     const entryDestination =
-      input.destination ?? entry.evidence[0]?.destination ?? null;
-    if (!entryDestination) continue;
+      entry.evidence[0]?.destination ?? input.destination ?? null;
+    if (!entryDestination) {
+      failedCount += 1;
+      continue;
+    }
 
     const entryOutcome: "submitted" | "not_submitted" =
       primary && entry.id === primary.id ? "submitted" : "not_submitted";
@@ -295,16 +338,34 @@ export async function settleAllUnsettledApplicationSends(
       if (recorded.status === "recorded") {
         input.onRecorded?.(committed, entry);
       }
+    } else {
+      failedCount += 1;
     }
   }
 
+  const effectiveAfter = await readPartitionedApplicationSends(
+    input.repository,
+    {
+      jobId: input.jobId,
+      applicationRecordId: input.applicationRecordId,
+    },
+  );
+  const primaryOutcome =
+    existingSubmitted ??
+    effectiveAfter.submitted[0] ??
+    settledOutcomes.find((item) => item.outcome === "submitted") ??
+    settledOutcomes[0] ??
+    null;
+
   return {
-    primaryOutcome:
-      settledOutcomes.find((item) => item.outcome === "submitted") ??
-      settledOutcomes[0] ??
-      null,
+    primaryOutcome,
     settledCount: settledOutcomes.length,
+    targetCount: unsettled.length,
+    failedCount,
+    allSettled:
+      failedCount === 0 && settledOutcomes.length === unsettled.length,
     outcomes: settledOutcomes,
+    effectiveAfter,
   };
 }
 

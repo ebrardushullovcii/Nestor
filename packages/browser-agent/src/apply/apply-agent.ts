@@ -63,6 +63,7 @@ import {
 import {
   aggregateSendOutcome,
   buildCanonicalProfileIdentity,
+  isApplicantIdentityFieldLabel,
   isCanonicalProfileIdentityValue,
   selectSendLedgerUpdate,
 } from "./send-outcome-state";
@@ -317,14 +318,24 @@ async function runApplyAgentPrivate(
     string,
     ApplyAgentResult["filled"][number]
   >();
+  const receiptOnly = input.receiptOnly === true;
   const profileIdentity = buildCanonicalProfileIdentity(input.sources.profile);
-  const isPrivateReviewValue = (value: string): boolean =>
+  const isPrivateReviewValue = (
+    value: string,
+    fieldLabel?: string,
+    isCodeField = false,
+  ): boolean =>
     redactVerificationText(value) !== value ||
-    (!isCanonicalProfileIdentityValue(value, profileIdentity) &&
+    (!(
+      !isCodeField &&
+      fieldLabel &&
+      isApplicantIdentityFieldLabel(fieldLabel) &&
+      isCanonicalProfileIdentityValue(value, profileIdentity)
+    ) &&
       wasObservedInPrivateMailbox(value));
   const safeReviewFilled = (): ApplyAgentResult["filled"] =>
     [...reviewFilled.values()].filter(
-      (entry) => !isPrivateReviewValue(entry.answer.value),
+      (entry) => !isPrivateReviewValue(entry.answer.value, entry.label),
     );
   const attemptedAttachments = new Map<
     string,
@@ -727,6 +738,7 @@ async function runApplyAgentPrivate(
     observation: ApplyFormObservation,
     code: ApplyFormControl,
   ) => {
+    if (receiptOnly) return;
     const url = observation.url ?? null;
     pressedSends.set(id, {
       at,
@@ -754,6 +766,7 @@ async function runApplyAgentPrivate(
     ref: string,
     purpose: "continuation" | "uncertain",
   ) => {
+    if (receiptOnly && purpose === "continuation") return undefined;
     const tabId = auxiliaryTab(observation)?.id;
     if (tabId && purpose === "continuation") return undefined;
     const control = pressControls(observation).find(
@@ -926,6 +939,13 @@ async function runApplyAgentPrivate(
     sendWatches.set(sendCallId, watch);
   };
   const recordedSends = new Set<string>();
+  const priorUncertainIds = new Set<string>(
+    [
+      ...(input.priorUncertainSendIds ?? []),
+      ...(input.uncertainSendObservations?.map((entry) => entry.sendCallId) ??
+        []),
+    ].filter((id) => id && id !== input.priorWaitingSend?.sendCallId),
+  );
   const unresolvedSendsFact = (): string => {
     const open = [...pressedSends].filter(([id]) => !recordedSends.has(id));
     const verifying = [...sendDecisions].filter(([id, outcome]) => {
@@ -938,12 +958,20 @@ async function runApplyAgentPrivate(
             observedVerificationForm(primaryObservation, press)))
       );
     });
-    const uncertain = [...sendDecisions].filter(
-      ([id, outcome]) =>
-        outcome === "uncertain" &&
-        recordedSends.has(id) &&
-        !verifying.some(([verifyingId]) => verifyingId === id),
-    );
+    const verifyingIds = new Set(verifying.map(([verifyingId]) => verifyingId));
+    const uncertainIds = [
+      ...[...sendDecisions]
+        .filter(
+          ([id, outcome]) =>
+            outcome === "uncertain" &&
+            recordedSends.has(id) &&
+            !verifyingIds.has(id),
+        )
+        .map(([id]) => id),
+      ...[...priorUncertainIds].filter(
+        (id) => !sendDecisions.has(id) && !verifyingIds.has(id),
+      ),
+    ];
     return [
       ...verifying.map(([id, outcome]) => {
         const press = pressedSends.get(id)!;
@@ -958,9 +986,9 @@ async function runApplyAgentPrivate(
             `Send ledger: these send calls have no outcome you recorded yet: ${open.map(([id, press]) => `sendCallId=${id} (pressed ${press.at} on ${safePageUrl(press.url) ?? "an unknown page"})`).join("; ")}. Record what each one did with record_send_outcome.`,
           ]
         : []),
-      ...(uncertain.length
+      ...(uncertainIds.length
         ? [
-            `Send ledger: ${uncertain.map(([id]) => `sendCallId=${id}`).join(", ")} remains uncertain. Check the employer site or mailbox for this posting before a new submit_application decision.`,
+            `Send ledger: ${uncertainIds.map((id) => `sendCallId=${id}`).join(", ")} remains uncertain. Check the employer site or mailbox for this posting and call record_send_outcome (confirmed or failed) on each uncertain sendCallId before a new submit_application decision.`,
           ]
         : []),
     ].join("\n");
@@ -1119,7 +1147,20 @@ async function runApplyAgentPrivate(
     outcome: "confirmed" | "failed" | "uncertain" | "waiting",
     evidence?: string,
   ) => {
-    if (outcome === "waiting" && primaryObservation && !pressedSends.has(id)) {
+    if (receiptOnly && outcome === "waiting") return;
+    if (
+      outcome === "confirmed" ||
+      outcome === "failed" ||
+      outcome === "waiting"
+    ) {
+      priorUncertainIds.delete(id);
+    }
+    if (
+      !receiptOnly &&
+      outcome === "waiting" &&
+      primaryObservation &&
+      !pressedSends.has(id)
+    ) {
       const code = verificationControl(primaryObservation);
       if (code)
         restoreVerificationPress(
@@ -1191,7 +1232,7 @@ async function runApplyAgentPrivate(
     formObservationSeq += 1;
     seedRetainedAttachments(next);
     primaryObservation = next;
-    const prior = input.priorWaitingSend;
+    const prior = receiptOnly ? undefined : input.priorWaitingSend;
     const formIdentity = prior?.verificationForm
       ? verificationFormIdentity(next.url)
       : undefined;
@@ -1313,12 +1354,19 @@ async function runApplyAgentPrivate(
         continue;
       }
       const value = observedControlValue(control, next.controls);
-      if (isPrivateReviewValue(value)) {
+      const label = reviewLabels.get(fieldKey) ?? questionPrompt(control);
+      if (
+        isPrivateReviewValue(
+          value,
+          label,
+          control.credentialRole === "one_time_code" ||
+            control.credentialRole === "password",
+        )
+      ) {
         reviewFilled.delete(fieldKey);
         continue;
       }
       const existing = reviewFilled.get(fieldKey);
-      const label = reviewLabels.get(fieldKey) ?? questionPrompt(control);
       if (existing?.answer.value === value) {
         reviewFilled.set(fieldKey, {
           ...existing,
@@ -1348,7 +1396,7 @@ async function runApplyAgentPrivate(
       ? []
       : (next.summaryRows ?? [])
     ).entries()) {
-      if (isPrivateReviewValue(row.value)) continue;
+      if (isPrivateReviewValue(row.value, row.label)) continue;
       const label = normalizeFormQuestionPrompt(row.label);
       const peers = [...reviewFilled.values()].filter(
         (entry) =>
@@ -1988,6 +2036,8 @@ async function runApplyAgentPrivate(
     const sendCallId = knownSendCallId ?? callId;
     if (!config.recordSendOutcome)
       return "The send ledger is unavailable in this run.";
+    if (receiptOnly && report.outcome === "waiting")
+      return "Verification-only check cannot arm or continue a waiting verification step. Record confirmed, failed, or uncertain based on employer site and mailbox evidence.";
     const result = await config.recordSendOutcome({
       outcome: report.outcome,
       evidence: sanitizeDurableMailboxEvidence(report.evidence),
@@ -2041,6 +2091,27 @@ async function runApplyAgentPrivate(
         kind: "ok",
         content: `This tool call already belongs to sendCallId=${usedClick}. Inspect the page and record its outcome on that sendCallId.\n\n${describeView(before)}`,
       };
+    if (receiptOnly && proposal.tool === "click" && !auxiliaryTab(before)) {
+      const code = verificationControl(before);
+      const clicked = pressControls(before).find(
+        (entry) => entry.ref === proposal.ref,
+      );
+      const isVerificationFormAction =
+        Boolean(code && clicked && isSameForm(clicked, code)) &&
+        [...before.actions, ...before.clickables].some(
+          (action) => action.ref === proposal.ref,
+        );
+      const matchesUncertainSend = Boolean(
+        openSendForPress(before, proposal.ref, "uncertain"),
+      );
+      if (isVerificationFormAction || matchesUncertainSend) {
+        return {
+          kind: "ok",
+          status: "failed",
+          content: `Verification-only check: do not submit, re-send, or press a verification continuation control. Inspect the employer site and signed-in mailbox, then call record_send_investigation and record_send_outcome.${includePage ? `\n\n${describeView(before)}` : ""}`,
+        };
+      }
+    }
     if (
       proposal.tool === "click" &&
       !openSendForPress(before, proposal.ref, "continuation")
@@ -2069,6 +2140,7 @@ async function runApplyAgentPrivate(
         ? { onProgress: toolContext.onProgress }
         : {}),
       openSendForClick: (observation, ref) => {
+        if (receiptOnly) return undefined;
         const id = openSendForPress(observation, ref, "continuation");
         if (id) sendToolCalls.set(callId, id);
         return id;
@@ -2261,6 +2333,13 @@ async function runApplyAgentPrivate(
       }
       case "ready_to_send": {
         const prePress = outcome.observation;
+        if (receiptOnly) {
+          return {
+            kind: "ok",
+            status: "failed",
+            content: `Verification-only check: do not submit, re-send, or press a verification continuation control. Inspect the employer site and signed-in mailbox, then call record_send_investigation and record_send_outcome.\n\n${describeView(prePress)}`,
+          };
+        }
         const usedSend = sendToolCalls.get(callId);
         if (usedSend)
           return {
@@ -3156,7 +3235,8 @@ async function runApplyAgentPrivate(
       if (page) saveProgress(page);
       return Promise.resolve({
         kind: "ok",
-        content: "Recorded the posting receipt check without mailbox content.",
+        content:
+          "Recorded the posting receipt check without mailbox content. This does not settle a send: record each sendCallId's outcome with record_send_outcome.",
       });
     },
   });
@@ -3199,6 +3279,13 @@ async function runApplyAgentPrivate(
           kind: "ok",
           status: "failed",
           content: "The send ledger is unavailable in this run.",
+        };
+      if (receiptOnly && parsed.data.outcome === "waiting")
+        return {
+          kind: "ok",
+          status: "failed",
+          content:
+            "Verification-only check cannot arm or continue a waiting verification step. Record confirmed, failed, or uncertain based on employer site and mailbox evidence.",
         };
       const result = await config.recordSendOutcome({
         ...parsed.data,

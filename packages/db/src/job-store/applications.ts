@@ -194,11 +194,13 @@ function settlesUncertainSend(
   return (
     row.submittedAt === null &&
     (row.state === "uncertain" ||
-      // A hand-off or stopped row still carrying an unconfirmed send
-      // can still be settled by the person's check on the employer site.
+      // A hand-off, stopped, failed, or closed row still carrying an unconfirmed
+      // send can still be settled by the person's check on the employer site.
       ((row.state === "needs_you" ||
         row.state === "blocked" ||
-        row.state === "stopped") &&
+        row.state === "stopped" ||
+        row.state === "failed" ||
+        row.state === "closed") &&
         receipt?.outcome === "outcome_uncertain"))
   );
 }
@@ -1230,14 +1232,12 @@ export function createApplicationStore(store: JobStore) {
         const settleUnsettled = options?.settleUnsettled ? 1 : 0;
         const row = sql(`UPDATE applications SET state = 'submitting',
             disposition = CASE WHEN ? = 1 THEN NULL ELSE disposition END,
-            posting_closed = CASE WHEN ? = 1 THEN 0 ELSE posting_closed END,
             updated_at = ?
           WHERE id = ? AND attempt = ? AND (
             state IN ('running', 'ready')
             OR (state = 'uncertain' AND ? = 1)
             OR (state IN ('uncertain', 'needs_you', 'blocked', 'stopped', 'failed') AND submitted_at IS NULL AND ? = 1)
           ) RETURNING job_id`).get(
-          settleUnsettled,
           settleUnsettled,
           Date.now(),
           id,
@@ -1311,10 +1311,14 @@ export function createApplicationStore(store: JobStore) {
       receipt = SubmissionOutcomeRecordSchema.parse(receipt);
       return store.transaction(() => {
         const current = getApplication(id);
+        const rawRow = sql("SELECT state FROM applications WHERE id = ?").get(
+          id,
+        ) as { state: string } | undefined;
+        const rawState = rawRow?.state ?? current?.state ?? "";
         if (
           !current ||
           current.attempt !== attempt ||
-          !["ready", "needs_you", "submitting"].includes(current.state)
+          !["ready", "needs_you", "submitting"].includes(rawState)
         )
           return false;
         if (
@@ -1350,12 +1354,16 @@ export function createApplicationStore(store: JobStore) {
             : null;
         const clearDisposition =
           state === "submitted" || state === "uncertain" || state === "failed";
+        // Preserve posting_closed when settling a closed posting to not_submitted
+        // so closed postings never re-offer Apply.
+        const clearPostingClosed =
+          state === "submitted" || state === "uncertain";
         sql(`UPDATE applications SET state = ?, disposition = CASE WHEN ? = 1 THEN NULL ELSE disposition END,
           posting_closed = CASE WHEN ? = 1 THEN 0 ELSE posting_closed END, submitted_at = ?, updated_at = ?,
           submission_outcome_id = ?, submission_outcome_json = ?, error = ? WHERE id = ?`).run(
           state,
           clearDisposition ? 1 : 0,
-          clearDisposition ? 1 : 0,
+          clearPostingClosed ? 1 : 0,
           submittedAtMs,
           Date.now(),
           receipt.id,
@@ -1515,9 +1523,14 @@ export function createApplicationStore(store: JobStore) {
         const sent = outcome.outcome === "submitted";
         const submittedAtMs =
           sent && outcome.verifiedAt ? Date.parse(outcome.verifiedAt) : null;
-        sql(`UPDATE applications SET state = ?, disposition = NULL, posting_closed = 0, submitted_at = ?, updated_at = ?,
+        // Preserve posting_closed when settling to not_submitted so closed jobs
+        // never reopen to stopped/Apply.
+        sql(`UPDATE applications SET state = ?, disposition = NULL,
+          posting_closed = CASE WHEN ? = 1 THEN 0 ELSE posting_closed END,
+          submitted_at = ?, updated_at = ?,
           submission_outcome_id = ?, submission_outcome_json = ?, error = ? WHERE id = ?`).run(
           sent ? "submitted" : "stopped",
+          sent ? 1 : 0,
           submittedAtMs,
           Date.now(),
           outcome.id,

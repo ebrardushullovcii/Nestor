@@ -131,6 +131,10 @@ export interface AgentApplicationPreparationInput {
   uncertainSendObservations?: Parameters<
     typeof runApplyAgent
   >[0]["uncertainSendObservations"];
+  priorUncertainSendIds?: Parameters<
+    typeof runApplyAgent
+  >[0]["priorUncertainSendIds"];
+  receiptOnly?: Parameters<typeof runApplyAgent>[0]["receiptOnly"];
   priorWaitingSend?: Parameters<typeof runApplyAgent>[0]["priorWaitingSend"];
   readPriorSiteSendOutcomes?: Parameters<
     typeof runApplyAgent
@@ -636,7 +640,25 @@ export async function runAgentApplicationPreparation(
     allowedOrigins,
   };
   const activeEnvelope = input.envelope ?? null;
-  const hands = createApplyPageHands(input.session, now);
+  const rawHands = createApplyPageHands(input.session, now);
+  const hands = input.receiptOnly
+    ? {
+        ...rawHands,
+        clickElement: (
+          ref: string,
+          options?: Parameters<typeof rawHands.clickElement>[1],
+        ) => {
+          if (options?.applicationSend) {
+            return Promise.resolve({
+              ok: false as const,
+              error:
+                "Verification-only check: application send and continuation clicks are disabled.",
+            });
+          }
+          return rawHands.clickElement(ref, options);
+        },
+      }
+    : rawHands;
   const approvedLetterText = await input.letters?.getApprovedText?.(
     executionInput.job.id,
     input.applicationRecordId,
@@ -678,6 +700,10 @@ export async function runAgentApplicationPreparation(
     openNeedsYouQuestions: input.openNeedsYouQuestions,
     earlierAttemptProgress: input.earlierAttemptProgress,
     uncertainSendObservations: input.uncertainSendObservations,
+    ...(input.priorUncertainSendIds?.length
+      ? { priorUncertainSendIds: input.priorUncertainSendIds }
+      : {}),
+    ...(input.receiptOnly ? { receiptOnly: true } : {}),
     priorWaitingSend: input.priorWaitingSend,
     readPriorSiteSendOutcomes: input.readPriorSiteSendOutcomes,
     saveAttemptProgress: input.saveAttemptProgress,
@@ -1063,6 +1089,8 @@ export function createApplyFormPreparer(input: {
   openNeedsYouQuestions?: AgentApplicationPreparationInput["openNeedsYouQuestions"];
   earlierAttemptProgress?: AgentApplicationPreparationInput["earlierAttemptProgress"];
   uncertainSendObservations?: AgentApplicationPreparationInput["uncertainSendObservations"];
+  priorUncertainSendIds?: AgentApplicationPreparationInput["priorUncertainSendIds"];
+  receiptOnly?: AgentApplicationPreparationInput["receiptOnly"];
   priorWaitingSend?: AgentApplicationPreparationInput["priorWaitingSend"];
   readPriorSiteSendOutcomes?: AgentApplicationPreparationInput["readPriorSiteSendOutcomes"];
   saveAttemptProgress?: AgentApplicationPreparationInput["saveAttemptProgress"];
@@ -1171,6 +1199,10 @@ export function createApplyFormPreparer(input: {
           openNeedsYouQuestions: input.openNeedsYouQuestions,
           earlierAttemptProgress: input.earlierAttemptProgress,
           uncertainSendObservations: input.uncertainSendObservations,
+          ...(input.priorUncertainSendIds?.length
+            ? { priorUncertainSendIds: input.priorUncertainSendIds }
+            : {}),
+          ...(input.receiptOnly ? { receiptOnly: true } : {}),
           priorWaitingSend: input.priorWaitingSend,
           readPriorSiteSendOutcomes: input.readPriorSiteSendOutcomes,
           saveAttemptProgress: input.saveAttemptProgress,

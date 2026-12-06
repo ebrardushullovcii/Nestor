@@ -4055,7 +4055,8 @@ it.each([
         true,
       );
       expect(f.applications.getApplication(row.id)).toMatchObject({
-        state: index === 0 ? "submitted" : "stopped",
+        state:
+          index === 0 ? "submitted" : state === "closed" ? "closed" : "stopped",
         mode: "autonomous_submit",
         attempt: row.attempt,
       });

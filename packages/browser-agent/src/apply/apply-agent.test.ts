@@ -8990,3 +8990,273 @@ test("retains canonical Profile name, email, and phone in own_browser reviewFill
   expect(serialized).not.toContain(observedOtp);
   expect(serialized).not.toContain(typedOtp);
 });
+
+test("redacts a mailbox verification code matching the profile first name on a non-identity field while retaining First name", async () => {
+  const formUrl = "https://apply.example.test/form";
+  const mailUrl = "https://mail.google.com/mail/u/0/";
+  // Explicit verification code in Gmail happens to match the applicant's first name.
+  const mailBody =
+    "Your verification code is Robin. Enter this security code to continue.";
+  const employer = page({
+    url: formUrl,
+    bodyText: "Complete your application",
+    controls: [
+      {
+        ...nameControl(),
+        index: 0,
+        id: "first_name",
+        name: "first_name",
+        label: "First name",
+        value: "Robin",
+      },
+      {
+        ...nameControl(),
+        index: 1,
+        id: "email",
+        name: "email",
+        inputType: "email",
+        label: "Email",
+        value: "robin@example.test",
+      },
+      {
+        ...nameControl(),
+        index: 2,
+        id: "candidate_note",
+        name: "candidate_note",
+        label: "Candidate note",
+        value: "Robin",
+      },
+      {
+        ...nameControl(),
+        index: 3,
+        id: "reference_code",
+        name: "reference_code",
+        label: "Reference code",
+        value: "Robin",
+      },
+    ],
+  });
+  const source = { ...employer };
+  const formTab = {
+    id: "form",
+    url: formUrl,
+    title: "Apply",
+    active: true,
+    primary: true,
+  };
+  source.tabs = [formTab];
+  const input = config(source);
+  input.sources.profile.firstName = "Robin";
+  input.sources.profile.lastName = "Ashford";
+  input.sources.profile.fullName = "Robin Ashford";
+  input.sources.profile.email = "robin@example.test";
+  const openMail = (url: string) => {
+    Object.assign(source, {
+      url,
+      bodyText: mailBody,
+      controls: [],
+      tabs: [
+        { ...formTab, active: false },
+        { id: "mail", url, title: "Gmail Inbox", active: true, primary: false },
+      ],
+    });
+    return Promise.resolve({ ok: true as const, url });
+  };
+  const returnToForm = () => {
+    Object.assign(source, employer, { tabs: [formTab] });
+    return Promise.resolve({ ok: true as const, url: formUrl });
+  };
+  input.hands.openTab = openMail;
+  input.hands.switchTab = returnToForm;
+  input.hands.closeTab = returnToForm;
+
+  const result = await runApplyAgent(
+    input,
+    model([
+      { name: "open_tab", args: { url: mailUrl } },
+      { name: "close_tab", args: { tabId: "mail" } },
+      {
+        name: "finish",
+        args: {
+          reason: "Server-side verification blocked Nestor's browser.",
+          needsPerson: true,
+          forPerson: [
+            {
+              onPage: "own_browser",
+              instructions: "Finish this application in your own browser.",
+            },
+          ],
+        },
+      },
+    ]),
+  );
+
+  const reviewValues = (result.reviewFilled ?? []).map(({ label, answer }) => [
+    label,
+    answer.value,
+  ]);
+  expect(reviewValues).toContainEqual(["First name", "Robin"]);
+  expect(reviewValues).toContainEqual(["Email", "robin@example.test"]);
+  expect(reviewValues.some(([label]) => label === "Candidate note")).toBe(
+    false,
+  );
+  expect(reviewValues.some(([label]) => label === "Reference code")).toBe(
+    false,
+  );
+});
+
+test("receiptOnly check refuses waiting outcome, fresh submit_application, and verification-form continuation clicks without pressing Send", async () => {
+  const formUrl = "https://apply.example.test/verify";
+  const source = page({
+    url: formUrl,
+    bodyText: "Enter the emailed verification code and click Verify & Submit.",
+    controls: [
+      {
+        ...nameControl(),
+        index: 0,
+        id: "otp",
+        name: "otp",
+        autocomplete: "one-time-code",
+        label: "Verification code",
+        value: "123456",
+        formIndex: 0,
+      },
+    ],
+    actions: [
+      {
+        index: 0,
+        label: "Verify & Submit",
+        formIndex: 0,
+        disabled: false,
+        visible: true,
+      },
+    ],
+  });
+  const clickSpy = vi.fn(() =>
+    Promise.resolve({ ok: true as const, observedValue: "clicked" }),
+  );
+  const submitSpy = vi.fn(() =>
+    Promise.resolve({
+      outcome: "outcome_uncertain" as const,
+      content: "Should never be invoked in receiptOnly mode.",
+    }),
+  );
+  const recordSpy = vi.fn(() =>
+    Promise.resolve({ recorded: true, content: "Recorded failed" }),
+  );
+  const input = config(source, {
+    receiptOnly: true,
+    priorUncertainSendIds: ["prior-send-1"],
+    priorWaitingSend: {
+      sendCallId: "prior-waiting-1",
+      pressedAt: "2026-12-01T10:00:00.000Z",
+      pageUrl: formUrl,
+    },
+    submitApplication: submitSpy,
+    recordSendOutcome: recordSpy,
+  });
+  input.hands.clickElement = clickSpy;
+
+  const scripted = model([
+    {
+      name: "record_send_outcome",
+      args: {
+        sendCallId: "prior-send-1",
+        outcome: "waiting",
+        evidence:
+          "Attempting to arm waiting continuation during receipt check.",
+      },
+    },
+    { name: "submit_application", id: "repress-1", args: { ref: "a0" } },
+    { name: "click", id: "continuation-click-1", args: { ref: "a0" } },
+    {
+      name: "record_send_investigation",
+      args: { channel: "employer_site", result: "no_receipt_observed" },
+    },
+    {
+      name: "record_send_outcome",
+      args: {
+        sendCallId: "prior-send-1",
+        outcome: "failed",
+        evidence: "Employer portal confirms no application exists.",
+      },
+    },
+    done,
+  ]);
+  await runApplyAgent(input, scripted);
+
+  // Neither fresh submit_application nor continuation click may ever fire!
+  expect(clickSpy).not.toHaveBeenCalled();
+  expect(submitSpy).not.toHaveBeenCalled();
+  expect(recordSpy).toHaveBeenCalledTimes(1);
+  expect(recordSpy).toHaveBeenCalledWith(
+    expect.objectContaining({ sendCallId: "prior-send-1", outcome: "failed" }),
+  );
+
+  const latest = vi.mocked(scripted.chatWithTools).mock.calls.at(-1)?.[0] ?? [];
+  const receipts = latest
+    .filter((message) => message.role === "tool")
+    .map((message) => String(message.content));
+  expect(receipts[0]).toContain("Verification-only check cannot arm");
+  expect(receipts[1]).toContain("Verification-only check");
+  expect(receipts[2]).toContain("Verification-only check");
+  expect(receipts[3]).toContain(
+    "Recorded the posting receipt check without mailbox content. This does not settle a send: record each sendCallId's outcome with record_send_outcome.",
+  );
+});
+
+test("seeds repeating unsettled-send facts from priorUncertainSendIds and instructs record_send_outcome until settled", async () => {
+  const input = config(page(), {
+    priorUncertainSendIds: ["prior-uncertain-1"],
+  });
+  input.recordSendOutcome = () =>
+    Promise.resolve({ recorded: true, content: "Recorded failed" });
+  const scripted = model([
+    { name: "observe", args: {} },
+    {
+      name: "record_send_investigation",
+      args: { channel: "employer_site", result: "no_receipt_observed" },
+    },
+    { name: "observe", args: {} },
+    {
+      name: "record_send_outcome",
+      args: {
+        sendCallId: "prior-uncertain-1",
+        outcome: "failed",
+        evidence: "Employer portal confirms this posting was not submitted.",
+      },
+    },
+    { name: "observe", args: {} },
+    done,
+  ]);
+  await runApplyAgent(input, {
+    async chatWithTools(messages, tools, options) {
+      return {
+        ...(await scripted.chatWithTools(messages, tools, options)),
+        appendOnlyHistory: true,
+      };
+    },
+  });
+
+  const latest = vi.mocked(scripted.chatWithTools).mock.calls.at(-1)?.[0] ?? [];
+  const receipts = latest
+    .filter((message) => message.role === "tool")
+    .map((message) => String(message.content));
+  expect(receipts[0]).toContain(
+    "sendCallId=prior-uncertain-1 remains uncertain",
+  );
+  expect(receipts[0]).toContain(
+    "call record_send_outcome (confirmed or failed) on each uncertain sendCallId before a new submit_application decision",
+  );
+  expect(receipts[1]).toContain(
+    "Recorded the posting receipt check without mailbox content. This does not settle a send: record each sendCallId's outcome with record_send_outcome.",
+  );
+  // Still repeated on fresh form observation after investigation alone (not settled yet).
+  expect(receipts[2]).toContain(
+    "sendCallId=prior-uncertain-1 remains uncertain",
+  );
+  // Cleared once record_send_outcome settles it.
+  expect(receipts[4]).not.toContain(
+    "sendCallId=prior-uncertain-1 remains uncertain",
+  );
+});

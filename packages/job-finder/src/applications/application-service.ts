@@ -2319,6 +2319,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               },
             ),
             uncertainSendObservations,
+            priorUncertainSendIds: earlierSend
+              .filter((send) => !isWaitingSendOutcome(send))
+              .map((send) => send.idempotencyKey),
             priorWaitingSend,
             readPriorSiteSendOutcomes: (siteOrigin) =>
               readPriorSiteSendOutcomes(deps.authorityRepository, siteOrigin, {
@@ -3518,6 +3521,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           : null,
       now: at,
     });
+    if (
+      !settled.allSettled ||
+      settled.effectiveAfter.unsettledNonWaiting.length > 0
+    ) {
+      return false;
+    }
     const key = `person_${identity.resultId}_checked`;
     const receipt =
       settled.primaryOutcome ??
@@ -4387,6 +4396,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                   envelope: null,
                   siteLabel: job.company,
                   uncertainSendObservations,
+                  priorUncertainSendIds: earlierSend
+                    .filter((send) => !isWaitingSendOutcome(send))
+                    .map((send) => send.idempotencyKey),
+                  receiptOnly: true,
                   readPriorSiteSendOutcomes: (siteOrigin) =>
                     readPriorSiteSendOutcomes(
                       deps.authorityRepository,
@@ -4405,6 +4418,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                     }),
                   recordSendOutcome: async (decision) => {
                     signal.throwIfAborted();
+                    if (decision.outcome === "waiting") {
+                      return {
+                        recorded: false,
+                        content:
+                          "Verification-only check cannot arm or continue a waiting verification step. Record confirmed, failed, or uncertain based on employer site and mailbox evidence.",
+                      };
+                    }
                     const repository = deps.authorityRepository;
                     const reportedKey = `model_report_${identity.applicationRecordId}_${decision.sendCallId}`;
                     let ledger =
@@ -4414,15 +4434,21 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                       (await repository.getSubmissionIdempotencyRecord(
                         reportedKey,
                       ));
-                    if (
-                      !ledger &&
-                      (decision.inferSendCallId || earlierSend.length >= 1)
-                    ) {
+                    if (!ledger) {
                       const unsettled = partitionEffectiveApplicationSends(
                         await readSendHistory(),
                         identity.applicationRecordId,
                       ).unsettled;
-                      if (unsettled.length >= 1) {
+                      if (unsettled.length > 1) {
+                        return {
+                          recorded: false,
+                          content: `Multiple unsettled send calls exist for this application (${unsettled.map((s) => `sendCallId=${s.idempotencyKey}`).join(", ")}). Call record_send_outcome with the exact sendCallId from the send ledger.`,
+                        };
+                      }
+                      if (
+                        unsettled.length === 1 &&
+                        (decision.inferSendCallId || earlierSend.length === 1)
+                      ) {
                         ledger =
                           await repository.getSubmissionIdempotencyRecord(
                             unsettled[0]!.idempotencyKey,
@@ -4620,7 +4646,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         result.detail?.trim() ||
         result.summary?.trim() ||
         null;
-      const receiptToRecord = checkedReceipt as SubmissionOutcomeRecord | null;
+      const effectiveAfterCheck = partitionEffectiveApplicationSends(
+        await readSendHistory(),
+        identity.applicationRecordId,
+      );
+      const receiptToRecord =
+        effectiveAfterCheck.submitted[0] ??
+        (checkedReceipt as SubmissionOutcomeRecord | null);
       if (receiptToRecord) {
         jobs.transaction(() => {
           const latest = applications.getApplication(id);
