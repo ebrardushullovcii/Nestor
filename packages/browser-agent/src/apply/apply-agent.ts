@@ -37,6 +37,7 @@ import {
   type ApplicationAfterPressObservation,
   type ApplicationAttemptProgress,
   type ApplicationAttemptQuestion,
+  type ApplicationUploadInvalidation,
   type ApplyPersonRequest,
   type ApplyFinishSendOutcome,
   type ApplyWriteResult,
@@ -85,9 +86,16 @@ import {
 import { buildCoverLetterRequest, isCoverLetterControl } from "./cover-letter";
 import { reviewFieldKey, screenKey } from "./form-replay";
 import {
-  controlValueFingerprint,
-  observedAttachmentLifecycle,
-} from "./form-facts";
+  clearSupersededAttachmentsOnUpload,
+  reconcileTrackedAttachments,
+  sanitizeUploadPageUrl,
+  seedPriorUploadReceipts,
+  serializeProgressUploadedFiles,
+  type LiveUploadStatus,
+  type RetainedAttachmentSeen,
+  type TrackedAttemptedAttachment,
+} from "./attachment-retention";
+import { controlValueFingerprint } from "./form-facts";
 import { questionLabel } from "./question-text";
 import {
   applicationModelFactsMessages,
@@ -338,17 +346,7 @@ async function runApplyAgentPrivate(
     [...reviewFilled.values()].filter(
       (entry) => !isPrivateReviewValue(entry.answer.value, entry.label),
     );
-  const attemptedAttachments = new Map<
-    string,
-    {
-      entry: ApplyAgentResult["attachments"][number];
-      screen: string;
-      origin: string | null;
-      frame: string;
-      controlKey: string | undefined;
-      ref: string;
-    }
-  >();
+  const attemptedAttachments = new Map<string, TrackedAttemptedAttachment>();
   const fieldOwners = new Map<
     string,
     {
@@ -450,9 +448,10 @@ async function runApplyAgentPrivate(
     return key;
   };
   const earlierAttachments = new Set(input.earlierAttachments);
+  const priorUploadReceipts = new Set(input.priorUploadReceipts);
   let retainedScreen: string | undefined;
   const seedRetainedAttachments = (observation: ApplyFormObservation) => {
-    if (!earlierAttachments.size) return;
+    if (!earlierAttachments.size && !priorUploadReceipts.size) return;
     const screen = screenKey(observation);
     retainedScreen ??= screen;
     const controls = observation.controls.filter(
@@ -489,100 +488,36 @@ async function runApplyAgentPrivate(
         },
         screen,
         origin: observation.origin,
+        ...(sanitizeUploadPageUrl(observation.url)
+          ? { pageUrl: sanitizeUploadPageUrl(observation.url) }
+          : {}),
         frame: JSON.stringify(control.frame),
         controlKey: control.fileControlKey,
         ref: control.ref,
       });
     }
+    seedPriorUploadReceipts({
+      observation,
+      fileControls: controls,
+      fieldKeyFor,
+      priorUploadReceipts,
+      attemptedAttachments,
+      nowIso: () => now().toISOString(),
+    });
   };
   const reconcileAttachments = (observation: ApplyFormObservation) => {
-    const current = screenKey(observation);
-    const fileControls = observation.controls.filter(
-      (control) => control.kind === "file",
-    );
-    const fields = new Map(
-      fileControls.map((control) => [
-        fieldKeyFor(observation, control),
-        control,
-      ]),
-    );
-    const liveStatuses: Array<{
-      field: string;
-      fileName: string;
-      status: "pending" | "rejected" | "unconfirmed";
-      error?: string;
-    }> = [];
-    for (const [key, attempt] of attemptedAttachments) {
-      if (
-        attempt.origin !== observation.origin ||
-        (sendingForm &&
-          !reviewAttachments.has(key) &&
-          !retainedAttachmentsSeen.has(key))
-      )
-        continue;
-      const currentScreen = attempt.screen === current;
-      const sameRef = currentScreen
-        ? fileControls.find(
-            (control) =>
-              control.ref === attempt.ref &&
-              JSON.stringify(control.frame) === attempt.frame,
-          )
-        : undefined;
-      const sameSlot = attempt.controlKey
-        ? fileControls.filter(
-            (control) => control.fileControlKey === attempt.controlKey,
-          )
-        : [];
-      const field =
-        sameRef ??
-        fields.get(key) ??
-        (sameSlot.length === 1 ? sameSlot[0] : undefined);
-      const lifecycle = observedAttachmentLifecycle(
-        observation,
-        attempt.entry.fileName,
-        field,
-      );
-      if (field && lifecycle.state !== "retained") {
-        const fieldLabel = attempt.entry.controlLabel || questionPrompt(field);
-        if (lifecycle.uploadStatus) {
-          liveStatuses.push({
-            field: fieldLabel,
-            fileName: attempt.entry.fileName,
-            status: lifecycle.uploadStatus,
-            ...(lifecycle.error ? { error: lifecycle.error } : {}),
-          });
-        }
-        if (!lifecycle.presentInControl && retainedAttachmentsSeen.has(key)) {
-          const removed = retainedAttachmentsSeen.get(key)!;
-          uploadResets.push({
-            screen: current,
-            field: removed.field || fieldLabel,
-            fileName: removed.fileName,
-          });
-          retainedAttachmentsSeen.delete(key);
-        }
-        reviewAttachments.delete(key);
-        continue;
-      }
-      if (!currentScreen || lifecycle.state !== "retained") continue;
-      const label = field && questionPrompt(field);
-      const controlLabel =
-        label && label.toLowerCase() !== attempt.entry.fileName.toLowerCase()
-          ? label
-          : undefined;
-      reviewAttachments.set(key, {
-        ...attempt.entry,
-        ...(controlLabel ? { controlLabel } : {}),
-      });
-      retainedAttachmentsSeen.set(key, {
-        screen: current,
-        field:
-          controlLabel ?? attempt.entry.controlLabel ?? attempt.entry.fileName,
-        fileName: attempt.entry.fileName,
-      });
-    }
-    if (liveStatuses.length) screenUploadStatuses.set(current, liveStatuses);
-    else screenUploadStatuses.delete(current);
+    reconcileTrackedAttachments({
+      observation,
+      sendingFormActive: Boolean(sendingForm),
+      fieldKeyFor,
+      attemptedAttachments,
+      reviewAttachments,
+      retainedAttachmentsSeen,
+      screenUploadStatuses,
+      uploadResets,
+      priorUploadReceipts,
+      invalidatedUploads,
+    });
   };
   const timeline = (input.earlierActivity ?? []).map((entry) => ({
     at: entry.at,
@@ -608,24 +543,10 @@ async function runApplyAgentPrivate(
     { pageUrl: string | null; evidence: string }
   >();
   const sendNetworkEvidence = new Map<string, SendNetworkEvidence>();
-  const retainedAttachmentsSeen = new Map<
-    string,
-    { screen: string; field: string; fileName: string }
-  >();
-  const screenUploadStatuses = new Map<
-    string,
-    Array<{
-      field: string;
-      fileName: string;
-      status: "pending" | "rejected" | "unconfirmed";
-      error?: string;
-    }>
-  >();
-  const uploadResets: Array<{
-    screen: string;
-    field: string;
-    fileName: string;
-  }> = [];
+  const retainedAttachmentsSeen = new Map<string, RetainedAttachmentSeen>();
+  const screenUploadStatuses = new Map<string, LiveUploadStatus[]>();
+  const uploadResets: RetainedAttachmentSeen[] = [];
+  const invalidatedUploads = new Map<string, ApplicationUploadInvalidation>();
   let priorOriginFailedSends = 0;
   type UploadAttemptRecord = {
     field: string;
@@ -1653,19 +1574,21 @@ async function runApplyAgentPrivate(
       field: label,
       value: answer.value,
     }));
+    const currentPageUrl = url.origin + url.pathname;
     const progress = redactVerificationData({
-      pageUrl: url.origin + url.pathname,
+      pageUrl: currentPageUrl,
       step: primaryObservation.step,
       filledFields: [...new Set(values.map(({ field }) => field))],
       filledValues: values,
       ...(investigations.length ? { investigations: [...investigations] } : {}),
-      uploadedFiles: [...reviewAttachments.values()].map(
-        ({ controlLabel, fileName, documentId }) => ({
-          field: controlLabel,
-          fileName,
-          ...(documentId === undefined ? {} : { documentId }),
-        }),
-      ),
+      uploadedFiles: serializeProgressUploadedFiles({
+        reviewAttachments,
+        attemptedAttachments,
+        currentPageUrl,
+      }),
+      ...(invalidatedUploads.size
+        ? { invalidatedUploadReceipts: [...invalidatedUploads.values()] }
+        : {}),
     });
     const snapshot = JSON.stringify(progress);
     if (snapshot === lastSavedProgress) return;
@@ -2318,29 +2241,39 @@ async function runApplyAgentPrivate(
         attachments.push(entry);
         const screen = screenKey(before);
         const frame = JSON.stringify(control?.frame);
-        for (const [key, previous] of attemptedAttachments) {
-          if (
-            previous.screen !== screen &&
-            previous.origin === before.origin &&
-            previous.frame === frame &&
-            (previous.entry.documentId === undefined ||
-              previous.entry.documentId === entry.documentId) &&
-            previous.entry.fileName === entry.fileName
-          ) {
-            attemptedAttachments.delete(key);
-            reviewAttachments.delete(key);
-          }
-        }
-        attemptedAttachments.set(fieldKey, {
+        const pendingReplaced = clearSupersededAttachmentsOnUpload({
+          fieldKey,
           entry,
           screen,
           origin: before.origin,
           frame,
+          documentCatalog,
+          attemptedAttachments,
+          reviewAttachments,
+          retainedAttachmentsSeen,
+          priorUploadReceipts,
+        });
+        attemptedAttachments.set(fieldKey, {
+          entry,
+          screen,
+          origin: before.origin,
+          ...(sanitizeUploadPageUrl(before.url)
+            ? { pageUrl: sanitizeUploadPageUrl(before.url) }
+            : {}),
+          frame,
           controlKey: control?.fileControlKey,
           ref: control?.ref ?? "",
+          ...(pendingReplaced ? { pendingReplaced } : {}),
         });
         reconcileAttachments(outcome.observation);
-        content = reviewAttachments.has(fieldKey)
+        const retained = reviewAttachments.get(fieldKey);
+        const attachedThisUpload = Boolean(
+          retained &&
+          retained.fileName.toLowerCase() === entry.fileName.toLowerCase() &&
+          retained.documentId === entry.documentId &&
+          retained.savedSha256 === entry.savedSha256,
+        );
+        content = attachedThisUpload
           ? `Attached ${entry.fileName} to ${entry.controlLabel}.`
           : `The browser gave ${entry.fileName} to ${entry.controlLabel}. The page has not confirmed it is attached; inspect the returned upload facts.`;
         break;

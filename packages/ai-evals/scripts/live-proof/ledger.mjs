@@ -149,11 +149,12 @@ const NON_POSTING_PATH_RE =
   /\/(?:oops|404(?:\.html)?|not[-_]found|page-not-found|job-not-found|blog|log[-_]?in|sign[-_]?in|sign[-_]?up|log[-_]?out|oauth|register|auth\/register|account\/(?:login|signin|signup|register)|sessions?\/new)(?:\/|$)/i;
 
 /**
- * Shared tenant-wide confirmation, candidate portal, and home paths that are NOT
- * vacancy-specific posting pages (e.g. Workday /userhome, /jobtasks/completed).
+ * Shared tenant-wide confirmation, candidate portal, applied-jobs list, and home paths
+ * that are NOT vacancy-specific posting pages (e.g. Workday /userhome, /jobtasks/completed,
+ * Wellfound /jobs/applications).
  */
 const SHARED_NON_VACANCY_PATH_RE =
-  /\/(?:userhome|jobtasks\/completed|candidate\/applications|thank-you|thankyou|confirmation|success)(?:\/|$)/i;
+  /\/(?:userhome|jobtasks\/completed|(?:jobs|candidate|applicant|account|profile|dashboard|my)\/applications|jobs\/applied|my[-_]applications|applied[-_]jobs|thank-you|thankyou|confirmation|success)(?:\/|$)/i;
 
 function isMailboxHost(host) {
   for (const mailbox of MAILBOX_HOSTS) {

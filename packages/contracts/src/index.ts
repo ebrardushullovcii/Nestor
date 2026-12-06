@@ -89,8 +89,12 @@ export * from "./model-application-settings";
 export {
   ApplicationAttemptProgressSchema,
   ApplicationSendInvestigationSchema,
+  ApplicationUploadInvalidationSchema,
+  ApplicationUploadReceiptSchema,
   type ApplicationAfterPressObservation,
   type ApplicationAttemptProgress,
   type ApplicationPrePressObservation,
+  type ApplicationUploadInvalidation,
+  type ApplicationUploadReceipt,
   type CandidateApplicationHistory,
 } from "./application-history";

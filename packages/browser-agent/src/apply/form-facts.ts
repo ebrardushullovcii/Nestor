@@ -8,6 +8,108 @@ export const UPLOAD_REPAIR_QUESTION_ID = "upload_repair";
 export const STEP_HANDOVER_QUESTION_ID = "step_handover";
 type FileControl = ApplyFormObservation["controls"][number];
 
+function fileNameBoundaryPattern(fileName: string): RegExp {
+  const exactName = fileName.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  return new RegExp(
+    `(?:^|[^\\p{L}\\p{N}_.-])${exactName}(?:$|[^\\p{L}\\p{N}_.-])`,
+    "iu",
+  );
+}
+
+const UPLOAD_FAILURE_OR_REMOVAL_CONTEXT_RE =
+  /\b(?:failed\s+to\s+upload|upload\s+failed|could\s+not\s+(?:be\s+)?upload(?:ed)?|unable\s+to\s+upload|failed\s+to\s+attach|could\s+not\s+(?:be\s+)?attach(?:ed)?|upload\s+error|was\s+rejected|rejected|invalid\s+file|unsupported\s+file|too\s+large|exceeds\s+(?:the\s+)?(?:max|maximum|file\s+size)|was\s+removed|has\s+been\s+removed|removed\s+successfully|file\s+deleted)\b/i;
+
+function textShowsFilePositively(text: string, pattern: RegExp): boolean {
+  if (!text || !pattern.test(text)) return false;
+  for (const segment of text.split(/(?:\r?\n|(?<=[.!?])\s+)/u)) {
+    if (!segment || !pattern.test(segment)) continue;
+    if (!UPLOAD_FAILURE_OR_REMOVAL_CONTEXT_RE.test(segment)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * True when an exact previously uploaded filename is visibly shown on the
+ * current form observation, including forms that hide or unmount the file input
+ * once a file is already attached on the server. Rejects error/removal messages
+ * such as `"resume.pdf failed to upload"`.
+ */
+export function isFileNameVisiblyPresentOnForm(
+  observation: ApplyFormObservation,
+  fileName: string,
+): boolean {
+  const trimmed = fileName.trim();
+  if (!trimmed) return false;
+  const pattern = fileNameBoundaryPattern(trimmed);
+  if (observation.validationErrors.some((error) => pattern.test(error))) {
+    return false;
+  }
+  if (
+    textShowsFilePositively(observation.bodyTextForQuestions ?? "", pattern) ||
+    textShowsFilePositively(observation.bodyTextExcerpt, pattern)
+  ) {
+    return true;
+  }
+  if (
+    observation.headings.some((heading) =>
+      textShowsFilePositively(heading.text, pattern),
+    )
+  ) {
+    return true;
+  }
+  if (
+    observation.summaryRows?.some(
+      (row) =>
+        textShowsFilePositively(row.label, pattern) ||
+        textShowsFilePositively(row.value, pattern),
+    )
+  ) {
+    return true;
+  }
+  if (
+    observation.links.some(
+      (link) => link.visible && textShowsFilePositively(link.label, pattern),
+    )
+  ) {
+    return true;
+  }
+  if (
+    observation.clickables.some(
+      (item) => item.visible && textShowsFilePositively(item.label, pattern),
+    )
+  ) {
+    return true;
+  }
+  const lower = trimmed.toLowerCase();
+  return observation.controls.some((control) => {
+    if (control.kind === "file") {
+      const upload = control.upload;
+      if (
+        upload?.error ||
+        upload?.ariaInvalid ||
+        upload?.network === "rejected"
+      )
+        return false;
+      return Boolean(
+        upload?.fileName?.toLowerCase() === lower ||
+        upload?.inputFiles?.some((file) => file.name.toLowerCase() === lower) ||
+        (upload &&
+          textShowsFilePositively(
+            `${upload.described}\n${upload.nearby}`,
+            pattern,
+          )),
+      );
+    }
+    return Boolean(
+      control.visible &&
+      (textShowsFilePositively(control.label, pattern) ||
+        textShowsFilePositively(control.value, pattern)),
+    );
+  });
+}
+
 /** Current evidence about the file for review, independent of finishing or sending. */
 export function observedAttachmentState(
   observation: ApplyFormObservation,
@@ -25,13 +127,14 @@ export function observedAttachmentState(
       ?.network;
   if (network === "rejected" || upload?.ariaInvalid || upload?.error)
     return "rejected";
-  if (upload?.fileName && !sameName(upload.fileName)) return "unconfirmed";
+  if (
+    (upload?.fileName && !sameName(upload.fileName)) ||
+    (upload?.inputFiles?.length &&
+      !upload.inputFiles.some((file) => sameName(file.name)))
+  )
+    return "unconfirmed";
 
-  const exactName = fileName.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  const shownName = new RegExp(
-    `(?:^|[^\\p{L}\\p{N}_.-])${exactName}(?:$|[^\\p{L}\\p{N}_.-])`,
-    "iu",
-  );
+  const shownName = fileNameBoundaryPattern(fileName);
   if (
     network === "accepted" ||
     (network !== "pending" &&
@@ -40,7 +143,10 @@ export function observedAttachmentState(
         upload?.inputFiles?.some((file) => sameName(file.name)))) ||
     (network !== "pending" &&
       upload &&
-      shownName.test(`${upload.described}\n${upload.nearby}`))
+      textShowsFilePositively(
+        `${upload.described}\n${upload.nearby}`,
+        shownName,
+      ))
   )
     return "retained";
   return "unconfirmed";
@@ -74,11 +180,7 @@ export function observedAttachmentLifecycle(
       : undefined) ??
     observation.uploads?.filter((file) => sameName(file.fileName)).at(-1)
       ?.network;
-  const exactName = fileName.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  const shownName = new RegExp(
-    `(?:^|[^\\p{L}\\p{N}_.-])${exactName}(?:$|[^\\p{L}\\p{N}_.-])`,
-    "iu",
-  );
+  const shownName = fileNameBoundaryPattern(fileName);
   const replacedByOtherFile =
     Boolean(upload?.fileName && !sameName(upload.fileName)) ||
     Boolean(
@@ -90,7 +192,11 @@ export function observedAttachmentLifecycle(
     Boolean(
       sameName(upload?.fileName) ||
       upload?.inputFiles?.some((file) => sameName(file.name)) ||
-      (upload && shownName.test(`${upload.described}\n${upload.nearby}`)),
+      (upload &&
+        textShowsFilePositively(
+          `${upload.described}\n${upload.nearby}`,
+          shownName,
+        )),
     );
   const presentInControl =
     state === "retained" ||

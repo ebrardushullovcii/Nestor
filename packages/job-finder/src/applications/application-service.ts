@@ -8,6 +8,14 @@ import {
 } from "@nestor/ai-providers";
 import { APP_AI_ACCESS, type AiAccessWatch } from "../internal/ai-access-watch";
 import {
+  buildAttemptUploadReceiptsFromProgress,
+  buildAttemptUploadReceiptsFromReview,
+  collectVerifiedUploadReceipts,
+  filterInvalidatedReviewAttachments,
+  filterInvalidatedUploadReceipts,
+  selectReviewWithSendSnapshot,
+} from "./verified-upload-receipts";
+import {
   isWaitingSendOutcome,
   listUnsettledApplicationSends,
   partitionEffectiveApplicationSends,
@@ -54,6 +62,7 @@ import {
   type ApplicationResumeArtifact,
   type ApplicationReviewCard,
   type ApplicationRow,
+  type ApplicationUploadReceipt,
   type ApplyExecutionResult,
   type CandidateApplicationHistory,
   type CandidateProfile,
@@ -1981,6 +1990,19 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       row.id,
       row.attempt,
     );
+    const findResumeArtifactForUpload = (
+      artifactId: string,
+      throughAttempt: number,
+    ) => applications.findResumeArtifact(row.id, artifactId, throughAttempt);
+    const verifiedUploadReceipts = collectVerifiedUploadReceipts({
+      currentAttempt: row.attempt,
+      earlierAttemptProgress,
+      previousReview: earlierReview,
+      previousAttempt: previous?.attempt,
+      currentArtifact: artifact,
+      attachmentArtifacts,
+      findResumeArtifact: findResumeArtifactForUpload,
+    });
     const earlierSend = previousSends
       .flatMap((entry) => {
         const parsed = SubmissionOutcomeRecordSchema.safeParse(entry);
@@ -2120,6 +2142,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     let review: ApplicationReviewCard | null = null;
     let currentReview: ApplicationReviewCard | null = null;
     let attemptProgress: ApplicationAttemptProgress | undefined;
+    let attemptUploadReceipts: ApplicationUploadReceipt[] = [];
     const sendSnapshots = new Map<
       string,
       NonNullable<ApplicationAttemptProgress["sends"]>[number]
@@ -2130,8 +2153,59 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       attemptProgress = progress;
       const usage = usageRecorder.snapshot();
       if (usage.calls > 0) lastPersistedUsageCalls = usage.calls;
+      attemptUploadReceipts = buildAttemptUploadReceiptsFromProgress({
+        progress,
+        attempt: row.attempt,
+        allowCurrentArtifactFilenameFallback: false,
+        currentArtifact: artifact,
+        attachmentArtifacts,
+        findResumeArtifact: findResumeArtifactForUpload,
+        priorReceipts: verifiedUploadReceipts,
+      });
       applications.saveAttemptProgress(row.id, row.attempt, {
         ...progress,
+        ...(attemptUploadReceipts.length
+          ? { uploadReceipts: attemptUploadReceipts }
+          : {}),
+        ...(sendSnapshots.size ? { sends: [...sendSnapshots.values()] } : {}),
+        ...(usage.calls > 0 ? { usage } : {}),
+      });
+    };
+    const persistReviewUploadReceipts = (
+      card: ApplicationReviewCard | null,
+    ) => {
+      if (!card?.attachments.length) return;
+      const receipts = filterInvalidatedUploadReceipts(
+        buildAttemptUploadReceiptsFromReview({
+          attachments: card.attachments,
+          pageUrl: card.pageUrl ?? attemptProgress?.pageUrl,
+          attempt: row.attempt,
+          allowCurrentArtifactFilenameFallback: false,
+          currentArtifact: artifact,
+          attachmentArtifacts,
+          findResumeArtifact: findResumeArtifactForUpload,
+          priorReceipts: verifiedUploadReceipts,
+        }),
+        attemptProgress?.invalidatedUploadReceipts,
+      );
+      if (!receipts.length) return;
+      attemptUploadReceipts = receipts;
+      const usage = usageRecorder.snapshot();
+      const base: ApplicationAttemptProgress = attemptProgress ?? {
+        pageUrl: card.pageUrl ?? startingUrl ?? target,
+        step: { label: null, index: null, total: null },
+        filledFields: [],
+        uploadedFiles: card.attachments.map(
+          ({ field, fileName, documentId }) => ({
+            field,
+            fileName,
+            ...(documentId ? { documentId } : {}),
+          }),
+        ),
+      };
+      applications.saveAttemptProgress(row.id, row.attempt, {
+        ...base,
+        uploadReceipts: attemptUploadReceipts,
         ...(sendSnapshots.size ? { sends: [...sendSnapshots.values()] } : {}),
         ...(usage.calls > 0 ? { usage } : {}),
       });
@@ -2148,6 +2222,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       };
       applications.saveAttemptProgress(row.id, row.attempt, {
         ...base,
+        ...(attemptUploadReceipts.length
+          ? { uploadReceipts: attemptUploadReceipts }
+          : {}),
         ...(sendSnapshots.size ? { sends: [...sendSnapshots.values()] } : {}),
         usage,
       });
@@ -2303,10 +2380,19 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             }),
             uploadsConfirmedByPerson: confirmedUploadFields(row),
             earlierAttachments: retainedReview?.attachments ?? [],
+            priorUploadReceipts: verifiedUploadReceipts,
             earlierActivity: previous?.execution.checkpoints ?? [],
             earlierAttemptProgress: earlierAttemptProgress.map(
-              ({ sends, usage: _usage, ...progress }) => {
+              ({
+                sends,
+                usage: _usage,
+                uploadReceipts: _uploadReceipts,
+                invalidatedUploadReceipts: _invalidatedUploadReceipts,
+                ...progress
+              }) => {
                 void _usage;
+                void _uploadReceipts;
+                void _invalidatedUploadReceipts;
                 const settledSends = sends
                   ?.filter(
                     ({ sendCallId }) => !uncertainSendIds.has(sendCallId),
@@ -2430,19 +2516,32 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                         retainedReview,
                         recorded,
                       )!.attachments;
+                    const filteredRecorded =
+                      filterInvalidatedReviewAttachments(
+                        recorded,
+                        attemptProgress?.invalidatedUploadReceipts,
+                        prePress.observation.pageUrl,
+                      ) ?? recorded;
                     sendSnapshots.set(sendCallId, {
                       sendCallId,
                       observation: prePress.observation,
-                      review: recorded,
+                      review: filteredRecorded,
                     });
                     saveProgress(
                       attemptProgress ?? {
                         pageUrl: prePress.observation.pageUrl,
                         step: prePress.observation.step,
                         filledFields: prePress.observation.answeredFields,
-                        uploadedFiles: [],
+                        uploadedFiles: filteredRecorded.attachments.map(
+                          ({ field, fileName, documentId }) => ({
+                            field,
+                            fileName,
+                            ...(documentId ? { documentId } : {}),
+                          }),
+                        ),
                       },
                     );
+                    persistReviewUploadReceipts(filteredRecorded);
                   }
                   return runApplicationSubmissionRuntime(runtimeInput);
                 },
@@ -2708,10 +2807,18 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                     outcome.result.postSendClearedLabels,
                   )
                 : earlierBase;
-              review =
+              review = filterInvalidatedReviewAttachments(
                 outcome.result.readyToSend ||
-                ["submitted", "uncertain"].includes(outcome.result.outcome)
-                  ? outcome.reviewCard
+                  ["submitted", "uncertain"].includes(outcome.result.outcome)
+                  ? retainedReview && outcome.reviewCard
+                    ? {
+                        ...outcome.reviewCard,
+                        attachments: mergeApplyReviewCards(
+                          retainedReview,
+                          outcome.reviewCard,
+                        )!.attachments,
+                      }
+                    : outcome.reviewCard
                   : mergeApplyReviewCards(
                       filteredEarlierBase,
                       outcome.reviewCard,
@@ -2725,7 +2832,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                             "ready_to_send",
                           ].includes(outcome.result.outcome),
                       },
-                    );
+                    ),
+                attemptProgress?.invalidatedUploadReceipts,
+                attemptProgress?.pageUrl,
+              );
+              persistReviewUploadReceipts(review ?? outcome.reviewCard);
             },
           }),
         },
@@ -2805,10 +2916,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     };
     if (reviewSend) {
       if (reviewSend.outcome === "submitted") {
-        if (snapshot && (snapshot.review.answers.length || !review))
-          review = snapshot.review;
+        if (snapshot)
+          review = selectReviewWithSendSnapshot(snapshot.review, review);
         else if (
-          !snapshot &&
           earlierSend.some(
             (send) => send.idempotencyKey === reviewSend.idempotencyKey,
           )
@@ -2837,10 +2947,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               : null;
         }
       } else if (reviewSend.outcome === "outcome_uncertain") {
-        if (snapshot && (snapshot.review.answers.length || !review))
-          review = snapshot.review;
+        if (snapshot)
+          review = selectReviewWithSendSnapshot(snapshot.review, review);
         else if (
-          !snapshot &&
           earlierSend.some(
             (send) => send.idempotencyKey === reviewSend.idempotencyKey,
           )
@@ -2962,7 +3071,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               ),
               answerDependencies: answerDependencies.snapshot(),
             },
-            reviewCard: review,
+            reviewCard: filterInvalidatedReviewAttachments(
+              review,
+              attemptProgress?.invalidatedUploadReceipts,
+              attemptProgress?.pageUrl,
+            ),
             authorityEnvelopeId: envelope?.id ?? null,
             profileDigest,
           })

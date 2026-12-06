@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   employerApplyTarget,
+  isNonPostingApplyUrl,
   isSpecificApplyUrl,
   normalizeUrl,
   offBoardPortalPostingKey,
+  sanitizeApplyUrl,
 } from "./found-jobs";
 
 describe("offBoardPortalPostingKey and portal campaign URLs", () => {
@@ -99,5 +101,35 @@ describe("offBoardPortalPostingKey and portal campaign URLs", () => {
     );
     expect(pathA).not.toBeNull();
     expect(pathA).toBe(pathB);
+  });
+});
+
+describe("isNonPostingApplyUrl shared applied-list and portal paths", () => {
+  it("excludes shared applied-jobs list and candidate portal URLs while preserving distinct job postings", () => {
+    for (const nonPosting of [
+      "https://wellfound.com/jobs/applications",
+      "https://wellfound.com/jobs/applications/applied",
+      "https://jobs.example.test/candidate/applications",
+      "https://jobs.example.test/applicant/applications",
+      "https://jobs.example.test/account/applications",
+      "https://jobs.example.test/my-applications",
+      "https://jobs.example.test/applied-jobs",
+      "https://jobs.example.test/jobs/applied",
+      "https://acme.wd5.myworkdayjobs.com/en-US/External/userHome",
+      "https://acme.wd5.myworkdayjobs.com/en-US/External/jobTasks/completed/application",
+    ]) {
+      expect(isNonPostingApplyUrl(nonPosting)).toBe(true);
+      expect(sanitizeApplyUrl(nonPosting)).toBeNull();
+    }
+
+    for (const postingUrl of [
+      "https://wellfound.com/jobs/5133312-senior-frontend-engineer",
+      "https://wellfound.com/jobs/4173928-staff-backend-engineer",
+      "https://jobs.ashby.test/n8n/896c58a8-0388/application",
+      "https://soundsnap.careers-page.test/jobs/15260662-5778-4c65-a2f7-e831a0dbbb71/confirmation",
+    ]) {
+      expect(isNonPostingApplyUrl(postingUrl)).toBe(false);
+      expect(sanitizeApplyUrl(postingUrl)).toBe(postingUrl);
+    }
   });
 });

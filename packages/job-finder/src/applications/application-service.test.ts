@@ -76,6 +76,10 @@ const preparation = vi.hoisted(() => ({
   earlierFiles: [] as NonNullable<
     ApplicationPreparation.AgentApplicationPreparationInput["earlierAttachments"]
   >[],
+  /** Persisted cross-attempt upload receipts handed to each run independently of keptPage. */
+  priorUploadReceipts: [] as NonNullable<
+    ApplicationPreparation.AgentApplicationPreparationInput["priorUploadReceipts"]
+  >[],
   recordAttachmentIdentity: false,
   /** The refused picker choices each run was handed. */
   pickerTries: [] as string[][],
@@ -154,6 +158,7 @@ vi.mock("../internal/agent-application-preparation", async (importOriginal) => {
         (input.initialPickerAttempts ?? []).flatMap((attempt) => attempt.tried),
       );
       preparation.earlierFiles.push(input.earlierAttachments ?? []);
+      preparation.priorUploadReceipts.push(input.priorUploadReceipts ?? []);
       preparation.uploadsConfirmed.push(
         (input.uploadsConfirmedByPerson ?? []).length > 0,
       );
@@ -9321,4 +9326,274 @@ it("supplements missing canonical Profile Full name and Email on own_browser han
       answer: "80000 EUR",
     }),
   ]);
+});
+
+it("persists verified upload receipts across interrupted and stopped attempts (keptPage: false) and preserves review_json.attachments on Attempt 3 submit", async () => {
+  const f = await setup(1);
+  f.deps.authorityRepository = createSendGuards(f.jobs);
+  preparation.earlierFiles.length = 0;
+  preparation.priorUploadReceipts.length = 0;
+  preparation.answers = [];
+  preparation.attachedField = null;
+  preparation.notReadyToSend = true;
+  f.browser.transferApplicationPageBinding.mockResolvedValue(false);
+
+  // Use autonomous_submit so Attempt 3 executes the submitApplication snapshot path.
+  f.seed.settings.applicationAutomationMode = "autonomous_submit";
+
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } }, "autonomous_submit");
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+
+  const appRow1 = f.applications.listApplications().rows[0]!;
+  const originalArtifact = f.execute.mock.calls[0]![1].resumeArtifact;
+  const jobScoreUrl = "https://replica.test/careers/acme/jobs/319/apply";
+
+  // Attempt 1 uploads the tailored PDF, saves progress, then is interrupted before saveWork.
+  preparation.saveProgress!({
+    pageUrl: jobScoreUrl,
+    step: { label: "Application", index: 1, total: 1 },
+    filledFields: [],
+    uploadedFiles: [
+      {
+        field: "Resume",
+        fileName: originalArtifact.fileName,
+        documentId: `document_resume_${originalArtifact.id}`,
+      },
+    ],
+  });
+  f.service.stop();
+  f.releases.shift()!();
+
+  // Attempt 2 starts (setResumeArtifact wipes application_details) and is stopped without uploading.
+  f.applications.applyJobs({ selection: { ids: f.ids } }, "autonomous_submit");
+  await f.service.start();
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  preparation.saveProgress!({
+    pageUrl: jobScoreUrl,
+    step: { label: "Application", index: 1, total: 1 },
+    filledFields: [],
+    uploadedFiles: [],
+  });
+  f.service.stop();
+  f.releases.shift()!();
+
+  // Attempt 3 starts with keptPage: false: earlierAttachments is [] while
+  // priorUploadReceipts still carries Attempt 1's verified upload receipt!
+  f.applications.applyJobs({ selection: { ids: f.ids } }, "autonomous_submit");
+  await f.service.start();
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(3));
+  const appRow3 = f.applications.getApplication(appRow1.id)!;
+  expect(appRow3.attempt).toBe(3);
+  expect(preparation.earlierFiles.at(-1)).toEqual([]);
+  expect(preparation.priorUploadReceipts.at(-1)).toEqual([
+    expect.objectContaining({
+      origin: "https://replica.test",
+      field: "Resume",
+      fileName: originalArtifact.fileName,
+      documentId: `document_resume_${originalArtifact.id}`,
+      savedSha256: originalArtifact.sha256,
+      retained: true,
+    }),
+  ]);
+  // Model-facing earlierAttemptProgress omits internal uploadReceipts.
+  expect(
+    preparation.previousProgress?.some(
+      (entry) => "uploadReceipts" in (entry as Record<string, unknown>),
+    ),
+  ).toBe(false);
+
+  // Attempt 3 submits on the same origin with 0 text answers and the retained
+  // prior attachment observed on the form -> review_json.attachments preserves it!
+  const observation = {
+    identity: { id: "form-319", revision: 1, digest: "a".repeat(64) },
+    page: {
+      origin: "https://replica.test",
+      safePath: "/careers/acme/jobs/319/apply",
+    },
+    complete: true,
+    controls: [
+      {
+        identity: { ref: "submit", signature: "c".repeat(64) },
+        ordinal: 0,
+        kind: "button" as const,
+        label: "Submit Application",
+        formIndex: -1,
+        action: {
+          origin: "https://replica.test",
+          safePath: "/careers/acme/jobs/319/apply",
+        },
+      },
+    ],
+  };
+  Object.assign(f.browser, {
+    observeApplicationForm: () => Promise.resolve(observation),
+    executeExactlyOneFinalAction: vi.fn<
+      NonNullable<BrowserSessionRuntime["executeExactlyOneFinalAction"]>
+    >(async (_source, input) => {
+      const control = observation.controls[0]!;
+      expect(await input.veto({ observation, control })).toBe(true);
+      return {
+        outcome: "outcome_uncertain" as const,
+        reason: "action_issued" as const,
+        observation,
+        control,
+        facts: {
+          actionAttempted: true,
+          actionIssued: true,
+          actionCompleted: true,
+          pageBefore: observation.page,
+          pageAfter: observation.page,
+          urlChanged: false,
+          requestsObservedDuringAction: 1,
+          requestsAfterClick: [],
+        },
+      };
+    }),
+  });
+
+  const submitted = await preparation.submitApplication!(
+    {
+      actionRef: "submit",
+      actionLabel: "Submit Application",
+      callId: "send-319",
+    },
+    {
+      observation: {
+        pageUrl: jobScoreUrl,
+        headings: [],
+        step: { label: "Application", index: 1, total: 1 },
+        answeredFields: [],
+        missingRequiredFields: [],
+        invalidFields: [],
+      },
+      review: {
+        reviewFilled: [],
+        reviewObservedFieldKeys: [],
+        reviewAttachments: [
+          {
+            fieldKey: `${jobScoreUrl}|1|prior-upload:resume`,
+            fileName: originalArtifact.fileName,
+            label: "Your CV",
+            controlLabel: "Resume",
+            documentId: `document_resume_${originalArtifact.id}`,
+            ...(originalArtifact.sha256
+              ? { savedSha256: originalArtifact.sha256 }
+              : {}),
+            retained: true,
+            at: new Date().toISOString(),
+          },
+        ],
+      },
+    },
+  );
+  expect(submitted.outcome).toBe("outcome_uncertain");
+  expect(
+    await preparation.recordSendOutcome!({
+      sendCallId: submitted.sendCallId!,
+      outcome: "confirmed",
+      evidence: "JobScore confirmed receipt.",
+      pageUrl: jobScoreUrl,
+    }),
+  ).toMatchObject({ recorded: true });
+
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({
+      ...ready(),
+      state: "submitted",
+      submittedAt: new Date().toISOString(),
+      outcome: "submitted",
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(appRow1.id)?.state).toBe("submitted"),
+  );
+  const savedReview = f.applications.getWork(appRow1.id)?.reviewCard;
+  expect(savedReview?.attachments).toEqual([
+    expect.objectContaining({
+      fileName: originalArtifact.fileName,
+      documentId: `document_resume_${originalArtifact.id}`,
+      savedSha256: originalArtifact.sha256,
+      retained: true,
+    }),
+  ]);
+});
+
+it("does not carry a removed attachment forward on the saved review card across a keptPage continuation or resurrect it in Attempt 3", async () => {
+  const f = await setup(1);
+  preparation.earlierFiles.length = 0;
+  preparation.priorUploadReceipts.length = 0;
+  preparation.answers = [];
+  preparation.attachedField = "Resume";
+  preparation.notReadyToSend = true;
+  f.browser.transferApplicationPageBinding.mockResolvedValue(true);
+
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+
+  const appRow1 = f.applications.listApplications().rows[0]!;
+  const jobUrl = f.execute.mock.calls[0]![1].job.canonicalUrl;
+  const jobOrigin = new URL(jobUrl).origin;
+  const originalArtifact = f.execute.mock.calls[0]![1].resumeArtifact;
+
+  // Attempt 1 attaches resume.pdf and finishes ready with it on the saved review card.
+  preparation.saveProgress!({
+    pageUrl: jobUrl,
+    step: { label: "Application", index: 1, total: 1 },
+    filledFields: [],
+    uploadedFiles: [
+      {
+        field: "Resume",
+        fileName: "resume.pdf",
+        documentId: `document_resume_${originalArtifact.id}`,
+      },
+    ],
+  });
+  f.releases.shift()!(ready());
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(appRow1.id)?.state).toBe("ready"),
+  );
+  expect(f.applications.getWork(appRow1.id)?.reviewCard?.attachments).toEqual([
+    expect.objectContaining({ fileName: "resume.pdf" }),
+  ]);
+
+  // Attempt 2 continues on the kept page, removes resume.pdf, and finishes ready with no attachments.
+  preparation.attachedField = null;
+  expect(f.service.retryPreparation(appRow1.id)).toBe(true);
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  expect(preparation.earlierFiles.at(-1)).toEqual([
+    expect.objectContaining({ fileName: "resume.pdf" }),
+  ]);
+  preparation.saveProgress!({
+    pageUrl: jobUrl,
+    step: { label: "Application", index: 1, total: 1 },
+    filledFields: [],
+    uploadedFiles: [],
+    invalidatedUploadReceipts: [
+      {
+        origin: jobOrigin,
+        pageUrl: jobUrl,
+        field: "Resume",
+        fileName: "resume.pdf",
+        reason: "removed",
+      },
+    ],
+  });
+  f.releases.shift()!(ready());
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(appRow1.id)?.state).toBe("ready"),
+  );
+  // Attempt 2's saved review card must NOT carry the removed attachment forward from retainedReview.
+  expect(f.applications.getWork(appRow1.id)?.reviewCard?.attachments).toEqual(
+    [],
+  );
+
+  // Attempt 3 must NOT resurrect resume.pdf as a verified prior upload receipt.
+  f.browser.transferApplicationPageBinding.mockResolvedValue(false);
+  expect(f.service.retryPreparation(appRow1.id)).toBe(true);
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(3));
+  expect(preparation.priorUploadReceipts.at(-1)).toEqual([]);
+  f.service.stop();
+  f.releases.shift()!();
 });
