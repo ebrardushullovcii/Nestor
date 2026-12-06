@@ -1801,6 +1801,7 @@ async function runApplyAgentPrivate(
     stuck = false,
     forPerson: ApplyPersonRequest[] = [],
     needsPersonRequested = false,
+    finishSettledQuestionIds?: readonly number[],
   ): AgentLoopToolOutcome => {
     const effectiveForPerson = resolveFinishForPerson(
       forPerson,
@@ -2005,6 +2006,7 @@ async function runApplyAgentPrivate(
     const linkError = validateNeedsYouQuestionLinks(
       questions,
       runConfig.openNeedsYouQuestions,
+      finishSettledQuestionIds,
     );
     if (linkError)
       return {
@@ -2164,6 +2166,7 @@ async function runApplyAgentPrivate(
         outcome.stuck,
         outcome.forPerson,
         outcome.needsPerson,
+        proposal.tool === "finish" ? proposal.settledQuestionIds : undefined,
       );
       if (result.kind === "finish") {
         applicationClosed = outcome.applicationClosed === true;

@@ -105,9 +105,11 @@ export function validateNeedsYouQuestionLinks(
     | "consolidateQuestionIds"
   >[],
   openNeedsYouQuestions: ApplyAgentConfig["openNeedsYouQuestions"],
+  settledQuestionIds?: readonly number[],
 ): string | null {
   const openTasks = openNeedsYouQuestions ?? [];
   const openById = new Map(openTasks.map((task) => [task.id, task]));
+  const settledIds = new Set(settledQuestionIds ?? []);
   const errors: string[] = [];
   const consolidatedInto = new Map<number, number>();
   const keptSurvivorIds = new Set<number>();
@@ -127,7 +129,18 @@ export function validateNeedsYouQuestionLinks(
         "consolidateQuestionIds requires existingQuestionId naming the surviving open Needs you question.",
       );
     } else {
-      keptSurvivorIds.add(existingId);
+      if (keptSurvivorIds.has(existingId)) {
+        itemErrors.push(
+          `existingQuestionId=${existingId} is already used by another item in this finish call. Each distinct question item must link to a distinct open card or omit existingQuestionId.`,
+        );
+      } else {
+        keptSurvivorIds.add(existingId);
+      }
+      if (settledIds.has(existingId)) {
+        itemErrors.push(
+          `existingQuestionId=${existingId} is also listed in settledQuestionIds in this finish call. A question cannot be both settled and kept open.`,
+        );
+      }
       const survivor = openById.get(existingId);
       if (!survivor) {
         itemErrors.push(
@@ -150,6 +163,12 @@ export function validateNeedsYouQuestionLinks(
         }> = [];
         for (const dupId of new Set(consolidateIds)) {
           if (dupId === existingId) continue;
+          if (settledIds.has(dupId)) {
+            itemErrors.push(
+              `consolidateQuestionIds includes ${dupId}, which is also listed in settledQuestionIds in this finish call. A question cannot be both settled and consolidated.`,
+            );
+            continue;
+          }
           const dup = openById.get(dupId);
           if (!dup) {
             itemErrors.push(
@@ -158,9 +177,9 @@ export function validateNeedsYouQuestionLinks(
             continue;
           }
           const priorSurvivor = consolidatedInto.get(dupId);
-          if (priorSurvivor !== undefined && priorSurvivor !== existingId) {
+          if (priorSurvivor !== undefined) {
             itemErrors.push(
-              `consolidateQuestionIds includes ${dupId}, which another item in this finish call already merges into ${priorSurvivor}.`,
+              `consolidateQuestionIds includes ${dupId}, which another item in this finish call already consolidates into ${priorSurvivor}.`,
             );
             continue;
           }
@@ -171,11 +190,18 @@ export function validateNeedsYouQuestionLinks(
           });
         }
 
+        const compatibleDuplicateFormats = duplicateFormats.filter(
+          ({ format }) =>
+            isNeedsYouFormatCompatible(format, survivorFormat) &&
+            isNeedsYouFormatCompatible(format, emitted),
+        );
         const effectiveTarget =
           [
-            emitted,
+            ...(isNeedsYouFormatCompatible(emitted, survivorFormat)
+              ? [emitted]
+              : []),
             survivorFormat,
-            ...duplicateFormats.map((d) => d.format),
+            ...compatibleDuplicateFormats.map((d) => d.format),
           ].find((format) => format.input === "boolean") ?? survivorFormat;
 
         for (const { id: dupId, format: dupFormat } of duplicateFormats) {

@@ -645,11 +645,12 @@ describe("live-proof real-schema end-to-end, M1 audit, ledger parity, and fail-c
       rate: 0,
     });
 
-    // Ready resumes: jobs 1 & 2 submitted with tailored PDF + job 3 handed off with attached tailored PDF; only stopped job 4 unused -> 1/4
+    // Ready resumes: jobs 1 & 2 submitted with tailored PDF + job 3 handed off with attached tailored PDF;
+    // pre-upload stopped closed job 4 is excluded from ready_resume_unused denominator (still stays in started/submitRate/handsFreeRate!) -> 0/3
     expect(proof.metrics.readyResumeUnused).toMatchObject({
-      numerator: 1,
-      denominator: 4,
-      rate: 0.25,
+      numerator: 0,
+      denominator: 3,
+      rate: 0,
     });
 
     // Quick Search TTFR ignores unscored job 5 (fit_score=-1); median of [4000, 8000] = 6000ms with proxy source label
@@ -1008,8 +1009,8 @@ describe("live-proof real-schema end-to-end, M1 audit, ledger parity, and fail-c
   });
 });
 
-describe("live-proof ready_resume_unused and overallPass required semantics", () => {
-  test("credits submitted and handed-off apps with attached tailored PDF, flags declined/stopped and truly unused ready resumes, and keeps denominators untouched", () => {
+describe("live-proof ready_resume_unused matching, eligibility, pre-start cancellation, and blocking overallPass", () => {
+  test("verifies document_resume matching, SHA-256 contradiction fail-closed, level=original, ADR-0079 own_browser handoff, pre-upload stopped exclusion, and never-claimed cancellation", () => {
     const dir = makeTempDir("live-proof-ready-resume-");
     const dbPath = path.join(dir, "job-finder.sqlite");
     const store = openJobStore(dbPath);
@@ -1026,13 +1027,13 @@ describe("live-proof ready_resume_unused and overallPass required semantics", ()
       );
       const insertResume = db.prepare(
         `INSERT INTO resumes (job_id, level, state, updated_at, draft_json, pdf_path)
-         VALUES (?, 'tailored', 'ready', ?, '{"summary":"tailored"}', ?)`,
+         VALUES (?, ?, 'ready', ?, '{"summary":"resume"}', ?)`,
       );
       const insertApp = db.prepare(
         `INSERT INTO applications (
            id, job_id, mode, state, attempt, queued_at, updated_at, submitted_at,
            posting_closed, disposition, person_send, submission_outcome_id, submission_outcome_json
-         ) VALUES (?, ?, 'autonomous_submit', ?, 1, ?, ?, ?, 0, ?, 0, ?, ?)`,
+         ) VALUES (?, ?, 'autonomous_submit', ?, ?, ?, ?, ?, 0, ?, 0, ?, ?)`,
       );
       const insertDetails = db.prepare(
         `INSERT INTO application_details (application_id, attempt, resume_artifact_json, execution_json, review_json, profile_digest)
@@ -1076,7 +1077,11 @@ describe("live-proof ready_resume_unused and overallPass required semantics", ()
         return outcome;
       };
 
-      // App 1: Submitted with attached tailored PDF -> USED
+      const shaA = "a".repeat(64);
+      const shaB = "b".repeat(64);
+      const shaC = "c".repeat(64);
+
+      // App 1: Submitted with production document_resume_${artifact.id} -> USED (eligible, 0)
       const t1 = base + 1_000;
       insertJob.run(
         1,
@@ -1089,11 +1094,12 @@ describe("live-proof ready_resume_unused and overallPass required semantics", ()
         "https://boards.greenhouse.io/co1/jobs/1",
         "https://boards.greenhouse.io/co1/jobs/1#app",
       );
-      insertResume.run(1, t1, "/tmp/tailored-1.pdf");
+      insertResume.run(1, "tailored", t1, "/tmp/tailored-1.pdf");
       insertApp.run(
         1,
         1,
         "submitted",
+        1,
         t1,
         t1,
         t1,
@@ -1104,57 +1110,83 @@ describe("live-proof ready_resume_unused and overallPass required semantics", ()
       insertDetails.run(
         1,
         JSON.stringify({
+          id: "resume_1_abc",
           source: "tailored_export",
           level: "tailored",
           filePath: "/tmp/tailored-1.pdf",
           fileName: "tailored-1.pdf",
+          sha256: shaA,
         }),
         usageJson,
         JSON.stringify({
           pageUrl: "https://boards.greenhouse.io/co1/jobs/1",
           answers: [],
-          attachments: [{ fileName: "tailored-1.pdf" }],
+          attachments: [
+            {
+              documentId: "document_resume_resume_1_abc",
+              fileName: "uploaded.pdf",
+            },
+          ],
         }),
         "d1",
       );
 
-      // App 2: Handed off (needs_you) with attached tailored PDF -> USED
+      // App 2: Same-name .pdf with CONFLICTING savedSha256 -> REJECTED even though filename matches! (eligible, 1)
       const t2 = base + 2_000;
       insertJob.run(
         2,
-        "shortlisted",
+        "applied",
         t2,
         "Role 2",
         "Co2",
         t2,
         t2,
-        "https://jobs.lever.co/co2/2",
-        "https://jobs.lever.co/co2/2/apply",
+        "https://boards.greenhouse.io/co2/jobs/2",
+        "https://boards.greenhouse.io/co2/jobs/2#app",
       );
-      insertResume.run(2, t2, "/tmp/tailored-2.pdf");
-      insertApp.run(2, 2, "needs_you", t2, t2, null, "blocked", null, null);
+      insertResume.run(2, "tailored", t2, "/tmp/tailored-2.pdf");
+      insertApp.run(
+        2,
+        2,
+        "submitted",
+        1,
+        t2,
+        t2,
+        t2,
+        null,
+        "so-2",
+        addSubmittedOutcome(2, t2),
+      );
       insertDetails.run(
         2,
         JSON.stringify({
+          id: "resume_2_abc",
           source: "tailored_export",
           level: "tailored",
           filePath: "/tmp/tailored-2.pdf",
           fileName: "tailored-2.pdf",
+          sha256: shaA,
         }),
         usageJson,
         JSON.stringify({
-          pageUrl: "https://jobs.lever.co/co2/2/apply",
+          pageUrl: "https://boards.greenhouse.io/co2/jobs/2",
           answers: [],
-          attachments: [{ fileName: "tailored-2.pdf" }],
+          attachments: [
+            {
+              documentId: "document_resume_resume_2_abc",
+              fileName: "tailored-2.pdf",
+              savedSha256: shaB,
+            },
+          ],
         }),
         "d2",
       );
 
-      // App 3: Declined / stopped with prepare-start resume_artifact_json set but attachments: [] -> UNUSED
+      // App 3: Format conversion .pdf -> .docx with different sha256 and matching stem -> USED (eligible, 0)
       const t3 = base + 3_000;
       insertJob.run(
         3,
-        "shortlisted",
+        "applied",
         t3,
         "Role 3",
         "Co3",
@@ -1163,26 +1195,39 @@ describe("live-proof ready_resume_unused and overallPass required semantics", ()
         "https://boards.greenhouse.io/co3/jobs/3",
         "https://boards.greenhouse.io/co3/jobs/3#app",
       );
-      insertResume.run(3, t3, "/tmp/tailored-3.pdf");
-      insertApp.run(3, 3, "stopped", t3, t3, null, "skipped", null, null);
+      insertResume.run(3, "tailored", t3, "/tmp/tailored-3.pdf");
+      insertApp.run(
+        3,
+        3,
+        "submitted",
+        1,
+        t3,
+        t3,
+        t3,
+        null,
+        "so-3",
+        addSubmittedOutcome(3, t3),
+      );
       insertDetails.run(
         3,
         JSON.stringify({
+          id: "resume_3_abc",
           source: "tailored_export",
           level: "tailored",
           filePath: "/tmp/tailored-3.pdf",
           fileName: "tailored-3.pdf",
+          sha256: shaA,
         }),
         usageJson,
         JSON.stringify({
           pageUrl: "https://boards.greenhouse.io/co3/jobs/3",
           answers: [],
-          attachments: [],
+          attachments: [{ fileName: "tailored-3.docx", savedSha256: shaC }],
         }),
         "d3",
       );
 
-      // App 4: Submitted but IGNORED ready resume (used original_upload) -> UNUSED
+      // App 4: Non-resume documentId (document_letter_) with matching filename -> REJECTED (eligible, 1)
       const t4 = base + 4_000;
       insertJob.run(
         4,
@@ -1195,11 +1240,12 @@ describe("live-proof ready_resume_unused and overallPass required semantics", ()
         "https://boards.greenhouse.io/co4/jobs/4",
         "https://boards.greenhouse.io/co4/jobs/4#app",
       );
-      insertResume.run(4, t4, "/tmp/tailored-4.pdf");
+      insertResume.run(4, "tailored", t4, "/tmp/tailored-4.pdf");
       insertApp.run(
         4,
         4,
         "submitted",
+        1,
         t4,
         t4,
         t4,
@@ -1210,21 +1256,24 @@ describe("live-proof ready_resume_unused and overallPass required semantics", ()
       insertDetails.run(
         4,
         JSON.stringify({
-          source: "original_upload",
-          level: "original",
-          filePath: "/tmp/base-cv.pdf",
-          fileName: "base-cv.pdf",
+          id: "resume_4_abc",
+          source: "tailored_export",
+          level: "tailored",
+          filePath: "/tmp/tailored-4.pdf",
+          fileName: "tailored-4.pdf",
         }),
         usageJson,
         JSON.stringify({
           pageUrl: "https://boards.greenhouse.io/co4/jobs/4",
           answers: [],
-          attachments: [{ fileName: "base-cv.pdf" }],
+          attachments: [
+            { documentId: "document_letter_4", fileName: "tailored-4.pdf" },
+          ],
         }),
         "d4",
       );
 
-      // App 5: Submitted with explicit empty attachments: [] (skipped resume upload) -> UNUSED
+      // App 5: Null pdf_path + null resumeArtifact with arbitrary cover-letter attachment -> REJECTED (eligible, 1)
       const t5 = base + 5_000;
       insertJob.run(
         5,
@@ -1237,11 +1286,12 @@ describe("live-proof ready_resume_unused and overallPass required semantics", ()
         "https://boards.greenhouse.io/co5/jobs/5",
         "https://boards.greenhouse.io/co5/jobs/5#app",
       );
-      insertResume.run(5, t5, "/tmp/tailored-5.pdf");
+      insertResume.run(5, "tailored", t5, null);
       insertApp.run(
         5,
         5,
         "submitted",
+        1,
         t5,
         t5,
         t5,
@@ -1251,52 +1301,267 @@ describe("live-proof ready_resume_unused and overallPass required semantics", ()
       );
       insertDetails.run(
         5,
-        JSON.stringify({
-          source: "tailored_export",
-          level: "tailored",
-          filePath: "/tmp/tailored-5.pdf",
-          fileName: "tailored-5.pdf",
-        }),
+        "null",
         usageJson,
         JSON.stringify({
           pageUrl: "https://boards.greenhouse.io/co5/jobs/5",
           answers: [],
-          attachments: [],
+          attachments: [{ fileName: "cover-letter.pdf" }],
         }),
         "d5",
       );
 
-      // App 6: Handed off (needs_you) with NO attached PDF (attachments: []) -> UNUSED
+      // App 6: Intentional level="original" ready resume using original_upload -> EXCLUDED from tailored-resume-unused (0)
       const t6 = base + 6_000;
       insertJob.run(
         6,
-        "shortlisted",
+        "applied",
         t6,
         "Role 6",
         "Co6",
         t6,
         t6,
-        "https://jobs.lever.co/co6/6",
-        "https://jobs.lever.co/co6/6/apply",
+        "https://boards.greenhouse.io/co6/jobs/6",
+        "https://boards.greenhouse.io/co6/jobs/6#app",
       );
-      insertResume.run(6, t6, "/tmp/tailored-6.pdf");
-      insertApp.run(6, 6, "needs_you", t6, t6, null, "blocked", null, null);
+      insertResume.run(6, "original", t6, "/tmp/base-cv.pdf");
+      insertApp.run(
+        6,
+        6,
+        "submitted",
+        1,
+        t6,
+        t6,
+        t6,
+        null,
+        "so-6",
+        addSubmittedOutcome(6, t6),
+      );
       insertDetails.run(
         6,
         JSON.stringify({
-          source: "tailored_export",
-          level: "tailored",
-          filePath: "/tmp/tailored-6.pdf",
-          fileName: "tailored-6.pdf",
+          source: "original_upload",
+          level: "original",
+          filePath: "/tmp/base-cv.pdf",
+          fileName: "base-cv.pdf",
         }),
         usageJson,
         JSON.stringify({
-          pageUrl: "https://jobs.lever.co/co6/6/apply",
+          pageUrl: "https://boards.greenhouse.io/co6/jobs/6",
           answers: [],
-          attachments: [],
+          attachments: [{ fileName: "base-cv.pdf" }],
         }),
         "d6",
       );
+
+      // App 7: ADR-0079 own_browser handoff (attachments: []) surfacing tailored resumeArtifact.filePath -> CREDITED (eligible, 0)
+      const t7 = base + 7_000;
+      insertJob.run(
+        7,
+        "shortlisted",
+        t7,
+        "Role 7",
+        "Co7",
+        t7,
+        t7,
+        "https://jobs.lever.co/co7/7",
+        "https://jobs.lever.co/co7/7/apply",
+      );
+      insertResume.run(7, "tailored", t7, "/tmp/tailored-7.pdf");
+      insertApp.run(7, 7, "needs_you", 1, t7, t7, null, "blocked", null, null);
+      insertDetails.run(
+        7,
+        JSON.stringify({
+          source: "tailored_export",
+          level: "tailored",
+          filePath: "/tmp/tailored-7.pdf",
+          fileName: "tailored-7.pdf",
+        }),
+        JSON.stringify({
+          blocker: {
+            code: "browser_blocked",
+            url: "https://jobs.lever.co/co7/7/apply",
+          },
+          applyUsageTotals: JSON.parse(usageJson).applyUsageTotals,
+        }),
+        JSON.stringify({
+          pageUrl: "https://jobs.lever.co/co7/7/apply",
+          answers: [
+            { question: "Full name", answer: "Ali Vanguard" },
+            { question: "Email", answer: "ali@example.test" },
+          ],
+          attachments: [],
+        }),
+        "d7",
+      );
+
+      // App 8: Pre-upload declined stopped run (attempt=1, attachments: []) -> EXCLUDED from ready_resume_unused, STAYS in started/submitRate!
+      const t8 = base + 8_000;
+      insertJob.run(
+        8,
+        "shortlisted",
+        t8,
+        "Role 8",
+        "Co8",
+        t8,
+        t8,
+        "https://boards.greenhouse.io/co8/jobs/8",
+        "https://boards.greenhouse.io/co8/jobs/8#app",
+      );
+      insertResume.run(8, "tailored", t8, "/tmp/tailored-8.pdf");
+      insertApp.run(8, 8, "stopped", 1, t8, t8, null, "skipped", null, null);
+      insertDetails.run(
+        8,
+        JSON.stringify({
+          source: "tailored_export",
+          level: "tailored",
+          filePath: "/tmp/tailored-8.pdf",
+          fileName: "tailored-8.pdf",
+        }),
+        usageJson,
+        JSON.stringify({
+          pageUrl: "https://boards.greenhouse.io/co8/jobs/8",
+          answers: [],
+          attachments: [],
+        }),
+        "d8",
+      );
+
+      // App 9: Stopped run that uploaded a WRONG resume (base-cv.pdf) -> STILL FLAGGED (eligible, 1)
+      const t9 = base + 9_000;
+      insertJob.run(
+        9,
+        "shortlisted",
+        t9,
+        "Role 9",
+        "Co9",
+        t9,
+        t9,
+        "https://boards.greenhouse.io/co9/jobs/9",
+        "https://boards.greenhouse.io/co9/jobs/9#app",
+      );
+      insertResume.run(9, "tailored", t9, "/tmp/tailored-9.pdf");
+      insertApp.run(9, 9, "stopped", 1, t9, t9, null, "skipped", null, null);
+      insertDetails.run(
+        9,
+        JSON.stringify({
+          source: "tailored_export",
+          level: "tailored",
+          filePath: "/tmp/tailored-9.pdf",
+          fileName: "tailored-9.pdf",
+        }),
+        usageJson,
+        JSON.stringify({
+          pageUrl: "https://boards.greenhouse.io/co9/jobs/9",
+          answers: [],
+          attachments: [{ fileName: "base-cv.pdf" }],
+        }),
+        "d9",
+      );
+
+      // App 10: Submitted form with NO upload control recorded (attachments: [], tailored resumeArtifact) -> CREDITED (eligible, 0)
+      const t10 = base + 10_000;
+      insertJob.run(
+        10,
+        "applied",
+        t10,
+        "Role 10",
+        "Co10",
+        t10,
+        t10,
+        "https://boards.greenhouse.io/co10/jobs/10",
+        "https://boards.greenhouse.io/co10/jobs/10#app",
+      );
+      insertResume.run(10, "tailored", t10, "/tmp/tailored-10.pdf");
+      insertApp.run(
+        10,
+        10,
+        "submitted",
+        1,
+        t10,
+        t10,
+        t10,
+        null,
+        "so-10",
+        addSubmittedOutcome(10, t10),
+      );
+      insertDetails.run(
+        10,
+        JSON.stringify({
+          source: "tailored_export",
+          level: "tailored",
+          filePath: "/tmp/tailored-10.pdf",
+          fileName: "tailored-10.pdf",
+        }),
+        usageJson,
+        JSON.stringify({
+          pageUrl: "https://boards.greenhouse.io/co10/jobs/10",
+          observedFieldKeys: ["full_name", "email"],
+          answers: [],
+          attachments: [],
+        }),
+        "d10",
+      );
+
+      // App 11: Submitted form that HAD a resume upload control (observedFieldKeys) yet attachments: [] -> FLAGGED (eligible, 1)
+      const t11 = base + 11_000;
+      insertJob.run(
+        11,
+        "applied",
+        t11,
+        "Role 11",
+        "Co11",
+        t11,
+        t11,
+        "https://boards.greenhouse.io/co11/jobs/11",
+        "https://boards.greenhouse.io/co11/jobs/11#app",
+      );
+      insertResume.run(11, "tailored", t11, "/tmp/tailored-11.pdf");
+      insertApp.run(
+        11,
+        11,
+        "submitted",
+        1,
+        t11,
+        t11,
+        t11,
+        null,
+        "so-11",
+        addSubmittedOutcome(11, t11),
+      );
+      insertDetails.run(
+        11,
+        JSON.stringify({
+          source: "tailored_export",
+          level: "tailored",
+          filePath: "/tmp/tailored-11.pdf",
+          fileName: "tailored-11.pdf",
+        }),
+        usageJson,
+        JSON.stringify({
+          pageUrl: "https://boards.greenhouse.io/co11/jobs/11",
+          observedFieldKeys: ["full_name", "resume_upload"],
+          answers: [],
+          attachments: [],
+        }),
+        "d11",
+      );
+
+      // App 12: Never-claimed pre-start cancellation (state='stopped', attempt=0) -> EXCLUDED from startedApplications & minCohortStarts!
+      const t12 = base + 12_000;
+      insertJob.run(
+        12,
+        "shortlisted",
+        t12,
+        "Role 12",
+        "Co12",
+        t12,
+        t12,
+        "https://boards.greenhouse.io/co12/jobs/12",
+        "https://boards.greenhouse.io/co12/jobs/12#app",
+      );
+      insertResume.run(12, "tailored", t12, "/tmp/tailored-12.pdf");
+      insertApp.run(12, 12, "stopped", 0, t12, t12, null, null, null, null);
 
       db.prepare(
         "INSERT INTO searches (id, state, settings_json, started_at, finished_at) VALUES ('search-1', 'done', ?, ?, ?)",
@@ -1305,153 +1570,334 @@ describe("live-proof ready_resume_unused and overallPass required semantics", ()
       db.close();
     }
 
-    const auditPath = path.join(dir, "audit.json");
-    writeFileSync(
-      auditPath,
-      JSON.stringify({
-        applications: [
-          {
-            app_id: 1,
-            job_id: 1,
-            classification: "verified-clean",
-            findings: [],
-          },
-          {
-            app_id: 4,
-            job_id: 4,
-            classification: "verified-clean",
-            findings: [],
-          },
-          {
-            app_id: 5,
-            job_id: 5,
-            classification: "verified-clean",
-            findings: [],
-          },
-        ],
-      }),
-      "utf8",
-    );
-
-    const thresholdsPath = path.join(dir, "thresholds.json");
-    writeFileSync(
-      thresholdsPath,
-      JSON.stringify({
-        thresholds: {
-          minCohortStarts: 6,
-          submitRateOverallMin: 0.5,
-          submitRateSupportedAtsMin: 0.5,
-          handsFreeRateOverallMin: 0.5,
-          handsFreeRateOverallWilsonLowMin: 0.1,
-          handsFreeRateSupportedAtsMin: 0.5,
-          wrongContactIdentityRateMax: 0.0,
-          auditCoverageMin: 1.0,
-          duplicateSendCountMax: 0,
-          uncertainSendCountMax: 0,
-          ledgerParityMismatchCountMax: 0,
-          avoidableNeedsYouRateMax: 0.0,
-          closedJobWriterCallsMax: 0,
-          readyResumeUnusedRateMax: 0.05,
-          completeOwnBrowserHandoffsMin: 0.9,
-          minQuickSearches: 1,
-          minQuickSearchBoards: 1,
-          quickSearchTtfrMedianMsMax: 144000,
-          maxTotalSpendUsd: 10.0,
-          spendPerStartUsdMax: 1.0,
-          spendPerSendUsdMax: 1.0,
-        },
-      }),
-      "utf8",
-    );
-
     const { proof, sanitizedAppRows } = computeCohortProof({
       dbPath,
-      auditFiles: [auditPath],
-      thresholdsFile: thresholdsPath,
       sinceIso: "2026-12-05T00:00:00.000Z",
       untilIso: "2026-12-06T00:00:00.000Z",
       gitSha: "25499bff3",
     });
 
-    // Denominators stay strictly untouched: ALL 6 started applications (including declined/stopped App 3).
-    expect(proof.cohort.startedApplications).toBe(6);
+    // 11 claimed/started apps (App 1..11, including claimed stopped Apps 8 & 9); App 12 (stopped, attempt=0) is NOT started!
+    expect(proof.cohort.totalApplicationRows).toBe(12);
+    expect(proof.cohort.startedApplications).toBe(11);
     expect(proof.metrics.submitRate.overall).toMatchObject({
-      numerator: 3,
-      denominator: 6,
-      rate: 0.5,
+      numerator: 8,
+      denominator: 11,
     });
     expect(proof.metrics.handsFreeRate.overall).toMatchObject({
-      numerator: 3,
-      denominator: 6,
-      rate: 0.5,
+      numerator: 8,
+      denominator: 11,
     });
+    expect(sanitizedAppRows[11]?.started).toBe(0);
 
-    // Apps 1 & 2 used their ready resume; Apps 3, 4, 5, 6 did NOT -> 4/6 unused.
+    // Eligible tailored ready resumes: 9 total (excludes level=original App 6, pre-upload stopped App 8, pre-start cancelled App 12).
+    // Used (4): App 1 (document_resume_), App 3 (.pdf->.docx), App 7 (ADR-0079 own_browser card path), App 10 (no upload control).
+    // Unused (5): App 2 (conflicting SHA-256), App 4 (document_letter_), App 5 (null pdf_path + null artifact), App 9 (stopped with wrong upload), App 11 (skipped upload control).
     expect(proof.metrics.readyResumeUnused).toMatchObject({
-      numerator: 4,
-      denominator: 6,
+      numerator: 5,
+      denominator: 9,
     });
     expect(sanitizedAppRows.map((row) => row.ready_resume_unused)).toEqual([
-      0, // App 1: submitted + attached tailored PDF
-      0, // App 2: handed off + attached tailored PDF
-      1, // App 3: declined/stopped without upload
-      1, // App 4: submitted with original_upload
-      1, // App 5: submitted with attachments: []
-      1, // App 6: handed off with attachments: []
+      0, // App 1: document_resume_ match
+      1, // App 2: conflicting savedSha256 on same .pdf
+      0, // App 3: .pdf -> .docx conversion stem match
+      1, // App 4: non-resume document_letter_ prefix
+      1, // App 5: null pdf_path + null resumeArtifact
+      0, // App 6: intentional level="original"
+      0, // App 7: ADR-0079 own_browser handoff carrying tailored path
+      0, // App 8: pre-upload declined stopped (excluded)
+      1, // App 9: stopped with wrong uploaded resume
+      0, // App 10: submitted with no upload control recorded
+      1, // App 11: submitted skipping recorded upload control
+      0, // App 12: never-claimed pre-start cancellation
     ]);
+  });
 
-    // Non-required informational row ready_resume_unused_rate is FAIL (4/6 > 5%),
-    // yet all required: true rows PASS -> overallPass MUST be true!
-    const readyResumeVerdict = proof.verdicts.find(
-      (v: { id: string }) => v.id === "ready_resume_unused_rate",
-    );
-    expect(readyResumeVerdict).toMatchObject({
+  test("overallPass passes on 0/0 NOT_APPLICABLE and pre-upload declines, and FAILS on any measured FAIL in ready_resume_unused, avoidable_needs_you, or complete_own_browser_handoffs", () => {
+    const baseThresholds = {
+      minCohortStarts: 2,
+      submitRateOverallMin: 0.5,
+      submitRateSupportedAtsMin: 0.5,
+      handsFreeRateOverallMin: 0.5,
+      handsFreeRateOverallWilsonLowMin: 0.05,
+      handsFreeRateSupportedAtsMin: 0.5,
+      wrongContactIdentityRateMax: 0.0,
+      auditCoverageMin: 1.0,
+      duplicateSendCountMax: 0,
+      uncertainSendCountMax: 0,
+      ledgerParityMismatchCountMax: 0,
+      avoidableNeedsYouRateMax: 0.1,
+      closedJobWriterCallsMax: 0,
+      readyResumeUnusedRateMax: 0.05,
+      completeOwnBrowserHandoffsMin: 0.9,
+      minQuickSearches: 1,
+      minQuickSearchBoards: 1,
+      quickSearchTtfrMedianMsMax: 144000,
+      maxTotalSpendUsd: 10.0,
+      spendPerStartUsdMax: 1.0,
+      spendPerSendUsdMax: 1.0,
+    };
+
+    const runScenario = (
+      seedExtra: (db: DatabaseSync, base: number) => void,
+      auditApps: Array<Record<string, unknown>>,
+    ) => {
+      const dir = makeTempDir("live-proof-overall-");
+      const dbPath = path.join(dir, "job-finder.sqlite");
+      const store = openJobStore(dbPath);
+      store.close();
+      const base = Date.parse("2026-12-05T10:00:00.000Z");
+      const db = new DatabaseSync(dbPath);
+      try {
+        const usageJson = JSON.stringify({
+          applyUsageTotals: {
+            inputTokens: 50_000,
+            cachedInputTokens: 25_000,
+            outputTokens: 5_000,
+            reasoningTokens: 2_000,
+            calls: 1,
+            unreportedCalls: 0,
+            preparationAttempts: 1,
+          },
+        });
+        // App 1: clean submitted hands-free with tailored PDF
+        db.prepare(
+          `INSERT INTO jobs (id, stage, stage_at, title, company, location, work_modes, fit_score, posted_at, found_at, seen_at, found_by, source_label, url, apply_url)
+           VALUES (1, 'applied', ?, 'Role 1', 'Co1', 'Remote', 1, 88, 0, ?, ?, 'search-1', 'Board', 'https://boards.greenhouse.io/co1/jobs/1', 'https://boards.greenhouse.io/co1/jobs/1#app')`,
+        ).run(base + 1_000, base + 1_000, base + 1_000);
+        db.prepare(
+          `INSERT INTO resumes (job_id, level, state, updated_at, draft_json, pdf_path)
+           VALUES (1, 'tailored', 'ready', ?, '{"summary":"t"}', '/tmp/r1.pdf')`,
+        ).run(base + 1_000);
+        const outcome1 = JSON.stringify({
+          id: "so-1",
+          jobId: "1",
+          applicationRecordId: "application_1",
+          outcome: "submitted",
+          idempotencyKey: "idem-1",
+          preflightId: "pf-1",
+          verifiedAt: new Date(base + 1_000).toISOString(),
+          evidence: [
+            {
+              destination: {
+                origin: "https://boards.greenhouse.io",
+                safePath: "/co1/jobs/1",
+              },
+            },
+          ],
+        });
+        db.prepare(
+          `INSERT INTO applications (id, job_id, mode, state, attempt, queued_at, updated_at, submitted_at, posting_closed, person_send, submission_outcome_id, submission_outcome_json)
+           VALUES (1, 1, 'autonomous_submit', 'submitted', 1, ?, ?, ?, 0, 0, 'so-1', ?)`,
+        ).run(base + 1_000, base + 1_000, base + 1_000, outcome1);
+        db.prepare(
+          "INSERT INTO send_outcomes (id, job_id, value) VALUES ('so-1', '1', ?)",
+        ).run(outcome1);
+        db.prepare(
+          `INSERT INTO application_details (application_id, attempt, resume_artifact_json, execution_json, review_json, profile_digest)
+           VALUES (1, 1, ?, ?, ?, 'd1')`,
+        ).run(
+          JSON.stringify({
+            source: "tailored_export",
+            level: "tailored",
+            filePath: "/tmp/r1.pdf",
+            fileName: "r1.pdf",
+          }),
+          usageJson,
+          JSON.stringify({
+            pageUrl: "https://boards.greenhouse.io/co1/jobs/1",
+            answers: [],
+            attachments: [{ fileName: "r1.pdf" }],
+          }),
+        );
+
+        // App 2: claimed pre-upload declined stopped run (attempt=1)
+        db.prepare(
+          `INSERT INTO jobs (id, stage, stage_at, title, company, location, work_modes, fit_score, posted_at, found_at, seen_at, found_by, source_label, url, apply_url)
+           VALUES (2, 'shortlisted', ?, 'Role 2', 'Co2', 'Remote', 1, 82, 0, ?, ?, 'search-1', 'Board', 'https://boards.greenhouse.io/co2/jobs/2', 'https://boards.greenhouse.io/co2/jobs/2#app')`,
+        ).run(base + 2_000, base + 2_000, base + 2_000);
+        db.prepare(
+          `INSERT INTO resumes (job_id, level, state, updated_at, draft_json, pdf_path)
+           VALUES (2, 'tailored', 'ready', ?, '{"summary":"t"}', '/tmp/r2.pdf')`,
+        ).run(base + 2_000);
+        db.prepare(
+          `INSERT INTO applications (id, job_id, mode, state, attempt, queued_at, updated_at, posting_closed, disposition, person_send)
+           VALUES (2, 2, 'autonomous_submit', 'stopped', 1, ?, ?, 0, 'skipped', 0)`,
+        ).run(base + 2_000, base + 2_000);
+        db.prepare(
+          `INSERT INTO application_details (application_id, attempt, resume_artifact_json, execution_json, review_json, profile_digest)
+           VALUES (2, 1, ?, ?, ?, 'd2')`,
+        ).run(
+          JSON.stringify({
+            source: "tailored_export",
+            level: "tailored",
+            filePath: "/tmp/r2.pdf",
+            fileName: "r2.pdf",
+          }),
+          usageJson,
+          JSON.stringify({
+            pageUrl: "https://boards.greenhouse.io/co2/jobs/2",
+            answers: [],
+            attachments: [],
+          }),
+        );
+
+        db.prepare(
+          "INSERT INTO searches (id, state, settings_json, started_at, finished_at) VALUES ('search-1', 'done', ?, ?, ?)",
+        ).run(JSON.stringify({ depth: "quick" }), base, base + 10_000);
+
+        seedExtra(db, base);
+      } finally {
+        db.close();
+      }
+
+      const auditPath = path.join(dir, "audit.json");
+      writeFileSync(
+        auditPath,
+        JSON.stringify({ applications: auditApps }),
+        "utf8",
+      );
+      const thresholdsPath = path.join(dir, "thresholds.json");
+      writeFileSync(
+        thresholdsPath,
+        JSON.stringify({ thresholds: baseThresholds }),
+        "utf8",
+      );
+
+      return computeCohortProof({
+        dbPath,
+        auditFiles: [auditPath],
+        thresholdsFile: thresholdsPath,
+        sinceIso: "2026-12-05T00:00:00.000Z",
+        untilIso: "2026-12-06T00:00:00.000Z",
+        gitSha: "25499bff3",
+      }).proof;
+    };
+
+    // 1. Clean baseline with pre-upload declined stopped App 2 and 0/0 NOT_APPLICABLE on avoidable_needs_you & own_browser -> overallPass MUST be true!
+    const cleanProof = runScenario(() => {}, [
+      { app_id: 1, job_id: 1, classification: "verified-clean", findings: [] },
+    ]);
+    expect(
+      cleanProof.verdicts.find(
+        (v: { id: string }) => v.id === "avoidable_needs_you_rate",
+      )?.verdict,
+    ).toBe("NOT_APPLICABLE");
+    expect(
+      cleanProof.verdicts.find(
+        (v: { id: string }) => v.id === "complete_own_browser_handoffs",
+      )?.verdict,
+    ).toBe("NOT_APPLICABLE");
+    expect(
+      cleanProof.verdicts.find(
+        (v: { id: string }) => v.id === "ready_resume_unused_rate",
+      )?.verdict,
+    ).toBe("PASS");
+    expect(cleanProof.overallPass).toBe(true);
+
+    // 2. Measured FAIL on ready_resume_unused_rate MUST fail overallPass!
+    const unusedFail = runScenario(() => {}, [
+      {
+        app_id: 1,
+        job_id: 1,
+        classification: "verified-clean",
+        findings: [],
+        readyResumeUnused: true,
+      },
+    ]);
+    expect(
+      unusedFail.verdicts.find(
+        (v: { id: string }) => v.id === "ready_resume_unused_rate",
+      ),
+    ).toMatchObject({
       required: false,
       verdict: "FAIL",
     });
-    expect(proof.overallPass).toBe(true);
+    expect(unusedFail.overallPass).toBe(false);
 
-    // Flip a required threshold so a required row fails -> overallPass MUST be false!
-    const strictThresholdsPath = path.join(dir, "strict-thresholds.json");
-    writeFileSync(
-      strictThresholdsPath,
-      JSON.stringify({
-        thresholds: {
-          minCohortStarts: 6,
-          submitRateOverallMin: 0.9,
-          submitRateSupportedAtsMin: 0.5,
-          handsFreeRateOverallMin: 0.5,
-          handsFreeRateOverallWilsonLowMin: 0.1,
-          handsFreeRateSupportedAtsMin: 0.5,
-          wrongContactIdentityRateMax: 0.0,
-          auditCoverageMin: 1.0,
-          duplicateSendCountMax: 0,
-          uncertainSendCountMax: 0,
-          ledgerParityMismatchCountMax: 0,
-          readyResumeUnusedRateMax: 1.0,
-          minQuickSearches: 1,
-          minQuickSearchBoards: 1,
-          quickSearchTtfrMedianMsMax: 144000,
-          maxTotalSpendUsd: 10.0,
-          spendPerStartUsdMax: 1.0,
-          spendPerSendUsdMax: 1.0,
+    // 3. Measured FAIL on avoidable_needs_you_rate MUST fail overallPass!
+    const avoidableFail = runScenario(
+      (db, base) => {
+        db.prepare(
+          `INSERT INTO form_answers (answer_key, country, site_origin, prompt, answer, input, options_json, updated_at)
+           VALUES ('work_auth', 'US', 'https://boards.greenhouse.io', 'Authorized?', 'Yes', 'boolean', '["Yes","No"]', ?)`,
+        ).run(base - 10_000);
+        db.prepare(
+          `INSERT INTO needs_you (id, kind, answer_key, country, site_origin, prompt, input, options_json, opened_at)
+           VALUES (99, 'question', 'work_auth', 'US', 'https://boards.greenhouse.io', 'Authorized?', 'boolean', '["Yes","No"]', ?)`,
+        ).run(base + 2_000);
+        db.prepare(
+          "INSERT INTO application_needs_you (application_id, attempt, field_key, task_id) VALUES (2, 1, 'work_auth', 99)",
+        ).run();
+      },
+      [
+        {
+          app_id: 1,
+          job_id: 1,
+          classification: "verified-clean",
+          findings: [],
         },
-      }),
-      "utf8",
+      ],
     );
-    const strictRes = computeCohortProof({
-      dbPath,
-      auditFiles: [auditPath],
-      thresholdsFile: strictThresholdsPath,
-      sinceIso: "2026-12-05T00:00:00.000Z",
-      untilIso: "2026-12-06T00:00:00.000Z",
-      gitSha: "25499bff3",
-    });
     expect(
-      strictRes.proof.verdicts.find(
-        (v: { id: string }) => v.id === "submit_rate_overall",
+      avoidableFail.verdicts.find(
+        (v: { id: string }) => v.id === "avoidable_needs_you_rate",
       ),
-    ).toMatchObject({ required: true, verdict: "FAIL" });
-    expect(strictRes.proof.overallPass).toBe(false);
+    ).toMatchObject({
+      required: false,
+      verdict: "FAIL",
+    });
+    expect(avoidableFail.overallPass).toBe(false);
+
+    // 4. Measured FAIL on complete_own_browser_handoffs MUST fail overallPass!
+    const handoffFail = runScenario(
+      (db) => {
+        db.prepare(
+          `UPDATE applications SET state = 'needs_you', disposition = 'blocked' WHERE id = 2`,
+        ).run();
+        db.prepare(
+          `UPDATE application_details SET execution_json = ?, review_json = ? WHERE application_id = 2`,
+        ).run(
+          JSON.stringify({
+            blocker: {
+              code: "browser_blocked",
+              url: "https://boards.greenhouse.io/co2/jobs/2",
+            },
+            applyUsageTotals: {
+              inputTokens: 50_000,
+              cachedInputTokens: 25_000,
+              outputTokens: 5_000,
+              reasoningTokens: 2_000,
+              calls: 1,
+              unreportedCalls: 0,
+              preparationAttempts: 1,
+            },
+          }),
+          // Incomplete answer sheet (missing name & email) -> complete_own_browser_handoffs = 0/1 -> FAIL
+          JSON.stringify({
+            pageUrl: "https://boards.greenhouse.io/co2/jobs/2",
+            answers: [],
+            attachments: [],
+          }),
+        );
+      },
+      [
+        {
+          app_id: 1,
+          job_id: 1,
+          classification: "verified-clean",
+          findings: [],
+        },
+      ],
+    );
+    expect(
+      handoffFail.verdicts.find(
+        (v: { id: string }) => v.id === "complete_own_browser_handoffs",
+      ),
+    ).toMatchObject({
+      required: false,
+      verdict: "FAIL",
+    });
+    expect(handoffFail.overallPass).toBe(false);
   });
 });

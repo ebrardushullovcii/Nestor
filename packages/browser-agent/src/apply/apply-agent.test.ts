@@ -1223,6 +1223,157 @@ test("finish rejects missing or closed existingQuestionId / consolidateQuestionI
   });
 });
 
+test("finish rejects cross-item same-survivor collision, duplicate consolidateQuestionIds, settledQuestionIds overlap, and does not taint compatible duplicates", async () => {
+  const input = config(
+    page({
+      controls: [
+        {
+          ...nameControl(),
+          index: 0,
+          id: "q0",
+          name: "q0",
+          label: "Preferred start date",
+          value: "",
+        },
+        {
+          ...nameControl(),
+          index: 1,
+          id: "q1",
+          name: "q1",
+          label: "Earliest relocation date",
+          value: "",
+        },
+        {
+          ...nameControl(),
+          index: 2,
+          id: "q2",
+          name: "q2",
+          tagName: "select",
+          inputType: "",
+          label: "Preferred region",
+          value: "",
+          options: ["EMEA", "APAC"],
+        },
+      ],
+    }),
+    {
+      openNeedsYouQuestions: [
+        {
+          id: 71,
+          prompt: "When can you start?",
+          input: "text",
+          options: [],
+          siteOrigin: "https://apply.example.test",
+          applications: [
+            { id: 10, jobId: 20, title: "Engineer", company: "Example" },
+          ],
+        },
+        {
+          id: 72,
+          prompt: "Start date availability?",
+          input: "text",
+          options: [],
+          siteOrigin: "https://apply.example.test",
+          applications: [
+            { id: 11, jobId: 21, title: "Engineer", company: "Example" },
+          ],
+        },
+        {
+          id: 73,
+          prompt: "Which region can you work from?",
+          input: "choice",
+          options: ["EMEA", "APAC"],
+          siteOrigin: "https://apply.example.test",
+          applications: [
+            { id: 12, jobId: 22, title: "Engineer", company: "Example" },
+          ],
+        },
+        {
+          id: 74,
+          prompt: "Preferred work region?",
+          input: "choice",
+          options: ["EMEA", "APAC"],
+          siteOrigin: "https://apply.example.test",
+          applications: [
+            { id: 13, jobId: 23, title: "Engineer", company: "Example" },
+          ],
+        },
+        {
+          id: 75,
+          prompt: "Are you willing to relocate?",
+          input: "boolean",
+          options: ["Yes", "No"],
+          siteOrigin: "https://apply.example.test",
+          applications: [
+            { id: 14, jobId: 24, title: "Engineer", company: "Example" },
+          ],
+        },
+      ],
+    },
+  );
+
+  const client = model([
+    // Turn 1: two distinct items name the same survivor 71, repeat dup 72, and overlap settledQuestionIds=[71];
+    // item 3 has choice survivor 73 with incompatible boolean dup 75 AND compatible choice dup 74.
+    {
+      name: "finish",
+      args: {
+        reason: "Dates and region needed.",
+        needsPerson: true,
+        settledQuestionIds: [71],
+        forPerson: [
+          { ref: "c0", existingQuestionId: 71, consolidateQuestionIds: [72] },
+          { ref: "c1", existingQuestionId: 71, consolidateQuestionIds: [72] },
+          {
+            ref: "c2",
+            existingQuestionId: 73,
+            consolidateQuestionIds: [75, 74],
+          },
+        ],
+      },
+    },
+    // Turn 2: model self-corrects with distinct survivors and only compatible consolidation.
+    {
+      name: "finish",
+      args: {
+        reason: "Dates and region needed.",
+        needsPerson: true,
+        forPerson: [
+          { ref: "c0", existingQuestionId: 71, consolidateQuestionIds: [72] },
+          { ref: "c1" },
+          { ref: "c2", existingQuestionId: 73, consolidateQuestionIds: [74] },
+        ],
+      },
+    },
+  ]);
+
+  const result = await runApplyAgent(input, client);
+  expect(vi.mocked(client.chatWithTools)).toHaveBeenCalledTimes(2);
+  const secondTurnMessages = vi.mocked(client.chatWithTools).mock.calls[1][0];
+  const toolError = String(
+    secondTurnMessages.find(
+      (msg) =>
+        msg.role === "tool" &&
+        String(msg.content).includes("existingQuestionId=71"),
+    )?.content ?? "",
+  );
+  expect(toolError).toContain("already used by another item");
+  expect(toolError).toContain("already consolidates into 71");
+  expect(toolError).toContain("settledQuestionIds");
+  // Incompatible boolean dup 75 is flagged, while compatible choice dup 74 is NOT falsely tainted!
+  expect(toolError).toContain("consolidateQuestionIds includes 75");
+  expect(toolError).not.toContain("consolidateQuestionIds includes 74");
+  expect(result.pauses[0]?.questions).toHaveLength(3);
+  expect(result.pauses[0]?.questions?.[0]).toMatchObject({
+    existingQuestionId: 71,
+    consolidateQuestionIds: [72],
+  });
+  expect(result.pauses[0]?.questions?.[2]).toMatchObject({
+    existingQuestionId: 73,
+    consolidateQuestionIds: [74],
+  });
+});
+
 test("the apply model gets the pay range's tax basis and estimates the other basis itself", async () => {
   const input = config(page());
   input.authority.salaryDisclosure = "answer_from_profile";
