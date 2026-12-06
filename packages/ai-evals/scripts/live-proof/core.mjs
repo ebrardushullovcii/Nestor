@@ -527,7 +527,13 @@ function normalizeAuditEntry(entry) {
     readyResumeUnused:
       typeof entry.readyResumeUnused === "boolean"
         ? entry.readyResumeUnused
-        : null,
+        : typeof entry.ready_resume_unused === "boolean"
+          ? entry.ready_resume_unused
+          : typeof entry.readyResumeUsed === "boolean"
+            ? !entry.readyResumeUsed
+            : typeof entry.ready_resume_used === "boolean"
+              ? !entry.ready_resume_used
+              : null,
   };
 }
 
@@ -800,27 +806,296 @@ function isOwnBrowserHandoffComplete(
   return Boolean(hasAnswerSheet && hasResume && directUrl);
 }
 
-function appUsedReadyResume(appRow, review, resumeArtifact, auditEntry) {
+function normalizeFilePath(value) {
+  return String(value ?? "")
+    .trim()
+    .replaceAll("\\", "/")
+    .toLowerCase();
+}
+
+function fileBasenameLower(value) {
+  const normalized = normalizeFilePath(value);
+  return normalized ? path.posix.basename(normalized) : "";
+}
+
+function fileExtensionLower(fileName) {
+  const base = fileBasenameLower(fileName);
+  const match = /(\.[a-z0-9]+)$/i.exec(base);
+  return match ? match[1].toLowerCase() : "";
+}
+
+function resumeFileStem(fileName) {
+  return fileName.replace(/\.(?:pdf|docx?|rtf|txt)$/i, "");
+}
+
+function isReadyTailoredResume(resumeRow) {
+  if (!resumeRow || resumeRow.state !== "ready") return false;
+  const level = String(resumeRow.level ?? "")
+    .trim()
+    .toLowerCase();
+  return level !== "original" && level !== "base";
+}
+
+function isOriginalResumeArtifact(resumeArtifact) {
+  if (!resumeArtifact || typeof resumeArtifact !== "object") return false;
+  const source = String(resumeArtifact.source ?? "")
+    .trim()
+    .toLowerCase();
+  const level = String(resumeArtifact.level ?? "")
+    .trim()
+    .toLowerCase();
+  return (
+    source === "original_upload" || level === "original" || level === "base"
+  );
+}
+
+function hasTailoredResumeArtifact(resumeArtifact, resumeRow) {
+  if (!resumeArtifact || typeof resumeArtifact !== "object") return false;
+  if (isOriginalResumeArtifact(resumeArtifact)) return false;
+  const artifactPath = normalizeFilePath(
+    resumeArtifact.filePath ?? resumeArtifact.pdfPath,
+  );
+  const artifactSha = String(resumeArtifact.sha256 ?? "")
+    .trim()
+    .toLowerCase();
+  const artifactName = fileBasenameLower(
+    resumeArtifact.fileName ?? artifactPath,
+  );
+  if (!artifactPath && !artifactSha && !artifactName) return false;
+  const source = String(resumeArtifact.source ?? "")
+    .trim()
+    .toLowerCase();
+  const readyPdfPath = normalizeFilePath(resumeRow?.pdf_path);
+  if (
+    source !== "tailored_export" &&
+    readyPdfPath &&
+    artifactPath &&
+    readyPdfPath !== artifactPath
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isWordCopyResumeDocumentId(docId, artifactId) {
+  return Boolean(artifactId && docId === `document_asset_${artifactId}_docx`);
+}
+
+function isExplicitNonResumeAttachment(attachment, artifactId) {
+  const aDocId = String(attachment.documentId ?? "").trim();
+  if (isWordCopyResumeDocumentId(aDocId, artifactId)) return false;
+  const aDocIdLower = aDocId.toLowerCase();
+  if (
+    aDocIdLower &&
+    aDocIdLower.startsWith("document_") &&
+    aDocIdLower !== "document_resume" &&
+    !aDocIdLower.startsWith("document_resume_")
+  ) {
+    return true;
+  }
+  const fieldLabel =
+    `${attachment.field ?? ""} ${attachment.label ?? ""} ${attachment.fieldKey ?? ""}`
+      .trim()
+      .toLowerCase();
+  if (
+    fieldLabel &&
+    /\b(?:cover[\s_-]*letter|motivation[\s_-]*letter|portfolio|transcript|certificate|writing[\s_-]*sample|work[\s_-]*sample|reference)\b/i.test(
+      fieldLabel,
+    ) &&
+    !/\b(?:resume|cv|curriculum[\s_-]*vitae)\b/i.test(fieldLabel)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function attachmentMatchesReadyResume(attachment, expected) {
+  const aDocId = String(attachment.documentId ?? "").trim();
+  const aDocIdLower = aDocId.toLowerCase();
+  // Explicitly non-resume documents (cover letters, assets, attachments) must never match via basename/stem.
+  if (isExplicitNonResumeAttachment(attachment, expected.artifactId)) {
+    return false;
+  }
+
+  const aSha = String(attachment.savedSha256 ?? "")
+    .trim()
+    .toLowerCase();
+  const aPath = normalizeFilePath(attachment.filePath);
+  const aName = fileBasenameLower(attachment.fileName ?? aPath);
+  const aExt = fileExtensionLower(aName);
+  const expectedExt = fileExtensionLower(
+    expected.artifactFileName || expected.readyFileName,
+  );
+  const sameExtension = !aExt || !expectedExt || aExt === expectedExt;
+
+  if (expected.artifactSha && aSha) {
+    if (aSha === expected.artifactSha) return true;
+    // Contradictory digest on the same extension (e.g. .pdf vs .pdf): fail closed immediately.
+    if (sameExtension) return false;
+  }
+
+  if (
+    expected.artifactId &&
+    aDocId &&
+    (aDocId === expected.artifactId ||
+      aDocId === `document_resume_${expected.artifactId}` ||
+      (isWordCopyResumeDocumentId(aDocId, expected.artifactId) &&
+        (!aExt || aExt === ".docx" || aExt === ".doc")))
+  ) {
+    return true;
+  }
+  if (
+    expected.artifactId &&
+    aDocIdLower.startsWith("document_resume_") &&
+    aDocId !== `document_resume_${expected.artifactId}`
+  ) {
+    return false;
+  }
+
+  if (!expected.expectsSpecificFile) {
+    // Fail closed when neither pdf_path nor resumeArtifact metadata is present
+    // (production uses document_resume_* for original_upload as well).
+    return false;
+  }
+
+  if (expected.readyPdfPath && aPath && aPath === expected.readyPdfPath) {
+    return true;
+  }
+  if (expected.readyFileName && aName && aName === expected.readyFileName) {
+    return true;
+  }
+  if (expected.artifactPath && aPath && aPath === expected.artifactPath) {
+    return true;
+  }
+  if (
+    expected.artifactFileName &&
+    aName &&
+    aName === expected.artifactFileName
+  ) {
+    return true;
+  }
+
+  // Stem fallback only across format conversion (e.g. .pdf -> .docx) or when a digest is absent.
+  const canUseStemFallback = !expected.artifactSha || !aSha || !sameExtension;
+  if (canUseStemFallback) {
+    const aStem = aName ? resumeFileStem(aName) : "";
+    if (expected.readyStem && aStem && aStem === expected.readyStem) {
+      return true;
+    }
+    if (expected.artifactStem && aStem && aStem === expected.artifactStem) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function evaluateReadyResumeUsage({
+  appRow,
+  tasks = [],
+  execution = null,
+  review = null,
+  resumeArtifact = null,
+  auditEntry = null,
+  resumeRow = null,
+}) {
+  if (!isReadyTailoredResume(resumeRow)) {
+    return { eligible: false, used: false };
+  }
   if (
     auditEntry?.readyResumeUnused !== null &&
     auditEntry?.readyResumeUnused !== undefined
   ) {
-    return !auditEntry.readyResumeUnused;
+    return { eligible: true, used: !auditEntry.readyResumeUnused };
   }
-  if (!appRow || appRow.state !== "submitted") return false;
-  const attachments = Array.isArray(review?.attachments)
-    ? review.attachments
-    : [];
-  const hasAttachment = attachments.some(
+  if (!appRow) {
+    return { eligible: true, used: false };
+  }
+
+  const readyPdfPath = normalizeFilePath(resumeRow?.pdf_path);
+  const readyFileName = fileBasenameLower(readyPdfPath);
+  const artifactPath = normalizeFilePath(
+    resumeArtifact?.filePath ?? resumeArtifact?.pdfPath,
+  );
+  const artifactFileName = fileBasenameLower(
+    resumeArtifact?.fileName ?? artifactPath,
+  );
+  const artifactSha = String(resumeArtifact?.sha256 ?? "")
+    .trim()
+    .toLowerCase();
+  const artifactId = String(resumeArtifact?.id ?? "").trim();
+
+  const validAttachments = (
+    Array.isArray(review?.attachments) ? review.attachments : []
+  ).filter(
     (a) =>
       a &&
       typeof a === "object" &&
-      Boolean(String(a.filePath ?? a.fileName ?? "").trim()),
+      Boolean(
+        String(
+          a.filePath ?? a.fileName ?? a.savedSha256 ?? a.documentId ?? "",
+        ).trim(),
+      ),
   );
-  const hasArtifactPath = Boolean(
-    String(resumeArtifact?.filePath ?? resumeArtifact?.sha256 ?? "").trim(),
+  const resumeCandidateAttachments = validAttachments.filter(
+    (attachment) => !isExplicitNonResumeAttachment(attachment, artifactId),
   );
-  return hasAttachment || hasArtifactPath;
+
+  if (resumeCandidateAttachments.length > 0) {
+    if (isOriginalResumeArtifact(resumeArtifact)) {
+      return { eligible: true, used: false };
+    }
+    const expectsSpecificFile = Boolean(
+      readyPdfPath ||
+      readyFileName ||
+      artifactPath ||
+      artifactFileName ||
+      artifactSha ||
+      artifactId,
+    );
+    const expected = {
+      readyPdfPath,
+      readyFileName,
+      readyStem: readyFileName ? resumeFileStem(readyFileName) : "",
+      artifactPath,
+      artifactFileName,
+      artifactStem: artifactFileName ? resumeFileStem(artifactFileName) : "",
+      artifactSha,
+      artifactId,
+      expectsSpecificFile,
+    };
+    const matched = resumeCandidateAttachments.some((attachment) =>
+      attachmentMatchesReadyResume(attachment, expected),
+    );
+    return { eligible: true, used: matched };
+  }
+
+  // Exclude pre-upload stopped / closed / declined runs (no resume uploaded, even if a
+  // non-resume document like a cover letter was present) from the ready_resume_unused
+  // denominator, while stopped/failed runs that uploaded a wrong resume were already flagged above.
+  const isPreUploadStoppedOrDeclined =
+    appRow.state === "stopped" ||
+    appRow.state === "closed" ||
+    appRow.disposition === "skipped";
+  if (isPreUploadStoppedOrDeclined) {
+    return { eligible: false, used: false };
+  }
+
+  if (isOriginalResumeArtifact(resumeArtifact)) {
+    return { eligible: true, used: false };
+  }
+
+  // ADR 0079 own_browser handoffs preserve the ready tailored resume path on the handoff card
+  // even when anti-bot verification wiped uploads (attachments: [] or only non-resume docs).
+  if (isOwnBrowserHandoff(appRow, tasks, execution, auditEntry)) {
+    const hasCardTailoredResume =
+      hasTailoredResumeArtifact(resumeArtifact, resumeRow) &&
+      Boolean(artifactPath);
+    return { eligible: true, used: hasCardTailoredResume };
+  }
+
+  // Fail closed for submitted / non-own_browser runs without a matching resume attachment;
+  // genuinely upload-free submitted forms are attested explicitly via audit readyResumeUsed: true.
+  return { eligible: true, used: false };
 }
 
 export function evaluateThresholds(metrics, thresholds, cohort) {
@@ -1507,8 +1782,11 @@ export function computeCohortProof({
       if (Number(app.posting_closed ?? 0) === 1) closedApplications += 1;
       if (app.disposition === "skipped") skippedApplications += 1;
 
-      // Keep EVERY started application in denominator (never drop closed or skipped)
-      const isStarted = app.state !== "queued" || Number(app.attempt ?? 0) > 0;
+      // Keep EVERY claimed/started application in denominator (never drop closed or skipped declines),
+      // while excluding never-claimed pre-start cancellations (queued or stopped with attempt === 0).
+      const isStarted =
+        Number(app.attempt ?? 0) > 0 ||
+        (app.state !== "queued" && app.state !== "stopped");
       const isSubmitted = app.state === "submitted";
       const isHandsFree =
         isSubmitted && tasks.length === 0 && Number(app.person_send ?? 0) === 0;
@@ -1672,10 +1950,18 @@ export function computeCohortProof({
         if (appOwnBrowserComplete) ownBrowserCompleteCount += 1;
       }
 
-      // Ready-resume unused flag for this app (if it has a ready resume)
+      // Ready-resume unused flag for this app (if eligible ready tailored resume)
+      const readyResumeEval = evaluateReadyResumeUsage({
+        appRow: app,
+        tasks,
+        execution,
+        review,
+        resumeArtifact,
+        auditEntry,
+        resumeRow,
+      });
       const appReadyResumeUnused = Boolean(
-        resumeRow?.state === "ready" &&
-        !appUsedReadyResume(app, review, resumeArtifact, auditEntry),
+        readyResumeEval.eligible && !readyResumeEval.used,
       );
 
       // Spend: audit override or deepseek-v4.1-flash token cost (no reasoningTokens double-count)
@@ -1765,11 +2051,11 @@ export function computeCohortProof({
       if (entry.avoidable) avoidableNeedsYouCount += 1;
     }
 
-    // Ready-resume unused aligned with M1 scoreboard: all cohort ready resumes (either updated in window
-    // or tied to a cohort app), deduplicated per job_id.
+    // Ready-resume unused aligned with M1 scoreboard: all eligible cohort ready tailored resumes
+    // (excluding intentional level="original" and pre-upload stopped/declined runs), deduplicated per job_id.
     const cohortReadyResumeJobs = new Map();
     for (const [jid, rRow] of resumesByJob.entries()) {
-      if (rRow.state !== "ready") continue;
+      if (!isReadyTailoredResume(rRow)) continue;
       if (roster) {
         if (!cohortJobIds.has(jid)) continue;
       } else if (
@@ -1780,24 +2066,30 @@ export function computeCohortProof({
       }
       cohortReadyResumeJobs.set(jid, rRow);
     }
+    let readyResumeEligibleCount = 0;
     let readyResumeUnusedCount = 0;
-    for (const jid of cohortReadyResumeJobs.keys()) {
+    for (const [jid, rRow] of cohortReadyResumeJobs.entries()) {
       const app = cohortAppByJobId.get(jid) ?? null;
       if (!app) {
+        readyResumeEligibleCount += 1;
         readyResumeUnusedCount += 1;
         continue;
       }
+      const appId = Number(app.id);
       const auditEntry =
-        audits.appById.get(Number(app.id)) ??
-        audits.appByJobId.get(jid) ??
-        null;
-      const used = appUsedReadyResume(
-        app,
-        parseJsonSafe(app.review_json),
-        parseJsonSafe(app.resume_artifact_json),
+        audits.appById.get(appId) ?? audits.appByJobId.get(jid) ?? null;
+      const evalResult = evaluateReadyResumeUsage({
+        appRow: app,
+        tasks: tasksByApp.get(appId) ?? [],
+        execution: parseJsonSafe(app.execution_json),
+        review: parseJsonSafe(app.review_json),
+        resumeArtifact: parseJsonSafe(app.resume_artifact_json),
         auditEntry,
-      );
-      if (!used) readyResumeUnusedCount += 1;
+        resumeRow: rRow,
+      });
+      if (!evalResult.eligible) continue;
+      readyResumeEligibleCount += 1;
+      if (!evalResult.used) readyResumeUnusedCount += 1;
     }
 
     // Closed-job writer calls: deduplicated per job_id, counting ONLY post-closure writes (r.updated_at >= closure_at)
@@ -2023,7 +2315,7 @@ export function computeCohortProof({
       ),
       readyResumeUnused: wilsonInterval(
         readyResumeUnusedCount,
-        cohortReadyResumeJobs.size,
+        readyResumeEligibleCount,
       ),
       ownBrowserHandoffsComplete: wilsonInterval(
         ownBrowserCompleteCount,

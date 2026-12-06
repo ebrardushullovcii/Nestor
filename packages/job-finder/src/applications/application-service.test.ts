@@ -2626,6 +2626,245 @@ it("applies the model's consolidation choice and resumes all linked applications
   expect(f.onError).not.toHaveBeenCalled();
 });
 
+it("degrades safely on incompatible post-loop consolidation (app=298) and lands in needs_you with every required question intact", async () => {
+  const f = await setup(3, 3);
+  preparation.notReadyToSend = true;
+  f.applications.applyJobs({ selection: { ids: f.ids } }, "autonomous_submit");
+
+  // Seed existing open choice card (app 1) and open text card (app 2).
+  const first = f.applications.claimNext()!;
+  const choiceCard = f.applications.needsYou.request(
+    {
+      applicationId: first.id,
+      attempt: first.attempt,
+      fieldKey: "region-choice",
+      key: "canonical-region-choice",
+      kind: "question",
+      input: "choice",
+      prompt: "Which region can you work from?",
+      options: ["EMEA", "Americas", "APAC"],
+      scope: { siteOrigin: "https://replica.test" },
+    },
+    { reuseAnswers: false },
+  );
+  const second = f.applications.claimNext()!;
+  const textCard = f.applications.needsYou.request(
+    {
+      applicationId: second.id,
+      attempt: second.attempt,
+      fieldKey: "location-text",
+      key: "canonical-location-text",
+      kind: "question",
+      input: "text",
+      prompt: "Where are you currently located?",
+      options: [],
+      scope: { siteOrigin: "https://replica.test" },
+    },
+    { reuseAnswers: false },
+  );
+  if (choiceCard.status !== "needs_you" || textCard.status !== "needs_you")
+    throw new Error("Expected two seeded open cards.");
+
+  await f.service.start();
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  // Third application emits two questions: a grouped text item pointing to the incompatible choice card + text card, plus another required question.
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({
+      ...ready(),
+      state: "paused",
+      questions: [
+        {
+          id: "group_location_region",
+          prompt: "Which region and city are you located in?",
+          existingQuestionId: choiceCard.task.id,
+          consolidateQuestionIds: [textCard.task.id],
+          answerControlType: "text",
+          answerOptions: [],
+          detectedAt: new Date().toISOString(),
+        },
+        {
+          id: "math_grade",
+          prompt: "What was your high school mathematics grade?",
+          answerControlType: "text",
+          answerOptions: [],
+          detectedAt: new Date().toISOString(),
+        },
+      ],
+    }),
+  );
+
+  const thirdJobId = f.ids[2]!;
+  await vi.waitFor(() => {
+    expect(f.applications.forJobs([thirdJobId])[0]?.state).toBe("needs_you");
+  });
+  const thirdApp = f.applications.forJobs([thirdJobId])[0]!;
+  expect(f.applications.needsYou.openFactQuestions(thirdApp.id)).toHaveLength(
+    2,
+  );
+  // Pre-existing incompatible choice card and open text card remain untouched and separate.
+  expect(
+    f.applications.needsYou.details(choiceCard.task.id)?.applications,
+  ).toHaveLength(1);
+  expect(
+    f.applications.needsYou.details(textCard.task.id)?.applications,
+  ).toHaveLength(1);
+  expect(f.onError).not.toHaveBeenCalled();
+});
+
+it("handles a post-loop concurrent-close stale-ID race cleanly and rolls back atomically on unexpected batch failure", async () => {
+  const f = await setup(3, 1);
+  preparation.notReadyToSend = true;
+  f.applications.applyJobs(
+    { selection: { ids: [f.ids[0]!] } },
+    "autonomous_submit",
+  );
+
+  // Seed two open text cards on app 1 before app 2 runs.
+  const first = f.applications.claimNext()!;
+  const openA = f.applications.needsYou.request(
+    {
+      applicationId: first.id,
+      attempt: first.attempt,
+      fieldKey: "start-a",
+      key: "start-date-a",
+      kind: "question",
+      input: "text",
+      prompt: "When can you start?",
+      options: [],
+      scope: { siteOrigin: "https://replica.test" },
+    },
+    { reuseAnswers: false },
+  );
+  const openB = f.applications.needsYou.request(
+    {
+      applicationId: first.id,
+      attempt: first.attempt,
+      fieldKey: "start-b",
+      key: "start-date-b",
+      kind: "question",
+      input: "text",
+      prompt: "What is your earliest start date?",
+      options: [],
+      scope: { siteOrigin: "https://replica.test" },
+    },
+    { reuseAnswers: false },
+  );
+  if (openA.status !== "needs_you" || openB.status !== "needs_you")
+    throw new Error("Expected seeded open tasks.");
+
+  await f.service.start();
+  f.applications.applyJobs(
+    { selection: { ids: [f.ids[1]!] } },
+    "autonomous_submit",
+  );
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+
+  // Concurrently close openA (survivor) and openB BEFORE app 2 finishes!
+  f.applications.needsYou.answer({
+    id: openA.task.id,
+    answer: "Immediately",
+    remember: false,
+  });
+  f.applications.needsYou.answer({
+    id: openB.task.id,
+    answer: "Immediately",
+    remember: false,
+  });
+
+  // Release app 2 with a 2-question pendingBatch referencing the now-closed IDs.
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({
+      ...ready(),
+      state: "paused",
+      questions: [
+        {
+          id: "start_q",
+          prompt: "Earliest available start date?",
+          existingQuestionId: openA.task.id,
+          consolidateQuestionIds: [openB.task.id],
+          answerControlType: "text",
+          answerOptions: [],
+          detectedAt: new Date().toISOString(),
+        },
+        {
+          id: "portfolio_q",
+          prompt: "Share a link to your portfolio.",
+          answerControlType: "text",
+          answerOptions: [],
+          detectedAt: new Date().toISOString(),
+        },
+      ],
+    }),
+  );
+
+  await vi.waitFor(() => {
+    const app2 = f.applications.forJobs([f.ids[1]!])[0];
+    expect(app2?.state).toBe("needs_you");
+  });
+  const app2 = f.applications.forJobs([f.ids[1]!])[0]!;
+  expect(f.applications.needsYou.openFactQuestions(app2.id)).toHaveLength(2);
+  expect(f.onError).not.toHaveBeenCalled();
+
+  // Finish resumed app 1 so only app 3 runs next.
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  f.releases.shift()!(ready());
+  await vi.waitFor(() =>
+    expect(f.applications.forJobs([f.ids[0]!])[0]?.state).toBe("ready"),
+  );
+
+  // Atomic rollback check: if an unexpected error throws mid-batch on app 3,
+  // zero partial needs_you cards remain linked to the failed row.
+  f.applications.applyJobs(
+    { selection: { ids: [f.ids[2]!] } },
+    "autonomous_submit",
+  );
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(3));
+  const originalRequest = f.applications.needsYou.request.bind(
+    f.applications.needsYou,
+  );
+  let calls = 0;
+  const spy = vi
+    .spyOn(f.applications.needsYou, "request")
+    .mockImplementation((input, opts) => {
+      calls += 1;
+      if (calls === 2)
+        throw new Error("Simulated unexpected mid-batch failure");
+      return originalRequest(input, opts);
+    });
+  try {
+    f.releases.shift()!(
+      ApplyExecutionResultSchema.parse({
+        ...ready(),
+        state: "paused",
+        questions: [
+          {
+            id: "atomic_q1",
+            prompt: "First required question for atomic test?",
+            answerControlType: "text",
+            answerOptions: [],
+            detectedAt: new Date().toISOString(),
+          },
+          {
+            id: "atomic_q2",
+            prompt: "Second required question for atomic test?",
+            answerControlType: "text",
+            answerOptions: [],
+            detectedAt: new Date().toISOString(),
+          },
+        ],
+      }),
+    );
+
+    await vi.waitFor(() => {
+      expect(f.applications.forJobs([f.ids[2]!])[0]?.state).toBe("failed");
+    });
+    const app3 = f.applications.forJobs([f.ids[2]!])[0]!;
+    expect(f.applications.needsYou.openFactQuestions(app3.id)).toEqual([]);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
 it("tells a continue on the same page which files the attempt before it attached", async () => {
   const f = await setup(1);
   preparation.earlierFiles.length = 0;

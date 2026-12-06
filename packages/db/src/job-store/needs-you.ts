@@ -47,6 +47,7 @@ import {
   type RequestNeedsYouResult,
 } from "@nestor/contracts";
 
+import { createHash } from "node:crypto";
 import type { SQLInputValue } from "node:sqlite";
 import type { JobStore } from "./job-store";
 import { toIso } from "./job-list";
@@ -140,6 +141,15 @@ function answerPreview(input: string, answer: string): string {
       /* Shown as stored. */
     }
   return answer.slice(0, 140);
+}
+
+function formatDigest(
+  value: Pick<RequestNeedsYouInput, "input" | "options">,
+): string {
+  return createHash("sha256")
+    .update(JSON.stringify([value.input, [...new Set(value.options)].sort()]))
+    .digest("hex")
+    .slice(0, 12);
 }
 
 function sameFormat(
@@ -411,36 +421,94 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
     );
   };
 
-  const consolidateQuestions = (survivor: Task, ids: readonly number[]) => {
-    const duplicates = [...new Set(ids)]
-      .filter((id) => id !== survivor.id)
-      .map((id) => {
+  const resolveConsolidationPlan = (
+    survivor: Task,
+    ids: readonly number[],
+    degradeOnConflict: boolean,
+  ): {
+    duplicates: Task[];
+    format: Task;
+    answer: { input: NeedsYouTask["input"]; options: string[] };
+  } => {
+    const uniqueIds = [...new Set(ids)].filter((id) => id !== survivor.id);
+    if (!degradeOnConflict) {
+      const duplicates = uniqueIds.map((id) => {
         const task = get(id);
         if (task?.kind !== "question" || task.resolved_at !== null)
           throw new Error(`Needs you question ${id} is no longer open.`);
         return task;
       });
-    // A native Yes/No field needs a Yes/No answer even when another site used text.
-    const format =
-      [survivor, ...duplicates].find((task) => task.input === "boolean") ??
-      survivor;
-    const answer = {
+      // A native Yes/No field needs a Yes/No answer even when another site used text.
+      const format =
+        [survivor, ...duplicates].find((task) => task.input === "boolean") ??
+        survivor;
+      const answer = {
+        input: toTask(format).input,
+        options: JSON.parse(format.options_json) as string[],
+      };
+      for (const task of [survivor, ...duplicates]) {
+        if (!sameFormat(task, answer) && !compatibleYesNoFormat(task, answer))
+          throw new Error(
+            `Needs you question ${task.id} uses an incompatible answer format.`,
+          );
+      }
+      return { duplicates, format, answer };
+    }
+
+    const duplicates: Task[] = [];
+    let format: Task = survivor;
+    let answer = {
       input: toTask(format).input,
       options: JSON.parse(format.options_json) as string[],
     };
-    for (const task of [survivor, ...duplicates]) {
-      if (!sameFormat(task, answer) && !compatibleYesNoFormat(task, answer))
-        throw new Error(
-          `Needs you question ${task.id} uses an incompatible answer format.`,
-        );
+    for (const id of uniqueIds) {
+      const candidate = get(id);
+      if (candidate?.kind !== "question" || candidate.resolved_at !== null)
+        continue;
+      if (
+        !sameFormat(candidate, answer) &&
+        !compatibleYesNoFormat(candidate, answer)
+      )
+        continue;
+      if (format.input !== "boolean" && candidate.input === "boolean") {
+        const nextAnswer = {
+          input: toTask(candidate).input,
+          options: JSON.parse(candidate.options_json) as string[],
+        };
+        if (
+          [survivor, ...duplicates].every(
+            (existing) =>
+              sameFormat(existing, nextAnswer) ||
+              compatibleYesNoFormat(existing, nextAnswer),
+          )
+        ) {
+          format = candidate;
+          answer = nextAnswer;
+        } else {
+          continue;
+        }
+      }
+      duplicates.push(candidate);
     }
-    if (!sameFormat(survivor, answer)) {
+    return { duplicates, format, answer };
+  };
+
+  const applyConsolidationPlan = (
+    survivor: Task,
+    plan: {
+      duplicates: Task[];
+      format: Task;
+      answer: { input: NeedsYouTask["input"]; options: string[] };
+    },
+  ) => {
+    if (plan.duplicates.length === 0) return survivor;
+    if (!sameFormat(survivor, plan.answer)) {
       sql("UPDATE needs_you SET input='boolean',options_json=? WHERE id=?").run(
-        format.options_json,
+        plan.format.options_json,
         survivor.id,
       );
     }
-    for (const task of [survivor, ...duplicates]) {
+    for (const task of [survivor, ...plan.duplicates]) {
       sql(`UPDATE application_needs_you
         SET task_id=?, question_context_json=COALESCE(question_context_json, ?)
         WHERE task_id=?`).run(
@@ -1397,9 +1465,10 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
 
     request(
       input: RequestNeedsYouInput,
-      options: { reuseAnswers?: boolean } = {},
+      options: { reuseAnswers?: boolean; degradeOnConflict?: boolean } = {},
     ): RequestNeedsYouResult {
       const value = RequestNeedsYouInputSchema.parse(input);
+      const degrade = options.degradeOnConflict === true;
       if (value.kind === "question")
         value.prompt = stripSelectPlaceholderSuffix(
           cleanFormQuestionPrompt(value.prompt) || value.prompt,
@@ -1468,22 +1537,25 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
             if (
               !sameFormat(previous, value) &&
               !compatibleYesNoQuestion(previous, value)
-            )
-              throw new Error(
-                "A shared question key must use the same answer format.",
-              );
-            try {
-              const answer = validateAnswer(
-                {
-                  input: value.input,
-                  options_json: JSON.stringify(value.options),
-                },
-                previous.answer,
-              );
-              link(value, previous.id);
-              return { status: "answered", answer };
-            } catch {
-              // A text answer other than Yes/No does not answer native choices.
+            ) {
+              if (!degrade)
+                throw new Error(
+                  "A shared question key must use the same answer format.",
+                );
+            } else {
+              try {
+                const answer = validateAnswer(
+                  {
+                    input: value.input,
+                    options_json: JSON.stringify(value.options),
+                  },
+                  previous.answer,
+                );
+                link(value, previous.id);
+                return { status: "answered", answer };
+              } catch {
+                // A text answer other than Yes/No does not answer native choices.
+              }
             }
           }
           const saved = value.reusePrompt
@@ -1498,21 +1570,24 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
               )
             : findAnswerRecord(value.key, value.scope);
           if (saved) {
-            if (!value.reusePrompt && !sameFormat(saved, value))
-              throw new Error(
-                "A shared question key must use the same answer format.",
-              );
-            try {
-              const answer = validateAnswer(
-                {
-                  input: value.input,
-                  options_json: JSON.stringify(value.options),
-                },
-                saved.answer,
-              );
-              return { status: "answered", answer };
-            } catch {
-              /* A remembered answer must still fit this form's own choices. */
+            if (!value.reusePrompt && !sameFormat(saved, value)) {
+              if (!degrade)
+                throw new Error(
+                  "A shared question key must use the same answer format.",
+                );
+            } else {
+              try {
+                const answer = validateAnswer(
+                  {
+                    input: value.input,
+                    options_json: JSON.stringify(value.options),
+                  },
+                  saved.answer,
+                );
+                return { status: "answered", answer };
+              } catch {
+                /* A remembered answer must still fit this form's own choices. */
+              }
             }
           }
         }
@@ -1523,9 +1598,11 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           value.kind === "question"
             ? value.key
             : applicationAccessKey(value.applicationId, value.fieldKey);
+        let effectiveExistingQuestionId = value.existingQuestionId;
+        let effectiveConsolidateQuestionIds = value.consolidateQuestionIds;
         const named =
-          value.kind === "question" && value.existingQuestionId
-            ? get(value.existingQuestionId)
+          value.kind === "question" && effectiveExistingQuestionId
+            ? get(effectiveExistingQuestionId)
             : undefined;
         const explicit =
           named?.kind === "question" &&
@@ -1533,7 +1610,11 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           (sameFormat(named, value) || compatibleYesNoFormat(named, value))
             ? named
             : undefined;
-        if (value.consolidateQuestionIds?.length && !explicit)
+        if (!explicit && effectiveExistingQuestionId !== undefined && degrade) {
+          effectiveExistingQuestionId = undefined;
+          effectiveConsolidateQuestionIds = undefined;
+        }
+        if (effectiveConsolidateQuestionIds?.length && !explicit)
           throw new Error(
             "The surviving Needs you question must be open and use a compatible answer format.",
           );
@@ -1599,22 +1680,58 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           );
           task = get(task.id)!;
         }
+        let effectiveTaskKey = taskKey;
+        let shouldUpgradeTaskToBoolean = false;
         if (task && !sameFormat(task, value)) {
           if (
             (explicit && compatibleYesNoFormat(task, value)) ||
             compatibleYesNoQuestion(task, value)
           ) {
             // Native choices validate both renderings. Never downgrade them to text.
-            if (value.input === "boolean") {
-              sql(
-                "UPDATE needs_you SET input='boolean',options_json=? WHERE id=?",
-              ).run(JSON.stringify(value.options), task.id);
-              task = get(task.id)!;
-            }
+            if (value.input === "boolean") shouldUpgradeTaskToBoolean = true;
+          } else if (degrade && value.kind === "question") {
+            effectiveExistingQuestionId = undefined;
+            effectiveConsolidateQuestionIds = undefined;
+            effectiveTaskKey = `${value.key}:fmt:${formatDigest(value)}`;
+            const disambiguated = sql(
+              `SELECT * FROM needs_you WHERE kind = ? AND answer_key = ? AND country = ?
+                AND site_origin = ? AND resolved_at IS NULL`,
+            ).get(
+              value.kind,
+              effectiveTaskKey,
+              value.scope.country,
+              value.scope.siteOrigin,
+            ) as Task | undefined;
+            task =
+              disambiguated &&
+              (sameFormat(disambiguated, value) ||
+                compatibleYesNoFormat(disambiguated, value))
+                ? disambiguated
+                : undefined;
           } else
             throw new Error(
               "A shared question key must use the same answer format.",
             );
+        }
+        const consolidationPlan =
+          task && effectiveConsolidateQuestionIds?.length
+            ? resolveConsolidationPlan(
+                shouldUpgradeTaskToBoolean
+                  ? {
+                      ...task,
+                      input: "boolean",
+                      options_json: JSON.stringify(value.options),
+                    }
+                  : task,
+                effectiveConsolidateQuestionIds,
+                degrade,
+              )
+            : null;
+        if (task && shouldUpgradeTaskToBoolean) {
+          sql(
+            "UPDATE needs_you SET input='boolean',options_json=? WHERE id=?",
+          ).run(JSON.stringify(value.options), task.id);
+          task = get(task.id)!;
         }
         if (!task) {
           const created = sql(
@@ -1623,7 +1740,7 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           ).run(
             value.kind,
-            taskKey,
+            effectiveTaskKey,
             value.scope.country,
             value.scope.siteOrigin,
             value.prompt,
@@ -1638,9 +1755,18 @@ export function createNeedsYouStore(store: JobStore, changed: () => void) {
           );
           task = get(Number(created.lastInsertRowid))!;
         }
-        if (value.consolidateQuestionIds?.length)
-          task = consolidateQuestions(task, value.consolidateQuestionIds);
-        link(value, task.id);
+        if (consolidationPlan && consolidationPlan.duplicates.length > 0)
+          task = applyConsolidationPlan(task, consolidationPlan);
+        link(
+          effectiveExistingQuestionId === value.existingQuestionId
+            ? value
+            : {
+                ...value,
+                existingQuestionId: effectiveExistingQuestionId,
+                consolidateQuestionIds: effectiveConsolidateQuestionIds,
+              },
+          task.id,
+        );
         if (value.askReason) {
           const earlier = toTask(task).askReason?.eligibilityContext;
           const current = value.askReason.eligibilityContext;

@@ -761,6 +761,104 @@ it("leaves all open cards and links intact when a requested duplicate has an inc
   expect(memory.details(duplicate.task.id)?.applications).toHaveLength(1);
 });
 
+it("degradeOnConflict preserves separate incompatible cards and tolerates stale-ID consolidation races", () => {
+  const { jobs, applications } = open();
+  applications.applyJobs({ selection: { ids: add(jobs, 4) } });
+  const [first, second, third, fourth] = [
+    applications.claimNext()!,
+    applications.claimNext()!,
+    applications.claimNext()!,
+    applications.claimNext()!,
+  ];
+  const memory = applications.needsYou;
+
+  // Existing open choice card + open text card (app=298 shape).
+  const choiceCard = memory.request(
+    question(first.id, first.attempt, {
+      key: "canonical-region-choice",
+      fieldKey: "region",
+      input: "choice",
+      options: ["EMEA", "Americas", "APAC"],
+      prompt: "Which region can you work from?",
+    }),
+    { reuseAnswers: false },
+  );
+  const textCard = memory.request(
+    question(second.id, second.attempt, {
+      key: "canonical-location-text",
+      fieldKey: "location",
+      input: "text",
+      options: [],
+      prompt: "Where are you located?",
+    }),
+    { reuseAnswers: false },
+  );
+  if (choiceCard.status !== "needs_you" || textCard.status !== "needs_you")
+    throw new Error("Expected two open cards.");
+
+  // Grouped text item naming incompatible choice card as survivor + open text card to merge.
+  const degraded = memory.request(
+    question(third.id, third.attempt, {
+      key: "canonical-grouped-location",
+      fieldKey: "group_location",
+      input: "text",
+      options: [],
+      prompt: "Which region and city are you located in?",
+      existingQuestionId: choiceCard.task.id,
+      consolidateQuestionIds: [textCard.task.id],
+    }),
+    { reuseAnswers: false, degradeOnConflict: true },
+  );
+  expect(degraded.status).toBe("needs_you");
+  if (degraded.status !== "needs_you") throw new Error("Expected needs_you.");
+  expect(degraded.task.id).not.toBe(choiceCard.task.id);
+  expect(degraded.task.input).toBe("text");
+  expect(applications.getApplication(third.id)?.state).toBe("needs_you");
+  // Both pre-existing cards remain untouched and separate.
+  expect(memory.details(choiceCard.task.id)?.applications).toHaveLength(1);
+  expect(memory.details(textCard.task.id)?.applications).toHaveLength(1);
+
+  // Close textCard concurrently (stale-ID race) and request consolidation referencing it + incompatible choiceCard.
+  memory.answer({ id: textCard.task.id, answer: "Berlin", remember: false });
+  const staleConsolidated = memory.request(
+    question(fourth.id, fourth.attempt, {
+      key: "canonical-fourth-location",
+      fieldKey: "location_4",
+      input: "text",
+      options: [],
+      prompt: "Which region and city are you located in?",
+      existingQuestionId: degraded.task.id,
+      consolidateQuestionIds: [textCard.task.id, choiceCard.task.id],
+    }),
+    { reuseAnswers: false, degradeOnConflict: true },
+  );
+  expect(staleConsolidated).toMatchObject({
+    status: "needs_you",
+    task: { id: degraded.task.id, input: "text" },
+  });
+  expect(applications.getApplication(fourth.id)?.state).toBe("needs_you");
+  expect(memory.details(degraded.task.id)?.applications).toHaveLength(2);
+  expect(memory.details(choiceCard.task.id)?.applications).toHaveLength(1);
+
+  // Shared-key format mismatch disambiguates cleanly instead of colliding on needs_you_open_key.
+  const keyMismatch = memory.request(
+    question(fourth.id, fourth.attempt, {
+      key: "canonical-region-choice",
+      fieldKey: "region_freeform",
+      input: "text",
+      options: [],
+      prompt: "Which region can you work from?",
+    }),
+    { reuseAnswers: false, degradeOnConflict: true },
+  );
+  expect(keyMismatch.status).toBe("needs_you");
+  if (keyMismatch.status !== "needs_you")
+    throw new Error("Expected needs_you.");
+  expect(keyMismatch.task.id).not.toBe(choiceCard.task.id);
+  expect(keyMismatch.task.input).toBe("text");
+  expect(memory.details(choiceCard.task.id)?.applications).toHaveLength(1);
+});
+
 it.each(meanings.cases)(
   "remembered question replay: $saved -> $asked",
   (entry) => {
@@ -3411,8 +3509,13 @@ it.each(["submit", "ledger", "person", "skip", "stop preparation"] as const)(
 
 it("readFitCompanyApplicationHistory includes dispositions, send_outcomes, recorded form URLs, tracker outcomes, and legal-form aliases", () => {
   const { jobs, applications } = open();
-  const [sentNoApplyUrl, blockedAlias, failedQuota, ledgerDecline, trackedReject] =
-    add(jobs, 5, "found") as [number, number, number, number, number];
+  const [
+    sentNoApplyUrl,
+    blockedAlias,
+    failedQuota,
+    ledgerDecline,
+    trackedReject,
+  ] = add(jobs, 5, "found") as [number, number, number, number, number];
   const at = "2026-12-01T12:00:00.000Z";
   const time = Date.parse(at);
 
@@ -3565,9 +3668,8 @@ it("readFitCompanyApplicationHistory includes dispositions, send_outcomes, recor
     }),
   ]);
   expect(
-    applications
-      .history()
-      .applications.find((row) => row.id === sentAppId)?.recordedUrls,
+    applications.history().applications.find((row) => row.id === sentAppId)
+      ?.recordedUrls,
   ).toEqual([
     "https://soundsnap.careers-page.test/jobs/15260662-5778-4c65-a2f7-e831a0dbbb71/apply",
   ]);
@@ -3600,7 +3702,9 @@ it("readFitCompanyApplicationHistory includes dispositions, send_outcomes, recor
     expect.objectContaining({
       company: "Hostaway",
       state: "not_submitted",
-      recordedUrls: ["https://hostaway.recruitee.test/o/senior-backend-engineer"],
+      recordedUrls: [
+        "https://hostaway.recruitee.test/o/senior-backend-engineer",
+      ],
       evidence: ["You've already applied for this job."],
     }),
   ]);
@@ -3903,7 +4007,11 @@ it.each(["block", "closed", "failed_submission"] as const)(
     const row = applications.claimNext()!;
     if (kind === "block") {
       expect(
-        applications.block(row.id, row.attempt, "Employer blocks this account."),
+        applications.block(
+          row.id,
+          row.attempt,
+          "Employer blocks this account.",
+        ),
       ).toBe(true);
     } else if (kind === "closed") {
       expect(
@@ -4860,7 +4968,10 @@ it("answering a job-specific Needs you question on the same ATS wakes only that 
       prompt: "Why do you want to work here?",
       input: "text",
       reusePrompt: false,
-      askReason: { kind: "no_source", detail: "Job-specific motivation question." },
+      askReason: {
+        kind: "no_source",
+        detail: "Job-specific motivation question.",
+      },
     }),
     { reuseAnswers: false },
   );
@@ -4875,7 +4986,10 @@ it("answering a job-specific Needs you question on the same ATS wakes only that 
       prompt: "Why do you want to work here?",
       input: "text",
       reusePrompt: false,
-      askReason: { kind: "no_source", detail: "Job-specific motivation question." },
+      askReason: {
+        kind: "no_source",
+        detail: "Job-specific motivation question.",
+      },
     }),
     { reuseAnswers: false },
   );
@@ -5094,7 +5208,9 @@ it("answering and remembering Card A leaves a reworded Card B (different answer_
     settledBy: Date.now() + 60_000,
     activeIds: [] as number[],
   };
-  expect(reopened.applications.claimNext(new Set(), eligible)?.id).toBe(appA.id);
+  expect(reopened.applications.claimNext(new Set(), eligible)?.id).toBe(
+    appA.id,
+  );
   expect(reopened.applications.claimNext(new Set(), eligible)).toBeNull();
 
   // Saved-answer reuse during a normal application run remains intact.
@@ -5166,7 +5282,9 @@ it("queues and claims shortlisted jobs without pre-written resumes when writeRes
   expect(resumes.countReady(filter)).toBe(0);
   expect(resumes.countReady(filter, true)).toBe(2);
   expect(resumes.applyReadyIds(ids)).toEqual(new Set([unwritten!, queued!]));
-  expect(resumes.bulkApplyReadyIds(ids)).toEqual(new Set([unwritten!, queued!]));
+  expect(resumes.bulkApplyReadyIds(ids)).toEqual(
+    new Set([unwritten!, queued!]),
+  );
 
   const firstQueue = applications.applyJobs({ selection: { ids } });
   expect(firstQueue).toMatchObject({
@@ -5460,7 +5578,9 @@ it("readFitCompanyApplicationHistory honors effective send_outcomes revisions an
   expect(history.get("revfitmixed")?.priorSends).toEqual([
     expect.objectContaining({
       submittedAt: t2,
-      recordedUrls: ["https://jobs.ashby.test/revfitmixed/confirmed-role/application"],
+      recordedUrls: [
+        "https://jobs.ashby.test/revfitmixed/confirmed-role/application",
+      ],
       evidence: ["Second attempt confirmed submitted."],
     }),
   ]);

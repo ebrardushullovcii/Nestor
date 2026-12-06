@@ -988,6 +988,26 @@ test("an open shared Needs you question is shown with its bindings and can be li
             { id: 3, jobId: 5, title: "Developer", company: "Example" },
           ],
         },
+        {
+          id: 43,
+          prompt: "Can you complete a live coding test without AI?",
+          input: "text",
+          options: [],
+          siteOrigin: "https://apply.example.test",
+          applications: [
+            { id: 4, jobId: 6, title: "Engineer", company: "Example" },
+          ],
+        },
+        {
+          id: 44,
+          prompt: "Will you do an unassisted coding assessment?",
+          input: "text",
+          options: [],
+          siteOrigin: "https://apply.example.test",
+          applications: [
+            { id: 5, jobId: 7, title: "Backend", company: "Example" },
+          ],
+        },
       ],
     },
   );
@@ -1019,6 +1039,358 @@ test("an open shared Needs you question is shown with its bindings and can be li
     existingQuestionId: 42,
     consolidateQuestionIds: [43, 44],
     currentFieldBinding: { pageUrl: input.application.startingUrl },
+  });
+});
+
+test("finish rejects incompatible multi-ref grouped existingQuestionId / consolidateQuestionIds in-loop so the model self-corrects (app=298)", async () => {
+  const input = config(
+    page({
+      controls: [
+        {
+          ...nameControl(),
+          index: 0,
+          id: "region",
+          name: "region",
+          tagName: "select",
+          inputType: "",
+          label: "Preferred region",
+          value: "",
+          options: ["EMEA", "Americas", "APAC"],
+        },
+        {
+          ...nameControl(),
+          index: 1,
+          id: "city",
+          name: "city",
+          tagName: "input",
+          inputType: "text",
+          label: "City and country",
+          value: "",
+          options: [],
+        },
+      ],
+    }),
+    {
+      openNeedsYouQuestions: [
+        {
+          id: 101,
+          prompt: "Which region can you work from?",
+          input: "choice",
+          options: ["EMEA", "Americas", "APAC"],
+          siteOrigin: "https://canonical.example.test",
+          applications: [
+            { id: 201, jobId: 501, title: "Engineer", company: "Canonical" },
+          ],
+        },
+        {
+          id: 102,
+          prompt: "Where are you currently located?",
+          input: "text",
+          options: [],
+          siteOrigin: "https://canonical.example.test",
+          applications: [
+            { id: 202, jobId: 502, title: "Engineer", company: "Canonical" },
+          ],
+        },
+      ],
+    },
+  );
+  const client = model([
+    {
+      name: "finish",
+      args: {
+        reason: "Location details are needed.",
+        needsPerson: true,
+        forPerson: [
+          {
+            refs: ["c0", "c1"],
+            question: "Which region and city are you located in?",
+            existingQuestionId: 101,
+            consolidateQuestionIds: [102],
+          },
+        ],
+      },
+    },
+    {
+      name: "finish",
+      args: {
+        reason: "Location details are needed.",
+        needsPerson: true,
+        forPerson: [
+          {
+            refs: ["c0", "c1"],
+            question: "Which region and city are you located in?",
+            existingQuestionId: 102,
+          },
+        ],
+      },
+    },
+  ]);
+
+  const result = await runApplyAgent(input, client);
+  expect(vi.mocked(client.chatWithTools)).toHaveBeenCalledTimes(2);
+  const secondTurnMessages = vi.mocked(client.chatWithTools).mock.calls[1][0];
+  const toolErrorMessage = secondTurnMessages.find(
+    (msg) =>
+      msg.role === "tool" &&
+      String(msg.content).includes("existingQuestionId=101"),
+  );
+  expect(toolErrorMessage).toBeDefined();
+  expect(String(toolErrorMessage?.content)).toContain(
+    'input="choice", options=["EMEA","Americas","APAC"]',
+  );
+  expect(String(toolErrorMessage?.content)).toContain(
+    'input="text", options=[]',
+  );
+  expect(result.pauses).toHaveLength(1);
+  expect(result.pauses[0]?.questions).toHaveLength(1);
+  expect(result.pauses[0]?.questions?.[0]).toMatchObject({
+    prompt: "Which region and city are you located in?",
+    answerControlType: "text",
+    existingQuestionId: 102,
+  });
+  expect(
+    result.pauses[0]?.questions?.[0]?.consolidateQuestionIds,
+  ).toBeUndefined();
+});
+
+test("finish rejects missing or closed existingQuestionId / consolidateQuestionIds in-loop without exiting", async () => {
+  const input = config(
+    page({
+      controls: [
+        { ...nameControl(), ref: "c0", label: "Preferred start date" },
+      ],
+    }),
+    {
+      openNeedsYouQuestions: [
+        {
+          id: 55,
+          prompt: "When can you start?",
+          input: "text",
+          options: [],
+          siteOrigin: "https://apply.example.test",
+          applications: [
+            { id: 10, jobId: 20, title: "Engineer", company: "Example" },
+          ],
+        },
+      ],
+    },
+  );
+  const client = model([
+    {
+      name: "finish",
+      args: {
+        reason: "Start date is needed.",
+        needsPerson: true,
+        forPerson: [
+          {
+            ref: "c0",
+            existingQuestionId: 55,
+            consolidateQuestionIds: [999],
+          },
+        ],
+      },
+    },
+    {
+      name: "finish",
+      args: {
+        reason: "Start date is needed.",
+        needsPerson: true,
+        forPerson: [
+          {
+            ref: "c0",
+            existingQuestionId: 55,
+          },
+        ],
+      },
+    },
+  ]);
+
+  const result = await runApplyAgent(input, client);
+  expect(vi.mocked(client.chatWithTools)).toHaveBeenCalledTimes(2);
+  const secondTurnMessages = vi.mocked(client.chatWithTools).mock.calls[1][0];
+  const toolErrorMessage = secondTurnMessages.find(
+    (msg) => msg.role === "tool" && String(msg.content).includes("999"),
+  );
+  expect(String(toolErrorMessage?.content)).toContain(
+    "missing or no longer open",
+  );
+  expect(String(toolErrorMessage?.content)).toContain(
+    'id=55 (input="text", options=[])',
+  );
+  expect(result.pauses[0]?.question).toMatchObject({
+    existingQuestionId: 55,
+  });
+});
+
+test("finish rejects cross-item same-survivor collision, duplicate consolidateQuestionIds, settledQuestionIds overlap, and does not taint compatible duplicates", async () => {
+  const input = config(
+    page({
+      controls: [
+        {
+          ...nameControl(),
+          index: 0,
+          id: "q0",
+          name: "q0",
+          label: "Preferred start date",
+          value: "",
+        },
+        {
+          ...nameControl(),
+          index: 1,
+          id: "q1",
+          name: "q1",
+          label: "Earliest relocation date",
+          value: "",
+        },
+        {
+          ...nameControl(),
+          index: 2,
+          id: "q2",
+          name: "q2",
+          tagName: "select",
+          inputType: "",
+          label: "Preferred region",
+          value: "",
+          options: ["EMEA", "APAC"],
+        },
+      ],
+    }),
+    {
+      openNeedsYouQuestions: [
+        {
+          id: 71,
+          prompt: "When can you start?",
+          input: "text",
+          options: [],
+          siteOrigin: "https://apply.example.test",
+          applications: [
+            { id: 10, jobId: 20, title: "Engineer", company: "Example" },
+          ],
+        },
+        {
+          id: 72,
+          prompt: "Start date availability?",
+          input: "text",
+          options: [],
+          siteOrigin: "https://apply.example.test",
+          applications: [
+            { id: 11, jobId: 21, title: "Engineer", company: "Example" },
+          ],
+        },
+        {
+          id: 73,
+          prompt: "Which region can you work from?",
+          input: "choice",
+          options: ["EMEA", "APAC"],
+          siteOrigin: "https://apply.example.test",
+          applications: [
+            { id: 12, jobId: 22, title: "Engineer", company: "Example" },
+          ],
+        },
+        {
+          id: 74,
+          prompt: "Preferred work region?",
+          input: "choice",
+          options: ["EMEA", "APAC"],
+          siteOrigin: "https://apply.example.test",
+          applications: [
+            { id: 13, jobId: 23, title: "Engineer", company: "Example" },
+          ],
+        },
+        {
+          id: 75,
+          prompt: "Are you willing to relocate?",
+          input: "boolean",
+          options: ["Yes", "No"],
+          siteOrigin: "https://apply.example.test",
+          applications: [
+            { id: 14, jobId: 24, title: "Engineer", company: "Example" },
+          ],
+        },
+        {
+          id: 76,
+          prompt: "Earliest availability?",
+          input: "text",
+          options: [],
+          siteOrigin: "https://apply.example.test",
+          applications: [
+            { id: 15, jobId: 25, title: "Engineer", company: "Example" },
+          ],
+        },
+      ],
+    },
+  );
+
+  const client = model([
+    // Turn 1: two distinct items name the same survivor 71, repeat dup 76 across items, and overlap
+    // settledQuestionIds with BOTH existingQuestionId (71) and consolidateQuestionIds (72);
+    // item 3 has choice survivor 73 with incompatible boolean dup 75 AND compatible choice dup 74.
+    {
+      name: "finish",
+      args: {
+        reason: "Dates and region needed.",
+        needsPerson: true,
+        settledQuestionIds: [71, 72],
+        forPerson: [
+          {
+            ref: "c0",
+            existingQuestionId: 71,
+            consolidateQuestionIds: [72, 76],
+          },
+          { ref: "c1", existingQuestionId: 71, consolidateQuestionIds: [76] },
+          {
+            ref: "c2",
+            existingQuestionId: 73,
+            consolidateQuestionIds: [75, 74],
+          },
+        ],
+      },
+    },
+    // Turn 2: model self-corrects with distinct survivors and only compatible consolidation.
+    {
+      name: "finish",
+      args: {
+        reason: "Dates and region needed.",
+        needsPerson: true,
+        forPerson: [
+          { ref: "c0", existingQuestionId: 71, consolidateQuestionIds: [76] },
+          { ref: "c1" },
+          { ref: "c2", existingQuestionId: 73, consolidateQuestionIds: [74] },
+        ],
+      },
+    },
+  ]);
+
+  const result = await runApplyAgent(input, client);
+  expect(vi.mocked(client.chatWithTools)).toHaveBeenCalledTimes(2);
+  const secondTurnMessages = vi.mocked(client.chatWithTools).mock.calls[1][0];
+  const toolError = String(
+    secondTurnMessages.find(
+      (msg) =>
+        msg.role === "tool" &&
+        String(msg.content).includes("existingQuestionId=71"),
+    )?.content ?? "",
+  );
+  expect(toolError).toContain("already used by another item");
+  expect(toolError).toContain("already consolidates into 71");
+  expect(toolError).toContain(
+    "existingQuestionId=71 is also listed in settledQuestionIds",
+  );
+  expect(toolError).toContain(
+    "consolidateQuestionIds includes 72, which is also listed in settledQuestionIds",
+  );
+  // Incompatible boolean dup 75 is flagged, while compatible choice dup 74 is NOT falsely tainted!
+  expect(toolError).toContain("consolidateQuestionIds includes 75");
+  expect(toolError).not.toContain("consolidateQuestionIds includes 74");
+  expect(result.pauses[0]?.questions).toHaveLength(3);
+  expect(result.pauses[0]?.questions?.[0]).toMatchObject({
+    existingQuestionId: 71,
+    consolidateQuestionIds: [76],
+  });
+  expect(result.pauses[0]?.questions?.[2]).toMatchObject({
+    existingQuestionId: 73,
+    consolidateQuestionIds: [74],
   });
 });
 
