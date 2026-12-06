@@ -1,8 +1,12 @@
 import { describe, expect, test } from "vitest";
 import {
+  countTextLines,
   evaluateMonolithRatchet,
   isProductionSourceFile,
+  parseAddedNameStatusZ,
+  parseBaseArg,
   parseNumstat,
+  resolveDiffMode,
 } from "./check-structure.mjs";
 
 describe("check-structure monolith anti-ratchet", () => {
@@ -28,7 +32,41 @@ describe("check-structure monolith anti-ratchet", () => {
     });
   });
 
-  test("passes when a new production module is extracted in the same package", () => {
+  test("rejects unrelated same-package files and 1-line stub files as extraction waivers", () => {
+    const unrelatedDirResult = evaluateMonolithRatchet({
+      diffEntries: [
+        {
+          path: "packages/browser-agent/src/apply/apply-agent.ts",
+          added: 140,
+          deleted: 20,
+          netDelta: 120,
+        },
+      ],
+      addedFiles: new Set([
+        "packages/browser-agent/src/search/unrelated-helper.ts",
+      ]),
+      getBaseLineCount: () => 3700,
+      getAddedLineCount: () => 100,
+    });
+    expect(unrelatedDirResult.violations).toHaveLength(1);
+
+    const stubFileResult = evaluateMonolithRatchet({
+      diffEntries: [
+        {
+          path: "packages/browser-agent/src/apply/apply-agent.ts",
+          added: 140,
+          deleted: 20,
+          netDelta: 120,
+        },
+      ],
+      addedFiles: new Set(["packages/browser-agent/src/apply/empty-stub.ts"]),
+      getBaseLineCount: () => 3700,
+      getAddedLineCount: () => 1,
+    });
+    expect(stubFileResult.violations).toHaveLength(1);
+  });
+
+  test("passes when a substantial module is extracted in the same subsystem directory", () => {
     const result = evaluateMonolithRatchet({
       diffEntries: [
         {
@@ -42,13 +80,50 @@ describe("check-structure monolith anti-ratchet", () => {
         "packages/browser-agent/src/apply/apply-upload-policy.ts",
       ]),
       getBaseLineCount: () => 3700,
+      getAddedLineCount: () => 45,
     });
 
     expect(result.violations).toHaveLength(0);
     expect(result.excusedByExtraction).toHaveLength(1);
   });
 
-  test("ignores <= +100 net growth, files <= 2000 base lines, and test files", () => {
+  test("handles exact 2000-line boundary with trailing newline cleanly", () => {
+    const exact2000WithNewline = `${"x\n".repeat(2000)}`;
+    const exact2001WithNewline = `${"x\n".repeat(2001)}`;
+    expect(countTextLines(exact2000WithNewline)).toBe(2000);
+    expect(countTextLines(exact2001WithNewline)).toBe(2001);
+    expect(countTextLines("")).toBe(0);
+
+    const at2000 = evaluateMonolithRatchet({
+      diffEntries: [
+        {
+          path: "packages/job-finder/src/job-search/pipeline.ts",
+          added: 120,
+          deleted: 0,
+          netDelta: 120,
+        },
+      ],
+      addedFiles: new Set<string>(),
+      getBaseLineCount: () => countTextLines(exact2000WithNewline),
+    });
+    expect(at2000.violations).toHaveLength(0);
+
+    const at2001 = evaluateMonolithRatchet({
+      diffEntries: [
+        {
+          path: "packages/job-finder/src/job-search/pipeline.ts",
+          added: 120,
+          deleted: 0,
+          netDelta: 120,
+        },
+      ],
+      addedFiles: new Set<string>(),
+      getBaseLineCount: () => countTextLines(exact2001WithNewline),
+    });
+    expect(at2001.violations).toHaveLength(1);
+  });
+
+  test("ignores <= +100 net growth and test files", () => {
     const result = evaluateMonolithRatchet({
       diffEntries: [
         {
@@ -58,12 +133,6 @@ describe("check-structure monolith anti-ratchet", () => {
           netDelta: 100,
         },
         {
-          path: "packages/job-finder/src/job-search/pipeline.ts",
-          added: 250,
-          deleted: 10,
-          netDelta: 240,
-        },
-        {
           path: "packages/browser-agent/src/apply/apply-agent.test.ts",
           added: 300,
           deleted: 0,
@@ -71,8 +140,7 @@ describe("check-structure monolith anti-ratchet", () => {
         },
       ],
       addedFiles: new Set<string>(),
-      getBaseLineCount: (filePath: string) =>
-        filePath.endsWith("pipeline.ts") ? 1450 : 3700,
+      getBaseLineCount: () => 3700,
     });
 
     expect(result.violations).toHaveLength(0);
@@ -86,9 +154,9 @@ describe("check-structure monolith anti-ratchet", () => {
     ).toBe(true);
   });
 
-  test("parses git diff --numstat cleanly and skips binary rows", () => {
+  test("parses NUL-delimited -z --no-renames numstat and name-status outputs and --base=<ref>", () => {
     const parsed = parseNumstat(
-      "12\t4\tpackages/job-finder/src/job-search/fit-queue.ts\n-\t-\tassets/logo.png\n",
+      "12\t4\tpackages/job-finder/src/job-search/fit-queue.ts\0-\t-\tassets/logo.png\0",
     );
     expect(parsed).toEqual([
       {
@@ -98,5 +166,29 @@ describe("check-structure monolith anti-ratchet", () => {
         netDelta: 8,
       },
     ]);
+    const added = parseAddedNameStatusZ(
+      "A\0packages/browser-agent/src/apply/new-helper.ts\0M\0packages/browser-agent/src/apply/old.ts\0",
+    );
+    expect([...added]).toEqual([
+      "packages/browser-agent/src/apply/new-helper.ts",
+    ]);
+    expect(parseBaseArg(["--base=origin/main"])).toBe("origin/main");
+    expect(parseBaseArg(["--base", "origin/main"])).toBe("origin/main");
+  });
+
+  test("fails closed in PR CI when no base ref can be resolved", () => {
+    const res = resolveDiffMode(
+      [],
+      process.cwd(),
+      {
+        GITHUB_ACTIONS: "true",
+        GITHUB_EVENT_NAME: "pull_request",
+        GITHUB_BASE_REF: "main",
+      },
+      () => null,
+    );
+    expect(res).toMatchObject({
+      error: expect.stringContaining("failed closed"),
+    });
   });
 });

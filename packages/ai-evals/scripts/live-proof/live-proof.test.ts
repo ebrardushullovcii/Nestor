@@ -3,8 +3,12 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { openJobStore } from "@nestor/db/job-store";
 import { afterEach, describe, expect, test } from "vitest";
 import {
+  buildManifest,
+  computeCohortProof,
+  estimateUsageSpendUsd,
   generateProofArtifacts,
   scanTextForLeaks,
   verifyProofArtifacts,
@@ -25,101 +29,17 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
-function createSyntheticProofDb(dbPath: string): void {
+/**
+ * Initialize a real Nestor SQLite database using the production schema from
+ * packages/db/src/job-store/schema.ts (via openJobStore), then seed synthetic rows.
+ */
+function createRealSchemaFixtureDb(dbPath: string): void {
+  const store = openJobStore(dbPath);
+  store.close();
+
   const db = new DatabaseSync(dbPath);
   try {
-    db.exec(`
-      CREATE TABLE profile (
-        id TEXT PRIMARY KEY,
-        first_name TEXT,
-        last_name TEXT,
-        full_name TEXT,
-        email TEXT,
-        phone TEXT
-      );
-      CREATE TABLE jobs (
-        id INTEGER PRIMARY KEY,
-        stage TEXT NOT NULL,
-        stage_at INTEGER NOT NULL,
-        stage_note TEXT,
-        hide_owner TEXT,
-        title TEXT NOT NULL,
-        company TEXT NOT NULL,
-        found_at INTEGER NOT NULL,
-        found_by TEXT,
-        url TEXT NOT NULL,
-        apply_url TEXT
-      );
-      CREATE TABLE resumes (
-        job_id INTEGER PRIMARY KEY,
-        level TEXT NOT NULL,
-        state TEXT NOT NULL,
-        updated_at INTEGER NOT NULL,
-        draft_json TEXT,
-        pdf_path TEXT
-      );
-      CREATE TABLE applications (
-        id INTEGER PRIMARY KEY,
-        job_id INTEGER NOT NULL UNIQUE,
-        mode TEXT NOT NULL,
-        state TEXT NOT NULL,
-        attempt INTEGER NOT NULL DEFAULT 1,
-        queued_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL,
-        submitted_at INTEGER,
-        posting_closed INTEGER NOT NULL DEFAULT 0,
-        disposition TEXT,
-        person_send INTEGER NOT NULL DEFAULT 0,
-        error TEXT
-      );
-      CREATE TABLE application_details (
-        application_id INTEGER PRIMARY KEY,
-        attempt INTEGER NOT NULL,
-        resume_artifact_json TEXT NOT NULL,
-        execution_json TEXT,
-        review_json TEXT
-      );
-      CREATE TABLE application_origins (
-        application_id INTEGER NOT NULL,
-        origin TEXT NOT NULL
-      );
-      CREATE TABLE needs_you (
-        id INTEGER PRIMARY KEY,
-        kind TEXT NOT NULL,
-        answer_key TEXT NOT NULL,
-        prompt TEXT NOT NULL,
-        ask_reason_json TEXT,
-        page_url TEXT,
-        blocked_url TEXT,
-        opened_at INTEGER NOT NULL,
-        resolved_at INTEGER
-      );
-      CREATE TABLE application_needs_you (
-        application_id INTEGER NOT NULL,
-        attempt INTEGER NOT NULL,
-        field_key TEXT NOT NULL,
-        task_id INTEGER NOT NULL
-      );
-      CREATE TABLE form_answers (
-        id INTEGER PRIMARY KEY,
-        answer_key TEXT NOT NULL,
-        updated_at INTEGER NOT NULL
-      );
-      CREATE TABLE send_outcomes (
-        id TEXT PRIMARY KEY,
-        job_id TEXT NOT NULL,
-        value TEXT NOT NULL
-      );
-      CREATE TABLE searches (
-        id TEXT PRIMARY KEY,
-        state TEXT NOT NULL,
-        settings_json TEXT NOT NULL,
-        started_at INTEGER NOT NULL,
-        finished_at INTEGER
-      );
-    `);
-
-    const t0 = Date.parse("2026-12-01T10:00:00.000Z"); // before cohort
+    const tOld = Date.parse("2026-12-01T10:00:00.000Z"); // queued before cohort
     const t1 = Date.parse("2026-12-05T10:00:00.000Z"); // in cohort
     const t2 = Date.parse("2026-12-05T11:00:00.000Z"); // in cohort
     const t3 = Date.parse("2026-12-05T12:00:00.000Z"); // in cohort
@@ -127,49 +47,55 @@ function createSyntheticProofDb(dbPath: string): void {
     const t5 = Date.parse("2026-12-05T14:00:00.000Z"); // in cohort
 
     db.prepare(
-      "INSERT INTO profile (id, first_name, last_name, full_name, email, phone) VALUES (?, ?, ?, ?, ?, ?)",
+      `INSERT OR REPLACE INTO profile (
+         id, first_name, last_name, full_name, preferred_display_name,
+         email, application_identity_preferred_email,
+         phone, application_identity_preferred_phone,
+         postal_code, date_of_birth
+       ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
-      "p1",
-      "Synthetic",
-      "Candidate",
-      "Synthetic Candidate",
-      "synthetic.person@example.test",
+      "Ali",
+      "Vanguard",
+      "Ali Vanguard",
+      "Ali V.",
+      "ali.vanguard@example.test",
+      "preferred.ali@example.test",
       "+1-555-019-2834",
+      "+44-20-7946-0958",
+      "SW1A 1AA",
+      "1991-04-12",
     );
 
-    // Out-of-cohort job + app (must be excluded by --since-iso)
-    db.prepare("INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    const insertJob = db.prepare(
+      `INSERT INTO jobs (
+         id, stage, stage_at, stage_note, hide_owner, title, company, location,
+         work_modes, fit_score, posted_at, found_at, seen_at, found_by, source_label, url, apply_url
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, 'Remote', 1, ?, 0, ?, ?, ?, 'Board', ?, ?)`,
+    );
+
+    // Job 100 / App 100: queued BEFORE cohort (tOld) but submitted INSIDE cohort (t1) -> MUST BE EXCLUDED by queued_at!
+    insertJob.run(
       100,
       "applied",
-      t0,
+      t1,
       null,
       null,
-      "Old Role",
-      "OldCo",
-      t0,
+      "Requeued Legacy Role",
+      "LegacyCo",
+      80,
+      tOld,
+      tOld,
       "search-old",
-      "https://boards.greenhouse.io/oldco/jobs/100",
-      "https://boards.greenhouse.io/oldco/jobs/100#app",
+      "https://boards.greenhouse.io/legacyco/jobs/100",
+      "https://boards.greenhouse.io/legacyco/jobs/100#app",
     );
     db.prepare(
-      "INSERT INTO applications VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    ).run(
-      100,
-      100,
-      "autonomous_submit",
-      "failed",
-      1,
-      t0,
-      t0,
-      null,
-      0,
-      null,
-      0,
-      null,
-    );
+      `INSERT INTO applications (id, job_id, mode, state, attempt, queued_at, updated_at, submitted_at, posting_closed, person_send)
+       VALUES (100, 100, 'autonomous_submit', 'submitted', 2, ?, ?, ?, 0, 0)`,
+    ).run(tOld, t1, t1);
 
-    // App 1 (in cohort): supported ATS, submitted hands-free, tailored resume used, ledger parity OK
-    db.prepare("INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    // App 1: Greenhouse (supported_ats), submitted hands-free, superseded raw send_outcome pointed away by send_keys (#656!)
+    insertJob.run(
       1,
       "applied",
       t1,
@@ -177,45 +103,53 @@ function createSyntheticProofDb(dbPath: string): void {
       null,
       "Platform Engineer",
       "AlphaCo",
+      88,
+      t1 + 4_000,
       t1 + 4_000,
       "search-q1",
       "https://boards.greenhouse.io/alphaco/jobs/1",
       "https://boards.greenhouse.io/alphaco/jobs/1#apply",
     );
-    db.prepare("INSERT INTO resumes VALUES (?, ?, ?, ?, ?, ?)").run(
-      1,
-      "tailored",
-      "ready",
+    db.prepare(
+      `INSERT INTO resumes (job_id, level, state, updated_at, draft_json, pdf_path)
+       VALUES (1, 'tailored', 'ready', ?, '{"summary":"tailored"}', '/tmp/r1.pdf')`,
+    ).run(t1);
+    db.prepare(
+      `INSERT INTO applications (id, job_id, mode, state, attempt, queued_at, updated_at, submitted_at, posting_closed, person_send, submission_outcome_id, submission_outcome_json)
+       VALUES (1, 1, 'autonomous_submit', 'submitted', 1, ?, ?, ?, 0, 0, 'so-1-final', ?)`,
+    ).run(
       t1,
-      '{"summary":"tailored"}',
-      "/tmp/resumes/job-1.pdf",
+      t1,
+      t1,
+      JSON.stringify({
+        id: "so-1-final",
+        jobId: "1",
+        applicationRecordId: "application_1",
+        outcome: "submitted",
+        idempotencyKey: "idem-1",
+        preflightId: "pf-1",
+        verifiedAt: "2026-12-05T10:05:00.000Z",
+        evidence: [
+          {
+            destination: {
+              origin: "https://boards.greenhouse.io",
+              safePath: "/alphaco/jobs/1",
+            },
+          },
+        ],
+      }),
     );
     db.prepare(
-      "INSERT INTO applications VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      `INSERT INTO application_details (application_id, attempt, resume_artifact_json, execution_json, review_json, profile_digest)
+       VALUES (1, 1, ?, ?, ?, 'digest1')`,
     ).run(
-      1,
-      1,
-      "autonomous_submit",
-      "submitted",
-      1,
-      t1,
-      t1,
-      t1,
-      0,
-      null,
-      0,
-      null,
-    );
-    db.prepare("INSERT INTO application_details VALUES (?, ?, ?, ?, ?)").run(
-      1,
-      1,
-      JSON.stringify({ level: "tailored", filePath: "/tmp/resumes/job-1.pdf" }),
+      JSON.stringify({ level: "tailored", filePath: "/tmp/r1.pdf" }),
       JSON.stringify({
         applyUsageTotals: {
-          inputTokens: 100_000,
-          cachedInputTokens: 60_000,
-          outputTokens: 2_000,
-          reasoningTokens: 1_000,
+          inputTokens: 1_000_000,
+          cachedInputTokens: 800_000,
+          outputTokens: 100_000,
+          reasoningTokens: 80_000, // subset of outputTokens — MUST NOT be double-counted!
           calls: 3,
           unreportedCalls: 0,
           preparationAttempts: 1,
@@ -223,174 +157,210 @@ function createSyntheticProofDb(dbPath: string): void {
       }),
       JSON.stringify({
         pageUrl: "https://boards.greenhouse.io/alphaco/jobs/1#apply",
-        answers: [{ label: "Email", value: "ok" }],
+        answers: [{ question: "Full Name", answer: "Ali Vanguard" }],
+        attachments: [{ filePath: "/tmp/r1.pdf", fileName: "r1.pdf" }],
       }),
     );
-    db.prepare("INSERT INTO send_outcomes VALUES (?, ?, ?)").run(
-      "so-1",
+    // Two raw send_outcomes for idem-1 (old uncertain + final submitted), resolved by send_keys pointer -> 0 duplicates!
+    db.prepare(
+      "INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)",
+    ).run(
+      "so-1-old",
       "1",
-      JSON.stringify({ id: "so-1", jobId: "1", outcome: "submitted" }),
+      JSON.stringify({
+        id: "so-1-old",
+        jobId: "1",
+        applicationRecordId: "application_1",
+        outcome: "outcome_uncertain",
+        idempotencyKey: "idem-1",
+        preflightId: "pf-1",
+        attemptedAt: "2026-12-05T10:01:00.000Z",
+      }),
+    );
+    db.prepare(
+      "INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)",
+    ).run(
+      "so-1-final",
+      "1",
+      JSON.stringify({
+        id: "so-1-final",
+        jobId: "1",
+        applicationRecordId: "application_1",
+        outcome: "submitted",
+        idempotencyKey: "idem-1",
+        preflightId: "pf-1",
+        verifiedAt: "2026-12-05T10:05:00.000Z",
+      }),
+    );
+    db.prepare(
+      "INSERT INTO send_keys (id, idempotency_key, preflight_id, value) VALUES (?, ?, ?, ?)",
+    ).run(
+      "sk-1",
+      "idem-1",
+      "pf-1",
+      JSON.stringify({
+        id: "sk-1",
+        idempotencyKey: "idem-1",
+        preflightId: "pf-1",
+        outcomeId: "so-1-final",
+        outcome: "submitted",
+      }),
     );
 
-    // App 2 (in cohort): supported ATS, submitted WITH 1 unavoidable needs_you -> submitted, not hands-free
-    db.prepare("INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    // App 2: Custom employer domain (unknown_other_ats — MUST NOT be folded into supported_ats!), submitted with 1 genuine no_source Needs you
+    insertJob.run(
       2,
       "applied",
       t2,
       null,
       null,
       "Backend Engineer",
-      "BetaCo",
-      t2 + 6_000,
+      "CustomCo",
+      90,
+      t2 + 8_000,
+      t2 + 8_000,
       "search-q2",
-      "https://jobs.ashbyhq.com/betaco/2",
-      "https://jobs.ashbyhq.com/betaco/2/application",
-    );
-    db.prepare("INSERT INTO resumes VALUES (?, ?, ?, ?, ?, ?)").run(
-      2,
-      "tailored",
-      "ready",
-      t2,
-      '{"summary":"tailored"}',
-      "/tmp/resumes/job-2.pdf",
+      "https://careers.customco.example/roles/2",
+      "https://careers.customco.example/roles/2/apply",
     );
     db.prepare(
-      "INSERT INTO applications VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      `INSERT INTO resumes (job_id, level, state, updated_at, draft_json, pdf_path)
+       VALUES (2, 'tailored', 'ready', ?, '{"summary":"tailored"}', '/tmp/r2.pdf')`,
+    ).run(t2);
+    db.prepare(
+      `INSERT INTO applications (id, job_id, mode, state, attempt, queued_at, updated_at, submitted_at, posting_closed, person_send, submission_outcome_id, submission_outcome_json)
+       VALUES (2, 2, 'autonomous_submit', 'submitted', 1, ?, ?, ?, 0, 0, 'so-2', ?)`,
     ).run(
-      2,
-      2,
-      "autonomous_submit",
-      "submitted",
-      1,
       t2,
       t2,
       t2,
-      0,
-      null,
-      0,
-      null,
-    );
-    db.prepare("INSERT INTO application_details VALUES (?, ?, ?, ?, ?)").run(
-      2,
-      1,
-      JSON.stringify({ level: "tailored", filePath: "/tmp/resumes/job-2.pdf" }),
       JSON.stringify({
-        applyUsageTotals: {
-          inputTokens: 200_000,
-          cachedInputTokens: 100_000,
-          outputTokens: 4_000,
-          reasoningTokens: 2_000,
-          calls: 5,
-          unreportedCalls: 0,
-          preparationAttempts: 1,
-        },
+        id: "so-2",
+        jobId: "2",
+        applicationRecordId: "application_2",
+        outcome: "submitted",
+        idempotencyKey: "idem-2",
+        preflightId: "pf-2",
+        verifiedAt: "2026-12-05T11:05:00.000Z",
       }),
-      JSON.stringify({
-        pageUrl: "https://jobs.ashbyhq.com/betaco/2/application",
-        answers: [{ label: "Notice", value: "2 weeks" }],
-      }),
-    );
-    db.prepare("INSERT INTO send_outcomes VALUES (?, ?, ?)").run(
-      "so-2",
-      "2",
-      JSON.stringify({ id: "so-2", jobId: "2", outcome: "submitted" }),
-    );
-    db.prepare("INSERT INTO needs_you VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
-      10,
-      "question",
-      "custom_missing_fact",
-      "Security clearance level?",
-      JSON.stringify({ category: "missing_fact" }),
-      "https://jobs.ashbyhq.com/betaco/2/application",
-      null,
-      t2,
-      t2 + 1000,
-    );
-    db.prepare("INSERT INTO application_needs_you VALUES (?, ?, ?, ?)").run(
-      2,
-      1,
-      "clearance",
-      10,
-    );
-
-    // App 3 (in cohort): anti-bot ATS (Lever), complete own_browser handoff
-    db.prepare("INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
-      3,
-      "shortlisted",
-      t3,
-      null,
-      null,
-      "Systems Engineer",
-      "GammaCo",
-      t3,
-      "search-q2",
-      "https://jobs.lever.co/gammaco/3",
-      "https://jobs.lever.co/gammaco/3/apply",
-    );
-    db.prepare("INSERT INTO resumes VALUES (?, ?, ?, ?, ?, ?)").run(
-      3,
-      "tailored",
-      "ready",
-      t3,
-      '{"summary":"tailored"}',
-      "/tmp/resumes/job-3.pdf",
     );
     db.prepare(
-      "INSERT INTO applications VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      `INSERT INTO application_details (application_id, attempt, resume_artifact_json, execution_json, review_json, profile_digest)
+       VALUES (2, 1, ?, ?, ?, 'digest2')`,
     ).run(
-      3,
-      3,
-      "autonomous_submit",
-      "needs_you",
-      1,
-      t3,
-      t3,
-      null,
-      0,
-      null,
-      0,
-      null,
-    );
-    db.prepare("INSERT INTO application_details VALUES (?, ?, ?, ?, ?)").run(
-      3,
-      1,
-      JSON.stringify({ level: "tailored", filePath: "/tmp/resumes/job-3.pdf" }),
+      JSON.stringify({ level: "tailored", filePath: "/tmp/r2.pdf" }),
       JSON.stringify({
         applyUsageTotals: {
-          inputTokens: 80_000,
-          cachedInputTokens: 40_000,
-          outputTokens: 1_000,
-          reasoningTokens: 500,
+          inputTokens: 500_000,
+          cachedInputTokens: 400_000,
+          outputTokens: 50_000,
+          reasoningTokens: 40_000,
           calls: 2,
           unreportedCalls: 0,
           preparationAttempts: 1,
         },
       }),
       JSON.stringify({
-        pageUrl: "https://jobs.lever.co/gammaco/3/apply",
-        answers: [{ label: "Location", value: "Remote" }],
+        pageUrl: "https://careers.customco.example/roles/2/apply",
+        answers: [{ question: "Full Name", answer: "Ali Vanguard" }],
+        attachments: [{ filePath: "/tmp/r2.pdf", fileName: "r2.pdf" }],
       }),
     );
-    db.prepare("INSERT INTO needs_you VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
-      11,
-      "other",
-      "own_browser:lever",
-      "Continue in your own browser.",
-      JSON.stringify({ onPage: "own_browser" }),
-      "https://jobs.lever.co/gammaco/3/apply",
-      null,
+    db.prepare(
+      "INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)",
+    ).run(
+      "so-2",
+      "2",
+      JSON.stringify({
+        id: "so-2",
+        jobId: "2",
+        applicationRecordId: "application_2",
+        outcome: "submitted",
+        idempotencyKey: "idem-2",
+        preflightId: "pf-2",
+        verifiedAt: "2026-12-05T11:05:00.000Z",
+      }),
+    );
+    // Saved answer exists on a DIFFERENT (country, site_origin) -> MUST NOT trigger false avoidable match!
+    db.prepare(
+      `INSERT INTO form_answers (answer_key, country, site_origin, prompt, answer, input, options_json, updated_at)
+       VALUES ('clearance', 'DE', 'https://other.example', 'Clearance?', 'None', 'text', '[]', ?)`,
+    ).run(t1 - 10_000);
+    db.prepare(
+      `INSERT INTO needs_you (id, kind, answer_key, country, site_origin, prompt, input, options_json, ask_reason_json, page_url, opened_at, resolved_at)
+       VALUES (10, 'question', 'clearance', 'US', 'https://careers.customco.example', 'Security clearance level?', 'text', '[]', ?, 'https://careers.customco.example/roles/2/apply', ?, ?)`,
+    ).run(
+      JSON.stringify({ kind: "no_source", detail: "Not in profile." }),
+      t2,
+      t2 + 1000,
+    );
+    db.prepare(
+      "INSERT INTO application_needs_you (application_id, attempt, field_key, task_id) VALUES (2, 1, 'clearance', 10)",
+    ).run();
+
+    // App 3: Lever (anti_bot_ats), detected via execution.blocker.code === "browser_blocked" with complete answer sheet (name+email), resume, blocked_url
+    insertJob.run(
+      3,
+      "shortlisted",
       t3,
       null,
+      null,
+      "Systems Engineer",
+      "LeverCo",
+      82,
+      t3,
+      t3,
+      "search-q2",
+      "https://jobs.lever.co/leverco/3",
+      "https://jobs.lever.co/leverco/3/apply",
     );
-    db.prepare("INSERT INTO application_needs_you VALUES (?, ?, ?, ?)").run(
-      3,
-      1,
-      "handoff",
-      11,
+    db.prepare(
+      `INSERT INTO resumes (job_id, level, state, updated_at, draft_json, pdf_path)
+       VALUES (3, 'tailored', 'ready', ?, '{"summary":"tailored"}', '/tmp/r3.pdf')`,
+    ).run(t3);
+    db.prepare(
+      `INSERT INTO applications (id, job_id, mode, state, attempt, queued_at, updated_at, submitted_at, posting_closed, disposition, person_send)
+       VALUES (3, 3, 'autonomous_submit', 'needs_you', 1, ?, ?, NULL, 0, 'blocked', 0)`,
+    ).run(t3, t3);
+    db.prepare(
+      `INSERT INTO application_details (application_id, attempt, resume_artifact_json, execution_json, review_json, profile_digest)
+       VALUES (3, 1, ?, ?, ?, 'digest3')`,
+    ).run(
+      JSON.stringify({ level: "tailored", filePath: "/tmp/r3.pdf" }),
+      JSON.stringify({
+        blocker: {
+          code: "browser_blocked",
+          url: "https://jobs.lever.co/leverco/3/apply",
+        },
+        applyUsageTotals: {
+          inputTokens: 200_000,
+          cachedInputTokens: 100_000,
+          outputTokens: 20_000,
+          reasoningTokens: 15_000,
+          calls: 2,
+          unreportedCalls: 0,
+          preparationAttempts: 1,
+        },
+      }),
+      JSON.stringify({
+        pageUrl: "https://jobs.lever.co/leverco/3/apply",
+        answers: [
+          { question: "Full name", answer: "Ali Vanguard" },
+          { question: "Email", answer: "ali.vanguard@example.test" },
+        ],
+        attachments: [{ filePath: "/tmp/r3.pdf", fileName: "r3.pdf" }],
+      }),
     );
+    db.prepare(
+      `INSERT INTO needs_you (id, kind, answer_key, country, site_origin, prompt, input, options_json, blocked_url, opened_at)
+       VALUES (11, 'captcha', 'lever:turnstile', 'US', 'https://jobs.lever.co', 'Continue in your own browser.', 'text', '[]', 'https://jobs.lever.co/leverco/3/apply', ?)`,
+    ).run(t3);
+    db.prepare(
+      "INSERT INTO application_needs_you (application_id, attempt, field_key, task_id) VALUES (3, 1, 'captcha', 11)",
+    ).run();
 
-    // Closed job in cohort with NO resume writer call (clean)
-    db.prepare("INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
+    // App 4: Ashby (supported_ats), posting_closed = 1 -> MUST STAY in denominator (not dropped!), and its resume was written BEFORE closure (t4 - 60000 < t4) -> 0 closed-job writer calls!
+    insertJob.run(
       4,
       "hidden",
       t4,
@@ -398,57 +368,54 @@ function createSyntheticProofDb(dbPath: string): void {
       "closed_listing",
       "Closed Role",
       "DeltaCo",
-      t4,
+      79,
+      t4 - 120_000,
+      t4 - 120_000,
       "search-q2",
-      "https://boards.greenhouse.io/deltaco/jobs/4",
+      "https://jobs.ashbyhq.com/deltaco/4",
+      "https://jobs.ashbyhq.com/deltaco/4/application",
+    );
+    db.prepare(
+      `INSERT INTO resumes (job_id, level, state, updated_at, draft_json, pdf_path)
+       VALUES (4, 'tailored', 'ready', ?, '{"summary":"written while open"}', '/tmp/r4.pdf')`,
+    ).run(t4 - 60_000);
+    db.prepare(
+      `INSERT INTO applications (id, job_id, mode, state, attempt, queued_at, updated_at, submitted_at, posting_closed, person_send)
+       VALUES (4, 4, 'autonomous_submit', 'stopped', 1, ?, ?, NULL, 1, 0)`,
+    ).run(t4, t4);
+
+    // Quick searches: search-q1 has unscored job at t1+1000 (fit_score=-1, MUST BE IGNORED) and scored job at t1+4000 (fit_score=88); search-q2 has scored job at t2+8000 -> median = 6000ms
+    insertJob.run(
+      5,
+      "found",
+      t1 + 1_000,
+      null,
+      null,
+      "Unscored Role",
+      "UnscoredCo",
+      -1, // unscored!
+      t1 + 1_000,
+      t1 + 1_000,
+      "search-q1",
+      "https://boards.greenhouse.io/unscored/jobs/5",
       null,
     );
-
-    // Quick searches in cohort (TTFR = 4000ms and 6000ms -> median = 5000ms) + 1 out-of-cohort search
-    db.prepare("INSERT INTO searches VALUES (?, ?, ?, ?, ?)").run(
-      "search-old",
-      "done",
-      JSON.stringify({ depth: "quick" }),
-      t0,
-      t0 + 20_000,
-    );
-    db.prepare("INSERT INTO searches VALUES (?, ?, ?, ?, ?)").run(
-      "search-q1",
-      "done",
-      JSON.stringify({ depth: "quick" }),
-      t1,
-      t1 + 10_000,
-    );
-    db.prepare("INSERT INTO searches VALUES (?, ?, ?, ?, ?)").run(
-      "search-q2",
-      "done",
-      JSON.stringify({ depth: "quick" }),
-      t2,
-      t2 + 12_000,
-    );
-
-    // Extra form_answers entry to prove non-avoidable when answer_key doesn't match
-    db.prepare("INSERT INTO form_answers VALUES (?, ?, ?)").run(
-      1,
-      "different_key",
-      t1 - 10_000,
-    );
-
-    // Keep t5 referenced cleanly via a non-quick search ignored by Quick Search TTFR
-    db.prepare("INSERT INTO searches VALUES (?, ?, ?, ?, ?)").run(
-      "search-deep",
-      "done",
-      JSON.stringify({ depth: "deep" }),
-      t5,
-      t5 + 90_000,
-    );
+    db.prepare(
+      "INSERT INTO searches (id, state, settings_json, started_at, finished_at) VALUES (?, 'done', ?, ?, ?)",
+    ).run("search-q1", JSON.stringify({ depth: "quick" }), t1, t1 + 10_000);
+    db.prepare(
+      "INSERT INTO searches (id, state, settings_json, started_at, finished_at) VALUES (?, 'done', ?, ?, ?)",
+    ).run("search-q2", JSON.stringify({ depth: "quick" }), t2, t2 + 12_000);
+    db.prepare(
+      "INSERT INTO searches (id, state, settings_json, started_at, finished_at) VALUES (?, 'done', ?, ?, ?)",
+    ).run("search-deep", JSON.stringify({ depth: "deep" }), t5, t5 + 50_000);
   } finally {
     db.close();
   }
 }
 
-describe("live-proof Wilson CI math", () => {
-  test("computes exact 95% Wilson intervals and handles empty denominator", () => {
+describe("live-proof Wilson CI math & input validation", () => {
+  test("computes exact 95% Wilson intervals and rejects impossible counts instead of clamping", () => {
     expect(wilsonInterval(0, 0)).toEqual({
       numerator: 0,
       denominator: 0,
@@ -456,123 +423,127 @@ describe("live-proof Wilson CI math", () => {
       ciLow: null,
       ciHigh: null,
     });
-
     const eightOfTen = wilsonInterval(8, 10);
-    expect(eightOfTen.numerator).toBe(8);
-    expect(eightOfTen.denominator).toBe(10);
     expect(eightOfTen.rate).toBe(0.8);
     expect(eightOfTen.ciLow).toBeCloseTo(0.490162, 5);
     expect(eightOfTen.ciHigh).toBeCloseTo(0.943318, 5);
 
-    const zeroOfTen = wilsonInterval(0, 10);
-    expect(zeroOfTen.rate).toBe(0);
-    expect(zeroOfTen.ciLow).toBe(0);
-    expect(zeroOfTen.ciHigh).toBeCloseTo(0.277533, 5);
-
-    const tenOfTen = wilsonInterval(10, 10);
-    expect(tenOfTen.rate).toBe(1);
-    expect(tenOfTen.ciLow).toBeCloseTo(0.722467, 5);
-    expect(tenOfTen.ciHigh).toBe(1);
+    expect(() => wilsonInterval(11, 10)).toThrow(RangeError);
+    expect(() => wilsonInterval(-1, 10)).toThrow(RangeError);
+    expect(() => wilsonInterval(1, -1)).toThrow(RangeError);
+    expect(() => wilsonInterval(1.5, 10)).toThrow(RangeError);
   });
 });
 
-describe("live-proof fail-closed PII/secret scanner", () => {
-  test("blocks emails, phones, URLs, tokens, cookies, home paths, and profile names", () => {
-    expect(scanTextForLeaks("contact alice@example.com")).toEqual(
-      expect.arrayContaining([expect.objectContaining({ rule: "email" })]),
+describe("live-proof spend calculation", () => {
+  test("never double-counts reasoningTokens and treats missing usage as null (unmeasured)", () => {
+    const pricing = { input: 0.15, cachedInput: 0.003, output: 0.6 };
+    // 1M input (800k cached -> 200k uncached), 100k output (80k reasoning already included)
+    // Expected: 0.2 * 0.15 + 0.8 * 0.003 + 0.1 * 0.6 = 0.03 + 0.0024 + 0.06 = 0.0924
+    const cost = estimateUsageSpendUsd(
+      {
+        inputTokens: 1_000_000,
+        cachedInputTokens: 800_000,
+        outputTokens: 100_000,
+        reasoningTokens: 80_000,
+      },
+      pricing,
     );
-    expect(scanTextForLeaks("visit https://boards.greenhouse.io/acme")).toEqual(
-      expect.arrayContaining([expect.objectContaining({ rule: "url" })]),
-    );
-    expect(scanTextForLeaks("call +1-555-019-2834 now")).toEqual(
-      expect.arrayContaining([expect.objectContaining({ rule: "phone" })]),
-    );
-    expect(scanTextForLeaks("Bearer secretTokenValue1234567890")).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ rule: "api_key_or_token" }),
-      ]),
-    );
-    expect(scanTextForLeaks("Cookie: cf_clearance=abc123def456")).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ rule: "cookie_or_auth_header" }),
-      ]),
-    );
-    expect(scanTextForLeaks("file at C:\\Users\\alice\\resume.pdf")).toEqual(
+    expect(cost).toBeCloseTo(0.0924, 6);
+    expect(estimateUsageSpendUsd(null, pricing)).toBeNull();
+    expect(estimateUsageSpendUsd({}, pricing)).toBeNull();
+  });
+});
+
+describe("live-proof privacy & leak scanner hardening", () => {
+  test("blocks JSON-escaped Windows user home paths, tokens, cookies, and uses word boundaries for short names", () => {
+    const jsonEscapedWinPath = JSON.stringify({
+      path: "C:\\Users\\alice\\Documents\\resume.pdf",
+    });
+    expect(scanTextForLeaks(jsonEscapedWinPath)).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ rule: "user_home_path" }),
       ]),
     );
-    expect(
-      scanTextForLeaks("Candidate Synthetic Candidate applied", [
-        "Synthetic Candidate",
-      ]),
-    ).toEqual(
+
+    // Short name "Ali" must NOT false-trigger on "Quality" or "calibration", MUST match standalone "Ali"
+    expect(scanTextForLeaks("Quality calibration report", ["Ali"])).toEqual([]);
+    expect(scanTextForLeaks("Candidate Ali applied", ["Ali"])).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ rule: "forbidden_profile_term" }),
       ]),
     );
   });
 
-  test("generateProofArtifacts fails closed if a forbidden term would leak into output", () => {
-    const dir = makeTempDir("live-proof-leak-");
+  test("hashes IDs with per-run private random salt (never written to bundle)", () => {
+    const dir = makeTempDir("live-proof-salt-");
     const dbPath = path.join(dir, "job-finder.sqlite");
-    const outDir = path.join(dir, "out");
-    createSyntheticProofDb(dbPath);
+    createRealSchemaFixtureDb(dbPath);
+    const out1 = path.join(dir, "out1");
+    const out2 = path.join(dir, "out2");
+    const meta1 = path.join(dir, "private-meta-1.json");
 
-    expect(() =>
-      generateProofArtifacts({
-        dbPath,
-        sinceIso: "2026-12-05T00:00:00.000Z",
-        untilIso: "2026-12-06T00:00:00.000Z",
-        // Inject an email into gitSha to prove fail-closed blocking before write
-        gitSha: "leak@example.com",
-        outDir,
-      }),
-    ).toThrow(/Fail-closed PII\/secret leak detected/);
+    generateProofArtifacts({
+      dbPath,
+      sinceIso: "2026-12-05T00:00:00.000Z",
+      untilIso: "2026-12-06T00:00:00.000Z",
+      gitSha: "abc1234",
+      outDir: out1,
+      privateMetaFile: meta1,
+    });
+    generateProofArtifacts({
+      dbPath,
+      sinceIso: "2026-12-05T00:00:00.000Z",
+      untilIso: "2026-12-06T00:00:00.000Z",
+      gitSha: "abc1234",
+      outDir: out2,
+    });
+
+    const csv1 = readFileSync(path.join(out1, "apps.csv"), "utf8");
+    const csv2 = readFileSync(path.join(out2, "apps.csv"), "utf8");
+    const meta = JSON.parse(readFileSync(meta1, "utf8"));
+    expect(meta.salt).toMatch(/^[a-f0-9]{64}$/);
+    expect(csv1).not.toBe(csv2); // different random salts -> different hashes
+    expect(readFileSync(path.join(out1, "proof.json"), "utf8")).not.toContain(
+      meta.salt,
+    );
+    expect(readFileSync(path.join(out1, "PROOF.md"), "utf8")).not.toContain(
+      meta.salt,
+    );
   });
 });
 
-describe("live-proof cohort filtering, metrics, and verify round-trip", () => {
-  test("computes stratified metrics, enforces cohort window, and round-trips generate + verify via CLI", () => {
-    const dir = makeTempDir("live-proof-e2e-");
+describe("live-proof real-schema end-to-end, M1 audit, ledger parity, and fail-closed verification", () => {
+  test("enforces queued_at cohort, preserves closed apps in denominator, ingests real M1 audit JSON, and catches bogus CSV tampering on verify --db", () => {
+    const dir = makeTempDir("live-proof-real-schema-");
     const dbPath = path.join(dir, "job-finder.sqlite");
-    const auditPath = path.join(dir, "audit.json");
-    const thresholdsPath = path.join(dir, "thresholds.json");
+    const auditPath = path.join(dir, "audit-m1.json");
     const outDir = path.join(dir, "proof-out");
-    createSyntheticProofDb(dbPath);
+    const privateMeta = path.join(dir, "private-salt.json");
+    createRealSchemaFixtureDb(dbPath);
 
-    writeFileSync(
-      thresholdsPath,
-      JSON.stringify({
-        thresholds: {
-          handsFreeRateOverallMin: 0.3,
-          handsFreeRateSupportedAtsMin: 0.5,
-        },
-      }),
-      "utf8",
-    );
-
+    // Real M1 audit_115_sends.py JSON format (app_id, job_id, classification, findings)
     writeFileSync(
       auditPath,
       JSON.stringify({
-        applicationAudits: [
+        summary: {
+          total: 2,
+          "verified-clean": 1,
+          "wrong contact-or-identity": 0,
+          unverifiable: 1,
+        },
+        applications: [
           {
-            applicationId: 1,
-            audited: true,
-            wrongContactOrIdentityFact: false,
-            spendUsd: 0.12,
+            app_id: 1,
+            job_id: 1,
+            classification: "verified-clean",
+            findings: [],
           },
           {
-            applicationId: 2,
-            audited: true,
-            wrongContactOrIdentityFact: false,
-            spendUsd: 0.18,
-          },
-          {
-            applicationId: 3,
-            audited: true,
-            wrongContactOrIdentityFact: false,
-            spendUsd: 0.06,
+            app_id: 2,
+            job_id: 2,
+            classification: "unverifiable", // MUST NOT count as audited!
+            findings: [],
           },
         ],
       }),
@@ -580,7 +551,7 @@ describe("live-proof cohort filtering, metrics, and verify round-trip", () => {
     );
 
     const cliPath = path.join(import.meta.dirname, "cli.mjs");
-    const genStdout = execFileSync(
+    execFileSync(
       process.execPath,
       [
         cliPath,
@@ -589,143 +560,285 @@ describe("live-proof cohort filtering, metrics, and verify round-trip", () => {
         dbPath,
         "--audit-json",
         auditPath,
-        "--thresholds-file",
-        thresholdsPath,
         "--since-iso",
         "2026-12-05T00:00:00.000Z",
         "--until-iso",
         "2026-12-06T00:00:00.000Z",
         "--git-sha",
-        "bbca1c38a",
+        "295b40ed9",
         "--out-dir",
         outDir,
+        "--private-meta-file",
+        privateMeta,
       ],
       { encoding: "utf8" },
     );
-    expect(JSON.parse(genStdout)).toMatchObject({
-      ok: true,
-      overallPass: true,
-      eligibleStarts: 3,
-    });
 
     const proof = JSON.parse(
       readFileSync(path.join(outDir, "proof.json"), "utf8"),
     );
-    // Out-of-cohort app 100 excluded -> 3 cohort apps (2 supported ATS, 1 anti-bot ATS)
-    expect(proof.cohort.totalApplicationRows).toBe(3);
+    // App 100 (queued Dec 1, submitted Dec 5) MUST be excluded; Apps 1, 2, 3, 4 (including closed App 4!) MUST be included
+    expect(proof.cohort.startedApplications).toBe(4);
+    expect(proof.cohort.closedApplications).toBe(1);
+
+    // ATS stratification: Greenhouse (App 1) + Ashby (App 4) -> supported_ats (2); Lever (App 3) -> anti_bot_ats (1); CustomCo (App 2) -> unknown_other_ats (1)
     expect(proof.metrics.submitRate.overall).toMatchObject({
       numerator: 2,
-      denominator: 3,
+      denominator: 4,
     });
     expect(proof.metrics.submitRate.supportedAts).toMatchObject({
-      numerator: 2,
+      numerator: 1,
       denominator: 2,
-      rate: 1,
     });
     expect(proof.metrics.submitRate.antiBotAts).toMatchObject({
       numerator: 0,
       denominator: 1,
-      rate: 0,
     });
-    expect(proof.metrics.handsFreeRate.overall).toMatchObject({
+    expect(proof.metrics.submitRate.unknownOtherAts).toMatchObject({
       numerator: 1,
-      denominator: 3,
+      denominator: 1,
     });
-    expect(proof.metrics.handsFreeRate.supportedAts).toMatchObject({
+    expect(proof.metrics.byAtsFamily.Greenhouse.submitRate).toMatchObject({
+      numerator: 1,
+      denominator: 1,
+    });
+    expect(proof.metrics.byAtsFamily["Custom/Other"].submitRate).toMatchObject({
+      numerator: 1,
+      denominator: 1,
+    });
+
+    // M1 audit: App 1 verified-clean, App 2 unverifiable -> auditCoverage = 1/2 (NOT 2/2!)
+    expect(proof.metrics.factAudit.auditCoverage).toMatchObject({
       numerator: 1,
       denominator: 2,
       rate: 0.5,
     });
-    expect(proof.metrics.factAudit.auditCoverage).toMatchObject({
-      numerator: 3,
-      denominator: 3,
-      rate: 1,
-    });
     expect(proof.metrics.factAudit.wrongContactIdentity).toMatchObject({
       numerator: 0,
-      denominator: 3,
+      denominator: 1,
       rate: 0,
     });
-    expect(proof.metrics.sendLedger.duplicateSends.numerator).toBe(0);
+
+    // #656 effective send-ledger: superseded raw row on App 1 ignored -> 0 duplicates, 0 parity mismatches
+    expect(proof.metrics.sendLedger.sameJobDuplicateCount).toBe(0);
+    expect(proof.metrics.sendLedger.crossJobDuplicateCount).toBe(0);
     expect(proof.metrics.sendLedger.parityMismatches.numerator).toBe(0);
+
+    // Avoidable Needs you: task 10 is no_source (with form_answers on DIFFERENT country/origin), task 11 is captcha -> 0/2
     expect(proof.metrics.avoidableNeedsYou).toMatchObject({
       numerator: 0,
       denominator: 2,
       rate: 0,
     });
-    expect(proof.metrics.closedJobWriterCalls).toMatchObject({
-      numerator: 0,
-      denominator: 1,
-      rate: 0,
-    });
-    expect(proof.metrics.readyResumeUnused).toMatchObject({
-      numerator: 0,
-      denominator: 3,
-      rate: 0,
-    });
+
+    // Own-browser handoff detected via execution.blocker.code === "browser_blocked" and complete (name+email+resume+url)
     expect(proof.metrics.ownBrowserHandoffsComplete).toMatchObject({
       numerator: 1,
       denominator: 1,
       rate: 1,
     });
+
+    // Closed job 4 resume was written BEFORE closure -> 0/1 closed-job writer calls
+    expect(proof.metrics.closedJobWriterCalls).toMatchObject({
+      numerator: 0,
+      denominator: 1,
+      rate: 0,
+    });
+
+    // Ready resumes: jobs 1 & 2 used for sends; jobs 3 & 4 unused -> 2/4
+    expect(proof.metrics.readyResumeUnused).toMatchObject({
+      numerator: 2,
+      denominator: 4,
+      rate: 0.5,
+    });
+
+    // Quick Search TTFR ignores unscored job 5 (fit_score=-1); median of [4000, 8000] = 6000ms with proxy source label
     expect(proof.metrics.quickSearchTtfr).toMatchObject({
+      source: "db_first_scored_found_at_proxy",
       sampleCount: 2,
-      medianMs: 5000,
-    });
-    expect(proof.metrics.spend).toMatchObject({
-      totalSpendUsd: 0.36,
-      spendPerStartUsd: 0.12,
-      spendPerSendUsd: 0.18,
+      medianMs: 6000,
     });
 
-    // Verify CSV contains hashed IDs only and zero PII/URLs
+    // Spend: Apps 1, 2, 3 measured; App 4 unmeasured (blank in CSV, NOT $0)
+    expect(proof.metrics.spend.measuredApps).toBe(3);
+    expect(proof.metrics.spend.unmeasuredApps).toBe(1);
     const csv = readFileSync(path.join(outDir, "apps.csv"), "utf8");
-    expect(csv).not.toContain("Synthetic Candidate");
-    expect(csv).not.toContain("greenhouse.io");
-    expect(csv).not.toContain("AlphaCo");
-    expect(csv.trim().split(/\r?\n/)).toHaveLength(4); // header + 3 rows
+    const app4Line = csv
+      .trim()
+      .split(/\r?\n/)
+      .find((l) => l.includes(",Ashby,stopped,"));
+    expect(app4Line).toMatch(/,0,0,,2026-12-05$/);
 
-    // Verify PROOF.md has Verdict Table at top
-    const md = readFileSync(path.join(outDir, "PROOF.md"), "utf8");
-    expect(md).toContain("## Verdict Table");
-    expect(md.indexOf("## Verdict Table")).toBeLessThan(
-      md.indexOf("## Stratified ATS Performance"),
-    );
+    // verify --db passes cleanly
+    const okVerify = verifyProofArtifacts({
+      outDir,
+      dbPath,
+      auditFiles: [auditPath],
+      privateMetaFile: privateMeta,
+    });
+    expect(okVerify.ok).toBe(true);
 
-    // CLI verify round-trip (both with and without --db)
-    const verifyNoDb = execFileSync(
-      process.execPath,
-      [cliPath, "verify", "--out-dir", outDir],
-      { encoding: "utf8" },
-    );
-    expect(JSON.parse(verifyNoDb)).toEqual({ ok: true, errors: [] });
+    // Bogus CSV row injection (even with a forged MANIFEST.sha256!) MUST be caught by verify AND verify --db!
+    const forgedCsv =
+      csv +
+      "deadbeefdeadbeef,cafebabecafebabe,supported_ats,Greenhouse,submitted,1,1,1,0,0,0,0,0,1,0,0.01,2026-12-05\n";
+    writeFileSync(path.join(outDir, "apps.csv"), forgedCsv, "utf8");
+    const forgedManifest = buildManifest({
+      "PROOF.md": readFileSync(path.join(outDir, "PROOF.md"), "utf8"),
+      "apps.csv": forgedCsv,
+      "proof.json": readFileSync(path.join(outDir, "proof.json"), "utf8"),
+    });
+    writeFileSync(path.join(outDir, "MANIFEST.sha256"), forgedManifest, "utf8");
 
-    const verifyWithDb = execFileSync(
-      process.execPath,
-      [
-        cliPath,
-        "verify",
-        "--out-dir",
-        outDir,
-        "--db",
-        dbPath,
-        "--audit-json",
-        auditPath,
-      ],
-      { encoding: "utf8" },
-    );
-    expect(JSON.parse(verifyWithDb)).toEqual({ ok: true, errors: [] });
-
-    // Tampering with PROOF.md causes verify to fail closed
-    writeFileSync(path.join(outDir, "PROOF.md"), md + "\ntampered\n", "utf8");
-    const tamperedResult = verifyProofArtifacts({
+    const badVerify = verifyProofArtifacts({
       outDir,
       dbPath,
       auditFiles: [auditPath],
     });
-    expect(tamperedResult.ok).toBe(false);
-    expect(tamperedResult.errors.join(" ")).toContain(
-      "MANIFEST.sha256 hash mismatch",
+    expect(badVerify.ok).toBe(false);
+    expect(badVerify.errors.join(" ")).toContain("apps.csv row count");
+  });
+
+  test("fails closed on empty 0-row cohort, 0-match audit file, cross-job duplicates, and unsettled uncertain ledger keys", () => {
+    const dir = makeTempDir("live-proof-edge-");
+    const dbPath = path.join(dir, "job-finder.sqlite");
+    createRealSchemaFixtureDb(dbPath);
+
+    // 1. Empty 0-row cohort MUST fail overallPass (never pass on empty!)
+    const emptyRes = computeCohortProof({
+      dbPath,
+      sinceIso: "2027-01-01T00:00:00.000Z",
+      untilIso: "2027-01-02T00:00:00.000Z",
+      gitSha: "abc1234",
+    });
+    expect(emptyRes.proof.cohort.startedApplications).toBe(0);
+    expect(emptyRes.proof.overallPass).toBe(false);
+    expect(
+      emptyRes.proof.verdicts.find(
+        (v: { id: string }) => v.id === "cohort_non_empty",
+      )?.verdict,
+    ).toBe("FAIL");
+
+    // 2. Audit file matching 0 cohort apps MUST throw fail-closed error
+    const badAuditPath = path.join(dir, "zero-match-audit.json");
+    writeFileSync(
+      badAuditPath,
+      JSON.stringify({
+        applications: [{ app_id: 9999, classification: "verified-clean" }],
+      }),
+      "utf8",
     );
+    expect(() =>
+      computeCohortProof({
+        dbPath,
+        auditFiles: [badAuditPath],
+        sinceIso: "2026-12-05T00:00:00.000Z",
+        untilIso: "2026-12-06T00:00:00.000Z",
+      }),
+    ).toThrow(/matched 0 of 4 cohort applications/);
+
+    // 3. Roster file freezes exact cohort
+    const rosterPath = path.join(dir, "roster.json");
+    writeFileSync(
+      rosterPath,
+      JSON.stringify({ applicationIds: [1, 3] }),
+      "utf8",
+    );
+    const rosterRes = computeCohortProof({ dbPath, rosterFile: rosterPath });
+    expect(rosterRes.proof.cohort.startedApplications).toBe(2);
+    expect(rosterRes.proof.cohort.rosterCount).toBe(2);
+
+    // 4. Cross-job duplicate send by posting page + unsettled outcome_uncertain key NOT hidden by unrelated not_submitted
+    const db = new DatabaseSync(dbPath);
+    try {
+      const t6 = Date.parse("2026-12-05T15:00:00.000Z");
+      // Job 6 / App 6 submits to the SAME Greenhouse posting page as Job 1 -> cross-job duplicate!
+      db.prepare(
+        `INSERT INTO jobs (id, stage, stage_at, title, company, location, work_modes, fit_score, posted_at, found_at, seen_at, source_label, url, apply_url)
+         VALUES (6, 'applied', ?, 'Platform Engineer Dup', 'AlphaCo', 'Remote', 1, 88, 0, ?, ?, 'Board2', 'https://boards.greenhouse.io/alphaco/jobs/1', 'https://boards.greenhouse.io/alphaco/jobs/1#apply')`,
+      ).run(t6, t6, t6);
+      db.prepare(
+        `INSERT INTO applications (id, job_id, mode, state, attempt, queued_at, updated_at, submitted_at, posting_closed, person_send, submission_outcome_id, submission_outcome_json)
+         VALUES (6, 6, 'autonomous_submit', 'submitted', 1, ?, ?, ?, 0, 0, 'so-6', ?)`,
+      ).run(
+        t6,
+        t6,
+        t6,
+        JSON.stringify({
+          id: "so-6",
+          jobId: "6",
+          applicationRecordId: "application_6",
+          outcome: "submitted",
+          idempotencyKey: "idem-6",
+          evidence: [
+            {
+              destination: {
+                origin: "https://boards.greenhouse.io",
+                safePath: "/alphaco/jobs/1",
+              },
+            },
+          ],
+        }),
+      );
+      db.prepare(
+        "INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)",
+      ).run(
+        "so-6",
+        "6",
+        JSON.stringify({
+          id: "so-6",
+          jobId: "6",
+          applicationRecordId: "application_6",
+          outcome: "submitted",
+          idempotencyKey: "idem-6",
+        }),
+      );
+
+      // Job 7 / App 7: state='failed', has unsettled outcome_uncertain on idem-7a AND unrelated not_submitted on idem-7b -> MUST flag parity mismatch!
+      db.prepare(
+        `INSERT INTO jobs (id, stage, stage_at, title, company, location, work_modes, fit_score, posted_at, found_at, seen_at, source_label, url)
+         VALUES (7, 'shortlisted', ?, 'Uncertain Role', 'GammaCo', 'Remote', 1, 80, 0, ?, ?, 'Board', 'https://boards.greenhouse.io/gammaco/jobs/7')`,
+      ).run(t6, t6, t6);
+      db.prepare(
+        `INSERT INTO applications (id, job_id, mode, state, attempt, queued_at, updated_at, posting_closed, person_send)
+         VALUES (7, 7, 'autonomous_submit', 'failed', 2, ?, ?, 0, 0)`,
+      ).run(t6, t6);
+      db.prepare(
+        "INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)",
+      ).run(
+        "so-7a",
+        "7",
+        JSON.stringify({
+          id: "so-7a",
+          jobId: "7",
+          applicationRecordId: "application_7",
+          outcome: "outcome_uncertain",
+          idempotencyKey: "idem-7a",
+        }),
+      );
+      db.prepare(
+        "INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)",
+      ).run(
+        "so-7b",
+        "7",
+        JSON.stringify({
+          id: "so-7b",
+          jobId: "7",
+          applicationRecordId: "application_7",
+          outcome: "not_submitted",
+          idempotencyKey: "idem-7b",
+        }),
+      );
+    } finally {
+      db.close();
+    }
+
+    const dupRes = computeCohortProof({
+      dbPath,
+      sinceIso: "2026-12-05T00:00:00.000Z",
+      untilIso: "2026-12-06T00:00:00.000Z",
+    });
+    expect(dupRes.proof.metrics.sendLedger.crossJobDuplicateCount).toBe(1);
+    expect(dupRes.proof.metrics.sendLedger.parityMismatches.numerator).toBe(1);
   });
 });

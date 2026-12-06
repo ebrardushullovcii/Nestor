@@ -197,3 +197,67 @@ test("awaitFlight rechecks eligibility on settlement and sends zero duplicate re
   expect(fitJobs).not.toHaveBeenCalled();
   controller.abort();
 });
+
+test("warmWithSingleJob split restores freshIds on deferred sibling jobs", async () => {
+  vi.useFakeTimers();
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const context = createTestContext();
+  const firstId = seedJob(store, 10);
+  const secondId = seedJob(store, 11);
+  const thirdNonFreshId = seedJob(store, 12);
+
+  let releaseFirst!: () => void;
+  const firstHold = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+
+  const fitJobs = vi.fn<JobSearchEngine["fitJobs"]>(async ({ jobs }) => {
+    if (jobs.length === 1 && jobs[0]!.id === firstId) {
+      await firstHold;
+    }
+    return jobs.map((job) => ({
+      id: job.id,
+      score: 85,
+      summary: "Match",
+      reasons: [],
+      gaps: [],
+    }));
+  });
+  const engine = { fitJobs } as unknown as JobSearchEngine;
+
+  const controller = new AbortController();
+  const requests = createFitRequests(controller.signal, () => 1_000);
+  // Force a different prefix key so warmWithSingleJob splits a 2-job fresh lead batch.
+  requests.lastDispatchedPrefix = "stale-previous-prefix";
+
+  const queue = createFitQueue(
+    { store, engine, readContext: () => Promise.resolve(context) },
+    context,
+    controller.signal,
+    4,
+    () => {},
+    () => {},
+    JobSearchSettingsSchema.parse({ postedWithin: "any" }),
+    () => {},
+    requests,
+  );
+
+  queue.enqueue([firstId, secondId], { fresh: true });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fitJobs).toHaveBeenCalledTimes(1);
+  expect(fitJobs.mock.calls[0]![0].jobs.map((j) => j.id)).toEqual([firstId]);
+
+  // Add a non-fresh job before firstId settles; restored freshIds keeps secondId ahead of thirdNonFreshId.
+  queue.enqueue([thirdNonFreshId], { fresh: false });
+  releaseFirst();
+  await vi.advanceTimersByTimeAsync(3_000);
+
+  expect(fitJobs).toHaveBeenCalledTimes(2);
+  expect(fitJobs.mock.calls[1]![0].jobs.map((j) => j.id)).toEqual([
+    secondId,
+    thirdNonFreshId,
+  ]);
+  expect(store.getJob(secondId)?.fitScore).toBe(85);
+  controller.abort();
+});

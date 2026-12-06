@@ -1,5 +1,5 @@
 import fs from "node:fs/promises";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -25,6 +25,7 @@ const budgets = {
   rendererComponentWarn: 400,
   monolithLineFloor: 2000,
   monolithMaxNetGrowth: 100,
+  minExtractedModuleLines: 20,
 };
 
 function shouldIgnore(relativePath) {
@@ -35,6 +36,16 @@ function shouldIgnore(relativePath) {
 
 function toPosixPath(relativePath) {
   return relativePath.replace(/\\/g, "/");
+}
+
+/** Exact line count handling a trailing newline cleanly without off-by-one inflation. */
+export function countTextLines(content) {
+  if (!content) return 0;
+  const trimmed = content.endsWith("\n")
+    ? content.slice(0, content.endsWith("\r\n") ? -2 : -1)
+    : content;
+  if (!trimmed) return 0;
+  return trimmed.split(/\r?\n/).length;
 }
 
 export function isProductionSourceFile(relativePath) {
@@ -49,47 +60,75 @@ export function isProductionSourceFile(relativePath) {
   ) {
     return false;
   }
-  if (/(?:^|\/)test-fixtures\.(?:ts|tsx|js|jsx)$/.test(normalized))
+  if (/(?:^|\/)test-fixtures\.(?:ts|tsx|js|jsx)$/.test(normalized)) {
     return false;
+  }
   if (/^packages\/ai-evals\/scripts\//.test(normalized)) return false;
   return /^(?:apps|packages)\/[^/]+\/src\//.test(normalized);
 }
 
-export function packageScopeOf(relativePath) {
-  const normalized = toPosixPath(relativePath);
-  const match = /^((?:apps|packages)\/[^/]+)\//.exec(normalized);
-  return match ? match[1] : path.posix.dirname(normalized);
-}
-
+/**
+ * Parse NUL-delimited `git diff -z --no-renames --numstat` output
+ * (also accepts newline-delimited numstat when no NUL bytes are present).
+ */
 export function parseNumstat(output) {
+  const records = output.includes("\0")
+    ? output.split("\0")
+    : output.split(/\r?\n/);
   const entries = [];
-  for (const rawLine of output.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    const parts = line.split("\t");
+  for (const rawRecord of records) {
+    if (!rawRecord) continue;
+    const parts = rawRecord.split("\t");
     if (parts.length < 3) continue;
     const [addedRaw, deletedRaw, ...pathParts] = parts;
     if (addedRaw === "-" || deletedRaw === "-") continue;
     const added = Number(addedRaw);
     const deleted = Number(deletedRaw);
     const filePath = toPosixPath(pathParts.join("\t"));
-    if (!Number.isFinite(added) || !Number.isFinite(deleted)) continue;
+    if (!filePath || !Number.isFinite(added) || !Number.isFinite(deleted)) {
+      continue;
+    }
     entries.push({ path: filePath, added, deleted, netDelta: added - deleted });
   }
   return entries;
+}
+
+/** Parse NUL-delimited `git diff -z --no-renames --name-status --diff-filter=A` output. */
+export function parseAddedNameStatusZ(output) {
+  const files = new Set();
+  if (!output) return files;
+  const tokens = output.split("\0");
+  for (let i = 0; i + 1 < tokens.length; i += 2) {
+    const status = tokens[i];
+    const filePath = toPosixPath(tokens[i + 1]);
+    if (status && status.startsWith("A") && filePath) {
+      files.add(filePath);
+    }
+  }
+  return files;
+}
+
+export function isSameSubsystemExtraction(monolithPath, addedPath) {
+  const monolithDir = path.posix.dirname(toPosixPath(monolithPath));
+  const addedDir = path.posix.dirname(toPosixPath(addedPath));
+  return addedDir === monolithDir || addedDir.startsWith(`${monolithDir}/`);
 }
 
 export function evaluateMonolithRatchet({
   diffEntries,
   addedFiles,
   getBaseLineCount,
+  getAddedLineCount = () => budgets.minExtractedModuleLines,
   lineFloor = budgets.monolithLineFloor,
   maxNetGrowth = budgets.monolithMaxNetGrowth,
+  minExtractedModuleLines = budgets.minExtractedModuleLines,
 }) {
-  const extractedPackages = new Set();
+  const substantialAddedModules = [];
   for (const filePath of addedFiles) {
-    if (isProductionSourceFile(filePath)) {
-      extractedPackages.add(packageScopeOf(filePath));
+    if (!isProductionSourceFile(filePath)) continue;
+    const lines = getAddedLineCount(filePath);
+    if (lines !== null && lines >= minExtractedModuleLines) {
+      substantialAddedModules.push(toPosixPath(filePath));
     }
   }
 
@@ -102,11 +141,21 @@ export function evaluateMonolithRatchet({
     const baseLines = getBaseLineCount(entry.path);
     if (baseLines === null || baseLines <= lineFloor) continue;
 
-    const pkgScope = packageScopeOf(entry.path);
-    if (extractedPackages.has(pkgScope)) {
-      excusedByExtraction.push({ ...entry, baseLines, pkgScope });
+    const extracted = substantialAddedModules.find((addedPath) =>
+      isSameSubsystemExtraction(entry.path, addedPath),
+    );
+    if (extracted) {
+      excusedByExtraction.push({
+        ...entry,
+        baseLines,
+        extractedModule: extracted,
+      });
     } else {
-      violations.push({ ...entry, baseLines, pkgScope });
+      violations.push({
+        ...entry,
+        baseLines,
+        subsystemDir: path.posix.dirname(toPosixPath(entry.path)),
+      });
     }
   }
 
@@ -125,9 +174,31 @@ function runGit(args, cwd = rootDir) {
   }
 }
 
-function resolveDiffMode(argv = process.argv.slice(2), cwd = rootDir) {
-  const baseIdx = argv.indexOf("--base");
-  const cliBase = baseIdx >= 0 && argv[baseIdx + 1] ? argv[baseIdx + 1] : null;
+export function parseBaseArg(argv = []) {
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--base" && argv[i + 1]) return argv[i + 1];
+    if (arg.startsWith("--base=") && arg.length > 7) return arg.slice(7);
+  }
+  return null;
+}
+
+export function isPullRequestCi(env = process.env) {
+  const inCi = env.GITHUB_ACTIONS === "true" || env.CI === "true";
+  const isPr =
+    env.GITHUB_EVENT_NAME === "pull_request" ||
+    env.GITHUB_EVENT_NAME === "pull_request_target" ||
+    Boolean(env.GITHUB_BASE_REF);
+  return inCi && isPr;
+}
+
+export function resolveDiffMode(
+  argv = process.argv.slice(2),
+  cwd = rootDir,
+  env = process.env,
+  gitRunner = runGit,
+) {
+  const cliBase = parseBaseArg(argv);
   const stagedFlag = argv.includes("--staged") || argv.includes("--cached");
 
   if (stagedFlag) {
@@ -136,20 +207,19 @@ function resolveDiffMode(argv = process.argv.slice(2), cwd = rootDir) {
 
   const candidates = [
     cliBase,
-    process.env.STRUCTURE_CHECK_BASE_REF,
-    process.env.GITHUB_BASE_REF
-      ? `origin/${process.env.GITHUB_BASE_REF}`
-      : null,
+    env.STRUCTURE_CHECK_BASE_REF,
+    env.GITHUB_BASE_REF ? `origin/${env.GITHUB_BASE_REF}` : null,
+    env.GITHUB_BASE_REF || null,
     "origin/main",
   ].filter(Boolean);
 
   for (const candidate of candidates) {
-    const verified = runGit(
+    const verified = gitRunner(
       ["rev-parse", "--verify", `${candidate}^{commit}`],
       cwd,
     );
     if (!verified) continue;
-    const mergeBase = runGit(["merge-base", candidate, "HEAD"], cwd)?.trim();
+    const mergeBase = gitRunner(["merge-base", candidate, "HEAD"], cwd)?.trim();
     if (mergeBase) {
       return {
         mode: "base",
@@ -160,11 +230,11 @@ function resolveDiffMode(argv = process.argv.slice(2), cwd = rootDir) {
   }
 
   // GitHub pull_request checkout creates a synthetic merge commit whose first parent is base.
-  const firstParent = runGit(
+  const firstParent = gitRunner(
     ["rev-parse", "--verify", "HEAD^1^{commit}"],
     cwd,
   )?.trim();
-  const secondParent = runGit(
+  const secondParent = gitRunner(
     ["rev-parse", "--verify", "HEAD^2^{commit}"],
     cwd,
   )?.trim();
@@ -176,7 +246,14 @@ function resolveDiffMode(argv = process.argv.slice(2), cwd = rootDir) {
     };
   }
 
-  const staged = runGit(["diff", "--cached", "--name-only"], cwd)?.trim();
+  if (isPullRequestCi(env)) {
+    return {
+      error:
+        "Monolith anti-ratchet failed closed: running in PR CI but no base ref could be resolved (ensure actions/checkout uses fetch-depth: 0 or pass --base=<ref>).",
+    };
+  }
+
+  const staged = gitRunner(["diff", "--cached", "--name-only"], cwd)?.trim();
   if (staged) {
     return { mode: "staged", baseRef: "HEAD", label: "staged changes vs HEAD" };
   }
@@ -185,7 +262,16 @@ function resolveDiffMode(argv = process.argv.slice(2), cwd = rootDir) {
 }
 
 function runMonolithRatchet(cwd = rootDir) {
-  const diffMode = resolveDiffMode(process.argv.slice(2), cwd);
+  const diffMode = resolveDiffMode(process.argv.slice(2), cwd, process.env);
+  if (diffMode?.error) {
+    return {
+      skipped: false,
+      error: diffMode.error,
+      label: "CI PR base resolution error",
+      violations: [],
+      excusedByExtraction: [],
+    };
+  }
   if (!diffMode) {
     return {
       skipped: true,
@@ -197,35 +283,38 @@ function runMonolithRatchet(cwd = rootDir) {
 
   const numstatArgs =
     diffMode.mode === "staged"
-      ? ["diff", "--cached", "--numstat"]
-      : ["diff", "--numstat", diffMode.baseRef];
+      ? ["diff", "-z", "--no-renames", "--cached", "--numstat"]
+      : ["diff", "-z", "--no-renames", "--numstat", diffMode.baseRef];
   const nameStatusArgs =
     diffMode.mode === "staged"
-      ? ["diff", "--cached", "--name-status", "--diff-filter=A"]
-      : ["diff", "--name-status", "--diff-filter=A", diffMode.baseRef];
+      ? [
+          "diff",
+          "-z",
+          "--no-renames",
+          "--cached",
+          "--name-status",
+          "--diff-filter=A",
+        ]
+      : [
+          "diff",
+          "-z",
+          "--no-renames",
+          "--name-status",
+          "--diff-filter=A",
+          diffMode.baseRef,
+        ];
 
   const numstatOut = runGit(numstatArgs, cwd) ?? "";
   const addedOut = runGit(nameStatusArgs, cwd) ?? "";
-
-  const addedFiles = new Set(
-    addedOut
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .map((line) => toPosixPath(line.split("\t").slice(1).join("\t")))
-      .filter(Boolean),
-  );
+  const addedFiles = parseAddedNameStatusZ(addedOut);
 
   if (diffMode.mode === "base") {
     const untracked = runGit(
-      ["ls-files", "--others", "--exclude-standard"],
+      ["ls-files", "-z", "--others", "--exclude-standard"],
       cwd,
     );
     if (untracked) {
-      for (const file of untracked
-        .split(/\r?\n/)
-        .map((s) => s.trim())
-        .filter(Boolean)) {
+      for (const file of untracked.split("\0").filter(Boolean)) {
         addedFiles.add(toPosixPath(file));
       }
     }
@@ -238,13 +327,26 @@ function runMonolithRatchet(cwd = rootDir) {
       cwd,
     );
     if (content === null) return null;
-    return content.split(/\r?\n/).length;
+    return countTextLines(content);
+  };
+  const getAddedLineCount = (relativePath) => {
+    try {
+      if (diffMode.mode === "staged") {
+        const content = runGit(["show", `:${relativePath}`], cwd);
+        return content === null ? null : countTextLines(content);
+      }
+      const content = readFileSync(path.join(cwd, relativePath), "utf8");
+      return countTextLines(content);
+    } catch {
+      return null;
+    }
   };
 
   const result = evaluateMonolithRatchet({
     diffEntries,
     addedFiles,
     getBaseLineCount,
+    getAddedLineCount,
   });
   return { skipped: false, label: diffMode.label, ...result };
 }
@@ -253,7 +355,7 @@ async function countLines(relativePath) {
   const absolutePath = path.join(rootDir, relativePath);
   await fs.access(absolutePath);
   const content = await fs.readFile(absolutePath, "utf8");
-  return content.split(/\r?\n/).length;
+  return countTextLines(content);
 }
 
 function isRendererComponent(relativePath) {
@@ -347,7 +449,7 @@ async function main() {
     `- Future hard-fail candidate threshold: ${budgets.hardFail} lines`,
   );
   console.log(
-    `- Monolith anti-ratchet: fails if an existing production file > ${budgets.monolithLineFloor} lines grows by > +${budgets.monolithMaxNetGrowth} net lines without extracting a module`,
+    `- Monolith anti-ratchet: fails if an existing production file > ${budgets.monolithLineFloor} lines grows by > +${budgets.monolithMaxNetGrowth} net lines without extracting a >= ${budgets.minExtractedModuleLines}-line module in the same subsystem directory`,
   );
   console.log("");
 
@@ -386,6 +488,10 @@ async function main() {
   }
 
   const ratchet = runMonolithRatchet(rootDir);
+  if (ratchet.error) {
+    console.error(ratchet.error);
+    process.exit(1);
+  }
   if (ratchet.skipped) {
     console.log(`Monolith anti-ratchet skipped (${ratchet.label}).`);
     return;
@@ -395,7 +501,7 @@ async function main() {
   if (ratchet.excusedByExtraction.length > 0) {
     for (const entry of ratchet.excusedByExtraction) {
       console.log(
-        `  ALLOWED (module extracted in ${entry.pkgScope}): ${entry.path} (base ${entry.baseLines} lines, +${entry.netDelta} net)`,
+        `  ALLOWED (extracted ${entry.extractedModule}): ${entry.path} (base ${entry.baseLines} lines, +${entry.netDelta} net)`,
       );
     }
   }
@@ -405,7 +511,7 @@ async function main() {
     console.error("Monolith anti-ratchet FAILED:");
     for (const entry of ratchet.violations) {
       console.error(
-        `  - ${entry.path}: base ${entry.baseLines} lines (> ${budgets.monolithLineFloor}) grew by +${entry.netDelta} net lines (> +${budgets.monolithMaxNetGrowth}) without extracting a new module in ${entry.pkgScope}.`,
+        `  - ${entry.path}: base ${entry.baseLines} lines (> ${budgets.monolithLineFloor}) grew by +${entry.netDelta} net lines (> +${budgets.monolithMaxNetGrowth}) without extracting a >= ${budgets.minExtractedModuleLines}-line module under ${entry.subsystemDir}.`,
       );
     }
     process.exit(1);

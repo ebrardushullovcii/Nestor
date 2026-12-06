@@ -1,16 +1,55 @@
-import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import {
+  extractRecordPages,
+  postingPagesMatch,
+  selectEffectiveSendOutcomes,
+} from "./ledger.mjs";
+import {
+  allowlistAppRow,
+  collectForbiddenProfileTerms,
+  generatePrivateSalt,
+  hashIdentifier,
+  scanTextForLeaks,
+  sha256Text,
+} from "./privacy.mjs";
 
-export const PROOF_SCHEMA_VERSION = 1;
+export const PROOF_SCHEMA_VERSION = 2;
 const WILSON_Z_95 = 1.959963984540054;
-const ANTI_BOT_ATS_HOSTS = [
-  "lever.co",
-  "join.com",
-  "recruitee.com",
-  "workable.com",
-  "smartrecruiters.com",
+
+export const SUPPORTED_ATS_FAMILIES = new Set([
+  "Greenhouse",
+  "Ashby",
+  "Workday",
+  "Factorial",
+  "BambooHR",
+  "Breezy",
+  "iCIMS",
+]);
+
+export const ANTI_BOT_ATS_FAMILIES = new Set([
+  "Lever",
+  "JOIN",
+  "Recruitee",
+  "Workable",
+  "SmartRecruiters",
+]);
+
+export const ATS_FAMILY_ORDER = [
+  "Greenhouse",
+  "Ashby",
+  "Workday",
+  "Factorial",
+  "BambooHR",
+  "Breezy",
+  "iCIMS",
+  "Lever",
+  "JOIN",
+  "Recruitee",
+  "Workable",
+  "SmartRecruiters",
+  "Custom/Other",
 ];
 
 const DEFAULT_THRESHOLDS_PATH = path.join(
@@ -43,8 +82,23 @@ function round6(value) {
   return Math.round(value * 1_000_000) / 1_000_000;
 }
 
+/**
+ * Exact 95% Wilson score confidence interval.
+ * Rejects impossible counts (k < 0, n < 0, k > n, non-integers) rather than clamping.
+ */
 export function wilsonInterval(numerator, denominator, z = WILSON_Z_95) {
-  if (!Number.isFinite(denominator) || denominator <= 0) {
+  if (
+    !Number.isInteger(numerator) ||
+    !Number.isInteger(denominator) ||
+    numerator < 0 ||
+    denominator < 0 ||
+    numerator > denominator
+  ) {
+    throw new RangeError(
+      `Invalid Wilson counts: numerator=${String(numerator)}, denominator=${String(denominator)}`,
+    );
+  }
+  if (denominator === 0) {
     return {
       numerator: 0,
       denominator: 0,
@@ -53,8 +107,7 @@ export function wilsonInterval(numerator, denominator, z = WILSON_Z_95) {
       ciHigh: null,
     };
   }
-  const k = Math.max(0, Math.min(denominator, numerator));
-  const p = k / denominator;
+  const p = numerator / denominator;
   const z2 = z * z;
   const denom = 1 + z2 / denominator;
   const center = (p + z2 / (2 * denominator)) / denom;
@@ -65,7 +118,7 @@ export function wilsonInterval(numerator, denominator, z = WILSON_Z_95) {
       )) /
     denom;
   return {
-    numerator: k,
+    numerator,
     denominator,
     rate: round6(p),
     ciLow: round6(Math.max(0, center - margin)),
@@ -93,17 +146,6 @@ export function computePercentile(values, percentile) {
     Math.max(0, Math.ceil((percentile / 100) * clean.length) - 1),
   );
   return round6(clean[idx]);
-}
-
-export function hashIdentifier(salt, kind, rawId) {
-  return createHash("sha256")
-    .update(`${salt}:${kind}:${String(rawId)}`)
-    .digest("hex")
-    .slice(0, 16);
-}
-
-export function sha256Text(text) {
-  return createHash("sha256").update(text, "utf8").digest("hex");
 }
 
 function parseJsonSafe(raw) {
@@ -135,28 +177,84 @@ function inWindow(epochMs, sinceMs, untilMs) {
 function extractHost(url) {
   if (!url || typeof url !== "string") return "";
   try {
-    return new URL(url).hostname.toLowerCase();
+    return new URL(url.trim()).hostname.toLowerCase().replace(/^www\./, "");
   } catch {
     return "";
   }
 }
 
-export function classifyAtsTier(urls, auditOverride = null) {
-  if (auditOverride === "anti_bot_ats" || auditOverride === "supported_ats") {
+export function classifyAtsFamilyFromHost(host) {
+  const h = String(host ?? "")
+    .toLowerCase()
+    .trim();
+  if (!h) return "Custom/Other";
+  if (h === "greenhouse.io" || h.endsWith(".greenhouse.io"))
+    return "Greenhouse";
+  if (h === "lever.co" || h.endsWith(".lever.co")) return "Lever";
+  if (
+    h.includes("myworkdayjobs.com") ||
+    h.includes("myworkdaysite.com") ||
+    h === "workday.com" ||
+    h.endsWith(".workday.com")
+  ) {
+    return "Workday";
+  }
+  if (h === "ashbyhq.com" || h.endsWith(".ashbyhq.com")) return "Ashby";
+  if (
+    h === "factorial.es" ||
+    h.endsWith(".factorial.es") ||
+    h === "factorialhr.com" ||
+    h.endsWith(".factorialhr.com") ||
+    h === "factorial.co" ||
+    h.endsWith(".factorial.co")
+  ) {
+    return "Factorial";
+  }
+  if (h === "smartrecruiters.com" || h.endsWith(".smartrecruiters.com")) {
+    return "SmartRecruiters";
+  }
+  if (h === "recruitee.com" || h.endsWith(".recruitee.com")) return "Recruitee";
+  if (h === "workable.com" || h.endsWith(".workable.com")) return "Workable";
+  if (h === "join.com" || h.endsWith(".join.com")) return "JOIN";
+  if (h === "bamboohr.com" || h.endsWith(".bamboohr.com")) return "BambooHR";
+  if (h === "breezy.hr" || h.endsWith(".breezy.hr")) return "Breezy";
+  if (
+    h === "icims.com" ||
+    h.endsWith(".icims.com") ||
+    h === "icims.eu" ||
+    h.endsWith(".icims.eu")
+  ) {
+    return "iCIMS";
+  }
+  return "Custom/Other";
+}
+
+export function atsTierForFamily(family, auditOverride = null) {
+  if (
+    auditOverride === "supported_ats" ||
+    auditOverride === "anti_bot_ats" ||
+    auditOverride === "unknown_other_ats"
+  ) {
     return auditOverride;
   }
+  if (ANTI_BOT_ATS_FAMILIES.has(family)) return "anti_bot_ats";
+  if (SUPPORTED_ATS_FAMILIES.has(family)) return "supported_ats";
+  return "unknown_other_ats";
+}
+
+export function classifyAts(urls, auditOverride = null) {
   for (const candidate of urls) {
     const host = extractHost(candidate);
     if (!host) continue;
-    if (
-      ANTI_BOT_ATS_HOSTS.some(
-        (domain) => host === domain || host.endsWith(`.${domain}`),
-      )
-    ) {
-      return "anti_bot_ats";
+    const family = classifyAtsFamilyFromHost(host);
+    if (family !== "Custom/Other") {
+      return { family, tier: atsTierForFamily(family, auditOverride) };
     }
   }
-  return "supported_ats";
+  return {
+    family: "Custom/Other",
+    tier: atsTierForFamily("Custom/Other", auditOverride),
+  };
 }
 
 function tableExists(db, tableName) {
@@ -169,35 +267,184 @@ function tableExists(db, tableName) {
   );
 }
 
-function tableColumns(db, tableName) {
-  if (!tableExists(db, tableName)) return new Set();
-  return new Set(
-    db
-      .prepare(`PRAGMA table_info("${tableName}")`)
-      .all()
-      .map((row) => String(row.name)),
-  );
-}
-
 function queryAllIfTable(db, tableName, sql, params = []) {
   if (!tableExists(db, tableName)) return [];
   return db.prepare(sql).all(...params);
 }
 
-function estimateUsageSpendUsd(usageTotals, pricing) {
-  if (!usageTotals || typeof usageTotals !== "object") return 0;
-  const input = Number(usageTotals.inputTokens ?? 0);
-  const cached = Number(usageTotals.cachedInputTokens ?? 0);
+/**
+ * Per packages/ai-providers/src/model-token-usage.ts:12-17, outputTokens
+ * (completion_tokens) ALREADY includes reasoningTokens. Never double-count.
+ * Returns null when token usage is absent (unmeasured) rather than silent $0.
+ */
+export function estimateUsageSpendUsd(usageTotals, pricing) {
+  if (!usageTotals || typeof usageTotals !== "object") return null;
+  const hasInput =
+    typeof usageTotals.inputTokens === "number" &&
+    Number.isFinite(usageTotals.inputTokens);
+  const hasOutput =
+    typeof usageTotals.outputTokens === "number" &&
+    Number.isFinite(usageTotals.outputTokens);
+  if (!hasInput && !hasOutput) return null;
+  const input = Math.max(0, Number(usageTotals.inputTokens ?? 0));
+  const cached = Math.min(
+    input,
+    Math.max(0, Number(usageTotals.cachedInputTokens ?? 0)),
+  );
   const uncachedInput = Math.max(0, input - cached);
-  const output = Number(usageTotals.outputTokens ?? 0);
-  const reasoning = Number(usageTotals.reasoningTokens ?? 0);
+  const output = Math.max(0, Number(usageTotals.outputTokens ?? 0));
   return (
     (uncachedInput * pricing.input +
       cached * pricing.cachedInput +
-      output * pricing.output +
-      reasoning * pricing.reasoning) /
+      output * pricing.output) /
     1_000_000
   );
+}
+
+export function loadRosterFile(rosterFile) {
+  if (!rosterFile) return null;
+  const raw = readFileSync(rosterFile, "utf8");
+  const trimmed = raw.trim();
+  let ids;
+  if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+    const parsed = JSON.parse(trimmed);
+    const list = Array.isArray(parsed)
+      ? parsed
+      : (parsed.applicationIds ??
+        parsed.appIds ??
+        parsed.application_ids ??
+        parsed.app_ids);
+    if (!Array.isArray(list)) {
+      throw new Error(
+        `Invalid roster JSON in ${rosterFile}: expected array or { applicationIds: [...] }.`,
+      );
+    }
+    ids = list.map((v) => Number(v));
+  } else {
+    ids = trimmed
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith("#"))
+      .map((line) => Number(line));
+  }
+  const uniqueIds = new Set();
+  for (const id of ids) {
+    if (!Number.isInteger(id) || id <= 0) {
+      throw new Error(
+        `Invalid application ID in roster file ${rosterFile}: ${String(id)}`,
+      );
+    }
+    uniqueIds.add(id);
+  }
+  const sorted = [...uniqueIds].sort((a, b) => a - b);
+  return {
+    ids: uniqueIds,
+    count: sorted.length,
+    sha256: sha256Text(sorted.join(",") + "\n"),
+  };
+}
+
+/**
+ * Normalize one audit entry from either M1 audit_115_sends.py snake_case format
+ * or camelCase format. Never counts "unverifiable" or empty entries as audited.
+ */
+function normalizeAuditEntry(entry) {
+  if (!entry || typeof entry !== "object") return null;
+  const appIdRaw =
+    entry.applicationId ?? entry.application_id ?? entry.app_id ?? null;
+  const jobIdRaw = entry.jobId ?? entry.job_id ?? null;
+  const appId = appIdRaw != null ? Number(appIdRaw) : null;
+  const jobId = jobIdRaw != null ? Number(jobIdRaw) : null;
+
+  const classification =
+    typeof entry.classification === "string"
+      ? entry.classification.trim().toLowerCase()
+      : null;
+
+  const findings = Array.isArray(entry.findings)
+    ? entry.findings
+    : Array.isArray(entry.wrongContactFacts)
+      ? entry.wrongContactFacts
+      : Array.isArray(entry.issues)
+        ? entry.issues
+        : [];
+
+  let verifiable = false;
+  let wrongContact = false;
+
+  if (classification === "unverifiable") {
+    verifiable = false;
+    wrongContact = false;
+  } else if (
+    classification === "wrong contact-or-identity" ||
+    classification === "wrong_contact_or_identity"
+  ) {
+    verifiable = true;
+    wrongContact = true;
+  } else if (
+    classification === "verified-clean" ||
+    classification === "verified_clean"
+  ) {
+    verifiable = true;
+    wrongContact = findings.length > 0;
+  } else {
+    const explicitVerifiable =
+      typeof entry.verifiable === "boolean"
+        ? entry.verifiable
+        : typeof entry.audited === "boolean"
+          ? entry.audited
+          : null;
+    const explicitWrong =
+      typeof entry.wrongContactOrIdentityFact === "boolean"
+        ? entry.wrongContactOrIdentityFact
+        : typeof entry.wrong_fact === "boolean"
+          ? entry.wrong_fact
+          : Number(entry.wrongFactsCount ?? 0) > 0 || findings.length > 0
+            ? true
+            : null;
+    if (explicitVerifiable === true) {
+      verifiable = true;
+      wrongContact = Boolean(explicitWrong);
+    } else if (explicitVerifiable === false) {
+      verifiable = false;
+      wrongContact = false;
+    } else if (explicitWrong !== null) {
+      // Only treat as audited if an explicit verdict field was provided
+      verifiable = true;
+      wrongContact = explicitWrong;
+    } else {
+      verifiable = false;
+      wrongContact = false;
+    }
+  }
+
+  return {
+    raw: entry,
+    appId: Number.isFinite(appId) ? appId : null,
+    jobId: Number.isFinite(jobId) ? jobId : null,
+    verifiable,
+    wrongContact,
+    atsTier: entry.atsTier ?? entry.ats_tier ?? null,
+    spendUsd: Number.isFinite(entry.spendUsd ?? entry.spend_usd)
+      ? Number(entry.spendUsd ?? entry.spend_usd)
+      : null,
+    ownBrowserHandoff:
+      typeof entry.ownBrowserHandoff === "boolean"
+        ? entry.ownBrowserHandoff
+        : null,
+    ownBrowserComplete:
+      typeof entry.ownBrowserComplete === "boolean"
+        ? entry.ownBrowserComplete
+        : null,
+    answersFilledBeforeHandoff:
+      typeof entry.answersFilledBeforeHandoff === "boolean"
+        ? entry.answersFilledBeforeHandoff
+        : null,
+    readyResumeUnused:
+      typeof entry.readyResumeUnused === "boolean"
+        ? entry.readyResumeUnused
+        : null,
+  };
 }
 
 function loadAuditInputs(auditFiles = []) {
@@ -218,44 +465,47 @@ function loadAuditInputs(auditFiles = []) {
     const raw = JSON.parse(readFileSync(filePath, "utf8"));
     const items = Array.isArray(raw)
       ? raw
-      : (raw.applicationAudits ?? raw.applications ?? raw.audits ?? []);
-    for (const entry of items) {
-      if (!entry || typeof entry !== "object") continue;
-      if (entry.applicationId != null) {
-        appById.set(Number(entry.applicationId), entry);
-      }
-      if (entry.jobId != null) {
-        appByJobId.set(Number(entry.jobId), entry);
-      }
+      : (raw.applications ?? raw.applicationAudits ?? raw.audits ?? []);
+    for (const item of items) {
+      const normalized = normalizeAuditEntry(item);
+      if (!normalized) continue;
+      if (normalized.appId !== null) appById.set(normalized.appId, normalized);
+      if (normalized.jobId !== null)
+        appByJobId.set(normalized.jobId, normalized);
     }
     if (!Array.isArray(raw) && raw && typeof raw === "object") {
-      for (const item of raw.needsYouAudits ?? []) {
-        if (item && item.taskId != null) {
-          needsYouById.set(Number(item.taskId), item);
-        }
+      for (const item of raw.needsYouAudits ?? raw.needs_you_audits ?? []) {
+        const tid = item?.taskId ?? item?.task_id;
+        if (tid != null) needsYouById.set(Number(tid), item);
       }
-      for (const sample of raw.quickSearchTtfr ?? []) {
+      for (const sample of raw.quickSearchTtfr ?? raw.quick_search_ttfr ?? []) {
         if (typeof sample === "number" && Number.isFinite(sample)) {
           extraTtfrMs.push(sample);
         } else if (sample && typeof sample === "object") {
-          if (sample.searchId != null && Number.isFinite(sample.ttfrMs)) {
-            searchTtfrById.set(String(sample.searchId), Number(sample.ttfrMs));
-          } else if (Number.isFinite(sample.ttfrMs)) {
-            extraTtfrMs.push(Number(sample.ttfrMs));
+          const sid = sample.searchId ?? sample.search_id;
+          const ms = sample.ttfrMs ?? sample.ttfr_ms;
+          if (sid != null && Number.isFinite(ms)) {
+            searchTtfrById.set(String(sid), Number(ms));
+          } else if (Number.isFinite(ms)) {
+            extraTtfrMs.push(Number(ms));
           }
         }
       }
-      for (const call of raw.closedJobWriterCalls ?? []) {
+      for (const call of raw.closedJobWriterCalls ??
+        raw.closed_job_writer_calls ??
+        []) {
         if (call != null) extraClosedJobWriterCalls.push(call);
       }
-      if (Number.isFinite(raw.totalSpendUsd)) {
+      const totalSpend = raw.totalSpendUsd ?? raw.total_spend_usd;
+      if (Number.isFinite(totalSpend)) {
         explicitTotalSpendUsd =
-          (explicitTotalSpendUsd ?? 0) + Number(raw.totalSpendUsd);
+          (explicitTotalSpendUsd ?? 0) + Number(totalSpend);
       }
     }
   }
 
   return {
+    fileCount: files.length,
     appById,
     appByJobId,
     needsYouById,
@@ -266,77 +516,120 @@ function loadAuditInputs(auditFiles = []) {
   };
 }
 
-function collectForbiddenProfileTerms(db) {
-  const terms = new Set();
-  if (!tableExists(db, "profile")) return [];
-  const cols = tableColumns(db, "profile");
-  const candidateCols = [
-    "first_name",
-    "last_name",
-    "full_name",
-    "email",
-    "secondary_email",
-    "phone",
-    "backup_phone",
-    "street_address",
-  ].filter((c) => cols.has(c));
-  if (candidateCols.length === 0) return [];
-  const rows = db
-    .prepare(`SELECT ${candidateCols.join(", ")} FROM profile`)
-    .all();
-  for (const row of rows) {
-    for (const col of candidateCols) {
-      const value = row[col];
-      if (typeof value === "string" && value.trim().length >= 3) {
-        terms.add(value.trim());
-      }
-    }
-  }
-  return [...terms];
+function leafLabel(question) {
+  const s = String(question ?? "").trim();
+  if (s.includes("—")) return s.split("—").at(-1).trim();
+  return s;
 }
 
-function isAvoidableNeedsYou(task, auditEntry, priorFormAnswerKeys) {
+/**
+ * Real SQLite avoidable Needs you classification aligned with M1 scoreboard.py
+ * and ApplicationQuestionAskReasonSchema (no_source | source_rejected | page_refused).
+ */
+export function classifyNeedsYouTask(
+  task,
+  {
+    auditEntry = null,
+    priorFormAnswerKeys = new Map(),
+    isLinkedToApp = true,
+    isLinkedToSource = false,
+  } = {},
+) {
   if (auditEntry) {
-    if (typeof auditEntry.avoidable === "boolean") return auditEntry.avoidable;
-    if (auditEntry.classification === "avoidable") return true;
-    if (auditEntry.classification === "unavoidable") return false;
+    if (typeof auditEntry.avoidable === "boolean") {
+      return {
+        avoidable: auditEntry.avoidable,
+        reason: auditEntry.avoidable
+          ? "audit_override_avoidable"
+          : "audit_override_unavoidable",
+      };
+    }
+    if (auditEntry.classification === "avoidable") {
+      return { avoidable: true, reason: "audit_override_avoidable" };
+    }
+    if (auditEntry.classification === "unavoidable") {
+      return { avoidable: false, reason: "audit_override_unavoidable" };
+    }
   }
-  const askReason = parseJsonSafe(task.ask_reason_json);
-  if (askReason && typeof askReason === "object") {
-    if (askReason.avoidable === true) return true;
-    const category = String(
-      askReason.category ?? askReason.reason ?? askReason.kind ?? "",
-    ).toLowerCase();
+
+  const askReason = parseJsonSafe(task.ask_reason_json) ?? {};
+  const arKind = String(askReason.kind ?? "")
+    .trim()
+    .toLowerCase();
+  const prompt = String(task.prompt ?? "");
+  const pl = prompt.toLowerCase();
+
+  if (arKind === "source_rejected") {
+    return { avoidable: true, reason: "legacy_source_rejected_verifier" };
+  }
+  if (arKind === "page_refused") {
+    return { avoidable: true, reason: "page_refused_autofill_upload" };
+  }
+  if (!isLinkedToApp && !isLinkedToSource) {
+    return { avoidable: true, reason: "orphaned_unlinked_task" };
+  }
+
+  // Composite (answer_key, country, site_origin) prior form_answers check
+  if (task.kind === "question" && task.answer_key) {
+    const compositeKey = `${String(task.answer_key)}\0${String(task.country ?? "")}\0${String(task.site_origin ?? "")}`;
+    const firstSavedAt = priorFormAnswerKeys.get(compositeKey);
     if (
-      [
-        "harness_error",
-        "tool_error",
-        "known_fact",
-        "avoidable",
-        "duplicate_question",
-        "internal_error",
-      ].includes(category)
+      firstSavedAt != null &&
+      task.opened_at != null &&
+      firstSavedAt < Number(task.opened_at)
     ) {
-      return true;
+      return { avoidable: true, reason: "already_in_form_answers" };
     }
   }
-  if (
-    task.kind === "question" &&
-    task.answer_key &&
-    priorFormAnswerKeys.has(task.answer_key)
-  ) {
-    const savedAt = priorFormAnswerKeys.get(task.answer_key);
-    if (savedAt != null && task.opened_at != null && savedAt < task.opened_at) {
-      return true;
+
+  if (task.kind === "question") {
+    if (
+      /(?:e-?mail[\s-]*adresse|email address|location \(city\)|please enter your location|main technologies|highest degree|earliest start date)/i.test(
+        pl,
+      )
+    ) {
+      return { avoidable: true, reason: "known_profile_or_resume_fact" };
     }
+    if (
+      /autofill from resume|ihre nachricht \*|send the application by email/i.test(
+        pl,
+      )
+    ) {
+      return { avoidable: true, reason: "product_form_or_email_handling" };
+    }
+    if (["-", "yes", "no"].includes(prompt.trim().toLowerCase())) {
+      return { avoidable: true, reason: "malformed_or_contextless_prompt" };
+    }
+    return { avoidable: false, reason: "genuine_missing_personal_fact" };
   }
-  return false;
+
+  if (task.kind === "sign_in") {
+    if (
+      pl.includes("stopped early after reading") ||
+      pl.includes("google needs you to finish this step")
+    ) {
+      return { avoidable: true, reason: "source_early_stop_or_generic_signin" };
+    }
+    return { avoidable: false, reason: "genuine_site_signin_or_account" };
+  }
+
+  if (task.kind === "captcha") {
+    return { avoidable: false, reason: "genuine_antibot_or_captcha" };
+  }
+  if (task.kind === "mfa") {
+    return { avoidable: false, reason: "genuine_mfa_code" };
+  }
+  return { avoidable: false, reason: "genuine_manual_requirement" };
 }
 
 function isOwnBrowserHandoff(appRow, tasks, execution, auditEntry) {
-  if (typeof auditEntry?.ownBrowserHandoff === "boolean") {
+  if (
+    auditEntry?.ownBrowserHandoff !== null &&
+    auditEntry?.ownBrowserHandoff !== undefined
+  ) {
     return auditEntry.ownBrowserHandoff;
   }
+  if (execution?.blocker?.code === "browser_blocked") return true;
   for (const task of tasks) {
     if (String(task.answer_key ?? "").includes("own_browser")) return true;
     const reason = parseJsonSafe(task.ask_reason_json);
@@ -349,264 +642,306 @@ function isOwnBrowserHandoff(appRow, tasks, execution, auditEntry) {
       return true;
     }
   }
-  if (execution && typeof execution === "object") {
-    const text = JSON.stringify(execution);
-    if (text.includes('"own_browser"')) return true;
+  if (execution && JSON.stringify(execution).includes('"own_browser"')) {
+    return true;
   }
   return String(appRow.error ?? "").includes("own_browser");
 }
 
+/**
+ * Own-browser handoff completeness aligned with M1 scoreboard.py inspect_handoff_completeness.
+ */
 function isOwnBrowserHandoffComplete(
   appRow,
   tasks,
+  execution,
   review,
   resumeArtifact,
-  resumeRow,
   auditEntry,
 ) {
-  if (typeof auditEntry?.ownBrowserComplete === "boolean") {
+  if (
+    auditEntry?.ownBrowserComplete !== null &&
+    auditEntry?.ownBrowserComplete !== undefined
+  ) {
     return auditEntry.ownBrowserComplete;
   }
-  const hasUrl = Boolean(
-    tasks.some((t) => Boolean(t.page_url || t.blocked_url)) ||
-    review?.pageUrl ||
-    appRow.apply_url ||
-    appRow.job_url,
-  );
-  const hasResumePath = Boolean(
-    resumeArtifact?.filePath || resumeArtifact?.pdfPath || resumeRow?.pdf_path,
-  );
-  const answersFilled =
-    Array.isArray(review?.answers) && review.answers.length > 0;
-  const noAnswersExpected = auditEntry?.answersFilledBeforeHandoff === false;
-  return hasUrl && hasResumePath && (answersFilled || noAnswersExpected);
+  const rv = review ?? {};
+  const ra = resumeArtifact ?? {};
+  const blk = execution?.blocker ?? {};
+  const answers = Array.isArray(rv.answers) ? rv.answers : [];
+  const attachments = Array.isArray(rv.attachments) ? rv.attachments : [];
+
+  let hasName = false;
+  let hasEmail = false;
+  for (const entry of answers) {
+    if (!entry || typeof entry !== "object") continue;
+    const rawQ = String(
+      entry.question ?? entry.fieldKey ?? entry.label ?? "",
+    ).toLowerCase();
+    const q = leafLabel(rawQ).toLowerCase();
+    const val = String(entry.answer ?? entry.value ?? "").trim();
+    if (!val) continue;
+    if (
+      (/\b(?:full name|first name|your name|name|nombre|vorname|nachname)\b/.test(
+        q,
+      ) ||
+        /\bname\b.*\b(?:first|last|full)\b/.test(rawQ)) &&
+      !/company|employer|preferred|school|university|agency/.test(q)
+    ) {
+      hasName = true;
+    }
+    if (/\b(?:e-?mail|correo)\b/.test(q) && val.includes("@")) {
+      hasEmail = true;
+    }
+  }
+
+  const hasAnswerSheet =
+    (answers.length > 0 && hasName && hasEmail) ||
+    auditEntry?.answersFilledBeforeHandoff === false;
+  const hasResume =
+    Boolean(String(ra.filePath ?? ra.pdfPath ?? "").trim()) ||
+    attachments.some(
+      (a) =>
+        a &&
+        typeof a === "object" &&
+        Boolean(String(a.filePath ?? a.fileName ?? "").trim()),
+    );
+  const directUrl =
+    tasks.find((t) => String(t.blocked_url ?? "").trim())?.blocked_url ||
+    tasks.find((t) => String(t.page_url ?? "").trim())?.page_url ||
+    String(rv.pageUrl ?? "").trim() ||
+    String(blk.url ?? "").trim() ||
+    String(appRow.apply_url ?? "").trim();
+
+  return Boolean(hasAnswerSheet && hasResume && directUrl);
 }
 
-function isReadyResumeUnused(resumeRow, resumeArtifact, auditEntry) {
-  if (typeof auditEntry?.readyResumeUnused === "boolean") {
-    return auditEntry.readyResumeUnused;
-  }
-  if (!resumeRow || resumeRow.state !== "ready") return false;
-  if (!resumeArtifact || typeof resumeArtifact !== "object") return true;
-  const artifactPath =
-    resumeArtifact.filePath ?? resumeArtifact.pdfPath ?? null;
-  if (!artifactPath) return true;
+function appUsedReadyResume(appRow, review, resumeArtifact, auditEntry) {
   if (
-    resumeRow.level &&
-    resumeRow.level !== "original" &&
-    (resumeArtifact.level === "original" ||
-      resumeArtifact.isOriginalFallback === true)
+    auditEntry?.readyResumeUnused !== null &&
+    auditEntry?.readyResumeUnused !== undefined
   ) {
-    return true;
+    return !auditEntry.readyResumeUnused;
   }
-  return false;
+  if (!appRow || appRow.state !== "submitted") return false;
+  const attachments = Array.isArray(review?.attachments)
+    ? review.attachments
+    : [];
+  const hasAttachment = attachments.some(
+    (a) =>
+      a &&
+      typeof a === "object" &&
+      Boolean(String(a.filePath ?? a.fileName ?? "").trim()),
+  );
+  const hasArtifactPath = Boolean(
+    String(resumeArtifact?.filePath ?? resumeArtifact?.sha256 ?? "").trim(),
+  );
+  return hasAttachment || hasArtifactPath;
 }
 
-export function scanTextForLeaks(text, extraForbiddenTerms = []) {
-  const leaks = [];
-  const rules = [
-    {
-      rule: "email",
-      regex: /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi,
-    },
-    {
-      rule: "url",
-      regex: /\bhttps?:\/\/[^\s"'<>]+/gi,
-    },
-    {
-      rule: "www_url",
-      regex: /\bwww\.[a-z0-9.-]+\.[a-z]{2,}\b/gi,
-    },
-    {
-      rule: "phone",
-      regex:
-        /(?:^|[^\w-])(?:\+\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)[\s.-]?\d{3,4}[\s.-]\d{3,4}|\+\d{1,3}[\s.-]\d{2,4}[\s.-]\d{3,4}[\s.-]\d{3,4}|\d{3}[\s.-]\d{3}[\s.-]\d{4})(?=$|[^\w-])/g,
-    },
-    {
-      rule: "api_key_or_token",
-      regex:
-        /\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AIza[0-9A-Za-z_-]{20,}|Bearer\s+[A-Za-z0-9._-]{16,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g,
-    },
-    {
-      rule: "cookie_or_auth_header",
-      regex:
-        /\b(?:set-cookie|cookie|authorization)\s*[:=]\s*\S+|\b(?:sessionid|JSESSIONID|connect\.sid|cf_clearance|__Secure-[A-Za-z0-9_-]+)=[^\s;]+/gi,
-    },
-    {
-      rule: "user_home_path",
-      regex: /(?:[A-Za-z]:\\Users\\|\/Users\/|\/home\/)[^\s"',`]+/g,
-    },
-  ];
-
-  for (const { rule, regex } of rules) {
-    regex.lastIndex = 0;
-    const match = regex.exec(text);
-    if (match) {
-      leaks.push({
-        rule,
-        excerptLength: match[0].length,
-        index: match.index,
-      });
-    }
-  }
-
-  const lower = text.toLowerCase();
-  for (const term of extraForbiddenTerms) {
-    const clean = String(term ?? "").trim();
-    if (clean.length < 3) continue;
-    const idx = lower.indexOf(clean.toLowerCase());
-    if (idx !== -1) {
-      leaks.push({
-        rule: "forbidden_profile_term",
-        excerptLength: clean.length,
-        index: idx,
-      });
-    }
-  }
-
-  return leaks;
-}
-
-export function evaluateThresholds(metrics, thresholds) {
+export function evaluateThresholds(metrics, thresholds, cohort) {
   const rows = [];
-  const checkMin = (id, label, value, ci, min, format = "pct") => {
-    const verdict = value === null ? "NO_DATA" : value >= min ? "PASS" : "FAIL";
+  const check = ({
+    id,
+    label,
+    value,
+    ci = null,
+    comparator,
+    threshold,
+    format = "pct",
+    required = true,
+  }) => {
+    let verdict;
+    if (value === null || value === undefined) {
+      verdict = required ? "FAIL" : "NOT_APPLICABLE";
+    } else if (comparator === ">=") {
+      verdict = value >= threshold ? "PASS" : "FAIL";
+    } else if (comparator === ">") {
+      verdict = value > threshold ? "PASS" : "FAIL";
+    } else {
+      verdict = value <= threshold ? "PASS" : "FAIL";
+    }
     rows.push({
       id,
       label,
       value,
       ci,
-      comparator: ">=",
-      threshold: min,
+      comparator,
+      threshold,
       format,
-      verdict,
-    });
-  };
-  const checkMax = (id, label, value, ci, max, format = "pct") => {
-    const verdict = value === null ? "NO_DATA" : value <= max ? "PASS" : "FAIL";
-    rows.push({
-      id,
-      label,
-      value,
-      ci,
-      comparator: "<=",
-      threshold: max,
-      format,
+      required,
       verdict,
     });
   };
 
-  checkMin(
-    "submit_rate_overall",
-    "Submit rate (overall)",
-    metrics.submitRate.overall.rate,
-    metrics.submitRate.overall,
-    thresholds.submitRateOverallMin,
-  );
-  checkMin(
-    "submit_rate_supported_ats",
-    "Submit rate (supported ATS)",
-    metrics.submitRate.supportedAts.rate,
-    metrics.submitRate.supportedAts,
-    thresholds.submitRateSupportedAtsMin,
-  );
-  checkMin(
-    "hands_free_rate_overall",
-    "Hands-free rate (overall)",
-    metrics.handsFreeRate.overall.rate,
-    metrics.handsFreeRate.overall,
-    thresholds.handsFreeRateOverallMin,
-  );
-  checkMin(
-    "hands_free_rate_supported_ats",
-    "Hands-free rate (supported ATS)",
-    metrics.handsFreeRate.supportedAts.rate,
-    metrics.handsFreeRate.supportedAts,
-    thresholds.handsFreeRateSupportedAtsMin,
-  );
-  checkMax(
-    "wrong_contact_identity_rate",
-    "Wrong contact/identity facts",
-    metrics.factAudit.wrongContactIdentity.rate,
-    metrics.factAudit.wrongContactIdentity,
-    thresholds.wrongContactIdentityRateMax,
-  );
-  checkMin(
-    "audit_coverage",
-    "Fact audit coverage",
-    metrics.factAudit.auditCoverage.rate,
-    metrics.factAudit.auditCoverage,
-    thresholds.auditCoverageMin,
-  );
-  checkMax(
-    "duplicate_sends",
-    "Duplicate sends (ledger)",
-    metrics.sendLedger.duplicateSends.numerator,
-    metrics.sendLedger.duplicateSends,
-    thresholds.duplicateSendCountMax,
-    "count",
-  );
-  checkMax(
-    "ledger_parity_mismatches",
-    "Send-ledger parity mismatches",
-    metrics.sendLedger.parityMismatches.numerator,
-    metrics.sendLedger.parityMismatches,
-    thresholds.ledgerParityMismatchCountMax,
-    "count",
-  );
-  checkMax(
-    "avoidable_needs_you_rate",
-    "Avoidable Needs you rate",
-    metrics.avoidableNeedsYou.rate,
-    metrics.avoidableNeedsYou,
-    thresholds.avoidableNeedsYouRateMax,
-  );
-  checkMax(
-    "closed_job_writer_calls",
-    "Closed-job writer calls",
-    metrics.closedJobWriterCalls.numerator,
-    metrics.closedJobWriterCalls,
-    thresholds.closedJobWriterCallsMax,
-    "count",
-  );
-  checkMax(
-    "ready_resume_unused_rate",
-    "Ready-resume unused rate",
-    metrics.readyResumeUnused.rate,
-    metrics.readyResumeUnused,
-    thresholds.readyResumeUnusedRateMax,
-  );
-  checkMin(
-    "complete_own_browser_handoffs",
-    "Complete own_browser handoffs",
-    metrics.ownBrowserHandoffsComplete.rate,
-    metrics.ownBrowserHandoffsComplete,
-    thresholds.completeOwnBrowserHandoffsMin,
-  );
-  checkMax(
-    "quick_search_ttfr_median_ms",
-    "Quick Search TTFR median",
-    metrics.quickSearchTtfr.medianMs,
-    null,
-    thresholds.quickSearchTtfrMedianMsMax,
-    "ms",
-  );
-  checkMax(
-    "spend_per_start_usd",
-    "Spend per start",
-    metrics.spend.spendPerStartUsd,
-    null,
-    thresholds.spendPerStartUsdMax,
-    "usd",
-  );
-  checkMax(
-    "spend_per_send_usd",
-    "Spend per send",
-    metrics.spend.spendPerSendUsd,
-    null,
-    thresholds.spendPerSendUsdMax,
-    "usd",
-  );
+  check({
+    id: "cohort_non_empty",
+    label: "Cohort started applications",
+    value: cohort.startedApplications,
+    comparator: ">=",
+    threshold: 1,
+    format: "count",
+    required: true,
+  });
+  check({
+    id: "submit_rate_overall",
+    label: "Submit rate (overall)",
+    value: metrics.submitRate.overall.rate,
+    ci: metrics.submitRate.overall,
+    comparator: ">=",
+    threshold: thresholds.submitRateOverallMin,
+    required: true,
+  });
+  check({
+    id: "submit_rate_supported_ats",
+    label: "Submit rate (supported ATS)",
+    value: metrics.submitRate.supportedAts.rate,
+    ci: metrics.submitRate.supportedAts,
+    comparator: ">=",
+    threshold: thresholds.submitRateSupportedAtsMin,
+    required: true,
+  });
+  check({
+    id: "hands_free_rate_overall",
+    label: "Hands-free rate (overall)",
+    value: metrics.handsFreeRate.overall.rate,
+    ci: metrics.handsFreeRate.overall,
+    comparator: ">=",
+    threshold: thresholds.handsFreeRateOverallMin,
+    required: true,
+  });
+  if (typeof thresholds.handsFreeRateOverallWilsonLowMin === "number") {
+    check({
+      id: "hands_free_rate_overall_wilson_low",
+      label: "Hands-free 95% Wilson lower bound",
+      value: metrics.handsFreeRate.overall.ciLow,
+      ci: metrics.handsFreeRate.overall,
+      comparator: ">",
+      threshold: thresholds.handsFreeRateOverallWilsonLowMin,
+      required: true,
+    });
+  }
+  check({
+    id: "hands_free_rate_supported_ats",
+    label: "Hands-free rate (supported ATS)",
+    value: metrics.handsFreeRate.supportedAts.rate,
+    ci: metrics.handsFreeRate.supportedAts,
+    comparator: ">=",
+    threshold: thresholds.handsFreeRateSupportedAtsMin,
+    required: true,
+  });
+  check({
+    id: "wrong_contact_identity_rate",
+    label: "Wrong contact/identity facts",
+    value: metrics.factAudit.wrongContactIdentity.rate,
+    ci: metrics.factAudit.wrongContactIdentity,
+    comparator: "<=",
+    threshold: thresholds.wrongContactIdentityRateMax,
+    required: true,
+  });
+  check({
+    id: "audit_coverage",
+    label: "Fact audit coverage",
+    value: metrics.factAudit.auditCoverage.rate,
+    ci: metrics.factAudit.auditCoverage,
+    comparator: ">=",
+    threshold: thresholds.auditCoverageMin,
+    required: true,
+  });
+  check({
+    id: "duplicate_sends",
+    label: "Duplicate sends (same + cross-job)",
+    value: metrics.sendLedger.duplicateSends.numerator,
+    ci: metrics.sendLedger.duplicateSends,
+    comparator: "<=",
+    threshold: thresholds.duplicateSendCountMax,
+    format: "count",
+    required: true,
+  });
+  check({
+    id: "uncertain_sends",
+    label: "Uncertain sends",
+    value: metrics.sendLedger.uncertainSends.numerator,
+    ci: metrics.sendLedger.uncertainSends,
+    comparator: "<=",
+    threshold: thresholds.uncertainSendCountMax,
+    format: "count",
+    required: true,
+  });
+  check({
+    id: "ledger_parity_mismatches",
+    label: "Send-ledger parity mismatches",
+    value: metrics.sendLedger.parityMismatches.numerator,
+    ci: metrics.sendLedger.parityMismatches,
+    comparator: "<=",
+    threshold: thresholds.ledgerParityMismatchCountMax,
+    format: "count",
+    required: true,
+  });
+  check({
+    id: "avoidable_needs_you_rate",
+    label: "Avoidable Needs you rate",
+    value: metrics.avoidableNeedsYou.rate,
+    ci: metrics.avoidableNeedsYou,
+    comparator: "<=",
+    threshold: thresholds.avoidableNeedsYouRateMax,
+    required: false,
+  });
+  check({
+    id: "closed_job_writer_calls",
+    label: "Closed-job post-closure writer calls",
+    value: metrics.closedJobWriterCalls.numerator,
+    ci: metrics.closedJobWriterCalls,
+    comparator: "<=",
+    threshold: thresholds.closedJobWriterCallsMax,
+    format: "count",
+    required: true,
+  });
+  check({
+    id: "ready_resume_unused_rate",
+    label: "Ready-resume unused rate",
+    value: metrics.readyResumeUnused.rate,
+    ci: metrics.readyResumeUnused,
+    comparator: "<=",
+    threshold: thresholds.readyResumeUnusedRateMax,
+    required: false,
+  });
+  check({
+    id: "complete_own_browser_handoffs",
+    label: "Complete own_browser handoffs",
+    value: metrics.ownBrowserHandoffsComplete.rate,
+    ci: metrics.ownBrowserHandoffsComplete,
+    comparator: ">=",
+    threshold: thresholds.completeOwnBrowserHandoffsMin,
+    required: false,
+  });
+  check({
+    id: "quick_search_ttfr_median_ms",
+    label: "Quick Search TTFR median",
+    value: metrics.quickSearchTtfr.medianMs,
+    comparator: "<=",
+    threshold: thresholds.quickSearchTtfrMedianMsMax,
+    format: "ms",
+    required: false,
+  });
+  check({
+    id: "spend_per_start_usd",
+    label: "Spend per measured start",
+    value: metrics.spend.spendPerStartUsd,
+    comparator: "<=",
+    threshold: thresholds.spendPerStartUsdMax,
+    format: "usd",
+    required: true,
+  });
+  check({
+    id: "spend_per_send_usd",
+    label: "Spend per measured send",
+    value: metrics.spend.spendPerSendUsd,
+    comparator: "<=",
+    threshold: thresholds.spendPerSendUsdMax,
+    format: "usd",
+    required: true,
+  });
 
   const overallPass = rows.every((row) => row.verdict !== "FAIL");
   return { rows, overallPass };
@@ -648,8 +983,9 @@ export function renderProofMarkdown(proof) {
     "",
     `- **Schema Version:** ${proof.schemaVersion}`,
     `- **Git SHA:** \`${cohort.gitSha}\``,
-    `- **Window:** \`${cohort.sinceIso ?? "unbounded"}\` to \`${cohort.untilIso ?? "unbounded"}\``,
-    `- **Cohort Eligible Starts:** ${cohort.eligibleStarts} (total cohort app rows: ${cohort.totalApplicationRows})`,
+    `- **Window (by queued_at):** \`${cohort.sinceIso ?? "unbounded"}\` to \`${cohort.untilIso ?? "unbounded"}\``,
+    `- **Roster Filter:** ${cohort.rosterCount !== null ? `${cohort.rosterCount} frozen IDs (sha256: \`${cohort.rosterSha256.slice(0, 12)}\`)` : "none"}`,
+    `- **Cohort Started Applications:** ${cohort.startedApplications} (total cohort rows: ${cohort.totalApplicationRows}, closed: ${cohort.closedApplications}, skipped: ${cohort.skippedApplications})`,
     "",
     "## Verdict Table",
     "",
@@ -672,18 +1008,56 @@ export function renderProofMarkdown(proof) {
     `| Overall | ${formatPct(metrics.submitRate.overall.rate)} | ${formatCi(metrics.submitRate.overall)} | ${formatPct(metrics.handsFreeRate.overall.rate)} | ${formatCi(metrics.handsFreeRate.overall)} |`,
     `| Supported ATS | ${formatPct(metrics.submitRate.supportedAts.rate)} | ${formatCi(metrics.submitRate.supportedAts)} | ${formatPct(metrics.handsFreeRate.supportedAts.rate)} | ${formatCi(metrics.handsFreeRate.supportedAts)} |`,
     `| Anti-bot ATS | ${formatPct(metrics.submitRate.antiBotAts.rate)} | ${formatCi(metrics.submitRate.antiBotAts)} | ${formatPct(metrics.handsFreeRate.antiBotAts.rate)} | ${formatCi(metrics.handsFreeRate.antiBotAts)} |`,
+    `| Unknown/Other ATS | ${formatPct(metrics.submitRate.unknownOtherAts.rate)} | ${formatCi(metrics.submitRate.unknownOtherAts)} | ${formatPct(metrics.handsFreeRate.unknownOtherAts.rate)} | ${formatCi(metrics.handsFreeRate.unknownOtherAts)} |`,
     "",
-    "## Ledger, Quality, Search & Spend Summary",
+    "## ATS Family Breakdown",
     "",
+    "| ATS Family | Tier | Starts | Submit Rate | Hands-Free Rate |",
+    "| --- | --- | ---: | --- | --- |",
+  );
+
+  for (const family of ATS_FAMILY_ORDER) {
+    const fam = metrics.byAtsFamily[family];
+    if (!fam || fam.submitRate.denominator === 0) continue;
+    lines.push(
+      `| ${family} | ${fam.tier} | ${fam.submitRate.denominator} | ${formatCi(fam.submitRate)} | ${formatCi(fam.handsFreeRate)} |`,
+    );
+  }
+
+  lines.push(
+    "",
+    "## Ledger, Search & Spend Summary",
+    "",
+    `- **Same-job duplicate sends:** ${metrics.sendLedger.sameJobDuplicateCount}`,
+    `- **Cross-job posting-page duplicate sends:** ${metrics.sendLedger.crossJobDuplicateCount}`,
     `- **Uncertain sends:** ${formatCi(metrics.sendLedger.uncertainSends)}`,
-    `- **Duplicate sends:** ${formatCi(metrics.sendLedger.duplicateSends)}`,
     `- **Ledger parity mismatches:** ${formatCi(metrics.sendLedger.parityMismatches)}`,
-    `- **Quick Search TTFR:** n=${metrics.quickSearchTtfr.sampleCount}, median=${metrics.quickSearchTtfr.medianMs === null ? "N/A" : `${Math.round(metrics.quickSearchTtfr.medianMs)} ms`}, p95=${metrics.quickSearchTtfr.p95Ms === null ? "N/A" : `${Math.round(metrics.quickSearchTtfr.p95Ms)} ms`}`,
-    `- **Total cohort spend:** $${metrics.spend.totalSpendUsd.toFixed(4)} (${metrics.spend.spendPerStartUsd === null ? "N/A" : `$${metrics.spend.spendPerStartUsd.toFixed(4)}/start`}, ${metrics.spend.spendPerSendUsd === null ? "N/A" : `$${metrics.spend.spendPerSendUsd.toFixed(4)}/send`})`,
+    `- **Quick Search TTFR (${metrics.quickSearchTtfr.source}):** n=${metrics.quickSearchTtfr.sampleCount}, median=${metrics.quickSearchTtfr.medianMs === null ? "N/A" : `${Math.round(metrics.quickSearchTtfr.medianMs)} ms`}, p95=${metrics.quickSearchTtfr.p95Ms === null ? "N/A" : `${Math.round(metrics.quickSearchTtfr.p95Ms)} ms`}`,
+    `- **Spend (${metrics.spend.pricingModel}):** measured=${metrics.spend.measuredApps}/${metrics.spend.startedApplications} starts (unmeasured=${metrics.spend.unmeasuredApps}), total=${metrics.spend.totalMeasuredSpendUsd === null ? "UNMEASURED" : `$${metrics.spend.totalMeasuredSpendUsd.toFixed(4)}`}, per start=${metrics.spend.spendPerStartUsd === null ? "UNMEASURED" : `$${metrics.spend.spendPerStartUsd.toFixed(4)}`}, per send=${metrics.spend.spendPerSendUsd === null ? "UNMEASURED" : `$${metrics.spend.spendPerSendUsd.toFixed(4)}`}`,
     "",
   );
   return lines.join("\n");
 }
+
+const CSV_HEADERS = [
+  "app_hash",
+  "job_hash",
+  "ats_tier",
+  "ats_family",
+  "state",
+  "started",
+  "submitted",
+  "hands_free",
+  "needs_you_count",
+  "avoidable_needs_you_count",
+  "own_browser_handoff",
+  "own_browser_complete",
+  "ready_resume_unused",
+  "audited",
+  "wrong_contact_identity",
+  "spend_usd",
+  "cohort_day_utc",
+];
 
 function csvCell(value) {
   const s = value === null || value === undefined ? "" : String(value);
@@ -692,29 +1066,34 @@ function csvCell(value) {
 }
 
 export function renderAppsCsv(sanitizedRows) {
-  const headers = [
-    "app_hash",
-    "job_hash",
-    "ats_tier",
-    "state",
-    "eligible_start",
-    "submitted",
-    "hands_free",
-    "needs_you_count",
-    "avoidable_needs_you_count",
-    "own_browser_handoff",
-    "own_browser_complete",
-    "ready_resume_unused",
-    "audited",
-    "wrong_contact_identity",
-    "spend_usd",
-    "cohort_day_utc",
-  ];
-  const lines = [headers.join(",")];
-  for (const row of sanitizedRows) {
-    lines.push(headers.map((h) => csvCell(row[h])).join(","));
+  const lines = [CSV_HEADERS.join(",")];
+  for (const raw of sanitizedRows) {
+    const row = allowlistAppRow(raw);
+    lines.push(CSV_HEADERS.map((h) => csvCell(row[h])).join(","));
   }
   return lines.join("\n") + "\n";
+}
+
+export function parseAppsCsv(csvText) {
+  const lines = csvText.split(/\r?\n/).filter((line) => line.length > 0);
+  if (lines.length === 0) throw new Error("apps.csv is empty.");
+  const header = lines[0].split(",");
+  if (JSON.stringify(header) !== JSON.stringify(CSV_HEADERS)) {
+    throw new Error("apps.csv header mismatch.");
+  }
+  const rows = [];
+  for (let i = 1; i < lines.length; i += 1) {
+    const cells = lines[i].split(",");
+    if (cells.length !== CSV_HEADERS.length) {
+      throw new Error(`apps.csv malformed row ${i + 1}.`);
+    }
+    const obj = {};
+    for (let c = 0; c < CSV_HEADERS.length; c += 1) {
+      obj[CSV_HEADERS[c]] = cells[c];
+    }
+    rows.push(obj);
+  }
+  return rows;
 }
 
 export function buildManifest(fileContentsMap) {
@@ -731,6 +1110,7 @@ export function buildManifest(fileContentsMap) {
 export function computeCohortProof({
   dbPath,
   auditFiles = [],
+  rosterFile = null,
   sinceIso = null,
   untilIso = null,
   gitSha = "unknown",
@@ -745,7 +1125,8 @@ export function computeCohortProof({
 
   const config = loadThresholdsConfig(thresholdsFile);
   const audits = loadAuditInputs(auditFiles);
-  const effectiveSalt = salt ?? `${gitSha}:${sinceIso ?? ""}:${untilIso ?? ""}`;
+  const roster = loadRosterFile(rosterFile);
+  const effectiveSalt = salt ?? generatePrivateSalt();
 
   const db = new DatabaseSync(dbPath, { readOnly: true });
   let forbiddenTerms = [];
@@ -778,209 +1159,370 @@ export function computeCohortProof({
       originsByApp.set(row.application_id, list);
     }
 
+    const sourceLinkedTaskIds = new Set(
+      queryAllIfTable(
+        db,
+        "source_needs_you",
+        "SELECT task_id FROM source_needs_you",
+      ).map((r) => Number(r.task_id)),
+    );
+
+    const tasksById = new Map();
     const tasksByApp = new Map();
-    if (
-      tableExists(db, "application_needs_you") &&
-      tableExists(db, "needs_you")
-    ) {
-      const taskRows = db
-        .prepare(
-          `SELECT n.application_id, n.attempt, n.field_key, t.*
-           FROM application_needs_you n
-           JOIN needs_you t ON t.id = n.task_id
-           ORDER BY t.id ASC`,
-        )
-        .all();
-      for (const row of taskRows) {
-        const list = tasksByApp.get(row.application_id) ?? [];
-        list.push(row);
-        tasksByApp.set(row.application_id, list);
+    const appIdsByTask = new Map();
+    for (const row of queryAllIfTable(
+      db,
+      "needs_you",
+      "SELECT * FROM needs_you ORDER BY id ASC",
+    )) {
+      tasksById.set(Number(row.id), row);
+    }
+    for (const link of queryAllIfTable(
+      db,
+      "application_needs_you",
+      "SELECT application_id, attempt, field_key, task_id FROM application_needs_you",
+    )) {
+      const appId = Number(link.application_id);
+      const taskId = Number(link.task_id);
+      const task = tasksById.get(taskId);
+      if (task) {
+        const list = tasksByApp.get(appId) ?? [];
+        if (!list.some((t) => Number(t.id) === taskId)) list.push(task);
+        tasksByApp.set(appId, list);
       }
+      const appsForTask = appIdsByTask.get(taskId) ?? new Set();
+      appsForTask.add(appId);
+      appIdsByTask.set(taskId, appsForTask);
     }
 
+    // Composite (answer_key, country, site_origin) prior form answers
     const priorFormAnswerKeys = new Map();
     for (const row of queryAllIfTable(
       db,
       "form_answers",
-      "SELECT answer_key, MIN(updated_at) AS first_saved_at FROM form_answers GROUP BY answer_key",
+      `SELECT answer_key, COALESCE(country, '') AS country, COALESCE(site_origin, '') AS site_origin,
+              MIN(updated_at) AS first_saved_at
+       FROM form_answers
+       GROUP BY answer_key, COALESCE(country, ''), COALESCE(site_origin, '')`,
     )) {
-      priorFormAnswerKeys.set(row.answer_key, Number(row.first_saved_at));
+      const compositeKey = `${String(row.answer_key)}\0${String(row.country)}\0${String(row.site_origin)}`;
+      priorFormAnswerKeys.set(compositeKey, Number(row.first_saved_at));
     }
 
     const resumesByJob = new Map();
     for (const row of queryAllIfTable(db, "resumes", "SELECT * FROM resumes")) {
-      resumesByJob.set(row.job_id, row);
+      resumesByJob.set(Number(row.job_id), row);
     }
 
-    const sendOutcomesByJob = new Map();
-    for (const row of queryAllIfTable(
+    // Resolve effective send outcomes via #656 send_keys + selectEffectiveSendOutcomes
+    const rawSendOutcomes = queryAllIfTable(
       db,
       "send_outcomes",
-      "SELECT id, job_id, value FROM send_outcomes ORDER BY id ASC",
-    )) {
-      const parsed = parseJsonSafe(row.value);
-      const jobKey = String(row.job_id);
-      const list = sendOutcomesByJob.get(jobKey) ?? [];
-      list.push({ id: row.id, parsed });
-      sendOutcomesByJob.set(jobKey, list);
+      "SELECT rowid AS row_order, id, job_id, value FROM send_outcomes ORDER BY rowid ASC",
+    ).map((row) => {
+      const parsed = parseJsonSafe(row.value) ?? {};
+      return {
+        id: String(row.id),
+        jobId: String(row.job_id),
+        outcome: String(parsed.outcome ?? ""),
+        idempotencyKey: parsed.idempotencyKey ?? null,
+        preflightId: parsed.preflightId ?? null,
+        attemptedAt: parsed.attemptedAt ?? null,
+        verifiedAt: parsed.verifiedAt ?? null,
+        evidence: Array.isArray(parsed.evidence) ? parsed.evidence : [],
+        rowOrder: Number(row.row_order),
+        item: {
+          id: String(row.id),
+          jobId: String(row.job_id),
+          parsed,
+        },
+      };
+    });
+
+    const sendKeys = queryAllIfTable(
+      db,
+      "send_keys",
+      "SELECT id, idempotency_key, preflight_id, value FROM send_keys",
+    ).map((row) => {
+      const parsed = parseJsonSafe(row.value) ?? {};
+      return {
+        idempotencyKey: parsed.idempotencyKey ?? row.idempotency_key ?? null,
+        preflightId: parsed.preflightId ?? row.preflight_id ?? null,
+        outcomeId: parsed.outcomeId ?? null,
+        outcome: parsed.outcome ?? null,
+      };
+    });
+
+    const effectiveOutcomes = selectEffectiveSendOutcomes(
+      rawSendOutcomes,
+      sendKeys,
+    );
+
+    const effectiveOutcomesByJob = new Map();
+    const effectiveOutcomesByAppRecordId = new Map();
+    for (const eff of effectiveOutcomes) {
+      const jList = effectiveOutcomesByJob.get(eff.jobId) ?? [];
+      jList.push(eff);
+      effectiveOutcomesByJob.set(eff.jobId, jList);
+
+      const recId = eff.parsed?.applicationRecordId;
+      if (typeof recId === "string" && recId.trim()) {
+        const aList = effectiveOutcomesByAppRecordId.get(recId.trim()) ?? [];
+        aList.push(eff);
+        effectiveOutcomesByAppRecordId.set(recId.trim(), aList);
+      }
     }
 
+    // Build global map of submitted posting pages across ALL submitted apps for cross-job dedupe
+    const allSubmittedPagesByJob = new Map();
+    for (const app of appRows) {
+      if (app.state !== "submitted") continue;
+      const pages = extractRecordPages({
+        outcome: parseJsonSafe(app.submission_outcome_json),
+        execution: parseJsonSafe(app.execution_json),
+        review: parseJsonSafe(app.review_json),
+      });
+      if (pages.length === 0) continue;
+      const existing =
+        allSubmittedPagesByJob.get(Number(app.job_id)) ?? new Set();
+      for (const p of pages) existing.add(p);
+      allSubmittedPagesByJob.set(Number(app.job_id), existing);
+    }
+
+    // Strict cohort membership: queued_at window + optional frozen roster
     const cohortApps = appRows.filter((row) => {
-      const ts = Number(row.submitted_at ?? row.updated_at ?? row.queued_at);
-      return inWindow(ts, sinceMs, untilMs);
+      if (roster && !roster.ids.has(Number(row.id))) return false;
+      return inWindow(Number(row.queued_at), sinceMs, untilMs);
     });
+
+    const cohortJobIds = new Set(cohortApps.map((a) => Number(a.job_id)));
+    const cohortAppByJobId = new Map(
+      cohortApps.map((a) => [Number(a.job_id), a]),
+    );
 
     const strata = {
       overall: { starts: 0, submitted: 0, handsFree: 0 },
       supportedAts: { starts: 0, submitted: 0, handsFree: 0 },
       antiBotAts: { starts: 0, submitted: 0, handsFree: 0 },
+      unknownOtherAts: { starts: 0, submitted: 0, handsFree: 0 },
     };
+    const byFamilyCounts = Object.fromEntries(
+      ATS_FAMILY_ORDER.map((family) => [
+        family,
+        {
+          starts: 0,
+          submitted: 0,
+          handsFree: 0,
+          tier: atsTierForFamily(family),
+        },
+      ]),
+    );
 
-    let auditedCount = 0;
-    let auditDenom = 0;
+    let closedApplications = 0;
+    let skippedApplications = 0;
+
+    let auditMatchedEntries = 0;
+    let auditedSubmittedCount = 0;
+    let submittedAuditDenom = 0;
     let wrongContactCount = 0;
 
-    let duplicateSendCount = 0;
+    let sameJobDuplicateCount = 0;
+    let crossJobDuplicateCount = 0;
     let uncertainSendCount = 0;
     let parityMismatchCount = 0;
     let ledgerCheckedCount = 0;
 
-    let needsYouTotal = 0;
-    let avoidableNeedsYouCount = 0;
-
-    let readyResumeEligible = 0;
-    let readyResumeUnusedCount = 0;
+    const cohortNeedsYouTaskMap = new Map();
 
     let ownBrowserTotal = 0;
     let ownBrowserCompleteCount = 0;
 
-    let computedSpendUsd = 0;
+    let measuredSpendApps = 0;
+    let unmeasuredSpendApps = 0;
+    let totalMeasuredSpendUsd = 0;
+    let measuredSubmittedCount = 0;
 
     for (const app of cohortApps) {
+      const appId = Number(app.id);
+      const jobId = Number(app.job_id);
       const auditEntry =
-        audits.appById.get(Number(app.id)) ??
-        audits.appByJobId.get(Number(app.job_id)) ??
-        null;
-      const tasks = tasksByApp.get(app.id) ?? [];
+        audits.appById.get(appId) ?? audits.appByJobId.get(jobId) ?? null;
+      if (auditEntry) auditMatchedEntries += 1;
+
+      const tasks = tasksByApp.get(appId) ?? [];
       const execution = parseJsonSafe(app.execution_json);
       const review = parseJsonSafe(app.review_json);
+      const outcomeObj = parseJsonSafe(app.submission_outcome_json);
       const resumeArtifact = parseJsonSafe(app.resume_artifact_json);
-      const resumeRow = resumesByJob.get(app.job_id) ?? null;
+      const resumeRow = resumesByJob.get(jobId) ?? null;
 
+      // URL priority matches scoreboard.py infer_app_ats_and_host
       const urls = [
+        review?.pageUrl,
+        ...(Array.isArray(outcomeObj?.evidence)
+          ? outcomeObj.evidence.map((e) => e?.destination?.origin)
+          : []),
+        execution?.blocker?.url,
         app.apply_url,
         app.job_url,
-        review?.pageUrl,
-        ...(originsByApp.get(app.id) ?? []),
+        ...(originsByApp.get(appId) ?? []),
       ].filter(Boolean);
-      const atsTier = classifyAtsTier(urls, auditEntry?.atsTier ?? null);
-      const stratumKey =
-        atsTier === "anti_bot_ats" ? "antiBotAts" : "supportedAts";
 
-      const isEligibleStart =
-        Number(app.posting_closed ?? 0) === 0 &&
-        app.disposition !== "skipped" &&
-        app.state !== "queued";
+      const { family: atsFamily, tier: atsTier } = classifyAts(
+        urls,
+        auditEntry?.atsTier ?? null,
+      );
+      const stratumKey =
+        atsTier === "anti_bot_ats"
+          ? "antiBotAts"
+          : atsTier === "supported_ats"
+            ? "supportedAts"
+            : "unknownOtherAts";
+
+      if (Number(app.posting_closed ?? 0) === 1) closedApplications += 1;
+      if (app.disposition === "skipped") skippedApplications += 1;
+
+      // Keep EVERY started application in denominator (never drop closed or skipped)
+      const isStarted = app.state !== "queued" || Number(app.attempt ?? 0) > 0;
       const isSubmitted = app.state === "submitted";
       const isHandsFree =
         isSubmitted && tasks.length === 0 && Number(app.person_send ?? 0) === 0;
 
-      if (isEligibleStart) {
+      if (isStarted) {
         strata.overall.starts += 1;
         strata[stratumKey].starts += 1;
+        byFamilyCounts[atsFamily].starts += 1;
         if (isSubmitted) {
           strata.overall.submitted += 1;
           strata[stratumKey].submitted += 1;
+          byFamilyCounts[atsFamily].submitted += 1;
         }
         if (isHandsFree) {
           strata.overall.handsFree += 1;
           strata[stratumKey].handsFree += 1;
+          byFamilyCounts[atsFamily].handsFree += 1;
         }
       }
 
-      // Audit coverage + wrong contact/identity facts
-      const hasReviewOrSubmission =
-        isSubmitted ||
-        app.state === "ready" ||
-        (Array.isArray(review?.answers) && review.answers.length > 0);
-      if (hasReviewOrSubmission) {
-        auditDenom += 1;
-      }
-      const isAudited = Boolean(auditEntry && auditEntry.audited !== false);
+      // Fact audit & coverage (over submitted cohort apps; never counts "unverifiable")
+      const isVerifiablyAudited = Boolean(auditEntry?.verifiable === true);
       const hasWrongContact = Boolean(
-        auditEntry &&
-        (auditEntry.wrongContactOrIdentityFact === true ||
-          Number(auditEntry.wrongFactsCount ?? 0) > 0 ||
-          (Array.isArray(auditEntry.wrongContactFacts) &&
-            auditEntry.wrongContactFacts.length > 0)),
+        isVerifiablyAudited && auditEntry?.wrongContact === true,
       );
-      if (isAudited && hasReviewOrSubmission) {
-        auditedCount += 1;
-        if (hasWrongContact) wrongContactCount += 1;
-      } else if (isAudited && !hasReviewOrSubmission) {
-        auditDenom += 1;
-        auditedCount += 1;
-        if (hasWrongContact) wrongContactCount += 1;
+      if (isSubmitted) {
+        submittedAuditDenom += 1;
+        if (isVerifiablyAudited) {
+          auditedSubmittedCount += 1;
+          if (hasWrongContact) wrongContactCount += 1;
+        }
       }
 
-      // Send ledger parity & duplicate/uncertain checks
-      const outcomes = sendOutcomesByJob.get(String(app.job_id)) ?? [];
-      const submittedOutcomes = outcomes.filter(
+      // Cohort-scoped effective send ledger checks
+      const appRecordId = `application_${appId}`;
+      const appScopedOutcomes =
+        effectiveOutcomesByAppRecordId.get(appRecordId) ??
+        (effectiveOutcomesByJob.get(String(jobId)) ?? []).filter((eff) => {
+          if (
+            app.submission_outcome_id &&
+            eff.id === app.submission_outcome_id
+          ) {
+            return true;
+          }
+          const ts = Date.parse(
+            eff.parsed?.verifiedAt ?? eff.parsed?.attemptedAt ?? "",
+          );
+          return Number.isFinite(ts)
+            ? inWindow(ts, sinceMs, untilMs)
+            : sinceMs === null && untilMs === null;
+        });
+
+      const effectiveSubmitted = appScopedOutcomes.filter(
         (o) => o.parsed?.outcome === "submitted",
       );
-      const uncertainOutcomes = outcomes.filter(
+      const effectiveUncertain = appScopedOutcomes.filter(
         (o) => o.parsed?.outcome === "outcome_uncertain",
       );
-      if (isSubmitted || app.state === "uncertain" || outcomes.length > 0) {
+
+      if (
+        isSubmitted ||
+        app.state === "uncertain" ||
+        appScopedOutcomes.length > 0
+      ) {
         ledgerCheckedCount += 1;
-        if (submittedOutcomes.length > 1) {
-          duplicateSendCount += submittedOutcomes.length - 1;
+        if (effectiveSubmitted.length > 1) {
+          sameJobDuplicateCount += effectiveSubmitted.length - 1;
         }
         if (app.state === "uncertain") {
           uncertainSendCount += 1;
         }
         const submittedWithoutLedger =
-          isSubmitted && submittedOutcomes.length === 0;
+          isSubmitted && effectiveSubmitted.length === 0;
         const uncertainWithConfirmedLedger =
-          app.state === "uncertain" && submittedOutcomes.length > 0;
-        const ledgerUncertainWithoutAppUncertain =
-          uncertainOutcomes.length > 0 &&
-          submittedOutcomes.length === 0 &&
-          !outcomes.some((o) => o.parsed?.outcome === "not_submitted") &&
+          app.state === "uncertain" && effectiveSubmitted.length > 0;
+        const uncertainWithoutLedger =
+          app.state === "uncertain" && effectiveUncertain.length === 0;
+        // Never let an unrelated not_submitted on another key hide an unsettled outcome_uncertain key
+        const unsettledUncertainKeyMismatch =
+          effectiveUncertain.length > 0 &&
+          effectiveSubmitted.length === 0 &&
           app.state !== "uncertain";
+
         if (
           submittedWithoutLedger ||
           uncertainWithConfirmedLedger ||
-          ledgerUncertainWithoutAppUncertain
+          uncertainWithoutLedger ||
+          unsettledUncertainKeyMismatch
         ) {
           parityMismatchCount += 1;
         }
       }
 
-      // Avoidable Needs you
-      let appAvoidableNeedsYou = 0;
-      for (const task of tasks) {
-        needsYouTotal += 1;
-        const taskAudit = audits.needsYouById.get(Number(task.id)) ?? null;
-        if (isAvoidableNeedsYou(task, taskAudit, priorFormAnswerKeys)) {
-          avoidableNeedsYouCount += 1;
-          appAvoidableNeedsYou += 1;
+      // Cross-job duplicate send detection by posting page (recordPages)
+      if (isSubmitted) {
+        const myPages = allSubmittedPagesByJob.get(jobId);
+        if (myPages && myPages.size > 0) {
+          let crossJobDup = false;
+          for (const [
+            otherJobId,
+            otherPages,
+          ] of allSubmittedPagesByJob.entries()) {
+            if (otherJobId === jobId) continue;
+            // Avoid double-counting symmetric pair inside the same cohort: only count for higher job_id
+            // when both are in cohort; if other is pre-cohort, always count this cohort repeat.
+            if (cohortJobIds.has(otherJobId) && otherJobId > jobId) continue;
+            for (const p1 of myPages) {
+              for (const p2 of otherPages) {
+                if (postingPagesMatch(p1, p2)) {
+                  crossJobDup = true;
+                  break;
+                }
+              }
+              if (crossJobDup) break;
+            }
+            if (crossJobDup) break;
+          }
+          if (crossJobDup) crossJobDuplicateCount += 1;
         }
       }
 
-      // Ready-resume unused
-      let appReadyResumeUnused = false;
-      if (isEligibleStart && resumeRow?.state === "ready") {
-        readyResumeEligible += 1;
-        appReadyResumeUnused = isReadyResumeUnused(
-          resumeRow,
-          resumeArtifact,
-          auditEntry,
-        );
-        if (appReadyResumeUnused) readyResumeUnusedCount += 1;
+      // Avoidable Needs you per app + unique cohort task tracking
+      let appAvoidableNeedsYou = 0;
+      for (const task of tasks) {
+        const tid = Number(task.id);
+        const taskAudit = audits.needsYouById.get(tid) ?? null;
+        const classified = classifyNeedsYouTask(task, {
+          auditEntry: taskAudit,
+          priorFormAnswerKeys,
+          isLinkedToApp: true,
+          isLinkedToSource: sourceLinkedTaskIds.has(tid),
+        });
+        if (!cohortNeedsYouTaskMap.has(tid)) {
+          cohortNeedsYouTaskMap.set(tid, classified);
+        }
+        if (classified.avoidable) appAvoidableNeedsYou += 1;
       }
 
-      // Complete own_browser handoffs
+      // Own-browser handoff detection & completeness
       const appOwnBrowser = isOwnBrowserHandoff(
         app,
         tasks,
@@ -993,77 +1535,179 @@ export function computeCohortProof({
         appOwnBrowserComplete = isOwnBrowserHandoffComplete(
           app,
           tasks,
+          execution,
           review,
           resumeArtifact,
-          resumeRow,
           auditEntry,
         );
         if (appOwnBrowserComplete) ownBrowserCompleteCount += 1;
       }
 
-      // Spend
-      const appSpendUsd = Number.isFinite(auditEntry?.spendUsd)
-        ? Number(auditEntry.spendUsd)
-        : estimateUsageSpendUsd(
-            execution?.applyUsageTotals,
-            config.pricingPerMillionTokensUsd,
-          );
-      computedSpendUsd += appSpendUsd;
-
-      const cohortTs = Number(
-        app.submitted_at ?? app.updated_at ?? app.queued_at,
+      // Ready-resume unused flag for this app (if it has a ready resume)
+      const appReadyResumeUnused = Boolean(
+        resumeRow?.state === "ready" &&
+        !appUsedReadyResume(app, review, resumeArtifact, auditEntry),
       );
-      sanitizedAppRows.push({
-        app_hash: hashIdentifier(effectiveSalt, "app", app.id),
-        job_hash: hashIdentifier(effectiveSalt, "job", app.job_id),
-        ats_tier: atsTier,
-        state: app.state,
-        eligible_start: isEligibleStart ? 1 : 0,
-        submitted: isSubmitted ? 1 : 0,
-        hands_free: isHandsFree ? 1 : 0,
-        needs_you_count: tasks.length,
-        avoidable_needs_you_count: appAvoidableNeedsYou,
-        own_browser_handoff: appOwnBrowser ? 1 : 0,
-        own_browser_complete: appOwnBrowserComplete ? 1 : 0,
-        ready_resume_unused: appReadyResumeUnused ? 1 : 0,
-        audited: isAudited ? 1 : 0,
-        wrong_contact_identity: hasWrongContact ? 1 : 0,
-        spend_usd: round6(appSpendUsd),
-        cohort_day_utc: new Date(cohortTs).toISOString().slice(0, 10),
-      });
+
+      // Spend: audit override or deepseek-v4.1-flash token cost (no reasoningTokens double-count)
+      // Unknown / missing usage remains null (unmeasured), NEVER silent $0.
+      const appSpendUsd =
+        auditEntry?.spendUsd !== null && auditEntry?.spendUsd !== undefined
+          ? auditEntry.spendUsd
+          : estimateUsageSpendUsd(
+              execution?.applyUsageTotals,
+              config.pricingPerMillionTokensUsd,
+            );
+
+      if (isStarted) {
+        if (appSpendUsd !== null) {
+          measuredSpendApps += 1;
+          totalMeasuredSpendUsd += appSpendUsd;
+          if (isSubmitted) measuredSubmittedCount += 1;
+        } else {
+          unmeasuredSpendApps += 1;
+        }
+      }
+
+      sanitizedAppRows.push(
+        allowlistAppRow({
+          app_hash: hashIdentifier(effectiveSalt, "app", appId),
+          job_hash: hashIdentifier(effectiveSalt, "job", jobId),
+          ats_tier: atsTier,
+          ats_family: atsFamily,
+          state: app.state,
+          started: isStarted ? 1 : 0,
+          submitted: isSubmitted ? 1 : 0,
+          hands_free: isHandsFree ? 1 : 0,
+          needs_you_count: tasks.length,
+          avoidable_needs_you_count: appAvoidableNeedsYou,
+          own_browser_handoff: appOwnBrowser ? 1 : 0,
+          own_browser_complete: appOwnBrowserComplete ? 1 : 0,
+          ready_resume_unused: appReadyResumeUnused ? 1 : 0,
+          audited: isVerifiablyAudited ? 1 : 0,
+          wrong_contact_identity: hasWrongContact ? 1 : 0,
+          spend_usd: appSpendUsd === null ? "" : round6(appSpendUsd),
+          cohort_day_utc: new Date(Number(app.queued_at))
+            .toISOString()
+            .slice(0, 10),
+        }),
+      );
     }
 
-    // Closed-job writer calls in cohort
-    const closedJobs = queryAllIfTable(
+    // Fail closed if an audit file was supplied and matched 0 cohort applications
+    if (
+      audits.fileCount > 0 &&
+      cohortApps.length > 0 &&
+      auditMatchedEntries === 0
+    ) {
+      throw new Error(
+        `Audit file(s) matched 0 of ${cohortApps.length} cohort applications. Check --since-iso/--until-iso/--roster-file or app_id/applicationId format.`,
+      );
+    }
+
+    // Include unlinked orphan needs_you tasks opened inside the cohort window (only when no roster filter restricts scope)
+    if (!roster) {
+      for (const [tid, task] of tasksById.entries()) {
+        if (cohortNeedsYouTaskMap.has(tid)) continue;
+        const linkedToApp = (appIdsByTask.get(tid)?.size ?? 0) > 0;
+        const linkedToSource = sourceLinkedTaskIds.has(tid);
+        if (
+          !linkedToApp &&
+          !linkedToSource &&
+          inWindow(Number(task.opened_at), sinceMs, untilMs)
+        ) {
+          const taskAudit = audits.needsYouById.get(tid) ?? null;
+          cohortNeedsYouTaskMap.set(
+            tid,
+            classifyNeedsYouTask(task, {
+              auditEntry: taskAudit,
+              priorFormAnswerKeys,
+              isLinkedToApp: false,
+              isLinkedToSource: false,
+            }),
+          );
+        }
+      }
+    }
+
+    const needsYouTotal = cohortNeedsYouTaskMap.size;
+    let avoidableNeedsYouCount = 0;
+    for (const entry of cohortNeedsYouTaskMap.values()) {
+      if (entry.avoidable) avoidableNeedsYouCount += 1;
+    }
+
+    // Ready-resume unused aligned with M1 scoreboard: all cohort ready resumes (either updated in window
+    // or tied to a cohort app), deduplicated per job_id.
+    const cohortReadyResumeJobs = new Map();
+    for (const [jid, rRow] of resumesByJob.entries()) {
+      if (rRow.state !== "ready") continue;
+      if (roster) {
+        if (!cohortJobIds.has(jid)) continue;
+      } else if (
+        !cohortJobIds.has(jid) &&
+        !inWindow(Number(rRow.updated_at), sinceMs, untilMs)
+      ) {
+        continue;
+      }
+      cohortReadyResumeJobs.set(jid, rRow);
+    }
+    let readyResumeUnusedCount = 0;
+    for (const jid of cohortReadyResumeJobs.keys()) {
+      const app = cohortAppByJobId.get(jid) ?? null;
+      if (!app) {
+        readyResumeUnusedCount += 1;
+        continue;
+      }
+      const auditEntry =
+        audits.appById.get(Number(app.id)) ??
+        audits.appByJobId.get(jid) ??
+        null;
+      const used = appUsedReadyResume(
+        app,
+        parseJsonSafe(app.review_json),
+        parseJsonSafe(app.resume_artifact_json),
+        auditEntry,
+      );
+      if (!used) readyResumeUnusedCount += 1;
+    }
+
+    // Closed-job writer calls: deduplicated per job_id, counting ONLY post-closure writes (r.updated_at >= closure_at)
+    const closedJobRows = queryAllIfTable(
       db,
       "jobs",
       `SELECT j.id, j.stage_at, j.hide_owner, j.stage_note,
-              r.state AS resume_state, r.updated_at AS resume_updated_at, r.draft_json AS resume_draft_json,
-              a.posting_closed
+              r.state AS resume_state, r.updated_at AS resume_updated_at, r.draft_json AS resume_draft_json
        FROM jobs j
        LEFT JOIN resumes r ON r.job_id = j.id
-       LEFT JOIN applications a ON a.job_id = j.id
        WHERE j.hide_owner = 'closed_listing'
           OR j.stage_note LIKE 'Closed:%'
-          OR a.posting_closed = 1`,
-    ).filter((row) =>
-      inWindow(Number(row.resume_updated_at ?? row.stage_at), sinceMs, untilMs),
-    );
+       GROUP BY j.id`,
+    ).filter((row) => {
+      if (roster && !cohortJobIds.has(Number(row.id))) return false;
+      return inWindow(Number(row.stage_at), sinceMs, untilMs);
+    });
+
     let closedJobWriterCallCount = 0;
-    for (const row of closedJobs) {
-      const wroteResume =
+    for (const row of closedJobRows) {
+      const closureAt = Number(row.stage_at);
+      const resumeUpdatedAt =
+        row.resume_updated_at != null ? Number(row.resume_updated_at) : null;
+      const wroteAfterClosure =
+        resumeUpdatedAt !== null &&
+        resumeUpdatedAt >= closureAt &&
         row.resume_state != null &&
         row.resume_state !== "queued" &&
         (row.resume_draft_json != null ||
           row.resume_state === "ready" ||
           row.resume_state === "writing");
-      if (wroteResume) closedJobWriterCallCount += 1;
+      if (wroteAfterClosure) closedJobWriterCallCount += 1;
     }
     closedJobWriterCallCount += audits.extraClosedJobWriterCalls.length;
     const closedJobDenom =
-      closedJobs.length + audits.extraClosedJobWriterCalls.length;
+      closedJobRows.length + audits.extraClosedJobWriterCalls.length;
 
-    // Quick Search TTFR median
+    // Quick Search TTFR median: prefer trace/audit samples; otherwise DB first scored Fit result (fit_score >= 0)
+    let ttfrSource = "trace_or_audit";
     const quickTtfrSamples = [...audits.extraTtfrMs];
     const searchRows = queryAllIfTable(
       db,
@@ -1072,12 +1716,13 @@ export function computeCohortProof({
     ).filter((row) => inWindow(Number(row.started_at), sinceMs, untilMs));
 
     const hasJobsTable = tableExists(db, "jobs");
-    const firstFoundStmt = hasJobsTable
+    const firstScoredStmt = hasJobsTable
       ? db.prepare(
-          "SELECT MIN(found_at) AS first_found_at FROM jobs WHERE found_by = ? AND found_at >= ?",
+          "SELECT MIN(found_at) AS first_found_at FROM jobs WHERE found_by = ? AND fit_score >= 0 AND found_at >= ?",
         )
       : null;
 
+    let usedDbProxy = false;
     for (const search of searchRows) {
       const settings = parseJsonSafe(search.settings_json);
       if (settings?.depth !== "quick") continue;
@@ -1085,26 +1730,77 @@ export function computeCohortProof({
         quickTtfrSamples.push(audits.searchTtfrById.get(String(search.id)));
         continue;
       }
-      const firstRow = firstFoundStmt?.get(search.id, search.started_at);
+      const firstRow = firstScoredStmt?.get(search.id, search.started_at);
       if (firstRow?.first_found_at != null) {
         const delta =
           Number(firstRow.first_found_at) - Number(search.started_at);
-        if (delta >= 0) quickTtfrSamples.push(delta);
+        if (delta >= 0) {
+          quickTtfrSamples.push(delta);
+          usedDbProxy = true;
+        }
       }
+    }
+    if (
+      usedDbProxy &&
+      audits.extraTtfrMs.length === 0 &&
+      audits.searchTtfrById.size === 0
+    ) {
+      ttfrSource = "db_first_scored_found_at_proxy";
+    } else if (usedDbProxy) {
+      ttfrSource = "mixed_trace_and_db_proxy";
+    } else if (quickTtfrSamples.length === 0) {
+      ttfrSource = "unmeasured";
     }
     quickTtfrSamples.sort((a, b) => a - b);
 
-    const totalSpendUsd = round6(
-      audits.explicitTotalSpendUsd ?? computedSpendUsd,
-    );
+    const hasSpendData =
+      audits.explicitTotalSpendUsd !== null || measuredSpendApps > 0;
+    const finalTotalSpendUsd = hasSpendData
+      ? round6(audits.explicitTotalSpendUsd ?? totalMeasuredSpendUsd)
+      : null;
+    const spendStartDenom =
+      audits.explicitTotalSpendUsd !== null
+        ? strata.overall.starts
+        : measuredSpendApps;
+    const spendSendDenom =
+      audits.explicitTotalSpendUsd !== null
+        ? strata.overall.submitted
+        : measuredSubmittedCount;
     const spendPerStartUsd =
-      strata.overall.starts > 0
-        ? round6(totalSpendUsd / strata.overall.starts)
+      finalTotalSpendUsd !== null && spendStartDenom > 0
+        ? round6(finalTotalSpendUsd / spendStartDenom)
         : null;
     const spendPerSendUsd =
-      strata.overall.submitted > 0
-        ? round6(totalSpendUsd / strata.overall.submitted)
+      finalTotalSpendUsd !== null && spendSendDenom > 0
+        ? round6(finalTotalSpendUsd / spendSendDenom)
         : null;
+
+    const totalDuplicateCount = sameJobDuplicateCount + crossJobDuplicateCount;
+    const byAtsFamily = Object.fromEntries(
+      ATS_FAMILY_ORDER.map((family) => {
+        const c = byFamilyCounts[family];
+        return [
+          family,
+          {
+            tier: c.tier,
+            submitRate: wilsonInterval(c.submitted, c.starts),
+            handsFreeRate: wilsonInterval(c.handsFree, c.starts),
+          },
+        ];
+      }),
+    );
+
+    const cohort = {
+      gitSha,
+      sinceIso,
+      untilIso,
+      rosterCount: roster ? roster.count : null,
+      rosterSha256: roster ? roster.sha256 : null,
+      totalApplicationRows: cohortApps.length,
+      startedApplications: strata.overall.starts,
+      closedApplications,
+      skippedApplications,
+    };
 
     const metrics = {
       submitRate: {
@@ -1120,6 +1816,10 @@ export function computeCohortProof({
           strata.antiBotAts.submitted,
           strata.antiBotAts.starts,
         ),
+        unknownOtherAts: wilsonInterval(
+          strata.unknownOtherAts.submitted,
+          strata.unknownOtherAts.starts,
+        ),
       },
       handsFreeRate: {
         overall: wilsonInterval(
@@ -1134,15 +1834,28 @@ export function computeCohortProof({
           strata.antiBotAts.handsFree,
           strata.antiBotAts.starts,
         ),
+        unknownOtherAts: wilsonInterval(
+          strata.unknownOtherAts.handsFree,
+          strata.unknownOtherAts.starts,
+        ),
       },
+      byAtsFamily,
       factAudit: {
-        wrongContactIdentity: wilsonInterval(wrongContactCount, auditedCount),
-        auditCoverage: wilsonInterval(auditedCount, auditDenom),
+        wrongContactIdentity: wilsonInterval(
+          wrongContactCount,
+          auditedSubmittedCount,
+        ),
+        auditCoverage: wilsonInterval(
+          auditedSubmittedCount,
+          submittedAuditDenom,
+        ),
       },
       sendLedger: {
+        sameJobDuplicateCount,
+        crossJobDuplicateCount,
         duplicateSends: wilsonInterval(
-          duplicateSendCount,
-          Math.max(strata.overall.submitted, duplicateSendCount),
+          totalDuplicateCount,
+          Math.max(strata.overall.submitted, totalDuplicateCount),
         ),
         uncertainSends: wilsonInterval(
           uncertainSendCount,
@@ -1160,37 +1873,46 @@ export function computeCohortProof({
       ),
       readyResumeUnused: wilsonInterval(
         readyResumeUnusedCount,
-        readyResumeEligible,
+        cohortReadyResumeJobs.size,
       ),
       ownBrowserHandoffsComplete: wilsonInterval(
         ownBrowserCompleteCount,
         ownBrowserTotal,
       ),
       quickSearchTtfr: {
+        source: ttfrSource,
         sampleCount: quickTtfrSamples.length,
         medianMs: computeMedian(quickTtfrSamples),
         p95Ms: computePercentile(quickTtfrSamples, 95),
         samplesMs: quickTtfrSamples.map(round6),
       },
       spend: {
-        totalSpendUsd,
-        eligibleStarts: strata.overall.starts,
+        pricingModel:
+          config.pricingPerMillionTokensUsd.model ?? "deepseek-v4.1-flash",
+        pricingPerMillionTokensUsd: {
+          input: config.pricingPerMillionTokensUsd.input,
+          cachedInput: config.pricingPerMillionTokensUsd.cachedInput,
+          output: config.pricingPerMillionTokensUsd.output,
+        },
+        startedApplications: strata.overall.starts,
+        measuredApps: measuredSpendApps,
+        unmeasuredApps: unmeasuredSpendApps,
+        measurementCoverage: wilsonInterval(
+          measuredSpendApps,
+          strata.overall.starts,
+        ),
         submittedCount: strata.overall.submitted,
+        measuredSubmittedCount,
+        totalMeasuredSpendUsd: finalTotalSpendUsd,
         spendPerStartUsd,
         spendPerSendUsd,
       },
     };
 
-    const evaluated = evaluateThresholds(metrics, config.thresholds);
+    const evaluated = evaluateThresholds(metrics, config.thresholds, cohort);
     proof = {
       schemaVersion: PROOF_SCHEMA_VERSION,
-      cohort: {
-        gitSha,
-        sinceIso,
-        untilIso,
-        totalApplicationRows: cohortApps.length,
-        eligibleStarts: strata.overall.starts,
-      },
+      cohort,
       thresholds: config.thresholds,
       metrics,
       verdicts: evaluated.rows,
@@ -1200,24 +1922,32 @@ export function computeCohortProof({
     db.close();
   }
 
-  return { proof, sanitizedAppRows, forbiddenTerms };
+  return { proof, sanitizedAppRows, forbiddenTerms, salt: effectiveSalt };
 }
 
 export function generateProofArtifacts({
   dbPath,
   auditFiles = [],
+  rosterFile = null,
   sinceIso = null,
   untilIso = null,
   gitSha = "unknown",
   thresholdsFile = null,
   outDir,
   salt = null,
+  privateMetaFile = null,
   extraForbiddenTerms = [],
 }) {
   if (!outDir) throw new Error("--out-dir is required.");
-  const { proof, sanitizedAppRows, forbiddenTerms } = computeCohortProof({
+  const {
+    proof,
+    sanitizedAppRows,
+    forbiddenTerms,
+    salt: usedSalt,
+  } = computeCohortProof({
     dbPath,
     auditFiles,
+    rosterFile,
     sinceIso,
     untilIso,
     gitSha,
@@ -1251,19 +1981,170 @@ export function generateProofArtifacts({
   for (const [filename, content] of Object.entries(allToScan)) {
     writeFileSync(path.join(outDir, filename), content, "utf8");
   }
+
+  if (privateMetaFile) {
+    mkdirSync(path.dirname(privateMetaFile), { recursive: true });
+    writeFileSync(
+      privateMetaFile,
+      JSON.stringify(
+        { salt: usedSalt, schemaVersion: PROOF_SCHEMA_VERSION },
+        null,
+        2,
+      ) + "\n",
+      { encoding: "utf8", mode: 0o600 },
+    );
+  }
+
   return { proof, files: allToScan };
+}
+
+function stripHashColumns(csvRows) {
+  return csvRows.map(({ app_hash: _a, job_hash: _j, ...rest }) => rest);
+}
+
+function validateCsvAgainstProof(csvRows, proof) {
+  const errors = [];
+  if (csvRows.length !== proof.cohort.totalApplicationRows) {
+    errors.push(
+      `apps.csv row count (${csvRows.length}) does not match proof.json totalApplicationRows (${proof.cohort.totalApplicationRows})`,
+    );
+  }
+  let started = 0;
+  let submitted = 0;
+  let handsFree = 0;
+  let supportedStarts = 0;
+  let supportedSubmitted = 0;
+  let antiBotStarts = 0;
+  let antiBotSubmitted = 0;
+  let unknownStarts = 0;
+  let unknownSubmitted = 0;
+  let auditedSubmitted = 0;
+  let wrongContact = 0;
+  let ownBrowser = 0;
+  let ownBrowserComplete = 0;
+  let measuredStarts = 0;
+
+  for (const row of csvRows) {
+    const isStarted = row.started === "1";
+    const isSubmitted = row.submitted === "1";
+    const isHf = row.hands_free === "1";
+    if (isStarted) {
+      started += 1;
+      if (row.ats_tier === "supported_ats") supportedStarts += 1;
+      else if (row.ats_tier === "anti_bot_ats") antiBotStarts += 1;
+      else unknownStarts += 1;
+      if (row.spend_usd !== "") measuredStarts += 1;
+    }
+    if (isSubmitted) {
+      submitted += 1;
+      if (row.ats_tier === "supported_ats") supportedSubmitted += 1;
+      else if (row.ats_tier === "anti_bot_ats") antiBotSubmitted += 1;
+      else unknownSubmitted += 1;
+      if (row.audited === "1") {
+        auditedSubmitted += 1;
+        if (row.wrong_contact_identity === "1") wrongContact += 1;
+      }
+    }
+    if (isHf) handsFree += 1;
+    if (row.own_browser_handoff === "1") {
+      ownBrowser += 1;
+      if (row.own_browser_complete === "1") ownBrowserComplete += 1;
+    }
+  }
+
+  const m = proof.metrics;
+  const checkEq = (label, actual, expected) => {
+    if (actual !== expected) {
+      errors.push(
+        `apps.csv parity mismatch for ${label}: csv=${actual}, proof=${expected}`,
+      );
+    }
+  };
+  checkEq("startedApplications", started, proof.cohort.startedApplications);
+  checkEq(
+    "submitRate.overall.numerator",
+    submitted,
+    m.submitRate.overall.numerator,
+  );
+  checkEq(
+    "submitRate.overall.denominator",
+    started,
+    m.submitRate.overall.denominator,
+  );
+  checkEq(
+    "submitRate.supportedAts.denominator",
+    supportedStarts,
+    m.submitRate.supportedAts.denominator,
+  );
+  checkEq(
+    "submitRate.supportedAts.numerator",
+    supportedSubmitted,
+    m.submitRate.supportedAts.numerator,
+  );
+  checkEq(
+    "submitRate.antiBotAts.denominator",
+    antiBotStarts,
+    m.submitRate.antiBotAts.denominator,
+  );
+  checkEq(
+    "submitRate.antiBotAts.numerator",
+    antiBotSubmitted,
+    m.submitRate.antiBotAts.numerator,
+  );
+  checkEq(
+    "submitRate.unknownOtherAts.denominator",
+    unknownStarts,
+    m.submitRate.unknownOtherAts.denominator,
+  );
+  checkEq(
+    "submitRate.unknownOtherAts.numerator",
+    unknownSubmitted,
+    m.submitRate.unknownOtherAts.numerator,
+  );
+  checkEq(
+    "handsFreeRate.overall.numerator",
+    handsFree,
+    m.handsFreeRate.overall.numerator,
+  );
+  checkEq(
+    "factAudit.auditCoverage.numerator",
+    auditedSubmitted,
+    m.factAudit.auditCoverage.numerator,
+  );
+  checkEq(
+    "factAudit.wrongContactIdentity.numerator",
+    wrongContact,
+    m.factAudit.wrongContactIdentity.numerator,
+  );
+  checkEq(
+    "ownBrowserHandoffsComplete.denominator",
+    ownBrowser,
+    m.ownBrowserHandoffsComplete.denominator,
+  );
+  checkEq(
+    "ownBrowserHandoffsComplete.numerator",
+    ownBrowserComplete,
+    m.ownBrowserHandoffsComplete.numerator,
+  );
+  checkEq("spend.measuredApps", measuredStarts, m.spend.measuredApps);
+
+  return errors;
 }
 
 function recomputeAndCompareMetrics(proof) {
   const errors = [];
   const checkWilson = (name, obj) => {
-    const expected = wilsonInterval(obj.numerator, obj.denominator);
-    if (
-      expected.rate !== obj.rate ||
-      expected.ciLow !== obj.ciLow ||
-      expected.ciHigh !== obj.ciHigh
-    ) {
-      errors.push(`Wilson mismatch for ${name}`);
+    try {
+      const expected = wilsonInterval(obj.numerator, obj.denominator);
+      if (
+        expected.rate !== obj.rate ||
+        expected.ciLow !== obj.ciLow ||
+        expected.ciHigh !== obj.ciHigh
+      ) {
+        errors.push(`Wilson mismatch for ${name}`);
+      }
+    } catch (err) {
+      errors.push(`Invalid Wilson counts for ${name}: ${err.message}`);
     }
   };
 
@@ -1271,9 +2152,23 @@ function recomputeAndCompareMetrics(proof) {
   checkWilson("submitRate.overall", m.submitRate.overall);
   checkWilson("submitRate.supportedAts", m.submitRate.supportedAts);
   checkWilson("submitRate.antiBotAts", m.submitRate.antiBotAts);
+  checkWilson("submitRate.unknownOtherAts", m.submitRate.unknownOtherAts);
   checkWilson("handsFreeRate.overall", m.handsFreeRate.overall);
   checkWilson("handsFreeRate.supportedAts", m.handsFreeRate.supportedAts);
   checkWilson("handsFreeRate.antiBotAts", m.handsFreeRate.antiBotAts);
+  checkWilson("handsFreeRate.unknownOtherAts", m.handsFreeRate.unknownOtherAts);
+  for (const family of ATS_FAMILY_ORDER) {
+    if (m.byAtsFamily?.[family]) {
+      checkWilson(
+        `byAtsFamily.${family}.submitRate`,
+        m.byAtsFamily[family].submitRate,
+      );
+      checkWilson(
+        `byAtsFamily.${family}.handsFreeRate`,
+        m.byAtsFamily[family].handsFreeRate,
+      );
+    }
+  }
   checkWilson(
     "factAudit.wrongContactIdentity",
     m.factAudit.wrongContactIdentity,
@@ -1286,6 +2181,7 @@ function recomputeAndCompareMetrics(proof) {
   checkWilson("closedJobWriterCalls", m.closedJobWriterCalls);
   checkWilson("readyResumeUnused", m.readyResumeUnused);
   checkWilson("ownBrowserHandoffsComplete", m.ownBrowserHandoffsComplete);
+  checkWilson("spend.measurementCoverage", m.spend.measurementCoverage);
 
   const expectedMedian = computeMedian(m.quickSearchTtfr.samplesMs ?? []);
   const expectedP95 = computePercentile(m.quickSearchTtfr.samplesMs ?? [], 95);
@@ -1297,22 +2193,7 @@ function recomputeAndCompareMetrics(proof) {
     errors.push("Quick Search TTFR recomputation mismatch");
   }
 
-  const expectedPerStart =
-    m.spend.eligibleStarts > 0
-      ? round6(m.spend.totalSpendUsd / m.spend.eligibleStarts)
-      : null;
-  const expectedPerSend =
-    m.spend.submittedCount > 0
-      ? round6(m.spend.totalSpendUsd / m.spend.submittedCount)
-      : null;
-  if (
-    expectedPerStart !== m.spend.spendPerStartUsd ||
-    expectedPerSend !== m.spend.spendPerSendUsd
-  ) {
-    errors.push("Spend per start/send recomputation mismatch");
-  }
-
-  const reEvaluated = evaluateThresholds(m, proof.thresholds);
+  const reEvaluated = evaluateThresholds(m, proof.thresholds, proof.cohort);
   if (
     JSON.stringify(reEvaluated.rows) !== JSON.stringify(proof.verdicts) ||
     reEvaluated.overallPass !== proof.overallPass
@@ -1327,8 +2208,10 @@ export function verifyProofArtifacts({
   outDir,
   dbPath = null,
   auditFiles = [],
+  rosterFile = null,
   thresholdsFile = null,
   salt = null,
+  privateMetaFile = null,
   extraForbiddenTerms = [],
 }) {
   const errors = [];
@@ -1352,7 +2235,7 @@ export function verifyProofArtifacts({
     ]),
   );
 
-  // 1. Verify MANIFEST.sha256
+  // 1. Verify MANIFEST.sha256 exact match
   const manifestLines = contents["MANIFEST.sha256"]
     .split(/\r?\n/)
     .map((line) => line.trim())
@@ -1366,7 +2249,11 @@ export function verifyProofArtifacts({
     }
     expectedManifestEntries.set(match[2], match[1]);
   }
-  for (const name of ["PROOF.md", "apps.csv", "proof.json"]) {
+  const expectedNames = ["PROOF.md", "apps.csv", "proof.json"];
+  if (expectedManifestEntries.size !== expectedNames.length) {
+    errors.push("MANIFEST.sha256 entry count mismatch");
+  }
+  for (const name of expectedNames) {
     const expectedHash = expectedManifestEntries.get(name);
     if (!expectedHash) {
       errors.push(`MANIFEST.sha256 missing entry for ${name}`);
@@ -1375,7 +2262,7 @@ export function verifyProofArtifacts({
     }
   }
 
-  // 2. Parse and recompute proof.json & PROOF.md parity
+  // 2. Parse proof.json & apps.csv, validate internal consistency and PROOF.md
   let proof;
   try {
     proof = JSON.parse(contents["proof.json"]);
@@ -1384,29 +2271,69 @@ export function verifyProofArtifacts({
     return { ok: false, errors };
   }
 
+  let parsedCsvRows = [];
+  try {
+    parsedCsvRows = parseAppsCsv(contents["apps.csv"]);
+    errors.push(...validateCsvAgainstProof(parsedCsvRows, proof));
+  } catch (error) {
+    errors.push(`Invalid apps.csv: ${error.message}`);
+  }
+
   errors.push(...recomputeAndCompareMetrics(proof));
   const rerenderedMd = renderProofMarkdown(proof);
   if (rerenderedMd !== contents["PROOF.md"]) {
     errors.push("PROOF.md does not match script-rendered output of proof.json");
   }
 
-  // 3. Re-compute from DB inputs when supplied
+  // 3. Full DB regeneration comparison when --db is supplied
   let forbiddenTerms = [...extraForbiddenTerms];
   if (dbPath) {
+    const resolvedSalt =
+      salt ??
+      (privateMetaFile && existsSync(privateMetaFile)
+        ? JSON.parse(readFileSync(privateMetaFile, "utf8")).salt
+        : null);
     const recomputed = computeCohortProof({
       dbPath,
       auditFiles,
+      rosterFile,
       sinceIso: proof.cohort?.sinceIso ?? null,
       untilIso: proof.cohort?.untilIso ?? null,
       gitSha: proof.cohort?.gitSha ?? "unknown",
       thresholdsFile,
-      salt,
+      salt: resolvedSalt,
     });
     forbiddenTerms = [...recomputed.forbiddenTerms, ...extraForbiddenTerms];
+    if (
+      JSON.stringify(recomputed.proof.cohort) !== JSON.stringify(proof.cohort)
+    ) {
+      errors.push(
+        "Recomputed SQLite cohort metadata does not match proof.json",
+      );
+    }
     if (
       JSON.stringify(recomputed.proof.metrics) !== JSON.stringify(proof.metrics)
     ) {
       errors.push("Recomputed SQLite/audit metrics do not match proof.json");
+    }
+    if (
+      thresholdsFile &&
+      JSON.stringify(recomputed.proof.thresholds) !==
+        JSON.stringify(proof.thresholds)
+    ) {
+      errors.push("Thresholds in proof.json do not match --thresholds-file");
+    }
+    const regenCsvText = renderAppsCsv(recomputed.sanitizedAppRows);
+    const regenCsvRows = parseAppsCsv(regenCsvText);
+    if (resolvedSalt) {
+      if (regenCsvText !== contents["apps.csv"]) {
+        errors.push("Regenerated apps.csv does not match bundle apps.csv");
+      }
+    } else if (
+      JSON.stringify(stripHashColumns(regenCsvRows)) !==
+      JSON.stringify(stripHashColumns(parsedCsvRows))
+    ) {
+      errors.push("Regenerated apps.csv rows do not match bundle apps.csv");
     }
   }
 
@@ -1422,3 +2349,5 @@ export function verifyProofArtifacts({
 
   return { ok: errors.length === 0, errors, proof };
 }
+
+export { scanTextForLeaks, hashIdentifier };

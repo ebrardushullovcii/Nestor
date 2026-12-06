@@ -398,7 +398,10 @@ export function createFitQueue(
         const [first, ...rest] = asked;
         const remaining = new Set(rest.map((job) => job.id));
         for (const { job, queuedAt } of batch.entries)
-          if (remaining.has(job.id)) addPending(job.id, queuedAt);
+          if (remaining.has(job.id)) {
+            addPending(job.id, queuedAt);
+            if (batch.freshIds?.has(job.id)) freshIds.add(job.id);
+          }
         asked = [first!];
       }
       activePrefix = batchPrefix;
