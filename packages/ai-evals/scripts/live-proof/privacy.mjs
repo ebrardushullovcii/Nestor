@@ -1,4 +1,34 @@
 import { createHash, randomBytes } from "node:crypto";
+import path from "node:path";
+
+/** Throws if candidatePath resolves to targetDir itself or any path inside targetDir. */
+export function assertOutsideDirectory(
+  candidatePath,
+  targetDir,
+  label = "--private-meta-file",
+) {
+  const resolvedDir = path.resolve(targetDir);
+  const resolvedCandidate = path.resolve(candidatePath);
+  const rel = path.relative(resolvedDir, resolvedCandidate);
+  if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) {
+    throw new Error(
+      `${label} must be located outside --out-dir so private metadata is never written into the exported bundle.`,
+    );
+  }
+}
+
+/** Reject any unrecognized keys on strict config/metadata objects. */
+export function assertOnlyAllowedKeys(obj, allowedKeys, contextLabel) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    throw new Error(`${contextLabel} must be a JSON object.`);
+  }
+  const unknown = Object.keys(obj).filter((k) => !allowedKeys.has(k));
+  if (unknown.length > 0) {
+    throw new Error(
+      `Unrecognized key(s) in ${contextLabel}: ${unknown.join(", ")}`,
+    );
+  }
+}
 
 const PROFILE_PII_COLUMNS = [
   "first_name",

@@ -32,7 +32,7 @@ describe("check-structure monolith anti-ratchet", () => {
     });
   });
 
-  test("rejects unrelated same-package files and 1-line stub files as extraction waivers", () => {
+  test("rejects unrelated same-package files, 1-line stubs, and unimported same-directory files as extraction waivers", () => {
     const unrelatedDirResult = evaluateMonolithRatchet({
       diffEntries: [
         {
@@ -47,8 +47,28 @@ describe("check-structure monolith anti-ratchet", () => {
       ]),
       getBaseLineCount: () => 3700,
       getAddedLineCount: () => 100,
+      getCurrentFileContent: () =>
+        'import { helper } from "../search/unrelated-helper";',
     });
     expect(unrelatedDirResult.violations).toHaveLength(1);
+
+    const unimportedSameDirResult = evaluateMonolithRatchet({
+      diffEntries: [
+        {
+          path: "packages/browser-agent/src/apply/apply-agent.ts",
+          added: 140,
+          deleted: 20,
+          netDelta: 120,
+        },
+      ],
+      addedFiles: new Set([
+        "packages/browser-agent/src/apply/unrelated-25-lines.ts",
+      ]),
+      getBaseLineCount: () => 3700,
+      getAddedLineCount: () => 25,
+      getCurrentFileContent: () => 'import { other } from "./apply-tools";',
+    });
+    expect(unimportedSameDirResult.violations).toHaveLength(1);
 
     const stubFileResult = evaluateMonolithRatchet({
       diffEntries: [
@@ -62,11 +82,12 @@ describe("check-structure monolith anti-ratchet", () => {
       addedFiles: new Set(["packages/browser-agent/src/apply/empty-stub.ts"]),
       getBaseLineCount: () => 3700,
       getAddedLineCount: () => 1,
+      getCurrentFileContent: () => 'import { x } from "./empty-stub";',
     });
     expect(stubFileResult.violations).toHaveLength(1);
   });
 
-  test("passes when a substantial module is extracted in the same subsystem directory", () => {
+  test("passes when a substantial module is extracted in the same subsystem directory and imported by the monolith", () => {
     const result = evaluateMonolithRatchet({
       diffEntries: [
         {
@@ -81,10 +102,44 @@ describe("check-structure monolith anti-ratchet", () => {
       ]),
       getBaseLineCount: () => 3700,
       getAddedLineCount: () => 45,
+      getCurrentFileContent: () =>
+        'import { checkUploadPolicy } from "./apply-upload-policy";',
     });
 
     expect(result.violations).toHaveLength(0);
     expect(result.excusedByExtraction).toHaveLength(1);
+  });
+
+  test("tracks renames under -M -z --numstat so renaming a >2000-line file cannot bypass the ratchet", () => {
+    const renameNumstat =
+      "150\t10\t\0packages/browser-agent/src/apply/apply-agent.ts\0packages/browser-agent/src/apply/apply-agent-v2.ts\0";
+    const parsed = parseNumstat(renameNumstat);
+    expect(parsed).toEqual([
+      {
+        path: "packages/browser-agent/src/apply/apply-agent-v2.ts",
+        basePath: "packages/browser-agent/src/apply/apply-agent.ts",
+        added: 150,
+        deleted: 10,
+        netDelta: 140,
+        renamed: true,
+      },
+    ]);
+
+    const result = evaluateMonolithRatchet({
+      diffEntries: parsed,
+      addedFiles: new Set<string>(),
+      getBaseLineCount: (filePath: string) =>
+        filePath === "packages/browser-agent/src/apply/apply-agent.ts"
+          ? 3700
+          : null,
+    });
+    expect(result.violations).toHaveLength(1);
+    expect(result.violations[0]).toMatchObject({
+      path: "packages/browser-agent/src/apply/apply-agent-v2.ts",
+      basePath: "packages/browser-agent/src/apply/apply-agent.ts",
+      baseLines: 3700,
+      netDelta: 140,
+    });
   });
 
   test("handles exact 2000-line boundary with trailing newline cleanly", () => {
@@ -154,16 +209,18 @@ describe("check-structure monolith anti-ratchet", () => {
     ).toBe(true);
   });
 
-  test("parses NUL-delimited -z --no-renames numstat and name-status outputs and --base=<ref>", () => {
+  test("parses NUL-delimited -M -z numstat and name-status outputs and --base=<ref>", () => {
     const parsed = parseNumstat(
       "12\t4\tpackages/job-finder/src/job-search/fit-queue.ts\0-\t-\tassets/logo.png\0",
     );
     expect(parsed).toEqual([
       {
         path: "packages/job-finder/src/job-search/fit-queue.ts",
+        basePath: "packages/job-finder/src/job-search/fit-queue.ts",
         added: 12,
         deleted: 4,
         netDelta: 8,
+        renamed: false,
       },
     ]);
     const added = parseAddedNameStatusZ(

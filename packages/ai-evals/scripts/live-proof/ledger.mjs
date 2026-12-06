@@ -136,18 +136,43 @@ export function selectEffectiveSendOutcomes(outcomes, keys) {
   return kept.map(({ entry }) => entry.item);
 }
 
+const MAILBOX_HOSTS = new Set([
+  "mail.google.com",
+  "gmail.com",
+  "outlook.live.com",
+  "outlook.office.com",
+  "outlook.office365.com",
+  "mail.yahoo.com",
+]);
+
 const NON_POSTING_PATH_RE =
   /\/(?:oops|404(?:\.html)?|not[-_]found|page-not-found|job-not-found|blog|log[-_]?in|sign[-_]?in|sign[-_]?up|log[-_]?out|oauth|register|auth\/register|account\/(?:login|signin|signup|register)|sessions?\/new)(?:\/|$)/i;
 
-function isNonPostingUrl(rawUrl) {
+/**
+ * Shared tenant-wide confirmation, candidate portal, and home paths that are NOT
+ * vacancy-specific posting pages (e.g. Workday /userhome, /jobtasks/completed).
+ */
+const SHARED_NON_VACANCY_PATH_RE =
+  /\/(?:userhome|jobtasks\/completed|candidate\/applications|thank-you|thankyou|confirmation|success)(?:\/|$)/i;
+
+function isMailboxHost(host) {
+  for (const mailbox of MAILBOX_HOSTS) {
+    if (host === mailbox || host.endsWith(`.${mailbox}`)) return true;
+  }
+  return false;
+}
+
+export function isNonPostingUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== "string") return true;
   try {
     const parsed = new URL(rawUrl.trim());
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:")
       return true;
-    const host = parsed.hostname.toLowerCase();
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
     const pathname = parsed.pathname.toLowerCase();
+    if (isMailboxHost(host)) return true;
     if (NON_POSTING_PATH_RE.test(pathname)) return true;
+    if (SHARED_NON_VACANCY_PATH_RE.test(pathname)) return true;
     if (
       /^(?:accounts?|auth|login|signin|sso)\./.test(host) &&
       (pathname === "/" ||
@@ -168,6 +193,15 @@ export function normalizePostingPage(rawUrl) {
     const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
     const segments = parsed.pathname.toLowerCase().split("/").filter(Boolean);
     if (segments.length < 2) return null;
+    // Workday tenant-wide paths without a vacancy-specific /job/ or /details/ segment are not posting-specific
+    if (
+      (host.includes("myworkdayjobs.com") ||
+        host.includes("myworkdaysite.com")) &&
+      !segments.includes("job") &&
+      !segments.includes("details")
+    ) {
+      return null;
+    }
     return `${host}/${segments.join("/")}`;
   } catch {
     return null;

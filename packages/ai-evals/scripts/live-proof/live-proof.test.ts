@@ -715,7 +715,7 @@ describe("live-proof real-schema end-to-end, M1 audit, ledger parity, and fail-c
     expect(emptyRes.proof.overallPass).toBe(false);
     expect(
       emptyRes.proof.verdicts.find(
-        (v: { id: string }) => v.id === "cohort_non_empty",
+        (v: { id: string }) => v.id === "cohort_min_starts",
       )?.verdict,
     ).toBe("FAIL");
 
@@ -840,5 +840,170 @@ describe("live-proof real-schema end-to-end, M1 audit, ledger parity, and fail-c
     });
     expect(dupRes.proof.metrics.sendLedger.crossJobDuplicateCount).toBe(1);
     expect(dupRes.proof.metrics.sendLedger.parityMismatches.numerator).toBe(1);
+    // App 7 is state='failed' with an unsettled effective outcome_uncertain key -> MUST count in uncertainSends independently of applications.state!
+    expect(dupRes.proof.metrics.sendLedger.uncertainSends.numerator).toBe(1);
+    expect(
+      dupRes.proof.verdicts.find(
+        (v: { id: string }) => v.id === "uncertain_sends",
+      )?.verdict,
+    ).toBe("FAIL");
+  });
+
+  test("excludes mailbox hosts and shared tenant-wide confirmation/home paths from cross-job duplicate detection", async () => {
+    const { extractRecordPages, normalizePostingPage } =
+      await import("./ledger.mjs");
+    for (const nonPosting of [
+      "https://mail.google.com/mail/u/0/#inbox",
+      "https://gmail.com/mail/u/0",
+      "https://outlook.live.com/mail/0/inbox",
+      "https://outlook.office.com/mail/inbox",
+      "https://mail.yahoo.com/d/folders/1",
+      "https://acme.wd5.myworkdayjobs.com/en-US/External/userHome",
+      "https://acme.wd5.myworkdayjobs.com/en-US/External/jobTasks/completed/application",
+      "https://jobs.example.test/candidate/applications",
+      "https://jobs.example.test/apply/thank-you",
+      "https://jobs.example.test/apply/thankyou",
+      "https://jobs.example.test/apply/confirmation",
+      "https://jobs.example.test/apply/success",
+    ]) {
+      expect(normalizePostingPage(nonPosting)).toBeNull();
+    }
+    expect(
+      normalizePostingPage(
+        "https://acme.wd5.myworkdayjobs.com/en-US/External/job/Platform-Engineer_R1234/apply",
+      ),
+    ).toBe(
+      "acme.wd5.myworkdayjobs.com/en-us/external/job/platform-engineer_r1234/apply",
+    );
+    expect(
+      extractRecordPages({
+        outcome: {
+          evidence: [
+            {
+              destination: {
+                origin: "https://mail.google.com",
+                safePath: "/mail/u/0",
+              },
+            },
+            {
+              destination: {
+                origin: "https://acme.wd5.myworkdayjobs.com",
+                safePath: "/en-US/External/userHome",
+              },
+            },
+          ],
+        },
+        execution: null,
+        review: {
+          pageUrl:
+            "https://acme.wd5.myworkdayjobs.com/en-US/External/jobTasks/completed/application",
+        },
+      }),
+    ).toEqual([]);
+  });
+
+  test("rejects --private-meta-file inside --out-dir, unrecognized threshold/metadata keys, and duplicate MANIFEST entries", () => {
+    const dir = makeTempDir("live-proof-hardening-");
+    const dbPath = path.join(dir, "job-finder.sqlite");
+    const outDir = path.join(dir, "bundle");
+    createRealSchemaFixtureDb(dbPath);
+
+    // 1. --private-meta-file inside --out-dir MUST throw
+    expect(() =>
+      generateProofArtifacts({
+        dbPath,
+        outDir,
+        privateMetaFile: path.join(outDir, "private.json"),
+      }),
+    ).toThrow(/outside --out-dir/);
+
+    // 2. Unrecognized key in --thresholds-file MUST throw
+    const badThresholds = path.join(dir, "bad-thresholds.json");
+    writeFileSync(
+      badThresholds,
+      JSON.stringify({ thresholds: { bogusThresholdKey: 1 } }),
+      "utf8",
+    );
+    expect(() =>
+      computeCohortProof({ dbPath, thresholdsFile: badThresholds }),
+    ).toThrow(/Unrecognized key/);
+
+    // 3. Configurable canary thresholds (minCohortStarts, minQuickSearches, minQuickSearchBoards, maxTotalSpendUsd) work
+    const canaryThresholds = path.join(dir, "canary-thresholds.json");
+    writeFileSync(
+      canaryThresholds,
+      JSON.stringify({
+        thresholds: {
+          minCohortStarts: 2,
+          minQuickSearches: 2,
+          minQuickSearchBoards: 1,
+          maxTotalSpendUsd: 5.0,
+        },
+      }),
+      "utf8",
+    );
+    const canary = computeCohortProof({
+      dbPath,
+      sinceIso: "2026-12-05T00:00:00.000Z",
+      untilIso: "2026-12-06T00:00:00.000Z",
+      thresholdsFile: canaryThresholds,
+    });
+    expect(
+      canary.proof.verdicts.find(
+        (v: { id: string }) => v.id === "cohort_min_starts",
+      )?.verdict,
+    ).toBe("PASS");
+    expect(
+      canary.proof.verdicts.find(
+        (v: { id: string }) => v.id === "min_quick_searches",
+      )?.verdict,
+    ).toBe("PASS");
+    expect(
+      canary.proof.verdicts.find(
+        (v: { id: string }) => v.id === "min_quick_search_boards",
+      )?.verdict,
+    ).toBe("PASS");
+    expect(
+      canary.proof.verdicts.find(
+        (v: { id: string }) => v.id === "max_total_spend_usd",
+      )?.verdict,
+    ).toBe("PASS");
+
+    // 4. Duplicate MANIFEST.sha256 entry and unrecognized proof.json metadata key MUST fail verify
+    generateProofArtifacts({
+      dbPath,
+      sinceIso: "2026-12-05T00:00:00.000Z",
+      untilIso: "2026-12-06T00:00:00.000Z",
+      outDir,
+    });
+    const manifestPath = path.join(outDir, "MANIFEST.sha256");
+    const manifest = readFileSync(manifestPath, "utf8");
+    const firstLine = manifest.trim().split(/\r?\n/)[0]!;
+    writeFileSync(manifestPath, `${manifest}${firstLine}\n`, "utf8");
+    const dupManifestRes = verifyProofArtifacts({ outDir });
+    expect(dupManifestRes.ok).toBe(false);
+    expect(dupManifestRes.errors.join(" ")).toContain(
+      "Duplicate MANIFEST.sha256 entry",
+    );
+
+    // Restore valid manifest, inject unrecognized key into proof.json + re-sign manifest
+    const proofObj = JSON.parse(
+      readFileSync(path.join(outDir, "proof.json"), "utf8"),
+    );
+    proofObj.extraUnrecognizedField = "sneaky";
+    const badProofText = JSON.stringify(proofObj, null, 2) + "\n";
+    writeFileSync(path.join(outDir, "proof.json"), badProofText, "utf8");
+    writeFileSync(
+      manifestPath,
+      buildManifest({
+        "PROOF.md": readFileSync(path.join(outDir, "PROOF.md"), "utf8"),
+        "apps.csv": readFileSync(path.join(outDir, "apps.csv"), "utf8"),
+        "proof.json": badProofText,
+      }),
+      "utf8",
+    );
+    const badKeyRes = verifyProofArtifacts({ outDir });
+    expect(badKeyRes.ok).toBe(false);
+    expect(badKeyRes.errors.join(" ")).toContain("Unrecognized key");
   });
 });

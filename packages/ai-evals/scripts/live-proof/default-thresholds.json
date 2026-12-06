@@ -7,6 +7,7 @@
     "output": 0.6
   },
   "thresholds": {
+    "minCohortStarts": 50,
     "submitRateOverallMin": 0.5,
     "submitRateSupportedAtsMin": 0.65,
     "handsFreeRateOverallMin": 0.4,
@@ -21,7 +22,10 @@
     "closedJobWriterCallsMax": 0,
     "readyResumeUnusedRateMax": 0.05,
     "completeOwnBrowserHandoffsMin": 0.9,
+    "minQuickSearches": 1,
+    "minQuickSearchBoards": 1,
     "quickSearchTtfrMedianMsMax": 144000,
+    "maxTotalSpendUsd": 10.0,
     "spendPerStartUsdMax": 0.5,
     "spendPerSendUsdMax": 1.0
   }

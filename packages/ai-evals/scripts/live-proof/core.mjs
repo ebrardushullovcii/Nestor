@@ -8,6 +8,8 @@ import {
 } from "./ledger.mjs";
 import {
   allowlistAppRow,
+  assertOnlyAllowedKeys,
+  assertOutsideDirectory,
   collectForbiddenProfileTerms,
   generatePrivateSalt,
   hashIdentifier,
@@ -57,6 +59,60 @@ const DEFAULT_THRESHOLDS_PATH = path.join(
   "default-thresholds.json",
 );
 
+const ALLOWED_CONFIG_TOP_KEYS = new Set([
+  "schemaVersion",
+  "pricingPerMillionTokensUsd",
+  "thresholds",
+]);
+const ALLOWED_PRICING_KEYS = new Set([
+  "model",
+  "input",
+  "cachedInput",
+  "output",
+]);
+const ALLOWED_THRESHOLD_KEYS = new Set([
+  "minCohortStarts",
+  "submitRateOverallMin",
+  "submitRateSupportedAtsMin",
+  "handsFreeRateOverallMin",
+  "handsFreeRateOverallWilsonLowMin",
+  "handsFreeRateSupportedAtsMin",
+  "wrongContactIdentityRateMax",
+  "auditCoverageMin",
+  "duplicateSendCountMax",
+  "uncertainSendCountMax",
+  "ledgerParityMismatchCountMax",
+  "avoidableNeedsYouRateMax",
+  "closedJobWriterCallsMax",
+  "readyResumeUnusedRateMax",
+  "completeOwnBrowserHandoffsMin",
+  "minQuickSearches",
+  "minQuickSearchBoards",
+  "quickSearchTtfrMedianMsMax",
+  "maxTotalSpendUsd",
+  "spendPerStartUsdMax",
+  "spendPerSendUsdMax",
+]);
+const ALLOWED_PROOF_TOP_KEYS = new Set([
+  "schemaVersion",
+  "cohort",
+  "thresholds",
+  "metrics",
+  "verdicts",
+  "overallPass",
+]);
+const ALLOWED_COHORT_KEYS = new Set([
+  "gitSha",
+  "sinceIso",
+  "untilIso",
+  "rosterCount",
+  "rosterSha256",
+  "totalApplicationRows",
+  "startedApplications",
+  "closedApplications",
+  "skippedApplications",
+]);
+
 export function loadDefaultConfig() {
   return JSON.parse(readFileSync(DEFAULT_THRESHOLDS_PATH, "utf8"));
 }
@@ -65,6 +121,34 @@ export function loadThresholdsConfig(thresholdsFile) {
   const defaults = loadDefaultConfig();
   if (!thresholdsFile) return defaults;
   const custom = JSON.parse(readFileSync(thresholdsFile, "utf8"));
+  if (!custom || typeof custom !== "object" || Array.isArray(custom)) {
+    throw new Error(
+      `Invalid thresholds config in ${thresholdsFile}: expected JSON object.`,
+    );
+  }
+  const hasWrappedSections =
+    "thresholds" in custom ||
+    "pricingPerMillionTokensUsd" in custom ||
+    "schemaVersion" in custom;
+  if (hasWrappedSections) {
+    assertOnlyAllowedKeys(custom, ALLOWED_CONFIG_TOP_KEYS, "thresholds file");
+    if (custom.pricingPerMillionTokensUsd !== undefined) {
+      assertOnlyAllowedKeys(
+        custom.pricingPerMillionTokensUsd,
+        ALLOWED_PRICING_KEYS,
+        "pricingPerMillionTokensUsd",
+      );
+    }
+    if (custom.thresholds !== undefined) {
+      assertOnlyAllowedKeys(
+        custom.thresholds,
+        ALLOWED_THRESHOLD_KEYS,
+        "thresholds",
+      );
+    }
+  } else {
+    assertOnlyAllowedKeys(custom, ALLOWED_THRESHOLD_KEYS, "thresholds");
+  }
   return {
     schemaVersion: defaults.schemaVersion,
     pricingPerMillionTokensUsd: {
@@ -73,7 +157,7 @@ export function loadThresholdsConfig(thresholdsFile) {
     },
     thresholds: {
       ...defaults.thresholds,
-      ...(custom.thresholds ?? custom),
+      ...(hasWrappedSections ? (custom.thresholds ?? {}) : custom),
     },
   };
 }
@@ -775,11 +859,11 @@ export function evaluateThresholds(metrics, thresholds, cohort) {
   };
 
   check({
-    id: "cohort_non_empty",
+    id: "cohort_min_starts",
     label: "Cohort started applications",
     value: cohort.startedApplications,
     comparator: ">=",
-    threshold: 1,
+    threshold: Math.max(1, Number(thresholds.minCohortStarts ?? 1)),
     format: "count",
     required: true,
   });
@@ -915,6 +999,34 @@ export function evaluateThresholds(metrics, thresholds, cohort) {
     threshold: thresholds.completeOwnBrowserHandoffsMin,
     required: false,
   });
+  if (
+    typeof thresholds.minQuickSearches === "number" &&
+    thresholds.minQuickSearches > 0
+  ) {
+    check({
+      id: "min_quick_searches",
+      label: "Quick Search sample count",
+      value: metrics.quickSearchTtfr.sampleCount,
+      comparator: ">=",
+      threshold: thresholds.minQuickSearches,
+      format: "count",
+      required: true,
+    });
+  }
+  if (
+    typeof thresholds.minQuickSearchBoards === "number" &&
+    thresholds.minQuickSearchBoards > 0
+  ) {
+    check({
+      id: "min_quick_search_boards",
+      label: "Quick Search distinct boards",
+      value: metrics.quickSearchTtfr.boardsCount,
+      comparator: ">=",
+      threshold: thresholds.minQuickSearchBoards,
+      format: "count",
+      required: true,
+    });
+  }
   check({
     id: "quick_search_ttfr_median_ms",
     label: "Quick Search TTFR median",
@@ -922,8 +1034,21 @@ export function evaluateThresholds(metrics, thresholds, cohort) {
     comparator: "<=",
     threshold: thresholds.quickSearchTtfrMedianMsMax,
     format: "ms",
-    required: false,
+    required:
+      typeof thresholds.minQuickSearches === "number" &&
+      thresholds.minQuickSearches > 0,
   });
+  if (typeof thresholds.maxTotalSpendUsd === "number") {
+    check({
+      id: "max_total_spend_usd",
+      label: "Total measured cohort spend",
+      value: metrics.spend.totalMeasuredSpendUsd,
+      comparator: "<=",
+      threshold: thresholds.maxTotalSpendUsd,
+      format: "usd",
+      required: true,
+    });
+  }
   check({
     id: "spend_per_start_usd",
     label: "Spend per measured start",
@@ -1032,7 +1157,7 @@ export function renderProofMarkdown(proof) {
     `- **Cross-job posting-page duplicate sends:** ${metrics.sendLedger.crossJobDuplicateCount}`,
     `- **Uncertain sends:** ${formatCi(metrics.sendLedger.uncertainSends)}`,
     `- **Ledger parity mismatches:** ${formatCi(metrics.sendLedger.parityMismatches)}`,
-    `- **Quick Search TTFR (${metrics.quickSearchTtfr.source}):** n=${metrics.quickSearchTtfr.sampleCount}, median=${metrics.quickSearchTtfr.medianMs === null ? "N/A" : `${Math.round(metrics.quickSearchTtfr.medianMs)} ms`}, p95=${metrics.quickSearchTtfr.p95Ms === null ? "N/A" : `${Math.round(metrics.quickSearchTtfr.p95Ms)} ms`}`,
+    `- **Quick Search TTFR (${metrics.quickSearchTtfr.source}):** n=${metrics.quickSearchTtfr.sampleCount}, boards=${metrics.quickSearchTtfr.boardsCount}, median=${metrics.quickSearchTtfr.medianMs === null ? "N/A" : `${Math.round(metrics.quickSearchTtfr.medianMs)} ms`}, p95=${metrics.quickSearchTtfr.p95Ms === null ? "N/A" : `${Math.round(metrics.quickSearchTtfr.p95Ms)} ms`}`,
     `- **Spend (${metrics.spend.pricingModel}):** measured=${metrics.spend.measuredApps}/${metrics.spend.startedApplications} starts (unmeasured=${metrics.spend.unmeasuredApps}), total=${metrics.spend.totalMeasuredSpendUsd === null ? "UNMEASURED" : `$${metrics.spend.totalMeasuredSpendUsd.toFixed(4)}`}, per start=${metrics.spend.spendPerStartUsd === null ? "UNMEASURED" : `$${metrics.spend.spendPerStartUsd.toFixed(4)}`}, per send=${metrics.spend.spendPerSendUsd === null ? "UNMEASURED" : `$${metrics.spend.spendPerSendUsd.toFixed(4)}`}`,
     "",
   );
@@ -1452,9 +1577,13 @@ export function computeCohortProof({
         if (effectiveSubmitted.length > 1) {
           sameJobDuplicateCount += effectiveSubmitted.length - 1;
         }
-        if (app.state === "uncertain") {
-          uncertainSendCount += 1;
-        }
+        // Count unresolved effective outcome_uncertain keys independently of applications.state
+        // so unsettled ledger keys are counted even when the application row is failed/stopped.
+        const appUncertainCount = Math.max(
+          app.state === "uncertain" ? 1 : 0,
+          effectiveUncertain.length,
+        );
+        uncertainSendCount += appUncertainCount;
         const submittedWithoutLedger =
           isSubmitted && effectiveSubmitted.length === 0;
         const uncertainWithConfirmedLedger =
@@ -1721,11 +1850,32 @@ export function computeCohortProof({
           "SELECT MIN(found_at) AS first_found_at FROM jobs WHERE found_by = ? AND fit_score >= 0 AND found_at >= ?",
         )
       : null;
+    const quickBoardsSet = new Set();
+    const hasSearchSources = tableExists(db, "search_sources");
+    const searchSourcesStmt = hasSearchSources
+      ? db.prepare(
+          "SELECT DISTINCT source_id FROM search_sources WHERE search_id = ?",
+        )
+      : null;
+    const jobSourceLabelsStmt = hasJobsTable
+      ? db.prepare("SELECT DISTINCT source_label FROM jobs WHERE found_by = ?")
+      : null;
 
     let usedDbProxy = false;
     for (const search of searchRows) {
       const settings = parseJsonSafe(search.settings_json);
       if (settings?.depth !== "quick") continue;
+      if (searchSourcesStmt) {
+        for (const r of searchSourcesStmt.all(search.id)) {
+          if (r.source_id != null) quickBoardsSet.add(String(r.source_id));
+        }
+      }
+      if (jobSourceLabelsStmt && quickBoardsSet.size === 0) {
+        for (const r of jobSourceLabelsStmt.all(search.id)) {
+          if (r.source_label != null)
+            quickBoardsSet.add(String(r.source_label));
+        }
+      }
       if (audits.searchTtfrById.has(String(search.id))) {
         quickTtfrSamples.push(audits.searchTtfrById.get(String(search.id)));
         continue;
@@ -1859,7 +2009,7 @@ export function computeCohortProof({
         ),
         uncertainSends: wilsonInterval(
           uncertainSendCount,
-          strata.overall.starts,
+          Math.max(strata.overall.starts, uncertainSendCount),
         ),
         parityMismatches: wilsonInterval(
           parityMismatchCount,
@@ -1882,6 +2032,7 @@ export function computeCohortProof({
       quickSearchTtfr: {
         source: ttfrSource,
         sampleCount: quickTtfrSamples.length,
+        boardsCount: quickBoardsSet.size,
         medianMs: computeMedian(quickTtfrSamples),
         p95Ms: computePercentile(quickTtfrSamples, 95),
         samplesMs: quickTtfrSamples.map(round6),
@@ -1939,6 +2090,9 @@ export function generateProofArtifacts({
   extraForbiddenTerms = [],
 }) {
   if (!outDir) throw new Error("--out-dir is required.");
+  if (privateMetaFile) {
+    assertOutsideDirectory(privateMetaFile, outDir, "--private-meta-file");
+  }
   const {
     proof,
     sanitizedAppRows,
@@ -2247,6 +2401,10 @@ export function verifyProofArtifacts({
       errors.push(`Malformed MANIFEST.sha256 line: ${line}`);
       continue;
     }
+    if (expectedManifestEntries.has(match[2])) {
+      errors.push(`Duplicate MANIFEST.sha256 entry for ${match[2]}`);
+      continue;
+    }
     expectedManifestEntries.set(match[2], match[1]);
   }
   const expectedNames = ["PROOF.md", "apps.csv", "proof.json"];
@@ -2266,6 +2424,13 @@ export function verifyProofArtifacts({
   let proof;
   try {
     proof = JSON.parse(contents["proof.json"]);
+    assertOnlyAllowedKeys(proof, ALLOWED_PROOF_TOP_KEYS, "proof.json");
+    assertOnlyAllowedKeys(proof.cohort, ALLOWED_COHORT_KEYS, "proof.cohort");
+    assertOnlyAllowedKeys(
+      proof.thresholds,
+      ALLOWED_THRESHOLD_KEYS,
+      "proof.thresholds",
+    );
   } catch (error) {
     errors.push(`Invalid proof.json: ${error.message}`);
     return { ok: false, errors };
