@@ -3146,59 +3146,65 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           );
       }
     }
-    for (const question of pendingBatch) {
-      const known = describeForRun(question);
-      const rawReason = question.askReason ?? {
-        kind: "no_source" as const,
-        detail: result.detail,
-      };
-      const rawDetail = rawReason.detail.trim();
-      const duplicatedLongSummary =
-        pendingBatch.length > 1 &&
-        rawDetail.length > 240 &&
-        (rawDetail === result.detail.trim() ||
-          (sharedDetailCounts.get(rawDetail) ?? 0) > 1);
-      const concisePrompt = question.prompt.replace(/\s+/gu, " ").trim();
-      const conciseLabel =
-        concisePrompt.length <= 120
-          ? concisePrompt
-          : `${concisePrompt.slice(0, 117).trimEnd()}…`;
-      const description = question.description?.replace(/\s+/gu, " ").trim();
-      const askReason = duplicatedLongSummary
-        ? {
-            ...rawReason,
-            detail:
-              description &&
-              description.length <= 240 &&
-              description !== rawDetail
-                ? description
-                : `Needs your answer for "${conciseLabel}". See the application summary for full run context.`,
-          }
-        : rawReason;
-      applications.needsYou.request(
-        {
-          applicationId: row.id,
-          attempt: row.attempt,
-          fieldKey: question.id,
-          kind: "question",
-          key: known.key,
-          scope: {
-            siteOrigin: new URL(
-              question.currentFieldBinding?.pageUrl ??
-                (agent as ApplyAgentResult | null)?.finalUrl ??
-                target,
-            ).origin,
-          },
-          prompt: question.prompt,
-          input: known.input,
-          options: known.options,
-          reusePrompt: known.reusePrompt,
-          existingQuestionId: question.existingQuestionId,
-          consolidateQuestionIds: question.consolidateQuestionIds,
-          askReason,
-        },
-        { reuseAnswers: false },
-      );
+    if (pendingBatch.length > 0) {
+      jobs.transaction(() => {
+        for (const question of pendingBatch) {
+          const known = describeForRun(question);
+          const rawReason = question.askReason ?? {
+            kind: "no_source" as const,
+            detail: result.detail,
+          };
+          const rawDetail = rawReason.detail.trim();
+          const duplicatedLongSummary =
+            pendingBatch.length > 1 &&
+            rawDetail.length > 240 &&
+            (rawDetail === result.detail.trim() ||
+              (sharedDetailCounts.get(rawDetail) ?? 0) > 1);
+          const concisePrompt = question.prompt.replace(/\s+/gu, " ").trim();
+          const conciseLabel =
+            concisePrompt.length <= 120
+              ? concisePrompt
+              : `${concisePrompt.slice(0, 117).trimEnd()}…`;
+          const description = question.description
+            ?.replace(/\s+/gu, " ")
+            .trim();
+          const askReason = duplicatedLongSummary
+            ? {
+                ...rawReason,
+                detail:
+                  description &&
+                  description.length <= 240 &&
+                  description !== rawDetail
+                    ? description
+                    : `Needs your answer for "${conciseLabel}". See the application summary for full run context.`,
+              }
+            : rawReason;
+          applications.needsYou.request(
+            {
+              applicationId: row.id,
+              attempt: row.attempt,
+              fieldKey: question.id,
+              kind: "question",
+              key: known.key,
+              scope: {
+                siteOrigin: new URL(
+                  question.currentFieldBinding?.pageUrl ??
+                    agent?.finalUrl ??
+                    target,
+                ).origin,
+              },
+              prompt: question.prompt,
+              input: known.input,
+              options: known.options,
+              reusePrompt: known.reusePrompt,
+              existingQuestionId: question.existingQuestionId,
+              consolidateQuestionIds: question.consolidateQuestionIds,
+              askReason,
+            },
+            { reuseAnswers: false, degradeOnConflict: true },
+          );
+        }
+      });
     }
     if (retainedTechnicalFailure) {
       await finishTechnicalFailure();

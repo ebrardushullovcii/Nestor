@@ -93,6 +93,7 @@ import {
   applicationModelFactsMessages,
   applicationResumeFactsMessage,
 } from "./model-facts";
+import { validateNeedsYouQuestionLinks } from "./needs-you-finish-validation";
 import {
   approvedApplicationLetter,
   buildPendingQuestion,
@@ -983,7 +984,7 @@ async function runApplyAgentPrivate(
       }),
       ...(open.length
         ? [
-            `Send ledger: these send calls have no outcome you recorded yet: ${open.map(([id, press]) => `sendCallId=${id} (pressed ${press.at} on ${safePageUrl(press.url) ?? "an unknown page"})`).join("; ")}. Record what each one did with record_send_outcome.`,
+            `Send ledger: these send calls have no outcome you recorded yet: ${open.map(([id, press]) => `sendCallId=${id} (pressed ${press.at} on ${safePageUrl(press.url) ?? "an unknown page"})`).join("; ")}. Record what each one did with record_send_outcome before a new submit_application decision.`,
           ]
         : []),
       ...(uncertainIds.length
@@ -2001,6 +2002,16 @@ async function runApplyAgentPrivate(
         status: "detected",
       });
     }
+    const linkError = validateNeedsYouQuestionLinks(
+      questions,
+      runConfig.openNeedsYouQuestions,
+    );
+    if (linkError)
+      return {
+        kind: "ok",
+        status: "failed",
+        content: linkError,
+      };
     pauses.push(...pendingPagePauses);
     if (questions.length) {
       const pause = {
