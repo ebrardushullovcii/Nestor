@@ -7,7 +7,10 @@ import type {
 } from "./application-authority";
 import { SubmissionActionRequestSchema } from "./application-authority";
 import type { TrackerEvent, TrackerStatus } from "./tracker";
-import { ApplicationReviewCardSchema } from "./apply";
+import {
+  ApplicationReviewAttachmentSchema,
+  ApplicationReviewCardSchema,
+} from "./apply";
 
 const ApplicationProgressStepSchema = z.object({
   label: z.string().nullable(),
@@ -50,6 +53,14 @@ export const ApplicationSendInvestigationSchema = z
   })
   .strict();
 
+export const ApplicationUploadReceiptSchema =
+  ApplicationReviewAttachmentSchema.extend({
+    origin: z.string().url().optional(),
+  }).strict();
+export type ApplicationUploadReceipt = z.infer<
+  typeof ApplicationUploadReceiptSchema
+>;
+
 /** Last observed application page and form activity before a run ended. */
 export const ApplicationAttemptProgressSchema = z.object({
   pageUrl: z.string().url(),
@@ -66,6 +77,8 @@ export const ApplicationAttemptProgressSchema = z.object({
       documentId: z.string().optional(),
     }),
   ),
+  /** Verified upload receipts persisted per attempt, independent of page retention. */
+  uploadReceipts: z.array(ApplicationUploadReceiptSchema).optional(),
   /** Recorded before a send can consume this call, independently of later page reads. */
   sends: z
     .array(

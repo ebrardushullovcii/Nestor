@@ -284,7 +284,10 @@ async function commitGuardedSubmittedAndRevise(input: {
     ...rules,
     revision: 1,
     digest: createHash("sha256")
-      .update(serializeApplicationAuthorityDecisionPolicyForDigest(rules), "utf8")
+      .update(
+        serializeApplicationAuthorityDecisionPolicyForDigest(rules),
+        "utf8",
+      )
       .digest("hex"),
   };
 
@@ -527,7 +530,8 @@ it("sentPages and effectiveSubmittedLedgerOutcomes exclude submitted->not_submit
     jobId: jobMixed,
     applicationId: 103,
     keySuffix: "mix_ok",
-    destinationUrl: "https://jobs.ashby.test/mixedco/confirmed-role/application",
+    destinationUrl:
+      "https://jobs.ashby.test/mixedco/confirmed-role/application",
   });
   expect(
     effectiveSubmittedLedgerOutcomes(store.sql, jobMixed).map((row) => row.id),
@@ -857,7 +861,9 @@ it("falls back by latest timestamp (then rowid) on missing/dangling pointers ide
       }),
     );
   store
-    .sql(`INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?), (?, ?, ?)`)
+    .sql(
+      `INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?), (?, ?, ?)`,
+    )
     .run(
       "out_a_newer_ts",
       String(jobId),
@@ -891,8 +897,70 @@ it("falls back by latest timestamp (then rowid) on missing/dangling pointers ide
     );
 
   const effective = effectiveLedgerOutcomes(store.sql, jobId);
-  expect(effective.map((row) => ({ id: row.id, outcome: row.outcome }))).toEqual([
-    { id: "out_a_newer_ts", outcome: "not_submitted" },
-  ]);
+  expect(
+    effective.map((row) => ({ id: row.id, outcome: row.outcome })),
+  ).toEqual([{ id: "out_a_newer_ts", outcome: "not_submitted" }]);
   expect(effectiveSubmittedLedgerOutcomes(store.sql, jobId)).toEqual([]);
+});
+
+it("excludes shared /jobs/applications pages from sentPages and cross-job matching while still matching genuine same-posting duplicates", () => {
+  const store = open();
+  const [firstId] = store.saveFoundJobs({
+    searchId: "wf-1",
+    jobs: [
+      posting({
+        title: "Senior Frontend Engineer",
+        company: "AlphaWF",
+        url: "https://wellfound.com/jobs/5133312-senior-frontend-engineer",
+        applyUrl: "https://wellfound.com/jobs/5133312-senior-frontend-engineer",
+        sourceId: "wellfound",
+        sourceLabel: "Wellfound",
+      }),
+    ],
+  }).added as [number];
+  sent(store, firstId, "https://wellfound.com/jobs/applications");
+
+  // Shared /jobs/applications must not enter sentPages or match another Wellfound posting.
+  expect(sentPages(store.sql, firstId).size).toBe(0);
+  expect(
+    findSentJobsByRecordedUrl(
+      store.sql,
+      "wellfound.com/jobs/applications",
+      "AlphaWF",
+    ),
+  ).toEqual([]);
+
+  const [secondId] = store.saveFoundJobs({
+    searchId: "wf-2",
+    jobs: [
+      posting({
+        title: "Staff Backend Engineer",
+        company: "BetaWF",
+        url: "https://wellfound.com/jobs/4173928-staff-backend-engineer",
+        applyUrl: "https://wellfound.com/jobs/4173928-staff-backend-engineer",
+        sourceId: "wellfound",
+        sourceLabel: "Wellfound",
+      }),
+    ],
+  }).added as [number];
+  sent(store, secondId, "https://wellfound.com/jobs/applications");
+  expect(secondId).not.toBe(firstId);
+  expect(mergeSamePostings(store.sql).merged).toEqual([]);
+
+  // Genuine same-posting record still matches the original job.
+  sent(
+    store,
+    firstId,
+    "https://wellfound.com/jobs/5133312-senior-frontend-engineer/apply",
+  );
+  expect(sentPages(store.sql, firstId)).toEqual(
+    new Set(["wellfound.com/jobs/5133312-senior-frontend-engineer"]),
+  );
+  expect(
+    findSentJobsByRecordedUrl(
+      store.sql,
+      "wellfound.com/jobs/5133312-senior-frontend-engineer",
+      "AlphaWF",
+    ),
+  ).toEqual([firstId]);
 });

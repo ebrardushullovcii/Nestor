@@ -9632,3 +9632,588 @@ test("seeds repeating unsettled-send facts from priorUncertainSendIds and instru
     "sendCallId=prior-uncertain-1 remains uncertain",
   );
 });
+
+test("retains a confirmed multi-step Workday upload across transient Save and Continue pending state and unmounted Review step", async () => {
+  const fileName = "ebrar-workday-322.pdf";
+  const pdfBytes = new Uint8Array([37, 80, 68, 70, 45, 51, 50, 50]);
+  const digest = createHash("sha256").update(pdfBytes).digest("hex");
+  const baseUrl =
+    "https://acme.wd5.myworkdayjobs.com/en-US/External/job/Platform-Engineer_R322/apply/applyManually";
+
+  let step: "experience" | "experience_pending_save" | "review" = "experience";
+  const resumeControl: RawApplyControl = {
+    ...nameControl(),
+    id: "workday-resume",
+    name: "resume",
+    inputType: "file",
+    label: "Resume",
+    value: "",
+  };
+
+  const buildCurrentPage = (): RawApplyPage => {
+    if (step === "review") {
+      return page({
+        url: baseUrl,
+        title: "Review - Workday",
+        bodyText: "Review your application and submit.",
+        stepLabel: "Review, step 5 of 5",
+        controls: [],
+        actions: [
+          {
+            index: 0,
+            label: "Submit",
+            visible: true,
+            disabled: false,
+            submitsForm: true,
+          },
+        ],
+      });
+    }
+    return {
+      ...page({
+        url: baseUrl,
+        title: "My Experience - Workday",
+        bodyText: "Upload your resume and click Save and Continue.",
+        stepLabel: "My Experience, step 2 of 5",
+        controls: [resumeControl],
+        actions: [
+          {
+            index: 0,
+            label: "Save and Continue",
+            visible: true,
+            disabled: false,
+          },
+        ],
+      }),
+      ...(step === "experience_pending_save"
+        ? {
+            uploads: [
+              { fileName, network: "accepted" },
+              { fileName, network: "pending" },
+            ],
+          }
+        : {}),
+    };
+  };
+
+  const input = config(buildCurrentPage());
+  input.sources.documents = [
+    {
+      id: "document_resume_322",
+      fileName,
+      label: "Tailored resume",
+      kind: "resume",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(pdfBytes),
+    },
+  ];
+  input.hands.observe = () =>
+    Promise.resolve(
+      buildApplyFormObservation(buildCurrentPage(), input.now!().toISOString()),
+    );
+  input.hands.uploadFile = () => {
+    resumeControl.value = `C:\\fakepath\\${fileName}`;
+    resumeControl.upload = {
+      fileName,
+      selectedFileName: fileName,
+      described: "",
+      nearby: `${fileName} Successfully Uploaded`,
+      shown: true,
+      network: "accepted",
+      inputFiles: [{ name: fileName, size: pdfBytes.length }],
+    };
+    return Promise.resolve({ ok: true, observedValue: fileName });
+  };
+  input.hands.clickElement = () => {
+    // Workday's Save and Continue fires POST .../resumeattachments while still
+    // rendering the Experience step briefly before mounting Review.
+    step = "experience_pending_save";
+    resumeControl.upload = {
+      ...resumeControl.upload!,
+      network: "pending",
+    };
+    return Promise.resolve({ ok: true, observedValue: "clicked" });
+  };
+  const submitApplication = vi
+    .fn<NonNullable<ApplyAgentConfig["submitApplication"]>>()
+    .mockResolvedValue({
+      sendCallId: "send-wd-322",
+      outcome: "submitted",
+      content: "Send ledger: sendCallId=send-wd-322, submitted.",
+    });
+  input.submitApplication = submitApplication;
+  input.recordSendOutcome = vi.fn().mockResolvedValue({
+    recorded: true,
+    sendCallId: "send-wd-322",
+    content: "Recorded confirmed.",
+  });
+
+  let turn = 0;
+  const result = await runApplyAgent(input, {
+    chatWithTools: vi.fn(() => {
+      turn += 1;
+      if (turn === 1) {
+        return Promise.resolve({
+          content: "",
+          toolCalls: [
+            {
+              id: "u1",
+              type: "function" as const,
+              function: {
+                name: "upload",
+                arguments: JSON.stringify({
+                  ref: "c0",
+                  documentId: "document_resume_322",
+                }),
+              },
+            },
+          ],
+        });
+      }
+      if (turn === 2) {
+        return Promise.resolve({
+          content: "",
+          toolCalls: [
+            {
+              id: "c1",
+              type: "function" as const,
+              function: {
+                name: "click",
+                arguments: JSON.stringify({ ref: "a0" }),
+              },
+            },
+          ],
+        });
+      }
+      if (turn === 3) {
+        // Next step finishes mounting and unmounts the file input control.
+        step = "review";
+        return Promise.resolve({
+          content: "",
+          toolCalls: [
+            {
+              id: "o1",
+              type: "function" as const,
+              function: { name: "observe", arguments: "{}" },
+            },
+          ],
+        });
+      }
+      if (turn === 4) {
+        return Promise.resolve({
+          content: "",
+          toolCalls: [
+            {
+              id: "s1",
+              type: "function" as const,
+              function: {
+                name: "submit_application",
+                arguments: JSON.stringify({ ref: "a0" }),
+              },
+            },
+          ],
+        });
+      }
+      if (turn === 5) {
+        return Promise.resolve({
+          content: "",
+          toolCalls: [
+            {
+              id: "r1",
+              type: "function" as const,
+              function: {
+                name: "record_send_outcome",
+                arguments: JSON.stringify({
+                  sendCallId: "send-wd-322",
+                  outcome: "confirmed",
+                  evidence: "Workday confirmed receipt.",
+                }),
+              },
+            },
+          ],
+        });
+      }
+      return Promise.resolve({
+        content: "",
+        toolCalls: [
+          {
+            id: "f1",
+            type: "function" as const,
+            function: {
+              name: "finish",
+              arguments: JSON.stringify({
+                reason: "Submitted Workday application.",
+              }),
+            },
+          },
+        ],
+      });
+    }),
+  });
+
+  expect(result.outcome).toBe("submitted");
+  expect(submitApplication).toHaveBeenCalledOnce();
+  expect(
+    submitApplication.mock.calls[0]?.[1]?.review.reviewAttachments,
+  ).toMatchObject([
+    {
+      fileName,
+      documentId: "document_resume_322",
+      savedSha256: digest,
+      controlLabel: "Resume",
+    },
+  ]);
+  expect(result.reviewAttachments).toMatchObject([
+    {
+      fileName,
+      documentId: "document_resume_322",
+      savedSha256: digest,
+      controlLabel: "Resume",
+    },
+  ]);
+});
+
+test("drops a confirmed upload on explicit rejection, replacement, or confirmed removal while preserving it during pending", async () => {
+  const originalName = "original-resume.pdf";
+  const replacementName = "replacement-resume.pdf";
+  const runCase = async (mode: "rejected" | "cleared" | "replaced_pending") => {
+    const file: RawApplyControl = {
+      ...nameControl(),
+      id: "resume-input",
+      name: "resume",
+      inputType: "file",
+      label: "Resume",
+      value: "",
+    };
+    const source = page({ controls: [file] });
+    const input = config(source);
+    input.sources.documents = [
+      {
+        id: "doc_orig",
+        fileName: originalName,
+        label: "Original resume",
+        kind: "resume",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(new Uint8Array([1, 2])),
+      },
+      {
+        id: "doc_repl",
+        fileName: replacementName,
+        label: "Replacement resume",
+        kind: "resume",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(new Uint8Array([3, 4])),
+      },
+    ];
+    let uploads = 0;
+    input.hands.uploadFile = (_ref, uploaded) => {
+      uploads += 1;
+      if (uploads === 1) {
+        file.upload = {
+          fileName: uploaded.name,
+          selectedFileName: uploaded.name,
+          described: "",
+          nearby: `${uploaded.name} uploaded`,
+          shown: true,
+          network: "accepted",
+          inputFiles: [{ name: uploaded.name, size: 2 }],
+        };
+      } else {
+        // Replacement upload still pending: must NOT retain originalName!
+        file.upload = {
+          fileName: uploaded.name,
+          selectedFileName: uploaded.name,
+          described: "",
+          nearby: `Uploading ${uploaded.name}...`,
+          shown: true,
+          network: "pending",
+          inputFiles: [{ name: uploaded.name, size: 2 }],
+        };
+      }
+      return Promise.resolve({ ok: true, observedValue: uploaded.name });
+    };
+    input.hands.clickElement = () => {
+      if (mode === "rejected") {
+        file.upload = {
+          ...file.upload!,
+          network: "rejected",
+          error: "Upload rejected by server.",
+        };
+      } else if (mode === "cleared") {
+        file.value = "";
+        file.upload = {
+          described: "",
+          nearby: "",
+          shown: true,
+          inputFiles: [],
+        };
+      }
+      return Promise.resolve({ ok: true, observedValue: "clicked" });
+    };
+    const steps =
+      mode === "replaced_pending"
+        ? [
+            { name: "upload", args: { ref: "c0", documentId: "doc_orig" } },
+            { name: "upload", args: { ref: "c0", documentId: "doc_repl" } },
+            done,
+          ]
+        : [
+            { name: "upload", args: { ref: "c0", documentId: "doc_orig" } },
+            { name: "click", args: { ref: "a0" } },
+            done,
+          ];
+    return runApplyAgent(input, model(steps));
+  };
+
+  expect((await runCase("rejected")).reviewAttachments).toEqual([]);
+  expect((await runCase("cleared")).reviewAttachments).toEqual([]);
+  expect((await runCase("replaced_pending")).reviewAttachments).toEqual([]);
+});
+
+test("retains a verified cross-attempt upload receipt on the same origin without a file input, and updates or clears on replacement or deletion", async () => {
+  const fileName = "ebrar-jobscore-319.pdf";
+  const replacementName = "ebrar-jobscore-replacement.pdf";
+  const digest = createHash("sha256").update("tailored-319").digest("hex");
+  const replacementBytes = new Uint8Array([37, 80, 68, 70, 45, 50]);
+  const replacementDigest = createHash("sha256")
+    .update(replacementBytes)
+    .digest("hex");
+
+  const receipt = {
+    origin: "https://careers.jobscore.com",
+    field: "Resume",
+    label: "Tailored resume",
+    fileName,
+    documentId: "document_resume_319",
+    savedSha256: digest,
+  };
+
+  // 1. Same origin, no file input, exact filename visibly present -> retained into submit_application & result.
+  const retainedSource = page({
+    url: "https://careers.jobscore.com/careers/acme/jobs/319/apply",
+    bodyText: `Attached resume: ${fileName} (on file)`,
+    controls: [],
+    actions: [
+      {
+        index: 0,
+        label: "Submit Application",
+        visible: true,
+        disabled: false,
+        submitsForm: true,
+      },
+    ],
+  });
+  const submitRetained = vi
+    .fn<NonNullable<ApplyAgentConfig["submitApplication"]>>()
+    .mockResolvedValue({
+      sendCallId: "send-js-319",
+      outcome: "submitted",
+      content: "Send ledger: sendCallId=send-js-319, submitted.",
+    });
+  const retainedInput = config(retainedSource, {
+    earlierAttachments: [],
+    priorUploadReceipts: [receipt],
+    submitApplication: submitRetained,
+    recordSendOutcome: vi.fn().mockResolvedValue({
+      recorded: true,
+      sendCallId: "send-js-319",
+      content: "Recorded confirmed.",
+    }),
+  });
+  const retainedResult = await runApplyAgent(
+    retainedInput,
+    model([
+      { name: "submit_application", args: { ref: "a0" } },
+      {
+        name: "record_send_outcome",
+        args: {
+          sendCallId: "send-js-319",
+          outcome: "confirmed",
+          evidence: "JobScore confirmed receipt.",
+        },
+      },
+      done,
+    ]),
+  );
+  expect(retainedResult.outcome).toBe("submitted");
+  expect(
+    submitRetained.mock.calls[0]?.[1]?.review.reviewAttachments,
+  ).toMatchObject([
+    {
+      fileName,
+      documentId: "document_resume_319",
+      savedSha256: digest,
+      retained: true,
+    },
+  ]);
+  expect(retainedResult.reviewAttachments).toMatchObject([
+    {
+      fileName,
+      documentId: "document_resume_319",
+      savedSha256: digest,
+      retained: true,
+    },
+  ]);
+
+  // 2. Explicit deletion on the form clears the prior receipt before submit.
+  const deletedSource = page({
+    url: "https://careers.jobscore.com/careers/acme/jobs/319/apply",
+    bodyText: `Attached resume: ${fileName} [Remove]`,
+    controls: [],
+    actions: [
+      {
+        index: 0,
+        label: "Remove resume",
+        visible: true,
+        disabled: false,
+      },
+      {
+        index: 1,
+        label: "Submit Application",
+        visible: true,
+        disabled: false,
+        submitsForm: true,
+      },
+    ],
+  });
+  const submitDeleted = vi
+    .fn<NonNullable<ApplyAgentConfig["submitApplication"]>>()
+    .mockResolvedValue({
+      sendCallId: "send-js-del",
+      outcome: "submitted",
+      content: "Send ledger: sendCallId=send-js-del, submitted.",
+    });
+  const deletedInput = config(deletedSource, {
+    earlierAttachments: [],
+    priorUploadReceipts: [receipt],
+    submitApplication: submitDeleted,
+    recordSendOutcome: vi.fn().mockResolvedValue({
+      recorded: true,
+      sendCallId: "send-js-del",
+      content: "Recorded confirmed.",
+    }),
+  });
+  deletedInput.hands.clickElement = () => {
+    deletedSource.bodyText = "No resume attached.";
+    return Promise.resolve({ ok: true, observedValue: "clicked" });
+  };
+  const deletedResult = await runApplyAgent(
+    deletedInput,
+    model([
+      { name: "click", args: { ref: "a0" } },
+      { name: "submit_application", args: { ref: "a1" } },
+      {
+        name: "record_send_outcome",
+        args: {
+          sendCallId: "send-js-del",
+          outcome: "confirmed",
+          evidence: "Submitted without resume.",
+        },
+      },
+      done,
+    ]),
+  );
+  expect(submitDeleted.mock.calls[0]?.[1]?.review.reviewAttachments).toEqual(
+    [],
+  );
+  expect(deletedResult.reviewAttachments).toEqual([]);
+
+  // 3. Replacement upload supersedes the prior receipt so only the replacement is recorded.
+  const replacementFile: RawApplyControl = {
+    ...nameControl(),
+    id: "resume-replace",
+    name: "resume",
+    inputType: "file",
+    label: "Resume",
+    value: "",
+  };
+  const replacedSource = page({
+    url: "https://careers.jobscore.com/careers/acme/jobs/319/apply",
+    bodyText: `Attached resume: ${fileName}`,
+    controls: [],
+    actions: [
+      {
+        index: 0,
+        label: "Replace resume",
+        visible: true,
+        disabled: false,
+      },
+    ],
+  });
+  const replacedInput = config(replacedSource, {
+    earlierAttachments: [],
+    priorUploadReceipts: [receipt],
+  });
+  replacedInput.sources.documents = [
+    {
+      id: "document_resume_replacement",
+      fileName: replacementName,
+      label: "Updated resume",
+      kind: "resume",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(replacementBytes),
+    },
+  ];
+  replacedInput.hands.clickElement = () => {
+    replacedSource.controls = [replacementFile];
+    return Promise.resolve({ ok: true, observedValue: "clicked" });
+  };
+  replacedInput.hands.uploadFile = () => {
+    replacedSource.bodyText = `Attached resume: ${replacementName}`;
+    replacementFile.upload = {
+      fileName: replacementName,
+      selectedFileName: replacementName,
+      described: "",
+      nearby: `${replacementName} uploaded`,
+      shown: true,
+      network: "accepted",
+      inputFiles: [{ name: replacementName, size: replacementBytes.length }],
+    };
+    return Promise.resolve({ ok: true, observedValue: replacementName });
+  };
+  const replacedResult = await runApplyAgent(
+    replacedInput,
+    model([
+      { name: "click", args: { ref: "a0" } },
+      {
+        name: "upload",
+        args: { ref: "c0", documentId: "document_resume_replacement" },
+      },
+      done,
+    ]),
+  );
+  expect(replacedResult.reviewAttachments).toMatchObject([
+    {
+      fileName: replacementName,
+      documentId: "document_resume_replacement",
+      savedSha256: replacementDigest,
+    },
+  ]);
+
+  // 4. Different origin or filename not visibly present never retains the prior receipt.
+  const wrongOriginResult = await runApplyAgent(
+    config(
+      page({
+        url: "https://other.example.test/apply/319",
+        bodyText: `Attached resume: ${fileName}`,
+        controls: [],
+      }),
+      { earlierAttachments: [], priorUploadReceipts: [receipt] },
+    ),
+    model([done]),
+  );
+  expect(wrongOriginResult.reviewAttachments).toEqual([]);
+
+  const missingNameResult = await runApplyAgent(
+    config(
+      page({
+        url: "https://careers.jobscore.com/careers/acme/jobs/319/apply",
+        bodyText: "Please attach your resume.",
+        controls: [],
+      }),
+      { earlierAttachments: [], priorUploadReceipts: [receipt] },
+    ),
+    model([done]),
+  );
+  expect(missingNameResult.reviewAttachments).toEqual([]);
+});

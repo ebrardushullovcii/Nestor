@@ -8,6 +8,71 @@ export const UPLOAD_REPAIR_QUESTION_ID = "upload_repair";
 export const STEP_HANDOVER_QUESTION_ID = "step_handover";
 type FileControl = ApplyFormObservation["controls"][number];
 
+function fileNameBoundaryPattern(fileName: string): RegExp {
+  const exactName = fileName.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  return new RegExp(
+    `(?:^|[^\\p{L}\\p{N}_.-])${exactName}(?:$|[^\\p{L}\\p{N}_.-])`,
+    "iu",
+  );
+}
+
+/**
+ * True when an exact previously uploaded filename is visibly shown on the
+ * current form observation, including forms that hide or unmount the file input
+ * once a file is already attached on the server.
+ */
+export function isFileNameVisiblyPresentOnForm(
+  observation: ApplyFormObservation,
+  fileName: string,
+): boolean {
+  const trimmed = fileName.trim();
+  if (!trimmed) return false;
+  const pattern = fileNameBoundaryPattern(trimmed);
+  if (
+    pattern.test(observation.bodyTextForQuestions ?? "") ||
+    pattern.test(observation.bodyTextExcerpt)
+  ) {
+    return true;
+  }
+  if (observation.headings.some((heading) => pattern.test(heading.text))) {
+    return true;
+  }
+  if (
+    observation.summaryRows?.some(
+      (row) => pattern.test(row.label) || pattern.test(row.value),
+    )
+  ) {
+    return true;
+  }
+  if (
+    observation.links.some((link) => link.visible && pattern.test(link.label))
+  ) {
+    return true;
+  }
+  if (
+    observation.clickables.some(
+      (item) => item.visible && pattern.test(item.label),
+    )
+  ) {
+    return true;
+  }
+  const lower = trimmed.toLowerCase();
+  return observation.controls.some((control) => {
+    if (control.kind === "file") {
+      const upload = control.upload;
+      return Boolean(
+        upload?.fileName?.toLowerCase() === lower ||
+        upload?.inputFiles?.some((file) => file.name.toLowerCase() === lower) ||
+        (upload && pattern.test(`${upload.described}\n${upload.nearby}`)),
+      );
+    }
+    return Boolean(
+      control.visible &&
+      (pattern.test(control.label) || pattern.test(control.value)),
+    );
+  });
+}
+
 /** Current evidence about the file for review, independent of finishing or sending. */
 export function observedAttachmentState(
   observation: ApplyFormObservation,
@@ -25,13 +90,14 @@ export function observedAttachmentState(
       ?.network;
   if (network === "rejected" || upload?.ariaInvalid || upload?.error)
     return "rejected";
-  if (upload?.fileName && !sameName(upload.fileName)) return "unconfirmed";
+  if (
+    (upload?.fileName && !sameName(upload.fileName)) ||
+    (upload?.inputFiles?.length &&
+      !upload.inputFiles.some((file) => sameName(file.name)))
+  )
+    return "unconfirmed";
 
-  const exactName = fileName.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  const shownName = new RegExp(
-    `(?:^|[^\\p{L}\\p{N}_.-])${exactName}(?:$|[^\\p{L}\\p{N}_.-])`,
-    "iu",
-  );
+  const shownName = fileNameBoundaryPattern(fileName);
   if (
     network === "accepted" ||
     (network !== "pending" &&
@@ -74,11 +140,7 @@ export function observedAttachmentLifecycle(
       : undefined) ??
     observation.uploads?.filter((file) => sameName(file.fileName)).at(-1)
       ?.network;
-  const exactName = fileName.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  const shownName = new RegExp(
-    `(?:^|[^\\p{L}\\p{N}_.-])${exactName}(?:$|[^\\p{L}\\p{N}_.-])`,
-    "iu",
-  );
+  const shownName = fileNameBoundaryPattern(fileName);
   const replacedByOtherFile =
     Boolean(upload?.fileName && !sameName(upload.fileName)) ||
     Boolean(

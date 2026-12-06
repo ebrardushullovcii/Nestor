@@ -8,6 +8,12 @@ import {
 } from "@nestor/ai-providers";
 import { APP_AI_ACCESS, type AiAccessWatch } from "../internal/ai-access-watch";
 import {
+  buildAttemptUploadReceiptsFromProgress,
+  buildAttemptUploadReceiptsFromReview,
+  collectVerifiedUploadReceipts,
+  selectReviewWithSendSnapshot,
+} from "./verified-upload-receipts";
+import {
   isWaitingSendOutcome,
   listUnsettledApplicationSends,
   partitionEffectiveApplicationSends,
@@ -54,6 +60,7 @@ import {
   type ApplicationResumeArtifact,
   type ApplicationReviewCard,
   type ApplicationRow,
+  type ApplicationUploadReceipt,
   type ApplyExecutionResult,
   type CandidateApplicationHistory,
   type CandidateProfile,
@@ -1981,6 +1988,18 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       row.id,
       row.attempt,
     );
+    const findResumeArtifactForUpload = (
+      artifactId: string,
+      throughAttempt: number,
+    ) => applications.findResumeArtifact(row.id, artifactId, throughAttempt);
+    const verifiedUploadReceipts = collectVerifiedUploadReceipts({
+      earlierAttemptProgress,
+      previousReview: earlierReview,
+      previousAttempt: previous?.attempt,
+      currentArtifact: artifact,
+      attachmentArtifacts,
+      findResumeArtifact: findResumeArtifactForUpload,
+    });
     const earlierSend = previousSends
       .flatMap((entry) => {
         const parsed = SubmissionOutcomeRecordSchema.safeParse(entry);
@@ -2120,6 +2139,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     let review: ApplicationReviewCard | null = null;
     let currentReview: ApplicationReviewCard | null = null;
     let attemptProgress: ApplicationAttemptProgress | undefined;
+    let attemptUploadReceipts: ApplicationUploadReceipt[] = [];
     const sendSnapshots = new Map<
       string,
       NonNullable<ApplicationAttemptProgress["sends"]>[number]
@@ -2130,8 +2150,55 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       attemptProgress = progress;
       const usage = usageRecorder.snapshot();
       if (usage.calls > 0) lastPersistedUsageCalls = usage.calls;
+      attemptUploadReceipts = buildAttemptUploadReceiptsFromProgress({
+        progress,
+        attempt: row.attempt,
+        currentArtifact: artifact,
+        attachmentArtifacts,
+        findResumeArtifact: findResumeArtifactForUpload,
+        priorReceipts: verifiedUploadReceipts,
+      });
       applications.saveAttemptProgress(row.id, row.attempt, {
         ...progress,
+        ...(attemptUploadReceipts.length
+          ? { uploadReceipts: attemptUploadReceipts }
+          : {}),
+        ...(sendSnapshots.size ? { sends: [...sendSnapshots.values()] } : {}),
+        ...(usage.calls > 0 ? { usage } : {}),
+      });
+    };
+    const persistReviewUploadReceipts = (
+      card: ApplicationReviewCard | null,
+    ) => {
+      if (!card?.attachments.length) return;
+      const receipts = buildAttemptUploadReceiptsFromReview({
+        attachments: card.attachments,
+        pageUrl:
+          card.pageUrl ?? attemptProgress?.pageUrl ?? startingUrl ?? target,
+        attempt: row.attempt,
+        currentArtifact: artifact,
+        attachmentArtifacts,
+        findResumeArtifact: findResumeArtifactForUpload,
+        priorReceipts: verifiedUploadReceipts,
+      });
+      if (!receipts.length) return;
+      attemptUploadReceipts = receipts;
+      const usage = usageRecorder.snapshot();
+      const base: ApplicationAttemptProgress = attemptProgress ?? {
+        pageUrl: card.pageUrl ?? startingUrl ?? target,
+        step: { label: null, index: null, total: null },
+        filledFields: [],
+        uploadedFiles: card.attachments.map(
+          ({ field, fileName, documentId }) => ({
+            field,
+            fileName,
+            ...(documentId ? { documentId } : {}),
+          }),
+        ),
+      };
+      applications.saveAttemptProgress(row.id, row.attempt, {
+        ...base,
+        uploadReceipts: attemptUploadReceipts,
         ...(sendSnapshots.size ? { sends: [...sendSnapshots.values()] } : {}),
         ...(usage.calls > 0 ? { usage } : {}),
       });
@@ -2148,6 +2215,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       };
       applications.saveAttemptProgress(row.id, row.attempt, {
         ...base,
+        ...(attemptUploadReceipts.length
+          ? { uploadReceipts: attemptUploadReceipts }
+          : {}),
         ...(sendSnapshots.size ? { sends: [...sendSnapshots.values()] } : {}),
         usage,
       });
@@ -2303,10 +2373,17 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             }),
             uploadsConfirmedByPerson: confirmedUploadFields(row),
             earlierAttachments: retainedReview?.attachments ?? [],
+            priorUploadReceipts: verifiedUploadReceipts,
             earlierActivity: previous?.execution.checkpoints ?? [],
             earlierAttemptProgress: earlierAttemptProgress.map(
-              ({ sends, usage: _usage, ...progress }) => {
+              ({
+                sends,
+                usage: _usage,
+                uploadReceipts: _uploadReceipts,
+                ...progress
+              }) => {
                 void _usage;
+                void _uploadReceipts;
                 const settledSends = sends
                   ?.filter(
                     ({ sendCallId }) => !uncertainSendIds.has(sendCallId),
@@ -2440,9 +2517,16 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                         pageUrl: prePress.observation.pageUrl,
                         step: prePress.observation.step,
                         filledFields: prePress.observation.answeredFields,
-                        uploadedFiles: [],
+                        uploadedFiles: recorded.attachments.map(
+                          ({ field, fileName, documentId }) => ({
+                            field,
+                            fileName,
+                            ...(documentId ? { documentId } : {}),
+                          }),
+                        ),
                       },
                     );
+                    persistReviewUploadReceipts(recorded);
                   }
                   return runApplicationSubmissionRuntime(runtimeInput);
                 },
@@ -2711,7 +2795,15 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               review =
                 outcome.result.readyToSend ||
                 ["submitted", "uncertain"].includes(outcome.result.outcome)
-                  ? outcome.reviewCard
+                  ? retainedReview && outcome.reviewCard
+                    ? {
+                        ...outcome.reviewCard,
+                        attachments: mergeApplyReviewCards(
+                          retainedReview,
+                          outcome.reviewCard,
+                        )!.attachments,
+                      }
+                    : outcome.reviewCard
                   : mergeApplyReviewCards(
                       filteredEarlierBase,
                       outcome.reviewCard,
@@ -2726,6 +2818,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                           ].includes(outcome.result.outcome),
                       },
                     );
+              persistReviewUploadReceipts(review ?? outcome.reviewCard);
             },
           }),
         },
@@ -2805,10 +2898,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     };
     if (reviewSend) {
       if (reviewSend.outcome === "submitted") {
-        if (snapshot && (snapshot.review.answers.length || !review))
-          review = snapshot.review;
+        if (snapshot)
+          review = selectReviewWithSendSnapshot(snapshot.review, review);
         else if (
-          !snapshot &&
           earlierSend.some(
             (send) => send.idempotencyKey === reviewSend.idempotencyKey,
           )
@@ -2837,10 +2929,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               : null;
         }
       } else if (reviewSend.outcome === "outcome_uncertain") {
-        if (snapshot && (snapshot.review.answers.length || !review))
-          review = snapshot.review;
+        if (snapshot)
+          review = selectReviewWithSendSnapshot(snapshot.review, review);
         else if (
-          !snapshot &&
           earlierSend.some(
             (send) => send.idempotencyKey === reviewSend.idempotencyKey,
           )

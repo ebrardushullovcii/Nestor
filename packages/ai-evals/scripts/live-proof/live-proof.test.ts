@@ -861,7 +861,14 @@ describe("live-proof real-schema end-to-end, M1 audit, ledger parity, and fail-c
       "https://mail.yahoo.com/d/folders/1",
       "https://acme.wd5.myworkdayjobs.com/en-US/External/userHome",
       "https://acme.wd5.myworkdayjobs.com/en-US/External/jobTasks/completed/application",
+      "https://wellfound.com/jobs/applications",
+      "https://wellfound.com/jobs/applications/applied",
       "https://jobs.example.test/candidate/applications",
+      "https://jobs.example.test/applicant/applications",
+      "https://jobs.example.test/account/applications",
+      "https://jobs.example.test/my-applications",
+      "https://jobs.example.test/applied-jobs",
+      "https://jobs.example.test/jobs/applied",
       "https://jobs.example.test/apply/thank-you",
       "https://jobs.example.test/apply/thankyou",
       "https://jobs.example.test/apply/confirmation",
@@ -869,6 +876,14 @@ describe("live-proof real-schema end-to-end, M1 audit, ledger parity, and fail-c
     ]) {
       expect(normalizePostingPage(nonPosting)).toBeNull();
     }
+    expect(
+      normalizePostingPage(
+        "https://wellfound.com/jobs/5133312-senior-engineer",
+      ),
+    ).toBe("wellfound.com/jobs/5133312-senior-engineer");
+    expect(
+      normalizePostingPage("https://wellfound.com/jobs/4173928-staff-engineer"),
+    ).toBe("wellfound.com/jobs/4173928-staff-engineer");
     expect(
       normalizePostingPage(
         "https://acme.wd5.myworkdayjobs.com/en-US/External/job/Platform-Engineer_R1234/apply",
@@ -892,15 +907,163 @@ describe("live-proof real-schema end-to-end, M1 audit, ledger parity, and fail-c
                 safePath: "/en-US/External/userHome",
               },
             },
+            {
+              destination: {
+                origin: "https://wellfound.com",
+                safePath: "/jobs/applications",
+              },
+            },
           ],
         },
-        execution: null,
+        execution: {
+          stepReceipts: [
+            { kind: "final", url: "https://wellfound.com/jobs/applications" },
+          ],
+        },
         review: {
           pageUrl:
             "https://acme.wd5.myworkdayjobs.com/en-US/External/jobTasks/completed/application",
         },
       }),
     ).toEqual([]);
+  });
+
+  test("distinct Wellfound jobs both citing /jobs/applications produce 0 duplicates while genuine same-posting duplicates still fail", () => {
+    const seedWellfoundCohort = (includeGenuineDuplicate: boolean) => {
+      const dir = makeTempDir("live-proof-wellfound-");
+      const dbPath = path.join(dir, "job-finder.sqlite");
+      const store = openJobStore(dbPath);
+      store.close();
+      const db = new DatabaseSync(dbPath);
+      try {
+        const base = Date.parse("2026-12-05T10:00:00.000Z");
+        const usageJson = JSON.stringify({
+          stepReceipts: [
+            { kind: "final", url: "https://wellfound.com/jobs/applications" },
+          ],
+          applyUsageTotals: {
+            inputTokens: 100_000,
+            cachedInputTokens: 50_000,
+            outputTokens: 10_000,
+            reasoningTokens: 5_000,
+            calls: 1,
+            unreportedCalls: 0,
+            preparationAttempts: 1,
+          },
+        });
+        const insertWellfound = (
+          id: number,
+          title: string,
+          company: string,
+          jobUrl: string,
+          evidencePaths: string[],
+        ) => {
+          const ts = base + id * 1000;
+          db.prepare(
+            `INSERT INTO jobs (id, stage, stage_at, title, company, location, work_modes, fit_score, posted_at, found_at, seen_at, found_by, source_label, url, apply_url)
+             VALUES (?, 'applied', ?, ?, ?, 'Remote', 1, 88, 0, ?, ?, 'search-1', 'Wellfound', ?, ?)`,
+          ).run(id, ts, title, company, ts, ts, jobUrl, jobUrl);
+          db.prepare(
+            `INSERT INTO resumes (job_id, level, state, updated_at, draft_json, pdf_path)
+             VALUES (?, 'tailored', 'ready', ?, '{"summary":"t"}', ?)`,
+          ).run(id, ts, `/tmp/wf-${id}.pdf`);
+          const outcomeObj = {
+            id: `so-wf-${id}`,
+            jobId: String(id),
+            applicationRecordId: `application_${id}`,
+            outcome: "submitted",
+            idempotencyKey: `idem-wf-${id}`,
+            preflightId: `pf-wf-${id}`,
+            verifiedAt: new Date(ts + 500).toISOString(),
+            evidence: evidencePaths.map((safePath) => ({
+              destination: {
+                origin: "https://wellfound.com",
+                safePath,
+              },
+            })),
+          };
+          db.prepare(
+            `INSERT INTO applications (id, job_id, mode, state, attempt, queued_at, updated_at, submitted_at, posting_closed, person_send, submission_outcome_id, submission_outcome_json)
+             VALUES (?, ?, 'autonomous_submit', 'submitted', 1, ?, ?, ?, 0, 0, ?, ?)`,
+          ).run(id, id, ts, ts, ts, outcomeObj.id, JSON.stringify(outcomeObj));
+          db.prepare(
+            `INSERT INTO application_details (application_id, attempt, resume_artifact_json, execution_json, review_json, profile_digest)
+             VALUES (?, 1, ?, ?, ?, ?)`,
+          ).run(
+            id,
+            JSON.stringify({
+              source: "tailored_export",
+              level: "tailored",
+              filePath: `/tmp/wf-${id}.pdf`,
+              fileName: `wf-${id}.pdf`,
+            }),
+            usageJson,
+            JSON.stringify({
+              pageUrl: "https://wellfound.com/jobs/applications",
+              answers: [],
+              attachments: [{ fileName: `wf-${id}.pdf` }],
+            }),
+            `d-wf-${id}`,
+          );
+          db.prepare(
+            "INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)",
+          ).run(outcomeObj.id, String(id), JSON.stringify(outcomeObj));
+        };
+
+        insertWellfound(
+          1,
+          "Senior Frontend Engineer",
+          "AlphaWF",
+          "https://wellfound.com/jobs/5133312-senior-frontend-engineer",
+          ["/jobs/5133312-senior-frontend-engineer", "/jobs/applications"],
+        );
+        insertWellfound(
+          2,
+          "Staff Backend Engineer",
+          "BetaWF",
+          "https://wellfound.com/jobs/4173928-staff-backend-engineer",
+          ["/jobs/4173928-staff-backend-engineer", "/jobs/applications"],
+        );
+        if (includeGenuineDuplicate) {
+          insertWellfound(
+            3,
+            "Senior Frontend Engineer (duplicate listing)",
+            "AlphaWF",
+            "https://wellfound.com/jobs/5133312-senior-frontend-engineer",
+            [
+              "/jobs/5133312-senior-frontend-engineer/apply",
+              "/jobs/applications",
+            ],
+          );
+        }
+      } finally {
+        db.close();
+      }
+      return computeCohortProof({
+        dbPath,
+        sinceIso: "2026-12-05T00:00:00.000Z",
+        untilIso: "2026-12-06T00:00:00.000Z",
+        gitSha: "119c93c07",
+      }).proof;
+    };
+
+    const distinctProof = seedWellfoundCohort(false);
+    expect(distinctProof.metrics.sendLedger.crossJobDuplicateCount).toBe(0);
+    expect(distinctProof.metrics.sendLedger.duplicateSends.numerator).toBe(0);
+    expect(
+      distinctProof.verdicts.find(
+        (v: { id: string }) => v.id === "duplicate_sends",
+      )?.verdict,
+    ).toBe("PASS");
+
+    const duplicateProof = seedWellfoundCohort(true);
+    expect(duplicateProof.metrics.sendLedger.crossJobDuplicateCount).toBe(1);
+    expect(duplicateProof.metrics.sendLedger.duplicateSends.numerator).toBe(1);
+    expect(
+      duplicateProof.verdicts.find(
+        (v: { id: string }) => v.id === "duplicate_sends",
+      )?.verdict,
+    ).toBe("FAIL");
   });
 
   test("rejects --private-meta-file inside --out-dir, unrecognized threshold/metadata keys, and duplicate MANIFEST entries", () => {

@@ -120,6 +120,9 @@ export interface AgentApplicationPreparationInput {
   earlierAttachments?: Parameters<
     typeof runApplyAgent
   >[0]["earlierAttachments"];
+  priorUploadReceipts?: Parameters<
+    typeof runApplyAgent
+  >[0]["priorUploadReceipts"];
   earlierActivity?: Parameters<typeof runApplyAgent>[0]["earlierActivity"];
   pendingQuestions?: Parameters<typeof runApplyAgent>[0]["pendingQuestions"];
   openNeedsYouQuestions?: Parameters<
@@ -693,6 +696,9 @@ export async function runAgentApplicationPreparation(
     ...(input.earlierAttachments?.length
       ? { earlierAttachments: input.earlierAttachments }
       : {}),
+    ...(input.priorUploadReceipts?.length
+      ? { priorUploadReceipts: input.priorUploadReceipts }
+      : {}),
     ...(input.earlierActivity?.length
       ? { earlierActivity: input.earlierActivity }
       : {}),
@@ -1084,6 +1090,7 @@ export function createApplyFormPreparer(input: {
   initialPickerAttempts?: AgentApplicationPreparationInput["initialPickerAttempts"];
   uploadsConfirmedByPerson?: readonly string[];
   earlierAttachments?: AgentApplicationPreparationInput["earlierAttachments"];
+  priorUploadReceipts?: AgentApplicationPreparationInput["priorUploadReceipts"];
   earlierActivity?: AgentApplicationPreparationInput["earlierActivity"];
   pendingQuestions?: AgentApplicationPreparationInput["pendingQuestions"];
   openNeedsYouQuestions?: AgentApplicationPreparationInput["openNeedsYouQuestions"];
@@ -1190,6 +1197,9 @@ export function createApplyFormPreparer(input: {
             : {}),
           ...(input.earlierAttachments?.length
             ? { earlierAttachments: input.earlierAttachments }
+            : {}),
+          ...(input.priorUploadReceipts?.length
+            ? { priorUploadReceipts: input.priorUploadReceipts }
             : {}),
           ...(input.replay ? { replay: input.replay } : {}),
           ...(input.earlierActivity?.length

@@ -159,6 +159,26 @@ const NON_POSTING_AUTH_PAIRS = new Set([
   "sessions/new",
 ]);
 
+const NON_POSTING_SHARED_LIST_SEGMENTS = new Set([
+  "userhome",
+  "my-applications",
+  "my_applications",
+  "applied-jobs",
+  "applied_jobs",
+]);
+
+const NON_POSTING_SHARED_LIST_PAIRS = new Set([
+  "jobs/applications",
+  "jobs/applied",
+  "candidate/applications",
+  "applicant/applications",
+  "account/applications",
+  "profile/applications",
+  "dashboard/applications",
+  "my/applications",
+  "jobtasks/completed",
+]);
+
 const NON_POSTING_AUTH_HOST_PREFIXES = [
   "account.",
   "accounts.",
@@ -200,10 +220,7 @@ export function isNonPostingApplyUrl(value: string): boolean {
       return false;
     }
     const host = parsed.hostname.toLowerCase();
-    const segments = parsed.pathname
-      .toLowerCase()
-      .split("/")
-      .filter(Boolean);
+    const segments = parsed.pathname.toLowerCase().split("/").filter(Boolean);
     if (segments.some((segment) => NON_POSTING_ERROR_SEGMENTS.has(segment))) {
       return true;
     }
@@ -225,6 +242,20 @@ export function isNonPostingApplyUrl(value: string): boolean {
     ) {
       return true;
     }
+    if (
+      segments.some((segment) => NON_POSTING_SHARED_LIST_SEGMENTS.has(segment))
+    ) {
+      return true;
+    }
+    for (let index = 0; index + 1 < segments.length; index += 1) {
+      if (
+        NON_POSTING_SHARED_LIST_PAIRS.has(
+          `${segments[index]}/${segments[index + 1]}`,
+        )
+      ) {
+        return true;
+      }
+    }
     let hasRedirectParam = false;
     for (const [rawKey, rawVal] of parsed.searchParams.entries()) {
       const key = rawKey.toLowerCase();
@@ -240,7 +271,9 @@ export function isNonPostingApplyUrl(value: string): boolean {
       }
     }
     if (
-      NON_POSTING_AUTH_HOST_PREFIXES.some((prefix) => host.startsWith(prefix)) &&
+      NON_POSTING_AUTH_HOST_PREFIXES.some((prefix) =>
+        host.startsWith(prefix),
+      ) &&
       (segments.length === 0 ||
         hasRedirectParam ||
         segments.some((segment) => NON_POSTING_AUTH_HOST_SEGMENTS.has(segment)))
@@ -305,10 +338,7 @@ export function isSpecificApplyUrl(url: string): boolean {
     const hasSpecificParam = [...parsed.searchParams.keys()].some(
       (key) => key.toLowerCase() !== "campaign",
     );
-    const segments = parsed.pathname
-      .toLowerCase()
-      .split("/")
-      .filter(Boolean);
+    const segments = parsed.pathname.toLowerCase().split("/").filter(Boolean);
     const hasSpecificPath =
       segments.length >= 2 &&
       !segments.every((segment) => GENERIC_PORTAL_PATH_SEGMENTS.has(segment));
@@ -659,10 +689,7 @@ export function offBoardPortalPostingKey(
       return `${portalKey}|path=${portalKey}`;
     }
     if (parsed.hash.startsWith("#/") || parsed.hash.startsWith("#!")) {
-      const hashSegments = parsed.hash
-        .slice(2)
-        .split(/[/?#]/u)
-        .filter(Boolean);
+      const hashSegments = parsed.hash.slice(2).split(/[/?#]/u).filter(Boolean);
       if (hashSegments.some(hasPostingIdentifierSegment)) {
         return `${portalKey}|hash=${parsed.hash.toLowerCase()}`;
       }
@@ -695,9 +722,7 @@ export function isEmployerOrAtsListingUrl(
       .replace(/^www\./u, "")
       .split(".")
       .map((label) => label.replace(/[^\p{L}\p{N}]/gu, ""));
-    const firstSegment = (
-      parsed.pathname.split("/").find(Boolean) ?? ""
-    )
+    const firstSegment = (parsed.pathname.split("/").find(Boolean) ?? "")
       .toLowerCase()
       .replace(/[^\p{L}\p{N}]/gu, "");
     const matchesToken = (token: string) =>
@@ -1441,8 +1466,7 @@ export function writeFoundJobs(
         };
         if (
           previous.apply_url &&
-          normalizeUrl(previous.apply_url) !==
-            normalizeUrl(applyUrl ?? job.url)
+          normalizeUrl(previous.apply_url) !== normalizeUrl(applyUrl ?? job.url)
         ) {
           // An obsolete application link must not keep binding other postings
           // to this row after its own page corrected it.

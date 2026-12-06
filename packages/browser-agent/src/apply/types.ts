@@ -568,6 +568,11 @@ export interface EarlierAttachment {
   field: string;
 }
 
+export interface PriorUploadReceipt extends EarlierAttachment {
+  /** Page origin on which the upload was verified in an earlier attempt. */
+  origin?: string | undefined;
+}
+
 export interface ApplyAttachedDocument {
   fieldKey?: string;
   savedSha256?: string;
@@ -870,6 +875,13 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
    * file settles it.
    */
   earlierAttachments?: readonly EarlierAttachment[];
+  /**
+   * Verified upload receipts persisted from earlier attempts of this
+   * application, independent of whether the browser page was kept. Retained
+   * only when the exact filename is visibly present on the same-origin form
+   * and neither replaced nor removed.
+   */
+  priorUploadReceipts?: readonly PriorUploadReceipt[];
   /**
    * What an earlier run left on this form, for a page that was closed: each
    * screen's answers, its files and the path between screens. They go back
