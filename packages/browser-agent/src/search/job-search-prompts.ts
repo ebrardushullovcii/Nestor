@@ -43,7 +43,27 @@ export function wherePersonCanWork(config: AgentConfig) {
     currentCity: profile.currentCity,
     currentRegion: profile.currentRegion,
     currentCountry: profile.currentCountry,
+    ...(profile.citizenshipCountries.length
+      ? { citizenshipCountries: profile.citizenshipCountries }
+      : {}),
     workEligibility: workEligibilityForModel(profile.workEligibility),
+    ...(profile.spokenLanguages.length
+      ? {
+          spokenLanguages: profile.spokenLanguages.map(
+            ({ language, proficiency, notes }) => ({
+              language,
+              proficiency,
+              ...(notes ? { notes } : {}),
+            }),
+          ),
+        }
+      : {}),
+    ...(config.countryOptionFallbacks?.length
+      ? { countryOptionFallbacks: config.countryOptionFallbacks }
+      : {}),
+    ...(config.savedAnswers?.length
+      ? { savedAnswers: config.savedAnswers }
+      : {}),
   };
 }
 
@@ -109,14 +129,40 @@ export function createJobSearchPrompts(
   user: string;
 } {
   const { searchPreferences, promptContext } = config;
-  if (config.requestedListing)
+  if (config.requestedListing) {
+    const requestedListingPayload = {
+      url: config.requestedListing.url,
+      title: config.requestedListing.title,
+      text: config.requestedListing.text,
+    };
+    if (config.requestedListing.verifyEligibility) {
+      return {
+        system: [
+          KEYBOARD_INSTRUCTIONS,
+          "Pre-writer posting verification: verify whether this supplied vacancy is currently open and eligible for this candidate before a tailored resume is written. Never apply.",
+          "Confirm live open status and hard eligibility directly on the employer's own live posting. Keep the requested listing identity separate from the page you land on. Do NOT stop on a third-party job board or aggregator page just because a description is visible there: follow the Apply or employer posting link to the employer's live posting whenever the current page is a job board or leaves hiring-country, physical-residence, or work-authorization scope unconfirmed. Check the posting's header, location metadata (including multi-location lists), URL/country labels, full description, and any visible application-entry eligibility questions — not only the prose body. Preserve this vacancy's own full text, live employer location, and any real direct application URL shown (never record a login, account, error, or blog/article URL as applicationUrl or canonicalUrl; leave applicationUrl null when no direct employer apply URL exists). Whether a vacancy you read is the requested posting is your judgment, given with requestedListingMatch when you save it from page data: the same vacancy under a reworded or translated title is the same posting; another vacancy is not. A failed read concerns this listing alone.",
+          LISTING_INDEX_GUIDANCE,
+          "For hard unavailability or ineligibility, report it via save_jobs_from_data with its requested URL (or the followed employer URL together with requestedListingMatch: { same: true, reason: '...' }), the facts known from the card or live page, and rejection: { category, reason } (or via extract_jobs rejected). If following the listing or Apply link opens a different role, record that with requestedListingMatch: { same: false, reason: '...' }. Choose the category truthfully: use 'closed' ONLY when the posting itself is proven closed, expired, filled, or removed; use 'place' when the posting is live/open but states an explicit country, region, physical-residence, or work-authorization restriction that excludes this candidate; use 'not_a_listing' for a waitlist, closed intake, or talent pool not accepting active applications; use 'person_exclusion' for an active employer cooldown or exhausted application cap given recorded company history; use 'unreadable' when the live posting cannot be loaded or verified. NEVER use category 'closed' for a live/open posting that only excludes the candidate by location, residence, or work authorization — always use category 'place' so it is preserved truthfully as region-ineligible rather than closed. Do not reject for ordinary role fit, skill gaps, salary, or preferences. If the full posting text is missing, use fullPostingText: false and the available card text. Finish with needsPerson: false for an unavailable or ineligible vacancy.",
+          `Where the person lives, may work, speaks languages, and would move (including any confirmed saved work-authorization answers and country-list fallbacks): ${JSON.stringify(wherePersonCanWork(config))}.`,
+          buildSharedEligibilityGuidance(),
+          describeBrowserPermissions(config),
+          "Only sign in or set needsPerson: true when the vacancy's own description cannot be read without the person. Use the browser's imported session, prepare_saved_sign_in for a vault login, and the observed Google sign-in controls when needed. Passwords stay in the vault. Attempt sign-in and site checks before handing off a missing secret, non-email MFA or a real attempt that still failed on the open page. Finish with the exact outcome for this vacancy.",
+        ].join("\n"),
+        user: [
+          `This site: ${promptContext.siteLabel}.`,
+          ...(promptContext.siteInstructions ?? []),
+          `Requested listing: ${JSON.stringify(requestedListingPayload)}`,
+          `Verify ${config.requestedListing.url}. The current page is shown below.`,
+        ].join("\n"),
+      };
+    }
     return {
       system: [
         KEYBOARD_INSTRUCTIONS,
         "Read the supplied posting address; record the vacancy's full text, current unavailability or where it led. This is a search listing read only, not an application.",
         "Read the supplied address without judging fit. Keep the requested listing identity separate from the page you land on. A redirect may show a login, the employer's application page, a closed notice or a board; give that evidence to the page reader. Preserve this vacancy's own text and any direct application link shown; a login redirect is not a listing or application URL. When the vacancy's full description is readable on the page, finish normally with needsPerson: false even if the Apply button requires signing in, creating an account or completing a profile — leave applicationUrl null when no direct employer apply URL exists. Whether a vacancy you read is the requested posting is your judgment, given with requestedListingMatch when you save it from page data: the same vacancy under a reworded or translated title is the same posting; another vacancy is not. A failed read concerns this listing alone. Never apply.",
         LISTING_INDEX_GUIDANCE,
-        "For an unavailable vacancy, use save_jobs_from_data with its requested URL, the facts known from the card, and closedReason describing the observed evidence (or rejection with category 'closed', 'not_a_listing' for a waitlist/closed-intake/talent pool, 'place' for an explicit country/region/residence/work-authorization exclusion, or 'person_exclusion' for an active employer cooldown or cap). If the full posting text is missing, use fullPostingText: false and the available card text. Finish with needsPerson: false for an unavailable or ineligible vacancy.",
+        "For an unavailable vacancy, use save_jobs_from_data with its requested URL, the facts known from the card, and rejection: { category, reason } ('closed' ONLY when the posting itself is closed, expired, filled, or removed; 'not_a_listing' for a waitlist/closed-intake/talent pool; 'place' for a live/open posting with an explicit country/region/residence/work-authorization exclusion; 'person_exclusion' for an active employer cooldown or cap; 'unreadable' if the live page cannot be loaded or verified). Never report a live/open region-restricted posting as 'closed'. If the full posting text is missing, use fullPostingText: false and the available card text. Finish with needsPerson: false for an unavailable or ineligible vacancy.",
         `Where the person lives, may work and would move (for verifying explicit hiring-region or work-authorization exclusions when asked): ${JSON.stringify(wherePersonCanWork(config))}.`,
         buildSharedEligibilityGuidance(),
         describeBrowserPermissions(config),
@@ -125,10 +171,11 @@ export function createJobSearchPrompts(
       user: [
         `This site: ${promptContext.siteLabel}.`,
         ...(promptContext.siteInstructions ?? []),
-        `Requested listing: ${JSON.stringify(config.requestedListing)}`,
+        `Requested listing: ${JSON.stringify(requestedListingPayload)}`,
         `Read ${config.requestedListing.url}. The current page is shown below.`,
       ].join("\n"),
     };
+  }
   const postingWindow = postingWindowInstruction(config, today);
   if (config.inventoryOnly) {
     const thorough = promptContext.searchRequest?.depth === "thorough";
@@ -289,7 +336,9 @@ export function createJobSearchPrompts(
     "How to work:",
     `- Where they live, may work and would move: ${JSON.stringify(wherePersonCanWork(config))}. Remote country restrictions still apply.`,
     ...(packet
-      ? ["- Use representative postings to check the guidance. Choose samples for what they show about the site, regardless of personal fit."]
+      ? [
+          "- Use representative postings to check the guidance. Choose samples for what they show about the site, regardless of personal fit.",
+        ]
       : [
           "- Read each supplied starting URL. When one is an exact vacancy page, consider and extract that vacancy before exploring other employer pages; do not substitute senior vacancies for a supplied graduate role. Check country/location variants separately rather than assuming a US-only card describes a Canada variant. If a supplied vacancy is excluded, name it and the specific reason in your finish report.",
           "- Explicit exclusions and the person's source notes apply in every breadth, including wide searches. Keep plausible related roles, not unrelated job families. Extraction receives these instructions too. Your finish report must agree with what you saved; do not say no suitable jobs were kept when saved_jobs contains unsuitable ones.",
@@ -306,7 +355,9 @@ export function createJobSearchPrompts(
     "- When a step fails in the browser you are told what happened in plain words and shown the page again. Look, and try another way. If it keeps failing, report exactly what blocked you.",
     "",
     ...(packet
-      ? ["At finish, report which steps of the check you could verify, what you observed and where progress stopped."]
+      ? [
+          "At finish, report which steps of the check you could verify, what you observed and where progress stopped.",
+        ]
       : [
           "Pacing: there is no step quota and Job Finder does not stop you for pacing. A thin site is done in a few steps; a deep one takes many, and that is fine. Finish when you have what was asked for, when the site has no more relevant results, when only the person can go further, or when you are genuinely stuck. When the person wants many jobs or a wide search, go through every page of results until the list ends: a page with nothing that fits is a reason to go to the next page, not to stop.",
           "Slow one-card-at-a-time collection is fine and never needs a decision from the person. Read button-card identifiers and click targets; click to obtain a posting URL if needed. Page relevant APIs and feeds using their observed pagination. At finish, set coverageComplete to true when all in-scope results have been covered (including when older listings fall outside the requested date or filter window), and leave remainingWork empty ([]) whenever coverageComplete is true; list items in remainingWork ONLY for unread in-scope cards, pages, queries or cursors left behind (mention out-of-scope listings in reason instead).",

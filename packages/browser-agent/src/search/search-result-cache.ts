@@ -13,6 +13,8 @@ export function createSearchResultCache(maxEntries = 24) {
       urls: config.startingUrls,
       profile: config.userProfile,
       preferences: config.searchPreferences,
+      savedAnswers: config.savedAnswers ?? [],
+      countryOptionFallbacks: config.countryOptionFallbacks ?? [],
       prompt: config.promptContext,
       retainAllFound: config.retainAllFound,
       targetJobCount: config.targetJobCount,

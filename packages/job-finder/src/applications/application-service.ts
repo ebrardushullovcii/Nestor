@@ -78,6 +78,8 @@ import {
 import {
   readFitCompanyApplicationHistory,
   readSavedApplicationAnswers,
+  readSavedCountryOptionFallbacks,
+  readSavedFitAnswers,
   type ApplicationStore,
 } from "@nestor/db/applications";
 import {
@@ -1342,6 +1344,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                     readFitCompanyApplicationHistory(jobs, [company]).get(
                       normalizeEmployerKey(company),
                     ),
+                  readSavedAnswers: () => readSavedFitAnswers(jobs),
+                  readCountryOptionFallbacks: (currentCountry) =>
+                    readSavedCountryOptionFallbacks(jobs, currentCountry),
                   readPriorApplication: (jobId) => {
                     const prior = jobs
                       .sql(

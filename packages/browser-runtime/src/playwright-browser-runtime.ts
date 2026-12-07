@@ -3937,6 +3937,12 @@ export function createBrowserAgentRuntime(
         ...(agentOptions.requestedListing
           ? { requestedListing: agentOptions.requestedListing }
           : {}),
+        ...(agentOptions.savedAnswers
+          ? { savedAnswers: agentOptions.savedAnswers }
+          : {}),
+        ...(agentOptions.countryOptionFallbacks
+          ? { countryOptionFallbacks: agentOptions.countryOptionFallbacks }
+          : {}),
         ...(agentOptions.browserPermissions
           ? { browserPermissions: agentOptions.browserPermissions }
           : {}),

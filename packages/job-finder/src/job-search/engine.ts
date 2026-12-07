@@ -363,6 +363,12 @@ export function createListingSearchEngine(deps: {
                   readBrowserPermissions: context.readBrowserPermissions,
                 }
               : {}),
+            ...(context.savedAnswers?.length
+              ? { savedAnswers: context.savedAnswers }
+              : {}),
+            ...(context.countryOptionFallbacks?.length
+              ? { countryOptionFallbacks: context.countryOptionFallbacks }
+              : {}),
             inventoryOnly: true,
             ...(earlier && input.collectedUrls
               ? {

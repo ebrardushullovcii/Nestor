@@ -575,3 +575,21 @@ test("fill_fields description matches upload-halt and ordinary-field-continuatio
   expect(description).toContain("returns a fresh page read");
   expect(description).toContain("independent ordinary field errors");
 });
+
+test("finish forPerson description clarifies non-own_browser cards have no answer sheet", () => {
+  const finish = getApplyToolDefinitions().find(
+    ({ function: definition }) => definition.name === "finish",
+  );
+  const forPersonDesc = (
+    finish?.function.parameters.properties.forPerson as {
+      description?: string;
+    }
+  )?.description;
+  expect(forPersonDesc).toContain("with no answer sheet");
+  expect(forPersonDesc).toContain(
+    "do not refer to an answer sheet in instructions for sign_in, captcha, mfa, passkey, or other",
+  );
+  expect(forPersonDesc).toContain(
+    "Only the own_browser card includes a copyable answer sheet",
+  );
+});
