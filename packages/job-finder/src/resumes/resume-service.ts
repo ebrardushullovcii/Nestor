@@ -30,7 +30,11 @@ import {
   type ResumeLevel,
 } from "@nestor/contracts";
 import { createAdaptiveConcurrencyLimiter } from "@nestor/core";
-import { readFitCompanyApplicationHistory } from "@nestor/db/applications";
+import {
+  readFitCompanyApplicationHistory,
+  readSavedCountryOptionFallbacks,
+  readSavedFitAnswers,
+} from "@nestor/db/applications";
 import {
   createResumeStore,
   type JobStore,
@@ -135,6 +139,9 @@ export function createResumeService(deps: ResumeServiceDeps) {
               readFitCompanyApplicationHistory(store, [company]).get(
                 normalizeEmployerKey(company),
               ),
+            readSavedAnswers: () => readSavedFitAnswers(store),
+            readCountryOptionFallbacks: (currentCountry) =>
+              readSavedCountryOptionFallbacks(store, currentCountry),
             readPriorApplication: (jobId) => {
               const prior = store
                 .sql(

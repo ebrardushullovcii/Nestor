@@ -247,6 +247,9 @@ describe("createApplySystemPrompt", () => {
       expect(prompt).not.toContain("The filled page remains in Nestor");
       expect(prompt).toContain("onPage: captcha");
       expect(prompt).toContain(
+        "no answer sheet; only Open in browser/Nestor + Check again",
+      );
+      expect(prompt).toContain(
         "the blank form opens in their browser with form/apply URL, selected resume path, and copyable Answer sheet",
       );
       expect(prompt).toContain('"already signed in" if already authenticated');

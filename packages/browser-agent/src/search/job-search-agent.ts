@@ -9,7 +9,7 @@ import {
 import { mailboxAccountFacts } from "../tab-tools";
 import { intendedAccountEmail } from "@nestor/contracts";
 import {
-  ListingRejectionCategorySchema,
+  type ListingRejectionCategorySchema,
   toJobSearchGoals,
 } from "@nestor/contracts";
 import {
@@ -47,6 +47,14 @@ import {
 import type { ApplyFormObservation, ApplyPageHands } from "../apply/types";
 import { createPageTools } from "../page-tools";
 import { withBrowserPermissions } from "../browser-permission-policy";
+import {
+  applyExtractedSearchRejection,
+  buildFallbackRejectedRequestedPosting,
+  buildRequestedListingSelectionContextObject,
+  requestedListingRejectionSchema,
+  resolveExtractRejectionKey,
+  validateDataJobRejection,
+} from "./requested-listing-verification";
 import {
   compactSearchObservation,
   createSearchViewDescriber,
@@ -270,10 +278,9 @@ function mergeSupersededRewrites(
   if (extra.length === 0) return [...primary];
   if (primary.length === 0) return [...extra];
   const seen = new Set(primary.map((entry) => entry.index));
-  return [
-    ...primary,
-    ...extra.filter((entry) => !seen.has(entry.index)),
-  ].sort((left, right) => left.index - right.index);
+  return [...primary, ...extra.filter((entry) => !seen.has(entry.index))].sort(
+    (left, right) => left.index - right.index,
+  );
 }
 
 /**
@@ -352,7 +359,9 @@ function serializeOrderedSelectionContext(
 ): string {
   const byKey = (a: [string, unknown], b: [string, unknown]) =>
     a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
-  const entries = Object.entries(raw).filter(([, value]) => value !== undefined);
+  const entries = Object.entries(raw).filter(
+    ([, value]) => value !== undefined,
+  );
   const shared = entries
     .filter(
       ([key]) =>
@@ -391,12 +400,11 @@ export function buildExtractionSelectionContext(
   }>,
   today = new Date().toISOString().slice(0, 10),
 ): string {
-  if (config.requestedListing)
-    return serializeOrderedSelectionContext({
-      purpose: `Read the requested vacancy and keep its identity through redirects. Never record a non-posting login, account, error, or blog/article URL as applicationUrl or canonicalUrl; return applicationUrl=null when no real application entry is observed. Do not assess fit. ${LISTING_INDEX_GUIDANCE}`,
-      sourceInstructions: config.promptContext.siteInstructions ?? [],
-      requestedListing: config.requestedListing,
-    });
+  if (config.requestedListing) {
+    return serializeOrderedSelectionContext(
+      buildRequestedListingSelectionContextObject(config, pageDecisions),
+    );
+  }
   const postingWindow = postingWindowInstruction(config, today);
   if (config.inventoryOnly)
     return serializeOrderedSelectionContext({
@@ -617,9 +625,7 @@ function parseObservedPostingDate(
               ? amount
               : 0;
       const timestamp =
-        referenceDate.getTime() -
-        days * MS_PER_DAY -
-        (strictlyOlder ? 1 : 0);
+        referenceDate.getTime() - days * MS_PER_DAY - (strictlyOlder ? 1 : 0);
       if (Number.isFinite(timestamp)) return new Date(timestamp);
     }
   }
@@ -707,7 +713,9 @@ async function readBufferedApiBody(
       abort = () => {
         const reason: unknown = signal.reason;
         reject(
-          reason instanceof Error ? reason : new DOMException("Aborted", "AbortError"),
+          reason instanceof Error
+            ? reason
+            : new DOMException("Aborted", "AbortError"),
         );
       };
       signal.addEventListener("abort", abort, { once: true });
@@ -985,6 +993,7 @@ async function runJobSearchAgentPrivate(
   }
   const collected: JobPosting[] = [];
   const known = new Set<string>();
+  const explicitRejectionKeys = new Set<string>();
   const catalogKeys =
     config.sourceCatalogComplete && config.sourceCatalog
       ? new Set(config.sourceCatalog.map(jobKey))
@@ -1295,6 +1304,10 @@ async function runJobSearchAgentPrivate(
     description:
       "Optional restart notes for unread in-scope work remaining in this collection. Record only the next observed page, query, filter, control or API cursor still left to read within the requested scope (never out-of-scope listings excluded by a date or filter window). When supplied, this replaces your previous restart notes.",
   };
+  const isPreWriterVerification =
+    config.requestedListing?.verifyEligibility === true;
+  const { options: rejectionCategoryOptions, schema: rejectionCategorySchema } =
+    requestedListingRejectionSchema(isPreWriterVerification);
   const extractTool: AgentLoopTool = {
     definition: {
       type: "function",
@@ -1304,9 +1317,11 @@ async function runJobSearchAgentPrivate(
           ? "Read postings on the current page and record structured posting samples to verify that the site guidance supports extraction. Include each posting's own URL and visible facts."
           : config.inventoryOnly
             ? "Read the vacancy cards on this page, including off-screen items. Return observed URLs and facts. Record clearly unreachable postings as place rejections. Leave uncertain cases and full fit scoring to the later listing read."
-            : config.requestedListing
-              ? "Read the requested vacancy on this page, including its full description, facts and application link. Use any observed link to the actual requested posting. If the listing is unavailable or the card represents a distinct sub-index, report that outcome using the listing-read instructions."
-              : "Read every job posting on the current page and save the suitable ones. Supply rejected listing URLs with a reason category and a plain reason for every listing you ruled out; those decisions are recorded, not saved as matches. Tells you what was saved, rejected and already known.",
+            : isPreWriterVerification
+              ? "Verify and read the requested vacancy on this page, including its full description, published location metadata, facts, and application link. Pass rejected with category 'closed' (only if closed/expired/removed), 'place' (open posting with explicit region/residence/work-authorization exclusion), 'not_a_listing' (waitlist/talent pool), 'person_exclusion' (active cooldown/cap), or 'unreadable' when hard unavailability or ineligibility is confirmed."
+              : config.requestedListing
+                ? "Read the requested vacancy on this page, including its full description, facts and application link. Use any observed link to the actual requested posting. If the listing is unavailable or the card represents a distinct sub-index, report that outcome using the listing-read instructions."
+                : "Read every job posting on the current page and save the suitable ones. Supply rejected listing URLs with a reason category and a plain reason for every listing you ruled out; those decisions are recorded, not saved as matches. Tells you what was saved, rejected and already known.",
         parameters: {
           type: "object",
           properties: {
@@ -1333,7 +1348,7 @@ async function runJobSearchAgentPrivate(
                   },
                   category: {
                     type: "string",
-                    enum: ListingRejectionCategorySchema.options,
+                    enum: rejectionCategoryOptions,
                   },
                   reason: { type: "string" },
                 },
@@ -1377,7 +1392,7 @@ async function runJobSearchAgentPrivate(
           rawRejection && typeof rawRejection === "object"
             ? (rawRejection as Record<string, unknown>)
             : {};
-        const category = ListingRejectionCategorySchema.safeParse(row.category);
+        const category = rejectionCategorySchema.safeParse(row.category);
         const url =
           typeof row.url === "string" && row.url.trim()
             ? URL.parse(row.url, observation.url)
@@ -1540,15 +1555,31 @@ async function runJobSearchAgentPrivate(
       const ingestExtracted = (partials: ExtractedJobs): number => {
         let partAdded = 0;
         for (const partial of partials) {
-          const key = postingUrlKey(partial.canonicalUrl ?? "");
-          const decision = rejections.get(key);
+          const matchedKey = resolveExtractRejectionKey({
+            canonicalUrl: partial.canonicalUrl,
+            applicationUrl: partial.applicationUrl,
+            requestedListingSame: partial.requestedListingMatch?.same,
+            requestedListingUrl: config.requestedListing?.url,
+            observationUrl: observation.url,
+            pageType,
+            rejections,
+          });
+          const decision = matchedKey ? rejections.get(matchedKey) : undefined;
           const posting = toPosting(
-            normalizeExtractedJobSourceId({
-              ...partial,
-              ...(decision ? { searchRejection: decision } : {}),
-            }),
+            normalizeExtractedJobSourceId(
+              applyExtractedSearchRejection(
+                partial,
+                decision,
+                isPreWriterVerification,
+              ),
+            ),
           );
-          if (posting && decision) unmatchedRejections.delete(key);
+          if (posting && decision && matchedKey) {
+            unmatchedRejections.delete(matchedKey);
+            if (pageType === "job_detail") {
+              explicitRejectionKeys.add(jobKey(posting));
+            }
+          }
           if (posting) posting.producingPageUrl = pageUrl;
           if (
             posting?.description &&
@@ -1580,25 +1611,40 @@ async function runJobSearchAgentPrivate(
               JSON.stringify(posting.searchRejection ?? null);
             const lateRejectionApplied =
               Boolean(posting.searchRejection) && rejectionChanged;
+            // A live detail extraction can clear a provisional card-only search
+            // rejection, but must never silently wipe an explicit detail or
+            // requested-listing rejection simply by omitting searchRejection.
+            const protectsExplicitRejection =
+              Boolean(previous?.searchRejection) &&
+              !posting.searchRejection &&
+              !decision &&
+              (explicitRejectionKeys.has(key) ||
+                previous?.listingDetailFetch?.outcome === "enriched");
             const factsChanged = Boolean(
               previous &&
-                !previous.searchRejection &&
-                !posting.searchRejection &&
-                (posting.description.length > previous.description.length ||
-                  posting.applicationUrl !== previous.applicationUrl ||
-                  posting.title !== previous.title ||
-                  posting.company !== previous.company ||
-                  posting.location !== previous.location),
+              !previous.searchRejection &&
+              !posting.searchRejection &&
+              (posting.description.length > previous.description.length ||
+                posting.applicationUrl !== previous.applicationUrl ||
+                posting.title !== previous.title ||
+                posting.company !== previous.company ||
+                posting.location !== previous.location),
             );
             if (
               previous &&
+              !protectsExplicitRejection &&
               (pendingMechanical.delete(key) ||
                 posting.listingDetailFetch?.outcome === "enriched" ||
                 lateRejectionApplied ||
                 factsChanged ||
                 (decision && rejectionChanged))
             ) {
-              collected[index] = posting;
+              if (config.requestedListing) {
+                collected.splice(index, 1);
+                collected.push(posting);
+              } else {
+                collected[index] = posting;
+              }
               decisionRevision += 1;
               added.push(posting);
               partAdded += 1;
@@ -1689,7 +1735,60 @@ async function runJobSearchAgentPrivate(
                 }
               },
             ))();
-      if (pageType === "job_detail") ingestExtracted(pageRead.found);
+      if (pageType === "job_detail") {
+        ingestExtracted(pageRead.found);
+        if (config.requestedListing && unmatchedRejections.size > 0) {
+          const requestedUrlKey = postingUrlKey(config.requestedListing.url);
+          const observationUrlKey = observation.url
+            ? postingUrlKey(observation.url)
+            : "";
+          const hasExplicitMismatch = pageRead.found.some(
+            (entry) => entry.requestedListingMatch?.same === false,
+          );
+          // Always preserve an explicit browser-model rejection targeting the
+          // requested URL itself; only map an unmatched observationUrl rejection
+          // onto requestedListing when extraction returned nothing and reported
+          // no mismatch.
+          const fallbackKey =
+            requestedUrlKey && unmatchedRejections.has(requestedUrlKey)
+              ? requestedUrlKey
+              : observationUrlKey &&
+                  unmatchedRejections.has(observationUrlKey) &&
+                  !hasExplicitMismatch &&
+                  pageRead.found.length === 0
+                ? observationUrlKey
+                : undefined;
+          if (fallbackKey) {
+            const decision = rejections.get(fallbackKey);
+            const fallbackPosting = decision
+              ? toPosting(
+                  buildFallbackRejectedRequestedPosting(
+                    config.requestedListing,
+                    decision,
+                  ),
+                )
+              : null;
+            if (fallbackPosting) {
+              fallbackPosting.detailQuality = "card_only";
+              fallbackPosting.producingPageUrl = pageUrl;
+              const fallbackJobKey = jobKey(fallbackPosting);
+              const existingIdx = collected.findIndex(
+                (entry) => jobKey(entry) === fallbackJobKey,
+              );
+              if (existingIdx >= 0) {
+                collected.splice(existingIdx, 1);
+                collected.push(fallbackPosting);
+              } else {
+                keep(fallbackPosting);
+              }
+              explicitRejectionKeys.add(fallbackJobKey);
+              decisionRevision += 1;
+              added.push(fallbackPosting);
+              unmatchedRejections.delete(fallbackKey);
+            }
+          }
+        }
+      }
       await flushStreamingCheckpoints();
       const unread = pageRead.unreadParts;
       const unreadBefore = pendingPageReads.get(observation.url);
@@ -1737,7 +1836,7 @@ async function runJobSearchAgentPrivate(
       return {
         kind: "ok",
         content:
-          found.length === 0
+          found.length === 0 && added.length === 0
             ? [
                 unread > 0
                   ? "This page read is incomplete; it does not establish that there are no jobs. Call extract_jobs again to retry unread parts."
@@ -1751,7 +1850,7 @@ async function runJobSearchAgentPrivate(
             : [
                 describeSave(
                   added,
-                  found.length - skipped.length,
+                  Math.max(found.length, added.length) - skipped.length,
                   outsideCatalogAttempts - ignoredBefore,
                 ),
                 skipped.length > 0
@@ -1930,52 +2029,56 @@ async function runJobSearchAgentPrivate(
     type: "array",
     items: { type: "string", minLength: 1, pattern: "\\S" },
   };
-  const dataJobSchema = z.object({
-    canonicalUrl: z.string().url(),
-    title: z.string().trim().min(1),
-    company: z.string().trim().min(1),
-    location: z.string().trim().min(1),
-    description: z
-      .union([
-        z.string(),
-        z
-          .object({ id: z.string(), pointer: z.string() })
-          .transform((ref, ctx) => {
-            const value = readJsonPointer(apiJson.get(ref.id), ref.pointer);
-            if (typeof value === "string") return value;
-            ctx.addIssue({
-              code: "custom",
-              message:
-                "The description reference must point to a JSON string in a read_page_api snapshot.",
-            });
-            return z.NEVER;
-          }),
-      ])
-      .pipe(z.string().trim().min(1)),
-    fullPostingText: z.boolean(),
-    applicationUrl: z.string().url().nullable().optional(),
-    workMode: z
-      .array(z.enum(["remote", "hybrid", "onsite", "flexible"]))
-      .optional(),
-    sourceJobId: z.string().trim().min(1).nullable().optional(),
-    salaryText: z.string().trim().min(1).nullable().optional(),
-    keySkills: postingTextList,
-    responsibilities: postingTextList,
-    minimumQualifications: postingTextList,
-    preferredQualifications: postingTextList,
-    benefits: postingTextList,
-    postedAt: z.string().datetime().nullable().optional(),
-    closedReason: z.string().trim().min(1).optional(),
-    rejection: z
-      .object({
-        category: ListingRejectionCategorySchema,
-        reason: z.string().trim().min(1),
-      })
-      .optional(),
-    requestedListingMatch: z
-      .object({ same: z.boolean(), reason: z.string().trim().min(1) })
-      .optional(),
-  });
+  const dataJobSchema = z
+    .object({
+      canonicalUrl: z.string().url(),
+      title: z.string().trim().min(1),
+      company: z.string().trim().min(1),
+      location: z.string().trim().min(1),
+      description: z
+        .union([
+          z.string(),
+          z
+            .object({ id: z.string(), pointer: z.string() })
+            .transform((ref, ctx) => {
+              const value = readJsonPointer(apiJson.get(ref.id), ref.pointer);
+              if (typeof value === "string") return value;
+              ctx.addIssue({
+                code: "custom",
+                message:
+                  "The description reference must point to a JSON string in a read_page_api snapshot.",
+              });
+              return z.NEVER;
+            }),
+        ])
+        .pipe(z.string().trim().min(1)),
+      fullPostingText: z.boolean(),
+      applicationUrl: z.string().url().nullable().optional(),
+      workMode: z
+        .array(z.enum(["remote", "hybrid", "onsite", "flexible"]))
+        .optional(),
+      sourceJobId: z.string().trim().min(1).nullable().optional(),
+      salaryText: z.string().trim().min(1).nullable().optional(),
+      keySkills: postingTextList,
+      responsibilities: postingTextList,
+      minimumQualifications: postingTextList,
+      preferredQualifications: postingTextList,
+      benefits: postingTextList,
+      postedAt: z.string().datetime().nullable().optional(),
+      closedReason: z.string().trim().min(1).optional(),
+      rejection: z
+        .object({
+          category: rejectionCategorySchema,
+          reason: z.string().trim().min(1),
+        })
+        .optional(),
+      requestedListingMatch: z
+        .object({ same: z.boolean(), reason: z.string().trim().min(1) })
+        .optional(),
+    })
+    .superRefine((entry, ctx) =>
+      validateDataJobRejection(entry, isPreWriterVerification, ctx),
+    );
   const saveDataTool: AgentLoopTool = {
     definition: {
       type: "function",
@@ -2049,19 +2152,25 @@ async function runJobSearchAgentPrivate(
                     format: "date-time",
                     pattern: "Z$",
                   },
-                  closedReason: {
-                    type: "string",
-                    minLength: 1,
-                    pattern: "\\S",
-                  },
+                  ...(!isPreWriterVerification
+                    ? {
+                        closedReason: {
+                          type: "string",
+                          minLength: 1,
+                          pattern: "\\S",
+                          description:
+                            "ONLY when the posting itself is proven closed, expired, filled, or removed. Never use for an open posting that excludes the candidate by location, residence, or work authorization (use rejection with category 'place' instead), and do not pass alongside a non-closed rejection.",
+                        },
+                      }
+                    : {}),
                   rejection: {
                     type: "object",
                     description:
-                      "Hard unavailability or ineligibility observed on this posting (closed, not_a_listing for waitlist/closed-intake/talent pool, place for explicit region/residence/work-authorization exclusion, person_exclusion for active employer cooldown or cap).",
+                      "Hard unavailability or ineligibility observed on this posting: 'closed' ONLY when the posting itself is proven closed, expired, filled, or removed; 'place' when the posting is live/open but excludes this candidate by an explicit country, region, physical-residence, or work-authorization restriction; 'not_a_listing' for a waitlist/closed-intake/talent pool; 'person_exclusion' for an active employer cooldown or cap; 'unreadable' when the live posting cannot be loaded or verified.",
                     properties: {
                       category: {
                         type: "string",
-                        enum: ListingRejectionCategorySchema.options,
+                        enum: rejectionCategoryOptions,
                       },
                       reason: {
                         type: "string",
@@ -2115,11 +2224,17 @@ async function runJobSearchAgentPrivate(
         .safeParse(parseToolArguments(raw));
       if (!parsed.success) return { kind: "ok", content: parsed.error.message };
       const added: JobPosting[] = [];
-      for (const { closedReason, rejection, fullPostingText, ...facts } of parsed.data
-        .jobs) {
-        const searchRejection = closedReason
-          ? { category: "closed" as const, reason: closedReason }
-          : rejection;
+      for (const {
+        closedReason,
+        rejection,
+        fullPostingText,
+        ...facts
+      } of parsed.data.jobs) {
+        const searchRejection =
+          rejection ??
+          (closedReason
+            ? { category: "closed" as const, reason: closedReason }
+            : undefined);
         const posting = toPosting({
           ...facts,
           sourceJobId: facts.sourceJobId ?? facts.canonicalUrl,
@@ -2176,6 +2291,13 @@ async function runJobSearchAgentPrivate(
           fullPostingText &&
           Boolean(previous?.searchRejection) &&
           !posting.searchRejection;
+        if (clearedRejection) explicitRejectionKeys.delete(key);
+        else if (
+          nextPosting.searchRejection &&
+          (fullPostingText || Boolean(config.requestedListing))
+        ) {
+          explicitRejectionKeys.add(key);
+        }
         if (
           existing >= 0 &&
           (pendingMechanical.delete(key) ||
@@ -2189,7 +2311,12 @@ async function runJobSearchAgentPrivate(
               JSON.stringify(previous?.requestedListingMatch ?? null) !==
                 JSON.stringify(posting.requestedListingMatch)))
         ) {
-          collected[existing] = nextPosting;
+          if (config.requestedListing) {
+            collected.splice(existing, 1);
+            collected.push(nextPosting);
+          } else {
+            collected[existing] = nextPosting;
+          }
           decisionRevision += 1;
           added.push(nextPosting);
         } else if (keep(nextPosting)) added.push(nextPosting);
@@ -2844,9 +2971,7 @@ async function runJobSearchAgentPrivate(
           halves.length < 2 ||
           halves.some((half) => half.window.length >= part.window.length)
         ) {
-          failures.push(
-            error instanceof Error ? error.message : String(error),
-          );
+          failures.push(error instanceof Error ? error.message : String(error));
         } else {
           for (const [index, half] of halves.entries()) {
             const child = await readPart(
@@ -2859,7 +2984,10 @@ async function runJobSearchAgentPrivate(
         }
       }
       const contentKey = fingerprint([new URL(pageUrl).origin, part.text]);
-      if ((jobs.length || !failures.length) && !seenPartContent.has(contentKey)) {
+      if (
+        (jobs.length || !failures.length) &&
+        !seenPartContent.has(contentKey)
+      ) {
         seenPartContent.add(contentKey);
         readContentRevision += 1;
       }

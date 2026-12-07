@@ -1825,6 +1825,54 @@ it("renders multi-sentence CAPTCHA handoff instructions once and keeps Open in b
   const openBtn = within(pane).getByRole("button", { name: "Open in browser" });
   const checkBtn = within(pane).getByRole("button", { name: "Check again" });
   expect(openBtn.parentElement).toBe(checkBtn.parentElement);
+  expect(pane.textContent).toContain(
+    "Open the kept form in Nestor’s browser to complete the CAPTCHA, then press Check again.",
+  );
+  expect(pane.textContent?.toLowerCase()).not.toContain("answer sheet");
+});
+
+it("shows verification status (not sign-in copy) while rechecking a CAPTCHA card", async () => {
+  const row = claimed[0]!;
+  applications.needsYou.request({
+    applicationId: row.id,
+    attempt: row.attempt,
+    fieldKey: "site_access",
+    key: "captcha:harbor",
+    kind: "captcha",
+    scope: { siteOrigin: "https://ats.example.test" },
+    prompt:
+      "Complete the CAPTCHA on Harbor's form in Nestor's browser, then press Check again.",
+    input: "text",
+    options: [],
+  });
+  const run = createNeedsYouCommandRunner(() => applications, {
+    retry: async () => {},
+    open: () => Promise.resolve(false),
+    check: () => {
+      jobs
+        .sql("UPDATE applications SET state='running' WHERE id=?")
+        .run(row.id);
+      return Promise.resolve(false);
+    },
+  });
+  Object.assign(window.nestor, {
+    needsYou: { run },
+    jobFinder: {
+      getApplicationDetails: ({ id }: { id: number }) => recordOf(id, null),
+    },
+  });
+  show();
+  const checkBtn = await screen.findByRole("button", {
+    name: "Check again",
+  });
+  fireEvent.click(checkBtn);
+  const checking = await screen.findByText(
+    "Job Finder is checking the application page. This item stays until verification is complete.",
+  );
+  expect(checking.getAttribute("role")).toBe("status");
+  expect(document.getElementById("list-detail")?.textContent).not.toContain(
+    "browser sign-in",
+  );
 });
 
 it("surfaces unsettled uncertain sends in Needs you and settles them without resending", async () => {
@@ -2006,7 +2054,9 @@ it("renders 5 uncertain sends without max-h-40 clipping and supports Check with 
   expect(card.querySelectorAll("[data-uncertain-application-id]")).toHaveLength(
     5,
   );
-  expect(within(card).getByText("Lodgify · Senior React Engineer")).toBeTruthy();
+  expect(
+    within(card).getByText("Lodgify · Senior React Engineer"),
+  ).toBeTruthy();
   expect(within(card).getByText("epilot · Principal Engineer")).toBeTruthy();
 
   // Check single row (Lodgify) -> confirmed sent and removed.

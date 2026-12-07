@@ -692,8 +692,9 @@ export function TaskPane(props: {
               ) : null}
               {task.kind !== "other" ? (
                 <p className="text-sm text-foreground-muted">
-                  Finish this step in the browser. Waiting applications continue
-                  automatically once their pages are accessible.
+                  {task.kind === "captcha"
+                    ? "Open the kept form in Nestor’s browser to complete the CAPTCHA, then press Check again."
+                    : "Finish this step in the browser. Waiting applications continue automatically once their pages are accessible."}
                 </p>
               ) : null}
               {task.scope.siteOrigin ? (
@@ -737,7 +738,9 @@ export function TaskPane(props: {
                             )
                               ? task.kind === "other"
                                 ? "Job Finder is checking where the application can continue."
-                                : "Job Finder is checking the application with your browser sign-in. This item stays until access is confirmed."
+                                : task.kind === "sign_in"
+                                  ? "Job Finder is checking the application with your browser sign-in. This item stays until access is confirmed."
+                                  : "Job Finder is checking the application page. This item stays until verification is complete."
                               : "The page is still waiting. Finish the browser step, then check again.",
                           );
                       }

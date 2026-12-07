@@ -45,7 +45,9 @@ import type {
   ApplicationQuestionKind,
   BrowserAgentRunCheckpoint,
   SourceDebugPhase,
+  SavedFitAnswer,
   SavedJob,
+  SavedOptionFallback,
 } from "@nestor/contracts";
 import type { Page } from "playwright";
 import type { JobFinderAiClient } from "@nestor/ai-providers";
@@ -526,7 +528,14 @@ export interface AgentDiscoveryOptions {
   resolveAccountCredential?: (
     input: BrowserResolveAccountInput,
   ) => Promise<boolean>;
-  requestedListing?: { url: string; title: string; text: string };
+  requestedListing?: {
+    url: string;
+    title: string;
+    text: string;
+    verifyEligibility?: boolean;
+  };
+  savedAnswers?: readonly SavedFitAnswer[];
+  countryOptionFallbacks?: readonly SavedOptionFallback[];
   /** Main-owned exact-site autofill; returns no credentials. */
   prepareBrowserCredentials?: (url: string) => Promise<boolean>;
   browserPermissions?: BrowserAgentPermissions;

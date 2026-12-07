@@ -318,4 +318,22 @@ describe("detail description line ranges", () => {
       needsRenderedPage: true,
     });
   });
+
+  test("job_detail extraction prompt aligns rejection categories by selectionContext mode and never maps open region restrictions to closed", () => {
+    const prompt = buildJobsExtractionPrompt("job_detail");
+    expect(prompt).toContain(
+      "category (role, place, preferences, closed, not_a_listing, person_exclusion, or unreadable)",
+    );
+    expect(prompt).toContain(
+      "For pre-writer verification reads, report searchRejection ONLY for the 5 hard categories (closed, place, not_a_listing, person_exclusion, or unreadable) — never role or preferences.",
+    );
+    expect(prompt).toContain(
+      "For ordinary listing reads where selectionContext says not to assess fit, report searchRejection ONLY for hard unavailability (closed, not_a_listing, or unreadable) — never role, place, or preferences.",
+    );
+    expect(prompt).toContain(
+      "never for a live/open posting that excludes the candidate by location, residence, or work authorization (use category 'place' instead)",
+    );
+    expect(prompt).toContain("when requestedListing is present");
+    expect(prompt).toContain("requestedListingMatch instead of dropping it");
+  });
 });

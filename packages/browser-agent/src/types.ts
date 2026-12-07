@@ -13,6 +13,8 @@ import type {
   CandidateProfile,
   AgentDiscoveryProgress,
   JobSource,
+  SavedFitAnswer,
+  SavedOptionFallback,
   SharedAgentCompactionSnapshot,
   SourceDebugPhase,
   SourceDebugPhaseCompletionMode,
@@ -56,7 +58,17 @@ export interface AgentPromptContext {
 
 export interface AgentConfig extends BrowserPermissionPolicy {
   /** Identity of the one listing being read, rather than a source search. */
-  requestedListing?: { url: string; title: string; text: string };
+  requestedListing?: {
+    url: string;
+    title: string;
+    text: string;
+    /** True during pre-writer verification (checks live open status and hard eligibility). */
+    verifyEligibility?: boolean;
+  };
+  /** Global/country-scoped confirmed saved answers (work auth, citizenship, sponsorship) for eligibility verification. */
+  savedAnswers?: readonly SavedFitAnswer[];
+  /** Confirmed country-list option fallbacks for eligibility verification. */
+  countryOptionFallbacks?: readonly SavedOptionFallback[];
   inventoryOnly?: boolean;
   lookupKnownUrls?: KnownJobUrlLookup;
   /** No person-specified result cap; retain every suitable posting found. */

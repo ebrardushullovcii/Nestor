@@ -1,5 +1,6 @@
 import type { JobFinderAiClient } from "@nestor/ai-providers";
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
+import { isSpecificApplyUrl } from "@nestor/db/job-store";
 import {
   browserAgentPermissionsOf,
   intendedAccountEmail,
@@ -13,12 +14,16 @@ import {
   type JobPosting,
   type JobFinderSettings,
   type JobSearchPreferences,
+  type SavedFitAnswer,
+  type SavedOptionFallback,
 } from "@nestor/contracts";
 
 /** What the model reading a vacancy in Nestor's browser is given about the person. */
 export interface BrowserListingReadContext {
   profile: CandidateProfile;
   searchPreferences: JobSearchPreferences;
+  savedAnswers?: readonly SavedFitAnswer[];
+  countryOptionFallbacks?: readonly SavedOptionFallback[];
   browserPermissions?: BrowserAgentPermissions;
   readIntendedAccountEmail?: () => string | null | Promise<string | null>;
   readBrowserPermissions?: () =>
@@ -64,6 +69,7 @@ export async function readListingInBrowser(
     sourceLabel: string;
     context: BrowserListingReadContext;
     signal: AbortSignal;
+    verifyEligibility?: boolean;
     extraInstructions?: readonly string[];
     extraHostnames?: readonly string[];
   },
@@ -71,9 +77,22 @@ export async function readListingInBrowser(
   if (!deps.browserRuntime.runAgentDiscovery)
     throw new Error("Browser navigation is unavailable.");
   const { context } = input;
+  const verifyEligibility = input.verifyEligibility === true;
   const browserPermissions = context.readBrowserPermissions
     ? await context.readBrowserPermissions()
     : context.browserPermissions;
+  const baseInstructions = verifyEligibility
+    ? [
+        "Pre-writer posting verification: confirm directly on the employer's own live posting whether this vacancy is currently open and accepting active applications for this candidate before a tailored resume is written. Do not stop on a third-party job board or aggregator page just because a description is visible there: follow the Apply or employer posting link to the employer's live posting whenever the current page is a job board or leaves hiring-country, physical-residence, or work-authorization scope unconfirmed. Inspect the posting's header, location metadata (including multi-location lists), URL/country labels, full description, and any visible application-entry eligibility questions — not only prose description text. Preserve the vacancy's complete text in description and leave applicationUrl null when no direct employer apply URL exists. Do not apply.",
+        "If a missing or expired vacancy redirects to the board's main jobs index or search home, keep the vacancy's requested URL and record it with rejection category 'closed'. Leave finish.listingIndexUrl unset. Use that field for a distinct sub-index represented by the card, such as an employer's multi-role page or a category directory, so the search can collect its vacancies separately.",
+        "Only sign in or set needsPerson: true when the vacancy's own description cannot be read without the person. Use this browser's imported session and the saved vault sign-in or Google sign-in when needed. Attempt permitted sign-in and site checks before asking the person. Never ask for or expose a password the vault can type. If a real attempt still leaves the vacancy unreadable, hand off on the open page with exactly what happened.",
+      ]
+    : [
+        "Read the supplied vacancy in full, including every requirement and any direct application link shown. This is a search listing read only, not an application and not a fit decision: retain this vacancy regardless of its expected fit. Preserve its complete text in description. Missing metadata is unknown, not a reason to drop a vacancy. Do not apply.",
+        "When this page shows only part of the vacancy and points to the employer's own posting, such as an Apply on company website link, open that posting and read the vacancy there. When the page already carries the vacancy's full description, finish normally with needsPerson: false even if the Apply button requires signing in or completing a profile — leave applicationUrl null when no direct employer apply URL exists.",
+        "If a missing or expired vacancy redirects to the board's main jobs index or search home, keep the vacancy's requested URL and record it as unavailable with rejection category 'closed'. Leave finish.listingIndexUrl unset. Use that field for a distinct sub-index represented by the card, such as an employer's multi-role page or a category directory, so the search can collect its vacancies separately.",
+        "Only sign in or set needsPerson: true when the vacancy's own description cannot be read without the person. Use this browser's imported session and the saved vault sign-in or Google sign-in when needed. Attempt permitted sign-in and site checks before asking the person. Never ask for or expose a password the vault can type. If a real attempt still leaves the vacancy unreadable, hand off on the open page with exactly what happened.",
+      ];
   return deps.browserRuntime.runAgentDiscovery("target_site", {
     ...(browserPermissions ? { browserPermissions } : {}),
     ...(context.readBrowserPermissions
@@ -82,15 +101,25 @@ export async function readListingInBrowser(
     ...(context.readIntendedAccountEmail
       ? { readIntendedAccountEmail: context.readIntendedAccountEmail }
       : {}),
+    ...(context.savedAnswers?.length
+      ? { savedAnswers: context.savedAnswers }
+      : {}),
+    ...(context.countryOptionFallbacks?.length
+      ? { countryOptionFallbacks: context.countryOptionFallbacks }
+      : {}),
     dedicatedPage: true,
-    requestedListing: input.listing,
+    requestedListing: {
+      ...input.listing,
+      ...(verifyEligibility ? { verifyEligibility: true } : {}),
+    },
     retainAllFound: true,
     userProfile: context.profile,
     searchPreferences: toJobSearchGoals(context.searchPreferences),
     startingUrls: [input.listing.url],
     searchRequest: {
-      intent:
-        "Read this supplied vacancy in full and keep its complete text. This is a listing read, not a fit decision; do not reject it for preferences or expected fit.",
+      intent: verifyEligibility
+        ? "Verify whether this supplied vacancy is currently open and eligible for this candidate on the employer's live posting, and keep its complete text if open and eligible."
+        : "Read this supplied vacancy in full and keep its complete text. This is a listing read, not a fit decision; do not reject it for preferences or expected fit.",
       breadth: "wide",
       freshness: "any",
       sourceIds: [input.sourceId],
@@ -102,13 +131,7 @@ export async function readListingInBrowser(
       ]),
     ],
     siteLabel: input.sourceLabel,
-    siteInstructions: [
-      "Read the supplied vacancy in full, including every requirement and any direct application link shown. This is a search listing read only, not an application and not a fit decision: retain this vacancy regardless of its expected fit. Preserve its complete text in description. Missing metadata is unknown, not a reason to drop a vacancy. Do not apply.",
-      "When this page shows only part of the vacancy and points to the employer's own posting, such as an Apply on company website link, open that posting and read the vacancy there. When the page already carries the vacancy's full description, finish normally with needsPerson: false even if the Apply button requires signing in or completing a profile — leave applicationUrl null when no direct employer apply URL exists.",
-      "If a missing or expired vacancy redirects to the board's main jobs index or search home, keep the vacancy's requested URL and record it as unavailable with closedReason. Leave finish.listingIndexUrl unset. Use that field for a distinct sub-index represented by the card, such as an employer's multi-role page or a category directory, so the search can collect its vacancies separately.",
-      "Only sign in or set needsPerson: true when the vacancy's own description cannot be read without the person. Use this browser's imported session and the saved vault sign-in or Google sign-in when needed. Attempt permitted sign-in and site checks before asking the person. Never ask for or expose a password the vault can type. If a real attempt still leaves the vacancy unreadable, hand off on the open page with exactly what happened.",
-      ...(input.extraInstructions ?? []),
-    ],
+    siteInstructions: [...baseInstructions, ...(input.extraInstructions ?? [])],
     targetJobCount: 1,
     maxSteps: Number.MAX_SAFE_INTEGER,
     signal: input.signal,
@@ -130,6 +153,31 @@ export interface PriorPostingApplicationFact {
   error: string | null;
 }
 
+function normalizeListingUrlKey(
+  value: string | null | undefined,
+): string | null {
+  if (!value?.trim()) return null;
+  try {
+    const parsed = new URL(value.trim());
+    const pathname = parsed.pathname.replace(/\/+$/u, "") || "/";
+    const hash = parsed.hash.length > 1 ? parsed.hash : "";
+    return `${parsed.origin.toLowerCase()}${pathname}${parsed.search}${hash}`;
+  } catch {
+    return value.trim().replace(/\/+$/u, "");
+  }
+}
+
+function findLast<T>(
+  items: readonly T[],
+  predicate: (item: T) => boolean,
+): T | undefined {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index]!;
+    if (predicate(item)) return item;
+  }
+  return undefined;
+}
+
 /** A saved job's posting, read by the model in Nestor's browser. */
 export function createBrowserPostingReader(
   deps: BrowserListingReadDeps & {
@@ -147,6 +195,12 @@ export function createBrowserPostingReader(
     readPriorApplication?: (
       jobId: number,
     ) => PriorPostingApplicationFact | undefined;
+    /** Confirmed global/country-scoped saved answers (work auth, citizenship, sponsorship) for eligibility checks. */
+    readSavedAnswers?: () => readonly SavedFitAnswer[];
+    /** Confirmed country-list option fallbacks for eligibility checks. */
+    readCountryOptionFallbacks?: (
+      currentCountry: string | null,
+    ) => readonly SavedOptionFallback[];
   },
 ): PostingReader {
   return async (job, signal) => {
@@ -154,8 +208,12 @@ export function createBrowserPostingReader(
     const sighting =
       job.sightings.find((entry) => entry.url === job.url) ?? job.sightings[0];
     const companyHistory = deps.readCompanyHistory?.(job.company);
+    const savedAnswers = deps.readSavedAnswers?.();
+    const countryOptionFallbacks = deps.readCountryOptionFallbacks?.(
+      profile.currentCountry ?? null,
+    );
     const extraInstructions: string[] = [
-      "Pre-writer posting verification: check whether this vacancy is currently open and accepting active applications for this candidate before a tailored resume is written. Even if full description text is visible on the page, confirm current live open and eligibility status (do not stop early on cached board text if the employer application destination is closed or restricted). Report a rejection (via extract_jobs rejected or save_jobs_from_data closedReason/rejection) ONLY for hard unavailability or ineligibility: category 'closed' if the posting is closed, expired, filled, or removed; category 'not_a_listing' if it is a waitlist, closed intake, or talent pool not accepting active applications for an open role; category 'place' if the posting or employer page states an explicit country, region, physical-residence, or work-authorization restriction that excludes this candidate given their location and work eligibility; category 'person_exclusion' if the posting or employer states an active application cooldown, re-application waiting period, or exhausted application cap given the recorded company application history; category 'unreadable' if the live posting cannot be loaded or verified. Do not reject for ordinary role fit, skill gaps, salary, or preferences.",
+      "Report a rejection (via extract_jobs rejected or save_jobs_from_data rejection) ONLY for hard unavailability or ineligibility: category 'closed' ONLY if the posting itself is proven closed, expired, filled, or removed (never for a live/open posting that only excludes the candidate by location, residence, or work authorization); category 'not_a_listing' if it is a waitlist, closed intake, or talent pool not accepting active applications for an open role; category 'place' if the live/open posting or employer page states an explicit country, region, physical-residence, or work-authorization restriction that excludes this candidate given their location, citizenship, work eligibility, relocation regions, country fallbacks, and saved answers; category 'person_exclusion' if the posting or employer states an active application cooldown, re-application waiting period, or exhausted application cap given the recorded company application history; category 'unreadable' if the live posting cannot be loaded or verified. Do not reject for ordinary role fit, skill gaps, salary, or preferences.",
     ];
     const extraHostnames: string[] = [];
     const applyUrl = job.applyUrl?.trim();
@@ -168,10 +226,26 @@ export function createBrowserPostingReader(
       ) {
         extraHostnames.push(parsedApplyUrl.hostname);
         extraInstructions.push(
-          `Direct employer application URL on record for this posting: ${applyUrl}. If the board page does not itself confirm live application availability (for example, an aggregator listing whose description text stays cached), open this employer URL (or follow the page's Apply link) to confirm the posting is still open and eligible while keeping the complete vacancy description in description.`,
+          `Direct employer application URL on record for this posting: ${applyUrl}. If the board page does not itself confirm live application availability and exact employer hiring locations (for example, an aggregator listing whose description text stays cached or uses a broad region label), open this employer URL (or follow the page's Apply link) to confirm live open status and eligibility while keeping the complete vacancy description in description.`,
         );
       }
     }
+    const locationFacts: Record<string, unknown> = {
+      location: job.location,
+      ...(job.workModes.length > 0 ? { workModes: job.workModes } : {}),
+      ...(job.facts.listingLocation
+        ? { listingLocation: job.facts.listingLocation }
+        : {}),
+      ...(job.facts.listingCardText
+        ? { listingCardText: job.facts.listingCardText }
+        : {}),
+      ...(job.facts.employerPageLocation
+        ? { employerPageLocation: job.facts.employerPageLocation }
+        : {}),
+    };
+    extraInstructions.push(
+      `Stored location facts for this posting (verify directly against the live employer posting's header, location metadata, full body, and apply destination): ${JSON.stringify(locationFacts)}`,
+    );
     if (job.stageNote?.trim()) {
       extraInstructions.push(
         `Stored stage note for this posting (prior note only — verify current status directly on the live page): ${JSON.stringify(job.stageNote.trim())}.`,
@@ -193,11 +267,6 @@ export function createBrowserPostingReader(
         `Stored prior application record for this posting (prior history only — verify current status directly on the live employer page before deciding whether to reject): ${JSON.stringify(priorApplication)}.`,
       );
     }
-    if (job.facts.employerPageLocation) {
-      extraInstructions.push(
-        `Previously observed employer-page location evidence for this posting: ${JSON.stringify(job.facts.employerPageLocation)}`,
-      );
-    }
     const fitParts: string[] = [];
     if (job.fitScore !== null) fitParts.push(`fitScore=${job.fitScore}`);
     if (job.fitStale) fitParts.push("fitStale=true");
@@ -208,8 +277,13 @@ export function createBrowserPostingReader(
     const fitSummary = job.fit?.summary?.trim() || job.fitSummary?.trim();
     if (fitSummary) fitParts.push(`fitSummary=${JSON.stringify(fitSummary)}`);
     if (fitParts.length > 0) {
+      const flaggedEligibility =
+        job.fit?.limit?.kind === "eligibility" ||
+        job.fit?.limit?.kind === "eligibility_unconfirmed";
       extraInstructions.push(
-        `Stored prior fit assessment for this posting (prior assessment only — verify eligibility directly on the live employer page before deciding whether to reject): ${fitParts.join("; ")}.`,
+        flaggedEligibility
+          ? `Stored prior fit assessment flagged an eligibility restriction for this posting (prior assessment only — verify directly on the live employer posting's header, location metadata, full body, and apply page; if the live employer posting confirms an explicit restriction excluding this candidate, report rejection category 'place' — never 'closed'; if live evidence shows the candidate is eligible, retain the posting): ${fitParts.join("; ")}.`
+          : `Stored prior fit assessment for this posting (prior assessment only — verify eligibility directly on the live employer page before deciding whether to reject): ${fitParts.join("; ")}.`,
       );
     }
     const discovery = await readListingInBrowser(deps, {
@@ -225,11 +299,14 @@ export function createBrowserPostingReader(
       context: {
         profile,
         searchPreferences,
+        ...(savedAnswers?.length ? { savedAnswers } : {}),
+        ...(countryOptionFallbacks?.length ? { countryOptionFallbacks } : {}),
         readIntendedAccountEmail: async () =>
           intendedAccountEmail((await deps.readInputs()).profile),
         readBrowserPermissions: async () =>
           browserAgentPermissionsOf((await deps.readInputs()).settings),
       },
+      verifyEligibility: true,
       extraInstructions,
       ...(extraHostnames.length > 0 ? { extraHostnames } : {}),
       signal,
@@ -241,13 +318,89 @@ export function createBrowserPostingReader(
         Boolean(candidate.searchRejection) ||
         candidate.listingDetailFetch?.outcome === "enriched",
     );
-    // The reading model says which vacancy it read is the requested one.
+    const knownListingUrlKeys = new Set(
+      [job.url, ...job.sightings.map((entry) => entry.url)]
+        .map(normalizeListingUrlKey)
+        .filter((key): key is string => Boolean(key)),
+    );
+    const knownSpecificApplyUrlKeys = new Set(
+      [job.applyUrl, ...job.sightings.map((entry) => entry.applyUrl)]
+        .filter((url): url is string => Boolean(url && isSpecificApplyUrl(url)))
+        .map(normalizeListingUrlKey)
+        .filter((key): key is string => Boolean(key)),
+    );
+    const matchesKnownUrl = (candidate: JobPosting) => {
+      const canonicalKey = normalizeListingUrlKey(candidate.canonicalUrl);
+      const specificApplyKey =
+        candidate.applicationUrl && isSpecificApplyUrl(candidate.applicationUrl)
+          ? normalizeListingUrlKey(candidate.applicationUrl)
+          : null;
+      return Boolean(
+        (canonicalKey &&
+          (knownListingUrlKeys.has(canonicalKey) ||
+            knownSpecificApplyUrlKeys.has(canonicalKey))) ||
+        (specificApplyKey &&
+          (knownSpecificApplyUrlKeys.has(specificApplyKey) ||
+            knownListingUrlKeys.has(specificApplyKey))),
+      );
+    };
+    // Only chain job-specific URLs discovered on candidates that already match
+    // the requested vacancy (never generic company careers/board URLs).
+    for (const candidate of read) {
+      if (
+        candidate.requestedListingMatch?.same === true ||
+        (candidate.requestedListingMatch?.same !== false &&
+          matchesKnownUrl(candidate))
+      ) {
+        const canonicalKey = isSpecificApplyUrl(candidate.canonicalUrl)
+          ? normalizeListingUrlKey(candidate.canonicalUrl)
+          : null;
+        if (canonicalKey) knownSpecificApplyUrlKeys.add(canonicalKey);
+        const specificApplyKey =
+          candidate.applicationUrl &&
+          isSpecificApplyUrl(candidate.applicationUrl)
+            ? normalizeListingUrlKey(candidate.applicationUrl)
+            : null;
+        if (specificApplyKey) knownSpecificApplyUrlKeys.add(specificApplyKey);
+      }
+    }
+    const matchesRequestedIdentity = (candidate: JobPosting) =>
+      candidate.requestedListingMatch?.same === true ||
+      (candidate.requestedListingMatch?.same !== false &&
+        matchesKnownUrl(candidate));
+    // Prefer the model's latest verdict for the requested vacancy. If a later
+    // turn explicitly reports a role mismatch (`same: false`) after following
+    // a link or for a requested URL, let that mismatch supersede an earlier
+    // cached/board read instead of falling back to stale text.
+    const latestMatched = findLast(read, matchesRequestedIdentity);
+    const latestMismatch = findLast(
+      read,
+      (candidate) => candidate.requestedListingMatch?.same === false,
+    );
+    const mismatchCanonicalKey = latestMismatch
+      ? normalizeListingUrlKey(latestMismatch.canonicalUrl)
+      : null;
+    const mismatchSupersedesMatched = Boolean(
+      latestMismatch &&
+      (!latestMatched ||
+        (read.lastIndexOf(latestMismatch) > read.lastIndexOf(latestMatched) &&
+          (Boolean(
+            mismatchCanonicalKey &&
+            (knownListingUrlKeys.has(mismatchCanonicalKey) ||
+              knownSpecificApplyUrlKeys.has(mismatchCanonicalKey)),
+          ) ||
+            !latestMismatch.producingPageUrl ||
+            !latestMatched.producingPageUrl ||
+            latestMismatch.producingPageUrl !==
+              latestMatched.producingPageUrl))),
+    );
     const posting =
-      read.find((candidate) => candidate.requestedListingMatch?.same) ??
-      read.find(
+      (mismatchSupersedesMatched ? latestMismatch : latestMatched) ??
+      findLast(
+        read,
         (candidate) => candidate.requestedListingMatch?.same !== false,
       ) ??
-      read[0];
+      read.at(-1);
     if (!posting)
       throw new Error(
         discovery.warning ??
