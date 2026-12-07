@@ -411,6 +411,75 @@ async function runApplyAgentPrivate(
         ? control.label || control.value
         : null,
     ]);
+  const stablePickerAlias = (
+    control: ApplyFormControl,
+  ): { kind: "state" | "value"; label: string } | null => {
+    if (control.kind !== "select" && control.kind !== "combobox") return null;
+    const ownLabel = control.label.trim();
+    const group = control.groupLabel.trim();
+    const selected =
+      control.selectedOptionLabel.trim() ||
+      (control.selectedItems?.length
+        ? control.selectedItems.join(", ").trim()
+        : "") ||
+      (control.readOnly ? control.value.trim() : "");
+    const stateOnly = /^(?:expanded|minimized|\d+\s+items?\s+selected\b.*)$/iu;
+    if (group && ownLabel) {
+      if (
+        selected &&
+        normalizeFormQuestionPrompt(ownLabel) ===
+          normalizeFormQuestionPrompt(selected)
+      ) {
+        const base = normalizeFormQuestionPrompt(group);
+        return base ? { kind: "value", label: base } : null;
+      }
+      if (stateOnly.test(ownLabel)) {
+        const base = normalizeFormQuestionPrompt(group);
+        return base ? { kind: "state", label: base } : null;
+      }
+    }
+    let stripped = ownLabel
+      .replace(
+        /\s*[—–-]\s*(?:expanded|minimized|\d+\s+items?\s+selected\b.*)$/iu,
+        "",
+      )
+      .trim();
+    const strippedState = stripped !== ownLabel;
+    let strippedValue = false;
+    if (selected.length >= 2 && stripped) {
+      if (
+        group &&
+        normalizeFormQuestionPrompt(stripped) ===
+          normalizeFormQuestionPrompt(selected)
+      ) {
+        const base = normalizeFormQuestionPrompt(group);
+        return base ? { kind: "value", label: base } : null;
+      }
+      const escapedSelected = selected.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+      const withoutSelected = stripped
+        .replace(
+          new RegExp(`(?:\\s*[—–\\-:]\\s*|\\s+)${escapedSelected}$`, "iu"),
+          "",
+        )
+        .trim();
+      if (withoutSelected && withoutSelected !== stripped) {
+        stripped = withoutSelected;
+        strippedValue = true;
+      }
+    }
+    if (!strippedState && !strippedValue) return null;
+    if (!stripped) return null;
+    const normalizedStripped = normalizeFormQuestionPrompt(stripped);
+    const normalizedGroup = normalizeFormQuestionPrompt(group);
+    const base = normalizeFormQuestionPrompt(
+      normalizedGroup && !normalizedStripped.includes(normalizedGroup)
+        ? `${group} — ${stripped}`
+        : stripped,
+    );
+    return base
+      ? { kind: strippedValue ? "value" : "state", label: base }
+      : null;
+  };
   const identitiesFor = (control: ApplyFormControl): string[] => {
     const { kind, scopeKey, frame, formIndex } = control;
     const scope = JSON.stringify([kind, frame, scopeKey ?? formIndex]);
@@ -419,6 +488,7 @@ async function runApplyAgentPrivate(
       kind === "radio" || control.answerControlType === "multi_choice";
     const [id, name] = JSON.parse(control.nativeIdentity ?? "[]") as string[];
     const label = reviewLabel(control);
+    const alias = !grouped && !name && !id ? stablePickerAlias(control) : null;
     return [
       ...(grouped && group && label
         ? [`${scope}|group:${group}|label:${label}`]
@@ -426,6 +496,12 @@ async function runApplyAgentPrivate(
       ...(!grouped && name ? [`${scope}|name:${name}`] : []),
       ...(!grouped && id ? [`${scope}|id:${id}`] : []),
       ...(label ? [`${scope}|label:${label}`] : []),
+      ...(alias && alias.kind === "state" && alias.label !== label
+        ? [`${scope}|label:${alias.label}`]
+        : []),
+      ...(alias && alias.kind === "value"
+        ? [`${scope}|picker-value-label:${alias.label}`]
+        : []),
     ];
   };
   const fieldKeyFor = (
@@ -1388,20 +1464,31 @@ async function runApplyAgentPrivate(
     }
     return counts;
   };
-  const sameControlAfterRedraw = (a: ApplyFormControl, b: ApplyFormControl) =>
-    a.kind === b.kind &&
-    (Boolean(a.nativeIdentity && a.nativeIdentity === b.nativeIdentity) ||
-      Boolean(a.fileControlKey && a.fileControlKey === b.fileControlKey) ||
-      Boolean(
-        a.choiceGroupKey &&
-        a.choiceGroupKey === b.choiceGroupKey &&
-        normalizeFormQuestionPrompt(a.label || a.value) ===
-          normalizeFormQuestionPrompt(b.label || b.value),
-      ) ||
-      (!a.nativeIdentity &&
-        !b.nativeIdentity &&
-        Boolean(reviewLabel(a)) &&
-        reviewLabel(a) === reviewLabel(b)));
+  const sameControlAfterRedraw = (a: ApplyFormControl, b: ApplyFormControl) => {
+    if (a.kind !== b.kind) return false;
+    if (a.nativeIdentity && a.nativeIdentity === b.nativeIdentity) return true;
+    if (a.fileControlKey && a.fileControlKey === b.fileControlKey) return true;
+    if (
+      a.choiceGroupKey &&
+      a.choiceGroupKey === b.choiceGroupKey &&
+      normalizeFormQuestionPrompt(a.label || a.value) ===
+        normalizeFormQuestionPrompt(b.label || b.value)
+    )
+      return true;
+    if (a.nativeIdentity || b.nativeIdentity) return false;
+    const aliasA = stablePickerAlias(a);
+    const aliasB = stablePickerAlias(b);
+    if (aliasA?.kind === "value" || aliasB?.kind === "value") {
+      return (
+        aliasA?.kind === "value" &&
+        aliasB?.kind === "value" &&
+        aliasA.label === aliasB.label
+      );
+    }
+    const labelA = aliasA?.label || reviewLabel(a);
+    const labelB = aliasB?.label || reviewLabel(b);
+    return Boolean(labelA) && labelA === labelB;
+  };
   const setAgentProvenance = (screen: string, key: string, fp: string) => {
     ambiguousControlValues.delete(key);
     if (fp) {
@@ -1425,6 +1512,7 @@ async function runApplyAgentPrivate(
     const screen = screenKey(afterObs);
     const afterCounts = countProvenanceKeys(afterObs);
     const beforeControl = beforeObs?.controls.find((c) => c.ref === targetRef);
+    if (beforeControl?.kind === "file") return;
     let afterControl: ApplyFormControl | undefined;
     if (beforeObs && beforeControl) {
       const beforeKey = provenanceKeyFor(beforeObs, beforeControl);
@@ -1501,7 +1589,7 @@ async function runApplyAgentPrivate(
       )
         afterControl = refMatch;
     }
-    if (!afterControl) return;
+    if (!afterControl || afterControl.kind === "file") return;
     const key = provenanceKeyFor(afterObs, afterControl);
     if (afterCounts.get(key) !== 1) return;
     const beforeFp = beforeControl
@@ -2694,11 +2782,8 @@ async function runApplyAgentPrivate(
       (proposal.tool === "type" ||
         proposal.tool === "select" ||
         proposal.tool === "set_checkbox" ||
-        proposal.tool === "upload" ||
         proposal.tool === "click") &&
-      (outcome.kind === "filled" ||
-        outcome.kind === "attached" ||
-        outcome.kind === "moved")
+      (outcome.kind === "filled" || outcome.kind === "moved")
     ) {
       recordAgentControlWrite(before, outcome.observation, proposal.ref, {
         requireChange: proposal.tool === "click" || outcome.kind === "moved",

@@ -131,6 +131,8 @@ export function applicationSavedAnswers(
 export function applicationOwnerFacts(sources: ApplyAnswerSources) {
   const profile = sources.profile;
   const { baseResume, ...profileFacts } = profile;
+  const primaryEmail =
+    profile.applicationIdentity.preferredEmail ?? profile.email;
   const primaryPhone =
     profile.applicationIdentity.preferredPhone ?? profile.phone;
   const phoneFact = (value: string | null | undefined) => {
@@ -142,7 +144,39 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
       localNumber: phoneLocalNumber(number),
     };
   };
+  const primaryPhoneFact = phoneFact(primaryPhone);
+  const backupPhoneFact = phoneFact(profile.backupPhone);
+  const contactFacts = {
+    fullName: profile.fullName,
+    firstName: profile.firstName,
+    middleName: profile.middleName,
+    lastName: profile.lastName,
+    preferredName: profile.preferredDisplayName,
+    email: primaryEmail,
+    secondaryEmail: profile.secondaryEmail,
+    phone: primaryPhoneFact,
+    backupPhone: backupPhoneFact,
+    urls: {
+      portfolio: profile.portfolioUrl,
+      website: profile.personalWebsiteUrl,
+      professionalProfile: profile.linkedinUrl,
+      codeProfile: profile.githubUrl,
+      other: profile.links
+        .filter(
+          (link): link is typeof link & { url: string } =>
+            !link.isDraft &&
+            typeof link.url === "string" &&
+            link.url.trim().length > 0,
+        )
+        .map((link) => ({
+          label: link.label,
+          kind: link.kind,
+          url: link.url,
+        })),
+    },
+  };
   return {
+    contactFacts,
     ...profileFacts,
     originalResume: {
       label: "Original imported resume",
@@ -155,13 +189,13 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
       last: profile.lastName,
       preferred: profile.preferredDisplayName,
     },
-    email: profile.applicationIdentity.preferredEmail ?? profile.email,
+    email: primaryEmail,
     secondaryEmail: profile.secondaryEmail,
     phone: primaryPhone,
     backupPhone: profile.backupPhone,
     phoneFacts: {
-      primary: phoneFact(primaryPhone),
-      backup: phoneFact(profile.backupPhone),
+      primary: primaryPhoneFact,
+      backup: backupPhoneFact,
     },
     location: {
       current: profile.currentLocation,
@@ -337,9 +371,21 @@ export function storedFacts(
     "the calling code in your saved international phone number",
   );
   add(
+    phoneLocalNumber(
+      profile.applicationIdentity.preferredPhone ?? profile.phone ?? "",
+    ),
+    "profile.phone#localNumber",
+    "the local digits in your saved international phone number",
+  );
+  add(
     phoneCallingCode(profile.backupPhone ?? ""),
     "profile.backupPhone#callingCode",
     "the calling code in your saved backup phone number",
+  );
+  add(
+    phoneLocalNumber(profile.backupPhone ?? ""),
+    "profile.backupPhone#localNumber",
+    "the local digits in your saved backup phone number",
   );
   add(profile.currentCity, "profile.currentCity", "your city");
   add(profile.currentRegion, "profile.currentRegion", "your region");

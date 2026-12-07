@@ -22,6 +22,10 @@ import {
 } from "./listbox-relation";
 
 import {
+  readCommittedOwnListboxItems,
+  shorterPickerSearches,
+} from "./picker-selection-helpers";
+import {
   clickPresent,
   presentControl,
   evaluatePresent,
@@ -583,11 +587,12 @@ export async function inspectPagePicker(
       });
       return { options: read.options, searchable: true, totalCount: null };
     };
+    let inspectedResult: ApplyPickerOptions | null = null;
     try {
       // Dismissing an open menu lets the widget discard its own search text.
       // It avoids typing into controls that also hold a committed value.
       if ((await attribute(locator, "aria-expanded")) === "true") {
-        await dismiss();
+        await dismiss().catch(() => undefined);
         before = await openListsBefore(locator);
       }
       signal?.throwIfAborted();
@@ -603,7 +608,10 @@ export async function inspectPagePicker(
       let preservedCommittedValue = false;
       if (query && searchInput) {
         const queried = await runQuerySearch(searchInput, initialList);
-        if (queried) return queried;
+        if (queried) {
+          inspectedResult = queried;
+          return inspectedResult;
+        }
         preservedCommittedValue = true;
       }
       const shown = await settle(
@@ -627,7 +635,10 @@ export async function inspectPagePicker(
         (await findPickerSearchInput(locator, shown.list, openContext));
       if (query && searchInput && !preservedCommittedValue) {
         const queried = await runQuerySearch(searchInput, shown.list);
-        if (queried) return queried;
+        if (queried) {
+          inspectedResult = queried;
+          return inspectedResult;
+        }
         preservedCommittedValue = true;
       }
       if (!preservedCommittedValue && searchInput) {
@@ -654,7 +665,7 @@ export async function inspectPagePicker(
         searchable &&
         (requests.activity().lastAt >= scanStartedAt ||
           requests.activity().pending);
-      return {
+      inspectedResult = {
         options: read.options,
         searchable,
         totalCount:
@@ -665,6 +676,7 @@ export async function inspectPagePicker(
             ? read.options.length
             : null,
       };
+      return inspectedResult;
     } finally {
       await openContext?.dispose().catch(() => undefined);
       if (typedSearch.current) {
@@ -681,7 +693,7 @@ export async function inspectPagePicker(
           ).catch(() => undefined);
         }
       }
-      if (signal?.aborted) {
+      if (signal?.aborted || inspectedResult !== null) {
         await dismiss().catch(() => undefined);
       } else {
         await dismiss();
@@ -883,6 +895,15 @@ async function closeList(
       );
       await waitNextFrame(locator, signal);
     }
+  }
+  if (!signal?.aborted && (await isListOpen(locator, list))) {
+    const handle = await presentControl(primary).catch(() => null);
+    try {
+      await handle?.press("Escape", { timeout: 0 }).catch(() => undefined);
+    } finally {
+      await handle?.dispose().catch(() => undefined);
+    }
+    await waitNextFrame(locator, signal);
   }
   await blurPickerControl(locator, search);
 }
@@ -2152,13 +2173,33 @@ async function listFacts(locator: Locator): Promise<ListboxFacts[]> {
  */
 export async function openListsBefore(locator: Locator): Promise<ListsBefore> {
   const alreadyExpanded =
-    (await attribute(locator, "aria-expanded")) === "true";
+    (await attribute(locator, "aria-expanded")) === "true" ||
+    (await evaluatePresent(
+      locator,
+      (element) => {
+        const wrapper = element.closest(
+          "[role='combobox'], [data-prompt], [data-automation-id*='multiSelect' i], [data-automation-id*='selectWidget' i]",
+        );
+        if (!wrapper) return false;
+        if (wrapper.getAttribute("aria-expanded") === "true") return true;
+        return (
+          wrapper.querySelector("[aria-expanded='true']") !== null &&
+          wrapper.querySelectorAll(
+            "input:not([type='hidden']), select, textarea, [role='combobox']",
+          ).length <= 1
+        );
+      },
+      undefined,
+    ).catch(() => false));
+  const facts = await listFacts(locator);
+  const adjacentPopups = alreadyExpanded
+    ? facts.filter((list) => list.relation === "popup" && list.adjacent)
+    : [];
+  const omittedMark =
+    adjacentPopups.length === 1 ? adjacentPopups[0]!.mark : null;
   return Object.fromEntries(
-    (await listFacts(locator))
-      .filter(
-        (list) =>
-          !(alreadyExpanded && list.relation === "popup" && list.adjacent),
-      )
+    facts
+      .filter((list) => list.mark !== omittedMark)
       .map((list) => [list.mark, list.signature]),
   );
 }
@@ -2258,6 +2299,7 @@ async function boundList(
   locator: Locator,
   before: ListsBefore | null,
   freshOnly = false,
+  allowChanged = false,
 ): Promise<Locator | null> {
   const ids = (
     (await attribute(locator, "aria-controls")) ??
@@ -2269,7 +2311,12 @@ async function boundList(
     .filter(Boolean);
   if (ids.length === 1)
     return scope.locator(`[id="${ids[0]!.replace(/["\\]/gu, "\\$&")}"]`);
-  const mark = pickLookupList(await listFacts(locator), before, freshOnly);
+  const mark = pickLookupList(
+    await listFacts(locator),
+    before,
+    freshOnly,
+    allowChanged,
+  );
   if (mark) return scope.locator(`[${LIST_MARK}="${mark}"]`);
   return findStructuredPopup(scope, locator);
 }
@@ -2632,19 +2679,6 @@ async function shownChoices(locator: Locator, popupMark?: string | null) {
   };
 }
 
-/** Search queries only, never guesses at alternative answers. */
-function shorterSearches(label: string): string[] {
-  const words = label.trim().split(/\s+/u);
-  const first = words[0] ?? "";
-  return [
-    ...new Set([
-      words.slice(0, 2).join(" "),
-      first,
-      Array.from(first).slice(0, 3).join(""),
-    ]),
-  ].filter((query) => query && query.length < label.trim().length);
-}
-
 /**
  * Presses the row and reports what the control then holds. The result is a
  * success only when that is the row the model asked for; anything else is
@@ -2746,7 +2780,7 @@ async function settle(
   for (;;) {
     signal?.throwIfAborted();
     requests.checkPage();
-    const list = await boundList(scope, locator, before, true);
+    const list = await boundList(scope, locator, before, true, searched);
     signal?.throwIfAborted();
     const state = list ? await readList(list) : null;
     signal?.throwIfAborted();
@@ -2833,20 +2867,30 @@ async function chooseCustomOption(
   onProgress?: () => void,
 ): Promise<ApplyWriteResult> {
   signal?.throwIfAborted();
-  const selected = (
+  const customState = (
     await locator.evaluateAll(collectCustomComboboxStates, [0])
-  )[0]?.[1]?.selectedOptionLabel;
-  if (
-    selected &&
-    normalizeOptionLabel(selected) === normalizeOptionLabel(label)
-  ) {
-    await closeList(
-      locator,
-      await boundList(scope, locator, before, true),
-      signal,
-    );
-    const retained = (await shownChoices(locator)).labels.find(
-      (value) => normalizeOptionLabel(value) === normalizeOptionLabel(label),
+  )[0]?.[1];
+  const activePopup = await boundList(scope, locator, before, true);
+  const activePopupMark = activePopup
+    ? await attribute(activePopup, LIST_MARK).catch(() => null)
+    : null;
+  const committedOwnItems = await readCommittedOwnListboxItems(
+    locator,
+    LIST_MARK,
+    activePopupMark,
+  );
+  const wanted = normalizeOptionLabel(label);
+  const alreadySelected =
+    (customState?.selectedOptionLabel &&
+      normalizeOptionLabel(customState.selectedOptionLabel) === wanted) ||
+    (customState?.selectedItems.length === 1 &&
+      normalizeOptionLabel(customState.selectedItems[0]!) === wanted) ||
+    (committedOwnItems.length === 1 &&
+      normalizeOptionLabel(committedOwnItems[0]!) === wanted);
+  if (alreadySelected) {
+    await closeList(locator, activePopup, signal);
+    const retained = (await shownChoices(locator, activePopupMark)).labels.find(
+      (value) => normalizeOptionLabel(value) === wanted,
     );
     return retained
       ? { ok: true, observedValue: retained }
@@ -3520,19 +3564,17 @@ async function chooseFromList(
         !hasSearch && wholeComplete,
       );
     }
-    if (wholeComplete && whole && whole.options.length > 0) {
-      outcome = missing(label, whole.options);
-      return outcome;
-    }
-    // A spelling variant can be visible after the full query. When that query
-    // offers nothing, broaden it with a few literal prefixes of the answer.
-    // Only the model may decide whether a returned row means the same thing.
+    // A spelling variant or dialing-code token can match after the full query
+    // offers nothing, even when clearing shows a short default list. Try a few
+    // literal shorter queries before reporting the offered choices.
     if (!searchable && searchInput && (await searchInput.count()) === 0) {
       const list = await boundList(scope, locator, before, true);
       searchInput = await findPickerSearchInput(locator, list, openContext);
     }
-    if (offered.size === 0 && searchInput) {
-      for (const query of shorterSearches(label)) {
+    const shorter =
+      offered.size === 0 && searchInput ? shorterPickerSearches(label) : [];
+    if (shorter.length > 0 && searchInput) {
+      for (const query of shorter) {
         signal?.throwIfAborted();
         const beforeShortList = await boundList(scope, locator, before, true);
         const beforeShortState = beforeShortList
@@ -3607,6 +3649,15 @@ async function chooseFromList(
           collect(read.options);
         }
       }
+      await replaceFieldText(searchInput, "").catch(() => undefined);
+    }
+    if (wholeComplete && whole && whole.options.length > 0) {
+      const merged =
+        offered.size > 0
+          ? [...new Set([...whole.options, ...offered.values()])]
+          : whole.options;
+      outcome = missing(label, merged);
+      return outcome;
     }
     outcome =
       offered.size > 0

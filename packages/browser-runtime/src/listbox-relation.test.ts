@@ -52,6 +52,45 @@ test("the list the action opened or changed comes before lists already open", ()
   expect(pickLookupList([inline], { inline: "inline-old" })).toBe("inline");
   // A list the field names wins.
   expect(pickLookupList([opened, list("named", "owned")], {})).toBe("named");
+  // With freshOnly + allowChanged (after searching), an already-open adjacent
+  // popup that changed matches, while an unchanged stale adjacent popup OR a
+  // non-adjacent unrelated popup that refreshed still stays null.
+  expect(
+    pickLookupList([stale], { stale: stale.signature }, true, true),
+  ).toBeNull();
+  expect(
+    pickLookupList(
+      [{ ...far, signature: "far-refreshed" }],
+      { far: far.signature },
+      true,
+      true,
+    ),
+  ).toBeNull();
+  expect(
+    pickLookupList(
+      [stale, { ...far, signature: "far-refreshed" }],
+      { stale: stale.signature, far: far.signature },
+      true,
+      true,
+    ),
+  ).toBeNull();
+  expect(
+    pickLookupList(
+      [{ ...stale, signature: "stale-updated" }],
+      { stale: stale.signature },
+      true,
+      true,
+    ),
+  ).toBe("stale");
+  // A brand-new popup strictly beats a pre-existing changed adjacent popup.
+  expect(
+    pickLookupList(
+      [{ ...stale, signature: "stale-updated" }, opened],
+      { stale: stale.signature },
+      true,
+      true,
+    ),
+  ).toBe("opened");
 });
 
 test("withListboxesReader hoists per-frame DOM discovery and matches per-control withListboxReader semantics", async () => {

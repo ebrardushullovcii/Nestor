@@ -391,18 +391,27 @@ export function pickLookupList(
   lists: readonly ListboxFacts[],
   before: ListsBefore | null,
   freshOnly = false,
+  allowChanged = false,
 ): string | null {
   const owned = lists.find((list) => list.relation === "owned");
   if (owned) return owned.mark;
   const changed = (list: ListboxFacts) =>
     before !== null && before[list.mark] !== list.signature;
   const popups = lists.filter((list) => list.relation === "popup");
-  const fresh =
-    before === null
-      ? popups
-      : popups.filter((list) =>
-          freshOnly ? before[list.mark] === undefined : changed(list),
-        );
+  let fresh: ListboxFacts[];
+  if (before === null) {
+    fresh = popups;
+  } else if (freshOnly) {
+    const newlyOpened = popups.filter(
+      (list) => before[list.mark] === undefined,
+    );
+    fresh =
+      newlyOpened.length > 0 || !allowChanged
+        ? newlyOpened
+        : popups.filter((list) => list.adjacent && changed(list));
+  } else {
+    fresh = popups.filter(changed);
+  }
   let pool =
     fresh.length || freshOnly ? fresh : popups.filter((list) => list.adjacent);
   if (!pool.length)

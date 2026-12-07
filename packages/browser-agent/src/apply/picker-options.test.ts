@@ -793,4 +793,38 @@ describe("bounded giant combobox serialization", () => {
     expect(opts?.signal).toBeInstanceOf(AbortSignal);
     expect(typeof opts?.onProgress).toBe("function");
   });
+
+  it("ranks exact dialing-code matches ahead of longer prefix matches in large country-code pickers", () => {
+    const countryCodes = [
+      "Bahamas (+1242)",
+      "Barbados (+1246)",
+      "Bermuda (+1441)",
+      "Canada (+1)",
+      "Jamaica (+1876)",
+      "Kosovo (+383)",
+      "Kosovo (+386)",
+      "Slovenia (+386)",
+      "United States (+1)",
+      ...Array.from(
+        { length: 45 },
+        (_, index) => `Territory ${index + 1} (+${200 + index})`,
+      ),
+    ];
+
+    const plusOne = formatBoundedOptionList(
+      { open: true, busy: false, complete: true, options: countryCodes },
+      { query: "+1" },
+    );
+    expect(plusOne.options.slice(0, 2)).toEqual([
+      "Canada (+1)",
+      "United States (+1)",
+    ]);
+
+    const plus383 = formatBoundedOptionList(
+      { open: true, busy: false, complete: true, options: countryCodes },
+      { query: "+383" },
+    );
+    expect(plus383.options[0]).toBe("Kosovo (+383)");
+    expect(plus383.options).not.toContain("Kosovo (+386)");
+  });
 });

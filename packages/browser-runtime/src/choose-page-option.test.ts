@@ -2513,3 +2513,145 @@ test("inspectPagePicker treats 'Searching for results…' as a loading notice ra
     },
   );
 }, 30_000);
+
+test("inspectPagePicker returns options from an already-expanded wrapper picker even when dismissal leaves it open", async () => {
+  await withPage(
+    `
+    <div id="codeWrap" role="combobox" aria-expanded="true" style="position:relative">
+      <input id="codeInput" type="text" placeholder="Search" />
+    </div>
+    <ul id="codeList" role="listbox" style="position:absolute;top:40px;left:8px;margin:0;padding:0;list-style:none">
+      <li role="option">Kosovo (+383)</li>
+      <li role="option">Kosovo (+386)</li>
+      <li role="option">Albania (+355)</li>
+    </ul>
+    `,
+    async (page) => {
+      const inspected = await inspectPagePicker(
+        page,
+        page.locator("#codeInput"),
+      );
+      expect(inspected.options).toEqual([
+        "Kosovo (+383)",
+        "Kosovo (+386)",
+        "Albania (+355)",
+      ]);
+    },
+  );
+}, 30_000);
+
+test("choosePageOption searches dialing-code tokens on a nonempty-default popup, preserves a committed chip, and never mistakes an unmarked inline option row for a selection", async () => {
+  await withPage(
+    `
+    <div style="position:relative;margin-bottom:120px">
+      <label for="dialInput">Country Phone Code</label>
+      <div id="dialWrap" data-prompt="phoneCode">
+        <ul id="dialPills" role="listbox" aria-label="Selected phone code" style="position:static;margin:0;padding:0;list-style:none"></ul>
+        <input id="dialInput" role="combobox" aria-controls="dialPopup" type="text" />
+      </div>
+      <ul id="dialPopup" role="listbox" style="position:absolute;top:52px;left:0;margin:0;padding:0;list-style:none">
+        <li role="option">Albania (+355)</li>
+        <li role="option">Germany (+49)</li>
+      </ul>
+    </div>
+    <div id="inlineOfferWrap" style="margin-top:40px">
+      <label for="inlineOfferInput">Unselected Inline Field</label>
+      <input id="inlineOfferInput" role="combobox" type="text" value="" />
+      <ul id="inlineOfferList" role="listbox" style="position:static;margin:0;padding:0;list-style:none">
+        <li role="option">Kosovo (+383)</li>
+      </ul>
+    </div>
+    <script>
+      const catalog = [
+        { label: "Albania (+355)", keys: ["355", "+355"] },
+        { label: "Germany (+49)", keys: ["49", "+49"] },
+        { label: "Kosovo (+383)", keys: ["383", "+383"] },
+        { label: "Kosovo (+386)", keys: ["386", "+386"] },
+      ];
+      const input = document.getElementById("dialInput");
+      const popup = document.getElementById("dialPopup");
+      const pills = document.getElementById("dialPills");
+      let chosen = null;
+
+      function renderPills() {
+        pills.replaceChildren();
+        if (!chosen) return;
+        const li = document.createElement("li");
+        li.setAttribute("role", "option");
+        li.setAttribute("aria-selected", "true");
+        li.innerHTML = chosen + ' <button type="button" aria-label="Remove">×</button>';
+        pills.appendChild(li);
+      }
+
+      function renderPopup(query) {
+        const q = query.trim().toLowerCase();
+        popup.replaceChildren();
+        // Default empty query shows only 2 suggested rows; catalog matches ONLY code tokens (+383 / 383), never full label or country name.
+        const rows = !q
+          ? catalog.slice(0, 2)
+          : catalog.filter((entry) => entry.keys.some((key) => key === q));
+        for (const row of rows) {
+          const li = document.createElement("li");
+          li.setAttribute("role", "option");
+          li.textContent = row.label;
+          li.addEventListener("click", () => {
+            // Single-select chip widget toggles off if the already-selected chip is clicked again.
+            chosen = chosen === row.label ? null : row.label;
+            renderPills();
+            input.value = "";
+            popup.hidden = true;
+          });
+          popup.appendChild(li);
+        }
+      }
+
+      input.addEventListener("click", () => {
+        popup.hidden = false;
+      });
+      input.addEventListener("input", () => {
+        popup.hidden = false;
+        renderPopup(input.value);
+      });
+      input.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") popup.hidden = true;
+      });
+    </script>
+    `,
+    async (page) => {
+      // Popup is explicitly bound via aria-controls, shows a nonempty default list on clear,
+      // and rejects both "Kosovo (+383)" and "Kosovo" — only "+383"/"383" finds the option.
+      const first = await choosePageOption(
+        page,
+        page.locator("#dialInput"),
+        "Kosovo (+383)",
+      );
+      expect(first).toMatchObject({ ok: true, observedValue: "Kosovo (+383)" });
+      expect(
+        await page.locator("#dialPills [role='option']").count(),
+      ).toBe(1);
+
+      // Re-selecting the already-committed single chip keeps it selected instead of toggling it off.
+      const second = await choosePageOption(
+        page,
+        page.locator("#dialInput"),
+        "Kosovo (+383)",
+      );
+      expect(second).toMatchObject({
+        ok: true,
+        observedValue: "Kosovo (+383)",
+      });
+      expect(
+        await page.locator("#dialPills [role='option']").count(),
+      ).toBe(1);
+
+      // An inline non-floating listbox offering one unselected row with no selection
+      // evidence must NOT be mistaken for an already-committed chip.
+      const unselectedOffer = await choosePageOption(
+        page,
+        page.locator("#inlineOfferInput"),
+        "Kosovo (+383)",
+      );
+      expect(unselectedOffer.ok).toBe(false);
+    },
+  );
+}, 30_000);

@@ -281,6 +281,10 @@ describe("createApplySystemPrompt", () => {
     });
 
     it("separates phone dialing codes from country-list fallbacks, allows backupPhone only when primary is unavailable, and instructs ask-once policy reuse", () => {
+      expect(prompt).toContain("contactFacts");
+      expect(prompt).toMatch(
+        /verify page-prefilled\/parsed email, URLs, name, and phone character-for-character against contactFacts/iu,
+      );
       expect(prompt).toMatch(
         /verify committed calling code on read-back; never keep a mismatched page-prefilled prefix or work around it by typing \+code into the local number box, and never stretch a location fallback to a phone code/iu,
       );
@@ -848,6 +852,19 @@ describe("createApplySystemPrompt", () => {
         value: "+383",
         selectedOptionLabel: "",
       }),
+      rawControl(14, {
+        role: "combobox",
+        readOnly: true,
+        label: "Search country with dial code",
+        value: "Kosovo (+383)",
+      }),
+      rawControl(15, {
+        role: "combobox",
+        readOnly: true,
+        label: "Mobile",
+        groupLabel: "Basic Info",
+        value: "(+355)",
+      }),
     ]);
 
     expect(obs.controls.map(observedCommittedCallingCode)).toEqual([
@@ -865,6 +882,8 @@ describe("createApplySystemPrompt", () => {
       null,
       null,
       null,
+      "+383",
+      "+355",
     ]);
 
     const rendered = describeObservation(obs);

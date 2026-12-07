@@ -335,3 +335,80 @@ test("backup phone and its calling code reach the model as stored facts when sav
   expect(phoneLocalNumber("049 123 456")).toBeNull();
   expect(phoneLocalNumber("")).toBeNull();
 });
+
+test("contactFacts exposes exact punctuated contact fields and parsed dialing codes ahead of resume text", () => {
+  const punctuated: ApplyAnswerSources = {
+    ...sources,
+    profile: CandidateProfileSchema.parse({
+      ...sources.profile,
+      fullName: "Alex Rivera",
+      firstName: "Alex",
+      lastName: "Rivera",
+      email: "alex.rivera@example.test",
+      secondaryEmail: "a.rivera+work@example.test",
+      phone: "+383 49 123 456",
+      backupPhone: "+377 49 123 456",
+      portfolioUrl: "https://alex-rivera.example.test/portfolio/",
+      personalWebsiteUrl: "https://alex-rivera.example.test",
+      linkedinUrl: "https://profiles.example.test/in/alex-rivera-dev",
+      githubUrl: "https://code.example.test/alex-rivera",
+      links: [
+        {
+          id: "link-1",
+          label: "Case Studies",
+          kind: "portfolio",
+          url: "https://alex-rivera.example.test/case-studies",
+        },
+        {
+          id: "link-draft",
+          label: "Unconfirmed link",
+          kind: "other",
+          url: "https://draft.example.test",
+          isDraft: true,
+        },
+      ],
+    }),
+  };
+
+  const owner = applicationOwnerFacts(punctuated);
+  expect(Object.keys(owner)[0]).toBe("contactFacts");
+  expect(owner.contactFacts).toEqual({
+    fullName: "Alex Rivera",
+    firstName: "Alex",
+    middleName: null,
+    lastName: "Rivera",
+    preferredName: null,
+    email: "alex.rivera@example.test",
+    secondaryEmail: "a.rivera+work@example.test",
+    phone: {
+      number: "+383 49 123 456",
+      callingCode: "+383",
+      localNumber: "49123456",
+    },
+    backupPhone: {
+      number: "+377 49 123 456",
+      callingCode: "+377",
+      localNumber: "49123456",
+    },
+    urls: {
+      portfolio: "https://alex-rivera.example.test/portfolio/",
+      website: "https://alex-rivera.example.test",
+      professionalProfile: "https://profiles.example.test/in/alex-rivera-dev",
+      codeProfile: "https://code.example.test/alex-rivera",
+      other: [
+        {
+          label: "Case Studies",
+          kind: "portfolio",
+          url: "https://alex-rivera.example.test/case-studies",
+        },
+      ],
+    },
+  });
+
+  const facts = storedFacts(punctuated, { payDisclosed: false });
+  const byId = new Map(facts.map((fact) => [fact.sourceId, fact]));
+  expect(byId.get("profile.phone#callingCode")?.value).toBe("+383");
+  expect(byId.get("profile.phone#localNumber")?.value).toBe("49123456");
+  expect(byId.get("profile.backupPhone#callingCode")?.value).toBe("+377");
+  expect(byId.get("profile.backupPhone#localNumber")?.value).toBe("49123456");
+});

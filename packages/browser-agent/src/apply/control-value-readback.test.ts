@@ -755,4 +755,240 @@ describe("apply value readback and opaque/unreadable control facts", () => {
     );
     expect(controlValueFingerprint(obs.controls[4])).toBe("");
   });
+
+  test("file upload label redraw preserves page-prefilled provenance on newly parsed contact fields", async () => {
+    let uploaded = false;
+    const readPage = (): RawApplyPage => {
+      const controls: RawApplyControl[] = [
+        makeControl({
+          index: 0,
+          tagName: "input",
+          inputType: "file",
+          role: "",
+          id: "",
+          name: "",
+          label: uploaded ? "synthetic-resume.pdf remove" : "Upload resume",
+          value: uploaded ? "synthetic-resume.pdf" : "",
+          upload: uploaded
+            ? {
+                shown: true,
+                fileName: "synthetic-resume.pdf",
+                described: "",
+                nearby: "",
+              }
+            : undefined,
+        }),
+        makeControl({
+          index: 1,
+          tagName: "input",
+          inputType: "email",
+          role: "",
+          id: "email",
+          name: "email",
+          label: "Email",
+          value: uploaded ? "alexrivera@example.test" : "",
+        }),
+        makeControl({
+          index: 2,
+          tagName: "input",
+          inputType: "url",
+          role: "",
+          id: "website",
+          name: "website",
+          label: "Website",
+          value: uploaded ? "https://alexrivera.example.test" : "",
+        }),
+      ];
+      return makeRawPage(controls);
+    };
+
+    const config = makeConfig(readPage);
+    config.sources.documents = [
+      {
+        id: "doc-1",
+        kind: "resume",
+        label: "Resume",
+        fileName: "synthetic-resume.pdf",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(Buffer.from("%PDF-1.4\n")),
+      },
+    ];
+    config.hands.uploadFile = () => {
+      uploaded = true;
+      return Promise.resolve({
+        ok: true,
+        observedValue: "synthetic-resume.pdf",
+      });
+    };
+
+    const toolMessages: string[] = [];
+    const calls = [
+      { name: "upload", args: { ref: "c0", documentId: "doc-1" } },
+      { name: "finish", args: { reason: "Reviewed parsed fields." } },
+    ];
+    const llm: LLMClient = {
+      chatWithTools: (messages) => {
+        for (const msg of messages) {
+          if (msg.role === "tool" && typeof msg.content === "string") {
+            toolMessages.push(msg.content);
+          }
+        }
+        const next = calls.shift();
+        if (!next) throw new Error("Unexpected turn");
+        return Promise.resolve({
+          toolCalls: [
+            {
+              id: next.name,
+              type: "function",
+              function: {
+                name: next.name,
+                arguments: JSON.stringify(next.args),
+              },
+            },
+          ],
+        });
+      },
+    };
+
+    await runApplyAgent(config, llm);
+    const afterUpload = toolMessages.join("\n");
+    expect(afterUpload).toContain(
+      'answered: "alexrivera@example.test" · page-prefilled',
+    );
+    expect(afterUpload).toContain(
+      'answered: "https://alexrivera.example.test" · page-prefilled',
+    );
+  });
+
+  test("choice controls that embed their selected value or expanded state in their label keep one reviewFilled key without merging distinct unmounted pickers", async () => {
+    let dialCode = "(+355)";
+    let pickerLabel = "Country Phone Code — Kosovo (+386) — Minimized";
+    let pickerItems = ["Kosovo (+386)"];
+    let showOfficeLondon = false;
+
+    const readPage = (): RawApplyPage =>
+      makeRawPage([
+        makeControl({
+          index: 0,
+          tagName: "button",
+          inputType: "select",
+          role: "combobox",
+          id: "",
+          name: "",
+          groupLabel: "Basic Info — Mobile",
+          label: dialCode,
+          readOnly: true,
+          value: dialCode,
+          selectedOptionLabel: dialCode,
+        }),
+        makeControl({
+          index: 1,
+          tagName: "input",
+          inputType: "text",
+          role: "combobox",
+          id: "",
+          name: "",
+          groupLabel: "",
+          label: pickerLabel,
+          value: "",
+          selectedOptionLabel: "",
+          selectedItems: pickerItems,
+        }),
+        showOfficeLondon
+          ? makeControl({
+              index: 2,
+              tagName: "button",
+              inputType: "select",
+              role: "combobox",
+              id: "",
+              name: "",
+              groupLabel: "",
+              label: "Office — London",
+              readOnly: true,
+              value: "London",
+              selectedOptionLabel: "London",
+            })
+          : makeControl({
+              index: 2,
+              tagName: "button",
+              inputType: "select",
+              role: "combobox",
+              id: "",
+              name: "",
+              groupLabel: "",
+              label: "Office",
+              readOnly: true,
+              value: "HQ",
+              selectedOptionLabel: "HQ",
+            }),
+      ]);
+
+    const config = makeConfig(readPage, {
+      chooseOption: (ref, option) => {
+        if (ref === "c0") {
+          dialCode = "(+383)";
+          return Promise.resolve({ ok: true, observedValue: "(+383)" });
+        }
+        // Combined state + value suffix update while unmounting plain "Office" and mounting "Office — London".
+        pickerLabel = "Country Phone Code — Kosovo (+383) — Expanded";
+        pickerItems = ["Kosovo (+383)"];
+        showOfficeLondon = true;
+        return Promise.resolve({ ok: true, observedValue: option });
+      },
+    });
+
+    const toolMessages: string[] = [];
+    const calls = [
+      { name: "select", args: { ref: "c0", option: "(+383)" } },
+      { name: "select", args: { ref: "c1", option: "Kosovo (+383)" } },
+      { name: "finish", args: { reason: "Checked dial-code updates." } },
+    ];
+    const llm: LLMClient = {
+      chatWithTools: (messages) => {
+        for (const msg of messages) {
+          if (msg.role === "tool" && typeof msg.content === "string") {
+            toolMessages.push(msg.content);
+          }
+        }
+        const next = calls.shift();
+        if (!next) throw new Error("Unexpected turn");
+        return Promise.resolve({
+          toolCalls: [
+            {
+              id: `${next.name}-${calls.length}`,
+              type: "function",
+              function: {
+                name: next.name,
+                arguments: JSON.stringify(next.args),
+              },
+            },
+          ],
+        });
+      },
+    };
+
+    const result = await runApplyAgent(config, llm);
+    const mobileRows = (result.reviewFilled ?? []).filter((entry) =>
+      entry.label.includes("Basic Info — Mobile"),
+    );
+    expect(mobileRows).toHaveLength(1);
+    expect(mobileRows[0]?.answer.value).toBe("(+383)");
+    expect(toolMessages[0]).toContain(
+      'Basic Info — Mobile — (+383) · required · answered: "(+383)" · agent-set',
+    );
+    // Combined value + state suffix toggle stays tracked as the same control.
+    const phoneCodeRows = (result.reviewFilled ?? []).filter((entry) =>
+      entry.label.includes("Country Phone Code"),
+    );
+    expect(phoneCodeRows).toHaveLength(1);
+    expect(phoneCodeRows[0]?.answer.value).toBe("Kosovo (+383)");
+    // Distinct value-embedding picker "Office — London" must NOT merge into unmounted plain "Office".
+    const officeRows = (result.reviewFilled ?? []).filter((entry) =>
+      entry.label.startsWith("Office"),
+    );
+    expect(officeRows.map((entry) => entry.answer.value)).toEqual([
+      "HQ",
+      "London",
+    ]);
+  });
 });
