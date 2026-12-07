@@ -70,9 +70,12 @@ export function useResume(jobId: number | null) {
   const saveForClose = useRef<() => Promise<boolean>>(() =>
     Promise.resolve(true),
   );
+  // Once the editor is gone (Job Finder itself unmounted) it registers
+  // nothing: left-behind saves still run, but a dead editor never holds a
+  // close.
   const syncCloseProtection = useCallback(() => {
     const unsavedTyping =
-      unsaved.current.size > 0 || (mounted.current && latest.current.dirty);
+      mounted.current && (unsaved.current.size > 0 || latest.current.dirty);
     setPendingCloseSave(
       closeKey,
       unsavedTyping ? () => saveForClose.current() : null,
@@ -182,17 +185,19 @@ export function useResume(jobId: number | null) {
     [saveLeftJob, syncCloseProtection],
   );
 
-  // Leaving Shortlisted saves every edit still waiting for its autosave.
+  // Unmounting saves every edit still waiting for its autosave, except one
+  // in conflict, and drops this editor's close protection.
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
       if (conflicted.current && shownJob.current !== null)
         conflictedJobs.current.add(shownJob.current);
-      for (const id of [...unsaved.current.keys()]) saveInBackground(id);
-      syncCloseProtection();
+      for (const id of [...unsaved.current.keys()])
+        if (!conflictedJobs.current.has(id)) saveInBackground(id);
+      setPendingCloseSave(closeKey, null);
     };
-  }, [saveInBackground, syncCloseProtection]);
+  }, [closeKey, saveInBackground]);
 
   // A new job starts from what is saved; edits on the job left behind save.
   useEffect(() => {

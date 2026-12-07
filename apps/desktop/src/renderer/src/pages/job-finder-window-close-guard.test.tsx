@@ -177,9 +177,11 @@ describe("JobFinderWindowCloseGuard decisions", () => {
         }),
     );
     setPendingCloseSave(key, save);
-    expect(bridge.guardStates.at(-1)).toEqual({ blocked: true });
+    // No guard yet: nothing could answer a close, so nothing is held.
+    expect(bridge.guardStates).toEqual([]);
 
     render(<JobFinderWindowCloseGuard />);
+    expect(bridge.guardStates.at(-1)).toEqual({ blocked: true });
     act(() => {
       bridge.emitCloseRequest("req_pending");
     });
@@ -438,6 +440,49 @@ describe("JobFinderWindowCloseGuard decisions", () => {
       ]);
     });
     expect(bridge.guardStates.at(-1)).toEqual({ blocked: true });
+  });
+
+  it("releases main when the guard unmounts with edits pending, and ignores a save that settles afterwards", async () => {
+    const bridge = installCloseBridgeMock();
+    const key = Symbol("pending");
+    let finishSave: (saved: boolean) => void = () => undefined;
+    setPendingCloseSave(
+      key,
+      () =>
+        new Promise<boolean>((resolve) => {
+          finishSave = resolve;
+        }),
+    );
+
+    const view = render(<JobFinderWindowCloseGuard />);
+    expect(bridge.guardStates.at(-1)).toEqual({ blocked: true });
+    act(() => {
+      bridge.emitCloseRequest("req_switch_module");
+    });
+
+    // Another module replaces Job Finder while the close is saving.
+    view.unmount();
+    expect(bridge.resolutions).toEqual([
+      { requestId: "req_switch_module", decision: "cancel" },
+    ]);
+    expect(bridge.guardStates.at(-1)).toEqual({ blocked: false });
+
+    const sentBefore = bridge.guardStates.length;
+    await act(async () => {
+      finishSave(false);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(bridge.resolutions).toHaveLength(1);
+    expect(bridge.guardStates.slice(sentBefore)).toEqual([]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // Still registered, but with no guard mounted main is never held.
+    act(() =>
+      setPendingCloseSave(Symbol("another"), () => Promise.resolve(true)),
+    );
+    expect(bridge.guardStates.slice(sentBefore)).toEqual([]);
+    setPendingCloseSave(key, null);
   });
 
   it("ignores a duplicate request while one decision is held", async () => {

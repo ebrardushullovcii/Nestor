@@ -46,12 +46,19 @@ let sentBlocked = false;
  * quit go through before the person answers.
  */
 let closeDecisionHeld = false;
+/**
+ * Close guards mounted now. With none, nothing can answer a close request,
+ * so main is never told to hold one (another module, such as Live
+ * Assistant, is showing).
+ */
+let guardsMounted = 0;
 
 function syncCloseGuardState(): void {
   const blocked =
-    closeDecisionHeld ||
-    mirroredConfirmation !== null ||
-    pendingCloseSaves.size > 0;
+    guardsMounted > 0 &&
+    (closeDecisionHeld ||
+      mirroredConfirmation !== null ||
+      pendingCloseSaves.size > 0);
   if (blocked === sentBlocked) {
     return;
   }
@@ -212,6 +219,8 @@ export function JobFinderWindowCloseGuard() {
 
   useEffect(() => {
     let unsubscribe: (() => void) | null = null;
+    // An unmounted guard must not decide, hold, or answer a close.
+    let active = true;
 
     try {
       unsubscribe = window.nestor.window.onCloseRequest((request) => {
@@ -254,13 +263,16 @@ export function JobFinderWindowCloseGuard() {
 
         // Edits typed a moment ago save first; only a failed save asks.
         transitionHeld({ kind: "saving", requestId: request.requestId });
-        void savePendingEdits().then((saved) => decide(!saved));
+        void savePendingEdits().then((saved) => {
+          if (active) decide(!saved);
+        });
       });
     } catch {
       // Bridge unavailable (tests) — no native window can request a close.
     }
 
     return () => {
+      active = false;
       unsubscribe?.();
     };
   }, [transitionHeld]);
@@ -288,16 +300,20 @@ export function JobFinderWindowCloseGuard() {
     });
   }, [held, overlaysOpen, transitionHeld]);
 
-  // Leaving this page releases any unanswered handshake so main never waits
-  // on a responder that no longer exists.
+  // Main holds a close only while a guard is here to answer it. Leaving
+  // this page releases any unanswered handshake and the protection, so main
+  // never waits on a responder that no longer exists.
   useEffect(() => {
+    guardsMounted += 1;
+    syncCloseGuardState();
     return () => {
+      guardsMounted -= 1;
       const outstanding = heldRef.current;
       if (outstanding.kind !== "idle") {
         sendCloseResolution(outstanding.requestId, "cancel");
         closeDecisionHeld = false;
-        syncCloseGuardState();
       }
+      syncCloseGuardState();
     };
   }, []);
 

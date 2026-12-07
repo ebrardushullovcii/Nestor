@@ -449,3 +449,37 @@ it("a background save that fails with no close pending keeps protection on", asy
   });
   await waitFor(() => expect(guardStates.at(-1)).toEqual({ blocked: false }));
 });
+
+it("unmounting with a conflicted edit drops its close protection and never overwrites", async () => {
+  const { resolutions, guardStates, close } = renderCloseGuard();
+  const { result, unmount } = renderHook(() => useResume(1));
+  await waitFor(() => expect(result.current.resume).not.toBeNull());
+  act(() => result.current.edit({ ...saved.draft!, targetPageCount: 1 }));
+  saved = {
+    ...saved,
+    updatedAt: "2026-10-26T00:00:01.000Z",
+    draft: { ...saved.draft!, targetPageCount: 3 },
+  };
+  act(() =>
+    changed!({
+      cause: "resume",
+      ids: [1],
+      stages: ["shortlisted"],
+      searchId: null,
+    }),
+  );
+  await waitFor(() => expect(result.current.saveStatus).toBe("failed"));
+  expect(guardStates.at(-1)).toEqual({ blocked: true });
+
+  unmount();
+  expect(guardStates.at(-1)).toEqual({ blocked: false });
+  // Nothing of the dead editor is left to hold a close.
+  close("close-after-unmount");
+  await waitFor(() =>
+    expect(resolutions).toEqual([
+      { requestId: "close-after-unmount", decision: "proceed" },
+    ]),
+  );
+  expect(write).not.toHaveBeenCalled();
+  expect(saved.draft?.targetPageCount).toBe(3);
+});
