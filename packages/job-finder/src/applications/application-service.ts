@@ -117,6 +117,7 @@ import {
   buildApplyReviewCard,
   createApplyFormPreparer,
   mergeApplyReviewCards,
+  scopeReviewCardToSameOrigin,
 } from "../internal/agent-application-preparation";
 import { withApplicationAuthorityGate } from "../internal/application-authority-gate";
 import { runApplicationSubmissionRuntime } from "../internal/application-submission-runtime";
@@ -2559,17 +2560,18 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                       siteLabel: job.company,
                       preparedAt: runtimeInput.now,
                     });
-                    if (retainedReview)
-                      recorded.attachments = mergeApplyReviewCards(
-                        retainedReview,
-                        recorded,
-                      )!.attachments;
+                    const mergedRecorded = retainedReview
+                      ? (mergeApplyReviewCards(
+                          scopeReviewCardToSameOrigin(retainedReview, recorded),
+                          recorded,
+                        ) ?? recorded)
+                      : recorded;
                     const filteredRecorded =
                       filterInvalidatedReviewAttachments(
-                        recorded,
+                        mergedRecorded,
                         attemptProgress?.invalidatedUploadReceipts,
                         prePress.observation.pageUrl,
-                      ) ?? recorded;
+                      ) ?? mergedRecorded;
                     sendSnapshots.set(sendCallId, {
                       sendCallId,
                       observation: prePress.observation,
@@ -2857,17 +2859,24 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                     outcome.result.postSendClearedLabels,
                   )
                 : earlierBase;
+              const filteredRetainedReview = retainedReview
+                ? filterClearedReviewAnswers(
+                    retainedReview,
+                    outcome.result.postSendClearedFieldKeys,
+                    outcome.result.postSendClearedLabels,
+                  )
+                : null;
               review = filterInvalidatedReviewAttachments(
                 outcome.result.readyToSend ||
                   ["submitted", "uncertain"].includes(outcome.result.outcome)
-                  ? retainedReview && outcome.reviewCard
-                    ? {
-                        ...outcome.reviewCard,
-                        attachments: mergeApplyReviewCards(
-                          retainedReview,
+                  ? filteredRetainedReview && outcome.reviewCard
+                    ? mergeApplyReviewCards(
+                        scopeReviewCardToSameOrigin(
+                          filteredRetainedReview,
                           outcome.reviewCard,
-                        )!.attachments,
-                      }
+                        ),
+                        outcome.reviewCard,
+                      )
                     : outcome.reviewCard
                   : mergeApplyReviewCards(
                       filteredEarlierBase,
@@ -3437,6 +3446,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         }
         return true;
       };
+      const safeTargetPath = safePageUrl(target);
+      const targetHasQuery = Boolean(URL.parse(target)?.search);
       const publicApplyUrl = ownBrowser
         ? [
             snapshot?.observation.pageUrl,
@@ -3444,7 +3455,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           ]
             .map(safePageUrl)
             .find((url): url is string =>
-              Boolean(url && isPublicEntryApplyUrl(url)),
+              Boolean(
+                url &&
+                  !(targetHasQuery && url === safeTargetPath) &&
+                  isPublicEntryApplyUrl(url),
+              ),
             )
         : null;
       jobs.transaction(() => {

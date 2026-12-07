@@ -364,6 +364,10 @@ async function runApplyAgentPrivate(
       formIndex: number | undefined;
       scopeKey?: string | undefined;
       frame: string;
+      frameOrigin?: string | null;
+      nativeIdentity?: string | undefined;
+      label?: string | undefined;
+      kind?: ApplyFormControl["kind"] | undefined;
     }
   >();
   const observedFields = new Set<string>(),
@@ -1338,6 +1342,10 @@ async function runApplyAgentPrivate(
         formIndex: c.formIndex,
         scopeKey: c.scopeKey,
         frame: JSON.stringify(c.frame),
+        frameOrigin: c.frame?.origin ?? null,
+        nativeIdentity: c.nativeIdentity,
+        label: normalizeFormQuestionPrompt(questionPrompt(c)),
+        kind: c.kind,
       });
       observedFields.add(fieldKey);
     }
@@ -2475,10 +2483,42 @@ async function runApplyAgentPrivate(
           reconcileReview(prePress);
         }
         const sendPage = prePress.url?.split(/[?#]/u)[0];
+        const sendOrigin =
+          prePress.origin ||
+          (sendPage ? URL.parse(sendPage)?.origin : undefined);
         const sendControl = pressControls(prePress).find(
           (c) => c.ref === outcome.finalActionRef,
         );
+        const sendEffectiveOrigin = sendControl?.frame?.origin ?? sendOrigin;
         const onSendPage = (key: string) => key.startsWith(`${sendPage}|`);
+        const fieldKeyOrigin = (key: string): string | null => {
+          const rawUrl = key.split("|")[0];
+          return rawUrl ? (URL.parse(rawUrl)?.origin ?? null) : null;
+        };
+        const fieldEffectiveOrigin = (key: string): string | null =>
+          fieldOwners.get(key)?.frameOrigin ?? fieldKeyOrigin(key);
+        const prePressBackingRefs = new Set(
+          prePress.controls
+            .filter((control) =>
+              isBackingChoiceControl(control, prePress.controls),
+            )
+            .map((control) => control.ref),
+        );
+        const prePressApplicantControls = prePress.controls
+          .filter(
+            (control) =>
+              isApplicantAnswerControl(control) &&
+              !prePressBackingRefs.has(control.ref) &&
+              !control.visibility?.ariaHidden &&
+              (control.visible || !!questionLabel(control, "")),
+          )
+          .map((control) => ({
+            control,
+            fieldKey: fieldKeyFor(prePress, control),
+          }));
+        const currentScreenFields = new Set(
+          prePressApplicantControls.map(({ fieldKey }) => fieldKey),
+        );
         const sendFrame = JSON.stringify(sendControl?.frame);
         const matchesSendOwner = (key: string) => {
           const owner = fieldOwners.get(key);
@@ -2492,7 +2532,7 @@ async function runApplyAgentPrivate(
           );
         };
         // A send control can sit outside the actual fields' form or group.
-        const hasMatchingField = [...observedFields].some(
+        const hasMatchingField = [...currentScreenFields].some(
           (key) => onSendPage(key) && matchesSendOwner(key),
         );
         const inSendingForm = (key: string) =>
@@ -2500,8 +2540,44 @@ async function runApplyAgentPrivate(
           (!hasMatchingField ||
             matchesSendOwner(key) ||
             (!sendControl?.scopeKey && !fieldOwners.has(key)));
+        const excludedSiblingControls = prePressApplicantControls
+          .filter(({ fieldKey }) => !inSendingForm(fieldKey))
+          .map(({ control }) => ({
+            nativeIdentity: control.nativeIdentity,
+            frame: JSON.stringify(control.frame),
+            formIndex: control.formIndex,
+            scopeKey: control.scopeKey,
+            label: normalizeFormQuestionPrompt(questionPrompt(control)),
+            kind: control.kind,
+          }));
+        const matchesExcludedSiblingControl = (key: string): boolean => {
+          if (!excludedSiblingControls.length) return false;
+          const owner = fieldOwners.get(key);
+          if (!owner) return false;
+          return excludedSiblingControls.some((excluded) =>
+            owner.nativeIdentity && excluded.nativeIdentity
+              ? owner.nativeIdentity === excluded.nativeIdentity
+              : owner.frame === excluded.frame &&
+                owner.kind === excluded.kind &&
+                Boolean(owner.label) &&
+                owner.label === excluded.label &&
+                owner.formIndex === excluded.formIndex &&
+                owner.scopeKey === excluded.scopeKey,
+          );
+        };
+        // Earlier steps of a multi-step application can record answers on an
+        // earlier route or unmounted step form on the same origin without
+        // rendering those inputs on the final Submit screen. Retain off-screen
+        // same-origin fields while excluding co-located sibling widgets (even
+        // across step labels) and fields from other origins or iframes.
+        const retainedOffScreenField = (key: string) =>
+          Boolean(sendEffectiveOrigin) &&
+          fieldEffectiveOrigin(key) === sendEffectiveOrigin &&
+          !currentScreenFields.has(key) &&
+          !matchesExcludedSiblingControl(key);
         for (const key of reviewFilled.keys())
-          if (!inSendingForm(key)) reviewFilled.delete(key);
+          if (!retainedOffScreenField(key) && !inSendingForm(key))
+            reviewFilled.delete(key);
         // Earlier steps can accept a file without rendering its input on Review.
         const currentFileFields = new Set(
           prePress.controls
@@ -2509,14 +2585,20 @@ async function runApplyAgentPrivate(
             .map((control) => fieldKeyFor(prePress, control)),
         );
         for (const key of reviewAttachments.keys()) {
+          const attachmentOrigin =
+            fieldOwners.get(key)?.frameOrigin ??
+            attemptedAttachments.get(key)?.origin;
           const retainedOffScreen =
-            attemptedAttachments.get(key)?.origin === prePress.origin &&
-            !currentFileFields.has(key);
+            Boolean(sendEffectiveOrigin) &&
+            attachmentOrigin === sendEffectiveOrigin &&
+            !currentFileFields.has(key) &&
+            !matchesExcludedSiblingControl(key);
           if (!retainedOffScreen && !inSendingForm(key))
             reviewAttachments.delete(key);
         }
         for (const key of observedFields)
-          if (!inSendingForm(key)) observedFields.delete(key);
+          if (!retainedOffScreenField(key) && !inSendingForm(key))
+            observedFields.delete(key);
         const decision = {
           actionRef: outcome.finalActionRef,
           actionLabel: outcome.finalActionLabel,
@@ -3761,12 +3843,12 @@ async function runApplyAgentPrivate(
             ? "skipped"
             : applicationClosed
               ? "closed"
-              : declined
-                ? "declined"
-                : readyToSend
-                  ? "ready_to_send"
-                  : pauses.length
-                    ? "paused"
+              : readyToSend
+                ? "ready_to_send"
+                : pauses.length
+                  ? "paused"
+                  : declined
+                    ? "declined"
                     : loop.finish?.stuck || loop.ending !== "finished"
                       ? "stuck"
                       : input.authority.mode === "confirm_before_submit"

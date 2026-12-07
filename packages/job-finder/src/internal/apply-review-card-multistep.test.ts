@@ -1,6 +1,10 @@
 import { ApplicationReviewCardSchema } from "@nestor/contracts";
 import { expect, test } from "vitest";
-import { mergeApplyReviewCards } from "./agent-application-preparation";
+import { filterInvalidatedReviewAttachments } from "../applications/verified-upload-receipts";
+import {
+  mergeApplyReviewCards,
+  scopeReviewCardToSameOrigin,
+} from "./agent-application-preparation";
 
 const address = "https://example.test/application";
 const fieldKey = (step: number, question: string, url = address) =>
@@ -235,4 +239,265 @@ test("a run that returns to earlier screens does not carry unobserved later answ
       freshPreparation: true,
     })!.answers.map((answer) => answer.question),
   ).toEqual(["Question 2", "Question 6"]);
+});
+
+test("scopeReviewCardToSameOrigin keeps same-origin earlier steps and drops cross-origin aggregator fields", () => {
+  const step1Url = "https://ats.example.test/company/pub-1";
+  const step2Url = "https://ats.example.test/company/pub-1/screening";
+  const previous = ApplicationReviewCardSchema.parse({
+    siteLabel: "Synthetic ATS",
+    pageUrl: step1Url,
+    preparedAt: "2026-12-07T10:00:00.000Z",
+    answers: [
+      {
+        fieldKey: "https://board.other.test/jobs/1||field:text:0|Board filter",
+        question: "Board filter",
+        answer: "Remote",
+        source: "shown on the form",
+        sourceId: "observed.c0",
+        written: false,
+      },
+      {
+        fieldKey: `${step1Url}||field:text:0|Email`,
+        question: "Email",
+        answer: "alex@example.test",
+        source: "your profile",
+        sourceId: "profile.email",
+        written: false,
+      },
+    ],
+    observedFieldKeys: [
+      "https://board.other.test/jobs/1||field:text:0|Board filter",
+      `${step1Url}||field:text:0|Email`,
+    ],
+    attachments: [
+      {
+        fieldKey: `${step1Url}||field:file:0|Resume`,
+        field: "Resume",
+        label: "Tailored resume",
+        fileName: "resume.pdf",
+      },
+    ],
+  });
+  const current = ApplicationReviewCardSchema.parse({
+    siteLabel: "Synthetic ATS",
+    pageUrl: step2Url,
+    preparedAt: "2026-12-07T10:02:00.000Z",
+    answers: [
+      {
+        fieldKey: `${step2Url}||field:text:0|Availability`,
+        question: "Availability",
+        answer: "Immediate",
+        source: "your answer",
+        sourceId: "answer.1",
+        written: false,
+      },
+    ],
+    observedFieldKeys: [`${step2Url}||field:text:0|Availability`],
+    attachments: [],
+  });
+
+  const merged = mergeApplyReviewCards(
+    scopeReviewCardToSameOrigin(previous, current),
+    current,
+  )!;
+  expect(merged.answers.map(({ question, answer }) => [question, answer])).toEqual([
+    ["Email", "alex@example.test"],
+    ["Availability", "Immediate"],
+  ]);
+  expect(merged.attachments.map(({ fileName }) => fileName)).toEqual([
+    "resume.pdf",
+  ]);
+
+  const redirectedConfirmation = ApplicationReviewCardSchema.parse({
+    ...current,
+    pageUrl: "https://employer.example.test/careers/thank-you",
+  });
+  const mergedAfterRedirect = mergeApplyReviewCards(
+    scopeReviewCardToSameOrigin(previous, redirectedConfirmation),
+    redirectedConfirmation,
+  )!;
+  expect(
+    mergedAfterRedirect.answers.map(({ question, answer }) => [
+      question,
+      answer,
+    ]),
+  ).toEqual([
+    ["Email", "alex@example.test"],
+    ["Availability", "Immediate"],
+  ]);
+});
+
+test("resumed unlabelled same-URL SPA form retains Step 1 answers and uploads while updating Step 2", () => {
+  const spaUrl = "https://ats.example.test/apply/senior-engineer";
+  const previous = ApplicationReviewCardSchema.parse({
+    siteLabel: "Synthetic SPA",
+    pageUrl: spaUrl,
+    preparedAt: "2026-12-07T10:00:00.000Z",
+    answers: [
+      {
+        fieldKey: `${spaUrl}||field:text:0|Email`,
+        question: "Email",
+        answer: "alex@example.test",
+        source: "your profile",
+        sourceId: "profile.email",
+        written: false,
+      },
+      {
+        fieldKey: `${spaUrl}||field:text:0|Availability`,
+        question: "Availability",
+        answer: "1 month",
+        source: "your answer",
+        sourceId: "answer.old",
+        written: false,
+      },
+      {
+        fieldKey: `${spaUrl}||field:text:0|Notes`,
+        question: "Notes",
+        answer: "Will clear on Step 2",
+        source: "this application",
+        sourceId: "chosen.notes",
+        written: true,
+      },
+    ],
+    observedFieldKeys: [
+      `${spaUrl}||field:text:0|Email`,
+      `${spaUrl}||field:file:0|Resume`,
+      `${spaUrl}||field:text:0|Availability`,
+      `${spaUrl}||field:text:0|Notes`,
+    ],
+    attachments: [
+      {
+        fieldKey: `${spaUrl}||field:file:0|Resume`,
+        field: "Resume",
+        label: "Tailored resume",
+        fileName: "resume.pdf",
+      },
+    ],
+  });
+  const current = ApplicationReviewCardSchema.parse({
+    siteLabel: "Synthetic SPA",
+    pageUrl: spaUrl,
+    preparedAt: "2026-12-07T10:05:00.000Z",
+    answers: [
+      {
+        fieldKey: `${spaUrl}||field:text:0|Availability`,
+        question: "Availability",
+        answer: "2 weeks",
+        source: "your answer",
+        sourceId: "answer.new",
+        written: false,
+      },
+    ],
+    observedFieldKeys: [
+      `${spaUrl}||field:text:0|Availability`,
+      `${spaUrl}||field:text:0|Notes`,
+    ],
+    attachments: [],
+  });
+
+  const merged = mergeApplyReviewCards(
+    scopeReviewCardToSameOrigin(previous, current),
+    current,
+  )!;
+  expect(merged.answers.map(({ question, answer }) => [question, answer])).toEqual([
+    ["Email", "alex@example.test"],
+    ["Availability", "2 weeks"],
+  ]);
+  expect(merged.attachments.map(({ fileName }) => fileName)).toEqual([
+    "resume.pdf",
+  ]);
+});
+
+test("removing or invalidating a cover letter upload clears letter text from the merged receipt", () => {
+  const step1Url = "https://ats.example.test/apply/step1";
+  const step2Url = "https://ats.example.test/apply/step2";
+  const previous = ApplicationReviewCardSchema.parse({
+    siteLabel: "Synthetic ATS",
+    pageUrl: step1Url,
+    preparedAt: "2026-12-07T10:00:00.000Z",
+    answers: [
+      {
+        fieldKey: `${step1Url}||field:text:0|Email`,
+        question: "Email",
+        answer: "alex@example.test",
+        source: "your profile",
+        sourceId: "profile.email",
+        written: false,
+      },
+    ],
+    observedFieldKeys: [
+      `${step1Url}||field:text:0|Email`,
+      `${step1Url}||field:file:0|Cover letter`,
+    ],
+    attachments: [
+      {
+        fieldKey: `${step1Url}||field:file:0|Cover letter`,
+        field: "Cover letter",
+        label: "Cover letter",
+        fileName: "cover-letter.pdf",
+      },
+    ],
+    letter: {
+      text: "Dear Hiring Team, synthetic letter body.",
+      fields: ["Cover letter"],
+      groundedIn: ["your profile"],
+    },
+  });
+
+  // Case 1: Cover letter file field was re-observed empty on the current screen.
+  const currentObservedEmpty = ApplicationReviewCardSchema.parse({
+    siteLabel: "Synthetic ATS",
+    pageUrl: step1Url,
+    preparedAt: "2026-12-07T10:03:00.000Z",
+    answers: previous.answers,
+    observedFieldKeys: [`${step1Url}||field:file:0|Cover letter`],
+    attachments: [],
+  });
+  const mergedObservedEmpty = mergeApplyReviewCards(
+    scopeReviewCardToSameOrigin(previous, currentObservedEmpty),
+    currentObservedEmpty,
+  )!;
+  expect(mergedObservedEmpty.attachments).toEqual([]);
+  expect(mergedObservedEmpty.letter).toBeNull();
+
+  // Case 2: Cover letter file was invalidated on an off-screen step before Step 2 submit.
+  const currentStep2 = ApplicationReviewCardSchema.parse({
+    siteLabel: "Synthetic ATS",
+    pageUrl: step2Url,
+    preparedAt: "2026-12-07T10:04:00.000Z",
+    answers: [
+      {
+        fieldKey: `${step2Url}||field:text:0|Availability`,
+        question: "Availability",
+        answer: "Immediate",
+        source: "your answer",
+        sourceId: "answer.1",
+        written: false,
+      },
+    ],
+    observedFieldKeys: [`${step2Url}||field:text:0|Availability`],
+    attachments: [],
+  });
+  const mergedBeforeInvalidation = mergeApplyReviewCards(
+    scopeReviewCardToSameOrigin(previous, currentStep2),
+    currentStep2,
+  )!;
+  expect(mergedBeforeInvalidation.letter?.text).toBe(
+    "Dear Hiring Team, synthetic letter body.",
+  );
+  const filtered = filterInvalidatedReviewAttachments(
+    mergedBeforeInvalidation,
+    [
+      {
+        origin: "https://ats.example.test",
+        pageUrl: step1Url,
+        fileName: "cover-letter.pdf",
+        reason: "removed",
+      },
+    ],
+    step2Url,
+  )!;
+  expect(filtered.attachments).toEqual([]);
+  expect(filtered.letter).toBeNull();
 });

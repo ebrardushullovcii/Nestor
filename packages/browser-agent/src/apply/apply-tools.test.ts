@@ -592,4 +592,40 @@ test("finish forPerson description clarifies non-own_browser cards have no answe
   expect(forPersonDesc).toContain(
     "Only the own_browser card includes a copyable answer sheet",
   );
+  expect(forPersonDesc).toContain(
+    "repeatedly resets a Turnstile/anti-bot interstitial blocking access to the posting or form",
+  );
+  const outcomeDesc = (
+    finish?.function.parameters.properties.outcome as { description?: string }
+  )?.description;
+  expect(outcomeDesc).toContain(
+    "never for an unreadable Turnstile/anti-bot block or a different requisition",
+  );
+});
+
+test("finish accepts schema-valid combinations (e.g. declined + forPerson + sendOutcome) without non-schema parser vetoes", () => {
+  const parsed = parseApplyProposal(
+    "finish",
+    JSON.stringify({
+      outcome: "declined",
+      needsPerson: true,
+      forPerson: [
+        {
+          onPage: "own_browser",
+          instructions: "Open the posting in your browser.",
+        },
+      ],
+      sendOutcome: {
+        outcome: "uncertain",
+        evidence: "Submit response was ambiguous.",
+      },
+      reason: "Turnstile blocked the page.",
+    }),
+  );
+  expect(parsed.ok).toBe(true);
+  if (parsed.ok && parsed.proposal.tool === "finish") {
+    expect(parsed.proposal.needsPerson).toBe(true);
+    expect(parsed.proposal.forPerson).toHaveLength(1);
+    expect(parsed.proposal.sendOutcome?.outcome).toBe("uncertain");
+  }
 });

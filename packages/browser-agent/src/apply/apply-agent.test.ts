@@ -10767,3 +10767,526 @@ test("keeps a prior upload receipt intact when a replacement upload is rejected 
     }),
   );
 });
+
+test("multi-step submit across routes retains Step 1 contact answers while excluding co-located sibling widgets on Step 2", async () => {
+  const step1Url = "https://jobs.example.test/oneclick/company/pub-1";
+  const step2Url = "https://jobs.example.test/oneclick/company/pub-1/screening";
+  const source = page({
+    url: step1Url,
+    controls: [
+      {
+        ...nameControl(),
+        index: 0,
+        id: "first_name",
+        name: "first_name",
+        label: "First name",
+        value: "",
+        formIndex: 0,
+      },
+      {
+        ...nameControl(),
+        index: 1,
+        id: "email",
+        name: "email",
+        label: "Email",
+        value: "",
+        formIndex: 0,
+      },
+      {
+        ...nameControl(),
+        index: 2,
+        id: "phone",
+        name: "phone",
+        label: "Phone number",
+        value: "",
+        formIndex: 0,
+      },
+    ],
+    actions: [
+      { index: 0, formIndex: 0, label: "Next", visible: true, disabled: false },
+    ],
+  });
+  const submitApplication = vi.fn<
+    NonNullable<ApplyAgentConfig["submitApplication"]>
+  >(() =>
+    Promise.resolve({
+      sendCallId: "send-multistep-route",
+      outcome: "outcome_uncertain",
+      content: "Pressed Submit.",
+    }),
+  );
+  const recordSendOutcome = vi.fn<
+    NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+  >(({ sendCallId }) =>
+    Promise.resolve({
+      recorded: true,
+      sendCallId,
+      content: "Recorded confirmed.",
+    }),
+  );
+  const input = config(source, { submitApplication, recordSendOutcome });
+  input.authority.mode = "autonomous_submit";
+  input.hands.clickElement = () => {
+    source.url = step2Url;
+    source.controls = [
+      {
+        ...nameControl(),
+        index: 0,
+        id: "site_search",
+        name: "site_search",
+        label: "Site search",
+        value: "Unrelated query",
+        formIndex: 0,
+      },
+      {
+        ...nameControl(),
+        index: 1,
+        id: "availability",
+        name: "availability",
+        label: "Availability",
+        value: "",
+        formIndex: 1,
+      },
+    ];
+    source.actions = [
+      {
+        index: 0,
+        formIndex: 1,
+        label: "Submit application",
+        visible: true,
+        disabled: false,
+      },
+    ];
+    return Promise.resolve({ ok: true, observedValue: "clicked Next" });
+  };
+
+  const result = await runApplyAgent(
+    input,
+    model([
+      {
+        name: "fill_fields",
+        args: {
+          fields: [
+            { tool: "type", ref: "c0", text: "Robin" },
+            { tool: "type", ref: "c1", text: "robin@example.test" },
+            { tool: "type", ref: "c2", text: "+1 555 0100" },
+          ],
+          thenContinue: "a0",
+        },
+      },
+      {
+        name: "fill_fields",
+        args: {
+          fields: [{ tool: "type", ref: "c1", text: "Immediate" }],
+        },
+      },
+      {
+        id: "send-multistep-route",
+        name: "submit_application",
+        args: { ref: "a0" },
+      },
+      {
+        name: "record_send_outcome",
+        args: {
+          sendCallId: "send-multistep-route",
+          outcome: "confirmed",
+          evidence: "Application submitted banner observed.",
+        },
+      },
+      done,
+    ]),
+  );
+
+  expect(result.outcome).toBe("submitted");
+  const expectedPairs = [
+    ["First name", "Robin"],
+    ["Email", "robin@example.test"],
+    ["Phone number", "+1 555 0100"],
+    ["Availability", "Immediate"],
+  ];
+  expect(
+    submitApplication.mock.calls[0]?.[1]?.review.reviewFilled?.map(
+      ({ label, answer }) => [label, answer.value],
+    ),
+  ).toEqual(expectedPairs);
+  expect(
+    result.reviewFilled?.map(({ label, answer }) => [label, answer.value]),
+  ).toEqual(expectedPairs);
+  expect(
+    result.reviewObservedFieldKeys?.some((key) => key.startsWith(`${step1Url}|`)),
+  ).toBe(true);
+  expect(
+    result.reviewObservedFieldKeys?.some((key) => key.includes("Site search")),
+  ).toBe(false);
+});
+
+test("same-URL SPA multi-step submit retains re-edited Step 1 contact answers across unmounted step forms and drops other-origin fields", async () => {
+  const boardUrl = "https://board.other.test/jobs/role-1";
+  const applyUrl = "https://ats.example.test/experts/apply/senior-engineer";
+  const source = page({
+    url: boardUrl,
+    controls: [
+      {
+        ...nameControl(),
+        index: 0,
+        id: "board_filter",
+        name: "board_filter",
+        label: "Board filter",
+        value: "Remote",
+        formIndex: 0,
+      },
+    ],
+    links: [
+      {
+        index: 0,
+        label: "Apply on employer site",
+        href: applyUrl,
+        visible: true,
+        target: "",
+        topOffset: 0,
+      },
+    ],
+    actions: [],
+  });
+  const submitApplication = vi.fn<
+    NonNullable<ApplyAgentConfig["submitApplication"]>
+  >(() =>
+    Promise.resolve({
+      sendCallId: "send-spa-final",
+      outcome: "outcome_uncertain",
+      content: "Pressed Submit.",
+    }),
+  );
+  const recordSendOutcome = vi.fn<
+    NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+  >(({ sendCallId }) =>
+    Promise.resolve({
+      recorded: true,
+      sendCallId,
+      content: "Recorded confirmed.",
+    }),
+  );
+  const input = config(source, { submitApplication, recordSendOutcome });
+  input.authority.mode = "autonomous_submit";
+  input.hands.followLink = () => {
+    source.url = applyUrl;
+    source.links = [];
+    source.controls = [
+      {
+        ...nameControl(),
+        index: 0,
+        id: "full_name",
+        name: "full_name",
+        label: "Name",
+        value: "",
+        scopeKey: "step-contact",
+        formIndex: 0,
+      },
+      {
+        ...nameControl(),
+        index: 1,
+        id: "email",
+        name: "email",
+        label: "Email",
+        value: "",
+        scopeKey: "step-contact",
+        formIndex: 0,
+      },
+    ];
+    source.actions = [
+      {
+        index: 0,
+        scopeKey: "step-contact",
+        formIndex: 0,
+        label: "Continue",
+        visible: true,
+        disabled: false,
+      },
+    ];
+    return Promise.resolve({ ok: true, url: applyUrl });
+  };
+  input.hands.clickElement = () => {
+    // Same URL, Step 1 form unmounts and Step 2 form mounts with a different scopeKey/formIndex.
+    source.controls = [
+      {
+        ...nameControl(),
+        index: 0,
+        id: "github",
+        name: "github",
+        label: "GitHub username",
+        value: "",
+        scopeKey: "step-profiles",
+        formIndex: 1,
+      },
+    ];
+    source.actions = [
+      {
+        index: 0,
+        scopeKey: "step-profiles",
+        formIndex: 1,
+        label: "Submit application",
+        visible: true,
+        disabled: false,
+      },
+    ];
+    return Promise.resolve({ ok: true, observedValue: "clicked Continue" });
+  };
+
+  const result = await runApplyAgent(
+    input,
+    model([
+      { name: "follow_link", args: { ref: "l0" } },
+      {
+        name: "fill_fields",
+        args: {
+          fields: [
+            { tool: "type", ref: "c0", text: "Alex Rivera" },
+            { tool: "type", ref: "c1", text: "old@example.test" },
+          ],
+        },
+      },
+      {
+        name: "fill_fields",
+        args: {
+          fields: [{ tool: "type", ref: "c1", text: "alex.rivera@example.test" }],
+          thenContinue: "a0",
+        },
+      },
+      {
+        name: "fill_fields",
+        args: {
+          fields: [{ tool: "type", ref: "c0", text: "alexrivera" }],
+        },
+      },
+      {
+        id: "send-spa-final",
+        name: "submit_application",
+        args: { ref: "a0" },
+      },
+      {
+        name: "record_send_outcome",
+        args: {
+          sendCallId: "send-spa-final",
+          outcome: "confirmed",
+          evidence: "Application complete.",
+        },
+      },
+      done,
+    ]),
+  );
+
+  expect(result.outcome).toBe("submitted");
+  const expectedPairs = [
+    ["Name", "Alex Rivera"],
+    ["Email", "alex.rivera@example.test"],
+    ["GitHub username", "alexrivera"],
+  ];
+  expect(
+    submitApplication.mock.calls[0]?.[1]?.review.reviewFilled?.map(
+      ({ label, answer }) => [label, answer.value],
+    ),
+  ).toEqual(expectedPairs);
+  expect(
+    result.reviewFilled?.map(({ label, answer }) => [label, answer.value]),
+  ).toEqual(expectedPairs);
+});
+
+test("multi-step submit excludes a persistent sibling widget across step labels and excludes removed cross-origin iframe fields", async () => {
+  const applyUrl = "https://jobs.example.test/apply/wizard";
+  const source = page({
+    url: applyUrl,
+    stepLabel: "Step 1 of 2",
+    controls: [
+      {
+        ...nameControl(),
+        index: 0,
+        id: "email",
+        name: "email",
+        label: "Email",
+        value: "",
+        formIndex: 0,
+      },
+      {
+        ...nameControl(),
+        index: 1,
+        id: "site-search",
+        name: "q",
+        label: "Site search",
+        value: "backend",
+        formIndex: 1,
+      },
+      {
+        ...nameControl(),
+        index: 2,
+        id: "chat-note",
+        name: "chat_note",
+        label: "Widget feedback",
+        value: "hello",
+        formIndex: 0,
+        frame: {
+          origin: "https://widget.other.test",
+          pathname: "/chat-widget",
+        },
+      },
+    ],
+    actions: [
+      {
+        index: 0,
+        formIndex: 0,
+        label: "Next",
+        visible: true,
+        disabled: false,
+      },
+    ],
+  });
+  const submitApplication = vi.fn<
+    NonNullable<ApplyAgentConfig["submitApplication"]>
+  >(() =>
+    Promise.resolve({
+      sendCallId: "send-wizard-final",
+      outcome: "outcome_uncertain",
+      content: "Pressed Submit.",
+    }),
+  );
+  const recordSendOutcome = vi.fn<
+    NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+  >(({ sendCallId }) =>
+    Promise.resolve({
+      recorded: true,
+      sendCallId,
+      content: "Recorded confirmed.",
+    }),
+  );
+  const input = config(source, { submitApplication, recordSendOutcome });
+  input.authority.mode = "autonomous_submit";
+  input.hands.clickElement = () => {
+    source.stepLabel = "Step 2 of 2";
+    source.controls = [
+      {
+        ...nameControl(),
+        index: 0,
+        id: "availability",
+        name: "availability",
+        label: "Availability",
+        value: "",
+        formIndex: 0,
+      },
+      {
+        ...nameControl(),
+        index: 1,
+        id: "site-search",
+        name: "q",
+        label: "Site search",
+        value: "backend",
+        formIndex: 1,
+      },
+    ];
+    source.actions = [
+      {
+        index: 0,
+        formIndex: 0,
+        label: "Submit application",
+        visible: true,
+        disabled: false,
+      },
+    ];
+    return Promise.resolve({ ok: true, observedValue: "clicked Next" });
+  };
+
+  const result = await runApplyAgent(
+    input,
+    model([
+      {
+        name: "fill_fields",
+        args: {
+          fields: [{ tool: "type", ref: "c0", text: "alex@example.test" }],
+          thenContinue: "a0",
+        },
+      },
+      {
+        name: "fill_fields",
+        args: {
+          fields: [{ tool: "type", ref: "c0", text: "Immediate" }],
+        },
+      },
+      {
+        id: "send-wizard-final",
+        name: "submit_application",
+        args: { ref: "a0" },
+      },
+      {
+        name: "record_send_outcome",
+        args: {
+          sendCallId: "send-wizard-final",
+          outcome: "confirmed",
+          evidence: "Application received.",
+        },
+      },
+      done,
+    ]),
+  );
+
+  expect(result.outcome).toBe("submitted");
+  const expectedPairs = [
+    ["Email", "alex@example.test"],
+    ["Availability", "Immediate"],
+  ];
+  expect(
+    submitApplication.mock.calls[0]?.[1]?.review.reviewFilled?.map(
+      ({ label, answer }) => [label, answer.value],
+    ),
+  ).toEqual(expectedPairs);
+  expect(
+    result.reviewFilled?.map(({ label, answer }) => [label, answer.value]),
+  ).toEqual(expectedPairs);
+});
+
+test.each([
+  { onPage: "own_browser" as const, expectedBlocker: "browser_blocked" as const },
+  { onPage: "captcha" as const, expectedBlocker: "security_challenge" as const },
+])(
+  "pre-form Cloudflare Turnstile anti-bot handoff with onPage=$onPage settles as paused ($expectedBlocker), never declined",
+  async ({ onPage, expectedBlocker }) => {
+    const blockedUrl = "https://board.example.test/remote-jobs/acme-data-engineer";
+    const source = page({
+      url: blockedUrl,
+      title: "Just a moment...",
+      bodyText: "Performing security verification. Verify you are human.",
+      controls: [],
+      actions: [],
+    });
+    const input = config(source);
+    input.authority.mode = "autonomous_submit";
+    const result = await runApplyAgent(
+      input,
+      model([
+        {
+          name: "finish",
+          args: {
+            reason:
+              "Cloudflare Turnstile repeatedly reset after genuine checkbox attempts so the posting never loaded.",
+            needsPerson: true,
+            forPerson: [
+              {
+                onPage,
+                instructions:
+                  onPage === "own_browser"
+                    ? `Open ${blockedUrl} in your own browser to pass Cloudflare Turnstile and apply; your selected resume path is on this card.`
+                    : "Pass the Cloudflare Turnstile check on the open page and press Check again.",
+              },
+            ],
+          },
+        },
+      ]),
+    );
+
+    expect(result.outcome).toBe("paused");
+    expect(result.finalUrl).toBe(blockedUrl);
+    expect(result.pauses).toHaveLength(1);
+    expect(result.pauses[0]?.code).toBe("page_blocked");
+    expect(result.pauses[0]?.blocker).toMatchObject({
+      code: expectedBlocker,
+      requiresPerson: true,
+    });
+  },
+);

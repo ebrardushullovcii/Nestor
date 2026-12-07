@@ -8,6 +8,7 @@ import {
   bringPageToFrontBestEffort,
   buildChromeExecutableCandidates,
   findRunningChromeDebugPortInCommandLines,
+  formatDiscoveryWarning,
   isHttpUrlLike,
   isLikelyStalePage,
   isWarmPageReusable,
@@ -388,5 +389,46 @@ describe("playwright browser runtime utils", () => {
 
     const stub = resolveAgentDiscoveryChatWithTools(undefined);
     await expect(stub([], [])).rejects.toThrow(/does not support tool calling/);
+  });
+
+  test("formatDiscoveryWarning uses single-posting verification copy for requestedListing Turnstile/auth blocks and keeps board-search copy for searches", () => {
+    const turnstile = formatDiscoveryWarning({
+      requestedListing: true,
+      incomplete: true,
+      jobsReadCount: 0,
+      accessBlockerReason: "site_protection",
+      warning:
+        "Work left by the model: https://board.example.test/jobs/role-1 — Cloudflare Turnstile never passed",
+      error:
+        "Cloudflare Turnstile kept resetting after repeated checkbox clicks on https://board.example.test/jobs/role-1.",
+    });
+    expect(turnstile).toBe(
+      "Could not verify this posting because a site security check blocked access. Cloudflare Turnstile kept resetting after repeated checkbox clicks on https://board.example.test/jobs/role-1.",
+    );
+    expect(turnstile).not.toContain("Stopped early after reading");
+    expect(turnstile).not.toContain("How many were kept");
+    expect(turnstile).not.toContain("Work left by the model:");
+
+    const authBlocked = formatDiscoveryWarning({
+      requestedListing: true,
+      incomplete: true,
+      jobsReadCount: 0,
+      accessBlockerReason: "auth_required",
+      error: "Sign-in is required to view the vacancy.",
+    });
+    expect(authBlocked).toBe(
+      "Could not verify this posting because the site requires sign-in. Sign-in is required to view the vacancy.",
+    );
+
+    const searchStopped = formatDiscoveryWarning({
+      requestedListing: false,
+      incomplete: true,
+      jobsReadCount: 0,
+      warning: "Work left by the model: Page 2",
+      error: "Blocked by security check.",
+    });
+    expect(searchStopped).toBe(
+      "Stopped early after reading 0 listings from this site. How many were kept is shown with this search's results. Work left by the model: Page 2 Blocked by security check.",
+    );
   });
 });

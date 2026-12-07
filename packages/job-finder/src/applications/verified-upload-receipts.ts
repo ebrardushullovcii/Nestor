@@ -378,19 +378,48 @@ export function filterInvalidatedReviewAttachments(
 ): ApplicationReviewCard | null {
   if (!card || !card.attachments.length || !invalidations?.length) return card;
   const fallbackSanitized = sanitizePageUrl(card.pageUrl ?? fallbackPageUrl);
+  const removedAttachments: ApplicationReviewCard["attachments"] = [];
   const attachments = card.attachments.filter((attachment) => {
     const pageUrl =
       pageUrlFromFieldKey(attachment.fieldKey) ?? fallbackSanitized;
     const origin = originOfUrl(pageUrl);
-    return !invalidations.some((inv) =>
+    const invalidated = invalidations.some((inv) =>
       matchesUploadInvalidation(
         { origin, pageUrl, fileName: attachment.fileName },
         inv,
       ),
     );
+    if (invalidated) removedAttachments.push(attachment);
+    return !invalidated;
   });
-  if (attachments.length === card.attachments.length) return card;
-  return { ...card, attachments };
+  if (!removedAttachments.length) return card;
+  let letter = card.letter;
+  const letterFields = letter?.fields ?? [];
+  if (letter && letterFields.length) {
+    const removedFields = new Set(
+      removedAttachments.map((entry) => entry.field.trim().toLowerCase()),
+    );
+    const affected = letterFields.some((field) =>
+      removedFields.has(field.trim().toLowerCase()),
+    );
+    if (affected) {
+      const remainingFields = letterFields.filter((field) => {
+        const key = field.trim().toLowerCase();
+        return (
+          attachments.some(
+            (attachment) => attachment.field.trim().toLowerCase() === key,
+          ) ||
+          card.answers.some(
+            (answer) => answer.question.trim().toLowerCase() === key,
+          )
+        );
+      });
+      letter = remainingFields.length
+        ? { ...letter, fields: remainingFields }
+        : null;
+    }
+  }
+  return { ...card, attachments, letter };
 }
 
 /**

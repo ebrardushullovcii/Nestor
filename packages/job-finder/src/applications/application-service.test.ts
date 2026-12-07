@@ -112,6 +112,8 @@ const preparation = vi.hoisted(() => ({
   postSendClearedLabels: [] as string[],
   /** The file field the run saw accepted on the form, if any. */
   attachedField: "Resume" as string | null,
+  attachmentFieldKey: undefined as string | undefined,
+  observedFieldKeys: undefined as string[] | undefined,
   finalUrl: null as string | null,
   readAnswers:
     undefined as ApplicationPreparation.AgentApplicationPreparationInput["readReusableAnswers"],
@@ -223,11 +225,18 @@ vi.mock("../internal/agent-application-preparation", async (importOriginal) => {
         reviewCard: ApplicationReviewCardSchema.parse({
           siteLabel: "Replica",
           answers: preparation.answers,
-          pageUrl: input.executionInput.job.canonicalUrl,
+          ...(preparation.observedFieldKeys
+            ? { observedFieldKeys: [...preparation.observedFieldKeys] }
+            : {}),
+          pageUrl:
+            preparation.finalUrl ?? input.executionInput.job.canonicalUrl,
           preparedAt: new Date().toISOString(),
           attachments: preparation.attachedField
             ? [
                 {
+                  ...(preparation.attachmentFieldKey
+                    ? { fieldKey: preparation.attachmentFieldKey }
+                    : {}),
                   label: "Resume",
                   fileName: "resume.pdf",
                   field: preparation.attachedField,
@@ -1568,6 +1577,8 @@ afterEach(async () => {
   preparation.postSendClearedFieldKeys = [];
   preparation.postSendClearedLabels = [];
   preparation.attachedField = "Resume";
+  preparation.attachmentFieldKey = undefined;
+  preparation.observedFieldKeys = undefined;
   preparation.recordAttachmentIdentity = false;
   vi.useRealTimers();
   for (const cleanup of cleanups.splice(0)) await cleanup();
@@ -10185,3 +10196,374 @@ it.each(["running", "queued"] as const)(
     );
   },
 );
+
+it("retains Step 1 contact answers and attachment in review_json when a resumed keptPage Step 2 submits", async () => {
+  const f = await setup(1);
+  f.deps.authorityRepository = createSendGuards(f.jobs);
+  f.seed.settings.applicationAutomationMode = "autonomous_submit";
+  f.browser.transferApplicationPageBinding.mockResolvedValue(true);
+
+  const step1Url = "https://replica.test/oneclick/company/pub-2";
+  const step2Url = "https://replica.test/oneclick/company/pub-2/screening";
+
+  // Attempt 1 fills Step 1 contact fields + resume and Step 2 partial screening, then pauses in needs_you.
+  preparation.notReadyToSend = true;
+  preparation.finalUrl = step2Url;
+  preparation.attachedField = "Resume";
+  preparation.attachmentFieldKey = `${step1Url}||field:file:0|Resume`;
+  preparation.answers = [
+    {
+      fieldKey: `${step1Url}||field:text:0|First name`,
+      question: "First name",
+      answer: "Alex",
+      source: "your profile",
+      sourceId: "profile.firstName",
+      written: false,
+      groundedIn: [],
+    },
+    {
+      fieldKey: `${step1Url}||field:text:1|Email`,
+      question: "Email",
+      answer: "alex@example.test",
+      source: "your profile",
+      sourceId: "profile.email",
+      written: false,
+      groundedIn: [],
+    },
+    {
+      fieldKey: `${step2Url}||field:text:0|Availability`,
+      question: "Availability",
+      answer: "Immediate",
+      source: "your saved answers",
+      sourceId: "saved.1",
+      written: false,
+      groundedIn: [],
+    },
+  ];
+  preparation.observedFieldKeys = [
+    `${step1Url}||field:text:0|First name`,
+    `${step1Url}||field:text:1|Email`,
+    `${step2Url}||field:text:0|Availability`,
+  ];
+
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } }, "autonomous_submit");
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  const appRow = f.applications.listApplications().rows[0]!;
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({
+      ...ready(),
+      state: "paused",
+      questions: [
+        {
+          id: "q_contract",
+          prompt: "Comfortable with B2B contract?",
+          kind: "other",
+          answerControlType: "text",
+          isRequired: true,
+          detectedAt: "2026-12-07T10:00:00.000Z",
+          answerOptions: [],
+          suggestedAnswers: [],
+          submittedAnswer: null,
+          status: "detected",
+        },
+      ],
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(appRow.id)?.state).toBe("needs_you"),
+  );
+
+  // Attempt 2 starts already on Step 2: updates Availability, fills B2B contract, and submits.
+  const step2Filled = [
+    {
+      fieldKey: `${step2Url}||field:text:0|Availability`,
+      ref: "c0",
+      label: "Availability",
+      control: "text" as const,
+      questionKind: "other" as const,
+      at: "2026-12-07T10:05:00.000Z",
+      answer: {
+        value: "2 weeks",
+        kind: "other" as const,
+        sourceId: "chosen.c0",
+        sourceKind: "generated" as const,
+        provenanceLabel: "chosen for this application",
+        groundedIn: ["Updated on Step 2"],
+      },
+    },
+    {
+      fieldKey: `${step2Url}||field:text:1|Comfortable with B2B contract?`,
+      ref: "c1",
+      label: "Comfortable with B2B contract?",
+      control: "text" as const,
+      questionKind: "other" as const,
+      at: "2026-12-07T10:05:01.000Z",
+      answer: {
+        value: "Yes",
+        kind: "other" as const,
+        sourceId: "needsYou.1",
+        sourceKind: "answer_library" as const,
+        provenanceLabel: "your answer",
+        groundedIn: ["Needs you answer"],
+      },
+    },
+  ];
+  const step2ObservedKeys = [
+    `${step2Url}||field:text:0|Availability`,
+    `${step2Url}||field:text:1|Comfortable with B2B contract?`,
+  ];
+  preparation.attachedField = null;
+  preparation.attachmentFieldKey = undefined;
+  preparation.answers = [
+    {
+      fieldKey: `${step2Url}||field:text:0|Availability`,
+      question: "Availability",
+      answer: "2 weeks",
+      source: "chosen for this application",
+      sourceId: "chosen.c0",
+      written: true,
+      groundedIn: [],
+    },
+    {
+      fieldKey: `${step2Url}||field:text:1|Comfortable with B2B contract?`,
+      question: "Comfortable with B2B contract?",
+      answer: "Yes",
+      source: "your answer",
+      sourceId: "needsYou.1",
+      written: false,
+      groundedIn: [],
+    },
+  ];
+  preparation.observedFieldKeys = step2ObservedKeys;
+
+  // Answer the Needs You question so Attempt 2 resumes on Step 2 with keptPage: true.
+  const openTask = f.applications.needsYou.list().rows[0]!;
+  expect(openTask).toBeDefined();
+  f.applications.needsYou.answer({
+    id: openTask.id,
+    answer: "Yes",
+    remember: false,
+  });
+
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+
+  const submitObservation = {
+    identity: { id: "form-step2", revision: 1, digest: "b".repeat(64) },
+    page: {
+      origin: "https://replica.test",
+      safePath: "/oneclick/company/pub-2/screening",
+    },
+    complete: true,
+    controls: [
+      {
+        identity: { ref: "submit", signature: "d".repeat(64) },
+        ordinal: 0,
+        kind: "button" as const,
+        label: "Submit Application",
+        formIndex: 0,
+        action: {
+          origin: "https://replica.test",
+          safePath: "/oneclick/company/pub-2/screening",
+        },
+      },
+    ],
+  };
+  Object.assign(f.browser, {
+    observeApplicationForm: () => Promise.resolve(submitObservation),
+    executeExactlyOneFinalAction: vi.fn<
+      NonNullable<BrowserSessionRuntime["executeExactlyOneFinalAction"]>
+    >(async (_source, input) => {
+      const control = submitObservation.controls[0]!;
+      expect(await input.veto({ observation: submitObservation, control })).toBe(
+        true,
+      );
+      return {
+        outcome: "outcome_uncertain" as const,
+        reason: "action_issued" as const,
+        observation: submitObservation,
+        control,
+        facts: {
+          actionAttempted: true,
+          actionIssued: true,
+          actionCompleted: true,
+          pageBefore: submitObservation.page,
+          pageAfter: submitObservation.page,
+          urlChanged: false,
+          requestsObservedDuringAction: 1,
+          requestsAfterClick: [
+            {
+              method: "POST",
+              host: "replica.test",
+              path: "/oneclick/company/pub-2/submit",
+              status: 200,
+              failure: null,
+              finalSubmit: true,
+            },
+          ],
+        },
+      };
+    }),
+  });
+  const submitted = await preparation.submitApplication!(
+    {
+      actionRef: "submit",
+      actionLabel: "Submit Application",
+      callId: "send-step2",
+    },
+    {
+      observation: {
+        pageUrl: step2Url,
+        headings: ["Screening questions"],
+        step: { label: null, index: null, total: null },
+        answeredFields: ["Availability", "Comfortable with B2B contract?"],
+        missingRequiredFields: [],
+        invalidFields: [],
+      },
+      review: {
+        reviewFilled: step2Filled,
+        reviewAttachments: [],
+        reviewObservedFieldKeys: step2ObservedKeys,
+      },
+    },
+  );
+  expect(submitted.outcome).toBe("outcome_uncertain");
+  expect(
+    await preparation.recordSendOutcome!({
+      sendCallId: submitted.sendCallId!,
+      outcome: "confirmed",
+      evidence: "Application submitted.",
+      pageUrl: step2Url,
+    }),
+  ).toMatchObject({ recorded: true });
+
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({
+      ...ready(),
+      state: "submitted",
+      submittedAt: "2026-12-07T10:05:10.000Z",
+      outcome: "submitted",
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(appRow.id)?.state).toBe("submitted"),
+  );
+
+  const persistedReview = f.applications.getWork(appRow.id)?.reviewCard;
+  expect(
+    persistedReview?.answers.map(({ question, answer }) => [question, answer]),
+  ).toEqual([
+    ["First name", "Alex"],
+    ["Email", "alex@example.test"],
+    ["Availability", "2 weeks"],
+    ["Comfortable with B2B contract?", "Yes"],
+  ]);
+  expect(persistedReview?.attachments).toEqual([
+    expect.objectContaining({
+      field: "Resume",
+      fileName: "resume.pdf",
+      retained: true,
+    }),
+  ]);
+});
+
+it("records a pre-form Cloudflare Turnstile own_browser handoff as needs_you (blocked) with the blocked posting URL, never stopped", async () => {
+  const f = await setup(1);
+  f.seed.settings.applicationAutomationMode = "autonomous_submit";
+  const blockedUrl = f.jobs.getJob(f.ids[0]!)!.url;
+  preparation.notReadyToSend = true;
+  preparation.answers = [];
+  preparation.attachedField = null;
+  preparation.finalUrl = blockedUrl;
+  preparation.blocker = {
+    code: "browser_blocked",
+    requiresPerson: true,
+    summary:
+      "Cloudflare Turnstile kept resetting on this posting. Open it in your own browser to continue.",
+    detail:
+      "Cloudflare Turnstile kept resetting on this posting. Open it in your own browser to continue.",
+    nextActionLabel: "Open in my browser",
+  };
+
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } }, "autonomous_submit");
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  const appRow = f.applications.listApplications().rows[0]!;
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({
+      ...ready(),
+      state: "paused",
+      blocker: {
+        code: "browser_blocked",
+        summary: "Cloudflare Turnstile kept resetting.",
+        detail:
+          "Cloudflare Turnstile kept resetting on this posting. Open it in your own browser to continue.",
+      },
+    }),
+  );
+
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(appRow.id)?.state).toBe("blocked"),
+  );
+  const rawRow = f.jobs
+    .sql("SELECT state, disposition FROM applications WHERE id = ?")
+    .get(appRow.id) as { state: string; disposition: string | null };
+  expect(rawRow).toEqual({ state: "needs_you", disposition: "blocked" });
+  const tasks = f.applications.needsYou.list().rows;
+  expect(tasks).toContainEqual(
+    expect.objectContaining({
+      kind: "captcha",
+      blockedUrl: new URL(blockedUrl).origin + new URL(blockedUrl).pathname,
+    }),
+  );
+});
+
+it("preserves query parameters on query-identified posting URLs during pre-form own_browser handoffs", async () => {
+  const f = await setup(1);
+  f.seed.settings.applicationAutomationMode = "autonomous_submit";
+  const queryPostingUrl = "https://replica.test/posting?id=42";
+  f.jobs
+    .sql("UPDATE jobs SET url = ? WHERE id = ?")
+    .run(queryPostingUrl, f.ids[0]!);
+  preparation.notReadyToSend = true;
+  preparation.answers = [];
+  preparation.attachedField = null;
+  preparation.finalUrl = `${queryPostingUrl}&__cf_chl_tk=opaque-token`;
+  preparation.blocker = {
+    code: "browser_blocked",
+    requiresPerson: true,
+    summary:
+      "Cloudflare Turnstile kept resetting before the posting loaded. Open it in your own browser to continue.",
+    detail:
+      "Cloudflare Turnstile kept resetting before the posting loaded. Open it in your own browser to continue.",
+    nextActionLabel: "Open in my browser",
+  };
+
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } }, "autonomous_submit");
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  const appRow = f.applications.listApplications().rows[0]!;
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({
+      ...ready(),
+      state: "paused",
+      blocker: {
+        code: "browser_blocked",
+        summary: "Cloudflare Turnstile kept resetting.",
+        detail:
+          "Cloudflare Turnstile kept resetting before the posting loaded.",
+      },
+    }),
+  );
+
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(appRow.id)?.state).toBe("blocked"),
+  );
+  const tasks = f.applications.needsYou.list().rows;
+  expect(tasks).toContainEqual(
+    expect.objectContaining({
+      kind: "captcha",
+      blockedUrl: queryPostingUrl,
+    }),
+  );
+});

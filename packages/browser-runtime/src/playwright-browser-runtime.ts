@@ -133,6 +133,7 @@ import {
   buildChromeExecutableCandidates,
   buildQuerySummary,
   findRunningChromeDebugPortForUserDataDir,
+  formatDiscoveryWarning,
   isHttpUrlLike,
   isWarmPageReusable,
   isTcpPortReachable,
@@ -4020,24 +4021,16 @@ export function createBrowserAgentRuntime(
             agentOptions.searchPreferences.locations,
             agentOptions.siteLabel,
           ),
-          warning:
-            [
-              // Never states a SAVED count. What the runtime holds is the
-              // volume it read off the site; what a search keeps is decided
-              // afterwards, by the run that dedupes and retains. Reporting
-              // the first number as the second is how one screen carried
-              // "Stopped early with 24 jobs saved" beside its own "15
-              // results" — three numbers for one population, and at most one
-              // of them true. The kept count belongs to the run report, and
-              // this sentence points at it instead of guessing.
-              result.incomplete
-                ? `Stopped early after reading ${result.jobs.length} listing${result.jobs.length === 1 ? "" : "s"} from this site. How many were kept is shown with this search's results.`
-                : null,
-              result.warning ?? null,
-              result.error ?? null,
-            ]
-              .filter(Boolean)
-              .join(" ") || null,
+          // Never states a SAVED count for board searches; single-job listing
+          // verification uses single-posting copy rather than search-stage text.
+          warning: formatDiscoveryWarning({
+            requestedListing: Boolean(agentOptions.requestedListing),
+            incomplete: Boolean(result.incomplete),
+            jobsReadCount: result.jobs.length,
+            accessBlockerReason: result.accessBlockerReason ?? null,
+            warning: result.warning ?? null,
+            error: result.error ?? null,
+          }),
           inventoryCompleteness: "partial",
           jobs: result.jobs,
           agentMetadata: {
