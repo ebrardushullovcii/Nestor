@@ -194,7 +194,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
       function: {
         name: "click",
         description:
-          "Press a button, link, card, tab, a cookie banner's Reject or Essential only, or the close cross on a chat widget. Never accept optional cookies or tracking. Follow the person's browser and declaration settings (including marketing or future-role contact consent).",
+          "Press a button, link, card, tab, a cookie banner's Reject or Essential only, or the close cross on a chat widget. Never accept optional cookies or tracking. Follow the person's browser and declaration settings (including marketing or future-role contact consent). Never use click for a final application Send button (including webmail/Gmail compose in an auxiliary tab); use submit_application so the send ledger records pre-send intent first.",
         parameters: {
           type: "object",
           properties: {
@@ -342,7 +342,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
       function: {
         name: "submit_application",
         description:
-          "Say the form is complete and this is the button that sends it. First read the fresh page returned by fill_fields or observe and dismiss ordinary cookie banners, newsletter dialogs, and chat overlays using their own controls; readable fields can still have a covered send button. Job Finder writes a durable intent and presses it once per call ID. A press on the observed emailed-code verification form continues its original sendCallId, including after an uncertain report. Inspect the returned page and request facts and record the observed outcome with record_send_outcome.",
+          "Use this for every final application send—including a webmail/Gmail compose Send button in an auxiliary tab—never send an application with click or press_key (such as Ctrl+Enter or Cmd+Enter). First read the fresh page returned by fill_fields or observe and dismiss ordinary cookie banners, newsletter dialogs, and chat overlays using their own controls; readable fields can still have a covered send button. Job Finder writes a durable pre-send intent and presses the Send control once per call ID. A press on the observed emailed-code verification form continues its original sendCallId, including after an uncertain report. Inspect the returned page and request facts and record the observed outcome with record_send_outcome.",
         parameters: {
           type: "object",
           properties: { ref: { type: "string" } },

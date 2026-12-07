@@ -288,6 +288,9 @@ describe("createApplySystemPrompt", () => {
           ? "send with submit_application"
           : "finish Ready without pressing Send",
       );
+      expect(prompt).toContain(
+        "Use submit_application for any press that may send an application (including a mail client's application Send)—including in auxiliary tabs; never send via click or press_key (Ctrl+Enter/Cmd+Enter).",
+      );
     });
 
     it("surfaces an own-words declaration before drafting its essays", () => {

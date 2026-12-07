@@ -430,12 +430,20 @@ async function readApplyFrame(frame: Frame, frameIndex: number) {
                 element.getAttribute("aria-disabled") === "true",
               ...(form
                 ? {
-                    formAction: new URL(
-                      (actionElement?.hasAttribute("formaction")
+                    formAction: (() => {
+                      const declared = actionElement?.hasAttribute("formaction")
                         ? actionElement.formAction
-                        : form.getAttribute("action")) || window.location.href,
-                      document.baseURI,
-                    ).toString(),
+                        : form.getAttribute("action");
+                      const fallback =
+                        window.location.protocol === "http:" ||
+                        window.location.protocol === "https:"
+                          ? `${window.location.origin}${window.location.pathname}${window.location.search}`
+                          : window.location.href;
+                      return new URL(
+                        declared || fallback,
+                        document.baseURI,
+                      ).toString();
+                    })(),
                     formMethod: (
                       (actionElement?.hasAttribute("formmethod")
                         ? actionElement.formMethod
@@ -2505,12 +2513,20 @@ export function collectApplyDocumentSnapshot(
         ...(form
           ? {
               formIndex: Array.from(document.forms).indexOf(form),
-              formAction: new URL(
-                (actionElement?.hasAttribute("formaction")
+              formAction: (() => {
+                const declared = actionElement?.hasAttribute("formaction")
                   ? actionElement.formAction
-                  : form.getAttribute("action")) || window.location.href,
-                document.baseURI,
-              ).toString(),
+                  : form.getAttribute("action");
+                const fallback =
+                  window.location.protocol === "http:" ||
+                  window.location.protocol === "https:"
+                    ? `${window.location.origin}${window.location.pathname}${window.location.search}`
+                    : window.location.href;
+                return new URL(
+                  declared || fallback,
+                  document.baseURI,
+                ).toString();
+              })(),
               formMethod: (
                 (actionElement?.hasAttribute("formmethod")
                   ? actionElement.formMethod

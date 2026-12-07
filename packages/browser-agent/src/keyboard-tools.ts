@@ -43,7 +43,7 @@ export const KEYBOARD_TOOL_DEFINITIONS: AgentLoopToolDefinition[] = [
     function: {
       name: "press_key",
       description:
-        "Press a keyboard key on an element or on the active page. Use for Enter, Escape, Tab, ArrowDown, ControlOrMeta+A, Backspace and keyboard-only controls. Omit ref to keep the current focus.",
+        "Press a keyboard key on an element or on the active page. Use for Enter, Escape, Tab, ArrowDown, ControlOrMeta+A, Backspace and keyboard-only controls. Never use press_key shortcuts (such as Ctrl+Enter or Cmd+Enter) to submit an application or send an application email in an auxiliary tab; use submit_application on the Send button so the send ledger records intent before dispatch. Omit ref to keep the current focus.",
       parameters: {
         type: "object",
         properties: { ref: { type: "string" }, key: { type: "string" } },

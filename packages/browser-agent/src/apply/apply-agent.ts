@@ -88,6 +88,7 @@ import {
 import { buildCoverLetterRequest, isCoverLetterControl } from "./cover-letter";
 import { reviewFieldKey, screenKey } from "./form-replay";
 import {
+  buildTrackedAttemptedAttachment,
   clearSupersededAttachmentsOnUpload,
   reconcileTrackedAttachments,
   sanitizeUploadPageUrl,
@@ -97,7 +98,18 @@ import {
   type RetainedAttachmentSeen,
   type TrackedAttemptedAttachment,
 } from "./attachment-retention";
-import { controlValueFingerprint } from "./form-facts";
+import {
+  buildAuxiliaryAttachmentReceiptMeta,
+  buildAuxiliarySendPrePressSnapshot,
+  evictAuxiliaryTabAttachments,
+  evictClosedAuxiliaryTabAttachments,
+  resolveAuxiliaryTabPrivacy,
+  resolveFinalReviewAttachments,
+} from "./auxiliary-tab-attachments";
+import {
+  controlValueFingerprint,
+  countPositiveNonEditableFileMentions,
+} from "./form-facts";
 import { createFieldWriteLedger } from "./field-write-changes";
 import { questionLabel } from "./question-text";
 import {
@@ -602,9 +614,13 @@ async function runApplyAgentPrivate(
     });
   };
   const reconcileAttachments = (observation: ApplyFormObservation) => {
+    const activeTabId = auxiliaryTab(observation)?.id;
     reconcileTrackedAttachments({
       observation,
-      sendingFormActive: Boolean(sendingForm),
+      sendingFormActive: activeTabId
+        ? sendingAuxiliaryTab?.tabId === activeTabId
+        : Boolean(sendingForm),
+      ...(activeTabId ? { activeTabId } : {}),
       fieldKeyFor,
       attemptedAttachments,
       reviewAttachments,
@@ -627,6 +643,12 @@ async function runApplyAgentPrivate(
     frame: string;
     scopeKey?: string | undefined;
   } | null = null;
+  let sendingAuxiliaryTab: { sendCallId: string; tabId: string } | null = null;
+  const privateAuxiliaryTabs = new Set<string>();
+  const sendAttachmentSnapshots = new Map<
+    string,
+    ApplyAgentResult["attachments"]
+  >();
   let page: ApplyFormObservation | null = null;
   let sendOutcome: "submitted" | "failed" | "uncertain" | "waiting" | null =
     null;
@@ -681,6 +703,21 @@ async function runApplyAgentPrivate(
     url?.split(/[?#]/u)[0] ?? null;
   const auxiliaryTab = (observation: ApplyFormObservation | null) =>
     observation?.tabs?.find((tab) => tab.active && !tab.primary);
+  const primaryCandidateUrls = (observation: ApplyFormObservation) => [
+    primaryObservation?.url,
+    observation.tabs?.find((tab) => tab.primary)?.url,
+    config.application.startingUrl,
+  ];
+  const auxiliaryPrivacy = (
+    observation: ApplyFormObservation,
+    tabId: string,
+  ) =>
+    resolveAuxiliaryTabPrivacy({
+      observation,
+      tabId,
+      privateAuxiliaryTabs,
+      primaryCandidateUrls: primaryCandidateUrls(observation),
+    });
   const verificationLookup = createVerificationLookupTrace(() =>
     auxiliaryTab(page),
   );
@@ -1208,6 +1245,27 @@ async function runApplyAgentPrivate(
         saveProgress(primaryObservation);
       }
     }
+    if (outcome === "failed") {
+      sendAttachmentSnapshots.delete(id);
+      const failedAuxTabId =
+        sendingAuxiliaryTab?.sendCallId === id
+          ? sendingAuxiliaryTab.tabId
+          : pressedSends.get(id)?.tabId;
+      if (sendingAuxiliaryTab?.sendCallId === id) sendingAuxiliaryTab = null;
+      if (failedAuxTabId && sendingAuxiliaryTab?.tabId !== failedAuxTabId) {
+        if (page && auxiliaryTab(page)?.id === failedAuxTabId) {
+          reconcileAttachments(page);
+        } else {
+          evictAuxiliaryTabAttachments(
+            failedAuxTabId,
+            attemptedAttachments,
+            reviewAttachments,
+            retainedAttachmentsSeen,
+          );
+        }
+        if (page) saveProgress(page);
+      }
+    }
   };
   let applicationClosed = false;
   let duplicateOfApplication: number | undefined;
@@ -1232,7 +1290,11 @@ async function runApplyAgentPrivate(
     const activeAuxiliary = auxiliaryTab(next);
     verificationLookup.observe(activeAuxiliary);
     if (!activeAuxiliary) setAuxiliaryVerificationTraceOmitted(false);
-    else if (isVerificationMailboxUrl(next.url)) {
+    else if (
+      isVerificationMailboxUrl(next.url) ||
+      privateAuxiliaryTabs.has(activeAuxiliary.id)
+    ) {
+      privateAuxiliaryTabs.add(activeAuxiliary.id);
       setAuxiliaryVerificationTraceOmitted(true);
       rememberPrivateMailboxText(
         [
@@ -1243,11 +1305,30 @@ async function runApplyAgentPrivate(
           .filter(Boolean)
           .join("\n"),
       );
-    }
+    } else setAuxiliaryVerificationTraceOmitted(false);
+    evictClosedAuxiliaryTabAttachments({
+      tabs: next.tabs,
+      liveSendTabIds: new Set(
+        [...pressedSends.entries()]
+          .filter(
+            ([id, press]) => press.tabId && sendDecisions.get(id) !== "failed",
+          )
+          .map(([, press]) => press.tabId!),
+      ),
+      privateAuxiliaryTabs,
+      attemptedAttachments,
+      reviewAttachments,
+      retainedAttachmentsSeen,
+    });
     const codeControl = verificationControl(next);
     setVerificationPagePrivate(codeControl !== undefined);
     page = next;
-    if (activeAuxiliary) return;
+    if (activeAuxiliary) {
+      if (sendingAuxiliaryTab?.tabId !== activeAuxiliary.id) {
+        reconcileAttachments(next);
+      }
+      return;
+    }
     formObservationSeq += 1;
     seedRetainedAttachments(next);
     primaryObservation = next;
@@ -2246,8 +2327,12 @@ async function runApplyAgentPrivate(
     }
     // A fresh edit belongs to the current form, even while a previous
     // press is still open in the ledger.
-    if (outcome.kind === "attached" && !auxiliaryTab(before))
-      sendingForm = null;
+    if (outcome.kind === "attached") {
+      const activeAux = auxiliaryTab(before);
+      if (!activeAux) sendingForm = null;
+      else if (sendingAuxiliaryTab?.tabId === activeAux.id)
+        sendingAuxiliaryTab = null;
+    }
     if (
       outcome.kind === "refused" &&
       !auxiliaryTab(before) &&
@@ -2377,18 +2462,39 @@ async function runApplyAgentPrivate(
         break;
       }
       case "attached": {
-        if (auxiliaryTab(before)) {
-          content = "The browser gave the file to the auxiliary tab.";
-          break;
-        }
+        const activeAux = auxiliaryTab(before);
         const control =
           "ref" in proposal
             ? before.controls.find((c) => c.ref === proposal.ref)
             : undefined;
-        const fieldKey = control
+        const defaultFieldKey = control
           ? fieldKeyFor(before, control)
           : outcome.attachment.controlLabel;
-        const entry = { ...outcome.attachment, fieldKey };
+        const auxPrivacy = activeAux
+          ? auxiliaryPrivacy(before, activeAux.id)
+          : undefined;
+        const auxMeta =
+          activeAux && auxPrivacy
+            ? buildAuxiliaryAttachmentReceiptMeta({
+                isolateReceipt: auxPrivacy.isolateReceipt,
+                privateMailbox: auxPrivacy.privateMailbox,
+                primaryUrl: auxPrivacy.primaryUrl,
+                fallbackFieldKey: defaultFieldKey,
+                fallbackControlLabel: outcome.attachment.controlLabel,
+                controlRef:
+                  control?.ref ?? ("ref" in proposal ? proposal.ref : undefined),
+                documentId: outcome.attachment.documentId,
+                fileName: outcome.attachment.fileName,
+                tabOrigin: before.origin,
+                tabUrl: before.url,
+              })
+            : undefined;
+        const fieldKey = auxMeta?.fieldKey ?? defaultFieldKey;
+        const entry = {
+          ...outcome.attachment,
+          fieldKey,
+          ...(auxMeta ? { controlLabel: auxMeta.controlLabel } : {}),
+        };
         attachments.push(entry);
         const screen = screenKey(before);
         const frame = JSON.stringify(control?.frame);
@@ -2397,6 +2503,10 @@ async function runApplyAgentPrivate(
           entry,
           screen,
           origin: before.origin,
+          ...(auxMeta?.receiptOrigin
+            ? { receiptOrigin: auxMeta.receiptOrigin }
+            : {}),
+          ...(activeAux ? { auxiliaryTabId: activeAux.id } : {}),
           frame,
           documentCatalog,
           attemptedAttachments,
@@ -2404,18 +2514,27 @@ async function runApplyAgentPrivate(
           retainedAttachmentsSeen,
           priorUploadReceipts,
         });
-        attemptedAttachments.set(fieldKey, {
-          entry,
-          screen,
-          origin: before.origin,
-          ...(sanitizeUploadPageUrl(before.url)
-            ? { pageUrl: sanitizeUploadPageUrl(before.url) }
-            : {}),
-          frame,
-          controlKey: control?.fileControlKey,
-          ref: control?.ref ?? "",
-          ...(pendingReplaced ? { pendingReplaced } : {}),
-        });
+        attemptedAttachments.set(
+          fieldKey,
+          buildTrackedAttemptedAttachment({
+            entry,
+            screen,
+            origin: before.origin,
+            url: before.url,
+            frame,
+            controlKey: control?.fileControlKey,
+            ref: control?.ref ?? "",
+            auxiliaryTabId: activeAux?.id,
+            auxMeta,
+            baselineChipCount: activeAux
+              ? countPositiveNonEditableFileMentions(
+                  before,
+                  outcome.attachment.fileName,
+                )
+              : undefined,
+            pendingReplaced,
+          }),
+        );
         reconcileAttachments(outcome.observation);
         const retained = reviewAttachments.get(fieldKey);
         const attachedThisUpload = Boolean(
@@ -2478,9 +2597,15 @@ async function runApplyAgentPrivate(
         }
         // A new press uses the fresh form, even if an earlier send still has
         // an unresolved outcome. Its ledger entry and snapshot stay intact.
-        if (sendingForm && !auxiliaryTab(prePress)) {
+        const activeAuxiliaryTab = auxiliaryTab(prePress);
+        if (sendingForm && !activeAuxiliaryTab) {
           sendingForm = null;
           reconcileReview(prePress);
+        }
+        if (activeAuxiliaryTab) {
+          if (sendingAuxiliaryTab?.tabId === activeAuxiliaryTab.id)
+            sendingAuxiliaryTab = null;
+          reconcileAttachments(prePress);
         }
         const sendPage = prePress.url?.split(/[?#]/u)[0];
         const sendOrigin =
@@ -2585,9 +2710,22 @@ async function runApplyAgentPrivate(
             .map((control) => fieldKeyFor(prePress, control)),
         );
         for (const key of reviewAttachments.keys()) {
+          const tracked = attemptedAttachments.get(key);
+          if (activeAuxiliaryTab) {
+            if (
+              tracked?.auxiliaryTabId !== activeAuxiliaryTab.id ||
+              tracked.origin !== prePress.origin
+            ) {
+              reviewAttachments.delete(key);
+            }
+            continue;
+          }
+          if (tracked?.auxiliaryTabId !== undefined) {
+            reviewAttachments.delete(key);
+            continue;
+          }
           const attachmentOrigin =
-            fieldOwners.get(key)?.frameOrigin ??
-            attemptedAttachments.get(key)?.origin;
+            fieldOwners.get(key)?.frameOrigin ?? tracked?.origin;
           const retainedOffScreen =
             Boolean(sendEffectiveOrigin) &&
             attachmentOrigin === sendEffectiveOrigin &&
@@ -2638,33 +2776,45 @@ async function runApplyAgentPrivate(
         const submitApplication = config.submitApplication;
         const submitReviewFilled = safeReviewFilled();
         const submitReviewAttachments = [...reviewAttachments.values()];
+        const prePressSnapshot =
+          url &&
+          ["http:", "https:"].includes(url.protocol) &&
+          !activeAuxiliaryTab
+            ? {
+                observation: {
+                  pageUrl: url.origin + url.pathname,
+                  headings: prePress.headings.map(({ text }) =>
+                    redactVerificationText(text),
+                  ),
+                  step: prePress.step,
+                  answeredFields: fieldNames((control) => control.answered),
+                  missingRequiredFields: fieldNames(
+                    (control) => control.required && !control.answered,
+                  ),
+                  invalidFields: fieldNames((control) => control.invalid),
+                },
+                review: {
+                  reviewFilled: submitReviewFilled,
+                  reviewAttachments: submitReviewAttachments,
+                  reviewObservedFieldKeys: [...observedFields],
+                },
+              }
+            : activeAuxiliaryTab
+              ? buildAuxiliarySendPrePressSnapshot({
+                  isolateReceipt: auxiliaryPrivacy(
+                    prePress,
+                    activeAuxiliaryTab.id,
+                  ).isolateReceipt,
+                  prePressUrl: prePress.url,
+                  primaryCandidateUrls: primaryCandidateUrls(prePress),
+                  attachments: submitReviewAttachments,
+                })
+              : undefined;
         let receipt: Awaited<ReturnType<typeof submitApplication>>;
         try {
           receipt = await submitApplication(
             decision,
-            url &&
-              ["http:", "https:"].includes(url.protocol) &&
-              !auxiliaryTab(prePress)
-              ? {
-                  observation: {
-                    pageUrl: url.origin + url.pathname,
-                    headings: prePress.headings.map(({ text }) =>
-                      redactVerificationText(text),
-                    ),
-                    step: prePress.step,
-                    answeredFields: fieldNames((control) => control.answered),
-                    missingRequiredFields: fieldNames(
-                      (control) => control.required && !control.answered,
-                    ),
-                    invalidFields: fieldNames((control) => control.invalid),
-                  },
-                  review: {
-                    reviewFilled: submitReviewFilled,
-                    reviewAttachments: submitReviewAttachments,
-                    reviewObservedFieldKeys: [...observedFields],
-                  },
-                }
-              : undefined,
+            prePressSnapshot,
             () => {
               browserActionStarted = true;
             },
@@ -2701,13 +2851,18 @@ async function runApplyAgentPrivate(
         if (receipt.outcome) {
           // After a press, a form that resets is not undoing the model's writes.
           fieldWrites.clear();
-          if (!auxiliaryTab(prePress)) {
+          if (!activeAuxiliaryTab) {
             preSendReviewSnapshot = {
               filled: submitReviewFilled,
               attachments: submitReviewAttachments,
             };
             postSendClearedFieldKeys.clear();
             postSendClearedLabels.clear();
+          }
+          if (receipt.outcome !== "not_submitted") {
+            sendAttachmentSnapshots.set(sendCallId, [
+              ...submitReviewAttachments,
+            ]);
           }
           sendToolCalls.set(callId, sendCallId);
           updateSendOutcome(
@@ -2718,7 +2873,7 @@ async function runApplyAgentPrivate(
                 ? "failed"
                 : "uncertain",
           );
-          const tabId = auxiliaryTab(prePress)?.id;
+          const tabId = activeAuxiliaryTab?.id;
           if (!tabId && receipt.outcome !== "not_submitted")
             sendingForm = {
               sendCallId,
@@ -2727,6 +2882,8 @@ async function runApplyAgentPrivate(
               scopeKey: hasMatchingField ? sendControl?.scopeKey : undefined,
               frame: sendFrame,
             };
+          else if (tabId && receipt.outcome !== "not_submitted")
+            sendingAuxiliaryTab = { sendCallId, tabId };
           pressedSends.set(sendCallId, {
             at: now().toISOString(),
             url: prePress.url ?? null,
@@ -2962,6 +3119,7 @@ async function runApplyAgentPrivate(
         saveProgress(observation);
       },
       describeView,
+      privateAuxiliaryTabs,
     ),
   );
   domainTools.push(
@@ -3481,9 +3639,17 @@ async function runApplyAgentPrivate(
           parsed.data.evidence,
         );
         const buckets = sendOutcomeBuckets();
+        const sendPress = pressedSends.get(sendCallId);
+        const privateSendUrl =
+          (sendPress?.tabId && privateAuxiliaryTabs.has(sendPress.tabId)) ||
+          Boolean(
+            page &&
+              auxiliaryTab(page) &&
+              privateAuxiliaryTabs.has(auxiliaryTab(page)!.id),
+          );
         traceApplyLifecycle({
           event: "apply_send_outcome",
-          url: pressedSends.get(sendCallId)?.url ?? page?.url ?? null,
+          url: privateSendUrl ? null : (sendPress?.url ?? page?.url ?? null),
           sendCallId,
           outcome: parsed.data.outcome,
           confirmedCount: buckets.confirmedIds.length,
@@ -3931,24 +4097,21 @@ async function runApplyAgentPrivate(
       }
       return [...merged.values()];
     };
-    const finalReviewAttachments = (): ApplyAgentResult["attachments"] => {
-      const current = [...reviewAttachments.values()];
-      if (
-        !ownBrowserHandoff ||
-        sendOutcome === "submitted" ||
-        !preSendReviewSnapshot
-      ) {
-        return current;
-      }
-      const merged = new Map<string, ApplyAgentResult["attachments"][number]>();
-      for (const entry of preSendReviewSnapshot.attachments) {
-        merged.set(entry.fieldKey ?? entry.controlLabel, entry);
-      }
-      for (const entry of current) {
-        merged.set(entry.fieldKey ?? entry.controlLabel, entry);
-      }
-      return [...merged.values()];
-    };
+    const finalReviewAttachments = () =>
+      resolveFinalReviewAttachments({
+        sendOutcome,
+        ownBrowserHandoff,
+        reviewAttachments,
+        attemptedAttachments,
+        sendDecisions,
+        sendAttachmentSnapshots,
+        auxiliarySendCallIds: new Set(
+          [...pressedSends.entries()]
+            .filter(([, press]) => Boolean(press.tabId))
+            .map(([id]) => id),
+        ),
+        preSendReviewSnapshot,
+      });
     const sanitizedAlreadyApplied = alreadyApplied
       ? {
           ...alreadyApplied,

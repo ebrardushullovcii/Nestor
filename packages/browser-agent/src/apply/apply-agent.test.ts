@@ -11290,3 +11290,989 @@ test.each([
     });
   },
 );
+
+test("auxiliary mailbox PDF upload is retained in pre-send snapshot, progress, and reviewAttachments after compose closes without leaking mailbox URLs or text", async () => {
+  const employerUrl = "https://employer.example.test/jobs/qa-engineer";
+  const mailUrl = "https://mail.google.com/mail/u/0/#inbox?compose=new";
+  const secretBody = "Private mailbox subject and draft body should never leak";
+  const resumeBytes = new TextEncoder().encode("%PDF-1.4\nsynthetic-cv-bytes");
+  const resumeSha256 = createHash("sha256").update(resumeBytes).digest("hex");
+  const fileName = "alex-example-resume.pdf";
+  const documentId = "document_resume_synth_402";
+
+  const hiddenMailFileInput: RawApplyControl = {
+    ...nameControl(),
+    id: "mail-file-input",
+    name: "Filedata",
+    inputType: "file",
+    label: `Attach files — ${secretBody}`,
+    value: "",
+    visible: false,
+    upload: { described: "", nearby: "", shown: false, inputFiles: [] },
+  };
+  const employer = page({
+    url: employerUrl,
+    title: "QA Engineer",
+    bodyText: "Send your CV by email to hiring@employer.example.test",
+    controls: [],
+    actions: [],
+  });
+  const formTab = {
+    id: "form",
+    url: employerUrl,
+    title: "QA Engineer",
+    active: true,
+    primary: true,
+  };
+  const source = { ...employer, tabs: [formTab] };
+  const savedProgress: ApplicationAttemptProgress[] = [];
+  const submitApplication = vi.fn<
+    NonNullable<ApplyAgentConfig["submitApplication"]>
+  >(() => {
+    // Webmail removes the compose dialog and attachment chip after Send while
+    // keeping its body-level hidden <input type="file"> empty.
+    source.bodyText = "Message sent";
+    source.actions = [];
+    hiddenMailFileInput.upload = {
+      described: "",
+      nearby: "",
+      shown: false,
+      inputFiles: [],
+    };
+    return Promise.resolve({
+      outcome: "outcome_uncertain" as const,
+      sendCallId: "mail-send-402",
+      content: "Send ledger: sendCallId=mail-send-402, outcome_uncertain.",
+    });
+  });
+  const recordSendOutcome = vi.fn<
+    NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+  >(() => Promise.resolve({ recorded: true, content: "Recorded confirmed." }));
+
+  const input = config(source, {
+    submitApplication,
+    recordSendOutcome,
+    saveAttemptProgress: (progress) => savedProgress.push(progress),
+  });
+  input.authority.mode = "autonomous_submit";
+  input.application.startingUrl = employerUrl;
+  input.sources.documents = [
+    {
+      id: documentId,
+      fileName,
+      label: "Tailored CV",
+      kind: "resume",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(resumeBytes),
+    },
+  ];
+  input.hands.openTab = (url) => {
+    Object.assign(source, {
+      url,
+      title: `Compose — ${secretBody}`,
+      bodyText: `New Message\n${secretBody}`,
+      controls: [hiddenMailFileInput],
+      actions: [{ index: 0, label: "Send", visible: true, disabled: false }],
+      tabs: [
+        { ...formTab, active: false },
+        { id: "tab1", url, title: "Compose", active: true, primary: false },
+      ],
+    });
+    return Promise.resolve({ ok: true as const, url });
+  };
+  input.hands.uploadFile = (_ref, uploaded) => {
+    // Webmail empties the hidden file input immediately and renders the
+    // confirmed attachment chip inside the compose dialog body (resumable
+    // upload where network carrier is undefined).
+    hiddenMailFileInput.upload = {
+      described: "",
+      nearby: "",
+      shown: false,
+      inputFiles: [],
+    };
+    source.bodyText = `New Message\n${secretBody}\n${uploaded.name} (24K)`;
+    return Promise.resolve({ ok: true, observedValue: uploaded.name });
+  };
+  input.hands.closeAuxiliaryTabs = () => {
+    Object.assign(source, employer, { tabs: [formTab] });
+    return Promise.resolve();
+  };
+
+  const dir = mkdtempSync(join(tmpdir(), "nestor-aux-pdf-receipt-"));
+  const previousTraceDir = process.env.NESTOR_RUN_TRACE_DIR;
+  process.env.NESTOR_RUN_TRACE_DIR = dir;
+  let result: Awaited<ReturnType<typeof runApplyAgent>>;
+  let trace = "";
+  try {
+    result = await runApplyAgent(
+      input,
+      model([
+        { name: "open_tab", args: { url: mailUrl } },
+        { name: "upload", args: { ref: "c0", documentId } },
+        { name: "submit_application", id: "mail-send-402", args: { ref: "a0" } },
+        {
+          name: "record_send_outcome",
+          args: {
+            sendCallId: "mail-send-402",
+            outcome: "confirmed",
+            evidence: "Webmail showed Message sent.",
+          },
+        },
+        { name: "finish", args: { reason: "Sent application email with CV." } },
+      ]),
+    );
+    trace = readdirSync(dir)
+      .filter((name) => name.endsWith(".jsonl"))
+      .map((name) => readFileSync(join(dir, name), "utf8"))
+      .join("");
+  } finally {
+    if (previousTraceDir === undefined) delete process.env.NESTOR_RUN_TRACE_DIR;
+    else process.env.NESTOR_RUN_TRACE_DIR = previousTraceDir;
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  expect(result.outcome).toBe("submitted");
+  expect(submitApplication).toHaveBeenCalledOnce();
+  const prePressArg = submitApplication.mock.calls[0]?.[1];
+  expect(prePressArg).toMatchObject({
+    observation: { pageUrl: employerUrl, headings: [] },
+    review: {
+      reviewFilled: [],
+      reviewAttachments: [
+        {
+          fileName,
+          documentId,
+          savedSha256: resumeSha256,
+          controlLabel: "Email attachment",
+        },
+      ],
+    },
+  });
+  expect(result.reviewAttachments).toMatchObject([
+    {
+      fileName,
+      documentId,
+      savedSha256: resumeSha256,
+      controlLabel: "Email attachment",
+    },
+  ]);
+  expect(savedProgress.at(-1)?.uploadedFiles).toEqual([
+    {
+      field: "Email attachment",
+      fileName,
+      documentId,
+    },
+  ]);
+  const durable = JSON.stringify({
+    reviewAttachments: result.reviewAttachments,
+    attachments: result.attachments,
+    prePressArg,
+    savedProgress,
+  });
+  for (const forbidden of ["mail.google.com", "#inbox?compose=new", secretBody]) {
+    expect(durable).not.toContain(forbidden);
+    expect(trace).not.toContain(forbidden);
+  }
+});
+
+test("auxiliary mailbox upload removed before send or abandoned before primary-tab submit is not retained", async () => {
+  const employerUrl = "https://employer.example.test/jobs/backend";
+  const mailUrl = "https://mail.google.com/mail/u/0/#inbox?compose=new";
+  const resumeBytes = new TextEncoder().encode("%PDF-1.4\nsynthetic-cv");
+  const fileName = "alex-example-resume.pdf";
+  const documentId = "document_resume_synth_drop";
+
+  const runScenario = async (scenario: "removed_before_send" | "abandoned_for_primary" | "failed_send_wiped") => {
+    const mailInput: RawApplyControl = {
+      ...nameControl(),
+      id: "mail-file",
+      name: "Filedata",
+      inputType: "file",
+      label: "Attach files",
+      value: "",
+      visible: false,
+      upload: { described: "", nearby: "", shown: false, inputFiles: [] },
+    };
+    const employer = page({
+      url: employerUrl,
+      controls: [],
+      actions: [{ index: 0, label: "Submit", visible: true, disabled: false }],
+    });
+    const formTab = {
+      id: "form",
+      url: employerUrl,
+      title: "Backend",
+      active: true,
+      primary: true,
+    };
+    const source = { ...employer, tabs: [formTab] };
+    const submitApplication = vi.fn<
+      NonNullable<ApplyAgentConfig["submitApplication"]>
+    >(() => {
+      if (scenario === "failed_send_wiped") {
+        // Mail client rejected send and dropped the attachment chip.
+        source.bodyText = "New Message\nSend failed: invalid recipient";
+      }
+      return Promise.resolve({
+        outcome: "outcome_uncertain" as const,
+        sendCallId: `send-${scenario}`,
+        content: `Send ledger: sendCallId=send-${scenario}, outcome_uncertain.`,
+      });
+    });
+    const recordSendOutcome = vi.fn<
+      NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+    >(() => Promise.resolve({ recorded: true, content: "Recorded." }));
+    const input = config(source, { submitApplication, recordSendOutcome });
+    input.authority.mode = "autonomous_submit";
+    input.application.startingUrl = employerUrl;
+    input.sources.documents = [
+      {
+        id: documentId,
+        fileName,
+        label: "Tailored CV",
+        kind: "resume",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(resumeBytes),
+      },
+    ];
+    input.hands.openTab = (url) => {
+      Object.assign(source, {
+        url,
+        bodyText: "New Message",
+        controls: [mailInput],
+        actions: [
+          { index: 0, label: "Send", visible: true, disabled: false },
+          { index: 1, label: "Remove attachment", visible: true, disabled: false },
+        ],
+        tabs: [
+          { ...formTab, active: false },
+          { id: "tab1", url, title: "Compose", active: true, primary: false },
+        ],
+      });
+      return Promise.resolve({ ok: true as const, url });
+    };
+    input.hands.switchTab = () => {
+      Object.assign(source, employer, {
+        tabs: [
+          { ...formTab, active: true },
+          { id: "tab1", url: mailUrl, title: "Compose", active: false, primary: false },
+        ],
+      });
+      return Promise.resolve({ ok: true as const, url: employerUrl });
+    };
+    input.hands.closeAuxiliaryTabs = () => {
+      Object.assign(source, employer, { tabs: [formTab] });
+      return Promise.resolve();
+    };
+    input.hands.uploadFile = (_ref, uploaded) => {
+      source.bodyText = `New Message\n${uploaded.name} (24K)`;
+      return Promise.resolve({ ok: true, observedValue: uploaded.name });
+    };
+    input.hands.clickElement = () => {
+      source.bodyText = "New Message";
+      return Promise.resolve({ ok: true, observedValue: "clicked" });
+    };
+
+    const steps =
+      scenario === "removed_before_send"
+        ? [
+            { name: "open_tab", args: { url: mailUrl } },
+            { name: "upload", args: { ref: "c0", documentId } },
+            { name: "click", args: { ref: "a1" } },
+            { name: "submit_application", id: `send-${scenario}`, args: { ref: "a0" } },
+            {
+              name: "record_send_outcome",
+              args: { sendCallId: `send-${scenario}`, outcome: "confirmed", evidence: "Sent." },
+            },
+            done,
+          ]
+        : scenario === "abandoned_for_primary"
+          ? [
+              { name: "open_tab", args: { url: mailUrl } },
+              { name: "upload", args: { ref: "c0", documentId } },
+              { name: "switch_tab", args: { tabId: "form" } },
+              { name: "submit_application", id: `send-${scenario}`, args: { ref: "a0" } },
+              {
+                name: "record_send_outcome",
+                args: { sendCallId: `send-${scenario}`, outcome: "confirmed", evidence: "Submitted on primary." },
+              },
+              done,
+            ]
+          : [
+              { name: "open_tab", args: { url: mailUrl } },
+              { name: "upload", args: { ref: "c0", documentId } },
+              { name: "submit_application", id: `send-${scenario}`, args: { ref: "a0" } },
+              {
+                name: "record_send_outcome",
+                args: { sendCallId: `send-${scenario}`, outcome: "failed", evidence: "Send failed: invalid recipient" },
+              },
+              done,
+            ];
+
+    const result = await runApplyAgent(input, model(steps));
+    return { result, submitApplication };
+  };
+
+  const removed = await runScenario("removed_before_send");
+  expect(removed.submitApplication.mock.calls[0]?.[1]).toBeUndefined();
+  expect(removed.result.reviewAttachments).toEqual([]);
+
+  const abandoned = await runScenario("abandoned_for_primary");
+  expect(abandoned.submitApplication.mock.calls[0]?.[1]?.review.reviewAttachments).toEqual([]);
+  expect(abandoned.result.reviewAttachments).toEqual([]);
+
+  const failedSend = await runScenario("failed_send_wiped");
+  expect(failedSend.result.reviewAttachments).toEqual([]);
+});
+
+test("auxiliary attachment retention ignores message-body and pre-existing inbox mentions, retains unconfirmed-network chips, and evicts removed chips despite historical accepted network state", async () => {
+  const employerUrl = "https://employer.example.test/jobs/frontend";
+  const mailUrl = "https://mail.google.com/mail/u/0/#inbox?compose=new";
+  const resumeBytes = new TextEncoder().encode("%PDF-1.4\nsynthetic-cv");
+  const fileName = "alex-example-resume.pdf";
+  const documentId = "document_resume_synth_evidence";
+
+  const runEvidenceScenario = async (
+    scenario:
+      | "body_and_inbox_mention_only"
+      | "unconfirmed_network_with_chip"
+      | "historical_accepted_chip_removed",
+  ) => {
+    const mailInput: RawApplyControl = {
+      ...nameControl(),
+      id: "mail-file",
+      name: "Filedata",
+      inputType: "file",
+      label: "Attach files",
+      value: "",
+      visible: false,
+      upload: { described: "", nearby: "", shown: false, inputFiles: [] },
+    };
+    const messageBody: RawApplyControl = {
+      ...nameControl(),
+      index: 1,
+      id: "mail-body",
+      name: "body",
+      tagName: "textarea",
+      label: "Message Body",
+      value:
+        scenario === "body_and_inbox_mention_only"
+          ? `Hello team,\nPlease review ${fileName} attached.`
+          : "Hello team,",
+      visible: true,
+    };
+    const formTab = {
+      id: "form",
+      url: employerUrl,
+      title: "Frontend",
+      active: true,
+      primary: true,
+    };
+    const employer = page({ url: employerUrl, controls: [], actions: [] });
+    const source = { ...employer, tabs: [formTab] };
+    const submitApplication = vi.fn<
+      NonNullable<ApplyAgentConfig["submitApplication"]>
+    >(() =>
+      Promise.resolve({
+        outcome: "outcome_uncertain" as const,
+        sendCallId: `send-${scenario}`,
+        content: `Send ledger: sendCallId=send-${scenario}, outcome_uncertain.`,
+      }),
+    );
+    const recordSendOutcome = vi.fn<
+      NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+    >(() => Promise.resolve({ recorded: true, content: "Recorded." }));
+    const input = config(source, { submitApplication, recordSendOutcome });
+    input.authority.mode = "autonomous_submit";
+    input.application.startingUrl = employerUrl;
+    input.sources.documents = [
+      {
+        id: documentId,
+        fileName,
+        label: "Tailored CV",
+        kind: "resume",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(resumeBytes),
+      },
+    ];
+    input.hands.openTab = (url) => {
+      Object.assign(source, {
+        url,
+        bodyText:
+          scenario === "body_and_inbox_mention_only"
+            ? `Inbox row: Previous mail mentioning ${fileName}\nNew Message\n${messageBody.value}`
+            : `New Message\n${messageBody.value}`,
+        controls: [mailInput, messageBody],
+        actions: [
+          { index: 0, label: "Send", visible: true, disabled: false },
+          {
+            index: 1,
+            label: "Remove attachment",
+            visible: true,
+            disabled: false,
+          },
+        ],
+        tabs: [
+          { ...formTab, active: false },
+          { id: "tab1", url, title: "Compose", active: true, primary: false },
+        ],
+      });
+      return Promise.resolve({ ok: true as const, url });
+    };
+    input.hands.uploadFile = (_ref, uploaded) => {
+      if (scenario === "body_and_inbox_mention_only") {
+        // Silent upload drop: input stays empty, no chip added, only inbox row + body text mention fileName.
+        mailInput.upload = {
+          described: "",
+          nearby: "",
+          shown: false,
+          inputFiles: [],
+        };
+      } else if (scenario === "unconfirmed_network_with_chip") {
+        mailInput.upload = {
+          described: "",
+          nearby: "",
+          shown: false,
+          inputFiles: [],
+          network: "unconfirmed",
+          selectedFileName: uploaded.name,
+        };
+        source.uploads = [{ fileName: uploaded.name, network: "unconfirmed" }];
+        source.bodyText = `New Message\n${messageBody.value}\n${uploaded.name} (24K)`;
+      } else {
+        mailInput.upload = {
+          described: "",
+          nearby: "",
+          shown: false,
+          inputFiles: [],
+          network: "accepted",
+          selectedFileName: uploaded.name,
+        };
+        source.uploads = [{ fileName: uploaded.name, network: "accepted" }];
+        source.bodyText = `New Message\n${messageBody.value}\n${uploaded.name} (24K)`;
+      }
+      return Promise.resolve({ ok: true, observedValue: uploaded.name });
+    };
+    input.hands.clickElement = () => {
+      // Chip disappears, but historical observation.uploads still reports accepted.
+      source.bodyText = `New Message\n${messageBody.value}`;
+      return Promise.resolve({ ok: true, observedValue: "clicked" });
+    };
+    input.hands.closeAuxiliaryTabs = () => {
+      Object.assign(source, employer, { tabs: [formTab] });
+      return Promise.resolve();
+    };
+
+    const steps =
+      scenario === "historical_accepted_chip_removed"
+        ? [
+            { name: "open_tab", args: { url: mailUrl } },
+            { name: "upload", args: { ref: "c0", documentId } },
+            { name: "click", args: { ref: "a1" } },
+            { name: "submit_application", id: `send-${scenario}`, args: { ref: "a0" } },
+            {
+              name: "record_send_outcome",
+              args: { sendCallId: `send-${scenario}`, outcome: "confirmed", evidence: "Sent." },
+            },
+            done,
+          ]
+        : [
+            { name: "open_tab", args: { url: mailUrl } },
+            { name: "upload", args: { ref: "c0", documentId } },
+            { name: "submit_application", id: `send-${scenario}`, args: { ref: "a0" } },
+            {
+              name: "record_send_outcome",
+              args: { sendCallId: `send-${scenario}`, outcome: "confirmed", evidence: "Sent." },
+            },
+            done,
+          ];
+    const result = await runApplyAgent(input, model(steps));
+    return { result, submitApplication };
+  };
+
+  const mentionOnly = await runEvidenceScenario("body_and_inbox_mention_only");
+  expect(mentionOnly.submitApplication.mock.calls[0]?.[1]).toBeUndefined();
+  expect(mentionOnly.result.reviewAttachments).toEqual([]);
+
+  const unconfirmedChip = await runEvidenceScenario(
+    "unconfirmed_network_with_chip",
+  );
+  expect(
+    unconfirmedChip.submitApplication.mock.calls[0]?.[1]?.review
+      .reviewAttachments,
+  ).toMatchObject([{ fileName, documentId, controlLabel: "Email attachment" }]);
+  expect(unconfirmedChip.result.reviewAttachments).toMatchObject([
+    { fileName, documentId, controlLabel: "Email attachment" },
+  ]);
+
+  const removedAccepted = await runEvidenceScenario(
+    "historical_accepted_chip_removed",
+  );
+  expect(removedAccepted.submitApplication.mock.calls[0]?.[1]).toBeUndefined();
+  expect(removedAccepted.result.reviewAttachments).toEqual([]);
+});
+
+test("abandoned auxiliary drafts on origin change, tab close, or failed send reported from primary tab never leak into later sends or progress", async () => {
+  const employerUrl = "https://employer.example.test/jobs/platform";
+  const mailUrl = "https://mail.google.com/mail/u/0/#inbox?compose=new";
+  const secondHostUrl = "https://other-webmail.example.test/compose";
+  const resumeBytes = new TextEncoder().encode("%PDF-1.4\nsynthetic-cv");
+  const fileName = "alex-example-resume.pdf";
+  const documentId = "document_resume_synth_abandon";
+
+  const runAbandonScenario = async (
+    scenario:
+      | "origin_change_then_send"
+      | "close_unsent_tab"
+      | "failed_send_reported_from_primary",
+  ) => {
+    const mailInput: RawApplyControl = {
+      ...nameControl(),
+      id: "mail-file",
+      name: "Filedata",
+      inputType: "file",
+      label: "Attach files",
+      value: "",
+      visible: false,
+      upload: { described: "", nearby: "", shown: false, inputFiles: [] },
+    };
+    const employer = page({ url: employerUrl, controls: [], actions: [] });
+    const formTab = {
+      id: "form",
+      url: employerUrl,
+      title: "Platform",
+      active: true,
+      primary: true,
+    };
+    const source = { ...employer, tabs: [formTab] };
+    const savedProgress: ApplicationAttemptProgress[] = [];
+    const submitApplication = vi.fn<
+      NonNullable<ApplyAgentConfig["submitApplication"]>
+    >(() =>
+      Promise.resolve({
+        outcome: "outcome_uncertain" as const,
+        sendCallId: `send-${scenario}`,
+        content: `Send ledger: sendCallId=send-${scenario}, outcome_uncertain.`,
+      }),
+    );
+    const recordSendOutcome = vi.fn<
+      NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+    >(() => Promise.resolve({ recorded: true, content: "Recorded." }));
+    const input = config(source, {
+      submitApplication,
+      recordSendOutcome,
+      saveAttemptProgress: (progress) => savedProgress.push(progress),
+    });
+    input.authority.mode = "autonomous_submit";
+    input.application.startingUrl = employerUrl;
+    input.sources.documents = [
+      {
+        id: documentId,
+        fileName,
+        label: "Tailored CV",
+        kind: "resume",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(resumeBytes),
+      },
+    ];
+    input.hands.openTab = (url) => {
+      Object.assign(source, {
+        url,
+        bodyText: "New Message",
+        controls: [mailInput],
+        actions: [{ index: 0, label: "Send", visible: true, disabled: false }],
+        tabs: [
+          { ...formTab, active: false },
+          { id: "tab1", url, title: "Compose", active: true, primary: false },
+        ],
+      });
+      return Promise.resolve({ ok: true as const, url });
+    };
+    input.hands.navigate = (url) => {
+      Object.assign(source, {
+        url,
+        bodyText: "Fresh compose on another origin",
+        controls: [],
+        actions: [{ index: 0, label: "Send", visible: true, disabled: false }],
+        tabs: [
+          { ...formTab, active: false },
+          { id: "tab1", url, title: "Other Mail", active: true, primary: false },
+        ],
+      });
+      return Promise.resolve({ ok: true as const, url });
+    };
+    input.hands.switchTab = () => {
+      Object.assign(source, employer, {
+        tabs: [
+          { ...formTab, active: true },
+          { id: "tab1", url: mailUrl, title: "Compose", active: false, primary: false },
+        ],
+      });
+      return Promise.resolve({ ok: true as const, url: employerUrl });
+    };
+    input.hands.closeTab = () => {
+      Object.assign(source, employer, { tabs: [formTab] });
+      return Promise.resolve({ ok: true as const, url: employerUrl });
+    };
+    input.hands.closeAuxiliaryTabs = () => {
+      Object.assign(source, employer, { tabs: [formTab] });
+      return Promise.resolve();
+    };
+    input.hands.uploadFile = (_ref, uploaded) => {
+      source.bodyText = `New Message\n${uploaded.name} (24K)`;
+      return Promise.resolve({ ok: true, observedValue: uploaded.name });
+    };
+
+    const steps =
+      scenario === "origin_change_then_send"
+        ? [
+            { name: "open_tab", args: { url: mailUrl } },
+            { name: "upload", args: { ref: "c0", documentId } },
+            { name: "navigate", args: { url: secondHostUrl } },
+            { name: "submit_application", id: `send-${scenario}`, args: { ref: "a0" } },
+            {
+              name: "record_send_outcome",
+              args: { sendCallId: `send-${scenario}`, outcome: "confirmed", evidence: "Sent on second host." },
+            },
+            done,
+          ]
+        : scenario === "close_unsent_tab"
+          ? [
+              { name: "open_tab", args: { url: mailUrl } },
+              { name: "upload", args: { ref: "c0", documentId } },
+              { name: "close_tab", args: { tabId: "tab1" } },
+              done,
+            ]
+          : [
+              { name: "open_tab", args: { url: mailUrl } },
+              { name: "upload", args: { ref: "c0", documentId } },
+              { name: "submit_application", id: `send-${scenario}`, args: { ref: "a0" } },
+              { name: "switch_tab", args: { tabId: "form" } },
+              {
+                name: "record_send_outcome",
+                args: { sendCallId: `send-${scenario}`, outcome: "failed", evidence: "Send bounced." },
+              },
+              done,
+            ];
+
+    const result = await runApplyAgent(input, model(steps));
+    return { result, submitApplication, savedProgress };
+  };
+
+  const originChange = await runAbandonScenario("origin_change_then_send");
+  expect(originChange.submitApplication.mock.calls[0]?.[1]).toBeUndefined();
+  expect(originChange.result.reviewAttachments).toEqual([]);
+  expect(originChange.savedProgress.at(-1)?.uploadedFiles).toEqual([]);
+
+  const closedDraft = await runAbandonScenario("close_unsent_tab");
+  expect(closedDraft.savedProgress.at(-1)?.uploadedFiles).toEqual([]);
+  expect(closedDraft.result.reviewAttachments).toEqual([]);
+
+  const failedAfterSwitch = await runAbandonScenario(
+    "failed_send_reported_from_primary",
+  );
+  expect(failedAfterSwitch.savedProgress.at(-1)?.uploadedFiles).toEqual([]);
+  expect(failedAfterSwitch.result.reviewAttachments).toEqual([]);
+});
+
+test("custom-domain webmail and redirected private mailbox tabs isolate durable PDF receipts to the primary URL and generic labels", async () => {
+  const employerUrl = "https://employer.example.test/jobs/security";
+  const resumeBytes = new TextEncoder().encode("%PDF-1.4\nsynthetic-cv");
+  const fileName = "alex-example-resume.pdf";
+  const documentId = "document_resume_synth_privacy";
+
+  const runPrivacyCase = async (mode: "custom_host" | "redirected_mailbox") => {
+    const openUrl =
+      mode === "custom_host"
+        ? "https://correspondence.custom-corp.test/compose"
+        : "https://mail.google.com/mail/u/0/#inbox";
+    const landedUrl =
+      mode === "custom_host"
+        ? "https://correspondence.custom-corp.test/compose"
+        : "https://redirect.custom-host.test/compose";
+    const secretLabel = `Private Webmail Dropzone ${mode}`;
+    const secretBody = `Confidential draft body ${mode}`;
+    const mailInput: RawApplyControl = {
+      ...nameControl(),
+      id: "mail-file",
+      name: "Filedata",
+      inputType: "file",
+      label: secretLabel,
+      value: "",
+      visible: false,
+      upload: { described: "", nearby: "", shown: false, inputFiles: [] },
+    };
+    const employer = page({ url: employerUrl, controls: [], actions: [] });
+    const formTab = {
+      id: "form",
+      url: employerUrl,
+      title: "Security",
+      active: true,
+      primary: true,
+    };
+    const source = { ...employer, tabs: [formTab] };
+    const savedProgress: ApplicationAttemptProgress[] = [];
+    const submitApplication = vi.fn<
+      NonNullable<ApplyAgentConfig["submitApplication"]>
+    >(() => {
+      source.bodyText = "Message sent";
+      return Promise.resolve({
+        outcome: "outcome_uncertain" as const,
+        sendCallId: `send-${mode}`,
+        content: `Send ledger: sendCallId=send-${mode}, outcome_uncertain.`,
+      });
+    });
+    const recordSendOutcome = vi.fn<
+      NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+    >(() => Promise.resolve({ recorded: true, content: "Recorded." }));
+    const input = config(source, {
+      submitApplication,
+      recordSendOutcome,
+      saveAttemptProgress: (progress) => savedProgress.push(progress),
+    });
+    input.authority.mode = "autonomous_submit";
+    input.application.startingUrl = employerUrl;
+    input.sources.documents = [
+      {
+        id: documentId,
+        fileName,
+        label: "Tailored CV",
+        kind: "resume",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(resumeBytes),
+      },
+    ];
+    input.hands.openTab = () => {
+      Object.assign(source, {
+        url: landedUrl,
+        title: `Compose — ${secretBody}`,
+        bodyText: `New Message\n${secretBody}`,
+        controls: [mailInput],
+        actions: [{ index: 0, label: "Send", visible: true, disabled: false }],
+        tabs: [
+          { ...formTab, active: false },
+          { id: "tab1", url: landedUrl, title: "Compose", active: true, primary: false },
+        ],
+      });
+      return Promise.resolve({ ok: true as const, url: landedUrl });
+    };
+    input.hands.uploadFile = (_ref, uploaded) => {
+      source.bodyText = `New Message\n${secretBody}\n${uploaded.name} (24K)`;
+      return Promise.resolve({ ok: true, observedValue: uploaded.name });
+    };
+    input.hands.closeAuxiliaryTabs = () => {
+      Object.assign(source, employer, { tabs: [formTab] });
+      return Promise.resolve();
+    };
+
+    const dir = mkdtempSync(join(tmpdir(), `nestor-aux-privacy-${mode}-`));
+    const previousTraceDir = process.env.NESTOR_RUN_TRACE_DIR;
+    process.env.NESTOR_RUN_TRACE_DIR = dir;
+    let result: Awaited<ReturnType<typeof runApplyAgent>>;
+    let trace = "";
+    try {
+      result = await runApplyAgent(
+        input,
+        model([
+          { name: "open_tab", args: { url: openUrl } },
+          { name: "upload", args: { ref: "c0", documentId } },
+          { name: "submit_application", id: `send-${mode}`, args: { ref: "a0" } },
+          {
+            name: "record_send_outcome",
+            args: { sendCallId: `send-${mode}`, outcome: "confirmed", evidence: "Sent." },
+          },
+          done,
+        ]),
+      );
+      trace = readdirSync(dir)
+        .filter((name) => name.endsWith(".jsonl"))
+        .map((name) => readFileSync(join(dir, name), "utf8"))
+        .join("");
+    } finally {
+      if (previousTraceDir === undefined) delete process.env.NESTOR_RUN_TRACE_DIR;
+      else process.env.NESTOR_RUN_TRACE_DIR = previousTraceDir;
+      rmSync(dir, { recursive: true, force: true });
+    }
+
+    const expectedLabel =
+      mode === "redirected_mailbox"
+        ? "Email attachment"
+        : "Auxiliary tab attachment";
+    const prePressArg = submitApplication.mock.calls[0]?.[1];
+    expect(prePressArg).toMatchObject({
+      observation: { pageUrl: employerUrl, headings: [] },
+      review: {
+        reviewAttachments: [{ fileName, documentId, controlLabel: expectedLabel }],
+      },
+    });
+    expect(result.reviewAttachments).toMatchObject([
+      { fileName, documentId, controlLabel: expectedLabel },
+    ]);
+    const durable = JSON.stringify({
+      reviewAttachments: result.reviewAttachments,
+      attachments: result.attachments,
+      prePressArg,
+      savedProgress,
+    });
+    for (const forbidden of [
+      "correspondence.custom-corp.test",
+      "redirect.custom-host.test",
+      "mail.google.com",
+      "/compose",
+      secretLabel,
+      secretBody,
+    ]) {
+      expect(durable).not.toContain(forbidden);
+      if (mode === "redirected_mailbox") {
+        expect(trace).not.toContain(forbidden);
+      }
+    }
+  };
+
+  await runPrivacyCase("custom_host");
+  await runPrivacyCase("redirected_mailbox");
+});
+
+test("sequential uploads on a single auxiliary file chooser track chips independently and keep the surviving file when one chip is removed", async () => {
+  const employerUrl = "https://employer.example.test/jobs/systems";
+  const mailUrl = "https://mail.google.com/mail/u/0/#inbox?compose=new";
+  const resumeBytes = new TextEncoder().encode("%PDF-1.4\nsynthetic-resume");
+  const coverBytes = new TextEncoder().encode("%PDF-1.4\nsynthetic-cover");
+  const resumeFile = "alex-example-resume.pdf";
+  const coverFile = "alex-example-cover-letter.pdf";
+  const resumeDocId = "document_resume_synth_multi";
+  const coverDocId = "document_cover_synth_multi";
+
+  const singleFileChooser: RawApplyControl = {
+    ...nameControl(),
+    id: "mail-single-file",
+    name: "Filedata",
+    inputType: "file",
+    label: "Attach files",
+    value: "",
+    visible: false,
+    upload: { described: "", nearby: "", shown: false, inputFiles: [] },
+  };
+  const employer = page({ url: employerUrl, controls: [], actions: [] });
+  const formTab = {
+    id: "form",
+    url: employerUrl,
+    title: "Systems",
+    active: true,
+    primary: true,
+  };
+  const source = { ...employer, tabs: [formTab] };
+  const attachedChips: string[] = [];
+  const submitApplication = vi.fn<
+    NonNullable<ApplyAgentConfig["submitApplication"]>
+  >(() => {
+    source.bodyText = "Message sent";
+    return Promise.resolve({
+      outcome: "outcome_uncertain" as const,
+      sendCallId: "send-multi-aux",
+      content: "Send ledger: sendCallId=send-multi-aux, outcome_uncertain.",
+    });
+  });
+  const recordSendOutcome = vi.fn<
+    NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+  >(() => Promise.resolve({ recorded: true, content: "Recorded." }));
+  const input = config(source, { submitApplication, recordSendOutcome });
+  input.authority.mode = "autonomous_submit";
+  input.application.startingUrl = employerUrl;
+  input.sources.documents = [
+    {
+      id: resumeDocId,
+      fileName: resumeFile,
+      label: "Tailored CV",
+      kind: "resume",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(resumeBytes),
+    },
+    {
+      id: coverDocId,
+      fileName: coverFile,
+      label: "Cover Letter",
+      kind: "cover_letter",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(coverBytes),
+    },
+  ];
+  const syncComposeBody = () => {
+    source.bodyText = [
+      "New Message",
+      ...attachedChips.map((name) => `${name} (24K)`),
+    ].join("\n");
+  };
+  input.hands.openTab = (url) => {
+    Object.assign(source, {
+      url,
+      bodyText: "New Message",
+      controls: [singleFileChooser],
+      actions: [
+        { index: 0, label: "Send", visible: true, disabled: false },
+        { index: 1, label: "Remove cover letter", visible: true, disabled: false },
+      ],
+      tabs: [
+        { ...formTab, active: false },
+        { id: "tab1", url, title: "Compose", active: true, primary: false },
+      ],
+    });
+    return Promise.resolve({ ok: true as const, url });
+  };
+  input.hands.uploadFile = (_ref, uploaded) => {
+    // Reused single-file chooser holds only the latest file while appending chips.
+    singleFileChooser.upload = {
+      described: "",
+      nearby: "",
+      shown: true,
+      fileName: uploaded.name,
+      inputFiles: [{ name: uploaded.name, size: uploaded.bytes.length }],
+    };
+    attachedChips.push(uploaded.name);
+    syncComposeBody();
+    return Promise.resolve({ ok: true, observedValue: uploaded.name });
+  };
+  input.hands.clickElement = () => {
+    // Remove cover-letter chip and clear single-file input; resume chip stays.
+    const idx = attachedChips.indexOf(coverFile);
+    if (idx !== -1) attachedChips.splice(idx, 1);
+    singleFileChooser.upload = {
+      described: "",
+      nearby: "",
+      shown: false,
+      inputFiles: [],
+    };
+    syncComposeBody();
+    return Promise.resolve({ ok: true, observedValue: "removed cover" });
+  };
+  input.hands.closeAuxiliaryTabs = () => {
+    Object.assign(source, employer, { tabs: [formTab] });
+    return Promise.resolve();
+  };
+
+  const result = await runApplyAgent(
+    input,
+    model([
+      { name: "open_tab", args: { url: mailUrl } },
+      { name: "upload", args: { ref: "c0", documentId: resumeDocId } },
+      { name: "upload", args: { ref: "c0", documentId: coverDocId } },
+      { name: "click", args: { ref: "a1" } },
+      { name: "submit_application", id: "send-multi-aux", args: { ref: "a0" } },
+      {
+        name: "record_send_outcome",
+        args: { sendCallId: "send-multi-aux", outcome: "confirmed", evidence: "Sent." },
+      },
+      done,
+    ]),
+  );
+
+  expect(result.outcome).toBe("submitted");
+  expect(
+    submitApplication.mock.calls[0]?.[1]?.review.reviewAttachments,
+  ).toMatchObject([
+    { fileName: resumeFile, documentId: resumeDocId, controlLabel: "Email attachment" },
+  ]);
+  expect(result.reviewAttachments).toMatchObject([
+    { fileName: resumeFile, documentId: resumeDocId, controlLabel: "Email attachment" },
+  ]);
+});

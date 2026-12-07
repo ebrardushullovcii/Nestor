@@ -350,3 +350,75 @@ test("Stop cancels a pending final click on its owned page so it cannot send lat
     clearTimeout(timer);
   }
 });
+
+test("hash-fragment changes on an auxiliary/SPA compose page between observe and final click do not cause stale_control", async () => {
+  const { page } = await createPage(
+    `<div role="dialog" aria-label="New Message">
+      <div role="button" tabindex="0" aria-label="Send" id="send">Send</div>
+    </div>
+    <p id="status"></p>
+    <script>
+      window.location.hash = "#inbox?compose=new";
+      document.getElementById("send").addEventListener("click", () => {
+        document.querySelector("[role=dialog]").remove();
+        document.getElementById("status").textContent = "Message sent";
+      });
+    </script>`,
+  );
+  const observation = await observeApplicationForm(page, {
+    finalActionTargets: [{ ref: "a0", label: "Send" }],
+  });
+  expect(observation.controls).toHaveLength(1);
+  // Simulate webmail draft autosave mutating only the URL hash fragment before click.
+  await page.evaluate(() => {
+    window.location.hash = "#inbox?compose=draft-autosaved-999";
+  });
+  const result = await executeExactlyOneFinalAction(page, {
+    expectedObservation: observation.identity,
+    expectedControl: observation.controls[0]!.identity,
+    expectedPageOrigin: expectedOrigin(page),
+    allowedOrigins: [expectedOrigin(page)],
+    veto: () => true,
+    callId: "aux_hash_send_1",
+  });
+  expect(result.outcome).toBe("outcome_uncertain");
+  expect(result.reason).toBe("action_issued");
+  expect(result.facts.actionCompleted).toBe(true);
+  expect(await page.locator("#status").textContent()).toBe("Message sent");
+});
+
+test("hash-fragment changes do not cause stale_control for a native form button without an explicit action", async () => {
+  const { page } = await createPage(
+    `<form id="compose-form">
+      <button id="send" type="submit">Send</button>
+    </form>
+    <p id="status"></p>
+    <script>
+      window.location.hash = "#inbox?compose=new";
+      document.getElementById("compose-form").addEventListener("submit", (event) => {
+        event.preventDefault();
+        document.getElementById("compose-form").remove();
+        document.getElementById("status").textContent = "Message sent";
+      });
+    </script>`,
+  );
+  const observation = await observeApplicationForm(page, {
+    finalActionTargets: [{ ref: "a0", label: "Send" }],
+  });
+  expect(observation.controls).toHaveLength(1);
+  await page.evaluate(() => {
+    window.location.hash = "#inbox?compose=draft-autosaved-native-999";
+  });
+  const result = await executeExactlyOneFinalAction(page, {
+    expectedObservation: observation.identity,
+    expectedControl: observation.controls[0]!.identity,
+    expectedPageOrigin: expectedOrigin(page),
+    allowedOrigins: [expectedOrigin(page)],
+    veto: () => true,
+    callId: "aux_hash_native_form_send_1",
+  });
+  expect(result.outcome).toBe("outcome_uncertain");
+  expect(result.reason).toBe("action_issued");
+  expect(result.facts.actionCompleted).toBe(true);
+  expect(await page.locator("#status").textContent()).toBe("Message sent");
+});
