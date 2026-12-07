@@ -1394,10 +1394,11 @@ export function createApplicationStore(store: JobStore) {
     },
 
     /**
-     * The send ledger recorded this attempt's send as submitted or
-     * uncertain, but the run stopped before its row said so (a result it
-     * could not save, an error after the send). The row follows the ledger:
-     * Applied or Uncertain, never Failed with Apply again on offer.
+     * The send ledger recorded a send for this application (from this attempt
+     * or an earlier attempt) as submitted or uncertain, but the run stopped
+     * before its row said so (a crash/restart mid-send, a result it could not
+     * save, or an error after the send). The row follows the ledger: Applied
+     * or Uncertain, never re-queued or Failed with Apply again on offer.
      */
     followSendLedger(
       id: number,
@@ -1416,12 +1417,7 @@ export function createApplicationStore(store: JobStore) {
           ["submitted", "uncertain"].includes(current.state)
         )
           return false;
-        if (
-          receipt.jobId !== String(current.jobId) ||
-          receipt.applicationRecordId !== `application_${id}` ||
-          receipt.runId !== `application_run_${id}` ||
-          receipt.resultId !== `application_${id}_attempt_${attempt}`
-        )
+        if (!isOwnApplicationAttemptLineage(current, receipt))
           throw new Error(
             "The submission receipt belongs to another application attempt.",
           );
@@ -1429,7 +1425,8 @@ export function createApplicationStore(store: JobStore) {
         const submittedAtMs = submitted
           ? Date.parse(receipt.verifiedAt ?? receipt.attemptedAt)
           : null;
-        sql(`UPDATE applications SET state = ?, submitted_at = ?, updated_at = ?,
+        sql(`UPDATE applications SET state = ?, disposition = NULL, posting_closed = 0,
+          submitted_at = ?, updated_at = ?,
           submission_outcome_id = ?, submission_outcome_json = ?, error = NULL WHERE id = ?`).run(
           submitted ? "submitted" : "uncertain",
           submittedAtMs,

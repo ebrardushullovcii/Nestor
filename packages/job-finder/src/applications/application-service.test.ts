@@ -892,12 +892,28 @@ it("a confirmation after quitting during Submit settles the original call when f
     jobs.close();
   });
   await restarted.start();
+  expect(f.onError.mock.calls).toEqual([]);
+  const row = applications.listApplications().rows[0]!;
+  // ADR 0079 Mechanic #4: an interrupted running row with outcome_uncertain
+  // settles to uncertain on restart and never auto-requeues a fresh Apply run.
+  expect(row).toMatchObject({ state: "uncertain", attempt: 1 });
+  expect(applications.getSubmissionReceipt(row.id)).toMatchObject({
+    idempotencyKey: original!.idempotencyKey,
+    outcome: "outcome_uncertain",
+  });
+  expect(f.execute).toHaveBeenCalledOnce();
+
+  // Explicit verification-only checkUncertainSend inspects the recorded
+  // pre-press snapshot and settles the original call without replaying it.
+  const checkPromise = restarted.checkUncertainSend(row.id);
   await vi.waitFor(() => {
     expect(f.onError.mock.calls).toEqual([]);
     expect(f.execute).toHaveBeenCalledTimes(2);
   });
-  const row = applications.listApplications().rows[0]!;
-  expect(row.attempt).toBe(2);
+  expect(f.execute.mock.calls[1]?.[1]).toMatchObject({
+    mode: "prepare_only",
+    submitAuthorized: false,
+  });
   expect(preparation.uncertainSendObservations).toEqual([
     {
       sendCallId: original!.idempotencyKey,
@@ -932,17 +948,21 @@ it("a confirmation after quitting during Submit settles the original call when f
     outcomes,
   );
   f.releases.at(-1)!();
-  await vi.waitFor(() =>
-    expect(applications.getApplication(row.id)?.state).toBe("submitted"),
-  );
-  const recap = applications.getWork(row.id)?.reviewCard;
+  expect(await checkPromise).toMatchObject({
+    checked: true,
+    state: "submitted",
+    outcome: "submitted",
+  });
+  expect(applications.getApplication(row.id)?.state).toBe("submitted");
+  const savedSnapshot = applications.getAttemptProgress(row.id, row.attempt)
+    ?.sends?.[0]?.review;
   expect(
-    recap?.answers.map(({ question, answer }) => [question, answer]),
+    savedSnapshot?.answers.map(({ question, answer }) => [question, answer]),
   ).toEqual([
     ["Country", "Canada"],
     ["Calling code", "+1"],
   ]);
-  expect(recap?.attachments.map(({ fileName }) => fileName)).toEqual([
+  expect(savedSnapshot?.attachments.map(({ fileName }) => fileName)).toEqual([
     "sent-resume.pdf",
   ]);
   const receipt = applications.getSubmissionReceipt(row.id)!;
@@ -7330,13 +7350,19 @@ it("checkUncertainSend runs a verification-only AI pass, never replays a send, a
 });
 
 it("compacts stored legacy raw HTML responseText in earlierAttemptProgress and uncertainSendObservations", async () => {
-  const f = await setup(1);
-  const jobId = f.ids[0]!;
+  const f = await setup(2);
+  const [uncertainJobId, settledJobId] = f.ids as [number, number];
   const legacyHtml = `<!DOCTYPE html><html><head><title>Verification Error</title><script data-apikey="bugsnag-stored-key">${"y".repeat(90_000)}</script></head><body><div role="alert">Submission verification refused.</div></body></html>`;
-  f.applications.applyJobs({ selection: { ids: [jobId] } });
-  const attempt1 = f.applications.claimNext()!;
-  const identity1 = applicationIdentity(attempt1.id, attempt1.attempt);
-  const sendCallId = `send_legacy_html_${attempt1.id}`;
+  f.applications.applyJobs({
+    selection: { ids: [uncertainJobId, settledJobId] },
+  });
+  const attemptUncertain = f.applications.claimNext()!;
+  const attemptSettled = f.applications.claimNext()!;
+  const identity1 = applicationIdentity(
+    attemptUncertain.id,
+    attemptUncertain.attempt,
+  );
+  const sendCallId = `send_legacy_html_${attemptUncertain.id}`;
   const uncertainReceipt = SubmissionOutcomeRecordSchema.parse({
     id: `outcome_${sendCallId}`,
     preflightId: `pre_${sendCallId}`,
@@ -7344,7 +7370,7 @@ it("compacts stored legacy raw HTML responseText in earlierAttemptProgress and u
     authorityEnvelopeId: `env_${sendCallId}`,
     authorityRevision: 1,
     ...identity1,
-    jobId: String(jobId),
+    jobId: String(uncertainJobId),
     outcome: "outcome_uncertain",
     attemptedAt: "2026-12-01T10:00:00.000Z",
     verifiedAt: null,
@@ -7364,101 +7390,136 @@ it("compacts stored legacy raw HTML responseText in earlierAttemptProgress and u
     retry: { eligible: false, blockReason: "outcome_uncertain" },
   });
   Object.assign(f.deps.authorityRepository, {
-    listSubmissionOutcomeRecords: () => Promise.resolve([uncertainReceipt]),
-    getSubmissionIdempotencyRecord: () =>
-      Promise.resolve({ outcomeId: uncertainReceipt.id }),
+    listSubmissionOutcomeRecords: ({ jobId }: { jobId?: string } = {}) =>
+      Promise.resolve(
+        !jobId || jobId === String(uncertainJobId) ? [uncertainReceipt] : [],
+      ),
+    getSubmissionIdempotencyRecord: (key: string) =>
+      Promise.resolve(
+        key === sendCallId ? { outcomeId: uncertainReceipt.id } : null,
+      ),
   });
-  f.applications.saveAttemptProgress(attempt1.id, attempt1.attempt, {
-    pageUrl: "https://replica.test/jobs/0/apply",
-    step: { label: null, index: null, total: null },
-    filledFields: ["Full name"],
-    uploadedFiles: [],
-    sends: [
-      {
-        sendCallId,
-        observation: {
-          pageUrl: "https://replica.test/jobs/0/apply",
-          headings: ["Apply"],
-          step: { label: null, index: null, total: null },
-          answeredFields: ["Full name"],
-          missingRequiredFields: [],
-          invalidFields: [],
-        },
-        review: ApplicationReviewCardSchema.parse({
-          siteLabel: "Replica",
-          pageUrl: "https://replica.test/jobs/0/apply",
-          answers: [],
-          attachments: [],
-          letter: null,
-          preparedAt: "2026-12-01T10:00:00.000Z",
-        }),
-        afterPress: [
-          {
-            tool: "submit_application",
-            requests: [
-              {
-                method: "POST",
-                host: "replica.test",
-                path: "/jobs/0/apply",
-                status: 400,
-                failure: null,
-                finalSubmit: true,
-                responseText: legacyHtml,
-              },
-            ],
+  f.applications.saveAttemptProgress(
+    attemptUncertain.id,
+    attemptUncertain.attempt,
+    {
+      pageUrl: "https://replica.test/jobs/0/apply",
+      step: { label: null, index: null, total: null },
+      filledFields: ["Full name"],
+      uploadedFiles: [],
+      sends: [
+        {
+          sendCallId,
+          observation: {
+            pageUrl: "https://replica.test/jobs/0/apply",
             headings: ["Apply"],
-            sendControlPresent: true,
+            step: { label: null, index: null, total: null },
+            answeredFields: ["Full name"],
+            missingRequiredFields: [],
+            invalidFields: [],
           },
-        ],
-      },
-      {
-        sendCallId: "settled_legacy_html",
-        observation: {
-          pageUrl: "https://replica.test/jobs/0/apply",
-          headings: ["Apply"],
-          step: { label: null, index: null, total: null },
-          answeredFields: ["Full name"],
-          missingRequiredFields: [],
-          invalidFields: [],
+          review: ApplicationReviewCardSchema.parse({
+            siteLabel: "Replica",
+            pageUrl: "https://replica.test/jobs/0/apply",
+            answers: [],
+            attachments: [],
+            letter: null,
+            preparedAt: "2026-12-01T10:00:00.000Z",
+          }),
+          afterPress: [
+            {
+              tool: "submit_application",
+              requests: [
+                {
+                  method: "POST",
+                  host: "replica.test",
+                  path: "/jobs/0/apply",
+                  status: 400,
+                  failure: null,
+                  finalSubmit: true,
+                  responseText: legacyHtml,
+                },
+              ],
+              headings: ["Apply"],
+              sendControlPresent: true,
+            },
+          ],
         },
-        review: ApplicationReviewCardSchema.parse({
-          siteLabel: "Replica",
-          pageUrl: "https://replica.test/jobs/0/apply",
-          answers: [],
-          attachments: [],
-          letter: null,
-          preparedAt: "2026-12-01T09:50:00.000Z",
-        }),
-        afterPress: [
-          {
-            tool: "submit_application",
-            requests: [
-              {
-                method: "POST",
-                host: "replica.test",
-                path: "/jobs/0/apply",
-                status: 400,
-                failure: null,
-                finalSubmit: true,
-                responseText: legacyHtml,
-              },
-            ],
+      ],
+    },
+  );
+  f.applications.saveAttemptProgress(
+    attemptSettled.id,
+    attemptSettled.attempt,
+    {
+      pageUrl: "https://replica.test/jobs/1/apply",
+      step: { label: null, index: null, total: null },
+      filledFields: ["Full name"],
+      uploadedFiles: [],
+      sends: [
+        {
+          sendCallId: "settled_legacy_html",
+          observation: {
+            pageUrl: "https://replica.test/jobs/1/apply",
             headings: ["Apply"],
-            sendControlPresent: true,
+            step: { label: null, index: null, total: null },
+            answeredFields: ["Full name"],
+            missingRequiredFields: [],
+            invalidFields: [],
           },
-        ],
-      },
-    ],
-  });
+          review: ApplicationReviewCardSchema.parse({
+            siteLabel: "Replica",
+            pageUrl: "https://replica.test/jobs/1/apply",
+            answers: [],
+            attachments: [],
+            letter: null,
+            preparedAt: "2026-12-01T09:50:00.000Z",
+          }),
+          afterPress: [
+            {
+              tool: "submit_application",
+              requests: [
+                {
+                  method: "POST",
+                  host: "replica.test",
+                  path: "/jobs/1/apply",
+                  status: 400,
+                  failure: null,
+                  finalSubmit: true,
+                  responseText: legacyHtml,
+                },
+              ],
+              headings: ["Apply"],
+              sendControlPresent: true,
+            },
+          ],
+        },
+      ],
+    },
+  );
   f.applications.recoverPreparation();
   await f.service.start();
-  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
-  const uncertainResponse =
-    preparation.uncertainSendObservations?.[0]?.afterPress?.[0]?.requests?.[0]
-      ?.responseText ?? "";
+  // Only the settled row resumes automatically; the uncertain row settles to uncertain.
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  expect(f.applications.getApplication(attemptUncertain.id)?.state).toBe(
+    "uncertain",
+  );
   const settledResponse =
     preparation.previousProgress?.[0]?.sends?.[0]?.afterPress?.[0]
       ?.requests?.[0]?.responseText ?? "";
+  f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(attemptSettled.id)?.state).toBe(
+      "ready",
+    ),
+  );
+
+  // Verification-only check on the uncertain row compacts uncertainSendObservations.
+  const checkPromise = f.service.checkUncertainSend(attemptUncertain.id);
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  const uncertainResponse =
+    preparation.uncertainSendObservations?.[0]?.afterPress?.[0]?.requests?.[0]
+      ?.responseText ?? "";
   for (const responseText of [uncertainResponse, settledResponse]) {
     expect(responseText).toContain("Submission verification refused.");
     expect(responseText).not.toContain("<script");
@@ -7466,8 +7527,9 @@ it("compacts stored legacy raw HTML responseText in earlierAttemptProgress and u
     expect(responseText.length).toBeLessThan(1_000);
   }
   f.releases.shift()!();
-  await vi.waitFor(() =>
-    expect(f.applications.getApplication(attempt1.id)?.state).toBe("uncertain"),
+  await checkPromise;
+  expect(f.applications.getApplication(attemptUncertain.id)?.state).toBe(
+    "uncertain",
   );
 });
 
@@ -9597,3 +9659,397 @@ it("does not carry a removed attachment forward on the saved review card across 
   f.service.stop();
   f.releases.shift()!();
 });
+
+it("settles a running Send-for-me row with an HTTP 502 outcome_uncertain send into uncertain on restart without auto-requeueing or replaying submitApplication", async () => {
+  const f = await setup(1, undefined, { onDisk: true });
+  const guards = createSendGuards(f.jobs);
+  f.deps.authorityRepository = guards;
+  preparation.notReadyToSend = true;
+  const control = {
+    identity: { ref: "submit", signature: "e".repeat(64) },
+    ordinal: 0,
+    kind: "button" as const,
+    label: "Submit Application",
+    formIndex: 0,
+    action: { origin: "https://replica.test", safePath: "/jobs/0/apply" },
+  };
+  const observation = {
+    identity: { id: "form", revision: 1, digest: "f".repeat(64) },
+    page: control.action,
+    complete: true,
+    controls: [control],
+  };
+  const action = vi.fn<
+    NonNullable<BrowserSessionRuntime["executeExactlyOneFinalAction"]>
+  >(async (_source, input) => {
+    expect(await input.veto({ observation, control })).toBe(true);
+    return {
+      outcome: "outcome_uncertain",
+      reason: "action_issued",
+      detail: "POST /jobs/0/apply returned HTTP 502 Bad Gateway.",
+      observation,
+      control,
+      facts: {
+        actionAttempted: true,
+        actionIssued: true,
+        actionCompleted: true,
+        pageBefore: observation.page,
+        pageAfter: observation.page,
+        urlChanged: false,
+        requestsObservedDuringAction: 1,
+        requestsAfterClick: [
+          {
+            method: "POST",
+            host: "replica.test",
+            path: "/jobs/0/apply",
+            status: 502,
+            failure: null,
+            finalSubmit: true,
+          },
+        ],
+      },
+    };
+  });
+  Object.assign(f.browser, {
+    observeApplicationForm: () => Promise.resolve(observation),
+    executeExactlyOneFinalAction: action,
+  });
+
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } }, "autonomous_submit");
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  const rowBeforeCrash = f.applications.listApplications().rows[0]!;
+  expect(rowBeforeCrash).toMatchObject({ state: "running", attempt: 1 });
+
+  // POST #1 returns HTTP 502 -> ledger records outcome_uncertain while row is still running.
+  const sent = await preparation.submitApplication!({
+    callId: "fogbank-post-1",
+    actionRef: "submit",
+    actionLabel: "Submit Application",
+  });
+  expect(sent.outcome).toBe("outcome_uncertain");
+  expect(f.applications.getApplication(rowBeforeCrash.id)?.state).toBe(
+    "running",
+  );
+  const [ledgerOutcome] = await guards.listSubmissionOutcomeRecords();
+  expect(ledgerOutcome).toMatchObject({
+    outcome: "outcome_uncertain",
+    resultId: `application_${rowBeforeCrash.id}_attempt_1`,
+  });
+
+  // Simulate Electron restart before the agent finishes settling the running row.
+  f.service.stop();
+  f.jobs.close();
+
+  const jobs = openJobStore(f.dbPath);
+  const applications = createApplicationStore(jobs);
+  const authorityRepository = createSendGuards(jobs);
+  const restarted = createApplicationService({
+    ...f.deps,
+    jobs,
+    applications,
+    authorityRepository,
+  });
+  cleanups.unshift(() => {
+    restarted.stop();
+    jobs.close();
+  });
+
+  await restarted.start();
+
+  // Row lands truthfully in uncertain at attempt 1 — NEVER re-queued into normal attempt 2.
+  expect(applications.getApplication(rowBeforeCrash.id)).toMatchObject({
+    state: "uncertain",
+    attempt: 1,
+  });
+  expect(applications.getSubmissionReceipt(rowBeforeCrash.id)).toMatchObject({
+    id: ledgerOutcome!.id,
+    idempotencyKey: ledgerOutcome!.idempotencyKey,
+    outcome: "outcome_uncertain",
+  });
+  expect(applications.claimNext()).toBeNull();
+  expect(f.execute).toHaveBeenCalledOnce();
+  expect(action).toHaveBeenCalledOnce();
+
+  // Explicit Check uncertain send runs receiptOnly: true and refuses any submit_application call.
+  const checkPromise = restarted.checkUncertainSend(rowBeforeCrash.id);
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  expect(f.execute.mock.calls[1]?.[1]).toMatchObject({
+    mode: "prepare_only",
+    submitAuthorized: false,
+  });
+  const refused = await preparation.submitApplication!({
+    callId: "fogbank-duplicate-post-2",
+    actionRef: "submit",
+    actionLabel: "Submit Application",
+  });
+  expect(refused.outcome).toBeNull();
+  expect(action).toHaveBeenCalledOnce();
+  f.releases.at(-1)!();
+  await checkPromise;
+  expect(applications.getApplication(rowBeforeCrash.id)?.state).toBe(
+    "uncertain",
+  );
+});
+
+it("settles a running row with an armed-before-outcome crash via recoverArmedSubmissionAttempts into uncertain without auto-requeueing", async () => {
+  const f = await setup(1, undefined, { onDisk: true });
+  const guards = createSendGuards(f.jobs);
+  f.deps.authorityRepository = guards;
+  preparation.notReadyToSend = true;
+  const control = {
+    identity: { ref: "submit", signature: "1".repeat(64) },
+    ordinal: 0,
+    kind: "button" as const,
+    label: "Submit",
+    formIndex: 0,
+    action: { origin: "https://replica.test", safePath: "/jobs/0/apply" },
+  };
+  const observation = {
+    identity: { id: "form", revision: 1, digest: "2".repeat(64) },
+    page: control.action,
+    complete: true,
+    controls: [control],
+  };
+  let releaseArmed!: () => void;
+  const armedReady = new Promise<void>((resolve) => {
+    releaseArmed = resolve;
+  });
+  const action = vi.fn<
+    NonNullable<BrowserSessionRuntime["executeExactlyOneFinalAction"]>
+  >(async (_source, input) => {
+    expect(await input.veto({ observation, control })).toBe(true);
+    releaseArmed();
+    // Simulate process exit after arming the send key but before writing any outcome.
+    return await new Promise(() => {});
+  });
+  Object.assign(f.browser, {
+    observeApplicationForm: () => Promise.resolve(observation),
+    executeExactlyOneFinalAction: action,
+  });
+
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } }, "autonomous_submit");
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  const rowBeforeCrash = f.applications.listApplications().rows[0]!;
+
+  void preparation.submitApplication!({
+    callId: "armed-crash-send",
+    actionRef: "submit",
+    actionLabel: "Submit",
+  });
+  await armedReady;
+  expect(await guards.listSubmissionIdempotencyRecords()).toMatchObject([
+    { status: "armed" },
+  ]);
+  expect(await guards.listSubmissionOutcomeRecords()).toEqual([]);
+
+  f.service.stop();
+  f.jobs.close();
+
+  const jobs = openJobStore(f.dbPath);
+  const applications = createApplicationStore(jobs);
+  const authorityRepository = createSendGuards(jobs);
+  const restarted = createApplicationService({
+    ...f.deps,
+    jobs,
+    applications,
+    authorityRepository,
+  });
+  cleanups.unshift(() => {
+    restarted.stop();
+    jobs.close();
+  });
+
+  await restarted.start();
+
+  expect(applications.getApplication(rowBeforeCrash.id)).toMatchObject({
+    state: "uncertain",
+    attempt: 1,
+  });
+  const recoveredReceipt = applications.getSubmissionReceipt(rowBeforeCrash.id);
+  expect(recoveredReceipt?.outcome).toBe("outcome_uncertain");
+  expect(recoveredReceipt?.id).toMatch(/^recovery_outcome_/u);
+  expect(f.execute).toHaveBeenCalledOnce();
+  expect(action).toHaveBeenCalledOnce();
+});
+
+it.each(["running", "queued"] as const)(
+  "settles a %s row whose active outcome_uncertain send came from a prior attempt, while still resuming resolved not_submitted rows and auto-healing submitted",
+  async (state) => {
+    const f = await setup(3, undefined, { onDisk: true });
+    const [priorUncertainJob, resolvedNotSentJob, submittedWinsJob] = f.ids as [
+      number,
+      number,
+      number,
+    ];
+    f.applications.applyJobs({
+      selection: {
+        ids: [priorUncertainJob, resolvedNotSentJob, submittedWinsJob],
+      },
+    });
+    // Advance all three rows to attempt 2 in the target state.
+    const rowPriorUncertain1 = f.applications.claimNext()!;
+    const rowResolved1 = f.applications.claimNext()!;
+    const rowSubmittedWins1 = f.applications.claimNext()!;
+    f.applications.recoverPreparation();
+    const rowPriorUncertain = f.applications.claimNext()!;
+    const rowResolved = f.applications.claimNext()!;
+    const rowSubmittedWins = f.applications.claimNext()!;
+    expect(rowPriorUncertain.attempt).toBe(2);
+    expect(rowResolved.attempt).toBe(2);
+    expect(rowSubmittedWins.attempt).toBe(2);
+    if (state === "queued") {
+      f.applications.continuePreparation(
+        rowPriorUncertain.id,
+        rowPriorUncertain.attempt,
+      );
+      f.applications.continuePreparation(rowResolved.id, rowResolved.attempt);
+      f.applications.continuePreparation(
+        rowSubmittedWins.id,
+        rowSubmittedWins.attempt,
+      );
+    }
+
+    const at1 = "2026-12-06T10:00:00.000Z";
+    const at2 = "2026-12-06T10:05:00.000Z";
+    // 1) Prior attempt 1 has an active unsettled outcome_uncertain.
+    const priorUncertain = SubmissionOutcomeRecordSchema.parse({
+      id: "prior-uncertain",
+      preflightId: "pre-prior-uncertain",
+      idempotencyKey: "key-prior-uncertain",
+      authorityEnvelopeId: "env-1",
+      authorityRevision: 1,
+      ...applicationIdentity(rowPriorUncertain1.id, 1),
+      jobId: String(priorUncertainJob),
+      outcome: "outcome_uncertain",
+      attemptedAt: at1,
+      verifiedAt: null,
+      evidence: [],
+      retry: { eligible: false, blockReason: "outcome_uncertain" },
+    });
+    // 2) Attempt 1 had outcome_uncertain, later resolved to not_submitted in send_keys.
+    const resolvedOld = SubmissionOutcomeRecordSchema.parse({
+      id: "resolved-old",
+      preflightId: "pre-resolved",
+      idempotencyKey: "key-resolved",
+      authorityEnvelopeId: "env-2",
+      authorityRevision: 1,
+      ...applicationIdentity(rowResolved1.id, 1),
+      jobId: String(resolvedNotSentJob),
+      outcome: "outcome_uncertain",
+      attemptedAt: at1,
+      verifiedAt: null,
+      evidence: [],
+      retry: { eligible: false, blockReason: "outcome_uncertain" },
+    });
+    const resolvedNew = SubmissionOutcomeRecordSchema.parse({
+      ...resolvedOld,
+      id: "resolved-new",
+      outcome: "not_submitted",
+      verifiedAt: at2,
+      retry: { eligible: false, blockReason: "policy_decision" },
+    });
+    // 3) Attempt 1 had outcome_uncertain, attempt 2 had submitted -> submitted must win.
+    const dualUncertain = SubmissionOutcomeRecordSchema.parse({
+      id: "dual-uncertain",
+      preflightId: "pre-dual-1",
+      idempotencyKey: "key-dual-1",
+      authorityEnvelopeId: "env-3",
+      authorityRevision: 1,
+      ...applicationIdentity(rowSubmittedWins1.id, 1),
+      jobId: String(submittedWinsJob),
+      outcome: "outcome_uncertain",
+      attemptedAt: at1,
+      verifiedAt: null,
+      evidence: [],
+      retry: { eligible: false, blockReason: "outcome_uncertain" },
+    });
+    const dualSubmitted = SubmissionOutcomeRecordSchema.parse({
+      id: "dual-submitted",
+      preflightId: "pre-dual-2",
+      idempotencyKey: "key-dual-2",
+      authorityEnvelopeId: "env-3",
+      authorityRevision: 1,
+      ...applicationIdentity(rowSubmittedWins1.id, 2),
+      jobId: String(submittedWinsJob),
+      outcome: "submitted",
+      attemptedAt: at2,
+      verifiedAt: at2,
+      evidence: [
+        {
+          id: "ev-dual-submitted",
+          kind: "employer_site_state",
+          observedAt: at2,
+          destination: { origin: "https://replica.test", safePath: "/thanks" },
+          artifactRefId: null,
+          summary: "Application received.",
+        },
+      ],
+      retry: { eligible: false, blockReason: "submission_confirmed" },
+    });
+
+    const pointers: Record<string, { outcomeId: string; outcome: string }> = {
+      "key-prior-uncertain": {
+        outcomeId: priorUncertain.id,
+        outcome: "outcome_uncertain",
+      },
+      "key-resolved": {
+        outcomeId: resolvedNew.id,
+        outcome: "not_submitted",
+      },
+      "key-dual-1": {
+        outcomeId: dualUncertain.id,
+        outcome: "outcome_uncertain",
+      },
+      "key-dual-2": {
+        outcomeId: dualSubmitted.id,
+        outcome: "submitted",
+      },
+    };
+    Object.assign(f.deps.authorityRepository, {
+      listSubmissionOutcomeRecords: ({ jobId }: { jobId?: string } = {}) => {
+        if (jobId === String(priorUncertainJob))
+          return Promise.resolve([priorUncertain]);
+        if (jobId === String(resolvedNotSentJob))
+          return Promise.resolve([resolvedOld, resolvedNew]);
+        if (jobId === String(submittedWinsJob))
+          return Promise.resolve([dualUncertain, dualSubmitted]);
+        return Promise.resolve([]);
+      },
+      getSubmissionIdempotencyRecord: (key: string) =>
+        Promise.resolve(pointers[key] ?? null),
+    });
+
+    await f.service.start();
+
+    // Only the resolved not_submitted row resumes automatically.
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+    expect(f.execute.mock.calls[0]?.[1].job.id).toBe(
+      String(resolvedNotSentJob),
+    );
+    expect(f.applications.getApplication(rowPriorUncertain.id)).toMatchObject({
+      state: "uncertain",
+      attempt: 2,
+    });
+    expect(
+      f.applications.getSubmissionReceipt(rowPriorUncertain.id),
+    ).toMatchObject({
+      id: priorUncertain.id,
+      resultId: priorUncertain.resultId,
+      outcome: "outcome_uncertain",
+    });
+    expect(f.applications.getApplication(rowSubmittedWins.id)).toMatchObject({
+      state: "submitted",
+      attempt: 2,
+    });
+    expect(f.jobs.getJob(submittedWinsJob)?.stage).toBe("applied");
+
+    f.releases.shift()!();
+    await vi.waitFor(() =>
+      expect(f.applications.getApplication(rowResolved.id)?.state).toBe(
+        "ready",
+      ),
+    );
+  },
+);

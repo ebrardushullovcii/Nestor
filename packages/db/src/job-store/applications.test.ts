@@ -5710,3 +5710,106 @@ it("readFitCompanyApplicationHistory keeps an effective outcome_uncertain key vi
     }),
   ]);
 });
+
+it("followSendLedger accepts a prior-attempt receipt on the same application and rejects other applications or future attempts", () => {
+  const { jobs, applications } = open();
+  const [jobA, jobB] = add(jobs, 2) as [number, number];
+  applications.applyJobs({ selection: { ids: [jobA, jobB] } });
+  applications.claimNext();
+  applications.claimNext();
+  applications.recoverPreparation();
+  const rowA = applications.claimNext()!;
+  const rowB = applications.claimNext()!;
+  expect(rowA.attempt).toBe(2);
+  expect(rowB.attempt).toBe(2);
+
+  const at = "2026-12-06T12:00:00.000Z";
+  const makeReceipt = (
+    id: number,
+    jobId: number,
+    attempt: number,
+    outcome: "submitted" | "outcome_uncertain",
+  ) =>
+    SubmissionOutcomeRecordSchema.parse({
+      id: `receipt_${id}_${attempt}_${outcome}`,
+      preflightId: `pre_${id}_${attempt}`,
+      idempotencyKey: `key_${id}_${attempt}`,
+      authorityEnvelopeId: "env",
+      authorityRevision: 1,
+      jobId: String(jobId),
+      applicationRecordId: `application_${id}`,
+      runId: `application_run_${id}`,
+      resultId: `application_${id}_attempt_${attempt}`,
+      outcome,
+      attemptedAt: at,
+      verifiedAt: outcome === "submitted" ? at : null,
+      evidence:
+        outcome === "submitted"
+          ? [
+              {
+                id: `ev_${id}_${attempt}`,
+                kind: "employer_site_state",
+                observedAt: at,
+                destination: {
+                  origin: "https://jobs.example.test",
+                  safePath: "/thanks",
+                },
+                artifactRefId: null,
+                summary: "Application received.",
+              },
+            ]
+          : [],
+      retry: {
+        eligible: false,
+        blockReason:
+          outcome === "submitted"
+            ? "submission_confirmed"
+            : "outcome_uncertain",
+      },
+    });
+
+  // Rejects another application's receipt and any future attempt receipt.
+  expect(() =>
+    applications.followSendLedger(
+      rowA.id,
+      rowA.attempt,
+      makeReceipt(rowB.id, rowB.jobId, 1, "outcome_uncertain"),
+    ),
+  ).toThrow("The submission receipt belongs to another application attempt.");
+  expect(() =>
+    applications.followSendLedger(
+      rowA.id,
+      rowA.attempt,
+      makeReceipt(rowA.id, rowA.jobId, 3, "outcome_uncertain"),
+    ),
+  ).toThrow("The submission receipt belongs to another application attempt.");
+
+  // Accepts a prior-attempt outcome_uncertain receipt on running rowA.
+  const priorUncertain = makeReceipt(
+    rowA.id,
+    rowA.jobId,
+    1,
+    "outcome_uncertain",
+  );
+  expect(
+    applications.followSendLedger(rowA.id, rowA.attempt, priorUncertain),
+  ).toBe(true);
+  expect(applications.getApplication(rowA.id)).toMatchObject({
+    state: "uncertain",
+    attempt: 2,
+    submittedAt: null,
+  });
+  expect(applications.getSubmissionReceipt(rowA.id)).toEqual(priorUncertain);
+
+  // Accepts a prior-attempt submitted receipt on queued rowB.
+  applications.continuePreparation(rowB.id, rowB.attempt);
+  const priorSubmitted = makeReceipt(rowB.id, rowB.jobId, 1, "submitted");
+  expect(
+    applications.followSendLedger(rowB.id, rowB.attempt, priorSubmitted),
+  ).toBe(true);
+  expect(applications.getApplication(rowB.id)).toMatchObject({
+    state: "submitted",
+    attempt: 2,
+  });
+  expect(jobs.getJob(rowB.jobId)?.stage).toBe("applied");
+});

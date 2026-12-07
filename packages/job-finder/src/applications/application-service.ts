@@ -767,15 +767,41 @@ function compareSendAttempts(
   );
 }
 
+function matchesApplicationAttemptLineage(
+  row: Pick<ApplicationRow, "id" | "jobId" | "attempt">,
+  outcome: Pick<
+    SubmissionOutcomeRecord,
+    "jobId" | "applicationRecordId" | "runId" | "resultId"
+  >,
+): boolean {
+  const identity = applicationIdentity(row.id, row.attempt);
+  if (
+    outcome.jobId !== String(row.jobId) ||
+    outcome.applicationRecordId !== identity.applicationRecordId ||
+    outcome.runId !== identity.runId
+  ) {
+    return false;
+  }
+  const match = /^application_(\d+)_attempt_(\d+)$/u.exec(outcome.resultId);
+  if (!match) return false;
+  const attempt = Number(match[2]);
+  return (
+    Number(match[1]) === row.id &&
+    Number.isSafeInteger(attempt) &&
+    attempt >= 0 &&
+    attempt <= row.attempt
+  );
+}
+
 /**
- * This attempt's send as the send ledger holds it now: a confirmed send, or
- * else the latest uncertain one. Null when the ledger recorded no send.
+ * This application's highest-precedence active send as the send ledger holds
+ * it now (from this attempt or any prior attempt): a confirmed send, or else
+ * the latest unsettled uncertain one. Null when no active send is recorded.
  */
 export async function recordedSend(
   ledger: SendLedger,
   row: Pick<ApplicationRow, "id" | "jobId" | "attempt">,
 ): Promise<SubmissionOutcomeRecord | null> {
-  const identity = applicationIdentity(row.id, row.attempt);
   const sends = (
     await currentSendOutcomes(
       ledger,
@@ -785,18 +811,20 @@ export async function recordedSend(
     .map((outcome) => SubmissionOutcomeRecordSchema.parse(outcome))
     .filter(
       (outcome) =>
-        outcome.runId === identity.runId &&
-        outcome.resultId === identity.resultId &&
+        matchesApplicationAttemptLineage(row, outcome) &&
         ["submitted", "outcome_uncertain"].includes(outcome.outcome),
     )
     .sort(compareSendAttempts);
-  return sends[0] ?? null;
+  return selectPreferredSendOutcome(sends);
 }
 
 /**
- * A send may be confirmed before Apply can save its result. Restore the
- * confirmed outcome at startup. An interrupted run whose send is still
- * uncertain can resume and check the site with its original ledger entry.
+ * Reconcile startup rows with the send ledger before preparation recovery runs.
+ * Any failed, running, or queued row with an active confirmed or unsettled
+ * uncertain send (from this attempt or any prior attempt, including armed sends
+ * converted by recoverArmedSubmissionAttempts) settles truthfully to submitted
+ * or uncertain so it is never automatically re-queued into a fresh Apply/Send
+ * attempt (ADR 0079 Mechanic #4).
  */
 export async function followRecordedSends(
   applications: Pick<ApplicationStore, "listWorkInState" | "followSendLedger">,
@@ -808,11 +836,7 @@ export async function followRecordedSends(
     for (const row of applications.listWorkInState(state, -1)) {
       if (!row.attempt) continue;
       const sent = await recordedSend(ledger, row);
-      if (
-        sent &&
-        (sent.outcome === "submitted" || state === "failed") &&
-        applications.followSendLedger(row.id, row.attempt, sent)
-      )
+      if (sent && applications.followSendLedger(row.id, row.attempt, sent))
         healed.push(row.id);
     }
   }
@@ -4554,10 +4578,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                         reportedKey,
                       ));
                     if (!ledger) {
-                      const unsettled = partitionEffectiveApplicationSends(
+                      const partitioned = partitionEffectiveApplicationSends(
                         await readSendHistory(),
                         identity.applicationRecordId,
-                      ).unsettled;
+                      );
+                      const unsettled = partitioned.unsettled;
                       if (unsettled.length > 1) {
                         return {
                           recorded: false,
@@ -4571,6 +4596,15 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                         ledger =
                           await repository.getSubmissionIdempotencyRecord(
                             unsettled[0]!.idempotencyKey,
+                          );
+                      } else if (
+                        decision.outcome === "confirmed" &&
+                        partitioned.submitted.length > 0 &&
+                        (decision.inferSendCallId || earlierSend.length === 1)
+                      ) {
+                        ledger =
+                          await repository.getSubmissionIdempotencyRecord(
+                            partitioned.submitted[0]!.idempotencyKey,
                           );
                       }
                     }
@@ -4612,6 +4646,21 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                           recorded: false,
                           content:
                             "No send with that call ID belongs to this application. Read the send ledger facts.",
+                        };
+                      }
+                      if (
+                        previous.outcome === "submitted" &&
+                        outcome === "submitted"
+                      ) {
+                        retainCheckedReceipt(previous);
+                        checkedSummary =
+                          checkedSummary ??
+                          previous.evidence[0]?.summary ??
+                          sanitizedEvidence;
+                        return {
+                          recorded: true,
+                          sendCallId: previous.idempotencyKey,
+                          content: `sendCallId=${previous.idempotencyKey} already has this ${decision.outcome} outcome recorded; nothing new was written. This call ID remains consumed and will never be replayed.`,
                         };
                       }
                       const baseOutcomeId = previous.id.replace(
