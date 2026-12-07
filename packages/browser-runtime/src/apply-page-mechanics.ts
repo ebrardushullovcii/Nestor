@@ -37,8 +37,7 @@ import {
   redactAccountUrl,
 } from "./account-flow-entry";
 import { clickPreparedLoginAction } from "./application-login-action";
-import { attachFile } from "./file-attachment";
-import { createHash } from "node:crypto";
+import { executeUploadFileGesture } from "./upload-file-gesture";
 import { withAccountWindowSession } from "./account-window-session";
 import {
   choosePageOption,
@@ -102,7 +101,6 @@ export {
   pageMessageReadsAsFailure,
 } from "./page-messages";
 import {
-  rememberAttachedFile,
   watchAttachmentUploads,
   withAttachmentUploadOutcomes,
 } from "./attachment-upload-ledger";
@@ -152,7 +150,7 @@ export const APPLY_LINK_SELECTOR = `a[href]:not([role='tab'], ${APPLY_LISTBOX_TR
  * cannot use the web.
  */
 export const APPLY_CLICKABLE_SELECTOR =
-  "[onclick], [role='link'], [role='menuitem'], [role='tab'], [role='option'], [data-testid], [class*='card'], [class*='tile'], summary, label[for]";
+  "[onclick], [role='link'], [role='menuitem'], [role='tab'], [role='option'], [data-testid], [class*='card'], [class*='tile'], summary, label[for], [data-dropzone], [data-drop], [aria-dropeffect], [ondrop], [class*='dropzone' i]";
 
 /**
  * Lets a page that is mid-navigation finish before it is read.
@@ -1006,7 +1004,10 @@ export function collectApplyDocumentSnapshot(
     return false;
   };
   const largeListboxCache = new Map<Element, boolean>();
-  const isOptionVisibleWithin = (option: Element, listbox: Element): boolean => {
+  const isOptionVisibleWithin = (
+    option: Element,
+    listbox: Element,
+  ): boolean => {
     for (
       let el: Element | null = option;
       el && el !== listbox.parentElement;
@@ -2019,7 +2020,7 @@ export function collectApplyDocumentSnapshot(
           break;
         const selected = select.selectedOptions[0];
         const selectedText = selected
-          ? (selected.label.trim() || selected.text.trim())
+          ? selected.label.trim() || selected.text.trim()
           : "";
         if (
           selected &&
@@ -2059,21 +2060,43 @@ export function collectApplyDocumentSnapshot(
       const described = [uploadDescription("aria-describedby"), error]
         .filter(Boolean)
         .join("\n");
-      let box: HTMLElement | null = null;
+      const parentOf = (node: Element): Element | null =>
+        node.parentElement ??
+        (node.getRootNode() instanceof ShadowRoot
+          ? (node.getRootNode() as ShadowRoot).host
+          : null);
+      const hasOtherVisibleField = (root: Element): boolean => {
+        const stack: Array<Element | ShadowRoot> = [root];
+        if (root.shadowRoot) stack.push(root.shadowRoot);
+        const seen = new WeakSet<Node>();
+        while (stack.length > 0) {
+          const current = stack.pop()!;
+          if (seen.has(current)) continue;
+          seen.add(current);
+          for (const field of Array.from(
+            current.querySelectorAll("input, textarea, select"),
+          )) {
+            if (
+              field !== input &&
+              !(field instanceof HTMLInputElement && field.type === "hidden")
+            ) {
+              return true;
+            }
+          }
+          for (const child of Array.from(current.querySelectorAll("*"))) {
+            if (child.shadowRoot) stack.push(child.shadowRoot);
+          }
+        }
+        return false;
+      };
+      let box: Element | null = null;
       for (
-        let node = input.parentElement, depth = 0;
+        let node = parentOf(input), depth = 0;
         node && depth < 6;
-        node = node.parentElement, depth += 1
+        node = parentOf(node), depth += 1
       ) {
-        if (node.matches("form, body")) break;
-        const other = Array.from(
-          node.querySelectorAll("input, textarea, select"),
-        ).some(
-          (field) =>
-            field !== input &&
-            !(field instanceof HTMLInputElement && field.type === "hidden"),
-        );
-        if (other) break;
+        if (node.matches("form, body, main")) break;
+        if (hasOtherVisibleField(node)) break;
         box = node;
       }
       const style = window.getComputedStyle(input);
@@ -2087,7 +2110,15 @@ export function collectApplyDocumentSnapshot(
         described,
         ...(error ? { error } : {}),
         ariaInvalid: input.getAttribute("aria-invalid") === "true",
-        nearby: (box ? renderedText(box) : "")
+        nearby: (box
+          ? [
+              renderedText(box),
+              box.shadowRoot ? renderedText(box.shadowRoot) : "",
+            ]
+              .filter(Boolean)
+              .join("\n")
+          : ""
+        )
           .replace(/[ \t]+/gu, " ")
           .replace(/\s*\n\s*/gu, "\n")
           .trim(),
@@ -2620,6 +2651,9 @@ export function collectApplyDocumentSnapshot(
           const label =
             element.getAttribute("aria-label")?.trim() ||
             html.innerText.trim() ||
+            renderedText(html.shadowRoot ?? html)
+              .replace(/\s+/gu, " ")
+              .trim() ||
             element.getAttribute("title")?.trim() ||
             "";
           if (!label) return [];
@@ -2785,10 +2819,10 @@ async function enrichObservedControls(
         rawControl.visible ||
         Boolean(
           custom?.compositeVisible &&
-            (hasReadableLabel ||
-              hasReadableItems ||
-              custom.unreadable ||
-              Boolean(custom.opaqueBackingValue)),
+          (hasReadableLabel ||
+            hasReadableItems ||
+            custom.unreadable ||
+            Boolean(custom.opaqueBackingValue)),
         ),
     };
   });
@@ -3544,48 +3578,20 @@ function createSinglePageMechanics(page: Page): ApplyRawPageHands {
       ref,
       file: ApplyUploadFile,
     ): Promise<ApplyWriteResult> => {
-      const locator = controlLocator(page, ref);
-      if (!locator) {
-        return {
-          ok: false,
-          error: `No control named ${ref} on this page.`,
-          controlState: { present: false },
-        };
-      }
-      try {
-        // Read before the file goes in: some widgets (Greenhouse) remove
-        // the input the moment it changes.
-        const field = await locator
-          .evaluate((element) =>
-            element instanceof HTMLInputElement
-              ? element.name || element.id || null
-              : null,
-          )
-          .catch(() => null);
-        // Leave the field being typed in, as a person reaching for the file
-        // does: its answer is then committed, and a résumé parser that fills
-        // untouched fields (Lever's) leaves it alone.
-        await page
-          .evaluate(() => {
-            const active = document.activeElement;
-            if (active instanceof HTMLElement && active !== document.body)
-              active.blur();
-          })
-          .catch(() => undefined);
-        rememberAttachedFile(page, ref, {
-          field,
-          name: file.name,
-          size: file.bytes.byteLength,
-          sha256: createHash("sha256").update(file.bytes).digest("hex"),
-        });
-        await attachFile(page, locator, file);
-        return { ok: true, observedValue: file.name };
-      } catch (error) {
-        return {
-          ok: false,
-          error: describeWriteFailure(error, "The file would not attach."),
-        };
-      }
+      const closedShadow = /^s\d+$/u.test(ref);
+      const locator = closedShadow
+        ? null
+        : (controlLocator(page, ref) ??
+          actionLocator(page, ref) ??
+          clickableLocator(page, ref) ??
+          linkLocator(page, ref));
+      return executeUploadFileGesture({
+        page,
+        ref,
+        closedShadow,
+        locator,
+        file,
+      });
     },
     clickAction: async (ref): Promise<ApplyWriteResult> => {
       const locator = actionLocator(page, ref);
@@ -3984,15 +3990,26 @@ export function createPlaywrightApplyPageSession(input: {
         : mechanics.chooseOption(ref, optionLabel);
     },
     uploadFile: async (ref, file) => {
-      const control = controlLocator(page, ref);
-      // The file input's own name or id, or false when it is not one.
-      const fileField = control
-        ? await control.evaluate((element) =>
-            element instanceof HTMLInputElement && element.type === "file"
-              ? element.name || element.id || null
-              : false,
-          )
-        : false;
+      const closedShadow = /^s\d+$/u.test(ref);
+      const target = closedShadow
+        ? null
+        : (controlLocator(page, ref) ??
+          actionLocator(page, ref) ??
+          clickableLocator(page, ref) ??
+          linkLocator(page, ref));
+      // The file input's own name or id, null for custom dropzone triggers
+      // (which still need the upload window open), or false when absent.
+      const fileField = closedShadow
+        ? null
+        : target && (await target.count().catch(() => 0)) > 0
+          ? await target
+              .evaluate((element) =>
+                element instanceof HTMLInputElement && element.type === "file"
+                  ? element.name || element.id || null
+                  : null,
+              )
+              .catch(() => null)
+          : false;
       if (fileField !== false)
         await openPrepareOnlyAttachmentUploadWindow(page, file, fileField);
       return mechanics.uploadFile(ref, file);

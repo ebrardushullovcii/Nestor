@@ -13,7 +13,7 @@ import type {
   ApplyWriteResult,
 } from "@nestor/contracts";
 import { meaningHash, meaningTargetHash } from "./answer-meaning";
-import { normalizeSignal } from "./control-classification";
+import { inferActionKind, normalizeSignal } from "./control-classification";
 import {
   formatBoundedOfferedOptions,
   formatBoundedOptionList,
@@ -83,6 +83,7 @@ export type ApplyExecutionOutcome =
   | {
       kind: "attached";
       attachment: ApplyAttachedDocument;
+      attachedControlRef?: string;
       observation: ApplyFormObservation;
     }
   | {
@@ -650,6 +651,23 @@ export async function executeApplyProposal(
         | Extract<ApplyExecutionOutcome, { kind: "attached" }>["attachment"]
         | undefined;
       if (proposal.tool === "upload") {
+        const actionTarget = observation.actions.find(
+          (entry) => entry.ref === proposal.ref,
+        );
+        const clickableTarget = observation.clickables.find(
+          (entry) => entry.ref === proposal.ref,
+        );
+        if (
+          (actionTarget &&
+            (actionTarget.submitsForm || actionTarget.kind === "final")) ||
+          (clickableTarget &&
+            inferActionKind(clickableTarget.label) === "final")
+        ) {
+          return failed(
+            "This control submits the form and cannot be used as a file upload target. Use submit_application for final submission, or upload on the file input or dropzone.",
+            true,
+          );
+        }
         const document = config.sources.documents.find(
           (item) => item.id === proposal.documentId,
         );
@@ -667,14 +685,23 @@ export async function executeApplyProposal(
           ...(proposal.method ? { method: proposal.method } : {}),
         });
         if (result.ok) {
+          const boundControlRef = result.attachedControlRef;
+          const resolvedControl = boundControlRef
+            ? observation.controls.find(
+                (entry) =>
+                  entry.kind === "file" && entry.ref === boundControlRef,
+              )
+            : undefined;
           const targetLabel =
+            (resolvedControl ? questionPrompt(resolvedControl) : undefined) ||
             [
               ...observation.actions,
               ...observation.clickables,
               ...observation.links,
             ]
               .find((entry) => entry.ref === proposal.ref)
-              ?.label.trim() || "Attachment";
+              ?.label.trim() ||
+            "Attachment";
           uploadedAttachment = {
             documentId: document.id,
             ...(document.kind === "resume" &&
@@ -738,6 +765,9 @@ export async function executeApplyProposal(
         return {
           kind: "attached",
           attachment: uploadedAttachment,
+          ...(result.ok && result.attachedControlRef
+            ? { attachedControlRef: result.attachedControlRef }
+            : {}),
           observation: after,
         };
       }
@@ -819,6 +849,9 @@ export async function executeApplyProposal(
           at,
           ...(document.reviewText ? { reviewText: document.reviewText } : {}),
         },
+        ...(result.attachedControlRef
+          ? { attachedControlRef: result.attachedControlRef }
+          : {}),
         observation: after,
       };
     }

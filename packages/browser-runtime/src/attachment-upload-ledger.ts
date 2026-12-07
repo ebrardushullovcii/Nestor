@@ -96,15 +96,50 @@ const given = new WeakMap<Page, Map<string, FileIdentity>>();
 const controlHandle = (control: { ref?: string; index: number }) =>
   control.ref ?? `c${control.index}`;
 
-/** Notes the file Nestor put in this control, for when its input empties. */
+/**
+ * Notes the file Nestor put in this control, for when its input empties.
+ * Returns a rollback callback so a failed or silent no-op attachment attempt
+ * does not leave a stale identity in the page's upload ledger.
+ */
 export function rememberAttachedFile(
   page: Page,
   ref: string,
   file: FileIdentity,
-): void {
+): () => void {
   let files = given.get(page);
   if (!files) given.set(page, (files = new Map<string, FileIdentity>()));
-  files.set(ref, { ...file, startedAfter: sequence });
+  const previous = files.get(ref);
+  const entry: FileIdentity = { ...file, startedAfter: sequence };
+  files.set(ref, entry);
+  return () => {
+    const current = given.get(page);
+    if (!current || current.get(ref) !== entry) return;
+    if (previous) current.set(ref, previous);
+    else current.delete(ref);
+  };
+}
+
+/**
+ * True when a POST/PUT/PATCH request carrying or naming the remembered file
+ * for `ref` started after `rememberAttachedFile(page, ref, ...)`, ignoring
+ * unrelated autosave or telemetry requests on the same page.
+ */
+export function hasCorrelatedUploadActivity(page: Page, ref: string): boolean {
+  const entry = given.get(page)?.get(ref);
+  if (!entry) return false;
+  const records = ledgers.get(page);
+  if (!records?.length) return false;
+  const lowerName = entry.name.toLowerCase();
+  const startedAfter = entry.startedAfter ?? 0;
+  return records.some((record) => {
+    if ((record.sequence ?? 0) <= startedAfter) return false;
+    if (record.blocked) return false;
+    if (record.identity === entry) return true;
+    if (record.names.includes(lowerName)) return true;
+    if (entry.size > 0 && record.size === entry.size) return true;
+    if (lowerName.length > 0 && record.text.includes(lowerName)) return true;
+    return false;
+  });
 }
 /** Answers in the order they arrived; milliseconds tie too often. */
 let answered = 0;
@@ -447,16 +482,18 @@ function refusesAttachment(body: unknown, name: string, depth = 0): boolean {
       mutationResponseSaysError(body)
     );
   if (!body || typeof body !== "object") return false;
-  return Object.entries(body as Record<string, unknown>).some(([key, value]) => {
-    const uploadField =
-      /^(?:upload|uploaded|file|attachment|resume)(?:status|error|errors|errorCode|errorMessage|Result)?$/iu.test(
-        key.replace(/[-_]/gu, ""),
+  return Object.entries(body as Record<string, unknown>).some(
+    ([key, value]) => {
+      const uploadField =
+        /^(?:upload|uploaded|file|attachment|resume)(?:status|error|errors|errorCode|errorMessage|Result)?$/iu.test(
+          key.replace(/[-_]/gu, ""),
+        );
+      return (
+        (uploadField && mutationResponseSaysError({ [key]: value })) ||
+        refusesAttachment(value, name, depth + 1)
       );
-    return (
-      (uploadField && mutationResponseSaysError({ [key]: value })) ||
-      refusesAttachment(value, name, depth + 1)
-    );
-  });
+    },
+  );
 }
 
 /** The server's word on one chosen file; the module comment has the rules. */

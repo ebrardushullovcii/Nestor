@@ -88,8 +88,11 @@ import {
 import { buildCoverLetterRequest, isCoverLetterControl } from "./cover-letter";
 import { reviewFieldKey, screenKey } from "./form-replay";
 import {
+  buildAttachmentStateFact,
+  buildSameNameReplacementBaseline,
   buildTrackedAttemptedAttachment,
   clearSupersededAttachmentsOnUpload,
+  describeUnconfirmedUploadResult,
   reconcileTrackedAttachments,
   sanitizeUploadPageUrl,
   seedPriorUploadReceipts,
@@ -613,13 +616,37 @@ async function runApplyAgentPrivate(
       nowIso: () => now().toISOString(),
     });
   };
-  const reconcileAttachments = (observation: ApplyFormObservation) => {
+  const reconcileAttachments = (
+    observation: ApplyFormObservation,
+    options?: { forNewSend?: boolean },
+  ) => {
     const activeTabId = auxiliaryTab(observation)?.id;
+    const matchingWaitingSendId =
+      !activeTabId && !options?.forNewSend
+        ? [...pressedSends.entries()]
+            .reverse()
+            .find(
+              ([id, press]) =>
+                sendDecisions.get(id) === "waiting" &&
+                !press.tabId &&
+                observedVerificationForm(observation, press) !== undefined,
+            )?.[0]
+        : undefined;
+    const preservedVerificationFieldKeys = matchingWaitingSendId
+      ? new Set(
+          (sendAttachmentSnapshots.get(matchingWaitingSendId) ?? [])
+            .map((entry) => entry.fieldKey)
+            .filter((fieldKey): fieldKey is string => Boolean(fieldKey)),
+        )
+      : undefined;
     reconcileTrackedAttachments({
       observation,
       sendingFormActive: activeTabId
         ? sendingAuxiliaryTab?.tabId === activeTabId
         : Boolean(sendingForm),
+      ...(preservedVerificationFieldKeys?.size
+        ? { preservedVerificationFieldKeys }
+        : {}),
       ...(activeTabId ? { activeTabId } : {}),
       fieldKeyFor,
       attemptedAttachments,
@@ -708,10 +735,7 @@ async function runApplyAgentPrivate(
     observation.tabs?.find((tab) => tab.primary)?.url,
     config.application.startingUrl,
   ];
-  const auxiliaryPrivacy = (
-    observation: ApplyFormObservation,
-    tabId: string,
-  ) =>
+  const auxiliaryPrivacy = (observation: ApplyFormObservation, tabId: string) =>
     resolveAuxiliaryTabPrivacy({
       observation,
       tabId,
@@ -1167,14 +1191,22 @@ async function runApplyAgentPrivate(
     return `Send ledger summary (this attempt): ${counts}.${rejections.length ? ` Rejections: ${rejections.join(" | ")}.` : ""}${sendPressHttpNote}${transportNote}${draftNote}${resetNote}${statusNote}${priorOriginNote}`;
   };
   const actionLineageFact = (): string => {
-    const uploads =
-      page && !auxiliaryTab(page)
-        ? uploadAttempts.get(screenKey(page))
-        : undefined;
+    const primaryPage = page && !auxiliaryTab(page) ? page : null;
+    const uploads = primaryPage
+      ? uploadAttempts.get(screenKey(primaryPage))
+      : undefined;
     const summary = attemptSendSummaryFact();
+    const attachmentFact = buildAttachmentStateFact({
+      observation: primaryPage,
+      reviewAttachments,
+      attemptedAttachments,
+      screenUploadStatuses,
+      fieldKeyFor,
+    });
     return [
       summary,
-      page && !auxiliaryTab(page) ? fieldWrites.fact(screenKey(page)) : "",
+      attachmentFact,
+      primaryPage ? fieldWrites.fact(screenKey(primaryPage)) : "",
       ...[...failedSends.keys()].map(failedSendFact),
       ...(uploads
         ? [
@@ -1379,8 +1411,11 @@ async function runApplyAgentPrivate(
     reconcileReview(next);
     timingRecord.setObservationChars(describeObservation(next).length);
   };
-  const reconcileReview = (next: ApplyFormObservation) => {
-    reconcileAttachments(next);
+  const reconcileReview = (
+    next: ApplyFormObservation,
+    options?: { forNewSend?: boolean },
+  ) => {
+    reconcileAttachments(next, options);
     const backingRefs = new Set(
       next.controls
         .filter((control) => isBackingChoiceControl(control, next.controls))
@@ -2351,7 +2386,7 @@ async function runApplyAgentPrivate(
         siteRejectedFilled.set(fieldKey, latest);
       }
     }
-    if (outcome.kind !== "filled")
+    if (outcome.kind !== "filled" && outcome.kind !== "attached")
       observe(
         outcome.observation,
         "openSendPress" in outcome
@@ -2464,12 +2499,22 @@ async function runApplyAgentPrivate(
       case "attached": {
         const activeAux = auxiliaryTab(before);
         const control =
-          "ref" in proposal
+          ("ref" in proposal
             ? before.controls.find((c) => c.ref === proposal.ref)
-            : undefined;
+            : undefined) ??
+          (outcome.attachedControlRef
+            ? (before.controls.find(
+                (c) =>
+                  c.kind === "file" && c.ref === outcome.attachedControlRef,
+              ) ??
+              outcome.observation.controls.find(
+                (c) =>
+                  c.kind === "file" && c.ref === outcome.attachedControlRef,
+              ))
+            : undefined);
         const defaultFieldKey = control
           ? fieldKeyFor(before, control)
-          : outcome.attachment.controlLabel;
+          : `${screenKey(before)}|dropzone:${"ref" in proposal ? proposal.ref : "0"}|${outcome.attachment.controlLabel}`;
         const auxPrivacy = activeAux
           ? auxiliaryPrivacy(before, activeAux.id)
           : undefined;
@@ -2482,7 +2527,8 @@ async function runApplyAgentPrivate(
                 fallbackFieldKey: defaultFieldKey,
                 fallbackControlLabel: outcome.attachment.controlLabel,
                 controlRef:
-                  control?.ref ?? ("ref" in proposal ? proposal.ref : undefined),
+                  control?.ref ??
+                  ("ref" in proposal ? proposal.ref : undefined),
                 documentId: outcome.attachment.documentId,
                 fileName: outcome.attachment.fileName,
                 tabOrigin: before.origin,
@@ -2498,6 +2544,16 @@ async function runApplyAgentPrivate(
         attachments.push(entry);
         const screen = screenKey(before);
         const frame = JSON.stringify(control?.frame);
+        const sameNameReplacementBaseline = buildSameNameReplacementBaseline({
+          before,
+          control,
+          fieldKey,
+          entry,
+          isAuxiliary: Boolean(activeAux),
+          attemptedAttachments,
+          reviewAttachments,
+          retainedAttachmentsSeen,
+        });
         const pendingReplaced = clearSupersededAttachmentsOnUpload({
           fieldKey,
           entry,
@@ -2526,16 +2582,16 @@ async function runApplyAgentPrivate(
             ref: control?.ref ?? "",
             auxiliaryTabId: activeAux?.id,
             auxMeta,
-            baselineChipCount: activeAux
-              ? countPositiveNonEditableFileMentions(
-                  before,
-                  outcome.attachment.fileName,
-                )
-              : undefined,
+            baselineChipCount: countPositiveNonEditableFileMentions(
+              before,
+              outcome.attachment.fileName,
+              { allowTruncated: !activeAux },
+            ),
+            sameNameReplacementBaseline,
             pendingReplaced,
           }),
         );
-        reconcileAttachments(outcome.observation);
+        observe(outcome.observation);
         const retained = reviewAttachments.get(fieldKey);
         const attachedThisUpload = Boolean(
           retained &&
@@ -2543,9 +2599,21 @@ async function runApplyAgentPrivate(
           retained.documentId === entry.documentId &&
           retained.savedSha256 === entry.savedSha256,
         );
+        const afterFileControl = outcome.observation.controls.find(
+          (candidate) =>
+            candidate.kind === "file" &&
+            (control?.fileControlKey
+              ? candidate.fileControlKey === control.fileControlKey
+              : candidate.ref === control?.ref),
+        );
         content = attachedThisUpload
           ? `Attached ${entry.fileName} to ${entry.controlLabel}.`
-          : `The browser gave ${entry.fileName} to ${entry.controlLabel}. The page has not confirmed it is attached; inspect the returned upload facts.`;
+          : describeUnconfirmedUploadResult({
+              fileName: entry.fileName,
+              controlLabel: entry.controlLabel,
+              observation: outcome.observation,
+              afterControl: afterFileControl,
+            });
         break;
       }
       case "ready_to_send": {
@@ -2600,7 +2668,7 @@ async function runApplyAgentPrivate(
         const activeAuxiliaryTab = auxiliaryTab(prePress);
         if (sendingForm && !activeAuxiliaryTab) {
           sendingForm = null;
-          reconcileReview(prePress);
+          reconcileReview(prePress, { forNewSend: true });
         }
         if (activeAuxiliaryTab) {
           if (sendingAuxiliaryTab?.tabId === activeAuxiliaryTab.id)
@@ -2812,13 +2880,9 @@ async function runApplyAgentPrivate(
               : undefined;
         let receipt: Awaited<ReturnType<typeof submitApplication>>;
         try {
-          receipt = await submitApplication(
-            decision,
-            prePressSnapshot,
-            () => {
-              browserActionStarted = true;
-            },
-          );
+          receipt = await submitApplication(decision, prePressSnapshot, () => {
+            browserActionStarted = true;
+          });
         } catch (error) {
           config.signal?.throwIfAborted();
           await settleSendWatch(callId);
@@ -2972,9 +3036,15 @@ async function runApplyAgentPrivate(
     if ("openSendPress" in outcome && outcome.openSendPress)
       content += ` This press continued sendCallId=${outcome.openSendPress.sendCallId}.`;
     if (proposal.tool === "upload") {
-      const original = before.controls.find(
-        (control) => control.ref === proposal.ref,
-      );
+      const boundRef =
+        outcome.kind === "attached" ? outcome.attachedControlRef : undefined;
+      const original =
+        before.controls.find((control) => control.ref === proposal.ref) ??
+        (boundRef
+          ? before.controls.find(
+              (control) => control.kind === "file" && control.ref === boundRef,
+            )
+          : undefined);
       const fileControls = outcome.observation.controls.filter(
         (control) => control.kind === "file",
       );
@@ -2994,8 +3064,14 @@ async function runApplyAgentPrivate(
       const current =
         exactCurrent ??
         (samePromptMatches.length === 1 ? samePromptMatches[0] : undefined);
+      const targetLabel =
+        (original ? questionPrompt(original) : undefined) ??
+        [...before.actions, ...before.clickables, ...before.links]
+          .find((entry) => entry.ref === proposal.ref)
+          ?.label.trim() ??
+        proposal.ref;
       const attempt: UploadAttemptRecord = {
-        field: original ? questionPrompt(original) : proposal.ref,
+        field: targetLabel,
         documentId: proposal.documentId,
         method: proposal.method,
         result: content,
@@ -3644,8 +3720,8 @@ async function runApplyAgentPrivate(
           (sendPress?.tabId && privateAuxiliaryTabs.has(sendPress.tabId)) ||
           Boolean(
             page &&
-              auxiliaryTab(page) &&
-              privateAuxiliaryTabs.has(auxiliaryTab(page)!.id),
+            auxiliaryTab(page) &&
+            privateAuxiliaryTabs.has(auxiliaryTab(page)!.id),
           );
         traceApplyLifecycle({
           event: "apply_send_outcome",

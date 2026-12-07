@@ -164,6 +164,16 @@ export function hasBoundControlRefs(page: Page): boolean {
   return bindings.has(page);
 }
 
+/** Resolve the observed control ref (e.g. `c0`, `f0c1`) for a stamped DOM node ref. */
+export function boundControlRefForNode(
+  page: Page,
+  nodeRef: string | null | undefined,
+  kind: Kind = "c",
+): string | undefined {
+  if (!nodeRef) return undefined;
+  return bindings.get(page)?.identities.get(`${nodeRef}:${kind}`);
+}
+
 /** Join a linked-text card to the same observed handle used by click. */
 export function pageClickReferences(page: Page): Record<string, string> {
   return Object.fromEntries(

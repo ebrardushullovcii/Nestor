@@ -4,8 +4,12 @@ import {
   type ApplicationUploadInvalidation,
 } from "@nestor/contracts";
 import {
+  countPositiveNonEditableFileMentions,
+  holdsAnswer,
   isFileNameVisiblyPresentOnForm,
   observedAttachmentLifecycle,
+  textShowsFileNamePositively,
+  type SameNameReplacementBaseline,
 } from "./form-facts";
 import {
   observedAuxiliaryAttachmentLifecycle,
@@ -43,15 +47,72 @@ export interface TrackedAttemptedAttachment {
   preserveControlLabel?: true;
   /** Set when uploaded inside an auxiliary tab so tab reconciliation stays isolated. */
   auxiliaryTabId?: string | undefined;
-  /** Positive non-editable filename mentions present before this auxiliary upload ran. */
+  /** Positive non-editable filename mentions present before this upload ran. */
   baselineChipCount?: number | undefined;
-  /** True once live DOM or control evidence showed this file on the auxiliary tab. */
+  /** True once live DOM or control evidence showed this file on this screen. */
   sawVisibleEvidence?: boolean | undefined;
+  /** Baseline captured when replacing an already-retained file of the same name. */
+  sameNameReplacementBaseline?: SameNameReplacementBaseline | undefined;
   frame: string;
   controlKey: string | undefined;
   ref: string;
   observedWithoutControl?: true;
   pendingReplaced?: PendingReplacedUpload | undefined;
+}
+
+export function buildSameNameReplacementBaseline(input: {
+  before: ApplyFormObservation;
+  control: ApplyFormControl | undefined;
+  fieldKey: string;
+  entry: ApplyAgentResult["attachments"][number];
+  isAuxiliary: boolean;
+  attemptedAttachments: ReadonlyMap<string, TrackedAttemptedAttachment>;
+  reviewAttachments: ReadonlyMap<
+    string,
+    ApplyAgentResult["attachments"][number]
+  >;
+  retainedAttachmentsSeen: ReadonlyMap<string, RetainedAttachmentSeen>;
+}): SameNameReplacementBaseline | undefined {
+  const {
+    before,
+    control,
+    fieldKey,
+    entry,
+    isAuxiliary,
+    attemptedAttachments,
+    reviewAttachments,
+    retainedAttachmentsSeen,
+  } = input;
+  if (isAuxiliary) return undefined;
+  const priorOnField = attemptedAttachments.get(fieldKey);
+  if (
+    !priorOnField ||
+    (!reviewAttachments.has(fieldKey) && !retainedAttachmentsSeen.has(fieldKey))
+  ) {
+    return undefined;
+  }
+  const lower = entry.fileName.toLowerCase();
+  if (priorOnField.entry.fileName.toLowerCase() !== lower) return undefined;
+  if (
+    priorOnField.entry.documentId === entry.documentId &&
+    priorOnField.entry.savedSha256 === entry.savedSha256
+  ) {
+    return undefined;
+  }
+  return {
+    uiText: control?.upload
+      ? `${control.upload.described}\n${control.upload.nearby}`
+      : "",
+    inputFileSizes: (control?.upload?.inputFiles ?? [])
+      .filter((file) => file.name.toLowerCase() === lower)
+      .map((file) => file.size),
+    acceptedUploadCount:
+      before.uploads?.filter(
+        (file) =>
+          file.fileName.toLowerCase() === lower && file.network === "accepted",
+      ).length ?? 0,
+    controlRequestCount: control?.upload?.requests?.length ?? 0,
+  };
 }
 
 export function buildTrackedAttemptedAttachment(input: {
@@ -65,6 +126,7 @@ export function buildTrackedAttemptedAttachment(input: {
   auxiliaryTabId?: string | undefined;
   auxMeta?: AuxiliaryAttachmentReceiptMeta | undefined;
   baselineChipCount?: number | undefined;
+  sameNameReplacementBaseline?: SameNameReplacementBaseline | undefined;
   pendingReplaced?: PendingReplacedUpload | undefined;
 }): TrackedAttemptedAttachment {
   const { auxMeta, auxiliaryTabId } = input;
@@ -85,17 +147,22 @@ export function buildTrackedAttemptedAttachment(input: {
             ? { preserveControlLabel: true as const }
             : {}),
           auxiliaryTabId,
-          ...(input.baselineChipCount !== undefined
-            ? { baselineChipCount: input.baselineChipCount }
-            : {}),
         }
       : pageUrl
         ? { pageUrl }
         : {}),
+    ...(input.baselineChipCount !== undefined
+      ? { baselineChipCount: input.baselineChipCount }
+      : {}),
+    ...(input.sameNameReplacementBaseline
+      ? { sameNameReplacementBaseline: input.sameNameReplacementBaseline }
+      : {}),
     frame: input.frame,
     controlKey: input.controlKey,
     ref: input.ref,
-    ...(input.pendingReplaced ? { pendingReplaced: input.pendingReplaced } : {}),
+    ...(input.pendingReplaced
+      ? { pendingReplaced: input.pendingReplaced }
+      : {}),
   };
 }
 
@@ -403,6 +470,12 @@ export function seedPriorUploadReceipts(input: {
 export function reconcileTrackedAttachments(input: {
   observation: ApplyFormObservation;
   sendingFormActive: boolean;
+  /**
+   * Field keys from the matching waiting send intent's pre-press attachment
+   * snapshot when the current primary observation matches that intent's bound
+   * verification form (`observedVerificationForm`).
+   */
+  preservedVerificationFieldKeys?: ReadonlySet<string>;
   activeTabId?: string | undefined;
   fieldKeyFor: (
     observation: ApplyFormObservation,
@@ -419,6 +492,7 @@ export function reconcileTrackedAttachments(input: {
   const {
     observation,
     sendingFormActive,
+    preservedVerificationFieldKeys,
     activeTabId,
     fieldKeyFor,
     attemptedAttachments,
@@ -437,6 +511,152 @@ export function reconcileTrackedAttachments(input: {
     fileControls.map((control) => [fieldKeyFor(observation, control), control]),
   );
   const liveStatuses: LiveUploadStatus[] = [];
+
+  const resolvePrimaryField = (
+    key: string,
+    attempt: TrackedAttemptedAttachment,
+    currentScreen: boolean,
+  ): ApplyFormControl | undefined => {
+    const sameRef =
+      currentScreen && attempt.ref
+        ? fileControls.find(
+            (control) =>
+              control.ref === attempt.ref &&
+              JSON.stringify(control.frame) === attempt.frame,
+          )
+        : undefined;
+    const sameSlot = attempt.controlKey
+      ? fileControls.filter(
+          (control) => control.fileControlKey === attempt.controlKey,
+        )
+      : [];
+    const sameNamed = attempt.observedWithoutControl
+      ? fileControls.filter(
+          (control) =>
+            sameNonEmptyPrompt(
+              questionPrompt(control),
+              attempt.entry.controlLabel,
+            ) && !attemptedAttachments.has(fieldKeyFor(observation, control)),
+        )
+      : [];
+    return (
+      sameRef ??
+      fields.get(key) ??
+      (sameSlot.length === 1 ? sameSlot[0] : undefined) ??
+      (sameNamed.length === 1 ? sameNamed[0] : undefined)
+    );
+  };
+
+  // Allocate page-wide visible attachment chips 1-to-1 per filename on the
+  // current primary screen so one chip can never confirm multiple slots, and
+  // ambiguous multi-slot single-chip cases stay unconfirmed.
+  const pageWideChipAllowed = new Set<string>();
+  if (activeTabId === undefined) {
+    const byFileName = new Map<
+      string,
+      Array<{ key: string; attempt: TrackedAttemptedAttachment }>
+    >();
+    for (const [key, attempt] of attemptedAttachments) {
+      if (
+        attempt.auxiliaryTabId !== undefined ||
+        attempt.observedWithoutControl ||
+        attempt.origin !== observation.origin ||
+        attempt.screen !== current
+      ) {
+        continue;
+      }
+      if (
+        sendingFormActive &&
+        !reviewAttachments.has(key) &&
+        !retainedAttachmentsSeen.has(key)
+      ) {
+        continue;
+      }
+      const lower = attempt.entry.fileName.toLowerCase();
+      const group = byFileName.get(lower) ?? [];
+      group.push({ key, attempt });
+      byFileName.set(lower, group);
+    }
+    for (const [, group] of byFileName) {
+      const first = group[0];
+      if (!first) continue;
+      const sampleName = first.attempt.entry.fileName;
+      const totalChips = countPositiveNonEditableFileMentions(
+        observation,
+        sampleName,
+        { allowTruncated: true },
+      );
+      let directVisibleChips = 0;
+      const alreadyVisible: string[] = [];
+      const newClaimants: string[] = [];
+      for (const { key, attempt } of group) {
+        const field = resolvePrimaryField(key, attempt, true);
+        const lifecycle = observedAttachmentLifecycle(
+          observation,
+          attempt.entry.fileName,
+          field,
+          attempt.sameNameReplacementBaseline
+            ? {
+                sameNameReplacementBaseline:
+                  attempt.sameNameReplacementBaseline,
+              }
+            : undefined,
+        );
+        const fieldReplacedByOther = Boolean(
+          field?.upload &&
+          ((field.upload.fileName &&
+            field.upload.fileName.toLowerCase() !==
+              attempt.entry.fileName.toLowerCase()) ||
+            (field.upload.inputFiles?.length &&
+              !field.upload.inputFiles.some(
+                (file) =>
+                  file.name.toLowerCase() ===
+                  attempt.entry.fileName.toLowerCase(),
+              ))),
+        );
+        if (lifecycle.state === "retained") {
+          const upload = field?.upload;
+          if (
+            upload &&
+            textShowsFileNamePositively(
+              `${upload.described}\n${upload.nearby}`,
+              attempt.entry.fileName,
+              { allowTruncated: true, excludeInProgress: true },
+            )
+          ) {
+            directVisibleChips += 1;
+          }
+          continue;
+        }
+        if (
+          lifecycle.state === "rejected" ||
+          lifecycle.uploadStatus === "pending" ||
+          fieldReplacedByOther ||
+          totalChips <= (attempt.baselineChipCount ?? 0)
+        ) {
+          continue;
+        }
+        if (attempt.sawVisibleEvidence) {
+          alreadyVisible.push(key);
+        } else {
+          newClaimants.push(key);
+        }
+      }
+      const remainingAfterDirect = Math.max(0, totalChips - directVisibleChips);
+      let remainingForNew = remainingAfterDirect;
+      if (alreadyVisible.length > 0) {
+        if (remainingAfterDirect >= alreadyVisible.length) {
+          for (const key of alreadyVisible) pageWideChipAllowed.add(key);
+          remainingForNew = remainingAfterDirect - alreadyVisible.length;
+        } else {
+          remainingForNew = 0;
+        }
+      }
+      if (newClaimants.length > 0 && newClaimants.length <= remainingForNew) {
+        for (const key of newClaimants) pageWideChipAllowed.add(key);
+      }
+    }
+  }
 
   for (const [key, attempt] of [...attemptedAttachments]) {
     if (
@@ -522,32 +742,7 @@ export function reconcileTrackedAttachments(input: {
       continue;
     }
     const currentScreen = attempt.screen === current;
-    const sameRef = currentScreen
-      ? fileControls.find(
-          (control) =>
-            control.ref === attempt.ref &&
-            JSON.stringify(control.frame) === attempt.frame,
-        )
-      : undefined;
-    const sameSlot = attempt.controlKey
-      ? fileControls.filter(
-          (control) => control.fileControlKey === attempt.controlKey,
-        )
-      : [];
-    const sameNamed = attempt.observedWithoutControl
-      ? fileControls.filter(
-          (control) =>
-            sameNonEmptyPrompt(
-              questionPrompt(control),
-              attempt.entry.controlLabel,
-            ) && !attemptedAttachments.has(fieldKeyFor(observation, control)),
-        )
-      : [];
-    const field =
-      sameRef ??
-      fields.get(key) ??
-      (sameSlot.length === 1 ? sameSlot[0] : undefined) ??
-      (sameNamed.length === 1 ? sameNamed[0] : undefined);
+    const field = resolvePrimaryField(key, attempt, currentScreen);
     const durableOrigin = attempt.preserveControlLabel
       ? attempt.receiptOrigin
       : (attempt.receiptOrigin ?? attempt.origin);
@@ -641,6 +836,13 @@ export function reconcileTrackedAttachments(input: {
       observation,
       attempt.entry.fileName,
       field,
+      attempt.sameNameReplacementBaseline
+        ? { sameNameReplacementBaseline: attempt.sameNameReplacementBaseline }
+        : undefined,
+    );
+    const chipVisible = currentScreen && pageWideChipAllowed.has(key);
+    const preservedByBoundVerification = Boolean(
+      preservedVerificationFieldKeys?.has(key),
     );
     if (!field && lifecycle.state === "rejected") {
       if (currentScreen) {
@@ -665,7 +867,86 @@ export function reconcileTrackedAttachments(input: {
       restorePreviousIfKept(pending, undefined);
       continue;
     }
-    if (field && lifecycle.state !== "retained") {
+    if (!field && currentScreen) {
+      const networkForFile = observation.uploads
+        ?.filter(
+          (file) =>
+            file.fileName.toLowerCase() ===
+            attempt.entry.fileName.toLowerCase(),
+        )
+        .at(-1)?.network;
+      if (networkForFile === "pending") {
+        liveStatuses.push({
+          field: attempt.entry.controlLabel,
+          fileName: attempt.entry.fileName,
+          status: "pending",
+        });
+        if (!sendingFormActive && !preservedByBoundVerification) {
+          reviewAttachments.delete(key);
+        }
+        continue;
+      }
+      if (chipVisible) {
+        attempt.sawVisibleEvidence = true;
+      } else if (
+        attempt.sawVisibleEvidence &&
+        !sendingFormActive &&
+        !preservedByBoundVerification
+      ) {
+        if (retainedAttachmentsSeen.has(key)) {
+          const removed = retainedAttachmentsSeen.get(key)!;
+          uploadResets.push({
+            screen: current,
+            field: removed.field || attempt.entry.controlLabel,
+            fileName: removed.fileName,
+          });
+          retainedAttachmentsSeen.delete(key);
+          recordInvalidation(invalidatedUploads, {
+            origin: durableOrigin,
+            pageUrl: attemptPageUrl,
+            field: removed.field || attempt.entry.controlLabel,
+            fileName: removed.fileName,
+            reason: "removed",
+          });
+        }
+        reviewAttachments.delete(key);
+        continue;
+      } else if (lifecycle.state !== "retained") {
+        if (
+          !sendingFormActive &&
+          !preservedByBoundVerification &&
+          !reviewAttachments.has(key)
+        ) {
+          liveStatuses.push({
+            field: attempt.entry.controlLabel,
+            fileName: attempt.entry.fileName,
+            status: "unconfirmed",
+          });
+        }
+        continue;
+      }
+    }
+    const fieldReplacedByOtherFile = Boolean(
+      field?.upload &&
+      ((field.upload.fileName &&
+        field.upload.fileName.toLowerCase() !==
+          attempt.entry.fileName.toLowerCase()) ||
+        (field.upload.inputFiles?.length &&
+          !field.upload.inputFiles.some(
+            (file) =>
+              file.name.toLowerCase() === attempt.entry.fileName.toLowerCase(),
+          ))),
+    );
+    const retainedByVisibleChip = Boolean(
+      chipVisible &&
+      lifecycle.state !== "rejected" &&
+      lifecycle.uploadStatus !== "pending" &&
+      !fieldReplacedByOtherFile,
+    );
+    if (retainedByVisibleChip) {
+      attempt.sawVisibleEvidence = true;
+    }
+    if (field && lifecycle.state !== "retained" && !retainedByVisibleChip) {
       const fieldLabel = attempt.preserveControlLabel
         ? attempt.entry.controlLabel
         : attempt.entry.controlLabel || questionPrompt(field);
@@ -720,8 +1001,13 @@ export function reconcileTrackedAttachments(input: {
       }
       continue;
     }
-    if (!currentScreen || lifecycle.state !== "retained") continue;
-    const label = !attempt.preserveControlLabel && field && questionPrompt(field);
+    if (
+      !currentScreen ||
+      (lifecycle.state !== "retained" && !retainedByVisibleChip)
+    )
+      continue;
+    const label =
+      !attempt.preserveControlLabel && field && questionPrompt(field);
     const controlLabel =
       label && label.toLowerCase() !== attempt.entry.fileName.toLowerCase()
         ? label
@@ -730,6 +1016,7 @@ export function reconcileTrackedAttachments(input: {
       ...attempt.entry,
       ...(controlLabel ? { controlLabel } : {}),
     });
+    attempt.sameNameReplacementBaseline = undefined;
     retainedAttachmentsSeen.set(key, {
       screen: current,
       field:
@@ -914,7 +1201,11 @@ export function clearSupersededAttachmentsOnUpload(input: {
   if (!auxiliaryTabId) {
     const priorOrigin = receiptOrigin ?? origin;
     for (const receipt of priorUploadReceipts) {
-      if (priorOrigin && receipt.origin === priorOrigin && supersedesPrior(receipt)) {
+      if (
+        priorOrigin &&
+        receipt.origin === priorOrigin &&
+        supersedesPrior(receipt)
+      ) {
         if (receipt.fileName.toLowerCase() === entry.fileName.toLowerCase()) {
           priorUploadReceipts.delete(receipt);
         } else {
@@ -1008,4 +1299,136 @@ export function serializeProgressUploadedFiles(input: {
     });
   }
   return files;
+}
+
+/**
+ * Concise factual summary of confirmed attachments and empty/unconfirmed file
+ * upload controls on the current primary page so the model sees truthful
+ * attachment state before deciding to continue or submit.
+ */
+export function buildAttachmentStateFact(input: {
+  observation: ApplyFormObservation | null;
+  reviewAttachments: ReadonlyMap<
+    string,
+    ApplyAgentResult["attachments"][number]
+  >;
+  attemptedAttachments: ReadonlyMap<string, TrackedAttemptedAttachment>;
+  screenUploadStatuses: ReadonlyMap<string, LiveUploadStatus[]>;
+  fieldKeyFor: (
+    observation: ApplyFormObservation,
+    control: ApplyFormControl,
+  ) => string;
+}): string {
+  const {
+    observation,
+    reviewAttachments,
+    attemptedAttachments,
+    screenUploadStatuses,
+    fieldKeyFor,
+  } = input;
+  if (!observation) return "";
+  const screen = screenKey(observation);
+  const primaryAttachments = [...reviewAttachments.entries()]
+    .filter(([key]) => !attemptedAttachments.get(key)?.auxiliaryTabId)
+    .map(([, entry]) => entry);
+  const fileControls = observation.controls.filter(
+    (control) => control.kind === "file" && !control.disabled,
+  );
+  const unattachedControls = fileControls.filter((control) => {
+    const key = fieldKeyFor(observation, control);
+    if (reviewAttachments.has(key)) return false;
+    if (
+      primaryAttachments.some(
+        (entry) =>
+          attemptedAttachments.get(entry.fieldKey ?? "")?.screen === screen &&
+          sameNonEmptyPrompt(questionPrompt(control), entry.controlLabel),
+      )
+    ) {
+      return false;
+    }
+    return !holdsAnswer(control);
+  });
+  const screenStatuses = screenUploadStatuses.get(screen) ?? [];
+  const unconfirmedAttempts = [...attemptedAttachments.entries()]
+    .filter(
+      ([key, attempt]) =>
+        !attempt.auxiliaryTabId &&
+        attempt.screen === screen &&
+        !reviewAttachments.has(key),
+    )
+    .map(([, attempt]) => {
+      const live = screenStatuses.find(
+        (status) =>
+          status.fileName.toLowerCase() ===
+            attempt.entry.fileName.toLowerCase() &&
+          sameNonEmptyPrompt(status.field, attempt.entry.controlLabel),
+      );
+      return {
+        field: attempt.entry.controlLabel,
+        fileName: attempt.entry.fileName,
+        status: live?.status ?? "unconfirmed",
+        ...(live?.error ? { error: live.error } : {}),
+      };
+    });
+  if (
+    primaryAttachments.length === 0 &&
+    fileControls.length === 0 &&
+    unconfirmedAttempts.length === 0
+  ) {
+    return "";
+  }
+  const parts: string[] = [
+    primaryAttachments.length > 0
+      ? `Uploaded files recorded: ${primaryAttachments.map((entry) => `${entry.fileName} (${entry.controlLabel})`).join(", ")}.`
+      : "Uploaded files recorded: none.",
+  ];
+  if (unconfirmedAttempts.length > 0) {
+    parts.push(
+      `Unconfirmed upload attempts on this screen: ${unconfirmedAttempts.map((entry) => `${entry.fileName} on ${entry.field} (${entry.status}${entry.error ? `: ${entry.error}` : ""})`).join(", ")}.`,
+    );
+  }
+  if (unattachedControls.length > 0) {
+    parts.push(
+      `File upload controls present on this page with nothing attached: ${unattachedControls.map((control) => `${control.ref} (${questionPrompt(control) || control.label || "file"})`).join(", ")}.`,
+    );
+  }
+  return parts.join(" ");
+}
+
+/**
+ * Plain-English post-upload diagnostic when `reconcileTrackedAttachments` did
+ * not confirm the file as retained on the page.
+ */
+export function describeUnconfirmedUploadResult(input: {
+  fileName: string;
+  controlLabel: string;
+  observation: ApplyFormObservation;
+  afterControl: ApplyFormControl | undefined;
+}): string {
+  const { fileName, controlLabel, observation, afterControl } = input;
+  const upload = afterControl?.upload;
+  const sameName = (name: string | undefined) =>
+    name?.toLowerCase() === fileName.toLowerCase();
+  const network =
+    (sameName(upload?.selectedFileName ?? upload?.fileName)
+      ? upload?.network
+      : undefined) ??
+    observation.uploads?.filter((entry) => sameName(entry.fileName)).at(-1)
+      ?.network;
+  const lifecycle = observedAttachmentLifecycle(
+    observation,
+    fileName,
+    afterControl,
+  );
+  if (network === "rejected" || upload?.ariaInvalid || upload?.error) {
+    const detail = upload?.error ? ` (${upload.error})` : "";
+    return `The browser gave ${fileName} to ${controlLabel}. The page has not confirmed it is attached — the site rejected the upload${detail}; inspect the returned upload facts.`;
+  }
+  if (network === "pending" || lifecycle.uploadStatus === "pending") {
+    return `The browser gave ${fileName} to ${controlLabel}. The page has not confirmed it is attached — the upload request is still pending; wait or observe again before continuing.`;
+  }
+  const inputSummary = afterControl
+    ? `input holds ${upload?.inputFiles?.length ?? 0} ${(upload?.inputFiles?.length ?? 0) === 1 ? "file" : "files"}`
+    : "no file input for this control is on screen";
+  return `The browser gave ${fileName} to ${controlLabel}. The page has not confirmed it is attached — nothing is confirmed attached (${inputSummary} and no filename or accepted upload was observed); try another upload method (chooser or drop) or inspect the returned upload facts.`;
 }

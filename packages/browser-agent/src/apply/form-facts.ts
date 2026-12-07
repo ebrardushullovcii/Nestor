@@ -16,10 +16,123 @@ export function fileNameBoundaryPattern(fileName: string): RegExp {
   );
 }
 
+const TRUNCATED_TOKEN_RE =
+  /([^\s"'()[\]{}<>]{6,})(?:\.{2,}|…)([^\s"'()[\]{}<>]*)/gu;
+
+/**
+ * Count occurrences of an ellipsis-truncated form of `fileName` (for example
+ * `candidate-resu...pdf` or `candidate-resu…e.pdf` displayed by custom
+ * dropzones). Requires at least a 6-character stem prefix, an ellipsis, and a
+ * matching extension suffix so unrelated filenames never match.
+ */
+function countTruncatedFileNameMatches(text: string, fileName: string): number {
+  const trimmed = fileName.trim().toLowerCase();
+  const lastDot = trimmed.lastIndexOf(".");
+  if (lastDot < 6 || lastDot === trimmed.length - 1) return 0;
+  const stem = trimmed.slice(0, lastDot);
+  const ext = trimmed.slice(lastDot + 1);
+  if (stem.length < 8 || !ext) return 0;
+  let count = 0;
+  for (const match of text.matchAll(TRUNCATED_TOKEN_RE)) {
+    const rawPrefix = (match[1] ?? "").replace(/^[.,;:!?]+/u, "").toLowerCase();
+    const rawSuffix = (match[2] ?? "").replace(/[.,;:!?]+$/u, "").toLowerCase();
+    if (rawPrefix.length < 6 || !rawSuffix) continue;
+    const prefix = rawPrefix.replace(/\.+$/u, "");
+    if (prefix.length < 6) continue;
+    if (
+      stem.startsWith(prefix) &&
+      rawSuffix.endsWith(ext) &&
+      trimmed.endsWith(rawSuffix) &&
+      prefix.length + rawSuffix.length < trimmed.length
+    ) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function fileNameMatchesInText(
+  text: string,
+  fileName: string,
+  options?: { allowTruncated?: boolean },
+): boolean {
+  const trimmed = fileName.trim();
+  if (!text || !trimmed) return false;
+  if (fileNameBoundaryPattern(trimmed).test(text)) return true;
+  if (
+    options?.allowTruncated &&
+    countTruncatedFileNameMatches(text, trimmed) > 0
+  ) {
+    return true;
+  }
+  return false;
+}
+
 const UPLOAD_FAILURE_OR_REMOVAL_CONTEXT_RE =
   /\b(?:failed\s+to\s+upload|upload\s+failed|could\s+not\s+(?:be\s+)?upload(?:ed)?|unable\s+to\s+upload|failed\s+to\s+attach|could\s+not\s+(?:be\s+)?attach(?:ed)?|upload\s+error|was\s+rejected|rejected|invalid\s+file|unsupported\s+file|too\s+large|exceeds\s+(?:the\s+)?(?:max|maximum|file\s+size)|was\s+removed|has\s+been\s+removed|removed\s+successfully|attachment\s+removed|removed\s+attachment|file\s+removed|file\s+deleted)\b/i;
 
 const UPLOAD_IN_PROGRESS_CONTEXT_RE = /\buploading\b/i;
+const ANY_FILENAME_TOKEN_RE =
+  /\b[\p{L}\p{N}_.-]+\.(?:pdf|docx?|txt|rtf|odt|png|jpe?g)\b/giu;
+const FILE_SIZE_ONLY_SEGMENT_RE = /^\s*\d+(?:\.\d+)?\s*(?:b|kb|mb|gb)\s*$/iu;
+
+function splitTextSegments(text: string): string[] {
+  return text
+    .split(/(?:\r?\n|(?<=[.!?])\s+)/u)
+    .map((segment) => segment.trim())
+    .filter(Boolean);
+}
+
+function mentionsDifferentFile(
+  segment: string,
+  matchesTarget: (candidate: string) => boolean,
+): boolean {
+  for (const match of segment.matchAll(ANY_FILENAME_TOKEN_RE)) {
+    const token = match[0];
+    if (token && !matchesTarget(token)) return true;
+  }
+  return false;
+}
+
+function segmentHasNegativeContext(
+  segments: readonly string[],
+  index: number,
+  options: {
+    excludeInProgress?: boolean;
+    matchesTarget: (candidate: string) => boolean;
+  },
+): boolean {
+  const isNegative = (value: string): boolean =>
+    UPLOAD_FAILURE_OR_REMOVAL_CONTEXT_RE.test(value) ||
+    Boolean(
+      options.excludeInProgress && UPLOAD_IN_PROGRESS_CONTEXT_RE.test(value),
+    );
+  const current = segments[index];
+  if (!current) return false;
+  if (isNegative(current)) return true;
+  const prev = segments[index - 1];
+  if (
+    prev &&
+    isNegative(prev) &&
+    !mentionsDifferentFile(prev, options.matchesTarget)
+  ) {
+    return true;
+  }
+  let nextIndex = index + 1;
+  const maybeSize = segments[nextIndex];
+  if (maybeSize && FILE_SIZE_ONLY_SEGMENT_RE.test(maybeSize)) {
+    nextIndex += 1;
+  }
+  const next = segments[nextIndex];
+  if (
+    next &&
+    isNegative(next) &&
+    !mentionsDifferentFile(next, options.matchesTarget)
+  ) {
+    return true;
+  }
+  return false;
+}
 
 export function textShowsFilePositively(
   text: string,
@@ -27,12 +140,52 @@ export function textShowsFilePositively(
   options?: { excludeInProgress?: boolean },
 ): boolean {
   if (!text || !pattern.test(text)) return false;
-  for (const segment of text.split(/(?:\r?\n|(?<=[.!?])\s+)/u)) {
+  const segments = splitTextSegments(text);
+  const matchesTarget = (candidate: string) => pattern.test(candidate);
+  for (let index = 0; index < segments.length; index += 1) {
+    const segment = segments[index];
     if (!segment || !pattern.test(segment)) continue;
     if (
-      !UPLOAD_FAILURE_OR_REMOVAL_CONTEXT_RE.test(segment) &&
-      (!options?.excludeInProgress ||
-        !UPLOAD_IN_PROGRESS_CONTEXT_RE.test(segment))
+      !segmentHasNegativeContext(segments, index, {
+        ...(options?.excludeInProgress ? { excludeInProgress: true } : {}),
+        matchesTarget,
+      })
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function textShowsFileNamePositively(
+  text: string,
+  fileName: string,
+  options?: { excludeInProgress?: boolean; allowTruncated?: boolean },
+): boolean {
+  const trimmed = fileName.trim();
+  if (!text || !trimmed) return false;
+  const pattern = fileNameBoundaryPattern(trimmed);
+  const segments = splitTextSegments(text);
+  const matchesTarget = (candidate: string) =>
+    pattern.test(candidate) ||
+    Boolean(
+      options?.allowTruncated &&
+      countTruncatedFileNameMatches(candidate, trimmed) > 0,
+    );
+  for (let index = 0; index < segments.length; index += 1) {
+    const segment = segments[index];
+    if (!segment) continue;
+    const exactMatch = pattern.test(segment);
+    const truncatedMatch =
+      !exactMatch &&
+      Boolean(options?.allowTruncated) &&
+      countTruncatedFileNameMatches(segment, trimmed) > 0;
+    if (!exactMatch && !truncatedMatch) continue;
+    if (
+      !segmentHasNegativeContext(segments, index, {
+        ...(options?.excludeInProgress ? { excludeInProgress: true } : {}),
+        matchesTarget,
+      })
     ) {
       return true;
     }
@@ -79,62 +232,89 @@ function stripEditableControlValues(
   return result;
 }
 
-function countPositiveMatchesInText(text: string, fileName: string): number {
+function countPositiveMatchesInText(
+  text: string,
+  fileName: string,
+  options?: { allowTruncated?: boolean },
+): number {
   const exactName = fileName.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
   const singlePattern = fileNameBoundaryPattern(fileName);
   const globalPattern = new RegExp(
     `(?:^|[^\\p{L}\\p{N}_.-])(${exactName})(?=$|[^\\p{L}\\p{N}_.-])`,
     "giu",
   );
-  if (!text || !singlePattern.test(text)) return 0;
+  if (!text) return 0;
+  const segments = splitTextSegments(text);
+  const matchesTarget = (candidate: string) =>
+    singlePattern.test(candidate) ||
+    Boolean(
+      options?.allowTruncated &&
+      countTruncatedFileNameMatches(candidate, fileName) > 0,
+    );
   let total = 0;
-  for (const segment of text.split(/(?:\r?\n|(?<=[.!?])\s+)/u)) {
-    if (!segment || !singlePattern.test(segment)) continue;
+  for (let index = 0; index < segments.length; index += 1) {
+    const segment = segments[index];
+    if (!segment) continue;
+    const exactMatches = singlePattern.test(segment)
+      ? [...segment.matchAll(globalPattern)].length
+      : 0;
+    const truncatedMatches =
+      exactMatches === 0 && options?.allowTruncated
+        ? countTruncatedFileNameMatches(segment, fileName)
+        : 0;
+    if (exactMatches === 0 && truncatedMatches === 0) continue;
     if (
-      UPLOAD_FAILURE_OR_REMOVAL_CONTEXT_RE.test(segment) ||
-      UPLOAD_IN_PROGRESS_CONTEXT_RE.test(segment)
+      segmentHasNegativeContext(segments, index, {
+        excludeInProgress: true,
+        matchesTarget,
+      })
     ) {
       continue;
     }
-    total += [...segment.matchAll(globalPattern)].length;
+    total += exactMatches + truncatedMatches;
   }
   return total;
 }
 
 /**
  * Count positive non-editable visible mentions of an uploaded filename (such
- * as webmail attachment chips), excluding editable field values (e.g. message
- * body text), validation errors, failure/removal notices, and in-progress text.
+ * as attachment chips or custom dropzone file cards), excluding editable field
+ * values (e.g. message body text), validation errors, failure/removal notices,
+ * and in-progress text.
  */
 export function countPositiveNonEditableFileMentions(
   observation: ApplyFormObservation,
   fileName: string,
+  options?: { allowTruncated?: boolean },
 ): number {
   const trimmed = fileName.trim();
   if (!trimmed) return 0;
-  const pattern = fileNameBoundaryPattern(trimmed);
-  if (observation.validationErrors.some((error) => pattern.test(error))) {
+  if (
+    observation.validationErrors.some((error) =>
+      fileNameMatchesInText(error, trimmed, options),
+    )
+  ) {
     return 0;
   }
   const strippedBody = stripEditableControlValues(
     observation.bodyTextForQuestions ?? observation.bodyTextExcerpt,
     observation.controls,
   );
-  const bodyCount = countPositiveMatchesInText(strippedBody, trimmed);
+  const bodyCount = countPositiveMatchesInText(strippedBody, trimmed, options);
   let uiCount = 0;
   for (const link of observation.links) {
     if (link.visible) {
-      uiCount += countPositiveMatchesInText(link.label, trimmed);
+      uiCount += countPositiveMatchesInText(link.label, trimmed, options);
     }
   }
   for (const clickable of observation.clickables) {
     if (clickable.visible) {
-      uiCount += countPositiveMatchesInText(clickable.label, trimmed);
+      uiCount += countPositiveMatchesInText(clickable.label, trimmed, options);
     }
   }
   for (const row of observation.summaryRows ?? []) {
-    uiCount += countPositiveMatchesInText(row.label, trimmed);
-    uiCount += countPositiveMatchesInText(row.value, trimmed);
+    uiCount += countPositiveMatchesInText(row.label, trimmed, options);
+    uiCount += countPositiveMatchesInText(row.value, trimmed, options);
   }
   return Math.max(bodyCount, uiCount);
 }
@@ -148,22 +328,35 @@ export function countPositiveNonEditableFileMentions(
 export function isFileNameVisiblyPresentOnForm(
   observation: ApplyFormObservation,
   fileName: string,
+  options?: { allowTruncated?: boolean },
 ): boolean {
   const trimmed = fileName.trim();
   if (!trimmed) return false;
-  const pattern = fileNameBoundaryPattern(trimmed);
-  if (observation.validationErrors.some((error) => pattern.test(error))) {
+  const positiveOptions = { ...options, excludeInProgress: true };
+  if (
+    observation.validationErrors.some((error) =>
+      fileNameMatchesInText(error, trimmed, options),
+    )
+  ) {
     return false;
   }
   if (
-    textShowsFilePositively(observation.bodyTextForQuestions ?? "", pattern) ||
-    textShowsFilePositively(observation.bodyTextExcerpt, pattern)
+    textShowsFileNamePositively(
+      observation.bodyTextForQuestions ?? "",
+      trimmed,
+      positiveOptions,
+    ) ||
+    textShowsFileNamePositively(
+      observation.bodyTextExcerpt,
+      trimmed,
+      positiveOptions,
+    )
   ) {
     return true;
   }
   if (
     observation.headings.some((heading) =>
-      textShowsFilePositively(heading.text, pattern),
+      textShowsFileNamePositively(heading.text, trimmed, positiveOptions),
     )
   ) {
     return true;
@@ -171,22 +364,26 @@ export function isFileNameVisiblyPresentOnForm(
   if (
     observation.summaryRows?.some(
       (row) =>
-        textShowsFilePositively(row.label, pattern) ||
-        textShowsFilePositively(row.value, pattern),
+        textShowsFileNamePositively(row.label, trimmed, positiveOptions) ||
+        textShowsFileNamePositively(row.value, trimmed, positiveOptions),
     )
   ) {
     return true;
   }
   if (
     observation.links.some(
-      (link) => link.visible && textShowsFilePositively(link.label, pattern),
+      (link) =>
+        link.visible &&
+        textShowsFileNamePositively(link.label, trimmed, positiveOptions),
     )
   ) {
     return true;
   }
   if (
     observation.clickables.some(
-      (item) => item.visible && textShowsFilePositively(item.label, pattern),
+      (item) =>
+        item.visible &&
+        textShowsFileNamePositively(item.label, trimmed, positiveOptions),
     )
   ) {
     return true;
@@ -205,18 +402,31 @@ export function isFileNameVisiblyPresentOnForm(
         upload?.fileName?.toLowerCase() === lower ||
         upload?.inputFiles?.some((file) => file.name.toLowerCase() === lower) ||
         (upload &&
-          textShowsFilePositively(
+          textShowsFileNamePositively(
             `${upload.described}\n${upload.nearby}`,
-            pattern,
+            trimmed,
+            positiveOptions,
           )),
       );
     }
     return Boolean(
       control.visible &&
-      (textShowsFilePositively(control.label, pattern) ||
-        textShowsFilePositively(control.value, pattern)),
+      (textShowsFileNamePositively(control.label, trimmed, positiveOptions) ||
+        textShowsFileNamePositively(control.value, trimmed, positiveOptions)),
     );
   });
+}
+
+/**
+ * Snapshot taken right before replacing an already-retained attachment with a
+ * different document that shares the exact same filename, so an unchanged
+ * nearby chip or stale input state cannot falsely confirm the replacement.
+ */
+export interface SameNameReplacementBaseline {
+  uiText: string;
+  inputFileSizes: readonly number[];
+  acceptedUploadCount: number;
+  controlRequestCount: number;
 }
 
 /** Current evidence about the file for review, independent of finishing or sending. */
@@ -224,6 +434,7 @@ export function observedAttachmentState(
   observation: ApplyFormObservation,
   fileName: string,
   control: FileControl | undefined,
+  options?: { sameNameReplacementBaseline?: SameNameReplacementBaseline },
 ): "retained" | "rejected" | "unconfirmed" {
   const upload = control?.upload;
   const sameName = (name: string | undefined) =>
@@ -234,7 +445,14 @@ export function observedAttachmentState(
       : undefined) ??
     observation.uploads?.filter((file) => sameName(file.fileName)).at(-1)
       ?.network;
-  if (network === "rejected" || upload?.ariaInvalid || upload?.error)
+  if (
+    network === "rejected" ||
+    upload?.ariaInvalid ||
+    upload?.error ||
+    observation.validationErrors.some((error) =>
+      fileNameMatchesInText(error, fileName, { allowTruncated: true }),
+    )
+  )
     return "rejected";
   if (
     (upload?.fileName && !sameName(upload.fileName)) ||
@@ -243,19 +461,73 @@ export function observedAttachmentState(
   )
     return "unconfirmed";
 
-  const shownName = fileNameBoundaryPattern(fileName);
+  const uiText = upload ? `${upload.described}\n${upload.nearby}` : "";
+  const uiShowsPositive = Boolean(
+    upload &&
+    textShowsFileNamePositively(uiText, fileName, {
+      allowTruncated: true,
+      excludeInProgress: true,
+    }),
+  );
+  const uiShowsInProgress = Boolean(
+    upload &&
+    !uiShowsPositive &&
+    textShowsFileNamePositively(uiText, fileName, {
+      allowTruncated: true,
+      excludeInProgress: false,
+    }),
+  );
+  const uiShowsNegative = Boolean(
+    upload &&
+    !uiShowsPositive &&
+    !uiShowsInProgress &&
+    fileNameMatchesInText(uiText, fileName, { allowTruncated: true }),
+  );
+  if ((uiShowsInProgress || uiShowsNegative) && network !== "accepted") {
+    return "unconfirmed";
+  }
+
+  const baseline = options?.sameNameReplacementBaseline;
+  if (baseline) {
+    const acceptedCountNow =
+      observation.uploads?.filter(
+        (file) => sameName(file.fileName) && file.network === "accepted",
+      ).length ?? 0;
+    const controlAcceptedFresh =
+      upload?.network === "accepted" &&
+      (acceptedCountNow > baseline.acceptedUploadCount ||
+        (upload.requests?.length ?? 0) > baseline.controlRequestCount ||
+        (baseline.acceptedUploadCount === 0 &&
+          baseline.controlRequestCount === 0));
+    const freshAccepted =
+      network === "accepted" &&
+      (acceptedCountNow > baseline.acceptedUploadCount || controlAcceptedFresh);
+    const matchingSizesNow = (upload?.inputFiles ?? [])
+      .filter((file) => sameName(file.name))
+      .map((file) => file.size);
+    const freshInputFiles =
+      network !== "pending" &&
+      network !== "unconfirmed" &&
+      matchingSizesNow.length > 0 &&
+      (baseline.inputFileSizes.length === 0 ||
+        matchingSizesNow.length !== baseline.inputFileSizes.length ||
+        matchingSizesNow.some(
+          (size, idx) => size !== baseline.inputFileSizes[idx],
+        ));
+    const freshNearby =
+      network !== "pending" && uiShowsPositive && uiText !== baseline.uiText;
+    return freshAccepted || freshInputFiles || freshNearby
+      ? "retained"
+      : "unconfirmed";
+  }
+
   if (
     network === "accepted" ||
     (network !== "pending" &&
       network !== "unconfirmed" &&
       (sameName(upload?.fileName) ||
         upload?.inputFiles?.some((file) => sameName(file.name)))) ||
-    (network !== "pending" &&
-      upload &&
-      textShowsFilePositively(
-        `${upload.described}\n${upload.nearby}`,
-        shownName,
-      ))
+    (network !== "pending" && uiShowsPositive)
   )
     return "retained";
   return "unconfirmed";
@@ -278,8 +550,14 @@ export function observedAttachmentLifecycle(
   observation: ApplyFormObservation,
   fileName: string,
   control: FileControl | undefined,
+  options?: { sameNameReplacementBaseline?: SameNameReplacementBaseline },
 ): ObservedAttachmentLifecycle {
-  const state = observedAttachmentState(observation, fileName, control);
+  const state = observedAttachmentState(
+    observation,
+    fileName,
+    control,
+    options,
+  );
   const upload = control?.upload;
   const sameName = (name: string | undefined) =>
     name?.toLowerCase() === fileName.toLowerCase();
@@ -289,23 +567,35 @@ export function observedAttachmentLifecycle(
       : undefined) ??
     observation.uploads?.filter((file) => sameName(file.fileName)).at(-1)
       ?.network;
-  const shownName = fileNameBoundaryPattern(fileName);
   const replacedByOtherFile =
     Boolean(upload?.fileName && !sameName(upload.fileName)) ||
     Boolean(
       upload?.inputFiles?.length &&
       !upload.inputFiles.some((file) => sameName(file.name)),
     );
+  const uiText = upload ? `${upload.described}\n${upload.nearby}` : "";
+  const uiShowsPositive = Boolean(
+    upload &&
+    textShowsFileNamePositively(uiText, fileName, {
+      allowTruncated: true,
+      excludeInProgress: true,
+    }),
+  );
+  const uiShowsInProgress = Boolean(
+    upload &&
+    !uiShowsPositive &&
+    textShowsFileNamePositively(uiText, fileName, {
+      allowTruncated: true,
+      excludeInProgress: false,
+    }),
+  );
   const inInputOrUi =
     !replacedByOtherFile &&
     Boolean(
       sameName(upload?.fileName) ||
       upload?.inputFiles?.some((file) => sameName(file.name)) ||
-      (upload &&
-        textShowsFilePositively(
-          `${upload.described}\n${upload.nearby}`,
-          shownName,
-        )),
+      uiShowsPositive ||
+      uiShowsInProgress,
     );
   const presentInControl =
     state === "retained" ||
@@ -314,7 +604,7 @@ export function observedAttachmentLifecycle(
   const uploadStatus =
     state === "rejected"
       ? "rejected"
-      : !replacedByOtherFile && network === "pending"
+      : !replacedByOtherFile && (network === "pending" || uiShowsInProgress)
         ? "pending"
         : state === "unconfirmed" && presentInControl
           ? "unconfirmed"

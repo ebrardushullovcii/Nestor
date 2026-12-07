@@ -32,10 +32,7 @@ import type {
  * - "unreadable": a custom/composite/icon-only/shadow control whose selected
  *   value could not be reliably read from DOM text/value/options.
  */
-export type ApplyControlValueReadability =
-  | "readable"
-  | "opaque"
-  | "unreadable";
+export type ApplyControlValueReadability = "readable" | "opaque" | "unreadable";
 
 const OPAQUE_CONTROL_VALUE_PATTERN =
   /^(?:(?=\d*[a-f])[\da-f]{32}|[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})$/iu;
@@ -408,7 +405,7 @@ export interface ApplyClickFacts {
 }
 
 export type ApplyWriteResult = (
-  | { ok: true; observedValue: string }
+  | { ok: true; observedValue: string; attachedControlRef?: string }
   | {
       ok: false;
       error: string;

@@ -141,3 +141,215 @@ test("the add-file chooser skips Personio-shaped remove-file buttons", async () 
   expect(await page.locator("body").getAttribute("data-removed")).toBeNull();
   await page.close();
 });
+
+test("attaches through a custom dropzone button that creates a detached programmatic file input on click", async () => {
+  const page = await browser.newPage();
+  await page.setContent(`
+    <div id="dropzone">
+      <button type="button" id="upload-btn">Upload Resume</button>
+      <p id="attached"></p>
+    </div>
+    <script>
+      document.getElementById('upload-btn').addEventListener('click', () => {
+        const dynamic = document.createElement('input');
+        dynamic.type = 'file';
+        dynamic.accept = '.pdf';
+        dynamic.onchange = () => {
+          document.getElementById('attached').textContent = dynamic.files?.[0]?.name ?? '';
+        };
+        dynamic.click();
+      });
+    </script>
+  `);
+  const outcome = await attachFile(page, page.locator("#upload-btn"), pdf);
+  expect(outcome.methodUsed).toBe("chooser");
+  expect(await page.locator("#attached").textContent()).toBe(pdf.name);
+  await page.close();
+});
+
+test("crosses open shadow-DOM boundaries for hidden file-input chooser and drop gestures", async () => {
+  const page = await browser.newPage();
+  await page.setContent(`
+    <div id="host-zone" data-dropzone>
+      <button type="button" id="outer-choose">Upload Resume</button>
+      <shadow-file></shadow-file>
+      <p id="status"></p>
+    </div>
+    <script>
+      customElements.define('shadow-file', class extends HTMLElement {
+        connectedCallback() {
+          const root = this.attachShadow({ mode: 'open' });
+          root.innerHTML = '<input id="inner-file" type="file" hidden accept=".pdf">';
+          const input = root.querySelector('input');
+          document.getElementById('outer-choose').addEventListener('click', () => input.click());
+          input.addEventListener('change', () => {
+            document.getElementById('status').textContent = 'chooser:' + (input.files?.[0]?.name ?? '');
+          });
+        }
+      });
+      document.getElementById('host-zone').addEventListener('dragover', e => e.preventDefault());
+      document.getElementById('host-zone').addEventListener('drop', e => {
+        e.preventDefault();
+        document.getElementById('status').textContent = 'drop:' + (e.dataTransfer?.files?.[0]?.name ?? '');
+      });
+    </script>
+  `);
+  await attachFile(page, page.locator("shadow-file >> input[type=file]"), {
+    ...pdf,
+    method: "chooser",
+  });
+  expect(await page.locator("#status").textContent()).toBe(
+    `chooser:${pdf.name}`,
+  );
+  const dropped = await attachFile(
+    page,
+    page.locator("shadow-file >> input[type=file]"),
+    { ...pdf, method: "drop" },
+  );
+  expect(dropped.dropDefaultPrevented).toBe(true);
+  expect(await page.locator("#status").textContent()).toBe(`drop:${pdf.name}`);
+  await page.close();
+});
+
+test("chooser rejects another connected sibling file input while accepting a dynamically created detached input", async () => {
+  const page = await browser.newPage();
+  await page.setContent(`
+    <div>
+      <input id="resume" type="file" hidden accept=".pdf">
+      <button type="button" id="wrong">Choose Resume</button>
+    </div>
+    <div>
+      <input id="cover" type="file" hidden accept=".pdf">
+    </div>
+    <script>
+      document.getElementById('wrong').addEventListener('click', () => {
+        document.getElementById('cover').click();
+      });
+    </script>
+  `);
+  await expect(
+    attachFile(page, page.locator("#resume"), { ...pdf, method: "chooser" }),
+  ).rejects.toThrow("The field did not open its own file chooser.");
+  await page.close();
+});
+
+test("chooser fails with an explicit error instead of hanging when clicking opens no file chooser", async () => {
+  const page = await browser.newPage();
+  await page.setContent(`
+    <div>
+      <button type="button" id="inert-upload">Upload Resume</button>
+    </div>
+  `);
+  await expect(
+    attachFile(page, page.locator("#inert-upload"), {
+      ...pdf,
+      method: "chooser",
+    }),
+  ).rejects.toThrow("Clicking this control did not open a file chooser.");
+  await page.close();
+});
+
+test("reports dropDefaultPrevented: false when a dropzone ignores synthetic drop events", async () => {
+  const page = await browser.newPage();
+  await page.setContent(`
+    <div id="inert-zone" data-dropzone>Drop Resume Here</div>
+  `);
+  const outcome = await attachFile(page, page.locator("#inert-zone"), {
+    ...pdf,
+    method: "drop",
+  });
+  expect(outcome).toMatchObject({
+    methodUsed: "drop",
+    dropDefaultPrevented: false,
+    heldInInput: false,
+    fileStateChanged: false,
+  });
+  await page.close();
+});
+
+test("rejects native submit inputs and buttons before any click or drop gesture", async () => {
+  const page = await browser.newPage();
+  await page.setContent(`
+    <form id="f" onsubmit="event.preventDefault(); window.__submits = (window.__submits || 0) + 1">
+      <input id="submit-input" type="submit" value="Submit">
+      <button id="submit-btn" type="submit">Submit Application</button>
+    </form>
+  `);
+  await expect(
+    attachFile(page, page.locator("#submit-input"), {
+      ...pdf,
+      method: "chooser",
+    }),
+  ).rejects.toThrow("submits or resets");
+  await expect(
+    attachFile(page, page.locator("#submit-input"), {
+      ...pdf,
+      method: "drop",
+    }),
+  ).rejects.toThrow("submits or resets");
+  await expect(
+    attachFile(page, page.locator("#submit-btn"), {
+      ...pdf,
+      method: "chooser",
+    }),
+  ).rejects.toThrow("submits or resets");
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __submits?: number }).__submits ?? 0,
+    ),
+  ).toBe(0);
+  await page.close();
+});
+
+test("custom button chooser rejects opening a pre-existing connected sibling file input", async () => {
+  const page = await browser.newPage();
+  await page.setContent(`
+    <form>
+      <div class="resume-slot">
+        <button type="button" id="resume-btn">Upload Resume</button>
+      </div>
+      <div class="cover-slot">
+        <label for="cover-input">Cover Letter</label>
+        <input id="cover-input" name="cover" type="file" accept=".pdf">
+      </div>
+    </form>
+    <script>
+      document.getElementById('resume-btn').addEventListener('click', () => {
+        document.getElementById('cover-input').click();
+      });
+    </script>
+  `);
+  await expect(
+    attachFile(page, page.locator("#resume-btn"), {
+      ...pdf,
+      method: "chooser",
+    }),
+  ).rejects.toThrow("opened a file chooser for a different field");
+  expect(
+    await page
+      .locator("#cover-input")
+      .evaluate((el: HTMLInputElement) => el.files?.length ?? 0),
+  ).toBe(0);
+  await page.close();
+});
+
+test("drop onto input already holding the same file reports fileStateChanged: false when handler discards drop", async () => {
+  const page = await browser.newPage();
+  await page.setContent(`
+    <div id="zone" data-dropzone ondragover="event.preventDefault()" ondrop="event.preventDefault()">
+      <input id="resume" type="file" accept=".pdf">
+    </div>
+  `);
+  await attachFile(page, page.locator("#resume"), { ...pdf, method: "input" });
+  const outcome = await attachFile(page, page.locator("#resume"), {
+    ...pdf,
+    method: "drop",
+  });
+  expect(outcome).toMatchObject({
+    methodUsed: "drop",
+    dropDefaultPrevented: true,
+    heldInInput: true,
+    fileStateChanged: false,
+  });
+  await page.close();
+});
