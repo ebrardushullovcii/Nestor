@@ -95,6 +95,13 @@ function filterLargePickerOptions(
   const queryTokens = normalizedQuery
     .split(/[^a-z0-9]+/u)
     .filter((token) => token.length >= 2);
+  const exactCallingCode = /^\+([1-9]\d{0,2})$/u.exec(normalizedQuery);
+  const exactCallingCodePattern = exactCallingCode
+    ? new RegExp(
+        `(?<![\\p{L}\\p{N}_])\\+${exactCallingCode[1]}(?!\\d)`,
+        "u",
+      )
+    : null;
   const direct: Array<{
     option: string;
     tier: number;
@@ -112,12 +119,26 @@ function filterLargePickerOptions(
       direct.push({ option, tier: 0, score: 1, index });
       continue;
     }
-    if (norm.startsWith(normalizedQuery)) {
+    if (exactCallingCodePattern && exactCallingCodePattern.test(norm)) {
       direct.push({ option, tier: 1, score: 1, index });
       continue;
     }
+    if (norm.startsWith(normalizedQuery)) {
+      direct.push({
+        option,
+        tier: exactCallingCodePattern ? 2 : 1,
+        score: 1,
+        index,
+      });
+      continue;
+    }
     if (norm.includes(normalizedQuery)) {
-      direct.push({ option, tier: 2, score: 1, index });
+      direct.push({
+        option,
+        tier: exactCallingCodePattern ? 3 : 2,
+        score: 1,
+        index,
+      });
       continue;
     }
     if (queryTokens.length > 0) {
@@ -127,7 +148,7 @@ function filterLargePickerOptions(
       if (matchedTokens > 0) {
         direct.push({
           option,
-          tier: 3,
+          tier: exactCallingCodePattern ? 4 : 3,
           score: matchedTokens / queryTokens.length,
           index,
         });

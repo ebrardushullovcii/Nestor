@@ -8,6 +8,7 @@ import {
   wasObservedInPrivateMailbox,
 } from "@nestor/core/run-trace";
 import { describeObservation } from "./apply/apply-prompts";
+import { observedCommittedCallingCode } from "./apply/phone-answer";
 import {
   formatBoundedOptionList,
   type StoreContextPart,
@@ -93,6 +94,7 @@ export function createKeyboardTools(
       let result;
       let lead: string;
       let typedQuery: string | undefined;
+      let typedReplace = true;
       let targetRef: string | undefined;
       let beforeObs: ApplyFormObservation | undefined;
       let verificationWrite = false;
@@ -109,6 +111,7 @@ export function createKeyboardTools(
         const { ref, text, replace } = parsed.data;
         targetRef = ref;
         typedQuery = text;
+        typedReplace = replace !== false;
         beforeObs = await observe();
         verificationWrite =
           beforeObs.controls.find((c) => c.ref === ref)?.credentialRole ===
@@ -149,6 +152,54 @@ export function createKeyboardTools(
       if (result.ok && targetRef) {
         onControlWrite?.(after, targetRef, beforeObs);
       }
+      const beforeControl = targetRef
+        ? beforeObs?.controls.find((c) => c.ref === targetRef)
+        : undefined;
+      const candidateControl = targetRef
+        ? after.controls.find((c) => c.ref === targetRef)
+        : undefined;
+      const sameControlTarget = (
+        before: ApplyFormObservation["controls"][number] | undefined,
+        current: ApplyFormObservation["controls"][number] | undefined,
+      ): boolean => {
+        if (!current) return false;
+        if (!before) return true;
+        if (before.kind !== current.kind || before.frame !== current.frame) {
+          return false;
+        }
+        if (before.nativeIdentity || current.nativeIdentity) {
+          return before.nativeIdentity === current.nativeIdentity;
+        }
+        if (before.choiceGroupKey || current.choiceGroupKey) {
+          return (
+            before.choiceGroupKey === current.choiceGroupKey &&
+            before.label === current.label
+          );
+        }
+        if (before.label && current.label && before.label === current.label) {
+          return true;
+        }
+        return (
+          Boolean(before.groupLabel) && before.groupLabel === current.groupLabel
+        );
+      };
+      const afterControl = sameControlTarget(beforeControl, candidateControl)
+        ? candidateControl
+        : undefined;
+      if (
+        definition.function.name === "type_keys" &&
+        !verificationWrite &&
+        result.ok &&
+        afterControl &&
+        afterControl.selectedItems === undefined &&
+        afterControl.valueReadability !== "opaque" &&
+        afterControl.valueReadability !== "unreadable" &&
+        typedReplace &&
+        typedQuery !== undefined &&
+        afterControl.value !== typedQuery
+      ) {
+        lead = `Typed key by key into ${targetRef}; field now holds ${JSON.stringify(afterControl.value)} (requested ${JSON.stringify(typedQuery)}).`;
+      }
       const optionFacts =
         !verificationWrite && result.optionList
           ? `\n${result.optionList.complete ? "Option list after lookup" : "Observed option list (incomplete)"}: ${JSON.stringify(formatBoundedOptionList(result.optionList, { query: typedQuery, storeContextPart }))}`
@@ -158,10 +209,36 @@ export function createKeyboardTools(
         : verificationWrite
           ? "The verification input did not accept the write."
           : result.error;
-      const state =
-        !verificationWrite && result.controlState
-          ? `\nControl state: ${JSON.stringify(result.controlState)}`
-          : "";
+      const freshState =
+        !verificationWrite &&
+        afterControl &&
+        afterControl.credentialRole !== "password" &&
+        afterControl.credentialRole !== "one_time_code"
+          ? (() => {
+              const committedCallingCode =
+                observedCommittedCallingCode(afterControl);
+              return {
+                present: true,
+                value: afterControl.value,
+                ...(afterControl.selectedItems !== undefined
+                  ? { selectedItems: [...afterControl.selectedItems] }
+                  : {}),
+                ...(afterControl.selectedOptionLabel
+                  ? { selectedOptions: [afterControl.selectedOptionLabel] }
+                  : {}),
+                ...(afterControl.valueReadability === "opaque" ||
+                afterControl.valueReadability === "unreadable"
+                  ? { valueReadability: afterControl.valueReadability }
+                  : {}),
+                ...(committedCallingCode ? { committedCallingCode } : {}),
+              };
+            })()
+          : !verificationWrite
+            ? result.controlState
+            : undefined;
+      const state = freshState
+        ? `\nControl state: ${JSON.stringify(freshState)}`
+        : "";
       return {
         kind: "ok",
         status: result.ok ? "done" : "failed",

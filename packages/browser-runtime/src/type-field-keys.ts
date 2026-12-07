@@ -52,7 +52,7 @@ export async function typeFieldKeys(
         await element.press("Backspace", { timeout: 0 });
       }
     } else {
-      await element.evaluate((node) => {
+      const movedCaret = await element.evaluate((node) => {
         if (
           (node instanceof HTMLInputElement ||
             node instanceof HTMLTextAreaElement) &&
@@ -63,9 +63,19 @@ export async function typeFieldKeys(
         ) {
           node.focus({ preventScroll: true });
           const end = node.value.length;
-          node.setSelectionRange(end, end);
+          try {
+            node.setSelectionRange(end, end);
+            return true;
+          } catch {
+            // Some input types (such as email) disallow setSelectionRange.
+            return false;
+          }
         }
+        return true;
       });
+      if (!movedCaret) {
+        await element.press("End", { timeout: 0 });
+      }
     }
     if (text.length > 0) {
       await element.type(text, { timeout: 0 });

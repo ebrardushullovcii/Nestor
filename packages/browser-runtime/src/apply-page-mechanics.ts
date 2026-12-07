@@ -2398,7 +2398,9 @@ export function collectApplyDocumentSnapshot(
           Boolean(input?.disabled ?? textarea?.disabled ?? select?.disabled) ||
           element.matches(":disabled") ||
           element.getAttribute("aria-disabled") === "true",
-        readOnly: Boolean(input?.readOnly ?? textarea?.readOnly),
+        readOnly:
+          Boolean(input?.readOnly ?? textarea?.readOnly) ||
+          element.getAttribute("aria-readonly") === "true",
         secretValuePresent: Boolean(input?.value),
         ...(verificationCodeBox ? { verificationCodeBox: true } : {}),
         // A file input is almost always hidden behind a styled "Attach"

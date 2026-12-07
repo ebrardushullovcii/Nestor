@@ -82,7 +82,7 @@ function isPhoneOrCallingCodeControl(control: ApplyFormControl): boolean {
       ...(control.sectionPath ?? []),
     ].join(" "),
   );
-  return /\b(?:phone|telephone|tel|mobile|cell|calling code|country code|dial(?:l)?ing code|prefijo|vorwahl|indicatif)\b/u.test(
+  return /\b(?:phone|telephone|tel|mobile|cell|calling code|country code|dial(?:l)?(?:ing)? code|prefijo|vorwahl|indicatif)\b/u.test(
     signal,
   );
 }
@@ -127,8 +127,8 @@ export function observedCommittedCallingCode(
     addFrom(control.selectedOptionLabel);
   }
   if (
-    control.kind !== "combobox" &&
-    control.kind !== "select" &&
+    ((control.kind !== "combobox" && control.kind !== "select") ||
+      (control.kind === "combobox" && control.readOnly)) &&
     control.selectedItems === undefined &&
     control.valueReadability !== "opaque" &&
     control.valueReadability !== "unreadable" &&
@@ -144,9 +144,13 @@ export function isPhoneCodeControl(control: ApplyFormControl): boolean {
   return (
     !fieldNamesAnotherPerson(control) &&
     [
+      "country phone code",
+      "country calling code",
+      "mobile country code",
       "phone country code",
       "phone code",
       "calling code",
+      "dial code",
       "dialing code",
       "dialling code",
       "telephone country code",
