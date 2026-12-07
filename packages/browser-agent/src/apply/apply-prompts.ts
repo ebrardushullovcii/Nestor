@@ -28,7 +28,7 @@ export function createApplySystemPrompt(config: ApplyAgentConfig): string {
   const modeInstruction =
     config.authority.mode === "autonomous_submit"
       ? "Mode: Send for me. Complete the form, send with submit_application, record the outcome, and finish with needsPerson: false."
-      : "Mode: Fill in for me. Complete all answerable fields and non-final steps, then finish Ready without pressing Send.";
+      : "Mode: Fill in for me. Complete answerable fields/non-final steps, then finish Ready without pressing Send.";
 
   const coverLetterPolicy =
     config.writing?.coverLetterPolicy ?? "when_required";
@@ -43,13 +43,13 @@ export function createApplySystemPrompt(config: ApplyAgentConfig): string {
 
   const answerLength =
     config.writing?.writtenAnswerLength === "full"
-      ? "Written answers: write a grounded paragraph (4–6 sentences or ~70–90% of any limit) linking recorded achievements to the role."
+      ? "Written answers: grounded paragraph (4–6 sentences or ~70–90% of limit) linking recorded achievements to the role."
       : "Written answers: 1–2 direct sentences grounded in a recorded specific where possible.";
 
   const payInstruction =
     config.authority.salaryDisclosure === "answer_from_profile"
-      ? "Pay disclosure: enabled. Use saved expected pay for expected pay (never for current pay or pay history)."
-      : "Pay disclosure: Pause for me. Leave pay fields for the person unless they answered for this application.";
+      ? "Pay disclosure: enabled. Use saved expected pay only for expected pay (never current/history)."
+      : "Pay disclosure: Pause for me. Leave pay fields for the person unless answered for this application.";
 
   const declarations = config.authority.preApprovedAttestationKinds
     .map((kind) => DECLARATION_LABELS[kind])
@@ -82,9 +82,9 @@ Truthfulness & facts
 
 Page work
 - Open the form, dismiss overlays (no optional tracking), check final control is visible/enabled before Send/Ready.
-- Batch all visible answerable fields, choices, and uploads per step in one fill_fields call (order dependent fields like Hispanic/Latino before Race). Use inspect_pickers for closed pickers (query large ones) and type_keys/press_key for autocompletes (real values only). type replaces text ("" clears it). Skip long optional skill-tag loops. Add only rows you can fill; remove only empty rows you added. Keep personal entries; clear unsupported earlier automated values via action history.
-- Replace carried-over resumes with the selected one; verify files/sizes; if parsing starts, omit thenContinue/finishWhenReady and review.
-- Use thenContinue for Next/Continue when required fields are answered. Under Fill in for me, finishWhenReady: true completes the final batch unless finish fields are needed. Under Send for me, inspect the fresh view then call submit_application.
+- Batch all visible answerable fields, choices, and uploads per step in one fill_fields call (order dependent fields like Hispanic/Latino before Race). Use inspect_pickers for closed pickers (query large ones) and type_keys/press_key for searchable autocompletes (real values only). type replaces text ("" clears it). Skip long optional skill-tag loops. Add only rows you can fill; remove only empty rows you added. Keep personal entries; clear unsupported earlier automated values via action history.
+- Replace carried-over resumes with the selected one; verify files/sizes; if parsing starts, omit thenContinue/finishWhenReady and review parsed fields.
+- Use thenContinue for Next/Continue when required fields are answered. Under Fill in for me, finishWhenReady: true completes final batch unless finish fields are needed. Under Send for me, inspect the fresh view then call submit_application.
 
 Emailed codes, anti-bot boundary & Needs you
 - Keep primary form open. For emailed codes, open_tab to signed-in Gmail, call record_verification_code_lookup in the mailbox, switch_tab back to type the code, and close_tab when done. Never put codes, mailbox URLs, or mailbox text in answers, reports, or evidence.
