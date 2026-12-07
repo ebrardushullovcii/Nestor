@@ -211,6 +211,17 @@ export interface AgentLoopOptions extends RuntimeObservers {
   parallelToolCalls?: boolean;
   /** Host supplies a fresh observation after a response batch, if needed. */
   afterToolBatch?: () => Promise<string | null>;
+  /**
+   * After a tool stops reporting progress, the host reads its subject again
+   * so the model decides from what is there now, not from a bare give-up.
+   * The read runs under the same idle detection. When the read goes silent
+   * too, the subject no longer responds: the run ends as stalled with the
+   * host's sentence instead of handing the model step after silent step.
+   */
+  afterToolIdle?: {
+    read: (toolName: string) => Promise<string>;
+    unresponsive: (toolName: string, idleMs: number) => string;
+  };
   /** Finish from the host's verified state before spending another model call. */
   beforeModelTurn?: () =>
     AgentLoopFinish | null | Promise<AgentLoopFinish | null>;
@@ -767,20 +778,77 @@ async function runAgentLoopWithContextParts(
             continue;
           }
           if (error instanceof ToolIdleError) {
+            const idleMs =
+              options.ceilings?.toolIdleTimeoutMs ??
+              DEFAULT_MODEL_IDLE_TIMEOUT_MS;
             const failure =
               "That step stopped reporting progress and was given up.";
             withTraceScope({ toolCallId: toolCall.id }, () =>
               traceOurs(
                 "packages/agent-runtime/src/agent-loop.ts:runAgentLoop/tool",
                 "timed_out",
-                `${toolCall.function.name} stopped reporting progress (idle=${options.ceilings?.toolIdleTimeoutMs ?? DEFAULT_MODEL_IDLE_TIMEOUT_MS})`,
+                `${toolCall.function.name} stopped reporting progress (idle=${idleMs})`,
               ),
             );
             await note(`${toolCall.function.name} → took too long`);
+            if (!options.afterToolIdle) {
+              messages.push({
+                role: "tool",
+                toolCallId: toolCall.id,
+                content: `${failure} Look at the page again before deciding what to do next; if this keeps happening, finish and say what happened.`,
+              });
+              continue;
+            }
+            const read = await readAfterToolIdle(
+              options.afterToolIdle,
+              toolCall.function.name,
+              options.ceilings?.toolIdleTimeoutMs,
+              options.signal,
+            );
+            if (read.kind === "aborted") {
+              ended = result(
+                "aborted",
+                `Job Finder stopped work on ${options.subjectLabel} before it was finished.`,
+              );
+              messages.push({
+                role: "tool",
+                toolCallId: toolCall.id,
+                content: "The run was stopped during this step.",
+              });
+              continue;
+            }
+            if (read.kind === "unresponsive") {
+              const reason = options.afterToolIdle.unresponsive(
+                toolCall.function.name,
+                idleMs,
+              );
+              withTraceScope({ toolCallId: toolCall.id }, () =>
+                traceOurs(
+                  "packages/agent-runtime/src/agent-loop.ts:runAgentLoop/afterToolIdle",
+                  "timed_out",
+                  `${toolCall.function.name} and the read after it stopped reporting progress (idle=${idleMs})`,
+                ),
+              );
+              await note(`stalled: ${reason}`);
+              messages.push({
+                role: "tool",
+                toolCallId: toolCall.id,
+                content: `${failure} ${endSentence(reason)}`,
+              });
+              ended = result("stalled", endSentence(reason));
+              continue;
+            }
+            // The given-up call cannot be cancelled from here, so the model
+            // learns it may still be running alongside the fresh read. Calls
+            // it planned after this one were planned against the old page.
+            batchStopped = true;
             messages.push({
               role: "tool",
               toolCallId: toolCall.id,
-              content: `${failure} Look at the page again before deciding what to do next; if this keeps happening, finish and say what happened.`,
+              content:
+                read.kind === "read"
+                  ? `${failure} It may still be running in the background. Read again after it was given up:\n\n${read.content}`
+                  : `${failure} Reading again afterwards also failed: ${endSentence(tool.describeError?.(read.error) ?? "The read failed.")} If this keeps happening, finish and say what happened.`,
             });
             continue;
           }
@@ -995,6 +1063,32 @@ class ToolIdleError extends Error {
   constructor() {
     super("Tool stopped reporting progress.");
     this.name = "ToolIdleError";
+  }
+}
+
+/** The host's read after a given-up tool, under the same idle detection. */
+async function readAfterToolIdle(
+  afterToolIdle: NonNullable<AgentLoopOptions["afterToolIdle"]>,
+  toolName: string,
+  idleTimeoutMs: number | undefined,
+  signal: AbortSignal | undefined,
+): Promise<
+  | { kind: "read"; content: string }
+  | { kind: "failed"; error: unknown }
+  | { kind: "unresponsive" }
+  | { kind: "aborted" }
+> {
+  try {
+    const content = await withToolLiveness(
+      Promise.resolve().then(() => afterToolIdle.read(toolName)),
+      idleTimeoutMs,
+      signal,
+    );
+    return { kind: "read", content };
+  } catch (error) {
+    if (isAgentRunAborted(signal)) return { kind: "aborted" };
+    if (error instanceof ToolIdleError) return { kind: "unresponsive" };
+    return { kind: "failed", error };
   }
 }
 

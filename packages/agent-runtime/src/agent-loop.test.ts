@@ -602,6 +602,134 @@ describe("runAgentLoop", () => {
     expect(result.turnNotes.join("\n")).toContain("took too long");
   });
 
+  test("a silent tool hands the model the host's fresh read instead of a bare give-up", async () => {
+    let calls = 0;
+    const hang = tool(
+      "type",
+      () => {
+        calls += 1;
+        return new Promise(() => undefined);
+      },
+      { failureKind: "browser" },
+    );
+    const reads: string[] = [];
+    const result = await runAgentLoop({
+      messages: opening,
+      model: scripted([[call("type")], [call("finish", { reason: "Done" })]]),
+      tools: [hang, finishTool],
+      subjectLabel: "the site",
+      ceilings: { toolIdleTimeoutMs: 50 },
+      afterToolIdle: {
+        read: (name) => {
+          reads.push(name);
+          return Promise.resolve('Location · "Madrid"');
+        },
+        unresponsive: () => "unused",
+      },
+    });
+    expect(calls).toBe(1);
+    expect(reads).toEqual(["type"]);
+    expect(result.ending).toBe("finished");
+    const gaveUp = result.messages.find(
+      (message) =>
+        message.role === "tool" && message.toolCallId?.startsWith("call_type"),
+    );
+    expect(gaveUp?.content).toContain("stopped reporting progress");
+    expect(gaveUp?.content).toContain("may still be running");
+    expect(gaveUp?.content).toContain('Location · "Madrid"');
+  });
+
+  test("a silent tool whose subject cannot be read either ends the run as stalled, not silent", async () => {
+    const model = scripted([[call("type")], [call("type")]]);
+    const result = await runAgentLoop({
+      messages: opening,
+      model,
+      tools: [
+        tool("type", () => new Promise(() => undefined), {
+          failureKind: "browser",
+        }),
+        finishTool,
+      ],
+      subjectLabel: "the site",
+      ceilings: { toolIdleTimeoutMs: 50 },
+      afterToolIdle: {
+        read: () => new Promise(() => undefined),
+        unresponsive: (name, idleMs) =>
+          `The page stopped responding: ${name} and a read after it made no progress for ${idleMs} ms`,
+      },
+    });
+    expect(model.calls).toBe(1);
+    expect(result.ending).toBe("stalled");
+    expect(result.reason).toBe(
+      "The page stopped responding: type and a read after it made no progress for 50 ms.",
+    );
+    expect(result.turnNotes.join("\n")).toContain("stalled:");
+  });
+
+  test("calls planned after a silent tool wait for the model to decide from the fresh read", async () => {
+    let clicks = 0;
+    const result = await runAgentLoop({
+      messages: opening,
+      model: scripted([
+        [call("type"), call("click")],
+        [call("finish", { reason: "Done" })],
+      ]),
+      tools: [
+        tool("type", () => new Promise(() => undefined), {
+          failureKind: "browser",
+        }),
+        tool("click", () => {
+          clicks += 1;
+          return Promise.resolve({ kind: "ok", content: "clicked" });
+        }),
+        finishTool,
+      ],
+      subjectLabel: "the site",
+      ceilings: { toolIdleTimeoutMs: 50 },
+      afterToolIdle: {
+        read: () => Promise.resolve("The page now: a form"),
+        unresponsive: () => "unused",
+      },
+    });
+    expect(result.ending).toBe("finished");
+    expect(clicks).toBe(0);
+    const skipped = result.messages.find(
+      (message) =>
+        message.role === "tool" && message.toolCallId?.startsWith("call_click"),
+    );
+    expect(skipped?.content).toContain("This batch stopped before this call.");
+  });
+
+  test("a failed read after a silent tool goes back to the model and the run carries on", async () => {
+    const result = await runAgentLoop({
+      messages: opening,
+      model: scripted([[call("type")], [call("finish", { reason: "Done" })]]),
+      tools: [
+        tool("type", () => new Promise(() => undefined), {
+          failureKind: "browser",
+          describeError: () => "The browser page closed",
+        }),
+        finishTool,
+      ],
+      subjectLabel: "the site",
+      ceilings: { toolIdleTimeoutMs: 50 },
+      afterToolIdle: {
+        read: () => Promise.reject(new Error("Target closed")),
+        unresponsive: () => "unused",
+      },
+    });
+    expect(result.ending).toBe("finished");
+    expect(
+      result.messages.some(
+        (message) =>
+          message.role === "tool" &&
+          message.content.includes(
+            "Reading again afterwards also failed: The browser page closed.",
+          ),
+      ),
+    ).toBe(true);
+  });
+
   test("Stop still interrupts a hanging tool", async () => {
     const controller = new AbortController();
     const local = tool("local", () => new Promise(() => undefined));
