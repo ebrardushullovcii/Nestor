@@ -70,6 +70,11 @@ export interface SetupStepOptions {
     status: "confirmed" | "edited";
   }[];
   stayOnCurrentStep?: boolean;
+  /**
+   * Saved from the leave dialog: the person is going elsewhere, so the
+   * step's own destination and toast are skipped.
+   */
+  leaving?: boolean;
 }
 
 /**

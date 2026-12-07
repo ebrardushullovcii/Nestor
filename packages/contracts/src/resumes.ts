@@ -51,7 +51,18 @@ export type ResumeStatus = z.infer<typeof ResumeStatusSchema>;
  */
 export const ShortlistedApplicationSchema = z.object({
   id: z.number().int().positive(),
-  status: z.enum(["applying", "ready", "needs_you", "failed", "closed"]),
+  /**
+   * `uncertain`: Apply pressed Send but could not confirm it went through;
+   * the person checks the site. Not "applying": no work is under way.
+   */
+  status: z.enum([
+    "applying",
+    "ready",
+    "needs_you",
+    "uncertain",
+    "failed",
+    "closed",
+  ]),
   /** Why Apply could not finish; only for `failed`. */
   reason: z.string().nullable().optional(),
   /** When Apply last tried it. */

@@ -75,6 +75,11 @@ export const APPLICATION_BADGE: Record<
   applying: { label: "Applying…", tone: APPLICATION_WORK_TONE.running },
   ready: { label: "Ready to send", tone: APPLICATION_WORK_TONE.ready },
   needs_you: { label: "Needs you", tone: APPLICATION_WORK_TONE.needs_you },
+  // Sent, but Apply could not confirm it: the same words Applications uses.
+  uncertain: {
+    label: "Sent? Check the site",
+    tone: APPLICATION_WORK_TONE.uncertain,
+  },
   failed: { label: "Could not apply", tone: APPLICATION_WORK_TONE.failed },
   closed: { label: "Posting closed", tone: APPLICATION_WORK_TONE.closed },
 };

@@ -139,11 +139,11 @@ function Step(props: {
         {props.n}
       </span>
       <div className="grid min-w-0 gap-3">
-        <div className="flex min-h-6 flex-wrap items-center justify-between gap-2">
-          <h3 className="text-sm font-semibold text-foreground">
+        <div className="flex min-h-6 min-w-0 flex-wrap items-center justify-between gap-2">
+          <h3 className="min-w-0 break-words text-sm font-semibold text-foreground">
             {props.title}
           </h3>
-          {props.aside}
+          {props.aside ? <div className="shrink-0">{props.aside}</div> : null}
         </div>
         {props.children}
       </div>
@@ -165,7 +165,9 @@ function AnswerRow(props: {
       className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1 px-3 py-2.5"
       data-own-browser-answer={answer.fieldKey ?? answer.question}
     >
-      <p className="text-xs text-foreground-soft">{answer.question}</p>
+      <p className="min-w-0 break-words text-xs text-foreground-soft [overflow-wrap:anywhere]">
+        {answer.question}
+      </p>
       <div className="row-span-2 -mr-1">
         <CopyButton
           accessibleName={`answer to “${answer.question}”`}
@@ -174,7 +176,7 @@ function AnswerRow(props: {
         />
       </div>
       {hand.kind === "text" ? (
-        <p className="whitespace-pre-wrap break-words text-sm text-foreground">
+        <p className="min-w-0 whitespace-pre-wrap break-words text-sm text-foreground [overflow-wrap:anywhere]">
           {hand.values[0]}
         </p>
       ) : (
@@ -182,7 +184,7 @@ function AnswerRow(props: {
           aria-label={
             hand.kind === "choice" ? "Option to pick" : "Options to tick"
           }
-          className="grid gap-1"
+          className="grid min-w-0 gap-1"
         >
           {hand.values.map((value) => (
             <li
@@ -200,7 +202,7 @@ function AnswerRow(props: {
                   className="mt-0.5 size-4 shrink-0 text-primary"
                 />
               )}
-              <span className="min-w-0 break-words">
+              <span className="min-w-0 break-words [overflow-wrap:anywhere]">
                 <span className="sr-only">
                   {hand.kind === "choice" ? "Pick " : "Tick "}
                 </span>
@@ -246,7 +248,9 @@ function FileRow(props: {
           <p className="break-all text-sm font-medium text-foreground">
             {file.fileName}
           </p>
-          <p className="text-xs text-foreground-soft">{subtitle}</p>
+          <p className="break-words text-xs text-foreground-soft [overflow-wrap:anywhere]">
+            {subtitle}
+          </p>
         </div>
       </div>
       {file.path ? (
@@ -323,7 +327,10 @@ export function OwnBrowserFinish(props: {
   const noPreparedAnswers = Boolean(record) && !hasAnswerSheet && !unconfirmed;
   let n = 0;
   return (
-    <ol className="grid gap-6" data-own-browser-finish>
+    <ol
+      className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-6"
+      data-own-browser-finish
+    >
       <Step n={++n} title="Open the application in your browser">
         <div className="flex flex-wrap gap-2">
           <Button disabled={props.disabled} onClick={() => props.onOpen("own")}>
@@ -416,7 +423,7 @@ export function OwnBrowserFinish(props: {
               contentClassName="grid gap-2 pl-7.5"
               summary="Cover letter"
             >
-              <p className="whitespace-pre-wrap text-foreground">
+              <p className="whitespace-pre-wrap break-words text-foreground [overflow-wrap:anywhere]">
                 {letter.text}
               </p>
               {letterGroundedIn.length > 0 ? (

@@ -25,6 +25,8 @@ import {
  */
 
 let mirroredConfirmation: JobFinderLeaveConfirmation | null = null;
+/** Saves what the mirrored confirmation protects; null when it cannot. */
+let mirroredSave: (() => Promise<boolean>) | null = null;
 
 /** Saves a pending edit now; resolves false when the save failed. */
 type PendingCloseSave = () => Promise<boolean>;
@@ -35,16 +37,28 @@ type PendingCloseSave = () => Promise<boolean>;
  */
 const pendingCloseSaves = new Map<symbol, PendingCloseSave>();
 
-/** What main was last told; a close decision in progress holds it. */
+/** What main was last told. */
 let sentBlocked = false;
+/**
+ * A close request is being decided (saving, waiting behind an overlay, or
+ * asking). Protection stays on for all of it: a save that fails, or a
+ * screen that briefly reports nothing unsaved mid-save, must never let a
+ * quit go through before the person answers.
+ */
 let closeDecisionHeld = false;
+/**
+ * Close guards mounted now. With none, nothing can answer a close request,
+ * so main is never told to hold one (another module, such as Live
+ * Assistant, is showing).
+ */
+let guardsMounted = 0;
 
 function syncCloseGuardState(): void {
-  if (closeDecisionHeld) {
-    // Dropping protection mid-decision would cancel the close being saved.
-    return;
-  }
-  const blocked = mirroredConfirmation !== null || pendingCloseSaves.size > 0;
+  const blocked =
+    guardsMounted > 0 &&
+    (closeDecisionHeld ||
+      mirroredConfirmation !== null ||
+      pendingCloseSaves.size > 0);
   if (blocked === sentBlocked) {
     return;
   }
@@ -71,6 +85,19 @@ export function setPendingCloseSave(
   syncCloseGuardState();
 }
 
+/**
+ * Forgets every registration and what main was told. Tests only: edits left
+ * unsaved outlive the screen that made them, so module state carries over
+ * from one test to the next.
+ */
+export function resetJobFinderWindowCloseGuardForTests(): void {
+  mirroredConfirmation = null;
+  mirroredSave = null;
+  pendingCloseSaves.clear();
+  closeDecisionHeld = false;
+  sentBlocked = false;
+}
+
 /** Saves every pending edit; true when all of them saved. */
 async function savePendingEdits(): Promise<boolean> {
   const results = await Promise.all(
@@ -80,6 +107,8 @@ async function savePendingEdits(): Promise<boolean> {
 }
 
 const LATEST_EDITS_NOT_SAVED = "Your latest resume edits could not be saved";
+const CLOSE_DESCRIPTION =
+  "Save your changes before Nestor closes, or discard them.";
 
 export function getJobFinderWindowCloseConfirmation(): JobFinderLeaveConfirmation | null {
   return mirroredConfirmation;
@@ -88,13 +117,42 @@ export function getJobFinderWindowCloseConfirmation(): JobFinderLeaveConfirmatio
 /**
  * Mirror the latest composed leave confirmation to the main process. Only a
  * blocked/not-blocked transition crosses IPC; main never receives draft or
- * editor content, just the boolean it needs to pause a native close.
+ * editor content, just the boolean it needs to pause a native close. `save`
+ * saves what the confirmation protects, for the close dialog's Save.
  */
 export function applyJobFinderWindowCloseGuard(
   confirmation: JobFinderLeaveConfirmation | null,
+  save: (() => Promise<boolean>) | null = null,
 ): void {
   mirroredConfirmation = confirmation;
+  mirroredSave = confirmation ? save : null;
   syncCloseGuardState();
+}
+
+/**
+ * The close dialog's Save: every pending edit, then what the mirrored
+ * confirmation protects. True when everything saved. The close stays held
+ * (and protected) throughout; a failed save leaves it parked and asking.
+ */
+async function saveEverythingBeforeClose(): Promise<boolean> {
+  if (!(await savePendingEdits())) return false;
+  const save = mirroredSave;
+  if (mirroredConfirmation && !save) return false;
+  return save ? await save().catch(() => false) : true;
+}
+
+/** What the close dialog lists; unsaved edits add their own line. */
+function closeConfirmation(
+  unsavedEdits: boolean,
+): JobFinderLeaveConfirmation | null {
+  const mirrored = getJobFinderWindowCloseConfirmation();
+  return unsavedEdits
+    ? {
+        title: "Close Nestor?",
+        description: CLOSE_DESCRIPTION,
+        reasons: [...(mirrored?.reasons ?? []), LATEST_EDITS_NOT_SAVED],
+      }
+    : mirrored;
 }
 
 /**
@@ -107,7 +165,12 @@ export function applyJobFinderWindowCloseGuard(
 type HeldCloseRequest =
   | { kind: "idle" }
   | { kind: "saving"; requestId: string }
-  | { kind: "deferred"; requestId: string }
+  | {
+      kind: "deferred";
+      requestId: string;
+      /** Edits whose save failed; promotion still asks about them. */
+      unsavedEdits: boolean;
+    }
   | {
       kind: "parked";
       requestId: string;
@@ -140,6 +203,11 @@ export function JobFinderWindowCloseGuard() {
   const transitionHeld = useCallback((next: HeldCloseRequest) => {
     heldRef.current = next;
     setHeld(next);
+    closeDecisionHeld = next.kind !== "idle";
+    // Holding protects at once; releasing waits until the resolution sent
+    // right after this has reached main.
+    if (closeDecisionHeld) syncCloseGuardState();
+    else queueMicrotask(syncCloseGuardState);
   }, []);
 
   // Reactive signal from the shared LIFO overlay ownership stack.
@@ -151,6 +219,8 @@ export function JobFinderWindowCloseGuard() {
 
   useEffect(() => {
     let unsubscribe: (() => void) | null = null;
+    // An unmounted guard must not decide, hold, or answer a close.
+    let active = true;
 
     try {
       unsubscribe = window.nestor.window.onCloseRequest((request) => {
@@ -163,17 +233,7 @@ export function JobFinderWindowCloseGuard() {
         // Answer from the latest mirrored guard state: clean sessions close
         // immediately; dirty ones wait for the dialog below.
         const decide = (unsavedEdits: boolean) => {
-          const mirrored = getJobFinderWindowCloseConfirmation();
-          const confirmation: JobFinderLeaveConfirmation | null = unsavedEdits
-            ? {
-                title: "Close Nestor?",
-                description: "Your unsaved changes will be lost.",
-                reasons: [
-                  ...(mirrored?.reasons ?? []),
-                  LATEST_EDITS_NOT_SAVED,
-                ],
-              }
-            : mirrored;
+          const confirmation = closeConfirmation(unsavedEdits);
 
           if (!confirmation) {
             transitionHeld({ kind: "idle" });
@@ -183,7 +243,11 @@ export function JobFinderWindowCloseGuard() {
 
           transitionHeld(
             hasOpenJobFinderOverlays()
-              ? { kind: "deferred", requestId: request.requestId }
+              ? {
+                  kind: "deferred",
+                  requestId: request.requestId,
+                  unsavedEdits,
+                }
               : {
                   kind: "parked",
                   requestId: request.requestId,
@@ -199,11 +263,8 @@ export function JobFinderWindowCloseGuard() {
 
         // Edits typed a moment ago save first; only a failed save asks.
         transitionHeld({ kind: "saving", requestId: request.requestId });
-        closeDecisionHeld = true;
         void savePendingEdits().then((saved) => {
-          closeDecisionHeld = false;
-          decide(!saved);
-          syncCloseGuardState();
+          if (active) decide(!saved);
         });
       });
     } catch {
@@ -211,6 +272,7 @@ export function JobFinderWindowCloseGuard() {
     }
 
     return () => {
+      active = false;
       unsubscribe?.();
     };
   }, [transitionHeld]);
@@ -221,8 +283,9 @@ export function JobFinderWindowCloseGuard() {
     }
 
     // Re-evaluate after the active overlay settles: the racing decision may
-    // have been saved while this request waited.
-    const confirmation = getJobFinderWindowCloseConfirmation();
+    // have been saved while this request waited. Edits whose save failed
+    // before the overlay still ask; nothing else reports them.
+    const confirmation = closeConfirmation(held.unsavedEdits);
 
     if (!confirmation) {
       transitionHeld({ kind: "idle" });
@@ -237,14 +300,20 @@ export function JobFinderWindowCloseGuard() {
     });
   }, [held, overlaysOpen, transitionHeld]);
 
-  // Leaving this page releases any unanswered handshake so main never waits
-  // on a responder that no longer exists.
+  // Main holds a close only while a guard is here to answer it. Leaving
+  // this page releases any unanswered handshake and the protection, so main
+  // never waits on a responder that no longer exists.
   useEffect(() => {
+    guardsMounted += 1;
+    syncCloseGuardState();
     return () => {
+      guardsMounted -= 1;
       const outstanding = heldRef.current;
       if (outstanding.kind !== "idle") {
         sendCloseResolution(outstanding.requestId, "cancel");
+        closeDecisionHeld = false;
       }
+      syncCloseGuardState();
     };
   }, []);
 
@@ -272,10 +341,16 @@ export function JobFinderWindowCloseGuard() {
     <JobFinderUnsavedChangesDialog
       confirmation={{
         title: "Close Nestor?",
-        description: "Your unsaved changes will be lost.",
+        description: CLOSE_DESCRIPTION,
         reasons: held.confirmation.reasons,
       }}
+      leaving="window"
       onLeaveWithoutSaving={() => resolveParked("proceed")}
+      onSave={async () => {
+        const saved = await saveEverythingBeforeClose();
+        if (saved) resolveParked("proceed");
+        return saved;
+      }}
       onStay={() => resolveParked("cancel")}
     />
   );

@@ -936,3 +936,60 @@ it("keeps Approve disabled on unwritten jobs while enabling Apply, updates allAp
     await screen.findByRole("button", { name: "No resumes ready to apply" }),
   ).toHaveProperty("disabled", true);
 });
+
+it("shows a sent-but-unconfirmed application as Sent? Check the site, not as applying", async () => {
+  const applications = createApplicationStore(store);
+  const resumes = createResumeStore(store);
+  const [first, second] = ids as [number, number, number];
+  for (const id of [first, second]) {
+    resumes.startWriting(id, "original");
+    expect(resumes.finishWriting(id, null)).toBe(true);
+  }
+  Object.assign(window.nestor, {
+    jobFinder: {
+      applyJobs: (input: Parameters<typeof applications.applyJobs>[0]) =>
+        Promise.resolve(applications.applyJobs(input)),
+      applicationsForJobs: () => Promise.resolve([]),
+      onApplicationsChange: () => () => undefined,
+    },
+  });
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <ShortlistedScreen />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Apply to all 2 jobs" }),
+  );
+  expect(
+    await screen.findByRole("button", { name: "Applying to 2 jobs" }),
+  ).toBeTruthy();
+
+  // Apply pressed Send on the second job and could not confirm it.
+  act(() => {
+    store
+      .sql(`UPDATE applications SET state = 'uncertain' WHERE job_id = ?`)
+      .run(second);
+    store.notify({
+      cause: "application",
+      stages: ["shortlisted"],
+      ids: [second],
+      searchId: null,
+    });
+  });
+
+  expect(
+    await screen.findByRole("button", {
+      name: "Applying to 1 job · 1 to check on the site",
+    }),
+  ).toBeTruthy();
+  const row = screen.getByRole("button", { name: /^Instructional Designer 2,/ });
+  expect(within(row).getByText("Sent? Check the site")).toBeTruthy();
+  expect(within(row).queryByText("Applying…")).toBeNull();
+  const firstRow = screen.getByRole("button", {
+    name: /^Instructional Designer 1,/,
+  });
+  expect(within(firstRow).getByText("Applying…")).toBeTruthy();
+});

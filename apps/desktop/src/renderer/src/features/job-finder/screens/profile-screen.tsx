@@ -127,6 +127,12 @@ export function ProfileScreen(props: {
     blockNavigation?: boolean,
   ) => void;
   /**
+   * Hands the shell a way to save the current edits now (the leave dialog's
+   * Save), or null when this screen goes away. The save resolves false when
+   * the edits could not be saved; the screen says why.
+   */
+  onLeaveSaveChange?: (save: (() => Promise<boolean>) | null) => void;
+  /**
    * Reports each user-authored draft edit so the shell can retire an
    * exact-request save retry captured before the edit.
    */
@@ -564,6 +570,25 @@ export function ProfileScreen(props: {
     onProfileSurfaceDirtyChange(hasUserDraftChanges, blockNavigation);
     return () => onProfileSurfaceDirtyChange(false);
   }, [hasUserDraftChanges, blockNavigation, onProfileSurfaceDirtyChange]);
+
+  // The leave dialog's Save: autosave's own write, now. A draft that cannot
+  // be saved as it stands (a field to fix, a change made elsewhere to settle
+  // first) stays, and the page already says why.
+  const saveBeforeLeaving = async (): Promise<boolean> => {
+    if (hasBackgroundConflict) return false;
+    if (!draftDiffers) return true;
+    if (!draftProfileResult.payload || !draftSearchPreferencesResult.payload)
+      return false;
+    return autosave.saveNow();
+  };
+  const leaveSave = useRef(saveBeforeLeaving);
+  leaveSave.current = saveBeforeLeaving;
+  const { onLeaveSaveChange } = props;
+  useEffect(() => {
+    if (!onLeaveSaveChange) return;
+    onLeaveSaveChange(() => leaveSave.current());
+    return () => onLeaveSaveChange(null);
+  }, [onLeaveSaveChange]);
 
   function handleResumeIdentityChoice(choice: "profile_name" | "resume_name") {
     const profileResult = buildCanonicalAwareProfilePayload({

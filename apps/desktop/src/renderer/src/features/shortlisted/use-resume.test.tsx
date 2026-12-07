@@ -1,5 +1,13 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   ResumeDraftSchema,
@@ -10,6 +18,10 @@ import {
   type ResumeCommandOutputs,
   type StoredResume,
 } from "@nestor/contracts";
+import {
+  JobFinderWindowCloseGuard,
+  resetJobFinderWindowCloseGuardForTests,
+} from "@renderer/pages/job-finder-window-close-guard";
 import { useResume } from "./use-resume";
 
 let saved: StoredResume;
@@ -22,6 +34,7 @@ const write =
     }) => Promise<StoredResume>
   >();
 beforeEach(() => {
+  resetJobFinderWindowCloseGuardForTests();
   changed = null;
   saved = {
     jobId: 1,
@@ -212,4 +225,261 @@ it("keeps newer typing when an in-flight save completes and refuses to approve o
   });
   expect(result.current.draft?.targetPageCount).toBe(3);
   expect(result.current.dirty).toBe(true);
+});
+
+it("saves a pending edit on the job left behind instead of dropping it", async () => {
+  const { result, rerender } = renderHook(({ id }) => useResume(id), {
+    initialProps: { id: 1 },
+  });
+  await waitFor(() => expect(result.current.resume).not.toBeNull());
+  act(() => result.current.edit({ ...saved.draft!, targetPageCount: 1 }));
+  // Another job opens well before the autosave delay.
+  rerender({ id: 2 });
+  await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+  expect(write.mock.calls[0]?.[0]).toMatchObject({
+    jobId: 1,
+    draft: { targetPageCount: 1 },
+  });
+  expect(saved.draft?.targetPageCount).toBe(1);
+  await waitFor(() => expect(result.current.job?.id).toBe(2));
+  expect(result.current.dirty).toBe(false);
+});
+
+it("keeps a conflicted edit for when the person comes back, without overwriting", async () => {
+  const { result, rerender } = renderHook(({ id }) => useResume(id), {
+    initialProps: { id: 1 },
+  });
+  await waitFor(() => expect(result.current.resume).not.toBeNull());
+  act(() => result.current.edit({ ...saved.draft!, targetPageCount: 1 }));
+  write.mockRejectedValueOnce(
+    new Error("This resume changed since you opened it."),
+  );
+  await act(async () => {
+    await expect(result.current.flush()).rejects.toThrow();
+  });
+  write.mockClear();
+  rerender({ id: 2 });
+  await waitFor(() => expect(result.current.job?.id).toBe(2));
+  expect(write).not.toHaveBeenCalled();
+  rerender({ id: 1 });
+  await waitFor(() => expect(result.current.draft?.targetPageCount).toBe(1));
+  expect(result.current.dirty).toBe(true);
+});
+
+it("saves a pending edit when Shortlisted closes before the autosave", async () => {
+  const { result, unmount } = renderHook(() => useResume(1));
+  await waitFor(() => expect(result.current.resume).not.toBeNull());
+  act(() => result.current.edit({ ...saved.draft!, targetPageCount: 1 }));
+  unmount();
+  await waitFor(() => expect(saved.draft?.targetPageCount).toBe(1));
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+/** The window-close bridge, with the guard that answers close requests. */
+function renderCloseGuard() {
+  const listeners = new Set<(request: { requestId: string }) => void>();
+  const resolutions: { requestId: string; decision: string }[] = [];
+  const guardStates: { blocked: boolean }[] = [];
+  Object.assign(window.nestor, {
+    window: {
+      setCloseGuardState: (input: { blocked: boolean }) => {
+        guardStates.push(input);
+        return Promise.resolve({ ok: true });
+      },
+      resolveCloseRequest: (input: { requestId: string; decision: string }) => {
+        resolutions.push(input);
+        return Promise.resolve({ ok: true });
+      },
+      onCloseRequest: (listener: (request: { requestId: string }) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    },
+  });
+  render(<JobFinderWindowCloseGuard />);
+  return {
+    resolutions,
+    guardStates,
+    close: (requestId: string) => {
+      act(() => {
+        for (const listener of listeners) listener({ requestId });
+      });
+    },
+  };
+}
+
+it("closing the window saves a pending edit first, then closes without asking", async () => {
+  const { resolutions, guardStates, close } = renderCloseGuard();
+  const { result } = renderHook(() => useResume(1));
+  await waitFor(() => expect(result.current.resume).not.toBeNull());
+  act(() => result.current.edit({ ...saved.draft!, targetPageCount: 1 }));
+  // The edit holds the window open until it is saved.
+  expect(guardStates.at(-1)).toEqual({ blocked: true });
+  close("close-1");
+  await waitFor(() =>
+    expect(resolutions).toEqual([
+      { requestId: "close-1", decision: "proceed" },
+    ]),
+  );
+  expect(saved.draft?.targetPageCount).toBe(1);
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await waitFor(() => expect(guardStates.at(-1)).toEqual({ blocked: false }));
+});
+
+it("a conflicted edit left behind keeps the window from closing until the person answers", async () => {
+  const { resolutions, guardStates, close } = renderCloseGuard();
+  const { result, rerender } = renderHook(({ id }) => useResume(id), {
+    initialProps: { id: 1 },
+  });
+  await waitFor(() => expect(result.current.resume).not.toBeNull());
+  act(() => result.current.edit({ ...saved.draft!, targetPageCount: 1 }));
+  // The saved resume changes elsewhere: the typing on job 1 is in conflict.
+  saved = {
+    ...saved,
+    updatedAt: "2026-10-26T00:00:01.000Z",
+    draft: { ...saved.draft!, targetPageCount: 3 },
+  };
+  act(() =>
+    changed!({
+      cause: "resume",
+      ids: [1],
+      stages: ["shortlisted"],
+      searchId: null,
+    }),
+  );
+  await waitFor(() => expect(result.current.saveStatus).toBe("failed"));
+  // Job 2 opens clean; job 1's typing is still not saved anywhere.
+  rerender({ id: 2 });
+  await waitFor(() => expect(result.current.job?.id).toBe(2));
+  expect(result.current.dirty).toBe(false);
+  expect(guardStates.at(-1)).toEqual({ blocked: true });
+
+  close("close-conflict");
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog.textContent).toContain(
+    "Your latest resume edits could not be saved",
+  );
+  expect(resolutions).toEqual([]);
+  // Never written over the newer saved resume.
+  expect(write).not.toHaveBeenCalled();
+  expect(saved.draft?.targetPageCount).toBe(3);
+  fireEvent.click(screen.getByRole("button", { name: "Stay on this page" }));
+  await waitFor(() =>
+    expect(resolutions).toEqual([
+      { requestId: "close-conflict", decision: "cancel" },
+    ]),
+  );
+  await waitFor(() => expect(guardStates.at(-1)).toEqual({ blocked: true }));
+
+  // Back on job 1, choosing the saved resume settles it and lifts protection.
+  rerender({ id: 1 });
+  await waitFor(() => expect(result.current.saveStatus).toBe("failed"));
+  expect(result.current.draft?.targetPageCount).toBe(1);
+  act(() => result.current.loadSaved());
+  await waitFor(() => expect(result.current.draft?.targetPageCount).toBe(3));
+  await waitFor(() => expect(guardStates.at(-1)).toEqual({ blocked: false }));
+});
+
+it("a background save that fails keeps the window protected, and a close during it asks", async () => {
+  const { resolutions, guardStates, close } = renderCloseGuard();
+  const { result, rerender } = renderHook(({ id }) => useResume(id), {
+    initialProps: { id: 1 },
+  });
+  await waitFor(() => expect(result.current.resume).not.toBeNull());
+  let fail!: () => void;
+  write.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        fail = () => reject(new Error("Could not write the resume."));
+      }),
+  );
+  write.mockRejectedValueOnce(new Error("Could not write the resume."));
+  act(() => result.current.edit({ ...saved.draft!, targetPageCount: 1 }));
+  rerender({ id: 2 });
+  await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+  expect(guardStates.at(-1)).toEqual({ blocked: true });
+
+  // The close arrives while job 1 is still saving, and that save fails; the
+  // close tries once more, which fails too, so it asks.
+  close("close-failed");
+  await act(async () => {
+    fail();
+    await Promise.resolve();
+  });
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog.textContent).toContain(
+    "Your latest resume edits could not be saved",
+  );
+  expect(resolutions).toEqual([]);
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(saved.draft?.targetPageCount).not.toBe(1);
+  expect(guardStates.at(-1)).toEqual({ blocked: true });
+
+  // Save and close retries the job left behind; once it saves, Nestor closes.
+  fireEvent.click(screen.getByRole("button", { name: "Save and close" }));
+  await waitFor(() =>
+    expect(resolutions).toEqual([
+      { requestId: "close-failed", decision: "proceed" },
+    ]),
+  );
+  expect(saved.draft?.targetPageCount).toBe(1);
+  await waitFor(() => expect(guardStates.at(-1)).toEqual({ blocked: false }));
+});
+
+it("a background save that fails with no close pending keeps protection on", async () => {
+  const { guardStates } = renderCloseGuard();
+  const { result, rerender } = renderHook(({ id }) => useResume(id), {
+    initialProps: { id: 1 },
+  });
+  await waitFor(() => expect(result.current.resume).not.toBeNull());
+  write.mockRejectedValueOnce(new Error("Could not write the resume."));
+  act(() => result.current.edit({ ...saved.draft!, targetPageCount: 1 }));
+  rerender({ id: 2 });
+  await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(result.current.job?.id).toBe(2));
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(guardStates.at(-1)).toEqual({ blocked: true });
+  // Coming back restores the typing, which then saves and lifts protection.
+  rerender({ id: 1 });
+  await waitFor(() => expect(saved.draft?.targetPageCount).toBe(1), {
+    timeout: 3000,
+  });
+  await waitFor(() => expect(guardStates.at(-1)).toEqual({ blocked: false }));
+});
+
+it("unmounting with a conflicted edit drops its close protection and never overwrites", async () => {
+  const { resolutions, guardStates, close } = renderCloseGuard();
+  const { result, unmount } = renderHook(() => useResume(1));
+  await waitFor(() => expect(result.current.resume).not.toBeNull());
+  act(() => result.current.edit({ ...saved.draft!, targetPageCount: 1 }));
+  saved = {
+    ...saved,
+    updatedAt: "2026-10-26T00:00:01.000Z",
+    draft: { ...saved.draft!, targetPageCount: 3 },
+  };
+  act(() =>
+    changed!({
+      cause: "resume",
+      ids: [1],
+      stages: ["shortlisted"],
+      searchId: null,
+    }),
+  );
+  await waitFor(() => expect(result.current.saveStatus).toBe("failed"));
+  expect(guardStates.at(-1)).toEqual({ blocked: true });
+
+  unmount();
+  expect(guardStates.at(-1)).toEqual({ blocked: false });
+  // Nothing of the dead editor is left to hold a close.
+  close("close-after-unmount");
+  await waitFor(() =>
+    expect(resolutions).toEqual([
+      { requestId: "close-after-unmount", decision: "proceed" },
+    ]),
+  );
+  expect(write).not.toHaveBeenCalled();
+  expect(saved.draft?.targetPageCount).toBe(3);
 });

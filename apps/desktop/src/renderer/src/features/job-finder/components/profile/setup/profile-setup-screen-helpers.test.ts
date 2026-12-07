@@ -1030,7 +1030,9 @@ describe("guided setup profile continuity", () => {
       }),
     );
 
-    act(() => result.current.handleSaveStep("background"));
+    act(() => {
+      void result.current.handleSaveStep("background");
+    });
 
     expect(onSaveSetupStep).toHaveBeenCalledTimes(1);
     expect(onSaveSetupStep.mock.calls[0]?.[2]).toBe("background");

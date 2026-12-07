@@ -626,3 +626,43 @@ it("reads a select or combobox answer as one option and plain text as typed", ()
     handAnswer({ ...base, control: undefined, answer: "[not json" }),
   ).toEqual({ kind: "text", values: ["[not json"] });
 });
+
+const RESUME_DOCUMENT_ID = `document_resume_resume_7_draft_${"a1b2c3d4".repeat(8)}`;
+
+it("names the resume file instead of Apply's internal document id in the handoff", async () => {
+  const details = need();
+  details.task.prompt = `The site rejected Nestor's browser after the upload of ${RESUME_DOCUMENT_ID}. Open the form in your browser and attach ${RESUME_DOCUMENT_ID} again.`;
+  const pane = show(details, record());
+  const prompt = await pane.findByText(/The site rejected Nestor's browser/u);
+  await waitFor(() =>
+    expect(prompt.textContent).toBe(
+      "The site rejected Nestor's browser after the upload of sam-sample-resume.pdf. Open the form in your browser and attach sam-sample-resume.pdf again.",
+    ),
+  );
+  expect(
+    screen.getByRole("region", { name: "Task details" }).textContent,
+  ).not.toContain("document_");
+});
+
+it("keeps long handoff text and every action inside the pane", async () => {
+  const details = need();
+  details.task.prompt = `Attach ${"x".repeat(120)} to finish.`;
+  const pane = show(details, record());
+  const prompt = await pane.findByText(/^Attach x+ to finish\.$/u);
+  // A long unbroken word wraps instead of widening the pane past the
+  // viewport, which pushed Copy and the other actions out of sight.
+  expect(prompt.className).toContain("[overflow-wrap:anywhere]");
+  const column = prompt.parentElement!;
+  expect(column.className).toContain("grid-cols-[minmax(0,1fr)]");
+  expect(column.className).toContain("min-w-0");
+  const steps = column.querySelector("[data-own-browser-finish]")!;
+  expect(steps.className).toContain("grid-cols-[minmax(0,1fr)]");
+  const copySheet = await pane.findByRole("button", {
+    name: "Copy answer sheet",
+  });
+  // The step's actions wrap under its title rather than overflowing.
+  expect(copySheet.parentElement!.className).toContain("shrink-0");
+  expect(copySheet.parentElement!.parentElement!.className).toMatch(
+    /\bflex-wrap\b.*\bmin-w-0\b|\bmin-w-0\b.*\bflex-wrap\b/u,
+  );
+});

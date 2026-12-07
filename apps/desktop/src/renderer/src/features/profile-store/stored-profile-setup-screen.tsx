@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import type {
   CandidateProfile,
@@ -53,6 +53,18 @@ export function StoredProfileSetupScreen() {
   const [refused, setRefused] = useState<
     "profile" | "settings" | "setup" | null
   >(null);
+  // The setup screen's own save of the current step, for the leave dialog.
+  const leaveSave = useRef<(() => Promise<boolean>) | null>(null);
+  const onLeaveSaveChange = useCallback(
+    (save: (() => Promise<boolean>) | null) => {
+      leaveSave.current = save;
+    },
+    [],
+  );
+  const saveBeforeLeaving = useCallback(
+    () => leaveSave.current?.() ?? Promise.resolve(false),
+    [],
+  );
 
   const profile = useMemo<CandidateProfile | null>(
     () =>
@@ -113,7 +125,7 @@ export function StoredProfileSetupScreen() {
       resumeApplicationMode?: ResumeApplicationMode;
       baseline?: { profile: CandidateProfile; goals: JobSearchPreferences };
     } = {},
-  ) {
+  ): Promise<boolean> {
     const startedOnSetup = location.pathname === "/job-finder/profile/setup";
     // Check the edits against what the draft was built on. After a held-back
     // background change that is older than the store's newest values, and
@@ -134,7 +146,7 @@ export function StoredProfileSetupScreen() {
       });
       if (hasProfileEdits(edits) && !(await store.save(edits))) {
         setRefused("profile");
-        return;
+        return false;
       }
       if (
         options.resumeApplicationMode &&
@@ -145,7 +157,7 @@ export function StoredProfileSetupScreen() {
         }))
       ) {
         setRefused("settings");
-        return;
+        return false;
       }
       let enabledSites = 0;
       if (options.finishSetup) {
@@ -161,7 +173,7 @@ export function StoredProfileSetupScreen() {
               unknownSentence: "Try finishing setup again.",
             }).userMessage,
           );
-          return;
+          return false;
         }
       }
       const state = nextSetupState({
@@ -176,7 +188,7 @@ export function StoredProfileSetupScreen() {
       const saved = await workflow.saveSetupState(state);
       if (!saved) {
         setRefused("setup");
-        return;
+        return false;
       }
       const savedState = saved.state.profileSetupState;
       // The footer's save state is the one answer to "is this saved": a
@@ -184,6 +196,7 @@ export function StoredProfileSetupScreen() {
       // setup changes." on the next step. A toast stays only where it says
       // something the footer cannot (a message, or leaving for Profile).
       if (
+        !options.leaving &&
         savedState.status !== "completed" &&
         (options.message || options.openProfile)
       )
@@ -192,9 +205,12 @@ export function StoredProfileSetupScreen() {
           tone: "success",
         });
       if (savedState.status === "completed") requestFirstSearch();
-      setDestination(
-        setupStepDestination({ state: savedState, options, startedOnSetup }),
-      );
+      // From the leave dialog the person is already going elsewhere.
+      if (!options.leaving)
+        setDestination(
+          setupStepDestination({ state: savedState, options, startedOnSetup }),
+        );
+      return true;
     } finally {
       setSaving(false);
     }
@@ -204,6 +220,7 @@ export function StoredProfileSetupScreen() {
     <>
       <ProfileLeaveGuard
         dirty={dirty}
+        onSave={saveBeforeLeaving}
         saving={saving ? "Profile setup" : null}
       />
       <ProfileSetupScreen
@@ -262,8 +279,9 @@ export function StoredProfileSetupScreen() {
           void resumeGuidedSetup(workflow, navigate, location.pathname, step)
         }
         onSaveSetupStep={(nextProfile, nextGoals, nextStep, options) =>
-          void saveStep(nextProfile, nextGoals, nextStep, options)
+          saveStep(nextProfile, nextGoals, nextStep, options)
         }
+        onLeaveSaveChange={onLeaveSaveChange}
         profile={profile}
         profileSetupState={setupState}
         {...(settings.settings?.resumeApplicationMode

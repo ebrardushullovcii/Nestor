@@ -516,7 +516,9 @@ export function createResumeStore(store: JobStore): ResumeStore {
             : {
                 id: row.id,
                 status:
-                  row.state === "ready" || row.state === "needs_you"
+                  row.state === "ready" ||
+                  row.state === "needs_you" ||
+                  row.state === "uncertain"
                     ? row.state
                     : "applying",
               },

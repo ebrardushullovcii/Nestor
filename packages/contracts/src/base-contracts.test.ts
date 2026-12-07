@@ -40,6 +40,12 @@ describe("contracts base schemas", () => {
     ).toBe(reason);
   });
 
+  test("carries a sent-but-unconfirmed Shortlisted application as uncertain", () => {
+    expect(
+      ShortlistedApplicationSchema.parse({ id: 1, status: "uncertain" }),
+    ).toEqual({ id: 1, status: "uncertain" });
+  });
+
   test("bounds clipboard text and its success result", () => {
     expect(
       WriteClipboardTextInputSchema.parse({ text: "https://example.test" }),

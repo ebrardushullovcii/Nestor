@@ -164,10 +164,18 @@ export function ProfileSetupScreen(props: {
       resolvedReviewItems?: readonly ProfileSetupResolvedReviewItem[];
       resumeApplicationMode?: ResumeApplicationMode;
       stayOnCurrentStep?: boolean;
+      /** Saved from the leave dialog; see `SetupStepOptions.leaving`. */
+      leaving?: boolean;
       /** What the draft was built on; see `saveBaseline`. */
       baseline?: { profile: CandidateProfile; goals: JobSearchPreferences };
     },
-  ) => void;
+  ) => Promise<boolean> | void;
+  /**
+   * Hands the shell a way to save the current step's edits now (the leave
+   * dialog's Save), or null when this screen goes away. Resolves false when
+   * they could not be saved; the step says why.
+   */
+  onLeaveSaveChange?: (save: (() => Promise<boolean>) | null) => void;
   /** Why the last step did not save, shown on the step. */
   saveError?: string | null;
   profile: CandidateProfile;
@@ -283,7 +291,7 @@ export function ProfileSetupScreen(props: {
     onResumeSetup,
     onSaveSetupStep: (nextProfile, nextPreferences, nextStep, options) => {
       markOwnSave(nextProfile, nextPreferences);
-      onSaveSetupStep(nextProfile, nextPreferences, nextStep, {
+      return onSaveSetupStep(nextProfile, nextPreferences, nextStep, {
         ...options,
         baseline: saveBaseline(),
       });
@@ -318,6 +326,21 @@ export function ProfileSetupScreen(props: {
       return false;
     }
   };
+  // The leave dialog's Save: this step's footer save, without moving on.
+  const saveBeforeLeaving = async (): Promise<boolean> =>
+    (await flushPendingSource()) &&
+    handleSaveStep(profileSetupState.currentStep, {
+      stayOnCurrentStep: true,
+      leaving: true,
+    });
+  const leaveSave = useRef(saveBeforeLeaving);
+  leaveSave.current = saveBeforeLeaving;
+  const { onLeaveSaveChange } = props;
+  useEffect(() => {
+    if (!onLeaveSaveChange) return;
+    onLeaveSaveChange(() => leaveSave.current());
+    return () => onLeaveSaveChange(null);
+  }, [onLeaveSaveChange]);
   const runningImportProgress = getRunningResumeImportProgress(
     latestResumeImportRun,
   );
@@ -506,12 +529,12 @@ export function ProfileSetupScreen(props: {
             isProfileSetupPending={setupMutationPending}
             onSaveAndFinish={() => {
               void flushPendingSource().then((ok) => {
-                if (ok) handleSaveStep("targeting", { finishSetup: true });
+                if (ok) void handleSaveStep("targeting", { finishSetup: true });
               });
             }}
             onSaveAndGoToStep={(step) => {
               void flushPendingSource().then((ok) => {
-                if (ok) handleSaveStep(step);
+                if (ok) void handleSaveStep(step);
               });
             }}
             onSaveCurrentStep={() => {
@@ -736,7 +759,7 @@ export function ProfileSetupScreen(props: {
                 onContinueToProfile={onContinueToProfile}
                 onImportResume={onImportResume}
                 onSaveCurrentStep={handleSaveCurrentStep}
-                onSaveAndGoToStep={(step) => handleSaveStep(step)}
+                onSaveAndGoToStep={(step) => void handleSaveStep(step)}
                 onResumeApplicationModeChange={setSelectedResumeApplicationMode}
                 registerPendingSourceFlush={registerPendingSourceFlush}
                 profile={profile}
