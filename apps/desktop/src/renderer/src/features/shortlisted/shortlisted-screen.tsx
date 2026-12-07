@@ -701,7 +701,8 @@ export function ShortlistedScreen() {
     ({ application }) =>
       application?.status === "applying" ||
       application?.status === "ready" ||
-      application?.status === "needs_you",
+      application?.status === "needs_you" ||
+      application?.status === "uncertain",
   );
   // Every apply-ready job across all matching pages already has an active application.
   const allApplying =
@@ -710,8 +711,11 @@ export function ShortlistedScreen() {
     activeApplicationRows.length > 0 &&
     (readyTotal === 0 || readyRows.length === readyTotal || list.nextCursor !== null);
   // The pending label follows where each one really is: an application
-  // waiting on an answer or a Send is no longer "applying".
-  const appliesBy = (status: "applying" | "ready" | "needs_you") =>
+  // waiting on an answer or a Send, or sent but unconfirmed, is no longer
+  // "applying".
+  const appliesBy = (
+    status: "applying" | "ready" | "needs_you" | "uncertain",
+  ) =>
     activeApplicationRows.filter((row) => row.application?.status === status)
       .length;
   const applyingLabel = (() => {
@@ -724,6 +728,9 @@ export function ShortlistedScreen() {
         : null,
       appliesBy("ready") > 0
         ? `${appliesBy("ready").toLocaleString()} ready to send`
+        : null,
+      appliesBy("uncertain") > 0
+        ? `${appliesBy("uncertain").toLocaleString()} to check on the site`
         : null,
     ].filter(Boolean);
     return parts.length > 0

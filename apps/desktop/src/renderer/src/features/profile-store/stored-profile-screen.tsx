@@ -174,6 +174,17 @@ export function StoredProfileScreen() {
   const onDraftEdited = useCallback(() => {
     setMessage(null);
   }, [setMessage]);
+  const leaveSave = useRef<(() => Promise<boolean>) | null>(null);
+  const onLeaveSaveChange = useCallback(
+    (save: (() => Promise<boolean>) | null) => {
+      leaveSave.current = save;
+    },
+    [],
+  );
+  const saveBeforeLeaving = useCallback(
+    () => leaveSave.current?.() ?? Promise.resolve(false),
+    [],
+  );
   function changePage(collection: ProfileRecordCollection, change: () => void) {
     setSaved((previous) => ({
       upsert: previous.upsert.filter((row) => row.collection !== collection),
@@ -478,6 +489,7 @@ export function StoredProfileScreen() {
       <RecoveredProfileDraft onRestored={store.refresh} />
       <ProfileLeaveGuard
         dirty={blockLeave}
+        onSave={saveBeforeLeaving}
         saving={store.saving ? "Profile" : null}
       />
       <ProfileScreen
@@ -546,6 +558,7 @@ export function StoredProfileScreen() {
           sourceInstruction: (id) => workflow.isPending(`instruction:${id}`),
         }}
         onProfileSurfaceDirtyChange={onDirtyChange}
+        onLeaveSaveChange={onLeaveSaveChange}
         resumeApplicationMode={settings.settings?.resumeApplicationMode}
         onUpdateResumeApproach={async (approach) => {
           const ok = await settings.updateResumeApproach(approach);

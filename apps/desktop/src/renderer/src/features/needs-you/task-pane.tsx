@@ -26,6 +26,7 @@ import {
 import { ActionNeededLine } from "@renderer/features/applications/action-needed-line";
 import { openPreparedApplication } from "@renderer/features/applications/open-application";
 import { AnswerField } from "./answer-field";
+import { handoffText } from "./handoff-text";
 import { OwnBrowserFinish } from "./own-browser-finish";
 import { SourceNeedPane } from "./source-need-pane";
 import { siteCheck, useWorkThrough } from "./work-through";
@@ -351,7 +352,7 @@ export function TaskPane(props: {
       id="list-detail"
       aria-label="Task details"
       data-needs-detail-id={task?.id}
-      className="surface-panel-shell min-h-0 overflow-y-auto rounded-(--radius-panel) border border-(--surface-panel-border) p-5"
+      className="surface-panel-shell min-h-0 min-w-0 overflow-y-auto rounded-(--radius-panel) border border-(--surface-panel-border) p-5"
     >
       {!loaded ? (
         <p role="status">Loading question…</p>
@@ -370,14 +371,14 @@ export function TaskPane(props: {
           }}
         />
       ) : (
-        <div className="grid gap-5 [&>button]:justify-self-start">
+        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5 [&>*]:min-w-0 [&>button]:justify-self-start">
           <ActionNeededLine line={taskActionLine(details, record)} />
           {task.kind === "question" ? (
             // The question is the pane's title; the job it is for and why
             // it was asked sit under it, quieter.
             <header className="grid gap-1.5" data-needs-question-header>
-              <h2 className="text-(length:--text-heading-3) font-semibold text-(--text-headline)">
-                {task.prompt}
+              <h2 className="text-(length:--text-heading-3) font-semibold text-(--text-headline) break-words [overflow-wrap:anywhere]">
+                {handoffText(task.prompt, record)}
               </h2>
               <p className="text-sm text-foreground-soft">
                 {formatApplications(details.applications)}
@@ -650,8 +651,8 @@ export function TaskPane(props: {
           ) : task.blockedUrl ? (
             <>
               <h2 className="font-medium">Finish it in your own browser</h2>
-              <p className="whitespace-pre-wrap text-sm text-foreground-soft">
-                {task.prompt}
+              <p className="whitespace-pre-wrap break-words text-sm text-foreground-soft [overflow-wrap:anywhere]">
+                {handoffText(task.prompt, record)}
               </p>
               <OwnBrowserFinish
                 blockedUrl={task.blockedUrl}
@@ -685,8 +686,8 @@ export function TaskPane(props: {
                       : "Complete verification"}
               </h2>
               {task.prompt.trim() ? (
-                <p className="whitespace-pre-wrap text-sm text-foreground-soft">
-                  {task.prompt}
+                <p className="whitespace-pre-wrap break-words text-sm text-foreground-soft [overflow-wrap:anywhere]">
+                  {handoffText(task.prompt, record)}
                 </p>
               ) : null}
               {task.kind !== "other" ? (

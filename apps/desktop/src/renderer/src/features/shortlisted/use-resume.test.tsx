@@ -1,5 +1,12 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   ResumeDraftSchema,
@@ -10,6 +17,7 @@ import {
   type ResumeCommandOutputs,
   type StoredResume,
 } from "@nestor/contracts";
+import { JobFinderWindowCloseGuard } from "@renderer/pages/job-finder-window-close-guard";
 import { useResume } from "./use-resume";
 
 let saved: StoredResume;
@@ -212,4 +220,92 @@ it("keeps newer typing when an in-flight save completes and refuses to approve o
   });
   expect(result.current.draft?.targetPageCount).toBe(3);
   expect(result.current.dirty).toBe(true);
+});
+
+it("saves a pending edit on the job left behind instead of dropping it", async () => {
+  const { result, rerender } = renderHook(({ id }) => useResume(id), {
+    initialProps: { id: 1 },
+  });
+  await waitFor(() => expect(result.current.resume).not.toBeNull());
+  act(() => result.current.edit({ ...saved.draft!, targetPageCount: 1 }));
+  // Another job opens well before the autosave delay.
+  rerender({ id: 2 });
+  await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+  expect(write.mock.calls[0]?.[0]).toMatchObject({
+    jobId: 1,
+    draft: { targetPageCount: 1 },
+  });
+  expect(saved.draft?.targetPageCount).toBe(1);
+  await waitFor(() => expect(result.current.job?.id).toBe(2));
+  expect(result.current.dirty).toBe(false);
+});
+
+it("keeps a conflicted edit for when the person comes back, without overwriting", async () => {
+  const { result, rerender } = renderHook(({ id }) => useResume(id), {
+    initialProps: { id: 1 },
+  });
+  await waitFor(() => expect(result.current.resume).not.toBeNull());
+  act(() => result.current.edit({ ...saved.draft!, targetPageCount: 1 }));
+  write.mockRejectedValueOnce(
+    new Error("This resume changed since you opened it."),
+  );
+  await act(async () => {
+    await expect(result.current.flush()).rejects.toThrow();
+  });
+  write.mockClear();
+  rerender({ id: 2 });
+  await waitFor(() => expect(result.current.job?.id).toBe(2));
+  expect(write).not.toHaveBeenCalled();
+  rerender({ id: 1 });
+  await waitFor(() => expect(result.current.draft?.targetPageCount).toBe(1));
+  expect(result.current.dirty).toBe(true);
+});
+
+it("saves a pending edit when Shortlisted closes before the autosave", async () => {
+  const { result, unmount } = renderHook(() => useResume(1));
+  await waitFor(() => expect(result.current.resume).not.toBeNull());
+  act(() => result.current.edit({ ...saved.draft!, targetPageCount: 1 }));
+  unmount();
+  await waitFor(() => expect(saved.draft?.targetPageCount).toBe(1));
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
+it("closing the window saves a pending edit first, then closes without asking", async () => {
+  const listeners = new Set<(request: { requestId: string }) => void>();
+  const resolutions: { requestId: string; decision: string }[] = [];
+  const guardStates: { blocked: boolean }[] = [];
+  Object.assign(window.nestor, {
+    window: {
+      setCloseGuardState: (input: { blocked: boolean }) => {
+        guardStates.push(input);
+        return Promise.resolve({ ok: true });
+      },
+      resolveCloseRequest: (input: { requestId: string; decision: string }) => {
+        resolutions.push(input);
+        return Promise.resolve({ ok: true });
+      },
+      onCloseRequest: (listener: (request: { requestId: string }) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    },
+  });
+  render(<JobFinderWindowCloseGuard />);
+  const { result } = renderHook(() => useResume(1));
+  await waitFor(() => expect(result.current.resume).not.toBeNull());
+  act(() => result.current.edit({ ...saved.draft!, targetPageCount: 1 }));
+  // The edit holds the window open until it is saved.
+  expect(guardStates.at(-1)).toEqual({ blocked: true });
+  act(() => {
+    for (const listener of listeners) listener({ requestId: "close-1" });
+  });
+  await waitFor(() =>
+    expect(resolutions).toEqual([
+      { requestId: "close-1", decision: "proceed" },
+    ]),
+  );
+  expect(saved.draft?.targetPageCount).toBe(1);
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await waitFor(() => expect(guardStates.at(-1)).toEqual({ blocked: false }));
 });

@@ -25,7 +25,10 @@ import {
   getJobFinderWindowCloseConfirmation,
   setPendingCloseSave,
 } from "./job-finder-window-close-guard";
-import { JobFinderUnsavedChangesDialog } from "./job-finder-unsaved-changes-dialog";
+import {
+  JobFinderUnsavedChangesDialog,
+  UNSAVED_CHANGES_SAVE_FAILED,
+} from "./job-finder-unsaved-changes-dialog";
 import { resetJobFinderOverlaysForTests } from "../features/job-finder/lib/job-finder-overlay-ownership";
 
 type CloseResolution = {
@@ -286,7 +289,7 @@ describe("JobFinderWindowCloseGuard decisions", () => {
     await screen.findByRole("dialog", { name: /close nestor\?/i });
 
     const leaveButton = screen.getByRole("button", {
-      name: "Leave without saving",
+      name: "Discard and close",
     });
     fireEvent.click(leaveButton);
     fireEvent.click(leaveButton);
@@ -297,6 +300,89 @@ describe("JobFinderWindowCloseGuard decisions", () => {
       ]);
     });
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("offers Save, Discard and Stay; Save saves everything, then closes", async () => {
+    const bridge = installCloseBridgeMock();
+    const pendingKey = Symbol("pending");
+    const order: string[] = [];
+    // A resume edit whose autosave failed once, and a dirty Profile.
+    let pendingSaved = false;
+    setPendingCloseSave(pendingKey, () => {
+      order.push("pending");
+      const saved = pendingSaved;
+      pendingSaved = true;
+      return Promise.resolve(saved);
+    });
+    const profileSave = vi.fn(() => {
+      order.push("profile");
+      return Promise.resolve(true);
+    });
+    applyJobFinderWindowCloseGuard(
+      {
+        title: "Leave this page?",
+        description: "Save your changes before you go, or discard them.",
+        reasons: ["Unsaved profile or setup changes"],
+      },
+      profileSave,
+    );
+
+    render(<JobFinderWindowCloseGuard />);
+    act(() => {
+      bridge.emitCloseRequest("req_save");
+    });
+    const dialog = await screen.findByRole("dialog", {
+      name: /close nestor\?/i,
+    });
+    expect(
+      [...dialog.querySelectorAll("button")].map(
+        (button) => button.textContent,
+      ),
+    ).toEqual(["Stay on this page", "Discard and close", "Save and close"]);
+    expect(dialog.textContent).toContain(
+      "Save your changes before Nestor closes, or discard them.",
+    );
+    order.length = 0;
+
+    fireEvent.click(screen.getByRole("button", { name: "Save and close" }));
+    await waitFor(() => {
+      expect(bridge.resolutions).toEqual([
+        { requestId: "req_save", decision: "proceed" },
+      ]);
+    });
+    expect(order).toEqual(["pending", "profile"]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    setPendingCloseSave(pendingKey, null);
+  });
+
+  it("keeps the window open and says so when Save could not save", async () => {
+    const bridge = installCloseBridgeMock();
+    applyJobFinderWindowCloseGuard(
+      {
+        title: "Leave this page?",
+        description: "Save your changes before you go, or discard them.",
+        reasons: ["Unsaved profile or setup changes"],
+      },
+      () => Promise.resolve(false),
+    );
+
+    render(<JobFinderWindowCloseGuard />);
+    act(() => {
+      bridge.emitCloseRequest("req_save_failed");
+    });
+    await screen.findByRole("dialog", { name: /close nestor\?/i });
+    fireEvent.click(screen.getByRole("button", { name: "Save and close" }));
+
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      UNSAVED_CHANGES_SAVE_FAILED,
+    );
+    expect(bridge.resolutions).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Stay on this page" }));
+    await waitFor(() => {
+      expect(bridge.resolutions).toEqual([
+        { requestId: "req_save_failed", decision: "cancel" },
+      ]);
+    });
   });
 
   it("ignores a duplicate request while one decision is held", async () => {
@@ -372,6 +458,7 @@ describe("JobFinderWindowCloseGuard under an active overlay", () => {
               lowerResolveCount += 1;
               setLowerOpen(false);
             }}
+            onSave={() => Promise.resolve(false)}
             onStay={() => {
               lowerResolveCount += 1;
               setLowerOpen(false);
@@ -421,9 +508,7 @@ describe("JobFinderWindowCloseGuard under an active overlay", () => {
     });
     expect(closeDialog.getAttribute("aria-modal")).toBe("true");
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Leave without saving" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Discard and close" }));
     await waitFor(() => {
       expect(bridge.resolutions).toEqual([
         { requestId: "req_deferred", decision: "proceed" },

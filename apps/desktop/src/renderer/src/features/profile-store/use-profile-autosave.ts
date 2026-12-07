@@ -11,7 +11,8 @@ export function useProfileAutosave<T>(input: {
     mounted = useRef(true),
     pending = useRef(false),
     attempted = useRef<string | null>(null),
-    succeeded = useRef<string | null>(null);
+    succeeded = useRef<string | null>(null),
+    inFlight = useRef<Promise<void> | null>(null);
   latest.current = input;
   const [completed, setCompleted] = useState(0),
     [error, setError] = useState<string | null>(null);
@@ -40,7 +41,7 @@ export function useProfileAutosave<T>(input: {
     attempted.current = fingerprint;
     pending.current = true;
     if (mounted.current) setError(null);
-    void Promise.resolve()
+    inFlight.current = Promise.resolve()
       .then(() => current.save(current.value!))
       .then((ok) => {
         if (ok !== false) succeeded.current = fingerprint;
@@ -57,6 +58,7 @@ export function useProfileAutosave<T>(input: {
       })
       .finally(() => {
         pending.current = false;
+        inFlight.current = null;
         if (mounted.current) setCompleted((version) => version + 1);
         else flush.current();
       });
@@ -89,6 +91,32 @@ export function useProfileAutosave<T>(input: {
     retry: () => {
       attempted.current = null;
       flush.current();
+    },
+    /**
+     * Saves the latest edit now, even one that failed before, and resolves
+     * true once it is saved. False when it could not be saved, or while a
+     * hold (a conflict, an import) keeps writes back.
+     */
+    saveNow: async (): Promise<boolean> => {
+      const writesSettled = async () => {
+        for (
+          let running = inFlight.current;
+          running;
+          running = inFlight.current
+        )
+          await running;
+      };
+      // A write under way finishes first; the latest edit may be newer.
+      await writesSettled();
+      const value = latest.current.value;
+      if (value === null) return true;
+      const fingerprint = JSON.stringify(value);
+      if (fingerprint === succeeded.current) return true;
+      if (latest.current.blocked) return false;
+      attempted.current = null;
+      flush.current();
+      await writesSettled();
+      return succeeded.current === fingerprint;
     },
   };
 }

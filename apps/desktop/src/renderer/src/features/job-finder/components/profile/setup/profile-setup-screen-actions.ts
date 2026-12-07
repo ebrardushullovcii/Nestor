@@ -180,8 +180,9 @@ export function useProfileSetupScreenActions(input: {
       resolvedReviewItems?: readonly ProfileSetupResolvedReviewItem[];
       resumeApplicationMode?: ResumeApplicationMode;
       stayOnCurrentStep?: boolean;
+      leaving?: boolean;
     },
-  ) => void;
+  ) => Promise<boolean> | void;
   profile: CandidateProfile;
   profileFormValues: () => ProfileEditorValues;
   profileSetupCurrentStep: ProfileSetupStep;
@@ -274,7 +275,8 @@ export function useProfileSetupScreenActions(input: {
     input.profileSetupCurrentStep,
   ]);
 
-  function handleSaveStep(
+  /** Saves the draft; resolves false when it is invalid or was refused. */
+  async function handleSaveStep(
     nextStep: ProfileSetupStep,
     options?: {
       finishSetup?: boolean;
@@ -282,8 +284,9 @@ export function useProfileSetupScreenActions(input: {
       openProfile?: boolean;
       resumeApplicationMode?: ResumeApplicationMode;
       stayOnCurrentStep?: boolean;
+      leaving?: boolean;
     },
-  ) {
+  ): Promise<boolean> {
     const profileResult = buildProfileSetupPayload(
       input.profile,
       input.profileFormValues(),
@@ -293,7 +296,7 @@ export function useProfileSetupScreenActions(input: {
         profileResult.validationMessage ?? "Profile data is invalid.",
       );
       revealProfileSetupValidationAlert();
-      return;
+      return false;
     }
 
     const preferencesResult = buildSearchPreferencesPayload(
@@ -306,7 +309,7 @@ export function useProfileSetupScreenActions(input: {
           "Search preferences are invalid.",
       );
       revealProfileSetupValidationAlert();
-      return;
+      return false;
     }
 
     input.setValidationMessage(null);
@@ -327,11 +330,13 @@ export function useProfileSetupScreenActions(input: {
       ...(resumeApplicationMode ? { resumeApplicationMode } : {}),
       ...(resolvedReviewItems.length > 0 ? { resolvedReviewItems } : {}),
     };
-    input.onSaveSetupStep(
-      profileResult.payload,
-      preferencesResult.payload,
-      nextStep,
-      saveOptions,
+    return (
+      (await input.onSaveSetupStep(
+        profileResult.payload,
+        preferencesResult.payload,
+        nextStep,
+        saveOptions,
+      )) !== false
     );
   }
 
@@ -400,7 +405,7 @@ export function useProfileSetupScreenActions(input: {
 
   function openProfile() {
     if (input.hasUnsavedChanges) {
-      handleSaveStep(input.profileSetupCurrentStep, { openProfile: true });
+      void handleSaveStep(input.profileSetupCurrentStep, { openProfile: true });
       return;
     }
 
@@ -408,7 +413,7 @@ export function useProfileSetupScreenActions(input: {
   }
 
   function handleSaveCurrentStep() {
-    handleSaveStep(input.profileSetupCurrentStep, {
+    void handleSaveStep(input.profileSetupCurrentStep, {
       message: "Saved this step.",
       stayOnCurrentStep: true,
     });

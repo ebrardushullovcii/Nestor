@@ -703,3 +703,30 @@ it("guards finishWriting and requeue with write leases, emits notify on requeue,
   expect(resumes.get(1)).toMatchObject({ level: "light", state: "queued" });
   expect(events).toEqual([{ cause: "resume", ids: [1] }]);
 });
+
+it("reports a settled uncertain send as uncertain, not as applying", () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const resumes = createResumeStore(store);
+  for (const id of [1, 2])
+    store
+      .sql(
+        `INSERT INTO jobs(id,stage,stage_at,title,company,location,found_at,seen_at,source_label,url) VALUES(?,'shortlisted',1,'Analyst','Synthetic Employer','Berlin',1,1,'Board',?)`,
+      )
+      .run(id, `https://synthetic.test/jobs/${id}`);
+  store
+    .sql(
+      `INSERT INTO applications(id,job_id,mode,state,attempt,queued_at,updated_at)
+       VALUES(10,1,'autonomous_submit','running',1,100,100),
+             (11,2,'autonomous_submit','running',1,100,100)`,
+    )
+    .run();
+  store
+    .sql(`UPDATE applications SET state='uncertain', updated_at=200 WHERE id=11`)
+    .run();
+
+  const open = resumes.openApplications([1, 2]);
+
+  expect(open.get(1)).toEqual({ id: 10, status: "applying" });
+  expect(open.get(2)).toEqual({ id: 11, status: "uncertain" });
+});

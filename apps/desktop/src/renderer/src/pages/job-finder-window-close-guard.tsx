@@ -25,6 +25,8 @@ import {
  */
 
 let mirroredConfirmation: JobFinderLeaveConfirmation | null = null;
+/** Saves what the mirrored confirmation protects; null when it cannot. */
+let mirroredSave: (() => Promise<boolean>) | null = null;
 
 /** Saves a pending edit now; resolves false when the save failed. */
 type PendingCloseSave = () => Promise<boolean>;
@@ -80,6 +82,8 @@ async function savePendingEdits(): Promise<boolean> {
 }
 
 const LATEST_EDITS_NOT_SAVED = "Your latest resume edits could not be saved";
+const CLOSE_DESCRIPTION =
+  "Save your changes before Nestor closes, or discard them.";
 
 export function getJobFinderWindowCloseConfirmation(): JobFinderLeaveConfirmation | null {
   return mirroredConfirmation;
@@ -88,13 +92,34 @@ export function getJobFinderWindowCloseConfirmation(): JobFinderLeaveConfirmatio
 /**
  * Mirror the latest composed leave confirmation to the main process. Only a
  * blocked/not-blocked transition crosses IPC; main never receives draft or
- * editor content, just the boolean it needs to pause a native close.
+ * editor content, just the boolean it needs to pause a native close. `save`
+ * saves what the confirmation protects, for the close dialog's Save.
  */
 export function applyJobFinderWindowCloseGuard(
   confirmation: JobFinderLeaveConfirmation | null,
+  save: (() => Promise<boolean>) | null = null,
 ): void {
   mirroredConfirmation = confirmation;
+  mirroredSave = confirmation ? save : null;
   syncCloseGuardState();
+}
+
+/**
+ * The close dialog's Save: every pending edit, then what the mirrored
+ * confirmation protects. True when everything saved. Holds the guard so a
+ * save that clears the last protection cannot drop the close being decided.
+ */
+async function saveEverythingBeforeClose(): Promise<boolean> {
+  closeDecisionHeld = true;
+  try {
+    if (!(await savePendingEdits())) return false;
+    const save = mirroredSave;
+    if (mirroredConfirmation && !save) return false;
+    return save ? await save().catch(() => false) : true;
+  } finally {
+    closeDecisionHeld = false;
+    syncCloseGuardState();
+  }
 }
 
 /**
@@ -167,7 +192,7 @@ export function JobFinderWindowCloseGuard() {
           const confirmation: JobFinderLeaveConfirmation | null = unsavedEdits
             ? {
                 title: "Close Nestor?",
-                description: "Your unsaved changes will be lost.",
+                description: CLOSE_DESCRIPTION,
                 reasons: [
                   ...(mirrored?.reasons ?? []),
                   LATEST_EDITS_NOT_SAVED,
@@ -272,10 +297,16 @@ export function JobFinderWindowCloseGuard() {
     <JobFinderUnsavedChangesDialog
       confirmation={{
         title: "Close Nestor?",
-        description: "Your unsaved changes will be lost.",
+        description: CLOSE_DESCRIPTION,
         reasons: held.confirmation.reasons,
       }}
+      leaving="window"
       onLeaveWithoutSaving={() => resolveParked("proceed")}
+      onSave={async () => {
+        const saved = await saveEverythingBeforeClose();
+        if (saved) resolveParked("proceed");
+        return saved;
+      }}
       onStay={() => resolveParked("cancel")}
     />
   );

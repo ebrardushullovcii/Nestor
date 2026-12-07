@@ -45,6 +45,7 @@ import {
   countText,
   besideList,
 } from "@renderer/features/job-lists";
+import { handoffText } from "./handoff-text";
 import { TaskPane, describeError } from "./task-pane";
 import { SavedAnswerPane } from "./saved-answer-pane";
 import { SourceNeedPane } from "./source-need-pane";
@@ -1635,7 +1636,7 @@ export function NeedsYouScreen() {
                     title={
                       "blockedUrl" in row && row.blockedUrl
                         ? "Finish in your own browser"
-                        : row.prompt
+                        : handoffText(row.prompt, null)
                     }
                     meta={
                       "source" in row && row.source
