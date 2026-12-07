@@ -10913,7 +10913,9 @@ test("multi-step submit across routes retains Step 1 contact answers while exclu
     result.reviewFilled?.map(({ label, answer }) => [label, answer.value]),
   ).toEqual(expectedPairs);
   expect(
-    result.reviewObservedFieldKeys?.some((key) => key.startsWith(`${step1Url}|`)),
+    result.reviewObservedFieldKeys?.some((key) =>
+      key.startsWith(`${step1Url}|`),
+    ),
   ).toBe(true);
   expect(
     result.reviewObservedFieldKeys?.some((key) => key.includes("Site search")),
@@ -11048,7 +11050,9 @@ test("same-URL SPA multi-step submit retains re-edited Step 1 contact answers ac
       {
         name: "fill_fields",
         args: {
-          fields: [{ tool: "type", ref: "c1", text: "alex.rivera@example.test" }],
+          fields: [
+            { tool: "type", ref: "c1", text: "alex.rivera@example.test" },
+          ],
           thenContinue: "a0",
         },
       },
@@ -11242,12 +11246,19 @@ test("multi-step submit excludes a persistent sibling widget across step labels 
 });
 
 test.each([
-  { onPage: "own_browser" as const, expectedBlocker: "browser_blocked" as const },
-  { onPage: "captcha" as const, expectedBlocker: "security_challenge" as const },
+  {
+    onPage: "own_browser" as const,
+    expectedBlocker: "browser_blocked" as const,
+  },
+  {
+    onPage: "captcha" as const,
+    expectedBlocker: "security_challenge" as const,
+  },
 ])(
   "pre-form Cloudflare Turnstile anti-bot handoff with onPage=$onPage settles as paused ($expectedBlocker), never declined",
   async ({ onPage, expectedBlocker }) => {
-    const blockedUrl = "https://board.example.test/remote-jobs/acme-data-engineer";
+    const blockedUrl =
+      "https://board.example.test/remote-jobs/acme-data-engineer";
     const source = page({
       url: blockedUrl,
       title: "Just a moment...",
@@ -11409,7 +11420,11 @@ test("auxiliary mailbox PDF upload is retained in pre-send snapshot, progress, a
       model([
         { name: "open_tab", args: { url: mailUrl } },
         { name: "upload", args: { ref: "c0", documentId } },
-        { name: "submit_application", id: "mail-send-402", args: { ref: "a0" } },
+        {
+          name: "submit_application",
+          id: "mail-send-402",
+          args: { ref: "a0" },
+        },
         {
           name: "record_send_outcome",
           args: {
@@ -11469,7 +11484,11 @@ test("auxiliary mailbox PDF upload is retained in pre-send snapshot, progress, a
     prePressArg,
     savedProgress,
   });
-  for (const forbidden of ["mail.google.com", "#inbox?compose=new", secretBody]) {
+  for (const forbidden of [
+    "mail.google.com",
+    "#inbox?compose=new",
+    secretBody,
+  ]) {
     expect(durable).not.toContain(forbidden);
     expect(trace).not.toContain(forbidden);
   }
@@ -11482,7 +11501,12 @@ test("auxiliary mailbox upload removed before send or abandoned before primary-t
   const fileName = "alex-example-resume.pdf";
   const documentId = "document_resume_synth_drop";
 
-  const runScenario = async (scenario: "removed_before_send" | "abandoned_for_primary" | "failed_send_wiped") => {
+  const runScenario = async (
+    scenario:
+      | "removed_before_send"
+      | "abandoned_for_primary"
+      | "failed_send_wiped",
+  ) => {
     const mailInput: RawApplyControl = {
       ...nameControl(),
       id: "mail-file",
@@ -11542,7 +11566,12 @@ test("auxiliary mailbox upload removed before send or abandoned before primary-t
         controls: [mailInput],
         actions: [
           { index: 0, label: "Send", visible: true, disabled: false },
-          { index: 1, label: "Remove attachment", visible: true, disabled: false },
+          {
+            index: 1,
+            label: "Remove attachment",
+            visible: true,
+            disabled: false,
+          },
         ],
         tabs: [
           { ...formTab, active: false },
@@ -11555,7 +11584,13 @@ test("auxiliary mailbox upload removed before send or abandoned before primary-t
       Object.assign(source, employer, {
         tabs: [
           { ...formTab, active: true },
-          { id: "tab1", url: mailUrl, title: "Compose", active: false, primary: false },
+          {
+            id: "tab1",
+            url: mailUrl,
+            title: "Compose",
+            active: false,
+            primary: false,
+          },
         ],
       });
       return Promise.resolve({ ok: true as const, url: employerUrl });
@@ -11579,10 +11614,18 @@ test("auxiliary mailbox upload removed before send or abandoned before primary-t
             { name: "open_tab", args: { url: mailUrl } },
             { name: "upload", args: { ref: "c0", documentId } },
             { name: "click", args: { ref: "a1" } },
-            { name: "submit_application", id: `send-${scenario}`, args: { ref: "a0" } },
+            {
+              name: "submit_application",
+              id: `send-${scenario}`,
+              args: { ref: "a0" },
+            },
             {
               name: "record_send_outcome",
-              args: { sendCallId: `send-${scenario}`, outcome: "confirmed", evidence: "Sent." },
+              args: {
+                sendCallId: `send-${scenario}`,
+                outcome: "confirmed",
+                evidence: "Sent.",
+              },
             },
             done,
           ]
@@ -11591,20 +11634,36 @@ test("auxiliary mailbox upload removed before send or abandoned before primary-t
               { name: "open_tab", args: { url: mailUrl } },
               { name: "upload", args: { ref: "c0", documentId } },
               { name: "switch_tab", args: { tabId: "form" } },
-              { name: "submit_application", id: `send-${scenario}`, args: { ref: "a0" } },
+              {
+                name: "submit_application",
+                id: `send-${scenario}`,
+                args: { ref: "a0" },
+              },
               {
                 name: "record_send_outcome",
-                args: { sendCallId: `send-${scenario}`, outcome: "confirmed", evidence: "Submitted on primary." },
+                args: {
+                  sendCallId: `send-${scenario}`,
+                  outcome: "confirmed",
+                  evidence: "Submitted on primary.",
+                },
               },
               done,
             ]
           : [
               { name: "open_tab", args: { url: mailUrl } },
               { name: "upload", args: { ref: "c0", documentId } },
-              { name: "submit_application", id: `send-${scenario}`, args: { ref: "a0" } },
+              {
+                name: "submit_application",
+                id: `send-${scenario}`,
+                args: { ref: "a0" },
+              },
               {
                 name: "record_send_outcome",
-                args: { sendCallId: `send-${scenario}`, outcome: "failed", evidence: "Send failed: invalid recipient" },
+                args: {
+                  sendCallId: `send-${scenario}`,
+                  outcome: "failed",
+                  evidence: "Send failed: invalid recipient",
+                },
               },
               done,
             ];
@@ -11618,7 +11677,9 @@ test("auxiliary mailbox upload removed before send or abandoned before primary-t
   expect(removed.result.reviewAttachments).toEqual([]);
 
   const abandoned = await runScenario("abandoned_for_primary");
-  expect(abandoned.submitApplication.mock.calls[0]?.[1]?.review.reviewAttachments).toEqual([]);
+  expect(
+    abandoned.submitApplication.mock.calls[0]?.[1]?.review.reviewAttachments,
+  ).toEqual([]);
   expect(abandoned.result.reviewAttachments).toEqual([]);
 
   const failedSend = await runScenario("failed_send_wiped");
@@ -11769,20 +11830,36 @@ test("auxiliary attachment retention ignores message-body and pre-existing inbox
             { name: "open_tab", args: { url: mailUrl } },
             { name: "upload", args: { ref: "c0", documentId } },
             { name: "click", args: { ref: "a1" } },
-            { name: "submit_application", id: `send-${scenario}`, args: { ref: "a0" } },
+            {
+              name: "submit_application",
+              id: `send-${scenario}`,
+              args: { ref: "a0" },
+            },
             {
               name: "record_send_outcome",
-              args: { sendCallId: `send-${scenario}`, outcome: "confirmed", evidence: "Sent." },
+              args: {
+                sendCallId: `send-${scenario}`,
+                outcome: "confirmed",
+                evidence: "Sent.",
+              },
             },
             done,
           ]
         : [
             { name: "open_tab", args: { url: mailUrl } },
             { name: "upload", args: { ref: "c0", documentId } },
-            { name: "submit_application", id: `send-${scenario}`, args: { ref: "a0" } },
+            {
+              name: "submit_application",
+              id: `send-${scenario}`,
+              args: { ref: "a0" },
+            },
             {
               name: "record_send_outcome",
-              args: { sendCallId: `send-${scenario}`, outcome: "confirmed", evidence: "Sent." },
+              args: {
+                sendCallId: `send-${scenario}`,
+                outcome: "confirmed",
+                evidence: "Sent.",
+              },
             },
             done,
           ];
@@ -11896,7 +11973,13 @@ test("abandoned auxiliary drafts on origin change, tab close, or failed send rep
         actions: [{ index: 0, label: "Send", visible: true, disabled: false }],
         tabs: [
           { ...formTab, active: false },
-          { id: "tab1", url, title: "Other Mail", active: true, primary: false },
+          {
+            id: "tab1",
+            url,
+            title: "Other Mail",
+            active: true,
+            primary: false,
+          },
         ],
       });
       return Promise.resolve({ ok: true as const, url });
@@ -11905,7 +11988,13 @@ test("abandoned auxiliary drafts on origin change, tab close, or failed send rep
       Object.assign(source, employer, {
         tabs: [
           { ...formTab, active: true },
-          { id: "tab1", url: mailUrl, title: "Compose", active: false, primary: false },
+          {
+            id: "tab1",
+            url: mailUrl,
+            title: "Compose",
+            active: false,
+            primary: false,
+          },
         ],
       });
       return Promise.resolve({ ok: true as const, url: employerUrl });
@@ -11929,10 +12018,18 @@ test("abandoned auxiliary drafts on origin change, tab close, or failed send rep
             { name: "open_tab", args: { url: mailUrl } },
             { name: "upload", args: { ref: "c0", documentId } },
             { name: "navigate", args: { url: secondHostUrl } },
-            { name: "submit_application", id: `send-${scenario}`, args: { ref: "a0" } },
+            {
+              name: "submit_application",
+              id: `send-${scenario}`,
+              args: { ref: "a0" },
+            },
             {
               name: "record_send_outcome",
-              args: { sendCallId: `send-${scenario}`, outcome: "confirmed", evidence: "Sent on second host." },
+              args: {
+                sendCallId: `send-${scenario}`,
+                outcome: "confirmed",
+                evidence: "Sent on second host.",
+              },
             },
             done,
           ]
@@ -11946,11 +12043,19 @@ test("abandoned auxiliary drafts on origin change, tab close, or failed send rep
           : [
               { name: "open_tab", args: { url: mailUrl } },
               { name: "upload", args: { ref: "c0", documentId } },
-              { name: "submit_application", id: `send-${scenario}`, args: { ref: "a0" } },
+              {
+                name: "submit_application",
+                id: `send-${scenario}`,
+                args: { ref: "a0" },
+              },
               { name: "switch_tab", args: { tabId: "form" } },
               {
                 name: "record_send_outcome",
-                args: { sendCallId: `send-${scenario}`, outcome: "failed", evidence: "Send bounced." },
+                args: {
+                  sendCallId: `send-${scenario}`,
+                  outcome: "failed",
+                  evidence: "Send bounced.",
+                },
               },
               done,
             ];
@@ -12051,7 +12156,13 @@ test("custom-domain webmail and redirected private mailbox tabs isolate durable 
         actions: [{ index: 0, label: "Send", visible: true, disabled: false }],
         tabs: [
           { ...formTab, active: false },
-          { id: "tab1", url: landedUrl, title: "Compose", active: true, primary: false },
+          {
+            id: "tab1",
+            url: landedUrl,
+            title: "Compose",
+            active: true,
+            primary: false,
+          },
         ],
       });
       return Promise.resolve({ ok: true as const, url: landedUrl });
@@ -12076,10 +12187,18 @@ test("custom-domain webmail and redirected private mailbox tabs isolate durable 
         model([
           { name: "open_tab", args: { url: openUrl } },
           { name: "upload", args: { ref: "c0", documentId } },
-          { name: "submit_application", id: `send-${mode}`, args: { ref: "a0" } },
+          {
+            name: "submit_application",
+            id: `send-${mode}`,
+            args: { ref: "a0" },
+          },
           {
             name: "record_send_outcome",
-            args: { sendCallId: `send-${mode}`, outcome: "confirmed", evidence: "Sent." },
+            args: {
+              sendCallId: `send-${mode}`,
+              outcome: "confirmed",
+              evidence: "Sent.",
+            },
           },
           done,
         ]),
@@ -12089,7 +12208,8 @@ test("custom-domain webmail and redirected private mailbox tabs isolate durable 
         .map((name) => readFileSync(join(dir, name), "utf8"))
         .join("");
     } finally {
-      if (previousTraceDir === undefined) delete process.env.NESTOR_RUN_TRACE_DIR;
+      if (previousTraceDir === undefined)
+        delete process.env.NESTOR_RUN_TRACE_DIR;
       else process.env.NESTOR_RUN_TRACE_DIR = previousTraceDir;
       rmSync(dir, { recursive: true, force: true });
     }
@@ -12102,7 +12222,9 @@ test("custom-domain webmail and redirected private mailbox tabs isolate durable 
     expect(prePressArg).toMatchObject({
       observation: { pageUrl: employerUrl, headings: [] },
       review: {
-        reviewAttachments: [{ fileName, documentId, controlLabel: expectedLabel }],
+        reviewAttachments: [
+          { fileName, documentId, controlLabel: expectedLabel },
+        ],
       },
     });
     expect(result.reviewAttachments).toMatchObject([
@@ -12210,7 +12332,12 @@ test("sequential uploads on a single auxiliary file chooser track chips independ
       controls: [singleFileChooser],
       actions: [
         { index: 0, label: "Send", visible: true, disabled: false },
-        { index: 1, label: "Remove cover letter", visible: true, disabled: false },
+        {
+          index: 1,
+          label: "Remove cover letter",
+          visible: true,
+          disabled: false,
+        },
       ],
       tabs: [
         { ...formTab, active: false },
@@ -12260,7 +12387,11 @@ test("sequential uploads on a single auxiliary file chooser track chips independ
       { name: "submit_application", id: "send-multi-aux", args: { ref: "a0" } },
       {
         name: "record_send_outcome",
-        args: { sendCallId: "send-multi-aux", outcome: "confirmed", evidence: "Sent." },
+        args: {
+          sendCallId: "send-multi-aux",
+          outcome: "confirmed",
+          evidence: "Sent.",
+        },
       },
       done,
     ]),
@@ -12270,9 +12401,684 @@ test("sequential uploads on a single auxiliary file chooser track chips independ
   expect(
     submitApplication.mock.calls[0]?.[1]?.review.reviewAttachments,
   ).toMatchObject([
-    { fileName: resumeFile, documentId: resumeDocId, controlLabel: "Email attachment" },
+    {
+      fileName: resumeFile,
+      documentId: resumeDocId,
+      controlLabel: "Email attachment",
+    },
   ]);
   expect(result.reviewAttachments).toMatchObject([
-    { fileName: resumeFile, documentId: resumeDocId, controlLabel: "Email attachment" },
+    {
+      fileName: resumeFile,
+      documentId: resumeDocId,
+      controlLabel: "Email attachment",
+    },
   ]);
+});
+
+test("retains a deferred custom-dropzone upload that unmounts its file input, preserves it through OTP verification, and evicts it on explicit removal", async () => {
+  const fileName = "alex-vanguard-resume.pdf";
+  const pdfBytes = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 52]);
+  const expectedSha = createHash("sha256").update(pdfBytes).digest("hex");
+  const formUrl = "https://careers.example.test/apply/section/1";
+
+  const makeUploadControl = (
+    index: number,
+    label: string,
+  ): RawApplyControl => ({
+    ...nameControl(),
+    index,
+    id: `file-${index}`,
+    name: `file_${index}`,
+    inputType: "file",
+    label,
+    value: "",
+    visible: true,
+    upload: {
+      described: "",
+      ariaInvalid: false,
+      nearby: `Drop ${label} Here\nOr\n${label}`,
+      shown: false,
+      inputFiles: [],
+    },
+  });
+
+  const source = page({
+    url: formUrl,
+    stepLabel: "Step 1 of 4",
+    bodyText: "Drop Resume Here\nOr\nUpload Resume\nDrop Cover Letter Here",
+    controls: [
+      makeUploadControl(0, "Upload Resume"),
+      makeUploadControl(1, "Upload Cover Letter"),
+    ],
+    actions: [
+      {
+        index: 0,
+        label: "Submit",
+        visible: true,
+        disabled: false,
+        submitsForm: true,
+        formIndex: 0,
+        scopeKey: "scope:main-form",
+      },
+    ],
+  });
+
+  const savedProgress: ApplicationAttemptProgress[] = [];
+  const submitApplication = vi
+    .fn<NonNullable<ApplyAgentConfig["submitApplication"]>>()
+    .mockImplementation((decision) => {
+      if (decision.callId === "send-submit-1") {
+        // Replace the form at the same URL with a 6-digit OTP verification modal
+        // whose Verify control continues the original send intent (ADR 0079).
+        source.bodyText =
+          "You're almost done — Enter the 6-digit verification code sent to your email.";
+        source.controls = [
+          {
+            ...nameControl(),
+            index: 0,
+            id: "otp-code",
+            name: "otp_code",
+            label: "Verification code",
+            autocomplete: "one-time-code",
+            verificationCodeBox: true,
+            formIndex: 2,
+            scopeKey: "scope:otp-modal",
+            value: "",
+          },
+        ];
+        source.actions = [
+          {
+            index: 0,
+            label: "Verify",
+            visible: true,
+            disabled: false,
+            submitsForm: true,
+            formIndex: 2,
+            scopeKey: "scope:otp-modal",
+          },
+        ];
+        return Promise.resolve({
+          sendCallId: "send-submit-1",
+          outcome: "outcome_uncertain" as const,
+          content: "Send ledger: sendCallId=send-submit-1, outcome_uncertain.",
+        });
+      }
+      throw new Error(
+        `Unexpected second send intent ${decision.callId}; Verify must continue send-submit-1.`,
+      );
+    });
+
+  const input = config(source, {
+    submitApplication,
+    saveAttemptProgress: (progress) => {
+      savedProgress.push(progress);
+    },
+    recordSendOutcome: vi.fn<
+      NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+    >((args) =>
+      Promise.resolve({
+        recorded: true,
+        sendCallId: args.sendCallId ?? "send-submit-1",
+        content: `Recorded ${args.outcome}.`,
+      }),
+    ),
+  });
+  input.sources.documents = [
+    {
+      id: "doc_resume_deferred",
+      fileName,
+      label: "Tailored resume",
+      kind: "resume",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(pdfBytes),
+    },
+  ];
+  input.hands.uploadFile = () => {
+    // Custom dropzone unmounts "Upload Resume" input and shows the attached file card,
+    // deferring the actual attachment HTTP POST until final Submit.
+    source.controls = [makeUploadControl(1, "Upload Cover Letter")];
+    source.bodyText = `Attached Resume\n${fileName}\nRemove\nDrop Cover Letter Here`;
+    return Promise.resolve({ ok: true, observedValue: fileName });
+  };
+  input.hands.clickElement = (ref) => {
+    if (ref === "a0") {
+      source.url = "https://careers.example.test/my-profile";
+      source.bodyText = "My Applications — Under Consideration";
+      source.controls = [];
+      source.actions = [];
+    }
+    return Promise.resolve({ ok: true, observedValue: "clicked" });
+  };
+
+  const client = model([
+    { name: "upload", args: { ref: "c0", documentId: "doc_resume_deferred" } },
+    { name: "submit_application", id: "send-submit-1", args: { ref: "a0" } },
+    {
+      name: "record_send_outcome",
+      args: {
+        sendCallId: "send-submit-1",
+        outcome: "waiting",
+        evidence: "Verification code prompt displayed.",
+      },
+    },
+    {
+      name: "submit_application",
+      id: "send-verify-continue",
+      args: { ref: "a0" },
+    },
+    {
+      name: "record_send_outcome",
+      args: {
+        sendCallId: "send-submit-1",
+        outcome: "confirmed",
+        evidence: "My Applications shows Under Consideration.",
+      },
+    },
+    done,
+  ]);
+
+  const result = await runApplyAgent(input, client);
+  const firstPrompt = JSON.stringify(
+    vi.mocked(client.chatWithTools).mock.calls[0]?.[0] ?? [],
+  );
+  expect(firstPrompt).toContain("Uploaded files recorded: none.");
+  expect(firstPrompt).toContain("c0 (Upload Resume)");
+
+  const afterUploadTurn = JSON.stringify(
+    vi.mocked(client.chatWithTools).mock.calls[1]?.[0] ?? [],
+  );
+  expect(afterUploadTurn).toContain(`Attached ${fileName} to Upload Resume.`);
+  expect(afterUploadTurn).toContain(
+    `Uploaded files recorded: ${fileName} (Upload Resume).`,
+  );
+
+  expect(result.outcome).toBe("submitted");
+  // ADR 0079: Verify continued the original send intent without opening a second send.
+  expect(submitApplication).toHaveBeenCalledTimes(1);
+  expect(
+    submitApplication.mock.calls[0]?.[1]?.review.reviewAttachments,
+  ).toMatchObject([
+    {
+      fileName,
+      controlLabel: "Upload Resume",
+      documentId: "doc_resume_deferred",
+      savedSha256: expectedSha,
+    },
+  ]);
+  expect(result.reviewAttachments).toMatchObject([
+    {
+      fileName,
+      controlLabel: "Upload Resume",
+      documentId: "doc_resume_deferred",
+      savedSha256: expectedSha,
+    },
+  ]);
+  expect(savedProgress.at(-1)?.uploadedFiles).toContainEqual(
+    expect.objectContaining({
+      field: "Upload Resume",
+      fileName,
+      documentId: "doc_resume_deferred",
+    }),
+  );
+
+  // Explicit removal before submit evicts the unmounted attachment.
+  const removalSource = page({
+    url: formUrl,
+    stepLabel: "Step 1 of 4",
+    bodyText: "Drop Resume Here",
+    controls: [makeUploadControl(0, "Upload Resume")],
+    actions: [
+      { index: 0, label: "Remove Resume", visible: true, disabled: false },
+    ],
+  });
+  const removalInput = config(removalSource);
+  removalInput.sources.documents = input.sources.documents;
+  removalInput.hands.uploadFile = () => {
+    removalSource.controls = [];
+    removalSource.bodyText = `Attached Resume\n${fileName}\nRemove`;
+    return Promise.resolve({ ok: true, observedValue: fileName });
+  };
+  removalInput.hands.clickElement = () => {
+    removalSource.bodyText = "Drop Resume Here";
+    return Promise.resolve({ ok: true, observedValue: "clicked" });
+  };
+  const removedResult = await runApplyAgent(
+    removalInput,
+    model([
+      {
+        name: "upload",
+        args: { ref: "c0", documentId: "doc_resume_deferred" },
+      },
+      { name: "click", args: { ref: "a0" } },
+      done,
+    ]),
+  );
+  expect(removedResult.reviewAttachments).toEqual([]);
+});
+
+test("recognizes ellipsis-truncated filenames in dropzone chips while rejecting truncated error notices and surfacing unconfirmed pre-send facts without blocking submit", async () => {
+  const fileName = "alex-vanguard-resume.pdf";
+  const pdfBytes = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 52]);
+
+  const truncatedControl: RawApplyControl = {
+    ...nameControl(),
+    index: 0,
+    id: "resume-drop",
+    name: "resume",
+    inputType: "file",
+    label: "Drop or select (.pdf)",
+    value: "",
+    upload: {
+      described: "",
+      ariaInvalid: false,
+      nearby: "Resume *\nTotal 0 file selected\nDrop or select (.pdf)",
+      shown: false,
+      inputFiles: [],
+    },
+  };
+  const truncatedSource = page({
+    url: "https://ats.example.test/jobs/1/apply",
+    bodyText: "Resume *\nTotal 0 file selected",
+    controls: [truncatedControl],
+  });
+  const truncatedInput = config(truncatedSource);
+  truncatedInput.sources.documents = [
+    {
+      id: "doc_trunc",
+      fileName,
+      label: "Tailored resume",
+      kind: "resume",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(pdfBytes),
+    },
+  ];
+  truncatedInput.hands.uploadFile = () => {
+    truncatedControl.upload = {
+      described: "",
+      ariaInvalid: false,
+      nearby: "Resume *\nTotal 1 file selected\nalex-vanguar...pdf\nremove",
+      shown: false,
+      inputFiles: [],
+      selectedFileName: fileName,
+      selectedFileSize: pdfBytes.length,
+    };
+    truncatedSource.bodyText =
+      "Resume *\nTotal 1 file selected\nalex-vanguar...pdf\nremove";
+    return Promise.resolve({ ok: true, observedValue: fileName });
+  };
+  const truncatedResult = await runApplyAgent(
+    truncatedInput,
+    model([
+      {
+        name: "upload",
+        args: { ref: "c0", documentId: "doc_trunc", method: "drop" },
+      },
+      done,
+    ]),
+  );
+  expect(truncatedResult.reviewAttachments).toMatchObject([
+    { fileName, documentId: "doc_trunc" },
+  ]);
+
+  // Truncated failure notice is NOT retained, unconfirmed facts are surfaced, and
+  // submit_application is still allowed without any code-level veto (ADR 0079).
+  const failedControl: RawApplyControl = {
+    ...nameControl(),
+    index: 0,
+    id: "resume-fail",
+    name: "resume",
+    inputType: "file",
+    label: "Upload Resume",
+    value: "",
+    upload: {
+      described: "",
+      ariaInvalid: false,
+      nearby: "Upload Resume",
+      shown: false,
+      inputFiles: [],
+    },
+  };
+  const failedSource = page({
+    url: "https://ats.example.test/jobs/2/apply",
+    bodyText: "Upload Resume",
+    controls: [failedControl],
+    actions: [
+      {
+        index: 0,
+        label: "Submit Application",
+        visible: true,
+        disabled: false,
+        submitsForm: true,
+      },
+    ],
+  });
+  const submitWithoutPdf = vi
+    .fn<NonNullable<ApplyAgentConfig["submitApplication"]>>()
+    .mockResolvedValue({
+      sendCallId: "send-no-pdf",
+      outcome: "submitted",
+      content: "Send ledger: sendCallId=send-no-pdf, submitted.",
+    });
+  const failedInput = config(failedSource, {
+    submitApplication: submitWithoutPdf,
+    recordSendOutcome: vi.fn().mockResolvedValue({
+      recorded: true,
+      sendCallId: "send-no-pdf",
+      content: "Recorded confirmed.",
+    }),
+  });
+  failedInput.sources.documents = truncatedInput.sources.documents;
+  failedInput.hands.uploadFile = () => {
+    failedControl.upload = {
+      described: "",
+      ariaInvalid: false,
+      nearby: "Upload Resume\nalex-vanguar...pdf failed to upload",
+      shown: false,
+      inputFiles: [],
+    };
+    failedSource.bodyText =
+      "Upload Resume\nalex-vanguar...pdf failed to upload";
+    return Promise.resolve({ ok: true, observedValue: fileName });
+  };
+  const failedClient = model([
+    { name: "upload", args: { ref: "c0", documentId: "doc_trunc" } },
+    { name: "submit_application", id: "send-no-pdf", args: { ref: "a0" } },
+    {
+      name: "record_send_outcome",
+      args: {
+        sendCallId: "send-no-pdf",
+        outcome: "confirmed",
+        evidence: "Submitted.",
+      },
+    },
+    done,
+  ]);
+  const failedResult = await runApplyAgent(failedInput, failedClient);
+  const preSendTurn = JSON.stringify(
+    vi.mocked(failedClient.chatWithTools).mock.calls[1]?.[0] ?? [],
+  );
+  expect(preSendTurn).toContain("The page has not confirmed it is attached");
+  expect(preSendTurn).toContain("Uploaded files recorded: none.");
+  expect(preSendTurn).toContain("c0 (Upload Resume)");
+  // ADR 0079: submit_application was NOT blocked by code; model still decides.
+  expect(submitWithoutPdf).toHaveBeenCalledTimes(1);
+  expect(failedResult.outcome).toBe("submitted");
+  expect(failedResult.reviewAttachments).toEqual([]);
+});
+
+test("rejects ambiguous single chips across slots, cross-line failure or uploading notices, unchanged same-name replacements, and unrelated OTP eviction suppression", async () => {
+  const fileName = "alex-vanguard-resume.pdf";
+  const pdfV1 = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 52, 49]);
+  const pdfV2 = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 52, 50, 51]);
+  const shaV1 = createHash("sha256").update(pdfV1).digest("hex");
+
+  const makeSlot = (index: number, label: string): RawApplyControl => ({
+    ...nameControl(),
+    index,
+    id: `slot-${index}`,
+    name: `slot_${index}`,
+    inputType: "file",
+    label,
+    value: "",
+    upload: {
+      described: "",
+      ariaInvalid: false,
+      nearby: label,
+      shown: false,
+      inputFiles: [],
+    },
+  });
+
+  // 1. Two initially unconfirmed attempts + one truncated chip -> neither confirmed.
+  const multiSource = page({
+    url: "https://ats.example.test/jobs/ambiguous/apply",
+    bodyText: "Resume\nCover Letter",
+    controls: [makeSlot(0, "Resume"), makeSlot(1, "Cover Letter")],
+  });
+  const multiInput = config(multiSource);
+  multiInput.sources.documents = [
+    {
+      id: "doc_v1",
+      fileName,
+      label: "Resume v1",
+      kind: "resume",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(pdfV1),
+    },
+    {
+      id: "doc_v2",
+      fileName,
+      label: "Resume v2",
+      kind: "resume",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(pdfV2),
+    },
+  ];
+  let uploadStep = 0;
+  multiInput.hands.uploadFile = () => {
+    uploadStep += 1;
+    if (uploadStep === 2) {
+      // One ambiguous truncated chip appears after both unconfirmed attempts.
+      multiSource.bodyText = "Resume\nCover Letter\nalex-vanguar...pdf";
+    }
+    return Promise.resolve({ ok: true, observedValue: fileName });
+  };
+  const multiResult = await runApplyAgent(
+    multiInput,
+    model([
+      { name: "upload", args: { ref: "c0", documentId: "doc_v1" } },
+      { name: "upload", args: { ref: "c1", documentId: "doc_v1" } },
+      done,
+    ]),
+  );
+  expect(multiResult.reviewAttachments).toEqual([]);
+
+  // 2. Cross-line failure ("Failed to upload:\nfile.pdf") and in-progress ("Uploading file.pdf")
+  //    beside an input must never be confirmed as retained.
+  const negSlot = makeSlot(0, "Upload Resume");
+  const negSource = page({
+    url: "https://ats.example.test/jobs/neg/apply",
+    bodyText: "Upload Resume",
+    controls: [negSlot],
+  });
+  const negInput = config(negSource);
+  negInput.sources.documents = multiInput.sources.documents;
+  let negStep = 0;
+  negInput.hands.uploadFile = () => {
+    negStep += 1;
+    if (negStep === 1) {
+      negSlot.upload = {
+        described: "",
+        ariaInvalid: false,
+        nearby: `Failed to upload:\n${fileName}`,
+        shown: false,
+        inputFiles: [],
+      };
+      negSource.bodyText = `Failed to upload:\n${fileName}`;
+    } else {
+      negSlot.upload = {
+        described: "",
+        ariaInvalid: false,
+        nearby: `Uploading ${fileName}`,
+        shown: false,
+        inputFiles: [],
+      };
+      negSource.bodyText = `Uploading ${fileName}`;
+    }
+    return Promise.resolve({ ok: true, observedValue: fileName });
+  };
+  const negClient = model([
+    { name: "upload", args: { ref: "c0", documentId: "doc_v1" } },
+    { name: "upload", args: { ref: "c0", documentId: "doc_v1" } },
+    done,
+  ]);
+  const negResult = await runApplyAgent(negInput, negClient);
+  expect(negResult.reviewAttachments).toEqual([]);
+  const afterUploadingTurn = JSON.stringify(
+    vi.mocked(negClient.chatWithTools).mock.calls[2]?.[0] ?? [],
+  );
+  expect(afterUploadingTurn).toContain("still pending");
+
+  // 3. Same-name replacement inheriting an unchanged nearby chip must NOT record doc_v2's hash.
+  const replaceSlot = makeSlot(0, "Upload Resume");
+  const replaceSource = page({
+    url: "https://ats.example.test/jobs/replace/apply",
+    bodyText: "Upload Resume",
+    controls: [replaceSlot],
+  });
+  const replaceInput = config(replaceSource);
+  replaceInput.sources.documents = multiInput.sources.documents;
+  let replaceStep = 0;
+  replaceInput.hands.uploadFile = () => {
+    replaceStep += 1;
+    if (replaceStep === 1) {
+      replaceSlot.upload = {
+        described: "",
+        ariaInvalid: false,
+        nearby: `Upload Resume\n${fileName}`,
+        shown: false,
+        inputFiles: [],
+      };
+      replaceSource.bodyText = `Upload Resume\n${fileName}`;
+    }
+    // Second upload (doc_v2) silently leaves the old chip untouched.
+    return Promise.resolve({ ok: true, observedValue: fileName });
+  };
+  const replaceResult = await runApplyAgent(
+    replaceInput,
+    model([
+      { name: "upload", args: { ref: "c0", documentId: "doc_v1" } },
+      { name: "upload", args: { ref: "c0", documentId: "doc_v2" } },
+      done,
+    ]),
+  );
+  expect(replaceResult.reviewAttachments).toEqual([]);
+  expect(
+    (replaceResult.reviewAttachments ?? []).some(
+      (a) => a.documentId === "doc_v2",
+    ),
+  ).toBe(false);
+  expect(shaV1).not.toBe(createHash("sha256").update(pdfV2).digest("hex"));
+
+  // 4. Unrelated verification prompt appearing while a file is removed on a different form
+  //    must NOT suppress eviction or carry the removed file into a second send.
+  const otpSource = page({
+    url: "https://ats.example.test/jobs/unrelated-otp/apply",
+    bodyText: "Drop Resume Here",
+    controls: [makeSlot(0, "Upload Resume")],
+    actions: [
+      {
+        index: 0,
+        label: "Submit",
+        visible: true,
+        disabled: false,
+        submitsForm: true,
+        formIndex: 0,
+        scopeKey: "scope:form-a",
+      },
+      {
+        index: 1,
+        label: "Remove Resume",
+        visible: true,
+        disabled: false,
+        formIndex: 0,
+        scopeKey: "scope:form-a",
+      },
+    ],
+  });
+  const otpSubmit = vi
+    .fn<NonNullable<ApplyAgentConfig["submitApplication"]>>()
+    .mockImplementation((decision) => {
+      if (decision.callId === "send-a") {
+        // Waiting intent bound to form-a (no verification form bound to form-b).
+        return Promise.resolve({
+          sendCallId: "send-a",
+          outcome: "outcome_uncertain" as const,
+          content: "Send ledger: sendCallId=send-a, outcome_uncertain.",
+        });
+      }
+      return Promise.resolve({
+        sendCallId: "send-b",
+        outcome: "submitted" as const,
+        content: "Send ledger: sendCallId=send-b, submitted.",
+      });
+    });
+  const otpInput = config(otpSource, {
+    submitApplication: otpSubmit,
+    recordSendOutcome: vi.fn<
+      NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+    >((args) =>
+      Promise.resolve({
+        recorded: true,
+        sendCallId: args.sendCallId ?? "send-a",
+        content: `Recorded ${args.outcome}.`,
+      }),
+    ),
+  });
+  otpInput.sources.documents = multiInput.sources.documents;
+  otpInput.hands.uploadFile = () => {
+    otpSource.controls = [];
+    otpSource.bodyText = `Attached Resume\n${fileName}\nRemove Resume`;
+    return Promise.resolve({ ok: true, observedValue: fileName });
+  };
+  otpInput.hands.clickElement = () => {
+    // Removing the file while an unrelated verification prompt appears on another scope.
+    otpSource.bodyText = "Drop Resume Here\nOptional phone security code";
+    otpSource.controls = [
+      {
+        ...nameControl(),
+        index: 0,
+        id: "unrelated-otp",
+        name: "otp",
+        label: "Verification code",
+        autocomplete: "one-time-code",
+        verificationCodeBox: true,
+        formIndex: 9,
+        scopeKey: "scope:unrelated-prompt",
+        value: "",
+      },
+    ];
+    otpSource.actions = [
+      {
+        index: 0,
+        label: "Submit Application",
+        visible: true,
+        disabled: false,
+        submitsForm: true,
+        formIndex: 5,
+        scopeKey: "scope:form-b",
+      },
+    ];
+    return Promise.resolve({ ok: true, observedValue: "clicked" });
+  };
+  const otpResult = await runApplyAgent(
+    otpInput,
+    model([
+      { name: "upload", args: { ref: "c0", documentId: "doc_v1" } },
+      { name: "submit_application", id: "send-a", args: { ref: "a0" } },
+      {
+        name: "record_send_outcome",
+        args: {
+          sendCallId: "send-a",
+          outcome: "waiting",
+          evidence: "Waiting on first send.",
+        },
+      },
+      { name: "click", args: { ref: "a1" } },
+      { name: "submit_application", id: "send-b", args: { ref: "a0" } },
+      {
+        name: "record_send_outcome",
+        args: {
+          sendCallId: "send-b",
+          outcome: "confirmed",
+          evidence: "Second send confirmed.",
+        },
+      },
+      done,
+    ]),
+  );
+  expect(otpSubmit).toHaveBeenCalledTimes(2);
+  expect(otpSubmit.mock.calls[1]?.[1]?.review.reviewAttachments).toEqual([]);
+  expect(otpResult.reviewAttachments).toEqual([]);
 });

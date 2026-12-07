@@ -277,7 +277,7 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
       function: {
         name: "upload",
         description:
-          "Attach a supplied file. Choose input (default), chooser (the site's file-picker control), or drop (the site's drop zone). Read the result and decide whether to try another method.",
+          "Attach a supplied file to a file input or custom dropzone control/button ref. Choose input (default), chooser (the site's file-picker control), or drop (the site's drop zone). Read the result and Uploaded files recorded to verify it attached, or try another method.",
         parameters: {
           type: "object",
           properties: {

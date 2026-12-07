@@ -241,6 +241,7 @@ export async function readClosedShadowControls(
 export async function clickClosedShadowControl(
   page: Page,
   ref: string,
+  options?: { rejectSubmitOrRemoval?: boolean },
 ): Promise<ApplyWriteResult> {
   const target = targets.get(page)?.get(ref);
   if (!target || target.frame.isDetached())
@@ -265,14 +266,47 @@ export async function clickClosedShadowControl(
       disabled: boolean;
       toggle: boolean;
       rtl: boolean;
+      forbiddenUploadTrigger: boolean;
     }>(
       session,
       target.node,
-      `function() { return { connected: this.isConnected && this.ownerDocument.defaultView?.document === this.ownerDocument, disabled: this.matches(':disabled') || !!this.closest('[aria-disabled="true"]'), toggle: this.matches('input[type="checkbox"],input[type="radio"],[role="checkbox"],[role="radio"]'), rtl: getComputedStyle(this).direction === 'rtl' }; }`,
+      `function(checkUploadTrigger) {
+        let forbiddenUploadTrigger = false;
+        if (checkUploadTrigger) {
+          const isNativeSubmitOrReset =
+            (this instanceof HTMLInputElement && (this.type === "submit" || this.type === "image" || this.type === "reset")) ||
+            (this instanceof HTMLButtonElement && (this.type === "reset" || this.getAttribute("type")?.toLowerCase() === "submit" || (this.type === "submit" && Boolean(this.form)) || this.hasAttribute("formaction")));
+          const rawLabel = [
+            this.getAttribute("aria-label") ?? "",
+            this.getAttribute("title") ?? "",
+            this instanceof HTMLInputElement ? this.value : "",
+            this.textContent ?? "",
+          ].join(" ").replace(/\\s+/gu, " ").trim();
+          const hasUploadTerms = /\\b(?:choose|select|browse|attach|upload|drop|file|resume|cv|datei|hochladen|fichier|télécharger|importer|archivo|subir|adjuntar|arquivo|carregar|anexar|carica|allega|bestand|plik|prześlij)\\b/iu.test(rawLabel);
+          const isRemoval = /\\b(?:remove|delete|clear|cancel)\\b|^[\\s×✕✖x]*$/iu.test(rawLabel);
+          const isSendLabel =
+            /^\\s*(?:submit|send|apply)(?:\\s+(?:application|now|my\\s+application|form))?\\s*$/iu.test(rawLabel) ||
+            (!hasUploadTerms && /\\b(?:submit(?:\\s+my)?(?:\\s+application)?|send\\s+application|apply\\s+now|complete\\s+application|finish\\s+application)\\b/iu.test(rawLabel));
+          forbiddenUploadTrigger = isNativeSubmitOrReset || isRemoval || isSendLabel;
+        }
+        return {
+          connected: this.isConnected && this.ownerDocument.defaultView?.document === this.ownerDocument,
+          disabled: this.matches(':disabled') || !!this.closest('[aria-disabled="true"]'),
+          toggle: this.matches('input[type="checkbox"],input[type="radio"],[role="checkbox"],[role="radio"]'),
+          rtl: getComputedStyle(this).direction === 'rtl',
+          forbiddenUploadTrigger,
+        };
+      }`,
+      [Boolean(options?.rejectSubmitOrRemoval)],
     );
     if (!state.connected)
       return { ok: false, error: "Stale control; observe again." };
     if (state.disabled) return { ok: false, error: "The control is disabled." };
+    if (state.forbiddenUploadTrigger)
+      return {
+        ok: false,
+        error: "This control cannot be pressed as a file chooser.",
+      };
     await session.send("DOM.scrollIntoViewIfNeeded", {
       backendNodeId: target.node,
     });
