@@ -492,3 +492,32 @@ export function buildQuerySummary(
   const target = siteLabel?.trim() || "configured target";
   return `${roles} | ${preferredLocations} | ${target}`;
 }
+
+/** Format user-facing warning text for either a board search or a single-job read/verification. */
+export function formatDiscoveryWarning(input: {
+  requestedListing: boolean;
+  incomplete: boolean;
+  jobsReadCount: number;
+  accessBlockerReason?: string | null;
+  warning?: string | null;
+  error?: string | null;
+}): string | null {
+  const incompleteNote = input.incomplete
+    ? input.requestedListing
+      ? input.accessBlockerReason === "site_protection"
+        ? "Could not verify this posting because a site security check blocked access."
+        : input.accessBlockerReason === "auth_required"
+          ? "Could not verify this posting because the site requires sign-in."
+          : input.accessBlockerReason === "manual_step_required"
+            ? "Could not verify this posting because the site requires a manual step."
+            : "Could not finish verifying this posting."
+      : `Stopped early after reading ${input.jobsReadCount} listing${input.jobsReadCount === 1 ? "" : "s"} from this site. How many were kept is shown with this search's results.`
+    : null;
+  const detailParts =
+    input.requestedListing && input.error?.trim()
+      ? [input.error.trim()]
+      : [input.warning?.trim() || null, input.error?.trim() || null];
+  return (
+    [incompleteNote, ...detailParts].filter(Boolean).join(" ").trim() || null
+  );
+}

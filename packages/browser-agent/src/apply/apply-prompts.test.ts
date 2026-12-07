@@ -252,6 +252,19 @@ describe("createApplySystemPrompt", () => {
       expect(prompt).toContain(
         "the blank form opens in their browser with form/apply URL, selected resume path, and copyable Answer sheet",
       );
+      expect(prompt).toContain(
+        "Turnstile/anti-bot wall resets repeatedly before the posting/form loads",
+      );
+      expect(prompt).toContain("never declined/stopped");
+      expect(prompt).toContain(
+        "never mark a prior uncertain send failed from an access wall",
+      );
+      expect(prompt).toContain(
+        "promise an Answer sheet before answers exist",
+      );
+      expect(prompt).toContain(
+        "never for unread Turnstile/anti-bot walls or another country's posting",
+      );
       expect(prompt).toContain('"already signed in" if already authenticated');
     });
 

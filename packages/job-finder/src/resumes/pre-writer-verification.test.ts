@@ -2957,4 +2957,71 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     expect(env.createResumeDraft).toHaveBeenCalledTimes(1);
     expect(env.createResumeDraft.mock.calls[0]?.[0].job.title).toContain("202");
   });
+
+  it("uses clean single-posting verification copy when pre-resume hits a Cloudflare Turnstile block without search-stage fallback text", async () => {
+    const env = await setupApplyEnv({
+      writeResumesOnShortlist: true,
+      tailoringMode: "balanced",
+    });
+    const blockedUrl = "https://board.example.test/jobs/turnstile-blocked-205";
+    const [jobId] = env.store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        makeJob(205, {
+          url: blockedUrl,
+          applyUrl: null,
+        }),
+      ],
+    }).added as [number];
+
+    env.runAgentDiscovery.mockImplementationOnce(() =>
+      Promise.resolve(
+        DiscoveryRunResultSchema.parse({
+          source: "target_site",
+          startedAt: "2026-12-07T10:00:00.000Z",
+          completedAt: "2026-12-07T10:00:05.000Z",
+          querySummary: "Pre-writer verification",
+          warning: null,
+          inventoryCompleteness: "partial",
+          jobs: [],
+          agentMetadata: {
+            steps: 3,
+            incomplete: true,
+            transcriptMessageCount: 0,
+            reviewTranscript: [],
+            compactionState: null,
+            compactionUsedFallbackTrigger: false,
+            phaseCompletionMode: "blocked_site_protection",
+            phaseCompletionReason: "Cloudflare Turnstile kept resetting.",
+            accessBlockerReason: "site_protection",
+            parkedTab: {
+              tabId: null,
+              url: blockedUrl,
+              title: null,
+            },
+          },
+        }),
+      ),
+    );
+
+    env.store.moveJobs({ selection: { ids: [jobId] }, to: "shortlisted" });
+    env.resumeService.start();
+
+    await vi.waitFor(
+      () => {
+        expect(env.resumes.get(jobId)?.state).toBe("failed");
+      },
+      { timeout: 10_000 },
+    );
+
+    const resume = env.resumes.get(jobId);
+    expect(resume?.recoverableRead).toBe(true);
+    expect(resume?.error).toContain(
+      "Could not verify this posting because a site security check blocked access.",
+    );
+    expect(resume?.error).not.toContain("Stopped early after reading");
+    expect(resume?.error).not.toContain("How many were kept");
+    expect(env.store.getJob(jobId)?.stage).toBe("shortlisted");
+    expect(env.createResumeDraft).not.toHaveBeenCalled();
+  });
 });

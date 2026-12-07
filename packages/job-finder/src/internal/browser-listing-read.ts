@@ -401,11 +401,20 @@ export function createBrowserPostingReader(
         (candidate) => candidate.requestedListingMatch?.same !== false,
       ) ??
       read.at(-1);
-    if (!posting)
+    if (!posting) {
+      const warning = discovery.warning?.trim();
+      if (warning) throw new Error(warning);
       throw new Error(
-        discovery.warning ??
-          "The browser agent did not finish reading this vacancy.",
+        discovery.agentMetadata?.accessBlockerReason === "site_protection"
+          ? "Could not verify this posting because a site security check blocked access."
+          : discovery.agentMetadata?.accessBlockerReason === "auth_required"
+            ? "Could not verify this posting because the site requires sign-in."
+            : discovery.agentMetadata?.accessBlockerReason ===
+                "manual_step_required"
+              ? "Could not verify this posting because the site requires a manual step."
+              : "The browser agent did not finish reading this vacancy.",
       );
+    }
     return posting;
   };
 }

@@ -1542,6 +1542,56 @@ function reviewStepKey(fieldKey: string | undefined): string | null {
     : null;
 }
 
+function reviewFieldOrigin(fieldKey: string | undefined): string | null {
+  const rawUrl = fieldKey?.split("|")[0];
+  return rawUrl ? (URL.parse(rawUrl)?.origin ?? null) : null;
+}
+
+/** Keep only prior review entries from the active application form's origin. */
+export function scopeReviewCardToSameOrigin(
+  previous: ApplicationReviewCard | null,
+  current: ApplicationReviewCard | null,
+): ApplicationReviewCard | null {
+  if (!previous || !current) return previous;
+  const activeOrigins = new Set<string>(
+    [
+      ...current.answers.map((entry) => reviewFieldOrigin(entry.fieldKey)),
+      ...current.attachments.map((entry) => reviewFieldOrigin(entry.fieldKey)),
+      ...(current.observedFieldKeys ?? []).map((key) => reviewFieldOrigin(key)),
+    ].filter((origin): origin is string => Boolean(origin)),
+  );
+  if (!activeOrigins.size) {
+    const pageOrigin = URL.parse(current.pageUrl ?? "")?.origin;
+    if (!pageOrigin) return previous;
+    activeOrigins.add(pageOrigin);
+  }
+  const previousPageOrigin = URL.parse(previous.pageUrl ?? "")?.origin ?? null;
+  const matchesOrigin = (fieldKey: string | undefined): boolean => {
+    const keyOrigin = reviewFieldOrigin(fieldKey);
+    return keyOrigin
+      ? activeOrigins.has(keyOrigin)
+      : previousPageOrigin !== null && activeOrigins.has(previousPageOrigin);
+  };
+  return {
+    ...previous,
+    answers: previous.answers.filter((entry) => matchesOrigin(entry.fieldKey)),
+    attachments: previous.attachments.filter((entry) =>
+      matchesOrigin(entry.fieldKey),
+    ),
+    ...(previous.observedFieldKeys
+      ? {
+          observedFieldKeys: previous.observedFieldKeys.filter((key) =>
+            matchesOrigin(key),
+          ),
+        }
+      : {}),
+    ...(previous.letter &&
+    (previousPageOrigin === null || !activeOrigins.has(previousPageOrigin))
+      ? { letter: null }
+      : {}),
+  };
+}
+
 /** A continuation adds to the retained form review; latest fields win. */
 
 export function mergeApplyReviewCards(
@@ -1618,9 +1668,15 @@ export function mergeApplyReviewCards(
         ),
     );
   const retainEarlier = !options.freshPreparation || continuedForm;
+  const isLabelledStep = (step: string): boolean => {
+    const sep = step.indexOf("|");
+    return sep >= 0 && step.slice(sep + 1).length > 0;
+  };
   const unobservedStep = (fieldKey: string | undefined): boolean => {
     const step = reviewStepKey(fieldKey);
-    return step !== null ? !currentSteps.has(step) : !options.freshPreparation;
+    if (step === null) return !options.freshPreparation;
+    if (!options.freshPreparation && !isLabelledStep(step)) return true;
+    return !currentSteps.has(step);
   };
   const observedFieldKeys = new Set<string>();
   if (retainEarlier && current.observedFieldKeys) {
@@ -1709,6 +1765,66 @@ export function mergeApplyReviewCards(
       );
     },
   );
+  const mergedAnswers = [
+    ...new Map(
+      [...earlierAnswers, ...answers].map((answer) => [
+        answerKey(
+          earlierAnswers.includes(answer) ? previous : current,
+          answer,
+        ),
+        answer,
+      ]),
+    ).values(),
+  ].filter(
+    (entry, index, all) =>
+      all.findLastIndex(
+        (candidate) =>
+          (candidate.fieldKey === entry.fieldKey ||
+            ((candidate.fieldKey?.split("|").length ?? 0) < 4 &&
+              (entry.fieldKey?.split("|").length ?? 0) < 4)) &&
+          candidate.question === entry.question &&
+          candidate.answer === entry.answer,
+      ) === index,
+  );
+  const mergedAttachments = [
+    ...new Map(
+      [...earlierAttachments, ...current.attachments].map((attachment) => [
+        attachmentKey(
+          earlierAttachments.includes(attachment) ? previous : current,
+          attachment,
+        ),
+        attachment,
+      ]),
+    ).values(),
+  ].filter(
+    (entry, index, all) =>
+      all.findLastIndex(
+        (candidate) =>
+          (candidate.fieldKey === entry.fieldKey ||
+            ((candidate.fieldKey?.split("|").length ?? 0) < 4 &&
+              (entry.fieldKey?.split("|").length ?? 0) < 4)) &&
+          candidate.field === entry.field &&
+          candidate.fileName === entry.fileName,
+      ) === index,
+  );
+  const previousLetterBacked = (card: ApplicationReviewCard): boolean => {
+    const fields = previous.letter?.fields ?? [];
+    if (!previous.letter || !fields.length) return false;
+    return (
+      card.attachments.some((attachment) =>
+        fields.includes(attachment.field),
+      ) || card.answers.some((answer) => fields.includes(answer.question))
+    );
+  };
+  const retainPreviousLetter =
+    previous.letter &&
+    (!options.freshPreparation || letterStillOnForm(previous, current)) &&
+    (!previousLetterBacked(previous) ||
+      previousLetterBacked({
+        ...previous,
+        answers: mergedAnswers,
+        attachments: mergedAttachments,
+      }));
   return ApplicationReviewCardSchema.parse({
     ...current,
     ...(previous.intermediateSaved || current.intermediateSaved
@@ -1719,53 +1835,9 @@ export function mergeApplyReviewCards(
           observedFieldKeys: [...observedFieldKeys],
         }
       : {}),
-    answers: [
-      ...new Map(
-        [...earlierAnswers, ...answers].map((answer) => [
-          answerKey(
-            earlierAnswers.includes(answer) ? previous : current,
-            answer,
-          ),
-          answer,
-        ]),
-      ).values(),
-    ].filter(
-      (entry, index, all) =>
-        all.findLastIndex(
-          (candidate) =>
-            (candidate.fieldKey === entry.fieldKey ||
-              ((candidate.fieldKey?.split("|").length ?? 0) < 4 &&
-                (entry.fieldKey?.split("|").length ?? 0) < 4)) &&
-            candidate.question === entry.question &&
-            candidate.answer === entry.answer,
-        ) === index,
-    ),
-    attachments: [
-      ...new Map(
-        [...earlierAttachments, ...current.attachments].map((attachment) => [
-          attachmentKey(
-            earlierAttachments.includes(attachment) ? previous : current,
-            attachment,
-          ),
-          attachment,
-        ]),
-      ).values(),
-    ].filter(
-      (entry, index, all) =>
-        all.findLastIndex(
-          (candidate) =>
-            (candidate.fieldKey === entry.fieldKey ||
-              ((candidate.fieldKey?.split("|").length ?? 0) < 4 &&
-                (entry.fieldKey?.split("|").length ?? 0) < 4)) &&
-            candidate.field === entry.field &&
-            candidate.fileName === entry.fileName,
-        ) === index,
-    ),
-    letter:
-      current.letter ??
-      (!options.freshPreparation || letterStillOnForm(previous, current)
-        ? previous.letter
-        : null),
+    answers: mergedAnswers,
+    attachments: mergedAttachments,
+    letter: current.letter ?? (retainPreviousLetter ? previous.letter : null),
   });
 }
 
