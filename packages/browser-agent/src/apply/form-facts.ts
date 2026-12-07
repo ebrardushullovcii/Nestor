@@ -8,7 +8,7 @@ export const UPLOAD_REPAIR_QUESTION_ID = "upload_repair";
 export const STEP_HANDOVER_QUESTION_ID = "step_handover";
 type FileControl = ApplyFormObservation["controls"][number];
 
-function fileNameBoundaryPattern(fileName: string): RegExp {
+export function fileNameBoundaryPattern(fileName: string): RegExp {
   const exactName = fileName.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
   return new RegExp(
     `(?:^|[^\\p{L}\\p{N}_.-])${exactName}(?:$|[^\\p{L}\\p{N}_.-])`,
@@ -17,17 +17,126 @@ function fileNameBoundaryPattern(fileName: string): RegExp {
 }
 
 const UPLOAD_FAILURE_OR_REMOVAL_CONTEXT_RE =
-  /\b(?:failed\s+to\s+upload|upload\s+failed|could\s+not\s+(?:be\s+)?upload(?:ed)?|unable\s+to\s+upload|failed\s+to\s+attach|could\s+not\s+(?:be\s+)?attach(?:ed)?|upload\s+error|was\s+rejected|rejected|invalid\s+file|unsupported\s+file|too\s+large|exceeds\s+(?:the\s+)?(?:max|maximum|file\s+size)|was\s+removed|has\s+been\s+removed|removed\s+successfully|file\s+deleted)\b/i;
+  /\b(?:failed\s+to\s+upload|upload\s+failed|could\s+not\s+(?:be\s+)?upload(?:ed)?|unable\s+to\s+upload|failed\s+to\s+attach|could\s+not\s+(?:be\s+)?attach(?:ed)?|upload\s+error|was\s+rejected|rejected|invalid\s+file|unsupported\s+file|too\s+large|exceeds\s+(?:the\s+)?(?:max|maximum|file\s+size)|was\s+removed|has\s+been\s+removed|removed\s+successfully|attachment\s+removed|removed\s+attachment|file\s+removed|file\s+deleted)\b/i;
 
-function textShowsFilePositively(text: string, pattern: RegExp): boolean {
+const UPLOAD_IN_PROGRESS_CONTEXT_RE = /\buploading\b/i;
+
+export function textShowsFilePositively(
+  text: string,
+  pattern: RegExp,
+  options?: { excludeInProgress?: boolean },
+): boolean {
   if (!text || !pattern.test(text)) return false;
   for (const segment of text.split(/(?:\r?\n|(?<=[.!?])\s+)/u)) {
     if (!segment || !pattern.test(segment)) continue;
-    if (!UPLOAD_FAILURE_OR_REMOVAL_CONTEXT_RE.test(segment)) {
+    if (
+      !UPLOAD_FAILURE_OR_REMOVAL_CONTEXT_RE.test(segment) &&
+      (!options?.excludeInProgress ||
+        !UPLOAD_IN_PROGRESS_CONTEXT_RE.test(segment))
+    ) {
       return true;
     }
   }
   return false;
+}
+
+function stripEditableControlValues(
+  bodyText: string,
+  controls: readonly ApplyFormObservation["controls"][number][],
+): string {
+  let result = bodyText.replace(/\r\n/gu, "\n");
+  for (const control of controls) {
+    if (control.kind === "file") continue;
+    const rawValue = control.value?.trim();
+    if (!rawValue) continue;
+    const normalizedValue = rawValue.replace(/\r\n/gu, "\n");
+    const exactIndex = result.indexOf(normalizedValue);
+    if (exactIndex !== -1) {
+      result =
+        result.slice(0, exactIndex) +
+        result.slice(exactIndex + normalizedValue.length);
+      continue;
+    }
+    const collapsedValue = normalizedValue.replace(/\s+/gu, " ");
+    const collapsedIndex = result.indexOf(collapsedValue);
+    if (collapsedIndex !== -1) {
+      result =
+        result.slice(0, collapsedIndex) +
+        result.slice(collapsedIndex + collapsedValue.length);
+      continue;
+    }
+    for (const line of normalizedValue.split("\n")) {
+      const trimmedLine = line.trim();
+      if (!trimmedLine) continue;
+      const lineIndex = result.indexOf(trimmedLine);
+      if (lineIndex !== -1) {
+        result =
+          result.slice(0, lineIndex) +
+          result.slice(lineIndex + trimmedLine.length);
+      }
+    }
+  }
+  return result;
+}
+
+function countPositiveMatchesInText(text: string, fileName: string): number {
+  const exactName = fileName.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const singlePattern = fileNameBoundaryPattern(fileName);
+  const globalPattern = new RegExp(
+    `(?:^|[^\\p{L}\\p{N}_.-])(${exactName})(?=$|[^\\p{L}\\p{N}_.-])`,
+    "giu",
+  );
+  if (!text || !singlePattern.test(text)) return 0;
+  let total = 0;
+  for (const segment of text.split(/(?:\r?\n|(?<=[.!?])\s+)/u)) {
+    if (!segment || !singlePattern.test(segment)) continue;
+    if (
+      UPLOAD_FAILURE_OR_REMOVAL_CONTEXT_RE.test(segment) ||
+      UPLOAD_IN_PROGRESS_CONTEXT_RE.test(segment)
+    ) {
+      continue;
+    }
+    total += [...segment.matchAll(globalPattern)].length;
+  }
+  return total;
+}
+
+/**
+ * Count positive non-editable visible mentions of an uploaded filename (such
+ * as webmail attachment chips), excluding editable field values (e.g. message
+ * body text), validation errors, failure/removal notices, and in-progress text.
+ */
+export function countPositiveNonEditableFileMentions(
+  observation: ApplyFormObservation,
+  fileName: string,
+): number {
+  const trimmed = fileName.trim();
+  if (!trimmed) return 0;
+  const pattern = fileNameBoundaryPattern(trimmed);
+  if (observation.validationErrors.some((error) => pattern.test(error))) {
+    return 0;
+  }
+  const strippedBody = stripEditableControlValues(
+    observation.bodyTextForQuestions ?? observation.bodyTextExcerpt,
+    observation.controls,
+  );
+  const bodyCount = countPositiveMatchesInText(strippedBody, trimmed);
+  let uiCount = 0;
+  for (const link of observation.links) {
+    if (link.visible) {
+      uiCount += countPositiveMatchesInText(link.label, trimmed);
+    }
+  }
+  for (const clickable of observation.clickables) {
+    if (clickable.visible) {
+      uiCount += countPositiveMatchesInText(clickable.label, trimmed);
+    }
+  }
+  for (const row of observation.summaryRows ?? []) {
+    uiCount += countPositiveMatchesInText(row.label, trimmed);
+    uiCount += countPositiveMatchesInText(row.value, trimmed);
+  }
+  return Math.max(bodyCount, uiCount);
 }
 
 /**

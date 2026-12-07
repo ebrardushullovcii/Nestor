@@ -54,8 +54,8 @@ export function createTabTools(
   hands: ApplyPageHands,
   remember: (observation: ApplyFormObservation) => void,
   describe = describeObservation,
+  privateTabs = new Set<string>(),
 ): AgentLoopTool[] {
-  const privateTabs = new Set<string>();
   return (["open_tab", "switch_tab", "close_tab"] as const).map((name) => ({
     definition: {
       type: "function" as const,
@@ -117,6 +117,7 @@ export function createTabTools(
       const result = await method(value);
       const page = await hands.observe();
       const active = page.tabs?.find((tab) => tab.active && !tab.primary);
+      if (name === "close_tab" && result.ok) privateTabs.delete(value);
       if (active && (openingMailbox || isVerificationMailboxUrl(page.url)))
         privateTabs.add(active.id);
       setAuxiliaryVerificationTraceOmitted(

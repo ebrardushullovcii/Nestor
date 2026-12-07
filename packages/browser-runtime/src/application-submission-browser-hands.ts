@@ -347,9 +347,15 @@ async function readRawApplicationFormSnapshot(
     for (const target of binding.targets) {
       const entry = entries.find((entry) => entry.ref === target.ref);
       if (!entry) continue;
+      const hasFormAction = "formAction" in entry && Boolean(entry.formAction);
       const destination = new URL(
-        "formAction" in entry && entry.formAction ? entry.formAction : raw.url!,
+        hasFormAction ? (entry as { formAction: string }).formAction : raw.url!,
       );
+      const actionUrl =
+        !hasFormAction &&
+        (destination.protocol === "http:" || destination.protocol === "https:")
+          ? `${destination.origin}${destination.pathname}${destination.search}`
+          : destination.href;
       controls.push({
         ref: target.ref,
         ordinal: controls.length,
@@ -358,7 +364,7 @@ async function readRawApplicationFormSnapshot(
         formIndex: "formIndex" in entry ? (entry.formIndex ?? -1) : -1,
         actionOrigin: destination.origin,
         actionPath: destination.pathname,
-        actionUrl: destination.href,
+        actionUrl,
         actionMethod:
           "formMethod" in entry ? (entry.formMethod ?? "GET") : "GET",
         actionTarget: "_self",
@@ -484,10 +490,14 @@ async function readRawApplicationFormSnapshot(
         }
         let actionUrl: URL;
         try {
+          const declaredAction =
+            element.getAttribute("formaction") || form?.getAttribute("action");
+          const fallbackPageAction =
+            pageUrl.protocol === "http:" || pageUrl.protocol === "https:"
+              ? `${pageUrl.origin}${pageUrl.pathname}${pageUrl.search}`
+              : pageUrl.href;
           actionUrl = new URL(
-            element.getAttribute("formaction") ??
-              form?.getAttribute("action") ??
-              pageUrl.href,
+            declaredAction || fallbackPageAction,
             document.baseURI,
           );
         } catch {

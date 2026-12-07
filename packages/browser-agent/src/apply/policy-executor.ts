@@ -632,6 +632,7 @@ export async function executeApplyProposal(
           ...observation.actions,
           ...observation.clickables,
           ...observation.links,
+          ...observation.controls,
         ].find((c) => c.ref === proposal.ref)?.label ?? proposal.ref,
       observation,
     };
@@ -645,6 +646,9 @@ export async function executeApplyProposal(
     // closed-root checkbox). Its browser result decides whether the call works.
     if (!control) {
       let result: ApplyWriteResult;
+      let uploadedAttachment:
+        | Extract<ApplyExecutionOutcome, { kind: "attached" }>["attachment"]
+        | undefined;
       if (proposal.tool === "upload") {
         const document = config.sources.documents.find(
           (item) => item.id === proposal.documentId,
@@ -662,6 +666,30 @@ export async function executeApplyProposal(
           bytes,
           ...(proposal.method ? { method: proposal.method } : {}),
         });
+        if (result.ok) {
+          const targetLabel =
+            [
+              ...observation.actions,
+              ...observation.clickables,
+              ...observation.links,
+            ]
+              .find((entry) => entry.ref === proposal.ref)
+              ?.label.trim() || "Attachment";
+          uploadedAttachment = {
+            documentId: document.id,
+            ...(document.kind === "resume" &&
+            document.mimeType === "application/pdf"
+              ? {
+                  savedSha256: createHash("sha256").update(bytes).digest("hex"),
+                }
+              : {}),
+            fileName: document.fileName,
+            label: document.label,
+            controlLabel: targetLabel,
+            at,
+            ...(document.reviewText ? { reviewText: document.reviewText } : {}),
+          };
+        }
       } else {
         config.signal?.throwIfAborted();
         const selectOptions =
@@ -706,6 +734,13 @@ export async function executeApplyProposal(
           observation: after,
         };
       deps.guardState.hasWritten = true;
+      if (uploadedAttachment) {
+        return {
+          kind: "attached",
+          attachment: uploadedAttachment,
+          observation: after,
+        };
+      }
       return {
         kind: "moved",
         note: `Completed ${proposal.tool}: ${result.observedValue}.${writeFacts(result, after, proposal.ref, false, factOptions)}`,

@@ -629,3 +629,63 @@ test("finish accepts schema-valid combinations (e.g. declined + forPerson + send
     expect(parsed.proposal.sendOutcome?.outcome).toBe("uncertain");
   }
 });
+
+test("submit_application, click, and press_key tool docs direct auxiliary-tab/webmail sends through submit_application without blocking press_key", async () => {
+  const definitions = getApplyToolDefinitions();
+  const submitTool = definitions.find(
+    ({ function: definition }) => definition.name === "submit_application",
+  );
+  const clickTool = definitions.find(
+    ({ function: definition }) => definition.name === "click",
+  );
+  const pressKeyTool = KEYBOARD_TOOL_DEFINITIONS.find(
+    ({ function: definition }) => definition.name === "press_key",
+  );
+
+  expect(submitTool?.function.description).toContain(
+    "webmail/Gmail compose Send button in an auxiliary tab",
+  );
+  expect(submitTool?.function.description).toContain("Ctrl+Enter");
+  expect(clickTool?.function.description).toContain(
+    "Never use click for a final application Send button (including webmail/Gmail compose in an auxiliary tab); use submit_application",
+  );
+  expect(pressKeyTool?.function.description).toContain(
+    "Never use press_key shortcuts (such as Ctrl+Enter or Cmd+Enter) to submit an application or send an application email in an auxiliary tab; use submit_application",
+  );
+
+  // ADR 0079: press_key remains unblocked (no code veto/keypress guard).
+  const { createKeyboardTools } = await import("../keyboard-tools");
+  const pressKey = vi.fn(() =>
+    Promise.resolve({ ok: true as const, observedValue: "Control+Enter" }),
+  );
+  const hands = { pressKey } as unknown as ApplyPageHands;
+  const observe = vi.fn(() =>
+    Promise.resolve({
+      url: "https://mail.google.com/mail/u/0/#inbox?compose=new",
+      origin: "https://mail.google.com",
+      title: "Compose",
+      headings: [],
+      controls: [],
+      actions: [],
+      links: [],
+      clickables: [],
+      openedTabs: [],
+      loading: false,
+      validationErrors: [],
+      step: { label: null, index: null, total: null },
+      bodyTextExcerpt: "",
+      navigationNote: "",
+      blocker: null,
+      signature: "sig",
+      observedAt: "2026-12-07T00:00:00.000Z",
+    } as ApplyFormObservation),
+  );
+  const keyTool = createKeyboardTools(hands, observe).find(
+    (tool) => tool.definition.function.name === "press_key",
+  )!;
+  const res = await keyTool.execute(JSON.stringify({ key: "Control+Enter" }), {
+    step: 1,
+  });
+  expect(res).toMatchObject({ kind: "ok", status: "done" });
+  expect(pressKey).toHaveBeenCalledWith(undefined, "Control+Enter");
+});

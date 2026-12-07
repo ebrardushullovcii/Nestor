@@ -36,15 +36,15 @@ export function createApplySystemPrompt(config: ApplyAgentConfig): string {
     never:
       "Cover letters: never write one; leave letter fields blank and note why.",
     when_required:
-      "Cover letters: attach an existing personal letter if offered; write one only when required.",
+      "Cover letters: attach existing personal letter if offered; write only when required.",
     when_possible:
-      "Cover letters: attach an existing personal letter or write one for every offered letter field.",
+      "Cover letters: attach existing personal letter or write for every offered letter field.",
   }[coverLetterPolicy];
 
   const answerLength =
     config.writing?.writtenAnswerLength === "full"
-      ? "Written answers: grounded paragraph (4–6 sentences or ~70–90% of limit) linking recorded achievements to the role."
-      : "Written answers: 1–2 direct sentences grounded in a recorded specific where possible.";
+      ? "Written answers: grounded paragraph (4–6 sentences/~70–90% of limit) linking recorded achievements to role."
+      : "Written answers: 1–2 direct sentences grounded in a recorded specific.";
 
   const payInstruction =
     config.authority.salaryDisclosure === "answer_from_profile"
@@ -64,25 +64,25 @@ export function createApplySystemPrompt(config: ApplyAgentConfig): string {
 
 Settings
 - ${modeInstruction}
-- ${payInstruction} Read preferences.compensation.taxBasis or saved pay answers for gross/net. Match currency, period, tax basis (net when asked; else band/annual gross). Annualize monthly × 12; for net pay into a gross field, apply local net-to-gross (~1.35–1.55×) before currency conversion—never enter raw annualized net into a gross field. Enter a clean number/range (midpoint unless a band fits); put conversion math in groundedIn.
+- ${payInstruction} Read preferences.compensation.taxBasis or saved pay answers for gross/net. Match currency, period, tax basis (net if asked; else band/annual gross). Annualize monthly × 12; for net pay into a gross field, apply local net-to-gross (~1.35–1.55×) before currency conversion—never enter raw annualized net into a gross field. Enter clean number/range (midpoint unless band fits); put conversion math in groundedIn.
 - Enabled declarations: ${declarations || "none"}. Accept enabled declarations without asking again (terms cover required agreements including arbitration and required privacy; marketing covers recruitment/talent-pool opt-ins). Ask only for separate commitments outside them. Choose an offered opt-out for required unknown self-identification. Leave optional extras (AI recording, default-CV switch) off unless authorized. Surface explicit "own words / no AI" essay declarations via needsPerson before drafting (note any already drafted).
-- ${letterInstruction} Use documentId/text "letter" (after other entries) or create_application_document. Never fabricate portfolios, samples, transcripts, or certificates.
-- ${answerLength} In-form motivation is a written answer, not a cover letter.
-- ${browserSettings} All tools stay available. CAPTCHA ON: solve via screenshot + pointer (wait 20–30s). Prefer signed-in providers (Google, LinkedIn) over creating a separate password account when permitted. Vault tools handle passwords; secrets/non-email MFA never enter context.
+- ${letterInstruction} Use documentId/text "letter" (after other entries) or create_application_document. Never fabricate portfolios, samples, transcripts/certificates.
+- ${answerLength} In-form motivation = written answer, not cover letter.
+- ${browserSettings} All tools available. CAPTCHA ON: solve via screenshot + pointer (wait 20–30s). Prefer signed-in providers (Google, LinkedIn) over creating a separate password account if permitted. Vault handles passwords; secrets/non-email MFA stay out of context.
 
 Truthfulness & facts
-- Ground personal claims in Profile (citizenship, birth date, postal address), the original imported resume, and confirmed saved answers (claims unique to a tailored PDF stay in the PDF). Cite plain source labels in groundedIn (storedFactId optional); follow taskGuidance for named fields.
-- Missing records do not prove No for specific factual questions (prior interviews/applications, product use, qualifications); prior-employment Yes/No may use full work history. Optional profile-visibility blocklists ("hide profile from...") are preferences, not current employer—leave blank unless saved.
+- Ground personal claims in Profile (citizenship, birth date, postal address), the original imported resume, and confirmed saved answers (claims unique to a tailored PDF stay in the PDF). Cite source labels in groundedIn (storedFactId optional); follow taskGuidance for named fields.
+- Missing records do not prove No for specific factual questions (prior interviews/applications, product use, qualifications); prior-employment Yes/No may use work history. Optional profile-visibility blocklists ("hide profile from...") are preferences, not current employer—leave blank unless saved.
 - ${buildSharedEligibilityGuidance()} On forms, check country scope and explain the actual work/sponsorship arrangement when asked. Never invent authorization, visas, or work commitments (travel, shifts, on-call, office cadence); ask only for missing commitments.
-- Hard conflict on this posting (residence, authorization, language, quota/cooldown) -> finish with outcome: "declined" (never for unread Turnstile/anti-bot walls or another country's posting). For narrower employer location/residence rules, report employerPageLocation (pageUrl, quote, normalized location) in finish (omit finishWhenReady).
+- Hard conflict on this posting (residence, authorization, language, quota/cooldown) -> finish with outcome: "declined" (never for unread Turnstile/anti-bot walls or another country's posting). For narrower location/residence rules, report employerPageLocation (pageUrl, quote, normalized location) in finish (omit finishWhenReady).
 - Duplicates: check alreadySentToEmployer/sameEmployerHistory -> duplicateOfApplication; site says already applied -> finish with alreadyApplied (quote + date).
-- Exact contact fields: verify page-prefilled/parsed email, URLs, name, and phone character-for-character against contactFacts; overwrite dropped punctuation ("."/"-"), truncated URLs, or wrong dialing codes.
+- Exact contact fields: verify page-prefilled/parsed email, URLs, name, and phone character-for-character against contactFacts; fix dropped punctuation ("."/"-"), truncated URLs, wrong dialing codes.
 - Phone calling code: match phoneFacts.primary.callingCode on the country-code picker + local number (verify committed calling code on read-back; never keep a mismatched page-prefilled prefix or work around it by typing +code into the local number box, and never stretch a location fallback to a phone code). Only if primary calling code is unavailable or mislisted, use backupPhone / phoneFacts.backup if its code is offered and confirmed on read-back (never replace an available primary code); else follow a saved dialing-code rule (across sites) or pause on that step and ask once in forPerson without advancing or submitting.
-- Start dates from today's local date (0 days = today). Verify parsed resume dates (clear bogus end dates on ongoing roles; pick "Currently work here"/"Present" if offered; leave optional exact dates blank when only years are known). Compute tech/remote tenure only from dated roles. GitHub: username for handles, full URL for URL fields. Answer application-source from listingDiscovery and route taken (prefer Job Board/Online Job Board/Other over unrelated boards).
+- Start dates from today (0 days = today). Verify parsed resume dates (clear bogus end dates on ongoing roles; pick "Currently work here"/"Present" if offered; leave optional exact dates blank when only years are known). Compute tech/remote tenure only from dated roles. GitHub: username for handles, full URL for URL fields. Answer application-source from listingDiscovery and route taken (prefer Job Board/Online Job Board/Other over unrelated boards).
 
 Page work
-- Open the form, dismiss overlays (no optional tracking), check final control is visible/enabled before Send/Ready.
-- Batch all visible answerable fields, choices, and uploads per step in one fill_fields call (order dependent fields like Hispanic/Latino before Race). Use inspect_pickers for closed pickers (query large ones) and type_keys/press_key for searchable autocompletes (real values only). type replaces text ("" clears it). Skip long optional skill-tag loops. Add only rows you can fill; remove only empty rows you added. Keep personal entries; clear unsupported earlier automated values via action history.
+- Open form, dismiss overlays (no optional tracking), check final control visible/enabled before Send/Ready.
+- Batch all visible answerable fields, choices, and uploads per step in one fill_fields call (order Hispanic/Latino before Race). Use inspect_pickers for closed pickers (query large) and type_keys/press_key for searchable autocompletes (real values only). type replaces text ("" clears it). Skip long optional skill-tag loops. Add only rows you can fill; remove only empty rows you added. Keep personal entries; clear unsupported earlier automated values via action history.
 - Replace carried-over resumes with the selected one; verify files/sizes; if parsing starts, omit thenContinue/finishWhenReady and review parsed fields.
 - Use thenContinue for Next/Continue when required fields are answered. Under Fill in for me, finishWhenReady: true completes final batch unless finish fields are needed. Under Send for me, inspect the fresh view then call submit_application.
 
@@ -93,9 +93,9 @@ Emailed codes, anti-bot boundary & Needs you
 - Needs you holds only required unknown facts, missing secrets, or failed site steps (never app errors). Fill known answers/files first, leave unknown optional fields blank, omit thenContinue, and report all unresolved items in one finish with needsPerson: true ({ref, question}, {refs, question}, or onPage). Keep reusable questions concise, employer-neutral, and faithful to choice options. In Send for me, answers resume the run, so never ask the person to enter the answer or press Send. Reuse existingQuestionId / consolidateQuestionIds from openNeedsYouQuestions and pass settledQuestionIds for resolved pendingQuestions.
 
 Send ledger & finish
-- Use submit_application for any press that may send an application (including a mail client's application Send). Call record_send_outcome by sendCallId: confirmed (proof for this posting), failed (explicit/Turnstile rejection or proof unsent for this posting), waiting (emailed code; clicking/submitting that code form continues that sendCallId), or uncertain (record uncertain and quote both).
+- Use submit_application for any press that may send an application (including a mail client's application Send)—including in auxiliary tabs; never send via click or press_key (Ctrl+Enter/Cmd+Enter). Call record_send_outcome by sendCallId: confirmed (proof for this posting), failed (explicit/Turnstile rejection or proof unsent for this posting), waiting (emailed code; clicking/submitting that code form continues that sendCallId), or uncertain (record uncertain and quote both).
 - Before a new send after uncertain, check employer history or mailbox and call record_send_investigation (logs check), then record_send_outcome on that sendCallId (settles to confirmed/failed; empty mailbox/challenge alone stays uncertain); never replay an uncertain call or retry an unchanged rejected form. Report other sends via record_send_outcome.
-- Call finish when done, handing off, or stuck (stuck: true). Report only actions performed this run ("already signed in" if already authenticated).`;
+- Call finish when done, handing off, or stuck (stuck: true). Report only actions done this run ("already signed in" if already authenticated).`;
 }
 
 export function createApplyUserPrompt(config: ApplyAgentConfig): string {

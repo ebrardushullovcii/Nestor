@@ -7,6 +7,12 @@ import {
   isFileNameVisiblyPresentOnForm,
   observedAttachmentLifecycle,
 } from "./form-facts";
+import {
+  observedAuxiliaryAttachmentLifecycle,
+  sanitizeUploadPageUrl,
+  type AuxiliaryAttachmentReceiptMeta,
+} from "./auxiliary-tab-attachments";
+export { sanitizeUploadPageUrl } from "./auxiliary-tab-attachments";
 import { screenKey } from "./form-replay";
 import { questionPrompt } from "./policy-executor";
 import type {
@@ -30,11 +36,67 @@ export interface TrackedAttemptedAttachment {
   screen: string;
   origin: string | null;
   pageUrl?: string | undefined;
+  /** Durable receipt origin/pageUrl when distinct from the live tab (e.g. private mailbox). */
+  receiptOrigin?: string | undefined;
+  receiptPageUrl?: string | undefined;
+  /** Keep the sanitized control label instead of reading DOM text on private auxiliary tabs. */
+  preserveControlLabel?: true;
+  /** Set when uploaded inside an auxiliary tab so tab reconciliation stays isolated. */
+  auxiliaryTabId?: string | undefined;
+  /** Positive non-editable filename mentions present before this auxiliary upload ran. */
+  baselineChipCount?: number | undefined;
+  /** True once live DOM or control evidence showed this file on the auxiliary tab. */
+  sawVisibleEvidence?: boolean | undefined;
   frame: string;
   controlKey: string | undefined;
   ref: string;
   observedWithoutControl?: true;
   pendingReplaced?: PendingReplacedUpload | undefined;
+}
+
+export function buildTrackedAttemptedAttachment(input: {
+  entry: ApplyAgentResult["attachments"][number];
+  screen: string;
+  origin: string | null;
+  url: string | null | undefined;
+  frame: string;
+  controlKey: string | undefined;
+  ref: string;
+  auxiliaryTabId?: string | undefined;
+  auxMeta?: AuxiliaryAttachmentReceiptMeta | undefined;
+  baselineChipCount?: number | undefined;
+  pendingReplaced?: PendingReplacedUpload | undefined;
+}): TrackedAttemptedAttachment {
+  const { auxMeta, auxiliaryTabId } = input;
+  const pageUrl = sanitizeUploadPageUrl(input.url);
+  return {
+    entry: input.entry,
+    screen: input.screen,
+    origin: input.origin,
+    ...(auxMeta && auxiliaryTabId
+      ? {
+          ...(auxMeta.receiptOrigin
+            ? { receiptOrigin: auxMeta.receiptOrigin }
+            : {}),
+          ...(auxMeta.receiptPageUrl
+            ? { receiptPageUrl: auxMeta.receiptPageUrl }
+            : {}),
+          ...(auxMeta.preserveControlLabel
+            ? { preserveControlLabel: true as const }
+            : {}),
+          auxiliaryTabId,
+          ...(input.baselineChipCount !== undefined
+            ? { baselineChipCount: input.baselineChipCount }
+            : {}),
+        }
+      : pageUrl
+        ? { pageUrl }
+        : {}),
+    frame: input.frame,
+    controlKey: input.controlKey,
+    ref: input.ref,
+    ...(input.pendingReplaced ? { pendingReplaced: input.pendingReplaced } : {}),
+  };
 }
 
 export interface LiveUploadStatus {
@@ -71,21 +133,6 @@ function sameNonEmptyPrompt(
   const a = normalizeFormQuestionPrompt(left ?? "");
   const b = normalizeFormQuestionPrompt(right ?? "");
   return a.length > 0 && a === b;
-}
-
-export function sanitizeUploadPageUrl(
-  rawUrl: string | null | undefined,
-): string | undefined {
-  if (!rawUrl) return undefined;
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      return undefined;
-    }
-    return `${parsed.origin}${parsed.pathname}`;
-  } catch {
-    return undefined;
-  }
 }
 
 function pageUrlFromFieldKey(fieldKey: string | undefined): string | undefined {
@@ -356,6 +403,7 @@ export function seedPriorUploadReceipts(input: {
 export function reconcileTrackedAttachments(input: {
   observation: ApplyFormObservation;
   sendingFormActive: boolean;
+  activeTabId?: string | undefined;
   fieldKeyFor: (
     observation: ApplyFormObservation,
     control: ApplyFormControl,
@@ -371,6 +419,7 @@ export function reconcileTrackedAttachments(input: {
   const {
     observation,
     sendingFormActive,
+    activeTabId,
     fieldKeyFor,
     attemptedAttachments,
     reviewAttachments,
@@ -389,13 +438,87 @@ export function reconcileTrackedAttachments(input: {
   );
   const liveStatuses: LiveUploadStatus[] = [];
 
-  for (const [key, attempt] of attemptedAttachments) {
+  for (const [key, attempt] of [...attemptedAttachments]) {
     if (
-      attempt.origin !== observation.origin ||
+      (attempt.auxiliaryTabId ?? undefined) !== activeTabId ||
       (sendingFormActive &&
         !reviewAttachments.has(key) &&
         !retainedAttachmentsSeen.has(key))
     ) {
+      continue;
+    }
+    if (activeTabId !== undefined) {
+      if (attempt.origin !== observation.origin) {
+        if (!sendingFormActive) {
+          attemptedAttachments.delete(key);
+          reviewAttachments.delete(key);
+          retainedAttachmentsSeen.delete(key);
+        }
+        continue;
+      }
+      const currentScreen = attempt.screen === current;
+      const sameRef = currentScreen
+        ? fileControls.find(
+            (control) =>
+              control.ref === attempt.ref &&
+              JSON.stringify(control.frame) === attempt.frame,
+          )
+        : undefined;
+      const sameSlot = attempt.controlKey
+        ? fileControls.filter(
+            (control) => control.fileControlKey === attempt.controlKey,
+          )
+        : [];
+      const field =
+        sameRef ??
+        fields.get(key) ??
+        (sameSlot.length === 1 ? sameSlot[0] : undefined);
+      const lifecycle = observedAuxiliaryAttachmentLifecycle(
+        observation,
+        attempt,
+        field,
+      );
+      if (lifecycle.state !== "retained") {
+        const confirmedBefore =
+          reviewAttachments.get(key)?.fileName.toLowerCase() ===
+          attempt.entry.fileName.toLowerCase();
+        const keepConfirmedInControl =
+          confirmedBefore &&
+          lifecycle.state !== "rejected" &&
+          lifecycle.presentInControl;
+        if (!keepConfirmedInControl) {
+          reviewAttachments.delete(key);
+          retainedAttachmentsSeen.delete(key);
+          if (
+            lifecycle.state === "rejected" ||
+            (!lifecycle.presentInControl &&
+              (attempt.sawVisibleEvidence || !currentScreen))
+          ) {
+            attemptedAttachments.delete(key);
+          }
+        }
+        continue;
+      }
+      const label =
+        !attempt.preserveControlLabel && field && questionPrompt(field);
+      const controlLabel =
+        label && label.toLowerCase() !== attempt.entry.fileName.toLowerCase()
+          ? label
+          : undefined;
+      reviewAttachments.set(key, {
+        ...attempt.entry,
+        ...(controlLabel ? { controlLabel } : {}),
+      });
+      retainedAttachmentsSeen.set(key, {
+        screen: current,
+        field:
+          controlLabel ?? attempt.entry.controlLabel ?? attempt.entry.fileName,
+        fileName: attempt.entry.fileName,
+      });
+      attempt.pendingReplaced = undefined;
+      continue;
+    }
+    if (attempt.origin !== observation.origin) {
       continue;
     }
     const currentScreen = attempt.screen === current;
@@ -425,8 +548,14 @@ export function reconcileTrackedAttachments(input: {
       fields.get(key) ??
       (sameSlot.length === 1 ? sameSlot[0] : undefined) ??
       (sameNamed.length === 1 ? sameNamed[0] : undefined);
-    const attemptPageUrl =
-      attempt.pageUrl ?? pageUrlFromFieldKey(attempt.entry.fieldKey);
+    const durableOrigin = attempt.preserveControlLabel
+      ? attempt.receiptOrigin
+      : (attempt.receiptOrigin ?? attempt.origin);
+    const attemptPageUrl = attempt.preserveControlLabel
+      ? attempt.receiptPageUrl
+      : (attempt.receiptPageUrl ??
+        attempt.pageUrl ??
+        pageUrlFromFieldKey(attempt.entry.fieldKey));
 
     if (attempt.observedWithoutControl && !field) {
       if (isRejectedInObservationUploads(observation, attempt.entry.fileName)) {
@@ -440,7 +569,7 @@ export function reconcileTrackedAttachments(input: {
         retainedAttachmentsSeen.delete(key);
         reviewAttachments.delete(key);
         recordInvalidation(invalidatedUploads, {
-          origin: attempt.origin,
+          origin: durableOrigin,
           pageUrl: attemptPageUrl,
           field: attempt.entry.controlLabel,
           fileName: attempt.entry.fileName,
@@ -458,7 +587,7 @@ export function reconcileTrackedAttachments(input: {
         });
         clearInvalidation(
           invalidatedUploads,
-          attempt.origin,
+          durableOrigin,
           attempt.entry.fileName,
         );
       } else {
@@ -471,7 +600,7 @@ export function reconcileTrackedAttachments(input: {
           });
           retainedAttachmentsSeen.delete(key);
           recordInvalidation(invalidatedUploads, {
-            origin: attempt.origin,
+            origin: durableOrigin,
             pageUrl: attemptPageUrl,
             field: removed.field || attempt.entry.controlLabel,
             fileName: removed.fileName,
@@ -527,7 +656,7 @@ export function reconcileTrackedAttachments(input: {
       retainedAttachmentsSeen.delete(key);
       reviewAttachments.delete(key);
       recordInvalidation(invalidatedUploads, {
-        origin: attempt.origin,
+        origin: durableOrigin,
         pageUrl: attemptPageUrl,
         field: attempt.entry.controlLabel,
         fileName: attempt.entry.fileName,
@@ -537,7 +666,9 @@ export function reconcileTrackedAttachments(input: {
       continue;
     }
     if (field && lifecycle.state !== "retained") {
-      const fieldLabel = attempt.entry.controlLabel || questionPrompt(field);
+      const fieldLabel = attempt.preserveControlLabel
+        ? attempt.entry.controlLabel
+        : attempt.entry.controlLabel || questionPrompt(field);
       if (lifecycle.uploadStatus) {
         liveStatuses.push({
           field: fieldLabel,
@@ -566,7 +697,7 @@ export function reconcileTrackedAttachments(input: {
           attempt.pendingReplaced = undefined;
         }
         recordInvalidation(invalidatedUploads, {
-          origin: attempt.origin,
+          origin: durableOrigin,
           pageUrl: attemptPageUrl,
           field: removed.field || fieldLabel,
           fileName: removed.fileName,
@@ -576,7 +707,7 @@ export function reconcileTrackedAttachments(input: {
         const pending = attempt.pendingReplaced;
         attempt.pendingReplaced = undefined;
         recordInvalidation(invalidatedUploads, {
-          origin: attempt.origin,
+          origin: durableOrigin,
           pageUrl: attemptPageUrl,
           field: fieldLabel,
           fileName: attempt.entry.fileName,
@@ -590,7 +721,7 @@ export function reconcileTrackedAttachments(input: {
       continue;
     }
     if (!currentScreen || lifecycle.state !== "retained") continue;
-    const label = field && questionPrompt(field);
+    const label = !attempt.preserveControlLabel && field && questionPrompt(field);
     const controlLabel =
       label && label.toLowerCase() !== attempt.entry.fileName.toLowerCase()
         ? label
@@ -626,13 +757,15 @@ export function reconcileTrackedAttachments(input: {
     }
     clearInvalidation(
       invalidatedUploads,
-      attempt.origin,
+      durableOrigin,
       attempt.entry.fileName,
     );
   }
 
-  if (liveStatuses.length) screenUploadStatuses.set(current, liveStatuses);
-  else screenUploadStatuses.delete(current);
+  if (!activeTabId) {
+    if (liveStatuses.length) screenUploadStatuses.set(current, liveStatuses);
+    else screenUploadStatuses.delete(current);
+  }
 }
 
 /**
@@ -646,6 +779,8 @@ export function clearSupersededAttachmentsOnUpload(input: {
   entry: ApplyAgentResult["attachments"][number];
   screen: string;
   origin: string | null;
+  receiptOrigin?: string | undefined;
+  auxiliaryTabId?: string | undefined;
   frame: string;
   documentCatalog: readonly ApplyDocument[];
   attemptedAttachments: Map<string, TrackedAttemptedAttachment>;
@@ -658,6 +793,8 @@ export function clearSupersededAttachmentsOnUpload(input: {
     entry,
     screen,
     origin,
+    receiptOrigin,
+    auxiliaryTabId,
     frame,
     documentCatalog,
     attemptedAttachments,
@@ -684,17 +821,22 @@ export function clearSupersededAttachmentsOnUpload(input: {
       reviewAttachments.has(fieldKey) || retainedAttachmentsSeen.has(fieldKey);
     reviewAttachments.delete(fieldKey);
     retainedAttachmentsSeen.delete(fieldKey);
+    const existingOrigin = existingOnField.preserveControlLabel
+      ? existingOnField.receiptOrigin
+      : (existingOnField.receiptOrigin ?? existingOnField.origin);
     if (
-      existingOnField.origin &&
+      existingOrigin &&
       existingOnField.entry.fileName.toLowerCase() !==
         entry.fileName.toLowerCase()
     ) {
-      const pageUrl =
-        existingOnField.pageUrl ??
-        pageUrlFromFieldKey(existingOnField.entry.fieldKey);
+      const pageUrl = existingOnField.preserveControlLabel
+        ? existingOnField.receiptPageUrl
+        : (existingOnField.receiptPageUrl ??
+          existingOnField.pageUrl ??
+          pageUrlFromFieldKey(existingOnField.entry.fieldKey));
       const field = existingOnField.entry.controlLabel.trim();
       pendingInvalidations.push({
-        origin: existingOnField.origin,
+        origin: existingOrigin,
         ...(pageUrl ? { pageUrl } : {}),
         ...(field ? { field } : {}),
         fileName: existingOnField.entry.fileName,
@@ -721,6 +863,7 @@ export function clearSupersededAttachmentsOnUpload(input: {
         )));
 
   for (const [key, previous] of attemptedAttachments) {
+    if ((previous.auxiliaryTabId ?? undefined) !== auxiliaryTabId) continue;
     if (
       previous.observedWithoutControl &&
       origin &&
@@ -735,16 +878,24 @@ export function clearSupersededAttachmentsOnUpload(input: {
         retainedAttachmentsSeen.delete(key);
       } else {
         supersededAttemptKeys.push(key);
-        const pageUrl =
-          previous.pageUrl ?? pageUrlFromFieldKey(previous.entry.fieldKey);
-        const field = previous.entry.controlLabel.trim();
-        pendingInvalidations.push({
-          origin: previous.origin,
-          ...(pageUrl ? { pageUrl } : {}),
-          ...(field ? { field } : {}),
-          fileName: previous.entry.fileName,
-          reason: "replaced",
-        });
+        const previousOrigin = previous.preserveControlLabel
+          ? previous.receiptOrigin
+          : (previous.receiptOrigin ?? previous.origin);
+        if (previousOrigin) {
+          const pageUrl = previous.preserveControlLabel
+            ? previous.receiptPageUrl
+            : (previous.receiptPageUrl ??
+              previous.pageUrl ??
+              pageUrlFromFieldKey(previous.entry.fieldKey));
+          const field = previous.entry.controlLabel.trim();
+          pendingInvalidations.push({
+            origin: previousOrigin,
+            ...(pageUrl ? { pageUrl } : {}),
+            ...(field ? { field } : {}),
+            fileName: previous.entry.fileName,
+            reason: "replaced",
+          });
+        }
       }
       continue;
     }
@@ -760,22 +911,25 @@ export function clearSupersededAttachmentsOnUpload(input: {
       reviewAttachments.delete(key);
     }
   }
-  for (const receipt of priorUploadReceipts) {
-    if (origin && receipt.origin === origin && supersedesPrior(receipt)) {
-      if (receipt.fileName.toLowerCase() === entry.fileName.toLowerCase()) {
-        priorUploadReceipts.delete(receipt);
-      } else {
-        supersededPriorReceipts.push(receipt);
-        const pageUrl =
-          receipt.pageUrl ?? pageUrlFromFieldKey(receipt.fieldKey);
-        const field = receipt.field.trim();
-        pendingInvalidations.push({
-          origin: receipt.origin,
-          ...(pageUrl ? { pageUrl } : {}),
-          ...(field ? { field } : {}),
-          fileName: receipt.fileName,
-          reason: "replaced",
-        });
+  if (!auxiliaryTabId) {
+    const priorOrigin = receiptOrigin ?? origin;
+    for (const receipt of priorUploadReceipts) {
+      if (priorOrigin && receipt.origin === priorOrigin && supersedesPrior(receipt)) {
+        if (receipt.fileName.toLowerCase() === entry.fileName.toLowerCase()) {
+          priorUploadReceipts.delete(receipt);
+        } else {
+          supersededPriorReceipts.push(receipt);
+          const pageUrl =
+            receipt.pageUrl ?? pageUrlFromFieldKey(receipt.fieldKey);
+          const field = receipt.field.trim();
+          pendingInvalidations.push({
+            origin: receipt.origin,
+            ...(pageUrl ? { pageUrl } : {}),
+            ...(field ? { field } : {}),
+            fileName: receipt.fileName,
+            reason: "replaced",
+          });
+        }
       }
     }
   }
@@ -821,19 +975,24 @@ export function serializeProgressUploadedFiles(input: {
   const files: ApplicationAttemptProgress["uploadedFiles"] = [];
   for (const [key, entry] of reviewAttachments) {
     const tracked = attemptedAttachments.get(key);
-    const uploadPageUrl =
-      tracked?.pageUrl ?? pageUrlFromFieldKey(entry.fieldKey);
-    const uploadOrigin =
-      tracked?.origin ??
-      (uploadPageUrl
-        ? (() => {
-            try {
-              return new URL(uploadPageUrl).origin;
-            } catch {
-              return undefined;
-            }
-          })()
-        : undefined);
+    const uploadPageUrl = tracked?.preserveControlLabel
+      ? tracked.receiptPageUrl
+      : (tracked?.receiptPageUrl ??
+        tracked?.pageUrl ??
+        pageUrlFromFieldKey(entry.fieldKey));
+    const uploadOrigin = tracked?.preserveControlLabel
+      ? tracked.receiptOrigin
+      : (tracked?.receiptOrigin ??
+        tracked?.origin ??
+        (uploadPageUrl
+          ? (() => {
+              try {
+                return new URL(uploadPageUrl).origin;
+              } catch {
+                return undefined;
+              }
+            })()
+          : undefined));
     const includeLocation = Boolean(
       (uploadPageUrl && uploadPageUrl !== currentPageUrl) ||
       (uploadOrigin && uploadOrigin !== currentOrigin),
