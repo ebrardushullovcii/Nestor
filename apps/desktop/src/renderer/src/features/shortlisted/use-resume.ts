@@ -56,6 +56,28 @@ export function useResume(jobId: number | null) {
   latest.current = { jobId, resume, draft, dirty };
   const shownJob = useRef<number | null>(null);
   const mounted = useRef(true);
+  /**
+   * Jobs left behind with a conflict the person has not settled: their
+   * typing is kept, never written over the newer saved resume, and a close
+   * asks about it.
+   */
+  const conflictedJobs = useRef(new Set<number>());
+
+  // Closing the window is protected while any job still holds typing that
+  // is not saved: the one shown, or one left behind (saving, failed, or in
+  // conflict). The close saves what it can first and asks about the rest.
+  const closeKey = useRef(Symbol("resume-edits")).current;
+  const saveForClose = useRef<() => Promise<boolean>>(() =>
+    Promise.resolve(true),
+  );
+  const syncCloseProtection = useCallback(() => {
+    const unsavedTyping =
+      unsaved.current.size > 0 || (mounted.current && latest.current.dirty);
+    setPendingCloseSave(
+      closeKey,
+      unsavedTyping ? () => saveForClose.current() : null,
+    );
+  }, [closeKey]);
 
   /** Writes one job's draft; keeps the unsaved copy current either way. */
   const persist = useCallback(
@@ -69,9 +91,11 @@ export function useResume(jobId: number | null) {
       const retained = unsaved.current.get(id);
       if (retained?.draft === current) unsaved.current.delete(id);
       else if (retained) unsaved.current.set(id, { ...retained, resume: next });
+      conflictedJobs.current.delete(id);
+      syncCloseProtection();
       return next;
     },
-    [],
+    [syncCloseProtection],
   );
 
   const load = useCallback(async (id: number) => {
@@ -129,6 +153,7 @@ export function useResume(jobId: number | null) {
       if (running) await running;
       const retained = unsaved.current.get(id);
       if (!retained) return true;
+      if (conflictedJobs.current.has(id)) return false;
       const work = persist(id, retained.resume, retained.draft).then(
         () => !unsaved.current.has(id),
         () => false,
@@ -145,15 +170,16 @@ export function useResume(jobId: number | null) {
     [load, persist],
   );
 
-  /** Saves a left-behind job in the background; a close waits for it. */
+  /**
+   * Saves a left-behind job in the background. Close protection stays on
+   * until its typing is saved; a failed save keeps it (see
+   * `syncCloseProtection`).
+   */
   const saveInBackground = useCallback(
     (id: number) => {
-      const key = Symbol("resume-left-behind");
-      const leftSave = saveLeftJob(id);
-      setPendingCloseSave(key, () => leftSave);
-      void leftSave.finally(() => setPendingCloseSave(key, null));
+      void saveLeftJob(id).finally(syncCloseProtection);
     },
-    [saveLeftJob],
+    [saveLeftJob, syncCloseProtection],
   );
 
   // Leaving Shortlisted saves every edit still waiting for its autosave.
@@ -161,23 +187,21 @@ export function useResume(jobId: number | null) {
     mounted.current = true;
     return () => {
       mounted.current = false;
-      for (const id of [...unsaved.current.keys()])
-        if (id !== shownJob.current || !conflicted.current)
-          saveInBackground(id);
+      if (conflicted.current && shownJob.current !== null)
+        conflictedJobs.current.add(shownJob.current);
+      for (const id of [...unsaved.current.keys()]) saveInBackground(id);
+      syncCloseProtection();
     };
-  }, [saveInBackground]);
+  }, [saveInBackground, syncCloseProtection]);
 
   // A new job starts from what is saved; edits on the job left behind save.
   useEffect(() => {
     const left = shownJob.current;
     shownJob.current = jobId;
-    if (
-      left !== null &&
-      left !== jobId &&
-      !conflicted.current &&
-      unsaved.current.has(left)
-    )
-      saveInBackground(left);
+    if (left !== null && left !== jobId && unsaved.current.has(left)) {
+      if (conflicted.current) conflictedJobs.current.add(left);
+      else saveInBackground(left);
+    }
     latest.current = { jobId, resume: null, draft: null, dirty: false };
     setJob(null);
     setResume(null);
@@ -188,8 +212,9 @@ export function useResume(jobId: number | null) {
     setSaveError(null);
     setSaveStatus("saved");
     conflicted.current = false;
+    syncCloseProtection();
     if (jobId !== null) void load(jobId);
-  }, [jobId, load, saveInBackground]);
+  }, [jobId, load, saveInBackground, syncCloseProtection]);
 
   /** Something else changed this job: show it, unless the person is typing. */
   const refresh = useCallback(() => {
@@ -251,23 +276,27 @@ export function useResume(jobId: number | null) {
     return () => clearTimeout(timer);
   }, [dirty, draft, save, saveStatus]);
 
-  // Closing the window before the autosave above fires saves the edit
-  // first; only an edit that cannot save makes the close ask.
+  // Closing the window saves the shown job's edit (even before the
+  // autosave above fires) and every job left behind; only typing that
+  // still is not saved afterwards makes the close ask.
+  saveForClose.current = async () => {
+    const shownDirty = () => mounted.current && latest.current.dirty;
+    const shown = latest.current.jobId;
+    // A second round saves typing that landed while a save was running.
+    for (
+      let round = 0;
+      round < 2 && shownDirty() && !conflicted.current;
+      round++
+    )
+      await save();
+    for (const id of [...unsaved.current.keys()])
+      if (!(id === shown && shownDirty())) await saveLeftJob(id);
+    syncCloseProtection();
+    return unsaved.current.size === 0 && !shownDirty();
+  };
   useEffect(() => {
-    if (!dirty) return;
-    const key = Symbol("resume-edits");
-    setPendingCloseSave(key, async () => {
-      // A second round saves typing that landed while a save was running.
-      for (
-        let round = 0;
-        round < 2 && latest.current.dirty && !conflicted.current;
-        round++
-      )
-        await save();
-      return !latest.current.dirty;
-    });
-    return () => setPendingCloseSave(key, null);
-  }, [dirty, save]);
+    syncCloseProtection();
+  }, [dirty, syncCloseProtection]);
 
   useEffect(() => {
     if (jobId === null || !draft) return;
@@ -287,16 +316,20 @@ export function useResume(jobId: number | null) {
     return () => clearTimeout(timer);
   }, [jobId, draft]);
 
-  const edit = useCallback((next: ResumeDraft) => {
-    if (latest.current.jobId !== null && latest.current.resume)
-      unsaved.current.set(latest.current.jobId, {
-        resume: latest.current.resume,
-        draft: next,
-      });
-    latest.current = { ...latest.current, draft: next, dirty: true };
-    setDraft(next);
-    setDirty(true);
-  }, []);
+  const edit = useCallback(
+    (next: ResumeDraft) => {
+      if (latest.current.jobId !== null && latest.current.resume)
+        unsaved.current.set(latest.current.jobId, {
+          resume: latest.current.resume,
+          draft: next,
+        });
+      latest.current = { ...latest.current, draft: next, dirty: true };
+      setDraft(next);
+      setDirty(true);
+      syncCloseProtection();
+    },
+    [syncCloseProtection],
+  );
 
   /** Saves a pending edit now, before approving or downloading. */
   const flush = useCallback(async () => {
@@ -317,15 +350,18 @@ export function useResume(jobId: number | null) {
   }, [save]);
 
   const loadSaved = useCallback(() => {
-    if (latest.current.jobId !== null)
+    if (latest.current.jobId !== null) {
       unsaved.current.delete(latest.current.jobId);
+      conflictedJobs.current.delete(latest.current.jobId);
+    }
     latest.current = { ...latest.current, dirty: false };
     conflicted.current = false;
     setDirty(false);
     setSaveError(null);
     setSaveStatus("saved");
+    syncCloseProtection();
     void refresh();
-  }, [refresh]);
+  }, [refresh, syncCloseProtection]);
 
   return {
     job,

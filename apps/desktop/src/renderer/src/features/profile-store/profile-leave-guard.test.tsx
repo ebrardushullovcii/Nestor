@@ -108,6 +108,149 @@ test("a Save that fails stays, says so, and keeps Discard and Stay", async () =>
   expect(screen.queryByText("Elsewhere")).toBeNull();
 });
 
+/**
+ * A screen whose Save retry clears its shown error (so it briefly reports
+ * nothing unsaved), then is refused; the error shows again only afterwards.
+ */
+function RetryThatFails(props: {
+  onRefuse: (refuse: () => void, showError: () => void) => void;
+}) {
+  const [dirty, setDirty] = useState(true);
+  return (
+    <ProfileLeaveGuard
+      dirty={dirty}
+      saving={null}
+      onSave={() => {
+        setDirty(false);
+        return new Promise<boolean>((resolve) =>
+          props.onRefuse(
+            () => resolve(false),
+            () => setDirty(true),
+          ),
+        );
+      }}
+    />
+  );
+}
+
+test("Save and leave stays on the dialog when the retry fails, even while nothing was reported unsaved", async () => {
+  Object.assign(window, {
+    nestor: { window: { setCloseGuardState: vi.fn(() => Promise.resolve()) } },
+  });
+  let refuse: () => void = () => undefined;
+  const router = createMemoryRouter(
+    [
+      {
+        path: "/job-finder/profile",
+        element: (
+          <RetryThatFails
+            onRefuse={(next) => {
+              refuse = next;
+            }}
+          />
+        ),
+      },
+      { path: "*", element: <p>Elsewhere</p> },
+    ],
+    { initialEntries: ["/job-finder/profile"] },
+  );
+  render(<RouterProvider router={router} />);
+  await act(() => router.navigate("/job-finder/home"));
+  fireEvent.click(screen.getByRole("button", { name: "Save and leave" }));
+  await act(async () => {
+    await Promise.resolve();
+  });
+  // Mid-save, nothing is reported unsaved; the navigation still waits.
+  expect(router.state.location.pathname).toBe("/job-finder/profile");
+  expect(screen.queryByText("Elsewhere")).toBeNull();
+  await act(async () => {
+    refuse();
+    await Promise.resolve();
+  });
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    UNSAVED_CHANGES_SAVE_FAILED,
+  );
+  expect(router.state.location.pathname).toBe("/job-finder/profile");
+  expect(screen.queryByText("Elsewhere")).toBeNull();
+});
+
+test("Save and close stays on the dialog when the retry fails, and the window stays protected", async () => {
+  const listeners = new Set<(request: { requestId: string }) => void>();
+  const resolutions: { requestId: string; decision: string }[] = [];
+  const guardStates: { blocked: boolean }[] = [];
+  Object.assign(window, {
+    nestor: {
+      window: {
+        setCloseGuardState: (input: { blocked: boolean }) => {
+          guardStates.push(input);
+          return Promise.resolve({ ok: true });
+        },
+        resolveCloseRequest: (input: {
+          requestId: string;
+          decision: string;
+        }) => {
+          resolutions.push(input);
+          return Promise.resolve({ ok: true });
+        },
+        onCloseRequest: (
+          listener: (request: { requestId: string }) => void,
+        ) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      },
+    },
+  });
+  let refuse: () => void = () => undefined;
+  let showError: () => void = () => undefined;
+  const router = createMemoryRouter(
+    [
+      {
+        path: "/job-finder/profile",
+        element: (
+          <>
+            <RetryThatFails
+              onRefuse={(next, error) => {
+                refuse = next;
+                showError = error;
+              }}
+            />
+            <JobFinderWindowCloseGuard />
+          </>
+        ),
+      },
+    ],
+    { initialEntries: ["/job-finder/profile"] },
+  );
+  render(<RouterProvider router={router} />);
+  act(() => {
+    for (const listener of listeners) listener({ requestId: "close-retry" });
+  });
+  await screen.findByRole("dialog");
+  const sentBefore = guardStates.length;
+  fireEvent.click(screen.getByRole("button", { name: "Save and close" }));
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(getJobFinderWindowCloseConfirmation()).toBeNull();
+  await act(async () => {
+    refuse();
+    await Promise.resolve();
+  });
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    UNSAVED_CHANGES_SAVE_FAILED,
+  );
+  expect(resolutions).toEqual([]);
+  expect(guardStates.slice(sentBefore)).not.toContainEqual({ blocked: false });
+  act(() => showError());
+  fireEvent.click(screen.getByRole("button", { name: "Stay on this page" }));
+  await waitFor(() =>
+    expect(resolutions).toEqual([
+      { requestId: "close-retry", decision: "cancel" },
+    ]),
+  );
+});
+
 test("closing the window offers the same Save, and closes once saved", async () => {
   const onSave = vi.fn(() => Promise.resolve(true));
   const listeners = new Set<(request: { requestId: string }) => void>();

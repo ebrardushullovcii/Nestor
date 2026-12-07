@@ -82,16 +82,22 @@ export function ProfileLeaveGuard(props: {
   );
   const blockerRef = useRef(blocker);
   blockerRef.current = blocker;
+  // Once the person pressed Save, only that Save's own result lets the
+  // navigation through: mid-save the screen can briefly report nothing
+  // unsaved (an error cleared before the retry is written), and a failed
+  // Save must keep the dialog up.
+  const savePressed = useRef(false);
   const [asking, setAsking] = useState<JobFinderLeaveConfirmation | null>(null);
   useEffect(() => {
     if (blocker.state !== "blocked") {
+      savePressed.current = false;
       setAsking(null);
       return;
     }
     // A save that finished while the navigation was parked, or while the
     // dialog was up, leaves nothing to protect; let the navigation through.
     if (!confirmation) {
-      blocker.proceed();
+      if (!savePressed.current) blocker.proceed();
       return;
     }
     setAsking(confirmation);
@@ -107,6 +113,7 @@ export function ProfileLeaveGuard(props: {
         if (blocker.state === "blocked") blocker.proceed();
       }}
       onSave={async () => {
+        savePressed.current = true;
         const saved = await saveBeforeLeaving();
         // The navigation may already have gone through once nothing was
         // left to protect.

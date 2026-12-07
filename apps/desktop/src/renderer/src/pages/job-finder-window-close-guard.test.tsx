@@ -23,6 +23,7 @@ import {
   JobFinderWindowCloseGuard,
   applyJobFinderWindowCloseGuard,
   getJobFinderWindowCloseConfirmation,
+  resetJobFinderWindowCloseGuardForTests,
   setPendingCloseSave,
 } from "./job-finder-window-close-guard";
 import {
@@ -123,7 +124,7 @@ beforeEach(() => {
   // The module-level mirror persists across tests; drop it without a bridge
   // present so every test starts from an unprotected session.
   Reflect.deleteProperty(window, "nestor");
-  applyJobFinderWindowCloseGuard(null);
+  resetJobFinderWindowCloseGuardForTests();
   resetJobFinderOverlaysForTests();
 });
 
@@ -385,6 +386,60 @@ describe("JobFinderWindowCloseGuard decisions", () => {
     });
   });
 
+  it("keeps the window protected after a Save that fails, even when the screen briefly reported nothing unsaved", async () => {
+    const bridge = installCloseBridgeMock();
+    const confirmation = {
+      title: "Leave this page?",
+      description: "Save your changes before you go, or discard them.",
+      reasons: ["Unsaved profile or setup changes"],
+    };
+    let refuse: () => void = () => undefined;
+    applyJobFinderWindowCloseGuard(
+      confirmation,
+      () =>
+        new Promise<boolean>((resolve) => {
+          // The retry clears the shown error first: nothing is reported
+          // unsaved until it is refused.
+          applyJobFinderWindowCloseGuard(null);
+          // Refused before the screen reports its error again.
+          refuse = () => resolve(false);
+        }),
+    );
+
+    render(<JobFinderWindowCloseGuard />);
+    act(() => {
+      bridge.emitCloseRequest("req_retry_failed");
+    });
+    await screen.findByRole("dialog", { name: /close nestor\?/i });
+    const sentBefore = bridge.guardStates.length;
+    fireEvent.click(screen.getByRole("button", { name: "Save and close" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(bridge.guardStates.slice(sentBefore)).toEqual([]);
+
+    await act(async () => {
+      refuse();
+      await Promise.resolve();
+    });
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      UNSAVED_CHANGES_SAVE_FAILED,
+    );
+    expect(bridge.resolutions).toEqual([]);
+    expect(bridge.guardStates.slice(sentBefore)).not.toContainEqual({
+      blocked: false,
+    });
+    expect(bridge.guardStates.at(-1)).toEqual({ blocked: true });
+    act(() => applyJobFinderWindowCloseGuard(confirmation));
+    fireEvent.click(screen.getByRole("button", { name: "Stay on this page" }));
+    await waitFor(() => {
+      expect(bridge.resolutions).toEqual([
+        { requestId: "req_retry_failed", decision: "cancel" },
+      ]);
+    });
+    expect(bridge.guardStates.at(-1)).toEqual({ blocked: true });
+  });
+
   it("ignores a duplicate request while one decision is held", async () => {
     const bridge = installCloseBridgeMock();
     applyJobFinderWindowCloseGuard({
@@ -514,6 +569,48 @@ describe("JobFinderWindowCloseGuard under an active overlay", () => {
         { requestId: "req_deferred", decision: "proceed" },
       ]);
     });
+  });
+
+  it("asks after the overlay closes when the edits it tried to save could not be saved", async () => {
+    const bridge = installCloseBridgeMock();
+    const key = Symbol("pending");
+    const save = vi.fn(() => Promise.resolve(false));
+    setPendingCloseSave(key, save);
+
+    render(<OverlayScenarioHarness />);
+    await screen.findByRole("dialog", { name: /leave this page\?/i });
+
+    // The resume edit's save fails while another dialog owns the stack;
+    // nothing else is mirrored, so only the failed save says what is unsaved.
+    await act(async () => {
+      bridge.emitCloseRequest("req_deferred_failed");
+      await Promise.resolve();
+    });
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(getJobFinderWindowCloseConfirmation()).toBeNull();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => {
+      expect(lowerResolveCount).toBe(1);
+    });
+
+    const closeDialog = await screen.findByRole("dialog", {
+      name: /close nestor\?/i,
+    });
+    expect(closeDialog.textContent).toContain(
+      "Your latest resume edits could not be saved",
+    );
+    expect(bridge.resolutions).toEqual([]);
+    expect(bridge.guardStates.at(-1)).toEqual({ blocked: true });
+
+    fireEvent.click(screen.getByRole("button", { name: "Stay on this page" }));
+    await waitFor(() => {
+      expect(bridge.resolutions).toEqual([
+        { requestId: "req_deferred_failed", decision: "cancel" },
+      ]);
+    });
+    setPendingCloseSave(key, null);
   });
 
   it("answers a deferred close when the work was saved while waiting", async () => {
