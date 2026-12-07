@@ -23,8 +23,10 @@ import {
 } from "../account-credential-tool";
 import {
   createContextParts,
+  ModelTurnTimeoutError,
   parseToolArguments,
   runAgentLoop,
+  runModelTurn,
   type AgentLoopModel,
   type AgentLoopTool,
   type AgentLoopToolOutcome,
@@ -96,6 +98,7 @@ import {
   type TrackedAttemptedAttachment,
 } from "./attachment-retention";
 import { controlValueFingerprint } from "./form-facts";
+import { createFieldWriteLedger } from "./field-write-changes";
 import { questionLabel } from "./question-text";
 import {
   applicationModelFactsMessages,
@@ -203,6 +206,14 @@ type SendMutationWatch = ReturnType<
 > & { origin: string };
 
 const APPLY_MODEL_IDLE_TIMEOUT_MS = 300_000;
+
+function describeIdle(ms: number): string {
+  const minutes = ms / 60_000;
+  if (Number.isInteger(minutes) && minutes >= 1)
+    return `${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
+  const seconds = Math.max(1, Math.round(ms / 1_000));
+  return `${seconds} ${seconds === 1 ? "second" : "seconds"}`;
+}
 
 /**
  * Preserves an explicit needsPerson handoff even if forPerson arrives empty,
@@ -364,6 +375,11 @@ async function runApplyAgentPrivate(
   const ambiguousControlValues = new Map<string, string>();
   const seenScreenControlKeys = new Map<string, Set<string>>();
   const unmatchedWriteOnScreen = new Set<string>();
+  // A page that reverts or replaces an answer is told to the model as a
+  // fact; the provenance tags alone used to drop the write silently.
+  const fieldWrites = createFieldWriteLedger({
+    isPrivate: (value, field) => isPrivateReviewValue(value, field),
+  });
   const reviewLabels = new Map<string, string>();
   const reviewLabel = (control: ApplyFormControl) => {
     const ownLabel = normalizeFormQuestionPrompt(
@@ -1041,6 +1057,7 @@ async function runApplyAgentPrivate(
     const summary = attemptSendSummaryFact();
     return [
       summary,
+      page && !auxiliaryTab(page) ? fieldWrites.fact(screenKey(page)) : "",
       ...[...failedSends.keys()].map(failedSendFact),
       ...(uploads
         ? [
@@ -1448,8 +1465,13 @@ async function runApplyAgentPrivate(
           const key = provenanceKeyFor(afterObs, control);
           const prev = afterCounts.get(key) === 1 ? beforeByKey.get(key) : null;
           const fp = controlValueFingerprint(control);
-          return prev && fp && fp !== controlValueFingerprint(prev)
-            ? { control, key, fp }
+          return prev &&
+            fp &&
+            fp !== controlValueFingerprint(prev) &&
+            // The page restoring the value from before the model's last
+            // write is not this click writing one.
+            !fieldWrites.restoresEarlierValue(screen, key, fp)
+            ? { control, key, fp, prev }
             : null;
         })
         .filter((x): x is NonNullable<typeof x> => x !== null);
@@ -1461,9 +1483,10 @@ async function runApplyAgentPrivate(
             e.control.choiceGroupKey === changed[0]?.control.choiceGroupKey,
         );
       for (const e of changed) {
-        if (changed.length === 1 || singleGroup)
+        if (changed.length === 1 || singleGroup) {
           setAgentProvenance(screen, e.key, e.fp);
-        else {
+          fieldWrites.remember(screen, e.key, e.control, e.prev);
+        } else {
           agentSetControlValues.delete(e.key);
           agentSetKeysByScreen.get(screen)?.delete(e.key);
           ambiguousControlValues.set(e.key, e.fp);
@@ -1486,7 +1509,18 @@ async function runApplyAgentPrivate(
       : "";
     const fp = controlValueFingerprint(afterControl);
     if (options?.requireChange && fp === beforeFp) return;
+    // A key press that only sends the field back to its value from before
+    // the model's last write (a revert on blur) is the page's doing.
+    if (
+      options?.requireChange &&
+      fieldWrites.restoresEarlierValue(screen, key, fp)
+    )
+      return;
     setAgentProvenance(screen, key, fp);
+    // A write that left the field as it was is not the field's new value
+    // from the model; its own result already says it changed nothing.
+    if (!beforeControl || fp !== beforeFp)
+      fieldWrites.remember(screen, key, afterControl, beforeControl);
   };
   const computeControlProvenance = (
     observation: ApplyFormObservation,
@@ -1535,8 +1569,19 @@ async function runApplyAgentPrivate(
   let lastView: ApplyObservationView | undefined;
   const describeView = (page: ApplyFormObservation, full = false): string => {
     modelActivity.throwIfAborted();
+    const controlProvenance = computeControlProvenance(page);
     const view = applyObservationView(page, {
-      controlProvenance: computeControlProvenance(page),
+      controlProvenance,
+      ...(auxiliaryTab(page)
+        ? {}
+        : {
+            writeChanges: fieldWrites.noteChanges(
+              page,
+              screenKey(page),
+              (control) => provenanceKeyFor(page, control),
+              countProvenanceKeys(page),
+            ),
+          }),
     });
     const previous = lastView;
     const needsFullRefresh =
@@ -2213,6 +2258,16 @@ async function runApplyAgentPrivate(
           afterControl?.selectedItems !== undefined &&
           afterControl.selectedItems.length === 0 &&
           afterControl.value.trim().length > 0;
+        // Exact sameness only: the write left the field as it was.
+        const unchangedFp =
+          control && afterControl ? controlValueFingerprint(afterControl) : "";
+        const unchanged =
+          requestedValue !== undefined &&
+          unchangedFp !== "" &&
+          control !== undefined &&
+          controlValueFingerprint(control) === unchangedFp
+            ? " The field showed this same value before the write; the write did not change it."
+            : "";
         content =
           outcome.valueReadability === "opaque"
             ? `${entry.label} holds an opaque internal value whose visible label could not be read${requestedValue !== undefined ? ` (requested ${JSON.stringify(requestedValue)})` : ""}.${outcome.stateNote ?? ""}`
@@ -2222,7 +2277,7 @@ async function runApplyAgentPrivate(
                 ? `${entry.label} has search text ${JSON.stringify(afterControl.value.trim())}; nothing selected yet.${outcome.stateNote ?? ""}`
                 : !entry.answer.value.trim() && requestedValue?.trim()
                   ? `${entry.label} is now empty (requested ${JSON.stringify(requestedValue)}).${outcome.stateNote ?? ""}`
-                  : `${entry.label} now holds ${JSON.stringify(entry.answer.value)}${requested}.${outcome.stateNote ?? ""}`;
+                  : `${entry.label} now holds ${JSON.stringify(entry.answer.value)}${requested}.${unchanged}${outcome.stateNote ?? ""}`;
         break;
       }
       case "attached": {
@@ -2474,6 +2529,8 @@ async function runApplyAgentPrivate(
           sendWatches.set(sendCallId, watch);
         }
         if (receipt.outcome) {
+          // After a press, a form that resets is not undoing the model's writes.
+          fieldWrites.clear();
           if (!auxiliaryTab(prePress)) {
             preSendReviewSnapshot = {
               filled: submitReviewFilled,
@@ -3540,6 +3597,14 @@ async function runApplyAgentPrivate(
       ceilings: {
         modelIdleTimeoutMs: APPLY_MODEL_IDLE_TIMEOUT_MS,
       },
+      // A step that went silent is followed by a fresh page read, so the
+      // model decides from the page as it is now. A page that cannot even be
+      // read is our failure to report, not a loop of silent steps.
+      afterToolIdle: {
+        read: async () => `The page now:\n\n${describeView(await readPage())}`,
+        unresponsive: (_toolName, idleMs) =>
+          `The application page stopped responding in Nestor's browser: a step made no progress for ${describeIdle(idleMs)}, and the page could not be read afterwards either`,
+      },
       retainCompactedHistory: true,
       supersededContent: (messages) => views.supersededContent(messages),
       onHistoryCompacted: () => {
@@ -3801,9 +3866,21 @@ async function runApplyAgentPrivate(
   } finally {
     for (const watch of sendWatches.values()) watch.stop();
     try {
-      for (const [sendCallId, watch] of sendWatches)
-        await saveLateSendRequests(sendCallId, watch);
-      await input.hands.closeAuxiliaryTabs?.();
+      // A wedged browser must not keep the result from Job Finder: cleanup
+      // that goes silent is given up like any silent step, and traced.
+      await runModelTurn(
+        async () => {
+          for (const [sendCallId, watch] of sendWatches)
+            await saveLateSendRequests(sendCallId, watch);
+          await input.hands.closeAuxiliaryTabs?.();
+        },
+        { idleTimeoutMs: APPLY_MODEL_IDLE_TIMEOUT_MS },
+      ).catch((error: unknown) => {
+        if (!(error instanceof ModelTurnTimeoutError)) throw error;
+        traceEvent("apply_cleanup_idle", {
+          idleMs: APPLY_MODEL_IDLE_TIMEOUT_MS,
+        });
+      });
     } finally {
       contextParts.dispose();
       abort.abort();

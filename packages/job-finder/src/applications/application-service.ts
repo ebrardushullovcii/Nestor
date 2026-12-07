@@ -2162,6 +2162,23 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         ...preparationSends.values(),
       ]);
     };
+    // Guarded sends whose press has not returned a receipt yet. One still
+    // open when the run ends is stopped and recorded uncertain, so the row
+    // follows the ledger instead of saying Failed with Apply again.
+    const openPresses = new Map<string, AbortController>();
+    const settleOpenPresses = async () => {
+      for (const [idempotencyKey, press] of openPresses) {
+        press.abort();
+        const recovered = await deps.authorityRepository
+          .recoverArmedSubmissionAttempts({
+            now: new Date().toISOString(),
+            idempotencyKey,
+          })
+          .catch((error: unknown) => (onError(error), []));
+        for (const receipt of recovered) retainSend(receipt);
+      }
+      openPresses.clear();
+    };
     let agent: ApplyAgentResult | null = null;
     let review: ApplicationReviewCard | null = null;
     let currentReview: ApplicationReviewCard | null = null;
@@ -2495,6 +2512,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               onBrowserActionStarted,
             ) => {
               signal.throwIfAborted();
+              const press = new AbortController();
               const executeExactlyOneFinalAction =
                 browser.executeExactlyOneFinalAction!.bind(browser);
               const sent = await submitPreparedApplication({
@@ -2520,9 +2538,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                 loadResumeBytes: async () =>
                   new Uint8Array(await readFile(artifact.filePath)),
                 now: new Date().toISOString(),
-                signal,
+                signal: AbortSignal.any([signal, press.signal]),
                 runSubmission: (runtimeInput) => {
                   const sendCallId = runtimeInput.idempotencyKey;
+                  openPresses.set(sendCallId, press);
                   if (prePress && !sendSnapshots.has(sendCallId)) {
                     const recorded = buildApplyReviewCard({
                       result: {
@@ -2567,7 +2586,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                     );
                     persistReviewUploadReceipts(filteredRecorded);
                   }
-                  return runApplicationSubmissionRuntime(runtimeInput);
+                  return runApplicationSubmissionRuntime(runtimeInput).finally(
+                    () => openPresses.delete(sendCallId),
+                  );
                 },
               });
               const receipt = "outcome" in sent ? sent.outcome : null;
@@ -2868,6 +2889,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       );
     } finally {
       persistUsageProgress();
+      // A Stop reaches the press through its signal, and the press records
+      // its own outcome; only a run that ended by itself leaves one open.
+      if (!signal.aborted) await settleOpenPresses();
     }
     signal.throwIfAborted();
     const recordedSend =
@@ -3952,52 +3976,115 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
   ): Promise<void> {
     active.set(row.id, controller);
     return run(row, controller.signal)
+      .then(() => {
+        // A run that returned while its row still says it is working leaves
+        // nothing behind to settle it: that is our failure to report.
+        if (stopped || controller.signal.aborted) return;
+        const latest = applications.getApplication(row.id);
+        if (
+          latest?.attempt === row.attempt &&
+          (latest.state === "running" || latest.state === "submitting")
+        )
+          throw new Error(
+            "The application run ended without recording a result.",
+          );
+      })
       .catch(async (error) => {
         if (stopped) return;
-        const requestRejected = getRejectedModelRequest(error);
-        if (!requestRejected && (await deps.isHoldingCurrent())) {
-          applications.continuePreparation(row.id, row.attempt);
-          return;
+        const requestRejected = getRejectedModelRequest(error) !== null;
+        try {
+          // A hold the row cannot take (it is already sending) falls
+          // through to the ledger, like any other failed run.
+          if (
+            !requestRejected &&
+            (await deps.isHoldingCurrent()) &&
+            applications.continuePreparation(row.id, row.attempt)
+          )
+            return;
+        } catch (holdError) {
+          onError(holdError);
         }
         if (!controller.signal.aborted) onError(error);
-        // The run failed after the ledger recorded its send: the row says
-        // what the ledger says, never Failed with Apply again on offer.
-        const sent = await recordedSend(deps.authorityRepository, row).catch(
-          (ledgerError: unknown) => (onError(ledgerError), null),
-        );
-        if (sent && applications.followSendLedger(row.id, row.attempt, sent)) {
-          if (sent.outcome === "submitted")
-            await closePage(row.id, row.attempt).catch(onError);
-          else waiting.delete(row.id);
-          return;
+        try {
+          await settleFailedRun(row, error, requestRejected);
+        } catch (settleError) {
+          // Settling threw partway: the row still must not stay working with
+          // nothing left to finish it.
+          onError(settleError);
+          settleWithoutLedger(row, error);
         }
-        if (applications.getApplication(row.id)?.state === "submitting")
-          applications.submissionUnknown(row.id, row.attempt);
-        else if (requestRejected) {
-          parkRejectedRequest(row);
-          return;
-        } else
-          applications.finishPreparation({
-            id: row.id,
-            attempt: row.attempt,
-            state: "failed",
-            error:
-              getAiProviderAccessFailure(error)?.message ??
-              (error instanceof Error
-                ? error.message
-                : "The application could not finish."),
-          });
-        await closePage(row.id, row.attempt).catch(onError);
       })
       .finally(() => {
         if (active.get(row.id) === controller) active.delete(row.id);
-        if (!stopped && currentDeclarations) {
-          const latest = applications.getApplication(row.id);
-          if (latest?.attempt === row.attempt)
-            recheckDeclarationQuestions(latest);
+        try {
+          if (!stopped && currentDeclarations) {
+            const latest = applications.getApplication(row.id);
+            if (latest?.attempt === row.attempt)
+              recheckDeclarationQuestions(latest);
+          }
+        } catch (error) {
+          onError(error);
         }
         wake();
       });
+  }
+
+  /** Settles an attempt whose run failed: the send ledger first, then failed. */
+  async function settleFailedRun(
+    row: ApplicationRow,
+    error: unknown,
+    requestRejected: boolean,
+  ): Promise<void> {
+    // The run failed after the ledger recorded its send: the row says
+    // what the ledger says, never Failed with Apply again on offer.
+    const sent = await recordedSend(deps.authorityRepository, row).catch(
+      (ledgerError: unknown) => (onError(ledgerError), null),
+    );
+    if (sent && applications.followSendLedger(row.id, row.attempt, sent)) {
+      if (sent.outcome === "submitted")
+        await closePage(row.id, row.attempt).catch(onError);
+      else waiting.delete(row.id);
+      return;
+    }
+    if (applications.getApplication(row.id)?.state === "submitting")
+      applications.submissionUnknown(row.id, row.attempt);
+    else if (requestRejected) {
+      parkRejectedRequest(row);
+      return;
+    } else
+      applications.finishPreparation({
+        id: row.id,
+        attempt: row.attempt,
+        state: "failed",
+        error:
+          getAiProviderAccessFailure(error)?.message ??
+          (error instanceof Error
+            ? error.message
+            : "The application could not finish."),
+      });
+    await closePage(row.id, row.attempt).catch(onError);
+  }
+
+  /** The last settle when the ledger path itself threw: nothing stays working. */
+  function settleWithoutLedger(row: ApplicationRow, error: unknown): void {
+    try {
+      const latest = applications.getApplication(row.id);
+      if (latest?.attempt !== row.attempt) return;
+      if (latest.state === "submitting")
+        applications.submissionUnknown(row.id, row.attempt);
+      else if (latest.state === "running")
+        applications.finishPreparation({
+          id: row.id,
+          attempt: row.attempt,
+          state: "failed",
+          error:
+            error instanceof Error
+              ? error.message
+              : "The application could not finish.",
+        });
+    } catch (fallbackError) {
+      onError(fallbackError);
+    }
   }
 
   return {

@@ -130,10 +130,17 @@ function describeAnswered(
   return describeControlAnswered(control);
 }
 
+/** A field that no longer holds the model's last write to it. */
+export interface FieldWriteChange {
+  youSet: string;
+  times: number;
+}
+
 function describeControl(
   control: ApplyFormObservation["controls"][number],
   asChoice = false,
   controlProvenance?: ReadonlyMap<string, "agent-set" | "page-prefilled">,
+  writeChanges?: ReadonlyMap<string, FieldWriteChange>,
 ) {
   const question = [asChoice ? "" : control.groupLabel, control.label]
     .map((value) => value.trim())
@@ -162,6 +169,11 @@ function describeControl(
   ) {
     parts.push(provenance);
   }
+  const writeChange = writeChanges?.get(control.ref);
+  if (writeChange)
+    parts.push(
+      `no longer holds your last write: you set ${writeChange.youSet ? JSON.stringify(writeChange.youSet) : "it empty"}${writeChange.times > 1 ? `; changed away from your writes ${writeChange.times} times` : ""}`,
+    );
   if (control.frame) parts.push(`frame: ${control.frame.origin}`);
   if (control.nativePhoneCountry)
     parts.push(
@@ -233,6 +245,7 @@ interface ApplyFieldView {
 function describeFields(
   controls: ApplyFormObservation["controls"],
   controlProvenance?: ReadonlyMap<string, "agent-set" | "page-prefilled">,
+  writeChanges?: ReadonlyMap<string, FieldWriteChange>,
 ) {
   const groups = new Map<string, ApplyFormObservation["controls"]>();
   for (const control of controls) {
@@ -248,7 +261,9 @@ function describeFields(
     if (!group || group.length < 2) {
       fields.set(control.ref, {
         group: null,
-        rows: [describeControl(control, false, controlProvenance)],
+        rows: [
+          describeControl(control, false, controlProvenance, writeChanges),
+        ],
       });
     } else if (group[0] === control) {
       const question = group.find((option) => option.groupLabel)?.groupLabel;
@@ -268,7 +283,7 @@ function describeFields(
           ? `${header} · sections: ${sections.join(" > ")}`
           : header,
         rows: group.map((option) =>
-          describeControl(option, true, controlProvenance),
+          describeControl(option, true, controlProvenance, writeChanges),
         ),
       });
     }
@@ -403,6 +418,7 @@ export function applyObservationView(
     controlProvenance?:
       | ReadonlyMap<string, "agent-set" | "page-prefilled">
       | undefined;
+    writeChanges?: ReadonlyMap<string, FieldWriteChange> | undefined;
   },
 ): ApplyObservationView {
   const step =
@@ -519,7 +535,11 @@ export function applyObservationView(
     ]),
     beforeFields: present(beforeFields),
     afterFields: present(afterFields),
-    fields: describeFields(controls, options?.controlProvenance),
+    fields: describeFields(
+      controls,
+      options?.controlProvenance,
+      options?.writeChanges,
+    ),
     fieldRefs: controls.map((control) => control.ref),
     emptyFields: controls.filter(
       (control) =>

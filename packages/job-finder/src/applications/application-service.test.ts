@@ -4439,6 +4439,138 @@ it("a run that fails after the ledger recorded its send shows the send, and a ro
   );
 });
 
+it("a failed run whose settling also throws still settles Failed with the run's error", async () => {
+  const f = await setup(1);
+  f.execute.mockImplementationOnce(() =>
+    Promise.reject(new Error("The browser closed during the run.")),
+  );
+  f.deps.isHoldingCurrent = () =>
+    Promise.reject(new Error("The settings could not be read."));
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() =>
+    expect(f.applications.listApplications().rows[0]).toMatchObject({
+      state: "failed",
+      error: "The browser closed during the run.",
+    }),
+  );
+  expect(f.onError).toHaveBeenCalledWith(
+    expect.objectContaining({ message: "The settings could not be read." }),
+  );
+});
+
+it("a run that returns while its row still says running is settled Failed, not left running", async () => {
+  const f = await setup(1);
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  // The run's own settle write does not take, so the run returns with the
+  // row still Running and nothing left to finish it.
+  vi.spyOn(f.applications, "finishPreparation").mockImplementationOnce(
+    () => false,
+  );
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({ ...ready(), state: "failed" }),
+  );
+  await vi.waitFor(() =>
+    expect(f.applications.listApplications().rows[0]).toMatchObject({
+      state: "failed",
+      error: "The application run ended without recording a result.",
+    }),
+  );
+});
+
+it.each([false, true])(
+  "a run that returns while its row is still sending settles through the ledger (holding=%s)",
+  async (holding) => {
+    const f = await setup(1);
+    await f.service.start();
+    f.applications.applyJobs({ selection: { ids: f.ids } });
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+    const row = f.applications.listApplications().rows[0]!;
+    // The run leaves the row Sending with no receipt and returns. Held work
+    // cannot go back to the queue from Sending.
+    const leaveSending = () =>
+      f.applications.beginSubmission(row.id, row.attempt);
+    if (holding)
+      f.deps.isHoldingCurrent = () => Promise.resolve(leaveSending() || true);
+    else
+      vi.spyOn(f.applications, "finishPreparation").mockImplementationOnce(
+        () => leaveSending() && false,
+      );
+    f.releases.shift()!(
+      ApplyExecutionResultSchema.parse({ ...ready(), state: "failed" }),
+    );
+    await vi.waitFor(() =>
+      expect(f.applications.getApplication(row.id)?.state).toBe("uncertain"),
+    );
+  },
+);
+
+it("a send still pressing when its run ends is stopped and recorded uncertain, never Failed", async () => {
+  const f = await setup(1);
+  const guards = createSendGuards(f.jobs);
+  f.deps.authorityRepository = guards;
+  preparation.notReadyToSend = true;
+  const control = {
+    identity: { ref: "submit", signature: "c".repeat(64) },
+    ordinal: 0,
+    kind: "button" as const,
+    label: "Submit",
+    formIndex: -1,
+    action: { origin: "https://replica.test", safePath: "/jobs/0" },
+  };
+  const observation = {
+    identity: { id: "form", revision: 1, digest: "a".repeat(64) },
+    page: control.action,
+    complete: true,
+    controls: [control],
+  };
+  let pressStarted!: () => void;
+  const pressing = new Promise<void>((resolve) => (pressStarted = resolve));
+  let pressSignal: AbortSignal | undefined;
+  const action: NonNullable<
+    BrowserSessionRuntime["executeExactlyOneFinalAction"]
+  > = (_source, input) => {
+    pressSignal = input.signal;
+    pressStarted();
+    // The browser never answers the press.
+    return new Promise(() => undefined);
+  };
+  Object.assign(f.browser, {
+    observeApplicationForm: () => Promise.resolve(observation),
+    executeExactlyOneFinalAction: action,
+  });
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } }, "autonomous_submit");
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  const row = f.applications.listApplications().rows[0]!;
+  void preparation.submitApplication!(
+    {
+      callId: "press-without-answer",
+      actionRef: "submit",
+      actionLabel: "Submit",
+    },
+    undefined,
+  );
+  await pressing;
+  // The run gives up and reports itself stuck while the press is open.
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({ ...ready(), state: "failed" }),
+  );
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(row.id)?.state).toBe("uncertain"),
+  );
+  expect(pressSignal?.aborted).toBe(true);
+  const records = await guards.listSubmissionOutcomeRecords();
+  expect(
+    records.map((record) => [
+      record.outcome,
+      record.idempotencyKey.endsWith("press-without-answer"),
+    ]),
+  ).toEqual([["outcome_uncertain", true]]);
+});
+
 it("reuses the exact resume PDF after interruption before the form result is saved", async () => {
   const f = await setup(1, undefined, {
     onDisk: true,
