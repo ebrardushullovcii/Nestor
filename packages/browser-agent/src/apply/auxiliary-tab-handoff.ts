@@ -1,4 +1,5 @@
 import {
+  isNonApplicationSearchAnswer,
   normalizeFormQuestionPrompt,
   type ApplicationAttemptProgress,
   type ApplicationUploadInvalidation,
@@ -31,6 +32,70 @@ import type {
 
 const SESSION_SUBSTEP_PATH_RE =
   /\/apply\/(?:cv|resume|upload|documents?|questions?|profile|personal|experience|education|review|summary|confirm|verify|submit|step(?:[-_/]?\d+)?)(?:\/|$)|\/verify\/?$/iu;
+
+const WEBMAIL_ROUTE_PATH_RE =
+  /(?:^|\/)(?:compose|inbox|webmail|mail|roundcube|squirrelmail)(?:\/|$)/iu;
+
+const EMAIL_COMPOSE_FIELD_LABEL_RE =
+  /^(?:to|cc|bcc|from|reply[- ]?to|subject|message(?:\s+body)?|body|email\s+body)$/iu;
+
+/**
+ * True when a URL looks like a webmail/mailbox surface (either a recognized
+ * mailbox host or a custom-domain `/compose`, `/inbox`, `/webmail` route).
+ */
+export function isLikelyWebmailUrl(rawUrl: string | null | undefined): boolean {
+  if (!rawUrl) return false;
+  if (isVerificationMailboxUrl(rawUrl)) return true;
+  const parsed = URL.parse(rawUrl);
+  if (!parsed) return false;
+  return (
+    WEBMAIL_ROUTE_PATH_RE.test(parsed.pathname) ||
+    /^#(?:inbox|compose|sent|drafts)(?:[/?]|$)/iu.test(parsed.hash)
+  );
+}
+
+/**
+ * True when an unbound non-private auxiliary tab holds genuine employer
+ * application form work (e.g. a careers/ATS form opened via `open_tab` after
+ * hitting an aggregator paywall), rather than a custom-domain webmail compose
+ * window.
+ */
+export function hasApplicantEmployerFormWork(
+  observation: ApplyFormObservation | null | undefined,
+  tabState: AuxiliaryTabFormState | undefined,
+): boolean {
+  if (!observation?.url || !tabState) return false;
+  const parsed = URL.parse(observation.url);
+  if (!parsed || !["http:", "https:"].includes(parsed.protocol)) return false;
+  if (isLikelyWebmailUrl(observation.url)) return false;
+  const isComposeField = (label: string): boolean => {
+    const leaf =
+      label
+        .split(/\s+—\s+/u)
+        .at(-1)
+        ?.trim() ?? label.trim();
+    const cleaned = leaf.replace(/[\s*:]+$/gu, "");
+    return EMAIL_COMPOSE_FIELD_LABEL_RE.test(cleaned);
+  };
+  const nonComposeFilled = tabState.filled.filter(
+    (entry) => !isComposeField(entry.label),
+  );
+  const nonComposeReview = [...tabState.reviewFilled.values()].filter(
+    (entry) => !isComposeField(entry.label),
+  );
+  const hasApplicantSignal = (
+    entry: ApplyAgentResult["filled"][number],
+  ): boolean =>
+    entry.questionKind !== "other" ||
+    entry.answer.sourceId.startsWith("profile.") ||
+    entry.answer.sourceId.startsWith("answerLibrary.");
+  if (nonComposeFilled.some(hasApplicantSignal)) return true;
+  if (nonComposeReview.some(hasApplicantSignal)) return true;
+  const distinctFilledKeys = new Set(
+    nonComposeFilled.map((entry) => entry.fieldKey ?? entry.label),
+  );
+  return distinctFilledKeys.size >= 2;
+}
 
 export function isSessionSubStepUrl(url: string): boolean {
   const parsed = URL.parse(url);
@@ -355,6 +420,21 @@ export function reconcileReviewFormBucket(input: {
         (sendingForm.formIndex === undefined ||
           (c.formIndex === sendingForm.formIndex &&
             JSON.stringify(c.frame) === sendingForm.frame))));
+  for (const c of next.controls) {
+    if (c.kind !== "file" || !recordsControl(c)) continue;
+    const fieldKey = fieldKeyFor(next, c);
+    if (!bucket.fieldOwners.has(fieldKey)) {
+      bucket.fieldOwners.set(fieldKey, {
+        formIndex: c.formIndex,
+        scopeKey: c.scopeKey,
+        frame: JSON.stringify(c.frame),
+        frameOrigin: c.frame?.origin ?? null,
+        nativeIdentity: c.nativeIdentity,
+        label: normalizeFormQuestionPrompt(questionPrompt(c)),
+        kind: c.kind,
+      });
+    }
+  }
   const controls = next.controls
     .filter(
       (control) =>
@@ -578,11 +658,25 @@ export function mergeOwnBrowserFilled(input: {
     const origin = fieldKeyOrigin(entry.fieldKey);
     return !origin || origin === filterOrigin;
   };
-  const current = input.current.filter(matchesOriginFilter);
+  const isNotSearchNoise = (
+    entry: ApplyAgentResult["filled"][number],
+  ): boolean =>
+    !isNonApplicationSearchAnswer({
+      fieldKey: entry.fieldKey,
+      control: entry.control,
+      question: entry.label,
+      sourceId: entry.answer.sourceId,
+      written:
+        entry.answer.sourceKind === "generated" &&
+        !entry.answer.sourceId.startsWith("observed."),
+    });
+  const current = input.current.filter(
+    (entry) => matchesOriginFilter(entry) && isNotSearchNoise(entry),
+  );
   const preserved = [
     ...(preSendSnapshotFilled ?? []),
     ...siteRejectedFilled.values(),
-  ].filter(matchesOriginFilter);
+  ].filter((entry) => matchesOriginFilter(entry) && isNotSearchNoise(entry));
   if (preserved.length === 0) {
     return current;
   }

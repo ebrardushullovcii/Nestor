@@ -666,3 +666,81 @@ it("keeps long handoff text and every action inside the pane", async () => {
     /\bflex-wrap\b.*\bmin-w-0\b|\bmin-w-0\b.*\bflex-wrap\b/u,
   );
 });
+
+it("filters non-application job-board search noise and never surfaces internal answerLibrary keys in the Answer Sheet or clipboard copy", async () => {
+  const base = record();
+  const noisy = record({
+    reviewCard: {
+      ...base.reviewCard!,
+      pageUrl: "https://employer.example.test/job/95448019-af74-49fa-9bbc",
+      answers: [
+        {
+          fieldKey:
+            "https://employer.example.test/jobs||field:text:0|Join us — search — Open roles",
+          control: "text",
+          sourceId: "observed.c1",
+          question:
+            "Join us — search — We do IT together Remote Hybrid All Engineering Kotlin Developer",
+          answer: "Kotlin",
+          source: "shown on the form",
+          written: false,
+          groundedIn: [],
+        },
+        {
+          fieldKey:
+            "https://employer.example.test/job/95448019-af74-49fa-9bbc||field:text:0|Full name",
+          control: "text",
+          sourceId: "profile.fullName",
+          question: "Full name",
+          answer: "Sam Sample",
+          source: "chosen for this application",
+          written: false,
+          groundedIn: ["profile.fullName"],
+        },
+        {
+          fieldKey:
+            "https://employer.example.test/job/95448019-af74-49fa-9bbc||field:text:0|Expected pay",
+          control: "text",
+          sourceId: "answerLibrary.form_answer_31",
+          question: "Expected pay (B2B - PLN/h netto)",
+          answer: "76",
+          source:
+            'your saved answer "Salary expectation: is the pay range gross or net?"',
+          written: false,
+          groundedIn: [
+            "Expected pay from preferences.compensation: EUR 2,000-4,000/month net",
+            "answerLibrary.form_answer_31",
+          ],
+        },
+      ],
+    },
+  });
+
+  const pane = show(need(), noisy);
+  const list = within(
+    await pane.findByRole("list", { name: "Prepared answers" }),
+  );
+  expect(list.getAllByRole("listitem")).toHaveLength(2);
+  expect(pane.getByText(/2 answers, in the form’s order/u)).toBeTruthy();
+  expect(list.queryByText("Kotlin")).toBeNull();
+  expect(list.queryByText(/answerLibrary\./u)).toBeNull();
+  expect(list.queryByText(/form_answer_31/u)).toBeNull();
+  expect(list.queryByText(/preferences\.compensation/u)).toBeNull();
+
+  const nameRow = within(list.getByText("Full name").closest("li")!);
+  expect(nameRow.getByText("Based on Profile full name")).toBeTruthy();
+  const payRow = within(
+    list.getByText("Expected pay (B2B - PLN/h netto)").closest("li")!,
+  );
+  expect(
+    payRow.getByText(
+      /Based on Expected pay from Profile pay preference: EUR 2,000-4,000\/month net · your saved answer "Salary expectation: is the pay range gross or net\?"/u,
+    ),
+  ).toBeTruthy();
+
+  const copied = allAnswersText(noisy);
+  expect(copied).not.toContain("Kotlin");
+  expect(copied).not.toContain("answerLibrary.");
+  expect(copied).toContain("Full name\nSam Sample");
+  expect(copied).toContain("Expected pay (B2B - PLN/h netto)\n76");
+});

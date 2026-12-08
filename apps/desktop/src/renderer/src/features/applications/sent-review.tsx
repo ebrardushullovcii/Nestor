@@ -27,6 +27,10 @@ import {
   LEVEL_HINT,
   LEVEL_LABEL,
 } from "@renderer/features/shortlisted/resume-format";
+import {
+  formatReviewGrounding,
+  formatReviewLabel,
+} from "@renderer/features/needs-you/handoff-text";
 import { cn } from "@renderer/lib/cn";
 import { formatWhen } from "./tracker-format";
 
@@ -296,9 +300,19 @@ function CoverLetter(props: { text: string }) {
   );
 }
 
-function AnswerRow(props: { answer: ApplicationReviewAnswer; sent: boolean }) {
-  const { answer } = props;
+function AnswerRow(props: {
+  answer: ApplicationReviewAnswer;
+  details: ApplicationDetails;
+  sent: boolean;
+}) {
+  const { answer, details } = props;
   const text = reviewAnswerText(answer.answer);
+  const question = formatReviewLabel(answer.question, answer.source, details);
+  const groundedIn = formatReviewGrounding(
+    answer.groundedIn,
+    answer.source,
+    details,
+  );
   return (
     <div
       className={cn(
@@ -307,7 +321,7 @@ function AnswerRow(props: { answer: ApplicationReviewAnswer; sent: boolean }) {
       )}
       data-answer
     >
-      <dt className="text-foreground-soft">{answer.question}</dt>
+      <dt className="text-foreground-soft">{question}</dt>
       <dd className="relative whitespace-pre-wrap break-words text-foreground">
         {text}
         {answer.sourceId?.startsWith("observed.") ? (
@@ -319,14 +333,14 @@ function AnswerRow(props: { answer: ApplicationReviewAnswer; sent: boolean }) {
             written for this job
           </span>
         ) : null}
-        {answer.groundedIn.length > 0 ? (
+        {groundedIn.length > 0 ? (
           <span className="block text-xs text-foreground-muted">
-            Based on {answer.groundedIn.join(" · ")}
+            Based on {groundedIn.join(" · ")}
           </span>
         ) : null}
         {/* Beside the answer it copies, in the row's right gutter. */}
         <CopyIconButton
-          accessibleName={`answer to “${answer.question}”`}
+          accessibleName={`answer to “${question}”`}
           className="absolute -top-0.5 -right-7"
           text={text}
         />
@@ -337,9 +351,11 @@ function AnswerRow(props: { answer: ApplicationReviewAnswer; sent: boolean }) {
 
 function RecordedAnswers({
   answers,
+  details,
   sent,
 }: {
   answers: ApplicationReviewAnswer[];
+  details: ApplicationDetails;
   sent: boolean;
 }) {
   const [query, setQuery] = useState("");
@@ -416,6 +432,7 @@ function RecordedAnswers({
           {matching.map((answer, index) => (
             <AnswerRow
               answer={answer}
+              details={details}
               key={answer.fieldKey ?? `${answer.question}:${index}`}
               sent={sent}
             />
@@ -649,7 +666,11 @@ export function SentReview(props: { details: ApplicationDetails }) {
         {waiting}
         {card?.letter ? <CoverLetter text={card.letter.text} /> : null}
         {card?.answers.length ? (
-          <RecordedAnswers answers={card.answers} sent={false} />
+          <RecordedAnswers
+            answers={card.answers}
+            details={props.details}
+            sent={false}
+          />
         ) : null}
       </Disclosure>
     );
@@ -695,7 +716,7 @@ export function SentReview(props: { details: ApplicationDetails }) {
       {waiting}
       {card?.letter ? <CoverLetter text={card.letter.text} /> : null}
       {card?.answers.length ? (
-        <RecordedAnswers answers={card.answers} sent />
+        <RecordedAnswers answers={card.answers} details={props.details} sent />
       ) : (
         <section
           aria-label="Submitted answers"

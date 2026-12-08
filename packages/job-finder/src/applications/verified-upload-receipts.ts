@@ -643,6 +643,13 @@ export function selectReviewWithSendSnapshot(
   ) {
     return snapshotReview;
   }
+  // Never merge answers or pageUrl from a different origin (e.g. a paywalled
+  // aggregator primary tab) onto a submitted employer auxiliary-tab snapshot.
+  const snapshotOrigin = originOfUrl(snapshotReview.pageUrl);
+  const currentOrigin = originOfUrl(currentReview.pageUrl);
+  if (snapshotOrigin && currentOrigin && snapshotOrigin !== currentOrigin) {
+    return snapshotReview;
+  }
   // Preserve currentReview's answers when the final submit step showed no
   // text fields, while always honoring the send snapshot's exact attachment
   // list (including explicit [] so excluded attachments are never revived).

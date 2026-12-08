@@ -383,7 +383,15 @@ export function buildApplyFormObservation(
           .split(" — ")
           .map((part) => part.trim())
           .filter(Boolean),
-      ...(rawControl.pageChrome ? { pageChrome: true } : {}),
+      ...(rawControl.pageChrome ||
+      ((inputType === "search" ||
+        rawControl.role.toLowerCase() === "searchbox") &&
+        kind === "text" &&
+        !rawControl.required &&
+        !rawControl.selectedItems &&
+        rawControl.options.length === 0)
+        ? { pageChrome: true }
+        : {}),
       ...(kind === "radio" ||
       (kind === "checkbox" &&
         (rawControl.choiceGroupKey || !rawControl.required))

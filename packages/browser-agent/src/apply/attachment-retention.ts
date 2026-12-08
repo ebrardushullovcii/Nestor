@@ -919,6 +919,9 @@ export function reconcileTrackedAttachments(input: {
       preservedVerificationFieldKeys?.has(key),
     );
     if (!field && lifecycle.state === "rejected") {
+      if (sendingFormActive || preservedByBoundVerification) {
+        continue;
+      }
       if (currentScreen) {
         liveStatuses.push({
           field: attempt.entry.controlLabel,
@@ -1031,6 +1034,13 @@ export function reconcileTrackedAttachments(input: {
           status: lifecycle.uploadStatus,
           ...(lifecycle.error ? { error: lifecycle.error } : {}),
         });
+      }
+      // While a main-tab send is active or waiting on verification, a form
+      // that clears its file inputs on submit must not erase pre-send receipts
+      // or record bogus post-submit invalidations. If the send later fails,
+      // clearing `sendingForm` re-reconciles immediately and records any real reset.
+      if (sendingFormActive || preservedByBoundVerification) {
+        continue;
       }
       const confirmedBefore =
         reviewAttachments.get(key)?.fileName.toLowerCase() ===

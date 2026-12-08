@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { ApplicationDetails } from "@nestor/contracts";
-import { handoffText } from "./handoff-text";
+import {
+  formatReviewGrounding,
+  formatReviewLabel,
+  handoffText,
+} from "./handoff-text";
 
 const record = {
   resumeFileName: "sam-sample-resume.pdf",
@@ -41,5 +45,30 @@ describe("handoffText", () => {
   it("leaves ordinary text alone", () => {
     const text = "Open the documents page and attach your resume_final.pdf.";
     expect(handoffText(text, record)).toBe(text);
+  });
+
+  it("rewrites internal answerLibrary and form_answer keys in grounding notes and labels", () => {
+    expect(
+      formatReviewGrounding(
+        [
+          "Expected pay from preferences.compensation: EUR 2,000-4,000/month net",
+          "answerLibrary.form_answer_31",
+          "Saved answer form_answer_32: open to sponsorship",
+        ],
+        'your saved answer "Salary expectation"',
+        record,
+      ),
+    ).toEqual([
+      "Expected pay from Profile pay preference: EUR 2,000-4,000/month net",
+      'your saved answer "Salary expectation"',
+      "Saved answer: open to sponsorship",
+    ]);
+    expect(
+      formatReviewLabel(
+        "answerLibrary.form_answer_31",
+        'your saved answer "Salary expectation"',
+        record,
+      ),
+    ).toBe('your saved answer "Salary expectation"');
   });
 });

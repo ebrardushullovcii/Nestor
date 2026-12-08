@@ -8,13 +8,15 @@ import {
   SquareCheck,
   X,
 } from "lucide-react";
-import type {
-  ApplicationDetails,
-  ApplicationReviewAnswer,
+import {
+  isNonApplicationSearchAnswer,
+  type ApplicationDetails,
+  type ApplicationReviewAnswer,
 } from "@nestor/contracts";
 import { Button } from "@renderer/components/ui/button";
 import { Disclosure } from "@renderer/components/ui/disclosure";
 import { CopyButton } from "@renderer/features/job-finder/components/copy-button";
+import { formatReviewGrounding, formatReviewLabel } from "./handoff-text";
 
 /** Controls where the person picks an option rather than typing. */
 const CHOICE_CONTROLS = new Set(["select", "combobox", "radio", "checkbox"]);
@@ -47,6 +49,16 @@ export function handAnswer(answer: ApplicationReviewAnswer): {
   return { kind: "text", values: [answer.answer] };
 }
 
+function answerSheetRows(
+  details: ApplicationDetails | null | undefined,
+): ApplicationReviewAnswer[] {
+  const card = details?.reviewCard;
+  if (!card?.answers.length) return [];
+  return card.answers.filter(
+    (answer) => !isNonApplicationSearchAnswer(answer, card.pageUrl),
+  );
+}
+
 /** What Copy puts on the clipboard for one answer. */
 function answerText(answer: ApplicationReviewAnswer): string {
   return handAnswer(answer).values.join(", ");
@@ -55,12 +67,14 @@ function answerText(answer: ApplicationReviewAnswer): string {
 /** Every answer under its question, followed by the resume's file path. */
 export function allAnswersText(details: ApplicationDetails): string {
   const card = details.reviewCard;
+  const rows = answerSheetRows(details);
   return [
-    ...(card?.answers ?? []).map(
-      (answer) => `${answer.question}\n${answerText(answer)}`,
+    ...rows.map(
+      (answer) =>
+        `${formatReviewLabel(answer.question, answer.source, details)}\n${answerText(answer)}`,
     ),
     ...(card?.letter &&
-    !card.answers.some((answer) => answer.answer === card.letter?.text)
+    !rows.some((answer) => answer.answer === card.letter?.text)
       ? [`Cover letter\n${card.letter.text}`]
       : []),
     ...(details.resumeFilePath
@@ -153,24 +167,28 @@ function Step(props: {
 
 function AnswerRow(props: {
   answer: ApplicationReviewAnswer;
+  record: ApplicationDetails | null | undefined;
   disabled: boolean;
 }) {
-  const { answer } = props;
+  const { answer, record } = props;
   const hand = handAnswer(answer);
-  const groundedIn = (answer.groundedIn ?? [])
-    .map((entry) => entry.trim())
-    .filter(Boolean);
+  const question = formatReviewLabel(answer.question, answer.source, record);
+  const groundedIn = formatReviewGrounding(
+    answer.groundedIn,
+    answer.source,
+    record,
+  );
   return (
     <li
       className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1 px-3 py-2.5"
-      data-own-browser-answer={answer.fieldKey ?? answer.question}
+      data-own-browser-answer={answer.fieldKey ?? question}
     >
       <p className="min-w-0 break-words text-xs text-foreground-soft [overflow-wrap:anywhere]">
-        {answer.question}
+        {question}
       </p>
       <div className="row-span-2 -mr-1">
         <CopyButton
-          accessibleName={`answer to “${answer.question}”`}
+          accessibleName={`answer to “${question}”`}
           disabled={props.disabled}
           text={answerText(answer)}
         />
@@ -313,11 +331,13 @@ export function OwnBrowserFinish(props: {
   onSettle: ((sent: boolean) => void) | null;
 }) {
   const { record } = props;
-  const answers = record?.reviewCard?.answers ?? [];
+  const answers = answerSheetRows(record);
   const letter = record?.reviewCard?.letter ?? null;
-  const letterGroundedIn = (letter?.groundedIn ?? [])
-    .map((entry) => entry.trim())
-    .filter(Boolean);
+  const letterGroundedIn = formatReviewGrounding(
+    letter?.groundedIn,
+    null,
+    record,
+  );
   const files = record ? finishFiles(record) : [];
   const hasMixedAttachmentState =
     files.some((file) => file.attached) && files.some((file) => !file.attached);
@@ -413,6 +433,7 @@ export function OwnBrowserFinish(props: {
                   answer={answer}
                   disabled={props.disabled}
                   key={answer.fieldKey ?? `${answer.question}:${index}`}
+                  record={record}
                 />
               ))}
             </ul>

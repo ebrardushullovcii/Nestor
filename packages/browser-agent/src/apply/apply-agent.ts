@@ -117,6 +117,7 @@ import {
   collectObservedEmployerUrls,
   collectOwnBrowserAuxiliaryAttachments,
   createAuxiliaryTabFormState,
+  hasApplicantEmployerFormWork,
   isKnownEmployerUrl,
   isSessionSubStepUrl,
   mergeOwnBrowserFilled,
@@ -136,6 +137,13 @@ import {
   type EmployerAuxiliaryPrePressResult,
   type EmployerAuxiliarySendSnapshot,
 } from "./employer-auxiliary-send";
+import {
+  buildPrimaryPrePressSnapshot as buildPrimaryPrePressSnapshotImpl,
+  resolveOutOfBandAuxiliarySnapshot,
+  resolveOutOfBandPrimarySnapshot as resolveOutOfBandPrimarySnapshotImpl,
+  type PrimaryOutOfBandPrePress,
+  type PrimarySendSnapshot,
+} from "./pre-action-snapshots";
 import {
   controlValueFingerprint,
   countPositiveNonEditableFileMentionsBySurface,
@@ -417,15 +425,14 @@ async function runApplyAgentPrivate(
     string,
     EmployerAuxiliarySendSnapshot
   >();
-  const primarySendSnapshots = new Map<
+  const primarySendSnapshots = new Map<string, PrimarySendSnapshot>();
+  let lastPrimaryPreActionSnapshot: PrimaryOutOfBandPrePress | null = null;
+  const lastAuxPreActionSnapshots = new Map<
     string,
-    {
-      finalUrl: string | null;
-      reviewFilled: ApplyAgentResult["filled"];
-      observedFieldKeys: string[];
-      attachments: ApplyAgentResult["attachments"];
-    }
+    EmployerAuxiliaryPrePressResult
   >();
+  let lastClosedAuxPreActionSnapshot: EmployerAuxiliaryPrePressResult | null =
+    null;
   const getOrCreateAuxTabForm = (tabId: string): AuxiliaryTabFormState => {
     let state = auxiliaryTabForms.get(tabId);
     if (!state) {
@@ -832,6 +839,21 @@ async function runApplyAgentPrivate(
   ): boolean =>
     !isPrivateAuxTab(observation, tabId) &&
     employerBoundAuxiliaryTabs.has(tabId);
+  const isPromotableEmployerAuxTab = (
+    observation: ApplyFormObservation,
+    tabId: string,
+  ): boolean =>
+    !isPrivateAuxTab(observation, tabId) &&
+    (employerBoundAuxiliaryTabs.has(tabId) ||
+      hasApplicantEmployerFormWork(observation, auxiliaryTabForms.get(tabId)));
+  const promoteEmployerAuxTab = (
+    observation: ApplyFormObservation,
+    tabId: string,
+  ): boolean => {
+    if (!isPromotableEmployerAuxTab(observation, tabId)) return false;
+    employerBoundAuxiliaryTabs.add(tabId);
+    return true;
+  };
   const tabScreenKey = (observation: ApplyFormObservation): string => {
     const auxId = auxiliaryTab(observation)?.id;
     return auxId
@@ -1472,6 +1494,13 @@ async function runApplyAgentPrivate(
       privateAuxiliaryTabs.add(activeAuxiliary.id);
       employerBoundAuxiliaryTabs.delete(activeAuxiliary.id);
       auxiliaryTabForms.delete(activeAuxiliary.id);
+      lastAuxPreActionSnapshots.delete(activeAuxiliary.id);
+      if (
+        lastClosedAuxPreActionSnapshot?.sendSnapshot.tabId ===
+        activeAuxiliary.id
+      ) {
+        lastClosedAuxPreActionSnapshot = null;
+      }
       setAuxiliaryVerificationTraceOmitted(true);
       rememberPrivateMailboxText(
         [
@@ -1502,7 +1531,14 @@ async function runApplyAgentPrivate(
         next.tabs.filter((tab) => !tab.primary).map((tab) => tab.id),
       );
       for (const tabId of [...auxiliaryTabForms.keys()]) {
-        if (!openAuxIds.has(tabId)) auxiliaryTabForms.delete(tabId);
+        if (!openAuxIds.has(tabId)) {
+          const preAction = lastAuxPreActionSnapshots.get(tabId);
+          if (preAction && !privateAuxiliaryTabs.has(tabId)) {
+            lastClosedAuxPreActionSnapshot = preAction;
+          }
+          lastAuxPreActionSnapshots.delete(tabId);
+          auxiliaryTabForms.delete(tabId);
+        }
       }
       for (const tabId of [...employerBoundAuxiliaryTabs]) {
         if (!openAuxIds.has(tabId)) employerBoundAuxiliaryTabs.delete(tabId);
@@ -1531,23 +1567,27 @@ async function runApplyAgentPrivate(
           collectObservedEmployerUrls(observedEmployerUrls, {
             observation: next,
           });
-          const tabState = getOrCreateAuxTabForm(activeAuxiliary.id);
-          resetAuxiliaryTabFormForRouteChange(
-            tabState,
-            next,
-            sendingAuxiliaryTab?.tabId === activeAuxiliary.id,
-          );
-          reconcileReviewFormBucket({
-            bucket: tabState,
-            next,
-            fieldKeyFor,
-            reviewLabel,
-            missingChoiceQuestion,
-            isPrivateReviewValue,
-            safePageUrl,
-            nowIso: () => now().toISOString(),
-          });
         }
+        // Track non-private auxiliary form state strictly in memory so an
+        // employer ATS opened via open_tab after a board paywall retains its
+        // URL, filled answers, and native upload labels if promoted on submit,
+        // without persisting unbound custom webmail drafts.
+        const tabState = getOrCreateAuxTabForm(activeAuxiliary.id);
+        resetAuxiliaryTabFormForRouteChange(
+          tabState,
+          next,
+          sendingAuxiliaryTab?.tabId === activeAuxiliary.id,
+        );
+        reconcileReviewFormBucket({
+          bucket: tabState,
+          next,
+          fieldKeyFor,
+          reviewLabel,
+          missingChoiceQuestion,
+          isPrivateReviewValue,
+          safePageUrl,
+          nowIso: () => now().toISOString(),
+        });
       }
       return;
     }
@@ -2351,7 +2391,7 @@ async function runApplyAgentPrivate(
     if (observation) {
       const activeAux = auxiliaryTab(observation);
       if (
-        (!activeAux || isTrackedEmployerAuxTab(observation, activeAux.id)) &&
+        (!activeAux || isPromotableEmployerAuxTab(observation, activeAux.id)) &&
         observation.url &&
         !isVerificationMailboxUrl(observation.url)
       ) {
@@ -2374,12 +2414,98 @@ async function runApplyAgentPrivate(
     }
     return true;
   };
+  const buildPrimaryPrePressSnapshot = (
+    observation: ApplyFormObservation | null,
+  ): PrimaryOutOfBandPrePress | null =>
+    buildPrimaryPrePressSnapshotImpl({
+      observation,
+      isAuxiliaryTab: (obs) => Boolean(auxiliaryTab(obs)),
+      safeReviewFilled,
+      reviewAttachments,
+      attemptedAttachments,
+      observedFields,
+      redactText: redactVerificationText,
+    });
+  const capturePreActionSnapshot = (
+    observation: ApplyFormObservation | null,
+  ): void => {
+    if (!observation) return;
+    const activeAux = auxiliaryTab(observation);
+    if (!activeAux) {
+      lastPrimaryPreActionSnapshot = buildPrimaryPrePressSnapshot(observation);
+      return;
+    }
+    if (!isPromotableEmployerAuxTab(observation, activeAux.id)) {
+      lastAuxPreActionSnapshots.delete(activeAux.id);
+      return;
+    }
+    const auxSnap = buildLiveEmployerAuxiliaryPrePressSnapshot({
+      observation,
+      activeAuxTabId: activeAux.id,
+      auxiliaryTabForms,
+      reviewAttachments,
+      attemptedAttachments,
+      isSafeValue: isSafeReviewEntry,
+      redactText: redactVerificationText,
+    });
+    if (
+      auxSnap &&
+      (auxSnap.sendSnapshot.reviewFilled.length > 0 ||
+        auxSnap.sendSnapshot.attachments.length > 0)
+    ) {
+      lastAuxPreActionSnapshots.set(activeAux.id, auxSnap);
+    } else {
+      lastAuxPreActionSnapshots.delete(activeAux.id);
+    }
+  };
+  const resolveOutOfBandAuxSnapshot = (
+    observation: ApplyFormObservation | null,
+    targetSendId: string | undefined,
+  ): EmployerAuxiliaryPrePressResult | null =>
+    resolveOutOfBandAuxiliarySnapshot({
+      observation,
+      targetSendId,
+      activeAuxTabId: observation ? auxiliaryTab(observation)?.id : undefined,
+      employerAuxiliarySendSnapshots,
+      canBindAuxiliarySnapshotToSend,
+      promoteEmployerAuxTab,
+      auxiliaryTabForms,
+      reviewAttachments,
+      attemptedAttachments,
+      lastAuxPreActionSnapshots,
+      lastClosedAuxPreActionSnapshot,
+      primaryFilledCount: filled.length,
+      isSafeValue: isSafeReviewEntry,
+      redactText: redactVerificationText,
+    });
+  const resolveOutOfBandPrimarySnapshot = (
+    observation: ApplyFormObservation | null,
+    targetSendId: string | undefined,
+  ): PrimaryOutOfBandPrePress | null =>
+    resolveOutOfBandPrimarySnapshotImpl({
+      receiptOnly,
+      observation,
+      primaryObservation,
+      targetSendId,
+      primarySendSnapshots,
+      employerAuxiliarySendSnapshots,
+      priorSendCallIds,
+      pressedSendTabId: targetSendId
+        ? pressedSends.get(targetSendId)?.tabId
+        : undefined,
+      primaryFilledCount: filled.length,
+      attemptedAttachments,
+      lastPrimaryPreActionSnapshot,
+      isAuxiliaryTab: (obs) => Boolean(auxiliaryTab(obs)),
+      buildPrimarySnapshot: buildPrimaryPrePressSnapshot,
+    });
   const reportFinishedSend = async (
     report: ApplyFinishSendOutcome,
     callId: string,
     preCloseObservation: ApplyFormObservation | null,
     preCloseSafePageUrl: string | null,
     pendingAuxPrePress: EmployerAuxiliaryPrePressResult | null,
+    pendingPrimaryPrePress: PrimaryOutOfBandPrePress | null,
   ): Promise<string | null> => {
     const knownSendCallId =
       report.sendCallId ?? [...sendDecisions.keys()].at(-1);
@@ -2388,6 +2514,23 @@ async function runApplyAgentPrivate(
       return "The send ledger is unavailable in this run.";
     if (receiptOnly && report.outcome === "waiting")
       return "Verification-only check cannot arm or continue a waiting verification step. Record confirmed, failed, or uncertain based on employer site and mailbox evidence.";
+    const attachAuxPrePress = Boolean(
+      report.outcome === "confirmed" &&
+      pendingAuxPrePress &&
+      !employerAuxiliarySendSnapshots.has(sendCallId) &&
+      canBindAuxiliarySnapshotToSend(
+        sendCallId,
+        pendingAuxPrePress.sendSnapshot.tabId,
+      ),
+    );
+    const attachPrimaryPrePress = Boolean(
+      !attachAuxPrePress &&
+      report.outcome === "confirmed" &&
+      pendingPrimaryPrePress &&
+      !primarySendSnapshots.has(sendCallId) &&
+      !employerAuxiliarySendSnapshots.has(sendCallId) &&
+      !priorSendCallIds.has(sendCallId),
+    );
     const result = await config.recordSendOutcome({
       outcome: report.outcome,
       evidence: sanitizeDurableMailboxEvidence(report.evidence),
@@ -2400,15 +2543,11 @@ async function runApplyAgentPrivate(
         preCloseObservation,
         preCloseSafePageUrl,
       ),
-      ...(report.outcome === "confirmed" &&
-      pendingAuxPrePress &&
-      !employerAuxiliarySendSnapshots.has(sendCallId) &&
-      canBindAuxiliarySnapshotToSend(
-        sendCallId,
-        pendingAuxPrePress.sendSnapshot.tabId,
-      )
-        ? { prePressSnapshot: pendingAuxPrePress.prePressSnapshot }
-        : {}),
+      ...(attachAuxPrePress
+        ? { prePressSnapshot: pendingAuxPrePress!.prePressSnapshot }
+        : attachPrimaryPrePress
+          ? { prePressSnapshot: pendingPrimaryPrePress!.prePressSnapshot }
+          : {}),
       ...(report.outcome === "waiting"
         ? { verificationForm: verificationFormForReport(sendCallId) }
         : {}),
@@ -2435,6 +2574,25 @@ async function runApplyAgentPrivate(
       ) {
         sendAttachmentSnapshots.set(recordedCallId, [
           ...pendingAuxPrePress.sendSnapshot.attachments,
+        ]);
+      }
+    } else if (
+      report.outcome === "confirmed" &&
+      !result.priorAttempt &&
+      pendingPrimaryPrePress &&
+      !primarySendSnapshots.has(recordedCallId) &&
+      !employerAuxiliarySendSnapshots.has(recordedCallId)
+    ) {
+      primarySendSnapshots.set(
+        recordedCallId,
+        pendingPrimaryPrePress.sendSnapshot,
+      );
+      if (
+        !sendAttachmentSnapshots.has(recordedCallId) &&
+        pendingPrimaryPrePress.sendSnapshot.attachments.length > 0
+      ) {
+        sendAttachmentSnapshots.set(recordedCallId, [
+          ...pendingPrimaryPrePress.sendSnapshot.attachments,
         ]);
       }
     }
@@ -2495,7 +2653,7 @@ async function runApplyAgentPrivate(
             forPerson: proposal.forPerson,
             before,
             isPrivateTab: isPrivateAuxTab,
-            isEmployerBoundTab: isTrackedEmployerAuxTab,
+            isEmployerBoundTab: isPromotableEmployerAuxTab,
             primaryHasFormWork:
               filled.length > 0 ||
               [...attemptedAttachments.values()].some(
@@ -2517,40 +2675,37 @@ async function runApplyAgentPrivate(
       const preCloseSafePageUrl =
         preCloseObservation &&
         (!preCloseActiveAux ||
-          isTrackedEmployerAuxTab(preCloseObservation, preCloseActiveAux.id)) &&
+          isPromotableEmployerAuxTab(
+            preCloseObservation,
+            preCloseActiveAux.id,
+          )) &&
         preCloseObservation.url &&
         !isVerificationMailboxUrl(preCloseObservation.url)
           ? preCloseObservation.url
           : null;
       let pendingOutOfBandAuxPrePress: EmployerAuxiliaryPrePressResult | null =
         null;
-      // If confirming an out-of-band send on the active bound employer
-      // auxiliary tab via finish.sendOutcome, capture its snapshot before
-      // closing auxiliary tabs (never attaching it to a primary or prior send).
+      let pendingOutOfBandPrimaryPrePress: PrimaryOutOfBandPrePress | null =
+        null;
+      // If confirming an out-of-band send on the active employer auxiliary tab
+      // or main tab via finish.sendOutcome, capture its snapshot before closing
+      // auxiliary tabs (never attaching it to an unrelated or prior send).
       if (
         before &&
         !pendingAuxiliaryHandoff &&
         proposal.sendOutcome?.outcome === "confirmed"
       ) {
-        const activeAux = auxiliaryTab(before);
         const targetSendId =
           proposal.sendOutcome.sendCallId ?? [...sendDecisions.keys()].at(-1);
-        if (
-          activeAux &&
-          isTrackedEmployerAuxTab(before, activeAux.id) &&
-          !(targetSendId && employerAuxiliarySendSnapshots.has(targetSendId)) &&
-          canBindAuxiliarySnapshotToSend(targetSendId, activeAux.id)
-        ) {
-          pendingOutOfBandAuxPrePress =
-            buildLiveEmployerAuxiliaryPrePressSnapshot({
-              observation: before,
-              activeAuxTabId: activeAux.id,
-              auxiliaryTabForms,
-              reviewAttachments,
-              attemptedAttachments,
-              isSafeValue: isSafeReviewEntry,
-              redactText: redactVerificationText,
-            });
+        pendingOutOfBandAuxPrePress = resolveOutOfBandAuxSnapshot(
+          before,
+          targetSendId,
+        );
+        if (!pendingOutOfBandAuxPrePress) {
+          pendingOutOfBandPrimaryPrePress = resolveOutOfBandPrimarySnapshot(
+            before,
+            targetSendId,
+          );
         }
       }
       let reportedFinishSend = false;
@@ -2564,6 +2719,7 @@ async function runApplyAgentPrivate(
           preCloseObservation,
           preCloseSafePageUrl,
           pendingOutOfBandAuxPrePress,
+          pendingOutOfBandPrimaryPrePress,
         );
         if (error) {
           if (pendingAuxiliaryHandoff) {
@@ -2617,6 +2773,7 @@ async function runApplyAgentPrivate(
           preCloseObservation,
           preCloseSafePageUrl,
           pendingOutOfBandAuxPrePress,
+          pendingOutOfBandPrimaryPrePress,
         );
         if (error) {
           if (pendingAuxiliaryHandoff) {
@@ -2715,6 +2872,9 @@ async function runApplyAgentPrivate(
           content: `Send ledger: sendCallId=${uncertainSend} remains uncertain. Inspect the employer site or mailbox and record its outcome. If you decide to press Send again, use submit_application so the new press gets its own intent.${includePage ? `\n\n${describeView(before)}` : ""}`,
         };
     }
+    if (proposal.tool === "click" || proposal.tool === "follow_link") {
+      capturePreActionSnapshot(before);
+    }
     if (!auxiliaryTab(before) && "ref" in proposal && proposal.ref)
       receipts.wrote(before, proposal.ref);
     latestSelectResult = null;
@@ -2755,8 +2915,11 @@ async function runApplyAgentPrivate(
     // press is still open in the ledger.
     if (outcome.kind === "attached") {
       const activeAux = auxiliaryTab(before);
-      if (!activeAux) sendingForm = null;
-      else if (sendingAuxiliaryTab?.tabId === activeAux.id)
+      if (!activeAux) {
+        sendingForm = null;
+        lastPrimaryPreActionSnapshot = null;
+        lastClosedAuxPreActionSnapshot = null;
+      } else if (sendingAuxiliaryTab?.tabId === activeAux.id)
         sendingAuxiliaryTab = null;
     }
     if (
@@ -2765,7 +2928,7 @@ async function runApplyAgentPrivate(
       proposal.text.trim()
     ) {
       const activeAux = auxiliaryTab(before);
-      if (!activeAux || isTrackedEmployerAuxTab(before, activeAux.id)) {
+      if (!activeAux || !isPrivateAuxTab(before, activeAux.id)) {
         const targetBucket = activeAux
           ? getOrCreateAuxTabForm(activeAux.id)
           : primaryBucket;
@@ -2797,7 +2960,7 @@ async function runApplyAgentPrivate(
     switch (outcome.kind) {
       case "filled": {
         const activeAux = auxiliaryTab(before);
-        if (activeAux && !isTrackedEmployerAuxTab(before, activeAux.id)) {
+        if (activeAux && isPrivateAuxTab(before, activeAux.id)) {
           observe(outcome.observation);
           content =
             "Updated the auxiliary tab field; its contents are not saved as application answers.";
@@ -2872,15 +3035,27 @@ async function runApplyAgentPrivate(
             ? " The field showed this same value before the write; the write did not change it."
             : "";
         content =
-          outcome.valueReadability === "opaque"
-            ? `${entry.label} holds an opaque internal value whose visible label could not be read${requestedValue !== undefined ? ` (requested ${JSON.stringify(requestedValue)})` : ""}.${outcome.stateNote ?? ""}`
-            : outcome.valueReadability === "unreadable"
-              ? `${entry.label} selection could not be read back from the custom control${requestedValue !== undefined ? ` (requested ${JSON.stringify(requestedValue)})` : ""}.${outcome.stateNote ?? ""}`
-              : searchQueryOnly
-                ? `${entry.label} has search text ${JSON.stringify(afterControl.value.trim())}; nothing selected yet.${outcome.stateNote ?? ""}`
-                : !entry.answer.value.trim() && requestedValue?.trim()
-                  ? `${entry.label} is now empty (requested ${JSON.stringify(requestedValue)}).${outcome.stateNote ?? ""}`
-                  : `${entry.label} now holds ${JSON.stringify(entry.answer.value)}${requested}.${unchanged}${outcome.stateNote ?? ""}`;
+          activeAux && !isTrackedEmployerAuxTab(before, activeAux.id)
+            ? outcome.valueReadability === "opaque"
+              ? "Updated the auxiliary tab field; its visible label could not be read."
+              : outcome.valueReadability === "unreadable"
+                ? "Updated the auxiliary tab field; the selection could not be read back."
+                : searchQueryOnly
+                  ? "Entered search text in the auxiliary tab field; nothing selected yet."
+                  : !entry.answer.value.trim() && requestedValue?.trim()
+                    ? "Updated the auxiliary tab field; the field is now empty."
+                    : unchanged
+                      ? "Updated the auxiliary tab field; the field value did not change."
+                      : "Updated the auxiliary tab field."
+            : outcome.valueReadability === "opaque"
+              ? `${entry.label} holds an opaque internal value whose visible label could not be read${requestedValue !== undefined ? ` (requested ${JSON.stringify(requestedValue)})` : ""}.${outcome.stateNote ?? ""}`
+              : outcome.valueReadability === "unreadable"
+                ? `${entry.label} selection could not be read back from the custom control${requestedValue !== undefined ? ` (requested ${JSON.stringify(requestedValue)})` : ""}.${outcome.stateNote ?? ""}`
+                : searchQueryOnly
+                  ? `${entry.label} has search text ${JSON.stringify(afterControl.value.trim())}; nothing selected yet.${outcome.stateNote ?? ""}`
+                  : !entry.answer.value.trim() && requestedValue?.trim()
+                    ? `${entry.label} is now empty (requested ${JSON.stringify(requestedValue)}).${outcome.stateNote ?? ""}`
+                    : `${entry.label} now holds ${JSON.stringify(entry.answer.value)}${requested}.${unchanged}${outcome.stateNote ?? ""}`;
         break;
       }
       case "attached": {
@@ -3000,10 +3175,10 @@ async function runApplyAgentPrivate(
             pendingReplaced,
           }),
         );
-        const isBoundAuxUpload = Boolean(
-          activeAux && isTrackedEmployerAuxTab(before, activeAux.id),
+        const isNonPrivateAuxUpload = Boolean(
+          activeAux && !isPrivateAuxTab(before, activeAux.id),
         );
-        if (isBoundAuxUpload && activeAux) {
+        if (isNonPrivateAuxUpload && activeAux) {
           const tabState = getOrCreateAuxTabForm(activeAux.id);
           tabState.hasFormWork = true;
           tabState.lastWorkOrder = ++auxWorkOrder;
@@ -3016,7 +3191,7 @@ async function runApplyAgentPrivate(
           retained.documentId === entry.documentId &&
           retained.savedSha256 === entry.savedSha256,
         );
-        if (attachedThisUpload && isBoundAuxUpload && activeAux) {
+        if (attachedThisUpload && isNonPrivateAuxUpload && activeAux) {
           supersedeAuxiliarySlotOnUpload({
             tabState: getOrCreateAuxTabForm(activeAux.id),
             tabId: activeAux.id,
@@ -3101,7 +3276,7 @@ async function runApplyAgentPrivate(
         const activeAuxiliaryTab = auxiliaryTab(prePress);
         const isTrackedEmployerAux = Boolean(
           activeAuxiliaryTab &&
-          isTrackedEmployerAuxTab(prePress, activeAuxiliaryTab.id),
+          promoteEmployerAuxTab(prePress, activeAuxiliaryTab.id),
         );
         const trackedAuxTabState =
           isTrackedEmployerAux && activeAuxiliaryTab
@@ -3815,6 +3990,9 @@ async function runApplyAgentPrivate(
           if (visual) {
             visualBefore = page;
             keyboardBefore = page;
+            if (definition.function.name === "press_key") {
+              capturePreActionSnapshot(page);
+            }
             return visual.execute(raw, context);
           }
           const parsed = parseApplyProposal(definition.function.name, raw);
@@ -4346,26 +4524,17 @@ async function runApplyAgentPrivate(
             "Verification-only check cannot arm or continue a waiting verification step. Record confirmed, failed, or uncertain based on employer site and mailbox evidence.",
         };
       let outOfBandAuxPrePress: EmployerAuxiliaryPrePressResult | null = null;
-      if (
-        parsed.data.outcome === "confirmed" &&
-        !employerAuxiliarySendSnapshots.has(parsed.data.sendCallId) &&
-        page
-      ) {
-        const activeAux = auxiliaryTab(page);
-        if (
-          activeAux &&
-          isTrackedEmployerAuxTab(page, activeAux.id) &&
-          canBindAuxiliarySnapshotToSend(parsed.data.sendCallId, activeAux.id)
-        ) {
-          outOfBandAuxPrePress = buildLiveEmployerAuxiliaryPrePressSnapshot({
-            observation: page,
-            activeAuxTabId: activeAux.id,
-            auxiliaryTabForms,
-            reviewAttachments,
-            attemptedAttachments,
-            isSafeValue: isSafeReviewEntry,
-            redactText: redactVerificationText,
-          });
+      let outOfBandPrimaryPrePress: PrimaryOutOfBandPrePress | null = null;
+      if (parsed.data.outcome === "confirmed") {
+        outOfBandAuxPrePress = resolveOutOfBandAuxSnapshot(
+          page,
+          parsed.data.sendCallId,
+        );
+        if (!outOfBandAuxPrePress) {
+          outOfBandPrimaryPrePress = resolveOutOfBandPrimarySnapshot(
+            page,
+            parsed.data.sendCallId,
+          );
         }
       }
       const result = await config.recordSendOutcome({
@@ -4374,7 +4543,9 @@ async function runApplyAgentPrivate(
         pageUrl: safeSendReportPageUrl(parsed.data.sendCallId, page),
         ...(outOfBandAuxPrePress
           ? { prePressSnapshot: outOfBandAuxPrePress.prePressSnapshot }
-          : {}),
+          : outOfBandPrimaryPrePress
+            ? { prePressSnapshot: outOfBandPrimaryPrePress.prePressSnapshot }
+            : {}),
         ...(parsed.data.outcome === "waiting"
           ? {
               verificationForm: verificationFormForReport(
@@ -4433,6 +4604,25 @@ async function runApplyAgentPrivate(
           ) {
             sendAttachmentSnapshots.set(sendCallId, [
               ...outOfBandAuxPrePress.sendSnapshot.attachments,
+            ]);
+          }
+        } else if (
+          parsed.data.outcome === "confirmed" &&
+          !result.priorAttempt &&
+          outOfBandPrimaryPrePress &&
+          !primarySendSnapshots.has(sendCallId) &&
+          !employerAuxiliarySendSnapshots.has(sendCallId)
+        ) {
+          primarySendSnapshots.set(
+            sendCallId,
+            outOfBandPrimaryPrePress.sendSnapshot,
+          );
+          if (
+            !sendAttachmentSnapshots.has(sendCallId) &&
+            outOfBandPrimaryPrePress.sendSnapshot.attachments.length > 0
+          ) {
+            sendAttachmentSnapshots.set(sendCallId, [
+              ...outOfBandPrimaryPrePress.sendSnapshot.attachments,
             ]);
           }
         }

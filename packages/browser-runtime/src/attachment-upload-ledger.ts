@@ -60,6 +60,8 @@ interface UploadRecord {
   refusalBody?: unknown;
   /** Held back by Nestor's own fence; the site never saw it. */
   blocked: boolean;
+  /** Cancelled by navigation/page unload (`net::ERR_ABORTED`), not refused by the server. */
+  aborted?: boolean;
   /**
    * The exact file the fence's upload permit let this request carry. A
    * request with one is a carrier whatever its content type.
@@ -462,9 +464,9 @@ export function watchAttachmentUploads(page: Page): void {
     if (!record || record.completedAt !== null) return;
     // Held back by Nestor's own fence, not refused by the site: a file it
     // held back is not attached. A held-back autosave says nothing.
-    record.blocked = /BLOCKED_BY_CLIENT/iu.test(
-      request.failure()?.errorText ?? "",
-    );
+    const errorText = request.failure()?.errorText ?? "";
+    record.blocked = /BLOCKED_BY_CLIENT/iu.test(errorText);
+    record.aborted = /ERR_ABORTED/iu.test(errorText);
     record.status = "rejected";
     record.completedAt = ++answered;
   });
@@ -579,10 +581,11 @@ function attachmentUploadEvidence(
         record.status === "rejected" &&
         order(record) > after &&
         (record.carriesFile ||
-          record.httpStatus === undefined ||
-          record.httpStatus >= 400 ||
-          record.blocked ||
-          refusesAttachment(record.refusalBody, name)),
+          (!record.aborted &&
+            (record.httpStatus === undefined ||
+              record.httpStatus >= 400 ||
+              record.blocked ||
+              refusesAttachment(record.refusalBody, name)))),
     )
   )
     return evidence("rejected");

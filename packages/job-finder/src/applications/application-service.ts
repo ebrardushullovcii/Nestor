@@ -3308,9 +3308,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                     outcome.reviewCard,
                   )
                 : filteredEarlierBase;
-              review = filterInvalidatedReviewAttachments(
+              const mergedPreparedReview =
                 outcome.result.readyToSend ||
-                  ["submitted", "uncertain"].includes(outcome.result.outcome)
+                ["submitted", "uncertain"].includes(outcome.result.outcome)
                   ? filteredRetainedReview && outcome.reviewCard
                     ? mergeApplyReviewCards(
                         scopeReviewCardToSameOrigin(
@@ -3333,10 +3333,20 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                             "ready_to_send",
                           ].includes(outcome.result.outcome),
                       },
-                    ),
-                attemptProgress?.invalidatedUploadReceipts,
-                attemptProgress?.pageUrl,
-              );
+                    );
+              const preparedFromConfirmedSend =
+                outcome.result.outcome === "submitted" &&
+                Boolean(
+                  sentDuringPreparation &&
+                  sendSnapshots.has(sentDuringPreparation.idempotencyKey),
+                );
+              review = preparedFromConfirmedSend
+                ? mergedPreparedReview
+                : filterInvalidatedReviewAttachments(
+                    mergedPreparedReview,
+                    attemptProgress?.invalidatedUploadReceipts,
+                    attemptProgress?.pageUrl,
+                  );
               persistReviewUploadReceipts(review ?? outcome.reviewCard);
             },
           }),
@@ -3418,11 +3428,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         attachments: [...missingAttachments, ...current.attachments],
       };
     };
+    let reviewResolvedFromSendSnapshot = false;
     if (reviewSend) {
       if (reviewSend.outcome === "submitted") {
-        if (snapshot)
+        if (snapshot) {
           review = selectReviewWithSendSnapshot(snapshot.review, review);
-        else if (
+          reviewResolvedFromSendSnapshot = true;
+        } else if (
           earlierSend.some(
             (send) => send.idempotencyKey === reviewSend.idempotencyKey,
           )
@@ -3457,9 +3469,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               : null;
         }
       } else if (reviewSend.outcome === "outcome_uncertain") {
-        if (snapshot)
+        if (snapshot) {
           review = selectReviewWithSendSnapshot(snapshot.review, review);
-        else if (
+          reviewResolvedFromSendSnapshot = true;
+        } else if (
           earlierSend.some(
             (send) => send.idempotencyKey === reviewSend.idempotencyKey,
           )
@@ -3606,11 +3619,16 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       applyUsageTotals: finalUsageTotals,
       answerDependencies: answerDependencies.snapshot(),
     };
-    const finalWorkReview = filterInvalidatedReviewAttachments(
-      review,
-      attemptProgress?.invalidatedUploadReceipts,
-      attemptProgress?.pageUrl,
-    );
+    // A review card resolved from an immutable pre-press send snapshot was
+    // already filtered against pre-press invalidations at capture time; post-submit
+    // form clears or redirects must never strip its verified attachments.
+    const finalWorkReview = reviewResolvedFromSendSnapshot
+      ? review
+      : filterInvalidatedReviewAttachments(
+          review,
+          attemptProgress?.invalidatedUploadReceipts,
+          attemptProgress?.pageUrl,
+        );
     const priorSubmittedResume =
       priorSubmittedAttempt !== null
         ? applications.getResumeArtifact(row.id, priorSubmittedAttempt)
@@ -3625,14 +3643,16 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             );
             if (previous && previous.attempt === priorSubmittedAttempt) {
               const priorSnapshot = snapshotFor(effectiveSubmitted);
-              const priorReview = filterInvalidatedReviewAttachments(
-                selectReviewWithSendSnapshot(
-                  priorSnapshot?.review,
-                  previous.reviewCard,
-                ),
-                priorProgress?.invalidatedUploadReceipts,
-                priorProgress?.pageUrl,
-              );
+              const priorReview = priorSnapshot?.review
+                ? selectReviewWithSendSnapshot(
+                    priorSnapshot.review,
+                    previous.reviewCard,
+                  )
+                : filterInvalidatedReviewAttachments(
+                    previous.reviewCard,
+                    priorProgress?.invalidatedUploadReceipts,
+                    priorProgress?.pageUrl,
+                  );
               return {
                 execution: {
                   ...previous.execution,

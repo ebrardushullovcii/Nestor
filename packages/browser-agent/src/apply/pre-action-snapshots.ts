@@ -1,0 +1,320 @@
+import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
+import type { TrackedAttemptedAttachment } from "./attachment-retention";
+import { isSameAuxiliaryApplicationRoute } from "./auxiliary-tab-attachments";
+import type { AuxiliaryTabFormState } from "./auxiliary-tab-handoff";
+import {
+  buildLiveEmployerAuxiliaryPrePressSnapshot,
+  type EmployerAuxiliaryPrePressResult,
+  type EmployerAuxiliarySendSnapshot,
+} from "./employer-auxiliary-send";
+import { questionPrompt } from "./policy-executor";
+import {
+  isApplicantAnswerControl,
+  isBackingChoiceControl,
+} from "./step-receipts";
+import type {
+  ApplyAgentResult,
+  ApplyFormControl,
+  ApplyFormObservation,
+  ApplyPrePressSnapshot,
+} from "./types";
+
+export interface PrimarySendSnapshot {
+  finalUrl: string | null;
+  reviewFilled: ApplyAgentResult["filled"];
+  observedFieldKeys: string[];
+  attachments: ApplyAgentResult["attachments"];
+}
+
+export interface PrimaryOutOfBandPrePress {
+  origin: string | null;
+  prePressSnapshot: ApplyPrePressSnapshot;
+  sendSnapshot: PrimarySendSnapshot;
+}
+
+export function buildPrimaryPrePressSnapshot(params: {
+  observation: ApplyFormObservation | null;
+  isAuxiliaryTab: (observation: ApplyFormObservation) => boolean;
+  safeReviewFilled: () => ApplyAgentResult["filled"];
+  reviewAttachments: ReadonlyMap<
+    string,
+    ApplyAgentResult["attachments"][number]
+  >;
+  attemptedAttachments: ReadonlyMap<string, TrackedAttemptedAttachment>;
+  observedFields: ReadonlySet<string>;
+  redactText: (text: string) => string;
+}): PrimaryOutOfBandPrePress | null {
+  const {
+    observation,
+    isAuxiliaryTab,
+    safeReviewFilled,
+    reviewAttachments,
+    attemptedAttachments,
+    observedFields,
+    redactText,
+  } = params;
+  if (!observation || isAuxiliaryTab(observation)) return null;
+  const url = URL.parse(observation.url ?? "");
+  if (!url || !["http:", "https:"].includes(url.protocol)) return null;
+  const finalUrl =
+    sanitizeRecordedUrl(observation.url) ?? observation.url ?? null;
+  const reviewFilledEntries = safeReviewFilled();
+  const primaryAttachments = [...reviewAttachments.entries()]
+    .filter(([key]) => !attemptedAttachments.get(key)?.auxiliaryTabId)
+    .map(([, entry]) => entry);
+  if (!reviewFilledEntries.length && !primaryAttachments.length) return null;
+  const backingRefs = new Set(
+    observation.controls
+      .filter((control) =>
+        isBackingChoiceControl(control, observation.controls),
+      )
+      .map((control) => control.ref),
+  );
+  const fields = observation.controls.filter(
+    (control) =>
+      control.visible &&
+      !control.disabled &&
+      !backingRefs.has(control.ref) &&
+      isApplicantAnswerControl(control),
+  );
+  const fieldNames = (predicate: (control: ApplyFormControl) => boolean) => [
+    ...new Set(
+      fields
+        .filter(predicate)
+        .map((control) => redactText(questionPrompt(control))),
+    ),
+  ];
+  const observedFieldKeys = [...observedFields];
+  return {
+    origin: observation.origin || url.origin,
+    prePressSnapshot: {
+      observation: {
+        pageUrl: url.origin + url.pathname,
+        headings: observation.headings.map(({ text }) => redactText(text)),
+        step: observation.step,
+        answeredFields: fieldNames((control) => control.answered),
+        missingRequiredFields: fieldNames(
+          (control) => control.required && !control.answered,
+        ),
+        invalidFields: fieldNames((control) => control.invalid),
+      },
+      review: {
+        reviewFilled: reviewFilledEntries,
+        reviewAttachments: primaryAttachments,
+        reviewObservedFieldKeys: observedFieldKeys,
+      },
+    },
+    sendSnapshot: {
+      finalUrl,
+      reviewFilled: [...reviewFilledEntries],
+      observedFieldKeys,
+      attachments: [...primaryAttachments],
+    },
+  };
+}
+
+export function resolveOutOfBandAuxiliarySnapshot(params: {
+  observation: ApplyFormObservation | null;
+  targetSendId: string | undefined;
+  activeAuxTabId: string | undefined;
+  employerAuxiliarySendSnapshots: ReadonlyMap<
+    string,
+    EmployerAuxiliarySendSnapshot
+  >;
+  canBindAuxiliarySnapshotToSend: (
+    sendCallId: string | undefined,
+    tabId: string,
+  ) => boolean;
+  promoteEmployerAuxTab: (
+    observation: ApplyFormObservation,
+    tabId: string,
+  ) => boolean;
+  auxiliaryTabForms: ReadonlyMap<string, AuxiliaryTabFormState>;
+  reviewAttachments: ReadonlyMap<
+    string,
+    ApplyAgentResult["attachments"][number]
+  >;
+  attemptedAttachments: ReadonlyMap<string, TrackedAttemptedAttachment>;
+  lastAuxPreActionSnapshots: ReadonlyMap<
+    string,
+    EmployerAuxiliaryPrePressResult
+  >;
+  lastClosedAuxPreActionSnapshot: EmployerAuxiliaryPrePressResult | null;
+  primaryFilledCount: number;
+  isSafeValue: (entry: ApplyAgentResult["filled"][number]) => boolean;
+  redactText: (text: string) => string;
+}): EmployerAuxiliaryPrePressResult | null {
+  const {
+    observation,
+    targetSendId,
+    activeAuxTabId,
+    employerAuxiliarySendSnapshots,
+    canBindAuxiliarySnapshotToSend,
+    promoteEmployerAuxTab,
+    auxiliaryTabForms,
+    reviewAttachments,
+    attemptedAttachments,
+    lastAuxPreActionSnapshots,
+    lastClosedAuxPreActionSnapshot,
+    primaryFilledCount,
+    isSafeValue,
+    redactText,
+  } = params;
+  if (targetSendId && employerAuxiliarySendSnapshots.has(targetSendId)) {
+    return null;
+  }
+  if (
+    observation &&
+    activeAuxTabId &&
+    canBindAuxiliarySnapshotToSend(targetSendId, activeAuxTabId) &&
+    promoteEmployerAuxTab(observation, activeAuxTabId)
+  ) {
+    const live = buildLiveEmployerAuxiliaryPrePressSnapshot({
+      observation,
+      activeAuxTabId,
+      auxiliaryTabForms,
+      reviewAttachments,
+      attemptedAttachments,
+      isSafeValue,
+      redactText,
+    });
+    const preAction = lastAuxPreActionSnapshots.get(activeAuxTabId) ?? null;
+    if (
+      live &&
+      (live.sendSnapshot.reviewFilled.length > 0 ||
+        live.sendSnapshot.attachments.length > 0)
+    ) {
+      return preAction &&
+        live.sendSnapshot.attachments.length === 0 &&
+        preAction.sendSnapshot.attachments.length > 0
+        ? {
+            prePressSnapshot: {
+              ...live.prePressSnapshot,
+              review: {
+                ...live.prePressSnapshot.review,
+                reviewAttachments: [...preAction.sendSnapshot.attachments],
+              },
+            },
+            sendSnapshot: {
+              ...live.sendSnapshot,
+              attachments: [...preAction.sendSnapshot.attachments],
+            },
+          }
+        : live;
+    }
+    if (preAction) return preAction;
+    return live;
+  }
+  if (
+    !activeAuxTabId &&
+    lastClosedAuxPreActionSnapshot &&
+    canBindAuxiliarySnapshotToSend(
+      targetSendId,
+      lastClosedAuxPreActionSnapshot.sendSnapshot.tabId,
+    ) &&
+    primaryFilledCount === 0 &&
+    ![...reviewAttachments.keys()].some(
+      (key) => !attemptedAttachments.get(key)?.auxiliaryTabId,
+    )
+  ) {
+    return lastClosedAuxPreActionSnapshot;
+  }
+  return null;
+}
+
+export function resolveOutOfBandPrimarySnapshot(params: {
+  receiptOnly: boolean;
+  observation: ApplyFormObservation | null;
+  primaryObservation: ApplyFormObservation | null;
+  targetSendId: string | undefined;
+  primarySendSnapshots: ReadonlyMap<string, PrimarySendSnapshot>;
+  employerAuxiliarySendSnapshots: ReadonlyMap<
+    string,
+    EmployerAuxiliarySendSnapshot
+  >;
+  priorSendCallIds: ReadonlySet<string>;
+  pressedSendTabId: string | undefined;
+  primaryFilledCount: number;
+  attemptedAttachments: ReadonlyMap<string, TrackedAttemptedAttachment>;
+  lastPrimaryPreActionSnapshot: PrimaryOutOfBandPrePress | null;
+  isAuxiliaryTab: (observation: ApplyFormObservation) => boolean;
+  buildPrimarySnapshot: (
+    observation: ApplyFormObservation | null,
+  ) => PrimaryOutOfBandPrePress | null;
+}): PrimaryOutOfBandPrePress | null {
+  const {
+    receiptOnly,
+    observation,
+    primaryObservation,
+    targetSendId,
+    primarySendSnapshots,
+    employerAuxiliarySendSnapshots,
+    priorSendCallIds,
+    pressedSendTabId,
+    primaryFilledCount,
+    attemptedAttachments,
+    lastPrimaryPreActionSnapshot,
+    isAuxiliaryTab,
+    buildPrimarySnapshot,
+  } = params;
+  if (receiptOnly) return null;
+  if (
+    targetSendId &&
+    (primarySendSnapshots.has(targetSendId) ||
+      employerAuxiliarySendSnapshots.has(targetSendId) ||
+      priorSendCallIds.has(targetSendId) ||
+      pressedSendTabId)
+  ) {
+    return null;
+  }
+  const hasPrimaryRunWork =
+    primaryFilledCount > 0 ||
+    [...attemptedAttachments.values()].some((a) => !a.auxiliaryTabId) ||
+    lastPrimaryPreActionSnapshot !== null;
+  if (!hasPrimaryRunWork) {
+    return null;
+  }
+  const primaryObs =
+    observation && !isAuxiliaryTab(observation)
+      ? observation
+      : primaryObservation;
+  const live = buildPrimarySnapshot(primaryObs);
+  const currentOrigin =
+    primaryObs?.origin ||
+    (primaryObs?.url ? (URL.parse(primaryObs.url)?.origin ?? null) : null);
+  const preAction =
+    lastPrimaryPreActionSnapshot &&
+    (!currentOrigin ||
+      !lastPrimaryPreActionSnapshot.origin ||
+      lastPrimaryPreActionSnapshot.origin === currentOrigin) &&
+    (!primaryObs?.url ||
+      isSameAuxiliaryApplicationRoute(
+        lastPrimaryPreActionSnapshot.prePressSnapshot.observation.pageUrl,
+        primaryObs.url,
+      ) ||
+      lastPrimaryPreActionSnapshot.origin === currentOrigin)
+      ? lastPrimaryPreActionSnapshot
+      : null;
+  if (!live) return preAction;
+  if (
+    preAction &&
+    live.sendSnapshot.attachments.length === 0 &&
+    preAction.sendSnapshot.attachments.length > 0
+  ) {
+    return {
+      origin: live.origin,
+      prePressSnapshot: {
+        ...live.prePressSnapshot,
+        review: {
+          ...live.prePressSnapshot.review,
+          reviewAttachments: [...preAction.sendSnapshot.attachments],
+        },
+      },
+      sendSnapshot: {
+        ...live.sendSnapshot,
+        attachments: [...preAction.sendSnapshot.attachments],
+      },
+    };
+  }
+  return live;
+}

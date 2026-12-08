@@ -4,7 +4,11 @@ import {
   verificationHistoryIsPrivate,
   wasObservedInPrivateMailbox,
 } from "@nestor/core/run-trace";
-import { describeBrowserError, isOpaqueControlValue } from "@nestor/contracts";
+import {
+  describeBrowserError,
+  isOpaqueControlValue,
+  sanitizeReviewGroundingEntries,
+} from "@nestor/contracts";
 import type {
   ApplyControlValueReadability,
   ApplyPersonRequest,
@@ -967,6 +971,12 @@ export async function executeApplyProposal(
             ? "Yes"
             : "No";
     }
+    const savedAnswersById = new Map(
+      config.sources.reusableAnswers.map((a) => [a.id, a.question]),
+    );
+    const provenanceLabel = saved
+      ? `your saved answer "${saved.question}"`
+      : "chosen for this application";
     const answer: ApplyAnswer = {
       value:
         proposal.tool === "type" || proposal.tool === "select"
@@ -984,10 +994,11 @@ export async function executeApplyProposal(
         : sourceId.startsWith("profile.")
           ? "profile"
           : "generated",
-      provenanceLabel: saved
-        ? `your saved answer "${saved.question}"`
-        : "chosen for this application",
-      groundedIn: proposal.groundedIn ?? [],
+      provenanceLabel,
+      groundedIn: sanitizeReviewGroundingEntries(proposal.groundedIn, {
+        answerSource: provenanceLabel,
+        savedAnswersById,
+      }),
     };
     return {
       kind: "filled",

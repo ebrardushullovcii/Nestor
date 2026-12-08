@@ -7502,3 +7502,312 @@ it("confirming a prior attempt receipt without its archived resume never pairs i
     "Attempt 2 Submitted",
   );
 });
+
+it("ensureConfirmedSubmissionDetails preserves pre-press sendSnapshot attachments across post-submit invalidations and blocks cross-origin answer bleed", () => {
+  const { jobs: store, applications } = open();
+  const [jobId, jobId2] = add(store, 2) as [number, number];
+  store
+    .sql(
+      "UPDATE jobs SET company = ?, title = ?, url = ?, apply_url = ? WHERE id = ?",
+    )
+    .run(
+      "Example Co",
+      "Fullstack Engineer",
+      "https://careers.cleared-form.example/careers/",
+      "https://careers.cleared-form.example/careers/",
+      jobId,
+    );
+  store.setStage([jobId], "shortlisted");
+  applications.applyJobs({ selection: { ids: [jobId] } }, "autonomous_submit");
+  const row = applications.claimNext()!;
+  const sha = "ab".repeat(32);
+  const at = "2026-12-08T06:39:15.000Z";
+  expect(
+    applications.setResumeArtifact(
+      row.id,
+      row.attempt,
+      {
+        id: "resume_post_submit_clear",
+        jobId: String(jobId),
+        source: "tailored_export",
+        level: "aggressive",
+        fileName: "alex-resume.pdf",
+        sourceDocumentId: null,
+        exportArtifactId: null,
+        filePath: path.resolve("alex-resume.pdf"),
+        sha256: sha,
+        approvedAt: at,
+      },
+      "digest-post-submit-clear",
+    ),
+  ).toBe(true);
+  // Pre-press send snapshot captured attachments cleanly, then post-submit
+  // form clear wrote `removed` into `invalidatedUploadReceipts`.
+  applications.saveAttemptProgress(row.id, row.attempt, {
+    pageUrl: "https://careers.cleared-form.example/careers/",
+    step: { label: null, index: null, total: null },
+    filledFields: [],
+    uploadedFiles: [],
+    invalidatedUploadReceipts: [
+      {
+        origin: "https://careers.cleared-form.example",
+        pageUrl: "https://careers.cleared-form.example/careers/",
+        field: "CV",
+        fileName: "alex-resume.pdf",
+        reason: "removed",
+      },
+    ],
+    sends: [
+      {
+        sendCallId: "send_cleared_main",
+        observation: {
+          pageUrl: "https://careers.cleared-form.example/careers/",
+          headings: ["Apply for this role"],
+          step: { label: null, index: null, total: null },
+          answeredFields: ["First name", "CV"],
+          missingRequiredFields: [],
+          invalidFields: [],
+        },
+        review: {
+          siteLabel: "Example Co",
+          pageUrl: "https://careers.cleared-form.example/careers/",
+          answers: [
+            {
+              question: "First name",
+              answer: "Alex",
+              source: "your profile",
+              written: false,
+              groundedIn: [],
+            },
+          ],
+          attachments: [
+            {
+              fieldKey:
+                "https://careers.cleared-form.example/careers/||field:file:0|CV",
+              field: "CV",
+              label: "Your CV",
+              fileName: "alex-resume.pdf",
+              documentId: "document_resume_resume_post_submit_clear",
+              savedSha256: sha,
+            },
+          ],
+          letter: null,
+          waitingOnYou: [],
+          preparedAt: at,
+        },
+      },
+    ],
+  });
+  const receipt = SubmissionOutcomeRecordSchema.parse({
+    id: "out_cleared_main",
+    preflightId: "pre_cleared_main",
+    idempotencyKey: "send_cleared_main",
+    authorityEnvelopeId: "env_cleared_main",
+    authorityRevision: 1,
+    jobId: String(jobId),
+    applicationRecordId: `application_${row.id}`,
+    runId: `application_run_${row.id}`,
+    resultId: `application_${row.id}_attempt_${row.attempt}`,
+    outcome: "submitted",
+    attemptedAt: at,
+    verifiedAt: at,
+    evidence: [
+      {
+        id: "ev_cleared_main",
+        kind: "employer_site_state",
+        observedAt: at,
+        destination: {
+          origin: "https://careers.cleared-form.example",
+          safePath: "/careers/",
+        },
+        artifactRefId: null,
+        summary: "Application received. Thank you!",
+      },
+    ],
+    retry: { eligible: false, blockReason: "submission_confirmed" },
+  });
+  expect(applications.followSendLedger(row.id, row.attempt, receipt)).toBe(
+    true,
+  );
+  const work = applications.getWork(row.id);
+  expect(work?.reviewCard?.attachments).toEqual([
+    expect.objectContaining({
+      field: "CV",
+      fileName: "alex-resume.pdf",
+      savedSha256: sha,
+    }),
+  ]);
+
+  // Subcase 2: Cross-origin paywall answers stored in prior review_json must NOT
+  // bleed into a zero-answer auxiliary ATS sendSnapshot on confirmation.
+  store
+    .sql(
+      "UPDATE jobs SET company = ?, title = ?, url = ?, apply_url = ? WHERE id = ?",
+    )
+    .run(
+      "Employer Two",
+      "Backend Engineer",
+      "https://board.example.test/remote-jobs/role-2",
+      "https://board.example.test/remote-jobs/role-2",
+      jobId2,
+    );
+  store.setStage([jobId2], "shortlisted");
+  applications.applyJobs({ selection: { ids: [jobId2] } }, "autonomous_submit");
+  const row2 = applications.claimNext()!;
+  expect(
+    applications.setResumeArtifact(
+      row2.id,
+      row2.attempt,
+      {
+        id: "resume_aux_cross_origin",
+        jobId: String(jobId2),
+        source: "tailored_export",
+        level: "aggressive",
+        fileName: "alex-resume.pdf",
+        sourceDocumentId: null,
+        exportArtifactId: null,
+        filePath: path.resolve("alex-resume.pdf"),
+        sha256: sha,
+        approvedAt: at,
+      },
+      "digest-aux-cross-origin",
+    ),
+  ).toBe(true);
+  applications.saveWork(row2.id, {
+    attempt: row2.attempt,
+    resumeArtifact: applications.getResumeArtifact(row2.id, row2.attempt)!,
+    execution: ApplyExecutionResultSchema.parse({
+      applicationRecordId: `application_${row2.id}`,
+      runId: `application_run_${row2.id}`,
+      resultId: `application_${row2.id}_attempt_${row2.attempt}`,
+      jobId: String(jobId2),
+      mode: "autonomous_submit",
+      state: "in_progress",
+      outcome: "drafting",
+      detail: "In progress",
+      submittedAt: at,
+      finishedAt: at,
+      summary: "In progress",
+      reason: "In progress",
+      filledFields: [],
+      uploadedFiles: [],
+      pendingQuestions: [],
+      blockers: [],
+      consentDecisions: [],
+      replay: {
+        sourceInstructionArtifactId: null,
+        sourceDebugEvidenceRefIds: [],
+        lastUrl: "https://board.example.test/onboarding/step_3?context=paywall",
+        checkpointUrls: [],
+      },
+      visualEvidence: [],
+      visualObservationSets: [],
+      visualCheckpoints: [],
+      nextActionLabel: null,
+      modelUse: [],
+      questionContexts: [],
+      applyUsageTotals: null,
+      skipReason: null,
+    }),
+    reviewCard: {
+      siteLabel: "Board",
+      pageUrl: "https://board.example.test/onboarding/step_3?context=paywall",
+      answers: [
+        {
+          question: "Pro Plan - $29.95/month",
+          answer: "Pro Plan - $29.95/month",
+          source: "shown on the form",
+          written: false,
+          groundedIn: [],
+        },
+      ],
+      attachments: [],
+      letter: null,
+      waitingOnYou: [],
+      preparedAt: at,
+    },
+    authorityEnvelopeId: "env_aux_cross",
+    profileDigest: "digest-aux-cross-origin",
+  });
+  applications.saveAttemptProgress(row2.id, row2.attempt, {
+    pageUrl: "https://ats.employer-two.example/jobs/4092",
+    step: { label: null, index: null, total: null },
+    filledFields: [],
+    uploadedFiles: [],
+    sends: [
+      {
+        sendCallId: "send_aux_cross",
+        observation: {
+          pageUrl: "https://ats.employer-two.example/jobs/4092",
+          headings: ["Apply for Backend Engineer"],
+          step: { label: null, index: null, total: null },
+          answeredFields: ["Resume/CV"],
+          missingRequiredFields: [],
+          invalidFields: [],
+        },
+        review: {
+          siteLabel: "Employer Two",
+          pageUrl: "https://ats.employer-two.example/jobs/4092",
+          answers: [],
+          attachments: [
+            {
+              fieldKey:
+                "https://ats.employer-two.example/jobs/4092||field:file:0|Resume/CV",
+              field: "Resume/CV",
+              label: "Your CV",
+              fileName: "alex-resume.pdf",
+              documentId: "document_resume_resume_aux_cross_origin",
+              savedSha256: sha,
+            },
+          ],
+          letter: null,
+          waitingOnYou: [],
+          preparedAt: at,
+        },
+      },
+    ],
+  });
+  const receipt2 = SubmissionOutcomeRecordSchema.parse({
+    id: "out_aux_cross",
+    preflightId: "pre_aux_cross",
+    idempotencyKey: "send_aux_cross",
+    authorityEnvelopeId: "env_aux_cross",
+    authorityRevision: 1,
+    jobId: String(jobId2),
+    applicationRecordId: `application_${row2.id}`,
+    runId: `application_run_${row2.id}`,
+    resultId: `application_${row2.id}_attempt_${row2.attempt}`,
+    outcome: "submitted",
+    attemptedAt: at,
+    verifiedAt: at,
+    evidence: [
+      {
+        id: "ev_aux_cross",
+        kind: "employer_site_state",
+        observedAt: at,
+        destination: {
+          origin: "https://ats.employer-two.example",
+          safePath: "/jobs/4092",
+        },
+        artifactRefId: null,
+        summary: "Thank you for applying!",
+      },
+    ],
+    retry: { eligible: false, blockReason: "submission_confirmed" },
+  });
+  expect(applications.followSendLedger(row2.id, row2.attempt, receipt2)).toBe(
+    true,
+  );
+  const work2 = applications.getWork(row2.id);
+  expect(work2?.reviewCard?.pageUrl).toBe(
+    "https://ats.employer-two.example/jobs/4092",
+  );
+  expect(work2?.reviewCard?.answers).toEqual([]);
+  expect(work2?.reviewCard?.attachments).toEqual([
+    expect.objectContaining({
+      field: "Resume/CV",
+      fileName: "alex-resume.pdf",
+      savedSha256: sha,
+    }),
+  ]);
+});
