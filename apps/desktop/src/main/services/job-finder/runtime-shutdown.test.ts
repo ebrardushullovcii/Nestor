@@ -10,6 +10,11 @@ vi.mock("../applications", () => ({
 }));
 
 vi.mock("../job-commands", () => ({
+  beginJobSearchShutdown: vi.fn(() => {
+    calls.push("beginJobSearchShutdown");
+  }),
+  isJobSearchShuttingDown: vi.fn(() => false),
+  rearmJobSearchForStartup: vi.fn(),
   setJobSearchServiceFactory: vi.fn(),
   suspendJobSearch: vi.fn(() => {
     calls.push("suspendJobSearch");
@@ -24,8 +29,16 @@ vi.mock("../resumes", () => ({
   }),
 }));
 
+vi.mock("../browser/load-embedded-browser", () => ({
+  closeEmbeddedBrowserIfLoaded: vi.fn(() => {
+    calls.push("closeEmbeddedBrowserIfLoaded");
+    return Promise.resolve();
+  }),
+  loadEmbeddedBrowser: vi.fn(),
+}));
+
 describe("Job Finder graceful shutdown ordering", () => {
-  test("beginJobFinderShutdown stops the application queue synchronously and blocks late runtime starts", async () => {
+  test("beginJobFinderShutdown stops job search, applications, and resumes synchronously and blocks late runtime starts", async () => {
     calls.length = 0;
     const {
       beginJobFinderShutdown,
@@ -34,7 +47,11 @@ describe("Job Finder graceful shutdown ordering", () => {
     } = await import("./runtime");
     try {
       beginJobFinderShutdown();
-      expect(calls).toEqual(["stopApplicationService"]);
+      expect(calls).toEqual([
+        "beginJobSearchShutdown",
+        "stopApplicationService",
+        "stopResumeService",
+      ]);
       await expect(startJobFinderRuntime()).rejects.toThrow(
         "Job Finder is closing.",
       );
@@ -43,10 +60,16 @@ describe("Job Finder graceful shutdown ordering", () => {
     }
   });
 
-  test("shutdownJobFinderRuntime stops the application queue before suspending searches", async () => {
+  test("shutdownJobFinderRuntime stops queues synchronously before suspending searches and closing the embedded browser", async () => {
     calls.length = 0;
     const { shutdownJobFinderRuntime } = await import("./runtime");
     await shutdownJobFinderRuntime();
-    expect(calls).toEqual(["stopApplicationService", "suspendJobSearch"]);
+    expect(calls).toEqual([
+      "beginJobSearchShutdown",
+      "stopApplicationService",
+      "stopResumeService",
+      "suspendJobSearch",
+      "closeEmbeddedBrowserIfLoaded",
+    ]);
   });
 });
