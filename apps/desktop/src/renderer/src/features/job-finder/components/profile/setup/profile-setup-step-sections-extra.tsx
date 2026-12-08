@@ -18,6 +18,12 @@ import {
 } from "../profile-form-primitives";
 import { ProfileOptionalSection } from "../profile-optional-section";
 import { ProfileRecordCard } from "../profile-record-card";
+import {
+  ProofBankProvenanceFields,
+  deriveExperienceOptionsFromForm,
+  describeActiveProofProvenance,
+  joinProfileSummaryParts,
+} from "../profile-background-sections";
 import { PreferredApplicationLinksField } from "../preferred-application-links-field";
 import type { RenderFooter } from "./profile-setup-step-sections";
 
@@ -36,6 +42,9 @@ function ProfileSetupStorySection(props: {
   const differentiatorsId = "profile-setup-field-narrative-differentiators";
   const careerTransitionId = "profile-setup-field-narrative-career-transition";
   const motivationThemesId = "profile-setup-field-narrative-motivation-themes";
+  const experienceOptions = deriveExperienceOptionsFromForm(
+    props.profileForm.watch("records.experiences"),
+  );
 
   return (
     <section aria-labelledby="profile-setup-extras-story-heading">
@@ -156,12 +165,25 @@ function ProfileSetupStorySection(props: {
                 id={`proof-record-${entry.id}`}
                 key={entry.fieldKey}
                 summary={
-                  props.profileForm.watch(`proofBank.${index}.heroMetric`) ||
-                  props.profileForm.watch(`proofBank.${index}.claim`) ||
-                  props.profileForm.watch(
-                    `proofBank.${index}.supportingContext`,
-                  ) ||
-                  "Add the claim and strongest supporting detail."
+                  joinProfileSummaryParts([
+                    describeActiveProofProvenance({
+                      experienceId: props.profileForm.watch(
+                        `proofBank.${index}.experienceId`,
+                      ),
+                      employerName: props.profileForm.watch(
+                        `proofBank.${index}.employerName`,
+                      ),
+                      roleTitle: props.profileForm.watch(
+                        `proofBank.${index}.roleTitle`,
+                      ),
+                      experienceOptions,
+                    }).summary,
+                    props.profileForm.watch(`proofBank.${index}.heroMetric`) ||
+                      props.profileForm.watch(`proofBank.${index}.claim`) ||
+                      props.profileForm.watch(
+                        `proofBank.${index}.supportingContext`,
+                      ),
+                  ]) || "Add the claim and strongest supporting detail."
                 }
                 title={
                   props.profileForm.watch(`proofBank.${index}.title`)?.trim() ||
@@ -209,30 +231,12 @@ function ProfileSetupStorySection(props: {
                       )}
                     />
                   </Field>
-                  <Field>
-                    <FieldLabel
-                      htmlFor={`proof-record-${entry.id}-employer-name`}
-                    >
-                      Employer (optional)
-                    </FieldLabel>
-                    <ProfileInput
-                      id={`proof-record-${entry.id}-employer-name`}
-                      {...props.profileForm.register(
-                        `proofBank.${index}.employerName`,
-                      )}
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor={`proof-record-${entry.id}-role-title`}>
-                      Role title (optional)
-                    </FieldLabel>
-                    <ProfileInput
-                      id={`proof-record-${entry.id}-role-title`}
-                      {...props.profileForm.register(
-                        `proofBank.${index}.roleTitle`,
-                      )}
-                    />
-                  </Field>
+                  <ProofBankProvenanceFields
+                    entryId={entry.id}
+                    experienceOptions={experienceOptions}
+                    index={index}
+                    profileForm={props.profileForm}
+                  />
                   <Field className="md:col-span-2">
                     <FieldLabel htmlFor={`proof-record-${entry.id}-claim`}>
                       Claim

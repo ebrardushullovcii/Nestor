@@ -213,3 +213,70 @@ export function useAllProfileRecords(revision: unknown) {
   }, [revision]);
   return { records, error };
 }
+
+export interface ProfileExperienceChoice {
+  value: string;
+  label: string;
+}
+
+/**
+ * Loads every saved non-draft work experience across all pages independently of
+ * the Experience tab's pagination so proof-bank provenance pickers always have
+ * the full employer/role list.
+ */
+export function useProfileExperienceChoices(
+  enabled: boolean,
+): readonly ProfileExperienceChoice[] {
+  const [rows, setRows] = useState<ProfileRecord[]>([]);
+  const [revision, setRevision] = useState(0);
+
+  useEffect(() => {
+    if (!enabled) return;
+    let live = true;
+    const readAllExperiences = async () => {
+      const collected: ProfileRecord[] = [];
+      let after = 0;
+      for (;;) {
+        const page = await window.nestor.jobs.run("list_profile_records", {
+          collection: "experiences",
+          after,
+          limit: 100,
+        });
+        collected.push(...page.rows);
+        if (page.nextCursor === null) return collected;
+        after = page.nextCursor;
+      }
+    };
+    void readAllExperiences().then(
+      (collected) => {
+        if (live) setRows(collected);
+      },
+      () => {
+        // Leave existing choices intact if a background read fails transiently.
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [enabled, revision]);
+
+  useEffect(
+    () =>
+      window.nestor.jobs.onChange((change) => {
+        if (change.cause === "profile") setRevision((value) => value + 1);
+      }),
+    [],
+  );
+
+  return rows.flatMap((row) => {
+    if (row.collection !== "experiences" || row.record.isDraft) return [];
+    const label = [
+      row.record.companyName?.trim() ?? "",
+      row.record.title?.trim() ?? "",
+    ]
+      .filter(Boolean)
+      .join(" — ");
+    if (!label) return [];
+    return [{ value: row.record.id, label }];
+  });
+}

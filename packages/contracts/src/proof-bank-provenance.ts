@@ -1,4 +1,7 @@
-import { normalizeEmployerKey } from "./job-finder-intelligence";
+import {
+  EMPLOYER_SUFFIXES,
+  normalizeEmployerKey,
+} from "./job-finder-intelligence";
 import type {
   CandidateExperience,
   CandidateProfile,
@@ -12,6 +15,8 @@ export type ProofBankAttributionKind =
   | "project"
   | "unattributed";
 
+export type ProofBankProvenanceSource = "saved" | "inferred" | "none";
+
 export interface ResolvedProofBankProjectRef {
   id: string;
   name: string;
@@ -20,7 +25,9 @@ export interface ResolvedProofBankProjectRef {
 
 export interface ResolvedProofBankProvenance {
   attribution: ProofBankAttributionKind;
-  /** True when explicitly stored on the proof entry; false when reconciled from saved experiences/projects. */
+  /** Distinguishes saved provenance from conservatively inferred or absent links. */
+  source: ProofBankProvenanceSource;
+  /** True when explicitly stored on the proof entry; false when inferred or unattributed. */
   explicit: boolean;
   experienceId: string | null;
   employerName: string | null;
@@ -31,6 +38,8 @@ export interface ResolvedProofBankProvenance {
   projects: ResolvedProofBankProjectRef[];
   /** Human-readable provenance label naming the employer/role/project, or explicitly stating it is unattributed. */
   label: string;
+  /** Optional guidance note for inferred, draft/missing-link, or unattributed entries. */
+  note?: string;
 }
 
 export interface ProofBankEntryWithProvenance {
@@ -40,6 +49,7 @@ export interface ProofBankEntryWithProvenance {
 
 export interface ModelProofBankProvenance {
   attribution: ProofBankAttributionKind;
+  source: ProofBankProvenanceSource;
   label: string;
   experienceId: string | null;
   employerName: string | null;
@@ -68,87 +78,94 @@ export type ProofBankProvenanceProfile = Pick<
 export const UNATTRIBUTED_PROOF_PROVENANCE_NOTE =
   "No employer or project is linked to this proof point. Do not attribute this metric or claim to an employer unless an experience record or the original resume explicitly connects it.";
 
-const PROOF_STOP_WORDS = new Set([
-  "the",
-  "and",
-  "for",
-  "with",
-  "from",
-  "that",
-  "this",
-  "into",
-  "over",
-  "across",
-  "through",
-  "using",
-  "used",
-  "built",
-  "developed",
-  "improved",
-  "reduced",
-  "increased",
-  "cut",
-  "about",
-  "more",
-  "than",
-  "within",
-  "per",
-  "to",
-  "of",
-  "in",
-  "on",
-  "by",
-  "at",
-  "as",
-  "an",
-  "a",
-  "or",
-  "up",
-  "was",
-  "were",
-  "are",
-  "is",
-  "be",
-  "been",
-  "has",
-  "have",
-  "had",
-  "its",
-  "their",
-  "our",
-  "all",
-  "new",
-  "via",
-  "also",
-  "while",
-  "after",
-  "before",
-]);
+export const INFERRED_PROOF_PROVENANCE_NOTE =
+  "Inferred from matching saved experience or project evidence (not explicitly saved on the proof entry). Verify against experiences or the original imported resume before attributing.";
+
+export const MISSING_OR_DRAFT_EXPERIENCE_PROVENANCE_NOTE =
+  "The linked experience record on this proof point is missing or still a draft. Do not attribute this metric or claim to another employer.";
+
+const PROOF_STOP_WORDS = new Set(
+  "the and for with from that this into over across through using used built developed improved reduced increased cut about more than within per to of in on by at as an a or up was were are is be been has have had its their our all new via also while after before".split(
+    " ",
+  ),
+);
+
+const HAS_CJK_PATTERN =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
+const CJK_RUN_PATTERN =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]{2,}/gu;
+
+const EMBEDDED_LATIN_TOKEN_PATTERN =
+  /(?<![\p{Script=Latin}\p{N}])[\p{Script=Latin}\p{N}+#.]{2,}(?![\p{Script=Latin}\p{N}])/gu;
 
 function trimNullable(value: string | null | undefined): string | null {
   const trimmed = value?.trim();
   return trimmed ? trimmed : null;
 }
 
-function normalizeMatchText(value: string | null | undefined): string {
-  if (!value) return "";
+/**
+ * Folds Latin/Greek/Cyrillic combining diacritics (U+0300–U+036F) while
+ * leaving Japanese dakuten/handakuten (U+3099/U+309A) intact.
+ */
+function foldLatinDiacritics(value: string): string {
   return value
     .normalize("NFKD")
-    .replace(/\p{Diacritic}/gu, "")
+    .replace(/[\u0300-\u036f]/gu, "")
+    .normalize("NFKC");
+}
+
+/**
+ * Preserves meaningful name punctuation (+, -, &, /, .) and all Unicode letters
+ * so distinct legal or brand names (e.g. "A+B Systems" vs "A-B Systems",
+ * "Orchid LLC" vs "Orchid Ltd") never collide, while equating equivalent accents
+ * ("Café" === "Cafe") and dotted legal abbreviations ("L.L.C." === "LLC").
+ */
+export function normalizeProofEntityName(
+  value: string | null | undefined,
+): string {
+  if (!value) return "";
+  return foldLatinDiacritics(value)
+    .replace(
+      /(?<![\p{L}\p{N}])[a-z](?:\s*\.\s*[a-z])+\.?(?![\p{L}\p{N}])/giu,
+      (abbr) => {
+        const collapsed = abbr.replace(/[.\s]/gu, "").toLowerCase();
+        return EMPLOYER_SUFFIXES.has(collapsed) ? collapsed : abbr;
+      },
+    )
     .toLowerCase()
-    .replace(/[^a-z0-9%+#.]+/gu, " ")
-    .replace(/(?:^|\s)[.#+]+(?=\s|$)/gu, " ")
+    .replace(/\s*,\s*/gu, " ")
     .replace(/\s+/gu, " ")
+    .replace(/^[.,;:!?\s]+|[.,;:!?\s]+$/gu, "")
     .trim();
 }
 
-function normalizeExactLabel(value: string | null | undefined): string {
-  if (!value) return "";
-  return value
-    .normalize("NFKD")
-    .replace(/\p{Diacritic}/gu, "")
+function hasExplicitLegalSuffix(companyName: string): boolean {
+  const tokens = foldLatinDiacritics(companyName)
+    .replace(
+      /(?<![\p{L}\p{N}])[a-z](?:\s*\.\s*[a-z])+\.?(?![\p{L}\p{N}])/giu,
+      (abbr) => abbr.replace(/[.\s]/gu, "").toLowerCase(),
+    )
     .toLowerCase()
-    .replace(/[^a-z0-9]+/gu, " ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()
+    .split(/\s+/u)
+    .filter(Boolean);
+  return tokens.length > 1 && EMPLOYER_SUFFIXES.has(tokens.at(-1)!);
+}
+
+/**
+ * Unicode-aware normalization for achievement text comparison. Preserves all
+ * Unicode letters/numbers (including Japanese/CJK/Cyrillic/accented Latin) and
+ * metric/tech symbols (%, +, #, .).
+ */
+function normalizeMatchText(value: string | null | undefined): string {
+  if (!value) return "";
+  return foldLatinDiacritics(value)
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}%+#.]+/gu, " ")
+    .replace(/(?:^|\s)[.#+]+(?=\s|$)/gu, " ")
+    .replace(/\s+/gu, " ")
     .trim();
 }
 
@@ -158,6 +175,28 @@ function contentTokens(value: string | null | undefined): Set<string> {
   const tokens = new Set<string>();
   for (const token of normalized.split(" ")) {
     if (!token || PROOF_STOP_WORDS.has(token)) continue;
+    const cjkRuns = token.match(CJK_RUN_PATTERN);
+    if (cjkRuns) {
+      for (const run of cjkRuns) {
+        const chars = [...run];
+        if (chars.length === 2) {
+          tokens.add(run);
+        } else {
+          for (let i = 0; i < chars.length - 1; i += 1) {
+            tokens.add(`${chars[i]!}${chars[i + 1]!}`);
+          }
+        }
+      }
+      for (const latin of token.match(EMBEDDED_LATIN_TOKEN_PATTERN) ?? []) {
+        if (!PROOF_STOP_WORDS.has(latin)) {
+          tokens.add(latin);
+        }
+      }
+      for (const metric of extractMetricTokens(token)) {
+        tokens.add(metric);
+      }
+      continue;
+    }
     if (token.length >= 3 || /\d/u.test(token)) {
       tokens.add(token);
     }
@@ -165,14 +204,29 @@ function contentTokens(value: string | null | undefined): Set<string> {
   return tokens;
 }
 
-function extractMetricTokens(value: string | null | undefined): Set<string> {
-  const normalized = normalizeMatchText(value);
+/**
+ * Extracts quantitative metric tokens while preserving `%` and unit suffixes so
+ * `"30%"` stays distinct from `"30"` and `"10%"`, and numbers adjacent to CJK
+ * characters (e.g. `"検索クエリを60%高速化"`) are captured. Standalone 4-digit
+ * years are excluded because they are dates rather than result metrics.
+ */
+export function extractMetricTokens(
+  value: string | null | undefined,
+): Set<string> {
+  const normalized = normalizeMatchText(value).replace(
+    /(?<=\d),(?=\d{3}(?!\d))/gu,
+    "",
+  );
   if (!normalized) return new Set();
-  const matches = normalized.match(/\b\d+(?:[.,]\d+)?%?\b/gu) ?? [];
+  const matches =
+    normalized.match(
+      /(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}.])\d+(?:[.,]\d+)?(?:%|(?:ms|gb|tb|mb|kb|rps|qps|[kmbxs])(?![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?/giu,
+    ) ?? [];
   const metrics = new Set<string>();
   for (const match of matches) {
-    if (/^(?:19|20)\d{2}$/u.test(match)) continue;
-    metrics.add(match);
+    const clean = match.toLowerCase();
+    if (/^(?:19|20)\d{2}$/u.test(clean)) continue;
+    metrics.add(clean);
   }
   return metrics;
 }
@@ -195,7 +249,12 @@ function buildProvenanceLabel(input: {
   }
 
   if (input.attribution === "project") {
-    return projectSuffix ?? "Unattributed (no employer or project linked)";
+    if (!projectSuffix) {
+      return "Unattributed (no employer or project linked)";
+    }
+    return input.roleTitle
+      ? `${projectSuffix} — ${input.roleTitle}`
+      : projectSuffix;
   }
 
   const base =
@@ -222,6 +281,7 @@ function formatExperienceProvenance(
     trimNullable(experience.title) ?? trimNullable(entry.roleTitle);
   return {
     attribution: "experience",
+    source: explicit ? "saved" : "inferred",
     explicit,
     experienceId: experience.id,
     employerName,
@@ -238,6 +298,7 @@ function formatExperienceProvenance(
       roleTitle,
       projects,
     }),
+    ...(explicit ? {} : { note: INFERRED_PROOF_PROVENANCE_NOTE }),
   };
 }
 
@@ -246,9 +307,13 @@ function formatEmployerProvenance(input: {
   roleTitle: string | null;
   projects: ResolvedProofBankProjectRef[];
   explicit: boolean;
+  note?: string;
 }): ResolvedProofBankProvenance {
+  const note =
+    input.note ?? (input.explicit ? undefined : INFERRED_PROOF_PROVENANCE_NOTE);
   return {
     attribution: "employer",
+    source: input.explicit ? "saved" : "inferred",
     explicit: input.explicit,
     experienceId: null,
     employerName: input.employerName,
@@ -263,19 +328,25 @@ function formatEmployerProvenance(input: {
       roleTitle: input.roleTitle,
       projects: input.projects,
     }),
+    ...(note ? { note } : {}),
   };
 }
 
 function formatProjectProvenance(
   projects: ResolvedProofBankProjectRef[],
   explicit: boolean,
+  roleTitle: string | null = null,
+  note?: string,
 ): ResolvedProofBankProvenance {
+  const resolvedNote =
+    note ?? (explicit ? undefined : INFERRED_PROOF_PROVENANCE_NOTE);
   return {
     attribution: "project",
+    source: explicit ? "saved" : "inferred",
     explicit,
     experienceId: null,
     employerName: null,
-    roleTitle: null,
+    roleTitle,
     startDate: null,
     endDate: null,
     isCurrent: false,
@@ -283,15 +354,19 @@ function formatProjectProvenance(
     label: buildProvenanceLabel({
       attribution: "project",
       employerName: null,
-      roleTitle: null,
+      roleTitle,
       projects,
     }),
+    ...(resolvedNote ? { note: resolvedNote } : {}),
   };
 }
 
-function formatUnattributedProvenance(): ResolvedProofBankProvenance {
+function formatUnattributedProvenance(
+  note = UNATTRIBUTED_PROOF_PROVENANCE_NOTE,
+): ResolvedProofBankProvenance {
   return {
     attribution: "unattributed",
+    source: "none",
     explicit: false,
     experienceId: null,
     employerName: null,
@@ -306,22 +381,21 @@ function formatUnattributedProvenance(): ResolvedProofBankProvenance {
       roleTitle: null,
       projects: [],
     }),
+    note,
   };
 }
 
-function containsWholePhrase(haystack: string, needle: string): boolean {
-  if (!haystack || !needle) return false;
-  return ` ${haystack} `.includes(` ${needle} `);
-}
-
-function canonicalEmployerOwnerKey(
+/**
+ * Exact employer owner key for ambiguity detection. Distinct legal entities
+ * (e.g. "Orchid LLC" vs "Orchid Ltd") stay distinct owners so cross-entity
+ * ambiguity is never silently collapsed.
+ */
+function exactEmployerOwnerKey(
   companyName: string | null | undefined,
   fallbackId: string,
 ): string {
-  const exact = normalizeExactLabel(companyName);
-  if (!exact) return `exp:${fallbackId}`;
-  const key = normalizeEmployerKey(companyName ?? "");
-  return key || exact;
+  const exact = normalizeProofEntityName(companyName);
+  return exact ? `employer:${exact}` : `exp:${fallbackId}`;
 }
 
 interface CandidateMatchScore {
@@ -335,6 +409,7 @@ interface CandidateMatchScore {
   bestUnitShared: number;
   corpusContainment: number;
   sharedCorpus: number;
+  allRequiredMetricsMatch: boolean;
   strong: boolean;
   score: number;
 }
@@ -354,9 +429,9 @@ function scoreCandidatesAgainstProof(
     .join(" ");
   const normalizedCombined = normalizeMatchText(proofCombined);
   const proofTokens = contentTokens(proofCombined);
-  const proofMetrics = [
+  const requiredMetrics = [
     ...extractMetricTokens(
-      [entry.heroMetric, entry.claim]
+      [entry.title, entry.heroMetric, entry.claim]
         .filter((part): part is string => Boolean(part?.trim()))
         .join(" "),
     ),
@@ -385,11 +460,13 @@ function scoreCandidatesAgainstProof(
       const normalizedUnit = normalizeMatchText(unit);
       if (!normalizedUnit) continue;
       const unitTokens = contentTokens(unit);
+      const minExactLen = HAS_CJK_PATTERN.test(normalizedUnit) ? 8 : 20;
       for (const proofUnit of proofUnits) {
+        const minProofLen = HAS_CJK_PATTERN.test(proofUnit.normalized) ? 8 : 20;
         if (
-          (proofUnit.normalized.length >= 20 &&
+          (proofUnit.normalized.length >= minProofLen &&
             normalizedUnit.includes(proofUnit.normalized)) ||
-          (normalizedUnit.length >= 20 &&
+          (normalizedUnit.length >= minExactLen &&
             normalizedCombined.includes(normalizedUnit))
         ) {
           exactSubstring = true;
@@ -417,20 +494,24 @@ function scoreCandidatesAgainstProof(
     }
     const corpusContainment =
       proofTokens.size >= 4 ? sharedCorpus / proofTokens.size : 0;
-    const matchedMetrics = proofMetrics.filter((metric) =>
+    const matchedMetrics = requiredMetrics.filter((metric) =>
       corpusMetrics.has(metric),
     );
+    // Every quantitative metric stated in claim or heroMetric must agree with
+    // the matched experience/project so a 30% result can never match a 10% role.
+    const allRequiredMetricsMatch =
+      requiredMetrics.length === 0 ||
+      matchedMetrics.length === requiredMetrics.length;
     const strong =
-      exactSubstring ||
-      (bestUnitContainment >= 0.7 && bestUnitShared >= 4) ||
-      (corpusContainment >= 0.65 &&
-        sharedCorpus >= 6 &&
-        (proofMetrics.length === 0 || matchedMetrics.length > 0));
+      allRequiredMetricsMatch &&
+      (exactSubstring ||
+        (bestUnitContainment >= 0.7 && bestUnitShared >= 4) ||
+        (corpusContainment >= 0.65 && sharedCorpus >= 6));
     const score =
-      (exactSubstring ? 2.0 : 0) +
+      (exactSubstring && allRequiredMetricsMatch ? 2.0 : 0) +
       Math.max(bestUnitContainment, corpusContainment) +
-      (proofMetrics.length > 0
-        ? 0.25 * (matchedMetrics.length / proofMetrics.length)
+      (requiredMetrics.length > 0
+        ? 0.25 * (matchedMetrics.length / requiredMetrics.length)
         : 0);
 
     return {
@@ -439,6 +520,7 @@ function scoreCandidatesAgainstProof(
       bestUnitShared,
       corpusContainment,
       sharedCorpus,
+      allRequiredMetricsMatch,
       strong,
       score,
     };
@@ -458,10 +540,7 @@ function scoreCandidatesAgainstProof(
     candidates.push({
       kind: "experience",
       id: experience.id,
-      ownerKey: canonicalEmployerOwnerKey(
-        experience.companyName,
-        experience.id,
-      ),
+      ownerKey: exactEmployerOwnerKey(experience.companyName, experience.id),
       experience,
       ...scoreUnits(units, corpus),
     });
@@ -487,76 +566,24 @@ function scoreCandidatesAgainstProof(
   return candidates.sort((left, right) => right.score - left.score);
 }
 
-function disambiguateSameEmployerExperiences(
-  entry: CandidateProofBankEntry,
-  experiences: readonly CandidateExperience[],
-  explicitRoleTitle: string | null,
-  projects: ResolvedProofBankProjectRef[],
-  explicit: boolean,
-): ResolvedProofBankProvenance {
-  if (experiences.length === 1) {
-    return formatExperienceProvenance(
-      experiences[0]!,
-      entry,
-      projects,
-      explicit,
-    );
-  }
-
-  if (explicitRoleTitle) {
-    const normalizedRole = normalizeExactLabel(explicitRoleTitle);
-    const roleMatches = experiences.filter(
-      (exp) => normalizeExactLabel(exp.title) === normalizedRole,
-    );
-    if (roleMatches.length === 1) {
-      return formatExperienceProvenance(
-        roleMatches[0]!,
-        entry,
-        projects,
-        explicit,
-      );
-    }
-  }
-
-  const scored = scoreCandidatesAgainstProof(entry, experiences, []);
-  const top1 = scored[0];
-  const top2 = scored[1];
-  if (
-    top1 &&
-    top1.experience &&
-    top1.strong &&
-    (!top2 || top1.score - top2.score >= 0.2)
-  ) {
-    return formatExperienceProvenance(
-      top1.experience,
-      entry,
-      projects,
-      explicit,
-    );
-  }
-
-  const employerName =
-    trimNullable(entry.employerName) ??
-    trimNullable(experiences[0]?.companyName);
-  return formatEmployerProvenance({
-    employerName,
-    roleTitle: explicitRoleTitle,
-    projects,
-    explicit,
-  });
-}
-
 function findMatchingExperiencesByEmployerName(
   employerName: string,
   experiences: readonly CandidateExperience[],
 ): CandidateExperience[] {
   const nonDraft = experiences.filter((exp) => !exp.isDraft);
-  const exactNeedle = normalizeExactLabel(employerName);
+  const exactNeedle = normalizeProofEntityName(employerName);
   if (!exactNeedle) return [];
   const exactMatches = nonDraft.filter(
-    (exp) => normalizeExactLabel(exp.companyName) === exactNeedle,
+    (exp) => normalizeProofEntityName(exp.companyName) === exactNeedle,
   );
   if (exactMatches.length > 0) return exactMatches;
+
+  // Never equate two different explicit legal entities (e.g. "Orchid Ltd" vs
+  // "Orchid LLC") or distinct punctuated names ("A+B" vs "A-B"). Only allow
+  // suffix-free matching when the saved employer label itself has no suffix and
+  // maps to a single distinct company name in saved experiences.
+  if (hasExplicitLegalSuffix(employerName)) return [];
+  if (/[+&/-]/u.test(exactNeedle)) return [];
 
   const employerKey = normalizeEmployerKey(employerName);
   if (!employerKey) return [];
@@ -565,108 +592,84 @@ function findMatchingExperiencesByEmployerName(
   );
   const distinctExactNames = new Set(
     keyMatches
-      .map((exp) => normalizeExactLabel(exp.companyName))
+      .map((exp) => normalizeProofEntityName(exp.companyName))
       .filter(Boolean),
   );
-  // Only fall back to legal-suffix-stripped matching when it maps to one employer.
   return distinctExactNames.size === 1 ? keyMatches : [];
 }
 
-function resolveByDirectNameMention(
+function narrowExplicitEmployerToExperience(
   entry: CandidateProofBankEntry,
-  experiences: readonly CandidateExperience[],
-  projects: readonly CandidateProject[],
-): ResolvedProofBankProvenance | null {
-  const proofText = normalizeExactLabel(
-    [entry.title, entry.claim, entry.supportingContext]
-      .filter((part): part is string => Boolean(part?.trim()))
-      .join(" "),
-  );
-  if (!proofText) return null;
-
-  const nonDraftExperiences = experiences.filter((exp) => !exp.isDraft);
-  const employerGroups = new Map<
-    string,
-    {
-      canonicalName: string;
-      exactNames: Set<string>;
-      experiences: CandidateExperience[];
-    }
-  >();
-  for (const exp of nonDraftExperiences) {
-    const companyName = trimNullable(exp.companyName);
-    if (!companyName) continue;
-    const exact = normalizeExactLabel(companyName);
-    if (!exact) continue;
-    const key = normalizeEmployerKey(companyName) || exact;
-    const group = employerGroups.get(key) ?? {
-      canonicalName: companyName,
-      exactNames: new Set<string>(),
-      experiences: [],
-    };
-    group.exactNames.add(exact);
-    group.experiences.push(exp);
-    employerGroups.set(key, group);
-  }
-
-  const mentionedEmployerGroups: Array<{
-    canonicalName: string;
-    experiences: CandidateExperience[];
-  }> = [];
-  for (const [key, group] of employerGroups) {
-    const exactMatched = [...group.exactNames].some(
-      (exact) => exact.length >= 4 && containsWholePhrase(proofText, exact),
+  matchingExperiences: readonly CandidateExperience[],
+  explicitEmployerName: string,
+  explicitRoleTitle: string | null,
+  projects: ResolvedProofBankProjectRef[],
+): ResolvedProofBankProvenance {
+  if (explicitRoleTitle) {
+    const normalizedRole = normalizeProofEntityName(explicitRoleTitle);
+    const roleMatches = matchingExperiences.filter(
+      (exp) => normalizeProofEntityName(exp.title) === normalizedRole,
     );
-    const strippedMatched =
-      !exactMatched &&
-      group.exactNames.size === 1 &&
-      key.length >= 4 &&
-      containsWholePhrase(proofText, key);
-    if (exactMatched || strippedMatched) {
-      mentionedEmployerGroups.push({
-        canonicalName: group.canonicalName,
-        experiences: group.experiences,
+    // Never overwrite a conflicting saved roleTitle with a different role's title.
+    if (roleMatches.length === 0) {
+      return formatEmployerProvenance({
+        employerName: explicitEmployerName,
+        roleTitle: explicitRoleTitle,
+        projects,
+        explicit: true,
       });
     }
+    if (roleMatches.length === 1) {
+      return formatExperienceProvenance(roleMatches[0]!, entry, projects, true);
+    }
+    const scored = scoreCandidatesAgainstProof(entry, roleMatches, []);
+    const top1 = scored[0];
+    const top2 = scored[1];
+    if (
+      top1 &&
+      top1.experience &&
+      top1.strong &&
+      (!top2 || top1.score - top2.score >= 0.2)
+    ) {
+      return formatExperienceProvenance(top1.experience, entry, projects, true);
+    }
+    return formatEmployerProvenance({
+      employerName: explicitEmployerName,
+      roleTitle: explicitRoleTitle,
+      projects,
+      explicit: true,
+    });
   }
 
-  const mentionedProjects = projects.filter((project) => {
-    const exact = normalizeExactLabel(project.name);
-    return exact.length >= 4 && containsWholePhrase(proofText, exact);
+  // Without an explicit roleTitle, require actual achievement+metric evidence
+  // before narrowing an employer-scoped proof to a specific role entry.
+  const scored = scoreCandidatesAgainstProof(entry, matchingExperiences, []);
+  const top1 = scored[0];
+  const top2 = scored[1];
+  if (
+    top1 &&
+    top1.experience &&
+    top1.strong &&
+    (!top2 || top1.score - top2.score >= 0.2)
+  ) {
+    return formatExperienceProvenance(top1.experience, entry, projects, true);
+  }
+
+  return formatEmployerProvenance({
+    employerName: explicitEmployerName,
+    roleTitle: null,
+    projects,
+    explicit: true,
   });
-
-  if (mentionedEmployerGroups.length === 1 && mentionedProjects.length === 0) {
-    return disambiguateSameEmployerExperiences(
-      entry,
-      mentionedEmployerGroups[0]!.experiences,
-      null,
-      [],
-      false,
-    );
-  }
-
-  if (mentionedEmployerGroups.length === 0 && mentionedProjects.length === 1) {
-    const project = mentionedProjects[0]!;
-    return formatProjectProvenance(
-      [
-        {
-          id: project.id,
-          name: project.name,
-          role: trimNullable(project.role),
-        },
-      ],
-      false,
-    );
-  }
-
-  return null;
 }
 
 /**
  * Resolves explicit employer/role/project provenance for a single proof-bank
- * entry. Explicit links on the entry always win; legacy entries without links
- * are reconciled conservatively against saved experiences/projects and marked
- * `unattributed` whenever no unique, unambiguous source exists.
+ * entry. Explicit saved links always take precedence and preserve their scope;
+ * missing or draft experience links never silently re-attribute to another
+ * employer. Legacy unlinked entries are conservatively reconciled against saved
+ * experiences/projects with strict metric agreement and marked `source: "inferred"`
+ * when uniquely grounded or `attribution: "unattributed"` whenever ambiguous.
  */
 export function resolveProofEntryProvenance(
   entry: CandidateProofBankEntry,
@@ -685,35 +688,58 @@ export function resolveProofEntryProvenance(
     }));
 
   const explicitExperienceId = trimNullable(entry.experienceId);
+  const explicitEmployerName = trimNullable(entry.employerName);
+  const explicitRoleTitle = trimNullable(entry.roleTitle);
+
   if (explicitExperienceId) {
-    const matchedExperience =
-      profile.experiences.find(
-        (exp) => !exp.isDraft && exp.id === explicitExperienceId,
-      ) ?? profile.experiences.find((exp) => exp.id === explicitExperienceId);
-    if (matchedExperience) {
+    const confirmedExperience = profile.experiences.find(
+      (exp) => !exp.isDraft && exp.id === explicitExperienceId,
+    );
+    if (confirmedExperience) {
       return formatExperienceProvenance(
-        matchedExperience,
+        confirmedExperience,
         entry,
         explicitProjects,
         true,
       );
     }
+    // Explicit experienceId points to a draft or deleted experience: preserve
+    // any explicit employer/project scope, or report unattributed — never fall
+    // through to heuristic text matching against a different employer.
+    if (explicitEmployerName) {
+      return formatEmployerProvenance({
+        employerName: explicitEmployerName,
+        roleTitle: explicitRoleTitle,
+        projects: explicitProjects,
+        explicit: true,
+        note: MISSING_OR_DRAFT_EXPERIENCE_PROVENANCE_NOTE,
+      });
+    }
+    if (explicitProjects.length > 0) {
+      return formatProjectProvenance(
+        explicitProjects,
+        true,
+        explicitRoleTitle,
+        MISSING_OR_DRAFT_EXPERIENCE_PROVENANCE_NOTE,
+      );
+    }
+    return formatUnattributedProvenance(
+      MISSING_OR_DRAFT_EXPERIENCE_PROVENANCE_NOTE,
+    );
   }
 
-  const explicitEmployerName = trimNullable(entry.employerName);
-  const explicitRoleTitle = trimNullable(entry.roleTitle);
   if (explicitEmployerName) {
     const matchingExperiences = findMatchingExperiencesByEmployerName(
       explicitEmployerName,
       profile.experiences,
     );
     if (matchingExperiences.length > 0) {
-      return disambiguateSameEmployerExperiences(
+      return narrowExplicitEmployerToExperience(
         entry,
         matchingExperiences,
+        explicitEmployerName,
         explicitRoleTitle,
         explicitProjects,
-        true,
       );
     }
     return formatEmployerProvenance({
@@ -724,45 +750,38 @@ export function resolveProofEntryProvenance(
     });
   }
 
+  // Keep project-linked proofs with a role title at project scope rather than
+  // reclassifying them as employer evidence.
+  if (explicitProjects.length > 0) {
+    return formatProjectProvenance(explicitProjects, true, explicitRoleTitle);
+  }
+
   if (explicitRoleTitle) {
-    const normalizedRole = normalizeExactLabel(explicitRoleTitle);
-    const matchingExperiences = profile.experiences.filter(
+    const normalizedRole = normalizeProofEntityName(explicitRoleTitle);
+    const matchingEmployerless = profile.experiences.filter(
       (exp) =>
         !exp.isDraft &&
         !trimNullable(exp.companyName) &&
-        normalizeExactLabel(exp.title) === normalizedRole,
+        normalizeProofEntityName(exp.title) === normalizedRole,
     );
-    if (matchingExperiences.length === 1) {
+    if (matchingEmployerless.length === 1) {
       return formatExperienceProvenance(
-        matchingExperiences[0]!,
+        matchingEmployerless[0]!,
         entry,
-        explicitProjects,
+        [],
         true,
       );
     }
     return formatEmployerProvenance({
       employerName: null,
       roleTitle: explicitRoleTitle,
-      projects: explicitProjects,
+      projects: [],
       explicit: true,
     });
   }
 
-  if (explicitProjects.length > 0) {
-    return formatProjectProvenance(explicitProjects, true);
-  }
-
-  // Legacy unlinked entry: try direct unique name mention, then strict
-  // achievement/project text grounding with a fail-closed ambiguity guard.
-  const directMention = resolveByDirectNameMention(
-    entry,
-    profile.experiences,
-    profile.projects,
-  );
-  if (directMention) {
-    return directMention;
-  }
-
+  // Legacy unlinked entry: strictly ground against saved experiences and
+  // projects requiring metric agreement and an unambiguous margin across owners.
   const scored = scoreCandidatesAgainstProof(
     entry,
     profile.experiences,
@@ -834,6 +853,7 @@ export function toModelProofBankProvenance(
 ): ModelProofBankProvenance {
   return {
     attribution: provenance.attribution,
+    source: provenance.source,
     label: provenance.label,
     experienceId: provenance.experienceId,
     employerName: provenance.employerName,
@@ -841,16 +861,14 @@ export function toModelProofBankProvenance(
     ...(provenance.projects.length > 0
       ? { projects: provenance.projects }
       : {}),
-    ...(provenance.attribution === "unattributed"
-      ? { note: UNATTRIBUTED_PROOF_PROVENANCE_NOTE }
-      : {}),
+    ...(provenance.note ? { note: provenance.note } : {}),
   };
 }
 
 /**
  * Formats proof-bank entries for model consumption with explicit employer,
- * role, or project provenance (or explicit unattributed warning) leading every
- * record so models never receive a flat, unattributed list of metrics.
+ * role, or project provenance (distinguishing saved vs inferred vs unattributed)
+ * leading every record so models never receive a flat, unattributed metric list.
  */
 export function formatProofBankForModel(
   profile: ProofBankProvenanceProfile,

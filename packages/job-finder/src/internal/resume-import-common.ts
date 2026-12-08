@@ -1,4 +1,8 @@
-import type { ResumeImportFieldCandidate } from "@nestor/contracts";
+import {
+  extractMetricTokens,
+  normalizeProofEntityName,
+  type ResumeImportFieldCandidate,
+} from "@nestor/contracts";
 
 import {
   areEquivalentEducationRecords,
@@ -150,10 +154,224 @@ function areEquivalentExperienceStubs(left: unknown, right: unknown): boolean {
   return shared.length >= Math.min(leftTokens.size, rightTokens.size, 2);
 }
 
+export function proofHasExplicitProvenance(value: unknown): boolean {
+  if (!isObject(value)) return false;
+  return Boolean(
+    recordFieldText(value, "experienceId") ||
+    normalizeProofEntityName(
+      typeof value.employerName === "string" ? value.employerName : "",
+    ) ||
+    normalizeProofEntityName(
+      typeof value.roleTitle === "string" ? value.roleTitle : "",
+    ) ||
+    toStringArray(value.projectIds).length > 0,
+  );
+}
+
+function sortedNormalizedStringList(value: unknown): string[] {
+  return [
+    ...new Set(
+      toStringArray(value)
+        .map((item) => item.trim().toLowerCase())
+        .filter(Boolean),
+    ),
+  ].sort();
+}
+
+function metricSetsEqual(
+  left: ReadonlySet<string>,
+  right: ReadonlySet<string>,
+): boolean {
+  if (left.size !== right.size) return false;
+  for (const metric of left) {
+    if (!right.has(metric)) return false;
+  }
+  return true;
+}
+
+function proofResultsConflict(left: unknown, right: unknown): boolean {
+  const leftHero = recordFieldText(left, "heroMetric");
+  const rightHero = recordFieldText(right, "heroMetric");
+  if (leftHero && rightHero && leftHero !== rightHero) {
+    return true;
+  }
+
+  const primaryText = (value: unknown) =>
+    isObject(value)
+      ? [value.title, value.claim, value.heroMetric]
+          .filter(
+            (part): part is string =>
+              typeof part === "string" && part.trim().length > 0,
+          )
+          .join(" ")
+      : "";
+  const leftPrimaryMetrics = extractMetricTokens(primaryText(left));
+  const rightPrimaryMetrics = extractMetricTokens(primaryText(right));
+
+  // If both sides carry metrics, they must agree exactly (e.g. 50% vs 90% conflict).
+  if (
+    leftPrimaryMetrics.size > 0 &&
+    rightPrimaryMetrics.size > 0 &&
+    !metricSetsEqual(leftPrimaryMetrics, rightPrimaryMetrics)
+  ) {
+    return true;
+  }
+
+  // When one side adds provenance that the other side lacks, every metric on
+  // the unlinked side must already appear on the provenance-bearing side so an
+  // incoming employer can never inherit an unverified saved metric (symmetric).
+  const leftHasProv = proofHasExplicitProvenance(left);
+  const rightHasProv = proofHasExplicitProvenance(right);
+  if (leftHasProv !== rightHasProv) {
+    const unlinkedMetrics = leftHasProv
+      ? rightPrimaryMetrics
+      : leftPrimaryMetrics;
+    const attributedMetrics = leftHasProv
+      ? leftPrimaryMetrics
+      : rightPrimaryMetrics;
+    if ([...unlinkedMetrics].some((metric) => !attributedMetrics.has(metric))) {
+      return true;
+    }
+  }
+
+  const leftContext =
+    isObject(left) && typeof left.supportingContext === "string"
+      ? left.supportingContext.trim()
+      : "";
+  const rightContext =
+    isObject(right) && typeof right.supportingContext === "string"
+      ? right.supportingContext.trim()
+      : "";
+  const leftContextMetrics = extractMetricTokens(leftContext);
+  const rightContextMetrics = extractMetricTokens(rightContext);
+  if (
+    leftContextMetrics.size > 0 &&
+    rightContextMetrics.size > 0 &&
+    !metricSetsEqual(leftContextMetrics, rightContextMetrics)
+  ) {
+    return true;
+  }
+  if (
+    leftHasProv !== rightHasProv &&
+    leftPrimaryMetrics.size === 0 &&
+    rightPrimaryMetrics.size === 0
+  ) {
+    const unlinkedContextMetrics = leftHasProv
+      ? rightContextMetrics
+      : leftContextMetrics;
+    const attributedContextMetrics = leftHasProv
+      ? leftContextMetrics
+      : rightContextMetrics;
+    if (
+      [...unlinkedContextMetrics].some(
+        (metric) => !attributedContextMetrics.has(metric),
+      )
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function proofProvenanceConflicts(left: unknown, right: unknown): boolean {
+  const leftExp = recordFieldText(left, "experienceId");
+  const rightExp = recordFieldText(right, "experienceId");
+  if (leftExp && rightExp && leftExp !== rightExp) return true;
+
+  const leftEmployer = normalizeProofEntityName(
+    isObject(left) && typeof left.employerName === "string"
+      ? left.employerName
+      : "",
+  );
+  const rightEmployer = normalizeProofEntityName(
+    isObject(right) && typeof right.employerName === "string"
+      ? right.employerName
+      : "",
+  );
+  if (leftEmployer && rightEmployer && leftEmployer !== rightEmployer) {
+    return true;
+  }
+
+  const leftRole = normalizeProofEntityName(
+    isObject(left) && typeof left.roleTitle === "string" ? left.roleTitle : "",
+  );
+  const rightRole = normalizeProofEntityName(
+    isObject(right) && typeof right.roleTitle === "string"
+      ? right.roleTitle
+      : "",
+  );
+  if (leftRole && rightRole && leftRole !== rightRole) {
+    return true;
+  }
+
+  const leftProjects = sortedNormalizedStringList(
+    isObject(left) ? left.projectIds : [],
+  );
+  const rightProjects = sortedNormalizedStringList(
+    isObject(right) ? right.projectIds : [],
+  );
+  if (
+    leftProjects.length > 0 &&
+    rightProjects.length > 0 &&
+    leftProjects.join("\u0000") !== rightProjects.join("\u0000")
+  ) {
+    return true;
+  }
+
+  const leftHasEmployerScope = Boolean(leftExp || leftEmployer);
+  const rightHasEmployerScope = Boolean(rightExp || rightEmployer);
+  if (
+    (leftHasEmployerScope &&
+      leftProjects.length === 0 &&
+      !rightHasEmployerScope &&
+      rightProjects.length > 0) ||
+    (rightHasEmployerScope &&
+      rightProjects.length === 0 &&
+      !leftHasEmployerScope &&
+      leftProjects.length > 0)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
 export function sameProofPoint(left: unknown, right: unknown): boolean {
+  if (
+    !sameRecordField(left, right, "title") ||
+    !sameRecordField(left, right, "claim")
+  ) {
+    return false;
+  }
+  if (proofResultsConflict(left, right)) {
+    return false;
+  }
+  if (proofProvenanceConflicts(left, right)) {
+    return false;
+  }
+  return true;
+}
+
+export function sameProofProvenance(left: unknown, right: unknown): boolean {
+  if (!isObject(left) || !isObject(right)) return false;
   return (
-    sameRecordField(left, right, "title") &&
-    sameRecordField(left, right, "claim")
+    recordFieldText(left, "experienceId") ===
+      recordFieldText(right, "experienceId") &&
+    normalizeProofEntityName(
+      typeof left.employerName === "string" ? left.employerName : "",
+    ) ===
+      normalizeProofEntityName(
+        typeof right.employerName === "string" ? right.employerName : "",
+      ) &&
+    normalizeProofEntityName(
+      typeof left.roleTitle === "string" ? left.roleTitle : "",
+    ) ===
+      normalizeProofEntityName(
+        typeof right.roleTitle === "string" ? right.roleTitle : "",
+      ) &&
+    sortedNormalizedStringList(left.projectIds).join("\u0000") ===
+      sortedNormalizedStringList(right.projectIds).join("\u0000")
   );
 }
 

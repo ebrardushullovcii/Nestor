@@ -5,6 +5,7 @@ import {
 } from "@nestor/contracts";
 import { createResumeExtraction, createSeed } from "../test-fixtures";
 import { applyResolvedResumeImportCandidatesToWorkspace } from "./resume-import-apply";
+import { reconcileCandidates } from "./resume-import-reconciliation";
 import { mergeResumeExtractionIntoWorkspace } from "./profile-merge";
 
 function savedProfile(): CandidateProfile {
@@ -362,6 +363,180 @@ describe("resume import preserves saved facts", () => {
       experienceId: null,
       employerName: null,
       roleTitle: null,
+    });
+  });
+
+  test("unattributed import candidates never persist inferred employer fields even when text matches an experience bullet", () => {
+    const saved = savedProfile();
+    const result = applyResolvedResumeImportCandidatesToWorkspace({
+      profile: saved,
+      searchPreferences: createSeed().searchPreferences,
+      candidates: [
+        candidate("experience", "record", {
+          id: "exp_harbor_inferred_test",
+          companyName: "Harbor Data L.L.C",
+          title: "Database Consultant",
+          startDate: "2021-06",
+          endDate: "2023-12",
+          isCurrent: false,
+          achievements: [
+            "Optimized SQL Server stored procedures and composite indexes, cutting critical billing query times by 55%.",
+          ],
+          skills: ["SQL Server"],
+        }),
+        candidate("proof_point", "record", {
+          title: "Unlinked billing speedup",
+          claim:
+            "Optimized SQL Server stored procedures and composite indexes, cutting critical billing query times by 55%.",
+          heroMetric: "55%",
+        }),
+      ],
+      analysisProviderKind: "deterministic",
+      analysisProviderLabel: "Test",
+      analysisWarnings: [],
+    }).profile;
+
+    const unlinkedProof = result.proofBank.find(
+      (entry) => entry.title === "Unlinked billing speedup",
+    );
+    expect(unlinkedProof).toMatchObject({
+      experienceId: null,
+      employerName: null,
+      roleTitle: null,
+      projectIds: [],
+    });
+  });
+
+  test("reconciliation and persistence keep distinct employers and metrics separate and never assign a legacy 90% proof to an incoming 50% employer", () => {
+    const saved = savedProfile();
+    const withLegacyProof: CandidateProfile = {
+      ...saved,
+      proofBank: [
+        ...saved.proofBank,
+        {
+          id: "proof_legacy_90",
+          title: "Latency reduction",
+          claim: "Reduced service latency across core APIs.",
+          heroMetric: "90%",
+          supportingContext: null,
+          experienceId: null,
+          employerName: null,
+          roleTitle: null,
+          roleFamilies: [],
+          projectIds: [],
+          linkIds: [],
+        },
+        {
+          id: "proof_legacy_60",
+          title: "SQL query tuning",
+          claim: "Cut SQL reporting query times by 60%.",
+          heroMetric: "60%",
+          supportingContext: null,
+          experienceId: null,
+          employerName: null,
+          roleTitle: null,
+          roleFamilies: [],
+          projectIds: [],
+          linkIds: [],
+        },
+      ],
+    };
+
+    const twoDistinct = [
+      candidate("proof_point", "record", {
+        title: "Latency reduction",
+        claim: "Reduced service latency across core APIs.",
+        heroMetric: "50%",
+        employerName: "Alpha Cloud",
+        roleTitle: "Backend Engineer",
+      }),
+      candidate("proof_point", "record", {
+        title: "Latency reduction",
+        claim: "Reduced service latency across core APIs.",
+        heroMetric: "75%",
+        employerName: "Beta Systems",
+        roleTitle: "Staff Engineer",
+      }),
+      candidate("proof_point", "record", {
+        title: "SQL query tuning",
+        claim: "Cut SQL reporting query times by 60%.",
+        heroMetric: "60%",
+        employerName: "Harbor Data L.L.C",
+        roleTitle: "Database Consultant",
+      }),
+    ].map((item, index) => ({
+      ...item,
+      id: `cand_proof_${index}`,
+      target: { ...item.target, recordId: `proof_cand_${index}` },
+      resolution: "needs_review" as const,
+      resolutionReason: null,
+    }));
+
+    const reconciled = reconcileCandidates(
+      withLegacyProof,
+      createSeed().searchPreferences,
+      twoDistinct,
+      undefined,
+      { readByModel: true },
+    );
+
+    // None of the three candidates should be collapsed or rejected as already saved.
+    const surviving = reconciled.filter(
+      (item) => item.resolution !== "rejected",
+    );
+    expect(surviving).toHaveLength(3);
+
+    // Persisting accepted candidates keeps saved legacy 90% unlinked, creates
+    // distinct 50% @ Alpha and 75% @ Beta records, and enriches matching 60%
+    // with Harbor Data provenance.
+    const applied = applyResolvedResumeImportCandidatesToWorkspace({
+      profile: withLegacyProof,
+      searchPreferences: createSeed().searchPreferences,
+      candidates: surviving.map((item) => ({
+        ...item,
+        resolution: "auto_applied",
+      })),
+      analysisProviderKind: "deterministic",
+      analysisProviderLabel: "Test",
+      analysisWarnings: [],
+    }).profile;
+
+    const legacy90 = applied.proofBank.find(
+      (entry) => entry.id === "proof_legacy_90",
+    );
+    expect(legacy90).toMatchObject({
+      heroMetric: "90%",
+      employerName: null,
+      experienceId: null,
+    });
+    expect(
+      applied.proofBank.find(
+        (entry) =>
+          entry.title === "Latency reduction" &&
+          entry.employerName === "Alpha Cloud",
+      ),
+    ).toMatchObject({
+      heroMetric: "50%",
+      employerName: "Alpha Cloud",
+      roleTitle: "Backend Engineer",
+    });
+    expect(
+      applied.proofBank.find(
+        (entry) =>
+          entry.title === "Latency reduction" &&
+          entry.employerName === "Beta Systems",
+      ),
+    ).toMatchObject({
+      heroMetric: "75%",
+      employerName: "Beta Systems",
+      roleTitle: "Staff Engineer",
+    });
+    expect(
+      applied.proofBank.find((entry) => entry.id === "proof_legacy_60"),
+    ).toMatchObject({
+      heroMetric: "60%",
+      employerName: "Harbor Data L.L.C",
+      roleTitle: "Database Consultant",
     });
   });
 });

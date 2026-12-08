@@ -7,6 +7,7 @@ import { normalizeModelUsage } from "./model-token-usage";
 import {
   AgentTaskExecutionReceiptSchema,
   AgentProviderStatusSchema,
+  formatProofBankForModel,
   ProfileCopilotReplySchema,
   ResumeDraftPatchSchema,
   type ProfileCopilotReply,
@@ -674,7 +675,13 @@ export function createOpenAiCompatibleJobFinderAiClient(
           "Set currencyStatus to explicit only when the user provides a currency code or unambiguous currency symbol, inherited only when reusing a previously explicit saved currency, and needs_clarification with currency null when the currency is genuinely ambiguous. Never silently assume USD from a location or from a bare dollar sign.",
           "Natural requests such as 'look for jobs around 3-4k a month around New York' may produce both a preferred-location operation and a compensation operation. Preserve 3000-4000 as monthly values rather than converting the user-facing range to annual text.",
         ].join(" "),
-        input,
+        {
+          ...input,
+          profile: {
+            ...input.profile,
+            proofBank: formatProofBankForModel(input.profile),
+          },
+        },
         {
           conversationKey: modelConversationKeys.profileCopilot(input.profile),
         },

@@ -1,4 +1,5 @@
 import {
+  formatProofBankForModel,
   ResumeImportTargetSectionSchema,
   ResumeImportConflictChoiceSchema,
   type AgentProviderStatus,
@@ -510,6 +511,7 @@ export async function extractOpenAiCompatibleResumeImportStage(input: {
   const sharedPayload = {
     existingProfile: compactSavedContext({
       ...input.stageInput.existingProfile,
+      proofBank: formatProofBankForModel(input.stageInput.existingProfile),
       baseResume: {
         ...input.stageInput.existingProfile.baseResume,
         textContent: null,
@@ -658,7 +660,12 @@ export async function adjudicateOpenAiCompatibleResumeImportCandidates(input: {
       'Example candidate: {"target":{"section":"experience","key":"record","recordId":"experience_1"},"label":"Current role","value":{"title":"Engineer"},"confidence":0.9,"evidenceText":"Senior Engineer at Acme","sourceBlockIds":["b1"],"notes":[],"alternatives":[],"conflictChoices":[{"id":"c1","sourceLabel":"Text extraction","sourceKind":"document_text","confidence":0.85,"valuePreview":"Engineer","recommended":true}],"visualEvidence":[]}',
     ].join(" "),
     payload: {
-      existingProfile: input.adjudicationInput.existingProfile,
+      existingProfile: {
+        ...input.adjudicationInput.existingProfile,
+        proofBank: formatProofBankForModel(
+          input.adjudicationInput.existingProfile,
+        ),
+      },
       existingSearchPreferences:
         input.adjudicationInput.existingSearchPreferences,
       documentBundle: {

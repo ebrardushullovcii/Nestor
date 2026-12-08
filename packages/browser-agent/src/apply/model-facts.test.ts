@@ -274,6 +274,7 @@ describe("model-facts proof-bank employer provenance", () => {
         id: string;
         provenance: {
           attribution: string;
+          source: string;
           employerName: string | null;
           roleTitle: string | null;
           experienceId: string | null;
@@ -282,6 +283,11 @@ describe("model-facts proof-bank employer provenance", () => {
           note?: string;
         };
       }>;
+      storedFactCatalog: Array<{
+        id: string;
+        at?: string;
+        value?: unknown;
+      }>;
     };
 
     const sqlProof = ownerFacts.proofBank.find(
@@ -289,6 +295,7 @@ describe("model-facts proof-bank employer provenance", () => {
     );
     expect(sqlProof?.provenance).toMatchObject({
       attribution: "experience",
+      source: "inferred",
       experienceId: "exp_prior",
       employerName: "Harbor Data L.L.C",
       roleTitle: "Database Consultant",
@@ -300,6 +307,7 @@ describe("model-facts proof-bank employer provenance", () => {
     );
     expect(projectProof?.provenance).toMatchObject({
       attribution: "project",
+      source: "saved",
       employerName: null,
       label: "Project: LedgerBench",
       projects: [{ id: "proj_cli", name: "LedgerBench" }],
@@ -310,10 +318,36 @@ describe("model-facts proof-bank employer provenance", () => {
     );
     expect(unlinkedProof?.provenance).toMatchObject({
       attribution: "unattributed",
+      source: "none",
       employerName: null,
       experienceId: null,
       label: "Unattributed (no employer or project linked)",
     });
     expect(unlinkedProof?.provenance.note).toContain("Do not attribute");
+
+    // Verify storedFactCatalog JSON Pointers still resolve exact scalars inside
+    // the owner payload alongside provenance-enriched proofBank entries.
+    const resolvePointer = (root: unknown, pointer: string): unknown =>
+      pointer
+        .slice(1)
+        .split("/")
+        .map((segment) => segment.replaceAll("~1", "/").replaceAll("~0", "~"))
+        .reduce<unknown>((current, key) => {
+          if (Array.isArray(current)) return current[Number(key)];
+          if (current && typeof current === "object") {
+            return (current as Record<string, unknown>)[key];
+          }
+          return undefined;
+        }, root);
+
+    const pointerEntries = ownerFacts.storedFactCatalog.filter(
+      (entry): entry is { id: string; at: string } =>
+        typeof entry.at === "string",
+    );
+    expect(pointerEntries.length).toBeGreaterThan(0);
+    for (const entry of pointerEntries) {
+      const target = resolvePointer(ownerFacts, entry.at);
+      expect(["string", "number", "boolean"]).toContain(typeof target);
+    }
   });
 });

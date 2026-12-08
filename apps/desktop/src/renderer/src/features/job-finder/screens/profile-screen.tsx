@@ -101,6 +101,7 @@ type ProfileScreenPendingActions = {
 };
 
 export function ProfileScreen(props: {
+  experienceOptions?: readonly { value: string; label: string }[];
   recordPaging?: ReactNode;
   recordStatus?: ReactNode;
   recordSummary?: Pick<ProfileOverview, "counts" | "experienceRequired">;
@@ -940,6 +941,9 @@ export function ProfileScreen(props: {
                       }}
                       backgroundArrays={backgroundArrays}
                       experienceArray={experienceArray}
+                      {...(props.experienceOptions
+                        ? { experienceOptions: props.experienceOptions }
+                        : {})}
                       isProfileMutationPending={pendingActions.profileMutation}
                       isSourceDebugPending={pendingActions.sourceDebug}
                       isSourceInstructionPending={

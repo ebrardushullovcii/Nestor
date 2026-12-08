@@ -457,15 +457,19 @@ export function ProfileBackgroundSupportingDetailSection(props: {
   );
 }
 
-export function ProfileBackgroundProofBankSection(props: {
-  backgroundArrays: ProfileBackgroundArrays;
-  isProfileSetupPending: boolean;
-  profileForm: UseFormReturn<ProfileEditorValues>;
-}) {
-  const { proofBankArray } = props.backgroundArrays;
-  const { control, register, watch } = props.profileForm;
-  const experienceOptions = (watch("records.experiences") ?? [])
-    .filter((exp) => exp.companyName.trim() || exp.title.trim())
+export type ProofBankExperienceOption = {
+  value: string;
+  label: string;
+};
+
+export function deriveExperienceOptionsFromForm(
+  experiences: ProfileEditorValues["records"]["experiences"] | undefined,
+): ProofBankExperienceOption[] {
+  return (experiences ?? [])
+    .filter(
+      (exp) =>
+        !exp.sourceCandidateId && (exp.companyName.trim() || exp.title.trim()),
+    )
     .map((exp) => ({
       value: exp.id,
       label:
@@ -473,6 +477,148 @@ export function ProfileBackgroundProofBankSection(props: {
           .filter(Boolean)
           .join(" — ") || exp.id,
     }));
+}
+
+export function describeActiveProofProvenance(input: {
+  experienceId: string | undefined;
+  employerName: string | undefined;
+  roleTitle: string | undefined;
+  experienceOptions: readonly ProofBankExperienceOption[];
+}): { summary: string | null; detail: string } {
+  const experienceId = input.experienceId?.trim() ?? "";
+  const employerName = input.employerName?.trim() ?? "";
+  const roleTitle = input.roleTitle?.trim() ?? "";
+  if (experienceId) {
+    const matched = input.experienceOptions.find(
+      (option) => option.value === experienceId,
+    );
+    if (matched) {
+      return {
+        summary: matched.label,
+        detail: `Active attribution: ${matched.label} (linked work experience overrides manual employer/role until set to None).`,
+      };
+    }
+    const fallbackManual = [employerName, roleTitle]
+      .filter(Boolean)
+      .join(" — ");
+    return {
+      summary: fallbackManual || `Missing/draft link (${experienceId})`,
+      detail: `Linked work experience (${experienceId}) is missing or still a draft. Choose a saved role or "None / independent or unattributed" to clear it.`,
+    };
+  }
+  const manual = [employerName, roleTitle].filter(Boolean).join(" — ");
+  if (manual) {
+    return {
+      summary: manual,
+      detail: `Active attribution: ${manual}.`,
+    };
+  }
+  return {
+    summary: null,
+    detail:
+      "Active attribution: Unattributed (models will not assign this metric to an employer).",
+  };
+}
+
+export function ProofBankProvenanceFields(props: {
+  entryId: string;
+  index: number;
+  profileForm: UseFormReturn<ProfileEditorValues>;
+  experienceOptions: readonly ProofBankExperienceOption[];
+}) {
+  const { control, register, watch } = props.profileForm;
+  const experienceId = watch(`proofBank.${props.index}.experienceId`);
+  const employerName = watch(`proofBank.${props.index}.employerName`);
+  const roleTitle = watch(`proofBank.${props.index}.roleTitle`);
+  const scope = describeActiveProofProvenance({
+    experienceId,
+    employerName,
+    roleTitle,
+    experienceOptions: props.experienceOptions,
+  });
+
+  function buildProofFieldId(field: string) {
+    return `proof-record-${props.entryId}-${field}`;
+  }
+
+  return (
+    <>
+      <Controller
+        control={control}
+        name={`proofBank.${props.index}.experienceId`}
+        render={({ field }) => {
+          const currentValue = field.value ?? "";
+          const options = [
+            {
+              label: "None / independent or unattributed",
+              value: "",
+            },
+            ...props.experienceOptions,
+            ...(currentValue &&
+            !props.experienceOptions.some(
+              (option) => option.value === currentValue,
+            )
+              ? [
+                  {
+                    label: `Missing or draft experience (${currentValue})`,
+                    value: currentValue,
+                  },
+                ]
+              : []),
+          ];
+          return (
+            <Field className="md:col-span-2">
+              <FieldLabel htmlFor={buildProofFieldId("experience-id")}>
+                Linked work experience
+              </FieldLabel>
+              <FormSelect
+                onValueChange={field.onChange}
+                options={options}
+                placeholder="None / independent or unattributed"
+                triggerClassName={profileSelectTriggerClassName}
+                triggerId={buildProofFieldId("experience-id")}
+                value={currentValue}
+              />
+              <p className="text-xs text-foreground-muted">{scope.detail}</p>
+            </Field>
+          );
+        }}
+      />
+      <Field>
+        <FieldLabel htmlFor={buildProofFieldId("employer-name")}>
+          Employer (optional)
+        </FieldLabel>
+        <ProfileInput
+          id={buildProofFieldId("employer-name")}
+          placeholder="Example: Northwind Systems"
+          {...register(`proofBank.${props.index}.employerName`)}
+        />
+      </Field>
+      <Field>
+        <FieldLabel htmlFor={buildProofFieldId("role-title")}>
+          Role title (optional)
+        </FieldLabel>
+        <ProfileInput
+          id={buildProofFieldId("role-title")}
+          placeholder="Example: Senior Backend Engineer"
+          {...register(`proofBank.${props.index}.roleTitle`)}
+        />
+      </Field>
+    </>
+  );
+}
+
+export function ProfileBackgroundProofBankSection(props: {
+  backgroundArrays: ProfileBackgroundArrays;
+  experienceOptions?: readonly ProofBankExperienceOption[];
+  isProfileSetupPending: boolean;
+  profileForm: UseFormReturn<ProfileEditorValues>;
+}) {
+  const { proofBankArray } = props.backgroundArrays;
+  const { register, watch } = props.profileForm;
+  const experienceOptions =
+    props.experienceOptions ??
+    deriveExperienceOptionsFromForm(watch("records.experiences"));
   const {
     forgetAppendedRecord,
     getAppendedRecordOpenSignal,
@@ -535,11 +681,12 @@ export function ProfileBackgroundProofBankSection(props: {
               defaultOpen={index === 0}
               forceOpenSignal={getAppendedRecordOpenSignal(entry.id)}
               summary={joinProfileSummaryParts([
-                watch(`proofBank.${index}.employerName`) ||
-                  experienceOptions.find(
-                    (option) =>
-                      option.value === watch(`proofBank.${index}.experienceId`),
-                  )?.label,
+                describeActiveProofProvenance({
+                  experienceId: watch(`proofBank.${index}.experienceId`),
+                  employerName: watch(`proofBank.${index}.employerName`),
+                  roleTitle: watch(`proofBank.${index}.roleTitle`),
+                  experienceOptions,
+                }).summary,
                 watch(`proofBank.${index}.title`),
                 watch(`proofBank.${index}.heroMetric`),
               ])}
@@ -586,70 +733,12 @@ export function ProfileBackgroundProofBankSection(props: {
                     {...register(`proofBank.${index}.heroMetric`)}
                   />
                 </Field>
-                <Controller
-                  control={control}
-                  name={`proofBank.${index}.experienceId`}
-                  render={({ field }) => {
-                    const currentValue = field.value ?? "";
-                    const options = [
-                      {
-                        label: "None / independent or unattributed",
-                        value: "",
-                      },
-                      ...experienceOptions,
-                      ...(currentValue &&
-                      !experienceOptions.some(
-                        (option) => option.value === currentValue,
-                      )
-                        ? [{ label: currentValue, value: currentValue }]
-                        : []),
-                    ];
-                    return (
-                      <Field className="md:col-span-2">
-                        <FieldLabel
-                          htmlFor={buildProofFieldId(entry.id, "experience-id")}
-                        >
-                          Linked work experience
-                        </FieldLabel>
-                        <FormSelect
-                          onValueChange={field.onChange}
-                          options={options}
-                          placeholder="None / independent or unattributed"
-                          triggerClassName={profileSelectTriggerClassName}
-                          triggerId={buildProofFieldId(
-                            entry.id,
-                            "experience-id",
-                          )}
-                          value={currentValue}
-                        />
-                      </Field>
-                    );
-                  }}
+                <ProofBankProvenanceFields
+                  entryId={entry.id}
+                  experienceOptions={experienceOptions}
+                  index={index}
+                  profileForm={props.profileForm}
                 />
-                <Field>
-                  <FieldLabel
-                    htmlFor={buildProofFieldId(entry.id, "employer-name")}
-                  >
-                    Employer (optional)
-                  </FieldLabel>
-                  <ProfileInput
-                    id={buildProofFieldId(entry.id, "employer-name")}
-                    placeholder="Example: Northwind Systems"
-                    {...register(`proofBank.${index}.employerName`)}
-                  />
-                </Field>
-                <Field>
-                  <FieldLabel
-                    htmlFor={buildProofFieldId(entry.id, "role-title")}
-                  >
-                    Role title (optional)
-                  </FieldLabel>
-                  <ProfileInput
-                    id={buildProofFieldId(entry.id, "role-title")}
-                    placeholder="Example: Senior Backend Engineer"
-                    {...register(`proofBank.${index}.roleTitle`)}
-                  />
-                </Field>
                 <Field className="md:col-span-2">
                   <FieldLabel htmlFor={buildProofFieldId(entry.id, "claim")}>
                     Claim

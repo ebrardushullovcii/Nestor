@@ -1,0 +1,213 @@
+// @vitest-environment jsdom
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { useFieldArray, useForm } from "react-hook-form";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  CandidateProfileSchema,
+  CandidateProofBankEntrySchema,
+} from "@nestor/contracts";
+import {
+  createProfileEditorValues,
+  type ProfileEditorValues,
+} from "../../lib/profile-editor";
+import {
+  ProfileBackgroundProofBankSection,
+  type ProofBankExperienceOption,
+} from "./profile-background-sections";
+import { ProfileSetupExtrasStep } from "./setup/profile-setup-step-sections-extra";
+
+function createTestProfile(
+  overrides?: Partial<ReturnType<typeof CandidateProfileSchema.parse>>,
+) {
+  return CandidateProfileSchema.parse({
+    id: "synthetic-ui-profile",
+    fullName: "Jordan Rivera",
+    headline: "Senior Engineer",
+    currentLocation: "Berlin, Germany",
+    yearsExperience: 6,
+    baseResume: {
+      id: "resume_1",
+      fileName: "jordan.pdf",
+      uploadedAt: "2026-12-01T00:00:00.000Z",
+    },
+    experiences: [
+      {
+        id: "exp_harbor",
+        companyName: "Harbor Data L.L.C",
+        title: "Database Consultant",
+        startDate: "2021-06",
+        endDate: "2023-12",
+        isDraft: false,
+      },
+      {
+        id: "exp_northwind",
+        companyName: "Northwind Commerce",
+        title: "Senior Full-Stack Engineer",
+        startDate: "2024-01",
+        isCurrent: true,
+        isDraft: false,
+      },
+    ],
+    proofBank: [
+      {
+        id: "proof_sql",
+        title: "Billing query speedup",
+        claim: "Cut critical billing query latency by 55%.",
+        heroMetric: "55%",
+        experienceId: "exp_harbor",
+        employerName: "Harbor Data L.L.C",
+        roleTitle: "Database Consultant",
+      },
+    ],
+    ...overrides,
+  });
+}
+
+function BackgroundHarness(props: {
+  profile: ReturnType<typeof CandidateProfileSchema.parse>;
+  experienceOptions?: readonly ProofBankExperienceOption[];
+}) {
+  const profileForm = useForm<ProfileEditorValues>({
+    defaultValues: createProfileEditorValues(props.profile),
+  });
+  const proofBankArray = useFieldArray({
+    control: profileForm.control,
+    keyName: "fieldKey",
+    name: "proofBank",
+  });
+  return (
+    <ProfileBackgroundProofBankSection
+      backgroundArrays={{ proofBankArray } as never}
+      {...(props.experienceOptions
+        ? { experienceOptions: props.experienceOptions }
+        : {})}
+      isProfileSetupPending={false}
+      profileForm={profileForm}
+    />
+  );
+}
+
+function SetupHarness(props: {
+  profile: ReturnType<typeof CandidateProfileSchema.parse>;
+}) {
+  const profileForm = useForm<ProfileEditorValues>({
+    defaultValues: createProfileEditorValues(props.profile),
+  });
+  const proofBankArray = useFieldArray({
+    control: profileForm.control,
+    keyName: "fieldKey",
+    name: "proofBank",
+  });
+  return (
+    <ProfileSetupExtrasStep
+      backgroundArrays={{ proofBankArray } as never}
+      isProfileSetupPending={false}
+      profileForm={profileForm}
+      renderFooter={() => null}
+    />
+  );
+}
+
+describe("proof-bank experience link picker in Profile Background and Setup", () => {
+  let container: HTMLDivElement | null = null;
+  let root: Root | null = null;
+
+  (
+    globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+  ).IS_REACT_ACT_ENVIRONMENT = true;
+
+  function render(node: ReactNode) {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(node);
+    });
+    return container;
+  }
+
+  afterEach(() => {
+    act(() => {
+      root?.unmount();
+    });
+    container?.remove();
+    root = null;
+    container = null;
+  });
+
+  it("populates linked work experience choices independently when records.experiences is not loaded on Background", () => {
+    const profileWithUnloadedExperiences = createTestProfile({
+      experiences: [],
+    });
+    const host = render(
+      <BackgroundHarness
+        experienceOptions={[
+          {
+            value: "exp_harbor",
+            label: "Harbor Data L.L.C — Database Consultant",
+          },
+          {
+            value: "exp_northwind",
+            label: "Northwind Commerce — Senior Full-Stack Engineer",
+          },
+        ]}
+        profile={profileWithUnloadedExperiences}
+      />,
+    );
+
+    const trigger = host.querySelector("#proof-record-proof_sql-experience-id");
+    expect(trigger).not.toBeNull();
+    expect(host.textContent).toContain(
+      "Active attribution: Harbor Data L.L.C — Database Consultant",
+    );
+  });
+
+  it("surfaces a deleted or draft linked experience id clearly so the user can unlink it", () => {
+    const profileWithDeletedLink = createTestProfile({
+      experiences: [],
+      proofBank: [
+        CandidateProofBankEntrySchema.parse({
+          id: "proof_stale",
+          title: "Legacy win",
+          claim: "Cut latency by 40%.",
+          experienceId: "exp_deleted_99",
+        }),
+      ],
+    });
+    const host = render(
+      <BackgroundHarness
+        experienceOptions={[
+          {
+            value: "exp_northwind",
+            label: "Northwind Commerce — Senior Full-Stack Engineer",
+          },
+        ]}
+        profile={profileWithDeletedLink}
+      />,
+    );
+
+    expect(host.textContent).toContain(
+      "Linked work experience (exp_deleted_99) is missing or still a draft",
+    );
+  });
+
+  it("renders the linked work experience picker and active scope in Guided Setup", () => {
+    const host = render(<SetupHarness profile={createTestProfile()} />);
+
+    const card = host.querySelector("#proof-record-proof_sql");
+    expect(card).not.toBeNull();
+    // Expand the collapsible proof card in Setup to inspect its fields.
+    const summary = card?.querySelector("summary");
+    expect(summary).not.toBeNull();
+    act(() => {
+      summary!.click();
+    });
+    expect(
+      host.querySelector("#proof-record-proof_sql-experience-id"),
+    ).not.toBeNull();
+    expect(host.textContent).toContain(
+      "Active attribution: Harbor Data L.L.C — Database Consultant",
+    );
+  });
+});

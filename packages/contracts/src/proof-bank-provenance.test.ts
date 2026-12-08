@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   CandidateProfileSchema,
+  extractMetricTokens,
   formatProofBankForModel,
+  INFERRED_PROOF_PROVENANCE_NOTE,
+  MISSING_OR_DRAFT_EXPERIENCE_PROVENANCE_NOTE,
   resolveProofBankProvenance,
   UNATTRIBUTED_PROOF_PROVENANCE_NOTE,
 } from "./index";
@@ -99,19 +102,23 @@ describe("proof-bank provenance resolution", () => {
     const resolved = resolveProofBankProvenance(profile);
     expect(resolved[0]?.provenance).toMatchObject({
       attribution: "experience",
+      source: "inferred",
       explicit: false,
       experienceId: "exp_prior_harbor",
       employerName: "Harbor Data L.L.C",
       roleTitle: "Database Consultant",
       label: "Harbor Data L.L.C — Database Consultant",
+      note: INFERRED_PROOF_PROVENANCE_NOTE,
     });
     expect(resolved[1]?.provenance).toMatchObject({
       attribution: "experience",
+      source: "inferred",
       explicit: false,
       experienceId: "exp_current_northwind",
       employerName: "Northwind Commerce",
       roleTitle: "Senior Full-Stack Engineer",
       label: "Northwind Commerce — Senior Full-Stack Engineer",
+      note: INFERRED_PROOF_PROVENANCE_NOTE,
     });
   });
 
@@ -145,6 +152,7 @@ describe("proof-bank provenance resolution", () => {
     const resolved = resolveProofBankProvenance(profile);
     expect(resolved[0]?.provenance).toMatchObject({
       attribution: "experience",
+      source: "saved",
       explicit: true,
       experienceId: "exp_earlier_harbor",
       employerName: "Harbor Data L.L.C",
@@ -152,6 +160,7 @@ describe("proof-bank provenance resolution", () => {
     });
     expect(resolved[1]?.provenance).toMatchObject({
       attribution: "employer",
+      source: "saved",
       explicit: true,
       experienceId: null,
       employerName: "Cedar Advisory",
@@ -160,6 +169,7 @@ describe("proof-bank provenance resolution", () => {
     });
     expect(resolved[2]?.provenance).toMatchObject({
       attribution: "project",
+      source: "saved",
       explicit: true,
       experienceId: null,
       employerName: null,
@@ -217,6 +227,7 @@ describe("proof-bank provenance resolution", () => {
     for (const entry of modelProofBank) {
       expect(entry.provenance).toEqual({
         attribution: "unattributed",
+        source: "none",
         label: "Unattributed (no employer or project linked)",
         experienceId: null,
         employerName: null,
@@ -265,10 +276,360 @@ describe("proof-bank provenance resolution", () => {
     const resolved = resolveProofBankProvenance(profile);
     expect(resolved[0]?.provenance).toMatchObject({
       attribution: "employer",
+      source: "inferred",
       experienceId: null,
       employerName: "Harbor Data L.L.C",
       roleTitle: null,
       label: "Harbor Data L.L.C",
+      note: INFERRED_PROOF_PROVENANCE_NOTE,
+    });
+  });
+
+  it("never treats incidental employer or project mentions as ownership", () => {
+    const profile = CandidateProfileSchema.parse({
+      ...createMultiEmployerProfile(),
+      experiences: [
+        {
+          id: "exp_orchid",
+          companyName: "Orchid Systems",
+          title: "Backend Engineer",
+          startDate: "2020-01",
+          endDate: "2022-01",
+          achievements: ["Maintained legacy billing queues."],
+        },
+        {
+          id: "exp_cedar",
+          companyName: "Cedar Labs",
+          title: "Staff Engineer",
+          startDate: "2022-02",
+          isCurrent: true,
+          achievements: [
+            "Migrated core ledger off Orchid Systems, cutting checkout latency by 45%.",
+          ],
+        },
+      ],
+      projects: [
+        {
+          id: "proj_pulse",
+          name: "Pulse",
+          summary: "Built a real-time analytics dashboard for operators.",
+          outcome: "Used by 40 analysts.",
+        },
+      ],
+      proofBank: [
+        {
+          id: "proof_migrated_off_orchid",
+          title: "Ledger migration off Orchid Systems",
+          claim:
+            "Migrated core ledger off Orchid Systems, cutting checkout latency by 45%.",
+          heroMetric: "45% lower latency",
+        },
+        {
+          id: "proof_incidental_mention_only",
+          title: "Replaced Pulse polling",
+          claim:
+            "Replaced Pulse polling with event streams to cut batch errors by 70%.",
+          heroMetric: "70% fewer errors",
+        },
+      ],
+    });
+
+    const resolved = resolveProofBankProvenance(profile);
+    expect(resolved[0]?.provenance).toMatchObject({
+      attribution: "experience",
+      source: "inferred",
+      experienceId: "exp_cedar",
+      employerName: "Cedar Labs",
+    });
+    expect(resolved[1]?.provenance).toMatchObject({
+      attribution: "unattributed",
+      source: "none",
+      experienceId: null,
+      employerName: null,
+      projects: [],
+    });
+  });
+
+  it("rejects metric disagreement (30% vs 10%) and preserves percent/CJK metrics", () => {
+    expect([...extractMetricTokens("Cut latency by 30% in 2024")]).toEqual([
+      "30%",
+    ]);
+    expect([...extractMetricTokens("検索クエリを60%高速化")]).toEqual(["60%"]);
+
+    const profile = CandidateProfileSchema.parse({
+      ...createMultiEmployerProfile(),
+      experiences: [
+        {
+          id: "exp_ten_percent",
+          companyName: "Summit Cloud",
+          title: "Platform Engineer",
+          startDate: "2022-01",
+          isCurrent: true,
+          achievements: [
+            "Reduced database query latency by 10% across customer billing endpoints.",
+          ],
+        },
+      ],
+      proofBank: [
+        {
+          id: "proof_thirty_percent",
+          title: "Database latency win",
+          claim:
+            "Reduced database query latency by 30% across customer billing endpoints.",
+          heroMetric: "30% faster queries",
+        },
+      ],
+    });
+
+    expect(resolveProofBankProvenance(profile)[0]?.provenance).toMatchObject({
+      attribution: "unattributed",
+      source: "none",
+      experienceId: null,
+      employerName: null,
+    });
+  });
+
+  it("preserves explicit ownership: conflicting roleTitle, deleted/draft experienceId, unnarrowed employer, and project+roleTitle", () => {
+    const profile = CandidateProfileSchema.parse({
+      ...createMultiEmployerProfile(),
+      experiences: [
+        {
+          id: "exp_sole",
+          companyName: "Northwind Commerce",
+          title: "Backend Engineer",
+          startDate: "2023-01",
+          isCurrent: true,
+          achievements: ["Built warehouse sync workers."],
+        },
+        {
+          id: "exp_draft",
+          companyName: "Draft Labs",
+          title: "Lead Engineer",
+          isDraft: true,
+          achievements: ["Cut build times by 50%."],
+        },
+        {
+          id: "exp_other",
+          companyName: "Other Corp",
+          title: "SRE",
+          achievements: ["Cut build times by 50% across CI pipelines."],
+        },
+      ],
+      projects: [
+        {
+          id: "proj_ledger",
+          name: "LedgerBench",
+          role: "Maintainer",
+          summary: "SQLite WAL benchmark suite.",
+        },
+      ],
+      proofBank: [
+        {
+          id: "proof_role_conflict",
+          title: "Conflicting saved role",
+          claim: "Designed internal RPC contracts.",
+          employerName: "Northwind Commerce",
+          roleTitle: "Staff Architect",
+        },
+        {
+          id: "proof_deleted_exp",
+          title: "Deleted experience link",
+          claim: "Cut build times by 50% across CI pipelines.",
+          heroMetric: "50%",
+          experienceId: "exp_deleted_123",
+        },
+        {
+          id: "proof_draft_exp",
+          title: "Draft experience link",
+          claim: "Cut build times by 50%.",
+          heroMetric: "50%",
+          experienceId: "exp_draft",
+        },
+        {
+          id: "proof_employer_only_no_overlap",
+          title: "Employer-only without achievement overlap",
+          claim: "Improved team onboarding handbook.",
+          employerName: "Northwind Commerce",
+        },
+        {
+          id: "proof_project_with_role",
+          title: "Project with roleTitle",
+          claim: "Published benchmark suite used by 1,200 engineers.",
+          projectIds: ["proj_ledger"],
+          roleTitle: "Creator",
+        },
+      ],
+    });
+
+    const resolved = resolveProofBankProvenance(profile);
+    // Conflicting saved roleTitle is preserved, never overwritten by sole experience title.
+    expect(resolved[0]?.provenance).toMatchObject({
+      attribution: "employer",
+      source: "saved",
+      experienceId: null,
+      employerName: "Northwind Commerce",
+      roleTitle: "Staff Architect",
+    });
+    // Deleted experienceId never silently falls back to Other Corp via text overlap.
+    expect(resolved[1]?.provenance).toMatchObject({
+      attribution: "unattributed",
+      source: "none",
+      experienceId: null,
+      employerName: null,
+      note: MISSING_OR_DRAFT_EXPERIENCE_PROVENANCE_NOTE,
+    });
+    // Draft experienceId is never accepted as confirmed experience.
+    expect(resolved[2]?.provenance).toMatchObject({
+      attribution: "unattributed",
+      source: "none",
+      experienceId: null,
+      employerName: null,
+      note: MISSING_OR_DRAFT_EXPERIENCE_PROVENANCE_NOTE,
+    });
+    // Explicit employer without roleTitle requires evidence before narrowing to experienceId.
+    expect(resolved[3]?.provenance).toMatchObject({
+      attribution: "employer",
+      source: "saved",
+      experienceId: null,
+      employerName: "Northwind Commerce",
+      roleTitle: null,
+    });
+    // Project link + roleTitle stays at project scope.
+    expect(resolved[4]?.provenance).toMatchObject({
+      attribution: "project",
+      source: "saved",
+      experienceId: null,
+      employerName: null,
+      roleTitle: "Creator",
+      label: "Project: LedgerBench — Creator",
+    });
+  });
+
+  it("handles punctuation, legal entities, short names, accents, and Japanese achievements accurately", () => {
+    const profile = CandidateProfileSchema.parse({
+      ...createMultiEmployerProfile(),
+      experiences: [
+        {
+          id: "exp_a_minus_b",
+          companyName: "A-B Systems",
+          title: "Engineer",
+          achievements: ["Built telemetry ingestion."],
+        },
+        {
+          id: "exp_orchid_llc",
+          companyName: "Orchid LLC",
+          title: "Backend Engineer",
+          achievements: ["Scaled payment queues."],
+        },
+        {
+          id: "exp_orchid_ltd",
+          companyName: "Orchid Ltd",
+          title: "Platform Engineer",
+          achievements: ["Scaled payment queues."],
+        },
+        {
+          id: "exp_hp",
+          companyName: "HP",
+          title: "Firmware Engineer",
+          achievements: ["Cut printer boot latency by 25%."],
+        },
+        {
+          id: "exp_cafe",
+          companyName: "Cafe Labs",
+          title: "Product Engineer",
+          achievements: ["Shipped offline sync."],
+        },
+        {
+          id: "exp_jp",
+          companyName: "株式会社オーキッド",
+          title: "シニアエンジニア",
+          achievements: ["検索クエリを60%高速化し、応答時間を短縮した。"],
+        },
+      ],
+      proofBank: [
+        {
+          id: "proof_a_plus_b",
+          title: "Distinct punctuation",
+          claim: "Built telemetry ingestion.",
+          employerName: "A+B Systems",
+          roleTitle: "Engineer",
+        },
+        {
+          id: "proof_orchid_ambiguous",
+          title: "Ambiguous Orchid legal entity",
+          claim: "Scaled payment queues.",
+          employerName: "Orchid",
+        },
+        {
+          id: "proof_orchid_dotted_llc",
+          title: "Dotted legal suffix",
+          claim: "Scaled payment queues.",
+          employerName: "Orchid, L.L.C.",
+          roleTitle: "Backend Engineer",
+        },
+        {
+          id: "proof_short_name",
+          title: "Short employer name",
+          claim: "Cut printer boot latency by 25%.",
+          employerName: "HP",
+          roleTitle: "Firmware Engineer",
+        },
+        {
+          id: "proof_accent",
+          title: "Equivalent accent",
+          claim: "Shipped offline sync.",
+          employerName: "Café Labs",
+          roleTitle: "Product Engineer",
+        },
+        {
+          id: "proof_jp",
+          title: "検索高速化",
+          claim: "検索クエリを60%高速化し、応答時間を短縮した。",
+          heroMetric: "60%",
+        },
+      ],
+    });
+
+    const resolved = resolveProofBankProvenance(profile);
+    // A+B Systems does NOT bind to A-B Systems.
+    expect(resolved[0]?.provenance).toMatchObject({
+      attribution: "employer",
+      experienceId: null,
+      employerName: "A+B Systems",
+    });
+    // Orchid stays at employer scope when both Orchid LLC and Orchid Ltd exist.
+    expect(resolved[1]?.provenance).toMatchObject({
+      attribution: "employer",
+      experienceId: null,
+      employerName: "Orchid",
+    });
+    // Orchid, L.L.C. matches Orchid LLC (not Orchid Ltd).
+    expect(resolved[2]?.provenance).toMatchObject({
+      attribution: "experience",
+      source: "saved",
+      experienceId: "exp_orchid_llc",
+      employerName: "Orchid LLC",
+    });
+    // Short name HP matches cleanly.
+    expect(resolved[3]?.provenance).toMatchObject({
+      attribution: "experience",
+      source: "saved",
+      experienceId: "exp_hp",
+      employerName: "HP",
+    });
+    // Equivalent accent Café Labs matches Cafe Labs.
+    expect(resolved[4]?.provenance).toMatchObject({
+      attribution: "experience",
+      source: "saved",
+      experienceId: "exp_cafe",
+      employerName: "Cafe Labs",
+    });
+    // Japanese exact achievement matches 株式会社オーキッド with source: "inferred".
+    expect(resolved[5]?.provenance).toMatchObject({
+      attribution: "experience",
+      source: "inferred",
+      experienceId: "exp_jp",
+      employerName: "株式会社オーキッド",
     });
   });
 });

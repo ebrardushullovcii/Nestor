@@ -1,9 +1,9 @@
 import {
   FitRecommendationSchema,
+  formatProofBankForModel,
   JobPostingSchema,
   MatchLocationReachSchema,
   PreferenceAlignmentStateSchema,
-  resolveProofBankProvenance,
   RoleSuitabilityStateSchema,
   type CandidateProfile,
   type JobPosting,
@@ -244,17 +244,18 @@ function compactPerson(profile: CandidateProfile) {
       outcome: project.outcome ? boundedText(project.outcome, 400) : null,
       skills: boundedList(project.skills, 12),
     })),
-    proofBank: resolveProofBankProvenance(profile)
+    proofBank: formatProofBankForModel(profile)
       .slice(0, 8)
-      .map(({ entry: proof, provenance }) => ({
+      .map((proof) => ({
+        provenance: proof.provenance,
         title: boundedText(proof.title, 160),
         claim: boundedText(proof.claim, 600),
+        heroMetric: proof.heroMetric
+          ? boundedText(proof.heroMetric, 200)
+          : null,
         supportingContext: proof.supportingContext
           ? boundedText(proof.supportingContext, 400)
           : null,
-        provenance: provenance.label,
-        employerName: provenance.employerName,
-        roleTitle: provenance.roleTitle,
       })),
     spokenLanguages: profile.spokenLanguages,
     skills: [
@@ -410,16 +411,10 @@ export function buildFullFitPerson(profile: CandidateProfile) {
       outcome: project.outcome,
       skills: project.skills,
     })),
-    proofBank: profile.proofBank.map((proof) => ({
-      id: proof.id,
-      title: proof.title,
-      claim: proof.claim,
-      heroMetric: proof.heroMetric,
-      supportingContext: proof.supportingContext,
-      ...(proof.experienceId ? { experienceId: proof.experienceId } : {}),
-      ...(proof.employerName ? { employerName: proof.employerName } : {}),
-      ...(proof.roleTitle ? { roleTitle: proof.roleTitle } : {}),
-    })),
+    // Shared formatter ensures full assessment and verdict invalidation keys
+    // carry resolved provenance and project links (and keeps `[]` stable when
+    // no proof entries exist).
+    proofBank: formatProofBankForModel(profile),
     spokenLanguages: profile.spokenLanguages,
     resumeText: profile.baseResume.textContent,
   };

@@ -4,6 +4,7 @@ import {
   ResumeImportFieldCandidateSchema,
   hasProfileSetupPlaceholderValue,
   isFreshStartCandidateProfile,
+  normalizeProofEntityName,
   normalizePublicLinkUrl,
   type CandidateProfile,
   type JobSearchPreferences,
@@ -2139,6 +2140,18 @@ function recordDetailsAlreadySaved(
           canonicalizeRecordDateText(saved[key])
         );
       }
+      if (
+        key === "employerName" ||
+        key === "companyName" ||
+        key === "roleTitle"
+      ) {
+        return (
+          normalizeProofEntityName(value) ===
+          normalizeProofEntityName(
+            typeof saved[key] === "string" ? saved[key] : "",
+          )
+        );
+      }
       return (
         normalizeText(value) ===
         normalizeText(typeof saved[key] === "string" ? saved[key] : "")
@@ -2239,8 +2252,10 @@ function recordCandidateMatchesWorkspace(
   }
 
   if (candidate.target.section === "proof_point") {
-    return profile.proofBank.some((saved) =>
-      sameProofPoint(saved, candidate.value),
+    return profile.proofBank.some(
+      (saved) =>
+        sameProofPoint(saved, candidate.value) &&
+        recordDetailsAlreadySaved(saved, candidate.value),
     );
   }
 
@@ -2692,7 +2707,8 @@ function groupCandidatesForReconciliation(
   for (const candidate of candidates) {
     if (isRecordTarget(candidate)) {
       const existingGroup = groups.find((group) =>
-        candidate.target.section === "education"
+        candidate.target.section === "education" ||
+        candidate.target.section === "proof_point"
           ? group.every((existing) =>
               areEquivalentRecordCandidates(existing, candidate),
             )

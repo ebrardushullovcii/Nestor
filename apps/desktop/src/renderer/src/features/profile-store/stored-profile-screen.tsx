@@ -24,7 +24,11 @@ import { Button } from "@renderer/components/ui/button";
 import { ListReadError } from "@renderer/features/job-lists";
 import { ScreenReadWarning } from "./screen-read-warning";
 import { useStoredSettings } from "./use-stored-settings";
-import { useStoredProfile, useProfileRecordPage } from "./use-stored-profile";
+import {
+  useStoredProfile,
+  useProfileRecordPage,
+  useProfileExperienceChoices,
+} from "./use-stored-profile";
 import { editorProfile, profileEdits } from "./profile-edits";
 import { RecoveredProfileDraft } from "./recovered-profile-draft";
 import { getDefaultProfileRoute } from "@renderer/features/job-finder/lib/job-finder-utils";
@@ -164,6 +168,32 @@ export function StoredProfileScreen() {
       section === "background",
     ),
     proof = useProfileRecordPage("proofBank", section === "background");
+  const loadedExperienceChoices = useProfileExperienceChoices(
+    section === "background",
+  );
+  const experienceOptions = useMemo(() => {
+    const byId = new Map(
+      loadedExperienceChoices.map((choice) => [choice.value, choice]),
+    );
+    for (const row of saved.upsert) {
+      if (row.collection !== "experiences") continue;
+      if (row.record.isDraft) {
+        byId.delete(row.record.id);
+        continue;
+      }
+      const label = [
+        row.record.companyName?.trim() ?? "",
+        row.record.title?.trim() ?? "",
+      ]
+        .filter(Boolean)
+        .join(" — ");
+      if (label) byId.set(row.record.id, { value: row.record.id, label });
+    }
+    for (const row of saved.remove) {
+      if (row.collection === "experiences") byId.delete(row.id);
+    }
+    return [...byId.values()];
+  }, [loadedExperienceChoices, saved]);
   const onDirtyChange = useCallback(
     (value: boolean, blockNavigation = false) => {
       setDirty(value);
@@ -387,7 +417,9 @@ export function StoredProfileScreen() {
               </>
             ) : (
               <Button
-                disabled={enabledSites.loading || enabledSites.unguided.length === 0}
+                disabled={
+                  enabledSites.loading || enabledSites.unguided.length === 0
+                }
                 onClick={() =>
                   void workflow.checkEnabledSites(enabledSites.unguided)
                 }
@@ -528,6 +560,7 @@ export function StoredProfileScreen() {
         profile={profile}
         searchPreferences={store.goals}
         sourceInfo={store.overview}
+        experienceOptions={experienceOptions}
         recordPaging={paging}
         recordSummary={store.overview}
         recordStatus={

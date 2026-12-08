@@ -1,5 +1,4 @@
 import {
-  normalizeEmployerKey,
   resolveProofBankProvenance,
   type CandidateProfile,
   type JobPosting,
@@ -306,19 +305,10 @@ function proofBelongsToExperience(
   experience: CandidateProfile["experiences"][number],
 ): boolean {
   const { provenance } = item;
-  if (provenance.attribution === "experience") {
-    return provenance.experienceId === experience.id;
-  }
-  if (provenance.attribution === "employer") {
-    if (!provenance.employerName || !experience.companyName) return false;
-    const left = provenance.employerName.trim().toLowerCase();
-    const right = experience.companyName.trim().toLowerCase();
-    if (left === right) return true;
-    const leftKey = normalizeEmployerKey(provenance.employerName);
-    const rightKey = normalizeEmployerKey(experience.companyName);
-    return Boolean(leftKey && leftKey === rightKey);
-  }
-  return false;
+  return (
+    provenance.attribution === "experience" &&
+    provenance.experienceId === experience.id
+  );
 }
 
 function buildExperienceBullets(input: {

@@ -24,7 +24,13 @@ import {
   parseLocationParts,
 } from "./profile-merge";
 import { partitionStrengthsAndSkills } from "./profile-setup-strengths-partition";
-import { toCandidateListValues, toStringArray } from "./resume-import-common";
+import {
+  proofHasExplicitProvenance,
+  sameProofPoint,
+  sameProofProvenance,
+  toCandidateListValues,
+  toStringArray,
+} from "./resume-import-common";
 import {
   candidateScore,
   isListTarget,
@@ -650,6 +656,30 @@ function mergeImportedWorkEligibility(
   };
 }
 
+function findMatchingProofBankEntry(
+  entries: readonly CandidateProfile["proofBank"][number][],
+  incoming: CandidateProfile["proofBank"][number],
+): CandidateProfile["proofBank"][number] | undefined {
+  const matches = entries.filter((saved) => sameProofPoint(saved, incoming));
+  if (matches.length === 0) return undefined;
+  if (matches.length === 1) return matches[0];
+
+  // Multiple existing records share the same text/metric across different
+  // employers or projects: only merge when provenance matches uniquely.
+  const exactProvenanceMatches = matches.filter((saved) =>
+    sameProofProvenance(saved, incoming),
+  );
+  if (exactProvenanceMatches.length === 1) return exactProvenanceMatches[0];
+
+  if (proofHasExplicitProvenance(incoming)) {
+    const legacyUnlinked = matches.filter(
+      (saved) => !proofHasExplicitProvenance(saved),
+    );
+    if (legacyUnlinked.length === 1) return legacyUnlinked[0];
+  }
+  return undefined;
+}
+
 function mergeProofBankEntries(
   existing: CandidateProfile["proofBank"],
   extracted: CandidateProfile["proofBank"],
@@ -660,18 +690,10 @@ function mergeProofBankEntries(
     return existing;
   }
 
-  const existingByKey = new Map(
-    existing.map((entry) => [
-      normalizeText(`${entry.title}|${entry.claim}`),
-      entry,
-    ]),
-  );
-
   const merged = [...existing];
   const usedIds = new Set(existing.map((entry) => entry.id));
   extracted.forEach((entry, index) => {
-    const key = normalizeText(`${entry.title}|${entry.claim}`);
-    const match = existingByKey.get(key);
+    const match = findMatchingProofBankEntry(merged, entry);
     const baseId = `proof_${index}_${normalizeText(entry.title).replaceAll(" ", "_")}`;
     let id = match?.id ?? baseId;
     for (let suffix = 1; !match && usedIds.has(id); suffix += 1)
@@ -696,28 +718,27 @@ function mergeProofBankEntries(
       ]),
       linkIds: uniqueStrings([...(match?.linkIds ?? []), ...entry.linkIds]),
     };
-    const shouldResolveProvenance =
-      !match ||
-      (!match.experienceId &&
-        Boolean(entry.experienceId || entry.employerName || entry.roleTitle));
-    const resolved = shouldResolveProvenance
+    // Only link an experienceId from explicitly supplied employer/role fields.
+    // Never persist inferred provenance as saved fields on unattributed proofs.
+    const hasExplicitEmployerOrRole = Boolean(
+      !baseRecord.experienceId &&
+      (baseRecord.employerName?.trim() || baseRecord.roleTitle?.trim()),
+    );
+    const resolved = hasExplicitEmployerOrRole
       ? resolveProofEntryProvenance(baseRecord, { experiences, projects })
       : null;
-    const record: CandidateProfile["proofBank"][number] = resolved
-      ? {
-          ...baseRecord,
-          experienceId: baseRecord.experienceId ?? resolved.experienceId,
-          employerName: baseRecord.employerName ?? resolved.employerName,
-          roleTitle: baseRecord.roleTitle ?? resolved.roleTitle,
-          projectIds:
-            baseRecord.projectIds.length > 0
-              ? baseRecord.projectIds
-              : resolved.projects.map((project) => project.id),
-        }
-      : baseRecord;
+    const record: CandidateProfile["proofBank"][number] =
+      resolved &&
+      resolved.source === "saved" &&
+      resolved.attribution === "experience" &&
+      resolved.experienceId
+        ? {
+            ...baseRecord,
+            experienceId: resolved.experienceId,
+          }
+        : baseRecord;
     if (match) merged.splice(merged.indexOf(match), 1, record);
     else merged.push(record);
-    existingByKey.set(key, record);
   });
   return merged;
 }

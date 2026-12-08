@@ -573,10 +573,14 @@ test("backupPhone-only and other non-rendered profile edits produce zero resume 
   if (activeExp.collection !== "experiences") throw new Error("expected exp");
   profile.records.upsert({
     collection: "experiences",
-    record: { ...activeExp.record, companyUrl: "https://synthetic.example.test" },
+    record: {
+      ...activeExp.record,
+      companyUrl: "https://synthetic.example.test",
+    },
   });
   const activeCert = profile.records.get("certifications", "cert-active")!;
-  if (activeCert.collection !== "certifications") throw new Error("expected cert");
+  if (activeCert.collection !== "certifications")
+    throw new Error("expected cert");
   profile.records.upsert({
     collection: "certifications",
     record: {
@@ -585,7 +589,8 @@ test("backupPhone-only and other non-rendered profile edits produce zero resume 
     },
   });
   const activeLang = profile.records.get("spokenLanguages", "lang-en")!;
-  if (activeLang.collection !== "spokenLanguages") throw new Error("expected lang");
+  if (activeLang.collection !== "spokenLanguages")
+    throw new Error("expected lang");
   profile.records.upsert({
     collection: "spokenLanguages",
     record: {
@@ -600,9 +605,7 @@ test("backupPhone-only and other non-rendered profile edits produce zero resume 
     collection: "proofBank",
     record: {
       ...activeProof.record,
-      title: "Renamed proof title",
       roleFamilies: ["analytics"],
-      projectIds: ["proj-1"],
       linkIds: ["link-github"],
     },
   });
@@ -667,6 +670,47 @@ test.each([
     invalidatesApproved: false,
   },
   {
+    name: "proofBank title",
+    edit: (profile: ReturnType<typeof createProfileStore>) => {
+      const current = profile.records.get("proofBank", "proof-1")!;
+      if (current.collection !== "proofBank") throw new Error("expected proof");
+      profile.records.upsert({
+        collection: "proofBank",
+        record: { ...current.record, title: "Updated proof title" },
+      });
+    },
+    invalidatesApproved: false,
+  },
+  {
+    name: "proofBank projectIds",
+    edit: (profile: ReturnType<typeof createProfileStore>) => {
+      const current = profile.records.get("proofBank", "proof-1")!;
+      if (current.collection !== "proofBank") throw new Error("expected proof");
+      profile.records.upsert({
+        collection: "proofBank",
+        record: { ...current.record, projectIds: ["proj-1"] },
+      });
+    },
+    invalidatesApproved: false,
+  },
+  {
+    name: "proofBank employer provenance",
+    edit: (profile: ReturnType<typeof createProfileStore>) => {
+      const current = profile.records.get("proofBank", "proof-1")!;
+      if (current.collection !== "proofBank") throw new Error("expected proof");
+      profile.records.upsert({
+        collection: "proofBank",
+        record: {
+          ...current.record,
+          experienceId: "exp-1",
+          employerName: "Synthetic Corp",
+          roleTitle: "Senior Analyst",
+        },
+      });
+    },
+    invalidatesApproved: false,
+  },
+  {
     name: "rendered links",
     edit: (profile: ReturnType<typeof createProfileStore>) =>
       profile.records.upsert({
@@ -700,6 +744,15 @@ test.each([
         companyName: "Synthetic Corp",
         achievements: ["Built forecasting pipeline"],
         isDraft: false,
+      }),
+    });
+    profile.records.upsert({
+      collection: "proofBank",
+      record: CandidateProofBankEntrySchema.parse({
+        id: "proof-1",
+        title: "Forecasting win",
+        claim: "Cut query latency by 40%",
+        heroMetric: "40%",
       }),
     });
     const makeDraft = (id: number) =>

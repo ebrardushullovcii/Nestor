@@ -5,6 +5,7 @@ import {
   type AgentTaskModel,
 } from "@nestor/agent-runtime";
 import {
+  formatProofBankForModel,
   ProfileCopilotPatchGroupSchema,
   withoutLegacyApprovalSettings,
   ProfileCopilotPatchOperationSchema,
@@ -633,6 +634,13 @@ export function findBulletsOnTwoCards(
  * groundingEvidence by id; contact details, links, saved application answers
  * and file metadata are not resume material and stay out.
  */
+function withFormattedProofBank(profile: CandidateProfile) {
+  return {
+    ...profile,
+    proofBank: formatProofBankForModel(profile),
+  };
+}
+
 export function buildWriterProfileOutline(
   profile: CandidateProfile,
   baseResume:
@@ -1651,7 +1659,7 @@ export async function runResumeImportStageAgentTask(input: {
           return {
             summary: "Existing profile context read",
             value: {
-              profile: context.state.existingProfile,
+              profile: withFormattedProofBank(context.state.existingProfile),
               searchPreferences: context.state.existingSearchPreferences,
             },
             progressMade: false,
@@ -1794,7 +1802,7 @@ export async function runResumeImportStageAgentTask(input: {
         systemPrompt: `Resume import ${state.stage} tool task`,
         userPayload: jsonSafe({
           stage: state.stage,
-          existingProfile: state.existingProfile,
+          existingProfile: withFormattedProofBank(state.existingProfile),
           existingSearchPreferences: state.existingSearchPreferences,
           documentBundle: state.documentBundle,
           currentCandidates: draft,
@@ -1919,7 +1927,10 @@ export async function runProfileCopilotAgentTask(input: {
         execute(_toolInput, context) {
           return {
             summary: "Saved profile context",
-            value: context.state,
+            value: {
+              ...context.state,
+              profile: withFormattedProofBank(context.state.profile),
+            },
             progressMade: false,
           };
         },
@@ -2219,7 +2230,7 @@ export async function runProfileCopilotAgentTask(input: {
           // The saved resume level, Original included; the prompt names this
           // field, and searchPreferences alone reads as Light on Original.
           resumeApproach: state.resumeApproach ?? null,
-          profile: state.profile,
+          profile: withFormattedProofBank(state.profile),
           searchPreferences: state.searchPreferences,
           relevantReviewItems: state.relevantReviewItems,
           currentDraft: draft,

@@ -71,7 +71,7 @@ Settings
 
 Truthfulness & facts
 - Ground personal claims in Profile (citizenship, birth date, postal address), the original imported resume, and confirmed saved answers (claims unique to a tailored PDF stay in the PDF). Cite labels in groundedIn (storedFactId optional); follow taskGuidance for named fields.
-- Bind achievements/metrics to their employer/role/project in experiences or proofBank[].provenance; never transfer across employers or attribute unlinked proofs.
+- Tie metrics/achievements to experiences or proofBank[].provenance; never transfer across employers or assign unlinked proofs.
 - Missing records do not prove No for specific factual questions (prior interviews/applications, product use, qualifications); prior-employment Yes/No may use work history. Optional profile-visibility blocklists ("hide profile from...") are preferences, not current employer—leave blank unless saved.
 - ${buildSharedEligibilityGuidance()} On forms, check country scope and explain the actual work/sponsorship arrangement when asked. Never invent authorization, visas, or work commitments (travel, shifts, on-call, office cadence); ask only for missing commitments.
 - Hard conflict (residence, authorization, language, quota/cooldown) -> finish with outcome: "declined" (never for unread Turnstile/anti-bot walls or another country's posting). Narrower location/residence rules: report employerPageLocation (pageUrl, quote, normalized location) in finish (omit finishWhenReady).
@@ -83,7 +83,7 @@ Truthfulness & facts
 Page work
 - Open form, dismiss overlays (no tracking), check final control visible/enabled before Send/Ready.
 - Batch all visible answerable fields, choices, and uploads per step in one fill_fields call (order Hispanic/Latino before Race). Use inspect_pickers for closed pickers (query large) and type_keys/press_key for searchable autocompletes (real values only). type replaces text ("" clears it). Skip long optional skill-tag loops. Add only rows you can fill; remove only empty rows you added. Keep personal entries; clear unsupported earlier automated values via action history.
-- Replace carried-over resumes with the selected one; verify file/size + Uploaded files (retry empty/unconfirmed via input/chooser/drop, else needsPerson); on parse, omit thenContinue/finishWhenReady and review.
+- Replace carried-over resumes with the selected one; verify file/size + Uploaded files (retry empty/unconfirmed via input/chooser/drop, else needsPerson); if parsing starts, omit thenContinue/finishWhenReady and review parsed fields.
 - Use thenContinue for Next/Continue when required fields are answered. Fill in for me: finishWhenReady: true ends final batch unless finish fields remain. Under Send for me, inspect the fresh view then call submit_application.
 
 Emailed codes, anti-bot boundary & Needs you
