@@ -219,26 +219,27 @@ export interface ProfileExperienceChoice {
   label: string;
 }
 
-/**
- * Loads every saved non-draft work experience across all pages independently of
- * the Experience tab's pagination so proof-bank provenance pickers always have
- * the full employer/role list.
- */
-export function useProfileExperienceChoices(
+export interface ProfileProjectChoice {
+  value: string;
+  label: string;
+}
+
+function useAllCollectionRows(
+  collection: ProfileRecordCollection,
   enabled: boolean,
-): readonly ProfileExperienceChoice[] {
+): readonly ProfileRecord[] {
   const [rows, setRows] = useState<ProfileRecord[]>([]);
   const [revision, setRevision] = useState(0);
 
   useEffect(() => {
     if (!enabled) return;
     let live = true;
-    const readAllExperiences = async () => {
+    const readAll = async () => {
       const collected: ProfileRecord[] = [];
       let after = 0;
       for (;;) {
         const page = await window.nestor.jobs.run("list_profile_records", {
-          collection: "experiences",
+          collection,
           after,
           limit: 100,
         });
@@ -247,7 +248,7 @@ export function useProfileExperienceChoices(
         after = page.nextCursor;
       }
     };
-    void readAllExperiences().then(
+    void readAll().then(
       (collected) => {
         if (live) setRows(collected);
       },
@@ -258,7 +259,7 @@ export function useProfileExperienceChoices(
     return () => {
       live = false;
     };
-  }, [enabled, revision]);
+  }, [collection, enabled, revision]);
 
   useEffect(
     () =>
@@ -268,6 +269,18 @@ export function useProfileExperienceChoices(
     [],
   );
 
+  return rows;
+}
+
+/**
+ * Loads every saved non-draft work experience across all pages independently of
+ * the Experience tab's pagination so proof-bank provenance pickers always have
+ * the full employer/role list.
+ */
+export function useProfileExperienceChoices(
+  enabled: boolean,
+): readonly ProfileExperienceChoice[] {
+  const rows = useAllCollectionRows("experiences", enabled);
   return rows.flatMap((row) => {
     if (row.collection !== "experiences" || row.record.isDraft) return [];
     const label = [
@@ -277,6 +290,21 @@ export function useProfileExperienceChoices(
       .filter(Boolean)
       .join(" — ");
     if (!label) return [];
+    return [{ value: row.record.id, label }];
+  });
+}
+
+/**
+ * Loads every saved project across all pages so proof-bank provenance summaries
+ * accurately display linked projects even when a profile has >25 projects.
+ */
+export function useProfileProjectChoices(
+  enabled: boolean,
+): readonly ProfileProjectChoice[] {
+  const rows = useAllCollectionRows("projects", enabled);
+  return rows.flatMap((row) => {
+    if (row.collection !== "projects") return [];
+    const label = row.record.name.trim() || row.record.id;
     return [{ value: row.record.id, label }];
   });
 }

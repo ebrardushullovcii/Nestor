@@ -462,6 +462,11 @@ export type ProofBankExperienceOption = {
   label: string;
 };
 
+export type ProofBankProjectOption = {
+  value: string;
+  label: string;
+};
+
 export function deriveExperienceOptionsFromForm(
   experiences: ProfileEditorValues["records"]["experiences"] | undefined,
 ): ProofBankExperienceOption[] {
@@ -479,38 +484,92 @@ export function deriveExperienceOptionsFromForm(
     }));
 }
 
+export function deriveProjectOptionsFromForm(
+  projects: ProfileEditorValues["projects"] | undefined,
+): ProofBankProjectOption[] {
+  return (projects ?? []).map((project) => ({
+    value: project.id,
+    label: project.name.trim() || project.id,
+  }));
+}
+
+function parseProofProjectIds(raw: string | undefined): string[] {
+  return (raw ?? "")
+    .split(/[\n,]+/u)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
 export function describeActiveProofProvenance(input: {
   experienceId: string | undefined;
   employerName: string | undefined;
   roleTitle: string | undefined;
+  projectIds?: string | undefined;
   experienceOptions: readonly ProofBankExperienceOption[];
+  projectOptions?: readonly ProofBankProjectOption[];
 }): { summary: string | null; detail: string } {
   const experienceId = input.experienceId?.trim() ?? "";
   const employerName = input.employerName?.trim() ?? "";
   const roleTitle = input.roleTitle?.trim() ?? "";
+  const parsedProjectIds = parseProofProjectIds(input.projectIds);
+  const projectById = new Map(
+    (input.projectOptions ?? []).map((project) => [project.value, project]),
+  );
+  const matchedProjectNames = parsedProjectIds
+    .map((id) => projectById.get(id)?.label)
+    .filter((label): label is string => Boolean(label));
+  const projectSuffix =
+    matchedProjectNames.length > 0
+      ? ` (${matchedProjectNames.length === 1 ? "Project" : "Projects"}: ${matchedProjectNames.join(", ")})`
+      : "";
+
   if (experienceId) {
     const matched = input.experienceOptions.find(
       (option) => option.value === experienceId,
     );
     if (matched) {
       return {
-        summary: matched.label,
-        detail: `Active attribution: ${matched.label} (linked work experience overrides manual employer/role until set to None).`,
+        summary: `${matched.label}${projectSuffix}`,
+        detail: `Active attribution: ${matched.label}${projectSuffix} (linked work experience overrides manual employer/role until set to None).`,
       };
     }
     const fallbackManual = [employerName, roleTitle]
       .filter(Boolean)
       .join(" — ");
     return {
-      summary: fallbackManual || `Missing/draft link (${experienceId})`,
+      summary:
+        fallbackManual ||
+        (matchedProjectNames.length > 0
+          ? `${matchedProjectNames.length === 1 ? "Project" : "Projects"}: ${matchedProjectNames.join(", ")}`
+          : `Missing/draft link (${experienceId})`),
       detail: `Linked work experience (${experienceId}) is missing or still a draft. Choose a saved role or "None / independent or unattributed" to clear it.`,
     };
   }
-  const manual = [employerName, roleTitle].filter(Boolean).join(" — ");
-  if (manual) {
+  if (employerName) {
+    const manual = [employerName, roleTitle].filter(Boolean).join(" — ");
     return {
-      summary: manual,
-      detail: `Active attribution: ${manual}.`,
+      summary: `${manual}${projectSuffix}`,
+      detail: `Active attribution: ${manual}${projectSuffix}.`,
+    };
+  }
+  if (parsedProjectIds.length > 0) {
+    if (matchedProjectNames.length > 0) {
+      const base = `${matchedProjectNames.length === 1 ? "Project" : "Projects"}: ${matchedProjectNames.join(", ")}`;
+      const withRole = roleTitle ? `${base} — ${roleTitle}` : base;
+      return {
+        summary: withRole,
+        detail: `Active attribution: ${withRole}.`,
+      };
+    }
+    return {
+      summary: `Missing project link (${parsedProjectIds.join(", ")})`,
+      detail: `Linked project (${parsedProjectIds.join(", ")}) is missing. Update Related project IDs or link a saved work experience.`,
+    };
+  }
+  if (roleTitle) {
+    return {
+      summary: `${roleTitle} (no employer named)`,
+      detail: `Active attribution: ${roleTitle} (no employer named).`,
     };
   }
   return {
@@ -525,16 +584,20 @@ export function ProofBankProvenanceFields(props: {
   index: number;
   profileForm: UseFormReturn<ProfileEditorValues>;
   experienceOptions: readonly ProofBankExperienceOption[];
+  projectOptions?: readonly ProofBankProjectOption[];
 }) {
   const { control, register, watch } = props.profileForm;
   const experienceId = watch(`proofBank.${props.index}.experienceId`);
   const employerName = watch(`proofBank.${props.index}.employerName`);
   const roleTitle = watch(`proofBank.${props.index}.roleTitle`);
+  const projectIds = watch(`proofBank.${props.index}.projectIds`);
   const scope = describeActiveProofProvenance({
     experienceId,
     employerName,
     roleTitle,
+    projectIds,
     experienceOptions: props.experienceOptions,
+    ...(props.projectOptions ? { projectOptions: props.projectOptions } : {}),
   });
 
   function buildProofFieldId(field: string) {
@@ -611,6 +674,7 @@ export function ProofBankProvenanceFields(props: {
 export function ProfileBackgroundProofBankSection(props: {
   backgroundArrays: ProfileBackgroundArrays;
   experienceOptions?: readonly ProofBankExperienceOption[];
+  projectOptions?: readonly ProofBankProjectOption[];
   isProfileSetupPending: boolean;
   profileForm: UseFormReturn<ProfileEditorValues>;
 }) {
@@ -619,6 +683,8 @@ export function ProfileBackgroundProofBankSection(props: {
   const experienceOptions =
     props.experienceOptions ??
     deriveExperienceOptionsFromForm(watch("records.experiences"));
+  const projectOptions =
+    props.projectOptions ?? deriveProjectOptionsFromForm(watch("projects"));
   const {
     forgetAppendedRecord,
     getAppendedRecordOpenSignal,
@@ -685,7 +751,9 @@ export function ProfileBackgroundProofBankSection(props: {
                   experienceId: watch(`proofBank.${index}.experienceId`),
                   employerName: watch(`proofBank.${index}.employerName`),
                   roleTitle: watch(`proofBank.${index}.roleTitle`),
+                  projectIds: watch(`proofBank.${index}.projectIds`),
                   experienceOptions,
+                  projectOptions,
                 }).summary,
                 watch(`proofBank.${index}.title`),
                 watch(`proofBank.${index}.heroMetric`),
@@ -738,6 +806,7 @@ export function ProfileBackgroundProofBankSection(props: {
                   experienceOptions={experienceOptions}
                   index={index}
                   profileForm={props.profileForm}
+                  projectOptions={projectOptions}
                 />
                 <Field className="md:col-span-2">
                   <FieldLabel htmlFor={buildProofFieldId(entry.id, "claim")}>

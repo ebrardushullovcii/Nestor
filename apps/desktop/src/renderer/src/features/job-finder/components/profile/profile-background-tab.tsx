@@ -21,6 +21,7 @@ import { useProfileAppendedRecordOpenSignal } from "./use-profile-appended-recor
 interface ProfileBackgroundTabProps {
   backgroundArrays: ProfileBackgroundArrays;
   experienceOptions?: readonly { value: string; label: string }[];
+  projectOptions?: readonly { value: string; label: string }[];
   isProfileSetupPending?: boolean;
   profileForm: UseFormReturn<ProfileEditorValues>;
 }
@@ -28,6 +29,7 @@ interface ProfileBackgroundTabProps {
 export function ProfileBackgroundTab({
   backgroundArrays,
   experienceOptions,
+  projectOptions,
   isProfileSetupPending = false,
   profileForm,
 }: ProfileBackgroundTabProps) {
@@ -359,6 +361,7 @@ export function ProfileBackgroundTab({
       <ProfileBackgroundProofBankSection
         backgroundArrays={backgroundArrays}
         {...(experienceOptions ? { experienceOptions } : {})}
+        {...(projectOptions ? { projectOptions } : {})}
         isProfileSetupPending={isProfileSetupPending}
         profileForm={profileForm}
       />

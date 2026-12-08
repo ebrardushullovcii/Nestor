@@ -1,6 +1,7 @@
 import {
   extractMetricTokens,
   normalizeProofEntityName,
+  type CandidateExperience,
   type ResumeImportFieldCandidate,
 } from "@nestor/contracts";
 
@@ -217,23 +218,6 @@ function proofResultsConflict(left: unknown, right: unknown): boolean {
     return true;
   }
 
-  // When one side adds provenance that the other side lacks, every metric on
-  // the unlinked side must already appear on the provenance-bearing side so an
-  // incoming employer can never inherit an unverified saved metric (symmetric).
-  const leftHasProv = proofHasExplicitProvenance(left);
-  const rightHasProv = proofHasExplicitProvenance(right);
-  if (leftHasProv !== rightHasProv) {
-    const unlinkedMetrics = leftHasProv
-      ? rightPrimaryMetrics
-      : leftPrimaryMetrics;
-    const attributedMetrics = leftHasProv
-      ? leftPrimaryMetrics
-      : rightPrimaryMetrics;
-    if ([...unlinkedMetrics].some((metric) => !attributedMetrics.has(metric))) {
-      return true;
-    }
-  }
-
   const leftContext =
     isObject(left) && typeof left.supportingContext === "string"
       ? left.supportingContext.trim()
@@ -251,22 +235,25 @@ function proofResultsConflict(left: unknown, right: unknown): boolean {
   ) {
     return true;
   }
-  if (
-    leftHasProv !== rightHasProv &&
-    leftPrimaryMetrics.size === 0 &&
-    rightPrimaryMetrics.size === 0
-  ) {
-    const unlinkedContextMetrics = leftHasProv
-      ? rightContextMetrics
-      : leftContextMetrics;
-    const attributedContextMetrics = leftHasProv
-      ? leftContextMetrics
-      : rightContextMetrics;
-    if (
-      [...unlinkedContextMetrics].some(
-        (metric) => !attributedContextMetrics.has(metric),
-      )
-    ) {
+
+  // When one side adds provenance that the other side lacks, EVERY metric on
+  // the unlinked side (including metrics in supportingContext) must already
+  // appear on the provenance-bearing side so an incoming employer can never
+  // inherit an unverified figure from an unlinked proof point (symmetric).
+  const leftHasProv = proofHasExplicitProvenance(left);
+  const rightHasProv = proofHasExplicitProvenance(right);
+  if (leftHasProv !== rightHasProv) {
+    const leftAllMetrics = new Set([
+      ...leftPrimaryMetrics,
+      ...leftContextMetrics,
+    ]);
+    const rightAllMetrics = new Set([
+      ...rightPrimaryMetrics,
+      ...rightContextMetrics,
+    ]);
+    const unlinkedMetrics = leftHasProv ? rightAllMetrics : leftAllMetrics;
+    const attributedMetrics = leftHasProv ? leftAllMetrics : rightAllMetrics;
+    if ([...unlinkedMetrics].some((metric) => !attributedMetrics.has(metric))) {
       return true;
     }
   }
@@ -274,34 +261,127 @@ function proofResultsConflict(left: unknown, right: unknown): boolean {
   return false;
 }
 
-function proofProvenanceConflicts(left: unknown, right: unknown): boolean {
-  const leftExp = recordFieldText(left, "experienceId");
-  const rightExp = recordFieldText(right, "experienceId");
-  if (leftExp && rightExp && leftExp !== rightExp) return true;
+function resolveEffectiveProofOwner(
+  value: unknown,
+  experiences?: readonly CandidateExperience[],
+): {
+  experienceId: string;
+  employer: string;
+  role: string;
+  unresolvedExperienceId: boolean;
+} {
+  const experienceId = recordFieldText(value, "experienceId");
+  const explicitEmployer = normalizeProofEntityName(
+    isObject(value) && typeof value.employerName === "string"
+      ? value.employerName
+      : "",
+  );
+  const explicitRole = normalizeProofEntityName(
+    isObject(value) && typeof value.roleTitle === "string"
+      ? value.roleTitle
+      : "",
+  );
+  if (!experienceId) {
+    return {
+      experienceId: "",
+      employer: explicitEmployer,
+      role: explicitRole,
+      unresolvedExperienceId: false,
+    };
+  }
+  const confirmed = experiences?.find(
+    (exp) => !exp.isDraft && exp.id.trim().toLowerCase() === experienceId,
+  );
+  if (confirmed) {
+    return {
+      experienceId,
+      employer:
+        normalizeProofEntityName(confirmed.companyName) || explicitEmployer,
+      role: normalizeProofEntityName(confirmed.title) || explicitRole,
+      unresolvedExperienceId: false,
+    };
+  }
+  return {
+    experienceId,
+    employer: explicitEmployer,
+    role: explicitRole,
+    unresolvedExperienceId: true,
+  };
+}
 
-  const leftEmployer = normalizeProofEntityName(
-    isObject(left) && typeof left.employerName === "string"
-      ? left.employerName
-      : "",
-  );
-  const rightEmployer = normalizeProofEntityName(
-    isObject(right) && typeof right.employerName === "string"
-      ? right.employerName
-      : "",
-  );
-  if (leftEmployer && rightEmployer && leftEmployer !== rightEmployer) {
+function proofProvenanceConflicts(
+  left: unknown,
+  right: unknown,
+  experiences?: readonly CandidateExperience[],
+): boolean {
+  const leftOwner = resolveEffectiveProofOwner(left, experiences);
+  const rightOwner = resolveEffectiveProofOwner(right, experiences);
+
+  if (
+    leftOwner.experienceId &&
+    rightOwner.experienceId &&
+    leftOwner.experienceId !== rightOwner.experienceId
+  ) {
     return true;
   }
 
-  const leftRole = normalizeProofEntityName(
-    isObject(left) && typeof left.roleTitle === "string" ? left.roleTitle : "",
-  );
-  const rightRole = normalizeProofEntityName(
-    isObject(right) && typeof right.roleTitle === "string"
-      ? right.roleTitle
-      : "",
-  );
-  if (leftRole && rightRole && leftRole !== rightRole) {
+  // Never merge a record with an experienceId and a record naming an employer/role
+  // without a matching experienceId unless the experienceId is confirmed to
+  // belong to the exact same employer (and non-conflicting role).
+  if (leftOwner.experienceId && !rightOwner.experienceId) {
+    if (
+      experiences &&
+      leftOwner.unresolvedExperienceId &&
+      (rightOwner.employer || rightOwner.role)
+    ) {
+      return true;
+    }
+    if (
+      rightOwner.employer &&
+      (!leftOwner.employer || leftOwner.employer !== rightOwner.employer)
+    ) {
+      return true;
+    }
+    if (
+      rightOwner.role &&
+      ((leftOwner.unresolvedExperienceId && !leftOwner.role) ||
+        (leftOwner.role && leftOwner.role !== rightOwner.role))
+    ) {
+      return true;
+    }
+  }
+  if (rightOwner.experienceId && !leftOwner.experienceId) {
+    if (
+      experiences &&
+      rightOwner.unresolvedExperienceId &&
+      (leftOwner.employer || leftOwner.role)
+    ) {
+      return true;
+    }
+    if (
+      leftOwner.employer &&
+      (!rightOwner.employer || rightOwner.employer !== leftOwner.employer)
+    ) {
+      return true;
+    }
+    if (
+      leftOwner.role &&
+      ((rightOwner.unresolvedExperienceId && !rightOwner.role) ||
+        (rightOwner.role && rightOwner.role !== leftOwner.role))
+    ) {
+      return true;
+    }
+  }
+
+  if (
+    leftOwner.employer &&
+    rightOwner.employer &&
+    leftOwner.employer !== rightOwner.employer
+  ) {
+    return true;
+  }
+
+  if (leftOwner.role && rightOwner.role && leftOwner.role !== rightOwner.role) {
     return true;
   }
 
@@ -319,8 +399,12 @@ function proofProvenanceConflicts(left: unknown, right: unknown): boolean {
     return true;
   }
 
-  const leftHasEmployerScope = Boolean(leftExp || leftEmployer);
-  const rightHasEmployerScope = Boolean(rightExp || rightEmployer);
+  const leftHasEmployerScope = Boolean(
+    leftOwner.experienceId || leftOwner.employer,
+  );
+  const rightHasEmployerScope = Boolean(
+    rightOwner.experienceId || rightOwner.employer,
+  );
   if (
     (leftHasEmployerScope &&
       leftProjects.length === 0 &&
@@ -337,7 +421,11 @@ function proofProvenanceConflicts(left: unknown, right: unknown): boolean {
   return false;
 }
 
-export function sameProofPoint(left: unknown, right: unknown): boolean {
+export function sameProofPoint(
+  left: unknown,
+  right: unknown,
+  experiences?: readonly CandidateExperience[],
+): boolean {
   if (
     !sameRecordField(left, right, "title") ||
     !sameRecordField(left, right, "claim")
@@ -347,29 +435,24 @@ export function sameProofPoint(left: unknown, right: unknown): boolean {
   if (proofResultsConflict(left, right)) {
     return false;
   }
-  if (proofProvenanceConflicts(left, right)) {
+  if (proofProvenanceConflicts(left, right, experiences)) {
     return false;
   }
   return true;
 }
 
-export function sameProofProvenance(left: unknown, right: unknown): boolean {
+export function sameProofProvenance(
+  left: unknown,
+  right: unknown,
+  experiences?: readonly CandidateExperience[],
+): boolean {
   if (!isObject(left) || !isObject(right)) return false;
+  const leftOwner = resolveEffectiveProofOwner(left, experiences);
+  const rightOwner = resolveEffectiveProofOwner(right, experiences);
   return (
-    recordFieldText(left, "experienceId") ===
-      recordFieldText(right, "experienceId") &&
-    normalizeProofEntityName(
-      typeof left.employerName === "string" ? left.employerName : "",
-    ) ===
-      normalizeProofEntityName(
-        typeof right.employerName === "string" ? right.employerName : "",
-      ) &&
-    normalizeProofEntityName(
-      typeof left.roleTitle === "string" ? left.roleTitle : "",
-    ) ===
-      normalizeProofEntityName(
-        typeof right.roleTitle === "string" ? right.roleTitle : "",
-      ) &&
+    leftOwner.experienceId === rightOwner.experienceId &&
+    leftOwner.employer === rightOwner.employer &&
+    leftOwner.role === rightOwner.role &&
     sortedNormalizedStringList(left.projectIds).join("\u0000") ===
       sortedNormalizedStringList(right.projectIds).join("\u0000")
   );

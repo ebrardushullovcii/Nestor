@@ -659,15 +659,18 @@ function mergeImportedWorkEligibility(
 function findMatchingProofBankEntry(
   entries: readonly CandidateProfile["proofBank"][number][],
   incoming: CandidateProfile["proofBank"][number],
+  experiences: CandidateProfile["experiences"],
 ): CandidateProfile["proofBank"][number] | undefined {
-  const matches = entries.filter((saved) => sameProofPoint(saved, incoming));
+  const matches = entries.filter((saved) =>
+    sameProofPoint(saved, incoming, experiences),
+  );
   if (matches.length === 0) return undefined;
   if (matches.length === 1) return matches[0];
 
   // Multiple existing records share the same text/metric across different
   // employers or projects: only merge when provenance matches uniquely.
   const exactProvenanceMatches = matches.filter((saved) =>
-    sameProofProvenance(saved, incoming),
+    sameProofProvenance(saved, incoming, experiences),
   );
   if (exactProvenanceMatches.length === 1) return exactProvenanceMatches[0];
 
@@ -693,7 +696,7 @@ function mergeProofBankEntries(
   const merged = [...existing];
   const usedIds = new Set(existing.map((entry) => entry.id));
   extracted.forEach((entry, index) => {
-    const match = findMatchingProofBankEntry(merged, entry);
+    const match = findMatchingProofBankEntry(merged, entry, experiences);
     const baseId = `proof_${index}_${normalizeText(entry.title).replaceAll(" ", "_")}`;
     let id = match?.id ?? baseId;
     for (let suffix = 1; !match && usedIds.has(id); suffix += 1)

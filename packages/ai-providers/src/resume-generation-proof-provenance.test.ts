@@ -280,6 +280,54 @@ describe("resume generation proof-bank employer provenance", () => {
     expect(allBullets).not.toContain("55%");
   });
 
+  it("never emits an unverified supportingContext dollar figure under an employer in any tailoring mode", () => {
+    const profile = CandidateProfileSchema.parse({
+      ...createProfile(),
+      experiences: [
+        {
+          id: "exp_alpha",
+          companyName: "Alpha Cloud",
+          title: "Backend Engineer",
+          startDate: "2023-01",
+          isCurrent: true,
+          achievements: [
+            "Reduced payment settlement latency by 30% across European rails.",
+          ],
+          skills: ["SQL", "TypeScript"],
+        },
+      ],
+      proofBank: [
+        {
+          id: "proof_unverified_dollar",
+          title: "Settlement latency win",
+          claim:
+            "Reduced payment settlement latency by 30% across European rails.",
+          heroMetric: "30%",
+          supportingContext:
+            "Saved $2 million on global cloud spend through custom contracts.",
+        },
+      ],
+    });
+
+    for (const tailoringMode of [
+      "conservative",
+      "balanced",
+      "aggressive",
+    ] as const) {
+      const draft = buildDeterministicStructuredResumeDraft({
+        profile,
+        job: createJobPosting(),
+        searchPreferences: { ...createPreferences(), tailoringMode },
+        settings: createSettings(),
+        resumeText: profile.baseResume.textContent,
+      });
+      const allBullets = draft.experienceEntries
+        .flatMap((entry) => entry.bullets)
+        .join(" ");
+      expect(allBullets).not.toContain("$2 million");
+    }
+  });
+
   it("shares resolved provenance across compact batch fit and full fit, invalidating verdicts on project-link edits while keeping empty-proofBank keys stable", () => {
     const emptyProfile = CandidateProfileSchema.parse({
       ...createProfile(),

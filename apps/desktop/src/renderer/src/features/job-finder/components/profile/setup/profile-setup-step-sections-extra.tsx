@@ -21,6 +21,7 @@ import { ProfileRecordCard } from "../profile-record-card";
 import {
   ProofBankProvenanceFields,
   deriveExperienceOptionsFromForm,
+  deriveProjectOptionsFromForm,
   describeActiveProofProvenance,
   joinProfileSummaryParts,
 } from "../profile-background-sections";
@@ -44,6 +45,9 @@ function ProfileSetupStorySection(props: {
   const motivationThemesId = "profile-setup-field-narrative-motivation-themes";
   const experienceOptions = deriveExperienceOptionsFromForm(
     props.profileForm.watch("records.experiences"),
+  );
+  const projectOptions = deriveProjectOptionsFromForm(
+    props.profileForm.watch("projects"),
   );
 
   return (
@@ -176,7 +180,11 @@ function ProfileSetupStorySection(props: {
                       roleTitle: props.profileForm.watch(
                         `proofBank.${index}.roleTitle`,
                       ),
+                      projectIds: props.profileForm.watch(
+                        `proofBank.${index}.projectIds`,
+                      ),
                       experienceOptions,
+                      projectOptions,
                     }).summary,
                     props.profileForm.watch(`proofBank.${index}.heroMetric`) ||
                       props.profileForm.watch(`proofBank.${index}.claim`) ||
@@ -236,6 +244,7 @@ function ProfileSetupStorySection(props: {
                     experienceOptions={experienceOptions}
                     index={index}
                     profileForm={props.profileForm}
+                    projectOptions={projectOptions}
                   />
                   <Field className="md:col-span-2">
                     <FieldLabel htmlFor={`proof-record-${entry.id}-claim`}>

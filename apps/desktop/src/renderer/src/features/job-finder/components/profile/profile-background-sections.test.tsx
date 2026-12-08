@@ -210,4 +210,63 @@ describe("proof-bank experience link picker in Profile Background and Setup", ()
       "Active attribution: Harbor Data L.L.C — Database Consultant",
     );
   });
+
+  it("displays linked project provenance instead of Unattributed in Profile Background and Setup", () => {
+    const projectProfile = createTestProfile({
+      projects: [
+        {
+          id: "proj_ledger",
+          name: "LedgerBench",
+          projectType: "Open source",
+          summary: "SQLite WAL benchmark suite.",
+          role: "Creator",
+          skills: ["SQLite"],
+          outcome: "Adopted by 1,200 developers.",
+          projectUrl: null,
+          repositoryUrl: null,
+          caseStudyUrl: null,
+        },
+      ],
+      proofBank: [
+        CandidateProofBankEntrySchema.parse({
+          id: "proof_proj",
+          title: "Benchmark adoption",
+          claim: "Adopted by 1,200 developers.",
+          projectIds: ["proj_ledger"],
+          roleTitle: "Creator",
+        }),
+      ],
+    });
+
+    const bgHost = render(
+      <BackgroundHarness experienceOptions={[]} profile={projectProfile} />,
+    );
+    expect(bgHost.textContent).toContain(
+      "Active attribution: Project: LedgerBench — Creator.",
+    );
+    expect(bgHost.textContent).not.toContain(
+      "Active attribution: Unattributed",
+    );
+
+    act(() => {
+      root?.unmount();
+    });
+    container?.remove();
+    root = null;
+    container = null;
+
+    const setupHost = render(<SetupHarness profile={projectProfile} />);
+    const card = setupHost.querySelector("#proof-record-proof_proj");
+    expect(card).not.toBeNull();
+    const summary = card?.querySelector("summary");
+    act(() => {
+      summary!.click();
+    });
+    expect(setupHost.textContent).toContain(
+      "Active attribution: Project: LedgerBench — Creator.",
+    );
+    expect(setupHost.textContent).not.toContain(
+      "Active attribution: Unattributed",
+    );
+  });
 });

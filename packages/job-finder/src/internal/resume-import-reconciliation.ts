@@ -2254,7 +2254,7 @@ function recordCandidateMatchesWorkspace(
   if (candidate.target.section === "proof_point") {
     return profile.proofBank.some(
       (saved) =>
-        sameProofPoint(saved, candidate.value) &&
+        sameProofPoint(saved, candidate.value, profile.experiences) &&
         recordDetailsAlreadySaved(saved, candidate.value),
     );
   }

@@ -84,6 +84,9 @@ export const INFERRED_PROOF_PROVENANCE_NOTE =
 export const MISSING_OR_DRAFT_EXPERIENCE_PROVENANCE_NOTE =
   "The linked experience record on this proof point is missing or still a draft. Do not attribute this metric or claim to another employer.";
 
+export const MISSING_PROJECT_PROVENANCE_NOTE =
+  "The linked project record on this proof point is missing. Do not attribute this metric or claim to an employer.";
+
 const PROOF_STOP_WORDS = new Set(
   "the and for with from that this into over across through using used built developed improved reduced increased cut about more than within per to of in on by at as an a or up was were are is be been has have had its their our all new via also while after before".split(
     " ",
@@ -156,12 +159,14 @@ function hasExplicitLegalSuffix(companyName: string): boolean {
 
 /**
  * Unicode-aware normalization for achievement text comparison. Preserves all
- * Unicode letters/numbers (including Japanese/CJK/Cyrillic/accented Latin) and
- * metric/tech symbols (%, +, #, .).
+ * Unicode letters/numbers (including Japanese/CJK/Cyrillic/accented Latin),
+ * collapses thousand-separator commas inside numbers (`1,200` -> `1200`), and
+ * preserves metric/tech symbols (%, +, #, .).
  */
 function normalizeMatchText(value: string | null | undefined): string {
   if (!value) return "";
   return foldLatinDiacritics(value)
+    .replace(/(?<=\d),(?=\d{3}(?!\d))/gu, "")
     .toLowerCase()
     .replace(/[^\p{L}\p{N}%+#.]+/gu, " ")
     .replace(/(?:^|\s)[.#+]+(?=\s|$)/gu, " ")
@@ -204,29 +209,77 @@ function contentTokens(value: string | null | undefined): Set<string> {
   return tokens;
 }
 
+const METRIC_UNIT_ALIASES: Readonly<Record<string, string>> = {
+  "%": "%",
+  percent: "%",
+  ms: "ms",
+  millisecond: "ms",
+  milliseconds: "ms",
+  s: "s",
+  sec: "s",
+  secs: "s",
+  second: "s",
+  seconds: "s",
+  min: "min",
+  mins: "min",
+  minute: "min",
+  minutes: "min",
+  hr: "hr",
+  hrs: "hr",
+  hour: "hr",
+  hours: "hr",
+  day: "d",
+  days: "d",
+  week: "wk",
+  weeks: "wk",
+  month: "mo",
+  months: "mo",
+  year: "yr",
+  years: "yr",
+  x: "x",
+  k: "k",
+  thousand: "k",
+  m: "m",
+  mm: "m",
+  million: "m",
+  b: "b",
+  bn: "b",
+  billion: "b",
+  gb: "gb",
+  tb: "tb",
+  mb: "mb",
+  kb: "kb",
+  rps: "rps",
+  qps: "qps",
+};
+
+const METRIC_TOKEN_PATTERN =
+  /([$€£¥])?\s*(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}.])(\d+(?:\.\d+)?)(?:\s*(%|percent|milliseconds?|ms|seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?|thousand|million|billion|mm|bn|gb|tb|mb|kb|rps|qps|[kmbxs])(?![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?/giu;
+
 /**
- * Extracts quantitative metric tokens while preserving `%` and unit suffixes so
- * `"30%"` stays distinct from `"30"` and `"10%"`, and numbers adjacent to CJK
- * characters (e.g. `"検索クエリを60%高速化"`) are captured. Standalone 4-digit
- * years are excluded because they are dates rather than result metrics.
+ * Extracts quantitative metric tokens while preserving currency prefixes,
+ * units (including space-separated units like `30 ms` vs `30 s` and
+ * `$2 million` -> `$2m`), thousand-separated numbers (`1,200` -> `1200`), and
+ * numbers adjacent to CJK characters (`検索クエリを60%高速化` -> `60%`).
+ * Standalone 4-digit years without currency/units are excluded.
  */
 export function extractMetricTokens(
   value: string | null | undefined,
 ): Set<string> {
-  const normalized = normalizeMatchText(value).replace(
-    /(?<=\d),(?=\d{3}(?!\d))/gu,
-    "",
-  );
-  if (!normalized) return new Set();
-  const matches =
-    normalized.match(
-      /(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}.])\d+(?:[.,]\d+)?(?:%|(?:ms|gb|tb|mb|kb|rps|qps|[kmbxs])(?![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?/giu,
-    ) ?? [];
+  if (!value) return new Set();
+  const prepared = foldLatinDiacritics(value)
+    .replace(/(?<=\d),(?=\d{3}(?!\d))/gu, "")
+    .replace(/(?<=\d),(?=\d{1,2}(?!\d))/gu, ".")
+    .toLowerCase();
   const metrics = new Set<string>();
-  for (const match of matches) {
-    const clean = match.toLowerCase();
-    if (/^(?:19|20)\d{2}$/u.test(clean)) continue;
-    metrics.add(clean);
+  for (const match of prepared.matchAll(METRIC_TOKEN_PATTERN)) {
+    const currency = match[1] ?? "";
+    const num = match[2] ?? "";
+    const rawUnit = match[3] ?? "";
+    if (!num) continue;
+    const unit = rawUnit ? (METRIC_UNIT_ALIASES[rawUnit] ?? rawUnit) : "";
+    if (!currency && !unit && /^(?:19|20)\d{2}$/u.test(num)) continue;
+    metrics.add(`${currency}${num}${unit}`);
   }
   return metrics;
 }
@@ -429,19 +482,35 @@ function scoreCandidatesAgainstProof(
     .join(" ");
   const normalizedCombined = normalizeMatchText(proofCombined);
   const proofTokens = contentTokens(proofCombined);
-  const requiredMetrics = [
+  const claimTitleMetrics = [
     ...extractMetricTokens(
-      [entry.title, entry.heroMetric, entry.claim]
+      [entry.title, entry.claim]
         .filter((part): part is string => Boolean(part?.trim()))
         .join(" "),
     ),
   ];
-  const proofUnits = [entry.claim, entry.supportingContext]
-    .map((unit) => ({
-      normalized: normalizeMatchText(unit),
-      tokens: contentTokens(unit),
-    }))
-    .filter((unit) => unit.normalized.length > 0);
+  const contextMetrics = [...extractMetricTokens(entry.supportingContext)];
+  const heroMetrics = [...extractMetricTokens(entry.heroMetric)];
+  const strictUnitMetrics = [
+    ...new Set([...claimTitleMetrics, ...contextMetrics]),
+  ];
+  const allProofMetrics = [...new Set([...strictUnitMetrics, ...heroMetrics])];
+  const normalizedProofClaim = normalizeMatchText(entry.claim);
+  const proofUnits = [
+    {
+      isClaim: true,
+      normalized: normalizedProofClaim,
+      tokens: contentTokens(entry.claim),
+    },
+    {
+      isClaim: false,
+      normalized: normalizeMatchText(entry.supportingContext),
+      tokens: contentTokens(entry.supportingContext),
+    },
+  ].filter((unit) => unit.normalized.length > 0);
+  const nonMetricProofTokens = new Set(
+    [...proofTokens].filter((token) => !/\d/u.test(token)),
+  );
 
   const scoreUnits = (
     units: readonly string[],
@@ -455,21 +524,40 @@ function scoreCandidatesAgainstProof(
     let exactSubstring = false;
     let bestUnitContainment = 0;
     let bestUnitShared = 0;
+    let anyUnitStrong = false;
+    let anyUnitBindsAllProofMetrics = false;
+    let anyUnitMetricsAgree = false;
 
     for (const unit of units) {
       const normalizedUnit = normalizeMatchText(unit);
       if (!normalizedUnit) continue;
       const unitTokens = contentTokens(unit);
+      const unitMetrics = extractMetricTokens(unit);
       const minExactLen = HAS_CJK_PATTERN.test(normalizedUnit) ? 8 : 20;
+
+      let unitExactClaimMatch = false;
+      let unitExactAnyMatch = false;
+      let unitContainment = 0;
+      let unitShared = 0;
+
       for (const proofUnit of proofUnits) {
         const minProofLen = HAS_CJK_PATTERN.test(proofUnit.normalized) ? 8 : 20;
-        if (
+        const isExact =
           (proofUnit.normalized.length >= minProofLen &&
             normalizedUnit.includes(proofUnit.normalized)) ||
           (normalizedUnit.length >= minExactLen &&
-            normalizedCombined.includes(normalizedUnit))
-        ) {
-          exactSubstring = true;
+            normalizedCombined.includes(normalizedUnit));
+        if (isExact) {
+          unitExactAnyMatch = true;
+          if (
+            proofUnit.isClaim &&
+            ((proofUnit.normalized.length >= minProofLen &&
+              normalizedUnit.includes(proofUnit.normalized)) ||
+              (normalizedUnit.length >= minExactLen &&
+                proofUnit.normalized.includes(normalizedUnit)))
+          ) {
+            unitExactClaimMatch = true;
+          }
         }
         if (proofUnit.tokens.size >= 3) {
           let shared = 0;
@@ -478,12 +566,54 @@ function scoreCandidatesAgainstProof(
           }
           const containment = shared / proofUnit.tokens.size;
           if (
-            containment > bestUnitContainment ||
-            (containment === bestUnitContainment && shared > bestUnitShared)
+            containment > unitContainment ||
+            (containment === unitContainment && shared > unitShared)
           ) {
-            bestUnitContainment = containment;
-            bestUnitShared = shared;
+            unitContainment = containment;
+            unitShared = shared;
           }
+        }
+      }
+
+      // Check quantitative metrics against THIS specific unit so a number from
+      // an unrelated achievement in the same role can never validate this claim,
+      // and an unverified metric in supportingContext never leaks onto an employer.
+      const unitStrictMetricsMatch = strictUnitMetrics.every((metric) =>
+        unitMetrics.has(metric),
+      );
+      const unitHeroMetricsMatch =
+        heroMetrics.every((metric) => unitMetrics.has(metric)) ||
+        (unitExactClaimMatch &&
+          unitMetrics.size === 0 &&
+          contextMetrics.length === 0);
+      const unitMetricsAgree = unitStrictMetricsMatch && unitHeroMetricsMatch;
+
+      if (unitMetricsAgree) {
+        anyUnitMetricsAgree = true;
+        if (unitExactAnyMatch) exactSubstring = true;
+        if (
+          unitContainment > bestUnitContainment ||
+          (unitContainment === bestUnitContainment &&
+            unitShared > bestUnitShared)
+        ) {
+          bestUnitContainment = unitContainment;
+          bestUnitShared = unitShared;
+        }
+        if (unitExactAnyMatch || (unitContainment >= 0.7 && unitShared >= 4)) {
+          anyUnitStrong = true;
+        }
+      }
+
+      if (
+        allProofMetrics.length > 0 &&
+        allProofMetrics.every((metric) => unitMetrics.has(metric))
+      ) {
+        let sharedNonMetric = 0;
+        for (const token of nonMetricProofTokens) {
+          if (unitTokens.has(token)) sharedNonMetric += 1;
+        }
+        if (unitExactAnyMatch || sharedNonMetric >= 2) {
+          anyUnitBindsAllProofMetrics = true;
         }
       }
     }
@@ -494,24 +624,25 @@ function scoreCandidatesAgainstProof(
     }
     const corpusContainment =
       proofTokens.size >= 4 ? sharedCorpus / proofTokens.size : 0;
-    const matchedMetrics = requiredMetrics.filter((metric) =>
+    const matchedAllMetrics = allProofMetrics.filter((metric) =>
       corpusMetrics.has(metric),
     );
-    // Every quantitative metric stated in claim or heroMetric must agree with
-    // the matched experience/project so a 30% result can never match a 10% role.
-    const allRequiredMetricsMatch =
-      requiredMetrics.length === 0 ||
-      matchedMetrics.length === requiredMetrics.length;
+    const corpusMetricsBound =
+      allProofMetrics.length === 0 ||
+      (matchedAllMetrics.length === allProofMetrics.length &&
+        anyUnitBindsAllProofMetrics);
+    const allRequiredMetricsMatch = anyUnitMetricsAgree || corpusMetricsBound;
     const strong =
-      allRequiredMetricsMatch &&
-      (exactSubstring ||
-        (bestUnitContainment >= 0.7 && bestUnitShared >= 4) ||
-        (corpusContainment >= 0.65 && sharedCorpus >= 6));
+      anyUnitStrong ||
+      (corpusMetricsBound && corpusContainment >= 0.65 && sharedCorpus >= 6);
     const score =
-      (exactSubstring && allRequiredMetricsMatch ? 2.0 : 0) +
-      Math.max(bestUnitContainment, corpusContainment) +
-      (requiredMetrics.length > 0
-        ? 0.25 * (matchedMetrics.length / requiredMetrics.length)
+      (exactSubstring && anyUnitMetricsAgree ? 2.0 : 0) +
+      Math.max(
+        anyUnitMetricsAgree ? bestUnitContainment : 0,
+        corpusMetricsBound ? corpusContainment : 0,
+      ) +
+      (allProofMetrics.length > 0 && allRequiredMetricsMatch
+        ? 0.25 * (matchedAllMetrics.length / allProofMetrics.length)
         : 0);
 
     return {
@@ -631,7 +762,14 @@ function narrowExplicitEmployerToExperience(
       top1.strong &&
       (!top2 || top1.score - top2.score >= 0.2)
     ) {
-      return formatExperienceProvenance(top1.experience, entry, projects, true);
+      // Narrowing between multiple roles via achievement similarity is inferred,
+      // not a saved link; mark source: "inferred" so models and imports know.
+      return formatExperienceProvenance(
+        top1.experience,
+        entry,
+        projects,
+        false,
+      );
     }
     return formatEmployerProvenance({
       employerName: explicitEmployerName,
@@ -641,8 +779,9 @@ function narrowExplicitEmployerToExperience(
     });
   }
 
-  // Without an explicit roleTitle, require actual achievement+metric evidence
-  // before narrowing an employer-scoped proof to a specific role entry.
+  // Without an explicit roleTitle, narrowing an employer-scoped proof to a
+  // specific role via achievement similarity is inferred (source: "inferred"),
+  // never promoted to a saved experience link.
   const scored = scoreCandidatesAgainstProof(entry, matchingExperiences, []);
   const top1 = scored[0];
   const top2 = scored[1];
@@ -652,7 +791,7 @@ function narrowExplicitEmployerToExperience(
     top1.strong &&
     (!top2 || top1.score - top2.score >= 0.2)
   ) {
-    return formatExperienceProvenance(top1.experience, entry, projects, true);
+    return formatExperienceProvenance(top1.experience, entry, projects, false);
   }
 
   return formatEmployerProvenance({
@@ -678,7 +817,8 @@ export function resolveProofEntryProvenance(
   const projectById = new Map(
     profile.projects.map((project) => [project.id, project]),
   );
-  const explicitProjects: ResolvedProofBankProjectRef[] = entry.projectIds
+  const rawProjectIds = entry.projectIds.map((id) => id.trim()).filter(Boolean);
+  const explicitProjects: ResolvedProofBankProjectRef[] = rawProjectIds
     .map((id) => projectById.get(id))
     .filter((project): project is CandidateProject => Boolean(project))
     .map((project) => ({
@@ -751,9 +891,13 @@ export function resolveProofEntryProvenance(
   }
 
   // Keep project-linked proofs with a role title at project scope rather than
-  // reclassifying them as employer evidence.
+  // reclassifying them as employer evidence. If every linked project was
+  // deleted (dangling projectIds), never fall through to employer inference.
   if (explicitProjects.length > 0) {
     return formatProjectProvenance(explicitProjects, true, explicitRoleTitle);
+  }
+  if (rawProjectIds.length > 0) {
+    return formatUnattributedProvenance(MISSING_PROJECT_PROVENANCE_NOTE);
   }
 
   if (explicitRoleTitle) {

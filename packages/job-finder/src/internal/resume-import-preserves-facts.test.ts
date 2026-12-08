@@ -539,4 +539,160 @@ describe("resume import preserves saved facts", () => {
       roleTitle: "Database Consultant",
     });
   });
+
+  test("import never merges Alpha experienceId with Beta employerName, never pulls unverified context metrics into scoped proofs, and never persists similarity-guessed experienceIds", () => {
+    const saved = savedProfile();
+    const seededProfile: CandidateProfile = {
+      ...saved,
+      experiences: [
+        ...saved.experiences,
+        {
+          id: "exp_alpha_saved",
+          companyName: "Alpha Cloud",
+          companyUrl: null,
+          title: "Backend Engineer",
+          employmentType: "Full-time",
+          location: "Remote",
+          workMode: ["remote"],
+          startDate: "2021-01",
+          endDate: "2023-01",
+          isCurrent: false,
+          isDraft: false,
+          summary: null,
+          achievements: ["Cut settlement latency by 30% across checkout APIs."],
+          skills: ["SQL"],
+          domainTags: [],
+          peopleManagementScope: null,
+          ownershipScope: null,
+        },
+        {
+          id: "exp_alpha_staff",
+          companyName: "Alpha Cloud",
+          companyUrl: null,
+          title: "Staff Engineer",
+          employmentType: "Full-time",
+          location: "Remote",
+          workMode: ["remote"],
+          startDate: "2023-02",
+          endDate: null,
+          isCurrent: true,
+          isDraft: false,
+          summary: null,
+          achievements: [
+            "Reduced multi-region failover time by 40% across edge nodes.",
+          ],
+          skills: ["Go"],
+          domainTags: [],
+          peopleManagementScope: null,
+          ownershipScope: null,
+        },
+      ],
+      proofBank: [
+        ...saved.proofBank,
+        {
+          id: "proof_alpha_by_id",
+          title: "Checkout latency win",
+          claim: "Cut checkout latency by 35%.",
+          heroMetric: "35%",
+          supportingContext: null,
+          experienceId: "exp_alpha_saved",
+          employerName: null,
+          roleTitle: null,
+          roleFamilies: [],
+          projectIds: [],
+          linkIds: [],
+        },
+        {
+          id: "proof_unlinked_with_context_dollar",
+          title: "Settlement latency win",
+          claim: "Cut settlement latency by 30% across checkout APIs.",
+          heroMetric: "30%",
+          supportingContext: "Saved $2 million annually on cloud compute.",
+          experienceId: null,
+          employerName: null,
+          roleTitle: null,
+          roleFamilies: [],
+          projectIds: [],
+          linkIds: [],
+        },
+      ],
+    };
+
+    const applied = applyResolvedResumeImportCandidatesToWorkspace({
+      profile: seededProfile,
+      searchPreferences: createSeed().searchPreferences,
+      candidates: [
+        // 1. Incoming Beta proof with identical title/claim/metric must NOT merge onto Alpha's experienceId.
+        candidate("proof_point", "record", {
+          title: "Checkout latency win",
+          claim: "Cut checkout latency by 35%.",
+          heroMetric: "35%",
+          employerName: "Beta Systems",
+          roleTitle: "Platform Engineer",
+        }),
+        // 2. Incoming employer-scoped 30% proof must NOT merge with unlinked proof carrying `$2 million` in supportingContext.
+        candidate("proof_point", "record", {
+          title: "Settlement latency win",
+          claim: "Cut settlement latency by 30% across checkout APIs.",
+          heroMetric: "30%",
+          employerName: "Beta Systems",
+          roleTitle: "Platform Engineer",
+        }),
+        // 3. Employer-only proof without roleTitle must NOT persist a similarity-guessed experienceId.
+        candidate("proof_point", "record", {
+          title: "Edge failover win",
+          claim: "Reduced multi-region failover time by 40% across edge nodes.",
+          heroMetric: "40%",
+          employerName: "Alpha Cloud",
+        }),
+      ],
+      analysisProviderKind: "deterministic",
+      analysisProviderLabel: "Test",
+      analysisWarnings: [],
+    }).profile;
+
+    // Saved Alpha proof stays cleanly on Alpha with no Beta name mixed in.
+    expect(
+      applied.proofBank.find((entry) => entry.id === "proof_alpha_by_id"),
+    ).toMatchObject({
+      experienceId: "exp_alpha_saved",
+      employerName: null,
+    });
+    // Beta proof is stored as a separate record with no Alpha experienceId.
+    expect(
+      applied.proofBank.find(
+        (entry) =>
+          entry.title === "Checkout latency win" &&
+          entry.employerName === "Beta Systems",
+      ),
+    ).toMatchObject({
+      experienceId: null,
+      employerName: "Beta Systems",
+    });
+    // Unlinked `$2 million` proof stays untouched and unattributed.
+    expect(
+      applied.proofBank.find(
+        (entry) => entry.id === "proof_unlinked_with_context_dollar",
+      ),
+    ).toMatchObject({
+      employerName: null,
+      supportingContext: "Saved $2 million annually on cloud compute.",
+    });
+    // Incoming Beta 30% proof does NOT inherit `$2 million`.
+    const betaSettlement = applied.proofBank.find(
+      (entry) =>
+        entry.title === "Settlement latency win" &&
+        entry.employerName === "Beta Systems",
+    );
+    expect(betaSettlement).toBeDefined();
+    expect(betaSettlement?.supportingContext ?? "").not.toContain("$2 million");
+    // Employer-only proof keeps employerName: "Alpha Cloud" and does NOT persist guessed experienceId.
+    expect(
+      applied.proofBank.find((entry) => entry.title === "Edge failover win"),
+    ).toMatchObject({
+      experienceId: null,
+      employerName: "Alpha Cloud",
+      roleTitle: null,
+    });
+  });
 });

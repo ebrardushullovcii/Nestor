@@ -5,6 +5,7 @@ import {
   formatProofBankForModel,
   INFERRED_PROOF_PROVENANCE_NOTE,
   MISSING_OR_DRAFT_EXPERIENCE_PROVENANCE_NOTE,
+  MISSING_PROJECT_PROVENANCE_NOTE,
   resolveProofBankProvenance,
   UNATTRIBUTED_PROOF_PROVENANCE_NOTE,
 } from "./index";
@@ -630,6 +631,126 @@ describe("proof-bank provenance resolution", () => {
       source: "inferred",
       experienceId: "exp_jp",
       employerName: "株式会社オーキッド",
+    });
+  });
+
+  it("distinguishes space-separated units, thousand-separated numbers, unit-scoped metrics, unverified context figures, employer-only narrowing source, and dangling projectIds", () => {
+    expect([...extractMetricTokens("Cut p99 latency to 30 ms")]).toEqual([
+      "30ms",
+    ]);
+    expect([...extractMetricTokens("Cut job timeout to 30 s")]).toEqual([
+      "30s",
+    ]);
+    expect([...extractMetricTokens("Adopted by 1,200 developers")]).toEqual([
+      "1200",
+    ]);
+    expect([...extractMetricTokens("Saved $2 million on cloud spend")]).toEqual(
+      ["$2m"],
+    );
+
+    const profile = CandidateProfileSchema.parse({
+      ...createMultiEmployerProfile(),
+      experiences: [
+        {
+          id: "exp_alpha",
+          companyName: "Alpha Cloud",
+          title: "Backend Engineer",
+          startDate: "2022-01",
+          endDate: "2023-12",
+          achievements: [
+            "Rebuilt customer billing API for enterprise accounts.",
+            "Cut CI deploy times by 30% across microservices.",
+            "Reduced database query latency to 30 s on batch jobs.",
+          ],
+        },
+        {
+          id: "exp_alpha_staff",
+          companyName: "Alpha Cloud",
+          title: "Staff Engineer",
+          startDate: "2024-01",
+          isCurrent: true,
+          achievements: [
+            "Reduced payment settlement latency by 30% across European rails.",
+          ],
+        },
+      ],
+      projects: [],
+      proofBank: [
+        // 1. Unrelated achievement in the same role must not donate `30%`.
+        {
+          id: "proof_cross_achievement",
+          title: "Billing API rebuild",
+          claim: "Rebuilt customer billing API, cutting latency by 30%.",
+          heroMetric: "30%",
+        },
+        // 2. `30 ms` must never match `30 s`.
+        {
+          id: "proof_unit_mismatch",
+          title: "Sub-30ms queries",
+          claim: "Reduced database query latency to 30 ms on batch jobs.",
+          heroMetric: "30 ms",
+        },
+        // 3. Unverified `$2 million` in supportingContext must block employer inference.
+        {
+          id: "proof_context_metric",
+          title: "Settlement latency win",
+          claim:
+            "Reduced payment settlement latency by 30% across European rails.",
+          heroMetric: "30%",
+          supportingContext:
+            "Also saved $2 million annually on infrastructure spend.",
+        },
+        // 4. Employer-only narrowing via similarity must stay source: "inferred".
+        {
+          id: "proof_employer_narrowed",
+          title: "Settlement latency win",
+          claim:
+            "Reduced payment settlement latency by 30% across European rails.",
+          heroMetric: "30%",
+          employerName: "Alpha Cloud",
+        },
+        // 5. Dangling deleted projectId must never fall through to employer inference.
+        {
+          id: "proof_dangling_project",
+          title: "Deleted project proof",
+          claim:
+            "Reduced payment settlement latency by 30% across European rails.",
+          heroMetric: "30%",
+          projectIds: ["proj_deleted_404"],
+        },
+      ],
+    });
+
+    const resolved = resolveProofBankProvenance(profile);
+    expect(resolved[0]?.provenance).toMatchObject({
+      attribution: "unattributed",
+      source: "none",
+      experienceId: null,
+    });
+    expect(resolved[1]?.provenance).toMatchObject({
+      attribution: "unattributed",
+      source: "none",
+      experienceId: null,
+    });
+    expect(resolved[2]?.provenance).toMatchObject({
+      attribution: "unattributed",
+      source: "none",
+      experienceId: null,
+    });
+    expect(resolved[3]?.provenance).toMatchObject({
+      attribution: "experience",
+      source: "inferred",
+      explicit: false,
+      experienceId: "exp_alpha_staff",
+      employerName: "Alpha Cloud",
+      note: INFERRED_PROOF_PROVENANCE_NOTE,
+    });
+    expect(resolved[4]?.provenance).toMatchObject({
+      attribution: "unattributed",
+      source: "none",
+      experienceId: null,
+      employerName: null,
+      note: MISSING_PROJECT_PROVENANCE_NOTE,
     });
   });
 });
