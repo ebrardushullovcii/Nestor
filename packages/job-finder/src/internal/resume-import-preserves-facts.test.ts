@@ -695,4 +695,163 @@ describe("resume import preserves saved facts", () => {
       roleTitle: null,
     });
   });
+
+  test("import blocks USD 2000 unlinked context absorption, fuzzy Alpha Beta -> Alpha+Beta link persistence, and case-distinct experienceId collisions", () => {
+    const saved = savedProfile();
+    const seededProfile: CandidateProfile = {
+      ...saved,
+      experiences: [
+        ...saved.experiences,
+        {
+          id: "Alpha",
+          companyName: "Alpha Corp",
+          companyUrl: null,
+          title: "Backend Engineer",
+          employmentType: "Full-time",
+          location: "Remote",
+          workMode: ["remote"],
+          startDate: "2022-01",
+          endDate: null,
+          isCurrent: true,
+          isDraft: false,
+          summary: null,
+          achievements: ["Cut API latency by 30%."],
+          skills: ["SQL"],
+          domainTags: [],
+          peopleManagementScope: null,
+          ownershipScope: null,
+        },
+        {
+          id: "alpha",
+          companyName: "Other Lowercase Corp",
+          companyUrl: null,
+          title: "Backend Engineer",
+          employmentType: "Full-time",
+          location: "Remote",
+          workMode: ["remote"],
+          startDate: "2020-01",
+          endDate: "2021-12",
+          isCurrent: false,
+          isDraft: false,
+          summary: null,
+          achievements: ["Cut API latency by 30%."],
+          skills: ["SQL"],
+          domainTags: [],
+          peopleManagementScope: null,
+          ownershipScope: null,
+        },
+        {
+          id: "exp_alpha_plus",
+          companyName: "Alpha+Beta",
+          companyUrl: null,
+          title: "Staff Engineer",
+          employmentType: "Full-time",
+          location: "Remote",
+          workMode: ["remote"],
+          startDate: "2023-01",
+          endDate: null,
+          isCurrent: true,
+          isDraft: false,
+          summary: null,
+          achievements: ["Led consensus migration."],
+          skills: ["Go"],
+          domainTags: [],
+          peopleManagementScope: null,
+          ownershipScope: null,
+        },
+      ],
+      proofBank: [
+        ...saved.proofBank,
+        {
+          id: "proof_usd_2000_unlinked",
+          title: "API latency win",
+          claim: "Cut API latency by 30%.",
+          heroMetric: "30%",
+          supportingContext: "Saved USD 2000 per month on hosting.",
+          experienceId: null,
+          employerName: null,
+          roleTitle: null,
+          roleFamilies: [],
+          projectIds: [],
+          linkIds: [],
+        },
+        {
+          id: "proof_upper_alpha",
+          title: "Case ID win",
+          claim: "Cut API latency by 30%.",
+          heroMetric: "30%",
+          supportingContext: null,
+          experienceId: "Alpha",
+          employerName: null,
+          roleTitle: null,
+          roleFamilies: [],
+          projectIds: [],
+          linkIds: [],
+        },
+      ],
+    };
+
+    const applied = applyResolvedResumeImportCandidatesToWorkspace({
+      profile: seededProfile,
+      searchPreferences: createSeed().searchPreferences,
+      candidates: [
+        // 1. Incoming Alpha Corp 30% proof must NOT absorb unlinked `USD 2000` context.
+        candidate("proof_point", "record", {
+          title: "API latency win",
+          claim: "Cut API latency by 30%.",
+          heroMetric: "30%",
+          employerName: "Alpha Corp",
+          roleTitle: "Backend Engineer",
+        }),
+        // 2. Incoming proof with lowercase `experienceId: "alpha"` must NOT collapse onto `"Alpha"`.
+        candidate("proof_point", "record", {
+          title: "Case ID win",
+          claim: "Cut API latency by 30%.",
+          heroMetric: "30%",
+          experienceId: "alpha",
+        }),
+        // 3. `Alpha Beta` with matching roleTitle must NOT persist `exp_alpha_plus` (`Alpha+Beta`).
+        candidate("proof_point", "record", {
+          title: "Consensus migration",
+          claim: "Led consensus migration.",
+          employerName: "Alpha Beta",
+          roleTitle: "Staff Engineer",
+        }),
+      ],
+      analysisProviderKind: "deterministic",
+      analysisProviderLabel: "Test",
+      analysisWarnings: [],
+    }).profile;
+
+    const alphaApiProof = applied.proofBank.find(
+      (entry) =>
+        entry.title === "API latency win" &&
+        entry.employerName === "Alpha Corp",
+    );
+    expect(alphaApiProof).toBeDefined();
+    expect(alphaApiProof?.supportingContext ?? "").not.toContain("USD 2000");
+    expect(
+      applied.proofBank.find((entry) => entry.id === "proof_usd_2000_unlinked"),
+    ).toMatchObject({
+      employerName: null,
+      supportingContext: "Saved USD 2000 per month on hosting.",
+    });
+
+    const caseIdProofs = applied.proofBank.filter(
+      (entry) => entry.title === "Case ID win",
+    );
+    expect(caseIdProofs).toHaveLength(2);
+    expect(caseIdProofs.map((entry) => entry.experienceId).sort()).toEqual([
+      "Alpha",
+      "alpha",
+    ]);
+
+    expect(
+      applied.proofBank.find((entry) => entry.title === "Consensus migration"),
+    ).toMatchObject({
+      experienceId: null,
+      employerName: "Alpha Beta",
+      roleTitle: "Staff Engineer",
+    });
+  });
 });

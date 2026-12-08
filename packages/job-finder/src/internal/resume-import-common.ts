@@ -155,10 +155,16 @@ function areEquivalentExperienceStubs(left: unknown, right: unknown): boolean {
   return shared.length >= Math.min(leftTokens.size, rightTokens.size, 2);
 }
 
+function exactIdField(value: unknown, key: string): string {
+  if (!isObject(value)) return "";
+  const field = value[key];
+  return typeof field === "string" ? field.trim() : "";
+}
+
 export function proofHasExplicitProvenance(value: unknown): boolean {
   if (!isObject(value)) return false;
   return Boolean(
-    recordFieldText(value, "experienceId") ||
+    exactIdField(value, "experienceId") ||
     normalizeProofEntityName(
       typeof value.employerName === "string" ? value.employerName : "",
     ) ||
@@ -169,11 +175,11 @@ export function proofHasExplicitProvenance(value: unknown): boolean {
   );
 }
 
-function sortedNormalizedStringList(value: unknown): string[] {
+function sortedExactIdList(value: unknown): string[] {
   return [
     ...new Set(
       toStringArray(value)
-        .map((item) => item.trim().toLowerCase())
+        .map((item) => item.trim())
         .filter(Boolean),
     ),
   ].sort();
@@ -236,10 +242,9 @@ function proofResultsConflict(left: unknown, right: unknown): boolean {
     return true;
   }
 
-  // When one side adds provenance that the other side lacks, EVERY metric on
-  // the unlinked side (including metrics in supportingContext) must already
-  // appear on the provenance-bearing side so an incoming employer can never
-  // inherit an unverified figure from an unlinked proof point (symmetric).
+  // When one side adds provenance that the other side lacks, never let an
+  // unlinked record's unverified metrics OR supportingContext/heroMetric get
+  // absorbed into the provenance-bearing employer/project (symmetric).
   const leftHasProv = proofHasExplicitProvenance(left);
   const rightHasProv = proofHasExplicitProvenance(right);
   if (leftHasProv !== rightHasProv) {
@@ -256,6 +261,20 @@ function proofResultsConflict(left: unknown, right: unknown): boolean {
     if ([...unlinkedMetrics].some((metric) => !attributedMetrics.has(metric))) {
       return true;
     }
+    const unlinkedContext = leftHasProv
+      ? recordFieldText(right, "supportingContext")
+      : recordFieldText(left, "supportingContext");
+    const attributedContext = leftHasProv
+      ? recordFieldText(left, "supportingContext")
+      : recordFieldText(right, "supportingContext");
+    if (unlinkedContext && unlinkedContext !== attributedContext) {
+      return true;
+    }
+    const unlinkedHero = leftHasProv ? rightHero : leftHero;
+    const attributedHero = leftHasProv ? leftHero : rightHero;
+    if (unlinkedHero && unlinkedHero !== attributedHero) {
+      return true;
+    }
   }
 
   return false;
@@ -270,7 +289,8 @@ function resolveEffectiveProofOwner(
   role: string;
   unresolvedExperienceId: boolean;
 } {
-  const experienceId = recordFieldText(value, "experienceId");
+  // Preserve case sensitivity on experienceId so case-distinct IDs never collide.
+  const experienceId = exactIdField(value, "experienceId");
   const explicitEmployer = normalizeProofEntityName(
     isObject(value) && typeof value.employerName === "string"
       ? value.employerName
@@ -290,7 +310,7 @@ function resolveEffectiveProofOwner(
     };
   }
   const confirmed = experiences?.find(
-    (exp) => !exp.isDraft && exp.id.trim().toLowerCase() === experienceId,
+    (exp) => !exp.isDraft && exp.id.trim() === experienceId,
   );
   if (confirmed) {
     return {
@@ -385,10 +405,8 @@ function proofProvenanceConflicts(
     return true;
   }
 
-  const leftProjects = sortedNormalizedStringList(
-    isObject(left) ? left.projectIds : [],
-  );
-  const rightProjects = sortedNormalizedStringList(
+  const leftProjects = sortedExactIdList(isObject(left) ? left.projectIds : []);
+  const rightProjects = sortedExactIdList(
     isObject(right) ? right.projectIds : [],
   );
   if (
@@ -453,8 +471,8 @@ export function sameProofProvenance(
     leftOwner.experienceId === rightOwner.experienceId &&
     leftOwner.employer === rightOwner.employer &&
     leftOwner.role === rightOwner.role &&
-    sortedNormalizedStringList(left.projectIds).join("\u0000") ===
-      sortedNormalizedStringList(right.projectIds).join("\u0000")
+    sortedExactIdList(left.projectIds).join("\u0000") ===
+      sortedExactIdList(right.projectIds).join("\u0000")
   );
 }
 

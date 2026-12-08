@@ -1438,9 +1438,9 @@ describe("resume generation quality", () => {
             "Cut release regressions by 42% across three product lines in two quarters.",
           supportingContext:
             "Partnered with product, design, and platform engineering to standardize components, testing, and performance budgets.",
-          experienceId: null,
-          employerName: null,
-          roleTitle: null,
+          experienceId: "experience_frontend_platform",
+          employerName: "Northstar Cloud",
+          roleTitle: "Staff frontend engineer",
           roleFamilies: ["frontend engineering", "platform"],
           projectIds: [],
           linkIds: [],

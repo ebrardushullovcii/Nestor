@@ -645,8 +645,17 @@ describe("proof-bank provenance resolution", () => {
       "1200",
     ]);
     expect([...extractMetricTokens("Saved $2 million on cloud spend")]).toEqual(
-      ["$2m"],
+      ["usd2m"],
     );
+    expect([...extractMetricTokens("Saved USD 2000 on hosting")]).toEqual([
+      "usd2000",
+    ]);
+    expect([...extractMetricTokens("Cut tail latency to 30 ns")]).toEqual([
+      "30ns",
+    ]);
+    expect([...extractMetricTokens("Cut tail latency to 30 µs")]).toEqual([
+      "30us",
+    ]);
 
     const profile = CandidateProfileSchema.parse({
       ...createMultiEmployerProfile(),
@@ -751,6 +760,101 @@ describe("proof-bank provenance resolution", () => {
       experienceId: null,
       employerName: null,
       note: MISSING_PROJECT_PROVENANCE_NOTE,
+    });
+  });
+
+  it("blocks unverified heroMetrics on verbatim metric-free bullets, cross-achievement corpus donation, and fuzzy Alpha Beta -> Alpha+Beta links", () => {
+    const profile = CandidateProfileSchema.parse({
+      ...createMultiEmployerProfile(),
+      experiences: [
+        {
+          id: "exp_db",
+          companyName: "Atlas Data",
+          title: "Database Engineer",
+          achievements: ["Rebuilt relational database indexing pipeline."],
+        },
+        {
+          id: "exp_beta",
+          companyName: "Beta Ops",
+          title: "Analytics Engineer",
+          achievements: [
+            "Built operations analytics dashboard for regional managers.",
+            "Cut spreadsheet import operations processing to 30 ms.",
+          ],
+        },
+        {
+          id: "exp_alpha_plus",
+          companyName: "Alpha+Beta",
+          title: "Staff Engineer",
+          achievements: ["Led distributed consensus rollout."],
+        },
+        {
+          id: "exp_orchid_llc",
+          companyName: "Orchid LLC",
+          title: "Backend Engineer",
+          achievements: ["Maintained billing APIs."],
+        },
+      ],
+      projects: [],
+      proofBank: [
+        // 1. Verbatim metric-free claim must NOT attribute an unverified 99% heroMetric.
+        {
+          id: "proof_unverified_hero",
+          title: "Indexing pipeline",
+          claim: "Rebuilt relational database indexing pipeline.",
+          heroMetric: "99% cloud-spend reduction",
+        },
+        // 2. Dashboard wording from achievement 1 + 30 ms from achievement 2 must stay unattributed.
+        {
+          id: "proof_corpus_stitch",
+          title: "Dashboard speed",
+          claim:
+            "Cut operations analytics dashboard processing to 30 ms for regional managers.",
+          heroMetric: "30 ms",
+        },
+        // 3. `Alpha Beta` must NEVER match `Alpha+Beta`.
+        {
+          id: "proof_alpha_space_beta",
+          title: "Consensus rollout",
+          claim: "Led distributed consensus rollout.",
+          employerName: "Alpha Beta",
+          roleTitle: "Staff Engineer",
+        },
+        // 4. Suffix-alias `Orchid` -> `Orchid LLC` stays source: "inferred", not "saved".
+        {
+          id: "proof_orchid_alias",
+          title: "Billing APIs",
+          claim: "Maintained billing APIs.",
+          employerName: "Orchid",
+          roleTitle: "Backend Engineer",
+        },
+      ],
+    });
+
+    const resolved = resolveProofBankProvenance(profile);
+    expect(resolved[0]?.provenance).toMatchObject({
+      attribution: "unattributed",
+      source: "none",
+      experienceId: null,
+    });
+    expect(resolved[1]?.provenance).toMatchObject({
+      attribution: "unattributed",
+      source: "none",
+      experienceId: null,
+    });
+    expect(resolved[2]?.provenance).toMatchObject({
+      attribution: "employer",
+      source: "saved",
+      experienceId: null,
+      employerName: "Alpha Beta",
+      roleTitle: "Staff Engineer",
+    });
+    expect(resolved[3]?.provenance).toMatchObject({
+      attribution: "experience",
+      source: "inferred",
+      explicit: false,
+      experienceId: "exp_orchid_llc",
+      employerName: "Orchid LLC",
     });
   });
 });

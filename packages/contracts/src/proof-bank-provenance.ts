@@ -1,7 +1,4 @@
-import {
-  EMPLOYER_SUFFIXES,
-  normalizeEmployerKey,
-} from "./job-finder-intelligence";
+import { EMPLOYER_SUFFIXES } from "./job-finder-intelligence";
 import type {
   CandidateExperience,
   CandidateProfile,
@@ -209,9 +206,55 @@ function contentTokens(value: string | null | undefined): Set<string> {
   return tokens;
 }
 
+const CURRENCY_PREFIX_ALIASES: Readonly<Record<string, string>> = {
+  $: "usd",
+  "€": "eur",
+  "£": "gbp",
+  "¥": "jpy",
+  "₹": "inr",
+  "₩": "krw",
+  usd: "usd",
+  eur: "eur",
+  gbp: "gbp",
+  chf: "chf",
+  cad: "cad",
+  aud: "aud",
+  jpy: "jpy",
+  inr: "inr",
+  sgd: "sgd",
+  sek: "sek",
+  nok: "nok",
+  dkk: "dkk",
+  pln: "pln",
+  brl: "brl",
+  mxn: "mxn",
+  hkd: "hkd",
+  nzd: "nzd",
+  krw: "krw",
+  cny: "cny",
+  rmb: "cny",
+  dollar: "usd",
+  dollars: "usd",
+  euro: "eur",
+  euros: "eur",
+  pound: "gbp",
+  pounds: "gbp",
+};
+
 const METRIC_UNIT_ALIASES: Readonly<Record<string, string>> = {
   "%": "%",
   percent: "%",
+  ps: "ps",
+  picosecond: "ps",
+  picoseconds: "ps",
+  ns: "ns",
+  nanosecond: "ns",
+  nanoseconds: "ns",
+  us: "us",
+  µs: "us",
+  μs: "us",
+  microsecond: "us",
+  microseconds: "us",
   ms: "ms",
   millisecond: "ms",
   milliseconds: "ms",
@@ -245,23 +288,68 @@ const METRIC_UNIT_ALIASES: Readonly<Record<string, string>> = {
   b: "b",
   bn: "b",
   billion: "b",
+  kb: "kb",
+  mb: "mb",
   gb: "gb",
   tb: "tb",
-  mb: "mb",
-  kb: "kb",
+  pb: "pb",
+  eb: "eb",
+  kib: "kib",
+  mib: "mib",
+  gib: "gib",
+  tib: "tib",
+  pib: "pib",
+  hz: "hz",
+  khz: "khz",
+  mhz: "mhz",
+  ghz: "ghz",
+  bps: "bps",
+  kbps: "kbps",
+  mbps: "mbps",
+  gbps: "gbps",
+  tbps: "tbps",
   rps: "rps",
   qps: "qps",
+  tps: "tps",
+  iops: "iops",
+  fps: "fps",
+  rpm: "rpm",
+  bpm: "bpm",
+  ppm: "ppm",
+  ppb: "ppb",
+  ops: "ops",
+  db: "db",
+  kw: "kw",
+  mw: "mw",
+  gw: "gw",
+  px: "px",
+  pt: "pt",
+  cm: "cm",
+  km: "km",
+  kg: "kg",
+  mg: "mg",
+  ml: "ml",
+  oz: "oz",
+  lb: "lb",
+  lbs: "lb",
 };
 
+const DATE_YEAR_PREFIX_PATTERN =
+  /(?:^|[\s(,])(?:in|since|from|to|until|through|before|after|during|circa|year|fy|q[1-4]|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|[-–—/])\s*$/iu;
+
+const DATE_YEAR_SUFFIX_PATTERN =
+  /^\s*(?:[-–—/]\s*(?:(?:19|20)\d{2}|present|current|now)\b)/iu;
+
 const METRIC_TOKEN_PATTERN =
-  /([$€£¥])?\s*(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}.])(\d+(?:\.\d+)?)(?:\s*(%|percent|milliseconds?|ms|seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?|thousand|million|billion|mm|bn|gb|tb|mb|kb|rps|qps|[kmbxs])(?![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?/giu;
+  /(?:(?<![\p{Script=Latin}\p{N}])(usd|eur|gbp|chf|cad|aud|jpy|inr|sgd|sek|nok|dkk|pln|brl|mxn|hkd|nzd|krw|cny|rmb)\s*|([$€£¥₹₩])\s*)?(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}.])(\d+(?:\.\d+)?)(?:(?:\s*(%|percent|picoseconds?|nanoseconds?|microseconds?|milliseconds?|seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?|thousand|million|billion|mm|bn|kbps|mbps|gbps|tbps|bps|iops|khz|mhz|ghz|hz|rps|qps|tps|fps|rpm|bpm|ppm|ppb|ops|kib|mib|gib|tib|pib|kb|mb|gb|tb|pb|eb|ps|ns|µs|μs|us|ms|db|kw|mw|gw|px|pt|cm|km|kg|mg|ml|oz|lbs?|x|[kmb]|s|[a-zµμ]+\/[a-z]+)|([a-zµμ]+(?:\/[a-z]+)?))(?![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?(?:\s+(usd|eur|gbp|chf|cad|aud|jpy|inr|sgd|sek|nok|dkk|pln|brl|mxn|hkd|nzd|krw|cny|rmb|dollars?|euros?|pounds?)(?![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?/giu;
 
 /**
- * Extracts quantitative metric tokens while preserving currency prefixes,
- * units (including space-separated units like `30 ms` vs `30 s` and
- * `$2 million` -> `$2m`), thousand-separated numbers (`1,200` -> `1200`), and
- * numbers adjacent to CJK characters (`検索クエリを60%高速化` -> `60%`).
- * Standalone 4-digit years without currency/units are excluded.
+ * Extracts quantitative metric tokens while preserving currency prefixes/codes
+ * (`$2 million`, `USD 2000`, `2000 EUR`), units including space-separated and
+ * Greek/SI suffixes (`30 ns` vs `30 µs` vs `30 ms` vs `30 s`), thousand-separated
+ * numbers (`1,200` -> `1200`), and numbers adjacent to CJK characters
+ * (`検索クエリを60%高速化` -> `60%`). Four-digit years are skipped only in
+ * date contexts (never dropping currency or counted amounts like `USD 2000`).
  */
 export function extractMetricTokens(
   value: string | null | undefined,
@@ -273,12 +361,28 @@ export function extractMetricTokens(
     .toLowerCase();
   const metrics = new Set<string>();
   for (const match of prepared.matchAll(METRIC_TOKEN_PATTERN)) {
-    const currency = match[1] ?? "";
-    const num = match[2] ?? "";
-    const rawUnit = match[3] ?? "";
+    const rawPrefixCurrency = match[1] ?? match[2] ?? "";
+    const num = match[3] ?? "";
+    const rawUnit = match[4] ?? match[5] ?? "";
+    const rawSuffixCurrency = match[6] ?? "";
     if (!num) continue;
+    const rawCurrency = rawPrefixCurrency || rawSuffixCurrency;
+    const currency = rawCurrency
+      ? (CURRENCY_PREFIX_ALIASES[rawCurrency] ?? rawCurrency)
+      : "";
     const unit = rawUnit ? (METRIC_UNIT_ALIASES[rawUnit] ?? rawUnit) : "";
-    if (!currency && !unit && /^(?:19|20)\d{2}$/u.test(num)) continue;
+    if (!currency && !unit && /^(?:19|20)\d{2}$/u.test(num)) {
+      const matchStart = match.index ?? 0;
+      const matchEnd = matchStart + match[0].length;
+      const before = prepared.slice(Math.max(0, matchStart - 20), matchStart);
+      const after = prepared.slice(matchEnd, matchEnd + 20);
+      if (
+        DATE_YEAR_PREFIX_PATTERN.test(before) ||
+        DATE_YEAR_SUFFIX_PATTERN.test(after)
+      ) {
+        continue;
+      }
+    }
     metrics.add(`${currency}${num}${unit}`);
   }
   return metrics;
@@ -481,51 +585,30 @@ function scoreCandidatesAgainstProof(
     .filter((part): part is string => Boolean(part?.trim()))
     .join(" ");
   const normalizedCombined = normalizeMatchText(proofCombined);
-  const proofTokens = contentTokens(proofCombined);
-  const claimTitleMetrics = [
+  const allProofMetrics = [
     ...extractMetricTokens(
-      [entry.title, entry.claim]
+      [entry.title, entry.claim, entry.heroMetric, entry.supportingContext]
         .filter((part): part is string => Boolean(part?.trim()))
         .join(" "),
     ),
   ];
-  const contextMetrics = [...extractMetricTokens(entry.supportingContext)];
-  const heroMetrics = [...extractMetricTokens(entry.heroMetric)];
-  const strictUnitMetrics = [
-    ...new Set([...claimTitleMetrics, ...contextMetrics]),
-  ];
-  const allProofMetrics = [...new Set([...strictUnitMetrics, ...heroMetrics])];
-  const normalizedProofClaim = normalizeMatchText(entry.claim);
-  const proofUnits = [
-    {
-      isClaim: true,
-      normalized: normalizedProofClaim,
-      tokens: contentTokens(entry.claim),
-    },
-    {
-      isClaim: false,
-      normalized: normalizeMatchText(entry.supportingContext),
-      tokens: contentTokens(entry.supportingContext),
-    },
-  ].filter((unit) => unit.normalized.length > 0);
-  const nonMetricProofTokens = new Set(
-    [...proofTokens].filter((token) => !/\d/u.test(token)),
-  );
+  const proofUnits = [entry.claim, entry.supportingContext]
+    .map((unit) => ({
+      normalized: normalizeMatchText(unit),
+      tokens: contentTokens(unit),
+    }))
+    .filter((unit) => unit.normalized.length > 0);
 
   const scoreUnits = (
     units: readonly string[],
-    corpus: string,
   ): Omit<
     CandidateMatchScore,
     "kind" | "id" | "ownerKey" | "experience" | "project"
   > => {
-    const corpusTokens = contentTokens(corpus);
-    const corpusMetrics = extractMetricTokens(corpus);
     let exactSubstring = false;
     let bestUnitContainment = 0;
     let bestUnitShared = 0;
     let anyUnitStrong = false;
-    let anyUnitBindsAllProofMetrics = false;
     let anyUnitMetricsAgree = false;
 
     for (const unit of units) {
@@ -535,29 +618,29 @@ function scoreCandidatesAgainstProof(
       const unitMetrics = extractMetricTokens(unit);
       const minExactLen = HAS_CJK_PATTERN.test(normalizedUnit) ? 8 : 20;
 
-      let unitExactClaimMatch = false;
-      let unitExactAnyMatch = false;
+      // Every quantitative metric across title, claim, heroMetric, and
+      // supportingContext must exist in THIS specific achievement/project unit
+      // so no unverified heroMetric/context figure or unrelated achievement's
+      // number can ever attribute a proof point to an employer.
+      const unitMetricsAgree = allProofMetrics.every((metric) =>
+        unitMetrics.has(metric),
+      );
+      if (!unitMetricsAgree) continue;
+
+      anyUnitMetricsAgree = true;
+      let unitExactMatch = false;
       let unitContainment = 0;
       let unitShared = 0;
 
       for (const proofUnit of proofUnits) {
         const minProofLen = HAS_CJK_PATTERN.test(proofUnit.normalized) ? 8 : 20;
-        const isExact =
+        if (
           (proofUnit.normalized.length >= minProofLen &&
             normalizedUnit.includes(proofUnit.normalized)) ||
           (normalizedUnit.length >= minExactLen &&
-            normalizedCombined.includes(normalizedUnit));
-        if (isExact) {
-          unitExactAnyMatch = true;
-          if (
-            proofUnit.isClaim &&
-            ((proofUnit.normalized.length >= minProofLen &&
-              normalizedUnit.includes(proofUnit.normalized)) ||
-              (normalizedUnit.length >= minExactLen &&
-                proofUnit.normalized.includes(normalizedUnit)))
-          ) {
-            unitExactClaimMatch = true;
-          }
+            normalizedCombined.includes(normalizedUnit))
+        ) {
+          unitExactMatch = true;
         }
         if (proofUnit.tokens.size >= 3) {
           let shared = 0;
@@ -575,84 +658,32 @@ function scoreCandidatesAgainstProof(
         }
       }
 
-      // Check quantitative metrics against THIS specific unit so a number from
-      // an unrelated achievement in the same role can never validate this claim,
-      // and an unverified metric in supportingContext never leaks onto an employer.
-      const unitStrictMetricsMatch = strictUnitMetrics.every((metric) =>
-        unitMetrics.has(metric),
-      );
-      const unitHeroMetricsMatch =
-        heroMetrics.every((metric) => unitMetrics.has(metric)) ||
-        (unitExactClaimMatch &&
-          unitMetrics.size === 0 &&
-          contextMetrics.length === 0);
-      const unitMetricsAgree = unitStrictMetricsMatch && unitHeroMetricsMatch;
-
-      if (unitMetricsAgree) {
-        anyUnitMetricsAgree = true;
-        if (unitExactAnyMatch) exactSubstring = true;
-        if (
-          unitContainment > bestUnitContainment ||
-          (unitContainment === bestUnitContainment &&
-            unitShared > bestUnitShared)
-        ) {
-          bestUnitContainment = unitContainment;
-          bestUnitShared = unitShared;
-        }
-        if (unitExactAnyMatch || (unitContainment >= 0.7 && unitShared >= 4)) {
-          anyUnitStrong = true;
-        }
-      }
-
+      if (unitExactMatch) exactSubstring = true;
       if (
-        allProofMetrics.length > 0 &&
-        allProofMetrics.every((metric) => unitMetrics.has(metric))
+        unitContainment > bestUnitContainment ||
+        (unitContainment === bestUnitContainment && unitShared > bestUnitShared)
       ) {
-        let sharedNonMetric = 0;
-        for (const token of nonMetricProofTokens) {
-          if (unitTokens.has(token)) sharedNonMetric += 1;
-        }
-        if (unitExactAnyMatch || sharedNonMetric >= 2) {
-          anyUnitBindsAllProofMetrics = true;
-        }
+        bestUnitContainment = unitContainment;
+        bestUnitShared = unitShared;
+      }
+      if (unitExactMatch || (unitContainment >= 0.7 && unitShared >= 4)) {
+        anyUnitStrong = true;
       }
     }
 
-    let sharedCorpus = 0;
-    for (const token of proofTokens) {
-      if (corpusTokens.has(token)) sharedCorpus += 1;
-    }
-    const corpusContainment =
-      proofTokens.size >= 4 ? sharedCorpus / proofTokens.size : 0;
-    const matchedAllMetrics = allProofMetrics.filter((metric) =>
-      corpusMetrics.has(metric),
-    );
-    const corpusMetricsBound =
-      allProofMetrics.length === 0 ||
-      (matchedAllMetrics.length === allProofMetrics.length &&
-        anyUnitBindsAllProofMetrics);
-    const allRequiredMetricsMatch = anyUnitMetricsAgree || corpusMetricsBound;
-    const strong =
-      anyUnitStrong ||
-      (corpusMetricsBound && corpusContainment >= 0.65 && sharedCorpus >= 6);
     const score =
       (exactSubstring && anyUnitMetricsAgree ? 2.0 : 0) +
-      Math.max(
-        anyUnitMetricsAgree ? bestUnitContainment : 0,
-        corpusMetricsBound ? corpusContainment : 0,
-      ) +
-      (allProofMetrics.length > 0 && allRequiredMetricsMatch
-        ? 0.25 * (matchedAllMetrics.length / allProofMetrics.length)
-        : 0);
+      (anyUnitMetricsAgree ? bestUnitContainment : 0) +
+      (allProofMetrics.length > 0 && anyUnitMetricsAgree ? 0.25 : 0);
 
     return {
       exactSubstring,
       bestUnitContainment,
       bestUnitShared,
-      corpusContainment,
-      sharedCorpus,
-      allRequiredMetricsMatch,
-      strong,
+      corpusContainment: 0,
+      sharedCorpus: 0,
+      allRequiredMetricsMatch: anyUnitMetricsAgree,
+      strong: anyUnitStrong,
       score,
     };
   };
@@ -665,73 +696,89 @@ function scoreCandidatesAgainstProof(
       (part): part is string => Boolean(part?.trim()),
     );
     if (units.length === 0) continue;
-    const corpus = [experience.title, experience.companyName, ...units]
-      .filter((part): part is string => Boolean(part?.trim()))
-      .join(" ");
     candidates.push({
       kind: "experience",
       id: experience.id,
       ownerKey: exactEmployerOwnerKey(experience.companyName, experience.id),
       experience,
-      ...scoreUnits(units, corpus),
+      ...scoreUnits(units),
     });
   }
 
   for (const project of projects) {
-    const units = [project.summary, project.outcome].filter(
+    const parts = [project.summary, project.outcome].filter(
       (part): part is string => Boolean(part?.trim()),
     );
-    if (units.length === 0) continue;
-    const corpus = [project.name, project.role, ...units]
-      .filter((part): part is string => Boolean(part?.trim()))
-      .join(" ");
+    if (parts.length === 0) continue;
+    const units =
+      parts.length > 1
+        ? [...parts, [project.name, ...parts].join(" ")]
+        : [parts[0]!, `${project.name} ${parts[0]!}`];
     candidates.push({
       kind: "project",
       id: project.id,
       ownerKey: `project:${project.id}`,
       project,
-      ...scoreUnits(units, corpus),
+      ...scoreUnits(units),
     });
   }
 
   return candidates.sort((left, right) => right.score - left.score);
 }
 
+function stripTrailingLegalSuffixes(exactNormalized: string): string {
+  const tokens = exactNormalized.split(" ").filter(Boolean);
+  while (tokens.length > 1 && EMPLOYER_SUFFIXES.has(tokens.at(-1)!)) {
+    tokens.pop();
+  }
+  return tokens.join(" ");
+}
+
 function findMatchingExperiencesByEmployerName(
   employerName: string,
   experiences: readonly CandidateExperience[],
-): CandidateExperience[] {
+): { matches: CandidateExperience[]; exact: boolean } {
   const nonDraft = experiences.filter((exp) => !exp.isDraft);
   const exactNeedle = normalizeProofEntityName(employerName);
-  if (!exactNeedle) return [];
+  if (!exactNeedle) return { matches: [], exact: false };
   const exactMatches = nonDraft.filter(
     (exp) => normalizeProofEntityName(exp.companyName) === exactNeedle,
   );
-  if (exactMatches.length > 0) return exactMatches;
+  if (exactMatches.length > 0) return { matches: exactMatches, exact: true };
 
-  // Never equate two different explicit legal entities (e.g. "Orchid Ltd" vs
-  // "Orchid LLC") or distinct punctuated names ("A+B" vs "A-B"). Only allow
-  // suffix-free matching when the saved employer label itself has no suffix and
-  // maps to a single distinct company name in saved experiences.
-  if (hasExplicitLegalSuffix(employerName)) return [];
-  if (/[+&/-]/u.test(exactNeedle)) return [];
+  // Never equate two different explicit legal entities ("Orchid Ltd" vs
+  // "Orchid LLC") or distinct punctuated names ("Alpha Beta" vs "Alpha+Beta",
+  // "Alpha.Beta", "A+B" vs "A-B"). Allow suffix-free alias matching ONLY when
+  // the saved label has no legal suffix and equals the candidate's exact
+  // normalized name after stripping only trailing legal suffixes.
+  if (hasExplicitLegalSuffix(employerName)) {
+    return { matches: [], exact: false };
+  }
+  if ([...exactNeedle.replace(/\s+/gu, "")].length < 3) {
+    return { matches: [], exact: false };
+  }
 
-  const employerKey = normalizeEmployerKey(employerName);
-  if (!employerKey) return [];
-  const keyMatches = nonDraft.filter(
-    (exp) => normalizeEmployerKey(exp.companyName ?? "") === employerKey,
-  );
+  const keyMatches = nonDraft.filter((exp) => {
+    const expName = exp.companyName ?? "";
+    const expExact = normalizeProofEntityName(expName);
+    if (!expExact || !hasExplicitLegalSuffix(expName)) return false;
+    return stripTrailingLegalSuffixes(expExact) === exactNeedle;
+  });
   const distinctExactNames = new Set(
     keyMatches
       .map((exp) => normalizeProofEntityName(exp.companyName))
       .filter(Boolean),
   );
-  return distinctExactNames.size === 1 ? keyMatches : [];
+  return {
+    matches: distinctExactNames.size === 1 ? keyMatches : [],
+    exact: false,
+  };
 }
 
 function narrowExplicitEmployerToExperience(
   entry: CandidateProofBankEntry,
   matchingExperiences: readonly CandidateExperience[],
+  exactEmployerMatch: boolean,
   explicitEmployerName: string,
   explicitRoleTitle: string | null,
   projects: ResolvedProofBankProjectRef[],
@@ -751,7 +798,15 @@ function narrowExplicitEmployerToExperience(
       });
     }
     if (roleMatches.length === 1) {
-      return formatExperienceProvenance(roleMatches[0]!, entry, projects, true);
+      // Only an exact employer+role match produces a saved experience link;
+      // suffix-alias matches stay source: "inferred" so fuzzy matches are never
+      // persisted as saved links.
+      return formatExperienceProvenance(
+        roleMatches[0]!,
+        entry,
+        projects,
+        exactEmployerMatch,
+      );
     }
     const scored = scoreCandidatesAgainstProof(entry, roleMatches, []);
     const top1 = scored[0];
@@ -869,14 +924,16 @@ export function resolveProofEntryProvenance(
   }
 
   if (explicitEmployerName) {
-    const matchingExperiences = findMatchingExperiencesByEmployerName(
-      explicitEmployerName,
-      profile.experiences,
-    );
+    const { matches: matchingExperiences, exact: exactEmployerMatch } =
+      findMatchingExperiencesByEmployerName(
+        explicitEmployerName,
+        profile.experiences,
+      );
     if (matchingExperiences.length > 0) {
       return narrowExplicitEmployerToExperience(
         entry,
         matchingExperiences,
+        exactEmployerMatch,
         explicitEmployerName,
         explicitRoleTitle,
         explicitProjects,
