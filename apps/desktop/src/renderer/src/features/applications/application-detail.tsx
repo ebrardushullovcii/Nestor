@@ -491,7 +491,7 @@ export function ApplicationDetail(props: {
 
         {row.archivedAt ? (
           <div
-            className="flex flex-wrap items-center justify-between gap-2 rounded-(--radius-field) border border-(--surface-panel-border) bg-(--surface-panel-subtle) px-3 py-2 text-sm"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-(--radius-field) border border-(--surface-panel-border) bg-(--surface-muted) px-3 py-2 text-sm"
             data-archived-banner
           >
             <span className="min-w-0 text-foreground-soft">

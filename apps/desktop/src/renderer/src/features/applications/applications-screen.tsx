@@ -1240,7 +1240,7 @@ function ApplicationColumnHeaders(props: {
           applicationRowGridClassName(stage, timing),
           LIST_ROW_SELECT_PAD_CLASS,
           props.quickActionSpace && "pr-32",
-          "border-b-0 pl-4 py-1.5 text-[11px] font-medium tracking-wide text-foreground-muted uppercase",
+          "border-b-0 pl-4 py-1.5 text-xs font-medium text-foreground-muted",
         )}
       >
         <span className="truncate">

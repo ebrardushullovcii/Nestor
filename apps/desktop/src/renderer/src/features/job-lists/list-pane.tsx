@@ -1646,7 +1646,7 @@ export function ListPane<Row extends { id: number }>(props: {
         >
           {props.columnHeaders && !showEmpty ? (
             <div
-              className="sticky top-0 z-10 border-b border-(--surface-panel-border) bg-(--surface-panel-subtle)"
+              className="sticky top-0 z-10 border-b border-(--surface-panel-border) bg-(--surface-muted)"
               data-list-column-headers
             >
               {props.columnHeaders}

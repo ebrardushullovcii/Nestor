@@ -478,7 +478,7 @@ export function DailyRunControl() {
             : `${state?.sentToday ?? 0} sent today · No daily send limit`}
         </p>
 
-        <div className="flex items-center justify-between gap-2 rounded-(--radius-control) border border-(--surface-panel-border) bg-(--surface-panel-subtle) px-3 py-2 text-(length:--text-small)">
+        <div className="flex items-center justify-between gap-2 rounded-(--radius-control) border border-(--surface-panel-border) bg-(--surface-muted) px-3 py-2 text-(length:--text-small)">
           <div className="min-w-0">
             <span className="block text-foreground-soft">
               Applying authority
@@ -566,7 +566,7 @@ export function DailyRunControl() {
                 className={cn(
                   "text-(length:--text-small) leading-snug",
                   lastCycle.status === "failed"
-                    ? "text-(--danger-text)"
+                    ? "text-destructive"
                     : "text-foreground-soft",
                 )}
               >
