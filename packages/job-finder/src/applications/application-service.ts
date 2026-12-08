@@ -2255,7 +2255,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const usageRecorder = createModelUsageRecorder();
     let lastPersistedUsageCalls = 0;
     let confirmedReviewCard: ApplicationReviewCard | null = null;
-    let persistedConfirmedReceipt: SubmissionOutcomeRecord | null = null;
+    let confirmedReceiptForPersistence: SubmissionOutcomeRecord | null = null;
+    let persistedConfirmedWork = false;
     let persistedConfirmedUsageCalls = 0;
     type ConfirmedWorkCommit = {
       receipt: SubmissionOutcomeRecord;
@@ -2276,10 +2277,16 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         if (outcome.confirmedWork.reviewCard) {
           confirmedReviewCard = outcome.confirmedWork.reviewCard;
         }
-        persistedConfirmedReceipt = outcome.confirmedWork.receipt;
+        confirmedReceiptForPersistence = outcome.confirmedWork.receipt;
+        persistedConfirmedWork = true;
         persistedConfirmedUsageCalls = outcome.confirmedWork.calls;
       }
     };
+    const needsConfirmedWorkRefresh = (calls: number): boolean =>
+      Boolean(
+        confirmedReceiptForPersistence &&
+        (!persistedConfirmedWork || calls > persistedConfirmedUsageCalls),
+      );
     const writeUsageProgressInTx = (
       allowSubmittedOrStopped: boolean,
     ): number | null => {
@@ -2320,7 +2327,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         priorReceipts: verifiedUploadReceipts,
       });
       const committed = jobs.transaction(() => {
-        const allowAfterConfirm = persistedConfirmedReceipt !== null;
+        const allowAfterConfirm = confirmedReceiptForPersistence !== null;
         const wrote = applications.saveAttemptProgress(
           row.id,
           row.attempt,
@@ -2337,9 +2344,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           { allowSubmittedOrStopped: allowAfterConfirm },
         );
         const confirmedWork =
-          persistedConfirmedReceipt &&
-          usage.calls > persistedConfirmedUsageCalls
-            ? writeConfirmedSubmissionWorkInTx(persistedConfirmedReceipt)
+          confirmedReceiptForPersistence &&
+          needsConfirmedWorkRefresh(usage.calls)
+            ? writeConfirmedSubmissionWorkInTx(confirmedReceiptForPersistence)
             : null;
         return {
           writtenUsageCalls: wrote && usage.calls > 0 ? usage.calls : null,
@@ -2381,7 +2388,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         ),
       };
       const committed = jobs.transaction(() => {
-        const allowAfterConfirm = persistedConfirmedReceipt !== null;
+        const allowAfterConfirm = confirmedReceiptForPersistence !== null;
         const wrote = applications.saveAttemptProgress(
           row.id,
           row.attempt,
@@ -2396,9 +2403,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           { allowSubmittedOrStopped: allowAfterConfirm },
         );
         const confirmedWork =
-          persistedConfirmedReceipt &&
-          usage.calls > persistedConfirmedUsageCalls
-            ? writeConfirmedSubmissionWorkInTx(persistedConfirmedReceipt)
+          confirmedReceiptForPersistence &&
+          needsConfirmedWorkRefresh(usage.calls)
+            ? writeConfirmedSubmissionWorkInTx(confirmedReceiptForPersistence)
             : null;
         return {
           writtenUsageCalls: wrote && usage.calls > 0 ? usage.calls : null,
@@ -2659,20 +2666,35 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       receipt: SubmissionOutcomeRecord,
     ) => {
       if (receipt.outcome !== "submitted") return;
+      // Keep the confirmed receipt available for retry independently of whether
+      // this first transaction commits, so a rolled-back first write is retried
+      // atomically with usage progress on Stop, error, or subsequent progress.
+      const previousReceipt = confirmedReceiptForPersistence;
+      const previousPersisted = persistedConfirmedWork;
+      confirmedReceiptForPersistence = receipt;
+      if (previousReceipt?.idempotencyKey !== receipt.idempotencyKey) {
+        persistedConfirmedWork = false;
+      }
       const committed = jobs.transaction(() => ({
         writtenUsageCalls: writeUsageProgressInTx(true),
         confirmedWork: writeConfirmedSubmissionWorkInTx(receipt),
       }));
+      if (!committed.confirmedWork) {
+        // The transaction committed cleanly while deliberately declining to
+        // overwrite (e.g., missing prior resume or newer submitted attempt).
+        confirmedReceiptForPersistence = previousReceipt;
+        persistedConfirmedWork = previousPersisted;
+      }
       commitInMemoryProgressState(committed);
     };
     const persistProgressAndConfirmedUsage = () => {
       const committed = jobs.transaction(() => {
-        const allowAfterConfirm = persistedConfirmedReceipt !== null;
+        const allowAfterConfirm = confirmedReceiptForPersistence !== null;
         const writtenUsageCalls = writeUsageProgressInTx(allowAfterConfirm);
         const confirmedWork =
-          persistedConfirmedReceipt &&
-          usageRecorder.snapshot().calls > persistedConfirmedUsageCalls
-            ? writeConfirmedSubmissionWorkInTx(persistedConfirmedReceipt)
+          confirmedReceiptForPersistence &&
+          needsConfirmedWorkRefresh(usageRecorder.snapshot().calls)
+            ? writeConfirmedSubmissionWorkInTx(confirmedReceiptForPersistence)
             : null;
         return { writtenUsageCalls, confirmedWork };
       });

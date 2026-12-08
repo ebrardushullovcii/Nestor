@@ -12178,6 +12178,103 @@ it("persists aux prePressSnapshot before ledger commit, protects prior-attempt d
       ).toBe(15);
     }
 
+    // Sub-check 4c: if the VERY FIRST confirmed-details transaction rolls back,
+    // stopping the row retries BOTH application_attempt_progress and
+    // application_details atomically in finally (never leaving details unwritten).
+    {
+      const fFirst = await setup(1);
+      const guardsFirst = createSendGuards(fFirst.jobs);
+      fFirst.deps.authorityRepository = guardsFirst;
+      fFirst.seed.settings.applicationAutomationMode = "autonomous_submit";
+      fFirst.applications.applyJobs(
+        { selection: { ids: fFirst.ids } },
+        "autonomous_submit",
+      );
+      const rowF1 = fFirst.applications.claimNext()!;
+      fFirst.applications.saveWork(rowF1.id, {
+        attempt: 1,
+        resumeArtifact: {
+          id: "r_legacy_first_1",
+          jobId: String(rowF1.jobId),
+          source: "tailored_export",
+          fileName: "legacy-first-1.pdf",
+          sourceDocumentId: null,
+          exportArtifactId: null,
+          filePath: path.resolve("legacy-first-1.pdf"),
+          sha256: "88".repeat(32),
+          approvedAt: at,
+        },
+        execution: ApplyExecutionResultSchema.parse({
+          ...ready(),
+          applyUsageTotals: {
+            calls: 10,
+            unreportedCalls: 0,
+            inputTokens: 1_000,
+            outputTokens: 100,
+            cachedInputTokens: 0,
+            reasoningTokens: 0,
+            preparationAttempts: 1,
+          },
+        }),
+        reviewCard: ApplicationReviewCardSchema.parse({
+          siteLabel: "Acme",
+          pageUrl: "https://replica.test/jobs/0",
+          answers: [],
+          attachments: [],
+          letter: null,
+          waitingOnYou: [],
+          preparedAt: at,
+        }),
+        authorityEnvelopeId: "env_legacy_first_1",
+        profileDigest: "digest-legacy-first-1",
+      });
+      fFirst.applications.finishPreparation({
+        id: rowF1.id,
+        attempt: 1,
+        state: "failed",
+        error: "Legacy attempt failed.",
+      });
+      await fFirst.service.start();
+      preparation.usageCalls = { calls: 3, inputTokens: 300, outputTokens: 30 };
+      fFirst.applications.applyJobs(
+        { selection: { ids: fFirst.ids } },
+        "autonomous_submit",
+      );
+      await vi.waitFor(() => expect(fFirst.execute).toHaveBeenCalledTimes(1));
+
+      // Force the VERY FIRST persistConfirmedSubmissionDetails transaction to roll back.
+      fFirst.jobs
+        .sql(
+          `CREATE TEMP TRIGGER fail_first_confirm_details BEFORE UPDATE ON application_details
+           BEGIN SELECT RAISE(ABORT, 'simulated_first_confirm_failure'); END`,
+        )
+        .run();
+      await expect(
+        preparation.recordSendOutcome!({
+          sendCallId: "first_write_rollback_send",
+          outcome: "confirmed",
+          evidence: "Confirmed.",
+          pageUrl: "https://replica.test/jobs/0",
+        }),
+      ).rejects.toThrow(/simulated_first_confirm_failure/);
+      fFirst.jobs.sql("DROP TRIGGER fail_first_confirm_details").run();
+      expect(fFirst.applications.getAttemptProgress(rowF1.id, 2)).toBeNull();
+
+      // Stopping transitions row state to 'stopped' before finally runs: finally
+      // must retry BOTH progress (3) and submitted details (13) atomically!
+      await fFirst.service.stopApplication(rowF1.id);
+      expect(fFirst.applications.getApplication(rowF1.id)?.state).toBe(
+        "submitted",
+      );
+      expect(
+        fFirst.applications.getAttemptProgress(rowF1.id, 2)?.usage?.calls,
+      ).toBe(3);
+      expect(
+        fFirst.applications.getWork(rowF1.id)?.execution.applyUsageTotals
+          ?.calls,
+      ).toBe(13);
+    }
+
     // 5) Check uncertain send preserves the earlier receipt's original
     // snapshot/evidence destination instead of adopting the verification tab URL.
     {

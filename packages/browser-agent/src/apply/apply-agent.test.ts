@@ -15996,6 +15996,12 @@ test("finish.sendOutcome confirmation runs before closeAuxiliaryTabs (surviving 
     };
     input.hands.uploadFile = (ref, uploaded) => {
       if (ref === "e0") {
+        // Expose visible filename evidence on the page so the dropzone upload
+        // enters reviewAttachments and genuinely exercises the iframe origin filter.
+        source.bodyText = `${source.bodyText} Attached ${uploaded.name}`;
+        if (source.clickables?.[0]) {
+          source.clickables[0].label = `Dropzone Upload (${uploaded.name})`;
+        }
         return Promise.resolve({ ok: true, observedValue: uploaded.name });
       }
       const idx = ref === "c1" ? 1 : 2;
