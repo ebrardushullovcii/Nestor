@@ -4,8 +4,10 @@ import {
   JobSearchPreferencesSchema,
 } from "@nestor/contracts";
 import { buildListingFitPerson } from "@nestor/browser-agent";
+import { openJobStore } from "@nestor/db/job-store";
 import {
   fitContextFingerprint,
+  fitContextFingerprints,
   fitContextInput,
   fitInputFingerprint,
 } from "./fit-input";
@@ -53,8 +55,136 @@ const context: JobSearchContext = {
   sourceInstructionArtifacts: [],
 };
 
-test("eligibility and company history judgments use scorer version 21", () => {
-  expect(fitContextInput(context).scorerVersion).toBe(21);
+test("eligibility, calibrated rubric anchors, and company history judgments use scorer version 22", () => {
+  expect(fitContextInput(context).scorerVersion).toBe(22);
+});
+
+test("profile timeZone invalidates fit context when added or changed, and stays absent when null", () => {
+  expect(fitContextInput(context).person).not.toHaveProperty("timeZone");
+  const withTimeZone = {
+    ...context,
+    profile: { ...profile, timeZone: "CET (UTC+1)" },
+  };
+  expect(fitContextInput(withTimeZone).person).toMatchObject({
+    timeZone: "CET (UTC+1)",
+  });
+  expect(fitContextFingerprint(withTimeZone)).not.toBe(
+    fitContextFingerprint(context),
+  );
+  expect(
+    fitContextFingerprint({
+      ...context,
+      profile: { ...profile, timeZone: "UTC+0" },
+    }),
+  ).not.toBe(fitContextFingerprint(withTimeZone));
+});
+
+test("upgrading a stored v21 profile with a saved timeZone to v22 takes the scorer-bump path and leaves cached found/hidden rows untouched", () => {
+  const withTimeZone: JobSearchContext = {
+    ...context,
+    profile: { ...profile, timeZone: "CET (UTC+1)" },
+  };
+  const v22 = fitContextFingerprints(withTimeZone);
+  const v21WithoutTz = v22.legacyContext.find((entry) =>
+    entry.scoringFingerprint.endsWith(":21"),
+  );
+  expect(v21WithoutTz).toBeDefined();
+
+  const store = openJobStore(":memory:");
+  try {
+    const saved = store.saveFoundJobs({
+      searchId: null,
+      jobs: [1, 2, 3].map((n) => ({
+        title: `Synthetic Role ${n}`,
+        company: `Synthetic Co ${n}`,
+        location: "Remote",
+        workModes: ["remote"],
+        url: `https://board.example.test/jobs/${n}`,
+        applyUrl: null,
+        sourceId: "board",
+        sourceLabel: "Board",
+        sourceJobId: String(n),
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: `Complete duties for role ${n}.`,
+      })),
+    });
+    const [foundId, shortlistedId, hiddenId] = saved.added as [
+      number,
+      number,
+      number,
+    ];
+    store.syncFitContext(
+      v21WithoutTz!.fingerprint,
+      v21WithoutTz!.scoringFingerprint,
+    );
+    store.setFit([
+      {
+        id: foundId,
+        score: 60,
+        summary: "Cached found",
+        reasons: [],
+        gaps: [],
+      },
+      {
+        id: shortlistedId,
+        score: 70,
+        summary: "Cached shortlisted",
+        reasons: [],
+        gaps: [],
+      },
+      {
+        id: hiddenId,
+        score: 30,
+        summary: "Cached hidden",
+        reasons: [],
+        gaps: [],
+      },
+    ]);
+    store.setStage([shortlistedId], "shortlisted");
+    store.moveJobs({ selection: { ids: [hiddenId] }, to: "hidden" });
+
+    // Upgrade v21 -> v22: must take the scorer-bump path (shortlisted=1, found/hidden stay 0).
+    expect(
+      store.syncFitContext(
+        v22.fingerprint,
+        v22.scoringFingerprint,
+        v22.legacyContext,
+      ),
+    ).toBe(true);
+    const staleOf = (id: number) =>
+      (
+        store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(id) as {
+          fit_stale: number;
+        }
+      ).fit_stale;
+    expect(staleOf(shortlistedId)).toBe(1);
+    expect(staleOf(foundId)).toBe(0);
+    expect(staleOf(hiddenId)).toBe(0);
+
+    // A real subsequent timeZone edit on v22 must still take the profile-edit path (found/hidden -> 4).
+    const editedTz = fitContextFingerprints({
+      ...withTimeZone,
+      profile: { ...withTimeZone.profile, timeZone: "UTC+0" },
+    });
+    expect(
+      store.syncFitContext(
+        editedTz.fingerprint,
+        editedTz.scoringFingerprint,
+        editedTz.legacyContext,
+      ),
+    ).toBe(true);
+    expect(staleOf(foundId)).toBe(4);
+    expect(staleOf(hiddenId)).toBe(4);
+  } finally {
+    store.close();
+  }
 });
 
 test("limited permission fingerprints change with permission facts, not the calendar date", () => {

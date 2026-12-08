@@ -148,6 +148,7 @@ describe("readStructuredAtsPosting", () => {
       },
       requisitionId: "REQ-GH-99",
       applicationDeadline: "2026-12-31T23:59:59Z",
+      updatedAt: "2026-12-05T10:00:00Z",
     });
   });
 

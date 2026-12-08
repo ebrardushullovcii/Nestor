@@ -62,7 +62,7 @@ import {
   migrateHideOwners,
   requestDeferredFits,
   unscoredJobIds,
-  type LegacyFitContext,
+  type LegacyFitContextInput,
   type RescorePreviewRouteInfo,
 } from "./fit";
 import { importLegacyWorkspace } from "./legacy-workspace";
@@ -183,7 +183,7 @@ export interface JobStore {
   syncFitContext(
     fingerprint: string,
     scoringFingerprint?: string,
-    legacyContext?: LegacyFitContext,
+    legacyContext?: LegacyFitContextInput,
   ): boolean;
   requestDeferredFits(ids: readonly number[]): number[];
   fitCounts(): { checking: number; rechecking: number };

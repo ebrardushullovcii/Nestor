@@ -59,15 +59,20 @@ test("fit and application models get the person's own work rule (R10)", () => {
   );
 });
 
-test("fit gets the person's citizenship, and no key when none is saved", () => {
+test("fit gets the person's citizenship and timeZone, and omits each key when absent", () => {
   expect(buildListingFitPerson(profile(null))).not.toHaveProperty(
     "citizenshipCountries",
   );
+  expect(buildListingFitPerson(profile(null))).not.toHaveProperty("timeZone");
   const person = buildListingFitPerson({
     ...profile(null),
     citizenshipCountries: ["Kosovo"],
+    timeZone: "CET (UTC+1)",
   });
-  expect(person).toMatchObject({ citizenshipCountries: ["Kosovo"] });
+  expect(person).toMatchObject({
+    citizenshipCountries: ["Kosovo"],
+    timeZone: "CET (UTC+1)",
+  });
 });
 
 test("an empty rule leaves the fit key as it was, so an upgrade re-scores nothing", () => {
