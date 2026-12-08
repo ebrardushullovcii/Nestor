@@ -1496,4 +1496,539 @@ describe("proof-bank provenance resolution", () => {
       roleTitle: null,
     });
   });
+
+  it("matches paraphrased, reordered, spelled-out-number, approximate, half-magnitude, and split-story proofs while disambiguating multi-stint roles", () => {
+    const profile = CandidateProfileSchema.parse({
+      ...createMultiEmployerProfile(),
+      experiences: [
+        {
+          id: "exp_linden_lead",
+          companyName: "Linden Freight",
+          title: "Principal Platform Engineer",
+          startDate: "2023-06",
+          isCurrent: true,
+          summary:
+            "Owns dispatch routing APIs, warehouse telemetry screens, and internal release tooling.",
+          achievements: [
+            "Warehouse scanner screen from 18 seconds to 3 seconds (83%).",
+            "It previously fetched the entire inventory ledger and filtered in the browser.",
+            "Rewrote it to query indexed SKU partitions, paginate rows, and cache lookup tables.",
+            "About 35% less effort per carrier webhook integration, with four freight carriers onboarded.",
+            "Carriers used to hook straight into core dispatch handlers.",
+            "Rebuilt this as one internal shipment contract with a thin adapter per carrier.",
+            "Roughly halved turnaround time on custom manifest PDFs with a template-to-HTML compiler and visual regression diffing.",
+            "Dispatch alerts delivered in under a second at 220+ shipments an hour.",
+            "Replaced polling dashboard panels with a persistent socket stream per depot so bursts never stall updates.",
+          ],
+        },
+        {
+          id: "exp_linden_manager",
+          companyName: "Linden Freight",
+          title: "Quality Operations Lead",
+          startDate: "2021-04",
+          endDate: "2023-05",
+          summary:
+            "Led release QA operations and customer support escalations.",
+          achievements: [
+            "Grew the release QA group from three to seven and selected its automation framework and triage workflow.",
+            "Escaped billing defects down around 35%. Added a release-readiness checklist and mandatory regression sign-off for high-volume routes.",
+            "Merchant satisfaction lifted into the 90s. Embedded account history inside support tickets, cutting back-and-forth per escalation, and routed recurring bugs into sprint planning.",
+          ],
+        },
+        {
+          id: "exp_kestrel_advisor",
+          companyName: "Kestrel Health",
+          title: "Reliability Consultant",
+          startDate: "2022-02",
+          isCurrent: true,
+          summary:
+            "Advised on clinical scheduling resilience, cloud spend, and onboarding.",
+          achievements: [
+            "Critical triage services restored within three hours of an outage, 99.8% uptime. Authored failure runbooks and automated rollbacks for every release.",
+            "Onboarding for five new hires from six weeks to twelve days. Replaced ad-hoc shadowing with written environment playbooks and structured pairing.",
+            "Owned first half of the 2024 compliance audit documentation.",
+          ],
+        },
+        {
+          id: "exp_cobalt_migration",
+          companyName: "Cobalt Retail",
+          title: "Systems Developer",
+          startDate: "2019-03",
+          endDate: "2021-03",
+          summary:
+            "Migrated legacy point-of-sale billing modules from monolith Java 8 to modular services.",
+          achievements: [
+            "Cleared 90+ static analysis alerts from nightly builds. Replaced 14 obsolete dependencies first so the migration compiled cleanly.",
+            "Cutover blockers cleared three weeks ahead of schedule. Partitioned compatibility patches across six engineers by module so nobody stalled another track.",
+          ],
+        },
+      ],
+      projects: [],
+      proofBank: [
+        // 1. Multi-sentence split story with abbreviated heroMetric and paraphrased context.
+        {
+          id: "proof_paraphrased_split_screen",
+          title:
+            "Cut warehouse scanner screen load from 18 seconds to 3 seconds",
+          claim:
+            "Rewrote the warehouse scanner screen to query indexed SKU partitions, paginate rows, and cache lookup tables, reducing load from 18 seconds to 3 seconds (83%).",
+          heroMetric: "18s → 3s (83%)",
+          supportingContext:
+            "Previously fetched the full inventory ledger and filtered in the browser.",
+        },
+        // 2. Multi-stint disambiguation at Linden Freight: same ~35% figure, distinct domain (carrier integrations).
+        {
+          id: "proof_stint_disambig_carriers",
+          title: "Cut carrier webhook integration effort by about 35%",
+          claim:
+            "Rebuilt carrier integrations as one internal shipment contract with a thin adapter per carrier, reducing effort by about 35% while onboarding four freight carriers.",
+          heroMetric: "~35% less effort; 4 carriers",
+          supportingContext:
+            "Carriers previously hooked straight into core dispatch handlers.",
+        },
+        // 3. Multi-stint disambiguation at Linden Freight: same ~35% figure, distinct domain (escaped billing defects).
+        {
+          id: "proof_stint_disambig_defects",
+          title: "Reduced escaped billing defects by ~35%",
+          claim:
+            "Added a release-readiness checklist and mandatory regression sign-off for high-volume routes, reducing escaped billing defects by around 35%.",
+          heroMetric: "~35% fewer billing defects",
+          supportingContext: "Release QA leadership at Linden Freight.",
+        },
+        // 4. Exact claim with descriptive title, spelled-out-to-digit heroMetric, and metric-free thematic gloss.
+        {
+          id: "proof_spelled_team_growth",
+          title: "Grew release QA group from three to seven",
+          claim:
+            "Grew the release QA group from three to seven and selected its automation framework and triage workflow.",
+          heroMetric: "3 → 7 QA engineers",
+          supportingContext: "QA leadership and people management.",
+        },
+        // 5. Participial opposite-polarity subordinate clause in saved achievement ("cutting back-and-forth") must not falsely conflict with main UP outcome ("lifted into the 90s").
+        {
+          id: "proof_participial_polarity_safe",
+          title: "Lifted merchant satisfaction into the 90s",
+          claim:
+            "Embedded account history inside support tickets and routed recurring bugs into sprint planning, lifting merchant satisfaction into the 90s.",
+          heroMetric: "90s merchant satisfaction",
+          supportingContext: "Customer support operations.",
+        },
+        // 6. Lexical "halved" -> "~50%" heroMetric equivalence.
+        {
+          id: "proof_halved_to_50_percent",
+          title: "Halved custom manifest PDF turnaround time",
+          claim:
+            "Built a template-to-HTML compiler with visual regression diffing, roughly halving turnaround time on custom manifest PDFs.",
+          heroMetric: "~50% faster manifest turnaround",
+          supportingContext: "Internal release tooling.",
+        },
+        // 7. "under a second" <-> "under 1 second" and omitted trailing subordinate negation ("never stall").
+        {
+          id: "proof_subsecond_and_omitted_negation",
+          title: "Sub-second dispatch alerts at 220+ shipments/hour",
+          claim:
+            "Dispatch alerts render in under a second while handling 220+ shipments an hour.",
+          heroMetric: "under 1 second; 220+ shipments/hour",
+          supportingContext:
+            "Replaced polling dashboard panels with a persistent socket stream per depot.",
+        },
+        // 8. Hyphenated duration unit ("3-hour") matching spelled-out ("three hours").
+        {
+          id: "proof_hyphenated_vs_spelled_duration",
+          title:
+            "Restored critical triage services within three hours at 99.8% uptime",
+          claim:
+            "Authored failure runbooks and automated rollbacks for every release, enabling critical triage services to be restored within three hours of an outage at 99.8% uptime.",
+          heroMetric: "3-hour restoration; 99.8% uptime",
+        },
+        // 9. Spelled-out multi-number claim matching digit heroMetric.
+        {
+          id: "proof_spelled_onboarding",
+          title: "Cut new-hire onboarding from six weeks to twelve days",
+          claim:
+            "Replaced ad-hoc shadowing with written environment playbooks and structured pairing, cutting onboarding for five new hires from six weeks to twelve days.",
+          heroMetric: "6 weeks → 12 days",
+        },
+        // 10. Reordered clauses with summary-paraphrased supportingContext and preserved "nobody stalled" negation.
+        {
+          id: "proof_reordered_with_summary_context",
+          title: "Cleared cutover blockers three weeks ahead of schedule",
+          claim:
+            "Partitioned compatibility patches across six engineers by module so nobody stalled another track, clearing cutover blockers three weeks ahead of schedule.",
+          heroMetric: "3 weeks early",
+          supportingContext:
+            "Legacy Java 8 monolith migration to modular services.",
+        },
+        // 11. Calendar "first half" MUST NOT ground a fabricated 50% reduction metric.
+        {
+          id: "proof_calendar_half_rejected",
+          title: "Compliance audit documentation",
+          claim:
+            "Owned first half of the 2024 compliance audit documentation, cutting review time by 50%.",
+          heroMetric: "50%",
+        },
+        // 12. Foreign employer named in supportingContext without appearing in the matched experience MUST fail closed.
+        {
+          id: "proof_foreign_employer_context_rejected",
+          title: "Cleared 90+ static analysis alerts from nightly builds",
+          claim:
+            "Replaced 14 obsolete dependencies first so the migration compiled cleanly, clearing 90+ static analysis alerts from nightly builds.",
+          heroMetric: "90+ alerts cleared",
+          supportingContext:
+            "Delivered during consulting work at Kestrel Health.",
+        },
+        // 13. Mismatched spelled-out count ("eight" vs "seven") MUST fail closed.
+        {
+          id: "proof_spelled_number_mismatch_rejected",
+          title: "Grew release QA group from three to eight",
+          claim:
+            "Grew the release QA group from three to eight and selected its automation framework and triage workflow.",
+          heroMetric: "3 → 8 QA engineers",
+        },
+      ],
+    });
+
+    const resolved = resolveProofBankProvenance(profile);
+    const byId = new Map(
+      resolved.map((item) => [item.entry.id, item.provenance]),
+    );
+
+    expect(byId.get("proof_paraphrased_split_screen")).toMatchObject({
+      attribution: "experience",
+      source: "inferred",
+      experienceId: "exp_linden_lead",
+      employerName: "Linden Freight",
+      roleTitle: "Principal Platform Engineer",
+    });
+    expect(byId.get("proof_stint_disambig_carriers")).toMatchObject({
+      attribution: "experience",
+      source: "inferred",
+      experienceId: "exp_linden_lead",
+      employerName: "Linden Freight",
+      roleTitle: "Principal Platform Engineer",
+    });
+    expect(byId.get("proof_stint_disambig_defects")).toMatchObject({
+      attribution: "experience",
+      source: "inferred",
+      experienceId: "exp_linden_manager",
+      employerName: "Linden Freight",
+      roleTitle: "Quality Operations Lead",
+    });
+    expect(byId.get("proof_spelled_team_growth")).toMatchObject({
+      attribution: "experience",
+      source: "inferred",
+      experienceId: "exp_linden_manager",
+      employerName: "Linden Freight",
+      roleTitle: "Quality Operations Lead",
+    });
+    expect(byId.get("proof_participial_polarity_safe")).toMatchObject({
+      attribution: "experience",
+      source: "inferred",
+      experienceId: "exp_linden_manager",
+      employerName: "Linden Freight",
+      roleTitle: "Quality Operations Lead",
+    });
+    expect(byId.get("proof_halved_to_50_percent")).toMatchObject({
+      attribution: "experience",
+      source: "inferred",
+      experienceId: "exp_linden_lead",
+      employerName: "Linden Freight",
+      roleTitle: "Principal Platform Engineer",
+    });
+    expect(byId.get("proof_subsecond_and_omitted_negation")).toMatchObject({
+      attribution: "experience",
+      source: "inferred",
+      experienceId: "exp_linden_lead",
+      employerName: "Linden Freight",
+      roleTitle: "Principal Platform Engineer",
+    });
+    expect(byId.get("proof_hyphenated_vs_spelled_duration")).toMatchObject({
+      attribution: "experience",
+      source: "inferred",
+      experienceId: "exp_kestrel_advisor",
+      employerName: "Kestrel Health",
+      roleTitle: "Reliability Consultant",
+    });
+    expect(byId.get("proof_spelled_onboarding")).toMatchObject({
+      attribution: "experience",
+      source: "inferred",
+      experienceId: "exp_kestrel_advisor",
+      employerName: "Kestrel Health",
+      roleTitle: "Reliability Consultant",
+    });
+    expect(byId.get("proof_reordered_with_summary_context")).toMatchObject({
+      attribution: "experience",
+      source: "inferred",
+      experienceId: "exp_cobalt_migration",
+      employerName: "Cobalt Retail",
+      roleTitle: "Systems Developer",
+    });
+
+    // Adversarial rejections stay strictly unattributed.
+    for (const id of [
+      "proof_calendar_half_rejected",
+      "proof_foreign_employer_context_rejected",
+      "proof_spelled_number_mismatch_rejected",
+    ]) {
+      expect(byId.get(id), `${id} should stay unattributed`).toMatchObject({
+        attribution: "unattributed",
+        source: "none",
+        experienceId: null,
+        employerName: null,
+      });
+    }
+  });
+
+  it("keeps genuinely ambiguous paraphrased claims unattributed across competing employers and projects", () => {
+    const profile = CandidateProfileSchema.parse({
+      ...createMultiEmployerProfile(),
+      experiences: [
+        {
+          id: "exp_bramble",
+          companyName: "Bramble Logistics",
+          title: "Backend Engineer",
+          achievements: [
+            "Warehouse intake queues down 40% in latency.",
+            "Replaced polling workers with event-driven stream consumers across regional hubs.",
+          ],
+        },
+        {
+          id: "exp_solstice",
+          companyName: "Solstice Logistics",
+          title: "Platform Engineer",
+          achievements: [
+            "Warehouse intake queues down 40% in latency.",
+            "Replaced polling workers with event-driven stream consumers across core hubs.",
+          ],
+        },
+        {
+          id: "exp_metric_steal_guard",
+          companyName: "Granite Cloud",
+          title: "Staff Engineer",
+          achievements: [
+            "Cut checkout latency by 30% across payment endpoints.",
+            "Reduced warehouse sync spend by $2M annually.",
+          ],
+        },
+      ],
+      projects: [
+        {
+          id: "proj_queue_kit",
+          name: "QueueKit",
+          summary: "Built event-driven telemetry batching toolkit.",
+          outcome: "Cut nightly batch serialization time by 42%.",
+        },
+      ],
+      proofBank: [
+        // 1. Paraphrased multi-sentence claim matching two competing employers -> MUST stay unattributed.
+        {
+          id: "proof_paraphrased_competing_employers",
+          title: "Cut warehouse intake queue latency by 40%",
+          claim:
+            "Replaced polling workers with event-driven stream consumers across hubs, reducing warehouse intake queue latency by 40%.",
+          heroMetric: "40% lower latency",
+        },
+        // 2. SupportingContext attempting to steal $2M from an unrelated achievement -> MUST stay unattributed.
+        {
+          id: "proof_context_metric_steal",
+          title: "Checkout latency win",
+          claim: "Cut checkout latency by 30% across payment endpoints.",
+          heroMetric: "30%",
+          supportingContext: "Also cut checkout spend by $2M annually.",
+        },
+      ],
+    });
+
+    const resolved = resolveProofBankProvenance(profile);
+    for (const item of resolved) {
+      expect(item.provenance).toMatchObject({
+        attribution: "unattributed",
+        source: "none",
+        experienceId: null,
+        employerName: null,
+      });
+    }
+  });
+
+  it("blocks swapped clause metrics, reversed transitions, unsupported auxiliary metric subjects, incidental foreign employers, prose bound flips, curly-apostrophe negations, and mixed-polarity reversals while preserving Japanese numeric heroMetrics and short spelled-out percents", () => {
+    const profile = CandidateProfileSchema.parse({
+      ...createMultiEmployerProfile(),
+      experiences: [
+        {
+          id: "exp_acme",
+          companyName: "Acme Commerce",
+          title: "Staff Engineer",
+          achievements: [
+            "Reduced checkout latency by 30% by caching repeat queries.",
+            "Reduced payment failures by 20% by implementing retries.",
+            "Warehouse scanner screen from 18 seconds to 3 seconds (83%).",
+            "Compared hardware quotes from Beta Labs.",
+            "Kept checkout latency over 200ms during the holiday traffic surge.",
+            "Reduced search latency by 10% after caching repeat queries.",
+            "Didn’t reduce checkout latency by 30% after migrating traffic to Redis.",
+            "Increased payment approval rate by 10% by reducing retry delays.",
+            "Cut latency by thirty percent.",
+          ],
+        },
+        {
+          id: "exp_beta",
+          companyName: "Beta Labs",
+          title: "Backend Engineer",
+          achievements: ["Maintained vendor quote sheets."],
+        },
+        {
+          id: "exp_ibm",
+          companyName: "IBM",
+          title: "Systems Engineer",
+          achievements: ["Maintained mainframe batch schedulers."],
+        },
+        {
+          id: "exp_jp_zero_downtime",
+          companyName: "株式会社サンライズ",
+          title: "リードエンジニア",
+          achievements: [
+            "ダウンタイムを発生させないまま処理時間を30%短縮しました",
+          ],
+        },
+      ],
+      projects: [],
+      proofBank: [
+        // 1. Swapping 30% and 20% across adjacent achievements MUST fail closed.
+        {
+          id: "proof_swapped_clause_metrics",
+          title: "Checkout latency and payment reliability",
+          claim:
+            "Reduced checkout latency by 20% by caching repeat queries and reduced payment failures by 30% by implementing retries.",
+          heroMetric: "20% / 30%",
+        },
+        // 2. Reversed range direction (3s -> 18s vs saved 18s -> 3s) MUST fail closed.
+        {
+          id: "proof_reversed_transition",
+          title: "Warehouse scanner screen timing",
+          claim: "Warehouse scanner screen from 3 seconds to 18 seconds (83%).",
+          heroMetric: "3s → 18s (83%)",
+        },
+        // 3. Valid claim must NOT lend 30% to unsupported infrastructure-cost title.
+        {
+          id: "proof_unsupported_title_metric",
+          title: "Reduced infrastructure costs by 30%",
+          claim: "Reduced checkout latency by 30% by caching repeat queries.",
+        },
+        // 4. Valid claim must NOT lend 30% to unsupported infrastructure-cost heroMetric.
+        {
+          id: "proof_unsupported_hero_metric",
+          title: "Checkout latency",
+          claim: "Reduced checkout latency by 30% by caching repeat queries.",
+          heroMetric: "Reduced infrastructure costs by 30%",
+        },
+        // 5. Valid claim must NOT lend 30% to unsupported infrastructure-cost supportingContext.
+        {
+          id: "proof_unsupported_context_metric",
+          title: "Checkout latency",
+          claim: "Reduced checkout latency by 30% by caching repeat queries.",
+          supportingContext: "Reduced infrastructure costs by 30%.",
+        },
+        // 6. Incidental mention of Beta Labs in another Acme bullet must NOT authorize "Delivered at Beta Labs" on a checkout proof.
+        {
+          id: "proof_incidental_foreign_employer",
+          title: "Checkout latency",
+          claim: "Reduced checkout latency by 30% by caching repeat queries.",
+          supportingContext: "Delivered at Beta Labs.",
+        },
+        // 7. Short 3-letter foreign employer ("IBM") in supportingContext MUST fail closed.
+        {
+          id: "proof_short_foreign_employer_ibm",
+          title: "Checkout latency",
+          claim: "Reduced checkout latency by 30% by caching repeat queries.",
+          supportingContext: "Delivered at IBM.",
+        },
+        // 8. Prose bound flip ("under 200ms" vs saved "over 200ms") MUST fail closed.
+        {
+          id: "proof_prose_bound_flip",
+          title: "Holiday latency",
+          claim:
+            "Kept checkout latency under 200ms during the holiday traffic surge.",
+          heroMetric: "under 200ms",
+        },
+        // 9. Proof saying "Halved" (50%) must NOT match saved "10%".
+        {
+          id: "proof_halved_vs_10_percent",
+          title: "Search latency",
+          claim: "Halved search latency after caching repeat queries.",
+        },
+        // 10. Curly-apostrophe negation ("Didn’t reduce") MUST block affirmative claim.
+        {
+          id: "proof_curly_apostrophe_negation",
+          title: "Redis migration",
+          claim:
+            "Reduced checkout latency by 30% after migrating traffic to Redis.",
+          heroMetric: "30%",
+        },
+        // 11. Mixed-polarity saved clause ("Increased ... by reducing ...") MUST block reversed main polarity ("Decreased ... by reducing ...").
+        {
+          id: "proof_mixed_polarity_reversal",
+          title: "Payment approval rate",
+          claim:
+            "Decreased payment approval rate by 10% by reducing retry delays.",
+          heroMetric: "10%",
+        },
+        // 12. Exact Japanese proof with inline negation ("させないまま") and numeric heroMetric ("30%") MUST match cleanly.
+        {
+          id: "proof_jp_exact_with_numeric_hero",
+          title: "処理時間30%短縮",
+          claim: "ダウンタイムを発生させないまま処理時間を30%短縮しました",
+          heroMetric: "30%",
+        },
+        // 13. Short claim equivalence ("Cut latency by thirty percent" <-> "Cut latency by 30%") MUST match cleanly.
+        {
+          id: "proof_short_spelled_percent",
+          title: "Latency reduction",
+          claim: "Cut latency by 30%.",
+          heroMetric: "30%",
+        },
+      ],
+    });
+
+    const resolved = resolveProofBankProvenance(profile);
+    const byId = new Map(
+      resolved.map((item) => [item.entry.id, item.provenance]),
+    );
+
+    for (const id of [
+      "proof_swapped_clause_metrics",
+      "proof_reversed_transition",
+      "proof_unsupported_title_metric",
+      "proof_unsupported_hero_metric",
+      "proof_unsupported_context_metric",
+      "proof_incidental_foreign_employer",
+      "proof_short_foreign_employer_ibm",
+      "proof_prose_bound_flip",
+      "proof_halved_vs_10_percent",
+      "proof_curly_apostrophe_negation",
+      "proof_mixed_polarity_reversal",
+    ]) {
+      expect(byId.get(id), `${id} should stay unattributed`).toMatchObject({
+        attribution: "unattributed",
+        source: "none",
+        experienceId: null,
+        employerName: null,
+      });
+    }
+
+    expect(byId.get("proof_jp_exact_with_numeric_hero")).toMatchObject({
+      attribution: "experience",
+      source: "inferred",
+      experienceId: "exp_jp_zero_downtime",
+      employerName: "株式会社サンライズ",
+      roleTitle: "リードエンジニア",
+    });
+
+    expect(byId.get("proof_short_spelled_percent")).toMatchObject({
+      attribution: "experience",
+      source: "inferred",
+      experienceId: "exp_acme",
+      employerName: "Acme Commerce",
+      roleTitle: "Staff Engineer",
+    });
+  });
 });

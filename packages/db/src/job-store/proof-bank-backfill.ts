@@ -6,10 +6,19 @@ import {
 } from "@nestor/contracts";
 import type { DatabaseSync } from "node:sqlite";
 
+/**
+ * Current backfill matcher version. Bump whenever certainty-only matching is
+ * improved so existing databases that latched an older version automatically
+ * re-run the idempotent backfill once on startup without overwriting saved
+ * provenance or re-running on subsequent launches.
+ */
+export const PROOF_BANK_BACKFILL_VERSION = 2;
+
 export const PROOF_BANK_BACKFILL_SCHEMA = `
 CREATE TABLE IF NOT EXISTS profile_proof_bank_provenance_meta (
   id INTEGER PRIMARY KEY CHECK (id = 1),
-  migrated INTEGER NOT NULL DEFAULT 0
+  migrated INTEGER NOT NULL DEFAULT 0,
+  version INTEGER NOT NULL DEFAULT 0
 );
 `;
 
@@ -21,7 +30,10 @@ export interface ProofBankProvenanceBackfillReport {
 }
 
 export interface BackfillProofBankProvenanceOptions {
-  /** Skip scanning when `profile_proof_bank_provenance_meta.migrated = 1`. */
+  /**
+   * Skip scanning when `profile_proof_bank_provenance_meta` already records
+   * `migrated = 1` at `version >= PROOF_BANK_BACKFILL_VERSION`.
+   */
   skipIfMigrated?: boolean;
 }
 
@@ -72,13 +84,27 @@ function asStringOrNull(value: unknown): string | null {
   return typeof value === "string" ? value : null;
 }
 
-export function markProofBankProvenanceBackfilled(db: DatabaseSync): void {
+function ensureProofBankBackfillMetaSchema(db: DatabaseSync): void {
   db.exec(PROOF_BANK_BACKFILL_SCHEMA);
-  db.exec(
-    `INSERT INTO profile_proof_bank_provenance_meta (id, migrated)
-     VALUES (1, 1)
-     ON CONFLICT(id) DO UPDATE SET migrated = 1`,
-  );
+  const columns = db
+    .prepare(
+      "SELECT name FROM pragma_table_info('profile_proof_bank_provenance_meta')",
+    )
+    .all() as { name: string }[];
+  if (!columns.some((column) => column.name === "version")) {
+    db.exec(
+      "ALTER TABLE profile_proof_bank_provenance_meta ADD COLUMN version INTEGER NOT NULL DEFAULT 0",
+    );
+  }
+}
+
+export function markProofBankProvenanceBackfilled(db: DatabaseSync): void {
+  ensureProofBankBackfillMetaSchema(db);
+  db.prepare(
+    `INSERT INTO profile_proof_bank_provenance_meta (id, migrated, version)
+     VALUES (1, 1, ?)
+     ON CONFLICT(id) DO UPDATE SET migrated = 1, version = excluded.version`,
+  ).run(PROOF_BANK_BACKFILL_VERSION);
 }
 
 /**
@@ -102,14 +128,14 @@ export function backfillProofBankProvenance(
     db.exec("BEGIN IMMEDIATE");
   }
   try {
-    db.exec(PROOF_BANK_BACKFILL_SCHEMA);
+    ensureProofBankBackfillMetaSchema(db);
     if (options.skipIfMigrated) {
       const meta = db
         .prepare(
-          "SELECT migrated FROM profile_proof_bank_provenance_meta WHERE id = 1",
+          "SELECT migrated, version FROM profile_proof_bank_provenance_meta WHERE id = 1",
         )
-        .get() as { migrated: number } | undefined;
-      if (meta?.migrated === 1) {
+        .get() as { migrated: number; version: number } | undefined;
+      if (meta?.migrated === 1 && meta.version >= PROOF_BANK_BACKFILL_VERSION) {
         if (ownTransaction) db.exec("COMMIT");
         return {
           scanned: 0,

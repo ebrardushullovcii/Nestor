@@ -11,7 +11,10 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 
 import { createProfileStore, openJobStore } from "./job-store";
-import { backfillProofBankProvenance } from "./proof-bank-backfill";
+import {
+  backfillProofBankProvenance,
+  PROOF_BANK_BACKFILL_VERSION,
+} from "./proof-bank-backfill";
 
 function withTempDb(run: (file: string) => void): void {
   const dir = mkdtempSync(path.join(tmpdir(), "nestor-proof-backfill-"));
@@ -502,6 +505,243 @@ describe("profile_proof_bank certainty-only backfill migration", () => {
         .read()
         .proofBank.find((entry) => entry.id === "proof_certain_harbor");
       expect(harbor).toMatchObject({
+        experienceId: null,
+        employerName: null,
+        roleTitle: null,
+      });
+      const meta = reopened.db
+        .prepare(
+          "SELECT migrated, version FROM profile_proof_bank_provenance_meta WHERE id = 1",
+        )
+        .get() as { migrated: number; version: number } | undefined;
+      expect(meta).toEqual({
+        migrated: 1,
+        version: PROOF_BANK_BACKFILL_VERSION,
+      });
+      reopened.close();
+    });
+  });
+
+  it("re-runs v2 backfill on databases where v1 latched migrated=1, backfilling paraphrased/reordered/split claims while keeping ambiguous rows NULL", () => {
+    withTempDb((file) => {
+      const store = openJobStore(file);
+      const profileStore = createProfileStore(store);
+
+      const experiences = [
+        {
+          id: "exp_linden_lead",
+          companyName: "Linden Freight",
+          title: "Principal Platform Engineer",
+          startDate: "2023-06",
+          isCurrent: true,
+          summary: "Owns warehouse dispatch screens and carrier integrations.",
+          achievements: [
+            "Warehouse scanner screen from 18 seconds to 3 seconds (83%).",
+            "It previously fetched the entire inventory ledger and filtered in the browser.",
+            "Rewrote it to query indexed SKU partitions, paginate rows, and cache lookup tables.",
+            "About 35% less effort per carrier webhook integration, with four freight carriers onboarded.",
+            "Carriers used to hook straight into core dispatch handlers.",
+            "Rebuilt this as one internal shipment contract with a thin adapter per carrier.",
+          ],
+        },
+        {
+          id: "exp_linden_qa",
+          companyName: "Linden Freight",
+          title: "Quality Operations Lead",
+          startDate: "2021-04",
+          endDate: "2023-05",
+          summary: "Led release QA operations and customer escalations.",
+          achievements: [
+            "Escaped billing defects down around 35%. Added a release-readiness checklist and mandatory regression sign-off for high-volume routes.",
+            "Grew the release QA group from three to seven and selected its automation framework and triage workflow.",
+          ],
+        },
+        {
+          id: "exp_kestrel_ops",
+          companyName: "Kestrel Health",
+          title: "Reliability Consultant",
+          startDate: "2022-01",
+          isCurrent: true,
+          summary: "Clinical triage reliability and onboarding mentorship.",
+          achievements: [
+            "Critical triage services restored within three hours of an outage, 99.8% uptime. Authored failure runbooks and automated rollbacks for every release.",
+            "Shared deployment pipeline runtime cut by 40% across backend services.",
+          ],
+        },
+        {
+          id: "exp_competing_ops",
+          companyName: "Cobalt Systems",
+          title: "Build Engineer",
+          startDate: "2020-01",
+          endDate: "2021-12",
+          achievements: [
+            "Shared deployment pipeline runtime cut by 40% across regional services.",
+          ],
+        },
+      ];
+
+      for (const exp of experiences) {
+        profileStore.records.upsert({
+          collection: "experiences",
+          record: CandidateExperienceSchema.parse(exp),
+        });
+      }
+
+      const proofs = [
+        // Paraphrased split-story claim (multi-sentence achievement window + abbreviated heroMetric)
+        {
+          id: "proof_split_scanner",
+          title:
+            "Cut warehouse scanner screen load from 18 seconds to 3 seconds",
+          claim:
+            "Rewrote the warehouse scanner screen to query indexed SKU partitions, paginate rows, and cache lookup tables, reducing load from 18 seconds to 3 seconds (83%).",
+          heroMetric: "18s → 3s (83%)",
+          supportingContext:
+            "Previously fetched the full inventory ledger and filtered in the browser.",
+        },
+        // Multi-stint disambiguation at Linden Freight (same ~35% figure, carrier integrations)
+        {
+          id: "proof_linden_carriers",
+          title: "Cut carrier webhook integration effort by about 35%",
+          claim:
+            "Rebuilt carrier integrations as one internal shipment contract with a thin adapter per carrier, reducing effort by about 35% while onboarding four freight carriers.",
+          heroMetric: "~35% less effort; 4 carriers",
+          supportingContext:
+            "Carriers previously hooked straight into core dispatch handlers.",
+        },
+        // Multi-stint disambiguation at Linden Freight (same ~35% figure, escaped billing defects)
+        {
+          id: "proof_linden_defects",
+          title: "Reduced escaped billing defects by ~35%",
+          claim:
+            "Added a release-readiness checklist and mandatory regression sign-off for high-volume routes, reducing escaped billing defects by around 35%.",
+          heroMetric: "~35% fewer billing defects",
+          supportingContext: "Release QA leadership at Linden Freight.",
+        },
+        // Reordered single achievement with hyphenated-vs-spelled duration unit
+        {
+          id: "proof_kestrel_uptime",
+          title:
+            "Restored critical triage services within three hours at 99.8% uptime",
+          claim:
+            "Authored failure runbooks and automated rollbacks for every release, enabling critical triage services to be restored within three hours of an outage at 99.8% uptime.",
+          heroMetric: "3-hour restoration; 99.8% uptime",
+        },
+        // Genuinely ambiguous paraphrased claim across two employers -> MUST stay NULL
+        {
+          id: "proof_ambiguous_pipeline",
+          title: "Cut deployment pipeline runtime by 40%",
+          claim:
+            "Reduced shared deployment pipeline runtime by 40% across services.",
+          heroMetric: "40% faster pipelines",
+        },
+        // Explicit user attribution must never be overwritten
+        {
+          id: "proof_explicit_preserved",
+          title: "Custom advisory attribution",
+          claim:
+            "Grew the release QA group from three to seven and selected its automation framework and triage workflow.",
+          employerName: "External Advisory",
+        },
+      ];
+
+      for (const proof of proofs) {
+        profileStore.records.upsert({
+          collection: "proofBank",
+          record: CandidateProofBankEntrySchema.parse(proof),
+        });
+      }
+      store.close();
+
+      // Simulate a PR #676 (v1) database where profile_proof_bank_provenance_meta
+      // only has (id, migrated) and already latched migrated = 1 with 0 rows backfilled.
+      const v1Db = new DatabaseSync(file);
+      v1Db.exec("DROP TABLE profile_proof_bank_provenance_meta");
+      v1Db.exec(`
+        CREATE TABLE profile_proof_bank_provenance_meta (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          migrated INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT INTO profile_proof_bank_provenance_meta (id, migrated) VALUES (1, 1);
+      `);
+      v1Db.close();
+
+      // Opening the store must upgrade the meta schema, re-run v2 backfill once,
+      // and latch version = PROOF_BANK_BACKFILL_VERSION.
+      const upgraded = openJobStore(file);
+      const upgradedProfile = createProfileStore(upgraded).read();
+      const byId = new Map(
+        upgradedProfile.proofBank.map((entry) => [entry.id, entry]),
+      );
+
+      expect(byId.get("proof_split_scanner")).toMatchObject({
+        experienceId: "exp_linden_lead",
+        employerName: "Linden Freight",
+        roleTitle: "Principal Platform Engineer",
+      });
+      expect(byId.get("proof_linden_carriers")).toMatchObject({
+        experienceId: "exp_linden_lead",
+        employerName: "Linden Freight",
+        roleTitle: "Principal Platform Engineer",
+      });
+      expect(byId.get("proof_linden_defects")).toMatchObject({
+        experienceId: "exp_linden_qa",
+        employerName: "Linden Freight",
+        roleTitle: "Quality Operations Lead",
+      });
+      expect(byId.get("proof_kestrel_uptime")).toMatchObject({
+        experienceId: "exp_kestrel_ops",
+        employerName: "Kestrel Health",
+        roleTitle: "Reliability Consultant",
+      });
+
+      // Ambiguous row stays NULL; explicit row stays untouched.
+      expect(byId.get("proof_ambiguous_pipeline")).toMatchObject({
+        experienceId: null,
+        employerName: null,
+        roleTitle: null,
+      });
+      expect(byId.get("proof_explicit_preserved")).toMatchObject({
+        experienceId: null,
+        employerName: "External Advisory",
+        roleTitle: null,
+      });
+
+      const metaAfter = upgraded.db
+        .prepare(
+          "SELECT migrated, version FROM profile_proof_bank_provenance_meta WHERE id = 1",
+        )
+        .get() as { migrated: number; version: number } | undefined;
+      expect(metaAfter).toEqual({
+        migrated: 1,
+        version: PROOF_BANK_BACKFILL_VERSION,
+      });
+
+      // Clearing provenance after v2 backfill must stay NULL across subsequent restarts.
+      const upgradedProfileStore = createProfileStore(upgraded);
+      const scannerRecord = upgradedProfileStore.records.get(
+        "proofBank",
+        "proof_split_scanner",
+      );
+      if (!scannerRecord || scannerRecord.collection !== "proofBank") {
+        throw new Error("Expected proof_split_scanner record");
+      }
+      upgradedProfileStore.records.upsert({
+        collection: "proofBank",
+        record: {
+          ...scannerRecord.record,
+          experienceId: null,
+          employerName: null,
+          roleTitle: null,
+        },
+      });
+      upgraded.close();
+
+      const reopened = openJobStore(file);
+      const afterRestart = createProfileStore(reopened)
+        .read()
+        .proofBank.find((entry) => entry.id === "proof_split_scanner");
+      expect(afterRestart).toMatchObject({
         experienceId: null,
         employerName: null,
         roleTitle: null,
