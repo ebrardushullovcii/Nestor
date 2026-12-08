@@ -722,6 +722,14 @@ export type ApplyProposal =
       settledQuestionIds?: number[];
     };
 
+export interface ApplyPrePressSnapshot {
+  observation: ApplicationPrePressObservation;
+  review: Pick<
+    ApplyAgentResult,
+    "reviewFilled" | "reviewAttachments" | "reviewObservedFieldKeys"
+  >;
+}
+
 export interface ApplyAgentConfig extends BrowserPermissionPolicy {
   openNeedsYouQuestions?:
     | ReadonlyArray<
@@ -825,19 +833,21 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
       verificationForm?: NonNullable<
         SubmissionOutcomeRecord["browserAction"]
       >["verificationForm"];
+      /** Pre-press snapshot captured for an out-of-band auxiliary employer send. */
+      prePressSnapshot?: ApplyPrePressSnapshot;
       /** The call ID identifies the finish report because no send ID was given. */
       inferSendCallId?: true;
     },
-  ) => Promise<{ recorded: boolean; content: string; sendCallId?: string }>;
+  ) => Promise<{
+    recorded: boolean;
+    content: string;
+    sendCallId?: string;
+    /** True when the matched ledger entry belongs to an earlier attempt. */
+    priorAttempt?: boolean;
+  }>;
   submitApplication?: (
     decision: { actionRef: string; actionLabel: string; callId?: string },
-    prePress?: {
-      observation: ApplicationPrePressObservation;
-      review: Pick<
-        ApplyAgentResult,
-        "reviewFilled" | "reviewAttachments" | "reviewObservedFieldKeys"
-      >;
-    },
+    prePress?: ApplyPrePressSnapshot,
     /** Called when preparation hands the action to the browser. */
     onBrowserActionStarted?: () => void,
   ) => Promise<{

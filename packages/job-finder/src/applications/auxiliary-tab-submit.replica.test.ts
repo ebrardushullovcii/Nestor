@@ -541,7 +541,8 @@ async function runAuxiliaryTabReplicaScenario(options: {
       expect(jobs.getJob(jobId)?.stage).toBe("applied");
       const work = applications.getWork(appId);
       expect(work?.execution).toBeTruthy();
-      expect(["ready", "submitted"]).toContain(work?.execution.state);
+      expect(work?.execution.state).toBe("submitted");
+      expect(work?.execution.outcome).toBe("submitted");
       expect(work?.reviewCard?.pageUrl).toBe(expectedUrl);
       expect(
         work?.reviewCard?.answers.map(({ question, answer }) => [

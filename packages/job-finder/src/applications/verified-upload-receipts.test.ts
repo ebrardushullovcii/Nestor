@@ -430,6 +430,38 @@ describe("verified-upload-receipts", () => {
     });
     const selected = selectReviewWithSendSnapshot(snapshotReview, emptyReview);
     expect(selected?.attachments).toEqual(snapshotReview.attachments);
+
+    // An answerless send snapshot with explicit attachments: [] keeps
+    // currentReview's answers without reviving attachments the snapshot excluded.
+    const currentWithExcludedAttachment = ApplicationReviewCardSchema.parse({
+      ...emptyReview,
+      answers: [
+        {
+          question: "Full Name",
+          answer: "Alex Synthetic",
+          source: "your profile",
+          written: false,
+          groundedIn: [],
+        },
+      ],
+      attachments: [
+        {
+          label: "Excluded CV",
+          fileName: "stale.pdf",
+          field: "Resume",
+          savedSha256: SHA_B,
+          retained: true,
+        },
+      ],
+    });
+    const selectedEmptyAttachments = selectReviewWithSendSnapshot(
+      emptyReview,
+      currentWithExcludedAttachment,
+    );
+    expect(selectedEmptyAttachments?.answers).toEqual(
+      currentWithExcludedAttachment.answers,
+    );
+    expect(selectedEmptyAttachments?.attachments).toEqual([]);
   });
 
   it("keeps a legacy unlabeled upload unlabeled across chained Attempt 1 -> 2 -> 3 re-observations even when currentArtifact shares the filename", () => {

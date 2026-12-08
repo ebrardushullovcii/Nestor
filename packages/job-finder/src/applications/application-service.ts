@@ -39,6 +39,7 @@ import {
   UPLOAD_REPAIR_QUESTION_ID,
   type ApplyAgentResult,
   type ApplyBlocker,
+  type ApplyPrePressSnapshot,
 } from "@nestor/browser-agent";
 import {
   applicationPreparationConcurrency,
@@ -2415,6 +2416,65 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     let confirmedReviewCard: ApplicationReviewCard | null = null;
     let persistedConfirmedReceipt: SubmissionOutcomeRecord | null = null;
     let persistedConfirmedUsageCalls = 0;
+    const recordPrePressSnapshot = (
+      sendCallId: string,
+      prePress: ApplyPrePressSnapshot | undefined,
+      preparedAt: string,
+    ) => {
+      if (!prePress || sendSnapshots.has(sendCallId)) return;
+      const recorded = buildApplyReviewCard({
+        result: {
+          ...prePress.review,
+          filled: [],
+          attachments: [],
+          pauses: [],
+          finalUrl: prePress.observation.pageUrl,
+        },
+        siteLabel: job.company,
+        preparedAt,
+      });
+      const mergedRecorded = retainedReview
+        ? (mergeApplyReviewCards(
+            scopeReviewCardToSameOrigin(retainedReview, recorded),
+            recorded,
+          ) ?? recorded)
+        : recorded;
+      const filteredRecorded =
+        filterInvalidatedReviewAttachments(
+          mergedRecorded,
+          attemptProgress?.invalidatedUploadReceipts,
+          prePress.observation.pageUrl,
+        ) ?? mergedRecorded;
+      sendSnapshots.set(sendCallId, {
+        sendCallId,
+        observation: prePress.observation,
+        review: filteredRecorded,
+      });
+      const recordedUploads = filteredRecorded.attachments.map(
+        ({ field, fileName, documentId }) => ({
+          field,
+          fileName,
+          ...(documentId ? { documentId } : {}),
+        }),
+      );
+      saveProgress(
+        attemptProgress
+          ? attemptProgress.uploadedFiles.length === 0 &&
+            recordedUploads.length > 0
+            ? {
+                ...attemptProgress,
+                uploadedFiles: recordedUploads,
+              }
+            : attemptProgress
+          : {
+              pageUrl: prePress.observation.pageUrl,
+              step: prePress.observation.step,
+              filledFields: prePress.observation.answeredFields,
+              uploadedFiles: recordedUploads,
+            },
+      );
+      persistReviewUploadReceipts(filteredRecorded);
+    };
     const persistConfirmedSubmissionDetails = (
       receipt: SubmissionOutcomeRecord,
     ) => {
@@ -2435,8 +2495,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           )
         : undefined;
       const receiptResume = isPriorAttempt
-        ? (applications.getResumeArtifact(row.id, receiptAttempt) ?? artifact)
+        ? applications.getResumeArtifact(row.id, receiptAttempt)
         : artifact;
+      // Never substitute a newer attempt's draft PDF onto a prior attempt.
+      if (!receiptResume) return;
       const receiptUsage = usageRecorder.snapshot();
       const { execution, reviewCard } = buildConfirmedSubmissionDetails({
         jobId: row.jobId,
@@ -2446,7 +2508,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         sendSnapshot: isPriorAttempt
           ? snapshotFor(receipt)
           : (sendSnapshots.get(receipt.idempotencyKey) ?? snapshotFor(receipt)),
-        review: isPriorAttempt ? null : review,
+        review: isPriorAttempt
+          ? previous?.attempt === receiptAttempt
+            ? previous.reviewCard
+            : null
+          : review,
         currentReview: isPriorAttempt ? null : currentReview,
         attemptProgress: isPriorAttempt ? priorProgress : attemptProgress,
         attemptUploadReceipts: isPriorAttempt
@@ -2497,6 +2563,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             onProgress: () => {
               captureMailboxProvenance();
               persistUsageProgress();
+              if (
+                persistedConfirmedReceipt &&
+                usageRecorder.snapshot().calls > persistedConfirmedUsageCalls
+              ) {
+                persistConfirmedSubmissionDetails(persistedConfirmedReceipt);
+              }
             },
             reusableAnswers: [...savedAnswers, ...localAnswers()],
             openNeedsYouQuestions: applications.needsYou.openQuestions(),
@@ -2678,60 +2750,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                 runSubmission: (runtimeInput) => {
                   const sendCallId = runtimeInput.idempotencyKey;
                   openPresses.set(sendCallId, press);
-                  if (prePress && !sendSnapshots.has(sendCallId)) {
-                    const recorded = buildApplyReviewCard({
-                      result: {
-                        ...prePress.review,
-                        filled: [],
-                        attachments: [],
-                        pauses: [],
-                        finalUrl: prePress.observation.pageUrl,
-                      },
-                      siteLabel: job.company,
-                      preparedAt: runtimeInput.now,
-                    });
-                    const mergedRecorded = retainedReview
-                      ? (mergeApplyReviewCards(
-                          scopeReviewCardToSameOrigin(retainedReview, recorded),
-                          recorded,
-                        ) ?? recorded)
-                      : recorded;
-                    const filteredRecorded =
-                      filterInvalidatedReviewAttachments(
-                        mergedRecorded,
-                        attemptProgress?.invalidatedUploadReceipts,
-                        prePress.observation.pageUrl,
-                      ) ?? mergedRecorded;
-                    sendSnapshots.set(sendCallId, {
-                      sendCallId,
-                      observation: prePress.observation,
-                      review: filteredRecorded,
-                    });
-                    const recordedUploads = filteredRecorded.attachments.map(
-                      ({ field, fileName, documentId }) => ({
-                        field,
-                        fileName,
-                        ...(documentId ? { documentId } : {}),
-                      }),
-                    );
-                    saveProgress(
-                      attemptProgress
-                        ? attemptProgress.uploadedFiles.length === 0 &&
-                          recordedUploads.length > 0
-                          ? {
-                              ...attemptProgress,
-                              uploadedFiles: recordedUploads,
-                            }
-                          : attemptProgress
-                        : {
-                            pageUrl: prePress.observation.pageUrl,
-                            step: prePress.observation.step,
-                            filledFields: prePress.observation.answeredFields,
-                            uploadedFiles: recordedUploads,
-                          },
-                    );
-                    persistReviewUploadReceipts(filteredRecorded);
-                  }
+                  recordPrePressSnapshot(
+                    sendCallId,
+                    prePress,
+                    runtimeInput.now,
+                  );
                   return runApplicationSubmissionRuntime(runtimeInput).finally(
                     () => openPresses.delete(sendCallId),
                   );
@@ -2850,6 +2873,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                     pageUrl: resolveSafeSendDestinationUrl(
                       decision.pageUrl,
                       target,
+                      [job.url],
                     ).toString(),
                   },
                   now: new Date().toISOString(),
@@ -2865,6 +2889,16 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                   };
                 retainSend(receipt);
                 if (receipt.outcome === "submitted") {
+                  if (
+                    decision.prePressSnapshot &&
+                    receipt.resultId === identity.resultId
+                  ) {
+                    recordPrePressSnapshot(
+                      receipt.idempotencyKey,
+                      decision.prePressSnapshot,
+                      receipt.verifiedAt ?? receipt.attemptedAt,
+                    );
+                  }
                   persistConfirmedSubmissionDetails(receipt);
                 }
                 if (decision.outcome === "waiting") {
@@ -2878,6 +2912,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                 return {
                   recorded: true,
                   sendCallId: receipt.idempotencyKey,
+                  ...(receipt.resultId !== identity.resultId
+                    ? { priorAttempt: true }
+                    : {}),
                   content: `Recorded ${decision.outcome}: ${sanitizedEvidence}. No browser action was issued; the original send had no prior intent.`,
                 };
               }
@@ -2920,11 +2957,24 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               ) {
                 retainSend(previous);
                 if (previous.outcome === "submitted") {
+                  if (
+                    decision.prePressSnapshot &&
+                    previous.resultId === identity.resultId
+                  ) {
+                    recordPrePressSnapshot(
+                      previous.idempotencyKey,
+                      decision.prePressSnapshot,
+                      previous.verifiedAt ?? previous.attemptedAt,
+                    );
+                  }
                   persistConfirmedSubmissionDetails(previous);
                 }
                 return {
                   recorded: true,
                   sendCallId: previous.idempotencyKey,
+                  ...(previous.resultId !== identity.resultId
+                    ? { priorAttempt: true }
+                    : {}),
                   content: `sendCallId=${previous.idempotencyKey} already has this ${decision.outcome} outcome recorded; nothing new was written. This call ID remains consumed and will never be replayed.`,
                 };
               }
@@ -2935,6 +2985,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                   .pageUrl ??
                   snapshotFor(previous)?.observation.pageUrl ??
                   target,
+                [target, job.url],
               );
               const baseOutcomeId = previous.id.replace(
                 /(?:_model_[0-9a-f-]+)+$/iu,
@@ -2997,6 +3048,16 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                 };
               retainSend(receipt);
               if (receipt.outcome === "submitted") {
+                if (
+                  decision.prePressSnapshot &&
+                  receipt.resultId === identity.resultId
+                ) {
+                  recordPrePressSnapshot(
+                    receipt.idempotencyKey,
+                    decision.prePressSnapshot,
+                    receipt.verifiedAt ?? receipt.attemptedAt,
+                  );
+                }
                 persistConfirmedSubmissionDetails(receipt);
               }
               if (decision.outcome === "waiting")
@@ -3006,6 +3067,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               return {
                 recorded: true,
                 sendCallId: receipt.idempotencyKey,
+                ...(receipt.resultId !== identity.resultId
+                  ? { priorAttempt: true }
+                  : {}),
                 content:
                   decision.outcome === "confirmed"
                     ? `Recorded confirmed for sendCallId=${receipt.idempotencyKey}: ${sanitizedEvidence}. The submission is confirmed; this call ID remains consumed and will never be replayed.`
@@ -3313,26 +3377,36 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       effectiveSubmittedAttempt < row.attempt
         ? effectiveSubmittedAttempt
         : null;
+    const finalUsageTotals = accumulateApplyUsage(
+      previous?.execution,
+      usageRecorder.snapshot(),
+      earlierAttemptProgress
+        .filter(
+          (entry) =>
+            entry.attempt > (previous?.attempt ?? 0) &&
+            entry.usage &&
+            entry.usage.calls > 0,
+        )
+        .map((entry) => entry.usage!),
+    );
     const finalWorkExecution = {
       ...sanitizedResult,
+      ...(effectiveSubmitted
+        ? {
+            state: "submitted" as const,
+            outcome: "submitted" as const,
+            submittedAt:
+              effectiveSubmitted.verifiedAt ?? effectiveSubmitted.attemptedAt,
+            nextActionLabel: null,
+          }
+        : {}),
       questions,
       // A run that never reached the form still keeps what earlier runs
       // learned about its pickers.
       pickerAttempts: sanitizedResult.pickerAttempts?.length
         ? sanitizedResult.pickerAttempts
         : (previous?.execution.pickerAttempts ?? []),
-      applyUsageTotals: accumulateApplyUsage(
-        previous?.execution,
-        usageRecorder.snapshot(),
-        earlierAttemptProgress
-          .filter(
-            (entry) =>
-              entry.attempt > (previous?.attempt ?? 0) &&
-              entry.usage &&
-              entry.usage.calls > 0,
-          )
-          .map((entry) => entry.usage!),
-      ),
+      applyUsageTotals: finalUsageTotals,
       answerDependencies: answerDependencies.snapshot(),
     };
     const finalWorkReview = filterInvalidatedReviewAttachments(
@@ -3340,25 +3414,76 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       attemptProgress?.invalidatedUploadReceipts,
       attemptProgress?.pageUrl,
     );
+    const priorSubmittedResume =
+      priorSubmittedAttempt !== null
+        ? applications.getResumeArtifact(row.id, priorSubmittedAttempt)
+        : null;
+    const priorSubmittedDetails =
+      priorSubmittedAttempt !== null &&
+      effectiveSubmitted &&
+      priorSubmittedResume
+        ? (() => {
+            const priorProgress = earlierAttemptProgress.find(
+              (entry) => entry.attempt === priorSubmittedAttempt,
+            );
+            if (previous && previous.attempt === priorSubmittedAttempt) {
+              const priorSnapshot = snapshotFor(effectiveSubmitted);
+              const priorReview = filterInvalidatedReviewAttachments(
+                selectReviewWithSendSnapshot(
+                  priorSnapshot?.review,
+                  previous.reviewCard,
+                ),
+                priorProgress?.invalidatedUploadReceipts,
+                priorProgress?.pageUrl,
+              );
+              return {
+                execution: {
+                  ...previous.execution,
+                  state: "submitted" as const,
+                  outcome: "submitted" as const,
+                  submittedAt:
+                    effectiveSubmitted.verifiedAt ??
+                    effectiveSubmitted.attemptedAt,
+                  nextActionLabel: null,
+                  applyUsageTotals: finalUsageTotals,
+                },
+                reviewCard: priorReview,
+              };
+            }
+            return buildConfirmedSubmissionDetails({
+              jobId: row.jobId,
+              company: job.company,
+              targetUrl: target,
+              receipt: effectiveSubmitted,
+              sendSnapshot: snapshotFor(effectiveSubmitted),
+              review: null,
+              currentReview: null,
+              attemptProgress: priorProgress,
+              attemptUploadReceipts: priorProgress?.uploadReceipts ?? [],
+              previousPickerAttempts: previous?.execution.pickerAttempts,
+              applyUsageTotals: finalUsageTotals,
+              answerDependencies: answerDependencies.snapshot(),
+              durableEvidenceOptions: durableEvidenceOptions(),
+            });
+          })()
+        : null;
     if (
       !current(row) ||
       !jobs.transaction(() => {
         const saved =
           priorSubmittedAttempt !== null
-            ? applications.saveConfirmedSubmissionWork(row.id, {
-                currentAttempt: row.attempt,
-                attempt: priorSubmittedAttempt,
-                resumeArtifact:
-                  applications.getResumeArtifact(
-                    row.id,
-                    priorSubmittedAttempt,
-                  ) ?? artifact,
-                execution: finalWorkExecution,
-                reviewCard: finalWorkReview,
-                authorityEnvelopeId:
-                  effectiveSubmitted?.authorityEnvelopeId ?? null,
-                profileDigest,
-              })
+            ? priorSubmittedResume && priorSubmittedDetails
+              ? applications.saveConfirmedSubmissionWork(row.id, {
+                  currentAttempt: row.attempt,
+                  attempt: priorSubmittedAttempt,
+                  resumeArtifact: priorSubmittedResume,
+                  execution: priorSubmittedDetails.execution,
+                  reviewCard: priorSubmittedDetails.reviewCard,
+                  authorityEnvelopeId:
+                    effectiveSubmitted?.authorityEnvelopeId ?? null,
+                  profileDigest,
+                })
+              : true
             : applications.saveWork(row.id, {
                 attempt: row.attempt,
                 resumeArtifact: artifact,
@@ -5020,6 +5145,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                     const destination = resolveSafeSendDestinationUrl(
                       decision.pageUrl,
                       job.url,
+                      [job.applyUrl],
                     );
                     const destinationRecord = {
                       origin: destination.origin,

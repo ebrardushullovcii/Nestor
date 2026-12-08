@@ -180,11 +180,11 @@ export function buildEmployerAuxiliaryPrePressSnapshot(input: {
 }
 
 /**
- * Captures a live send snapshot for an out-of-band confirmed submission on a
- * tracked, non-private employer auxiliary tab (used by `record_send_outcome`
- * and `finish.sendOutcome` when `submit_application` was not called first).
+ * Builds both the pre-press snapshot (for durable send-ledger persistence) and
+ * the in-memory send snapshot for an out-of-band confirmed submission on a
+ * tracked, non-private employer auxiliary tab.
  */
-export function captureLiveEmployerAuxiliarySendSnapshot(input: {
+export function buildLiveEmployerAuxiliaryPrePressSnapshot(input: {
   observation: ApplyFormObservation;
   activeAuxTabId: string;
   auxiliaryTabForms: ReadonlyMap<string, AuxiliaryTabFormState>;
@@ -195,7 +195,7 @@ export function captureLiveEmployerAuxiliarySendSnapshot(input: {
   attemptedAttachments: ReadonlyMap<string, TrackedAttemptedAttachment>;
   isSafeValue: (entry: ApplyAgentResult["filled"][number]) => boolean;
   redactText: (text: string) => string;
-}): EmployerAuxiliarySendSnapshot | null {
+}): EmployerAuxiliaryPrePressResult | null {
   const {
     observation,
     activeAuxTabId,
@@ -223,15 +223,34 @@ export function captureLiveEmployerAuxiliarySendSnapshot(input: {
       );
     })
     .map(([, entry]) => entry);
+  return buildEmployerAuxiliaryPrePressSnapshot({
+    tabState,
+    prePress: observation,
+    submitReviewAttachments: liveAttachments,
+    attemptedAttachments,
+    isSafeValue,
+    redactText,
+    backingRefs,
+  });
+}
+
+/**
+ * Captures a live send snapshot for an out-of-band confirmed submission on a
+ * tracked, non-private employer auxiliary tab.
+ */
+export function captureLiveEmployerAuxiliarySendSnapshot(input: {
+  observation: ApplyFormObservation;
+  activeAuxTabId: string;
+  auxiliaryTabForms: ReadonlyMap<string, AuxiliaryTabFormState>;
+  reviewAttachments: ReadonlyMap<
+    string,
+    ApplyAgentResult["attachments"][number]
+  >;
+  attemptedAttachments: ReadonlyMap<string, TrackedAttemptedAttachment>;
+  isSafeValue: (entry: ApplyAgentResult["filled"][number]) => boolean;
+  redactText: (text: string) => string;
+}): EmployerAuxiliarySendSnapshot | null {
   return (
-    buildEmployerAuxiliaryPrePressSnapshot({
-      tabState,
-      prePress: observation,
-      submitReviewAttachments: liveAttachments,
-      attemptedAttachments,
-      isSafeValue,
-      redactText,
-      backingRefs,
-    })?.sendSnapshot ?? null
+    buildLiveEmployerAuxiliaryPrePressSnapshot(input)?.sendSnapshot ?? null
   );
 }

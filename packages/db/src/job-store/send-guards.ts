@@ -15,7 +15,10 @@ import type {
   ApplicationAuthorityRepository,
   SendGuardState,
 } from "../application-authority-repository-types";
-import { finalizeConfirmedSubmissionProjection } from "./confirmed-submission-details";
+import {
+  finalizeConfirmedSubmissionProjection,
+  invalidateEmployerFits,
+} from "./confirmed-submission-details";
 import type { JobStore } from "./job-store";
 
 /**
@@ -263,6 +266,12 @@ export function createSendGuards(store: JobStore): SendGuards {
             receipt,
             submittedAtMs: submittedAtMs ?? Date.parse(updatedAt),
           });
+        }
+        const jobRow = sql("SELECT company FROM jobs WHERE id = ?").get(
+          application.job_id,
+        ) as { company: string } | undefined;
+        if (jobRow?.company) {
+          invalidateEmployerFits(store, jobRow.company, application.id);
         }
         store.notify({
           cause: "application",

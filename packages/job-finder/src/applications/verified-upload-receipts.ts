@@ -636,14 +636,18 @@ export function selectReviewWithSendSnapshot(
   currentReview: ApplicationReviewCard | null,
 ): ApplicationReviewCard | null {
   if (!snapshotReview) return currentReview;
-  if (snapshotReview.answers.length || !currentReview) {
+  if (
+    snapshotReview.answers.length ||
+    !currentReview ||
+    !currentReview.answers.length
+  ) {
     return snapshotReview;
   }
-  if (snapshotReview.attachments.length && !currentReview.attachments.length) {
-    return {
-      ...currentReview,
-      attachments: snapshotReview.attachments,
-    };
-  }
-  return currentReview;
+  // Preserve currentReview's answers when the final submit step showed no
+  // text fields, while always honoring the send snapshot's exact attachment
+  // list (including explicit [] so excluded attachments are never revived).
+  return {
+    ...currentReview,
+    attachments: snapshotReview.attachments,
+  };
 }

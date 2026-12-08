@@ -3,12 +3,14 @@ import {
   ApplicationResumeArtifactSchema,
   ApplicationReviewCardSchema,
   ApplyExecutionResultSchema,
+  normalizeEmployerKey,
   type ApplicationApplyUsageTotals,
   type ApplicationAttemptProgress,
   type ApplicationResumeArtifact,
   type ApplicationReviewCard,
   type ApplicationUploadInvalidation,
   type ApplyExecutionResult,
+  type JobStage,
   type ModelUsageTotals,
   type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
@@ -16,6 +18,7 @@ import {
   isVerificationMailboxUrl,
   sanitizeDurableMailboxEvidence,
   sanitizeRecordedUrl,
+  traceEvent,
 } from "@nestor/core/run-trace";
 import { profileDataDirectory, rebaseResumePdfPath } from "./document-paths";
 import {
@@ -517,34 +520,93 @@ export function ensureConfirmedSubmissionDetails(input: {
     existing.execution_json !== null &&
     existing.review_json !== null
   ) {
-    // Refresh cumulative usage totals if turns ran between immediate
-    // confirmation persistence and manual Stop / interruption.
-    if (cumulativeUsage && cumulativeUsage.calls > 0) {
+    const submittedAt = receipt.verifiedAt ?? receipt.attemptedAt;
+    let wasNotSubmitted = false;
+    try {
+      const parsedExec = ApplyExecutionResultSchema.parse(
+        JSON.parse(existing.execution_json),
+      );
+      wasNotSubmitted = parsedExec.state !== "submitted";
+      const isEarlyConfirmation =
+        parsedExec.checkpoints.length === 1 &&
+        parsedExec.checkpoints[0]?.id === `checkpoint_${jobId}_confirmed`;
+      const shouldRefreshUsage = Boolean(
+        cumulativeUsage &&
+        cumulativeUsage.calls > 0 &&
+        (isEarlyConfirmation || wasNotSubmitted) &&
+        cumulativeUsage.calls > (parsedExec.applyUsageTotals?.calls ?? 0),
+      );
+      if (wasNotSubmitted || shouldRefreshUsage) {
+        const updatedExec = ApplyExecutionResultSchema.parse({
+          ...parsedExec,
+          ...(wasNotSubmitted
+            ? {
+                state: "submitted" as const,
+                outcome: "submitted" as const,
+                submittedAt: parsedExec.submittedAt ?? submittedAt,
+                nextActionLabel: null,
+              }
+            : {}),
+          ...(shouldRefreshUsage && cumulativeUsage
+            ? {
+                applyUsageTotals: mergeMonotonicUsage(
+                  parsedExec.applyUsageTotals,
+                  cumulativeUsage,
+                  Math.max(usageAttemptCount, targetAttempt),
+                ),
+              }
+            : {}),
+        });
+        sql(
+          "UPDATE application_details SET execution_json = ? WHERE application_id = ? AND attempt = ?",
+        ).run(JSON.stringify(updatedExec), applicationId, targetAttempt);
+      }
+    } catch {
+      // Leave existing execution_json intact if parsing fails.
+    }
+    const invalidations = parsedProgress?.invalidatedUploadReceipts;
+    const sendSnapshot = parsedProgress?.sends?.find(
+      (entry) => entry.sendCallId === receipt.idempotencyKey,
+    );
+    if (invalidations?.length || (wasNotSubmitted && sendSnapshot?.review)) {
       try {
-        const parsedExec = ApplyExecutionResultSchema.parse(
-          JSON.parse(existing.execution_json),
+        const parsedReview = ApplicationReviewCardSchema.parse(
+          JSON.parse(existing.review_json),
         );
-        const isEarlyConfirmation =
-          parsedExec.checkpoints.length === 1 &&
-          parsedExec.checkpoints[0]?.id === `checkpoint_${jobId}_confirmed`;
-        if (
-          isEarlyConfirmation &&
-          cumulativeUsage.calls > (parsedExec.applyUsageTotals?.calls ?? 0)
-        ) {
-          const updatedExec = ApplyExecutionResultSchema.parse({
-            ...parsedExec,
-            applyUsageTotals: mergeMonotonicUsage(
-              parsedExec.applyUsageTotals,
-              cumulativeUsage,
-              Math.max(usageAttemptCount, targetAttempt),
+        let reconciledReview = parsedReview;
+        if (wasNotSubmitted && sendSnapshot?.review) {
+          const filteredSnapshot = ApplicationReviewCardSchema.parse(
+            filterInvalidatedCardAttachments(
+              sendSnapshot.review,
+              invalidations,
+              parsedProgress?.pageUrl,
             ),
-          });
+          );
+          reconciledReview =
+            filteredSnapshot.answers.length > 0 ||
+            parsedReview.answers.length === 0
+              ? filteredSnapshot
+              : {
+                  ...parsedReview,
+                  attachments: filteredSnapshot.attachments,
+                };
+        } else if (invalidations?.length) {
+          reconciledReview = ApplicationReviewCardSchema.parse(
+            filterInvalidatedCardAttachments(
+              parsedReview,
+              invalidations,
+              parsedProgress?.pageUrl,
+            ),
+          );
+        }
+        const reconciledJson = JSON.stringify(reconciledReview);
+        if (reconciledJson !== existing.review_json) {
           sql(
-            "UPDATE application_details SET execution_json = ? WHERE application_id = ? AND attempt = ?",
-          ).run(JSON.stringify(updatedExec), applicationId, targetAttempt);
+            "UPDATE application_details SET review_json = ? WHERE application_id = ? AND attempt = ?",
+          ).run(reconciledJson, applicationId, targetAttempt);
         }
       } catch {
-        // Leave existing execution_json intact if parsing fails.
+        // Leave existing review_json intact if parsing fails.
       }
     }
     return;
@@ -719,6 +781,35 @@ export function ensureConfirmedSubmissionDetails(input: {
   let executionJson = replacingNewerNonSubmittedAttempt
     ? null
     : (existing?.execution_json ?? null);
+  let upgradedExistingExecution = false;
+  if (executionJson !== null && !isExecutionSubmitted(executionJson)) {
+    try {
+      const parsedExec = ApplyExecutionResultSchema.parse(
+        JSON.parse(executionJson),
+      );
+      const updatedExec = ApplyExecutionResultSchema.parse({
+        ...parsedExec,
+        state: "submitted",
+        outcome: "submitted",
+        submittedAt: parsedExec.submittedAt ?? submittedAt,
+        nextActionLabel: null,
+        ...(cumulativeUsage &&
+        cumulativeUsage.calls > (parsedExec.applyUsageTotals?.calls ?? 0)
+          ? {
+              applyUsageTotals: mergeMonotonicUsage(
+                parsedExec.applyUsageTotals,
+                cumulativeUsage,
+                Math.max(usageAttemptCount, targetAttempt),
+              ),
+            }
+          : {}),
+      });
+      executionJson = JSON.stringify(updatedExec);
+      upgradedExistingExecution = true;
+    } catch {
+      executionJson = null;
+    }
+  }
   if (executionJson === null) {
     const parsedExistingReviewUrl = (() => {
       if (builtReviewCard?.pageUrl) return builtReviewCard.pageUrl;
@@ -774,15 +865,15 @@ export function ensureConfirmedSubmissionDetails(input: {
     executionJson = JSON.stringify(execution);
   }
 
-  if (replacingNewerNonSubmittedAttempt) {
+  if (replacingNewerNonSubmittedAttempt || upgradedExistingExecution) {
     sql(`INSERT INTO application_details
       (application_id, attempt, resume_artifact_json, execution_json, review_json, authority_envelope_id, profile_digest)
       VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(application_id) DO UPDATE SET
       attempt = excluded.attempt,
       resume_artifact_json = excluded.resume_artifact_json,
       execution_json = excluded.execution_json,
-      review_json = excluded.review_json,
-      authority_envelope_id = excluded.authority_envelope_id`).run(
+      review_json = ${replacingNewerNonSubmittedAttempt ? "excluded.review_json" : "COALESCE(application_details.review_json, excluded.review_json)"},
+      authority_envelope_id = ${replacingNewerNonSubmittedAttempt ? "excluded.authority_envelope_id" : "COALESCE(application_details.authority_envelope_id, excluded.authority_envelope_id)"}`).run(
       applicationId,
       detailAttempt,
       resumeArtifactJson,
@@ -857,4 +948,87 @@ export function finalizeConfirmedSubmissionProjection(input: {
     receipt.resultId,
     submittedAtMs,
   );
+}
+
+/**
+ * Queue the employer's listings in the same transaction as the new history.
+ * Active pipeline rows (`shortlisted`, `resume`) refresh automatically once
+ * Apply is idle (`fit_stale = 1`); already-scored `found` rows stay
+ * view-deferred (`fit_stale = 4`) until viewed in Find Jobs, avoiding
+ * hundreds-of-jobs mid-wave `fit_stale=1` churn while keeping explicit
+ * user-requested re-scores (`fit_stale = 5`) and already-queued rows intact.
+ * Keep the model's previous score visible until it can judge the new facts.
+ */
+export function invalidateEmployerFits(
+  store: JobStore,
+  company: string,
+  triggerApplicationId?: number | null,
+): void {
+  const key = normalizeEmployerKey(company);
+  if (!key) return;
+
+  const { sql } = store;
+  const companies = sql(
+    `SELECT DISTINCT company FROM jobs
+     WHERE stage IN ('found', 'shortlisted', 'resume')
+       AND hide_owner IS NOT 'closed_listing'`,
+  ).all() as { company: string }[];
+  const matching = companies
+    .filter((row) => normalizeEmployerKey(row.company) === key)
+    .map((row) => row.company);
+  if (!matching.length) return;
+
+  const rows = sql(
+    `UPDATE jobs SET fit_stale = CASE
+       WHEN fit_stale = 5 THEN 5
+       WHEN stage IN ('shortlisted', 'resume') THEN 1
+       WHEN fit_stale IN (1, 2) THEN fit_stale
+       WHEN fit_score >= 0 THEN 4
+       ELSE fit_stale
+     END
+     WHERE stage IN ('found', 'shortlisted', 'resume')
+       AND hide_owner IS NOT 'closed_listing'
+       AND company IN (SELECT value FROM json_each(?))
+     RETURNING id, stage, fit_stale, fit_score`,
+  ).all(JSON.stringify(matching)) as {
+    id: number;
+    stage: JobStage;
+    fit_stale: number;
+    fit_score: number;
+  }[];
+  if (!rows.length) return;
+  const jobIds = rows.map(({ id }) => id);
+  const priorityReadyIds = rows
+    .filter(
+      (row) =>
+        row.fit_score === -1 || row.fit_stale === 1 || row.fit_stale === 2,
+    )
+    .map(({ id }) => id);
+  const readyCount = rows.filter(
+    (row) =>
+      row.fit_score === -1 ||
+      row.fit_stale === 1 ||
+      row.fit_stale === 2 ||
+      row.fit_stale === 5,
+  ).length;
+  const deferredCount = rows.filter((row) => row.fit_stale === 4).length;
+  traceEvent("fit_employer_invalidated", {
+    company,
+    jobIds,
+    count: jobIds.length,
+    readyCount,
+    deferredCount,
+    ...(triggerApplicationId != null ? { triggerApplicationId } : {}),
+  });
+  store.notify({
+    cause: "application_fit",
+    stages: [...new Set(rows.map((row) => row.stage))],
+    ids:
+      jobIds.length <= 200
+        ? jobIds
+        : priorityReadyIds.length <= 200
+          ? priorityReadyIds
+          : null,
+    searchId: null,
+  });
 }

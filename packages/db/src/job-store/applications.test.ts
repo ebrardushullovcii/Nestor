@@ -7005,3 +7005,256 @@ it("resolving an uncertain send via send-guards projects stage, application_deta
   // Attempt 2's newer draft PDF was archived separately, never lost or conflated!
   expect(applications.getResumeArtifact(rowP2.id, 2)?.sha256).toBe(shaV2);
 });
+
+it("send-guards resolution upgrades existing ready execution to submitted, invalidates sibling employer fits, and saveConfirmedSubmissionWork survives a Stop-before-finally race", async () => {
+  const { jobs: store, applications } = open();
+  const guards = createSendGuards(store);
+  const at = "2026-12-08T03:15:00.000Z";
+  const [job1, jobSibling, jobStopRace] = add(store, 3) as [
+    number,
+    number,
+    number,
+  ];
+  store
+    .sql("UPDATE jobs SET company = ?, url = ?, apply_url = ? WHERE id = ?")
+    .run(
+      "Upgrade Corp",
+      "https://ats.upgrade.test/roles/1",
+      "https://ats.upgrade.test/roles/1/apply",
+      job1,
+    );
+  store
+    .sql(
+      "UPDATE jobs SET company = ?, url = ?, apply_url = ?, stage = 'found', fit_score = 88, fit_stale = 0 WHERE id = ?",
+    )
+    .run(
+      "Upgrade Corp",
+      "https://ats.upgrade.test/roles/2",
+      "https://ats.upgrade.test/roles/2/apply",
+      jobSibling,
+    );
+  store.setStage([job1], "shortlisted");
+
+  applications.applyJobs({ selection: { ids: [job1] } });
+  const row = applications.claimNext()!;
+  const sha = "88".repeat(32);
+  const resume = {
+    id: `resume_${job1}_v1`,
+    jobId: String(job1),
+    source: "tailored_export" as const,
+    fileName: "upgrade.pdf",
+    sourceDocumentId: null,
+    exportArtifactId: null,
+    filePath: path.resolve("upgrade.pdf"),
+    sha256: sha,
+    approvedAt: at,
+  };
+  expect(
+    applications.saveWork(row.id, {
+      attempt: row.attempt,
+      resumeArtifact: resume,
+      execution: ApplyExecutionResultSchema.parse({
+        state: "ready",
+        summary: "Prepared form.",
+        detail: "Ready to submit.",
+        submittedAt: null,
+        outcome: null,
+        checkpoints: [],
+        questions: [],
+        blocker: null,
+        listingSignalEvidence: null,
+        consentDecisions: [],
+        replay: {
+          sourceInstructionArtifactId: null,
+          sourceDebugEvidenceRefIds: [],
+          lastUrl: "https://ats.upgrade.test/roles/1/apply",
+          checkpointUrls: [],
+        },
+        visualEvidence: [],
+        visualObservationSets: [],
+        visualCheckpoints: [],
+        nextActionLabel: "Send application",
+        modelUse: [],
+        questionContexts: [],
+        applyUsageTotals: null,
+        skipReason: null,
+      }),
+      reviewCard: {
+        siteLabel: "Upgrade Corp",
+        pageUrl: "https://ats.upgrade.test/roles/1/apply",
+        answers: [
+          {
+            question: "Full Name",
+            answer: "Alex Upgrade",
+            source: "your profile",
+            written: false,
+            groundedIn: [],
+          },
+        ],
+        attachments: [
+          {
+            field: "Resume",
+            label: "Resume",
+            fileName: "stale.pdf",
+            savedSha256: sha,
+          },
+        ],
+        letter: null,
+        waitingOnYou: [],
+        preparedAt: at,
+      },
+      authorityEnvelopeId: "env_upgrade",
+      profileDigest: "digest-upgrade",
+    }),
+  ).toBe(true);
+  applications.saveAttemptProgress(row.id, row.attempt, {
+    pageUrl: "https://ats.upgrade.test/roles/1/apply",
+    step: { label: null, index: null, total: null },
+    filledFields: ["Full Name"],
+    uploadedFiles: [],
+    invalidatedUploadReceipts: [
+      {
+        field: "Resume",
+        fileName: "stale.pdf",
+        origin: "https://ats.upgrade.test",
+        pageUrl: "https://ats.upgrade.test/roles/1/apply",
+        reason: "removed",
+      },
+    ],
+  });
+
+  const uncertain = SubmissionOutcomeRecordSchema.parse({
+    id: "out_upgrade_uncertain",
+    preflightId: "pre_upgrade",
+    idempotencyKey: "key_upgrade",
+    authorityEnvelopeId: "env_upgrade",
+    authorityRevision: 1,
+    jobId: String(job1),
+    applicationRecordId: `application_${row.id}`,
+    runId: `application_run_${row.id}`,
+    resultId: `application_${row.id}_attempt_${row.attempt}`,
+    outcome: "outcome_uncertain",
+    attemptedAt: at,
+    verifiedAt: null,
+    evidence: [],
+    retry: { eligible: false, blockReason: "outcome_uncertain" },
+  });
+  store
+    .sql(
+      "INSERT INTO send_keys (id, idempotency_key, preflight_id, value) VALUES (?, ?, ?, ?)",
+    )
+    .run(
+      "sk_upgrade",
+      uncertain.idempotencyKey,
+      uncertain.preflightId,
+      JSON.stringify({
+        id: "sk_upgrade",
+        idempotencyKey: uncertain.idempotencyKey,
+        preflightId: uncertain.preflightId,
+        authorityEnvelopeId: "env_upgrade",
+        authorityRevision: 1,
+        jobId: String(job1),
+        applicationRecordId: uncertain.applicationRecordId,
+        runId: uncertain.runId,
+        resultId: uncertain.resultId,
+        status: "outcome_uncertain",
+        outcome: "outcome_uncertain",
+        outcomeId: uncertain.id,
+        revision: 1,
+        createdAt: at,
+        updatedAt: at,
+        armedAt: at,
+        revokedAt: null,
+      }),
+    );
+  store
+    .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+    .run(uncertain.id, String(job1), JSON.stringify(uncertain));
+  expect(applications.followSendLedger(row.id, row.attempt, uncertain)).toBe(
+    true,
+  );
+
+  // Reset sibling fit_stale to 0 right before resolveSubmissionOutcome so we
+  // prove send-guards itself triggers the invalidation (0 -> 4 for scored found).
+  store.sql("UPDATE jobs SET fit_stale = 0 WHERE id = ?").run(jobSibling);
+  expect(
+    (
+      store.sql("SELECT fit_stale FROM jobs WHERE id = ?").get(jobSibling) as {
+        fit_stale: number;
+      }
+    ).fit_stale,
+  ).toBe(0);
+
+  // Resolve to submitted via send-guards -> must upgrade ready -> submitted,
+  // filter invalidated attachment, AND mark already-scored found sibling fit_stale = 4!
+  const confirmed = SubmissionOutcomeRecordSchema.parse({
+    ...uncertain,
+    id: "out_upgrade_confirmed",
+    outcome: "submitted",
+    verifiedAt: at,
+    evidence: [
+      {
+        id: "ev_up",
+        kind: "employer_site_state",
+        observedAt: at,
+        destination: {
+          origin: "https://ats.upgrade.test",
+          safePath: "/roles/1/thanks",
+        },
+        artifactRefId: null,
+        summary: "Confirmed.",
+      },
+    ],
+    retry: { eligible: false, blockReason: "submission_confirmed" },
+  });
+  const res = await guards.resolveSubmissionOutcome({
+    expectedOutcomeId: uncertain.id,
+    expectedIdempotencyRevision: 1,
+    revisedAt: at,
+    outcome: confirmed,
+  });
+  expect(res.status).toBe("recorded");
+  const upgradedWork = applications.getWork(row.id);
+  expect(upgradedWork?.execution.state).toBe("submitted");
+  expect(upgradedWork?.execution.outcome).toBe("submitted");
+  expect(upgradedWork?.reviewCard?.attachments).toEqual([]);
+  const siblingRow = store
+    .sql("SELECT fit_stale FROM jobs WHERE id = ?")
+    .get(jobSibling) as { fit_stale: number };
+  expect(siblingRow.fit_stale).toBe(4);
+
+  // Stop-before-finally race: saveConfirmedSubmissionWork accepts state === "stopped"
+  // when execution.state === "submitted" and currentAttempt matches.
+  store.setStage([jobStopRace], "shortlisted");
+  applications.applyJobs({ selection: { ids: [jobStopRace] } });
+  const raceRow = applications.claimNext()!;
+  expect(applications.stop(raceRow.id)).toBe(true);
+  expect(applications.getApplication(raceRow.id)?.state).toBe("stopped");
+  expect(
+    applications.saveConfirmedSubmissionWork(raceRow.id, {
+      currentAttempt: raceRow.attempt,
+      attempt: raceRow.attempt,
+      resumeArtifact: { ...resume, id: "r_race", jobId: String(jobStopRace) },
+      execution: {
+        ...upgradedWork!.execution,
+        state: "submitted",
+        outcome: "submitted",
+        applyUsageTotals: {
+          calls: 9,
+          unreportedCalls: 0,
+          inputTokens: 900,
+          outputTokens: 90,
+          cachedInputTokens: 0,
+          reasoningTokens: 0,
+          preparationAttempts: 1,
+        },
+      },
+      reviewCard: upgradedWork!.reviewCard,
+      authorityEnvelopeId: "env_race",
+      profileDigest: "digest-race",
+    }),
+  ).toBe(true);
+  expect(
+    applications.getWork(raceRow.id)?.execution.applyUsageTotals?.calls,
+  ).toBe(9);
+});

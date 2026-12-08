@@ -11373,6 +11373,91 @@ it("resolves uncertain sends via reportSendByPerson with full details projection
     );
     const receipt = f.applications.getSubmissionReceipt(row2.id)!;
     expect(JSON.stringify(receipt)).not.toContain("mail.google.com");
-    expect(f.applications.getWork(row2.id)?.resumeArtifact.sha256).toBe(shaV1);
+    const finalWork = f.applications.getWork(row2.id);
+    expect(finalWork?.resumeArtifact.sha256).toBe(shaV1);
+    expect(finalWork?.execution.state).toBe("submitted");
+    expect(finalWork?.reviewCard?.answers[0]?.answer).toBe("Sent on Attempt 1");
+  }
+
+  // Subcase 3 (Add-P1 #B + Prior #3 missing prior resume): Out-of-band
+  // recordSendOutcome with prePressSnapshot persists auxiliary answers & PDF
+  // immediately before Stop; missing prior-attempt PDF never substitutes Attempt 2's draft.
+  {
+    const f = await setup(1);
+    const guards = createSendGuards(f.jobs);
+    f.deps.authorityRepository = guards;
+    f.seed.settings.applicationAutomationMode = "autonomous_submit";
+    await f.service.start();
+    f.applications.applyJobs(
+      { selection: { ids: f.ids } },
+      "autonomous_submit",
+    );
+    await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+    const row = f.applications.getApplication(
+      f.applications.listApplications({}).rows[0]!.id,
+    )!;
+    const atsUrl = "https://ats.oob-persist.test/apply/99";
+    const oobSha = "99".repeat(32);
+
+    const recorded = await preparation.recordSendOutcome!({
+      sendCallId: "oob_aux_snapshot_send",
+      outcome: "confirmed",
+      evidence: "Application received on employer ATS.",
+      pageUrl: atsUrl,
+      prePressSnapshot: {
+        observation: {
+          pageUrl: atsUrl,
+          headings: ["Apply for Engineer"],
+          step: { label: null, index: null, total: null },
+          answeredFields: ["Full Name"],
+          missingRequiredFields: [],
+          invalidFields: [],
+        },
+        review: {
+          reviewFilled: [
+            {
+              fieldKey: `${atsUrl}||text:name|Full Name`,
+              ref: "c0",
+              label: "Full Name",
+              control: "text" as const,
+              questionKind: "other" as const,
+              at: "2026-12-08T03:20:00.000Z",
+              answer: {
+                value: "Alex OOB",
+                kind: "other" as const,
+                sourceId: "profile.fullName",
+                sourceKind: "profile" as const,
+                provenanceLabel: "your profile",
+                groundedIn: ["Profile full name"],
+              },
+            },
+          ],
+          reviewAttachments: [
+            {
+              controlLabel: "Resume",
+              label: "Resume",
+              documentId: "doc_oob",
+              fileName: "oob-resume.pdf",
+              savedSha256: oobSha,
+              fieldKey: `${atsUrl}||file:resume|Resume`,
+              at: "2026-12-08T03:20:01.000Z",
+            },
+          ],
+          reviewObservedFieldKeys: [`${atsUrl}||text:name|Full Name`],
+        },
+      },
+    });
+    expect(recorded.recorded).toBe(true);
+
+    // Stop immediately before finish — durable details and progress sends must already hold aux answers & PDF!
+    await f.service.stopApplication(row.id);
+    const workAfterStop = f.applications.getWork(row.id);
+    expect(workAfterStop?.execution.state).toBe("submitted");
+    expect(workAfterStop?.reviewCard?.pageUrl).toBe(atsUrl);
+    expect(workAfterStop?.reviewCard?.answers[0]?.answer).toBe("Alex OOB");
+    expect(workAfterStop?.reviewCard?.attachments[0]?.fileName).toBe(
+      "oob-resume.pdf",
+    );
+    expect(workAfterStop?.reviewCard?.attachments[0]?.savedSha256).toBe(oobSha);
   }
 });

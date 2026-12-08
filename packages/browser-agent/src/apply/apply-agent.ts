@@ -131,7 +131,8 @@ import {
 } from "./auxiliary-tab-handoff";
 import {
   buildEmployerAuxiliaryPrePressSnapshot,
-  captureLiveEmployerAuxiliarySendSnapshot,
+  buildLiveEmployerAuxiliaryPrePressSnapshot,
+  type EmployerAuxiliaryPrePressResult,
   type EmployerAuxiliarySendSnapshot,
 } from "./employer-auxiliary-send";
 import {
@@ -177,6 +178,7 @@ interface RecordedSendPress {
   url: string | null;
   control: PressControl;
   tabId?: string;
+  privateTab?: true;
   verificationForm?: { url: string | null; control: PressControl };
 }
 
@@ -412,6 +414,15 @@ async function runApplyAgentPrivate(
   const employerAuxiliarySendSnapshots = new Map<
     string,
     EmployerAuxiliarySendSnapshot
+  >();
+  const primarySendSnapshots = new Map<
+    string,
+    {
+      finalUrl: string | null;
+      reviewFilled: ApplyAgentResult["filled"];
+      observedFieldKeys: string[];
+      attachments: ApplyAgentResult["attachments"];
+    }
   >();
   const getOrCreateAuxTabForm = (tabId: string): AuxiliaryTabFormState => {
     let state = auxiliaryTabForms.get(tabId);
@@ -2306,8 +2317,18 @@ async function runApplyAgentPrivate(
     observation: ApplyFormObservation | null,
     preCloseSafePageUrl?: string | null,
   ): string | null => {
-    const pressUrl = pressedSends.get(sendCallId)?.url;
-    if (pressUrl) return pressUrl;
+    const press = pressedSends.get(sendCallId);
+    if (press?.url) {
+      // Allow explicit mailbox-compose presses on recognized mailbox hosts
+      // (whose durable destination is sanitized by the service), while never
+      // leaking a private tab that redirected to an unrecognized host.
+      const redirectedPrivateTab = Boolean(
+        (press.privateTab ||
+          (press.tabId && privateAuxiliaryTabs.has(press.tabId))) &&
+        !isVerificationMailboxUrl(press.url),
+      );
+      if (!redirectedPrivateTab) return press.url;
+    }
     if (preCloseSafePageUrl && !isVerificationMailboxUrl(preCloseSafePageUrl)) {
       return preCloseSafePageUrl;
     }
@@ -2342,7 +2363,7 @@ async function runApplyAgentPrivate(
     callId: string,
     preCloseObservation: ApplyFormObservation | null,
     preCloseSafePageUrl: string | null,
-    pendingAuxSnapshot: EmployerAuxiliarySendSnapshot | null,
+    pendingAuxPrePress: EmployerAuxiliaryPrePressResult | null,
   ): Promise<string | null> => {
     const knownSendCallId =
       report.sendCallId ?? [...sendDecisions.keys()].at(-1);
@@ -2363,6 +2384,15 @@ async function runApplyAgentPrivate(
         preCloseObservation,
         preCloseSafePageUrl,
       ),
+      ...(report.outcome === "confirmed" &&
+      pendingAuxPrePress &&
+      !employerAuxiliarySendSnapshots.has(sendCallId) &&
+      canBindAuxiliarySnapshotToSend(
+        sendCallId,
+        pendingAuxPrePress.sendSnapshot.tabId,
+      )
+        ? { prePressSnapshot: pendingAuxPrePress.prePressSnapshot }
+        : {}),
       ...(report.outcome === "waiting"
         ? { verificationForm: verificationFormForReport(sendCallId) }
         : {}),
@@ -2371,17 +2401,24 @@ async function runApplyAgentPrivate(
     const recordedCallId = result.sendCallId ?? sendCallId;
     if (
       report.outcome === "confirmed" &&
-      pendingAuxSnapshot &&
+      !result.priorAttempt &&
+      pendingAuxPrePress &&
       !employerAuxiliarySendSnapshots.has(recordedCallId) &&
-      canBindAuxiliarySnapshotToSend(recordedCallId, pendingAuxSnapshot.tabId)
+      canBindAuxiliarySnapshotToSend(
+        recordedCallId,
+        pendingAuxPrePress.sendSnapshot.tabId,
+      )
     ) {
-      employerAuxiliarySendSnapshots.set(recordedCallId, pendingAuxSnapshot);
+      employerAuxiliarySendSnapshots.set(
+        recordedCallId,
+        pendingAuxPrePress.sendSnapshot,
+      );
       if (
         !sendAttachmentSnapshots.has(recordedCallId) &&
-        pendingAuxSnapshot.attachments.length > 0
+        pendingAuxPrePress.sendSnapshot.attachments.length > 0
       ) {
         sendAttachmentSnapshots.set(recordedCallId, [
-          ...pendingAuxSnapshot.attachments,
+          ...pendingAuxPrePress.sendSnapshot.attachments,
         ]);
       }
     }
@@ -2469,7 +2506,7 @@ async function runApplyAgentPrivate(
         !isVerificationMailboxUrl(preCloseObservation.url)
           ? preCloseObservation.url
           : null;
-      let pendingOutOfBandAuxSnapshot: EmployerAuxiliarySendSnapshot | null =
+      let pendingOutOfBandAuxPrePress: EmployerAuxiliaryPrePressResult | null =
         null;
       // If confirming an out-of-band send on the active bound employer
       // auxiliary tab via finish.sendOutcome, capture its snapshot before
@@ -2488,8 +2525,8 @@ async function runApplyAgentPrivate(
           !(targetSendId && employerAuxiliarySendSnapshots.has(targetSendId)) &&
           canBindAuxiliarySnapshotToSend(targetSendId, activeAux.id)
         ) {
-          pendingOutOfBandAuxSnapshot =
-            captureLiveEmployerAuxiliarySendSnapshot({
+          pendingOutOfBandAuxPrePress =
+            buildLiveEmployerAuxiliaryPrePressSnapshot({
               observation: before,
               activeAuxTabId: activeAux.id,
               auxiliaryTabForms,
@@ -2542,7 +2579,7 @@ async function runApplyAgentPrivate(
           callId,
           preCloseObservation,
           preCloseSafePageUrl,
-          pendingOutOfBandAuxSnapshot,
+          pendingOutOfBandAuxPrePress,
         );
         if (error) {
           if (pendingAuxiliaryHandoff) {
@@ -3100,12 +3137,19 @@ async function runApplyAgentPrivate(
                 owner.frame === sendFrame))
           );
         };
+        const matchesSendOrigin = (key: string): boolean => {
+          if (!sendEffectiveOrigin) return true;
+          const ownerOrigin = fieldEffectiveOrigin(key);
+          return !ownerOrigin || ownerOrigin === sendEffectiveOrigin;
+        };
         // A send control can sit outside the actual fields' form or group.
         const hasMatchingField = [...currentScreenFields].some(
-          (key) => onSendPage(key) && matchesSendOwner(key),
+          (key) =>
+            onSendPage(key) && matchesSendOrigin(key) && matchesSendOwner(key),
         );
         const inSendingForm = (key: string) =>
           onSendPage(key) &&
+          matchesSendOrigin(key) &&
           (!hasMatchingField ||
             matchesSendOwner(key) ||
             (!sendControl?.scopeKey && !activeFieldOwners.has(key)));
@@ -3167,6 +3211,13 @@ async function runApplyAgentPrivate(
           const nativeKey = tracked.nativeFieldKey ?? key;
           const attachmentOrigin =
             activeFieldOwners.get(nativeKey)?.frameOrigin ?? tracked.origin;
+          if (
+            sendEffectiveOrigin &&
+            attachmentOrigin &&
+            attachmentOrigin !== sendEffectiveOrigin
+          ) {
+            return false;
+          }
           const retainedOffScreen =
             Boolean(sendEffectiveOrigin) &&
             attachmentOrigin === sendEffectiveOrigin &&
@@ -3198,6 +3249,14 @@ async function runApplyAgentPrivate(
           }
           const attachmentOrigin =
             fieldOwners.get(key)?.frameOrigin ?? tracked?.origin;
+          if (
+            sendEffectiveOrigin &&
+            attachmentOrigin &&
+            attachmentOrigin !== sendEffectiveOrigin
+          ) {
+            reviewAttachments.delete(key);
+            continue;
+          }
           const retainedOffScreen =
             Boolean(sendEffectiveOrigin) &&
             attachmentOrigin === sendEffectiveOrigin &&
@@ -3379,6 +3438,14 @@ async function runApplyAgentPrivate(
                 sendCallId,
                 employerAuxPrePress.sendSnapshot,
               );
+            } else if (!activeAuxiliaryTab) {
+              primarySendSnapshots.set(sendCallId, {
+                finalUrl:
+                  sanitizeRecordedUrl(prePress.url) ?? prePress.url ?? null,
+                reviewFilled: [...submitReviewFilled],
+                observedFieldKeys: [...observedFields],
+                attachments: [...submitReviewAttachments],
+              });
             }
           }
           sendToolCalls.set(callId, sendCallId);
@@ -3405,6 +3472,9 @@ async function runApplyAgentPrivate(
             at: now().toISOString(),
             url: prePress.url ?? null,
             ...(tabId ? { tabId } : {}),
+            ...(tabId && isPrivateAuxTab(prePress, tabId)
+              ? { privateTab: true as const }
+              : {}),
             control: sendControl ?? {
               ref: decision.actionRef,
               label: decision.actionLabel,
@@ -4157,10 +4227,36 @@ async function runApplyAgentPrivate(
           content:
             "Verification-only check cannot arm or continue a waiting verification step. Record confirmed, failed, or uncertain based on employer site and mailbox evidence.",
         };
+      let outOfBandAuxPrePress: EmployerAuxiliaryPrePressResult | null = null;
+      if (
+        parsed.data.outcome === "confirmed" &&
+        !employerAuxiliarySendSnapshots.has(parsed.data.sendCallId) &&
+        page
+      ) {
+        const activeAux = auxiliaryTab(page);
+        if (
+          activeAux &&
+          isTrackedEmployerAuxTab(page, activeAux.id) &&
+          canBindAuxiliarySnapshotToSend(parsed.data.sendCallId, activeAux.id)
+        ) {
+          outOfBandAuxPrePress = buildLiveEmployerAuxiliaryPrePressSnapshot({
+            observation: page,
+            activeAuxTabId: activeAux.id,
+            auxiliaryTabForms,
+            reviewAttachments,
+            attemptedAttachments,
+            isSafeValue: isSafeReviewEntry,
+            redactText: redactVerificationText,
+          });
+        }
+      }
       const result = await config.recordSendOutcome({
         ...parsed.data,
         evidence: sanitizeDurableMailboxEvidence(parsed.data.evidence),
         pageUrl: safeSendReportPageUrl(parsed.data.sendCallId, page),
+        ...(outOfBandAuxPrePress
+          ? { prePressSnapshot: outOfBandAuxPrePress.prePressSnapshot }
+          : {}),
         ...(parsed.data.outcome === "waiting"
           ? {
               verificationForm: verificationFormForReport(
@@ -4181,6 +4277,7 @@ async function runApplyAgentPrivate(
         const buckets = sendOutcomeBuckets();
         const sendPress = pressedSends.get(sendCallId);
         const privateSendUrl =
+          Boolean(sendPress?.privateTab) ||
           (sendPress?.tabId && privateAuxiliaryTabs.has(sendPress.tabId)) ||
           Boolean(
             page &&
@@ -4200,35 +4297,25 @@ async function runApplyAgentPrivate(
         });
         if (
           parsed.data.outcome === "confirmed" &&
+          !result.priorAttempt &&
+          outOfBandAuxPrePress &&
           !employerAuxiliarySendSnapshots.has(sendCallId) &&
-          page
+          canBindAuxiliarySnapshotToSend(
+            sendCallId,
+            outOfBandAuxPrePress.sendSnapshot.tabId,
+          )
         ) {
-          const activeAux = auxiliaryTab(page);
+          employerAuxiliarySendSnapshots.set(
+            sendCallId,
+            outOfBandAuxPrePress.sendSnapshot,
+          );
           if (
-            activeAux &&
-            isTrackedEmployerAuxTab(page, activeAux.id) &&
-            canBindAuxiliarySnapshotToSend(sendCallId, activeAux.id)
+            !sendAttachmentSnapshots.has(sendCallId) &&
+            outOfBandAuxPrePress.sendSnapshot.attachments.length > 0
           ) {
-            const captured = captureLiveEmployerAuxiliarySendSnapshot({
-              observation: page,
-              activeAuxTabId: activeAux.id,
-              auxiliaryTabForms,
-              reviewAttachments,
-              attemptedAttachments,
-              isSafeValue: isSafeReviewEntry,
-              redactText: redactVerificationText,
-            });
-            if (captured) {
-              employerAuxiliarySendSnapshots.set(sendCallId, captured);
-              if (
-                !sendAttachmentSnapshots.has(sendCallId) &&
-                captured.attachments.length > 0
-              ) {
-                sendAttachmentSnapshots.set(sendCallId, [
-                  ...captured.attachments,
-                ]);
-              }
-            }
+            sendAttachmentSnapshots.set(sendCallId, [
+              ...outOfBandAuxPrePress.sendSnapshot.attachments,
+            ]);
           }
         }
         ledgerSummary = [
@@ -4470,7 +4557,8 @@ async function runApplyAgentPrivate(
             context.signal?.throwIfAborted();
             if (result.kind !== "ok") return result;
             for (const [sendCallId, watch] of sendWatches)
-              await saveLateSendRequests(sendCallId, watch);
+              await saveLateSendRequestsSafely(sendCallId, watch);
+            context.signal?.throwIfAborted();
             const send = unresolvedSendsFact();
             const lineage = actionLineageFact();
             const latestSend = send || (lastSendFact ? noOpenSends : "");
@@ -4627,12 +4715,19 @@ async function runApplyAgentPrivate(
       selectedSendId !== undefined
         ? (employerAuxiliarySendSnapshots.get(selectedSendId) ?? null)
         : null;
+    const submittedPrimarySnapshot =
+      selectedSendId !== undefined && !submittedAuxiliarySnapshot
+        ? (primarySendSnapshots.get(selectedSendId) ?? null)
+        : null;
     const finalReviewFilled = (): ApplyAgentResult["filled"] => {
       if (useAuxiliaryHandoff) {
         return handoffAuxiliaryTabSnapshot!.reviewFilled;
       }
       if (submittedAuxiliarySnapshot) {
         return submittedAuxiliarySnapshot.reviewFilled;
+      }
+      if (submittedPrimarySnapshot) {
+        return submittedPrimarySnapshot.reviewFilled;
       }
       const current = safeReviewFilled();
       if (!ownBrowserHandoff || sendOutcome === "submitted") {
@@ -4651,6 +4746,9 @@ async function runApplyAgentPrivate(
     const finalReviewAttachments = () => {
       if (submittedAuxiliarySnapshot) {
         return [...submittedAuxiliarySnapshot.attachments];
+      }
+      if (submittedPrimarySnapshot) {
+        return [...submittedPrimarySnapshot.attachments];
       }
       return resolveFinalReviewAttachments({
         sendOutcome,
@@ -4717,7 +4815,11 @@ async function runApplyAgentPrivate(
         ? handoffAuxiliaryTabSnapshot!.finalUrl
         : submittedAuxiliarySnapshot
           ? submittedAuxiliarySnapshot.finalUrl
-          : ((primaryObservation as ApplyFormObservation | null)?.url ?? null),
+          : submittedPrimarySnapshot?.finalUrl !== undefined &&
+              submittedPrimarySnapshot.finalUrl !== null
+            ? submittedPrimarySnapshot.finalUrl
+            : ((primaryObservation as ApplyFormObservation | null)?.url ??
+              null),
       ...(ownBrowserHandoff && sendOutcome !== "submitted"
         ? {
             handoffEntryUrl: useAuxiliaryHandoff
@@ -4736,7 +4838,9 @@ async function runApplyAgentPrivate(
         ? handoffAuxiliaryTabSnapshot!.observedFieldKeys
         : submittedAuxiliarySnapshot
           ? submittedAuxiliarySnapshot.observedFieldKeys
-          : [...observedFields],
+          : submittedPrimarySnapshot
+            ? submittedPrimarySnapshot.observedFieldKeys
+            : [...observedFields],
       reviewAttachments: finalReviewAttachments(),
       ...((
         useAuxiliaryHandoff

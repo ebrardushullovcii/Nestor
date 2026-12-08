@@ -44,11 +44,17 @@ export function parseReceiptAttemptNumber(
 export function resolveSafeSendDestinationUrl(
   rawPageUrl: string | null | undefined,
   fallbackUrl: string,
+  extraFallbacks?: readonly (string | null | undefined)[],
 ): URL {
   const safe = safeHttpUrl(rawPageUrl);
   if (safe) return new URL(safe);
   const safeFallback = safeHttpUrl(fallbackUrl);
-  return new URL(safeFallback ?? fallbackUrl);
+  if (safeFallback) return new URL(safeFallback);
+  for (const candidate of extraFallbacks ?? []) {
+    const safeCandidate = safeHttpUrl(candidate);
+    if (safeCandidate) return new URL(safeCandidate);
+  }
+  return new URL("https://application.invalid/");
 }
 
 /**
