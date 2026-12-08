@@ -575,7 +575,7 @@ export function describeActiveProofProvenance(input: {
   return {
     summary: null,
     detail:
-      "Active attribution: Unattributed (models will not assign this metric to an employer).",
+      "Active attribution: No explicit link saved (matches a saved role or project only if uniquely grounded in its achievements; otherwise shown as unattributed).",
   };
 }
 

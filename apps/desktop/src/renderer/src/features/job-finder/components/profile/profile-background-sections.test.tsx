@@ -245,7 +245,7 @@ describe("proof-bank experience link picker in Profile Background and Setup", ()
       "Active attribution: Project: LedgerBench — Creator.",
     );
     expect(bgHost.textContent).not.toContain(
-      "Active attribution: Unattributed",
+      "Active attribution: No explicit link saved",
     );
 
     act(() => {
@@ -266,7 +266,29 @@ describe("proof-bank experience link picker in Profile Background and Setup", ()
       "Active attribution: Project: LedgerBench — Creator.",
     );
     expect(setupHost.textContent).not.toContain(
-      "Active attribution: Unattributed",
+      "Active attribution: No explicit link saved",
+    );
+  });
+
+  it("accurately describes blank proof attribution as conditional on unique achievement grounding", () => {
+    const blankProfile = createTestProfile({
+      proofBank: [
+        CandidateProofBankEntrySchema.parse({
+          id: "proof_blank",
+          title: "Latency win",
+          claim: "Cut query latency by 55%.",
+        }),
+      ],
+    });
+
+    const host = render(
+      <BackgroundHarness experienceOptions={[]} profile={blankProfile} />,
+    );
+    expect(host.textContent).toContain(
+      "Active attribution: No explicit link saved (matches a saved role or project only if uniquely grounded in its achievements; otherwise shown as unattributed).",
+    );
+    expect(host.textContent).not.toContain(
+      "models will not assign this metric to an employer",
     );
   });
 });

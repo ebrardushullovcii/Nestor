@@ -2120,6 +2120,16 @@ function recordDetailsAlreadySaved(
   return Object.entries(incoming).every(([key, value]) => {
     if (key === "id" || key === "isDraft" || value === null) return true;
     if (Array.isArray(value)) {
+      if (key === "projectIds" || key === "linkIds") {
+        const savedExactIds = new Set(
+          toStringArray(saved[key])
+            .map((item) => item.trim())
+            .filter(Boolean),
+        );
+        return toStringArray(value).every((item) =>
+          savedExactIds.has(item.trim()),
+        );
+      }
       const savedValues = new Set(toStringArray(saved[key]).map(normalizeText));
       return toStringArray(value).every((item) =>
         savedValues.has(normalizeText(item)),
@@ -2127,6 +2137,12 @@ function recordDetailsAlreadySaved(
     }
     if (typeof value === "string") {
       if (!value.trim()) return true;
+      if (key === "experienceId") {
+        return (
+          value.trim() ===
+          (typeof saved[key] === "string" ? saved[key].trim() : "")
+        );
+      }
       if (
         key === "summary" &&
         toNarrativeStringArray(saved.achievements).some(

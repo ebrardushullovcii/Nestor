@@ -951,4 +951,139 @@ describe("resume import preserves saved facts", () => {
       linkIds: ["LinkA", "linka"],
     });
   });
+
+  test("import never attaches a saved role-only proof's metrics or context to an employer, and reconciliation retains case-distinct linkIds", () => {
+    const saved = savedProfile();
+    const seededProfile: CandidateProfile = {
+      ...saved,
+      experiences: [
+        ...saved.experiences,
+        {
+          id: "exp_orchid_principal",
+          companyName: "Orchid",
+          companyUrl: null,
+          title: "Principal Engineer",
+          employmentType: "Full-time",
+          location: "Remote",
+          workMode: ["remote"],
+          startDate: "2023-01",
+          endDate: null,
+          isCurrent: true,
+          isDraft: false,
+          summary: "Led distributed systems.",
+          achievements: ["Built billing architecture."],
+          skills: ["Go"],
+          domainTags: [],
+          peopleManagementScope: null,
+          ownershipScope: null,
+        },
+      ],
+      proofBank: [
+        ...saved.proofBank,
+        {
+          id: "proof_role_only_99",
+          title: "Billing architecture",
+          claim: "Built billing architecture.",
+          heroMetric: "99% cost reduction",
+          supportingContext: "Independent advisory benchmark.",
+          experienceId: null,
+          employerName: null,
+          roleTitle: "Principal Engineer",
+          roleFamilies: [],
+          projectIds: [],
+          linkIds: [],
+        },
+        {
+          id: "proof_case_link",
+          title: "Published benchmark",
+          claim: "Published distributed storage benchmark.",
+          heroMetric: null,
+          supportingContext: null,
+          experienceId: null,
+          employerName: "Orchid",
+          roleTitle: "Principal Engineer",
+          roleFamilies: [],
+          projectIds: [],
+          linkIds: ["LinkA"],
+        },
+      ],
+    };
+
+    const incomingCandidates = [
+      // 1. Incoming Orchid proof repeating claim WITHOUT 99% or context must NOT absorb role-only 99% / context.
+      candidate("proof_point", "record", {
+        title: "Billing architecture",
+        claim: "Built billing architecture.",
+        employerName: "Orchid",
+        roleTitle: "Principal Engineer",
+      }),
+      // 2. Incoming identical proof adding lowercase `linka` must NOT be rejected as already_matches_workspace_value.
+      candidate("proof_point", "record", {
+        title: "Published benchmark",
+        claim: "Published distributed storage benchmark.",
+        employerName: "Orchid",
+        roleTitle: "Principal Engineer",
+        linkIds: ["linka"],
+      }),
+    ].map((item, index) => ({
+      ...item,
+      id: `cand_review4_${index}`,
+      target: { ...item.target, recordId: `proof_review4_${index}` },
+      resolution: "needs_review" as const,
+      resolutionReason: null,
+    }));
+
+    const reconciled = reconcileCandidates(
+      seededProfile,
+      createSeed().searchPreferences,
+      incomingCandidates,
+      undefined,
+      { readByModel: true },
+    );
+    expect(
+      reconciled.find((item) => item.id === "cand_review4_1")?.resolution,
+    ).not.toBe("rejected");
+
+    const applied = applyResolvedResumeImportCandidatesToWorkspace({
+      profile: seededProfile,
+      searchPreferences: createSeed().searchPreferences,
+      candidates: reconciled.map((item) => ({
+        ...item,
+        resolution: "auto_applied",
+      })),
+      analysisProviderKind: "deterministic",
+      analysisProviderLabel: "Test",
+      analysisWarnings: [],
+    }).profile;
+
+    // Saved role-only proof stays unlinked from Orchid with its 99% intact.
+    expect(
+      applied.proofBank.find((entry) => entry.id === "proof_role_only_99"),
+    ).toMatchObject({
+      experienceId: null,
+      employerName: null,
+      roleTitle: "Principal Engineer",
+      heroMetric: "99% cost reduction",
+      supportingContext: "Independent advisory benchmark.",
+    });
+    // Orchid proof is separate and does NOT inherit 99% or supportingContext.
+    const orchidProof = applied.proofBank.find(
+      (entry) =>
+        entry.title === "Billing architecture" &&
+        entry.employerName === "Orchid",
+    );
+    expect(orchidProof).toMatchObject({
+      experienceId: "exp_orchid_principal",
+      employerName: "Orchid",
+      roleTitle: "Principal Engineer",
+      heroMetric: null,
+      supportingContext: null,
+    });
+    // Case-distinct link ID survives reconciliation AND merge.
+    expect(
+      applied.proofBank.find((entry) => entry.id === "proof_case_link"),
+    ).toMatchObject({
+      linkIds: ["LinkA", "linka"],
+    });
+  });
 });

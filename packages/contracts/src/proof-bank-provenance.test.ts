@@ -869,11 +869,21 @@ describe("proof-bank provenance resolution", () => {
     expect([...extractMetricTokens("Throughput of 30 MB/s")]).toEqual([
       "30mb/s",
     ]);
+    expect([...extractMetricTokens("Throughput of 30 MB / s")]).toEqual([
+      "30mb/s",
+    ]);
     expect([...extractMetricTokens("Throughput of 30 MB/sec")]).toEqual([
       "30mb/s",
     ]);
     expect([...extractMetricTokens("Memory footprint of 30 MB")]).toEqual([
       "30mb",
+    ]);
+    expect([
+      ...extractMetricTokens("Led scaling from 2000 to 2024 users"),
+    ]).toEqual(["2000", "2024"]);
+    expect([...extractMetricTokens("Served 2000-2024 active users")]).toEqual([
+      "2000",
+      "2024",
     ]);
     expect([...extractMetricTokens("Saved 2000€ monthly")]).toEqual([
       "eur2000",
@@ -905,6 +915,7 @@ describe("proof-bank provenance resolution", () => {
           achievements: [
             "Reduced ingestion memory footprint to 30 MB on worker nodes.",
             "Scaled multi-tenant message queue to 1500 users.",
+            "Led scaling of multi-tenant platform.",
           ],
         },
       ],
@@ -942,6 +953,21 @@ describe("proof-bank provenance resolution", () => {
           claim: "Scaled multi-tenant message queue to 2000 users.",
           heroMetric: "2000 users",
         },
+        // 5. `30 MB / s` (spaced slash) must never match `30 MB`.
+        {
+          id: "proof_spaced_rate_vs_size",
+          title: "Spaced ingestion rate",
+          claim:
+            "Reduced ingestion memory footprint to 30 MB / s on worker nodes.",
+          heroMetric: "30 MB / s",
+        },
+        // 6. `scaling from 2000 to 2024 users` must never match metric-free bullet.
+        {
+          id: "proof_2000_to_2024_users",
+          title: "Platform user scaling",
+          claim:
+            "Led scaling from 2000 to 2024 users of multi-tenant platform.",
+        },
       ],
     });
 
@@ -966,6 +992,16 @@ describe("proof-bank provenance resolution", () => {
       experienceId: null,
     });
     expect(resolved[3]?.provenance).toMatchObject({
+      attribution: "unattributed",
+      source: "none",
+      experienceId: null,
+    });
+    expect(resolved[4]?.provenance).toMatchObject({
+      attribution: "unattributed",
+      source: "none",
+      experienceId: null,
+    });
+    expect(resolved[5]?.provenance).toMatchObject({
       attribution: "unattributed",
       source: "none",
       experienceId: null,

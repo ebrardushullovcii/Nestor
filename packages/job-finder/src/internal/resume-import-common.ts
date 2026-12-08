@@ -196,7 +196,11 @@ function metricSetsEqual(
   return true;
 }
 
-function proofResultsConflict(left: unknown, right: unknown): boolean {
+function proofResultsConflict(
+  left: unknown,
+  right: unknown,
+  experiences?: readonly CandidateExperience[],
+): boolean {
   const leftHero = recordFieldText(left, "heroMetric");
   const rightHero = recordFieldText(right, "heroMetric");
   if (leftHero && rightHero && leftHero !== rightHero) {
@@ -242,12 +246,50 @@ function proofResultsConflict(left: unknown, right: unknown): boolean {
     return true;
   }
 
-  // When one side adds provenance that the other side lacks, never let an
-  // unlinked record's unverified metrics OR supportingContext/heroMetric get
-  // absorbed into the provenance-bearing employer/project (symmetric).
-  const leftHasProv = proofHasExplicitProvenance(left);
-  const rightHasProv = proofHasExplicitProvenance(right);
-  if (leftHasProv !== rightHasProv) {
+  // Whenever one side adds or narrows provenance scope (experienceId,
+  // employerName, roleTitle, or projectIds) that the other side lacks, never
+  // let the less-scoped side's unverified metrics, supportingContext, or
+  // heroMetric get absorbed into the newly scoped employer/role/project.
+  const leftOwner = resolveEffectiveProofOwner(left, experiences);
+  const rightOwner = resolveEffectiveProofOwner(right, experiences);
+  const leftProjects = sortedExactIdList(isObject(left) ? left.projectIds : []);
+  const rightProjects = sortedExactIdList(
+    isObject(right) ? right.projectIds : [],
+  );
+  const leftAddsExperienceOnly = Boolean(
+    leftOwner.experienceId &&
+    !rightOwner.experienceId &&
+    !(
+      !leftOwner.unresolvedExperienceId &&
+      leftOwner.employer &&
+      leftOwner.employer === rightOwner.employer &&
+      (!leftOwner.role || leftOwner.role === rightOwner.role)
+    ),
+  );
+  const rightAddsExperienceOnly = Boolean(
+    rightOwner.experienceId &&
+    !leftOwner.experienceId &&
+    !(
+      !rightOwner.unresolvedExperienceId &&
+      rightOwner.employer &&
+      rightOwner.employer === leftOwner.employer &&
+      (!rightOwner.role || rightOwner.role === leftOwner.role)
+    ),
+  );
+  const leftAddsScope = Boolean(
+    leftAddsExperienceOnly ||
+    (leftOwner.employer && !rightOwner.employer) ||
+    (leftOwner.role && !rightOwner.role) ||
+    (leftProjects.length > 0 && rightProjects.length === 0),
+  );
+  const rightAddsScope = Boolean(
+    rightAddsExperienceOnly ||
+    (rightOwner.employer && !leftOwner.employer) ||
+    (rightOwner.role && !leftOwner.role) ||
+    (rightProjects.length > 0 && leftProjects.length === 0),
+  );
+
+  if (leftAddsScope || rightAddsScope) {
     const leftAllMetrics = new Set([
       ...leftPrimaryMetrics,
       ...leftContextMetrics,
@@ -256,23 +298,44 @@ function proofResultsConflict(left: unknown, right: unknown): boolean {
       ...rightPrimaryMetrics,
       ...rightContextMetrics,
     ]);
-    const unlinkedMetrics = leftHasProv ? rightAllMetrics : leftAllMetrics;
-    const attributedMetrics = leftHasProv ? leftAllMetrics : rightAllMetrics;
-    if ([...unlinkedMetrics].some((metric) => !attributedMetrics.has(metric))) {
+    const leftContextText = recordFieldText(left, "supportingContext");
+    const rightContextText = recordFieldText(right, "supportingContext");
+    const hasExtraUnverifiedDetails = (
+      donorMetrics: ReadonlySet<string>,
+      recipientMetrics: ReadonlySet<string>,
+      donorContext: string,
+      recipientContext: string,
+      donorHero: string,
+      recipientHero: string,
+    ): boolean =>
+      [...donorMetrics].some((metric) => !recipientMetrics.has(metric)) ||
+      (Boolean(donorContext) && donorContext !== recipientContext) ||
+      (Boolean(donorHero) && donorHero !== recipientHero);
+
+    if (
+      leftAddsScope &&
+      hasExtraUnverifiedDetails(
+        rightAllMetrics,
+        leftAllMetrics,
+        rightContextText,
+        leftContextText,
+        rightHero,
+        leftHero,
+      )
+    ) {
       return true;
     }
-    const unlinkedContext = leftHasProv
-      ? recordFieldText(right, "supportingContext")
-      : recordFieldText(left, "supportingContext");
-    const attributedContext = leftHasProv
-      ? recordFieldText(left, "supportingContext")
-      : recordFieldText(right, "supportingContext");
-    if (unlinkedContext && unlinkedContext !== attributedContext) {
-      return true;
-    }
-    const unlinkedHero = leftHasProv ? rightHero : leftHero;
-    const attributedHero = leftHasProv ? leftHero : rightHero;
-    if (unlinkedHero && unlinkedHero !== attributedHero) {
+    if (
+      rightAddsScope &&
+      hasExtraUnverifiedDetails(
+        leftAllMetrics,
+        rightAllMetrics,
+        leftContextText,
+        rightContextText,
+        leftHero,
+        rightHero,
+      )
+    ) {
       return true;
     }
   }
@@ -450,7 +513,7 @@ export function sameProofPoint(
   ) {
     return false;
   }
-  if (proofResultsConflict(left, right)) {
+  if (proofResultsConflict(left, right, experiences)) {
     return false;
   }
   if (proofProvenanceConflicts(left, right, experiences)) {
