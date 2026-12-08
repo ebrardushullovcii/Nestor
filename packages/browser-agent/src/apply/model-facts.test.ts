@@ -267,9 +267,13 @@ describe("model-facts proof-bank employer provenance", () => {
     expect(messages.owner).toContain(
       "never transfer a result from one employer to another",
     );
+    expect(messages.owner).toContain(
+      "name each employer or project explicitly in its own clause instead of letting a prior employer opening carry across a semicolon or conjunction",
+    );
 
     const jsonStart = messages.owner.indexOf("{");
     const ownerFacts = JSON.parse(messages.owner.slice(jsonStart)) as {
+      attributionGuidance?: string;
       proofBank: Array<{
         id: string;
         provenance: {
@@ -289,6 +293,13 @@ describe("model-facts proof-bank employer provenance", () => {
         value?: unknown;
       }>;
     };
+
+    expect(ownerFacts.attributionGuidance).toContain(
+      "name each employer or project explicitly in its own clause",
+    );
+    expect(ownerFacts.attributionGuidance).toContain(
+      "system/product phrase stand in for the second employer",
+    );
 
     const sqlProof = ownerFacts.proofBank.find(
       (entry) => entry.id === "proof_sql",
@@ -349,5 +360,148 @@ describe("model-facts proof-bank employer provenance", () => {
       const target = resolvePointer(ownerFacts, entry.at);
       expect(["string", "number", "boolean"]).toContain(typeof target);
     }
+  });
+
+  it("serializes saved backfilled employer provenance cleanly and includes clause-level attributionGuidance for multi-employer or employer+project profiles", () => {
+    const multiEmployer = makeSources([]);
+    multiEmployer.profile = CandidateProfileSchema.parse({
+      ...multiEmployer.profile,
+      experiences: [
+        {
+          id: "exp_current",
+          companyName: "Northwind Commerce",
+          title: "Senior Full-Stack Engineer",
+          startDate: "2024-01",
+          isCurrent: true,
+          achievements: ["Cut checkout page latency by 35% via edge caching."],
+        },
+        {
+          id: "exp_prior",
+          companyName: "Harbor Data L.L.C",
+          title: "Database Consultant",
+          startDate: "2021-06",
+          endDate: "2023-12",
+          achievements: ["Cut billing query times by up to 55%."],
+        },
+      ],
+      proofBank: [
+        {
+          id: "proof_saved_harbor",
+          title: "Database Consultant",
+          claim: "Cut billing query times by up to 55%.",
+          heroMetric: "55%",
+          experienceId: "exp_prior",
+          employerName: "Harbor Data L.L.C",
+          roleTitle: "Database Consultant",
+        },
+      ],
+    });
+
+    const multiMessages = applicationModelFactsMessages(multiEmployer, false);
+    const multiOwner = JSON.parse(
+      multiMessages.owner.slice(multiMessages.owner.indexOf("{")),
+    ) as {
+      attributionGuidance?: string;
+      proofBank: Array<{
+        id: string;
+        provenance: Record<string, unknown>;
+      }>;
+    };
+
+    expect(multiOwner.attributionGuidance).toContain(
+      "name each employer or project explicitly in its own clause",
+    );
+    expect(multiOwner.proofBank[0]?.provenance).toEqual({
+      attribution: "experience",
+      source: "saved",
+      label: "Harbor Data L.L.C — Database Consultant",
+      experienceId: "exp_prior",
+      employerName: "Harbor Data L.L.C",
+      roleTitle: "Database Consultant",
+    });
+
+    // Multi-employer profile without proofBank still gets attributionGuidance.
+    const noProofMulti = makeSources([]);
+    noProofMulti.profile = CandidateProfileSchema.parse({
+      ...multiEmployer.profile,
+      proofBank: [],
+    });
+    const noProofMultiOwner = JSON.parse(
+      applicationModelFactsMessages(noProofMulti, false).owner.slice(
+        applicationModelFactsMessages(noProofMulti, false).owner.indexOf("{"),
+      ),
+    ) as { attributionGuidance?: string };
+    expect(noProofMultiOwner.attributionGuidance).toContain(
+      "name each employer or project explicitly in its own clause",
+    );
+
+    // Single-employer profile with a personal project also gets attributionGuidance.
+    const employerPlusProject = makeSources([]);
+    employerPlusProject.profile = CandidateProfileSchema.parse({
+      ...employerPlusProject.profile,
+      experiences: [multiEmployer.profile.experiences[0]],
+      projects: [
+        {
+          id: "proj_cli",
+          name: "LedgerBench",
+          summary: "SQLite WAL benchmark suite.",
+        },
+      ],
+    });
+    const employerPlusProjectOwner = JSON.parse(
+      applicationModelFactsMessages(employerPlusProject, false).owner.slice(
+        applicationModelFactsMessages(employerPlusProject, false).owner.indexOf(
+          "{",
+        ),
+      ),
+    ) as { attributionGuidance?: string };
+    expect(employerPlusProjectOwner.attributionGuidance).toContain(
+      "name each employer or project explicitly in its own clause",
+    );
+
+    // Multi-project profile with no employment or proofBank still gets attributionGuidance.
+    const multiProject = makeSources([]);
+    multiProject.profile = CandidateProfileSchema.parse({
+      ...multiProject.profile,
+      experiences: [],
+      projects: [
+        {
+          id: "proj_cli",
+          name: "LedgerBench",
+          summary: "SQLite WAL benchmark suite.",
+        },
+        {
+          id: "proj_sync",
+          name: "DeltaSync",
+          summary: "Offline state replication library.",
+        },
+      ],
+      proofBank: [],
+    });
+    const multiProjectMessage = applicationModelFactsMessages(
+      multiProject,
+      false,
+    ).owner;
+    const multiProjectOwner = JSON.parse(
+      multiProjectMessage.slice(multiProjectMessage.indexOf("{")),
+    ) as { attributionGuidance?: string };
+    expect(multiProjectOwner.attributionGuidance).toContain(
+      "name each employer or project explicitly in its own clause",
+    );
+
+    // Minimal single-employer profile with no proofBank or projects omits attributionGuidance.
+    const minimal = makeSources([]);
+    minimal.profile = CandidateProfileSchema.parse({
+      ...minimal.profile,
+      experiences: [multiEmployer.profile.experiences[0]],
+      projects: [],
+      proofBank: [],
+    });
+    const minimalOwner = JSON.parse(
+      applicationModelFactsMessages(minimal, false).owner.slice(
+        applicationModelFactsMessages(minimal, false).owner.indexOf("{"),
+      ),
+    ) as { attributionGuidance?: string };
+    expect(minimalOwner.attributionGuidance).toBeUndefined();
   });
 });

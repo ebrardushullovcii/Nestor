@@ -72,6 +72,10 @@ import {
   reclaimMigratedResumeSpace,
 } from "./resume-source-refs";
 import {
+  backfillProofBankProvenance,
+  markProofBankProvenanceBackfilled,
+} from "./proof-bank-backfill";
+import {
   mergeSamePostings,
   type SamePostingMergeReport,
 } from "./same-postings";
@@ -292,19 +296,24 @@ function readVersion(db: DatabaseSync): { version: number; empty: boolean } {
 /**
  * Adds the listed columns a table doesn't have yet, keeping its rows. Tables
  * the file doesn't have yet are skipped: their `CREATE TABLE` brings them.
+ * Returns the subset of columns actually added.
  */
 export function addMissingColumns(
   db: DatabaseSync,
   columns: readonly AddedColumn[],
-): void {
-  for (const { table, column, definition } of columns) {
+): AddedColumn[] {
+  const added: AddedColumn[] = [];
+  for (const entry of columns) {
+    const { table, column, definition } = entry;
     const existing = db
       .prepare("SELECT name FROM pragma_table_info(?)")
       .all(table) as { name: string }[];
     if (existing.length === 0 || existing.some((row) => row.name === column))
       continue;
     db.exec(`ALTER TABLE "${table}" ADD COLUMN "${column}" ${definition}`);
+    added.push(entry);
   }
+  return added;
 }
 
 /**
@@ -338,11 +347,21 @@ export function openJobStore(
     db.exec("PRAGMA foreign_keys = OFF");
     db.exec("BEGIN IMMEDIATE");
     // Columns first: a new index in the schema may cover a new column.
-    addMissingColumns(db, JOB_STORE_ADDED_COLUMNS);
+    const addedColumns = addMissingColumns(db, JOB_STORE_ADDED_COLUMNS);
     migrateNeedsYouKinds(db);
     migrateTrackerStatuses(db);
     for (const ddl of JOB_STORE_SCHEMA) db.exec(ddl);
     if (!found.empty) reconcileLegacyJobStore(db);
+    const proofBankColumnsAdded = addedColumns.some(
+      (entry) => entry.table === "profile_proof_bank",
+    );
+    if (found.empty) {
+      markProofBankProvenanceBackfilled(db);
+    } else {
+      backfillProofBankProvenance(db, {
+        skipIfMigrated: !proofBankColumnsAdded,
+      });
+    }
     const sourceRefsMigration = !found.empty
       ? migrateResumeSourceRefs(db, { skipIfMigrated: true })
       : null;

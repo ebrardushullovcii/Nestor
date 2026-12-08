@@ -191,7 +191,7 @@ export function buildCoverLetterRequest(input: {
     "",
     "Rules:",
     "- Ground claims about skills, experience, achievements and qualifications in the saved Profile, original imported resume or a relevant confirmed answer. The posting describes the employer and role.",
-    "- Keep every achievement and metric bound to the exact employer, role, or project shown in experiences or proofBank[].provenance. Never transfer an accomplishment from one employer to another, and never attribute an unattributed proof point to an employer unless an experience record, original imported resume, or confirmed answer explicitly makes that connection.",
+    "- Keep every achievement and metric bound to the exact employer, role, or project shown in experiences, projects, or proofBank[].provenance. Never transfer an accomplishment from one employer to another, never attribute an unattributed proof point to an employer unless an experience record, original imported resume, or confirmed answer explicitly makes that connection, and when combining achievements from different employers or personal projects in the same letter, paragraph, or sentence, name each employer or project explicitly in its own clause.",
     "- You may explain interest in the advertised work, but never turn a job requirement into a claim that the person has done it. Leave unsupported candidate claims out.",
     "- Use only the current saved profile name and contact details, even if the resume or sample has older or rejected details. Include the current saved email when one exists. Omit a missing contact detail; never recover it from the resume.",
     `- ${APPLICATION_DOCUMENT_GROUNDING}`,

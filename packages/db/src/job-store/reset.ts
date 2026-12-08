@@ -1,6 +1,7 @@
 import { jobStageValues } from "@nestor/contracts";
 
 import type { JobStore } from "./job-store";
+import { markProofBankProvenanceBackfilled } from "./proof-bank-backfill";
 import { JOB_STORE_SCHEMA } from "./schema";
 import { createProfileStore } from "./profile-store";
 import { createPreferencesStore } from "./preferences-store";
@@ -39,6 +40,7 @@ export function resetJobStore(store: JobStore): void {
           db.exec(`DROP TABLE "${name}"`);
       for (const { name } of tables()) db.exec(`DROP TABLE "${name}"`);
       for (const ddl of JOB_STORE_SCHEMA) db.exec(ddl);
+      markProofBankProvenanceBackfilled(db);
       for (const row of imports)
         store
           .sql(

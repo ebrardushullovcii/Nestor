@@ -387,6 +387,9 @@ test("cover letters and intro-note grounding carry explicit employer/project or 
   expect(request.prompt).toContain(
     "Never transfer an accomplishment from one employer to another",
   );
+  expect(request.prompt).toContain(
+    "name each employer or project explicitly in its own clause",
+  );
   expect(request.prompt).toContain('"employerName": "Harbor Data L.L.C"');
   expect(request.prompt).toContain('"attribution": "unattributed"');
   expect(
