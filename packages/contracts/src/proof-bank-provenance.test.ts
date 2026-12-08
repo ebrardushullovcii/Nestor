@@ -915,6 +915,12 @@ describe("proof-bank provenance resolution", () => {
     expect([...extractMetricTokens("Operating margin shifted +$2M")]).toEqual([
       "+usd2m",
     ]);
+    expect([...extractMetricTokens("Checkout margin - $2M")]).toEqual([
+      "-usd2m",
+    ]);
+    expect([...extractMetricTokens("Partner revenue + $2M")]).toEqual([
+      "+usd2m",
+    ]);
     expect([...extractMetricTokens("Sub-30ms response time")]).toEqual([
       "30ms",
     ]);
@@ -1092,7 +1098,16 @@ describe("proof-bank provenance resolution", () => {
           id: "exp_currency_flip",
           companyName: "Margin Corp",
           title: "Finance Systems Engineer",
-          achievements: ["Checkout margin -$2M while partner revenue +$2M."],
+          achievements: [
+            "Checkout margin -$2M while partner revenue +$2M.",
+            "Checkout margin - $2M while partner revenue + $2M.",
+          ],
+        },
+        {
+          id: "exp_no_downtime",
+          companyName: "Reliable Cloud",
+          title: "SRE",
+          achievements: ["Cut checkout latency by 30% with no downtime."],
         },
         {
           id: "exp_jp_neg",
@@ -1106,7 +1121,8 @@ describe("proof-bank provenance resolution", () => {
           title: "Engineer I",
           startDate: "2020-01",
           endDate: "2021-12",
-          summary: "Built enterprise reporting pipelines for billing teams.",
+          summary:
+            "Built enterprise reporting pipelines for billing teams with 45% headroom.",
           achievements: ["Cut billing query latency by 45% across warehouses."],
         },
         {
@@ -1136,12 +1152,11 @@ describe("proof-bank provenance resolution", () => {
           heroMetric: "30%",
           supportingContext: "Reduced duplicate payment errors by 30%.",
         },
-        // 2. Project outcome's `40%` must NOT stitch onto project summary to match an unverified claim.
+        // 2. Project outcome's `40%` must NOT stitch onto verbatim project summary.
         {
           id: "proof_project_stitch",
           title: "Benchmark speedup",
-          claim:
-            "Built distributed SQLite benchmark runner cutting latency by 40%.",
+          claim: "Built distributed SQLite benchmark runner.",
           heroMetric: "40%",
         },
         // 3. `+$2M` checkout claim must NOT match `-$2M` checkout bullet even when `+$2M` appears for partner revenue.
@@ -1151,14 +1166,29 @@ describe("proof-bank provenance resolution", () => {
           claim: "Checkout margin +$2M while partner revenue -$2M.",
           heroMetric: "+$2M",
         },
-        // 4. Japanese negated achievement must NEVER match affirmative Japanese claim.
+        // 4. Spaced signs `+ $2M` / `- $2M` must NOT match reversed spaced signs.
+        {
+          id: "proof_spaced_currency_flip",
+          title: "Spaced checkout margin",
+          claim: "Checkout margin + $2M while partner revenue - $2M.",
+          heroMetric: "+ $2M",
+        },
+        // 5. Contradictory negated supportingContext must NOT inherit employer link just because saved claim says `with no downtime`.
+        {
+          id: "proof_negated_context_no_downtime",
+          title: "Checkout latency",
+          claim: "Cut checkout latency by 30% with no downtime.",
+          heroMetric: "30%",
+          supportingContext: "No reduction in checkout latency.",
+        },
+        // 6. Japanese negated achievement must NEVER match affirmative Japanese claim.
         {
           id: "proof_jp_negated",
           title: "遅延削減",
           claim: "チェックアウトの遅延を30%削減した。",
           heroMetric: "30%",
         },
-        // 5. Same-employer stint tie must stay at employer level despite fuzzy supportingContext overlap with stint 1.
+        // 7. Same-employer stint tie must stay at employer level despite fuzzy supportingContext overlap with stint 1.
         {
           id: "proof_stint_tie_context",
           title: "Warehouse query speedup",
@@ -1171,7 +1201,7 @@ describe("proof-bank provenance resolution", () => {
     });
 
     const resolved = resolveProofBankProvenance(profile);
-    for (const index of [0, 1, 2, 3]) {
+    for (const index of [0, 1, 2, 3, 4, 5]) {
       expect(resolved[index]?.provenance).toMatchObject({
         attribution: "unattributed",
         source: "none",
@@ -1179,7 +1209,7 @@ describe("proof-bank provenance resolution", () => {
         projects: [],
       });
     }
-    expect(resolved[4]?.provenance).toMatchObject({
+    expect(resolved[6]?.provenance).toMatchObject({
       attribution: "employer",
       source: "inferred",
       experienceId: null,

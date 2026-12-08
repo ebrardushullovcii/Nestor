@@ -256,25 +256,39 @@ function proofResultsConflict(
   const rightProjects = sortedExactIdList(
     isObject(right) ? right.projectIds : [],
   );
+  const experienceMatchesUniqueEmployerRole = (
+    owner: ReturnType<typeof resolveEffectiveProofOwner>,
+    other: ReturnType<typeof resolveEffectiveProofOwner>,
+  ): boolean => {
+    if (
+      owner.unresolvedExperienceId ||
+      !owner.employer ||
+      owner.employer !== other.employer ||
+      (owner.role && owner.role !== other.role) ||
+      !experiences
+    ) {
+      return false;
+    }
+    const matchingNonDraft = experiences.filter(
+      (exp) =>
+        !exp.isDraft &&
+        normalizeProofEntityName(exp.companyName) === owner.employer &&
+        (!owner.role || normalizeProofEntityName(exp.title) === owner.role),
+    );
+    return (
+      matchingNonDraft.length === 1 &&
+      matchingNonDraft[0]?.id.trim() === owner.experienceId
+    );
+  };
   const leftAddsExperienceOnly = Boolean(
     leftOwner.experienceId &&
     !rightOwner.experienceId &&
-    !(
-      !leftOwner.unresolvedExperienceId &&
-      leftOwner.employer &&
-      leftOwner.employer === rightOwner.employer &&
-      (!leftOwner.role || leftOwner.role === rightOwner.role)
-    ),
+    !experienceMatchesUniqueEmployerRole(leftOwner, rightOwner),
   );
   const rightAddsExperienceOnly = Boolean(
     rightOwner.experienceId &&
     !leftOwner.experienceId &&
-    !(
-      !rightOwner.unresolvedExperienceId &&
-      rightOwner.employer &&
-      rightOwner.employer === leftOwner.employer &&
-      (!rightOwner.role || rightOwner.role === leftOwner.role)
-    ),
+    !experienceMatchesUniqueEmployerRole(rightOwner, leftOwner),
   );
   const leftAddsScope = Boolean(
     leftAddsExperienceOnly ||

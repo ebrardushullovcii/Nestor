@@ -1144,4 +1144,125 @@ describe("resume import preserves saved facts", () => {
       linkIds: ["LinkA", "linka"],
     });
   });
+
+  test("import never attaches employer+role metrics onto an earlier stint's experienceId when the same role was held twice", () => {
+    const saved = savedProfile();
+    const seededProfile: CandidateProfile = {
+      ...saved,
+      experiences: [
+        ...saved.experiences,
+        {
+          id: "exp_orchid_stint_1",
+          companyName: "Orchid",
+          companyUrl: null,
+          title: "Staff Engineer",
+          employmentType: "Full-time",
+          location: "Remote",
+          workMode: ["remote"],
+          startDate: "2020-01",
+          endDate: "2021-12",
+          isCurrent: false,
+          isDraft: false,
+          summary: "Earlier stint.",
+          achievements: ["Improved deploy reliability."],
+          skills: ["Go"],
+          domainTags: [],
+          peopleManagementScope: null,
+          ownershipScope: null,
+        },
+        {
+          id: "exp_orchid_stint_2",
+          companyName: "Orchid",
+          companyUrl: null,
+          title: "Staff Engineer",
+          employmentType: "Full-time",
+          location: "Remote",
+          workMode: ["remote"],
+          startDate: "2023-06",
+          endDate: null,
+          isCurrent: true,
+          isDraft: false,
+          summary: "Return stint.",
+          achievements: ["Improved deploy reliability."],
+          skills: ["Go"],
+          domainTags: [],
+          peopleManagementScope: null,
+          ownershipScope: null,
+        },
+      ],
+      proofBank: [
+        ...saved.proofBank,
+        {
+          id: "proof_earlier_stint",
+          title: "Deploy reliability",
+          claim: "Improved deploy reliability.",
+          heroMetric: null,
+          supportingContext: null,
+          experienceId: "exp_orchid_stint_1",
+          employerName: null,
+          roleTitle: null,
+          roleFamilies: [],
+          projectIds: [],
+          linkIds: [],
+        },
+      ],
+    };
+
+    const incoming = [
+      candidate("proof_point", "record", {
+        title: "Deploy reliability",
+        claim: "Improved deploy reliability.",
+        supportingContext: "Cut rollback time by 50%.",
+        employerName: "Orchid",
+        roleTitle: "Staff Engineer",
+      }),
+    ].map((item, index) => ({
+      ...item,
+      id: `cand_repeat_stint_${index}`,
+      target: { ...item.target, recordId: `proof_repeat_stint_${index}` },
+      resolution: "needs_review" as const,
+      resolutionReason: null,
+    }));
+
+    const reconciled = reconcileCandidates(
+      seededProfile,
+      createSeed().searchPreferences,
+      incoming,
+      undefined,
+      { readByModel: true },
+    );
+    expect(reconciled[0]?.resolution).not.toBe("rejected");
+
+    const applied = applyResolvedResumeImportCandidatesToWorkspace({
+      profile: seededProfile,
+      searchPreferences: createSeed().searchPreferences,
+      candidates: reconciled.map((item) => ({
+        ...item,
+        resolution: "auto_applied",
+      })),
+      analysisProviderKind: "deterministic",
+      analysisProviderLabel: "Test",
+      analysisWarnings: [],
+    }).profile;
+
+    // Earlier stint stays untouched without the unscoped 50% context.
+    expect(
+      applied.proofBank.find((entry) => entry.id === "proof_earlier_stint"),
+    ).toMatchObject({
+      experienceId: "exp_orchid_stint_1",
+      supportingContext: null,
+    });
+    // Incoming 50% context is stored separately without pinning to either stint.
+    const unscopedRollbacks = applied.proofBank.find(
+      (entry) =>
+        entry.title === "Deploy reliability" &&
+        entry.supportingContext === "Cut rollback time by 50%.",
+    );
+    expect(unscopedRollbacks).toMatchObject({
+      experienceId: null,
+      employerName: "Orchid",
+      roleTitle: "Staff Engineer",
+      supportingContext: "Cut rollback time by 50%.",
+    });
+  });
 });

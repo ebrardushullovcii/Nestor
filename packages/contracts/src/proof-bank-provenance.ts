@@ -153,8 +153,8 @@ export function normalizeProofEntityName(
  * Unicode letters/numbers (including Japanese/CJK/Cyrillic/accented Latin),
  * collapses thousand-separator commas inside numbers (`1,200` -> `1200`), and
  * preserves currency symbols (`$`, `€`, `£`, `¥`, `₹`, `₩`), metric/tech
- * symbols (`%`, `+`, `#`, `.`), and leading numeric/currency signs
- * (`+$2M`, `-$2M`, `-30%`, `−30%`).
+ * symbols (`%`, `+`, `-`, `#`, `.`), and explicit signs (`+$2M`, `-$2M`,
+ * `+ $2M`, `- $2M`, `-30%`, `−30%`).
  */
 function normalizeMatchText(value: string | null | undefined): string {
   if (!value) return "";
@@ -164,10 +164,10 @@ function normalizeMatchText(value: string | null | undefined): string {
     .toLowerCase()
     .replace(/[^\p{L}\p{N}%+#.\-$€£¥₹₩]+/gu, " ")
     .replace(
-      /(?<=[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}])-|-+(?![$€£¥₹₩]?\d)/gu,
+      /(?<=[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}])-(?=[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}])/gu,
       " ",
     )
-    .replace(/(?:^|\s)[.#+]+(?=\s|$)/gu, " ")
+    .replace(/(?:^|\s)[.#]+(?=\s|$)/gu, " ")
     .replace(/\s+/gu, " ")
     .trim();
 }
@@ -344,7 +344,7 @@ const RATE_DENOMINATOR_SOURCE =
   "picoseconds?|nanoseconds?|microseconds?|milliseconds?|seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?|ps|ns|µs|μs|us|ms|sec|min|hr|wk|mo|yr|s|h|d";
 
 const METRIC_TOKEN_PATTERN = new RegExp(
-  String.raw`(?:(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}])([+\-\u2212])?(?:(?<![\p{Script=Latin}\p{N}])(usd|eur|gbp|chf|cad|aud|jpy|inr|sgd|sek|nok|dkk|pln|brl|mxn|hkd|nzd|krw|cny|rmb)\s*|([$€£¥₹₩])\s*))?(?:(?<![+\-\u2212\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}])([+\-\u2212]))?(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}.])(\d+(?:\.\d+)?)(?:(?:\s*((?:${KNOWN_RATE_NUMERATOR_SOURCE})\s*\/\s*[a-z]+|[a-zµμ]+\s*\/\s*(?:${RATE_DENOMINATOR_SOURCE})|\/\s*(?:${RATE_DENOMINATOR_SOURCE})|${KNOWN_SPACE_UNIT_SOURCE})|([a-zµμ]+(?:\s*\/\s*[a-z]+)?))(?!\s*\/\s*[a-zµμ]|[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?(?:\s*([$€£¥₹₩])|\s+(usd|eur|gbp|chf|cad|aud|jpy|inr|sgd|sek|nok|dkk|pln|brl|mxn|hkd|nzd|krw|cny|rmb|dollars?|euros?|pounds?)(?!\s*\/\s*[a-zµμ]|[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?`,
+  String.raw`(?:(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}])([+\-\u2212])(?:\s*(?:([$€£¥₹₩])\s*)|(?<![\p{Script=Latin}\p{N}])(usd|eur|gbp|chf|cad|aud|jpy|inr|sgd|sek|nok|dkk|pln|brl|mxn|hkd|nzd|krw|cny|rmb)\s*)|(?:(?<![\p{Script=Latin}\p{N}])(usd|eur|gbp|chf|cad|aud|jpy|inr|sgd|sek|nok|dkk|pln|brl|mxn|hkd|nzd|krw|cny|rmb)\s*|([$€£¥₹₩])\s*))?(?:(?<![+\-\u2212\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}])([+\-\u2212]))?(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}.])(\d+(?:\.\d+)?)(?:(?:\s*((?:${KNOWN_RATE_NUMERATOR_SOURCE})\s*\/\s*[a-z]+|[a-zµμ]+\s*\/\s*(?:${RATE_DENOMINATOR_SOURCE})|\/\s*(?:${RATE_DENOMINATOR_SOURCE})|${KNOWN_SPACE_UNIT_SOURCE})|([a-zµμ]+(?:\s*\/\s*[a-z]+)?))(?!\s*\/\s*[a-zµμ]|[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?(?:\s*([$€£¥₹₩])|\s+(usd|eur|gbp|chf|cad|aud|jpy|inr|sgd|sek|nok|dkk|pln|brl|mxn|hkd|nzd|krw|cny|rmb|dollars?|euros?|pounds?)(?!\s*\/\s*[a-zµμ]|[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?`,
   "giu",
 );
 
@@ -381,11 +381,12 @@ export function extractMetricTokens(
     .toLowerCase();
   const metrics = new Set<string>();
   for (const match of prepared.matchAll(METRIC_TOKEN_PATTERN)) {
-    const rawSign = match[1] ?? match[4] ?? "";
-    const rawPrefixCurrency = match[2] ?? match[3] ?? "";
-    const num = match[5] ?? "";
-    let rawUnit = match[6] ?? match[7] ?? "";
-    let rawSuffixCurrency = match[8] ?? match[9] ?? "";
+    const rawSign = match[1] ?? match[6] ?? "";
+    const rawPrefixCurrency =
+      match[2] ?? match[3] ?? match[4] ?? match[5] ?? "";
+    const num = match[7] ?? "";
+    let rawUnit = match[8] ?? match[9] ?? "";
+    let rawSuffixCurrency = match[10] ?? match[11] ?? "";
     if (!num) continue;
     if (
       !rawPrefixCurrency &&
@@ -602,13 +603,16 @@ function scoreCandidatesAgainstProof(
     .filter((part): part is string => Boolean(part?.trim()))
     .join(" ");
   const allProofMetrics = [...extractMetricTokens(proofCombined)];
-  const proofAuxiliaryNegations = extractAuxiliaryNegations(
-    normalizeMatchText(
-      [entry.title, entry.heroMetric, entry.supportingContext]
-        .filter((part): part is string => Boolean(part?.trim()))
-        .join(" "),
-    ),
-  );
+  const auxiliaryFieldsWithNegation = [
+    entry.title,
+    entry.heroMetric,
+    entry.supportingContext,
+  ]
+    .map((part) => normalizeMatchText(part))
+    .filter(
+      (normalized) =>
+        normalized.length > 0 && extractAuxiliaryNegations(normalized).size > 0,
+    );
   const normalizedClaim = normalizeMatchText(entry.claim);
   const claimTokens = contentTokens(entry.claim);
 
@@ -628,7 +632,6 @@ function scoreCandidatesAgainstProof(
       if (!normalizedUnit) continue;
       const unitTokens = contentTokens(unit);
       const unitMetrics = extractMetricTokens(unit);
-      const unitNegations = extractAuxiliaryNegations(normalizedUnit);
 
       // Every quantitative metric (including sign) across title, claim,
       // heroMetric, and supportingContext must exist in THIS specific
@@ -640,8 +643,8 @@ function scoreCandidatesAgainstProof(
       if (!unitMetricsAgree) continue;
 
       anyUnitMetricsAgree = true;
-      const auxiliaryAddsNegation = [...proofAuxiliaryNegations].some(
-        (word) => !unitNegations.has(word),
+      const auxiliaryAddsNegation = auxiliaryFieldsWithNegation.some(
+        (normalizedField) => normalizedField !== normalizedUnit,
       );
       if (
         !auxiliaryAddsNegation &&
