@@ -25,7 +25,7 @@ export function createRowUndo(
     const { table, ...key } = target;
     const columns =
       table === "tracker"
-        ? "job_id, status, status_at, status_change_id"
+        ? "job_id, status, status_at, status_change_id, archived_at"
         : table === "job_sites"
           ? "id, label, url, enabled, provider, lane, health, last_searched_at, sign_in_state, custom_instructions, instruction_status, validated_instruction_id, draft_instruction_id, last_debug_run_id, last_verified_at, stale_reason"
           : "*";

@@ -4,6 +4,7 @@ import { createProfileWorkflowBridge } from "./profile-workflow";
 import { createActivityBridge } from "./activity";
 import { createNeedsYouBridge } from "./needs-you";
 import { createTrackerBridge } from "./tracker";
+import { createDailyRunBridge } from "./daily-run";
 import type {
   AnswerNeedsYouInput,
   AnswerNeedsYouResult,
@@ -210,10 +211,22 @@ const jobsBridge = createJobsBridge({
   },
 });
 
+const dailyRunBridge = createDailyRunBridge({
+  invoke: (channel, ...args) =>
+    nativeIpcRenderer.invoke(channel, ...args) as Promise<unknown>,
+  on: (channel, listener) => {
+    nativeIpcRenderer.on(channel, listener);
+  },
+  removeListener: (channel, listener) => {
+    nativeIpcRenderer.removeListener(channel, listener);
+  },
+});
+
 const desktopApi = {
   browser: browserBridge,
   assistant: assistantBridge,
   jobs: jobsBridge,
+  dailyRun: dailyRunBridge,
   resumes: createResumesBridge(nativeIpcRenderer),
   needsYou: createNeedsYouBridge(nativeIpcRenderer),
   tracker: createTrackerBridge(nativeIpcRenderer),

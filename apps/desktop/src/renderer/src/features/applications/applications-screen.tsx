@@ -15,24 +15,37 @@ import {
   FILTER_CHIP_ACTIVE_CLASS,
   FILTER_CHIP_CLASS,
 } from "@renderer/components/ui/chip";
-import { Download, ListChecks, Save } from "lucide-react";
+import {
+  Archive,
+  ArchiveRestore,
+  Columns3,
+  Download,
+  ListChecks,
+  Save,
+} from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
 import { Button } from "@renderer/components/ui/button";
 import { Checkbox } from "@renderer/components/ui/checkbox";
 import { Input } from "@renderer/components/ui/input";
+import {
+  Popover,
+  type PopoverPlacement,
+} from "@renderer/components/ui/popover";
 import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { SelectableRow } from "@renderer/components/ui/selectable-row";
 import { useToast } from "@renderer/components/ui/toast";
 import { LockedScreenLayout } from "@renderer/features/job-finder/components/locked-screen-layout";
 import { PageHeader } from "@renderer/features/job-finder/components/page-header";
 import { StatusBadge } from "@renderer/features/job-finder/components/status-badge";
+import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
 import {
   useDetailSheet,
   clearSelected,
   countSelected,
   isSelected,
+  isSelecting,
   LIST_DETAIL_REGION_ID,
   LIST_ROW_SELECT_PAD_CLASS,
   ListDetailLayout,
@@ -64,6 +77,7 @@ import { useAssistantTrackerView } from "@renderer/features/job-lists/use-assist
 
 import {
   ApplicationDetail,
+  useSetArchived,
   useSetStatus,
   useTrackerChangeToast,
 } from "./application-detail";
@@ -131,8 +145,12 @@ const NO_FILTER: FilterState = {
   text: "",
   due: false,
   quietForDays: null,
+  archived: false,
   sort: "recent",
 };
+
+/** Stages always shown inline as chips (even at 0) when the filter bar uses chips. */
+const PRIMARY_CHIP_GROUPS = new Set(["applying", "applied"]);
 
 /**
  * Applications: every application from the moment Apply takes it, where it
@@ -144,6 +162,7 @@ export function ApplicationsScreen() {
   const { showToast } = useToast();
   const navigate = useNavigate();
   const setStatus = useSetStatus();
+  const setArchived = useSetArchived();
   const showChange = useTrackerChangeToast();
   const [prefs, setPrefs] = useState<Prefs>(readPrefs);
   const [filter, setFilter] = useState<FilterState>(NO_FILTER);
@@ -170,7 +189,7 @@ export function ApplicationsScreen() {
   const list = useStoreList<
     TrackerRow,
     TrackerStatusCounts,
-    { filter: FilterState }
+    { filter: FilterState; archivedCount?: number }
   >({
     key: JSON.stringify(query),
     load: async ({ cursor, limit }) => ({
@@ -184,6 +203,8 @@ export function ApplicationsScreen() {
     emptyCounts: EMPTY_COUNTS,
   });
   const selectedCount = countSelected(selection, list.total);
+  const archivedCount = list.archivedCount ?? 0;
+  const selecting = isSelecting(selection);
 
   useEffect(() => {
     window.localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
@@ -260,6 +281,7 @@ export function ApplicationsScreen() {
             view.quietForDays === undefined
               ? current.quietForDays
               : view.quietForDays,
+          archived: view.archived ?? current.archived,
           sort: view.sort ?? current.sort,
         };
         return matchesAssistantListView(current, next) ? current : next;
@@ -315,6 +337,7 @@ export function ApplicationsScreen() {
         text: query.text,
         due: query.due,
         quietForDays: query.quietForDays,
+        archived: query.archived,
       };
       return { filter, except: [...selection.ids] };
     }
@@ -396,9 +419,42 @@ export function ApplicationsScreen() {
   );
   const showColumns = prefs.columns;
   const singleView = views.length === 1 ? (views[0] ?? null) : null;
+  const visibleGroups = shownGroups(counts);
+  // Keep active/occupied stage chips inline and fold zero-count hiring stages
+  // into a compact menu so the filter bar stays readable at 1440px & 125% zoom
+  // without ever clipping Save view.
+  const inlineGroups = visibleGroups.filter(
+    (group) =>
+      PRIMARY_CHIP_GROUPS.has(group.id) ||
+      countGroup(counts, group.statuses) > 0 ||
+      groupId === group.id,
+  );
+  const foldedGroups = visibleGroups.filter(
+    (group) => !inlineGroups.some((item) => item.id === group.id),
+  );
+  const showQuickNoReply =
+    filter.quietForDays !== null && !filter.archived && !selecting;
+  const showBulkArchive =
+    !filter.archived &&
+    (groupId === "not_sent" ||
+      groupId === "closed" ||
+      filter.statuses.length === 0);
+  const showBulkMarkNoReply =
+    !filter.archived &&
+    (filter.quietForDays !== null || groupId === "applied");
+  const showBulkMove = !filter.archived && groupId !== "not_sent";
 
-  // One row at every width: the stage chips where they fit, a compact
-  // stage menu where they would wrap, and Save view never on a line alone.
+  const handleQuickMarkNoReply = useCallback(
+    (jobId: number) => {
+      setMoving(true);
+      void setStatus({ ids: [jobId] }, "no_reply").finally(() =>
+        setMoving(false),
+      );
+    },
+    [setStatus],
+  );
+
+  // Wraps cleanly instead of horizontally clipping Save view at 1440px / 125% zoom.
   const searchInput = (
     <Input
       aria-label="Find an application"
@@ -414,7 +470,7 @@ export function ApplicationsScreen() {
   );
   const filters = (
     <div
-      className="@container/filters -m-1 flex min-w-0 flex-nowrap items-center gap-2 overflow-x-auto p-1"
+      className="@container/filters flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-2"
       data-application-filters
     >
       {prefs.layout === "board" ? (
@@ -427,21 +483,22 @@ export function ApplicationsScreen() {
         // same stages as chips above the columns.
         className={cn(
           "h-8 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-(length:--text-small)",
-          prefs.layout !== "board" && "@6xl/filters:hidden",
+          prefs.layout !== "board" && "@4xl/filters:hidden",
         )}
         onChange={(event) => {
           const group = STAGE_GROUPS.find((g) => g.id === event.target.value);
           setFilter((f) => ({
             ...f,
+            archived: false,
             statuses: group ? [...group.statuses] : [],
           }));
         }}
-        value={groupId ?? ""}
+        value={filter.archived ? "" : (groupId ?? "")}
       >
         <option value="">
           All stages ({countText(total, list.countsKnown)})
         </option>
-        {shownGroups(counts).map((group) => (
+        {visibleGroups.map((group) => (
           <option key={group.id} value={group.id}>
             {group.label} (
             {countText(countGroup(counts, group.statuses), list.countsKnown)})
@@ -451,21 +508,23 @@ export function ApplicationsScreen() {
       <div
         aria-label="Which applications"
         className={cn(
-          "hidden shrink-0 gap-1",
-          prefs.layout !== "board" && "@6xl/filters:flex",
+          "hidden min-w-0 flex-wrap items-center gap-1",
+          prefs.layout !== "board" && "@4xl/filters:flex",
         )}
         role="group"
       >
         <FilterChip
-          active={filter.statuses.length === 0}
+          active={!filter.archived && filter.statuses.length === 0}
           count={total}
           countKnown={list.countsKnown}
           label="All"
-          onClick={() => setFilter((f) => ({ ...f, statuses: [] }))}
+          onClick={() =>
+            setFilter((f) => ({ ...f, archived: false, statuses: [] }))
+          }
         />
-        {shownGroups(counts).map((group) => (
+        {inlineGroups.map((group) => (
           <FilterChip
-            active={groupId === group.id}
+            active={!filter.archived && groupId === group.id}
             count={countGroup(counts, group.statuses)}
             countKnown={list.countsKnown}
             key={group.id}
@@ -473,11 +532,40 @@ export function ApplicationsScreen() {
             onClick={() =>
               setFilter((f) => ({
                 ...f,
-                statuses: groupId === group.id ? [] : [...group.statuses],
+                archived: false,
+                statuses:
+                  !f.archived && groupId === group.id ? [] : [...group.statuses],
               }))
             }
           />
         ))}
+        {foldedGroups.length > 0 ? (
+          <select
+            aria-label="More stages"
+            className="h-8 shrink-0 rounded-(--radius-field) border border-(--field-border) bg-card px-2 text-xs text-foreground-soft"
+            onChange={(event) => {
+              const group = foldedGroups.find(
+                (item) => item.id === event.target.value,
+              );
+              if (!group) return;
+              setFilter((f) => ({
+                ...f,
+                archived: false,
+                statuses: [...group.statuses],
+              }));
+            }}
+            value=""
+          >
+            <option value="">More stages…</option>
+            {foldedGroups.map((group) => (
+              <option key={group.id} value={group.id}>
+                {group.label} (
+                {countText(countGroup(counts, group.statuses), list.countsKnown)}
+                )
+              </option>
+            ))}
+          </select>
+        ) : null}
       </div>
       <FilterChip
         active={filter.due}
@@ -490,10 +578,30 @@ export function ApplicationsScreen() {
         onClick={() =>
           setFilter((f) => ({
             ...f,
+            archived: false,
             quietForDays: f.quietForDays === null ? QUIET_DAYS : null,
           }))
         }
       />
+      {archivedCount > 0 || filter.archived ? (
+        <FilterChip
+          active={filter.archived}
+          count={archivedCount}
+          countKnown={list.countsKnown}
+          label="Archived"
+          onClick={() => {
+            if (!filter.archived && prefs.layout === "board") {
+              setPrefs((p) => ({ ...p, layout: "list" }));
+            }
+            setFilter((f) => ({
+              ...f,
+              archived: !f.archived,
+              statuses: !f.archived ? [] : f.statuses,
+              quietForDays: !f.archived ? null : f.quietForDays,
+            }));
+          }}
+        />
+      ) : null}
       {tags.length > 0 ? (
         <select
           aria-label="Tag"
@@ -544,13 +652,14 @@ export function ApplicationsScreen() {
         <Button
           aria-label="Save view"
           className="ml-auto shrink-0"
+          data-save-view
           onClick={() => setNaming("")}
           size="toolbar"
           title="Save these filters as a view"
           variant="ghost"
         >
           <Save aria-hidden />
-          <span className="hidden @3xl/filters:inline">Save view</span>
+          <span>Save view</span>
         </Button>
       ) : (
         <form
@@ -648,9 +757,12 @@ export function ApplicationsScreen() {
                 ) : null}
                 <SegmentedControl<Layout>
                   label="Show as"
-                  onValueChange={(layout) =>
-                    setPrefs((p) => ({ ...p, layout }))
-                  }
+                  onValueChange={(layout) => {
+                    if (layout === "board" && filter.archived) {
+                      setFilter((f) => ({ ...f, archived: false }));
+                    }
+                    setPrefs((p) => ({ ...p, layout }));
+                  }}
                   options={[
                     { value: "list", label: "List" },
                     { value: "board", label: "Board" },
@@ -716,51 +828,134 @@ export function ApplicationsScreen() {
               activeId={activeId}
               bulkActions={
                 <>
-                  <select
-                    aria-busy={moving || undefined}
-                    aria-label={`Move ${plural(selectedCount, "selected application")} to`}
-                    className="h-8 rounded-(--radius-button) border border-(--control-border) bg-card px-2 text-(length:--text-small) font-medium disabled:cursor-not-allowed disabled:opacity-60"
-                    disabled={moving}
-                    onChange={(event) => {
-                      const status = event.target.value as Exclude<
-                        TrackerStatus,
-                        "applying" | "not_sent"
-                      >;
-                      if (!status) return;
-                      const selection = target();
-                      if (!selection) return;
-                      setMoving(true);
-                      void setStatus(selection, status)
-                        .then(() => setSelection(NO_SELECTION))
-                        .finally(() => setMoving(false));
-                    }}
-                    value=""
-                  >
-                    <option value="">Move to…</option>
-                    {[
-                      ...OPEN_STATUSES,
-                      "rejected",
-                      "withdrawn",
-                      "no_reply",
-                    ].map((status) => (
-                      <option key={status} value={status}>
-                        {TRACKER_STATUS_LABEL[status as TrackerStatus]}
-                      </option>
-                    ))}
-                  </select>
+                  {filter.archived ? (
+                    <Button
+                      data-bulk-restore
+                      disabled={moving}
+                      onClick={() => {
+                        const sel = target();
+                        if (!sel) return;
+                        setMoving(true);
+                        void setArchived(sel, false)
+                          .then(() => setSelection(NO_SELECTION))
+                          .finally(() => setMoving(false));
+                      }}
+                      size="toolbar"
+                      type="button"
+                      variant="outline"
+                    >
+                      <ArchiveRestore aria-hidden />
+                      Restore
+                    </Button>
+                  ) : null}
+                  {showBulkMarkNoReply ? (
+                    <Button
+                      data-bulk-mark-no-reply
+                      disabled={moving}
+                      onClick={() => {
+                        const sel = target();
+                        if (!sel) return;
+                        setMoving(true);
+                        void setStatus(sel, "no_reply")
+                          .then(() => setSelection(NO_SELECTION))
+                          .finally(() => setMoving(false));
+                      }}
+                      size="toolbar"
+                      title="Close selected applications as No reply (receipts kept)"
+                      type="button"
+                      variant="outline"
+                    >
+                      Mark no reply
+                    </Button>
+                  ) : null}
+                  {showBulkArchive ? (
+                    <Button
+                      data-bulk-archive
+                      disabled={moving}
+                      onClick={() => {
+                        const sel = target();
+                        if (!sel) return;
+                        setMoving(true);
+                        void setArchived(sel, true)
+                          .then(() => setSelection(NO_SELECTION))
+                          .finally(() => setMoving(false));
+                      }}
+                      size="toolbar"
+                      title="Archive inactive or closed applications (receipts and history are preserved)"
+                      type="button"
+                      variant="outline"
+                    >
+                      <Archive aria-hidden />
+                      Archive
+                    </Button>
+                  ) : null}
+                  {showBulkMove ? (
+                    <select
+                      aria-busy={moving || undefined}
+                      aria-label={`Move ${plural(selectedCount, "selected application")} to`}
+                      className="h-8 rounded-(--radius-button) border border-(--control-border) bg-card px-2 text-(length:--text-small) font-medium disabled:cursor-not-allowed disabled:opacity-60"
+                      disabled={moving}
+                      onChange={(event) => {
+                        const status = event.target.value as Exclude<
+                          TrackerStatus,
+                          "applying" | "not_sent"
+                        >;
+                        if (!status) return;
+                        const selection = target();
+                        if (!selection) return;
+                        setMoving(true);
+                        void setStatus(selection, status)
+                          .then(() => setSelection(NO_SELECTION))
+                          .finally(() => setMoving(false));
+                      }}
+                      value=""
+                    >
+                      <option value="">Move to…</option>
+                      {[
+                        ...OPEN_STATUSES,
+                        "rejected",
+                        "withdrawn",
+                        "no_reply",
+                      ].map((status) => (
+                        <option key={status} value={status}>
+                          {TRACKER_STATUS_LABEL[status as TrackerStatus]}
+                        </option>
+                      ))}
+                    </select>
+                  ) : null}
                 </>
+              }
+              columnHeaders={
+                <ApplicationColumnHeaders
+                  columns={showColumns}
+                  quickActionSpace={showQuickNoReply}
+                />
               }
               endNote={
                 filter.statuses.length > 0 ||
                 filter.tag ||
                 filter.text.trim() ||
                 filter.due ||
-                filter.quietForDays !== null
+                filter.quietForDays !== null ||
+                filter.archived
                   ? null
                   : "Applications appear here as Apply starts them."
               }
               empty={
-                total === 0 ? (
+                filter.archived ? (
+                  <ListEmpty
+                    action={{
+                      label: "Show active applications",
+                      onClick: () =>
+                        setFilter((current) => ({
+                          ...NO_FILTER,
+                          sort: current.sort,
+                        })),
+                    }}
+                    detail="Archived applications keep their receipts, answers, and timeline."
+                    title="No archived applications"
+                  />
+                ) : total === 0 ? (
                   <ListEmpty
                     action={{
                       label: firstStep.label,
@@ -809,7 +1004,13 @@ export function ApplicationsScreen() {
                     setActiveId(id);
                     listSheet.openIfStacked();
                   }}
+                  onQuickMarkNoReply={
+                    showQuickNoReply && row.status === "applied"
+                      ? handleQuickMarkNoReply
+                      : undefined
+                  }
                   onToggle={toggle}
+                  quickActionBusy={moving}
                   row={row}
                 />
               )}
@@ -819,6 +1020,7 @@ export function ApplicationsScreen() {
               toolbar={
                 <div className="flex min-w-0 flex-1 items-center gap-2">
                   {searchInput}
+                  <ViewOptions prefs={prefs} setPrefs={setPrefs} />
                   <select
                     aria-label="Sort"
                     className="h-8 rounded-(--radius-field) border border-(--control-border) bg-card px-2 text-xs"
@@ -834,7 +1036,6 @@ export function ApplicationsScreen() {
                     <option value="applied">Newest applied</option>
                     <option value="next">Next up</option>
                   </select>
-                  <ViewOptions prefs={prefs} setPrefs={setPrefs} />
                 </div>
               }
               total={list.total}
@@ -855,6 +1056,7 @@ function withoutStatuses(
     text: query.text,
     due: query.due,
     quietForDays: query.quietForDays,
+    archived: query.archived,
   };
 }
 
@@ -889,55 +1091,164 @@ function FilterChip(props: {
   );
 }
 
-/** Which columns the list shows and how tightly. */
+/** Which columns the list shows and how tightly (portalled, away from Select). */
 function ViewOptions(props: {
   prefs: Prefs;
   setPrefs: (update: (prefs: Prefs) => Prefs) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const surfaceRef = useRef<HTMLDivElement>(null);
+  const [placement, setPlacement] = useState<PopoverPlacement | null>(null);
+  const open = placement !== null;
+
+  useEffectWhileKeptRouteShown(() => () => setPlacement(null), []);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDismiss = (event: MouseEvent | KeyboardEvent) => {
+      if (event instanceof KeyboardEvent) {
+        if (event.key === "Escape") {
+          setPlacement(null);
+          buttonRef.current?.focus();
+        }
+        return;
+      }
+      const target = event.target as Node;
+      if (
+        !surfaceRef.current?.contains(target) &&
+        !buttonRef.current?.contains(target)
+      ) {
+        setPlacement(null);
+      }
+    };
+    window.addEventListener("mousedown", onDismiss);
+    window.addEventListener("keydown", onDismiss);
+    return () => {
+      window.removeEventListener("mousedown", onDismiss);
+      window.removeEventListener("keydown", onDismiss);
+    };
+  }, [open]);
+
   return (
-    <div className="relative">
+    <>
       <Button
         aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
+        aria-haspopup="dialog"
+        onClick={() => {
+          if (open) {
+            setPlacement(null);
+            return;
+          }
+          const rect = buttonRef.current?.getBoundingClientRect();
+          if (!rect) return;
+          const width = 208;
+          // Anchor to the Columns button's right edge so it opens leftward over
+          // the search input and never overlaps Select on the far right.
+          const left = Math.max(
+            8,
+            Math.min(rect.right - width, window.innerWidth - width - 8),
+          );
+          setPlacement({
+            top: rect.bottom + 6,
+            left,
+            width,
+            maxHeight: Math.max(200, window.innerHeight - rect.bottom - 16),
+          });
+        }}
+        ref={buttonRef}
         size="toolbar"
+        type="button"
         variant="ghost"
       >
+        <Columns3 aria-hidden />
         Columns
       </Button>
-      {open ? (
-        <div className="absolute right-0 z-20 mt-1 grid w-48 gap-2 rounded-(--radius-field) border border-(--surface-panel-border) bg-card p-3 shadow-lg">
-          {ALL_COLUMNS.map((column) => (
-            <label className="flex items-center gap-2 text-sm" key={column}>
-              <Checkbox
-                checked={props.prefs.columns.includes(column)}
-                onCheckedChange={(checked) =>
-                  props.setPrefs((prefs) => ({
-                    ...prefs,
-                    columns: checked
-                      ? ALL_COLUMNS.filter(
-                          (c) => c === column || prefs.columns.includes(c),
-                        )
-                      : prefs.columns.filter((c) => c !== column),
-                  }))
-                }
-              />
-              {COLUMN_LABEL[column]}
-            </label>
-          ))}
-          <SegmentedControl<Density>
-            label="Density"
-            onValueChange={(density) =>
-              props.setPrefs((prefs) => ({ ...prefs, density }))
-            }
-            options={[
-              { value: "compact", label: "Compact" },
-              { value: "comfortable", label: "Roomy" },
-            ]}
-            value={props.prefs.density}
-          />
-        </div>
-      ) : null}
+      <Popover
+        className="grid gap-2 p-3"
+        label="Columns and density"
+        open={open}
+        placement={placement ?? { top: 0, left: 0 }}
+        ref={surfaceRef}
+      >
+        {ALL_COLUMNS.map((column) => (
+          <label className="flex items-center gap-2 text-sm" key={column}>
+            <Checkbox
+              checked={props.prefs.columns.includes(column)}
+              onCheckedChange={(checked) =>
+                props.setPrefs((prefs) => ({
+                  ...prefs,
+                  columns: checked
+                    ? ALL_COLUMNS.filter(
+                        (c) => c === column || prefs.columns.includes(c),
+                      )
+                    : prefs.columns.filter((c) => c !== column),
+                }))
+              }
+            />
+            {COLUMN_LABEL[column]}
+          </label>
+        ))}
+        <SegmentedControl<Density>
+          label="Density"
+          onValueChange={(density) =>
+            props.setPrefs((prefs) => ({ ...prefs, density }))
+          }
+          options={[
+            { value: "compact", label: "Compact" },
+            { value: "comfortable", label: "Roomy" },
+          ]}
+          value={props.prefs.density}
+        />
+      </Popover>
+    </>
+  );
+}
+
+/** Pinned column headers matching `ApplicationRow`'s grid and select padding. */
+function ApplicationColumnHeaders(props: {
+  columns: readonly Column[];
+  quickActionSpace: boolean;
+}) {
+  const shows = (column: Column) => props.columns.includes(column);
+  const stage = shows("status") || shows("since");
+  const timing = shows("next") || shows("applied");
+  const stageHeading =
+    shows("status") && shows("since")
+      ? "Status · Since"
+      : shows("status")
+        ? "Status"
+        : "Since";
+  const timingHeading =
+    shows("next") && shows("applied")
+      ? "Next · Applied"
+      : shows("next")
+        ? "Next"
+        : "Applied";
+  return (
+    <div className="@container/approw min-w-0">
+      <div
+        className={cn(
+          applicationRowGridClassName(stage, timing),
+          LIST_ROW_SELECT_PAD_CLASS,
+          props.quickActionSpace && "pr-32",
+          "border-b-0 pl-4 py-1.5 text-[11px] font-medium tracking-wide text-foreground-muted uppercase",
+        )}
+      >
+        <span className="truncate">
+          {shows("tags") ? "Company · Role · Tags" : "Company · Role"}
+        </span>
+        {stage ? <span className="truncate">{stageHeading}</span> : null}
+        {timing ? (
+          <span
+            className={cn(
+              "truncate",
+              stage ? "hidden @2xl/approw:block" : "block",
+            )}
+          >
+            {timingHeading}
+          </span>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -953,6 +1264,8 @@ const ApplicationRow = memo(function ApplicationRow(
     density: Density;
     onActivate: (id: number) => void;
     onToggle: (id: number, shiftKey: boolean) => void;
+    onQuickMarkNoReply?: ((id: number) => void) | undefined;
+    quickActionBusy?: boolean;
   },
 ) {
   const { row } = props;
@@ -966,6 +1279,7 @@ const ApplicationRow = memo(function ApplicationRow(
   // Wide rows fill their third column with the next step: the scheduled
   // one, else what the stage waits on, so no row ends in empty width.
   const next = shows("next") ? describeNext(row) : null;
+  const hasQuickNoReply = Boolean(props.onQuickMarkNoReply);
   return (
     <li
       className="@container/approw relative min-w-0"
@@ -996,6 +1310,7 @@ const ApplicationRow = memo(function ApplicationRow(
         className={cn(
           applicationRowGridClassName(stage, timing),
           LIST_ROW_SELECT_PAD_CLASS,
+          hasQuickNoReply && "pr-32",
           props.density === "compact" ? "py-1.5" : "py-3",
         )}
         onClick={press.onClick}
@@ -1085,6 +1400,28 @@ const ApplicationRow = memo(function ApplicationRow(
           </span>
         ) : null}
       </SelectableRow>
+      {props.onQuickMarkNoReply ? (
+        <div
+          className="absolute inset-y-0 right-2 z-10 flex items-center"
+          data-row-quick-action
+        >
+          <Button
+            aria-label={`Mark ${row.company} as no reply`}
+            data-row-mark-no-reply
+            disabled={props.quickActionBusy}
+            onClick={(event) => {
+              event.stopPropagation();
+              props.onQuickMarkNoReply?.(row.id);
+            }}
+            size="toolbar"
+            title="Close as No reply (receipts and history are preserved)"
+            type="button"
+            variant="outline"
+          >
+            Mark no reply
+          </Button>
+        </div>
+      ) : null}
     </li>
   );
 });

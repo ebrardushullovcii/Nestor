@@ -1,0 +1,283 @@
+import {
+  DEFAULT_DAILY_RUN_TIME_LOCAL,
+  SubmissionOutcomeRecordSchema,
+  type FoundJob,
+} from "@nestor/contracts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { createApplicationStore } from "./applications";
+import { createDailyRunStore } from "./daily-run";
+import {
+  approveOriginalResumesForTests,
+  openJobStore,
+  type JobStore,
+} from "./job-store";
+
+const stores: JobStore[] = [];
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  for (const store of stores.splice(0)) store.close();
+  for (const dir of tempDirs.splice(0))
+    rmSync(dir, { recursive: true, force: true });
+});
+
+function makeJob(n: number): FoundJob {
+  return {
+    title: `Software Engineer ${n}`,
+    company: `Northwind ${n}`,
+    location: "Remote",
+    workModes: ["remote"],
+    url: `https://jobs.example.test/role/${n}`,
+    applyUrl: null,
+    sourceId: "board",
+    sourceLabel: "Example Board",
+    sourceJobId: String(n),
+    postedAt: null,
+    salaryText: null,
+    salaryMin: null,
+    salaryMax: null,
+    salaryCurrency: null,
+    seniority: null,
+    employmentType: null,
+    summary: null,
+    description: `Role ${n}`,
+  };
+}
+
+describe("daily run SQLite store", () => {
+  it("persists schedule defaults and updates across database reopen", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "nestor-daily-run-"));
+    tempDirs.push(dir);
+    const dbPath = path.join(dir, "job-finder.sqlite");
+
+    const store1 = openJobStore(dbPath);
+    const daily1 = createDailyRunStore(store1);
+    expect(daily1.readSchedule()).toEqual({
+      enabled: false,
+      cadence: "daily",
+      timeLocal: DEFAULT_DAILY_RUN_TIME_LOCAL,
+      dailySendCap: null,
+      nextRunAt: null,
+      lastRunAt: null,
+      activeCycleId: null,
+    });
+
+    const nextRunAtMs = Date.UTC(2026, 11, 9, 9, 0, 0);
+    daily1.saveSchedule(
+      {
+        enabled: true,
+        timeLocal: "08:30",
+        dailySendCap: 25,
+        nextRunAtMs,
+      },
+      Date.UTC(2026, 11, 8, 12, 0, 0),
+    );
+    store1.close();
+
+    const store2 = openJobStore(dbPath);
+    stores.push(store2);
+    const daily2 = createDailyRunStore(store2);
+    expect(daily2.readSchedule()).toEqual({
+      enabled: true,
+      cadence: "daily",
+      timeLocal: "08:30",
+      dailySendCap: 25,
+      nextRunAt: new Date(nextRunAtMs).toISOString(),
+      lastRunAt: null,
+      activeCycleId: null,
+    });
+  });
+
+  it("deduplicates concurrent startCycle calls and recovers interrupted cycles without touching applications or uncertain sends", () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const daily = createDailyRunStore(store);
+    const applications = createApplicationStore(store);
+
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: [makeJob(1), makeJob(2)],
+    });
+    approveOriginalResumesForTests(store, added);
+    applications.applyJobs({ selection: { ids: added } });
+
+    const uncertainOutcome = SubmissionOutcomeRecordSchema.parse({
+      id: "uncertain_1",
+      preflightId: "preflight_1",
+      idempotencyKey: "send_1",
+      authorityEnvelopeId: "permission_1",
+      authorityRevision: 1,
+      jobId: String(added[0]!),
+      applicationRecordId: "application_1",
+      runId: "application_run_1",
+      resultId: "application_1_attempt_1",
+      outcome: "outcome_uncertain",
+      attemptedAt: new Date().toISOString(),
+      verifiedAt: null,
+      evidence: [],
+      retry: { eligible: false, blockReason: "outcome_uncertain" },
+    });
+    store
+      .sql(
+        "UPDATE applications SET state = 'uncertain', submission_outcome_json = ? WHERE job_id = ?",
+      )
+      .run(JSON.stringify(uncertainOutcome), added[0]!);
+
+    const first = daily.startCycle({
+      trigger: "scheduled",
+      startedAtMs: 1_700_000_000_000,
+      nextRunAtMs: 1_700_086_400_000,
+    });
+    const second = daily.startCycle({
+      trigger: "catch_up",
+      startedAtMs: 1_700_000_001_000,
+      nextRunAtMs: 1_700_172_800_000,
+    });
+    expect(second.id).toBe(first.id);
+    expect(daily.readSchedule().activeCycleId).toBe(first.id);
+
+    const recovered = daily.recoverInterruptedCycles(1_700_000_050_000);
+    expect(recovered).toBe(1);
+    expect(daily.readSchedule().activeCycleId).toBeNull();
+    expect(daily.getCycle(first.id)?.status).toBe("stopped");
+
+    // Uncertain application remains untouched and is never re-queued.
+    const uncertainApp = applications.forJobs([added[0]!])[0]!;
+    expect(uncertainApp.state).toBe("uncertain");
+    expect(daily.hasUnsettledUncertainSend(added[0]!)).toBe(true);
+    expect(
+      applications.applyJobs({
+        selection: { ids: [added[0]!] },
+        bulk: true,
+      }).queued,
+    ).toBe(0);
+  });
+
+  it("blocks re-queueing failed rows carrying outcome_uncertain and filters ineligible or uncertain jobs from auto-shortlist", () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const daily = createDailyRunStore(store);
+    const applications = createApplicationStore(store);
+
+    const nowMs = Date.now();
+    const { added } = store.saveFoundJobs({
+      searchId: "search_1",
+      jobs: [makeJob(1), makeJob(2), makeJob(3), makeJob(4)],
+    });
+    // Job 1: strong fit, eligible -> INCLUDED
+    store.setFit([
+      {
+        id: added[0]!,
+        score: 88,
+        summary: "Strong match",
+        reasons: ["Matches stack"],
+        gaps: [],
+      },
+      // Job 2: below minFit -> EXCLUDED
+      {
+        id: added[1]!,
+        score: 45,
+        summary: "Low fit",
+        reasons: [],
+        gaps: ["Different domain"],
+      },
+      // Job 3: high score but fit model flagged eligibility limit -> EXCLUDED
+      {
+        id: added[2]!,
+        score: 80,
+        summary: "Requires local work authorization",
+        reasons: [],
+        gaps: ["Eligibility"],
+        limit: { kind: "eligibility", countries: ["United States"] },
+      },
+      // Job 4: high fit, but has failed application with outcome_uncertain -> EXCLUDED & blocked from applyJobs
+      {
+        id: added[3]!,
+        score: 90,
+        summary: "Strong match",
+        reasons: ["Great fit"],
+        gaps: [],
+      },
+    ]);
+
+    approveOriginalResumesForTests(store, [added[3]!]);
+    applications.applyJobs({ selection: { ids: [added[3]!] } });
+    const uncertainReceipt = SubmissionOutcomeRecordSchema.parse({
+      id: "uncertain_4",
+      preflightId: "preflight_4",
+      idempotencyKey: "send_4",
+      authorityEnvelopeId: "permission_4",
+      authorityRevision: 1,
+      jobId: String(added[3]!),
+      applicationRecordId: "application_4",
+      runId: "application_run_4",
+      resultId: "application_4_attempt_1",
+      outcome: "outcome_uncertain",
+      attemptedAt: new Date(nowMs).toISOString(),
+      verifiedAt: null,
+      evidence: [],
+      retry: { eligible: false, blockReason: "outcome_uncertain" },
+    });
+    store
+      .sql(
+        "UPDATE applications SET state = 'failed', submission_outcome_json = ? WHERE job_id = ?",
+      )
+      .run(JSON.stringify(uncertainReceipt), added[3]!);
+
+    expect(daily.hasUnsettledUncertainSend(added[3]!)).toBe(true);
+    expect(
+      applications.applyJobs({
+        selection: { ids: [added[3]!] },
+        bulk: true,
+      }).queued,
+    ).toBe(0);
+    expect(
+      applications.applyJobs({
+        selection: { ids: [added[3]!] },
+        bulk: false,
+      }).queued,
+    ).toBe(0);
+
+    const eligible = daily.findEligibleFoundJobsForCycle({
+      searchId: "search_1",
+      sinceMs: nowMs - 10_000,
+      minFit: 65,
+    });
+    expect(eligible).toEqual([added[0]!]);
+  });
+
+  it("counts confirmed sends since local day start accurately", () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    const daily = createDailyRunStore(store);
+    const applications = createApplicationStore(store);
+
+    const { added } = store.saveFoundJobs({
+      searchId: null,
+      jobs: [makeJob(1), makeJob(2), makeJob(3)],
+    });
+    approveOriginalResumesForTests(store, added);
+    applications.applyJobs({ selection: { ids: added } });
+
+    const dayStart = Date.UTC(2026, 11, 8, 0, 0, 0);
+    store
+      .sql(
+        "UPDATE applications SET state = 'submitted', submitted_at = ? WHERE job_id = ?",
+      )
+      .run(dayStart - 60_000, added[0]!);
+    store
+      .sql(
+        "UPDATE applications SET state = 'submitted', submitted_at = ? WHERE job_id = ?",
+      )
+      .run(dayStart + 3_600_000, added[1]!);
+    store
+      .sql("UPDATE applications SET state = 'needs_you' WHERE job_id = ?")
+      .run(added[2]!);
+
+    expect(daily.countConfirmedSendsSince(dayStart)).toBe(1);
+  });
+});

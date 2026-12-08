@@ -46,6 +46,8 @@ export function createTrackerCommandRunner(
     },
     set_status: ({ selection, status }) =>
       tracker.setStatus(tracker.selectedIds(selection), status),
+    set_archived: ({ selection, archived }) =>
+      tracker.setArchived(tracker.selectedIds(selection), archived),
     undo_tracker_change: ({ undoId }) => tracker.undoChange(undoId),
     add_event: (input) => tracker.addEvent(input),
     update_event: (input) => tracker.updateEvent(input),

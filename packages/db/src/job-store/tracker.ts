@@ -42,6 +42,7 @@ type RowRecord = {
   applied_at: number | null;
   next_at: number | null;
   next_title: string | null;
+  archived_at: number | null;
   work: TrackerRow["work"];
   work_error: string | null;
 };
@@ -58,7 +59,7 @@ type EventRecord = {
 };
 
 const ROW_COLUMNS = `t.job_id, j.title, j.company, j.location, t.status, t.status_at,
-  t.applied_at, t.next_at, t.next_title,
+  t.applied_at, t.next_at, t.next_title, t.archived_at,
   CASE WHEN t.status IN ('applying', 'not_sent') THEN CASE WHEN a.posting_closed=1 THEN 'closed' ELSE COALESCE(a.disposition,a.state) END END AS work,
   CASE WHEN t.status IN ('applying', 'not_sent') THEN a.error END AS work_error`;
 
@@ -108,14 +109,37 @@ const NOT_SENT = `EXISTS (SELECT 1 FROM applications f
       OR f.disposition = 'skipped'
     ))`;
 
+/** A tracker row waiting on the person in Needs you (questions, sign-ins, blocked handoffs, uncertain sends). */
+const NEEDS_YOU = `EXISTS (SELECT 1 FROM applications f
+  WHERE f.job_id = t.job_id
+    AND f.posting_closed = 0
+    AND COALESCE(f.disposition, '') <> 'skipped'
+    AND (
+      f.state IN ('needs_you', 'uncertain')
+      OR (f.state = 'failed' AND f.disposition = 'blocked')
+    ))`;
+
+/** A tracker row filled and ready for the person's Send click. */
+const READY_TO_SEND = `EXISTS (SELECT 1 FROM applications f
+  WHERE f.job_id = t.job_id
+    AND f.posting_closed = 0
+    AND COALESCE(f.disposition, '') <> 'skipped'
+    AND f.state = 'ready')`;
+
 function toFilterSql(filter: TrackerFilter, now: number) {
-  const clauses: string[] = [];
+  const clauses: string[] = [
+    filter.archived ? "t.archived_at IS NOT NULL" : "t.archived_at IS NULL",
+  ];
   const params: SQLInputValue[] = [];
   if (filter.statuses.length > 0) {
-    // `applying` is in flight; `not_sent` is a real persisted status (with
-    // NOT_SENT fallback safety for any legacy unmigrated row).
+    // `applying` is actively queued/filling/sending; `ready` waits for Send;
+    // `needs_you` waits on the person; `not_sent` is terminal unsent.
     const plain = filter.statuses.filter(
-      (status) => status !== "applying" && status !== "not_sent",
+      (status) =>
+        status !== "applying" &&
+        status !== "ready" &&
+        status !== "needs_you" &&
+        status !== "not_sent",
     );
     const any: string[] = [];
     if (plain.length > 0) {
@@ -123,7 +147,13 @@ function toFilterSql(filter: TrackerFilter, now: number) {
       params.push(...plain);
     }
     if (filter.statuses.includes("applying"))
-      any.push(`(t.status = 'applying' AND NOT ${NOT_SENT})`);
+      any.push(
+        `(t.status = 'applying' AND NOT ${NOT_SENT} AND NOT ${NEEDS_YOU} AND NOT ${READY_TO_SEND})`,
+      );
+    if (filter.statuses.includes("ready"))
+      any.push(`(t.status = 'applying' AND ${READY_TO_SEND})`);
+    if (filter.statuses.includes("needs_you"))
+      any.push(`(t.status = 'applying' AND ${NEEDS_YOU})`);
     if (filter.statuses.includes("not_sent"))
       any.push(
         `(t.status = 'not_sent' OR (t.status = 'applying' AND ${NOT_SENT}))`,
@@ -194,15 +224,41 @@ export function createTrackerStore(store: JobStore) {
       n: number;
     }[])
       result[row.status] = row.n;
-    // Safety fallback for any unmigrated 'applying' row whose application is not_sent.
-    const { n: legacyNotSent } = sql(
-      `SELECT count(*) AS n FROM tracker t
-       WHERE t.status = 'applying' AND ${NOT_SENT}`,
-    ).get() as { n: number };
-    result.not_sent += legacyNotSent;
-    result.applying = Math.max(0, result.applying - legacyNotSent);
+    // Split persisted 'applying' rows into active ('applying'), 'ready', 'needs_you',
+    // and any legacy unmigrated 'not_sent' rows so every non-archived row counts once.
+    result.applying = 0;
+    for (const row of sql(
+      `SELECT
+         CASE
+           WHEN (a.state = 'failed' AND a.disposition IS NULL)
+             OR a.state = 'stopped'
+             OR a.posting_closed = 1
+             OR a.disposition = 'skipped' THEN 'not_sent'
+           WHEN a.state IN ('needs_you', 'uncertain')
+             OR (a.state = 'failed' AND a.disposition = 'blocked') THEN 'needs_you'
+           WHEN a.state = 'ready' THEN 'ready'
+           ELSE 'applying'
+         END AS bucket,
+         COUNT(*) AS n
+       FROM tracker t
+       LEFT JOIN applications a ON a.job_id = t.job_id
+       WHERE t.status = 'applying' AND t.archived_at IS NULL
+       GROUP BY bucket`,
+    ).all() as {
+      bucket: "applying" | "ready" | "needs_you" | "not_sent";
+      n: number;
+    }[]) {
+      result[row.bucket] += row.n;
+    }
     return result;
   };
+
+  const archivedCount = (): number =>
+    (
+      sql(
+        "SELECT count(*) AS n FROM tracker WHERE archived_at IS NOT NULL",
+      ).get() as { n: number }
+    ).n;
 
   const tagsFor = (ids: readonly number[]) => {
     const tags = new Map<number, string[]>();
@@ -229,6 +285,7 @@ export function createTrackerStore(store: JobStore) {
       appliedAt: row.applied_at === null ? null : toIso(row.applied_at),
       nextAt: row.next_at === null ? null : toIso(row.next_at),
       nextTitle: row.next_title,
+      archivedAt: row.archived_at === null ? null : toIso(row.archived_at),
       tags: tags.get(row.job_id) ?? [],
     }));
   };
@@ -323,6 +380,7 @@ export function createTrackerStore(store: JobStore) {
         total: Math.min(total, TOTAL_CAP),
         totalCapped: total > TOTAL_CAP,
         counts: counts(),
+        archivedCount: archivedCount(),
       };
     },
 
@@ -382,7 +440,8 @@ export function createTrackerStore(store: JobStore) {
         const current = sql(
           `SELECT job_id, status, status_at FROM tracker
            WHERE job_id IN (SELECT value FROM json_each(?))
-             AND status NOT IN ('applying', 'not_sent') AND status <> ?`,
+             AND status NOT IN ('applying', 'not_sent')
+             AND archived_at IS NULL AND status <> ?`,
         ).all(JSON.stringify(ids), status) as {
           job_id: number;
           status: TrackerStatus;
@@ -399,6 +458,42 @@ export function createTrackerStore(store: JobStore) {
           const changedIds = current.map((row) => row.job_id);
           invalidateEmployerFitsForJobs(changedIds);
           changed(changedIds);
+        }
+        return { changed: current.length, ...receipt };
+      });
+    },
+
+    /**
+     * Archives inactive rows (`not_sent` or closed `rejected`/`withdrawn`/`no_reply`)
+     * out of the active queue while strictly preserving receipts, history, and
+     * artifacts — or restores archived rows back to their exact status.
+     */
+    setArchived(ids: readonly number[], archived: boolean) {
+      return store.transaction(() => {
+        const current = archived
+          ? (sql(
+              `SELECT job_id FROM tracker
+               WHERE job_id IN (SELECT value FROM json_each(?))
+                 AND archived_at IS NULL
+                 AND status IN ('not_sent', 'rejected', 'withdrawn', 'no_reply')`,
+            ).all(JSON.stringify(ids)) as { job_id: number }[])
+          : (sql(
+              `SELECT job_id FROM tracker
+               WHERE job_id IN (SELECT value FROM json_each(?))
+                 AND archived_at IS NOT NULL`,
+            ).all(JSON.stringify(ids)) as { job_id: number }[]);
+        const change = undo.begin();
+        const at = archived ? Date.now() : null;
+        for (const row of current) {
+          change.capture({ table: "tracker", job_id: row.job_id });
+          sql("UPDATE tracker SET archived_at = ? WHERE job_id = ?").run(
+            at,
+            row.job_id,
+          );
+        }
+        const receipt = change.finish();
+        if (current.length) {
+          changed(current.map((row) => row.job_id));
         }
         return { changed: current.length, ...receipt };
       });
@@ -440,7 +535,10 @@ export function createTrackerStore(store: JobStore) {
                 )
               ? "interview"
               : null;
-        if (next)
+        if (next) {
+          sql("UPDATE tracker SET archived_at = NULL WHERE job_id = ?").run(
+            event.jobId,
+          );
           change.capture(
             {
               table: "tracker_events",
@@ -448,6 +546,7 @@ export function createTrackerStore(store: JobStore) {
             },
             null,
           );
+        }
         invalidateEmployerFitsForJobs([event.jobId]);
         changed([event.jobId]);
         return { ...toEvent(getEvent(id)!), ...change.finish() };
@@ -553,7 +652,8 @@ export function createTrackerStore(store: JobStore) {
       };
     },
 
-    saveView(name: string, filter: TrackerFilter, sort: TrackerSort) {
+    saveView(name: string, filter: TrackerFilterInput, sort: TrackerSort) {
+      const normalized = TrackerFilterSchema.parse(filter);
       return store.transaction(() => {
         const change = undo.begin();
         const existing = this.views().views.find((view) => view.name === name);
@@ -562,7 +662,7 @@ export function createTrackerStore(store: JobStore) {
         sql(`INSERT INTO tracker_views (name, filter_json, sort) VALUES (?, ?, ?)
           ON CONFLICT (name) DO UPDATE SET filter_json = excluded.filter_json, sort = excluded.sort`).run(
           name,
-          JSON.stringify(filter),
+          JSON.stringify(normalized),
           sort,
         );
         const view = this.views().views.find((view) => view.name === name)!;

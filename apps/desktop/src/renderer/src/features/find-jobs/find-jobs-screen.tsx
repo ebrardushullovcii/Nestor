@@ -58,6 +58,7 @@ import { TRIAGE_ACTIONS, type TriageAction } from "./triage-actions";
 import { useSearchStatus } from "./use-search-status";
 import { pausedSearch } from "./paused-search";
 import { RescoreSavedJobs } from "./rescore-saved-jobs";
+import { DailyRunControl } from "./daily-run-control";
 import { useAssistantListView } from "../job-lists/use-assistant-list-view";
 import { useAssistantContextSource } from "../job-finder/assistant/assistant-provider";
 
@@ -795,9 +796,12 @@ export function FindJobsScreen() {
     >
       <PageHeader
         actions={
-          <RescoreSavedJobs
-            available={list.countsKnown && counts.found + counts.hidden > 0}
-          />
+          <>
+            <DailyRunControl />
+            <RescoreSavedJobs
+              available={list.countsKnown && counts.found + counts.hidden > 0}
+            />
+          </>
         }
         description="Search your job sites, then shortlist the jobs worth a resume."
         title="Find jobs"

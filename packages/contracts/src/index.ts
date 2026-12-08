@@ -32,6 +32,7 @@ export * from "./jobs";
 export * from "./applications";
 export * from "./application-commands";
 export * from "./tracker";
+export * from "./daily-run";
 export * from "./home";
 export * from "./activity";
 export * from "./job-commands";

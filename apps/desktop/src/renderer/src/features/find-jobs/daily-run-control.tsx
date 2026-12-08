@@ -1,0 +1,582 @@
+import {
+  DailyRunTimeLocalSchema,
+  type DailyRunCycle,
+  type DailyRunState,
+  type UpdateDailyRunInput,
+} from "@nestor/contracts";
+import { ArrowUpRight, Clock, Pause, Play, Square } from "lucide-react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+
+import { Button } from "@renderer/components/ui/button";
+import { Input } from "@renderer/components/ui/input";
+import {
+  Popover,
+  type PopoverPlacement,
+} from "@renderer/components/ui/popover";
+import { Switch } from "@renderer/components/ui/switch";
+import { useToast } from "@renderer/components/ui/toast";
+import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
+import { cn } from "@renderer/lib/cn";
+
+const POPOVER_WIDTH = 328;
+
+function describeError(error: unknown): string {
+  return error instanceof Error
+    ? error.message.replace(
+        /^Error invoking remote method '[^']+': (Error: )?/u,
+        "",
+      ) || "Something went wrong."
+    : "Something went wrong.";
+}
+
+function formatLocalTimeOnly(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(date);
+}
+
+export function formatDailyRunNextTime(
+  iso: string | null,
+  nowMs = Date.now(),
+): string {
+  if (!iso) return "";
+  const target = new Date(iso);
+  if (Number.isNaN(target.getTime())) return "";
+  const now = new Date(nowMs);
+  const startToday = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+  ).getTime();
+  const startTarget = new Date(
+    target.getFullYear(),
+    target.getMonth(),
+    target.getDate(),
+  ).getTime();
+  const dayDiff = Math.round((startTarget - startToday) / 86_400_000);
+  const timeText = formatLocalTimeOnly(iso);
+  if (dayDiff === 0) return `Today ${timeText}`;
+  if (dayDiff === 1) return `Tomorrow ${timeText}`;
+  const dayText = new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+  }).format(target);
+  return `${dayText}, ${timeText}`;
+}
+
+export function formatDailyRunInlinePhase(
+  cycle: DailyRunCycle,
+  paused: boolean,
+): string {
+  if (paused || cycle.phase === "paused" || cycle.status === "paused") {
+    return "Paused";
+  }
+  switch (cycle.phase) {
+    case "searching":
+      return cycle.foundCount > 0
+        ? `Searching (${cycle.foundCount} found)`
+        : "Searching…";
+    case "shortlisting":
+      return cycle.shortlistedCount > 0
+        ? `Shortlisting (${cycle.shortlistedCount})`
+        : "Shortlisting…";
+    case "writing_resumes":
+      return "Writing resumes…";
+    case "applying": {
+      const parts: string[] = [];
+      if (cycle.sentCount > 0) parts.push(`${cycle.sentCount} sent`);
+      if (cycle.needsYouCount > 0)
+        parts.push(`${cycle.needsYouCount} needs you`);
+      return parts.length > 0 ? `Applying · ${parts.join(", ")}` : "Applying…";
+    }
+    case "stopping":
+      return "Stopping…";
+    default:
+      return "Running…";
+  }
+}
+
+function formatLastCycleSummary(cycle: DailyRunCycle): string {
+  const parts: string[] = [];
+  if (cycle.sentCount > 0) parts.push(`${cycle.sentCount} sent`);
+  if (cycle.needsYouCount > 0) parts.push(`${cycle.needsYouCount} needs you`);
+  if (parts.length === 0 && cycle.appliedCount > 0) {
+    parts.push(`${cycle.appliedCount} applied`);
+  }
+  if (parts.length === 0 && cycle.shortlistedCount > 0) {
+    parts.push(`${cycle.shortlistedCount} shortlisted`);
+  }
+  if (parts.length === 0 && cycle.foundCount > 0) {
+    parts.push(`${cycle.foundCount} found`);
+  }
+  const when = cycle.finishedAt
+    ? formatDailyRunNextTime(cycle.finishedAt)
+    : formatDailyRunNextTime(cycle.startedAt);
+  const statusPrefix =
+    cycle.status === "failed"
+      ? "Last run failed"
+      : cycle.status === "stopped"
+        ? "Last run stopped"
+        : "Last run";
+  const detail =
+    parts.length > 0
+      ? parts.join(", ")
+      : cycle.status === "completed"
+        ? "no new matches"
+        : "";
+  return [statusPrefix, detail, when].filter(Boolean).join(" · ");
+}
+
+/**
+ * Compact `Daily run` schedule toggle, status indicator, and Pause/Stop
+ * controls living directly in `Find jobs` header (no extra tab or dashboard).
+ */
+export function DailyRunControl() {
+  const bridge = window.nestor?.dailyRun;
+  const navigate = useNavigate();
+  const { showToast } = useToast();
+  const timeInputId = useId();
+  const capInputId = useId();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const surfaceRef = useRef<HTMLDivElement>(null);
+
+  const [state, setState] = useState<DailyRunState | null>(null);
+  const [placement, setPlacement] = useState<PopoverPlacement | null>(null);
+  const [timeDraft, setTimeDraft] = useState("09:00");
+  const [capDraft, setCapDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const open = placement !== null;
+  useEffectWhileKeptRouteShown(() => () => setPlacement(null), []);
+
+  const syncDrafts = useCallback((next: DailyRunState) => {
+    setTimeDraft(next.schedule.timeLocal);
+    setCapDraft(
+      next.schedule.dailySendCap === null
+        ? ""
+        : String(next.schedule.dailySendCap),
+    );
+  }, []);
+
+  useEffect(() => {
+    if (!bridge) return undefined;
+    let cancelled = false;
+    void bridge
+      .getState()
+      .then((initial) => {
+        if (cancelled) return;
+        setState(initial);
+        syncDrafts(initial);
+      })
+      .catch(() => undefined);
+    const unsub = bridge.onChange((next) => {
+      if (cancelled) return;
+      setState(next);
+      syncDrafts(next);
+    });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [bridge, syncDrafts]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDismiss = (event: MouseEvent | KeyboardEvent) => {
+      if (event instanceof KeyboardEvent) {
+        if (event.key === "Escape") {
+          setPlacement(null);
+          triggerRef.current?.focus();
+        }
+        return;
+      }
+      const target = event.target as Node;
+      if (
+        !surfaceRef.current?.contains(target) &&
+        !triggerRef.current?.contains(target)
+      ) {
+        setPlacement(null);
+      }
+    };
+    window.addEventListener("mousedown", onDismiss);
+    window.addEventListener("keydown", onDismiss);
+    return () => {
+      window.removeEventListener("mousedown", onDismiss);
+      window.removeEventListener("keydown", onDismiss);
+    };
+  }, [open]);
+
+  const applyUpdate = useCallback(
+    async (patch: UpdateDailyRunInput) => {
+      if (!bridge) return;
+      setBusy(true);
+      try {
+        const next = await bridge.update(patch);
+        setState(next);
+        syncDrafts(next);
+      } catch (error) {
+        showToast({ title: describeError(error), tone: "warning" });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [bridge, showToast, syncDrafts],
+  );
+
+  const runAction = useCallback(
+    async (action: "run_now" | "pause" | "resume" | "stop") => {
+      if (!bridge) return;
+      setBusy(true);
+      try {
+        const next = await bridge.action({ action });
+        setState(next);
+      } catch (error) {
+        showToast({ title: describeError(error), tone: "warning" });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [bridge, showToast],
+  );
+
+  if (!bridge) return null;
+
+  const schedule = state?.schedule;
+  const activeCycle = state?.activeCycle ?? null;
+  const lastCycle = state?.lastCycle ?? null;
+  const isActive =
+    activeCycle !== null &&
+    (activeCycle.status === "running" || activeCycle.status === "paused");
+  const isPaused = Boolean(state?.paused || activeCycle?.status === "paused");
+  const isStopping = activeCycle?.phase === "stopping";
+  const applyModeLabel =
+    state?.applyMode === "autonomous_submit"
+      ? "Send for me"
+      : "Fill in for me";
+
+  const commitTime = (raw: string) => {
+    setTimeDraft(raw);
+    const parsed = DailyRunTimeLocalSchema.safeParse(raw);
+    if (parsed.success && parsed.data !== schedule?.timeLocal) {
+      void applyUpdate({ timeLocal: parsed.data });
+    }
+  };
+
+  const commitCap = () => {
+    const trimmed = capDraft.trim();
+    if (!trimmed) {
+      if (schedule?.dailySendCap !== null) {
+        void applyUpdate({ dailySendCap: null });
+      }
+      return;
+    }
+    const parsed = Number.parseInt(trimmed, 10);
+    if (!Number.isInteger(parsed) || parsed < 1 || parsed > 1000) {
+      showToast({
+        title: "Daily send cap must be between 1 and 1,000, or left blank.",
+        tone: "warning",
+      });
+      setCapDraft(
+        schedule?.dailySendCap === null || schedule?.dailySendCap === undefined
+          ? ""
+          : String(schedule.dailySendCap),
+      );
+      return;
+    }
+    if (parsed !== schedule?.dailySendCap) {
+      void applyUpdate({ dailySendCap: parsed });
+    }
+  };
+
+  const togglePopover = () => {
+    if (open) {
+      setPlacement(null);
+      return;
+    }
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const width = Math.min(POPOVER_WIDTH, Math.max(260, window.innerWidth - 16));
+    const left = Math.max(
+      8,
+      Math.min(rect.right - width, window.innerWidth - width - 8),
+    );
+    setPlacement({
+      top: rect.bottom + 6,
+      left,
+      width,
+      maxHeight: Math.max(240, window.innerHeight - rect.bottom - 20),
+    });
+  };
+
+  const inlineSummary = isActive && activeCycle
+    ? formatDailyRunInlinePhase(activeCycle, isPaused)
+    : schedule?.enabled && schedule.nextRunAt
+      ? `Next ${formatDailyRunNextTime(schedule.nextRunAt)}`
+      : null;
+
+  return (
+    <div
+      className="flex shrink-0 items-center gap-1.5"
+      data-daily-run-control
+    >
+      <Button
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        className={cn(
+          "gap-1.5 tabular-nums",
+          isActive &&
+            !isPaused &&
+            "border-(--primary-fill) bg-(--info-surface) text-(--headline-primary)",
+          schedule?.enabled &&
+            !isActive &&
+            "border-(--surface-panel-border) text-(--headline-primary)",
+        )}
+        data-daily-run-trigger
+        onClick={togglePopover}
+        ref={triggerRef}
+        size="sm"
+        type="button"
+        variant="outline"
+      >
+        {isActive ? (
+          <span
+            aria-hidden="true"
+            className={cn(
+              "size-2 shrink-0 rounded-full",
+              isPaused
+                ? "bg-(--warning-text)"
+                : "animate-pulse bg-(--primary-fill)",
+            )}
+          />
+        ) : schedule?.enabled ? (
+          <span
+            aria-hidden="true"
+            className="size-2 shrink-0 rounded-full bg-(--primary-fill)"
+          />
+        ) : (
+          <Clock aria-hidden="true" className="size-3.5 text-foreground-soft" />
+        )}
+        <span>Daily run</span>
+        {inlineSummary ? (
+          <span className="max-w-44 truncate font-normal text-foreground-soft">
+            · {inlineSummary}
+          </span>
+        ) : null}
+      </Button>
+
+      {isActive ? (
+        <>
+          <Button
+            aria-label={isPaused ? "Resume daily run" : "Pause daily run"}
+            disabled={busy || isStopping}
+            onClick={() => void runAction(isPaused ? "resume" : "pause")}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            {isPaused ? (
+              <>
+                <Play aria-hidden="true" className="size-3.5" />
+                Resume
+              </>
+            ) : (
+              <>
+                <Pause aria-hidden="true" className="size-3.5" />
+                Pause
+              </>
+            )}
+          </Button>
+          <Button
+            aria-label="Stop daily run"
+            disabled={busy || isStopping}
+            onClick={() => void runAction("stop")}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            <Square aria-hidden="true" className="size-3" />
+            Stop
+          </Button>
+        </>
+      ) : null}
+
+      <Popover
+        className="grid gap-3.5 p-4"
+        label="Daily run settings"
+        open={open}
+        placement={placement ?? { top: 0, left: 0 }}
+        ref={surfaceRef}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-(length:--text-body) font-medium text-(--headline-primary)">
+              Daily run
+            </p>
+            <p className="mt-0.5 text-(length:--text-small) leading-snug text-foreground-soft">
+              Search enabled sites, shortlist matching jobs, and apply in
+              backstage tabs.
+            </p>
+          </div>
+          <Switch
+            aria-label="Run daily"
+            checked={Boolean(schedule?.enabled)}
+            disabled={busy}
+            onCheckedChange={(checked) => void applyUpdate({ enabled: checked })}
+            size="sm"
+          />
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <label
+            className="grid gap-1 text-(length:--text-small) text-foreground-soft"
+            htmlFor={timeInputId}
+          >
+            <span>Local time</span>
+            <Input
+              className="h-8 tabular-nums"
+              disabled={busy}
+              id={timeInputId}
+              onChange={(event) => commitTime(event.target.value)}
+              type="time"
+              value={timeDraft}
+            />
+          </label>
+          <label
+            className="grid gap-1 text-(length:--text-small) text-foreground-soft"
+            htmlFor={capInputId}
+          >
+            <span>Daily send cap</span>
+            <Input
+              className="h-8 tabular-nums"
+              disabled={busy}
+              id={capInputId}
+              max={1000}
+              min={1}
+              onBlur={commitCap}
+              onChange={(event) => setCapDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  commitCap();
+                }
+              }}
+              placeholder="No limit"
+              type="number"
+              value={capDraft}
+            />
+          </label>
+        </div>
+
+        <p className="text-(length:--text-small) tabular-nums text-foreground-soft">
+          {schedule?.dailySendCap !== null &&
+          schedule?.dailySendCap !== undefined
+            ? `${state?.sentToday ?? 0} of ${schedule.dailySendCap} sent today`
+            : `${state?.sentToday ?? 0} sent today · No daily send limit`}
+        </p>
+
+        <div className="flex items-center justify-between gap-2 rounded-(--radius-control) border border-(--surface-panel-border) bg-(--surface-panel-subtle) px-3 py-2 text-(length:--text-small)">
+          <div className="min-w-0">
+            <span className="block text-foreground-soft">
+              Applying authority
+            </span>
+            <span className="font-medium text-(--headline-primary)">
+              {applyModeLabel}
+            </span>
+          </div>
+          <button
+            className="inline-flex shrink-0 items-center gap-1 rounded-(--radius-small) px-1.5 py-1 text-(length:--text-small) font-medium text-(--link) hover:text-(--link-hover) focus-ring"
+            onClick={() => {
+              setPlacement(null);
+              void navigate("/job-finder/settings#settings-application-authority");
+            }}
+            type="button"
+          >
+            Settings &gt; Applying
+            <ArrowUpRight aria-hidden="true" className="size-3.5" />
+          </button>
+        </div>
+
+        {isActive && activeCycle ? (
+          <div className="grid gap-2 border-t border-(--surface-panel-border) pt-3">
+            <div className="text-(length:--text-small)">
+              <p className="font-medium text-(--headline-primary)">
+                {formatDailyRunInlinePhase(activeCycle, isPaused)}
+              </p>
+              {state?.pauseReason ? (
+                <p className="mt-0.5 text-foreground-soft">
+                  {state.pauseReason}
+                </p>
+              ) : null}
+              <p className="mt-1 tabular-nums text-foreground-soft">
+                {[
+                  `${activeCycle.foundCount} found`,
+                  `${activeCycle.shortlistedCount} shortlisted`,
+                  `${activeCycle.sentCount} sent`,
+                  ...(activeCycle.needsYouCount > 0
+                    ? [`${activeCycle.needsYouCount} needs you`]
+                    : []),
+                ].join(" · ")}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                disabled={busy || isStopping}
+                onClick={() => void runAction(isPaused ? "resume" : "pause")}
+                size="sm"
+                type="button"
+                variant="outline"
+              >
+                {isPaused ? "Resume" : "Pause"}
+              </Button>
+              <Button
+                disabled={busy || isStopping}
+                onClick={() => void runAction("stop")}
+                size="sm"
+                type="button"
+                variant="outline"
+              >
+                Stop
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div className="grid gap-2 border-t border-(--surface-panel-border) pt-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-(length:--text-small) text-foreground-soft">
+                {schedule?.enabled && schedule.nextRunAt
+                  ? `Next run: ${formatDailyRunNextTime(schedule.nextRunAt)}`
+                  : "Schedule is off"}
+              </span>
+              <Button
+                disabled={busy}
+                onClick={() => void runAction("run_now")}
+                size="sm"
+                type="button"
+                variant="outline"
+              >
+                Run now
+              </Button>
+            </div>
+            {lastCycle ? (
+              <p
+                className={cn(
+                  "text-(length:--text-small) leading-snug",
+                  lastCycle.status === "failed"
+                    ? "text-(--danger-text)"
+                    : "text-foreground-soft",
+                )}
+              >
+                {formatLastCycleSummary(lastCycle)}
+                {lastCycle.error ? ` — ${lastCycle.error}` : ""}
+              </p>
+            ) : null}
+          </div>
+        )}
+      </Popover>
+    </div>
+  );
+}

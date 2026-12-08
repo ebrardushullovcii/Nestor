@@ -398,4 +398,124 @@ describe("applications tracker", () => {
         expect(detail, sort).not.toContain("TEMP B-TREE");
     }
   });
+
+  it("splits active Applying from Ready to send, Needs you, and Could not apply accurately", () => {
+    const { store, tracker, ids } = sent(8);
+    // ids[0]: queued (Applying), ids[1]: running (Applying), ids[2]: submitting (Applying)
+    store
+      .sql("UPDATE applications SET state = 'running' WHERE job_id = ?")
+      .run(ids[1]!);
+    store
+      .sql("UPDATE applications SET state = 'submitting' WHERE job_id = ?")
+      .run(ids[2]!);
+    // ids[3]: ready (Ready to send)
+    store
+      .sql("UPDATE applications SET state = 'ready' WHERE job_id = ?")
+      .run(ids[3]!);
+    // ids[4]: needs_you, ids[5]: blocked, ids[6]: uncertain (all in Needs you)
+    store
+      .sql("UPDATE applications SET state = 'needs_you' WHERE job_id = ?")
+      .run(ids[4]!);
+    store
+      .sql(
+        "UPDATE applications SET state = 'failed', disposition = 'blocked' WHERE job_id = ?",
+      )
+      .run(ids[5]!);
+    store
+      .sql("UPDATE applications SET state = 'uncertain' WHERE job_id = ?")
+      .run(ids[6]!);
+    // ids[7]: failed (Could not apply)
+    store
+      .sql("UPDATE applications SET state = 'failed' WHERE job_id = ?")
+      .run(ids[7]!);
+
+    expect(tracker.counts()).toMatchObject({
+      applying: 3,
+      ready: 1,
+      needs_you: 3,
+      not_sent: 1,
+      applied: 0,
+    });
+    expect(
+      tracker.list({ statuses: ["applying"] }).rows.map((r) => r.id).sort(),
+    ).toEqual([ids[0]!, ids[1]!, ids[2]!].sort());
+    expect(
+      tracker.list({ statuses: ["ready"] }).rows.map((r) => r.id),
+    ).toEqual([ids[3]!]);
+    expect(
+      tracker.list({ statuses: ["needs_you"] }).rows.map((r) => r.id).sort(),
+    ).toEqual([ids[4]!, ids[5]!, ids[6]!].sort());
+    expect(
+      tracker.list({ statuses: ["not_sent"] }).rows.map((r) => r.id),
+    ).toEqual([ids[7]!]);
+  });
+
+  it("archives and restores Could not apply and Closed rows with Undo while strictly preserving receipts, events, and artifacts", () => {
+    const { store, tracker, ids, send } = sent(4);
+    // ids[0]: failed (not_sent)
+    store
+      .sql(
+        "UPDATE applications SET state = 'failed', error = 'Network error' WHERE job_id = ?",
+      )
+      .run(ids[0]!);
+    // ids[1]: submitted -> no_reply (closed) with timeline event
+    send([ids[1]!]);
+    tracker.setStatus([ids[1]!], "no_reply");
+    tracker.addEvent({
+      jobId: ids[1]!,
+      kind: "note",
+      title: "Preserved note",
+      body: "Must stay intact after archiving",
+    });
+    // ids[2]: submitted -> applied (active, MUST NOT be archived)
+    send([ids[2]!]);
+    // ids[3]: queued (applying, MUST NOT be archived)
+
+    const archived = tracker.setArchived(ids, true);
+    expect(archived.changed).toBe(2);
+    expect(archived.undoId).not.toBeNull();
+
+    // Active view hides archived rows and updates counts + archivedCount.
+    const activePage = tracker.list();
+    expect(activePage.total).toBe(2);
+    expect(activePage.archivedCount).toBe(2);
+    expect(activePage.rows.map((r) => r.id).sort()).toEqual(
+      [ids[2]!, ids[3]!].sort(),
+    );
+    expect(activePage.counts).toMatchObject({
+      applying: 1,
+      applied: 1,
+      not_sent: 0,
+      no_reply: 0,
+    });
+
+    // Archived view surfaces both archived rows with receipts & timeline intact.
+    const archivedPage = tracker.list({ archived: true });
+    expect(archivedPage.total).toBe(2);
+    expect(archivedPage.rows.every((r) => r.archivedAt !== null)).toBe(true);
+    expect(tracker.events(ids[1]!).some((e) => e.title === "Preserved note")).toBe(
+      true,
+    );
+    expect(createApplicationStore(store).forJobs([ids[0]!, ids[1]!])).toHaveLength(
+      2,
+    );
+
+    // Undo restores both back to active list cleanly.
+    const undone = tracker.undoChange(archived.undoId!);
+    expect(undone.changed).toBe(2);
+    expect(tracker.list().total).toBe(4);
+    expect(tracker.list().archivedCount).toBe(0);
+
+    // Re-archive and explicitly restore one row; re-queueing an archived not_sent row clears archived_at.
+    tracker.setArchived([ids[0]!, ids[1]!], true);
+    expect(tracker.list({ archived: true }).total).toBe(2);
+    const restored = tracker.setArchived([ids[1]!], false);
+    expect(restored.changed).toBe(1);
+    expect(tracker.getRow(ids[1]!)?.archivedAt).toBeNull();
+    expect(tracker.getRow(ids[1]!)?.status).toBe("no_reply");
+
+    createApplicationStore(store).applyJobs({ selection: { ids: [ids[0]!] } });
+    expect(tracker.getRow(ids[0]!)?.archivedAt).toBeNull();
+    expect(tracker.getRow(ids[0]!)?.status).toBe("applying");
+  });
 });

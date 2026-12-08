@@ -60,6 +60,10 @@ import {
   setJobSearchServiceFactory,
   suspendJobSearch,
 } from "../job-commands";
+import {
+  rearmDailyRunForStartup,
+  stopDailyRunScheduler,
+} from "../daily-run";
 import { getJobStore } from "../job-store";
 import { getSendGuards } from "../send-guards";
 import {
@@ -714,6 +718,7 @@ export function beginJobFinderShutdown(): void {
   stopWatchingApplyActivity = null;
   // Stop dispatching new fit_batch, application, or resume attempts
   // synchronously before any async teardown or browser target disposal runs.
+  stopDailyRunScheduler();
   beginJobSearchShutdown();
   stopApplicationService();
   stopResumeService();
@@ -726,6 +731,7 @@ export async function setJobFinderRuntimeTestEnv(
   overrideEnv = env;
   closing = false;
   rearmJobSearchForStartup();
+  rearmDailyRunForStartup();
 }
 
 /** Stops a running site check, the resume writer and Apply. */

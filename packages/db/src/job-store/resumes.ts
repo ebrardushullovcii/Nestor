@@ -75,6 +75,7 @@ export const HAS_READY_RESUME = HAS_WRITTEN_READY_RESUME;
 export const CAN_QUEUE_BULK_APPLICATION = `NOT EXISTS (
   SELECT 1 FROM applications a WHERE a.job_id = j.id AND NOT (
     a.submitted_at IS NULL AND a.disposition IS NULL AND a.posting_closed = 0
+    AND COALESCE(json_extract(a.submission_outcome_json, '$.outcome'), 'not_submitted') <> 'outcome_uncertain'
     AND (a.state = 'failed' OR (a.state = 'stopped'
       AND COALESCE(trim(a.error), '') IN (
         '', '${STOPPED_WITHOUT_RECORDED_REASON}', '${APPLICATION_NOT_SENT_BY_PERSON}'

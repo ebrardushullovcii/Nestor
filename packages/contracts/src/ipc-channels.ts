@@ -20,3 +20,9 @@ export const NEEDS_YOU_AI_ACCOUNT_CHANNEL = "needs-you:ai-account";
 
 export const TRACKER_RUN_CHANNEL = "tracker:run";
 export const TRACKER_EXPORT_CHANNEL = "tracker:export";
+
+export const DAILY_RUN_GET_CHANNEL = "daily-run:get";
+export const DAILY_RUN_UPDATE_CHANNEL = "daily-run:update";
+export const DAILY_RUN_ACTION_CHANNEL = "daily-run:action";
+export const DAILY_RUN_SUBSCRIBE_CHANNEL = "daily-run:subscribe";
+export const DAILY_RUN_CHANGED_CHANNEL = "daily-run:changed";

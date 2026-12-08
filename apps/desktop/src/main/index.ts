@@ -26,6 +26,11 @@ import {
   registerJobRoutes,
   suspendJobSearch,
 } from "./services/job-commands";
+import {
+  scheduleDailyRunStartup,
+  stopDailyRunScheduler,
+} from "./services/daily-run";
+import { registerDailyRunRoutes } from "./routes/daily-run";
 import { registerResumeRoutes } from "./routes/resumes";
 import { registerHomeRoutes } from "./routes/home";
 import { registerProfileWorkflowRoutes } from "./routes/profile-workflow";
@@ -203,6 +208,7 @@ const quitLifecycle = createQuitLifecycleController({
   stopRegisteredServices,
   closeJobStore,
   runAsyncShutdown: async () => {
+    stopDailyRunScheduler();
     beginJobSearchShutdown();
     // The assistant may itself be waiting for Job Finder to start.
     // Cancel that wait before awaiting either service's shutdown.
@@ -341,6 +347,7 @@ if (hasSingleInstanceLock) {
   registerHomeRoutes(ipcMain);
   registerProfileWorkflowRoutes(ipcMain);
   registerActivityRoutes(ipcMain);
+  registerDailyRunRoutes(ipcMain);
   ipcMain.handle(LAUNCH_CONTEXT_CHANNEL, () =>
     readLaunchContext(getJobStore()),
   );
@@ -389,6 +396,9 @@ void app
       deferredBackgroundInit.schedule(),
     );
     armBackgroundServices(mainWindow);
+    // Start the lightweight SQLite Daily run scheduler after the main window
+    // exists (only reads 1 row and arms a timer unless a catch-up run is due).
+    scheduleDailyRunStartup(250);
 
     configureInterviewMediaPermissions();
 

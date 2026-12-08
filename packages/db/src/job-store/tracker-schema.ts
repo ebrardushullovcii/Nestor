@@ -9,7 +9,9 @@ export const TRACKER_TABLE = `CREATE TABLE IF NOT EXISTS tracker (
   applied_at INTEGER,
   -- The soonest open interview or reminder, kept by the event triggers.
   next_at INTEGER,
-  next_title TEXT
+  next_title TEXT,
+  -- Set when an inactive row is archived out of the active Applications queue.
+  archived_at INTEGER
 );`;
 
 /**
@@ -30,6 +32,7 @@ CREATE INDEX IF NOT EXISTS tracker_by_applied_order ON tracker (COALESCE(applied
 CREATE INDEX IF NOT EXISTS tracker_by_next_order ON tracker (COALESCE(next_at, 9007199254740991), job_id);
 CREATE INDEX IF NOT EXISTS tracker_by_status_applied ON tracker (status, COALESCE(applied_at, 0) DESC, job_id DESC);
 CREATE INDEX IF NOT EXISTS tracker_by_status_next ON tracker (status, COALESCE(next_at, 9007199254740991), job_id);
+CREATE INDEX IF NOT EXISTS tracker_archived ON tracker (archived_at DESC, job_id DESC) WHERE archived_at IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS tracker_counts (
   status TEXT PRIMARY KEY,
@@ -38,16 +41,21 @@ CREATE TABLE IF NOT EXISTS tracker_counts (
 INSERT OR IGNORE INTO tracker_counts (status, n) VALUES
   ('applying', 0), ('not_sent', 0), ('applied', 0), ('replied', 0), ('assessment', 0),
   ('interview', 0), ('offer', 0), ('rejected', 0), ('withdrawn', 0), ('no_reply', 0);
-CREATE TRIGGER IF NOT EXISTS tracker_count_insert AFTER INSERT ON tracker BEGIN
+DROP TRIGGER IF EXISTS tracker_count_insert;
+CREATE TRIGGER tracker_count_insert AFTER INSERT ON tracker
+WHEN NEW.archived_at IS NULL BEGIN
   UPDATE tracker_counts SET n = n + 1 WHERE status = NEW.status;
 END;
-CREATE TRIGGER IF NOT EXISTS tracker_count_delete AFTER DELETE ON tracker BEGIN
+DROP TRIGGER IF EXISTS tracker_count_delete;
+CREATE TRIGGER tracker_count_delete AFTER DELETE ON tracker
+WHEN OLD.archived_at IS NULL BEGIN
   UPDATE tracker_counts SET n = n - 1 WHERE status = OLD.status;
 END;
-CREATE TRIGGER IF NOT EXISTS tracker_count_status AFTER UPDATE OF status ON tracker
-WHEN OLD.status <> NEW.status BEGIN
-  UPDATE tracker_counts SET n = n - 1 WHERE status = OLD.status;
-  UPDATE tracker_counts SET n = n + 1 WHERE status = NEW.status;
+DROP TRIGGER IF EXISTS tracker_count_status;
+CREATE TRIGGER tracker_count_status AFTER UPDATE OF status, archived_at ON tracker
+WHEN OLD.status <> NEW.status OR (OLD.archived_at IS NULL) <> (NEW.archived_at IS NULL) BEGIN
+  UPDATE tracker_counts SET n = n - 1 WHERE status = OLD.status AND OLD.archived_at IS NULL;
+  UPDATE tracker_counts SET n = n + 1 WHERE status = NEW.status AND NEW.archived_at IS NULL;
 END;
 
 -- Replies, interviews, reminders, notes, and each status change.
@@ -123,7 +131,7 @@ WHEN NEW.submitted_at IS NULL AND (
   UPDATE tracker SET status = 'not_sent', status_at = NEW.updated_at
   WHERE job_id = NEW.job_id AND status = 'applying' AND applied_at IS NULL;
 END;
--- Apply resumed or retried an unsent application: move 'not_sent' back to 'applying'.
+-- Apply resumed or retried an unsent application: move 'not_sent' back to 'applying' and unarchive.
 DROP TRIGGER IF EXISTS tracker_on_resume;
 CREATE TRIGGER tracker_on_resume AFTER UPDATE OF state, posting_closed, disposition ON applications
 WHEN NEW.submitted_at IS NULL
@@ -134,7 +142,7 @@ WHEN NEW.submitted_at IS NULL
     OR (NEW.state = 'failed' AND NEW.disposition = 'blocked')
   )
 BEGIN
-  UPDATE tracker SET status = 'applying', status_at = NEW.updated_at
+  UPDATE tracker SET status = 'applying', status_at = NEW.updated_at, archived_at = NULL
   WHERE job_id = NEW.job_id AND status = 'not_sent' AND applied_at IS NULL;
 END;
 -- Apply sent it: the application is out and the job leaves Shortlisted.
@@ -144,7 +152,7 @@ WHEN NEW.state = 'submitted' AND OLD.state <> 'submitted' BEGIN
   INSERT OR IGNORE INTO tracker (job_id, status, status_at)
   VALUES (NEW.job_id, 'applying', NEW.updated_at);
   UPDATE tracker SET status = 'applied', status_at = COALESCE(NEW.submitted_at, NEW.updated_at),
-    applied_at = COALESCE(NEW.submitted_at, NEW.updated_at)
+    applied_at = COALESCE(NEW.submitted_at, NEW.updated_at), archived_at = NULL
   WHERE job_id = NEW.job_id AND status IN ('applying', 'not_sent');
   UPDATE jobs
   SET stage = 'applied',

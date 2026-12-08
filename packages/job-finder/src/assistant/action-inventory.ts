@@ -383,6 +383,7 @@ export const ACTION_INVENTORY: readonly ActionInventoryEntry[] = [
       "list_applications",
       "get_application",
       "set_status",
+      "set_archived",
       "add_event",
       "update_event",
       "delete_event",
