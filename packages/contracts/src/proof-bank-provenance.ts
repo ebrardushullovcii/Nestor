@@ -285,7 +285,42 @@ const NON_DIRECTIONAL_IDIOM_PATTERN =
   /\b(?:up\s+to|shut\s+down|clean(?:ed|ing)?\s+up|set\s*up|sign\s+up|follow\s+up|stand\s+up|back\s+up|roll\s+up|drill\s+down|break\s+down|wind\s+down|lock\s+down|turn\s+down|step\s+down|bottom\s+up|top\s+down|end\s+to\s+end|from\s+the\s+ground\s+up)\b/giu;
 
 const CLAUSE_SPLIT_PATTERN =
-  /[.;\n]+|\b(?:while|whereas|but|versus|vs\.?)\b|(?:,\s*|\band\s+)(?=(?:increas|decreas|reduc|cut|rais|lift|grow|grew|boost|rose|ris|fell|fall|drop|lower|higher|shrink|halv|slash)\w*\b)/giu;
+  /[.;\n]+|\b(?:while|whereas|but|versus|vs\.?)\b|(?:,\s*|\b(?:and|by|through|via|after)\s+)(?=(?:increas|decreas|reduc|cut|rais|lift|grow|grew|boost|rose|ris|fell|fall|drop|lower|higher|shrink|halv|slash)\w*\b)/giu;
+
+const GENERIC_METRIC_MODIFIERS = new Set([
+  "early",
+  "earlier",
+  "fast",
+  "faster",
+  "slow",
+  "slower",
+  "quick",
+  "quicker",
+  "total",
+  "peak",
+  "average",
+  "avg",
+  "annual",
+  "annually",
+  "monthly",
+  "weekly",
+  "daily",
+]);
+
+const UPPER_BOUND_PROSE_PATTERN =
+  /\b(?:under|below|less\s+than|fewer\s+than|at\s+most|up\s+to)\s+([^\s,;.\n]+(?:\s+[^\s,;.\n]+){0,2})|\bsub[-\s]?(milliseconds?|seconds?)\b/giu;
+
+const LOWER_BOUND_PROSE_PATTERN =
+  /\b(?:over|above|more\s+than|greater\s+than|exceeding|at\s+least)\s+([^\s,;.\n]+(?:\s+[^\s,;.\n]+){0,2})/giu;
+
+const TRANSITION_FROM_TO_PATTERN =
+  /\bfrom\s+([^,;.\n]+?)\s+to\s+([^,;.\n]+)/giu;
+
+const TRANSITION_ARROW_PATTERN =
+  /([^\s,;.\n][^,;.\n]*?)\s*(?:→|->)\s*([^,;.\n]+)/gu;
+
+const PERCENT_WORD_AFTER_NUMBER_PATTERN =
+  /(?<![\p{L}\p{N}])(\d+(?:\.\d+)?)\s+percent\b/giu;
 
 const OPERATOR_PREFIX_PATTERN = /^(<=|>=|!=|[<>≤≥≮≯≰≱=≠±+-])(.+)$/u;
 
@@ -454,7 +489,11 @@ function stemContentToken(token: string): string {
 }
 
 function contentTokens(value: string | null | undefined): Set<string> {
-  const normalized = normalizeMatchText(value);
+  if (!value?.trim()) return new Set();
+  const metricUnified = normalizeMetricProseForMatching(value, {
+    expandSpelledNumbers: true,
+  }).replace(PERCENT_WORD_AFTER_NUMBER_PATTERN, "$1%");
+  const normalized = normalizeMatchText(metricUnified);
   if (!normalized) return new Set();
   const tokens = new Set<string>();
   for (const token of normalized.split(" ")) {
@@ -500,6 +539,25 @@ function nonMetricContentTokens(value: string | null | undefined): Set<string> {
   const filtered = new Set<string>();
   for (const token of tokens) {
     if (/\d/u.test(token)) continue;
+    filtered.add(token);
+  }
+  return filtered;
+}
+
+function nonPolaritySubjectTokens(
+  value: string | null | undefined,
+): Set<string> {
+  if (!value?.trim()) return new Set();
+  const cleaned = value.replace(NON_DIRECTIONAL_IDIOM_PATTERN, " ");
+  const filtered = new Set<string>();
+  for (const token of nonMetricContentTokens(cleaned)) {
+    if (
+      UP_POLARITY_STEMS.has(token) ||
+      DOWN_POLARITY_STEMS.has(token) ||
+      GENERIC_METRIC_MODIFIERS.has(token)
+    ) {
+      continue;
+    }
     filtered.add(token);
   }
   return filtered;
@@ -780,24 +838,26 @@ function extractMatchMetrics(
   });
   addFrom(expanded);
 
-  if (mode === "groundable") {
-    for (const match of value.matchAll(UNDER_SINGLE_UNIT_PATTERN)) {
-      const unit = normalizeMetricUnit((match[1] ?? "").toLowerCase());
-      if (unit) {
-        metrics.add(`1${unit}`);
+  for (const match of value.matchAll(UNDER_SINGLE_UNIT_PATTERN)) {
+    const unit = normalizeMetricUnit((match[1] ?? "").toLowerCase());
+    if (unit) {
+      metrics.add(`1${unit}`);
+      if (mode === "groundable") {
         metrics.add(`<1${unit}`);
       }
     }
-    for (const match of value.matchAll(SUB_SINGLE_UNIT_PATTERN)) {
-      const unit = normalizeMetricUnit((match[1] ?? "").toLowerCase());
-      if (unit) {
-        metrics.add(`1${unit}`);
+  }
+  for (const match of value.matchAll(SUB_SINGLE_UNIT_PATTERN)) {
+    const unit = normalizeMetricUnit((match[1] ?? "").toLowerCase());
+    if (unit) {
+      metrics.add(`1${unit}`);
+      if (mode === "groundable") {
         metrics.add(`<1${unit}`);
       }
     }
-    if (HALF_MAGNITUDE_PATTERN.test(value)) {
-      metrics.add("50%");
-    }
+  }
+  if (HALF_MAGNITUDE_PATTERN.test(value)) {
+    metrics.add("50%");
   }
 
   return metrics;
@@ -806,6 +866,7 @@ function extractMatchMetrics(
 function extractNegationTargets(value: string): Set<string>[] {
   const groups: Set<string>[] = [];
   const clauses = foldLatinDiacritics(value)
+    .replace(/[\u2018\u2019\u02bc]/gu, "'")
     .toLowerCase()
     .split(/[.;,\n]+|\b(?:and|but|while|whereas|so|which|that)\b/iu);
 
@@ -879,10 +940,12 @@ function hasNegationConflict(proofText: string, savedText: string): boolean {
   CJK_RUN_PATTERN.lastIndex = 0;
   const savedHasCjk = CJK_RUN_PATTERN.test(savedText);
   CJK_RUN_PATTERN.lastIndex = 0;
-  if (proofHasCjk || savedHasCjk) {
+  if (proofHasCjk && savedHasCjk) {
     const proofCjkNeg = CJK_NEGATION_PATTERN.test(proofText);
     const savedCjkNeg = CJK_NEGATION_PATTERN.test(savedText);
     if (proofCjkNeg !== savedCjkNeg) return true;
+  } else if (proofHasCjk && CJK_NEGATION_PATTERN.test(proofText)) {
+    return true;
   }
 
   const proofNegs = extractNegationTargets(proofText);
@@ -920,12 +983,9 @@ function hasScopedNegationConflict(
 
   const fieldHasCjk = CJK_RUN_PATTERN.test(proofFieldText);
   CJK_RUN_PATTERN.lastIndex = 0;
-  if (fieldHasCjk) {
-    const fieldCjkNeg = CJK_NEGATION_PATTERN.test(proofFieldText);
-    const spanText = spanUnits.map((unit) => unit.text).join(" ");
-    const spanHasCjk = CJK_RUN_PATTERN.test(spanText);
-    CJK_RUN_PATTERN.lastIndex = 0;
-    if (spanHasCjk && fieldCjkNeg !== CJK_NEGATION_PATTERN.test(spanText)) {
+  if (fieldHasCjk && CJK_NEGATION_PATTERN.test(proofFieldText)) {
+    const allSavedHasCjkNeg = CJK_NEGATION_PATTERN.test(allSavedText);
+    if (!allSavedHasCjkNeg) {
       return true;
     }
   }
@@ -968,6 +1028,7 @@ interface ParsedClause {
   nonPolarityTokens: Set<string>;
   nonMetricTokens: Set<string>;
   metrics: Set<string>;
+  groundableMetrics: Set<string>;
 }
 
 function parseClauses(text: string): ParsedClause[] {
@@ -1008,9 +1069,118 @@ function parseClauses(text: string): ParsedClause[] {
       nonPolarityTokens,
       nonMetricTokens,
       metrics: extractMatchMetrics(clause, "required"),
+      groundableMetrics: extractMatchMetrics(clause, "groundable"),
     });
   }
   return result;
+}
+
+function extractOrderedMetricList(text: string): string[] {
+  const expanded = normalizeMetricProseForMatching(text, {
+    expandSpelledNumbers: true,
+  });
+  return [...extractMetricTokens(expanded)].map(normalizeApproxPrefix);
+}
+
+function extractMetricTransitions(text: string): [string, string][] {
+  const pairs: [string, string][] = [];
+  for (const pattern of [
+    TRANSITION_FROM_TO_PATTERN,
+    TRANSITION_ARROW_PATTERN,
+  ]) {
+    pattern.lastIndex = 0;
+    for (const match of text.matchAll(pattern)) {
+      const leftMetrics = extractOrderedMetricList(match[1] ?? "");
+      const rightMetrics = extractOrderedMetricList(match[2] ?? "");
+      const fromMetric = leftMetrics[leftMetrics.length - 1];
+      const toMetric = rightMetrics[0];
+      if (fromMetric && toMetric && fromMetric !== toMetric) {
+        pairs.push([fromMetric, toMetric]);
+      }
+    }
+  }
+  return pairs;
+}
+
+function hasMetricTransitionConflict(
+  proofText: string,
+  savedText: string,
+): boolean {
+  const proofTransitions = extractMetricTransitions(proofText);
+  if (proofTransitions.length === 0) return false;
+  const savedTransitions = extractMetricTransitions(savedText);
+  if (savedTransitions.length === 0) return false;
+
+  for (const [fromMetric, toMetric] of proofTransitions) {
+    const hasForward = savedTransitions.some(
+      ([savedFrom, savedTo]) =>
+        savedFrom === fromMetric && savedTo === toMetric,
+    );
+    if (hasForward) continue;
+    const hasReversed = savedTransitions.some(
+      ([savedFrom, savedTo]) =>
+        savedFrom === toMetric && savedTo === fromMetric,
+    );
+    if (hasReversed) return true;
+  }
+  return false;
+}
+
+function extractProseBounds(
+  text: string,
+): { bound: "upper" | "lower"; metric: string }[] {
+  const bounds: { bound: "upper" | "lower"; metric: string }[] = [];
+  UPPER_BOUND_PROSE_PATTERN.lastIndex = 0;
+  for (const match of text.matchAll(UPPER_BOUND_PROSE_PATTERN)) {
+    if (match[2]) {
+      const unit = normalizeMetricUnit(match[2].toLowerCase());
+      if (unit) bounds.push({ bound: "upper", metric: `1${unit}` });
+      continue;
+    }
+    const snippet = match[1] ?? "";
+    const firstMetric = [...extractMatchMetrics(snippet, "required")][0];
+    if (firstMetric) {
+      bounds.push({ bound: "upper", metric: firstMetric });
+    } else if (
+      /^(?:a|one)\s+(milliseconds?|seconds?|minutes?|hours?|days?|weeks?|months?|years?)\b/iu.test(
+        snippet,
+      )
+    ) {
+      const unitMatch = /^(?:a|one)\s+([a-z]+)/iu.exec(snippet);
+      const unit = normalizeMetricUnit((unitMatch?.[1] ?? "").toLowerCase());
+      if (unit) bounds.push({ bound: "upper", metric: `1${unit}` });
+    }
+  }
+  LOWER_BOUND_PROSE_PATTERN.lastIndex = 0;
+  for (const match of text.matchAll(LOWER_BOUND_PROSE_PATTERN)) {
+    const snippet = match[1] ?? "";
+    const firstMetric = [...extractMatchMetrics(snippet, "required")][0];
+    if (firstMetric) {
+      bounds.push({ bound: "lower", metric: firstMetric });
+    } else if (/^half\b/iu.test(snippet)) {
+      bounds.push({ bound: "lower", metric: "50%" });
+    }
+  }
+  return bounds;
+}
+
+function hasProseBoundConflict(proofText: string, savedText: string): boolean {
+  const proofBounds = extractProseBounds(proofText);
+  if (proofBounds.length === 0) return false;
+  const savedBounds = extractProseBounds(savedText);
+  if (savedBounds.length === 0) return false;
+
+  for (const { bound, metric } of proofBounds) {
+    const hasSame = savedBounds.some(
+      (saved) => saved.metric === metric && saved.bound === bound,
+    );
+    if (hasSame) continue;
+    const hasOpposite = savedBounds.some(
+      (saved) => saved.metric === metric && saved.bound !== bound,
+    );
+    if (hasOpposite) return true;
+  }
+  return false;
 }
 
 function countSharedTokens(
@@ -1037,6 +1207,10 @@ function hasPolarityOrClauseMetricConflict(
   savedUnits: readonly string[],
 ): boolean {
   if (!proofText.trim() || savedUnits.length === 0) return false;
+  const savedCombined = savedUnits.join(" ");
+  if (hasMetricTransitionConflict(proofText, savedCombined)) return true;
+  if (hasProseBoundConflict(proofText, savedCombined)) return true;
+
   const proofClauses = parseClauses(proofText);
   if (proofClauses.length === 0) return false;
 
@@ -1106,7 +1280,7 @@ function hasPolarityOrClauseMetricConflict(
         for (const { op, magnitude } of proofOpMetrics) {
           const exactToken = `${op}${magnitude}`;
           const anyExact = matchingSavedClauses.some((sc) =>
-            sc.metrics.has(exactToken),
+            sc.groundableMetrics.has(exactToken),
           );
           if (anyExact) continue;
           const anyConflictingSameMagnitude = matchingSavedClauses.some((sc) =>
@@ -1121,6 +1295,37 @@ function hasPolarityOrClauseMetricConflict(
             }),
           );
           if (anyConflictingSameMagnitude) {
+            return true;
+          }
+        }
+      }
+    }
+
+    // 3. Clause-level metric-subject swap conflict (e.g. swapping 30% and 20% between two subjects).
+    if (proofClause.metrics.size > 0 && proofClause.nonMetricTokens.size >= 2) {
+      const hasOverlappingSavedMetricClause = savedClauses.some(
+        (savedClause) =>
+          savedClause.groundableMetrics.size > 0 &&
+          countSharedTokens(
+            proofClause.nonMetricTokens,
+            savedClause.nonMetricTokens,
+          ) >= 2,
+      );
+
+      if (hasOverlappingSavedMetricClause) {
+        for (const metric of proofClause.metrics) {
+          const metricOwningClauses = savedClauses.filter((sc) =>
+            sc.groundableMetrics.has(metric),
+          );
+          if (metricOwningClauses.length === 0) continue;
+          const anyOwningClauseOverlaps = metricOwningClauses.some(
+            (sc) =>
+              countSharedTokens(
+                proofClause.nonMetricTokens,
+                sc.nonMetricTokens,
+              ) >= 2,
+          );
+          if (!anyOwningClauseOverlaps) {
             return true;
           }
         }
@@ -1147,25 +1352,59 @@ function textMentionsNormalizedEntity(
   return pattern.test(normalizedText);
 }
 
+function textMentionsExactCaseEntity(
+  rawText: string,
+  rawEntity: string,
+): boolean {
+  if (!rawText || !rawEntity) return false;
+  const pattern = new RegExp(
+    `(?<![\\p{L}\\p{N}])${escapeRegExp(rawEntity)}(?![\\p{L}\\p{N}])`,
+    "u",
+  );
+  return pattern.test(rawText);
+}
+
+interface KnownEmployerRef {
+  normalized: string;
+  raw: string;
+  ownerKey: string;
+}
+
 function hasForeignEmployerMention(
   proofText: string,
-  candidateText: string,
+  candidateSpanText: string,
   candidateOwnerKey: string,
-  knownEmployers: readonly { normalized: string; ownerKey: string }[],
+  knownEmployers: readonly KnownEmployerRef[],
 ): boolean {
   if (!proofText.trim() || knownEmployers.length === 0) return false;
   const normalizedProof = normalizeProofEntityName(proofText);
   if (!normalizedProof) return false;
-  const normalizedCandidate = normalizeProofEntityName(candidateText);
+  const normalizedCandidate = normalizeProofEntityName(candidateSpanText);
 
   for (const employer of knownEmployers) {
     if (employer.ownerKey === candidateOwnerKey) continue;
-    if (employer.normalized.length < 4) continue;
+    if (employer.normalized.length >= 3) {
+      if (PROOF_STOP_WORDS.has(employer.normalized)) continue;
+      if (
+        textMentionsNormalizedEntity(normalizedProof, employer.normalized) &&
+        !textMentionsNormalizedEntity(normalizedCandidate, employer.normalized)
+      ) {
+        return true;
+      }
+      continue;
+    }
     if (
-      textMentionsNormalizedEntity(normalizedProof, employer.normalized) &&
-      !textMentionsNormalizedEntity(normalizedCandidate, employer.normalized)
+      employer.normalized.length === 2 &&
+      employer.raw.length === 2 &&
+      employer.raw === employer.raw.toUpperCase() &&
+      /^[\p{Lu}\p{N}]{2}$/u.test(employer.raw)
     ) {
-      return true;
+      if (
+        textMentionsExactCaseEntity(proofText, employer.raw) &&
+        !textMentionsExactCaseEntity(candidateSpanText, employer.raw)
+      ) {
+        return true;
+      }
     }
   }
   return false;
@@ -1394,11 +1633,17 @@ function scoreCandidatesAgainstProof(
   const supportingContextMetrics = [
     ...extractMatchMetrics(supportingContextText, "required"),
   ];
-  const supportingContextNonMetricTokens = nonMetricContentTokens(
+  const supportingContextSubjectTokens = nonPolaritySubjectTokens(
     supportingContextText,
   );
   const titleText = entry.title?.trim() ?? "";
+  const titleMetrics = [...extractMatchMetrics(titleText, "required")];
+  const titleSubjectTokens = nonPolaritySubjectTokens(titleText);
   const heroMetricText = entry.heroMetric?.trim() ?? "";
+  const heroMetricMetrics = [
+    ...extractMatchMetrics(heroMetricText, "required"),
+  ];
+  const heroMetricSubjectTokens = nonPolaritySubjectTokens(heroMetricText);
   const allProofText = [
     titleText,
     entry.claim,
@@ -1408,17 +1653,18 @@ function scoreCandidatesAgainstProof(
     .filter(Boolean)
     .join(" ");
 
-  const knownEmployers: { normalized: string; ownerKey: string }[] = [];
+  const knownEmployers: KnownEmployerRef[] = [];
   const seenEmployerKeys = new Set<string>();
   for (const exp of experiences) {
     if (exp.isDraft) continue;
-    const normalized = normalizeProofEntityName(exp.companyName);
+    const raw = exp.companyName?.trim() ?? "";
+    const normalized = normalizeProofEntityName(raw);
     const ownerKey = exactEmployerOwnerKey(exp.companyName, exp.id);
     if (!normalized || seenEmployerKeys.has(`${ownerKey}:${normalized}`)) {
       continue;
     }
     seenEmployerKeys.add(`${ownerKey}:${normalized}`);
-    knownEmployers.push({ normalized, ownerKey });
+    knownEmployers.push({ normalized, raw, ownerKey });
   }
 
   const scoreCandidateEvidence = (input: {
@@ -1434,9 +1680,7 @@ function scoreCandidatesAgainstProof(
       input;
     const allUnits = singleUnits;
     const allUnitTexts = allUnits.map((unit) => unit.text);
-    const fullCandidateText = [candidateHeaderText, ...allUnitTexts]
-      .filter(Boolean)
-      .join(" ");
+    const headerSubjectTokens = nonPolaritySubjectTokens(candidateHeaderText);
 
     let exactMatch = false;
     let exactClaimMatch = false;
@@ -1447,12 +1691,27 @@ function scoreCandidatesAgainstProof(
     let bestScore = 0;
     let anySpanMetricsAgree = false;
 
-    const foreignEmployerConflict = hasForeignEmployerMention(
-      allProofText,
-      fullCandidateText,
-      ownerKey,
-      knownEmployers,
-    );
+    const metricFieldSubjectGrounded = (
+      fieldMetrics: readonly string[],
+      fieldSubjectTokens: ReadonlySet<string>,
+      spanUnits: readonly UnitEvidence[],
+      includeHeader: boolean,
+    ): boolean => {
+      if (fieldMetrics.length === 0 || fieldSubjectTokens.size < 2) return true;
+      const spanSubjectTokens = new Set<string>();
+      for (const unit of spanUnits) {
+        for (const token of unit.nonMetricTokens) {
+          spanSubjectTokens.add(token);
+        }
+      }
+      if (includeHeader) {
+        for (const token of headerSubjectTokens) {
+          spanSubjectTokens.add(token);
+        }
+      }
+      const shared = countSharedTokens(fieldSubjectTokens, spanSubjectTokens);
+      return shared >= 1 && shared / fieldSubjectTokens.size >= 0.5;
+    };
 
     const supportingContextValidForSpan = (
       spanUnits: readonly UnitEvidence[],
@@ -1469,22 +1728,35 @@ function scoreCandidatesAgainstProof(
         return false;
       }
       const spanSet = new Set(spanUnits);
+      const spanNonMetricTokens = new Set<string>();
+      for (const unit of spanUnits) {
+        for (const token of unit.nonMetricTokens) {
+          spanNonMetricTokens.add(token);
+        }
+      }
       for (const metric of supportingContextMetrics) {
         const grounded = allUnits.some((unit) => {
           if (!unit.groundableMetrics.has(metric)) return false;
-          if (supportingContextNonMetricTokens.size === 0) return true;
+          if (supportingContextSubjectTokens.size === 0) return true;
+          if (spanSet.has(unit)) {
+            const sharedWithSpan = countSharedTokens(
+              supportingContextSubjectTokens,
+              spanNonMetricTokens,
+            );
+            return supportingContextSubjectTokens.size >= 2
+              ? sharedWithSpan >= 1 &&
+                  sharedWithSpan / supportingContextSubjectTokens.size >= 0.5
+              : sharedWithSpan >= 1;
+          }
           const sharedNonMetric = countSharedTokens(
-            supportingContextNonMetricTokens,
+            supportingContextSubjectTokens,
             unit.nonMetricTokens,
           );
-          if (spanSet.has(unit)) {
-            return sharedNonMetric >= 1;
-          }
           if (sharedNonMetric < 2) return false;
           const unitRecall =
             sharedNonMetric / Math.max(1, unit.nonMetricTokens.size);
           const contextRecall =
-            sharedNonMetric / supportingContextNonMetricTokens.size;
+            sharedNonMetric / supportingContextSubjectTokens.size;
           return unitRecall >= 0.6 || contextRecall >= 0.7;
         });
         if (!grounded) return false;
@@ -1495,14 +1767,24 @@ function scoreCandidatesAgainstProof(
     const auxiliaryFieldsValidForSpan = (
       spanUnits: readonly UnitEvidence[],
     ) => {
+      const spanTexts = spanUnits.map((unit) => unit.text);
+      const spanCombinedText = spanTexts.join(" ");
+      const spanAndHeaderText = [candidateHeaderText, spanCombinedText]
+        .filter(Boolean)
+        .join(" ");
       if (
-        foreignEmployerConflict ||
-        !supportingContextValidForSpan(spanUnits)
+        hasForeignEmployerMention(
+          allProofText,
+          spanAndHeaderText,
+          ownerKey,
+          knownEmployers,
+        )
       ) {
         return false;
       }
-      const spanTexts = spanUnits.map((unit) => unit.text);
-      const spanCombinedText = spanTexts.join(" ");
+      if (!supportingContextValidForSpan(spanUnits)) {
+        return false;
+      }
       if (hasNegationConflict(entry.claim, spanCombinedText)) return false;
       if (hasPolarityOrClauseMetricConflict(entry.claim, spanTexts)) {
         return false;
@@ -1514,10 +1796,30 @@ function scoreCandidatesAgainstProof(
         if (hasPolarityOrClauseMetricConflict(titleText, allUnitTexts)) {
           return false;
         }
+        if (
+          !metricFieldSubjectGrounded(
+            titleMetrics,
+            titleSubjectTokens,
+            spanUnits,
+            true,
+          )
+        ) {
+          return false;
+        }
       }
       if (heroMetricText) {
         if (hasNegationConflict(heroMetricText, spanCombinedText)) return false;
         if (hasPolarityOrClauseMetricConflict(heroMetricText, spanTexts)) {
+          return false;
+        }
+        if (
+          !metricFieldSubjectGrounded(
+            heroMetricMetrics,
+            heroMetricSubjectTokens,
+            spanUnits,
+            false,
+          )
+        ) {
           return false;
         }
       }

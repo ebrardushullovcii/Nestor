@@ -1849,4 +1849,186 @@ describe("proof-bank provenance resolution", () => {
       });
     }
   });
+
+  it("blocks swapped clause metrics, reversed transitions, unsupported auxiliary metric subjects, incidental foreign employers, prose bound flips, curly-apostrophe negations, and mixed-polarity reversals while preserving Japanese numeric heroMetrics and short spelled-out percents", () => {
+    const profile = CandidateProfileSchema.parse({
+      ...createMultiEmployerProfile(),
+      experiences: [
+        {
+          id: "exp_acme",
+          companyName: "Acme Commerce",
+          title: "Staff Engineer",
+          achievements: [
+            "Reduced checkout latency by 30% by caching repeat queries.",
+            "Reduced payment failures by 20% by implementing retries.",
+            "Warehouse scanner screen from 18 seconds to 3 seconds (83%).",
+            "Compared hardware quotes from Beta Labs.",
+            "Kept checkout latency over 200ms during the holiday traffic surge.",
+            "Reduced search latency by 10% after caching repeat queries.",
+            "Didn’t reduce checkout latency by 30% after migrating traffic to Redis.",
+            "Increased payment approval rate by 10% by reducing retry delays.",
+            "Cut latency by thirty percent.",
+          ],
+        },
+        {
+          id: "exp_beta",
+          companyName: "Beta Labs",
+          title: "Backend Engineer",
+          achievements: ["Maintained vendor quote sheets."],
+        },
+        {
+          id: "exp_ibm",
+          companyName: "IBM",
+          title: "Systems Engineer",
+          achievements: ["Maintained mainframe batch schedulers."],
+        },
+        {
+          id: "exp_jp_zero_downtime",
+          companyName: "株式会社サンライズ",
+          title: "リードエンジニア",
+          achievements: [
+            "ダウンタイムを発生させないまま処理時間を30%短縮しました",
+          ],
+        },
+      ],
+      projects: [],
+      proofBank: [
+        // 1. Swapping 30% and 20% across adjacent achievements MUST fail closed.
+        {
+          id: "proof_swapped_clause_metrics",
+          title: "Checkout latency and payment reliability",
+          claim:
+            "Reduced checkout latency by 20% by caching repeat queries and reduced payment failures by 30% by implementing retries.",
+          heroMetric: "20% / 30%",
+        },
+        // 2. Reversed range direction (3s -> 18s vs saved 18s -> 3s) MUST fail closed.
+        {
+          id: "proof_reversed_transition",
+          title: "Warehouse scanner screen timing",
+          claim: "Warehouse scanner screen from 3 seconds to 18 seconds (83%).",
+          heroMetric: "3s → 18s (83%)",
+        },
+        // 3. Valid claim must NOT lend 30% to unsupported infrastructure-cost title.
+        {
+          id: "proof_unsupported_title_metric",
+          title: "Reduced infrastructure costs by 30%",
+          claim: "Reduced checkout latency by 30% by caching repeat queries.",
+        },
+        // 4. Valid claim must NOT lend 30% to unsupported infrastructure-cost heroMetric.
+        {
+          id: "proof_unsupported_hero_metric",
+          title: "Checkout latency",
+          claim: "Reduced checkout latency by 30% by caching repeat queries.",
+          heroMetric: "Reduced infrastructure costs by 30%",
+        },
+        // 5. Valid claim must NOT lend 30% to unsupported infrastructure-cost supportingContext.
+        {
+          id: "proof_unsupported_context_metric",
+          title: "Checkout latency",
+          claim: "Reduced checkout latency by 30% by caching repeat queries.",
+          supportingContext: "Reduced infrastructure costs by 30%.",
+        },
+        // 6. Incidental mention of Beta Labs in another Acme bullet must NOT authorize "Delivered at Beta Labs" on a checkout proof.
+        {
+          id: "proof_incidental_foreign_employer",
+          title: "Checkout latency",
+          claim: "Reduced checkout latency by 30% by caching repeat queries.",
+          supportingContext: "Delivered at Beta Labs.",
+        },
+        // 7. Short 3-letter foreign employer ("IBM") in supportingContext MUST fail closed.
+        {
+          id: "proof_short_foreign_employer_ibm",
+          title: "Checkout latency",
+          claim: "Reduced checkout latency by 30% by caching repeat queries.",
+          supportingContext: "Delivered at IBM.",
+        },
+        // 8. Prose bound flip ("under 200ms" vs saved "over 200ms") MUST fail closed.
+        {
+          id: "proof_prose_bound_flip",
+          title: "Holiday latency",
+          claim:
+            "Kept checkout latency under 200ms during the holiday traffic surge.",
+          heroMetric: "under 200ms",
+        },
+        // 9. Proof saying "Halved" (50%) must NOT match saved "10%".
+        {
+          id: "proof_halved_vs_10_percent",
+          title: "Search latency",
+          claim: "Halved search latency after caching repeat queries.",
+        },
+        // 10. Curly-apostrophe negation ("Didn’t reduce") MUST block affirmative claim.
+        {
+          id: "proof_curly_apostrophe_negation",
+          title: "Redis migration",
+          claim:
+            "Reduced checkout latency by 30% after migrating traffic to Redis.",
+          heroMetric: "30%",
+        },
+        // 11. Mixed-polarity saved clause ("Increased ... by reducing ...") MUST block reversed main polarity ("Decreased ... by reducing ...").
+        {
+          id: "proof_mixed_polarity_reversal",
+          title: "Payment approval rate",
+          claim:
+            "Decreased payment approval rate by 10% by reducing retry delays.",
+          heroMetric: "10%",
+        },
+        // 12. Exact Japanese proof with inline negation ("させないまま") and numeric heroMetric ("30%") MUST match cleanly.
+        {
+          id: "proof_jp_exact_with_numeric_hero",
+          title: "処理時間30%短縮",
+          claim: "ダウンタイムを発生させないまま処理時間を30%短縮しました",
+          heroMetric: "30%",
+        },
+        // 13. Short claim equivalence ("Cut latency by thirty percent" <-> "Cut latency by 30%") MUST match cleanly.
+        {
+          id: "proof_short_spelled_percent",
+          title: "Latency reduction",
+          claim: "Cut latency by 30%.",
+          heroMetric: "30%",
+        },
+      ],
+    });
+
+    const resolved = resolveProofBankProvenance(profile);
+    const byId = new Map(
+      resolved.map((item) => [item.entry.id, item.provenance]),
+    );
+
+    for (const id of [
+      "proof_swapped_clause_metrics",
+      "proof_reversed_transition",
+      "proof_unsupported_title_metric",
+      "proof_unsupported_hero_metric",
+      "proof_unsupported_context_metric",
+      "proof_incidental_foreign_employer",
+      "proof_short_foreign_employer_ibm",
+      "proof_prose_bound_flip",
+      "proof_halved_vs_10_percent",
+      "proof_curly_apostrophe_negation",
+      "proof_mixed_polarity_reversal",
+    ]) {
+      expect(byId.get(id), `${id} should stay unattributed`).toMatchObject({
+        attribution: "unattributed",
+        source: "none",
+        experienceId: null,
+        employerName: null,
+      });
+    }
+
+    expect(byId.get("proof_jp_exact_with_numeric_hero")).toMatchObject({
+      attribution: "experience",
+      source: "inferred",
+      experienceId: "exp_jp_zero_downtime",
+      employerName: "株式会社サンライズ",
+      roleTitle: "リードエンジニア",
+    });
+
+    expect(byId.get("proof_short_spelled_percent")).toMatchObject({
+      attribution: "experience",
+      source: "inferred",
+      experienceId: "exp_acme",
+      employerName: "Acme Commerce",
+      roleTitle: "Staff Engineer",
+    });
+  });
 });
