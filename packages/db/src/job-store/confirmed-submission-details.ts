@@ -1,9 +1,15 @@
 import {
   ApplicationAttemptProgressSchema,
+  ApplicationResumeArtifactSchema,
   ApplicationReviewCardSchema,
   ApplyExecutionResultSchema,
+  type ApplicationApplyUsageTotals,
+  type ApplicationAttemptProgress,
   type ApplicationResumeArtifact,
   type ApplicationReviewCard,
+  type ApplicationUploadInvalidation,
+  type ApplyExecutionResult,
+  type ModelUsageTotals,
   type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
 import {
@@ -11,8 +17,28 @@ import {
   sanitizeDurableMailboxEvidence,
   sanitizeRecordedUrl,
 } from "@nestor/core/run-trace";
+import { profileDataDirectory, rebaseResumePdfPath } from "./document-paths";
+import {
+  employerApplyTarget,
+  extractAuthoritativeSendUrl,
+  isSpecificApplyUrl,
+  normalizeUrl,
+} from "./found-jobs";
 import type { JobStore } from "./job-store";
-import { extractAuthoritativeSendUrl } from "./found-jobs";
+
+const TRAILING_STEP_SEGMENTS = new Set([
+  "apply",
+  "application",
+  "applymanually",
+  "review",
+  "submit",
+  "form",
+  "resume",
+  "cv",
+  "experience",
+  "questions",
+  "confirm",
+]);
 
 function safeHttpUrl(raw: string | null | undefined): string | null {
   if (!raw || isVerificationMailboxUrl(raw)) return null;
@@ -24,12 +50,422 @@ function safeHttpUrl(raw: string | null | undefined): string | null {
     : null;
 }
 
+function sanitizeOriginPath(
+  url: string | null | undefined,
+): string | undefined {
+  if (!url) return undefined;
+  const parsed = URL.parse(url);
+  return parsed && ["http:", "https:"].includes(parsed.protocol)
+    ? `${parsed.origin}${parsed.pathname}`
+    : undefined;
+}
+
+function originOfUrl(url: string | null | undefined): string | undefined {
+  if (!url) return undefined;
+  const parsed = URL.parse(url);
+  return parsed && ["http:", "https:"].includes(parsed.protocol)
+    ? parsed.origin
+    : undefined;
+}
+
+function pageUrlFromFieldKey(fieldKey: string | undefined): string | undefined {
+  if (!fieldKey) return undefined;
+  return sanitizeOriginPath(fieldKey.split("|")[0]);
+}
+
+function normalizedPostingScopeSegments(pathname: string): string[] {
+  const segments = pathname.toLowerCase().split("/").filter(Boolean);
+  while (
+    segments.length > 1 &&
+    TRAILING_STEP_SEGMENTS.has(segments[segments.length - 1] ?? "")
+  ) {
+    segments.pop();
+  }
+  return segments;
+}
+
+/**
+ * Matches posting-route scope identically to `packages/job-finder`'s
+ * `verified-upload-receipts.ts` so invalidations on one posting never clobber
+ * uploads on another posting sharing the same ATS origin.
+ */
+function postingScopesOverlap(
+  leftPageUrl: string | undefined,
+  rightPageUrl: string | undefined,
+): boolean {
+  if (!leftPageUrl || !rightPageUrl) return true;
+  const leftParsed = URL.parse(leftPageUrl);
+  const rightParsed = URL.parse(rightPageUrl);
+  if (!leftParsed || !rightParsed) return false;
+  if (leftParsed.origin !== rightParsed.origin) return false;
+  const leftRaw = leftParsed.pathname.toLowerCase().split("/").filter(Boolean);
+  const rightRaw = rightParsed.pathname
+    .toLowerCase()
+    .split("/")
+    .filter(Boolean);
+  if (leftRaw.length === 0 || rightRaw.length === 0) return true;
+  const leftScope = normalizedPostingScopeSegments(leftParsed.pathname);
+  const rightScope = normalizedPostingScopeSegments(rightParsed.pathname);
+  const shorter =
+    leftScope.length <= rightScope.length ? leftScope : rightScope;
+  const longer = leftScope.length <= rightScope.length ? rightScope : leftScope;
+  if (shorter.length === 1) {
+    return (
+      leftScope.length === rightScope.length && leftScope[0] === rightScope[0]
+    );
+  }
+  return shorter.every((segment, index) => longer[index] === segment);
+}
+
+function matchesUploadInvalidation(
+  candidate: {
+    origin?: string | undefined;
+    pageUrl?: string | undefined;
+    fileName: string;
+  },
+  invalidation: ApplicationUploadInvalidation,
+): boolean {
+  if (
+    candidate.fileName.trim().toLowerCase() !==
+    invalidation.fileName.trim().toLowerCase()
+  ) {
+    return false;
+  }
+  const candidateOrigin =
+    originOfUrl(candidate.origin) ?? originOfUrl(candidate.pageUrl);
+  if (!candidateOrigin || candidateOrigin !== invalidation.origin) {
+    return false;
+  }
+  return postingScopesOverlap(
+    sanitizeOriginPath(candidate.pageUrl),
+    sanitizeOriginPath(invalidation.pageUrl),
+  );
+}
+
+function filterInvalidatedCardAttachments(
+  card: ApplicationReviewCard,
+  invalidations: readonly ApplicationUploadInvalidation[] | undefined,
+  fallbackPageUrl?: string | null,
+): ApplicationReviewCard {
+  if (!invalidations?.length || !card.attachments.length) return card;
+  const fallbackSanitized = sanitizeOriginPath(card.pageUrl ?? fallbackPageUrl);
+  const removed: ApplicationReviewCard["attachments"] = [];
+  const attachments = card.attachments.filter((attachment) => {
+    const pageUrl =
+      pageUrlFromFieldKey(attachment.fieldKey) ?? fallbackSanitized;
+    const origin = originOfUrl(pageUrl);
+    const invalidated = invalidations.some((inv) =>
+      matchesUploadInvalidation(
+        { origin, pageUrl, fileName: attachment.fileName },
+        inv,
+      ),
+    );
+    if (invalidated) removed.push(attachment);
+    return !invalidated;
+  });
+  if (!removed.length) return card;
+  let letter = card.letter;
+  const letterFields = letter?.fields ?? [];
+  if (letter && letterFields.length) {
+    const removedFields = new Set(
+      removed.map((entry) => entry.field.trim().toLowerCase()),
+    );
+    if (
+      letterFields.some((field) =>
+        removedFields.has(field.trim().toLowerCase()),
+      )
+    ) {
+      const remainingFields = letterFields.filter((field) => {
+        const key = field.trim().toLowerCase();
+        return (
+          attachments.some(
+            (attachment) => attachment.field.trim().toLowerCase() === key,
+          ) ||
+          card.answers.some(
+            (answer) => answer.question.trim().toLowerCase() === key,
+          )
+        );
+      });
+      letter = remainingFields.length
+        ? { ...letter, fields: remainingFields }
+        : null;
+    }
+  }
+  return { ...card, attachments, letter };
+}
+
+export function parseReceiptAttempt(
+  applicationId: number,
+  resultId: string,
+): number | null {
+  const prefix = `application_${applicationId}_attempt_`;
+  if (!resultId.startsWith(prefix)) return null;
+  const parsed = Number(resultId.slice(prefix.length));
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
+export function parseRebasedResumeArtifact(
+  rawJson: string,
+  dataDir: string | null,
+): ApplicationResumeArtifact {
+  const parsed = ApplicationResumeArtifactSchema.parse(JSON.parse(rawJson));
+  const filePath = rebaseResumePdfPath(parsed.filePath, dataDir, {
+    sha256: parsed.sha256,
+  });
+  return filePath === parsed.filePath ? parsed : { ...parsed, filePath };
+}
+
+export function getResumeArtifactFromStore(
+  sql: JobStore["sql"],
+  dataDir: string | null,
+  applicationId: number,
+  attempt?: number,
+): ApplicationResumeArtifact | null {
+  const current = sql(
+    "SELECT resume_artifact_json FROM application_details WHERE application_id = ? AND (? IS NULL OR attempt = ?)",
+  ).get(applicationId, attempt ?? null, attempt ?? null);
+  const stored =
+    current ??
+    (attempt === undefined
+      ? undefined
+      : sql(
+          "SELECT resume_artifact_json FROM application_resume_archive WHERE application_id = ? AND attempt = ?",
+        ).get(applicationId, attempt));
+  return stored
+    ? parseRebasedResumeArtifact(String(stored.resume_artifact_json), dataDir)
+    : null;
+}
+
+export function persistSubmittedResumeAssetFromStore(
+  sql: JobStore["sql"],
+  dataDir: string | null,
+  jobId: number,
+  applicationId: number,
+  resultId: string,
+  submittedAtMs: number,
+): void {
+  const attempt = parseReceiptAttempt(applicationId, resultId);
+  if (attempt === null) return;
+  let parsed: ApplicationResumeArtifact | null;
+  try {
+    parsed = getResumeArtifactFromStore(sql, dataDir, applicationId, attempt);
+  } catch {
+    return;
+  }
+  if (!parsed) return;
+  const sha256 = parsed.sha256?.trim();
+  const filePath = parsed.filePath.trim();
+  if (!sha256 || !filePath) return;
+  const resumeRow = sql("SELECT approved_at FROM resumes WHERE job_id = ?").get(
+    jobId,
+  ) as { approved_at: number | null } | undefined;
+  const parsedApprovedAt = parsed.approvedAt
+    ? Date.parse(parsed.approvedAt)
+    : Number.NaN;
+  const approvedAt = Number.isFinite(parsedApprovedAt)
+    ? parsedApprovedAt
+    : (resumeRow?.approved_at ?? submittedAtMs);
+  sql(
+    `INSERT OR IGNORE INTO resume_pdf_assets (job_id, path, approved_at, sha256)
+     VALUES (?, ?, ?, ?)`,
+  ).run(jobId, filePath, approvedAt, sha256);
+}
+
+/**
+ * Records the authoritative live employer requisition URL an application
+ * actually submitted on when `jobs.apply_url` is unset or non-specific,
+ * adding ONLY that authoritative URL's canonical key without overwriting an
+ * existing specific `jobs.apply_url` or registering intermediate receipts.
+ */
+export function recordAppliedRequisitionUrlFromStore(
+  sql: JobStore["sql"],
+  jobId: number,
+  applicationId: number,
+  receipt: SubmissionOutcomeRecord,
+): void {
+  const detail = sql(
+    "SELECT execution_json, review_json FROM application_details WHERE application_id = ?",
+  ).get(applicationId) as
+    | { execution_json: string | null; review_json: string | null }
+    | undefined;
+  const receiptJson = JSON.stringify(receipt);
+  const receiptDestinationUrl = extractAuthoritativeSendUrl({
+    outcomeJson: receiptJson,
+  });
+  const authoritativeUrl =
+    receiptDestinationUrl ??
+    extractAuthoritativeSendUrl({
+      executionJson: detail?.execution_json,
+      reviewJson: detail?.review_json,
+      outcomeJson: receiptJson,
+    });
+  if (!authoritativeUrl) return;
+  const job = sql("SELECT url, apply_url FROM jobs WHERE id = ?").get(jobId) as
+    | { url: string; apply_url: string | null }
+    | undefined;
+  if (!job) return;
+  const hasSpecificStoredApplyUrl = Boolean(
+    job.apply_url && isSpecificApplyUrl(job.apply_url),
+  );
+  if (
+    !hasSpecificStoredApplyUrl ||
+    (receiptDestinationUrl !== null &&
+      normalizeUrl(job.apply_url!) !== normalizeUrl(receiptDestinationUrl))
+  ) {
+    sql("UPDATE jobs SET apply_url = ? WHERE id = ?").run(
+      authoritativeUrl,
+      jobId,
+    );
+  }
+  const target = employerApplyTarget(job.url, authoritativeUrl);
+  if (target) {
+    sql("INSERT OR IGNORE INTO job_keys (key, job_id) VALUES (?, ?)").run(
+      `url:${target}`,
+      jobId,
+    );
+  }
+}
+
+function addUsage(
+  left: ModelUsageTotals,
+  right: ModelUsageTotals,
+): ModelUsageTotals {
+  return {
+    calls: left.calls + right.calls,
+    unreportedCalls: left.unreportedCalls + right.unreportedCalls,
+    inputTokens: left.inputTokens + right.inputTokens,
+    outputTokens: left.outputTokens + right.outputTokens,
+    cachedInputTokens: left.cachedInputTokens + right.cachedInputTokens,
+    reasoningTokens: left.reasoningTokens + right.reasoningTokens,
+    ...(left.estimated || right.estimated
+      ? {
+          estimated: {
+            calls: (left.estimated?.calls ?? 0) + (right.estimated?.calls ?? 0),
+            inputTokens:
+              (left.estimated?.inputTokens ?? 0) +
+              (right.estimated?.inputTokens ?? 0),
+            outputTokens:
+              (left.estimated?.outputTokens ?? 0) +
+              (right.estimated?.outputTokens ?? 0),
+            method: "utf8_bytes_div_4_visible_only" as const,
+          },
+        }
+      : {}),
+  };
+}
+
+function mergeMonotonicUsage(
+  existing: ApplyExecutionResult["applyUsageTotals"] | null | undefined,
+  candidate: ModelUsageTotals,
+  preparationAttempts: number,
+): ApplicationApplyUsageTotals {
+  if (!existing) {
+    return {
+      ...candidate,
+      preparationAttempts: Math.max(1, preparationAttempts),
+    };
+  }
+  const hasEstimated = Boolean(existing.estimated || candidate.estimated);
+  return {
+    calls: Math.max(existing.calls, candidate.calls),
+    unreportedCalls: Math.max(
+      existing.unreportedCalls,
+      candidate.unreportedCalls,
+    ),
+    inputTokens: Math.max(existing.inputTokens, candidate.inputTokens),
+    outputTokens: Math.max(existing.outputTokens, candidate.outputTokens),
+    cachedInputTokens: Math.max(
+      existing.cachedInputTokens,
+      candidate.cachedInputTokens,
+    ),
+    reasoningTokens: Math.max(
+      existing.reasoningTokens,
+      candidate.reasoningTokens,
+    ),
+    ...(hasEstimated
+      ? {
+          estimated: {
+            calls: Math.max(
+              existing.estimated?.calls ?? 0,
+              candidate.estimated?.calls ?? 0,
+            ),
+            inputTokens: Math.max(
+              existing.estimated?.inputTokens ?? 0,
+              candidate.estimated?.inputTokens ?? 0,
+            ),
+            outputTokens: Math.max(
+              existing.estimated?.outputTokens ?? 0,
+              candidate.estimated?.outputTokens ?? 0,
+            ),
+            method: "utf8_bytes_div_4_visible_only" as const,
+          },
+        }
+      : {}),
+    preparationAttempts: Math.max(
+      existing.preparationAttempts,
+      preparationAttempts,
+    ),
+  };
+}
+
+function loadCumulativeProgressUsage(
+  sql: JobStore["sql"],
+  applicationId: number,
+  throughAttempt: number,
+): {
+  totals: ModelUsageTotals | null;
+  attemptCount: number;
+  targetProgress: ApplicationAttemptProgress | null;
+} {
+  const rows = sql(
+    `SELECT attempt, progress_json FROM application_attempt_progress
+     WHERE application_id = ? AND attempt <= ? ORDER BY attempt ASC`,
+  ).all(applicationId, throughAttempt) as {
+    attempt: number;
+    progress_json: string;
+  }[];
+  let totals: ModelUsageTotals | null = null;
+  let attemptCount = 0;
+  let targetProgress: ApplicationAttemptProgress | null = null;
+  for (const row of rows) {
+    let parsed: ApplicationAttemptProgress | null = null;
+    try {
+      const checked = ApplicationAttemptProgressSchema.safeParse(
+        JSON.parse(row.progress_json),
+      );
+      if (checked.success) parsed = checked.data;
+    } catch {
+      parsed = null;
+    }
+    if (!parsed) continue;
+    if (row.attempt === throughAttempt) targetProgress = parsed;
+    if (parsed.usage && parsed.usage.calls > 0) {
+      totals = totals ? addUsage(totals, parsed.usage) : parsed.usage;
+      attemptCount += 1;
+    }
+  }
+  return { totals, attemptCount, targetProgress };
+}
+
+function isExecutionSubmitted(rawJson: string | null): boolean {
+  if (!rawJson) return false;
+  try {
+    return (
+      ApplyExecutionResultSchema.parse(JSON.parse(rawJson)).state ===
+      "submitted"
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Guarantees `application_details` (`execution_json` and `review_json`) is
  * durably populated whenever a confirmed submission settles — including when
  * the worker was manually stopped, aborted, or recovered from the send ledger
- * before `saveWork` ran. Never overwrites already-saved richer details, and
- * never fabricates answers for external-browser operator confirmations.
+ * before `saveWork` ran. Never overwrites already-saved richer details, never
+ * resurrects attempt-wide uploads onto an empty send snapshot, and never
+ * fabricates answers for external-browser operator confirmations.
  */
 export function ensureConfirmedSubmissionDetails(input: {
   sql: JobStore["sql"];
@@ -52,14 +488,8 @@ export function ensureConfirmedSubmissionDetails(input: {
   } = input;
   if (receipt.outcome !== "submitted") return;
 
-  const prefix = `application_${applicationId}_attempt_`;
-  const parsedAttempt = receipt.resultId.startsWith(prefix)
-    ? Number(receipt.resultId.slice(prefix.length))
-    : Number.NaN;
-  const targetAttempt =
-    Number.isSafeInteger(parsedAttempt) && parsedAttempt >= 0
-      ? parsedAttempt
-      : fallbackAttempt;
+  const parsedAttempt = parseReceiptAttempt(applicationId, receipt.resultId);
+  const targetAttempt = parsedAttempt ?? fallbackAttempt;
 
   const existing = sql(
     `SELECT attempt, resume_artifact_json, execution_json, review_json, authority_envelope_id, profile_digest
@@ -75,22 +505,11 @@ export function ensureConfirmedSubmissionDetails(input: {
       }
     | undefined;
 
-  const progressRow = sql(
-    `SELECT progress_json FROM application_attempt_progress
-     WHERE application_id = ? AND attempt = ?`,
-  ).get(applicationId, targetAttempt) as { progress_json: string } | undefined;
-  const parsedProgress = progressRow
-    ? (() => {
-        try {
-          const parsed = ApplicationAttemptProgressSchema.safeParse(
-            JSON.parse(progressRow.progress_json),
-          );
-          return parsed.success ? parsed.data : null;
-        } catch {
-          return null;
-        }
-      })()
-    : null;
+  const {
+    totals: cumulativeUsage,
+    attemptCount: usageAttemptCount,
+    targetProgress: parsedProgress,
+  } = loadCumulativeProgressUsage(sql, applicationId, targetAttempt);
 
   if (
     existing &&
@@ -98,9 +517,9 @@ export function ensureConfirmedSubmissionDetails(input: {
     existing.execution_json !== null &&
     existing.review_json !== null
   ) {
-    // Refresh usage totals if turns ran between immediate confirmation
-    // persistence and manual Stop / interruption.
-    if (parsedProgress?.usage && parsedProgress.usage.calls > 0) {
+    // Refresh cumulative usage totals if turns ran between immediate
+    // confirmation persistence and manual Stop / interruption.
+    if (cumulativeUsage && cumulativeUsage.calls > 0) {
       try {
         const parsedExec = ApplyExecutionResultSchema.parse(
           JSON.parse(existing.execution_json),
@@ -110,16 +529,15 @@ export function ensureConfirmedSubmissionDetails(input: {
           parsedExec.checkpoints[0]?.id === `checkpoint_${jobId}_confirmed`;
         if (
           isEarlyConfirmation &&
-          (parsedExec.applyUsageTotals?.calls ?? 0) < parsedProgress.usage.calls
+          cumulativeUsage.calls > (parsedExec.applyUsageTotals?.calls ?? 0)
         ) {
           const updatedExec = ApplyExecutionResultSchema.parse({
             ...parsedExec,
-            applyUsageTotals: {
-              ...parsedProgress.usage,
-              preparationAttempts:
-                parsedExec.applyUsageTotals?.preparationAttempts ??
-                Math.max(1, targetAttempt),
-            },
+            applyUsageTotals: mergeMonotonicUsage(
+              parsedExec.applyUsageTotals,
+              cumulativeUsage,
+              Math.max(usageAttemptCount, targetAttempt),
+            ),
           });
           sql(
             "UPDATE application_details SET execution_json = ? WHERE application_id = ? AND attempt = ?",
@@ -136,17 +554,38 @@ export function ensureConfirmedSubmissionDetails(input: {
     !existing || existing.attempt !== targetAttempt
       ? getResumeArtifact(applicationId, targetAttempt)
       : null;
+
+  // When a prior attempt's send is confirmed while a newer attempt only saved
+  // non-submitted work (or no work), archive the newer attempt's draft resume
+  // separately and restore `application_details` for `targetAttempt`.
+  const replacingNewerNonSubmittedAttempt = Boolean(
+    existing &&
+    existing.attempt > targetAttempt &&
+    archivedResume &&
+    !isExecutionSubmitted(existing.execution_json),
+  );
   if (
     existing &&
     existing.attempt !== targetAttempt &&
+    !replacingNewerNonSubmittedAttempt &&
     existing.execution_json !== null &&
     existing.review_json !== null
   ) {
     return;
   }
+  if (replacingNewerNonSubmittedAttempt && existing) {
+    sql(`INSERT OR IGNORE INTO application_resume_archive
+      (application_id, attempt, resume_artifact_json) VALUES (?, ?, ?)`).run(
+      applicationId,
+      existing.attempt,
+      existing.resume_artifact_json,
+    );
+  }
+
   const preserveExistingAttempt = Boolean(
     existing &&
     existing.attempt !== targetAttempt &&
+    !replacingNewerNonSubmittedAttempt &&
     (existing.execution_json !== null ||
       existing.review_json !== null ||
       !archivedResume),
@@ -162,8 +601,9 @@ export function ensureConfirmedSubmissionDetails(input: {
     ? existing!.attempt
     : targetAttempt;
   const profileDigest = existing?.profile_digest ?? "";
-  const authorityEnvelopeId =
-    existing?.authority_envelope_id ?? receipt.authorityEnvelopeId ?? null;
+  const authorityEnvelopeId = replacingNewerNonSubmittedAttempt
+    ? (receipt.authorityEnvelopeId ?? null)
+    : (existing?.authority_envelope_id ?? receipt.authorityEnvelopeId ?? null);
 
   const job = sql("SELECT company, url, apply_url FROM jobs WHERE id = ?").get(
     jobId,
@@ -185,44 +625,29 @@ export function ensureConfirmedSubmissionDetails(input: {
     safeHttpUrl(job?.apply_url) ??
     safeHttpUrl(job?.url);
 
-  const isInvalidatedUpload = (candidate: {
+  const invalidations = parsedProgress?.invalidatedUploadReceipts;
+  const isInvalidatedProgressUpload = (candidate: {
     origin?: string | undefined;
     pageUrl?: string | undefined;
     fileName: string;
-    field: string;
   }): boolean => {
-    const invalidated = parsedProgress?.invalidatedUploadReceipts ?? [];
-    if (!invalidated.length) return false;
-    const normalizedFile = candidate.fileName.trim().toLowerCase();
-    const normalizedField = candidate.field.trim().toLowerCase();
-    const candidatePageUrl = candidate.pageUrl ?? parsedProgress?.pageUrl;
-    const candidateOrigin =
-      candidate.origin ??
-      (candidatePageUrl ? URL.parse(candidatePageUrl)?.origin : undefined);
-    return invalidated.some((entry) => {
-      if (entry.fileName.trim().toLowerCase() !== normalizedFile) {
-        return false;
-      }
-      if (candidateOrigin && entry.origin !== candidateOrigin) {
-        return false;
-      }
-      if (entry.field && entry.field.trim().toLowerCase() !== normalizedField) {
-        return false;
-      }
-      if (entry.pageUrl && candidatePageUrl) {
-        const entryUrl = URL.parse(entry.pageUrl);
-        const candUrl = URL.parse(candidatePageUrl);
-        if (entryUrl && candUrl && entryUrl.origin !== candUrl.origin) {
-          return false;
-        }
-      }
-      return true;
-    });
+    if (!invalidations?.length) return false;
+    const pageUrl = candidate.pageUrl ?? parsedProgress?.pageUrl;
+    return invalidations.some((inv) =>
+      matchesUploadInvalidation(
+        {
+          origin: candidate.origin ?? originOfUrl(pageUrl),
+          pageUrl,
+          fileName: candidate.fileName,
+        },
+        inv,
+      ),
+    );
   };
 
   const progressAttachments = (): ApplicationReviewCard["attachments"] => {
     const fromReceipts = (parsedProgress?.uploadReceipts ?? [])
-      .filter((entry) => !isInvalidatedUpload(entry))
+      .filter((entry) => !isInvalidatedProgressUpload(entry))
       .map((entry) => ({
         ...(entry.fieldKey ? { fieldKey: entry.fieldKey } : {}),
         ...(entry.documentId ? { documentId: entry.documentId } : {}),
@@ -233,7 +658,7 @@ export function ensureConfirmedSubmissionDetails(input: {
       }));
     if (fromReceipts.length > 0) return fromReceipts;
     return (parsedProgress?.uploadedFiles ?? [])
-      .filter((entry) => !isInvalidatedUpload(entry))
+      .filter((entry) => !isInvalidatedProgressUpload(entry))
       .map((entry) => ({
         ...(entry.documentId ? { documentId: entry.documentId } : {}),
         label: entry.field.trim() || "Attachment",
@@ -242,7 +667,9 @@ export function ensureConfirmedSubmissionDetails(input: {
       }));
   };
 
-  let reviewJson = existing?.review_json ?? null;
+  let reviewJson = replacingNewerNonSubmittedAttempt
+    ? null
+    : (existing?.review_json ?? null);
   let builtReviewCard: ApplicationReviewCard | null = null;
   if (reviewJson === null) {
     const sendSnapshot = parsedProgress?.sends?.find(
@@ -252,15 +679,15 @@ export function ensureConfirmedSubmissionDetails(input: {
       (entry) => entry.kind === "operator_confirmation",
     );
     if (sendSnapshot?.review) {
-      const snapshotReview = sendSnapshot.review;
-      const attachments =
-        snapshotReview.attachments.length > 0
-          ? snapshotReview.attachments
-          : progressAttachments();
-      builtReviewCard = ApplicationReviewCardSchema.parse({
-        ...snapshotReview,
-        attachments,
-      });
+      // Preserve the send snapshot's exact attachment list (including empty [])
+      // while still enforcing posting-scoped invalidations.
+      builtReviewCard = ApplicationReviewCardSchema.parse(
+        filterInvalidatedCardAttachments(
+          sendSnapshot.review,
+          invalidations,
+          parsedProgress?.pageUrl,
+        ),
+      );
     } else if (!isOperatorConfirmation) {
       const dedupedAnswers = new Map<string, string>();
       for (const entry of parsedProgress?.filledValues ?? []) {
@@ -289,7 +716,9 @@ export function ensureConfirmedSubmissionDetails(input: {
     }
   }
 
-  let executionJson = existing?.execution_json ?? null;
+  let executionJson = replacingNewerNonSubmittedAttempt
+    ? null
+    : (existing?.execution_json ?? null);
   if (executionJson === null) {
     const parsedExistingReviewUrl = (() => {
       if (builtReviewCard?.pageUrl) return builtReviewCard.pageUrl;
@@ -333,16 +762,36 @@ export function ensureConfirmedSubmissionDetails(input: {
       visualObservationSets: [],
       visualCheckpoints: [],
       nextActionLabel: null,
-      ...(parsedProgress?.usage && parsedProgress.usage.calls > 0
+      ...(cumulativeUsage && cumulativeUsage.calls > 0
         ? {
             applyUsageTotals: {
-              ...parsedProgress.usage,
-              preparationAttempts: Math.max(1, targetAttempt),
+              ...cumulativeUsage,
+              preparationAttempts: Math.max(1, usageAttemptCount),
             },
           }
         : {}),
     });
     executionJson = JSON.stringify(execution);
+  }
+
+  if (replacingNewerNonSubmittedAttempt) {
+    sql(`INSERT INTO application_details
+      (application_id, attempt, resume_artifact_json, execution_json, review_json, authority_envelope_id, profile_digest)
+      VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(application_id) DO UPDATE SET
+      attempt = excluded.attempt,
+      resume_artifact_json = excluded.resume_artifact_json,
+      execution_json = excluded.execution_json,
+      review_json = excluded.review_json,
+      authority_envelope_id = excluded.authority_envelope_id`).run(
+      applicationId,
+      detailAttempt,
+      resumeArtifactJson,
+      executionJson,
+      reviewJson,
+      authorityEnvelopeId,
+      profileDigest,
+    );
+    return;
   }
 
   sql(`INSERT INTO application_details
@@ -360,5 +809,52 @@ export function ensureConfirmedSubmissionDetails(input: {
     reviewJson,
     authorityEnvelopeId,
     profileDigest,
+  );
+}
+
+/**
+ * Shared atomic projection run whenever any path (direct submit, send-ledger
+ * recovery, person resolution, or `resolveSubmissionOutcome` in `send-guards`)
+ * settles an application to `submitted`.
+ */
+export function finalizeConfirmedSubmissionProjection(input: {
+  store: JobStore;
+  dataDir?: string | null;
+  jobId: number;
+  applicationId: number;
+  fallbackAttempt: number;
+  receipt: SubmissionOutcomeRecord;
+  submittedAtMs: number;
+}): void {
+  const {
+    store,
+    jobId,
+    applicationId,
+    fallbackAttempt,
+    receipt,
+    submittedAtMs,
+  } = input;
+  if (receipt.outcome !== "submitted") return;
+  const dataDir =
+    input.dataDir !== undefined ? input.dataDir : profileDataDirectory(store);
+  const { sql } = store;
+  store.setStage([jobId], "applied");
+  ensureConfirmedSubmissionDetails({
+    sql,
+    getResumeArtifact: (id, attempt) =>
+      getResumeArtifactFromStore(sql, dataDir, id, attempt),
+    jobId,
+    applicationId,
+    fallbackAttempt,
+    receipt,
+  });
+  recordAppliedRequisitionUrlFromStore(sql, jobId, applicationId, receipt);
+  persistSubmittedResumeAssetFromStore(
+    sql,
+    dataDir,
+    jobId,
+    applicationId,
+    receipt.resultId,
+    submittedAtMs,
   );
 }

@@ -413,8 +413,6 @@ async function runApplyAgentPrivate(
     string,
     EmployerAuxiliarySendSnapshot
   >();
-  let fallbackConfirmedAuxiliarySnapshot: EmployerAuxiliarySendSnapshot | null =
-    null;
   const getOrCreateAuxTabForm = (tabId: string): AuxiliaryTabFormState => {
     let state = auxiliaryTabForms.get(tabId);
     if (!state) {
@@ -1091,12 +1089,27 @@ async function runApplyAgentPrivate(
         ...facts.requests,
       ]);
   };
+  const saveLateSendRequestsSafely = async (
+    sendCallId: string,
+    watch: SendMutationWatch,
+  ) => {
+    try {
+      await saveLateSendRequests(sendCallId, watch);
+    } catch (error) {
+      traceEvent("apply_late_send_observation_failed", {
+        sendCallId,
+        error: traceSafe(
+          describeBrowserError(error, "Saving late send observation failed."),
+        ),
+      });
+    }
+  };
   const settleSendWatch = async (sendCallId: string) => {
     const watch = sendWatches.get(sendCallId);
     if (!watch) return;
     watch.stop();
     sendWatches.delete(sendCallId);
-    await saveLateSendRequests(sendCallId, watch);
+    await saveLateSendRequestsSafely(sendCallId, watch);
   };
   const watchSend = (sendCallId: string, origin: string) => {
     if (sendWatches.has(sendCallId) || !config.hands.watchFormMutations) return;
@@ -2277,10 +2290,59 @@ async function runApplyAgentPrivate(
       },
     };
   };
+  const priorSendCallIds = new Set<string>(
+    [
+      ...(input.priorUncertainSendIds ?? []),
+      ...(input.uncertainSendObservations?.map((entry) => entry.sendCallId) ??
+        []),
+      ...(input.priorWaitingSend ? [input.priorWaitingSend.sendCallId] : []),
+      ...(input.earlierAttemptProgress?.flatMap(
+        (entry) => entry.sends?.map((send) => send.sendCallId) ?? [],
+      ) ?? []),
+    ].filter(Boolean),
+  );
+  const safeSendReportPageUrl = (
+    sendCallId: string,
+    observation: ApplyFormObservation | null,
+    preCloseSafePageUrl?: string | null,
+  ): string | null => {
+    const pressUrl = pressedSends.get(sendCallId)?.url;
+    if (pressUrl) return pressUrl;
+    if (preCloseSafePageUrl && !isVerificationMailboxUrl(preCloseSafePageUrl)) {
+      return preCloseSafePageUrl;
+    }
+    if (observation) {
+      const activeAux = auxiliaryTab(observation);
+      if (
+        (!activeAux || isTrackedEmployerAuxTab(observation, activeAux.id)) &&
+        observation.url &&
+        !isVerificationMailboxUrl(observation.url)
+      ) {
+        return observation.url;
+      }
+    }
+    const primaryUrl = primaryObservation?.url ?? null;
+    return primaryUrl && !isVerificationMailboxUrl(primaryUrl)
+      ? primaryUrl
+      : null;
+  };
+  const canBindAuxiliarySnapshotToSend = (
+    sendCallId: string | undefined,
+    activeAuxTabId: string,
+  ): boolean => {
+    if (sendCallId) {
+      const press = pressedSends.get(sendCallId);
+      if (press) return press.tabId === activeAuxTabId;
+      if (priorSendCallIds.has(sendCallId)) return false;
+    }
+    return true;
+  };
   const reportFinishedSend = async (
     report: ApplyFinishSendOutcome,
     callId: string,
-    fallbackPageUrl?: string | null,
+    preCloseObservation: ApplyFormObservation | null,
+    preCloseSafePageUrl: string | null,
+    pendingAuxSnapshot: EmployerAuxiliarySendSnapshot | null,
   ): Promise<string | null> => {
     const knownSendCallId =
       report.sendCallId ?? [...sendDecisions.keys()].at(-1);
@@ -2294,19 +2356,35 @@ async function runApplyAgentPrivate(
       evidence: sanitizeDurableMailboxEvidence(report.evidence),
       sendCallId,
       ...(knownSendCallId === undefined ? { inferSendCallId: true } : {}),
-      // The destination is the page the send was pressed on, such as the
-      // mailbox or auxiliary employer tab, not the form tab finish returns to.
-      pageUrl:
-        pressedSends.get(sendCallId)?.url ??
-        fallbackPageUrl ??
-        page?.url ??
-        null,
+      // Use the recorded press destination, a non-private bound employer page,
+      // or the primary application page — never a private/unbound mailbox URL.
+      pageUrl: safeSendReportPageUrl(
+        sendCallId,
+        preCloseObservation,
+        preCloseSafePageUrl,
+      ),
       ...(report.outcome === "waiting"
         ? { verificationForm: verificationFormForReport(sendCallId) }
         : {}),
     });
     if (!result.recorded) return result.content;
     const recordedCallId = result.sendCallId ?? sendCallId;
+    if (
+      report.outcome === "confirmed" &&
+      pendingAuxSnapshot &&
+      !employerAuxiliarySendSnapshots.has(recordedCallId) &&
+      canBindAuxiliarySnapshotToSend(recordedCallId, pendingAuxSnapshot.tabId)
+    ) {
+      employerAuxiliarySendSnapshots.set(recordedCallId, pendingAuxSnapshot);
+      if (
+        !sendAttachmentSnapshots.has(recordedCallId) &&
+        pendingAuxSnapshot.attachments.length > 0
+      ) {
+        sendAttachmentSnapshots.set(recordedCallId, [
+          ...pendingAuxSnapshot.attachments,
+        ]);
+      }
+    }
     recordedSends.add(recordedCallId);
     updateSendOutcome(recordedCallId, report.outcome, report.evidence);
     if (report.outcome === "confirmed" || report.outcome === "failed")
@@ -2379,32 +2457,47 @@ async function runApplyAgentPrivate(
       if (pendingAuxiliaryHandoff) {
         handoffAuxiliaryTabSnapshot = pendingAuxiliaryHandoff;
       }
-      const preClosePageUrl = before?.url ?? null;
-      let capturedFallbackAuxSnapshot = false;
-      // If confirming an out-of-band send from a bound employer auxiliary tab,
-      // snapshot its form answers/attachments before closing auxiliary tabs.
+      const preCloseObservation = before;
+      const preCloseActiveAux = preCloseObservation
+        ? auxiliaryTab(preCloseObservation)
+        : undefined;
+      const preCloseSafePageUrl =
+        preCloseObservation &&
+        (!preCloseActiveAux ||
+          isTrackedEmployerAuxTab(preCloseObservation, preCloseActiveAux.id)) &&
+        preCloseObservation.url &&
+        !isVerificationMailboxUrl(preCloseObservation.url)
+          ? preCloseObservation.url
+          : null;
+      let pendingOutOfBandAuxSnapshot: EmployerAuxiliarySendSnapshot | null =
+        null;
+      // If confirming an out-of-band send on the active bound employer
+      // auxiliary tab via finish.sendOutcome, capture its snapshot before
+      // closing auxiliary tabs (never attaching it to a primary or prior send).
       if (
         before &&
         !pendingAuxiliaryHandoff &&
-        (sendOutcome === "submitted" ||
-          proposal.sendOutcome?.outcome === "confirmed") &&
-        employerAuxiliarySendSnapshots.size === 0
+        proposal.sendOutcome?.outcome === "confirmed"
       ) {
         const activeAux = auxiliaryTab(before);
-        if (activeAux && isTrackedEmployerAuxTab(before, activeAux.id)) {
-          const captured = captureLiveEmployerAuxiliarySendSnapshot({
-            observation: before,
-            activeAuxTabId: activeAux.id,
-            auxiliaryTabForms,
-            reviewAttachments,
-            attemptedAttachments,
-            isSafeValue: isSafeReviewEntry,
-            redactText: redactVerificationText,
-          });
-          if (captured) {
-            fallbackConfirmedAuxiliarySnapshot = captured;
-            capturedFallbackAuxSnapshot = true;
-          }
+        const targetSendId =
+          proposal.sendOutcome.sendCallId ?? [...sendDecisions.keys()].at(-1);
+        if (
+          activeAux &&
+          isTrackedEmployerAuxTab(before, activeAux.id) &&
+          !(targetSendId && employerAuxiliarySendSnapshots.has(targetSendId)) &&
+          canBindAuxiliarySnapshotToSend(targetSendId, activeAux.id)
+        ) {
+          pendingOutOfBandAuxSnapshot =
+            captureLiveEmployerAuxiliarySendSnapshot({
+              observation: before,
+              activeAuxTabId: activeAux.id,
+              auxiliaryTabForms,
+              reviewAttachments,
+              attemptedAttachments,
+              isSafeValue: isSafeReviewEntry,
+              redactText: redactVerificationText,
+            });
         }
       }
       // A mailbox is transient. Finish and any on-page handoff belong to the
@@ -2447,12 +2540,11 @@ async function runApplyAgentPrivate(
         const error = await reportFinishedSend(
           proposal.sendOutcome,
           callId,
-          preClosePageUrl,
+          preCloseObservation,
+          preCloseSafePageUrl,
+          pendingOutOfBandAuxSnapshot,
         );
         if (error) {
-          if (capturedFallbackAuxSnapshot) {
-            fallbackConfirmedAuxiliarySnapshot = null;
-          }
           if (pendingAuxiliaryHandoff) {
             handoffAuxiliaryTabSnapshot = null;
             if (before) saveProgress(before);
@@ -2496,14 +2588,9 @@ async function runApplyAgentPrivate(
           declined = proposal.outcome === "declined";
           settledQuestionIds = proposal.settledQuestionIds;
           employerPageLocation = proposal.employerPageLocation;
-        } else {
-          if (capturedFallbackAuxSnapshot) {
-            fallbackConfirmedAuxiliarySnapshot = null;
-          }
-          if (pendingAuxiliaryHandoff) {
-            handoffAuxiliaryTabSnapshot = null;
-            if (before) saveProgress(before);
-          }
+        } else if (pendingAuxiliaryHandoff) {
+          handoffAuxiliaryTabSnapshot = null;
+          if (before) saveProgress(before);
         }
         return result;
       }
@@ -2825,6 +2912,7 @@ async function runApplyAgentPrivate(
             auxiliaryTabId: activeAux?.id,
             privateMailbox: auxPrivacy?.privateMailbox,
             nativeControlLabel: outcome.attachment.controlLabel,
+            nativeFieldKey: defaultFieldKey,
             auxMeta,
             baselineChipCount: baselineChipCounts.max,
             baselineChipCounts,
@@ -2931,6 +3019,14 @@ async function runApplyAgentPrivate(
         // A new press uses the fresh form, even if an earlier send still has
         // an unresolved outcome. Its ledger entry and snapshot stay intact.
         const activeAuxiliaryTab = auxiliaryTab(prePress);
+        const isTrackedEmployerAux = Boolean(
+          activeAuxiliaryTab &&
+          isTrackedEmployerAuxTab(prePress, activeAuxiliaryTab.id),
+        );
+        const trackedAuxTabState =
+          isTrackedEmployerAux && activeAuxiliaryTab
+            ? getOrCreateAuxTabForm(activeAuxiliaryTab.id)
+            : null;
         if (sendingForm && !activeAuxiliaryTab) {
           sendingForm = null;
           reconcileReview(prePress, { forNewSend: true });
@@ -2939,8 +3035,22 @@ async function runApplyAgentPrivate(
           if (sendingAuxiliaryTab?.tabId === activeAuxiliaryTab.id)
             sendingAuxiliaryTab = null;
           reconcileAttachments(prePress);
+          if (trackedAuxTabState) {
+            reconcileReviewFormBucket({
+              bucket: trackedAuxTabState,
+              next: prePress,
+              fieldKeyFor,
+              reviewLabel,
+              missingChoiceQuestion,
+              isPrivateReviewValue,
+              safePageUrl,
+              nowIso: () => now().toISOString(),
+            });
+          }
           saveProgress(prePress);
         }
+        const activeFieldOwners =
+          trackedAuxTabState?.fieldOwners ?? fieldOwners;
         const sendPage = prePress.url?.split(/[?#]/u)[0];
         const sendOrigin =
           prePress.origin ||
@@ -2955,7 +3065,7 @@ async function runApplyAgentPrivate(
           return rawUrl ? (URL.parse(rawUrl)?.origin ?? null) : null;
         };
         const fieldEffectiveOrigin = (key: string): string | null =>
-          fieldOwners.get(key)?.frameOrigin ?? fieldKeyOrigin(key);
+          activeFieldOwners.get(key)?.frameOrigin ?? fieldKeyOrigin(key);
         const prePressBackingRefs = new Set(
           prePress.controls
             .filter((control) =>
@@ -2980,7 +3090,7 @@ async function runApplyAgentPrivate(
         );
         const sendFrame = JSON.stringify(sendControl?.frame);
         const matchesSendOwner = (key: string) => {
-          const owner = fieldOwners.get(key);
+          const owner = activeFieldOwners.get(key);
           return (
             owner !== undefined &&
             (!sendControl?.scopeKey ||
@@ -2998,7 +3108,7 @@ async function runApplyAgentPrivate(
           onSendPage(key) &&
           (!hasMatchingField ||
             matchesSendOwner(key) ||
-            (!sendControl?.scopeKey && !fieldOwners.has(key)));
+            (!sendControl?.scopeKey && !activeFieldOwners.has(key)));
         const excludedSiblingControls = prePressApplicantControls
           .filter(({ fieldKey }) => !inSendingForm(fieldKey))
           .map(({ control }) => ({
@@ -3011,7 +3121,7 @@ async function runApplyAgentPrivate(
           }));
         const matchesExcludedSiblingControl = (key: string): boolean => {
           if (!excludedSiblingControls.length) return false;
-          const owner = fieldOwners.get(key);
+          const owner = activeFieldOwners.get(key);
           if (!owner) return false;
           return excludedSiblingControls.some((excluded) =>
             owner.nativeIdentity && excluded.nativeIdentity
@@ -3034,22 +3144,50 @@ async function runApplyAgentPrivate(
           fieldEffectiveOrigin(key) === sendEffectiveOrigin &&
           !currentScreenFields.has(key) &&
           !matchesExcludedSiblingControl(key);
-        for (const key of reviewFilled.keys())
-          if (!retainedOffScreenField(key) && !inSendingForm(key))
-            reviewFilled.delete(key);
+        const includeInSendForm = (key: string) =>
+          retainedOffScreenField(key) || inSendingForm(key);
+        if (!activeAuxiliaryTab) {
+          for (const key of reviewFilled.keys())
+            if (!includeInSendForm(key)) reviewFilled.delete(key);
+        } else if (trackedAuxTabState) {
+          for (const key of trackedAuxTabState.reviewFilled.keys())
+            if (!includeInSendForm(key))
+              trackedAuxTabState.reviewFilled.delete(key);
+        }
         // Earlier steps can accept a file without rendering its input on Review.
         const currentFileFields = new Set(
           prePress.controls
             .filter((control) => control.kind === "file")
             .map((control) => fieldKeyFor(prePress, control)),
         );
+        const includeActiveAuxAttachment = (
+          key: string,
+          tracked: TrackedAttemptedAttachment,
+        ): boolean => {
+          const nativeKey = tracked.nativeFieldKey ?? key;
+          const attachmentOrigin =
+            activeFieldOwners.get(nativeKey)?.frameOrigin ?? tracked.origin;
+          const retainedOffScreen =
+            Boolean(sendEffectiveOrigin) &&
+            attachmentOrigin === sendEffectiveOrigin &&
+            !currentFileFields.has(nativeKey) &&
+            !matchesExcludedSiblingControl(nativeKey);
+          return retainedOffScreen || inSendingForm(nativeKey);
+        };
         for (const key of reviewAttachments.keys()) {
           const tracked = attemptedAttachments.get(key);
           if (activeAuxiliaryTab) {
-            if (
-              tracked?.auxiliaryTabId !== activeAuxiliaryTab.id ||
-              tracked.origin !== prePress.origin
-            ) {
+            if (tracked?.auxiliaryTabId !== activeAuxiliaryTab.id) {
+              reviewAttachments.delete(key);
+              continue;
+            }
+            if (!trackedAuxTabState) {
+              if (tracked.origin !== prePress.origin) {
+                reviewAttachments.delete(key);
+              }
+              continue;
+            }
+            if (!includeActiveAuxAttachment(key, tracked)) {
               reviewAttachments.delete(key);
             }
             continue;
@@ -3068,9 +3206,14 @@ async function runApplyAgentPrivate(
           if (!retainedOffScreen && !inSendingForm(key))
             reviewAttachments.delete(key);
         }
-        for (const key of observedFields)
-          if (!retainedOffScreenField(key) && !inSendingForm(key))
-            observedFields.delete(key);
+        if (!activeAuxiliaryTab) {
+          for (const key of observedFields)
+            if (!includeInSendForm(key)) observedFields.delete(key);
+        } else if (trackedAuxTabState) {
+          for (const key of trackedAuxTabState.observedFields)
+            if (!includeInSendForm(key))
+              trackedAuxTabState.observedFields.delete(key);
+        }
         const decision = {
           actionRef: outcome.finalActionRef,
           actionLabel: outcome.finalActionLabel,
@@ -3110,19 +3253,23 @@ async function runApplyAgentPrivate(
         const submitApplication = config.submitApplication;
         const submitReviewFilled = safeReviewFilled();
         const submitReviewAttachments = [...reviewAttachments.values()];
-        const employerAuxPrePress =
-          activeAuxiliaryTab &&
-          isTrackedEmployerAuxTab(prePress, activeAuxiliaryTab.id)
-            ? buildEmployerAuxiliaryPrePressSnapshot({
-                tabState: getOrCreateAuxTabForm(activeAuxiliaryTab.id),
-                prePress,
-                submitReviewAttachments,
-                attemptedAttachments,
-                isSafeValue: isSafeReviewEntry,
-                redactText: redactVerificationText,
-                backingRefs: prePressBackingRefs,
-              })
-            : null;
+        const employerAuxPrePress = trackedAuxTabState
+          ? buildEmployerAuxiliaryPrePressSnapshot({
+              tabState: trackedAuxTabState,
+              prePress,
+              submitReviewAttachments,
+              attemptedAttachments,
+              isSafeValue: isSafeReviewEntry,
+              redactText: redactVerificationText,
+              backingRefs: prePressBackingRefs,
+              effectiveOrigin: sendEffectiveOrigin,
+              includeFieldKey: includeInSendForm,
+              includeAttachment: (entry, tracked) =>
+                includeActiveAuxAttachment(entry.fieldKey ?? "", tracked),
+              includeControl: (control) =>
+                inSendingForm(fieldKeyFor(prePress, control)),
+            })
+          : null;
         const prePressSnapshot =
           url &&
           ["http:", "https:"].includes(url.protocol) &&
@@ -4013,8 +4160,7 @@ async function runApplyAgentPrivate(
       const result = await config.recordSendOutcome({
         ...parsed.data,
         evidence: sanitizeDurableMailboxEvidence(parsed.data.evidence),
-        pageUrl:
-          pressedSends.get(parsed.data.sendCallId)?.url ?? page?.url ?? null,
+        pageUrl: safeSendReportPageUrl(parsed.data.sendCallId, page),
         ...(parsed.data.outcome === "waiting"
           ? {
               verificationForm: verificationFormForReport(
@@ -4039,11 +4185,11 @@ async function runApplyAgentPrivate(
           Boolean(
             page &&
             auxiliaryTab(page) &&
-            privateAuxiliaryTabs.has(auxiliaryTab(page)!.id),
+            !isTrackedEmployerAuxTab(page, auxiliaryTab(page)!.id),
           );
         traceApplyLifecycle({
           event: "apply_send_outcome",
-          url: privateSendUrl ? null : (sendPress?.url ?? page?.url ?? null),
+          url: privateSendUrl ? null : safeSendReportPageUrl(sendCallId, page),
           sendCallId,
           outcome: parsed.data.outcome,
           confirmedCount: buckets.confirmedIds.length,
@@ -4058,7 +4204,11 @@ async function runApplyAgentPrivate(
           page
         ) {
           const activeAux = auxiliaryTab(page);
-          if (activeAux && isTrackedEmployerAuxTab(page, activeAux.id)) {
+          if (
+            activeAux &&
+            isTrackedEmployerAuxTab(page, activeAux.id) &&
+            canBindAuxiliarySnapshotToSend(sendCallId, activeAux.id)
+          ) {
             const captured = captureLiveEmployerAuxiliarySendSnapshot({
               observation: page,
               activeAuxTabId: activeAux.id,
@@ -4466,26 +4616,17 @@ async function runApplyAgentPrivate(
       handoffAuxiliaryTabSnapshot &&
       sendOutcome !== "submitted",
     );
-    const matchingEmployerAuxSendId =
+    const selectedSendId =
       !useAuxiliaryHandoff &&
       (sendOutcome === "submitted" || sendOutcome === "uncertain")
         ? [...sendDecisions.entries()]
             .reverse()
-            .find(
-              ([id, decision]) =>
-                decision === sendOutcome &&
-                employerAuxiliarySendSnapshots.has(id),
-            )?.[0]
+            .find(([, decision]) => decision === sendOutcome)?.[0]
         : undefined;
-    const submittedAuxiliarySnapshot = !useAuxiliaryHandoff
-      ? ((matchingEmployerAuxSendId
-          ? employerAuxiliarySendSnapshots.get(matchingEmployerAuxSendId)
-          : undefined) ??
-        (sendOutcome === "submitted"
-          ? fallbackConfirmedAuxiliarySnapshot
-          : null) ??
-        null)
-      : null;
+    const submittedAuxiliarySnapshot =
+      selectedSendId !== undefined
+        ? (employerAuxiliarySendSnapshots.get(selectedSendId) ?? null)
+        : null;
     const finalReviewFilled = (): ApplyAgentResult["filled"] => {
       if (useAuxiliaryHandoff) {
         return handoffAuxiliaryTabSnapshot!.reviewFilled;
@@ -4508,7 +4649,10 @@ async function runApplyAgentPrivate(
       });
     };
     const finalReviewAttachments = () => {
-      const resolved = resolveFinalReviewAttachments({
+      if (submittedAuxiliarySnapshot) {
+        return [...submittedAuxiliarySnapshot.attachments];
+      }
+      return resolveFinalReviewAttachments({
         sendOutcome,
         ownBrowserHandoff,
         reviewAttachments,
@@ -4528,13 +4672,6 @@ async function runApplyAgentPrivate(
             }
           : {}),
       });
-      if (
-        resolved.length === 0 &&
-        submittedAuxiliarySnapshot?.attachments.length
-      ) {
-        return [...submittedAuxiliarySnapshot.attachments];
-      }
-      return resolved;
     };
     const sanitizedAlreadyApplied = alreadyApplied
       ? {
@@ -4664,7 +4801,7 @@ async function runApplyAgentPrivate(
       await runModelTurn(
         async () => {
           for (const [sendCallId, watch] of sendWatches)
-            await saveLateSendRequests(sendCallId, watch);
+            await saveLateSendRequestsSafely(sendCallId, watch);
           try {
             await input.hands.closeAuxiliaryTabs?.();
           } catch (error) {

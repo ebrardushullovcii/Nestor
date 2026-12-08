@@ -14758,3 +14758,562 @@ test("finish completes cleanly when initial readPage fails and when confirming a
     );
   }
 });
+
+test("finish.sendOutcome and record_send_outcome never leak private mailbox or unbound webmail URLs when no local press exists", async () => {
+  const employerUrl = "https://careers.employer.test/roles/backend";
+  const privateMailUrls = [
+    "https://mail.google.com/mail/u/0/#inbox/FMfcgzSecret",
+    "https://webmail.private.test/inbox/thread-42",
+  ] as const;
+
+  for (const mailUrl of privateMailUrls) {
+    const formTab = {
+      id: "form",
+      url: employerUrl,
+      title: "Employer Role",
+      active: true,
+      primary: true,
+    };
+    const source = {
+      ...page({ url: employerUrl }),
+      tabs: [formTab],
+    };
+    const recordSendOutcome = vi.fn<
+      NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+    >(() =>
+      Promise.resolve({
+        recorded: true,
+        sendCallId: "mail-check-1",
+        content: "Recorded confirmed.",
+      }),
+    );
+    const input = config(source, { recordSendOutcome });
+    input.authority.mode = "autonomous_submit";
+    input.application.startingUrl = employerUrl;
+    input.hands.openTab = () => {
+      Object.assign(source, {
+        url: mailUrl,
+        controls: [],
+        tabs: [
+          { ...formTab, active: false },
+          {
+            id: "tab1",
+            url: mailUrl,
+            title: "Inbox",
+            active: true,
+            primary: false,
+          },
+        ],
+      });
+      return Promise.resolve({ ok: true as const, url: mailUrl });
+    };
+    input.hands.closeAuxiliaryTabs = () => {
+      Object.assign(source, {
+        url: employerUrl,
+        controls: [],
+        tabs: [formTab],
+      });
+      return Promise.resolve();
+    };
+    await runApplyAgent(
+      input,
+      model([
+        { name: "open_tab", args: { url: mailUrl } },
+        {
+          name: "finish",
+          args: {
+            reason: "Confirmation email verified.",
+            sendOutcome: {
+              outcome: "confirmed",
+              evidence: "Employer confirmed application receipt.",
+            },
+          },
+        },
+      ]),
+    );
+    expect(recordSendOutcome).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outcome: "confirmed",
+        pageUrl: employerUrl,
+      }),
+    );
+  }
+});
+
+test("single winning send selects finalUrl, answers, and attachments cohesively, auxiliary pre-press scopes out sibling forms, and late send-watch failures never derail finish", async () => {
+  // Subcase 1: Primary-tab send wins over an earlier auxiliary employer send —
+  // never pairs the older auxiliary URL/answers with the primary send's CV,
+  // and never binds an active aux tab to a prior-attempt sendCallId.
+  {
+    const primaryUrl = "https://apply.primary.test/role-1";
+    const auxUrl = "https://other.employer.test/role-old";
+    const cvPrimary = new TextEncoder().encode("%PDF-1.4 primary cv");
+    const cvAux = new TextEncoder().encode("%PDF-1.4 aux cv");
+    const formTab = {
+      id: "form",
+      url: primaryUrl,
+      title: "Primary Form",
+      active: true,
+      primary: true,
+    };
+    const source = {
+      ...page({
+        url: primaryUrl,
+        links: [
+          {
+            index: 0,
+            label: "Other link",
+            href: auxUrl,
+            target: "_blank",
+            topOffset: 0,
+            visible: true,
+          },
+        ],
+        controls: [
+          {
+            ...nameControl(),
+            index: 0,
+            id: "primary-name",
+            name: "primaryName",
+            label: "Primary Name",
+            value: "",
+          },
+          {
+            ...nameControl(),
+            index: 1,
+            id: "primary-cv",
+            name: "primaryCv",
+            inputType: "file",
+            label: "Primary CV",
+            value: "",
+            upload: { described: "", nearby: "", shown: false, inputFiles: [] },
+          },
+        ],
+        actions: [
+          { index: 0, label: "Submit Primary", visible: true, disabled: false },
+        ],
+      }),
+      tabs: [formTab],
+    };
+    let sendCount = 0;
+    const submitApplication = vi.fn<
+      NonNullable<ApplyAgentConfig["submitApplication"]>
+    >((decision) => {
+      sendCount += 1;
+      return Promise.resolve({
+        outcome: "outcome_uncertain" as const,
+        sendCallId: decision.callId ?? `send-${sendCount}`,
+        content: `Send ledger: sendCallId=${decision.callId ?? `send-${sendCount}`}, outcome_uncertain.`,
+      });
+    });
+    const recordSendOutcome = vi.fn<
+      NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+    >((decision) =>
+      Promise.resolve({
+        recorded: true,
+        sendCallId: decision.sendCallId,
+        content: "Recorded confirmed.",
+      }),
+    );
+    const input = config(source, { submitApplication, recordSendOutcome });
+    input.authority.mode = "autonomous_submit";
+    input.application.startingUrl = primaryUrl;
+    input.sources.documents = [
+      {
+        id: "doc_primary",
+        fileName: "primary.pdf",
+        label: "Primary CV",
+        kind: "resume",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(cvPrimary),
+      },
+      {
+        id: "doc_aux",
+        fileName: "aux.pdf",
+        label: "Aux CV",
+        kind: "resume",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(cvAux),
+      },
+    ];
+    const primarySnapshot = {
+      url: primaryUrl,
+      controls: source.controls,
+      actions: source.actions,
+      links: source.links,
+    };
+    const auxControls = [
+      {
+        ...nameControl(),
+        index: 0,
+        id: "aux-name",
+        name: "auxName",
+        label: "Aux Name",
+        value: "",
+      },
+      {
+        ...nameControl(),
+        index: 1,
+        id: "aux-cv",
+        name: "auxCv",
+        inputType: "file",
+        label: "Aux CV",
+        value: "",
+        upload: { described: "", nearby: "", shown: false, inputFiles: [] },
+      },
+    ];
+    const auxActions = [
+      { index: 0, label: "Submit Aux", visible: true, disabled: false },
+    ];
+    input.hands.openTab = () => {
+      Object.assign(source, {
+        url: auxUrl,
+        controls: auxControls,
+        actions: auxActions,
+        tabs: [
+          { ...formTab, active: false },
+          {
+            id: "tab1",
+            url: auxUrl,
+            title: "Aux Form",
+            active: true,
+            primary: false,
+          },
+        ],
+      });
+      return Promise.resolve({ ok: true as const, url: auxUrl });
+    };
+    input.hands.switchTab = (tabId) => {
+      if (tabId === "form") {
+        Object.assign(source, {
+          ...primarySnapshot,
+          tabs: [
+            { ...formTab, active: true },
+            {
+              id: "tab1",
+              url: auxUrl,
+              title: "Aux Form",
+              active: false,
+              primary: false,
+            },
+          ],
+        });
+      }
+      return Promise.resolve({
+        ok: true as const,
+        url: source.url ?? primaryUrl,
+      });
+    };
+    input.hands.uploadFile = (_ref, uploaded) => {
+      const fileControl = source.controls.find((c) => c.inputType === "file")!;
+      fileControl.value = uploaded.name;
+      fileControl.upload = {
+        described: uploaded.name,
+        nearby: uploaded.name,
+        shown: true,
+        fileName: uploaded.name,
+        selectedFileName: uploaded.name,
+        inputFiles: [{ name: uploaded.name, size: uploaded.bytes.length }],
+        network: "accepted",
+      };
+      return Promise.resolve({ ok: true, observedValue: uploaded.name });
+    };
+    input.hands.closeAuxiliaryTabs = () => {
+      Object.assign(source, { ...primarySnapshot, tabs: [formTab] });
+      return Promise.resolve();
+    };
+    const result = await runApplyAgent(
+      input,
+      model([
+        { name: "open_tab", args: { url: auxUrl } },
+        { name: "type", args: { ref: "c0", text: "Aux Person" } },
+        { name: "upload", args: { ref: "c1", documentId: "doc_aux" } },
+        { name: "submit_application", id: "send-aux", args: { ref: "a0" } },
+        {
+          name: "record_send_outcome",
+          args: {
+            sendCallId: "send-aux",
+            outcome: "confirmed",
+            evidence: "Aux ok.",
+          },
+        },
+        { name: "switch_tab", args: { tabId: "form" } },
+        { name: "type", args: { ref: "c0", text: "Primary Person" } },
+        { name: "upload", args: { ref: "c1", documentId: "doc_primary" } },
+        { name: "submit_application", id: "send-primary", args: { ref: "a0" } },
+        {
+          name: "record_send_outcome",
+          args: {
+            sendCallId: "send-primary",
+            outcome: "confirmed",
+            evidence: "Primary ok.",
+          },
+        },
+        { name: "finish", args: { reason: "Done." } },
+      ]),
+    );
+    expect(result.outcome).toBe("submitted");
+    expect(result.finalUrl).toBe(primaryUrl);
+    expect(
+      result.reviewFilled?.map(({ label, answer }) => [label, answer.value]),
+    ).toEqual([["Primary Name", "Primary Person"]]);
+    expect(result.reviewAttachments?.map((a) => a.fileName)).toEqual([
+      "primary.pdf",
+    ]);
+  }
+
+  // Subcase 2: Auxiliary employer tab with a sibling newsletter form excludes
+  // the sibling form's text answer and file from prePressSnapshot and final result.
+  {
+    const boardUrl = "https://board.example.test/jobs/200";
+    const atsUrl = "https://ats.employer.test/jobs/200";
+    const cvBytes = new TextEncoder().encode("%PDF-1.4 ats cv");
+    const siblingBytes = new TextEncoder().encode("%PDF-1.4 sibling file");
+    const formTab = {
+      id: "form",
+      url: boardUrl,
+      title: "Board",
+      active: true,
+      primary: true,
+    };
+    const source = {
+      ...page({
+        url: boardUrl,
+        links: [
+          {
+            index: 0,
+            label: "Apply",
+            href: atsUrl,
+            target: "_blank",
+            topOffset: 0,
+            visible: true,
+          },
+        ],
+      }),
+      tabs: [formTab],
+    };
+    const submitApplication = vi.fn<
+      NonNullable<ApplyAgentConfig["submitApplication"]>
+    >(() =>
+      Promise.resolve({
+        outcome: "outcome_uncertain" as const,
+        sendCallId: "send-ats-form0",
+        content: "Send ledger: sendCallId=send-ats-form0, outcome_uncertain.",
+      }),
+    );
+    const input = config(source, {
+      submitApplication,
+      recordSendOutcome: vi.fn<
+        NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+      >(() => Promise.resolve({ recorded: true, content: "Recorded." })),
+    });
+    input.authority.mode = "autonomous_submit";
+    input.application.startingUrl = boardUrl;
+    input.sources.documents = [
+      {
+        id: "doc_ats",
+        fileName: "ats-resume.pdf",
+        label: "ATS CV",
+        kind: "resume",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(cvBytes),
+      },
+      {
+        id: "doc_sibling",
+        fileName: "sibling.pdf",
+        label: "Sibling File",
+        kind: "other",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(siblingBytes),
+      },
+    ];
+    input.hands.openTab = () => {
+      Object.assign(source, {
+        url: atsUrl,
+        controls: [
+          {
+            ...nameControl(),
+            index: 0,
+            id: "applicant-name",
+            name: "applicantName",
+            label: "Applicant Name",
+            formIndex: 0,
+            value: "",
+          },
+          {
+            ...nameControl(),
+            index: 1,
+            id: "ats-cv",
+            name: "atsCv",
+            inputType: "file",
+            label: "Resume",
+            formIndex: 0,
+            value: "",
+            upload: { described: "", nearby: "", shown: false, inputFiles: [] },
+          },
+          {
+            ...nameControl(),
+            index: 2,
+            id: "newsletter-email",
+            name: "newsletterEmail",
+            label: "Newsletter Email",
+            formIndex: 1,
+            value: "",
+          },
+          {
+            ...nameControl(),
+            index: 3,
+            id: "sibling-upload",
+            name: "siblingUpload",
+            inputType: "file",
+            label: "Sibling Upload",
+            formIndex: 1,
+            value: "",
+            upload: { described: "", nearby: "", shown: false, inputFiles: [] },
+          },
+        ],
+        actions: [
+          {
+            index: 0,
+            label: "Submit Application",
+            formIndex: 0,
+            visible: true,
+            disabled: false,
+          },
+        ],
+        tabs: [
+          { ...formTab, active: false },
+          {
+            id: "tab1",
+            url: atsUrl,
+            title: "ATS",
+            active: true,
+            primary: false,
+          },
+        ],
+      });
+      return Promise.resolve({ ok: true as const, url: atsUrl });
+    };
+    input.hands.uploadFile = (ref, uploaded) => {
+      const idx = ref === "c1" ? 1 : 3;
+      const c = source.controls[idx];
+      c.value = uploaded.name;
+      c.upload = {
+        described: uploaded.name,
+        nearby: uploaded.name,
+        shown: true,
+        fileName: uploaded.name,
+        selectedFileName: uploaded.name,
+        inputFiles: [{ name: uploaded.name, size: uploaded.bytes.length }],
+        network: "accepted",
+      };
+      return Promise.resolve({ ok: true, observedValue: uploaded.name });
+    };
+    input.hands.closeAuxiliaryTabs = () => {
+      Object.assign(source, { url: boardUrl, controls: [], tabs: [formTab] });
+      return Promise.resolve();
+    };
+    const result = await runApplyAgent(
+      input,
+      model([
+        { name: "open_tab", args: { url: atsUrl } },
+        { name: "type", args: { ref: "c0", text: "Alex Applicant" } },
+        { name: "upload", args: { ref: "c1", documentId: "doc_ats" } },
+        { name: "type", args: { ref: "c2", text: "newsletter@sibling.test" } },
+        { name: "upload", args: { ref: "c3", documentId: "doc_sibling" } },
+        {
+          name: "submit_application",
+          id: "send-ats-form0",
+          args: { ref: "a0" },
+        },
+        {
+          name: "record_send_outcome",
+          args: {
+            sendCallId: "send-ats-form0",
+            outcome: "confirmed",
+            evidence: "Submitted.",
+          },
+        },
+        { name: "finish", args: { reason: "Done." } },
+      ]),
+    );
+    expect(result.outcome).toBe("submitted");
+    expect(
+      result.reviewFilled?.map(({ label, answer }) => [label, answer.value]),
+    ).toEqual([["Applicant Name", "Alex Applicant"]]);
+    expect(result.reviewAttachments?.map((a) => a.fileName)).toEqual([
+      "ats-resume.pdf",
+    ]);
+    const prePress = submitApplication.mock.calls[0]?.[1];
+    expect(prePress?.review.reviewFilled?.map(({ label }) => label)).toEqual([
+      "Applicant Name",
+    ]);
+    expect(prePress?.review.reviewAttachments?.map((a) => a.fileName)).toEqual([
+      "ats-resume.pdf",
+    ]);
+  }
+
+  // Subcase 3: A failing late send-watch flush or saveSendObservation never
+  // derails finish, skips closeAuxiliaryTabs, or discards ApplyAgentResult.
+  {
+    const primaryUrl = "https://apply.watchfail.test/role";
+    const source = page({
+      url: primaryUrl,
+      actions: [{ index: 0, label: "Submit", visible: true, disabled: false }],
+    });
+    const closeAux = vi.fn(() => Promise.resolve());
+    const input = config(source, {
+      submitApplication: vi.fn<
+        NonNullable<ApplyAgentConfig["submitApplication"]>
+      >(() =>
+        Promise.resolve({
+          outcome: "outcome_uncertain" as const,
+          sendCallId: "send-watch-fail",
+          content:
+            "Send ledger: sendCallId=send-watch-fail, outcome_uncertain.",
+        }),
+      ),
+      recordSendOutcome: vi.fn<
+        NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+      >(() =>
+        Promise.resolve({
+          recorded: true,
+          sendCallId: "send-watch-fail",
+          content: "Recorded confirmed.",
+        }),
+      ),
+      saveSendObservation: () => {
+        throw new Error("DB busy writing late observation");
+      },
+    });
+    input.authority.mode = "autonomous_submit";
+    input.application.startingUrl = primaryUrl;
+    input.hands.closeAuxiliaryTabs = closeAux;
+    input.hands.watchFormMutations = () => ({
+      stop: () => undefined,
+      flush: () => Promise.reject(new Error("Watch flush failed")),
+    });
+    const client = model([
+      {
+        name: "submit_application",
+        id: "send-watch-fail",
+        args: { ref: "a0" },
+      },
+      {
+        name: "finish",
+        args: {
+          reason: "Confirmed submitted.",
+          sendOutcome: {
+            sendCallId: "send-watch-fail",
+            outcome: "confirmed",
+            evidence: "Thanks banner.",
+          },
+        },
+      },
+    ]);
+    const result = await runApplyAgent(input, client);
+    expect(vi.mocked(client.chatWithTools)).toHaveBeenCalledTimes(2);
+    expect(result.outcome).toBe("submitted");
+    expect(closeAux).toHaveBeenCalled();
+  }
+});

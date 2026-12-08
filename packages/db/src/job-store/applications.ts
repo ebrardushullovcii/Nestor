@@ -52,12 +52,13 @@ import type { SQLInputValue } from "node:sqlite";
 
 import type { JobStore } from "./job-store";
 import { APPLICATION_NOT_SENT_BY_PERSON } from "./application-schema";
-import { ensureConfirmedSubmissionDetails as ensureConfirmedSubmissionDetailsInStore } from "./confirmed-submission-details";
 import {
-  employerApplyTarget,
-  extractAuthoritativeSendUrl,
+  finalizeConfirmedSubmissionProjection,
+  getResumeArtifactFromStore,
+  parseRebasedResumeArtifact as parseRebasedResumeArtifactWithDir,
+} from "./confirmed-submission-details";
+import {
   extractRecordedApplicationUrls,
-  isSpecificApplyUrl,
   normalizeUrl,
   sanitizeRecordedUrl,
 } from "./found-jobs";
@@ -256,32 +257,14 @@ export function createApplicationStore(store: JobStore) {
   const dataDir = profileDataDirectory(store);
   const parseRebasedResumeArtifact = (
     rawJson: string,
-  ): ApplicationResumeArtifact => {
-    const parsed = ApplicationResumeArtifactSchema.parse(JSON.parse(rawJson));
-    const filePath = rebaseResumePdfPath(parsed.filePath, dataDir, {
-      sha256: parsed.sha256,
-    });
-    return filePath === parsed.filePath ? parsed : { ...parsed, filePath };
-  };
+  ): ApplicationResumeArtifact =>
+    parseRebasedResumeArtifactWithDir(rawJson, dataDir);
 
   const getResumeArtifact = (
     id: number,
     attempt?: number,
-  ): ApplicationResumeArtifact | null => {
-    const current = sql(
-      "SELECT resume_artifact_json FROM application_details WHERE application_id = ? AND (? IS NULL OR attempt = ?)",
-    ).get(id, attempt ?? null, attempt ?? null);
-    const stored =
-      current ??
-      (attempt === undefined
-        ? undefined
-        : sql(
-            "SELECT resume_artifact_json FROM application_resume_archive WHERE application_id = ? AND attempt = ?",
-          ).get(id, attempt));
-    return stored
-      ? parseRebasedResumeArtifact(String(stored.resume_artifact_json))
-      : null;
-  };
+  ): ApplicationResumeArtifact | null =>
+    getResumeArtifactFromStore(sql, dataDir, id, attempt);
 
   // Keep the previous attempt's complete reference before replacing its work.
   const archivePreviousResume = (id: number, attempt: number): void => {
@@ -290,110 +273,22 @@ export function createApplicationStore(store: JobStore) {
       WHERE application_id = ? AND attempt < ?`).run(id, attempt);
   };
 
-  /** Index the PDF associated with the receipt's attempt for hash lookup. */
-  const persistSubmittedResumeAsset = (
-    jobId: number,
-    applicationId: number,
-    resultId: string,
-    submittedAtMs: number,
-  ): void => {
-    const prefix = `application_${applicationId}_attempt_`;
-    if (!resultId.startsWith(prefix)) return;
-    const attempt = Number(resultId.slice(prefix.length));
-    if (!Number.isSafeInteger(attempt)) return;
-    let parsed: ApplicationResumeArtifact | null;
-    try {
-      parsed = getResumeArtifact(applicationId, attempt);
-    } catch {
-      return;
-    }
-    if (!parsed) return;
-    const sha256 = parsed.sha256?.trim();
-    const filePath = parsed.filePath.trim();
-    if (!sha256 || !filePath) return;
-    const resumeRow = sql(
-      "SELECT approved_at FROM resumes WHERE job_id = ?",
-    ).get(jobId) as { approved_at: number | null } | undefined;
-    const parsedApprovedAt = parsed.approvedAt
-      ? Date.parse(parsed.approvedAt)
-      : Number.NaN;
-    const approvedAt = Number.isFinite(parsedApprovedAt)
-      ? parsedApprovedAt
-      : (resumeRow?.approved_at ?? submittedAtMs);
-    sql(
-      `INSERT OR IGNORE INTO resume_pdf_assets (job_id, path, approved_at, sha256)
-       VALUES (?, ?, ?, ?)`,
-    ).run(jobId, filePath, approvedAt, sha256);
-  };
-
-  const ensureConfirmedSubmissionDetails = (
+  const finalizeConfirmedSubmission = (
     jobId: number,
     applicationId: number,
     fallbackAttempt: number,
     receipt: SubmissionOutcomeRecord,
+    submittedAtMs: number,
   ): void => {
-    ensureConfirmedSubmissionDetailsInStore({
-      sql,
-      getResumeArtifact,
+    finalizeConfirmedSubmissionProjection({
+      store,
+      dataDir,
       jobId,
       applicationId,
       fallbackAttempt,
       receipt,
+      submittedAtMs,
     });
-  };
-
-  /**
-   * Records the authoritative live employer requisition URL an application
-   * actually submitted on when `jobs.apply_url` is unset or non-specific,
-   * adding ONLY that authoritative URL's canonical key without overwriting an
-   * existing specific `jobs.apply_url` or registering intermediate receipts.
-   */
-  const recordAppliedRequisitionUrl = (
-    jobId: number,
-    applicationId: number,
-    receipt: SubmissionOutcomeRecord,
-  ): void => {
-    const detail = sql(
-      "SELECT execution_json, review_json FROM application_details WHERE application_id = ?",
-    ).get(applicationId) as
-      | { execution_json: string | null; review_json: string | null }
-      | undefined;
-    const receiptJson = JSON.stringify(receipt);
-    const receiptDestinationUrl = extractAuthoritativeSendUrl({
-      outcomeJson: receiptJson,
-    });
-    const authoritativeUrl =
-      receiptDestinationUrl ??
-      extractAuthoritativeSendUrl({
-        executionJson: detail?.execution_json,
-        reviewJson: detail?.review_json,
-        outcomeJson: receiptJson,
-      });
-    if (!authoritativeUrl) return;
-    const job = sql("SELECT url, apply_url FROM jobs WHERE id = ?").get(
-      jobId,
-    ) as { url: string; apply_url: string | null } | undefined;
-    if (!job) return;
-    const hasSpecificStoredApplyUrl = Boolean(
-      job.apply_url && isSpecificApplyUrl(job.apply_url),
-    );
-    if (
-      !hasSpecificStoredApplyUrl ||
-      (receiptDestinationUrl !== null &&
-        normalizeUrl(job.apply_url!) !== normalizeUrl(receiptDestinationUrl))
-    ) {
-      sql("UPDATE jobs SET apply_url = ? WHERE id = ?").run(
-        authoritativeUrl,
-        jobId,
-      );
-    }
-    const target = employerApplyTarget(job.url, authoritativeUrl);
-    if (target) {
-      sql("INSERT OR IGNORE INTO job_keys (key, job_id) VALUES (?, ?)").run(
-        `url:${target}`,
-        jobId,
-      );
-    }
   };
   const changed = (ids: number[] | null = null) =>
     store.notify({
@@ -1001,6 +896,71 @@ export function createApplicationStore(store: JobStore) {
       });
     },
 
+    /**
+     * Persists confirmed submission details for either the active attempt or
+     * an earlier attempt whose send just confirmed, preserving any newer
+     * attempt's draft resume in `application_resume_archive` separately.
+     */
+    saveConfirmedSubmissionWork(
+      id: number,
+      work: Omit<ApplicationWork, "accessRecheck"> & {
+        currentAttempt: number;
+      },
+    ): boolean {
+      const parsedArtifact = ApplicationResumeArtifactSchema.parse(
+        work.resumeArtifact,
+      );
+      const rebasedArtifactPath = rebaseResumePdfPath(
+        parsedArtifact.filePath,
+        dataDir,
+        { sha256: parsedArtifact.sha256 },
+      );
+      const resumeArtifact =
+        rebasedArtifactPath === parsedArtifact.filePath
+          ? parsedArtifact
+          : { ...parsedArtifact, filePath: rebasedArtifactPath };
+      const execution = ApplyExecutionResultSchema.parse(work.execution);
+      const review = ApplicationReviewCardSchema.nullable().parse(
+        work.reviewCard,
+      );
+      return store.transaction(() => {
+        const current = getApplication(id);
+        if (
+          !current ||
+          current.attempt !== work.currentAttempt ||
+          !["running", "submitted"].includes(current.state)
+        )
+          return false;
+        if (resumeArtifact.jobId !== String(current.jobId))
+          throw new Error("The application resume belongs to another job.");
+        if (work.attempt < work.currentAttempt) {
+          // Archive the newer attempt's draft PDF before restoring the
+          // confirmed earlier attempt's resume and details.
+          sql(`INSERT OR IGNORE INTO application_resume_archive (application_id, attempt, resume_artifact_json)
+            SELECT application_id, attempt, resume_artifact_json FROM application_details
+            WHERE application_id = ? AND attempt != ?`).run(id, work.attempt);
+        } else {
+          archivePreviousResume(id, work.attempt);
+        }
+        sql(`INSERT INTO application_details
+          (application_id, attempt, resume_artifact_json, execution_json, review_json, authority_envelope_id, profile_digest)
+          VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(application_id) DO UPDATE SET
+          attempt = excluded.attempt, resume_artifact_json = excluded.resume_artifact_json,
+          execution_json = excluded.execution_json, review_json = excluded.review_json,
+          authority_envelope_id = excluded.authority_envelope_id, profile_digest = excluded.profile_digest, access_recheck = 0`).run(
+          id,
+          work.attempt,
+          JSON.stringify(resumeArtifact),
+          JSON.stringify(execution),
+          review ? JSON.stringify(review) : null,
+          work.authorityEnvelopeId,
+          work.profileDigest,
+        );
+        changed([current.jobId]);
+        return true;
+      });
+    },
+
     /** A refused answer must no longer appear as a filled answer in the review. */
     discardReviewAnswers(
       id: number,
@@ -1389,13 +1349,11 @@ export function createApplicationStore(store: JobStore) {
           id,
         );
         if (state === "submitted") {
-          store.setStage([current.jobId], "applied");
-          ensureConfirmedSubmissionDetails(current.jobId, id, attempt, receipt);
-          recordAppliedRequisitionUrl(current.jobId, id, receipt);
-          persistSubmittedResumeAsset(
+          finalizeConfirmedSubmission(
             current.jobId,
             id,
-            receipt.resultId,
+            attempt,
+            receipt,
             submittedAtMs ?? Date.now(),
           );
         }
@@ -1454,13 +1412,11 @@ export function createApplicationStore(store: JobStore) {
           id,
         );
         if (submitted) {
-          store.setStage([current.jobId], "applied");
-          ensureConfirmedSubmissionDetails(current.jobId, id, attempt, receipt);
-          recordAppliedRequisitionUrl(current.jobId, id, receipt);
-          persistSubmittedResumeAsset(
+          finalizeConfirmedSubmission(
             current.jobId,
             id,
-            receipt.resultId,
+            attempt,
+            receipt,
             submittedAtMs ?? Date.now(),
           );
         }
@@ -1523,12 +1479,34 @@ export function createApplicationStore(store: JobStore) {
       outcome = SubmissionOutcomeRecordSchema.parse(outcome);
       return store.transaction(() => {
         const current = getApplication(id);
-        if (
-          !current ||
-          current.state === "submitted" ||
-          current.submittedAt !== null
-        )
+        if (!current) return false;
+        const sent = outcome.outcome === "submitted";
+        const submittedAtMs =
+          sent && outcome.verifiedAt ? Date.parse(outcome.verifiedAt) : null;
+        if (current.state === "submitted" || current.submittedAt !== null) {
+          // `resolveSubmissionOutcome` in send-guards can project an uncertain
+          // row directly to `submitted` before `reportSendByPerson` runs.
+          // Confirm the projection matches this exact outcome and return true
+          // so callers still abort controllers and close the retained page.
+          const currentOutcomeId = (
+            sql(
+              "SELECT submission_outcome_id FROM applications WHERE id = ?",
+            ).get(id) as { submission_outcome_id: string | null } | undefined
+          )?.submission_outcome_id;
+          if (sent && currentOutcomeId === outcome.id) {
+            finalizeConfirmedSubmission(
+              current.jobId,
+              id,
+              current.attempt,
+              outcome,
+              submittedAtMs ?? Date.now(),
+            );
+            invalidateEmployerFits(store, current.company, id);
+            changed([current.jobId]);
+            return true;
+          }
           return false;
+        }
         if (
           !isOwnApplicationAttemptLineage(current, outcome) &&
           !this.canResolveUncertainSend(id, outcome)
@@ -1536,9 +1514,6 @@ export function createApplicationStore(store: JobStore) {
           throw new Error(
             "The outcome belongs to another application attempt.",
           );
-        const sent = outcome.outcome === "submitted";
-        const submittedAtMs =
-          sent && outcome.verifiedAt ? Date.parse(outcome.verifiedAt) : null;
         // Preserve posting_closed when settling to not_submitted so closed jobs
         // never reopen to stopped/Apply.
         sql(`UPDATE applications SET state = ?, disposition = NULL,
@@ -1555,18 +1530,11 @@ export function createApplicationStore(store: JobStore) {
           id,
         );
         if (sent) {
-          store.setStage([current.jobId], "applied");
-          ensureConfirmedSubmissionDetails(
+          finalizeConfirmedSubmission(
             current.jobId,
             id,
             current.attempt,
             outcome,
-          );
-          recordAppliedRequisitionUrl(current.jobId, id, outcome);
-          persistSubmittedResumeAsset(
-            current.jobId,
-            id,
-            outcome.resultId,
             submittedAtMs ?? Date.now(),
           );
         }

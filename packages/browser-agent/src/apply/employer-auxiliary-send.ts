@@ -55,7 +55,9 @@ function fieldKeyOrigin(fieldKey: string | undefined): string | null {
 /**
  * Builds the pre-press snapshot and durable send snapshot for a non-private,
  * employer-bound auxiliary tab (e.g. an external ATS opened from a job board),
- * filtering answers and attachments strictly to that tab's origin and slot IDs.
+ * applying send-control form/frame/origin scoping so sibling forms or other
+ * iframes on the same page cannot leak into the snapshot while earlier steps
+ * of the same application are preserved.
  */
 export function buildEmployerAuxiliaryPrePressSnapshot(input: {
   tabState: AuxiliaryTabFormState;
@@ -65,6 +67,15 @@ export function buildEmployerAuxiliaryPrePressSnapshot(input: {
   isSafeValue: (entry: ApplyAgentResult["filled"][number]) => boolean;
   redactText: (text: string) => string;
   backingRefs: ReadonlySet<string>;
+  effectiveOrigin?: string | null | undefined;
+  includeFieldKey?: ((key: string) => boolean) | undefined;
+  includeAttachment?:
+    | ((
+        entry: ApplyAgentResult["attachments"][number],
+        tracked: TrackedAttemptedAttachment,
+      ) => boolean)
+    | undefined;
+  includeControl?: ((control: ApplyFormControl) => boolean) | undefined;
 }): EmployerAuxiliaryPrePressResult | null {
   const {
     tabState,
@@ -74,6 +85,10 @@ export function buildEmployerAuxiliaryPrePressSnapshot(input: {
     isSafeValue,
     redactText,
     backingRefs,
+    effectiveOrigin,
+    includeFieldKey,
+    includeAttachment,
+    includeControl,
   } = input;
   const finalUrl = sanitizeRecordedUrl(prePress.url);
   const parsed = URL.parse(finalUrl ?? prePress.url ?? "");
@@ -82,22 +97,35 @@ export function buildEmployerAuxiliaryPrePressSnapshot(input: {
   }
   const pageUrl = parsed.origin + parsed.pathname;
   const fallbackTabPageUrl = sanitizeUploadPageUrl(prePress.url);
-  const tabOrigin = prePress.origin || parsed.origin;
-  const reviewFilled = [...tabState.reviewFilled.values()].filter((entry) => {
-    if (!isSafeValue(entry)) return false;
-    const origin = fieldKeyOrigin(entry.fieldKey);
-    return !origin || origin === tabOrigin;
-  });
+  const targetOrigin = effectiveOrigin || prePress.origin || parsed.origin;
+  const keyMatchesOrigin = (key: string | undefined): boolean => {
+    if (!key) return true;
+    const ownerOrigin = tabState.fieldOwners.get(key)?.frameOrigin ?? null;
+    const origin = ownerOrigin ?? fieldKeyOrigin(key);
+    return !origin || origin === targetOrigin;
+  };
+  const reviewFilled = [...tabState.reviewFilled.entries()]
+    .filter(([key, entry]) => {
+      if (!isSafeValue(entry)) return false;
+      if (includeFieldKey && !includeFieldKey(key)) return false;
+      return keyMatchesOrigin(key);
+    })
+    .map(([, entry]) => entry);
   const reviewObservedFieldKeys = [...tabState.observedFields].filter((key) => {
-    const origin = fieldKeyOrigin(key);
-    return !origin || origin === tabOrigin;
+    if (includeFieldKey && !includeFieldKey(key)) return false;
+    return keyMatchesOrigin(key);
   });
   const attachments = submitReviewAttachments
     .filter((entry) => {
       const tracked = entry.fieldKey
         ? attemptedAttachments.get(entry.fieldKey)
         : undefined;
-      return tracked?.auxiliaryTabId === tabState.tabId;
+      if (tracked?.auxiliaryTabId !== tabState.tabId) return false;
+      if (includeAttachment) return includeAttachment(entry, tracked);
+      const scopedKey = tracked.nativeFieldKey ?? entry.fieldKey;
+      if (includeFieldKey && scopedKey && !includeFieldKey(scopedKey))
+        return false;
+      return true;
     })
     .map((entry) =>
       promoteAuxiliaryAttachmentForEmployer(
@@ -111,7 +139,8 @@ export function buildEmployerAuxiliaryPrePressSnapshot(input: {
       control.visible &&
       !control.disabled &&
       !backingRefs.has(control.ref) &&
-      isApplicantAnswerControl(control),
+      isApplicantAnswerControl(control) &&
+      (!includeControl || includeControl(control)),
   );
   const fieldNames = (predicate: (control: ApplyFormControl) => boolean) => [
     ...new Set(
@@ -142,7 +171,7 @@ export function buildEmployerAuxiliaryPrePressSnapshot(input: {
       tabId: tabState.tabId,
       finalUrl,
       observation: prePress,
-      filled: [...tabState.filled],
+      filled: reviewFilled,
       reviewFilled,
       observedFieldKeys: reviewObservedFieldKeys,
       attachments,

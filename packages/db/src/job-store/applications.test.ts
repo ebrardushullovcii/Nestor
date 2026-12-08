@@ -29,6 +29,7 @@ import {
   createPreferencesStore,
   createProfileStore,
   createResumeStore,
+  createSendGuards,
   openJobStore,
   type JobStore,
 } from "./job-store";
@@ -6526,4 +6527,481 @@ it("backfills missing application_details (review_json and execution_json) acros
   expect(workCross?.reviewCard?.answers).toEqual([
     expect.objectContaining({ question: "City", answer: "Berlin" }),
   ]);
+});
+
+it("resolving an uncertain send via send-guards projects stage, application_details, apply_url, and resume_pdf_assets atomically; preserves empty send snapshot attachments and posting-scoped invalidations; and refreshes multi-attempt usage cumulatively", async () => {
+  const { jobs, applications } = open();
+  const guards = createSendGuards(jobs);
+  const [jobResolve, jobEmptySnap, jobUsage, jobPriorOverwrite] = add(
+    jobs,
+    4,
+  ) as [number, number, number, number];
+  const at = "2026-12-08T02:10:00.000Z";
+  const makeResume = (
+    jobId: number,
+    sha: string,
+    name = "cv.pdf",
+  ): ApplicationResumeArtifact => ({
+    id: `resume_${jobId}_${sha.slice(0, 6)}`,
+    jobId: String(jobId),
+    source: "tailored_export",
+    fileName: name,
+    sourceDocumentId: null,
+    exportArtifactId: null,
+    filePath: path.resolve(`${name}-${jobId}-${sha.slice(0, 6)}.pdf`),
+    sha256: sha,
+    approvedAt: at,
+  });
+
+  // Case 1 (P1 #2): send-guards resolveSubmissionOutcome projects uncertain -> submitted
+  // atomically with stage=applied, application_details, apply_url, and resume_pdf_assets,
+  // and reportSendByPerson returns true for the matching already-projected receipt.
+  applications.applyJobs({ selection: { ids: [jobResolve] } });
+  const rowResolve = applications.claimNext()!;
+  const shaResolve = "11".repeat(32);
+  expect(
+    applications.setResumeArtifact(
+      rowResolve.id,
+      rowResolve.attempt,
+      makeResume(jobResolve, shaResolve),
+      "digest-resolve",
+    ),
+  ).toBe(true);
+  applications.saveAttemptProgress(rowResolve.id, rowResolve.attempt, {
+    pageUrl: "https://ats.resolve.test/roles/1",
+    step: { label: null, index: null, total: null },
+    filledFields: ["Full Name"],
+    filledValues: [{ field: "Full Name", value: "Alex Resolved" }],
+    uploadedFiles: [{ field: "Resume", fileName: "cv.pdf" }],
+  });
+  const uncertainOutcome = SubmissionOutcomeRecordSchema.parse({
+    id: "out_uncertain_1",
+    preflightId: "pre_resolve_1",
+    idempotencyKey: "key_resolve_1",
+    authorityEnvelopeId: "env_resolve",
+    authorityRevision: 1,
+    jobId: String(jobResolve),
+    applicationRecordId: `application_${rowResolve.id}`,
+    runId: `application_run_${rowResolve.id}`,
+    resultId: `application_${rowResolve.id}_attempt_${rowResolve.attempt}`,
+    outcome: "outcome_uncertain",
+    attemptedAt: at,
+    verifiedAt: null,
+    evidence: [],
+    retry: { eligible: false, blockReason: "outcome_uncertain" },
+  });
+  jobs
+    .sql(
+      "INSERT INTO send_keys (id, idempotency_key, preflight_id, value) VALUES (?, ?, ?, ?)",
+    )
+    .run(
+      "sk_1",
+      uncertainOutcome.idempotencyKey,
+      uncertainOutcome.preflightId,
+      JSON.stringify({
+        id: "sk_1",
+        idempotencyKey: uncertainOutcome.idempotencyKey,
+        preflightId: uncertainOutcome.preflightId,
+        authorityEnvelopeId: "env_resolve",
+        authorityRevision: 1,
+        jobId: String(jobResolve),
+        applicationRecordId: uncertainOutcome.applicationRecordId,
+        runId: uncertainOutcome.runId,
+        resultId: uncertainOutcome.resultId,
+        status: "outcome_uncertain",
+        outcome: "outcome_uncertain",
+        outcomeId: uncertainOutcome.id,
+        revision: 1,
+        createdAt: at,
+        updatedAt: at,
+        armedAt: at,
+        revokedAt: null,
+      }),
+    );
+  jobs
+    .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+    .run(
+      uncertainOutcome.id,
+      String(jobResolve),
+      JSON.stringify(uncertainOutcome),
+    );
+  expect(
+    applications.followSendLedger(
+      rowResolve.id,
+      rowResolve.attempt,
+      uncertainOutcome,
+    ),
+  ).toBe(true);
+  const confirmedOutcome = SubmissionOutcomeRecordSchema.parse({
+    ...uncertainOutcome,
+    id: "out_uncertain_1_model_confirmed",
+    outcome: "submitted",
+    verifiedAt: at,
+    evidence: [
+      {
+        id: "ev_confirmed",
+        kind: "employer_site_state",
+        observedAt: at,
+        destination: {
+          origin: "https://ats.resolve.test",
+          safePath: "/roles/1/thanks",
+        },
+        artifactRefId: null,
+        summary: "Employer confirmed receipt.",
+      },
+    ],
+    retry: { eligible: false, blockReason: "submission_confirmed" },
+  });
+  const resolved = await guards.resolveSubmissionOutcome({
+    expectedOutcomeId: uncertainOutcome.id,
+    expectedIdempotencyRevision: 1,
+    revisedAt: at,
+    outcome: confirmedOutcome,
+  });
+  expect(resolved.status).toBe("recorded");
+  expect(applications.getApplication(rowResolve.id)?.state).toBe("submitted");
+  expect(jobs.getJob(jobResolve)?.stage).toBe("applied");
+  expect(jobs.getJob(jobResolve)?.applyUrl).toBe(
+    "https://ats.resolve.test/roles/1/thanks",
+  );
+  const resolvedWork = applications.getWork(rowResolve.id);
+  expect(resolvedWork?.execution.state).toBe("submitted");
+  expect(resolvedWork?.reviewCard?.answers).toEqual([
+    expect.objectContaining({ question: "Full Name", answer: "Alex Resolved" }),
+  ]);
+  expect(
+    jobs
+      .sql("SELECT sha256 FROM resume_pdf_assets WHERE job_id = ?")
+      .all(jobResolve),
+  ).toEqual([{ sha256: shaResolve }]);
+  // Subsequent reportSendByPerson with the exact already-projected receipt returns true.
+  expect(applications.reportSendByPerson(rowResolve.id, confirmedOutcome)).toBe(
+    true,
+  );
+
+  // Case 2 (P1 #6): Empty sendSnapshot.review.attachments stays [] (never resurrects
+  // attempt-wide uploads), while posting-scoped invalidation filters only matching posting.
+  applications.applyJobs({ selection: { ids: [jobEmptySnap] } });
+  const rowEmpty = applications.claimNext()!;
+  expect(
+    applications.setResumeArtifact(
+      rowEmpty.id,
+      rowEmpty.attempt,
+      makeResume(jobEmptySnap, "22".repeat(32)),
+      "digest-empty",
+    ),
+  ).toBe(true);
+  applications.saveAttemptProgress(rowEmpty.id, rowEmpty.attempt, {
+    pageUrl: "https://ats.shared.test/jobs/222/apply",
+    step: { label: null, index: null, total: null },
+    filledFields: [],
+    uploadedFiles: [{ field: "Old Form CV", fileName: "other-posting.pdf" }],
+    uploadReceipts: [
+      {
+        field: "Old Form CV",
+        label: "Old CV",
+        fileName: "other-posting.pdf",
+        origin: "https://ats.shared.test",
+        pageUrl: "https://ats.shared.test/jobs/111/apply",
+      },
+    ],
+    invalidatedUploadReceipts: [
+      {
+        field: "Resume",
+        fileName: "kept.pdf",
+        origin: "https://ats.shared.test",
+        pageUrl: "https://ats.shared.test/jobs/111/apply",
+        reason: "removed",
+      },
+    ],
+    sends: [
+      {
+        sendCallId: "send_empty_attachments",
+        observation: {
+          pageUrl: "https://ats.shared.test/jobs/222/apply",
+          headings: [],
+          step: { label: null, index: null, total: null },
+          answeredFields: [],
+          missingRequiredFields: [],
+          invalidFields: [],
+        },
+        review: {
+          siteLabel: "Shared ATS",
+          pageUrl: "https://ats.shared.test/jobs/222/apply",
+          answers: [],
+          attachments: [],
+          letter: null,
+          waitingOnYou: [],
+          preparedAt: at,
+        },
+      },
+    ],
+  });
+  expect(
+    applications.followSendLedger(
+      rowEmpty.id,
+      rowEmpty.attempt,
+      SubmissionOutcomeRecordSchema.parse({
+        id: "rec_empty_snap",
+        preflightId: "pre_empty",
+        idempotencyKey: "send_empty_attachments",
+        authorityEnvelopeId: "env_empty",
+        authorityRevision: 1,
+        jobId: String(jobEmptySnap),
+        applicationRecordId: `application_${rowEmpty.id}`,
+        runId: `application_run_${rowEmpty.id}`,
+        resultId: `application_${rowEmpty.id}_attempt_${rowEmpty.attempt}`,
+        outcome: "submitted",
+        attemptedAt: at,
+        verifiedAt: at,
+        evidence: [
+          {
+            id: "ev_empty",
+            kind: "employer_site_state",
+            observedAt: at,
+            destination: {
+              origin: "https://ats.shared.test",
+              safePath: "/jobs/222/apply",
+            },
+            artifactRefId: null,
+            summary: "Submitted.",
+          },
+        ],
+        retry: { eligible: false, blockReason: "submission_confirmed" },
+      }),
+    ),
+  ).toBe(true);
+  expect(applications.getWork(rowEmpty.id)?.reviewCard?.attachments).toEqual(
+    [],
+  );
+
+  // Case 3 (P2 #8): Multi-attempt usage refresh sums Attempt 1 + Attempt 2
+  // so Attempt 1 usage never masks Attempt 2 extra turns and is never discarded.
+  applications.applyJobs({ selection: { ids: [jobUsage] } });
+  const rowU1 = applications.claimNext()!;
+  expect(
+    applications.setResumeArtifact(
+      rowU1.id,
+      rowU1.attempt,
+      makeResume(jobUsage, "33".repeat(32)),
+      "digest-u",
+    ),
+  ).toBe(true);
+  applications.saveAttemptProgress(rowU1.id, 1, {
+    pageUrl: "https://ats.usage.test/apply",
+    step: { label: null, index: null, total: null },
+    filledFields: [],
+    uploadedFiles: [],
+    usage: {
+      calls: 10,
+      unreportedCalls: 0,
+      inputTokens: 5000,
+      outputTokens: 500,
+      cachedInputTokens: 1000,
+      reasoningTokens: 0,
+    },
+  });
+  applications.recoverPreparation();
+  const rowU2 = applications.claimNext()!;
+  expect(rowU2.attempt).toBe(2);
+  expect(
+    applications.saveWork(rowU2.id, {
+      attempt: 2,
+      resumeArtifact: makeResume(jobUsage, "33".repeat(32)),
+      execution: ApplyExecutionResultSchema.parse({
+        state: "submitted",
+        summary: "Confirmed.",
+        detail: "Confirmed.",
+        submittedAt: at,
+        outcome: "submitted",
+        checkpoints: [
+          {
+            id: `checkpoint_${jobUsage}_confirmed`,
+            at,
+            label: "Application submitted",
+            detail: "Confirmed.",
+            state: "submitted",
+            visualEvidence: [],
+          },
+        ],
+        nextActionLabel: null,
+        applyUsageTotals: {
+          calls: 14,
+          unreportedCalls: 0,
+          inputTokens: 7000,
+          outputTokens: 700,
+          cachedInputTokens: 1500,
+          reasoningTokens: 0,
+          preparationAttempts: 2,
+        },
+      }),
+      reviewCard: {
+        siteLabel: "Usage Co",
+        pageUrl: "https://ats.usage.test/apply",
+        answers: [],
+        attachments: [],
+        letter: null,
+        waitingOnYou: [],
+        preparedAt: at,
+      },
+      authorityEnvelopeId: "env_u",
+      profileDigest: "digest-u",
+    }),
+  ).toBe(true);
+  // Two extra turns ran in Attempt 2 (4 -> 6 calls); Attempt 1 had 10 calls -> total 16.
+  applications.saveAttemptProgress(rowU2.id, 2, {
+    pageUrl: "https://ats.usage.test/apply",
+    step: { label: null, index: null, total: null },
+    filledFields: [],
+    uploadedFiles: [],
+    usage: {
+      calls: 6,
+      unreportedCalls: 0,
+      inputTokens: 3000,
+      outputTokens: 300,
+      cachedInputTokens: 800,
+      reasoningTokens: 0,
+    },
+  });
+  expect(applications.stop(rowU2.id)).toBe(true);
+  expect(
+    applications.followSendLedger(
+      rowU2.id,
+      2,
+      SubmissionOutcomeRecordSchema.parse({
+        id: "rec_usage",
+        preflightId: "pre_u",
+        idempotencyKey: "key_u",
+        authorityEnvelopeId: "env_u",
+        authorityRevision: 1,
+        jobId: String(jobUsage),
+        applicationRecordId: `application_${rowU2.id}`,
+        runId: `application_run_${rowU2.id}`,
+        resultId: `application_${rowU2.id}_attempt_2`,
+        outcome: "submitted",
+        attemptedAt: at,
+        verifiedAt: at,
+        evidence: [
+          {
+            id: "ev_u",
+            kind: "employer_site_state",
+            observedAt: at,
+            destination: {
+              origin: "https://ats.usage.test",
+              safePath: "/apply",
+            },
+            artifactRefId: null,
+            summary: "Confirmed.",
+          },
+        ],
+        retry: { eligible: false, blockReason: "submission_confirmed" },
+      }),
+    ),
+  ).toBe(true);
+  expect(
+    applications.getWork(rowU2.id)?.execution.applyUsageTotals,
+  ).toMatchObject({
+    calls: 16,
+    inputTokens: 8000,
+    outputTokens: 800,
+    preparationAttempts: 2,
+  });
+
+  // Case 4 (P1 #3 DB side): Confirming Attempt 1 while Attempt 2 saved non-submitted
+  // work archives Attempt 2's draft PDF separately and restores Attempt 1's resume & answers.
+  applications.applyJobs({ selection: { ids: [jobPriorOverwrite] } });
+  const rowP1 = applications.claimNext()!;
+  const shaV1 = "44".repeat(32);
+  const shaV2 = "55".repeat(32);
+  expect(
+    applications.setResumeArtifact(
+      rowP1.id,
+      1,
+      makeResume(jobPriorOverwrite, shaV1, "v1.pdf"),
+      "digest-p",
+    ),
+  ).toBe(true);
+  applications.saveAttemptProgress(rowP1.id, 1, {
+    pageUrl: "https://ats.prior.test/apply",
+    step: { label: null, index: null, total: null },
+    filledFields: ["Role Fit"],
+    filledValues: [{ field: "Role Fit", value: "Attempt 1 Answer" }],
+    uploadedFiles: [],
+  });
+  applications.recoverPreparation();
+  const rowP2 = applications.claimNext()!;
+  expect(
+    applications.saveWork(rowP2.id, {
+      attempt: 2,
+      resumeArtifact: makeResume(jobPriorOverwrite, shaV2, "v2.pdf"),
+      execution: ApplyExecutionResultSchema.parse({
+        state: "paused",
+        summary: "Paused on Attempt 2.",
+        detail: "Paused on Attempt 2.",
+        submittedAt: null,
+        outcome: null,
+        nextActionLabel: null,
+      }),
+      reviewCard: {
+        siteLabel: "Prior Co",
+        pageUrl: "https://ats.prior.test/apply",
+        answers: [
+          {
+            question: "Role Fit",
+            answer: "Attempt 2 Draft",
+            source: "your profile",
+            written: false,
+            groundedIn: [],
+          },
+        ],
+        attachments: [],
+        letter: null,
+        waitingOnYou: [],
+        preparedAt: at,
+      },
+      authorityEnvelopeId: "env_attempt_2",
+      profileDigest: "digest-p",
+    }),
+  ).toBe(true);
+  expect(
+    applications.followSendLedger(
+      rowP2.id,
+      2,
+      SubmissionOutcomeRecordSchema.parse({
+        id: "rec_prior_1",
+        preflightId: "pre_p1",
+        idempotencyKey: "key_p1",
+        authorityEnvelopeId: "env_attempt_1",
+        authorityRevision: 1,
+        jobId: String(jobPriorOverwrite),
+        applicationRecordId: `application_${rowP2.id}`,
+        runId: `application_run_${rowP2.id}`,
+        resultId: `application_${rowP2.id}_attempt_1`,
+        outcome: "submitted",
+        attemptedAt: at,
+        verifiedAt: at,
+        evidence: [
+          {
+            id: "ev_p1",
+            kind: "employer_site_state",
+            observedAt: at,
+            destination: {
+              origin: "https://ats.prior.test",
+              safePath: "/apply",
+            },
+            artifactRefId: null,
+            summary: "Attempt 1 confirmed.",
+          },
+        ],
+        retry: { eligible: false, blockReason: "submission_confirmed" },
+      }),
+    ),
+  ).toBe(true);
+  const workP = applications.getWork(rowP2.id);
+  expect(workP?.attempt).toBe(1);
+  expect(workP?.resumeArtifact.sha256).toBe(shaV1);
+  expect(workP?.authorityEnvelopeId).toBe("env_attempt_1");
+  expect(workP?.reviewCard?.answers[0]?.answer).toBe("Attempt 1 Answer");
+  // Attempt 2's newer draft PDF was archived separately, never lost or conflated!
+  expect(applications.getResumeArtifact(rowP2.id, 2)?.sha256).toBe(shaV2);
 });

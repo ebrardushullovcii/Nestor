@@ -237,6 +237,9 @@ test("a page with Prototype.js 1.7.3 clobbered Array.from and Array.prototype.en
           <label for="search-input"><span>Search jobs</span><span class="hint"> (optional)</span></label>
           <input id="search-input" name="q" type="text" value="Engineer" />
           <label><span>Verification code</span><input name="otp" type="text" autocomplete="one-time-code" value="123456" /></label>
+          <label for="label-otp"><span>Security code</span></label>
+          <input id="label-otp" name="label_otp" type="text" value="654321" />
+          <div>Verification code <input id="sibling-otp" name="sibling_otp" type="text" value="777888" /></div>
           <label for="resume-file"><span>Resume PDF</span><span class="req">*</span></label>
           <input id="resume-file" name="resume" type="file" />
           <button type="submit">Apply now</button>
@@ -277,7 +280,7 @@ test("a page with Prototype.js 1.7.3 clobbered Array.from and Array.prototype.en
     ]);
 
     const masks = await verificationInputMasks(page);
-    expect(masks.length).toBeGreaterThanOrEqual(1);
+    expect(masks.length).toBeGreaterThanOrEqual(3);
   } finally {
     await page.close();
   }

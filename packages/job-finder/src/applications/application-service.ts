@@ -8,7 +8,11 @@ import {
   withoutModelRequestYield,
 } from "@nestor/ai-providers";
 import { APP_AI_ACCESS, type AiAccessWatch } from "../internal/ai-access-watch";
-import { buildConfirmedSubmissionDetails } from "./confirmed-submission-details";
+import {
+  buildConfirmedSubmissionDetails,
+  parseReceiptAttemptNumber,
+  resolveSafeSendDestinationUrl,
+} from "./confirmed-submission-details";
 import {
   buildAttemptUploadReceiptsFromProgress,
   buildAttemptUploadReceiptsFromReview,
@@ -2409,26 +2413,49 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         ? { observedMailboxTexts: [...observedMailboxTexts] }
         : undefined;
     let confirmedReviewCard: ApplicationReviewCard | null = null;
+    let persistedConfirmedReceipt: SubmissionOutcomeRecord | null = null;
+    let persistedConfirmedUsageCalls = 0;
     const persistConfirmedSubmissionDetails = (
       receipt: SubmissionOutcomeRecord,
     ) => {
       if (receipt.outcome !== "submitted") return;
       persistUsageProgress();
+      const parsedReceiptAttempt = parseReceiptAttemptNumber(
+        row.id,
+        receipt.resultId,
+      );
+      const isPriorAttempt =
+        parsedReceiptAttempt !== null && parsedReceiptAttempt < row.attempt;
+      const receiptAttempt = isPriorAttempt
+        ? parsedReceiptAttempt
+        : row.attempt;
+      const priorProgress = isPriorAttempt
+        ? earlierAttemptProgress.find(
+            (entry) => entry.attempt === receiptAttempt,
+          )
+        : undefined;
+      const receiptResume = isPriorAttempt
+        ? (applications.getResumeArtifact(row.id, receiptAttempt) ?? artifact)
+        : artifact;
+      const receiptUsage = usageRecorder.snapshot();
       const { execution, reviewCard } = buildConfirmedSubmissionDetails({
         jobId: row.jobId,
         company: job.company,
         targetUrl: target,
         receipt,
-        sendSnapshot:
-          sendSnapshots.get(receipt.idempotencyKey) ?? snapshotFor(receipt),
-        review,
-        currentReview,
-        attemptProgress,
-        attemptUploadReceipts,
+        sendSnapshot: isPriorAttempt
+          ? snapshotFor(receipt)
+          : (sendSnapshots.get(receipt.idempotencyKey) ?? snapshotFor(receipt)),
+        review: isPriorAttempt ? null : review,
+        currentReview: isPriorAttempt ? null : currentReview,
+        attemptProgress: isPriorAttempt ? priorProgress : attemptProgress,
+        attemptUploadReceipts: isPriorAttempt
+          ? (priorProgress?.uploadReceipts ?? [])
+          : attemptUploadReceipts,
         previousPickerAttempts: previous?.execution.pickerAttempts,
         applyUsageTotals: accumulateApplyUsage(
           previous?.execution,
-          usageRecorder.snapshot(),
+          receiptUsage,
           earlierAttemptProgress
             .filter(
               (entry) =>
@@ -2444,14 +2471,19 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       if (reviewCard) {
         confirmedReviewCard = reviewCard;
       }
-      applications.saveWork(row.id, {
-        attempt: row.attempt,
-        resumeArtifact: artifact,
+      applications.saveConfirmedSubmissionWork(row.id, {
+        currentAttempt: row.attempt,
+        attempt: receiptAttempt,
+        resumeArtifact: receiptResume,
         execution,
         reviewCard,
-        authorityEnvelopeId: envelope?.id ?? null,
+        authorityEnvelopeId: isPriorAttempt
+          ? (receipt.authorityEnvelopeId ?? null)
+          : (envelope?.id ?? null),
         profileDigest,
       });
+      persistedConfirmedReceipt = receipt;
+      persistedConfirmedUsageCalls = receiptUsage.calls;
     };
     let result: ApplyExecutionResult;
     try {
@@ -2815,7 +2847,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                     ...decision,
                     evidence: sanitizedEvidence,
                     sendCallId: reportedKey,
-                    pageUrl: decision.pageUrl ?? job.url,
+                    pageUrl: resolveSafeSendDestinationUrl(
+                      decision.pageUrl,
+                      target,
+                    ).toString(),
                   },
                   now: new Date().toISOString(),
                 });
@@ -2894,7 +2929,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                 };
               }
               const at = new Date().toISOString();
-              const destination = new URL(decision.pageUrl ?? job.url);
+              const destination = resolveSafeSendDestinationUrl(
+                decision.pageUrl,
+                sendSnapshots.get(previous.idempotencyKey)?.observation
+                  .pageUrl ??
+                  snapshotFor(previous)?.observation.pageUrl ??
+                  target,
+              );
               const baseOutcomeId = previous.id.replace(
                 /(?:_model_[0-9a-f-]+)+$/iu,
                 "",
@@ -3036,6 +3077,13 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       );
     } finally {
       persistUsageProgress();
+      if (
+        persistedConfirmedReceipt &&
+        signal.aborted &&
+        usageRecorder.snapshot().calls > persistedConfirmedUsageCalls
+      ) {
+        persistConfirmedSubmissionDetails(persistedConfirmedReceipt);
+      }
       // A Stop reaches the press through its signal, and the press records
       // its own outcome; only a run that ended by itself leaves one open.
       if (!signal.aborted) await settleOpenPresses();
@@ -3243,45 +3291,83 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       ...(sanitizedSummary !== undefined ? { summary: sanitizedSummary } : {}),
       ...(sanitizedBlocker !== undefined ? { blocker: sanitizedBlocker } : {}),
     };
+    // Inspect ALL effective send outcomes for this application before saving
+    // work so a prior-attempt confirmation restores that attempt's resume and
+    // envelope (keeping any newer attempt's draft archived separately) and
+    // never hides an unsettled non-waiting outcome_uncertain key.
+    const effectiveSends = partitionEffectiveApplicationSends(
+      await readSendHistory(),
+      identity.applicationRecordId,
+      preparationSends,
+    );
+    const effectiveSubmitted =
+      effectiveSends.submitted[0] ??
+      (recordedSend?.outcome === "submitted" ? recordedSend : null);
+    const effectiveUnsettledNonWaiting =
+      effectiveSends.unsettledNonWaiting[0] ?? null;
+    const effectiveSubmittedAttempt = effectiveSubmitted
+      ? parseReceiptAttemptNumber(row.id, effectiveSubmitted.resultId)
+      : null;
+    const priorSubmittedAttempt =
+      effectiveSubmittedAttempt !== null &&
+      effectiveSubmittedAttempt < row.attempt
+        ? effectiveSubmittedAttempt
+        : null;
+    const finalWorkExecution = {
+      ...sanitizedResult,
+      questions,
+      // A run that never reached the form still keeps what earlier runs
+      // learned about its pickers.
+      pickerAttempts: sanitizedResult.pickerAttempts?.length
+        ? sanitizedResult.pickerAttempts
+        : (previous?.execution.pickerAttempts ?? []),
+      applyUsageTotals: accumulateApplyUsage(
+        previous?.execution,
+        usageRecorder.snapshot(),
+        earlierAttemptProgress
+          .filter(
+            (entry) =>
+              entry.attempt > (previous?.attempt ?? 0) &&
+              entry.usage &&
+              entry.usage.calls > 0,
+          )
+          .map((entry) => entry.usage!),
+      ),
+      answerDependencies: answerDependencies.snapshot(),
+    };
+    const finalWorkReview = filterInvalidatedReviewAttachments(
+      review,
+      attemptProgress?.invalidatedUploadReceipts,
+      attemptProgress?.pageUrl,
+    );
     if (
       !current(row) ||
       !jobs.transaction(() => {
-        if (
-          !applications.saveWork(row.id, {
-            attempt: row.attempt,
-            resumeArtifact: artifact,
-            execution: {
-              ...sanitizedResult,
-              questions,
-              // A run that never reached the form still keeps what earlier runs
-              // learned about its pickers.
-              pickerAttempts: sanitizedResult.pickerAttempts?.length
-                ? sanitizedResult.pickerAttempts
-                : (previous?.execution.pickerAttempts ?? []),
-              applyUsageTotals: accumulateApplyUsage(
-                previous?.execution,
-                usageRecorder.snapshot(),
-                earlierAttemptProgress
-                  .filter(
-                    (entry) =>
-                      entry.attempt > (previous?.attempt ?? 0) &&
-                      entry.usage &&
-                      entry.usage.calls > 0,
-                  )
-                  .map((entry) => entry.usage!),
-              ),
-              answerDependencies: answerDependencies.snapshot(),
-            },
-            reviewCard: filterInvalidatedReviewAttachments(
-              review,
-              attemptProgress?.invalidatedUploadReceipts,
-              attemptProgress?.pageUrl,
-            ),
-            authorityEnvelopeId: envelope?.id ?? null,
-            profileDigest,
-          })
-        )
-          return false;
+        const saved =
+          priorSubmittedAttempt !== null
+            ? applications.saveConfirmedSubmissionWork(row.id, {
+                currentAttempt: row.attempt,
+                attempt: priorSubmittedAttempt,
+                resumeArtifact:
+                  applications.getResumeArtifact(
+                    row.id,
+                    priorSubmittedAttempt,
+                  ) ?? artifact,
+                execution: finalWorkExecution,
+                reviewCard: finalWorkReview,
+                authorityEnvelopeId:
+                  effectiveSubmitted?.authorityEnvelopeId ?? null,
+                profileDigest,
+              })
+            : applications.saveWork(row.id, {
+                attempt: row.attempt,
+                resumeArtifact: artifact,
+                execution: finalWorkExecution,
+                reviewCard: finalWorkReview,
+                authorityEnvelopeId: envelope?.id ?? null,
+                profileDigest,
+              });
+        if (!saved) return false;
         applications.needsYou.settleFactQuestions(
           row.id,
           row.attempt,
@@ -3297,20 +3383,6 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       })
     )
       return;
-    // Inspect ALL effective send outcomes for this application: never hide an
-    // unsettled non-waiting outcome_uncertain key behind a needs_you/own_browser
-    // row. Fall through to needs_you / own_browser only when zero non-waiting
-    // effective outcomes are outcome_uncertain.
-    const effectiveSends = partitionEffectiveApplicationSends(
-      await readSendHistory(),
-      identity.applicationRecordId,
-      preparationSends,
-    );
-    const effectiveSubmitted =
-      effectiveSends.submitted[0] ??
-      (recordedSend?.outcome === "submitted" ? recordedSend : null);
-    const effectiveUnsettledNonWaiting =
-      effectiveSends.unsettledNonWaiting[0] ?? null;
     const handedToPerson =
       result.questions.some(
         (question) =>
@@ -4945,7 +5017,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                       decision.evidence,
                     );
                     const at = new Date().toISOString();
-                    const destination = new URL(decision.pageUrl ?? job.url);
+                    const destination = resolveSafeSendDestinationUrl(
+                      decision.pageUrl,
+                      job.url,
+                    );
                     const destinationRecord = {
                       origin: destination.origin,
                       safePath: destination.pathname,

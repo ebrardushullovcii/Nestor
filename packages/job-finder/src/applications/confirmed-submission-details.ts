@@ -26,6 +26,31 @@ function safeHttpUrl(raw: string | null | undefined): string | null {
     : null;
 }
 
+export function parseReceiptAttemptNumber(
+  applicationId: number,
+  resultId: string,
+): number | null {
+  const prefix = `application_${applicationId}_attempt_`;
+  if (!resultId.startsWith(prefix)) return null;
+  const parsed = Number(resultId.slice(prefix.length));
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
+}
+
+/**
+ * Resolves a safe non-mailbox HTTP(S) destination URL for send-ledger
+ * evidence, falling back to the employer/application URL whenever the raw URL
+ * is missing, invalid, or points at a private verification mailbox.
+ */
+export function resolveSafeSendDestinationUrl(
+  rawPageUrl: string | null | undefined,
+  fallbackUrl: string,
+): URL {
+  const safe = safeHttpUrl(rawPageUrl);
+  if (safe) return new URL(safe);
+  const safeFallback = safeHttpUrl(fallbackUrl);
+  return new URL(safeFallback ?? fallbackUrl);
+}
+
 /**
  * Builds durable `ApplyExecutionResult` and `ApplicationReviewCard` snapshots
  * immediately upon send confirmation so manual `Stop`, abort, or crash before
