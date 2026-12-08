@@ -1074,4 +1074,118 @@ describe("proof-bank provenance resolution", () => {
       });
     }
   });
+
+  it("blocks supportingContext-only matches, project summary+outcome metric stitching, signed currency flips, Japanese negation, and fuzzy stint tie-breaking", () => {
+    const profile = CandidateProfileSchema.parse({
+      ...createMultiEmployerProfile(),
+      experiences: [
+        {
+          id: "exp_contradicted",
+          companyName: "Contradict Corp",
+          title: "Backend Engineer",
+          achievements: [
+            "Did not cut checkout latency by 30%.",
+            "Reduced duplicate payment errors by 30%.",
+          ],
+        },
+        {
+          id: "exp_currency_flip",
+          companyName: "Margin Corp",
+          title: "Finance Systems Engineer",
+          achievements: ["Checkout margin -$2M while partner revenue +$2M."],
+        },
+        {
+          id: "exp_jp_neg",
+          companyName: "株式会社テスト",
+          title: "エンジニア",
+          achievements: ["チェックアウトの遅延を30%削減したとは言えない。"],
+        },
+        {
+          id: "exp_tie_1",
+          companyName: "Twin Stints LLC",
+          title: "Engineer I",
+          startDate: "2020-01",
+          endDate: "2021-12",
+          summary: "Built enterprise reporting pipelines for billing teams.",
+          achievements: ["Cut billing query latency by 45% across warehouses."],
+        },
+        {
+          id: "exp_tie_2",
+          companyName: "Twin Stints LLC",
+          title: "Engineer II",
+          startDate: "2022-01",
+          endDate: "2023-12",
+          summary: "Maintained storefront templates.",
+          achievements: ["Cut billing query latency by 45% across warehouses."],
+        },
+      ],
+      projects: [
+        {
+          id: "proj_split",
+          name: "SplitTool",
+          summary: "Built distributed SQLite benchmark runner.",
+          outcome: "Cut nightly build runtime by 40%.",
+        },
+      ],
+      proofBank: [
+        // 1. Supporting context matching an unrelated 30% bullet must NOT attribute a contradicted claim.
+        {
+          id: "proof_context_hijack",
+          title: "Checkout latency",
+          claim: "Cut checkout latency by 30%.",
+          heroMetric: "30%",
+          supportingContext: "Reduced duplicate payment errors by 30%.",
+        },
+        // 2. Project outcome's `40%` must NOT stitch onto project summary to match an unverified claim.
+        {
+          id: "proof_project_stitch",
+          title: "Benchmark speedup",
+          claim:
+            "Built distributed SQLite benchmark runner cutting latency by 40%.",
+          heroMetric: "40%",
+        },
+        // 3. `+$2M` checkout claim must NOT match `-$2M` checkout bullet even when `+$2M` appears for partner revenue.
+        {
+          id: "proof_signed_currency_flip",
+          title: "Checkout margin",
+          claim: "Checkout margin +$2M while partner revenue -$2M.",
+          heroMetric: "+$2M",
+        },
+        // 4. Japanese negated achievement must NEVER match affirmative Japanese claim.
+        {
+          id: "proof_jp_negated",
+          title: "遅延削減",
+          claim: "チェックアウトの遅延を30%削減した。",
+          heroMetric: "30%",
+        },
+        // 5. Same-employer stint tie must stay at employer level despite fuzzy supportingContext overlap with stint 1.
+        {
+          id: "proof_stint_tie_context",
+          title: "Warehouse query speedup",
+          claim: "Cut billing query latency by 45% across warehouses.",
+          heroMetric: "45%",
+          supportingContext:
+            "Built enterprise reporting pipelines for billing teams.",
+        },
+      ],
+    });
+
+    const resolved = resolveProofBankProvenance(profile);
+    for (const index of [0, 1, 2, 3]) {
+      expect(resolved[index]?.provenance).toMatchObject({
+        attribution: "unattributed",
+        source: "none",
+        experienceId: null,
+        projects: [],
+      });
+    }
+    expect(resolved[4]?.provenance).toMatchObject({
+      attribution: "employer",
+      source: "inferred",
+      experienceId: null,
+      employerName: "Twin Stints LLC",
+      roleTitle: null,
+      label: "Twin Stints LLC",
+    });
+  });
 });

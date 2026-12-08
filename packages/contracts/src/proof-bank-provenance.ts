@@ -90,52 +90,16 @@ const PROOF_STOP_WORDS = new Set(
   ),
 );
 
-const RESIDUE_CONFLICT_PATTERN =
-  /\b(?:no|not|never|neither|nor|without|cannot|can['’]t|can\s+t|didn['’]t|didn\s+t|doesn['’]t|doesn\s+t|don['’]t|don\s+t|won['’]t|won\s+t|wouldn['’]t|wouldn\s+t|couldn['’]t|couldn\s+t|shouldn['’]t|shouldn\s+t|hasn['’]t|hasn\s+t|haven['’]t|haven\s+t|hadn['’]t|hadn\s+t|isn['’]t|isn\s+t|aren['’]t|aren\s+t|wasn['’]t|wasn\s+t|weren['’]t|weren\s+t|failed|failing|unable|avoided|prevented|instead|rather|except|unlike|opposite|reversed)\b/gu;
+const AUXILIARY_NEGATION_PATTERN =
+  /\b(?:no|not|never|neither|nor|cannot|can['’]t|can\s+t|didn['’]t|didn\s+t|doesn['’]t|doesn\s+t|don['’]t|don\s+t|won['’]t|won\s+t|wouldn['’]t|wouldn\s+t|couldn['’]t|couldn\s+t|shouldn['’]t|shouldn\s+t|hasn['’]t|hasn\s+t|haven['’]t|haven\s+t|hadn['’]t|hadn\s+t|isn['’]t|isn\s+t|aren['’]t|aren\s+t|wasn['’]t|wasn\s+t|weren['’]t|weren\s+t|failed|failing|unable)\b/gu;
 
-function extractConflictWords(normalizedText: string): Set<string> {
+function extractAuxiliaryNegations(normalizedText: string): Set<string> {
   return new Set(
-    [...normalizedText.matchAll(RESIDUE_CONFLICT_PATTERN)].map((m) =>
+    [...normalizedText.matchAll(AUXILIARY_NEGATION_PATTERN)].map((m) =>
       m[0].replace(/\s+/gu, " "),
     ),
   );
 }
-
-function findWordBoundedSubstringMatch(
-  haystack: string,
-  needle: string,
-): { start: number; end: number } | null {
-  if (!needle || needle.length > haystack.length) return null;
-  const isCjk = HAS_CJK_PATTERN.test(needle);
-  let fromIndex = 0;
-  while (fromIndex <= haystack.length - needle.length) {
-    const start = haystack.indexOf(needle, fromIndex);
-    if (start === -1) return null;
-    const end = start + needle.length;
-    const leftOk = isCjk || start === 0 || haystack[start - 1] === " ";
-    const rightOk = isCjk || end === haystack.length || haystack[end] === " ";
-    if (leftOk && rightOk) {
-      return { start, end };
-    }
-    fromIndex = start + 1;
-  }
-  return null;
-}
-
-function hasResidueConflict(
-  haystack: string,
-  match: { start: number; end: number },
-): boolean {
-  const before = haystack.slice(0, match.start);
-  const after = haystack.slice(match.end);
-  return (
-    extractConflictWords(before).size > 0 ||
-    extractConflictWords(after).size > 0
-  );
-}
-
-const HAS_CJK_PATTERN =
-  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 
 const CJK_RUN_PATTERN =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]{2,}/gu;
@@ -188,8 +152,9 @@ export function normalizeProofEntityName(
  * Unicode-aware normalization for achievement text comparison. Preserves all
  * Unicode letters/numbers (including Japanese/CJK/Cyrillic/accented Latin),
  * collapses thousand-separator commas inside numbers (`1,200` -> `1200`), and
- * preserves metric/tech symbols (%, +, #, .) as well as leading numeric minus
- * signs (`-30%` / `−30%`).
+ * preserves currency symbols (`$`, `€`, `£`, `¥`, `₹`, `₩`), metric/tech
+ * symbols (`%`, `+`, `#`, `.`), and leading numeric/currency signs
+ * (`+$2M`, `-$2M`, `-30%`, `−30%`).
  */
 function normalizeMatchText(value: string | null | undefined): string {
   if (!value) return "";
@@ -197,7 +162,7 @@ function normalizeMatchText(value: string | null | undefined): string {
     .replace(/\u2212/gu, "-")
     .replace(/(?<=\d),(?=\d{3}(?!\d))/gu, "")
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}%+#.-]+/gu, " ")
+    .replace(/[^\p{L}\p{N}%+#.\-$€£¥₹₩]+/gu, " ")
     .replace(
       /(?<=[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}])-|-+(?![$€£¥₹₩]?\d)/gu,
       " ",
@@ -637,20 +602,15 @@ function scoreCandidatesAgainstProof(
     .filter((part): part is string => Boolean(part?.trim()))
     .join(" ");
   const allProofMetrics = [...extractMetricTokens(proofCombined)];
-  const proofAuxiliaryConflicts = extractConflictWords(
+  const proofAuxiliaryNegations = extractAuxiliaryNegations(
     normalizeMatchText(
-      [entry.title, entry.heroMetric]
+      [entry.title, entry.heroMetric, entry.supportingContext]
         .filter((part): part is string => Boolean(part?.trim()))
         .join(" "),
     ),
   );
-  const proofUnits = [entry.claim, entry.supportingContext]
-    .filter((unit): unit is string => Boolean(unit?.trim()))
-    .map((unit) => ({
-      normalized: normalizeMatchText(unit),
-      tokens: contentTokens(unit),
-    }))
-    .filter((unit) => unit.normalized.length > 0);
+  const normalizedClaim = normalizeMatchText(entry.claim);
+  const claimTokens = contentTokens(entry.claim);
 
   const scoreUnits = (
     units: readonly string[],
@@ -658,10 +618,9 @@ function scoreCandidatesAgainstProof(
     CandidateMatchScore,
     "kind" | "id" | "ownerKey" | "experience" | "project"
   > => {
-    let exactSubstring = false;
+    let exactMatch = false;
     let bestUnitContainment = 0;
     let bestUnitShared = 0;
-    let anyUnitStrong = false;
     let anyUnitMetricsAgree = false;
 
     for (const unit of units) {
@@ -669,8 +628,7 @@ function scoreCandidatesAgainstProof(
       if (!normalizedUnit) continue;
       const unitTokens = contentTokens(unit);
       const unitMetrics = extractMetricTokens(unit);
-      const unitConflicts = extractConflictWords(normalizedUnit);
-      const minExactLen = HAS_CJK_PATTERN.test(normalizedUnit) ? 8 : 20;
+      const unitNegations = extractAuxiliaryNegations(normalizedUnit);
 
       // Every quantitative metric (including sign) across title, claim,
       // heroMetric, and supportingContext must exist in THIS specific
@@ -682,93 +640,43 @@ function scoreCandidatesAgainstProof(
       if (!unitMetricsAgree) continue;
 
       anyUnitMetricsAgree = true;
-      const auxiliaryAddsConflict = [...proofAuxiliaryConflicts].some(
-        (word) => !unitConflicts.has(word),
+      const auxiliaryAddsNegation = [...proofAuxiliaryNegations].some(
+        (word) => !unitNegations.has(word),
       );
-      let unitExactMatch = false;
-      let unitContainment = 0;
-      let unitShared = 0;
-
-      for (const proofUnit of proofUnits) {
-        if (!auxiliaryAddsConflict) {
-          const minProofLen = HAS_CJK_PATTERN.test(proofUnit.normalized)
-            ? 8
-            : 20;
-          if (proofUnit.normalized === normalizedUnit) {
-            unitExactMatch = true;
-          } else {
-            const proofInUnit =
-              proofUnit.normalized.length >= minProofLen
-                ? findWordBoundedSubstringMatch(
-                    normalizedUnit,
-                    proofUnit.normalized,
-                  )
-                : null;
-            if (
-              proofInUnit &&
-              !hasResidueConflict(normalizedUnit, proofInUnit)
-            ) {
-              unitExactMatch = true;
-            } else {
-              const unitInProof =
-                normalizedUnit.length >= minExactLen
-                  ? findWordBoundedSubstringMatch(
-                      proofUnit.normalized,
-                      normalizedUnit,
-                    )
-                  : null;
-              if (
-                unitInProof &&
-                !hasResidueConflict(proofUnit.normalized, unitInProof)
-              ) {
-                unitExactMatch = true;
-              }
-            }
-          }
-        }
-        // Token overlap is computed solely to detect cross-employer ambiguity
-        // (fail-closed); it never grants inferred attribution on its own.
-        if (proofUnit.tokens.size >= 3) {
-          let shared = 0;
-          for (const token of proofUnit.tokens) {
-            if (unitTokens.has(token)) shared += 1;
-          }
-          const containment = shared / proofUnit.tokens.size;
-          if (
-            containment > unitContainment ||
-            (containment === unitContainment && shared > unitShared)
-          ) {
-            unitContainment = containment;
-            unitShared = shared;
-          }
-        }
-      }
-
-      if (unitExactMatch) exactSubstring = true;
       if (
-        unitContainment > bestUnitContainment ||
-        (unitContainment === bestUnitContainment && unitShared > bestUnitShared)
+        !auxiliaryAddsNegation &&
+        normalizedClaim.length > 0 &&
+        normalizedClaim === normalizedUnit
       ) {
-        bestUnitContainment = unitContainment;
-        bestUnitShared = unitShared;
+        exactMatch = true;
       }
-      if (unitExactMatch) {
-        anyUnitStrong = true;
+
+      // Token overlap on the claim is computed solely to fail closed when a
+      // competing employer/project overlaps; it never grants attribution or
+      // breaks ties between stints.
+      if (claimTokens.size >= 3) {
+        let shared = 0;
+        for (const token of claimTokens) {
+          if (unitTokens.has(token)) shared += 1;
+        }
+        const containment = shared / claimTokens.size;
+        if (
+          containment > bestUnitContainment ||
+          (containment === bestUnitContainment && shared > bestUnitShared)
+        ) {
+          bestUnitContainment = containment;
+          bestUnitShared = shared;
+        }
       }
     }
 
-    const score =
-      (exactSubstring && anyUnitMetricsAgree ? 2.0 : 0) +
-      (anyUnitMetricsAgree ? bestUnitContainment : 0) +
-      (allProofMetrics.length > 0 && anyUnitMetricsAgree ? 0.25 : 0);
-
     return {
-      exactSubstring,
+      exactSubstring: exactMatch,
       bestUnitContainment,
       bestUnitShared,
       allRequiredMetricsMatch: anyUnitMetricsAgree,
-      strong: anyUnitStrong,
-      score,
+      strong: exactMatch,
+      score: exactMatch ? 1 : 0,
     };
   };
 
@@ -790,14 +698,10 @@ function scoreCandidatesAgainstProof(
   }
 
   for (const project of projects) {
-    const parts = [project.summary, project.outcome].filter(
+    const units = [project.summary, project.outcome].filter(
       (part): part is string => Boolean(part?.trim()),
     );
-    if (parts.length === 0) continue;
-    const units =
-      parts.length > 1
-        ? [...parts, [project.name, ...parts].join(" ")]
-        : [parts[0]!, `${project.name} ${parts[0]!}`];
+    if (units.length === 0) continue;
     candidates.push({
       kind: "project",
       id: project.id,
@@ -853,19 +757,16 @@ function narrowExplicitEmployerToExperience(
     if (roleMatches.length === 1) {
       return formatExperienceProvenance(roleMatches[0]!, entry, projects, true);
     }
-    const scored = scoreCandidatesAgainstProof(entry, roleMatches, []);
-    const top1 = scored[0];
-    const top2 = scored[1];
-    if (
-      top1 &&
-      top1.experience &&
-      top1.strong &&
-      (!top2 || top1.score - top2.score >= 0.2)
-    ) {
-      // Narrowing between multiple roles via achievement similarity is inferred,
+    const strongMatches = scoreCandidatesAgainstProof(
+      entry,
+      roleMatches,
+      [],
+    ).filter((candidate) => candidate.strong && candidate.experience);
+    if (strongMatches.length === 1 && strongMatches[0]?.experience) {
+      // Narrowing between multiple stints via achievement match is inferred,
       // not a saved link; mark source: "inferred" so models and imports know.
       return formatExperienceProvenance(
-        top1.experience,
+        strongMatches[0].experience,
         entry,
         projects,
         false,
@@ -880,18 +781,20 @@ function narrowExplicitEmployerToExperience(
   }
 
   // Without an explicit roleTitle, narrowing an employer-scoped proof to a
-  // specific role via achievement similarity is inferred (source: "inferred"),
+  // specific role via exact achievement match is inferred (source: "inferred"),
   // never promoted to a saved experience link.
-  const scored = scoreCandidatesAgainstProof(entry, matchingExperiences, []);
-  const top1 = scored[0];
-  const top2 = scored[1];
-  if (
-    top1 &&
-    top1.experience &&
-    top1.strong &&
-    (!top2 || top1.score - top2.score >= 0.2)
-  ) {
-    return formatExperienceProvenance(top1.experience, entry, projects, false);
+  const strongMatches = scoreCandidatesAgainstProof(
+    entry,
+    matchingExperiences,
+    [],
+  ).filter((candidate) => candidate.strong && candidate.experience);
+  if (strongMatches.length === 1 && strongMatches[0]?.experience) {
+    return formatExperienceProvenance(
+      strongMatches[0].experience,
+      entry,
+      projects,
+      false,
+    );
   }
 
   return formatEmployerProvenance({
@@ -1011,26 +914,26 @@ export function resolveProofEntryProvenance(
   }
 
   // Legacy unlinked entry: strictly ground against saved experiences and
-  // projects requiring metric agreement and an unambiguous margin across owners.
+  // projects requiring exact full-claim equality, exact signed metric
+  // agreement, and zero competing owner ambiguity.
   const scored = scoreCandidatesAgainstProof(
     entry,
     profile.experiences,
     profile.projects,
   );
-  const top1 = scored[0];
-  if (!top1 || !top1.strong) {
+  const strongMatches = scored.filter((candidate) => candidate.strong);
+  const top1 = strongMatches[0];
+  if (!top1) {
     return formatUnattributedProvenance();
   }
 
-  const bestOtherOwner = scored.find(
-    (candidate) => candidate.ownerKey !== top1.ownerKey,
+  const blockedByOtherOwner = scored.some(
+    (candidate) =>
+      candidate.ownerKey !== top1.ownerKey &&
+      (candidate.strong ||
+        (candidate.bestUnitContainment >= 0.55 &&
+          candidate.bestUnitShared >= 3)),
   );
-  const blockedByOtherOwner =
-    bestOtherOwner !== undefined &&
-    (bestOtherOwner.strong ||
-      top1.score - bestOtherOwner.score < 0.3 ||
-      (bestOtherOwner.bestUnitContainment >= 0.55 &&
-        bestOtherOwner.bestUnitShared >= 3));
 
   if (blockedByOtherOwner) {
     return formatUnattributedProvenance();
@@ -1050,11 +953,11 @@ export function resolveProofEntryProvenance(
   }
 
   if (top1.kind === "experience" && top1.experience) {
-    const sameOwnerCompetitor = scored.find(
+    const sameOwnerTie = strongMatches.some(
       (candidate) =>
         candidate.id !== top1.id && candidate.ownerKey === top1.ownerKey,
     );
-    if (sameOwnerCompetitor && top1.score - sameOwnerCompetitor.score < 0.2) {
+    if (sameOwnerTie) {
       return formatEmployerProvenance({
         employerName: trimNullable(top1.experience.companyName),
         roleTitle: null,
