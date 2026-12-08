@@ -402,7 +402,7 @@ export function buildExtractionSelectionContext(
 ): string {
   if (config.requestedListing) {
     return serializeOrderedSelectionContext(
-      buildRequestedListingSelectionContextObject(config, pageDecisions),
+      buildRequestedListingSelectionContextObject(config, pageDecisions, today),
     );
   }
   const postingWindow = postingWindowInstruction(config, today);
@@ -873,10 +873,17 @@ async function runJobSearchAgentPrivate(
       return "unknown-site";
     }
   })();
+  // Browser listing reads run sequentially per site during discovery, so keying
+  // ordinary reads per site lets consecutive listings reuse the opening prefix.
+  // Pre-writer eligibility verifications run concurrently across multiple jobs
+  // from the same board, so each verification gets its own conversation key to
+  // avoid evicting sibling transcripts from the provider's prompt cache.
   const llmClient = withConversationKey(
     withReasoningTask(input.llmClient, "search"),
     config.requestedListing
-      ? `search:listing:${config.source}:${listingSiteKey}`
+      ? config.requestedListing.verifyEligibility
+        ? `search:verify:${config.source}:${listingSiteKey}:${config.requestedListing.url}`
+        : `search:listing:${config.source}:${listingSiteKey}`
       : `search:${config.source}:${config.startingUrls[0] ?? siteLabel}`,
   );
 
@@ -1318,7 +1325,7 @@ async function runJobSearchAgentPrivate(
           : config.inventoryOnly
             ? "Read the vacancy cards on this page, including off-screen items. Return observed URLs and facts. Record clearly unreachable postings as place rejections. Leave uncertain cases and full fit scoring to the later listing read."
             : isPreWriterVerification
-              ? "Verify and read the requested vacancy on this page, including its full description, published location metadata, facts, and application link. Pass rejected with category 'closed' (only if closed/expired/removed), 'place' (open posting with explicit region/residence/work-authorization exclusion), 'not_a_listing' (waitlist/talent pool), 'person_exclusion' (active cooldown/cap), or 'unreadable' when hard unavailability or ineligibility is confirmed."
+              ? "Verify and read the requested vacancy on this page, including its full description, published location metadata, facts, and application link. Pass rejected with category 'closed' (only if closed/expired/removed), 'place' (open posting with explicit region/residence/work-authorization exclusion), 'not_a_listing' (waitlist/talent pool), 'person_exclusion' (already-submitted same posting, active cooldown/cap, or explicit required spoken/written language the candidate lacks), or 'unreadable' when hard unavailability or ineligibility is confirmed."
               : config.requestedListing
                 ? "Read the requested vacancy on this page, including its full description, facts and application link. Use any observed link to the actual requested posting. If the listing is unavailable or the card represents a distinct sub-index, report that outcome using the listing-read instructions."
                 : "Read every job posting on the current page and save the suitable ones. Supply rejected listing URLs with a reason category and a plain reason for every listing you ruled out; those decisions are recorded, not saved as matches. Tells you what was saved, rejected and already known.",
@@ -2166,7 +2173,7 @@ async function runJobSearchAgentPrivate(
                   rejection: {
                     type: "object",
                     description:
-                      "Hard unavailability or ineligibility observed on this posting: 'closed' ONLY when the posting itself is proven closed, expired, filled, or removed; 'place' when the posting is live/open but excludes this candidate by an explicit country, region, physical-residence, or work-authorization restriction; 'not_a_listing' for a waitlist/closed-intake/talent pool; 'person_exclusion' for an active employer cooldown or cap; 'unreadable' when the live posting cannot be loaded or verified.",
+                      "Hard unavailability or ineligibility observed on this posting: 'closed' ONLY when the posting itself is proven closed, expired, filled, or removed; 'place' when the posting is live/open but excludes this candidate by an explicit country, region, physical-residence, or work-authorization restriction; 'not_a_listing' for a waitlist/closed-intake/talent pool; 'person_exclusion' for an already-submitted same posting, active employer cooldown or cap, or explicit required spoken/written language the candidate lacks; 'unreadable' when the live posting cannot be loaded or verified.",
                     properties: {
                       category: {
                         type: "string",

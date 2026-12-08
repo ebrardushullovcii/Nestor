@@ -64,6 +64,15 @@ import {
   normalizeUrl,
   sanitizeRecordedUrl,
 } from "./found-jobs";
+import {
+  mergeRecordedUrls,
+  parseFitOutcomeJson as parseFitOutcomeJsonWithCompact,
+  querySameUrlSendLedgerMatches,
+  uniqueFitStrings,
+  type ParsedFitOutcome,
+  type PriorPostingSendMatch,
+} from "./posting-send-ledger";
+export type { PriorPostingSendMatch } from "./posting-send-ledger";
 import { createProfileStore } from "./profile-store";
 import { toFilterSql, toIso } from "./job-list";
 import { createNeedsYouStore } from "./needs-you";
@@ -1989,100 +1998,8 @@ function sanitizeTrackerEventForFit(event: {
   return compactFitEvidenceText(title ? `${title}: ${body}` : body);
 }
 
-function uniqueFitStrings(values: readonly string[]): string[] {
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const raw of values) {
-    const clean = raw.trim();
-    if (!clean || seen.has(clean)) continue;
-    seen.add(clean);
-    result.push(clean);
-  }
-  return result;
-}
-
-function mergeRecordedUrls(
-  existing: readonly string[] | undefined,
-  extra: readonly string[],
-  knownNormalized: ReadonlySet<string>,
-): string[] | undefined {
-  const seen = new Set<string>(knownNormalized);
-  const merged: string[] = [];
-  for (const url of [...(existing ?? []), ...extra]) {
-    const norm = normalizeUrl(url);
-    if (seen.has(norm)) continue;
-    seen.add(norm);
-    merged.push(url);
-  }
-  return merged.length ? merged : undefined;
-}
-
-interface ParsedFitOutcome {
-  outcome: "submitted" | "outcome_uncertain" | "not_submitted" | "failed";
-  attemptedAt: string | null;
-  verifiedAt: string | null;
-  idempotencyKey: string | null;
-  preflightId: string | null;
-  applicationRecordId: string | null;
-  summaries: string[];
-}
-
 function parseFitOutcomeJson(raw: string | null): ParsedFitOutcome | null {
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as {
-      outcome?: string;
-      attemptedAt?: string;
-      verifiedAt?: string | null;
-      idempotencyKey?: string;
-      preflightId?: string;
-      applicationRecordId?: string;
-      evidence?: Array<{ summary?: string }>;
-      browserAction?: { detail?: string };
-    };
-    if (
-      parsed.outcome !== "submitted" &&
-      parsed.outcome !== "outcome_uncertain" &&
-      parsed.outcome !== "not_submitted" &&
-      parsed.outcome !== "failed"
-    ) {
-      return null;
-    }
-    const evidenceSummaries = uniqueFitStrings(
-      (parsed.evidence ?? [])
-        .map((entry) =>
-          typeof entry.summary === "string"
-            ? compactFitEvidenceText(entry.summary)
-            : "",
-        )
-        .filter(Boolean),
-    );
-    const detail =
-      evidenceSummaries.length === 0 &&
-      typeof parsed.browserAction?.detail === "string"
-        ? compactFitEvidenceText(parsed.browserAction.detail)
-        : "";
-    return {
-      outcome: parsed.outcome,
-      attemptedAt:
-        typeof parsed.attemptedAt === "string" ? parsed.attemptedAt : null,
-      verifiedAt:
-        typeof parsed.verifiedAt === "string" ? parsed.verifiedAt : null,
-      idempotencyKey:
-        typeof parsed.idempotencyKey === "string"
-          ? parsed.idempotencyKey
-          : null,
-      preflightId:
-        typeof parsed.preflightId === "string" ? parsed.preflightId : null,
-      applicationRecordId:
-        typeof parsed.applicationRecordId === "string"
-          ? parsed.applicationRecordId
-          : null,
-      summaries: detail ? [detail] : evidenceSummaries,
-    };
-  } catch {
-    return null;
-  }
+  return parseFitOutcomeJsonWithCompact(raw, compactFitEvidenceText);
 }
 
 /**
@@ -2581,6 +2498,16 @@ export function readFitCompanyApplicationHistory(
     });
   }
   return history;
+}
+
+export function readSameUrlSendLedgerMatches(
+  store: JobStore,
+  input: {
+    urls: readonly (string | null | undefined)[];
+    excludeApplicationId?: number;
+  },
+): PriorPostingSendMatch[] {
+  return querySameUrlSendLedgerMatches(store, input, compactFitEvidenceText);
 }
 
 /** Search needs only confirmed, global country-list mappings, not saved answer text. */

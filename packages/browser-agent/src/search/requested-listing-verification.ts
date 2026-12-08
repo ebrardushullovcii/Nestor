@@ -44,6 +44,7 @@ export function buildRequestedListingSelectionContextObject(
     category: string;
     reason: string;
   }>,
+  today?: string,
 ): Record<string, unknown> {
   const requested = config.requestedListing!;
   const requestedListing = {
@@ -53,7 +54,8 @@ export function buildRequestedListingSelectionContextObject(
   };
   if (requested.verifyEligibility) {
     return {
-      purpose: `Verify whether the requested vacancy is currently open and eligible for this candidate before a tailored resume is written. Keep its identity through redirects and extract the full posting text, published location metadata (including header/sidebar/multi-location lists and remote country limits), and any real applicationUrl (never a login, account, error, or blog/article URL). Check explicit hiring-country, region, physical-residence, and work-authorization rules on the live employer page against person and eligibilityGuidance. Return searchRejection ONLY for hard unavailability or ineligibility: 'closed' ONLY when the posting itself is proven closed, expired, filled, or removed; 'place' when the posting is live/open but excludes this candidate by an explicit country, region, physical-residence, or work-authorization restriction; 'not_a_listing' for a waitlist, closed intake, or talent pool; 'person_exclusion' for an active employer cooldown or cap; 'unreadable' when the live posting cannot be loaded or verified. Never use 'closed' for a live/open region-restricted posting. Do not reject for ordinary role fit, skill gaps, salary, or preferences. ${LISTING_INDEX_GUIDANCE}`,
+      ...(today ? { today } : {}),
+      purpose: `Verify whether the requested vacancy is currently open and eligible for this candidate before a tailored resume is written. Keep its identity through redirects and extract the full posting text, published location metadata (including header/sidebar/multi-location lists and remote country limits), and any real applicationUrl (never a login, account, error, or blog/article URL). Check explicit hiring-country, region, physical-residence, work-authorization, explicit required spoken/written language, and application-cooldown/duplicate rules on the live employer page against person, sourceInstructions, eligibilityGuidance, and today's UTC date (today). Return searchRejection ONLY for hard unavailability or ineligibility: 'closed' ONLY when the posting itself is proven closed, expired, filled, or removed; 'place' when the posting is live/open but excludes this candidate by an explicit country, region, physical-residence, or work-authorization restriction; 'not_a_listing' for a waitlist, closed intake, or talent pool; 'person_exclusion' when this exact posting/requisition was already submitted per recorded send-ledger/company history (do not reject a distinct requisition solely because it shares a title), an active employer cooldown or application cap applies when comparing dated history against today, or the posting requires a spoken/written language the candidate lacks per person.spokenLanguages/savedAnswers; 'unreadable' when the live posting cannot be loaded or verified. Never use 'closed' for a live/open region-restricted posting. Do not reject for ordinary role fit, skill gaps, salary, or preferences. ${LISTING_INDEX_GUIDANCE}`,
       person: wherePersonCanWork(config),
       eligibilityGuidance: buildSharedEligibilityGuidance(),
       sourceInstructions: config.promptContext.siteInstructions ?? [],
@@ -129,7 +131,7 @@ export function validateDataJobRejection(
       code: "custom",
       path: ["closedReason"],
       message:
-        "Use rejection: { category, reason } instead of closedReason ('closed' only when the posting itself is closed, expired, filled, or removed; 'place' for a live/open posting with an explicit country, region, physical-residence, or work-authorization restriction; 'not_a_listing' for a waitlist or talent pool; 'person_exclusion' for an active employer cooldown or cap; 'unreadable' if the live page cannot be loaded or verified).",
+        "Use rejection: { category, reason } instead of closedReason ('closed' only when the posting itself is closed, expired, filled, or removed; 'place' for a live/open posting with an explicit country, region, physical-residence, or work-authorization restriction; 'not_a_listing' for a waitlist or talent pool; 'person_exclusion' for an already-submitted same posting, active employer cooldown/cap, or explicit required spoken/written language the candidate lacks; 'unreadable' if the live page cannot be loaded or verified).",
     });
     return;
   }
