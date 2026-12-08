@@ -11,6 +11,7 @@ const MAX_TIMEOUT_MS = 2_147_483_647;
 const BACKGROUND_FIT_INITIAL_BACKOFF_MS = 2_000;
 const BACKGROUND_FIT_MAX_BACKOFF_MS = 60_000;
 const APPLY_DEFER_RECHECK_MS = 2_000;
+const DEFAULT_RESUME_DELAY_MS = 300;
 
 export interface AiProviderRateLimit {
   retryAfterMs: number | null;
@@ -102,13 +103,16 @@ export interface FitApplyCoordinatorDeps {
   onApplyActivityChange?: (listener: (active: boolean) => void) => () => void;
   canResume: () => boolean;
   onDeferred: () => void;
-  onResume: () => void;
+  onResume: (delayMs: number) => void;
 }
 
 /**
- * Coordinates background fit scoring with active Apply waves:
- * - Yields background fit passes while Apply work is active.
- * - Cancels in-progress 429 backoff sleeps promptly if Apply starts mid-sleep.
+ * Coordinates background fit scoring with active Apply waves and provider 429
+ * cooldowns:
+ * - Yields background fit passes (including transport retry waits) while Apply
+ *   work is active.
+ * - Preserves provider Retry-After deadlines and throttle state across short
+ *   Apply waves so resuming never beats the provider's cooldown.
  * - Automatically resumes deferred fit scoring once the Apply wave drains.
  */
 export function createFitApplyCoordinator(deps: FitApplyCoordinatorDeps) {
@@ -119,6 +123,12 @@ export function createFitApplyCoordinator(deps: FitApplyCoordinatorDeps) {
   let deferredContextSync = false;
   let applyRecheckTimer: ReturnType<typeof setTimeout> | null = null;
   let wakeupRateLimitSleep: (() => void) | null = null;
+  let rateLimitAttempts = 0;
+  let rateLimitRetryAt = 0;
+  const yieldWaiters = new Set<() => void>();
+
+  const remainingRateLimitDelayMs = () =>
+    Math.max(0, rateLimitRetryAt - Date.now());
 
   const clearDefer = () => {
     deferredForApply = false;
@@ -139,9 +149,17 @@ export function createFitApplyCoordinator(deps: FitApplyCoordinatorDeps) {
   const defer = (options?: {
     remainingCount?: number;
     needsContextSync?: boolean;
+    retryAt?: number;
+    rateLimited?: boolean;
   }) => {
     if (deps.lifetimeSignal.aborted) return;
     if (options?.needsContextSync) deferredContextSync = true;
+    if (options?.retryAt && options.retryAt > rateLimitRetryAt) {
+      rateLimitRetryAt = options.retryAt;
+    }
+    if (options?.rateLimited) {
+      rateLimitAttempts = Math.max(1, rateLimitAttempts);
+    }
     const wasDeferred = deferredForApply;
     deferredForApply = true;
     deps.onDeferred();
@@ -171,12 +189,22 @@ export function createFitApplyCoordinator(deps: FitApplyCoordinatorDeps) {
       Number.MAX_SAFE_INTEGER,
     ).length;
     if (!needsContextSync && remainingCount === 0) return;
-    traceEvent("fit_resumed_after_apply", { remainingCount });
-    deps.onResume();
+    const delayMs = Math.max(
+      DEFAULT_RESUME_DELAY_MS,
+      remainingRateLimitDelayMs(),
+    );
+    traceEvent("fit_resumed_after_apply", {
+      remainingCount,
+      ...(delayMs > DEFAULT_RESUME_DELAY_MS
+        ? { cooldownDelayMs: delayMs }
+        : {}),
+    });
+    deps.onResume(delayMs);
   };
 
   const noteApplyBusy = () => {
     wakeupRateLimitSleep?.();
+    for (const wake of [...yieldWaiters]) wake();
   };
 
   const unsubscribeApplyActivity = deps.onApplyActivityChange?.((busy) => {
@@ -190,6 +218,29 @@ export function createFitApplyCoordinator(deps: FitApplyCoordinatorDeps) {
       return deferredForApply;
     },
     isApplyActive,
+    isRateLimited() {
+      return rateLimitAttempts > 0 || remainingRateLimitDelayMs() > 0;
+    },
+    remainingRateLimitDelayMs,
+    noteRateLimit(hit: AiProviderRateLimit) {
+      rateLimitAttempts += 1;
+      const delayMs = computeBackgroundFitBackoffMs(hit, rateLimitAttempts);
+      const retryAt = Date.now() + delayMs;
+      rateLimitRetryAt = Math.max(rateLimitRetryAt, retryAt);
+      return {
+        attempt: rateLimitAttempts,
+        delayMs: Math.max(delayMs, remainingRateLimitDelayMs()),
+        retryAt: rateLimitRetryAt,
+      };
+    },
+    noteScored() {
+      rateLimitAttempts = 0;
+      rateLimitRetryAt = 0;
+    },
+    resetRateLimit() {
+      rateLimitAttempts = 0;
+      rateLimitRetryAt = 0;
+    },
     defer,
     clearDefer,
     clearContextSync() {
@@ -197,10 +248,17 @@ export function createFitApplyCoordinator(deps: FitApplyCoordinatorDeps) {
     },
     tryResume,
     noteApplyBusy,
+    onYield(wake: () => void) {
+      yieldWaiters.add(wake);
+      return () => {
+        yieldWaiters.delete(wake);
+      };
+    },
     async waitRateLimitBackoff(
       delayMs: number,
       signal: AbortSignal,
     ): Promise<"completed" | "yielded"> {
+      if (delayMs <= 0) return isApplyActive() ? "yielded" : "completed";
       const sleepController = new AbortController();
       const abortSleep = () => sleepController.abort();
       signal.addEventListener("abort", abortSleep, { once: true });
@@ -219,6 +277,7 @@ export function createFitApplyCoordinator(deps: FitApplyCoordinatorDeps) {
     dispose() {
       clearDefer();
       noteApplyBusy();
+      yieldWaiters.clear();
       unsubscribeApplyActivity?.();
     },
   };

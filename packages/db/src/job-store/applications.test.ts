@@ -5906,23 +5906,47 @@ it("shortlisting, pre-writer listing refresh, and submission never spuriously ma
   expect(jobs.unscoredJobIds(100)).toEqual([]);
   expect(staleOf(targetId)).toBe(0);
 
-  // 2. Pre-writer live posting read (resumes.saveListing) refreshes description &
-  // fullListingRead without spuriously flipping fit_stale to 1.
+  // 2. Pre-writer live posting read (resumes.saveListing):
+  // - identical description with fullListingRead/resume facts leaves fit_stale=0
+  // - materially changed description marks fit_stale=4 (view-deferred: NOT in
+  //   unscoredJobIds during bulk writes, but promoted cleanly on viewport request)
   const targetDetail = jobs.getJob(targetId)!;
+  resumes.saveListing(targetId, targetDetail.description, {
+    ...targetDetail.facts,
+    fullListingRead: true,
+    keySkills: ["TypeScript", "SQLite"],
+  });
+  expect(staleOf(targetId)).toBe(0);
+  expect(jobs.unscoredJobIds(100)).toEqual([]);
+
   resumes.saveListing(
     targetId,
-    "Richer live posting text fetched during vetting.",
+    "Updated qualification: requires Kubernetes and distributed storage.",
     {
       ...targetDetail.facts,
       fullListingRead: true,
-      keySkills: ["TypeScript", "SQLite"],
+      keySkills: ["Kubernetes", "SQLite"],
     },
   );
-  expect(staleOf(targetId)).toBe(0);
+  expect(staleOf(targetId)).toBe(4);
   expect(jobs.getJob(targetId)?.description).toBe(
-    "Richer live posting text fetched during vetting.",
+    "Updated qualification: requires Kubernetes and distributed storage.",
   );
   expect(jobs.unscoredJobIds(100)).toEqual([]);
+  // Viewport request promotes the materially changed listing to fit_stale=1.
+  expect(jobs.requestDeferredFits([targetId])).toEqual([targetId]);
+  expect(staleOf(targetId)).toBe(1);
+  expect(jobs.unscoredJobIds(100)).toEqual([targetId]);
+  jobs.setFit([
+    {
+      id: targetId,
+      score: 80,
+      summary: "Rescored after description update",
+      reasons: [],
+      gaps: [],
+    },
+  ]);
+  expect(staleOf(targetId)).toBe(0);
 
   // Pre-writer saveListing must still preserve an explicit fit_stale=1 (e.g. employerPageLocation).
   jobs.recordEmployerPageLocation(shortlistedSibling, {
@@ -5947,14 +5971,20 @@ it("shortlisting, pre-writer listing refresh, and submission never spuriously ma
     },
   ]);
 
-  // 3. Submitting targetId updates apply_url (authoritative requisition URL) and
-  // runs invalidateEmployerFits:
-  // - submitted targetId stays fit_stale=0 (never stuck at 1 after stage='applied')
+  // 3. Submitting an already-stale job (e.g. employerPageLocation recorded during
+  // Apply sets fit_stale=1) updates apply_url, moves to stage='applied' via
+  // tracker_on_submit, clears fit_stale=0, and runs invalidateEmployerFits:
+  // - submitted targetId ends at stage='applied', fit_stale=0 (never stuck at 1)
   // - 60 unviewed found siblings become fit_stale=4 (view-deferred, 0 in unscoredJobIds / fitCounts)
   // - ONLY the 2 active pipeline siblings (shortlisted + resume) become fit_stale=1
   // - all 10 unrelated-employer jobs stay fit_stale=0
   applications.applyJobs({ selection: { ids: [targetId] } });
   const row = applications.claimNext()!;
+  jobs.recordEmployerPageLocation(targetId, {
+    pageUrl: "https://ats.acme.example.test/jobs/req-98765",
+    quote: "Remote within EMEA",
+  });
+  expect(staleOf(targetId)).toBe(1);
   applications.beginSubmission(row.id, row.attempt);
   const at = "2026-12-08T01:00:00.000Z";
   expect(
@@ -6015,4 +6045,101 @@ it("shortlisting, pre-writer listing refresh, and submission never spuriously ma
   expect(jobs.requestDeferredFits(viewed)).toEqual(viewed);
   for (const id of viewed) expect(staleOf(id)).toBe(1);
   for (const id of foundSiblings.slice(2)) expect(staleOf(id)).toBe(4);
+});
+
+it("large employer invalidation (>200 view-deferred found rows) emits only priority-ready ids (or empty array) instead of null so unrelated background rows are never pulled into live searches", () => {
+  const jobs = openJobStore(":memory:");
+  stores.push(jobs);
+  const applications = createApplicationStore(jobs);
+
+  const saved = jobs.saveFoundJobs({
+    searchId: null,
+    jobs: Array.from({ length: 202 }, (_, index) => ({
+      title: `Engineer ${index}`,
+      company: "MegaCorp Labs",
+      location: "Remote",
+      workModes: ["remote" as const],
+      url: `https://megacorp.example.test/jobs/${index}`,
+      applyUrl: null,
+      sourceId: "board",
+      sourceLabel: "Board",
+      sourceJobId: `mega-${index}`,
+      postedAt: null,
+      salaryText: null,
+      salaryMin: null,
+      salaryMax: null,
+      salaryCurrency: null,
+      seniority: null,
+      employmentType: null,
+      summary: null,
+      description: `MegaCorp role ${index}`,
+    })),
+  }).added;
+  const targetId = saved[0]!;
+  const foundSiblings = saved.slice(1);
+  jobs.setFit(
+    saved.map((id) => ({
+      id,
+      score: 78,
+      summary: "Cached",
+      reasons: [],
+      gaps: [],
+    })),
+  );
+  jobs.setStage([targetId], "shortlisted");
+  approveOriginalResumesForTests(jobs, [targetId]);
+  applications.applyJobs({ selection: { ids: [targetId] } });
+  const attempt = applications.claimNext()!;
+  applications.beginSubmission(attempt.id, attempt.attempt);
+
+  const fitChanges: { ids: number[] | null }[] = [];
+  jobs.onChange((change) => {
+    if (change.cause === "application_fit")
+      fitChanges.push({ ids: change.ids });
+  });
+
+  // Submitting targetId leaves 0 priority-ready rows and 201 view-deferred found rows -> ids is [] (not null!).
+  const at = "2026-12-08T01:15:00.000Z";
+  expect(
+    applications.recordSubmission(
+      attempt.id,
+      attempt.attempt,
+      SubmissionOutcomeRecordSchema.parse({
+        id: "receipt-large-1",
+        preflightId: "pf_large_1",
+        idempotencyKey: "idem_large_1",
+        authorityEnvelopeId: "env_large_1",
+        authorityRevision: 1,
+        jobId: String(attempt.jobId),
+        applicationRecordId: `application_${attempt.id}`,
+        runId: `application_run_${attempt.id}`,
+        resultId: `application_${attempt.id}_attempt_${attempt.attempt}`,
+        outcome: "submitted",
+        attemptedAt: at,
+        verifiedAt: at,
+        evidence: [
+          {
+            id: "ev_large_1",
+            kind: "employer_site_state",
+            observedAt: at,
+            destination: {
+              origin: "https://megacorp.example.test",
+              safePath: "/jobs/0/confirmation",
+            },
+            artifactRefId: null,
+            summary: "Application received.",
+          },
+        ],
+        retry: { eligible: false, blockReason: "submission_confirmed" },
+      }),
+    ),
+  ).toBe(true);
+
+  expect(fitChanges.at(-1)?.ids).toEqual([]);
+  expect(jobs.unscoredJobIds(500)).toEqual([]);
+  expect(
+    jobs.sql("SELECT count(*) AS n FROM jobs WHERE fit_stale = 4").get() as {
+      n: number;
+    },
+  ).toEqual({ n: foundSiblings.length });
 });

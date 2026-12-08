@@ -392,7 +392,7 @@ test("fit queue yields cleanly mid-drain and before sending when Apply becomes a
   controller.abort();
 });
 
-test("prioritizeEmployerFits skips view-deferred fit_stale=4 rows and excludes backgroundIds on large invalidations", () => {
+test("prioritizeEmployerFits skips view-deferred fit_stale=4 rows and excludes backgroundIds on large invalidations", async () => {
   const store = openJobStore(":memory:");
   stores.push(store);
   const context = createTestContext();
@@ -460,4 +460,47 @@ test("prioritizeEmployerFits skips view-deferred fit_stale=4 rows and excludes b
   expect(queue.pendingCount).toBe(1);
   expect(fitJobs).not.toHaveBeenCalled();
   controller.abort();
+
+  // Even a live search queue WITHOUT options.backgroundIds must exclude durable
+  // fit_stale=5 rows when an application_fit notification omits ids (ids: null).
+  const liveController = new AbortController();
+  const liveFitJobs = vi.fn<JobSearchEngine["fitJobs"]>(() =>
+    holdFirst.then(() => []),
+  );
+  const liveEngine = { fitJobs: liveFitJobs } as unknown as JobSearchEngine;
+  const freshSearchJob1 = seedJob(store, 43);
+  const freshSearchJob2 = seedJob(store, 44);
+  const liveQueue = createFitQueue(
+    { store, engine: liveEngine, readContext: () => Promise.resolve(context) },
+    context,
+    liveController.signal,
+    1,
+    () => {},
+    () => {},
+    JobSearchSettingsSchema.parse({ postedWithin: "any" }),
+    () => {},
+    createFitRequests(liveController.signal),
+  );
+  liveQueue.enqueue([freshSearchJob1, freshSearchJob2], { fresh: true });
+  await vi.waitFor(() => expect(liveFitJobs).toHaveBeenCalledTimes(1));
+  expect(liveQueue.pendingCount).toBe(0);
+  // Reset activeShortlisted to cached so only backgroundRescore (fit_stale=5) and deferredFound (fit_stale=4) remain.
+  store.setFit([
+    {
+      id: activeShortlisted,
+      score: 80,
+      summary: "Scored",
+      reasons: [],
+      gaps: [],
+    },
+  ]);
+  store.notify({
+    cause: "application_fit",
+    stages: ["found"],
+    ids: null,
+    searchId: null,
+  });
+  expect(liveQueue.pendingCount).toBe(0);
+  expect(liveFitJobs).toHaveBeenCalledTimes(1);
+  liveController.abort();
 });

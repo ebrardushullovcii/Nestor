@@ -23,12 +23,18 @@ export * from "./assistant-model";
 export { modelOutputLimit } from "./model-output-limit";
 export type { ModelStreamEvent } from "./model-request-transport";
 export {
+  getModelRequestYield,
   ModelRequestHttpError,
   ModelRequestTimeoutError,
+  ModelRequestYieldedError,
 } from "./model-request-transport";
 export type { ModelReasoningTask } from "./openai-compatible-transport";
 
 export { buildResumeSkillContextFilter } from "./resume-skill-context";
 export { createModelUsageRecorder } from "./model-usage-scope";
 export { modelConversationKeys } from "./model-request-identity";
-export { withModelProviderProgress } from "./model-request-events";
+export {
+  withModelProviderProgress,
+  withModelRequestYield,
+  type ModelRequestYieldControl,
+} from "./model-request-events";

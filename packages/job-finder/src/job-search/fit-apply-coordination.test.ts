@@ -1,5 +1,6 @@
 import {
   createDeterministicJobFinderAiClient,
+  createOpenAiCompatibleJobFinderAiClient,
   ModelRequestHttpError,
 } from "@nestor/ai-providers";
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
@@ -572,8 +573,8 @@ test("real ApplicationService wave keeps background fit paused across worker han
   expect(onError).not.toHaveBeenCalled();
 });
 
-test("fit_batch recovers cleanly from provider HTTP 429 on priority fit_stale=1 rows without dropping work, yields if Apply starts during backoff, and still flags funding 429s as access refusals", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+test("fit_batch recovers cleanly from provider HTTP 429 on priority fit_stale=1 rows without dropping work, yields if Apply starts during backoff, preserves Retry-After across short Apply waves, and still flags funding 429s as access refusals", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   const traceDir = mkdtempSync(path.join(tmpdir(), "nestor-fit-429-trace-"));
   tempDirs.push(traceDir);
   const previousTraceDir = process.env.NESTOR_RUN_TRACE_DIR;
@@ -709,13 +710,15 @@ test("fit_batch recovers cleanly from provider HTTP 429 on priority fit_stale=1 
     expect(runner.status().fitRunning).toBe(false);
     expect(runner.status().fitError).toBeNull();
 
-    // Even after advancing past 30s while Apply is still active, 0 fit_batch calls fire.
-    await vi.advanceTimersByTimeAsync(35_000);
+    // Short Apply wave drains at t=2s (28s BEFORE the 30s Retry-After deadline!).
+    // Fit MUST preserve the remaining Retry-After cooldown instead of retrying at 2.3s!
+    await vi.advanceTimersByTimeAsync(1_500);
+    setApplyActive(false);
+    await vi.advanceTimersByTimeAsync(27_000);
     expect(fitJobs).toHaveBeenCalledTimes(1);
 
-    // Once Apply drains, Fit resumes and finishes jobA cleanly!
-    setApplyActive(false);
-    await vi.advanceTimersByTimeAsync(500);
+    // Once the original 30s Retry-After deadline passes, Fit resumes and finishes jobA cleanly!
+    await vi.advanceTimersByTimeAsync(1_500);
     expect(fitJobs).toHaveBeenCalledTimes(2);
     expect(store.getJob(jobA)).toMatchObject({ fitScore: 92, fitStale: false });
 
@@ -742,5 +745,217 @@ test("fit_batch recovers cleanly from provider HTTP 429 on priority fit_stale=1 
   } finally {
     if (previousTraceDir === undefined) delete process.env.NESTOR_RUN_TRACE_DIR;
     else process.env.NESTOR_RUN_TRACE_DIR = previousTraceDir;
+  }
+});
+
+test("yielded background fit queue never dispatches after runner.stop() even when an employer invalidation fires after Apply drains", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const context = createTestContext();
+  const { fingerprint, scoringFingerprint } = fitContextFingerprints(context);
+  store.syncFitContext(fingerprint, scoringFingerprint);
+
+  // Seed 49 unscored jobs (exceeds BATCH_JOBS=48 -> 1 batch in flight + 1 job pending).
+  const jobIds = store.saveFoundJobs({
+    searchId: null,
+    jobs: Array.from({ length: 49 }, (_, index) =>
+      makeFoundJob(index + 1, { company: "Pending Co" }),
+    ),
+  }).added;
+  const firstBatchGate = deferred<void>();
+  const { engine, fitJobs } = createMockEngine();
+  fitJobs.mockImplementation(async ({ jobs }) => {
+    await firstBatchGate.promise;
+    return jobs.map((job) => ({
+      id: job.id,
+      score: 80,
+      summary: "Scored",
+      short: "Scored",
+      reasons: [],
+      gaps: [],
+    }));
+  });
+
+  let applyActive = false;
+  const applyListeners = new Set<(busy: boolean) => void>();
+  const setApplyActive = (busy: boolean) => {
+    applyActive = busy;
+    for (const listener of [...applyListeners]) listener(busy);
+  };
+  const runner = createJobSearchRunner({
+    store,
+    engine,
+    readContext: () => Promise.resolve(context),
+    fitRequests: () => 4,
+    isApplyActive: () => applyActive,
+    onApplyActivityChange: (listener) => {
+      applyListeners.add(listener);
+      return () => {
+        applyListeners.delete(listener);
+      };
+    },
+  });
+  runners.push(runner);
+
+  // Start pass: cold-prefix batch 1 starts while 1+ jobs remain pending.
+  const pass = runner.scoreUnscored();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fitJobs).toHaveBeenCalledTimes(1);
+
+  // Apply starts mid-pass -> pass yields with pending jobs remaining.
+  setApplyActive(true);
+  firstBatchGate.resolve();
+  await pass;
+  expect(fitJobs).toHaveBeenCalledTimes(1);
+  expect(runner.status().fitRunning).toBe(false);
+
+  // User presses Stop, Apply drains, and an employer application_fit notification fires.
+  runner.stop();
+  setApplyActive(false);
+  store.notify({
+    cause: "application_fit",
+    stages: ["found"],
+    ids: [jobIds.at(-1)!],
+    searchId: null,
+  });
+  await vi.advanceTimersByTimeAsync(50);
+  // The stopped/yielded pass's queue MUST NOT send another fit request!
+  expect(fitJobs).toHaveBeenCalledTimes(1);
+});
+
+test("real provider transport HTTP 429 in background fit yields immediately when Apply starts instead of retrying on the shared route, and resumes cleanly after Retry-After", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const context = createTestContext();
+  const { fingerprint, scoringFingerprint } = fitContextFingerprints(context);
+  store.syncFitContext(fingerprint, scoringFingerprint);
+
+  const [jobA] = store.saveFoundJobs({
+    searchId: null,
+    jobs: [makeFoundJob(1, { company: "Transport Co" })],
+  }).added as [number];
+
+  let fetchCount = 0;
+  const observedTags: string[] = [];
+  const sharedFetch = vi.fn(
+    (_url: string | URL | Request, init?: RequestInit) => {
+      fetchCount += 1;
+      const rawBody = typeof init?.body === "string" ? init.body : "{}";
+      const body = JSON.parse(rawBody) as {
+        messages?: { content?: string }[];
+      };
+      const tag = body.messages?.[0]?.content ?? "";
+      observedTags.push(tag);
+      if (fetchCount === 1) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              error: {
+                message:
+                  "You have reached the concurrency limit for this model (current limit: 1).",
+              },
+            }),
+            {
+              status: 429,
+              headers: {
+                "content-type": "application/json",
+                "retry-after": "10",
+              },
+            },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: JSON.stringify({ ok: tag }) } }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      );
+    },
+  );
+
+  vi.stubGlobal("fetch", sharedFetch);
+  try {
+    const aiClient = createOpenAiCompatibleJobFinderAiClient({
+      baseUrl: "https://transport-yield.example.test/v1",
+      apiKey: "synthetic-test-key",
+      model: "synthetic-model",
+      streaming: false,
+    });
+
+    const { engine, fitJobs } = createMockEngine();
+    fitJobs.mockImplementation(async ({ jobs, signal }) => {
+      await aiClient.chatWithTools(
+        [{ role: "user", content: "fit-call" }],
+        [],
+        {
+          reasoningTask: "fit_batch",
+          ...(signal ? { signal } : {}),
+        },
+      );
+      return jobs.map((job) => ({
+        id: job.id,
+        score: 94,
+        summary: "Transport recovered cleanly",
+        short: "Recovered",
+        reasons: [],
+        gaps: [],
+      }));
+    });
+
+    let applyActive = false;
+    const applyListeners = new Set<(busy: boolean) => void>();
+    const setApplyActive = (busy: boolean) => {
+      applyActive = busy;
+      for (const listener of [...applyListeners]) listener(busy);
+    };
+    const runner = createJobSearchRunner({
+      store,
+      engine,
+      readContext: () => Promise.resolve(context),
+      isApplyActive: () => applyActive,
+      onApplyActivityChange: (listener) => {
+        applyListeners.add(listener);
+        return () => {
+          applyListeners.delete(listener);
+        };
+      },
+    });
+    runners.push(runner);
+
+    // Start background fit -> attempt 0 hits real transport HTTP 429 (Retry-After: 10s).
+    const pass = runner.scoreUnscored();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(sharedFetch).toHaveBeenCalledTimes(1);
+
+    // Apply starts 100ms into transport's 10s retry wait -> Fit yields out of transport immediately!
+    setApplyActive(true);
+    expect(await pass).toBe(0);
+    expect(runner.status().fitRunning).toBe(false);
+    expect(runner.status().fitError).toBeNull();
+    expect(sharedFetch).toHaveBeenCalledTimes(1);
+
+    // Apply runs on the exact same shared route after cooldown -> zero Fit retries compete for the slot!
+    const applyCall = aiClient.chatWithTools(
+      [{ role: "user", content: "apply-call" }],
+      [],
+      { reasoningTask: "apply" },
+    );
+    await vi.advanceTimersByTimeAsync(10_200);
+    const applyReply = await applyCall;
+    expect(applyReply.content).toContain("apply-call");
+    expect(observedTags).toEqual(["fit-call", "apply-call"]);
+
+    // Apply drains -> Fit automatically resumes and scores jobA cleanly!
+    setApplyActive(false);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(store.getJob(jobA)).toMatchObject({ fitScore: 94, fitStale: false });
+    expect(observedTags).toEqual(["fit-call", "apply-call", "fit-call"]);
+  } finally {
+    vi.unstubAllGlobals();
   }
 });

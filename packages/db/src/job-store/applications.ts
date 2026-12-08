@@ -1924,6 +1924,12 @@ export function invalidateEmployerFits(
   }[];
   if (!rows.length) return;
   const jobIds = rows.map(({ id }) => id);
+  const priorityReadyIds = rows
+    .filter(
+      (row) =>
+        row.fit_score === -1 || row.fit_stale === 1 || row.fit_stale === 2,
+    )
+    .map(({ id }) => id);
   const readyCount = rows.filter(
     (row) =>
       row.fit_score === -1 ||
@@ -1943,7 +1949,12 @@ export function invalidateEmployerFits(
   store.notify({
     cause: "application_fit",
     stages: [...new Set(rows.map((row) => row.stage))],
-    ids: jobIds.length <= 200 ? jobIds : null,
+    ids:
+      jobIds.length <= 200
+        ? jobIds
+        : priorityReadyIds.length <= 200
+          ? priorityReadyIds
+          : null,
     searchId: null,
   });
 }

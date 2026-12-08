@@ -41,6 +41,34 @@ export function recordModelRequestEvent(
   if (before !== waiting) scope.onProgress(waiting);
 }
 
+export interface ModelRequestYieldControl {
+  /** True when background work should yield before taking a provider slot or retrying. */
+  shouldYield: () => boolean;
+  /** Optional subscription invoked immediately when yield becomes true. */
+  onYield?: (wake: () => void) => () => void;
+}
+
+const yieldControls = new AsyncLocalStorage<ModelRequestYieldControl>();
+
+/**
+ * Marks nested model requests as yieldable background work: before acquiring a
+ * provider slot or starting a retry attempt, `performModelRequest` checks
+ * `control.shouldYield()` and exits cleanly with `ModelRequestYieldedError`
+ * instead of competing with higher-priority requests (such as active Apply).
+ */
+export function withModelRequestYield<T>(
+  control: ModelRequestYieldControl,
+  work: () => T,
+): T {
+  return yieldControls.run(control, work);
+}
+
+export function currentModelRequestYield():
+  | ModelRequestYieldControl
+  | undefined {
+  return yieldControls.getStore();
+}
+
 export function finishModelRequestProgress(request: object): void {
   recordModelRequestEvent({ type: "attempt_started", attempt: 0 }, request);
 }

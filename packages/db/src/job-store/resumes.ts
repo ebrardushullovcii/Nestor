@@ -924,14 +924,50 @@ export function createResumeStore(store: JobStore): ResumeStore {
 
     saveListing(jobId, description, facts) {
       // Pre-writer live posting reads refresh description/facts for resume
-      // writing on already-shortlisted jobs; preserve the job's existing
-      // fit_stale so normal bulk shortlisting/resume writes never spuriously
-      // queue background fit_batch re-scores (while keeping prior fit_stale=1/5
-      // from employer-page location updates or explicit re-scores intact).
+      // writing on already-shortlisted jobs:
+      // - Keep existing fit_stale untouched when fit-relevant listing text did
+      //   not change, or when the row is already applied, closed, unscored, or
+      //   already queued in a ready/explicit lane (fit_stale IN (1, 2, 5)).
+      // - When the live posting read brings materially different description or
+      //   card text on a scored fit_stale=0 row, mark it view-deferred
+      //   (fit_stale=4) so bulk resume writes never trigger unsolicited
+      //   mid-wave fit_batch calls while viewport requests (prioritizeFit /
+      //   requestDeferredFits) and explicit rescores still pick up the change.
+      const readListingCardText = (factsJson: string | null): string | null => {
+        if (!factsJson) return null;
+        try {
+          const parsed: unknown = JSON.parse(factsJson);
+          if (
+            parsed &&
+            typeof parsed === "object" &&
+            "listingCardText" in parsed &&
+            typeof (parsed as { listingCardText?: unknown }).listingCardText ===
+              "string"
+          ) {
+            return (parsed as { listingCardText: string }).listingCardText;
+          }
+        } catch {
+          return null;
+        }
+        return null;
+      };
       store.transaction(() => {
-        const prior = sql("SELECT fit_stale FROM jobs WHERE id = ?").get(
-          jobId,
-        ) as { fit_stale: number } | undefined;
+        const prior = sql(
+          `SELECT j.stage, j.hide_owner, j.fit_score, j.fit_stale,
+                  d.description, d.facts_json
+           FROM jobs j
+           LEFT JOIN job_details d ON d.job_id = j.id
+           WHERE j.id = ?`,
+        ).get(jobId) as
+          | {
+              stage: JobStage;
+              hide_owner: string | null;
+              fit_score: number;
+              fit_stale: number;
+              description: string | null;
+              facts_json: string | null;
+            }
+          | undefined;
         sql(
           `UPDATE job_details SET description = ?, facts_json = json_patch(
              ?, json_object(
@@ -940,12 +976,29 @@ export function createResumeStore(store: JobStore): ResumeStore {
              )
            ) WHERE job_id = ?`,
         ).run(description, JSON.stringify(facts), jobId);
-        if (prior !== undefined) {
-          sql("UPDATE jobs SET fit_stale = ? WHERE id = ?").run(
-            prior.fit_stale,
-            jobId,
-          );
-        }
+        if (prior === undefined) return;
+        const updated = sql(
+          "SELECT description, facts_json FROM job_details WHERE job_id = ?",
+        ).get(jobId) as
+          | { description: string | null; facts_json: string | null }
+          | undefined;
+        const listingContentChanged =
+          (updated?.description ?? null) !== prior.description ||
+          readListingCardText(updated?.facts_json ?? null) !==
+            readListingCardText(prior.facts_json);
+        const nextFitStale =
+          prior.stage === "applied" ||
+          prior.hide_owner === "closed_listing" ||
+          prior.fit_score < 0 ||
+          prior.fit_stale !== 0
+            ? prior.fit_stale
+            : listingContentChanged
+              ? 4
+              : 0;
+        sql("UPDATE jobs SET fit_stale = ? WHERE id = ?").run(
+          nextFitStale,
+          jobId,
+        );
       });
     },
 
