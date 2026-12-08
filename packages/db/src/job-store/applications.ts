@@ -52,6 +52,7 @@ import type { SQLInputValue } from "node:sqlite";
 
 import type { JobStore } from "./job-store";
 import { APPLICATION_NOT_SENT_BY_PERSON } from "./application-schema";
+import { ensureConfirmedSubmissionDetails as ensureConfirmedSubmissionDetailsInStore } from "./confirmed-submission-details";
 import {
   employerApplyTarget,
   extractAuthoritativeSendUrl,
@@ -323,6 +324,22 @@ export function createApplicationStore(store: JobStore) {
       `INSERT OR IGNORE INTO resume_pdf_assets (job_id, path, approved_at, sha256)
        VALUES (?, ?, ?, ?)`,
     ).run(jobId, filePath, approvedAt, sha256);
+  };
+
+  const ensureConfirmedSubmissionDetails = (
+    jobId: number,
+    applicationId: number,
+    fallbackAttempt: number,
+    receipt: SubmissionOutcomeRecord,
+  ): void => {
+    ensureConfirmedSubmissionDetailsInStore({
+      sql,
+      getResumeArtifact,
+      jobId,
+      applicationId,
+      fallbackAttempt,
+      receipt,
+    });
   };
 
   /**
@@ -1373,6 +1390,7 @@ export function createApplicationStore(store: JobStore) {
         );
         if (state === "submitted") {
           store.setStage([current.jobId], "applied");
+          ensureConfirmedSubmissionDetails(current.jobId, id, attempt, receipt);
           recordAppliedRequisitionUrl(current.jobId, id, receipt);
           persistSubmittedResumeAsset(
             current.jobId,
@@ -1437,6 +1455,7 @@ export function createApplicationStore(store: JobStore) {
         );
         if (submitted) {
           store.setStage([current.jobId], "applied");
+          ensureConfirmedSubmissionDetails(current.jobId, id, attempt, receipt);
           recordAppliedRequisitionUrl(current.jobId, id, receipt);
           persistSubmittedResumeAsset(
             current.jobId,
@@ -1537,6 +1556,12 @@ export function createApplicationStore(store: JobStore) {
         );
         if (sent) {
           store.setStage([current.jobId], "applied");
+          ensureConfirmedSubmissionDetails(
+            current.jobId,
+            id,
+            current.attempt,
+            outcome,
+          );
           recordAppliedRequisitionUrl(current.jobId, id, outcome);
           persistSubmittedResumeAsset(
             current.jobId,

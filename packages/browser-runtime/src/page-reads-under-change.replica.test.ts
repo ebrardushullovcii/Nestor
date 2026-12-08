@@ -7,7 +7,7 @@ import {
 import { screenshotPage } from "./page-image-input";
 import { readPageLinkedText } from "./page-linked-text";
 import { isVisibleFrame } from "./visible-page-text";
-import { configureTraceCapture } from "./trace-page";
+import { configureTraceCapture, verificationInputMasks } from "./trace-page";
 
 let browser: Browser;
 beforeAll(async () => {
@@ -206,6 +206,78 @@ test("a page that replaces Array.from, as Prototype.js does, still gives its tex
       expect(read).toContain("Send us your profile and we will reach out.");
       expect(read).not.toContain("[object");
     }
+  } finally {
+    await page.close();
+  }
+}, 30_000);
+
+test("a page with Prototype.js 1.7.3 clobbered Array.from and Array.prototype.entries reads controls, nested labels, forms, file inputs, and trace masks without throwing", async () => {
+  const page = await browser.newPage();
+  try {
+    // Prototype.js 1.7.3 (bundled by WeWorkRemotely and similar boards)
+    // replaces Array.from with $A (ignores mapFn and returns [] for ES6 Set)
+    // AND replaces Array.prototype.entries with a method returning elements
+    // directly instead of [index, element] tuples.
+    await page.setContent(
+      `<script>
+        Array.from = function (iterable) {
+          if (!iterable) return [];
+          if ('toArray' in Object(iterable)) return iterable.toArray();
+          var length = iterable.length || 0, results = new Array(length);
+          while (length--) results[length] = iterable[length];
+          return results;
+        };
+        Array.prototype.entries = function () {
+          return this.slice();
+        };
+      </script>
+      <main>
+        <h1>Listing</h1>
+        <form id="search-form">
+          <label for="search-input"><span>Search jobs</span><span class="hint"> (optional)</span></label>
+          <input id="search-input" name="q" type="text" value="Engineer" />
+          <label><span>Verification code</span><input name="otp" type="text" autocomplete="one-time-code" value="123456" /></label>
+          <label for="resume-file"><span>Resume PDF</span><span class="req">*</span></label>
+          <input id="resume-file" name="resume" type="file" />
+          <button type="submit">Apply now</button>
+        </form>
+        <form id="newsletter-form">
+          <label for="news-email"><span>Newsletter</span></label>
+          <input id="news-email" name="newsletter" type="email" />
+        </form>
+      </main>`,
+    );
+    await page.locator("#resume-file").setInputFiles({
+      name: "candidate-cv.pdf",
+      mimeType: "application/pdf",
+      buffer: Buffer.from("%PDF-1.4 synthetic"),
+    });
+
+    const raw = await readRawApplyPage(page);
+    expect(raw.bodyText).toContain("Listing");
+    const search = raw.controls.find(
+      (control) => control.id === "search-input",
+    );
+    expect(search?.label).toContain("Search jobs");
+    expect(search?.formIndex).toBe(0);
+    const newsletter = raw.controls.find(
+      (control) => control.id === "news-email",
+    );
+    expect(newsletter?.label).toContain("Newsletter");
+    expect(newsletter?.formIndex).toBe(1);
+    const fileControl = raw.controls.find(
+      (control) => control.id === "resume-file",
+    );
+    expect(fileControl?.label).toContain("Resume PDF");
+    expect(fileControl?.upload?.inputFiles).toEqual([
+      {
+        name: "candidate-cv.pdf",
+        size: Buffer.from("%PDF-1.4 synthetic").length,
+      },
+    ]);
+
+    const masks = await verificationInputMasks(page);
+    expect(masks.length).toBeGreaterThanOrEqual(1);
   } finally {
     await page.close();
   }

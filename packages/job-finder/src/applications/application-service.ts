@@ -8,6 +8,7 @@ import {
   withoutModelRequestYield,
 } from "@nestor/ai-providers";
 import { APP_AI_ACCESS, type AiAccessWatch } from "../internal/ai-access-watch";
+import { buildConfirmedSubmissionDetails } from "./confirmed-submission-details";
 import {
   buildAttemptUploadReceiptsFromProgress,
   buildAttemptUploadReceiptsFromReview,
@@ -836,12 +837,16 @@ export async function followRecordedSends(
   ledger: SendLedger,
 ): Promise<number[]> {
   const healed: number[] = [];
-  for (const state of ["failed", "running", "queued"] as const) {
+  for (const state of ["failed", "running", "queued", "stopped"] as const) {
     // The send may belong to any row, including one outside the default page.
     for (const row of applications.listWorkInState(state, -1)) {
       if (!row.attempt) continue;
       const sent = await recordedSend(ledger, row);
-      if (sent && applications.followSendLedger(row.id, row.attempt, sent))
+      if (
+        sent &&
+        (state !== "stopped" || sent.outcome === "submitted") &&
+        applications.followSendLedger(row.id, row.attempt, sent)
+      )
         healed.push(row.id);
     }
   }
@@ -2403,6 +2408,51 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       observedMailboxTexts.size > 0
         ? { observedMailboxTexts: [...observedMailboxTexts] }
         : undefined;
+    let confirmedReviewCard: ApplicationReviewCard | null = null;
+    const persistConfirmedSubmissionDetails = (
+      receipt: SubmissionOutcomeRecord,
+    ) => {
+      if (receipt.outcome !== "submitted") return;
+      persistUsageProgress();
+      const { execution, reviewCard } = buildConfirmedSubmissionDetails({
+        jobId: row.jobId,
+        company: job.company,
+        targetUrl: target,
+        receipt,
+        sendSnapshot:
+          sendSnapshots.get(receipt.idempotencyKey) ?? snapshotFor(receipt),
+        review,
+        currentReview,
+        attemptProgress,
+        attemptUploadReceipts,
+        previousPickerAttempts: previous?.execution.pickerAttempts,
+        applyUsageTotals: accumulateApplyUsage(
+          previous?.execution,
+          usageRecorder.snapshot(),
+          earlierAttemptProgress
+            .filter(
+              (entry) =>
+                entry.attempt > (previous?.attempt ?? 0) &&
+                entry.usage &&
+                entry.usage.calls > 0,
+            )
+            .map((entry) => entry.usage!),
+        ),
+        answerDependencies: answerDependencies.snapshot(),
+        durableEvidenceOptions: durableEvidenceOptions(),
+      });
+      if (reviewCard) {
+        confirmedReviewCard = reviewCard;
+      }
+      applications.saveWork(row.id, {
+        attempt: row.attempt,
+        resumeArtifact: artifact,
+        execution,
+        reviewCard,
+        authorityEnvelopeId: envelope?.id ?? null,
+        profileDigest,
+      });
+    };
     let result: ApplyExecutionResult;
     try {
       result = await executeApplicationFlow(
@@ -2656,7 +2706,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                 },
               });
               const receipt = "outcome" in sent ? sent.outcome : null;
-              if (receipt) retainSend(receipt);
+              if (receipt) {
+                retainSend(receipt);
+                if (receipt.outcome === "submitted") {
+                  persistConfirmedSubmissionDetails(receipt);
+                }
+              }
               const requests = receipt?.browserAction?.requestsAfterClick;
               const networkObservation =
                 requests === undefined
@@ -2774,6 +2829,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                         : "The model report could not be recorded.",
                   };
                 retainSend(receipt);
+                if (receipt.outcome === "submitted") {
+                  persistConfirmedSubmissionDetails(receipt);
+                }
                 if (decision.outcome === "waiting") {
                   applications.recordUnsettledSend(
                     row.id,
@@ -2826,6 +2884,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                         decision.verificationForm.pathDigest)))
               ) {
                 retainSend(previous);
+                if (previous.outcome === "submitted") {
+                  persistConfirmedSubmissionDetails(previous);
+                }
                 return {
                   recorded: true,
                   sendCallId: previous.idempotencyKey,
@@ -2894,6 +2955,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                   content: `The ledger update returned ${recorded.status}; read its current state before deciding again.`,
                 };
               retainSend(receipt);
+              if (receipt.outcome === "submitted") {
+                persistConfirmedSubmissionDetails(receipt);
+              }
               if (decision.outcome === "waiting")
                 applications.recordUnsettledSend(row.id, row.attempt, receipt);
               if (recorded.status === "recorded")
@@ -2901,7 +2965,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               return {
                 recorded: true,
                 sendCallId: receipt.idempotencyKey,
-                content: `Recorded ${decision.outcome} for sendCallId=${receipt.idempotencyKey}: ${sanitizedEvidence}. The form remains bound. This call ID remains consumed and will never be replayed.`,
+                content:
+                  decision.outcome === "confirmed"
+                    ? `Recorded confirmed for sendCallId=${receipt.idempotencyKey}: ${sanitizedEvidence}. The submission is confirmed; this call ID remains consumed and will never be replayed.`
+                    : `Recorded ${decision.outcome} for sendCallId=${receipt.idempotencyKey}: ${sanitizedEvidence}. The form remains bound. This call ID remains consumed and will never be replayed.`,
               };
             },
             onPrepared: (outcome) => {
@@ -3057,6 +3124,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
               reviewSend.resultId
               ? previous.reviewCard
               : null;
+        if (!review && confirmedReviewCard) {
+          review = confirmedReviewCard;
+        }
       } else if (isOwnBrowserHandoff) {
         if (snapshot) {
           const scopedSnapshotReview =
@@ -4168,11 +4238,19 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const sent = await recordedSend(deps.authorityRepository, row).catch(
       (ledgerError: unknown) => (onError(ledgerError), null),
     );
-    if (sent && applications.followSendLedger(row.id, row.attempt, sent)) {
-      if (sent.outcome === "submitted")
-        await closePage(row.id, row.attempt).catch(onError);
-      else waiting.delete(row.id);
-      return;
+    if (sent) {
+      const followed = applications.followSendLedger(row.id, row.attempt, sent);
+      const currentState = applications.getApplication(row.id)?.state;
+      if (
+        followed ||
+        currentState === "submitted" ||
+        currentState === "uncertain"
+      ) {
+        if (sent.outcome === "submitted")
+          await closePage(row.id, row.attempt).catch(onError);
+        else waiting.delete(row.id);
+        return;
+      }
     }
     if (applications.getApplication(row.id)?.state === "submitting")
       applications.submissionUnknown(row.id, row.attempt);
@@ -4462,6 +4540,19 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       const row = applications.getApplication(id);
       if (!row || !applications.stop(id)) return false;
       active.get(id)?.abort();
+      const sent =
+        row.attempt > 0
+          ? await recordedSend(deps.authorityRepository, row).catch(
+              (ledgerError: unknown) => (onError(ledgerError), null),
+            )
+          : null;
+      if (
+        sent &&
+        (sent.outcome === "submitted" ||
+          (row.state === "running" && sent.outcome === "outcome_uncertain"))
+      ) {
+        applications.followSendLedger(row.id, row.attempt, sent);
+      }
       await closePage(id, row.attempt);
       return true;
     },

@@ -64,7 +64,8 @@ export function collectObservedEmployerUrls(
   if (obs) {
     addNonMailboxUrlAndOrigin(target, obs.url);
     for (const link of obs.links) addNonMailboxUrlAndOrigin(target, link.href);
-    for (const tab of obs.openedTabs) addNonMailboxUrlAndOrigin(target, tab.url);
+    for (const tab of obs.openedTabs)
+      addNonMailboxUrlAndOrigin(target, tab.url);
     const body = obs.bodyTextForQuestions ?? obs.bodyTextExcerpt;
     if (body) {
       for (const match of body.match(/https?:\/\/[^\s"'<>\\`)\]]+/giu) ?? []) {
@@ -182,17 +183,16 @@ export function resetAuxiliaryTabFormForRouteChange(
   next: ApplyFormObservation,
   lockedForSend: boolean,
 ): void {
-  const nextOrigin =
-    next.origin || URL.parse(next.url ?? "")?.origin || null;
+  const nextOrigin = next.origin || URL.parse(next.url ?? "")?.origin || null;
   const sanitizedNextUrl = sanitizeRecordedUrl(next.url);
   const originChanged = Boolean(
     tabState.lastOrigin && nextOrigin && tabState.lastOrigin !== nextOrigin,
   );
   const postingRouteChanged = Boolean(
     !originChanged &&
-      tabState.lastRouteUrl &&
-      sanitizedNextUrl &&
-      !isSameAuxiliaryApplicationRoute(tabState.lastRouteUrl, sanitizedNextUrl),
+    tabState.lastRouteUrl &&
+    sanitizedNextUrl &&
+    !isSameAuxiliaryApplicationRoute(tabState.lastRouteUrl, sanitizedNextUrl),
   );
   if (!lockedForSend && (originChanged || postingRouteChanged)) {
     tabState.reviewFilled.clear();
@@ -281,11 +281,11 @@ export function supersedeAuxiliarySlotOnUpload(input: {
     if (otherKey === fieldKey || other.auxiliaryTabId !== tabId) continue;
     const sameControlSlot = Boolean(
       (controlKey && other.controlKey === controlKey) ||
-        (controlRef && other.ref === controlRef && other.frame === frame) ||
-        (uploadedLabel &&
-          normalizeFormQuestionPrompt(
-            other.nativeControlLabel ?? other.entry.controlLabel,
-          ) === uploadedLabel),
+      (controlRef && other.ref === controlRef && other.frame === frame) ||
+      (uploadedLabel &&
+        normalizeFormQuestionPrompt(
+          other.nativeControlLabel ?? other.entry.controlLabel,
+        ) === uploadedLabel),
     );
     if (!sameControlSlot) continue;
     recordAuxiliaryPostSendAttachmentInvalidation(tabState, {
@@ -604,8 +604,8 @@ export function mergeOwnBrowserFilled(input: {
       ? postSendClearedFieldKeys.has(entry.fieldKey)
       : Boolean(
           normalizedLabel &&
-            postSendClearedLabels.has(normalizedLabel) &&
-            labelCounts.get(normalizedLabel) === 1,
+          postSendClearedLabels.has(normalizedLabel) &&
+          labelCounts.get(normalizedLabel) === 1,
         );
     if (wasCleared) continue;
     if (isSafeValue(entry)) {
@@ -685,7 +685,7 @@ export function selectOwnBrowserAuxiliaryTab(input: {
   return best;
 }
 
-function promoteAuxiliaryAttachmentForOwnBrowser(
+export function promoteAuxiliaryAttachmentForEmployer(
   entry: ApplyAgentResult["attachments"][number],
   tracked: TrackedAttemptedAttachment | undefined,
   fallbackTabPageUrl: string | undefined,
@@ -723,14 +723,16 @@ export function collectOwnBrowserAuxiliaryAttachments(input: {
   attemptedAttachments: ReadonlyMap<string, TrackedAttemptedAttachment>;
 }): ApplyAgentResult["attachments"] {
   const { tabState, reviewAttachments, attemptedAttachments } = input;
-  const fallbackTabPageUrl = sanitizeUploadPageUrl(tabState.lastObservation?.url);
+  const fallbackTabPageUrl = sanitizeUploadPageUrl(
+    tabState.lastObservation?.url,
+  );
   const liveEntries: ApplyAgentResult["attachments"] = [];
   const liveNormalizedLabels = new Set<string>();
   const liveFieldKeys = new Set<string>();
   for (const [key, entry] of reviewAttachments) {
     const tracked = attemptedAttachments.get(key);
     if (tracked?.auxiliaryTabId !== tabState.tabId) continue;
-    const promoted = promoteAuxiliaryAttachmentForOwnBrowser(
+    const promoted = promoteAuxiliaryAttachmentForEmployer(
       entry,
       tracked,
       fallbackTabPageUrl,
@@ -751,7 +753,7 @@ export function collectOwnBrowserAuxiliaryAttachments(input: {
     const tracked = entry.fieldKey
       ? attemptedAttachments.get(entry.fieldKey)
       : undefined;
-    const promoted = promoteAuxiliaryAttachmentForOwnBrowser(
+    const promoted = promoteAuxiliaryAttachmentForEmployer(
       entry,
       tracked,
       fallbackTabPageUrl,
@@ -760,14 +762,14 @@ export function collectOwnBrowserAuxiliaryAttachments(input: {
     const superseded = Boolean(
       (entry.fieldKey &&
         tabState.postSendSupersededAttachmentKeys.has(entry.fieldKey)) ||
-        (promoted.fieldKey &&
-          tabState.postSendSupersededAttachmentKeys.has(promoted.fieldKey)) ||
-        (promoted.documentId &&
-          tabState.postSendSupersededDocumentIds.has(promoted.documentId)) ||
-        (normalizedLabel &&
-          (tabState.postSendSupersededControlLabels.has(normalizedLabel) ||
-            liveNormalizedLabels.has(normalizedLabel))) ||
-        (promoted.fieldKey && liveFieldKeys.has(promoted.fieldKey)),
+      (promoted.fieldKey &&
+        tabState.postSendSupersededAttachmentKeys.has(promoted.fieldKey)) ||
+      (promoted.documentId &&
+        tabState.postSendSupersededDocumentIds.has(promoted.documentId)) ||
+      (normalizedLabel &&
+        (tabState.postSendSupersededControlLabels.has(normalizedLabel) ||
+          liveNormalizedLabels.has(normalizedLabel))) ||
+      (promoted.fieldKey && liveFieldKeys.has(promoted.fieldKey)),
     );
     if (superseded) continue;
     add(promoted);
@@ -825,8 +827,7 @@ export function captureOwnBrowserAuxiliaryHandoff(input: {
     postSendClearedFieldKeys: selected.postSendClearedFieldKeys,
     postSendClearedLabels: selected.postSendClearedLabels,
     isSafeValue: input.isSafeValue,
-    filterOrigin:
-      observation.origin || URL.parse(finalUrl)?.origin || null,
+    filterOrigin: observation.origin || URL.parse(finalUrl)?.origin || null,
   });
   const attachments = collectOwnBrowserAuxiliaryAttachments({
     tabState: selected,

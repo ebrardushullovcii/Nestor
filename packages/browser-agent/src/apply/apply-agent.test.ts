@@ -13263,9 +13263,7 @@ test("auxiliary webmail PDF upload confirms retained across progressbar flicker,
   const result = await runApplyAgent(input, client);
 
   // Model received truthful recorded-upload fact on the auxiliary mailbox tab.
-  const allPrompts = JSON.stringify(
-    vi.mocked(client.chatWithTools).mock.calls,
-  );
+  const allPrompts = JSON.stringify(vi.mocked(client.chatWithTools).mock.calls);
   expect(allPrompts).toContain(
     `Uploaded files recorded: ${fileName} (Email attachment).`,
   );
@@ -13383,7 +13381,9 @@ test("own_browser handoff from an auxiliary employer ATS tab preserves employer 
         title: "Employer Careers",
         summaryRows: [{ label: "Careers nav", value: "All roles" }],
         controls: [],
-        actions: [{ index: 0, label: "Apply now", visible: true, disabled: false }],
+        actions: [
+          { index: 0, label: "Apply now", visible: true, disabled: false },
+        ],
         tabs: [
           { ...formTab, active: false },
           {
@@ -13430,7 +13430,14 @@ test("own_browser handoff from an auxiliary employer ATS tab preserves employer 
             upload: { described: "", nearby: "", shown: false, inputFiles: [] },
           },
         ],
-        actions: [{ index: 0, label: "Submit application", visible: true, disabled: false }],
+        actions: [
+          {
+            index: 0,
+            label: "Submit application",
+            visible: true,
+            disabled: false,
+          },
+        ],
         tabs: [
           { ...formTab, active: false },
           {
@@ -13512,9 +13519,7 @@ test("own_browser handoff from an auxiliary employer ATS tab preserves employer 
     );
     expect(savedProgress.at(-1)).toMatchObject({
       pageUrl: "https://careers.employer.test/job",
-      uploadedFiles: [
-        { field: "Resume/CV", fileName, documentId },
-      ],
+      uploadedFiles: [{ field: "Resume/CV", fileName, documentId }],
     });
     expect(
       savedProgress
@@ -13625,7 +13630,12 @@ test("own_browser handoff from an auxiliary employer ATS tab preserves employer 
       for (const c of source.controls) {
         c.value = "";
         if (c.upload) {
-          c.upload = { described: "", nearby: "", shown: false, inputFiles: [] };
+          c.upload = {
+            described: "",
+            nearby: "",
+            shown: false,
+            inputFiles: [],
+          };
         }
       }
       return Promise.resolve({
@@ -13672,7 +13682,14 @@ test("own_browser handoff from an auxiliary employer ATS tab preserves employer 
             upload: { described: "", nearby: "", shown: false, inputFiles: [] },
           },
         ],
-        actions: [{ index: 0, label: "Submit application", visible: true, disabled: false }],
+        actions: [
+          {
+            index: 0,
+            label: "Submit application",
+            visible: true,
+            disabled: false,
+          },
+        ],
         tabs: [{ ...formTab, active: false }, atsTab],
       });
       return Promise.resolve({ ok: true as const, url: expectedAtsUrl });
@@ -13709,7 +13726,11 @@ test("own_browser handoff from an auxiliary employer ATS tab preserves employer 
         { name: "open_tab", args: { url: expectedAtsUrl } },
         { name: "type", args: { ref: "c0", text: "Alex Synthetic" } },
         { name: "upload", args: { ref: "c1", documentId } },
-        { name: "submit_application", id: "send-aux-failed", args: { ref: "a0" } },
+        {
+          name: "submit_application",
+          id: "send-aux-failed",
+          args: { ref: "a0" },
+        },
         { name: "switch_tab", args: { tabId: "form" } },
         {
           name: "finish",
@@ -13862,7 +13883,8 @@ test("unbound custom-domain webmail does not leak URL, draft fields, or native d
 test("auxiliary ATS retention handles same-URL wizard steps, evicts across different postings, avoids superseded CV resurrection, isolates same-name slots, records handoffEntryUrl, and drops cross-origin single-tab fills", async () => {
   const aggregatorUrl = "https://board.example.test/jobs/111";
   const postingAUrl = "https://careers.employer.test/jobs/111/apply";
-  const postingAReviewUrl = "https://careers.employer.test/jobs/111/apply/review";
+  const postingAReviewUrl =
+    "https://careers.employer.test/jobs/111/apply/review";
   const postingBUrl = "https://careers.employer.test/jobs/222/apply";
   const cvABytes = new TextEncoder().encode("%PDF-1.4\nsynthetic-cv-a");
   const cvBBytes = new TextEncoder().encode("%PDF-1.4\nsynthetic-cv-b");
@@ -13880,7 +13902,16 @@ test("auxiliary ATS retention handles same-URL wizard steps, evicts across diffe
     const source = {
       ...page({
         url: aggregatorUrl,
-        links: [{ index: 0, label: "Apply", href: postingAUrl, target: "", topOffset: 0, visible: true }],
+        links: [
+          {
+            index: 0,
+            label: "Apply",
+            href: postingAUrl,
+            target: "",
+            topOffset: 0,
+            visible: true,
+          },
+        ],
       }),
       tabs: [formTab],
     };
@@ -13932,7 +13963,13 @@ test("auxiliary ATS retention handles same-URL wizard steps, evicts across diffe
         actions: [{ index: 0, label: "Next", visible: true, disabled: false }],
         tabs: [
           { ...formTab, active: false },
-          { id: "tab1", url: postingAUrl, title: "Posting A", active: true, primary: false },
+          {
+            id: "tab1",
+            url: postingAUrl,
+            title: "Posting A",
+            active: true,
+            primary: false,
+          },
         ],
       });
       return Promise.resolve({ ok: true as const, url: postingAUrl });
@@ -13958,7 +13995,14 @@ test("auxiliary ATS retention handles same-URL wizard steps, evicts across diffe
           url: postingAUrl,
           stepLabel: "Step 2: Questions",
           controls: [],
-          actions: [{ index: 0, label: "Other posting", visible: true, disabled: false }],
+          actions: [
+            {
+              index: 0,
+              label: "Other posting",
+              visible: true,
+              disabled: false,
+            },
+          ],
         });
       } else {
         // Navigate to Posting B on the same ATS origin.
@@ -13966,7 +14010,9 @@ test("auxiliary ATS retention handles same-URL wizard steps, evicts across diffe
           url: postingBUrl,
           stepLabel: null,
           controls: [],
-          actions: [{ index: 0, label: "Submit", visible: true, disabled: false }],
+          actions: [
+            { index: 0, label: "Submit", visible: true, disabled: false },
+          ],
         });
       }
       return Promise.resolve({ ok: true, observedValue: "clicked" });
@@ -13980,10 +14026,18 @@ test("auxiliary ATS retention handles same-URL wizard steps, evicts across diffe
         { name: "upload", args: { ref: "c0", documentId: "doc_cv_a" } },
         { name: "click", args: { ref: "a0" } },
         { name: "click", args: { ref: "a0" } },
-        { name: "submit_application", id: "send-posting-b", args: { ref: "a0" } },
+        {
+          name: "submit_application",
+          id: "send-posting-b",
+          args: { ref: "a0" },
+        },
         {
           name: "record_send_outcome",
-          args: { sendCallId: "send-posting-b", outcome: "confirmed", evidence: "Sent." },
+          args: {
+            sendCallId: "send-posting-b",
+            outcome: "confirmed",
+            evidence: "Sent.",
+          },
         },
         done,
       ]),
@@ -13994,7 +14048,13 @@ test("auxiliary ATS retention handles same-URL wizard steps, evicts across diffe
         entry.uploadedFiles.some((f) => f.fileName === "resume-a.pdf"),
       ),
     ).toBe(true);
-    expect(submitApplication.mock.calls[0]?.[1]).toBeUndefined();
+    expect(submitApplication.mock.calls[0]?.[1]).toMatchObject({
+      observation: { pageUrl: postingBUrl },
+      review: {
+        reviewFilled: [],
+        reviewAttachments: [],
+      },
+    });
   }
 
   // Subcase B: Failed press with CV A -> replace with CV B -> advance to /apply/review -> own_browser.
@@ -14009,7 +14069,16 @@ test("auxiliary ATS retention handles same-URL wizard steps, evicts across diffe
     const source = {
       ...page({
         url: aggregatorUrl,
-        links: [{ index: 0, label: "Apply", href: postingAUrl, target: "", topOffset: 0, visible: true }],
+        links: [
+          {
+            index: 0,
+            label: "Apply",
+            href: postingAUrl,
+            target: "",
+            topOffset: 0,
+            visible: true,
+          },
+        ],
       }),
       tabs: [formTab],
     };
@@ -14065,7 +14134,13 @@ test("auxiliary ATS retention handles same-URL wizard steps, evicts across diffe
         ],
         tabs: [
           { ...formTab, active: false },
-          { id: "tab1", url: postingAUrl, title: "Posting A", active: true, primary: false },
+          {
+            id: "tab1",
+            url: postingAUrl,
+            title: "Posting A",
+            active: true,
+            primary: false,
+          },
         ],
       });
       return Promise.resolve({ ok: true as const, url: postingAUrl });
@@ -14091,7 +14166,11 @@ test("auxiliary ATS retention handles same-URL wizard steps, evicts across diffe
       return Promise.resolve({ ok: true, observedValue: "clicked" });
     };
     input.hands.closeAuxiliaryTabs = () => {
-      Object.assign(source, { url: aggregatorUrl, controls: [], tabs: [formTab] });
+      Object.assign(source, {
+        url: aggregatorUrl,
+        controls: [],
+        tabs: [formTab],
+      });
       return Promise.resolve();
     };
 
@@ -14100,7 +14179,11 @@ test("auxiliary ATS retention handles same-URL wizard steps, evicts across diffe
       model([
         { name: "open_tab", args: { url: postingAUrl } },
         { name: "upload", args: { ref: "c0", documentId: "doc_cv_a" } },
-        { name: "submit_application", id: "send-cv-a-failed", args: { ref: "a0" } },
+        {
+          name: "submit_application",
+          id: "send-cv-a-failed",
+          args: { ref: "a0" },
+        },
         { name: "upload", args: { ref: "c0", documentId: "doc_cv_b" } },
         { name: "click", args: { ref: "a1" } },
         {
@@ -14109,7 +14192,10 @@ test("auxiliary ATS retention handles same-URL wizard steps, evicts across diffe
             reason: "Blocked at review step.",
             needsPerson: true,
             forPerson: [
-              { onPage: "own_browser", instructions: "Finish in your browser." },
+              {
+                onPage: "own_browser",
+                instructions: "Finish in your browser.",
+              },
             ],
           },
         },
@@ -14141,7 +14227,16 @@ test("auxiliary ATS retention handles same-URL wizard steps, evicts across diffe
     const source = {
       ...page({
         url: aggregatorUrl,
-        links: [{ index: 0, label: "Apply", href: postingAUrl, target: "", topOffset: 0, visible: true }],
+        links: [
+          {
+            index: 0,
+            label: "Apply",
+            href: postingAUrl,
+            target: "",
+            topOffset: 0,
+            visible: true,
+          },
+        ],
       }),
       tabs: [formTab],
     };
@@ -14194,7 +14289,13 @@ test("auxiliary ATS retention handles same-URL wizard steps, evicts across diffe
         ],
         tabs: [
           { ...formTab, active: false },
-          { id: "tab1", url: postingAUrl, title: "Posting A", active: true, primary: false },
+          {
+            id: "tab1",
+            url: postingAUrl,
+            title: "Posting A",
+            active: true,
+            primary: false,
+          },
         ],
       });
       return Promise.resolve({ ok: true as const, url: postingAUrl });
@@ -14221,7 +14322,11 @@ test("auxiliary ATS retention handles same-URL wizard steps, evicts across diffe
       return Promise.resolve({ ok: true, observedValue: uploaded.name });
     };
     input.hands.closeAuxiliaryTabs = () => {
-      Object.assign(source, { url: aggregatorUrl, controls: [], tabs: [formTab] });
+      Object.assign(source, {
+        url: aggregatorUrl,
+        controls: [],
+        tabs: [formTab],
+      });
       return Promise.resolve();
     };
     const result = await runApplyAgent(
@@ -14236,7 +14341,10 @@ test("auxiliary ATS retention handles same-URL wizard steps, evicts across diffe
             reason: "Handing off.",
             needsPerson: true,
             forPerson: [
-              { onPage: "own_browser", instructions: "Finish in your browser." },
+              {
+                onPage: "own_browser",
+                instructions: "Finish in your browser.",
+              },
             ],
           },
         },
@@ -14261,7 +14369,16 @@ test("auxiliary ATS retention handles same-URL wizard steps, evicts across diffe
           value: "",
         },
       ],
-      links: [{ index: 0, label: "Apply", href: postingAUrl, target: "", topOffset: 0, visible: true }],
+      links: [
+        {
+          index: 0,
+          label: "Apply",
+          href: postingAUrl,
+          target: "",
+          topOffset: 0,
+          visible: true,
+        },
+      ],
     });
     const input = config(source);
     input.application.startingUrl = aggregatorUrl;
@@ -14293,7 +14410,10 @@ test("auxiliary ATS retention handles same-URL wizard steps, evicts across diffe
             reason: "Turnstile blocked.",
             needsPerson: true,
             forPerson: [
-              { onPage: "own_browser", instructions: "Finish in your browser." },
+              {
+                onPage: "own_browser",
+                instructions: "Finish in your browser.",
+              },
             ],
           },
         },
@@ -14302,5 +14422,339 @@ test("auxiliary ATS retention handles same-URL wizard steps, evicts across diffe
     expect(
       result.reviewFilled?.map(({ label, answer }) => [label, answer.value]),
     ).toEqual([["Full name", "Alex Synthetic"]]);
+  }
+});
+
+test("auxiliary-tab post-submit finish completes on the first turn even when closing tabs or re-reading the primary tab throws, and preserves employer URL, answers, and verified CV", async () => {
+  const boardUrl = "https://board.example.test/remote-jobs/acme-engineer";
+  const atsUrl = "https://apply.employer.test/acme/engineer";
+  const cvBytes = new TextEncoder().encode("%PDF-1.4 synthetic cv");
+  const cvSha256 = createHash("sha256").update(cvBytes).digest("hex");
+
+  for (const failureMode of [
+    "read_primary_throws",
+    "close_tabs_throws",
+  ] as const) {
+    const formTab = {
+      id: "form",
+      url: boardUrl,
+      title: "Job Board Listing",
+      active: true,
+      primary: true,
+    };
+    const source = {
+      ...page({
+        url: boardUrl,
+        links: [
+          {
+            index: 0,
+            label: "Apply for position",
+            href: atsUrl,
+            target: "_blank",
+            topOffset: 0,
+            visible: true,
+          },
+        ],
+      }),
+      tabs: [formTab],
+    };
+    const submitApplication = vi.fn<
+      NonNullable<ApplyAgentConfig["submitApplication"]>
+    >(() =>
+      Promise.resolve({
+        outcome: "outcome_uncertain" as const,
+        sendCallId: `send-${failureMode}`,
+        content: `Send ledger: sendCallId=send-${failureMode}, outcome_uncertain.`,
+      }),
+    );
+    const recordSendOutcome = vi.fn<
+      NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+    >(() =>
+      Promise.resolve({
+        recorded: true,
+        sendCallId: `send-${failureMode}`,
+        content: "Recorded confirmed for send.",
+      }),
+    );
+    const input = config(source, { submitApplication, recordSendOutcome });
+    input.authority.mode = "autonomous_submit";
+    input.application.startingUrl = boardUrl;
+    input.sources.documents = [
+      {
+        id: "doc_cv",
+        fileName: "alex-resume.pdf",
+        label: "Tailored CV",
+        kind: "resume",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(cvBytes),
+      },
+    ];
+    let closedAuxTabs = false;
+    input.hands.openTab = () => {
+      Object.assign(source, {
+        url: atsUrl,
+        headings: [{ level: 1, text: "Apply for Engineer" }],
+        controls: [
+          {
+            ...nameControl(),
+            index: 0,
+            id: "full-name",
+            name: "fullName",
+            label: "Full Name",
+            value: "",
+          },
+          {
+            ...nameControl(),
+            index: 1,
+            id: "resume",
+            name: "resume",
+            inputType: "file",
+            fileControlKey: "slot-resume",
+            label: "Resume / CV",
+            value: "",
+            upload: { described: "", nearby: "", shown: false, inputFiles: [] },
+          },
+        ],
+        actions: [
+          {
+            index: 0,
+            label: "Submit Application",
+            visible: true,
+            disabled: false,
+          },
+        ],
+        tabs: [
+          { ...formTab, active: false },
+          {
+            id: "tab1",
+            url: atsUrl,
+            title: "Acme Application",
+            active: true,
+            primary: false,
+          },
+        ],
+      });
+      return Promise.resolve({ ok: true as const, url: atsUrl });
+    };
+    input.hands.uploadFile = (_ref, uploaded) => {
+      const c = source.controls[1];
+      c.value = uploaded.name;
+      c.upload = {
+        described: uploaded.name,
+        nearby: uploaded.name,
+        shown: true,
+        fileName: uploaded.name,
+        selectedFileName: uploaded.name,
+        inputFiles: [{ name: uploaded.name, size: uploaded.bytes.length }],
+        network: "accepted",
+      };
+      return Promise.resolve({ ok: true, observedValue: uploaded.name });
+    };
+    const originalObserve = input.hands.observe.bind(input.hands);
+    input.hands.observe = async () => {
+      if (closedAuxTabs && failureMode === "read_primary_throws") {
+        throw new TypeError(
+          "Array.from.entries is not a function or its return value is not iterable",
+        );
+      }
+      return originalObserve();
+    };
+    input.hands.closeAuxiliaryTabs = () => {
+      closedAuxTabs = true;
+      if (failureMode === "close_tabs_throws") {
+        return Promise.reject(
+          new Error("Target page, context or browser has been closed"),
+        );
+      }
+      Object.assign(source, { url: boardUrl, controls: [], tabs: [formTab] });
+      return Promise.resolve();
+    };
+
+    const client = model([
+      { name: "open_tab", args: { url: atsUrl } },
+      { name: "type", args: { ref: "c0", text: "Alex Synthetic" } },
+      { name: "upload", args: { ref: "c1", documentId: "doc_cv" } },
+      {
+        name: "submit_application",
+        id: `send-${failureMode}`,
+        args: { ref: "a0" },
+      },
+      {
+        name: "record_send_outcome",
+        args: {
+          sendCallId: `send-${failureMode}`,
+          outcome: "confirmed",
+          evidence: "Confirmation banner displayed.",
+        },
+      },
+      {
+        name: "finish",
+        args: { reason: "Application submitted and confirmed." },
+      },
+    ]);
+    const result = await runApplyAgent(input, client);
+
+    // Finished on the very first finish call — zero retry loop!
+    expect(vi.mocked(client.chatWithTools)).toHaveBeenCalledTimes(6);
+    expect(result.outcome).toBe("submitted");
+    expect(result.finalUrl).toBe(atsUrl);
+    expect(
+      result.reviewFilled?.map(({ label, answer }) => [label, answer.value]),
+    ).toEqual([["Full Name", "Alex Synthetic"]]);
+    expect(result.reviewAttachments).toEqual([
+      expect.objectContaining({
+        controlLabel: "Resume / CV",
+        fileName: "alex-resume.pdf",
+        documentId: "doc_cv",
+        savedSha256: cvSha256,
+      }),
+    ]);
+
+    // Pre-press snapshot recorded the employer ATS URL, answer, and promoted CV.
+    const prePressArg = submitApplication.mock.calls[0]?.[1];
+    expect(prePressArg).toMatchObject({
+      observation: { pageUrl: atsUrl, headings: ["Apply for Engineer"] },
+      review: {
+        reviewAttachments: [
+          expect.objectContaining({
+            controlLabel: "Resume / CV",
+            fileName: "alex-resume.pdf",
+            savedSha256: cvSha256,
+          }),
+        ],
+      },
+    });
+    expect(
+      prePressArg?.review.reviewFilled?.map(({ label, answer }) => [
+        label,
+        answer.value,
+      ]),
+    ).toEqual([["Full Name", "Alex Synthetic"]]);
+
+    // Harness told the model clearly to call finish right after confirmation.
+    const promptsJson = JSON.stringify(
+      vi.mocked(client.chatWithTools).mock.calls,
+    );
+    expect(promptsJson).toContain(
+      "This submission is confirmed in the send ledger. Call finish now to complete the application and release the browser tab.",
+    );
+  }
+});
+
+test("finish completes cleanly when initial readPage fails and when confirming an out-of-band auxiliary employer send via finish.sendOutcome", async () => {
+  // Case 1: Initial observe throws so page === null when finish runs.
+  {
+    const source = page({ url: "https://broken.example.test/job" });
+    const input = config(source);
+    input.hands.observe = () => Promise.reject(new Error("Page read crashed"));
+    const client = model([
+      {
+        name: "finish",
+        args: {
+          reason: "Could not read broken page.",
+          stuck: true,
+        },
+      },
+    ]);
+    const result = await runApplyAgent(input, client);
+    expect(vi.mocked(client.chatWithTools)).toHaveBeenCalledTimes(1);
+    expect(result.outcome).toBe("stuck");
+  }
+
+  // Case 2: Out-of-band send on a bound employer auxiliary tab confirmed via finish.sendOutcome.
+  {
+    const boardUrl = "https://board.example.test/jobs/99";
+    const atsUrl = "https://jobs.employer.test/role-99";
+    const formTab = {
+      id: "form",
+      url: boardUrl,
+      title: "Board",
+      active: true,
+      primary: true,
+    };
+    const source = {
+      ...page({
+        url: boardUrl,
+        links: [
+          {
+            index: 0,
+            label: "Apply",
+            href: atsUrl,
+            target: "_blank",
+            topOffset: 0,
+            visible: true,
+          },
+        ],
+      }),
+      tabs: [formTab],
+    };
+    const recordSendOutcome = vi.fn<
+      NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+    >(() =>
+      Promise.resolve({
+        recorded: true,
+        sendCallId: "out-of-band-1",
+        content: "Recorded confirmed.",
+      }),
+    );
+    const input = config(source, { recordSendOutcome });
+    input.authority.mode = "autonomous_submit";
+    input.application.startingUrl = boardUrl;
+    input.hands.openTab = () => {
+      Object.assign(source, {
+        url: atsUrl,
+        controls: [
+          {
+            ...nameControl(),
+            index: 0,
+            id: "candidate-name",
+            name: "candidateName",
+            label: "Candidate Name",
+            value: "",
+          },
+        ],
+        tabs: [
+          { ...formTab, active: false },
+          {
+            id: "tab1",
+            url: atsUrl,
+            title: "Employer ATS",
+            active: true,
+            primary: false,
+          },
+        ],
+      });
+      return Promise.resolve({ ok: true as const, url: atsUrl });
+    };
+    input.hands.closeAuxiliaryTabs = () => {
+      Object.assign(source, { url: boardUrl, controls: [], tabs: [formTab] });
+      return Promise.resolve();
+    };
+    const client = model([
+      { name: "open_tab", args: { url: atsUrl } },
+      { name: "type", args: { ref: "c0", text: "Alex Synthetic" } },
+      {
+        name: "finish",
+        args: {
+          reason: "Confirmed submitted on employer page.",
+          sendOutcome: {
+            outcome: "confirmed",
+            evidence: "Application received banner shown.",
+          },
+        },
+      },
+    ]);
+    const result = await runApplyAgent(input, client);
+    expect(result.outcome).toBe("submitted");
+    expect(result.finalUrl).toBe(atsUrl);
+    expect(
+      result.reviewFilled?.map(({ label, answer }) => [label, answer.value]),
+    ).toEqual([["Candidate Name", "Alex Synthetic"]]);
+    expect(recordSendOutcome).toHaveBeenCalledWith(
+      expect.objectContaining({
+        outcome: "confirmed",
+        pageUrl: atsUrl,
+      }),
+    );
   }
 });

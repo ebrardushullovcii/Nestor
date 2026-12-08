@@ -1257,7 +1257,10 @@ export function collectApplyDocumentSnapshot(
       const clone = element.cloneNode(true) as Element;
       const originals = element.querySelectorAll("*");
       const copies = clone.querySelectorAll("*");
-      for (const [index, child] of Array.from(originals).entries()) {
+      // Avoid Array.prototype.entries() inside page evaluation: Prototype.js 1.7.3
+      // overrides Array.prototype.entries to return elements rather than [i, el] pairs.
+      for (let index = 0; index < originals.length; index += 1) {
+        const child = originals[index]!;
         if (omit?.(child) || child.matches(labelNoise)) copies[index]?.remove();
         else {
           const { display, visibility } = getComputedStyle(child);
@@ -1570,9 +1573,11 @@ export function collectApplyDocumentSnapshot(
         .filter(Boolean);
     };
 
-    const roots = Array.from(
-      new Set(elements.map((element) => element.getRootNode())),
-    );
+    // Avoid Array.from(Set) inside page evaluation: Prototype.js 1.7.3 sets
+    // Array.from = $A, which reads .length and returns [] for ES6 Sets.
+    const roots = [
+      ...new Set(elements.map((element) => element.getRootNode())),
+    ];
     const scopeKeyFor = (element: Element): string => {
       const root = element.getRootNode();
       const rootIndex = roots.indexOf(root);
@@ -2101,10 +2106,13 @@ export function collectApplyDocumentSnapshot(
       }
       const style = window.getComputedStyle(input);
       const rect = input.getBoundingClientRect();
-      const inputFiles = Array.from(input.files ?? [], ({ name, size }) => ({
-        name,
-        size,
-      }));
+      const inputFiles: Array<{ name: string; size: number }> = [];
+      if (input.files) {
+        for (let index = 0; index < input.files.length; index += 1) {
+          const file = input.files[index];
+          if (file) inputFiles.push({ name: file.name, size: file.size });
+        }
+      }
       const firstFile = inputFiles[0];
       return {
         described,

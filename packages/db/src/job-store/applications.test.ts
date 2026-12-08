@@ -6168,3 +6168,362 @@ it("large employer invalidation (>200 view-deferred found rows) emits only prior
     },
   ).toEqual({ n: foundSiblings.length });
 });
+
+it("backfills missing application_details (review_json and execution_json) across followSendLedger, recordSubmission, and reportSendByPerson without clobbering richer details or fabricating operator_confirmation answers", () => {
+  const { jobs, applications } = open();
+  const [jobFollow, jobRefresh, jobOperator, jobCrossAttempt] = add(
+    jobs,
+    4,
+  ) as [number, number, number, number];
+  const at = "2026-12-08T01:30:00.000Z";
+  const makeResume = (
+    jobId: number,
+    sha: string,
+  ): ApplicationResumeArtifact => ({
+    id: `resume_${jobId}`,
+    jobId: String(jobId),
+    source: "tailored_export",
+    fileName: "alex-resume.pdf",
+    sourceDocumentId: null,
+    exportArtifactId: null,
+    filePath: path.resolve(`resume-${jobId}.pdf`),
+    sha256: sha,
+    approvedAt: at,
+  });
+  const makeReceipt = (
+    id: number,
+    jobId: number,
+    attempt: number,
+    key: string,
+    kind:
+      | "employer_site_state"
+      | "operator_confirmation" = "employer_site_state",
+  ) =>
+    SubmissionOutcomeRecordSchema.parse({
+      id: `receipt_${id}_${attempt}`,
+      preflightId: `pre_${id}_${attempt}`,
+      idempotencyKey: key,
+      authorityEnvelopeId: "env_1",
+      authorityRevision: 1,
+      jobId: String(jobId),
+      applicationRecordId: `application_${id}`,
+      runId: `application_run_${id}`,
+      resultId: `application_${id}_attempt_${attempt}`,
+      outcome: "submitted",
+      attemptedAt: at,
+      verifiedAt: at,
+      evidence: [
+        {
+          id: `ev_${id}`,
+          kind,
+          observedAt: at,
+          destination: {
+            origin: "https://ats.employer.test",
+            safePath: "/roles/engineer",
+          },
+          artifactRefId: null,
+          summary: "Application received.",
+        },
+      ],
+      retry: { eligible: false, blockReason: "submission_confirmed" },
+    });
+
+  // Case 1: followSendLedger after manual Stop when execution_json and review_json are NULL.
+  // Backfills from application_attempt_progress send snapshot + usage while keeping verified PDF.
+  applications.applyJobs({ selection: { ids: [jobFollow] } });
+  const rowFollow = applications.claimNext()!;
+  const shaFollow = "aa".repeat(32);
+  expect(
+    applications.setResumeArtifact(
+      rowFollow.id,
+      rowFollow.attempt,
+      makeResume(jobFollow, shaFollow),
+      "digest-1",
+    ),
+  ).toBe(true);
+  applications.saveAttemptProgress(rowFollow.id, rowFollow.attempt, {
+    pageUrl: "https://ats.employer.test/roles/engineer",
+    step: { label: null, index: null, total: null },
+    filledFields: ["Full Name", "Email"],
+    filledValues: [
+      { field: "Full Name", value: "Alex Synthetic" },
+      { field: "Email", value: "alex@example.test" },
+    ],
+    uploadedFiles: [
+      {
+        field: "Resume / CV",
+        fileName: "alex-resume.pdf",
+        documentId: "doc_cv",
+      },
+    ],
+    uploadReceipts: [
+      {
+        field: "Resume / CV",
+        label: "Tailored CV",
+        fileName: "alex-resume.pdf",
+        documentId: "doc_cv",
+        savedSha256: shaFollow,
+        origin: "https://ats.employer.test",
+        pageUrl: "https://ats.employer.test/roles/engineer",
+      },
+      {
+        field: "Old Attachment",
+        label: "Removed CV",
+        fileName: "removed.pdf",
+        origin: "https://ats.employer.test",
+        pageUrl: "https://ats.employer.test/roles/engineer",
+      },
+    ],
+    invalidatedUploadReceipts: [
+      {
+        field: "Old Attachment",
+        fileName: "removed.pdf",
+        origin: "https://ats.employer.test",
+        pageUrl: "https://ats.employer.test/roles/engineer",
+        reason: "removed",
+      },
+    ],
+    sends: [
+      {
+        sendCallId: "send_follow_1",
+        observation: {
+          pageUrl: "https://ats.employer.test/roles/engineer",
+          headings: ["Engineer Role"],
+          step: { label: null, index: null, total: null },
+          answeredFields: ["Full Name", "Email"],
+          missingRequiredFields: [],
+          invalidFields: [],
+        },
+        review: {
+          siteLabel: "Synthetic Corp",
+          pageUrl: "https://ats.employer.test/roles/engineer",
+          answers: [
+            {
+              question: "Full Name",
+              answer: "Alex Synthetic",
+              source: "your profile",
+              written: false,
+              groundedIn: [],
+            },
+          ],
+          attachments: [
+            {
+              field: "Resume / CV",
+              label: "Tailored CV",
+              fileName: "alex-resume.pdf",
+              documentId: "doc_cv",
+              savedSha256: shaFollow,
+            },
+          ],
+          letter: null,
+          waitingOnYou: [],
+          preparedAt: at,
+        },
+      },
+    ],
+    usage: {
+      calls: 7,
+      inputTokens: 4000,
+      cachedInputTokens: 2000,
+      outputTokens: 300,
+      reasoningTokens: 0,
+      unreportedCalls: 0,
+    },
+  });
+  expect(applications.stop(rowFollow.id)).toBe(true);
+  expect(
+    applications.followSendLedger(
+      rowFollow.id,
+      rowFollow.attempt,
+      makeReceipt(rowFollow.id, jobFollow, rowFollow.attempt, "send_follow_1"),
+    ),
+  ).toBe(true);
+  const workFollow = applications.getWork(rowFollow.id);
+  expect(workFollow?.execution.state).toBe("submitted");
+  expect(workFollow?.execution.outcome).toBe("submitted");
+  expect(workFollow?.execution.applyUsageTotals?.calls).toBe(7);
+  expect(workFollow?.reviewCard?.pageUrl).toBe(
+    "https://ats.employer.test/roles/engineer",
+  );
+  expect(workFollow?.reviewCard?.answers).toEqual([
+    expect.objectContaining({
+      question: "Full Name",
+      answer: "Alex Synthetic",
+    }),
+  ]);
+  expect(workFollow?.reviewCard?.attachments).toEqual([
+    expect.objectContaining({
+      field: "Resume / CV",
+      fileName: "alex-resume.pdf",
+      savedSha256: shaFollow,
+    }),
+  ]);
+
+  // Case 2: Already-saved early-confirmation details keep richer review_json
+  // and refresh applyUsageTotals if extra turns ran before followSendLedger.
+  applications.applyJobs({ selection: { ids: [jobRefresh] } });
+  const rowRefresh = applications.claimNext()!;
+  const shaRefresh = "bb".repeat(32);
+  expect(
+    applications.saveWork(rowRefresh.id, {
+      attempt: rowRefresh.attempt,
+      resumeArtifact: makeResume(jobRefresh, shaRefresh),
+      execution: ApplyExecutionResultSchema.parse({
+        state: "submitted",
+        summary: "Early confirmation.",
+        detail: "Early confirmation.",
+        submittedAt: at,
+        outcome: "submitted",
+        checkpoints: [
+          {
+            id: `checkpoint_${jobRefresh}_confirmed`,
+            at,
+            label: "Application submitted",
+            detail: "Early confirmation.",
+            state: "submitted",
+            visualEvidence: [],
+          },
+        ],
+        nextActionLabel: null,
+        applyUsageTotals: {
+          calls: 5,
+          inputTokens: 1000,
+          cachedInputTokens: 0,
+          outputTokens: 100,
+          reasoningTokens: 0,
+          unreportedCalls: 0,
+          preparationAttempts: 1,
+        },
+      }),
+      reviewCard: {
+        siteLabel: "KeepRich Co",
+        pageUrl: "https://ats.employer.test/rich",
+        answers: [
+          {
+            question: "Why here?",
+            answer: "Great mission.",
+            source: "your profile",
+            written: true,
+            groundedIn: [],
+          },
+        ],
+        attachments: [],
+        letter: null,
+        waitingOnYou: [],
+        preparedAt: at,
+      },
+      authorityEnvelopeId: "env_1",
+      profileDigest: "digest-2",
+    }),
+  ).toBe(true);
+  applications.saveAttemptProgress(rowRefresh.id, rowRefresh.attempt, {
+    pageUrl: "https://ats.employer.test/rich",
+    step: { label: null, index: null, total: null },
+    filledFields: [],
+    uploadedFiles: [],
+    usage: {
+      calls: 9,
+      inputTokens: 2500,
+      cachedInputTokens: 500,
+      outputTokens: 220,
+      reasoningTokens: 0,
+      unreportedCalls: 0,
+    },
+  });
+  expect(applications.stop(rowRefresh.id)).toBe(true);
+  expect(
+    applications.followSendLedger(
+      rowRefresh.id,
+      rowRefresh.attempt,
+      makeReceipt(
+        rowRefresh.id,
+        jobRefresh,
+        rowRefresh.attempt,
+        "send_refresh_1",
+      ),
+    ),
+  ).toBe(true);
+  const workRefresh = applications.getWork(rowRefresh.id);
+  expect(workRefresh?.reviewCard?.answers[0]?.answer).toBe("Great mission.");
+  expect(workRefresh?.execution.applyUsageTotals?.calls).toBe(9);
+
+  // Case 3: operator_confirmation without a send snapshot writes execution_json
+  // without fabricating review_json answers from unrelated progress.
+  applications.applyJobs({ selection: { ids: [jobOperator] } });
+  const rowOp = applications.claimNext()!;
+  expect(
+    applications.setResumeArtifact(
+      rowOp.id,
+      rowOp.attempt,
+      makeResume(jobOperator, "cc".repeat(32)),
+      "digest-3",
+    ),
+  ).toBe(true);
+  applications.saveAttemptProgress(rowOp.id, rowOp.attempt, {
+    pageUrl: "https://ats.employer.test/external",
+    step: { label: null, index: null, total: null },
+    filledFields: ["Draft Note"],
+    filledValues: [{ field: "Draft Note", value: "Never sent via Nestor" }],
+    uploadedFiles: [],
+  });
+  expect(
+    applications.reportSendByPerson(
+      rowOp.id,
+      makeReceipt(
+        rowOp.id,
+        jobOperator,
+        rowOp.attempt,
+        "send_operator_1",
+        "operator_confirmation",
+      ),
+    ),
+  ).toBe(true);
+  const workOp = applications.getWork(rowOp.id);
+  expect(workOp?.execution.state).toBe("submitted");
+  expect(workOp?.reviewCard).toBeNull();
+
+  // Case 4: Cross-attempt followSendLedger with a prior-attempt receipt restores
+  // archived resume + Attempt 1 progress details when Attempt 2 has NULL details.
+  applications.applyJobs({ selection: { ids: [jobCrossAttempt] } });
+  const rowCross1 = applications.claimNext()!;
+  const shaCross1 = "dd".repeat(32);
+  expect(
+    applications.setResumeArtifact(
+      rowCross1.id,
+      rowCross1.attempt,
+      makeResume(jobCrossAttempt, shaCross1),
+      "digest-4",
+    ),
+  ).toBe(true);
+  applications.saveAttemptProgress(rowCross1.id, rowCross1.attempt, {
+    pageUrl: "https://ats.employer.test/attempt-1",
+    step: { label: null, index: null, total: null },
+    filledFields: ["City"],
+    filledValues: [{ field: "City", value: "Berlin" }],
+    uploadedFiles: [],
+  });
+  applications.recoverPreparation();
+  const rowCross2 = applications.claimNext()!;
+  expect(rowCross2.attempt).toBe(2);
+  expect(
+    applications.setResumeArtifact(
+      rowCross2.id,
+      rowCross2.attempt,
+      makeResume(jobCrossAttempt, "ee".repeat(32)),
+      "digest-4",
+    ),
+  ).toBe(true);
+  expect(
+    applications.followSendLedger(
+      rowCross2.id,
+      rowCross2.attempt,
+      makeReceipt(rowCross2.id, jobCrossAttempt, 1, "send_cross_1"),
+    ),
+  ).toBe(true);
+  const workCross = applications.getWork(rowCross2.id);
+  expect(workCross?.attempt).toBe(1);
+  expect(workCross?.resumeArtifact.sha256).toBe(shaCross1);
+  expect(workCross?.reviewCard?.answers).toEqual([
+    expect.objectContaining({ question: "City", answer: "Berlin" }),
+  ]);
+});
