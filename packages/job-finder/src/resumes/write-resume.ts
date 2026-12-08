@@ -27,6 +27,7 @@ import {
   applyResumeLanguage,
   collectResumeLanguageFields,
   hasUntranslatedResumeSourceProse,
+  ResumeTighteningOutputError,
   tightenLocalizedResumeLanguage,
   writeResumeLanguage,
 } from "../internal/resume-workspace-language";
@@ -318,10 +319,7 @@ async function writeJobResume(
         previewSignal && signal
           ? AbortSignal.any([previewSignal, signal])
           : (previewSignal ?? signal);
-      const preview = sanitize(
-        assemble(draft, template.id),
-        draft.coreSkills,
-      );
+      const preview = sanitize(assemble(draft, template.id), draft.coreSkills);
       const rendered = await deps.documentManager.renderResumeArtifact({
         ...(checkSignal ? { signal: checkSignal } : {}),
         job,
@@ -404,16 +402,26 @@ async function writeJobResume(
       const prevPages = rendered.pageCount;
       const prevLines = rendered.lastPageLineCount ?? null;
       const prevFill = rendered.lastPageFillRatio ?? null;
-      const tightened = await tightenLocalizedResumeLanguage({
-        aiClient: deps.aiClient,
-        draft: localized,
-        job,
-        pageCount: prevPages,
-        targetPageCount: localized.targetPageCount,
-        lastPageFillRatio: prevFill,
-        lastPageLineCount: prevLines,
-        ...(signal ? { signal } : {}),
-      });
+      let tightened: Awaited<ReturnType<typeof tightenLocalizedResumeLanguage>>;
+      try {
+        tightened = await tightenLocalizedResumeLanguage({
+          aiClient: deps.aiClient,
+          draft: localized,
+          job,
+          pageCount: prevPages,
+          targetPageCount: localized.targetPageCount,
+          lastPageFillRatio: prevFill,
+          lastPageLineCount: prevLines,
+          ...(signal ? { signal } : {}),
+        });
+      } catch (error) {
+        if (error instanceof ResumeTighteningOutputError) {
+          // localized is already a complete, valid translated draft; do not fail
+          // resume generation if an optional tightening response is malformed.
+          break;
+        }
+        throw error;
+      }
       if (!tightened.changed) break;
       const nextRendered = await measureLocalized(tightened.draft);
       const nextPages = nextRendered.pageCount ?? null;

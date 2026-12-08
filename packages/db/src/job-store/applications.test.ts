@@ -20,6 +20,7 @@ import {
   createApplicationStore,
   createSavedAnswersStore,
   readFitCompanyApplicationHistory,
+  readSameUrlSendLedgerMatches,
   readSavedApplicationAnswers,
   readSavedCountryOptionFallbacks,
   readSavedFitAnswers,
@@ -7810,4 +7811,285 @@ it("ensureConfirmedSubmissionDetails preserves pre-press sendSnapshot attachment
       savedSha256: sha,
     }),
   ]);
+});
+
+it("readSameUrlSendLedgerMatches surfaces cross-board submitted and unresolved uncertain sends while ignoring generic portals and settled uncertain rows", () => {
+  const { jobs, applications } = open();
+  const submittedAt = Date.parse("2026-12-01T10:00:00.000Z");
+  const ids = jobs.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      {
+        title: "Staff Platform Engineer",
+        company: "Acme Corp",
+        location: "Remote",
+        workModes: ["remote"],
+        url: "https://board-a.example.test/jobs/acme-platform",
+        applyUrl: "https://boards.greenhouse.io/acme/jobs/12345",
+        sourceId: "board-a",
+        sourceLabel: "Board A",
+        sourceJobId: "acme-1",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "Build distributed platforms.",
+        facts: {},
+      },
+      {
+        title: "Different Role",
+        company: "Acme Corp",
+        location: "Remote",
+        workModes: ["remote"],
+        url: "https://board-a.example.test/jobs/acme-other",
+        applyUrl: "https://boards.greenhouse.io/acme",
+        sourceId: "board-a",
+        sourceLabel: "Board A",
+        sourceJobId: "acme-2",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "Other role sharing a generic portal URL.",
+        facts: {},
+      },
+      {
+        title: "Uncertain Ledger Role",
+        company: "Northstar Labs",
+        location: "Remote",
+        workModes: ["remote"],
+        url: "https://jobs.ashbyhq.com/northstar/req-77",
+        applyUrl: "https://jobs.ashbyhq.com/northstar/req-77/application",
+        sourceId: "ashby",
+        sourceLabel: "Ashby",
+        sourceJobId: "northstar-77",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "Backend systems.",
+        facts: {},
+      },
+    ],
+  }).added;
+
+  const [submittedJobId, genericPortalJobId, uncertainJobId] = ids as [
+    number,
+    number,
+    number,
+  ];
+  // Confirmed submission on submittedJobId (with an extra recorded form URL in application_details).
+  jobs.setStage([submittedJobId, genericPortalJobId], "shortlisted");
+  approveOriginalResumesForTests(jobs, [submittedJobId, genericPortalJobId]);
+  applications.applyJobs({
+    selection: { ids: [submittedJobId, genericPortalJobId] },
+  });
+  const app1 = applications.claimNext()!;
+  const app2 = applications.claimNext()!;
+  const submittedApp = app1.jobId === submittedJobId ? app1 : app2;
+  const genericApp = app1.jobId === genericPortalJobId ? app1 : app2;
+
+  jobs
+    .sql(
+      `UPDATE applications
+       SET state = 'submitted', submitted_at = ?, updated_at = ?
+       WHERE id = ?`,
+    )
+    .run(submittedAt, submittedAt, submittedApp.id);
+  jobs
+    .sql(
+      `INSERT OR REPLACE INTO application_details
+       (application_id, attempt, resume_artifact_json, execution_json, review_json, profile_digest)
+       VALUES (?, 1, '{}', ?, ?, 'digest')`,
+    )
+    .run(
+      submittedApp.id,
+      JSON.stringify({
+        replay: { lastUrl: "https://ats.acme.example.test/apply/req-12345" },
+      }),
+      JSON.stringify({
+        pageUrl: "https://ats.acme.example.test/apply/req-12345",
+      }),
+    );
+
+  // Generic portal job is also submitted, but only shares generic portal URL https://boards.greenhouse.io/acme.
+  jobs
+    .sql(
+      `UPDATE applications
+       SET state = 'submitted', submitted_at = ?, updated_at = ?
+       WHERE id = ?`,
+    )
+    .run(submittedAt, submittedAt, genericApp.id);
+
+  // Add an unresolved uncertain ledger row and a settled uncertain ledger row in send_outcomes.
+  const unresolvedOutcome = SubmissionOutcomeRecordSchema.parse({
+    id: "outcome_unresolved_1",
+    preflightId: "pf_unresolved_1",
+    idempotencyKey: "idem_unresolved_1",
+    authorityEnvelopeId: "env_1",
+    authorityRevision: 1,
+    runId: "run_1",
+    jobId: String(uncertainJobId),
+    resultId: "res_1",
+    applicationRecordId: "app_ledger_1",
+    outcome: "outcome_uncertain",
+    attemptedAt: "2026-12-02T10:00:00.000Z",
+    verifiedAt: null,
+    evidence: [
+      {
+        id: "ev_1",
+        kind: "employer_site_state",
+        observedAt: "2026-12-02T10:00:05.000Z",
+        destination: {
+          origin: "https://jobs.ashbyhq.com",
+          safePath: "/northstar/req-77/application",
+        },
+        artifactRefId: null,
+        summary: "Submit timed out before confirmation.",
+      },
+    ],
+    retry: { eligible: false, blockReason: "outcome_uncertain" },
+    browserAction: {
+      reason: "timeout",
+      detail: "Timed out waiting for confirmation.",
+      actionAttempted: true,
+      actionIssued: true,
+      actionCompleted: false,
+      requestsObservedDuringAction: 1,
+    },
+  });
+  jobs
+    .sql(
+      `INSERT INTO send_outcomes (id, job_id, value)
+       VALUES (?, ?, ?)`,
+    )
+    .run(
+      unresolvedOutcome.id,
+      unresolvedOutcome.jobId,
+      JSON.stringify(unresolvedOutcome),
+    );
+  const settledUncertainOutcome = SubmissionOutcomeRecordSchema.parse({
+    ...unresolvedOutcome,
+    id: "outcome_settled_uncertain_1",
+    preflightId: "pf_settled_1",
+    idempotencyKey: "idem_settled_1",
+    outcome: "outcome_uncertain",
+  });
+  const settledFinalOutcome = SubmissionOutcomeRecordSchema.parse({
+    ...settledUncertainOutcome,
+    id: "outcome_settled_final_1",
+    outcome: "not_submitted",
+    retry: { eligible: false, blockReason: "policy_decision" },
+  });
+  for (const rec of [settledUncertainOutcome, settledFinalOutcome]) {
+    jobs
+      .sql(`INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)`)
+      .run(rec.id, rec.jobId, JSON.stringify(rec));
+  }
+
+  // Matches by specific applyUrl OR recorded form URL even with a completely different board URL / employer name.
+  const byApplyUrl = readSameUrlSendLedgerMatches(jobs, {
+    urls: [
+      "https://board-b.example.test/remote-jobs/acme-platform",
+      "https://boards.greenhouse.io/acme/jobs/12345?utm_source=boardb",
+    ],
+  });
+  expect(byApplyUrl).toHaveLength(1);
+  expect(byApplyUrl[0]).toMatchObject({
+    applicationId: submittedApp.id,
+    jobId: submittedJobId,
+    company: "Acme Corp",
+    title: "Staff Platform Engineer",
+    state: "submitted",
+  });
+
+  const byRecordedUrl = readSameUrlSendLedgerMatches(jobs, {
+    urls: ["https://ats.acme.example.test/apply/req-12345"],
+  });
+  expect(byRecordedUrl).toHaveLength(1);
+  expect(byRecordedUrl[0]?.applicationId).toBe(submittedApp.id);
+
+  // excludeApplicationId hides that application row (e.g. an active uncertain row on retry)
+  // without hiding unrelated submitted applications.
+  jobs.setStage([uncertainJobId], "shortlisted");
+  approveOriginalResumesForTests(jobs, [uncertainJobId]);
+  applications.applyJobs({ selection: { ids: [uncertainJobId] } });
+  const uncertainApp = applications.claimNext()!;
+  jobs
+    .sql(`UPDATE applications SET state = 'uncertain' WHERE id = ?`)
+    .run(uncertainApp.id);
+  const withSelf = readSameUrlSendLedgerMatches(jobs, {
+    urls: ["https://jobs.ashbyhq.com/northstar/req-77/application"],
+  });
+  expect(withSelf.some((m) => m.applicationId === uncertainApp.id)).toBe(true);
+  const withoutSelf = readSameUrlSendLedgerMatches(jobs, {
+    urls: ["https://jobs.ashbyhq.com/northstar/req-77/application"],
+    excludeApplicationId: uncertainApp.id,
+  });
+  expect(withoutSelf.some((m) => m.applicationId === uncertainApp.id)).toBe(
+    false,
+  );
+  // The unresolved send_outcomes ledger row still matches, while the settled uncertain pair is skipped.
+  expect(withoutSelf).toHaveLength(1);
+  expect(withoutSelf[0]).toMatchObject({
+    applicationId: null,
+    jobId: uncertainJobId,
+    company: "Northstar Labs",
+    state: "uncertain",
+  });
+
+  // Generic portal URLs never produce false cross-role collisions.
+  expect(
+    readSameUrlSendLedgerMatches(jobs, {
+      urls: ["https://boards.greenhouse.io/acme"],
+    }),
+  ).toEqual([]);
+
+  // Intermediate non-final navigation receipts visited while applying for role A
+  // must NEVER falsely match a distinct vacancy (role B) as already submitted,
+  // while role A's final receipt URL still matches role A.
+  jobs
+    .sql(
+      `UPDATE application_details
+       SET execution_json = ?
+       WHERE application_id = ?`,
+    )
+    .run(
+      JSON.stringify({
+        replay: { lastUrl: "https://ats.acme.example.test/apply/req-12345" },
+        stepReceipts: [
+          {
+            kind: "intermediate",
+            url: "https://ats.acme.example.test/apply/distinct-role-b",
+          },
+          {
+            kind: "final",
+            url: "https://ats.acme.example.test/apply/req-12345/confirmation",
+          },
+        ],
+      }),
+      submittedApp.id,
+    );
+  expect(
+    readSameUrlSendLedgerMatches(jobs, {
+      urls: ["https://ats.acme.example.test/apply/distinct-role-b"],
+    }),
+  ).toEqual([]);
+  const byFinalReceiptUrl = readSameUrlSendLedgerMatches(jobs, {
+    urls: ["https://ats.acme.example.test/apply/req-12345/confirmation"],
+  });
+  expect(byFinalReceiptUrl).toHaveLength(1);
+  expect(byFinalReceiptUrl[0]?.applicationId).toBe(submittedApp.id);
 });

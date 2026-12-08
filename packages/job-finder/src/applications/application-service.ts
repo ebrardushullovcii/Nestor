@@ -84,6 +84,7 @@ import {
 } from "@nestor/contracts";
 import {
   readFitCompanyApplicationHistory,
+  readSameUrlSendLedgerMatches,
   readSavedApplicationAnswers,
   readSavedCountryOptionFallbacks,
   readSavedFitAnswers,
@@ -1403,6 +1404,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                     readFitCompanyApplicationHistory(jobs, [company]).get(
                       normalizeEmployerKey(company),
                     ),
+                  readSameUrlSendLedgerMatches: (urls) =>
+                    readSameUrlSendLedgerMatches(jobs, {
+                      urls,
+                      excludeApplicationId: row.id,
+                    }),
                   readSavedAnswers: () => readSavedFitAnswers(jobs),
                   readCountryOptionFallbacks: (currentCountry) =>
                     readSavedCountryOptionFallbacks(jobs, currentCountry),

@@ -160,7 +160,10 @@ async function setupApplyEnv(options: {
   >;
   onDiscovery?: (
     discoveryOptions: AgentDiscoveryOptions,
-  ) => Promise<void> | void;
+  ) =>
+    | Promise<ReturnType<typeof DiscoveryRunResultSchema.parse> | void>
+    | ReturnType<typeof DiscoveryRunResultSchema.parse>
+    | void;
   readInputsWrapper?: (
     base: () => Promise<{
       profile: ReturnType<typeof createSeed>["profile"];
@@ -251,18 +254,23 @@ async function setupApplyEnv(options: {
 
   const discoveryCalls: Array<{
     url: string;
+    startingUrls: string[];
     siteInstructions: string[];
     navigationHostnames: string[];
+    userProfile: AgentDiscoveryOptions["userProfile"];
   }> = [];
   const runAgentDiscovery = vi.fn(
     async (_source: string, discoveryOptions: AgentDiscoveryOptions) => {
       const url = discoveryOptions.requestedListing!.url;
       discoveryCalls.push({
         url,
+        startingUrls: [...(discoveryOptions.startingUrls ?? [])],
         siteInstructions: [...(discoveryOptions.siteInstructions ?? [])],
         navigationHostnames: [...(discoveryOptions.navigationHostnames ?? [])],
+        userProfile: discoveryOptions.userProfile,
       });
-      await options.onDiscovery?.(discoveryOptions);
+      const customResult = await options.onDiscovery?.(discoveryOptions);
+      if (customResult) return customResult;
       const configured = options.readsByUrl?.[url];
       const resolved =
         typeof configured === "function" ? configured() : configured;
@@ -3041,5 +3049,331 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     expect(resume?.error).not.toContain("How many were kept");
     expect(env.store.getJob(jobId)?.stage).toBe("shortlisted");
     expect(env.createResumeDraft).not.toHaveBeenCalled();
+  });
+
+  it("starts pre-writer verification directly on a specific external employer applyUrl and keeps same-host or generic portals on job.url", async () => {
+    const env = await setupApplyEnv({
+      writeResumesOnShortlist: true,
+      tailoringMode: "balanced",
+      readsByUrl: {
+        "https://aggregator.example.test/jobs/210": {
+          canonicalUrl: "https://jobs.ats-employer.example.test/acme/req-210",
+          description: "Verified directly on employer ATS.",
+          requestedListingMatch: {
+            same: true,
+            reason: "Same role on employer ATS.",
+          },
+        },
+        "https://aggregator.example.test/jobs/211": {
+          description: "Verified via board page for same-host apply link.",
+        },
+        "https://aggregator.example.test/jobs/212": {
+          description: "Verified via board page for generic portal apply link.",
+        },
+      },
+    });
+
+    const ids = env.store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        makeJob(210, {
+          url: "https://aggregator.example.test/jobs/210",
+          applyUrl: "https://jobs.ats-employer.example.test/acme/req-210",
+        }),
+        makeJob(211, {
+          url: "https://aggregator.example.test/jobs/211",
+          applyUrl: "https://aggregator.example.test/apply/211",
+        }),
+        makeJob(212, {
+          url: "https://aggregator.example.test/jobs/212",
+          applyUrl: "https://boards.greenhouse.io/acme",
+        }),
+      ],
+    }).added as [number, number, number];
+
+    env.store.moveJobs({ selection: { ids }, to: "shortlisted" });
+    env.resumeService.start();
+
+    await vi.waitFor(
+      () => {
+        expect(ids.every((id) => env.resumes.get(id)?.state === "ready")).toBe(
+          true,
+        );
+      },
+      { timeout: 10_000 },
+    );
+
+    const directCall = env.discoveryCalls.find(
+      (call) => call.url === "https://aggregator.example.test/jobs/210",
+    );
+    expect(directCall?.startingUrls).toEqual([
+      "https://jobs.ats-employer.example.test/acme/req-210",
+    ]);
+    expect(directCall?.navigationHostnames).toEqual([
+      "aggregator.example.test",
+      "jobs.ats-employer.example.test",
+    ]);
+    expect(directCall?.siteInstructions.join("\n")).toContain(
+      "Opened the direct employer application URL on record",
+    );
+
+    const sameHostCall = env.discoveryCalls.find(
+      (call) => call.url === "https://aggregator.example.test/jobs/211",
+    );
+    expect(sameHostCall?.startingUrls).toEqual([
+      "https://aggregator.example.test/jobs/211",
+    ]);
+
+    const genericPortalCall = env.discoveryCalls.find(
+      (call) => call.url === "https://aggregator.example.test/jobs/212",
+    );
+    expect(genericPortalCall?.startingUrls).toEqual([
+      "https://aggregator.example.test/jobs/212",
+    ]);
+  });
+
+  it("supplies spokenLanguages and cross-board send-ledger facts to pre-writer vetting so required-language and already-submitted postings stop with ZERO resume_writer calls", async () => {
+    const env = await setupApplyEnv({
+      writeResumesOnShortlist: true,
+      tailoringMode: "aggressive",
+      readsByUrl: {
+        "https://board-a.example.test/jobs/220": {
+          description:
+            "German C1 required (Ausgezeichnete Deutschkenntnisse in Wort und Schrift).",
+          searchRejection: {
+            category: "person_exclusion",
+            reason:
+              "Posting requires fluent German (C1), but candidate spokenLanguages lists only English (C2) and Albanian (native).",
+          },
+        },
+        "https://board-b.example.test/jobs/221": {
+          description: "Duplicate posting already submitted via ATS.",
+          searchRejection: {
+            category: "person_exclusion",
+            reason:
+              "Already submitted to this posting in send ledger (prior confirmed submission).",
+          },
+        },
+      },
+      readInputsWrapper: async (base) => {
+        const inputs = await base();
+        return {
+          ...inputs,
+          profile: {
+            ...inputs.profile,
+            spokenLanguages: [
+              {
+                id: "lang_en",
+                language: "English",
+                proficiency: "C2",
+                interviewPreference: true,
+                notes: null,
+              },
+              {
+                id: "lang_sq",
+                language: "Albanian",
+                proficiency: "native",
+                interviewPreference: false,
+                notes: null,
+              },
+            ],
+          },
+        };
+      },
+    });
+
+    // Seed a confirmed prior submission on a distinct board/job row that shares the
+    // same employer ATS URL under a slightly different employer display name.
+    const [priorSubmittedJobId] = env.store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        makeJob(219, {
+          company: "Orbit Systems Inc.",
+          title: "Senior Platform Engineer",
+          url: "https://ats.orbit.example.test/jobs/req-221",
+          applyUrl: "https://ats.orbit.example.test/jobs/req-221/apply",
+        }),
+      ],
+    }).added as [number];
+    env.store.setStage([priorSubmittedJobId], "shortlisted");
+    env.resumes.startWriting(priorSubmittedJobId, "original");
+    env.resumes.finishWriting(priorSubmittedJobId, null);
+    env.applications.applyJobs({ selection: { ids: [priorSubmittedJobId] } });
+    const priorApp = env.applications.claimNext()!;
+    const submittedAt = Date.parse("2026-11-26T10:00:00.000Z");
+    env.store
+      .sql(
+        `UPDATE applications SET state = 'submitted', submitted_at = ?, updated_at = ? WHERE id = ?`,
+      )
+      .run(submittedAt, submittedAt, priorApp.id);
+
+    const [germanJobId, duplicateJobId] = env.store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        makeJob(220, {
+          company: "DACH Support GmbH",
+          title: "Kundenberater Deutsch C1",
+          url: "https://board-a.example.test/jobs/220",
+          applyUrl: "https://board-a.example.test/apply/220",
+        }),
+        makeJob(221, {
+          company: "Orbit Platform Division",
+          title: "Senior Platform Engineer",
+          url: "https://board-b.example.test/jobs/221",
+          applyUrl: "https://ats.orbit.example.test/jobs/req-221/apply",
+        }),
+      ],
+    }).added as [number, number];
+
+    env.store.moveJobs({
+      selection: { ids: [germanJobId, duplicateJobId] },
+      to: "shortlisted",
+    });
+    env.resumeService.start();
+
+    await vi.waitFor(
+      () => {
+        expect(env.resumes.get(germanJobId)?.state).toBe("failed");
+        expect(env.resumes.get(duplicateJobId)?.state).toBe("failed");
+      },
+      { timeout: 10_000 },
+    );
+
+    expect(env.createResumeDraft).not.toHaveBeenCalled();
+
+    const germanCall = env.discoveryCalls.find(
+      (call) => call.url === "https://board-a.example.test/jobs/220",
+    );
+    expect(germanCall?.userProfile.spokenLanguages).toEqual([
+      {
+        id: "lang_en",
+        language: "English",
+        proficiency: "C2",
+        interviewPreference: true,
+        notes: null,
+      },
+      {
+        id: "lang_sq",
+        language: "Albanian",
+        proficiency: "native",
+        interviewPreference: false,
+        notes: null,
+      },
+    ]);
+    expect(germanCall?.siteInstructions.join("\n")).toContain(
+      "Candidate recorded spoken languages from Profile",
+    );
+    expect(env.resumes.get(germanJobId)?.error).toContain(
+      "The posting is excluded for this candidate:",
+    );
+    expect(env.resumes.get(germanJobId)?.error).toContain("German (C1)");
+
+    const duplicateCall = env.discoveryCalls.find(
+      (call) => call.url === "https://board-b.example.test/jobs/221",
+    );
+    expect(duplicateCall?.siteInstructions.join("\n")).toContain(
+      "Send-ledger matches for this posting's URLs",
+    );
+    expect(duplicateCall?.siteInstructions.join("\n")).toContain(
+      `"applicationId":${priorApp.id}`,
+    );
+    expect(env.resumes.get(duplicateJobId)?.error).toContain(
+      "Already submitted",
+    );
+  });
+
+  it("falls back to the original board listing when opening a stale direct external applyUrl fails before the browser agent runs", async () => {
+    const staleDirectUrl =
+      "https://stale-employer.example.test/careers/req-230";
+    const thrownDirectUrl = "https://dead-dns.example.test/careers/req-231";
+    const env = await setupApplyEnv({
+      writeResumesOnShortlist: true,
+      tailoringMode: "balanced",
+      onDiscovery: (discoveryOptions) => {
+        const opened = discoveryOptions.startingUrls[0];
+        if (opened === staleDirectUrl) {
+          return DiscoveryRunResultSchema.parse({
+            source: "target_site",
+            startedAt: "2026-12-08T08:00:00.000Z",
+            completedAt: "2026-12-08T08:00:01.000Z",
+            querySummary: "Requested listing",
+            warning: `Agent discovery failed: The dedicated browser could not open ${staleDirectUrl}: net::ERR_NAME_NOT_RESOLVED`,
+            inventoryCompleteness: "unknown",
+            jobs: [],
+            agentMetadata: null,
+          });
+        }
+        if (opened === thrownDirectUrl) {
+          throw new Error(
+            `The dedicated browser could not open ${thrownDirectUrl}: net::ERR_CONNECTION_REFUSED`,
+          );
+        }
+        return undefined;
+      },
+      readsByUrl: {
+        "https://aggregator.example.test/jobs/230": {
+          description:
+            "Updated open vacancy read via board fallback with fresh employer link.",
+          applicationUrl: "https://fresh-ats.example.test/apply/req-230",
+        },
+        "https://aggregator.example.test/jobs/231": {
+          description:
+            "Updated open vacancy read via board fallback after thrown navigation error.",
+          applicationUrl: "https://fresh-ats.example.test/apply/req-231",
+        },
+      },
+    });
+
+    const [warningFallbackId, thrownFallbackId] = env.store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        makeJob(230, {
+          url: "https://aggregator.example.test/jobs/230",
+          applyUrl: staleDirectUrl,
+        }),
+        makeJob(231, {
+          url: "https://aggregator.example.test/jobs/231",
+          applyUrl: thrownDirectUrl,
+        }),
+      ],
+    }).added as [number, number];
+
+    env.store.moveJobs({
+      selection: { ids: [warningFallbackId, thrownFallbackId] },
+      to: "shortlisted",
+    });
+    env.resumeService.start();
+
+    await vi.waitFor(
+      () => {
+        expect(env.resumes.get(warningFallbackId)?.state).toBe("ready");
+        expect(env.resumes.get(thrownFallbackId)?.state).toBe("ready");
+      },
+      { timeout: 10_000 },
+    );
+
+    const calls230 = env.discoveryCalls.filter(
+      (call) => call.url === "https://aggregator.example.test/jobs/230",
+    );
+    expect(calls230).toHaveLength(2);
+    expect(calls230[0]?.startingUrls).toEqual([staleDirectUrl]);
+    expect(calls230[1]?.startingUrls).toEqual([
+      "https://aggregator.example.test/jobs/230",
+    ]);
+    expect(calls230[1]?.siteInstructions.join("\n")).toContain(
+      `Opening the direct employer application URL on record (${staleDirectUrl}) failed before the page loaded`,
+    );
+
+    const calls231 = env.discoveryCalls.filter(
+      (call) => call.url === "https://aggregator.example.test/jobs/231",
+    );
+    expect(calls231).toHaveLength(2);
+    expect(calls231[0]?.startingUrls).toEqual([thrownDirectUrl]);
+    expect(calls231[1]?.startingUrls).toEqual([
+      "https://aggregator.example.test/jobs/231",
+    ]);
+    expect(calls231[1]?.siteInstructions.join("\n")).toContain(
+      "ERR_CONNECTION_REFUSED",
+    );
   });
 });

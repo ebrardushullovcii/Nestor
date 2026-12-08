@@ -6110,15 +6110,23 @@ test("pre-writer verification mode removes contradictory discovery copy, carries
   expect(prompts.system).toContain("countryOptionFallbacks");
 
   const selectionContext = JSON.parse(
-    buildExtractionSelectionContext(verifyConfig, [
-      {
-        url: requestedUrl,
-        category: "place",
-        reason: "Northland - Remote only.",
-      },
-    ]),
+    buildExtractionSelectionContext(
+      verifyConfig,
+      [
+        {
+          url: requestedUrl,
+          category: "place",
+          reason: "Northland - Remote only.",
+        },
+      ],
+      "2026-12-08",
+    ),
   ) as Record<string, unknown>;
+  expect(selectionContext.today).toBe("2026-12-08");
   expect(String(selectionContext.purpose)).not.toContain("Do not assess fit");
+  expect(String(selectionContext.purpose)).toContain(
+    "do not reject a distinct requisition solely because it shares a title",
+  );
   expect(selectionContext.eligibilityGuidance).toBeTruthy();
   expect(selectionContext.person).toMatchObject({
     currentCountry: "Exampleia",
@@ -6749,4 +6757,90 @@ test("search result cache invalidates when savedAnswers or countryOptionFallback
       "index-v1",
     ),
   ).toBeNull();
+});
+
+test("pre-writer eligibility verifications use distinct per-listing conversationKeys and include date, language, duplicate-send, and direct-employer-URL prompt facts", async () => {
+  const captureVerify = async (overrides: Partial<AgentConfig>) => {
+    const calls: Array<{
+      messages: Parameters<LLMClient["chatWithTools"]>[0];
+      options: Parameters<LLMClient["chatWithTools"]>[2];
+    }> = [];
+    const llmClient: LLMClient = {
+      chatWithTools: (messages, _tools, options) => {
+        calls.push({ messages, options });
+        return Promise.resolve({
+          toolCalls: [
+            {
+              id: "finish_verify",
+              type: "function",
+              function: {
+                name: "finish",
+                arguments: JSON.stringify({
+                  reason: "Verified.",
+                  needsPerson: false,
+                }),
+              },
+            },
+          ],
+        });
+      },
+    };
+    const runConfig = config(overrides);
+    await runJobSearchAgent({
+      hands: hands({
+        current: rawPage({
+          url: runConfig.startingUrls[0] ?? "https://ats.example.test/jobs/1",
+          bodyText: "Open role description.",
+        }),
+      }),
+      config: runConfig,
+      llmClient,
+      jobExtractor: { extractJobsFromPage: () => Promise.resolve([]) },
+      now: () => new Date("2026-12-08T08:00:00.000Z"),
+    });
+    return calls[0];
+  };
+
+  const verify1 = await captureVerify({
+    startingUrls: ["https://ats.example.test/acme/jobs/101"],
+    promptContext: { siteLabel: "Board A" },
+    requestedListing: {
+      url: "https://board-a.example.test/jobs/101",
+      title: "Backend Engineer",
+      text: "Acme — Backend Engineer",
+      verifyEligibility: true,
+    },
+  });
+  const verify2 = await captureVerify({
+    startingUrls: ["https://board-a.example.test/jobs/102"],
+    promptContext: { siteLabel: "Board A" },
+    requestedListing: {
+      url: "https://board-a.example.test/jobs/102",
+      title: "Frontend Engineer",
+      text: "Beta — Frontend Engineer",
+      verifyEligibility: true,
+    },
+  });
+
+  // Concurrent same-board pre-writer verifications get distinct conversation keys
+  // so sibling multi-turn transcripts never evict each other from the prompt cache.
+  expect(verify1.options?.conversationKey).not.toBe(
+    verify2.options?.conversationKey,
+  );
+  expect(verify1.options?.conversationKey).toContain(
+    "https://board-a.example.test/jobs/101",
+  );
+  expect(verify2.options?.conversationKey).toContain(
+    "https://board-a.example.test/jobs/102",
+  );
+
+  const systemText = verify1.messages[0]?.content ?? "";
+  expect(systemText).toContain("Today's UTC date is 2026-12-08.");
+  expect(systemText).toContain("already submitted");
+  expect(systemText).toContain("spokenLanguages");
+  expect(systemText).toContain("person_exclusion");
+  const userText = verify1.messages.map((m) => m.content).join("\n");
+  expect(userText).toContain(
+    "opened directly at employer URL https://ats.example.test/acme/jobs/101",
+  );
 });

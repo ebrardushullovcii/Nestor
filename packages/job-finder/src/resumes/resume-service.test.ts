@@ -330,10 +330,9 @@ describe("resumes on the store", () => {
   it("fails closed without calling resume_writer when live verification fails, even with saved text", async () => {
     const body =
       "Verified open posting requirements for TypeScript and React systems.";
-    const browserRuntime = browserReads(
-      new Error("Posting unavailable"),
-      { description: body },
-    );
+    const browserRuntime = browserReads(new Error("Posting unavailable"), {
+      description: body,
+    });
     const base = createDeterministicJobFinderAiClient();
     const write = vi.fn((input: Parameters<typeof base.createResumeDraft>[0]) =>
       base.createResumeDraft(input),
@@ -450,7 +449,8 @@ describe("resumes on the store", () => {
       description: "Support the planning team as an intern.",
       requestedListingMatch: {
         same: false,
-        reason: "This page redirected to the intern vacancy, not the lead role.",
+        reason:
+          "This page redirected to the intern vacancy, not the lead role.",
       },
     });
     const base = createDeterministicJobFinderAiClient();
@@ -1306,7 +1306,7 @@ it.each(["light", "tailored", "aggressive"] as const)(
   },
 );
 
-it("defers automatic background resume writers while a job search is running, without blocking explicit rewrites", async () => {
+it("caps automatic background resume writers to bounded overlap while a job search is running, without blocking explicit rewrites", async () => {
   const releases: Array<() => void> = [];
   const base = createDeterministicJobFinderAiClient();
   const createResumeDraft = vi.fn(
@@ -1323,24 +1323,28 @@ it("defers automatic background resume writers while a job search is running, wi
   const search = store.searches.start(JobSearchSettingsSchema.parse({}), 1);
   const ids = store.saveFoundJobs({
     searchId: search.id,
-    jobs: [found(10), found(11), found(12)],
+    jobs: [found(10), found(11), found(12), found(13)],
   }).added;
   store.moveJobs({ selection: { ids }, to: "shortlisted" });
-  // Wait past AUTOMATIC_START_DELAY_MS and SEARCH_RECHECK_MS: zero automatic writers may start during search.
-  await new Promise((resolve) => setTimeout(resolve, 2_200));
-  expect(createResumeDraft).not.toHaveBeenCalled();
+  // On standard speed, up to 2 automatic pure-AI writers overlap safely with
+  // active search while the remaining 2 stay queued until search ends.
+  await waitFor(() => expect(createResumeDraft).toHaveBeenCalledTimes(2));
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  expect(createResumeDraft).toHaveBeenCalledTimes(2);
 
   // Explicit user-triggered rewrite still starts immediately even while search is running.
-  service.rewrite(ids[1]!);
-  await waitFor(() => expect(createResumeDraft).toHaveBeenCalledTimes(1));
+  service.rewrite(ids[3]!);
+  await waitFor(() => expect(createResumeDraft).toHaveBeenCalledTimes(3));
 
-  // Finish the search and release in-flight explicit writer; deferred shortlisted jobs start automatically.
+  // Finish the search and release in-flight writers; the remaining deferred job finishes automatically.
   store.searches.finish(search.id, "done");
   while (releases.length > 0) releases.shift()!();
-  await waitFor(() => expect(createResumeDraft).toHaveBeenCalledTimes(3));
+  await waitFor(() => expect(createResumeDraft).toHaveBeenCalledTimes(4));
   while (releases.length > 0) releases.shift()!();
   await waitFor(() =>
-    expect(ids.every((jobId) => service.get(jobId).resume?.state === "ready")).toBe(true),
+    expect(
+      ids.every((jobId) => service.get(jobId).resume?.state === "ready"),
+    ).toBe(true),
   );
 });
 
@@ -1373,7 +1377,9 @@ it("does not throttle automatic background resume writers while a job search is 
   await waitFor(() => expect(createResumeDraft).toHaveBeenCalledTimes(2));
   while (releases.length > 0) releases.shift()!();
   await waitFor(() =>
-    expect(ids.every((jobId) => service.get(jobId).resume?.state === "ready")).toBe(true),
+    expect(
+      ids.every((jobId) => service.get(jobId).resume?.state === "ready"),
+    ).toBe(true),
   );
 });
 
@@ -1415,7 +1421,9 @@ it("defers background writers queued before a search started once the search is 
   await waitFor(() => expect(createResumeDraft).toHaveBeenCalledTimes(8));
   while (releases.length > 0) releases.shift()!();
   await waitFor(() =>
-    expect(ids.every((jobId) => service.get(jobId).resume?.state === "ready")).toBe(true),
+    expect(
+      ids.every((jobId) => service.get(jobId).resume?.state === "ready"),
+    ).toBe(true),
   );
 });
 
@@ -1446,7 +1454,9 @@ it("uses live isSearchActive override so a parked search without a stored error 
   await waitFor(() => expect(createResumeDraft).toHaveBeenCalledTimes(2));
   while (releases.length > 0) releases.shift()!();
   await waitFor(() =>
-    expect(ids.every((jobId) => service.get(jobId).resume?.state === "ready")).toBe(true),
+    expect(
+      ids.every((jobId) => service.get(jobId).resume?.state === "ready"),
+    ).toBe(true),
   );
 });
 
@@ -1473,29 +1483,25 @@ it("does not let search recheck timer bypass provider rate-limit backoff", async
     });
     const ids = store.saveFoundJobs({
       searchId: null,
-      jobs: [found(50), found(51)],
+      jobs: [found(50), found(51), found(52)],
     }).added;
     store.moveJobs({ selection: { ids }, to: "shortlisted" });
 
-    // Both automatic jobs defer while search is active and arm searchRecheckTimer.
+    // First automatic job hits 429 and arms retryTimer = 30s, blocking the remaining
+    // queued jobs from starting during provider backoff.
     await vi.advanceTimersByTimeAsync(2_500);
-    expect(createResumeDraft).not.toHaveBeenCalled();
-
-    // Explicit rewrite hits 429 and arms retryTimer (30s), clearing searchRecheckTimer.
-    service.rewrite(ids[0]!);
-    await vi.advanceTimersByTimeAsync(0);
     expect(createResumeDraft).toHaveBeenCalledTimes(1);
 
     // Search ends during provider backoff; advancing past SEARCH_RECHECK_MS (2s)
-    // but before BUSY_RETRY_MS (30s) must not fire any early retry.
+    // but before BUSY_RETRY_MS (30s) must not fire any early retry or wake queued jobs.
     searchActive = false;
     await vi.advanceTimersByTimeAsync(15_000);
     expect(createResumeDraft).toHaveBeenCalledTimes(1);
 
-    // Once the 30s backoff expires, both queued jobs resume and finish cleanly
-    // (1 failed 429 attempt + 2 successful writes = 3 calls).
+    // Once the 30s backoff expires, all 3 queued jobs resume and finish cleanly
+    // (1 failed 429 attempt + 3 successful writes = 4 calls).
     await vi.advanceTimersByTimeAsync(20_000);
-    expect(createResumeDraft).toHaveBeenCalledTimes(3);
+    expect(createResumeDraft).toHaveBeenCalledTimes(4);
     expect(
       ids.every((jobId) => service.get(jobId).resume?.state === "ready"),
     ).toBe(true);
@@ -1504,25 +1510,30 @@ it("does not let search recheck timer bypass provider rate-limit backoff", async
   }
 });
 
-it("defers an automatic shortlist write if Quick Search starts during readInputs before paid work", async () => {
+it("caps automatic shortlist writes to bounded search overlap if Quick Search starts during readInputs before paid work", async () => {
   vi.useFakeTimers();
   try {
     const seed = createSeed();
     let searchActive = false;
-    let triggerSearchOnNextRead = false;
+    let readCount = 0;
+    const releases: Array<() => void> = [];
     const base = createDeterministicJobFinderAiClient();
     const createResumeDraft = vi.fn(
-      (input: Parameters<typeof base.createResumeDraft>[0]) =>
-        base.createResumeDraft(input),
+      async (input: Parameters<typeof base.createResumeDraft>[0]) => {
+        await new Promise<void>((resolve) => {
+          releases.push(resolve);
+        });
+        return base.createResumeDraft(input);
+      },
     );
     const { store, service } = setup({
       aiClient: { ...base, createResumeDraft },
       isSearchActive: () => searchActive,
       readInputs: () => {
-        if (triggerSearchOnNextRead) {
-          // Simulate Quick Search starting while readInputs is running for the write.
+        readCount += 1;
+        if (readCount === 2) {
+          // Simulate Quick Search starting once while shortlisted jobs are in readInputs.
           searchActive = true;
-          triggerSearchOnNextRead = false;
         }
         return Promise.resolve({
           profile: seed.profile,
@@ -1531,24 +1542,427 @@ it("defers an automatic shortlist write if Quick Search starts during readInputs
         });
       },
     });
-    const [id] = store.saveFoundJobs({
+    const ids = store.saveFoundJobs({
       searchId: null,
-      jobs: [found(52)],
-    }).added as [number];
-    triggerSearchOnNextRead = true;
-    store.moveJobs({ selection: { ids: [id] }, to: "shortlisted" });
+      jobs: [found(52), found(53), found(54), found(55)],
+    }).added;
+    store.moveJobs({ selection: { ids }, to: "shortlisted" });
 
-    // Wait past the shortlist debounce: search started during readInputs, so
-    // paid resume_writer must NOT start while search is active.
+    // Wait past the shortlist debounce: Quick Search started mid-readInputs, so
+    // only writeDuringSearch (2 on standard) enter paid resume_writer; the rest wait.
     await vi.advanceTimersByTimeAsync(2_500);
-    expect(createResumeDraft).not.toHaveBeenCalled();
+    expect(createResumeDraft).toHaveBeenCalledTimes(2);
 
-    // Once search finishes, the deferred automatic write resumes and succeeds.
+    // Once search finishes, the remaining deferred writes start and finish cleanly.
     searchActive = false;
     await vi.advanceTimersByTimeAsync(3_000);
-    expect(createResumeDraft).toHaveBeenCalledTimes(1);
-    expect(service.get(id).resume?.state).toBe("ready");
+    expect(createResumeDraft).toHaveBeenCalledTimes(4);
+    while (releases.length > 0) releases.shift()!();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(
+      ids.every((jobId) => service.get(jobId).resume?.state === "ready"),
+    ).toBe(true);
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("pipelines Stage 1 browser verification and Stage 2 pure-AI writing independently, scales with Speed, and overlaps safely with active Apply", async () => {
+  const seed = createSeed();
+  seed.settings.speedLevel = "maximum";
+  const base = createDeterministicJobFinderAiClient();
+  const writerReleases = new Map<number, () => void>();
+  const verifyOrder: number[] = [];
+  const writeOrder: number[] = [];
+  let maxConcurrentWriters = 0;
+  let activeWriters = 0;
+  let applyActive = true;
+  const applyListeners = new Set<(active: boolean) => void>();
+
+  const runAgentDiscovery = vi.fn(
+    (
+      _source: string,
+      discoveryOptions: { requestedListing?: { url: string; title: string } },
+    ) => {
+      const url = discoveryOptions.requestedListing!.url;
+      const num = Number(url.split("/").pop());
+      verifyOrder.push(num);
+      return Promise.resolve({
+        source: "target_site" as const,
+        startedAt: "2026-12-08T08:00:00.000Z",
+        completedAt: "2026-12-08T08:00:01.000Z",
+        querySummary: "Pre-writer verification",
+        warning: null,
+        inventoryCompleteness: "complete" as const,
+        jobs: [
+          {
+            ...seed.savedJobs[0]!,
+            canonicalUrl: url,
+            title: discoveryOptions.requestedListing!.title,
+            description: `Verified live posting ${num} with full requirements.`,
+            listingDetailFetch: {
+              attemptedAt: "2026-12-08T08:00:01.000Z",
+              outcome: "enriched" as const,
+              method: "page_text" as const,
+              detail: "Read live posting.",
+            },
+          },
+        ],
+      });
+    },
+  );
+
+  const createResumeDraft = vi.fn(
+    async (input: Parameters<typeof base.createResumeDraft>[0]) => {
+      const num = Number(input.job.canonicalUrl.split("/").pop());
+      writeOrder.push(num);
+      activeWriters += 1;
+      if (activeWriters > maxConcurrentWriters)
+        maxConcurrentWriters = activeWriters;
+      try {
+        await new Promise<void>((resolve) => {
+          writerReleases.set(num, resolve);
+        });
+        return await base.createResumeDraft(input);
+      } finally {
+        activeWriters -= 1;
+      }
+    },
+  );
+
+  const { store, service } = setup({
+    aiClient: { ...base, createResumeDraft },
+    browserRuntime: { runAgentDiscovery } as never,
+    readInputs: () =>
+      Promise.resolve({
+        profile: seed.profile,
+        searchPreferences: seed.searchPreferences,
+        settings: seed.settings,
+      }),
+    isApplyActive: () => applyActive,
+    onApplyActivityChange: (listener) => {
+      applyListeners.add(listener);
+      return () => {
+        applyListeners.delete(listener);
+      };
+    },
+  });
+
+  // Shortlist 12 jobs while Apply is active on Maximum speed:
+  // Stage 2 admits up to writeDuringApply (6), and Stage 1 verifies ahead into
+  // the 4-job handoff buffer (10 verified total) even while all 6 writers stay blocked!
+  const ids = store.saveFoundJobs({
+    searchId: null,
+    jobs: Array.from({ length: 12 }, (_, idx) => found(60 + idx)),
+  }).added;
+  store.moveJobs({ selection: { ids }, to: "shortlisted" });
+
+  await waitFor(() => expect(createResumeDraft).toHaveBeenCalledTimes(6));
+  // Decoupled pipelining proof: Stage 1 kept verifying beyond the 6 busy writers!
+  await waitFor(() =>
+    expect(runAgentDiscovery.mock.calls.length).toBeGreaterThanOrEqual(10),
+  );
+  // While Apply is active, Stage 2 stays bounded at writeDuringApply = 6.
+  expect(createResumeDraft).toHaveBeenCalledTimes(6);
+
+  // Apply finishes -> onApplyActivityChange(false) immediately wakes Stage 2 up to
+  // Maximum speed (16 > old hardcoded 6), so all 12 jobs run concurrently in Stage 2!
+  applyActive = false;
+  for (const listener of applyListeners) listener(false);
+  await waitFor(() => expect(createResumeDraft).toHaveBeenCalledTimes(12));
+  expect(maxConcurrentWriters).toBe(12);
+
+  for (const release of writerReleases.values()) release();
+  await waitFor(() =>
+    expect(
+      ids.every((jobId) => service.get(jobId).resume?.state === "ready"),
+    ).toBe(true),
+  );
+});
+
+it("keeps automatic writers behind explicit jobs bounded by provider 429 backoff and active Apply limits", async () => {
+  vi.useFakeTimers();
+  try {
+    const base = createDeterministicJobFinderAiClient();
+    const writerReleases = new Map<number, () => void>();
+    const startedNums: number[] = [];
+    let activeAutoCount = 0;
+    let maxAutoDuringApply = 0;
+    let applyActive = false;
+    let failFirstExplicitWith429 = true;
+    const explicitNums = new Set([80, 81, 82, 83, 84, 85]);
+
+    const createResumeDraft = vi.fn(
+      async (input: Parameters<typeof base.createResumeDraft>[0]) => {
+        const num = Number(input.job.canonicalUrl.split("/").pop());
+        startedNums.push(num);
+        if (num === 80 && failFirstExplicitWith429) {
+          failFirstExplicitWith429 = false;
+          throw new ModelRequestHttpError("Rate limited", 429, null);
+        }
+        const isAuto = !explicitNums.has(num);
+        if (isAuto) {
+          activeAutoCount += 1;
+          if (applyActive && activeAutoCount > maxAutoDuringApply) {
+            maxAutoDuringApply = activeAutoCount;
+          }
+        }
+        try {
+          await new Promise<void>((resolve) => {
+            writerReleases.set(num, resolve);
+          });
+          return await base.createResumeDraft(input);
+        } finally {
+          if (isAuto) activeAutoCount -= 1;
+        }
+      },
+    );
+
+    const { store, service } = setup({
+      aiClient: { ...base, createResumeDraft },
+      isApplyActive: () => applyActive,
+    });
+
+    // Save 6 explicit jobs (80..85) and 4 automatic jobs (86..89).
+    const explicitIds = store.saveFoundJobs({
+      searchId: null,
+      jobs: Array.from({ length: 6 }, (_, i) => found(80 + i)),
+    }).added;
+    const autoIds = store.saveFoundJobs({
+      searchId: null,
+      jobs: Array.from({ length: 4 }, (_, i) => found(86 + i)),
+    }).added;
+
+    // Move explicit jobs to shortlisted and start them immediately so they occupy all 6 Standard writer slots.
+    store.moveJobs({ selection: { ids: explicitIds }, to: "shortlisted" });
+    for (const id of explicitIds.slice(1)) service.rewrite(id);
+    // Job 80 fails with 429 -> arms 30s retryTimer and halves limiter capacity from 6 -> 3.
+    service.rewrite(explicitIds[0]!);
+    await vi.advanceTimersByTimeAsync(100);
+    // Start 80 again explicitly so 6 explicit jobs hold the limiter while retryTimer is armed.
+    service.rewrite(explicitIds[0]!);
+    await vi.advanceTimersByTimeAsync(100);
+
+    // Now shortlist the 4 automatic jobs (86..89) and advance past the 1500ms shortlist delay
+    // while retryTimer (30s) is still active.
+    store.moveJobs({ selection: { ids: autoIds }, to: "shortlisted" });
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    // Release ALL 6 explicit jobs while still inside the 30s backoff window.
+    for (const num of explicitNums) {
+      writerReleases.get(num)?.();
+      writerReleases.delete(num);
+    }
+    await vi.advanceTimersByTimeAsync(500);
+    // Zero automatic jobs may start during provider 429 backoff.
+    expect(startedNums.filter((n) => !explicitNums.has(n))).toEqual([]);
+
+    // Activate Apply (Standard cap = 2) before the 30s backoff expires.
+    applyActive = true;
+    await vi.advanceTimersByTimeAsync(31_000);
+    // Only 2 automatic writers may run concurrently while Apply is active (never 3 or 4).
+    expect(maxAutoDuringApply).toBe(2);
+    expect(activeAutoCount).toBe(2);
+
+    // Drain remaining automatic writers cleanly.
+    applyActive = false;
+    while (writerReleases.size > 0) {
+      for (const [num, release] of [...writerReleases.entries()]) {
+        writerReleases.delete(num);
+        release();
+      }
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    expect(
+      [...explicitIds, ...autoIds].every(
+        (id) => service.get(id).resume?.state === "ready",
+      ),
+    ).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("does not start parked Stage 2 jobs after writeResumesOnShortlist is turned off", async () => {
+  const seed = createSeed();
+  let writeOnShortlist = true;
+  const applyActive = true;
+  const base = createDeterministicJobFinderAiClient();
+  const writerReleases: Array<() => void> = [];
+
+  const runAgentDiscovery = vi.fn(
+    (
+      _source: string,
+      discoveryOptions: { requestedListing?: { url: string; title: string } },
+    ) => {
+      const url = discoveryOptions.requestedListing!.url;
+      return Promise.resolve({
+        source: "target_site" as const,
+        startedAt: "2026-12-08T08:00:00.000Z",
+        completedAt: "2026-12-08T08:00:01.000Z",
+        querySummary: "Pre-writer verification",
+        warning: null,
+        inventoryCompleteness: "complete" as const,
+        jobs: [
+          {
+            ...seed.savedJobs[0]!,
+            canonicalUrl: url,
+            title: discoveryOptions.requestedListing!.title,
+            description: "Verified live posting for Stage 2 deferral check.",
+            listingDetailFetch: {
+              attemptedAt: "2026-12-08T08:00:01.000Z",
+              outcome: "enriched" as const,
+              method: "page_text" as const,
+              detail: "Read live posting.",
+            },
+          },
+        ],
+      });
+    },
+  );
+
+  const createResumeDraft = vi.fn(
+    async (input: Parameters<typeof base.createResumeDraft>[0]) => {
+      await new Promise<void>((resolve) => {
+        writerReleases.push(resolve);
+      });
+      return base.createResumeDraft(input);
+    },
+  );
+
+  const { store, service } = setup({
+    aiClient: { ...base, createResumeDraft },
+    browserRuntime: { runAgentDiscovery } as never,
+    isApplyActive: () => applyActive,
+    readInputs: () =>
+      Promise.resolve({
+        profile: seed.profile,
+        searchPreferences: seed.searchPreferences,
+        settings: {
+          ...seed.settings,
+          writeResumesOnShortlist: writeOnShortlist,
+        },
+      }),
+  });
+
+  // Shortlist 3 jobs with Apply active on Standard (writeDuringApply = 2):
+  // Jobs 1 & 2 enter Stage 2, and Job 3 completes Stage 1 verification and parks in writeWaiters.
+  const ids = store.saveFoundJobs({
+    searchId: null,
+    jobs: [found(90), found(91), found(92)],
+  }).added;
+  store.moveJobs({ selection: { ids }, to: "shortlisted" });
+
+  await waitFor(() => expect(createResumeDraft).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(runAgentDiscovery).toHaveBeenCalledTimes(3));
+
+  // Turn off writeResumesOnShortlist while Job 3 is parked waiting for Stage 2.
+  writeOnShortlist = false;
+  store.notify({
+    cause: "settings",
+    stages: [],
+    ids: [],
+    searchId: null,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+
+  // Release the 2 running writers -> parked Job 3 must NOT start Stage 2!
+  while (writerReleases.length > 0) writerReleases.shift()!();
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  expect(createResumeDraft).toHaveBeenCalledTimes(2);
+  expect(
+    ids.filter((id) => service.get(id).resume?.state === "ready"),
+  ).toHaveLength(2);
+  const deferredId = ids.find(
+    (id) => service.get(id).resume?.state !== "ready",
+  )!;
+  expect(service.get(deferredId).resume?.state).toBe("queued");
+});
+
+it("keeps the Stage 1 to Stage 2 handoff buffer strictly bounded at 4 verified jobs when all writers are occupied", async () => {
+  const seed = createSeed();
+  seed.settings.speedLevel = "standard";
+  const base = createDeterministicJobFinderAiClient();
+  const writerReleases: Array<() => void> = [];
+
+  const runAgentDiscovery = vi.fn(
+    (
+      _source: string,
+      discoveryOptions: { requestedListing?: { url: string; title: string } },
+    ) => {
+      const url = discoveryOptions.requestedListing!.url;
+      return Promise.resolve({
+        source: "target_site" as const,
+        startedAt: "2026-12-08T08:00:00.000Z",
+        completedAt: "2026-12-08T08:00:01.000Z",
+        querySummary: "Pre-writer verification",
+        warning: null,
+        inventoryCompleteness: "complete" as const,
+        jobs: [
+          {
+            ...seed.savedJobs[0]!,
+            canonicalUrl: url,
+            title: discoveryOptions.requestedListing!.title,
+            description: "Verified live posting for handoff buffer bound test.",
+            listingDetailFetch: {
+              attemptedAt: "2026-12-08T08:00:01.000Z",
+              outcome: "enriched" as const,
+              method: "page_text" as const,
+              detail: "Read live posting.",
+            },
+          },
+        ],
+      });
+    },
+  );
+
+  const createResumeDraft = vi.fn(
+    async (input: Parameters<typeof base.createResumeDraft>[0]) => {
+      await new Promise<void>((resolve) => {
+        writerReleases.push(resolve);
+      });
+      return base.createResumeDraft(input);
+    },
+  );
+
+  const { store, service } = setup({
+    aiClient: { ...base, createResumeDraft },
+    browserRuntime: { runAgentDiscovery } as never,
+    readInputs: () =>
+      Promise.resolve({
+        profile: seed.profile,
+        searchPreferences: seed.searchPreferences,
+        settings: seed.settings,
+      }),
+  });
+
+  // Shortlist 14 jobs on Standard (write = 6, verify = 4, WRITER_BUFFER_SIZE = 4):
+  // 6 occupy Stage 2 writers, and Stage 1 must stop at 4 buffered verified jobs
+  // (10 total verifications, never 11..14) while all 6 writers remain blocked.
+  const ids = store.saveFoundJobs({
+    searchId: null,
+    jobs: Array.from({ length: 14 }, (_, i) => found(100 + i)),
+  }).added;
+  store.moveJobs({ selection: { ids }, to: "shortlisted" });
+
+  await waitFor(() => expect(createResumeDraft).toHaveBeenCalledTimes(6));
+  await waitFor(() => expect(runAgentDiscovery).toHaveBeenCalledTimes(10));
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  expect(runAgentDiscovery).toHaveBeenCalledTimes(10);
+  expect(createResumeDraft).toHaveBeenCalledTimes(6);
+
+  // Release 1 writer -> pulls 1 job from buffer and admits exactly 1 more verifier (11 total).
+  writerReleases.shift()!();
+  await waitFor(() => expect(createResumeDraft).toHaveBeenCalledTimes(7));
+  await waitFor(() => expect(runAgentDiscovery).toHaveBeenCalledTimes(11));
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  expect(runAgentDiscovery).toHaveBeenCalledTimes(11);
+
+  // Drain all remaining jobs cleanly.
+  while (!ids.every((id) => service.get(id).resume?.state === "ready")) {
+    while (writerReleases.length > 0) writerReleases.shift()!();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  expect(runAgentDiscovery).toHaveBeenCalledTimes(14);
+  expect(createResumeDraft).toHaveBeenCalledTimes(14);
 });

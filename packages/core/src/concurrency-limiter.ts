@@ -51,32 +51,58 @@ export function createAdaptiveConcurrencyLimiter(options: {
   coolDownMs?: number;
   now?: () => number;
 }) {
-  const max = options.max;
-  const min = Math.min(options.min ?? 1, max);
-  if (!Number.isInteger(max) || max < 1 || !Number.isInteger(min) || min < 1)
+  let max = options.max;
+  const configuredMin = options.min ?? 1;
+  let min = Math.min(configuredMin, max);
+  if (
+    !Number.isInteger(max) ||
+    max < 1 ||
+    !Number.isInteger(configuredMin) ||
+    configuredMin < 1
+  )
     throw new Error("Concurrency capacity must be a positive integer.");
   const coolDownMs = options.coolDownMs ?? 10_000;
   const now = options.now ?? Date.now;
-  let capacity = max;
+  // Track overload backoff separately from `max` so lowering and later raising
+  // `max` (e.g. Maximum -> Standard -> Maximum) never erases an unrecovered backoff.
+  let overloadCap = Number.POSITIVE_INFINITY;
+  const effectiveCapacity = () => Math.max(min, Math.min(max, overloadCap));
   let active = 0;
   let lastDecreaseAt = Number.NEGATIVE_INFINITY;
   const waiting: Array<() => void> = [];
   const wake = () => {
-    while (active < capacity && waiting.length > 0) {
+    while (active < effectiveCapacity() && waiting.length > 0) {
       active += 1;
       waiting.shift()?.();
     }
   };
-  async function acquire(): Promise<() => void> {
-    if (active < capacity && waiting.length === 0) active += 1;
+  async function acquire(signal?: AbortSignal): Promise<() => void> {
+    signal?.throwIfAborted();
+    if (active < effectiveCapacity() && waiting.length === 0) active += 1;
     else {
       reportSelfLimitHit({
         limit: "adaptive_concurrency",
         kind: "concurrency",
-        value: capacity,
+        value: effectiveCapacity(),
         where: "core/createAdaptiveConcurrencyLimiter",
       });
-      await new Promise<void>((resolve) => waiting.push(resolve));
+      await new Promise<void>((resolve, reject) => {
+        const grant = () => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        };
+        const onAbort = () => {
+          const index = waiting.indexOf(grant);
+          if (index >= 0) waiting.splice(index, 1);
+          reject(
+            signal?.reason instanceof Error
+              ? signal.reason
+              : new DOMException("Aborted", "AbortError"),
+          );
+        };
+        waiting.push(grant);
+        signal?.addEventListener("abort", onAbort, { once: true });
+      });
     }
     let released = false;
     return () => {
@@ -88,19 +114,33 @@ export function createAdaptiveConcurrencyLimiter(options: {
   }
   return {
     acquire,
-    capacity: () => capacity,
+    capacity: () => effectiveCapacity(),
+    max: () => max,
+    active: () => active,
+    /** Adjusts the upper bound dynamically (e.g. Speed setting) while preserving overload backoff. */
+    setMax(nextMax: number) {
+      if (!Number.isInteger(nextMax) || nextMax < 1)
+        throw new Error("Concurrency capacity must be a positive integer.");
+      max = nextMax;
+      min = Math.min(configuredMin, max);
+      wake();
+    },
     /** The guarded call went through: allow one more at a time again. */
     recordSuccess() {
-      if (capacity >= max) return;
-      capacity += 1;
-      wake();
+      if (!Number.isFinite(overloadCap)) return;
+      const current = effectiveCapacity();
+      if (current < max) {
+        overloadCap = current + 1;
+        if (overloadCap >= max) overloadCap = Number.POSITIVE_INFINITY;
+        wake();
+      }
     },
     /** The service refused for load: halve, at most once per cool-down. */
     recordOverload() {
       const at = now();
       if (at - lastDecreaseAt < coolDownMs) return;
       lastDecreaseAt = at;
-      capacity = Math.max(min, Math.floor(capacity / 2));
+      overloadCap = Math.max(min, Math.floor(effectiveCapacity() / 2));
     },
   };
 }

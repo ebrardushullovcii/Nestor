@@ -548,6 +548,16 @@ async function createJobFinderRuntime(
     browserRuntime,
     repository,
     isSearchActive: () => searchRunner?.isActive() ?? false,
+    isApplyActive: () =>
+      activeApplicationService
+        ? activeApplicationService.isActive()
+        : hasActiveApplyWork(store),
+    onApplyActivityChange: (listener) => {
+      applyActivityListeners.add(listener);
+      return () => {
+        applyActivityListeners.delete(listener);
+      };
+    },
     ...(waitForBrowserReady ? { waitForBrowserReady } : {}),
   });
   const applicationService = await startApplicationService({

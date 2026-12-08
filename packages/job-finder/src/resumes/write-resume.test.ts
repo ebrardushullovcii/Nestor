@@ -3,6 +3,7 @@ import {
   completeTailoredResumeDraft,
   createDeterministicJobFinderAiClient,
   createJobFinderAiClientFromEnvironment,
+  ModelRequestHttpError,
   runResumeGenerationAgentTask,
   type AgentCapableJobFinderAiClient,
   type JobFinderAiClient,
@@ -1035,5 +1036,271 @@ it.each(["tailored", "aggressive"] as const)(
     expect(summary?.text).toBe(
       "Erfahrener Softwareentwickler mit messbaren Ergebnissen.",
     );
+  },
+);
+
+it.each(["tailored", "aggressive"] as const)(
+  "succeeds when post-localization page-fit tightening returns only changed fields or malformed output without failing a valid localized draft (%s)",
+  async (level) => {
+    const seed = createSeed();
+    const profile: CandidateProfile = {
+      ...seed.profile,
+      summary: "Built accessible public services with measurable results.",
+    };
+    const job = JobDetailSchema.parse({
+      id: 130,
+      url: "https://employer.example.test/jobs/130",
+      applyUrl: "https://employer.example.test/jobs/130/apply",
+      title: "AI Engineer (Mid-level)",
+      company: "Example Associates",
+      location: "Remote",
+      workModes: ["remote"],
+      stage: "shortlisted",
+      stageChangedAt: "2026-12-08T00:00:00.000Z",
+      stageNote: null,
+      salaryText: null,
+      fitScore: 85,
+      fitSummary: "Strong fit.",
+      searchId: null,
+      sourceLabel: "Employer",
+      sourceCount: 1,
+      seenAt: "2026-12-08T00:00:00.000Z",
+      postedAt: "2026-12-08T00:00:00.000Z",
+      foundAt: "2026-12-08T00:00:00.000Z",
+      seniority: "Mid-level",
+      employmentType: "Full-time",
+      salary: { min: null, max: null, currency: null },
+      summary: "Entwicklung von KI-Systemen.",
+      description: "Wir suchen einen AI Engineer für moderne KI-Systeme.",
+      facts: {},
+      fit: {
+        score: 85,
+        summary: "Strong fit.",
+        reasons: [],
+        gaps: [],
+        scoredAt: "2026-12-08T00:00:00.000Z",
+      },
+      sightings: [
+        {
+          sourceId: "source_1",
+          sourceLabel: "Employer",
+          url: "https://employer.example.test/jobs/130",
+          applyUrl: "https://employer.example.test/jobs/130/apply",
+          seenAt: "2026-12-08T00:00:00.000Z",
+        },
+      ],
+    });
+    const template = ResumeTemplateDefinitionSchema.parse({
+      id: seed.settings.resumeTemplateId,
+      label: "Classic ATS",
+      description: "Clean single-column ATS resume",
+      density: "balanced",
+      applyEligible: true,
+    });
+
+    const createResumeDraft = vi.fn<JobFinderAiClient["createResumeDraft"]>(
+      (input) =>
+        Promise.resolve(
+          completeTailoredResumeDraft(
+            {
+              summary: profile.summary,
+              recommendedTemplateId: template.id,
+              languagePresentation: {
+                language: "German",
+                listingLanguage: "German",
+                translations: [
+                  { id: "section_skills:label", text: "Kenntnisse" },
+                  {
+                    id: `experience_${profile.experiences[0]!.id}:title`,
+                    text: "KI-Entwickler",
+                  },
+                ],
+              },
+            },
+            input,
+          ),
+        ),
+    );
+
+    // Case 1: Tightening returns ONLY the tightened summary field (partial coverage).
+    const renderPartial = vi.fn(
+      ({ renderDocument }: { renderDocument: ResumeRenderDocument }) => {
+        const overflow = renderDocument.sections.some((s) =>
+          s.text?.includes("EXTENDED_PARTIAL_OVERFLOW"),
+        );
+        return Promise.resolve({
+          fileName: "resume.pdf",
+          filePath: "/tmp/resume.pdf",
+          pageCount: overflow ? 3 : 2,
+          lastPageFillRatio: overflow ? 0.1 : 0.85,
+          lastPageLineCount: overflow ? 3 : 36,
+          warnings: [],
+        });
+      },
+    );
+    const chatPartial = vi.fn<NonNullable<JobFinderAiClient["chatWithTools"]>>(
+      (messages) => {
+        const payload = JSON.parse(messages[1]!.content) as {
+          pageCount?: number;
+          fields: Array<{ id: string; text: string }>;
+        };
+        if (typeof payload.pageCount === "number") {
+          return Promise.resolve({
+            content: JSON.stringify({
+              language: "German",
+              listingLanguage: "German",
+              translations: [
+                {
+                  id: "section_summary:text",
+                  text: "Kompakter KI-Entwickler mit messbaren Ergebnissen.",
+                },
+              ],
+            }),
+          });
+        }
+        return Promise.resolve({
+          content: JSON.stringify({
+            language: "German",
+            listingLanguage: "German",
+            translations: payload.fields.map((field) =>
+              field.id === "section_summary:text"
+                ? {
+                    id: field.id,
+                    text: "EXTENDED_PARTIAL_OVERFLOW Sehr ausführliche Zusammenfassung.",
+                  }
+                : field,
+            ),
+          }),
+        });
+      },
+    );
+
+    const partialResult = await writeResume(
+      {
+        aiClient: {
+          createResumeDraft,
+          chatWithTools: chatPartial,
+        } as unknown as JobFinderAiClient,
+        documentManager: {
+          listResumeTemplates: () => [template],
+          renderResumeArtifact: renderPartial as never,
+          discardResumeArtifact: vi.fn(() => Promise.resolve()) as never,
+        },
+      },
+      {
+        profile,
+        searchPreferences: seed.searchPreferences,
+        settings: seed.settings,
+        job,
+        level,
+      },
+    );
+    expect(
+      partialResult?.sections.find((s) => s.id === "section_summary")?.text,
+    ).toBe("Kompakter KI-Entwickler mit messbaren Ergebnissen.");
+
+    // Case 2: Tightening returns malformed non-JSON text -> keeps the already-valid localized draft.
+    const chatMalformed = vi.fn<
+      NonNullable<JobFinderAiClient["chatWithTools"]>
+    >((messages) => {
+      const payload = JSON.parse(messages[1]!.content) as {
+        pageCount?: number;
+        fields: Array<{ id: string; text: string }>;
+      };
+      if (typeof payload.pageCount === "number") {
+        return Promise.resolve({ content: "not valid json at all" });
+      }
+      return Promise.resolve({
+        content: JSON.stringify({
+          language: "German",
+          listingLanguage: "German",
+          translations: payload.fields.map((field) =>
+            field.id === "section_summary:text"
+              ? {
+                  id: field.id,
+                  text: "EXTENDED_PARTIAL_OVERFLOW Gültige übersetzte Zusammenfassung.",
+                }
+              : field,
+          ),
+        }),
+      });
+    });
+
+    const fallbackResult = await writeResume(
+      {
+        aiClient: {
+          createResumeDraft,
+          chatWithTools: chatMalformed,
+        } as unknown as JobFinderAiClient,
+        documentManager: {
+          listResumeTemplates: () => [template],
+          renderResumeArtifact: renderPartial as never,
+          discardResumeArtifact: vi.fn(() => Promise.resolve()) as never,
+        },
+      },
+      {
+        profile,
+        searchPreferences: seed.searchPreferences,
+        settings: seed.settings,
+        job,
+        level,
+      },
+    );
+    expect(
+      fallbackResult?.sections.find((s) => s.id === "section_summary")?.text,
+    ).toBe("EXTENDED_PARTIAL_OVERFLOW Gültige übersetzte Zusammenfassung.");
+
+    // Case 3: Terminal provider HTTP error (e.g. 404) during tightening MUST propagate,
+    // never be swallowed into the malformed-JSON fallback.
+    const chatHttp404 = vi.fn<NonNullable<JobFinderAiClient["chatWithTools"]>>(
+      (messages) => {
+        const payload = JSON.parse(messages[1]!.content) as {
+          pageCount?: number;
+          fields: Array<{ id: string; text: string }>;
+        };
+        if (typeof payload.pageCount === "number") {
+          return Promise.reject(
+            new ModelRequestHttpError("Model endpoint not found", 404, null),
+          );
+        }
+        return Promise.resolve({
+          content: JSON.stringify({
+            language: "German",
+            listingLanguage: "German",
+            translations: payload.fields.map((field) =>
+              field.id === "section_summary:text"
+                ? {
+                    id: field.id,
+                    text: "EXTENDED_PARTIAL_OVERFLOW Gültige übersetzte Zusammenfassung.",
+                  }
+                : field,
+            ),
+          }),
+        });
+      },
+    );
+
+    await expect(
+      writeResume(
+        {
+          aiClient: {
+            createResumeDraft,
+            chatWithTools: chatHttp404,
+          } as unknown as JobFinderAiClient,
+          documentManager: {
+            listResumeTemplates: () => [template],
+            renderResumeArtifact: renderPartial as never,
+            discardResumeArtifact: vi.fn(() => Promise.resolve()) as never,
+          },
+        },
+        {
+          profile,
+          searchPreferences: seed.searchPreferences,
+          settings: seed.settings,
+          job,
+          level,
+        },
+      ),
+    ).rejects.toMatchObject({ status: 404 });
   },
 );

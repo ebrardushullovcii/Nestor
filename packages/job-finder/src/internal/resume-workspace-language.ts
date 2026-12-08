@@ -29,6 +29,17 @@ const IDIOMATIC_LOCALIZATION_GUIDANCE =
 const CONCISE_PAGE_FIT_LOCALIZATION_GUIDANCE =
   "Keep translated wording tight and concise so expanded languages such as German fit the resume's targetPageCount (typically 2 pages) on the first pass instead of overflowing into extra tightening rounds: prefer compact native phrasing over wordy literal clauses, and preserve the source bullet density without adding filler bullets or padding.";
 
+/** Raised when the model returns malformed or invalid JSON during optional page-fit tightening. */
+export class ResumeTighteningOutputError extends Error {
+  override name = "ResumeTighteningOutputError";
+}
+
+function parseModelJsonResponse(content: string | null | undefined): unknown {
+  const trimmed = (content ?? "{}").trim();
+  const fenced = /^```(?:json)?\s*\n?([\s\S]*?)\n?```$/iu.exec(trimmed);
+  return JSON.parse((fenced ? fenced[1]! : trimmed) || "{}") as unknown;
+}
+
 /** One model call translates every displayed field together, preserving structure. */
 export async function writeResumeLanguage(input: {
   aiClient: Pick<JobFinderAiClient, "chatWithTools">;
@@ -85,7 +96,7 @@ export async function writeResumeLanguage(input: {
     },
   );
   const result = ResumeLanguageTranslationSchema.parse(
-    JSON.parse(response.content ?? "{}") as unknown,
+    parseModelJsonResponse(response.content),
   );
   const translations = new Map(
     result.translations.map((field) => [field.id, field.text]),
@@ -136,7 +147,7 @@ export async function tightenLocalizedResumeLanguage(input: {
         role: "system",
         content: [
           `The localized resume overflowed its page target after translation. ${overDetails}`,
-          'Tighten wording concisely in the SAME language so the resume fits within targetPageCount pages. Return JSON {"language":"the language name","listingLanguage":"the actual listing language, or null if unknown","translations":[{"id":"exact field id","text":"final concise text"}]}. Return every supplied id exactly once, including unchanged proper names. Shorten verbose bullets, summary phrasing, or older less-relevant phrasing first while preserving every fact, number, skill proficiency, seasonal date qualifier, certification and renewal year; if nothing can be tightened further without losing essential facts, return the fields unchanged.',
+          'Tighten wording concisely in the SAME language so the resume fits within targetPageCount pages. Return JSON {"language":"the language name","listingLanguage":"the actual listing language, or null if unknown","translations":[{"id":"exact field id","text":"final concise text"}]}. Return ONLY the fields you shortened using exact supplied ids (omit unchanged fields such as proper names, section labels, dates, and already-concise lines; return "translations": [] if nothing can be tightened further without losing essential facts). Shorten verbose bullets, summary phrasing, or older less-relevant phrasing first while preserving every fact, number, skill proficiency, seasonal date qualifier, certification and renewal year.',
           PERSONAL_CV_TITLE_LOCALIZATION_GUIDANCE,
           IDIOMATIC_LOCALIZATION_GUIDANCE,
           RESUME_ROLE_TRANSLATION_GUIDANCE,
@@ -172,27 +183,50 @@ export async function tightenLocalizedResumeLanguage(input: {
       conversationKey: `resume-language:${input.draft.jobId}`,
     },
   );
-  const result = ResumeLanguageTranslationSchema.parse(
-    JSON.parse(response.content ?? "{}") as unknown,
-  );
-  const translations = new Map(
-    result.translations.map((field) => [field.id, field.text]),
-  );
-  if (
-    result.translations.length !== fields.length ||
-    translations.size !== fields.length ||
-    fields.some((field) => !translations.has(field.id))
-  ) {
-    throw new Error(
-      "The page-fit tightening pass did not cover the whole resume.",
+  let result: ReturnType<typeof ResumeLanguageTranslationSchema.parse>;
+  try {
+    const parsed = parseModelJsonResponse(response.content);
+    const fallbackLanguage =
+      input.draft.writtenLanguage ?? input.draft.language ?? "English";
+    const normalizedInput =
+      parsed &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      !(
+        typeof (parsed as { language?: unknown }).language === "string" &&
+        (parsed as { language: string }).language.trim()
+      )
+        ? { ...(parsed as Record<string, unknown>), language: fallbackLanguage }
+        : parsed;
+    result = ResumeLanguageTranslationSchema.parse(normalizedInput);
+  } catch (error) {
+    throw new ResumeTighteningOutputError(
+      error instanceof Error ? error.message : String(error),
+      { cause: error },
     );
   }
-  const changed = fields.some(
-    (field) => translations.get(field.id) !== field.text,
+  // The draft is already fully localized in the target language, so partial
+  // tightening responses (omitting unchanged fields) are valid: keep only known
+  // field IDs, let the last entry win if an ID was repeated, and leave omitted
+  // fields untouched in input.draft.
+  const fieldById = new Map(fields.map((field) => [field.id, field]));
+  const dedupedKnown = new Map<string, string>();
+  for (const entry of result.translations) {
+    if (!fieldById.has(entry.id)) continue;
+    dedupedKnown.set(entry.id, entry.text);
+  }
+  const tightenedTranslations = [...dedupedKnown.entries()].map(
+    ([id, text]) => ({ id, text }),
+  );
+  const changed = tightenedTranslations.some(
+    (entry) => entry.text !== fieldById.get(entry.id)!.text,
   );
   if (!changed) return { draft: input.draft, changed: false };
   return {
-    draft: applyResumeLanguage(input.draft, result),
+    draft: applyResumeLanguage(input.draft, {
+      ...result,
+      translations: tightenedTranslations,
+    }),
     changed: true,
   };
 }

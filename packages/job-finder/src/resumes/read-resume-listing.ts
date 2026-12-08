@@ -182,7 +182,7 @@ export function createResumeListingReader(deps: {
       if (rejection.category === "person_exclusion")
         throw new PostingIneligibleError(
           "cooldown",
-          `The posting is excluded by employer history or cooldown: ${rejection.reason}`,
+          `The posting is excluded for this candidate: ${rejection.reason}`,
         );
       if (rejection.category === "unreadable")
         throw new PostingUnreadableError(
