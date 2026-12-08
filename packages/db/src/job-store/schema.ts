@@ -41,6 +41,7 @@ import {
 import { SEEN_CARDS_SCHEMA } from "./seen-cards";
 import { LISTING_CARD_EVIDENCE_SCHEMA } from "./listing-card-evidence";
 import { RESUME_SOURCE_REFS_SCHEMA } from "./resume-source-refs";
+import { PROOF_BANK_BACKFILL_SCHEMA } from "./proof-bank-backfill";
 
 /**
  * The layout the store keeps from. A file from before it (an earlier
@@ -1631,6 +1632,7 @@ export const JOB_STORE_SCHEMA: readonly string[] = [
   SOURCE_ACCESS_SCHEMA,
   SEARCH_SOURCES_SCHEMA,
   PROFILE_SCHEMA,
+  PROOF_BANK_BACKFILL_SCHEMA,
   PREFERENCES_SCHEMA,
   PROFILE_WORKFLOW_SCHEMA,
   PROFILE_EDIT_DRAFT_SCHEMA,

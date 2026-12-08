@@ -1434,4 +1434,66 @@ describe("proof-bank provenance resolution", () => {
       label: "Project: Ledger Engine",
     });
   });
+
+  it("stays at employer scope when two stints at the same employer have overlapping claims", () => {
+    const profile = CandidateProfileSchema.parse({
+      ...createMultiEmployerProfile(),
+      experiences: [
+        {
+          id: "exp_harbor_v1",
+          companyName: "Harbor Data L.L.C",
+          title: "Backend Engineer",
+          startDate: "2020-01",
+          endDate: "2021-12",
+          achievements: [
+            "Reduced billing query latency by 55% across reporting services.",
+          ],
+        },
+        {
+          id: "exp_harbor_v2",
+          companyName: "Harbor Data L.L.C",
+          title: "Senior Backend Engineer",
+          startDate: "2022-01",
+          isCurrent: true,
+          achievements: [
+            "Reduced billing query latency by 55% across reporting services and partner exports.",
+          ],
+        },
+      ],
+      projects: [],
+      proofBank: [
+        {
+          id: "proof_unlinked_same_employer_overlap",
+          title: "Backend Engineer",
+          claim:
+            "Reduced billing query latency by 55% across reporting services.",
+          heroMetric: "55%",
+        },
+        {
+          id: "proof_employer_only_same_employer_overlap",
+          title: "Backend Engineer",
+          claim:
+            "Reduced billing query latency by 55% across reporting services.",
+          heroMetric: "55%",
+          employerName: "Harbor Data L.L.C",
+        },
+      ],
+    });
+
+    const resolved = resolveProofBankProvenance(profile);
+    expect(resolved[0]?.provenance).toMatchObject({
+      attribution: "employer",
+      source: "inferred",
+      experienceId: null,
+      employerName: "Harbor Data L.L.C",
+      roleTitle: null,
+    });
+    expect(resolved[1]?.provenance).toMatchObject({
+      attribution: "employer",
+      source: "saved",
+      experienceId: null,
+      employerName: "Harbor Data L.L.C",
+      roleTitle: null,
+    });
+  });
 });

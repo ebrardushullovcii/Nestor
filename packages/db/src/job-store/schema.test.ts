@@ -81,6 +81,7 @@ const RELEASED_COLUMNS: Record<string, string> = {
   profile_projects:
     "seq id name project_type summary role outcome project_url repository_url case_study_url",
   profile_proof_bank: "seq id title claim hero_metric supporting_context",
+  profile_proof_bank_provenance_meta: "id migrated",
   profile_resume_source:
     "id source_id file_name uploaded_at storage_path sha256 text_updated_at extraction_status last_analyzed_at analysis_provider_kind analysis_provider_label source_identity_full_name source_identity_email ownership_acknowledged_source_full_name ownership_acknowledged_source_email ownership_acknowledged_at",
   profile_resume_text: "id body",

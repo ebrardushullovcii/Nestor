@@ -28,6 +28,7 @@ import { profileDataDirectory, rebaseResumePdfPath } from "./document-paths";
 import { compactStoredResumeDraftJson } from "./resume-source-refs";
 import { openJobStore, type JobStore } from "./job-store";
 import { createProfileWorkspace } from "./profile-workspace";
+import { backfillProofBankProvenance } from "./proof-bank-backfill";
 import { createPreferencesStore } from "./preferences-store";
 
 const SOURCE = "job-finder-workspace.sqlite";
@@ -187,7 +188,10 @@ export function importLegacyWorkspace(
       const emptyProfile =
         JSON.stringify({ ...current, id: "" }) ===
         JSON.stringify({ ...defaults.profile, id: "" });
-      if (profile && emptyProfile) personal.profile.replace(profile);
+      if (profile && emptyProfile) {
+        personal.profile.replace(profile);
+        backfillProofBankProvenance(store.db);
+      }
       if (goals)
         personal.preferences.goals.replace(
           parse(
@@ -375,7 +379,10 @@ export function importLegacyWorkspace(
           const actual = createHash("sha256")
             .update(readFileSync(exportedFilePath))
             .digest("hex");
-          if (!exported.sha256 || actual === exported.sha256.trim().toLowerCase())
+          if (
+            !exported.sha256 ||
+            actual === exported.sha256.trim().toLowerCase()
+          )
             digest = actual;
         }
         const approved =

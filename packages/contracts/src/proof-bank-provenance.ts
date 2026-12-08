@@ -821,16 +821,29 @@ function narrowExplicitEmployerToExperience(
     if (roleMatches.length === 1) {
       return formatExperienceProvenance(roleMatches[0]!, entry, projects, true);
     }
-    const strongMatches = scoreCandidatesAgainstProof(
-      entry,
-      roleMatches,
-      [],
-    ).filter((candidate) => candidate.strong && candidate.experience);
-    if (strongMatches.length === 1 && strongMatches[0]?.experience) {
+    const scored = scoreCandidatesAgainstProof(entry, roleMatches, []);
+    const strongMatches = scored.filter(
+      (candidate) => candidate.strong && candidate.experience,
+    );
+    const top1 = strongMatches[0];
+    const blockedBySiblingStint =
+      top1 !== undefined &&
+      scored.some(
+        (candidate) =>
+          candidate.id !== top1.id &&
+          (candidate.strong ||
+            candidate.exactClaimMatch ||
+            candidate.overlappingClaim),
+      );
+    if (
+      strongMatches.length === 1 &&
+      top1?.experience &&
+      !blockedBySiblingStint
+    ) {
       // Narrowing between multiple stints via achievement match is inferred,
       // not a saved link; mark source: "inferred" so models and imports know.
       return formatExperienceProvenance(
-        strongMatches[0].experience,
+        top1.experience,
         entry,
         projects,
         false,
@@ -847,18 +860,26 @@ function narrowExplicitEmployerToExperience(
   // Without an explicit roleTitle, narrowing an employer-scoped proof to a
   // specific role via exact achievement match is inferred (source: "inferred"),
   // never promoted to a saved experience link.
-  const strongMatches = scoreCandidatesAgainstProof(
-    entry,
-    matchingExperiences,
-    [],
-  ).filter((candidate) => candidate.strong && candidate.experience);
-  if (strongMatches.length === 1 && strongMatches[0]?.experience) {
-    return formatExperienceProvenance(
-      strongMatches[0].experience,
-      entry,
-      projects,
-      false,
+  const scored = scoreCandidatesAgainstProof(entry, matchingExperiences, []);
+  const strongMatches = scored.filter(
+    (candidate) => candidate.strong && candidate.experience,
+  );
+  const top1 = strongMatches[0];
+  const blockedBySiblingStint =
+    top1 !== undefined &&
+    scored.some(
+      (candidate) =>
+        candidate.id !== top1.id &&
+        (candidate.strong ||
+          candidate.exactClaimMatch ||
+          candidate.overlappingClaim),
     );
+  if (
+    strongMatches.length === 1 &&
+    top1?.experience &&
+    !blockedBySiblingStint
+  ) {
+    return formatExperienceProvenance(top1.experience, entry, projects, false);
   }
 
   return formatEmployerProvenance({
@@ -1017,11 +1038,15 @@ export function resolveProofEntryProvenance(
   }
 
   if (top1.kind === "experience" && top1.experience) {
-    const sameOwnerTie = strongMatches.some(
+    const sameOwnerAmbiguous = scored.some(
       (candidate) =>
-        candidate.id !== top1.id && candidate.ownerKey === top1.ownerKey,
+        candidate.id !== top1.id &&
+        candidate.ownerKey === top1.ownerKey &&
+        (candidate.strong ||
+          candidate.exactClaimMatch ||
+          candidate.overlappingClaim),
     );
-    if (sameOwnerTie) {
+    if (sameOwnerAmbiguous) {
       return formatEmployerProvenance({
         employerName: trimNullable(top1.experience.companyName),
         roleTitle: null,

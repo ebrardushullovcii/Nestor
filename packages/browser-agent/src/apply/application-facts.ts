@@ -1,6 +1,7 @@
 import {
   formatProofBankForModel,
   normalizeFormQuestionPrompt,
+  normalizeProofEntityName,
   preserveTechnologyTokens,
   savedQuestionMatches,
   type CandidateReusableAnswer,
@@ -147,6 +148,17 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
   };
   const primaryPhoneFact = phoneFact(primaryPhone);
   const backupPhoneFact = phoneFact(profile.backupPhone);
+  const formattedProofBank = formatProofBankForModel(profile);
+  const confirmedEmployers = new Set(
+    profile.experiences
+      .filter((entry) => !entry.isDraft)
+      .map((entry) => normalizeProofEntityName(entry.companyName))
+      .filter(Boolean),
+  );
+  const hasMultiSourceWorkHistory =
+    confirmedEmployers.size > 1 ||
+    profile.projects.length > 1 ||
+    (confirmedEmployers.size >= 1 && profile.projects.length > 0);
   const contactFacts = {
     fullName: profile.fullName,
     firstName: profile.firstName,
@@ -242,7 +254,13 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
     spokenLanguages: profile.spokenLanguages,
     skills: profile.skills,
     skillGroups: profile.skillGroups,
-    proofBank: formatProofBankForModel(profile),
+    ...(hasMultiSourceWorkHistory || formattedProofBank.length > 0
+      ? {
+          attributionGuidance:
+            "Keep every achievement, metric, and project explicitly bound to its owning employer or personal project from experiences, projects, or proofBank[].provenance. When combining achievements from different employers or personal projects in the same answer, paragraph, or sentence, name each employer or project explicitly in its own clause instead of letting an earlier employer opening or a system/product phrase stand in for the second employer.",
+        }
+      : {}),
+    proofBank: formattedProofBank,
     experiences: profile.experiences,
     education: profile.education,
     certifications: profile.certifications,
