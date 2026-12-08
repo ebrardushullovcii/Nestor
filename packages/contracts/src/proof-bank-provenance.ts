@@ -140,20 +140,6 @@ export function normalizeProofEntityName(
     .trim();
 }
 
-function hasExplicitLegalSuffix(companyName: string): boolean {
-  const tokens = foldLatinDiacritics(companyName)
-    .replace(
-      /(?<![\p{L}\p{N}])[a-z](?:\s*\.\s*[a-z])+\.?(?![\p{L}\p{N}])/giu,
-      (abbr) => abbr.replace(/[.\s]/gu, "").toLowerCase(),
-    )
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, " ")
-    .trim()
-    .split(/\s+/u)
-    .filter(Boolean);
-  return tokens.length > 1 && EMPLOYER_SUFFIXES.has(tokens.at(-1)!);
-}
-
 /**
  * Unicode-aware normalization for achievement text comparison. Preserves all
  * Unicode letters/numbers (including Japanese/CJK/Cyrillic/accented Latin),
@@ -335,21 +321,42 @@ const METRIC_UNIT_ALIASES: Readonly<Record<string, string>> = {
 };
 
 const DATE_YEAR_PREFIX_PATTERN =
-  /(?:^|[\s(,])(?:in|since|from|to|until|through|before|after|during|circa|year|fy|q[1-4]|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|[-–—/])\s*$/iu;
+  /(?:(?:^|[\s(,])(?:in|since|until|through|before|after|during|circa|year|fy|q[1-4]|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+|(?:19|20)\d{2}\s*(?:[-–—/]|to)\s*)$/iu;
 
 const DATE_YEAR_SUFFIX_PATTERN =
-  /^\s*(?:[-–—/]\s*(?:(?:19|20)\d{2}|present|current|now)\b)/iu;
+  /^\s*(?:(?:[-–—/]|\bto\b|\buntil\b|\bthrough\b)\s*(?:(?:19|20)\d{2}|present|current|now)\b)/iu;
 
-const METRIC_TOKEN_PATTERN =
-  /(?:(?<![\p{Script=Latin}\p{N}])(usd|eur|gbp|chf|cad|aud|jpy|inr|sgd|sek|nok|dkk|pln|brl|mxn|hkd|nzd|krw|cny|rmb)\s*|([$€£¥₹₩])\s*)?(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}.])(\d+(?:\.\d+)?)(?:(?:\s*(%|percent|picoseconds?|nanoseconds?|microseconds?|milliseconds?|seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?|thousand|million|billion|mm|bn|kbps|mbps|gbps|tbps|bps|iops|khz|mhz|ghz|hz|rps|qps|tps|fps|rpm|bpm|ppm|ppb|ops|kib|mib|gib|tib|pib|kb|mb|gb|tb|pb|eb|ps|ns|µs|μs|us|ms|db|kw|mw|gw|px|pt|cm|km|kg|mg|ml|oz|lbs?|x|[kmb]|s|[a-zµμ]+\/[a-z]+)|([a-zµμ]+(?:\/[a-z]+)?))(?![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?(?:\s+(usd|eur|gbp|chf|cad|aud|jpy|inr|sgd|sek|nok|dkk|pln|brl|mxn|hkd|nzd|krw|cny|rmb|dollars?|euros?|pounds?)(?![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?/giu;
+const KNOWN_SPACE_UNIT_SOURCE =
+  "%|percent|picoseconds?|nanoseconds?|microseconds?|milliseconds?|seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?|thousand|million|billion|mm|bn|kbps|mbps|gbps|tbps|bps|iops|khz|mhz|ghz|hz|rps|qps|tps|fps|rpm|bpm|ppm|ppb|ops|kib|mib|gib|tib|pib|kb|mb|gb|tb|pb|eb|ps|ns|µs|μs|us|ms|db|kw|mw|gw|px|pt|cm|km|kg|mg|ml|oz|lbs?|x|[kmb]|s";
+
+const RATE_DENOMINATOR_SOURCE =
+  "picoseconds?|nanoseconds?|microseconds?|milliseconds?|seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?|ps|ns|µs|μs|us|ms|sec|min|hr|wk|mo|yr|s|h|d";
+
+const METRIC_TOKEN_PATTERN = new RegExp(
+  String.raw`(?:(?<![\p{Script=Latin}\p{N}])(usd|eur|gbp|chf|cad|aud|jpy|inr|sgd|sek|nok|dkk|pln|brl|mxn|hkd|nzd|krw|cny|rmb)\s*|([$€£¥₹₩])\s*)?(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}.])(\d+(?:\.\d+)?)(?:(?:\s*((?:${KNOWN_SPACE_UNIT_SOURCE})\/[a-z]+|[a-zµμ]+\/(?:${RATE_DENOMINATOR_SOURCE})|${KNOWN_SPACE_UNIT_SOURCE})|([a-zµμ]+(?:\/[a-z]+)?|\/(?:${RATE_DENOMINATOR_SOURCE})))(?!\/|[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?(?:\s*([$€£¥₹₩])|\s+(usd|eur|gbp|chf|cad|aud|jpy|inr|sgd|sek|nok|dkk|pln|brl|mxn|hkd|nzd|krw|cny|rmb|dollars?|euros?|pounds?)(?!\/|[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?`,
+  "giu",
+);
+
+function normalizeMetricUnit(rawUnit: string): string {
+  if (!rawUnit) return "";
+  if (rawUnit.includes("/")) {
+    const [numPart = "", denPart = ""] = rawUnit.split("/");
+    const normNum = numPart ? (METRIC_UNIT_ALIASES[numPart] ?? numPart) : "";
+    const normDen =
+      denPart === "h" ? "hr" : (METRIC_UNIT_ALIASES[denPart] ?? denPart);
+    return `${normNum}/${normDen}`;
+  }
+  return METRIC_UNIT_ALIASES[rawUnit] ?? rawUnit;
+}
 
 /**
- * Extracts quantitative metric tokens while preserving currency prefixes/codes
- * (`$2 million`, `USD 2000`, `2000 EUR`), units including space-separated and
- * Greek/SI suffixes (`30 ns` vs `30 µs` vs `30 ms` vs `30 s`), thousand-separated
+ * Extracts quantitative metric tokens while preserving currency prefixes/codes/symbols
+ * (`$2 million`, `USD 2000`, `2000€`, `2000 EUR`), compound rates and SI/Greek units
+ * (`30 MB/s` vs `30 MB`, `30 ns` vs `30 µs` vs `30 ms` vs `30 s`), thousand-separated
  * numbers (`1,200` -> `1200`), and numbers adjacent to CJK characters
- * (`検索クエリを60%高速化` -> `60%`). Four-digit years are skipped only in
- * date contexts (never dropping currency or counted amounts like `USD 2000`).
+ * (`検索クエリを60%高速化` -> `60%`). Four-digit years are skipped only in explicit
+ * date contexts (`in 2024`, `2021-2023`, `2020 to 2024`), never dropping counted or
+ * monetary amounts like `Scaled to 2000 users` or `USD 2000`.
  */
 export function extractMetricTokens(
   value: string | null | undefined,
@@ -363,14 +370,23 @@ export function extractMetricTokens(
   for (const match of prepared.matchAll(METRIC_TOKEN_PATTERN)) {
     const rawPrefixCurrency = match[1] ?? match[2] ?? "";
     const num = match[3] ?? "";
-    const rawUnit = match[4] ?? match[5] ?? "";
-    const rawSuffixCurrency = match[6] ?? "";
+    let rawUnit = match[4] ?? match[5] ?? "";
+    let rawSuffixCurrency = match[6] ?? match[7] ?? "";
     if (!num) continue;
+    if (
+      !rawPrefixCurrency &&
+      !rawSuffixCurrency &&
+      rawUnit &&
+      CURRENCY_PREFIX_ALIASES[rawUnit]
+    ) {
+      rawSuffixCurrency = rawUnit;
+      rawUnit = "";
+    }
     const rawCurrency = rawPrefixCurrency || rawSuffixCurrency;
     const currency = rawCurrency
       ? (CURRENCY_PREFIX_ALIASES[rawCurrency] ?? rawCurrency)
       : "";
-    const unit = rawUnit ? (METRIC_UNIT_ALIASES[rawUnit] ?? rawUnit) : "";
+    const unit = normalizeMetricUnit(rawUnit);
     if (!currency && !unit && /^(?:19|20)\d{2}$/u.test(num)) {
       const matchStart = match.index ?? 0;
       const matchEnd = matchStart + match[0].length;
@@ -564,8 +580,6 @@ interface CandidateMatchScore {
   exactSubstring: boolean;
   bestUnitContainment: number;
   bestUnitShared: number;
-  corpusContainment: number;
-  sharedCorpus: number;
   allRequiredMetricsMatch: boolean;
   strong: boolean;
   score: number;
@@ -680,8 +694,6 @@ function scoreCandidatesAgainstProof(
       exactSubstring,
       bestUnitContainment,
       bestUnitShared,
-      corpusContainment: 0,
-      sharedCorpus: 0,
       allRequiredMetricsMatch: anyUnitMetricsAgree,
       strong: anyUnitStrong,
       score,
@@ -726,59 +738,28 @@ function scoreCandidatesAgainstProof(
   return candidates.sort((left, right) => right.score - left.score);
 }
 
-function stripTrailingLegalSuffixes(exactNormalized: string): string {
-  const tokens = exactNormalized.split(" ").filter(Boolean);
-  while (tokens.length > 1 && EMPLOYER_SUFFIXES.has(tokens.at(-1)!)) {
-    tokens.pop();
-  }
-  return tokens.join(" ");
-}
-
+/**
+ * Matches confirmed non-draft experiences strictly by exact normalized entity
+ * name (equating only orthographic variants like accents and dotted legal
+ * abbreviations such as `L.L.C.` === `LLC`). Never strips brand or legal words
+ * like `Labs` or `LLC` so an `Orchid` proof can never be reassigned to
+ * `Orchid Labs` or `Orchid LLC` on name/title similarity alone.
+ */
 function findMatchingExperiencesByEmployerName(
   employerName: string,
   experiences: readonly CandidateExperience[],
-): { matches: CandidateExperience[]; exact: boolean } {
+): CandidateExperience[] {
   const nonDraft = experiences.filter((exp) => !exp.isDraft);
   const exactNeedle = normalizeProofEntityName(employerName);
-  if (!exactNeedle) return { matches: [], exact: false };
-  const exactMatches = nonDraft.filter(
+  if (!exactNeedle) return [];
+  return nonDraft.filter(
     (exp) => normalizeProofEntityName(exp.companyName) === exactNeedle,
   );
-  if (exactMatches.length > 0) return { matches: exactMatches, exact: true };
-
-  // Never equate two different explicit legal entities ("Orchid Ltd" vs
-  // "Orchid LLC") or distinct punctuated names ("Alpha Beta" vs "Alpha+Beta",
-  // "Alpha.Beta", "A+B" vs "A-B"). Allow suffix-free alias matching ONLY when
-  // the saved label has no legal suffix and equals the candidate's exact
-  // normalized name after stripping only trailing legal suffixes.
-  if (hasExplicitLegalSuffix(employerName)) {
-    return { matches: [], exact: false };
-  }
-  if ([...exactNeedle.replace(/\s+/gu, "")].length < 3) {
-    return { matches: [], exact: false };
-  }
-
-  const keyMatches = nonDraft.filter((exp) => {
-    const expName = exp.companyName ?? "";
-    const expExact = normalizeProofEntityName(expName);
-    if (!expExact || !hasExplicitLegalSuffix(expName)) return false;
-    return stripTrailingLegalSuffixes(expExact) === exactNeedle;
-  });
-  const distinctExactNames = new Set(
-    keyMatches
-      .map((exp) => normalizeProofEntityName(exp.companyName))
-      .filter(Boolean),
-  );
-  return {
-    matches: distinctExactNames.size === 1 ? keyMatches : [],
-    exact: false,
-  };
 }
 
 function narrowExplicitEmployerToExperience(
   entry: CandidateProofBankEntry,
   matchingExperiences: readonly CandidateExperience[],
-  exactEmployerMatch: boolean,
   explicitEmployerName: string,
   explicitRoleTitle: string | null,
   projects: ResolvedProofBankProjectRef[],
@@ -798,15 +779,7 @@ function narrowExplicitEmployerToExperience(
       });
     }
     if (roleMatches.length === 1) {
-      // Only an exact employer+role match produces a saved experience link;
-      // suffix-alias matches stay source: "inferred" so fuzzy matches are never
-      // persisted as saved links.
-      return formatExperienceProvenance(
-        roleMatches[0]!,
-        entry,
-        projects,
-        exactEmployerMatch,
-      );
+      return formatExperienceProvenance(roleMatches[0]!, entry, projects, true);
     }
     const scored = scoreCandidatesAgainstProof(entry, roleMatches, []);
     const top1 = scored[0];
@@ -924,16 +897,14 @@ export function resolveProofEntryProvenance(
   }
 
   if (explicitEmployerName) {
-    const { matches: matchingExperiences, exact: exactEmployerMatch } =
-      findMatchingExperiencesByEmployerName(
-        explicitEmployerName,
-        profile.experiences,
-      );
+    const matchingExperiences = findMatchingExperiencesByEmployerName(
+      explicitEmployerName,
+      profile.experiences,
+    );
     if (matchingExperiences.length > 0) {
       return narrowExplicitEmployerToExperience(
         entry,
         matchingExperiences,
-        exactEmployerMatch,
         explicitEmployerName,
         explicitRoleTitle,
         explicitProjects,
@@ -957,22 +928,8 @@ export function resolveProofEntryProvenance(
     return formatUnattributedProvenance(MISSING_PROJECT_PROVENANCE_NOTE);
   }
 
+  // A role title alone without an employer never creates an experience link.
   if (explicitRoleTitle) {
-    const normalizedRole = normalizeProofEntityName(explicitRoleTitle);
-    const matchingEmployerless = profile.experiences.filter(
-      (exp) =>
-        !exp.isDraft &&
-        !trimNullable(exp.companyName) &&
-        normalizeProofEntityName(exp.title) === normalizedRole,
-    );
-    if (matchingEmployerless.length === 1) {
-      return formatExperienceProvenance(
-        matchingEmployerless[0]!,
-        entry,
-        [],
-        true,
-      );
-    }
     return formatEmployerProvenance({
       employerName: null,
       roleTitle: explicitRoleTitle,
@@ -1001,8 +958,7 @@ export function resolveProofEntryProvenance(
     (bestOtherOwner.strong ||
       top1.score - bestOtherOwner.score < 0.3 ||
       (bestOtherOwner.bestUnitContainment >= 0.55 &&
-        bestOtherOwner.bestUnitShared >= 3) ||
-      bestOtherOwner.corpusContainment >= 0.5);
+        bestOtherOwner.bestUnitShared >= 3));
 
   if (blockedByOtherOwner) {
     return formatUnattributedProvenance();

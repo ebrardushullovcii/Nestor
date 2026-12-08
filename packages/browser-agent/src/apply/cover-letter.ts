@@ -162,7 +162,9 @@ export function buildCoverLetterRequest(input: {
       [
         provenance.attribution === "unattributed"
           ? "Unattributed proof point (no employer linked)"
-          : `Proof (${provenance.label})`,
+          : provenance.source === "inferred"
+            ? `Proof (inferred: ${provenance.label})`
+            : `Proof (${provenance.label})`,
         entry.title,
         entry.claim,
         entry.heroMetric,

@@ -854,4 +854,101 @@ describe("resume import preserves saved facts", () => {
       roleTitle: "Staff Engineer",
     });
   });
+
+  test("import keeps role-only proofs unlinked from employerless experiences and preserves case-distinct projectIds and linkIds", () => {
+    const saved = savedProfile();
+    const seededProfile: CandidateProfile = {
+      ...saved,
+      experiences: [
+        ...saved.experiences,
+        {
+          id: "exp_employerless_principal",
+          companyName: null,
+          companyUrl: null,
+          title: "Principal Engineer",
+          employmentType: "Contract",
+          location: "Remote",
+          workMode: ["remote"],
+          startDate: "2022-01",
+          endDate: null,
+          isCurrent: true,
+          isDraft: false,
+          summary: "Independent systems consulting.",
+          achievements: ["Reviewed distributed storage designs."],
+          skills: ["Go"],
+          domainTags: [],
+          peopleManagementScope: null,
+          ownershipScope: null,
+        },
+      ],
+      projects: [
+        ...saved.projects,
+        {
+          id: "Alpha",
+          name: "Alpha Bench",
+          projectType: "Open source",
+          summary: "Storage benchmark.",
+          role: "Author",
+          skills: [],
+          outcome: null,
+          projectUrl: null,
+          repositoryUrl: null,
+          caseStudyUrl: null,
+        },
+        {
+          id: "alpha",
+          name: "alpha-cli",
+          projectType: "Open source",
+          summary: "CLI runner.",
+          role: "Author",
+          skills: [],
+          outcome: null,
+          projectUrl: null,
+          repositoryUrl: null,
+          caseStudyUrl: null,
+        },
+      ],
+    };
+
+    const applied = applyResolvedResumeImportCandidatesToWorkspace({
+      profile: seededProfile,
+      searchPreferences: createSeed().searchPreferences,
+      candidates: [
+        candidate("proof_point", "record", {
+          title: "Unverified role-only claim",
+          claim: "Cut cloud spend by 99%.",
+          heroMetric: "99%",
+          roleTitle: "Principal Engineer",
+        }),
+        candidate("proof_point", "record", {
+          title: "Case-distinct project links",
+          claim: "Published benchmark suite and CLI runner.",
+          projectIds: ["Alpha", "alpha"],
+          linkIds: ["LinkA", "linka"],
+        }),
+      ],
+      analysisProviderKind: "deterministic",
+      analysisProviderLabel: "Test",
+      analysisWarnings: [],
+    }).profile;
+
+    expect(
+      applied.proofBank.find(
+        (entry) => entry.title === "Unverified role-only claim",
+      ),
+    ).toMatchObject({
+      experienceId: null,
+      employerName: null,
+      roleTitle: "Principal Engineer",
+    });
+
+    expect(
+      applied.proofBank.find(
+        (entry) => entry.title === "Case-distinct project links",
+      ),
+    ).toMatchObject({
+      projectIds: ["Alpha", "alpha"],
+      linkIds: ["LinkA", "linka"],
+    });
+  });
 });

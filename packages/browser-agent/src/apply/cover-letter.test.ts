@@ -392,8 +392,9 @@ test("cover letters and intro-note grounding carry explicit employer/project or 
   expect(
     request.groundedIn.some(
       (line) =>
-        line.includes("Proof (Harbor Data L.L.C — Database Consultant)") &&
-        line.includes("55%"),
+        line.includes(
+          "Proof (inferred: Harbor Data L.L.C — Database Consultant)",
+        ) && line.includes("55%"),
     ),
   ).toBe(true);
   expect(

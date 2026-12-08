@@ -820,7 +820,7 @@ describe("proof-bank provenance resolution", () => {
           employerName: "Alpha Beta",
           roleTitle: "Staff Engineer",
         },
-        // 4. Suffix-alias `Orchid` -> `Orchid LLC` stays source: "inferred", not "saved".
+        // 4. Bare `Orchid` does NOT cross into `Orchid LLC` or `Orchid Labs` on role title alone.
         {
           id: "proof_orchid_alias",
           title: "Billing APIs",
@@ -850,11 +850,125 @@ describe("proof-bank provenance resolution", () => {
       roleTitle: "Staff Engineer",
     });
     expect(resolved[3]?.provenance).toMatchObject({
-      attribution: "experience",
-      source: "inferred",
-      explicit: false,
-      experienceId: "exp_orchid_llc",
-      employerName: "Orchid LLC",
+      attribution: "employer",
+      source: "saved",
+      explicit: true,
+      experienceId: null,
+      employerName: "Orchid",
+      roleTitle: "Backend Engineer",
+    });
+  });
+
+  it("extracts counted 2000, compound rates (30 MB/s vs 30 MB), suffix currency symbols (2000€), skips year ranges, and blocks Orchid->Orchid Labs and role-only links", () => {
+    expect([...extractMetricTokens("Scaled to 2000 users")]).toEqual(["2000"]);
+    expect([...extractMetricTokens("Served 2000 read/write requests")]).toEqual(
+      ["2000"],
+    );
+    expect([...extractMetricTokens("2021-2023")]).toEqual([]);
+    expect([...extractMetricTokens("2020 to 2024")]).toEqual([]);
+    expect([...extractMetricTokens("Throughput of 30 MB/s")]).toEqual([
+      "30mb/s",
+    ]);
+    expect([...extractMetricTokens("Throughput of 30 MB/sec")]).toEqual([
+      "30mb/s",
+    ]);
+    expect([...extractMetricTokens("Memory footprint of 30 MB")]).toEqual([
+      "30mb",
+    ]);
+    expect([...extractMetricTokens("Saved 2000€ monthly")]).toEqual([
+      "eur2000",
+    ]);
+    expect([...extractMetricTokens("Saved 2000EUR monthly")]).toEqual([
+      "eur2000",
+    ]);
+    expect([...extractMetricTokens("Saved 2000 monthly")]).toEqual(["2000"]);
+
+    const profile = CandidateProfileSchema.parse({
+      ...createMultiEmployerProfile(),
+      experiences: [
+        {
+          id: "exp_orchid_labs",
+          companyName: "Orchid Labs",
+          title: "Backend Engineer",
+          achievements: ["Built customer billing APIs."],
+        },
+        {
+          id: "exp_employerless",
+          companyName: null,
+          title: "Principal Engineer",
+          achievements: ["Advised startups on distributed systems."],
+        },
+        {
+          id: "exp_stream",
+          companyName: "Streamline IO",
+          title: "Systems Engineer",
+          achievements: [
+            "Reduced ingestion memory footprint to 30 MB on worker nodes.",
+            "Scaled multi-tenant message queue to 1500 users.",
+          ],
+        },
+      ],
+      projects: [],
+      proofBank: [
+        // 1. `Orchid` must never be reassigned to `Orchid Labs`.
+        {
+          id: "proof_orchid_not_labs",
+          title: "Billing win",
+          claim: "Cut payment errors by 88%.",
+          heroMetric: "88%",
+          employerName: "Orchid",
+          roleTitle: "Backend Engineer",
+        },
+        // 2. Role-only proof must never auto-link to an employerless experience.
+        {
+          id: "proof_role_only",
+          title: "Architecture win",
+          claim: "Cut cloud spend by 99%.",
+          heroMetric: "99%",
+          roleTitle: "Principal Engineer",
+        },
+        // 3. `30 MB/s` must never match `30 MB`.
+        {
+          id: "proof_rate_vs_size",
+          title: "Ingestion rate",
+          claim:
+            "Reduced ingestion memory footprint to 30 MB/s on worker nodes.",
+          heroMetric: "30 MB/s",
+        },
+        // 4. `Scaled to 2000 users` must never match `1500 users`.
+        {
+          id: "proof_scaled_2000",
+          title: "Queue scale",
+          claim: "Scaled multi-tenant message queue to 2000 users.",
+          heroMetric: "2000 users",
+        },
+      ],
+    });
+
+    const resolved = resolveProofBankProvenance(profile);
+    expect(resolved[0]?.provenance).toMatchObject({
+      attribution: "employer",
+      source: "saved",
+      experienceId: null,
+      employerName: "Orchid",
+      roleTitle: "Backend Engineer",
+    });
+    expect(resolved[1]?.provenance).toMatchObject({
+      attribution: "employer",
+      source: "saved",
+      experienceId: null,
+      employerName: null,
+      roleTitle: "Principal Engineer",
+    });
+    expect(resolved[2]?.provenance).toMatchObject({
+      attribution: "unattributed",
+      source: "none",
+      experienceId: null,
+    });
+    expect(resolved[3]?.provenance).toMatchObject({
+      attribution: "unattributed",
+      source: "none",
+      experienceId: null,
     });
   });
 });

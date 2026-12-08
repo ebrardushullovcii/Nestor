@@ -683,6 +683,10 @@ function findMatchingProofBankEntry(
   return undefined;
 }
 
+function uniqueExactIds(values: readonly string[]): string[] {
+  return [...new Set(values.map((value) => value.trim()).filter(Boolean))];
+}
+
 function mergeProofBankEntries(
   existing: CandidateProfile["proofBank"],
   extracted: CandidateProfile["proofBank"],
@@ -715,11 +719,11 @@ function mergeProofBankEntries(
         ...(match?.roleFamilies ?? []),
         ...entry.roleFamilies,
       ]),
-      projectIds: uniqueStrings([
+      projectIds: uniqueExactIds([
         ...(match?.projectIds ?? []),
         ...entry.projectIds,
       ]),
-      linkIds: uniqueStrings([...(match?.linkIds ?? []), ...entry.linkIds]),
+      linkIds: uniqueExactIds([...(match?.linkIds ?? []), ...entry.linkIds]),
     };
     // Only link an experienceId from explicitly supplied employer/role fields.
     // Never persist inferred provenance as saved fields on unattributed proofs.
