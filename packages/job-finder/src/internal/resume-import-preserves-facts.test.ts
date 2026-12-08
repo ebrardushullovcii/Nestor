@@ -1086,4 +1086,62 @@ describe("resume import preserves saved facts", () => {
       linkIds: ["LinkA", "linka"],
     });
   });
+
+  test("same-run reconciliation preserves case-distinct linkIds across duplicate proof candidates", () => {
+    const seededProfile = savedProfile();
+    const sameRunCandidates = [
+      candidate("proof_point", "record", {
+        title: "Same-run case links",
+        claim: "Shipped zero-downtime migration toolkit.",
+        employerName: "Orchid",
+        roleTitle: "Staff Engineer",
+        linkIds: ["LinkA"],
+      }),
+      candidate("proof_point", "record", {
+        title: "Same-run case links",
+        claim: "Shipped zero-downtime migration toolkit.",
+        employerName: "Orchid",
+        roleTitle: "Staff Engineer",
+        linkIds: ["linka"],
+      }),
+    ].map((item, index) => ({
+      ...item,
+      id: `cand_samerun_${index}`,
+      target: { ...item.target, recordId: `proof_samerun_${index}` },
+      resolution: "needs_review" as const,
+      resolutionReason: null,
+    }));
+
+    const reconciled = reconcileCandidates(
+      seededProfile,
+      createSeed().searchPreferences,
+      sameRunCandidates,
+      undefined,
+      { readByModel: true },
+    );
+
+    const winners = reconciled.filter((item) => item.resolution !== "rejected");
+    expect(winners).toHaveLength(1);
+    expect(winners[0]?.value).toMatchObject({
+      linkIds: ["LinkA", "linka"],
+    });
+
+    const applied = applyResolvedResumeImportCandidatesToWorkspace({
+      profile: seededProfile,
+      searchPreferences: createSeed().searchPreferences,
+      candidates: winners.map((item) => ({
+        ...item,
+        resolution: "auto_applied",
+      })),
+      analysisProviderKind: "deterministic",
+      analysisProviderLabel: "Test",
+      analysisWarnings: [],
+    }).profile;
+
+    expect(
+      applied.proofBank.find((entry) => entry.title === "Same-run case links"),
+    ).toMatchObject({
+      linkIds: ["LinkA", "linka"],
+    });
+  });
 });

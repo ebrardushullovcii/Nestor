@@ -1298,6 +1298,13 @@ const RECORD_FILLABLE_FIELDS = new Set([
   "achievements",
   "skills",
   "isCurrent",
+  "experienceId",
+  "employerName",
+  "roleTitle",
+  "roleFamilies",
+  "projectIds",
+  "linkIds",
+  "heroMetric",
 ]);
 
 function enrichRecordCandidateFromSiblings(
@@ -1359,15 +1366,26 @@ function enrichRecordCandidateFromSiblings(
       }
       const current = merged[key];
       if (Array.isArray(current) && Array.isArray(siblingValue)) {
-        const union = uniqueStrings([
+        const stringValues = [
           ...current.filter(
             (entry): entry is string => typeof entry === "string",
           ),
           ...siblingValue.filter(
             (entry): entry is string => typeof entry === "string",
           ),
-        ]);
-        if (union.length !== current.length) {
+        ];
+        const union =
+          key === "projectIds" || key === "linkIds"
+            ? [
+                ...new Set(
+                  stringValues.map((entry) => entry.trim()).filter(Boolean),
+                ),
+              ]
+            : uniqueStrings(stringValues);
+        if (
+          union.length !== current.length ||
+          union.some((item, index) => item !== current[index])
+        ) {
           merged[key] = union;
           changed = true;
         }

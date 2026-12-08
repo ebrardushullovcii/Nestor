@@ -864,8 +864,14 @@ describe("proof-bank provenance resolution", () => {
     expect([...extractMetricTokens("Served 2000 read/write requests")]).toEqual(
       ["2000"],
     );
-    expect([...extractMetricTokens("2021-2023")]).toEqual([]);
-    expect([...extractMetricTokens("2020 to 2024")]).toEqual([]);
+    expect([...extractMetricTokens("2021-present")]).toEqual([]);
+    expect([...extractMetricTokens("Jan 2024 launch")]).toEqual([]);
+    expect([...extractMetricTokens("Q4 2023")]).toEqual([]);
+    expect([
+      ...extractMetricTokens(
+        "Increased monthly active users from 2000 to 2024.",
+      ),
+    ]).toEqual(["2000", "2024"]);
     expect([...extractMetricTokens("Throughput of 30 MB/s")]).toEqual([
       "30mb/s",
     ]);
@@ -916,6 +922,7 @@ describe("proof-bank provenance resolution", () => {
             "Reduced ingestion memory footprint to 30 MB on worker nodes.",
             "Scaled multi-tenant message queue to 1500 users.",
             "Led scaling of multi-tenant platform.",
+            "Increased monthly active users.",
           ],
         },
       ],
@@ -968,6 +975,12 @@ describe("proof-bank provenance resolution", () => {
           claim:
             "Led scaling from 2000 to 2024 users of multi-tenant platform.",
         },
+        // 7. `Increased monthly active users from 2000 to 2024.` must never match metric-free bullet.
+        {
+          id: "proof_mau_2000_to_2024",
+          title: "MAU growth",
+          claim: "Increased monthly active users from 2000 to 2024.",
+        },
       ],
     });
 
@@ -1002,6 +1015,11 @@ describe("proof-bank provenance resolution", () => {
       experienceId: null,
     });
     expect(resolved[5]?.provenance).toMatchObject({
+      attribution: "unattributed",
+      source: "none",
+      experienceId: null,
+    });
+    expect(resolved[6]?.provenance).toMatchObject({
       attribution: "unattributed",
       source: "none",
       experienceId: null,

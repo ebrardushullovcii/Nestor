@@ -320,25 +320,17 @@ const METRIC_UNIT_ALIASES: Readonly<Record<string, string>> = {
   lbs: "lb",
 };
 
-const DATE_YEAR_SINGLE_PREFIX_PATTERN =
-  /(?:^|[\s(,])(?:in|since|until|through|before|after|during|circa|year|fy|q[1-4]|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+$/iu;
+const UNAMBIGUOUS_CALENDAR_PREFIX_PATTERN =
+  /(?:^|[\s(,])(?:year|fy|q[1-4]|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+$/iu;
 
-const DATE_YEAR_RANGE_PREFIX_PATTERN = /(?:19|20)\d{2}\s*(?:[-–—/]|to)\s*$/iu;
+const TEMPORAL_PREPOSITION_PREFIX_PATTERN =
+  /(?:^|[\s(,])(?:in|since|during|circa)\s+$/iu;
 
-const DATE_YEAR_END_BOUNDARY_SOURCE = String.raw`(?:\s*$|\s*[,.;:!?)\]]|\s+(?:and|or|but|as|at|by|for|in|on|of|with|without|while|where|when|which|that|who|across|before|after|during|since|until|through|into|from|over|under|via|we|i|the|a|an|our|my|their|its|this|these|those|is|are|was|were|be|been|has|have|had|will|would|could|should|may|might|can)\b)`;
+const DATE_YEAR_AFTER_BOUNDARY_PATTERN =
+  /^(?:\s*$|\s*[,.;:!?)\]]|\s+(?:and|or|but|as|at|by|for|in|on|of|with|without|while|where|when|which|that|who|across|before|after|during|since|until|through|into|from|over|under|via|we|i|the|a|an|our|my|their|its|this|these|those|is|are|was|were|be|been|has|have|had|will|would|could|should|may|might|can)\b)/iu;
 
-const DATE_YEAR_AFTER_BOUNDARY_PATTERN = new RegExp(
-  `^${DATE_YEAR_END_BOUNDARY_SOURCE}`,
-  "iu",
-);
-
-const DATE_YEAR_RANGE_SUFFIX_PATTERN = new RegExp(
-  String.raw`^\s*(?:[-–—/]|\bto\b|\buntil\b|\bthrough\b)\s*(?:(?:19|20)\d{2}|present|current|now)${DATE_YEAR_END_BOUNDARY_SOURCE}`,
-  "iu",
-);
-
-const QUANTITY_CHANGE_PREFIX_PATTERN =
-  /\b(?:scal(?:e|ed|es|ing)|grew|grow(?:s|ing|n)?|increas(?:e|ed|es|ing)|decreas(?:e|ed|es|ing)|reduc(?:e|ed|es|ing)|cut(?:s|ting)?|drop(?:s|ped|ping)?|rose|ris(?:e|es|ing|en)|jump(?:s|ed|ing)?|expand(?:s|ed|ing)?|boost(?:s|ed|ing)?|rais(?:e|ed|es|ing)|fell|fall(?:s|ing)?|climb(?:s|ed|ing)?|went|up|down)\s+from\s*(?:(?:19|20)\d{2}\s*(?:[-–—/]|to)\s*)?$/iu;
+const PRESENT_DATE_RANGE_SUFFIX_PATTERN =
+  /^\s*(?:[-–—/]|\bto\b|\buntil\b|\bthrough\b)\s*(?:present|current|now)\b/iu;
 
 const KNOWN_RATE_NUMERATOR_SOURCE =
   "picoseconds?|nanoseconds?|microseconds?|milliseconds?|seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?|thousand|million|billion|mm|bn|kbps|mbps|gbps|tbps|bps|iops|khz|mhz|ghz|hz|rps|qps|tps|fps|rpm|bpm|ppm|ppb|ops|kib|mib|gib|tib|pib|kb|mb|gb|tb|pb|eb|ps|ns|µs|μs|us|ms|db|kw|mw|gw|px|pt|cm|km|kg|mg|ml|oz|lbs?|x|[kmb]|s";
@@ -372,10 +364,10 @@ function normalizeMetricUnit(rawUnit: string): string {
  * (`$2 million`, `USD 2000`, `2000€`, `2000 EUR`), compound rates and SI/Greek units
  * (`30 MB/s` and `30 MB / s` vs `30 MB`, `30 ns` vs `30 µs` vs `30 ms` vs `30 s`),
  * thousand-separated numbers (`1,200` -> `1200`), and numbers adjacent to CJK characters
- * (`検索クエリを60%高速化` -> `60%`). Four-digit years are skipped only in explicit
- * date contexts bounded as dates (`in 2024`, `2021-2023`, `2020 to 2024`), never
- * dropping counted or monetary amounts like `Scaled to 2000 users`,
- * `scaling from 2000 to 2024 users`, or `USD 2000`.
+ * (`検索クエリを60%高速化` -> `60%`). Four-digit years are skipped ONLY in unambiguous
+ * calendar contexts (`in 2024`, `Jan 2024`, `Q4 2023`, `FY 2024`, `2021-present`) so
+ * numeric count ranges like `Increased monthly active users from 2000 to 2024.` are
+ * never dropped.
  */
 export function extractMetricTokens(
   value: string | null | undefined,
@@ -409,16 +401,14 @@ export function extractMetricTokens(
     if (!currency && !unit && /^(?:19|20)\d{2}$/u.test(num)) {
       const matchStart = match.index ?? 0;
       const matchEnd = matchStart + match[0].length;
-      const before = prepared.slice(Math.max(0, matchStart - 40), matchStart);
-      const after = prepared.slice(matchEnd, matchEnd + 40);
-      const isQuantityChange = QUANTITY_CHANGE_PREFIX_PATTERN.test(before);
-      const isBoundedDateYear =
-        !isQuantityChange &&
-        (((DATE_YEAR_SINGLE_PREFIX_PATTERN.test(before) ||
-          DATE_YEAR_RANGE_PREFIX_PATTERN.test(before)) &&
-          DATE_YEAR_AFTER_BOUNDARY_PATTERN.test(after)) ||
-          DATE_YEAR_RANGE_SUFFIX_PATTERN.test(after));
-      if (isBoundedDateYear) {
+      const before = prepared.slice(Math.max(0, matchStart - 20), matchStart);
+      const after = prepared.slice(matchEnd, matchEnd + 24);
+      const isUnambiguousCalendarYear =
+        UNAMBIGUOUS_CALENDAR_PREFIX_PATTERN.test(before) ||
+        PRESENT_DATE_RANGE_SUFFIX_PATTERN.test(after) ||
+        (TEMPORAL_PREPOSITION_PREFIX_PATTERN.test(before) &&
+          DATE_YEAR_AFTER_BOUNDARY_PATTERN.test(after));
+      if (isUnambiguousCalendarYear) {
         continue;
       }
     }
