@@ -1,4 +1,6 @@
+import type { ApplicationAttachmentReceipt } from "@nestor/contracts";
 import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
+import { buildAttachmentReceipt } from "./attachment-receipt";
 import type { TrackedAttemptedAttachment } from "./attachment-retention";
 import { isSameAuxiliaryApplicationRoute } from "./auxiliary-tab-attachments";
 import type { AuxiliaryTabFormState } from "./auxiliary-tab-handoff";
@@ -24,6 +26,7 @@ export interface PrimarySendSnapshot {
   reviewFilled: ApplyAgentResult["filled"];
   observedFieldKeys: string[];
   attachments: ApplyAgentResult["attachments"];
+  attachmentReceipt?: ApplicationAttachmentReceipt;
 }
 
 export interface PrimaryOutOfBandPrePress {
@@ -42,6 +45,8 @@ export function buildPrimaryPrePressSnapshot(params: {
   >;
   attemptedAttachments: ReadonlyMap<string, TrackedAttemptedAttachment>;
   observedFields: ReadonlySet<string>;
+  fileInputObserved?: boolean;
+  uploadsAttempted?: number;
   redactText: (text: string) => string;
 }): PrimaryOutOfBandPrePress | null {
   const {
@@ -51,6 +56,8 @@ export function buildPrimaryPrePressSnapshot(params: {
     reviewAttachments,
     attemptedAttachments,
     observedFields,
+    fileInputObserved,
+    uploadsAttempted,
     redactText,
   } = params;
   if (!observation || isAuxiliaryTab(observation)) return null;
@@ -85,6 +92,16 @@ export function buildPrimaryPrePressSnapshot(params: {
     ),
   ];
   const observedFieldKeys = [...observedFields];
+  const attachmentReceipt = buildAttachmentReceipt({
+    attachments: primaryAttachments,
+    filled: reviewFilledEntries,
+    observation,
+    redactText,
+    fileInputObserved:
+      Boolean(fileInputObserved) ||
+      observation.controls.some((control) => control.kind === "file"),
+    uploadsAttempted: uploadsAttempted ?? 0,
+  });
   return {
     origin: observation.origin || url.origin,
     prePressSnapshot: {
@@ -102,6 +119,7 @@ export function buildPrimaryPrePressSnapshot(params: {
         reviewFilled: reviewFilledEntries,
         reviewAttachments: primaryAttachments,
         reviewObservedFieldKeys: observedFieldKeys,
+        attachmentReceipt,
       },
     },
     sendSnapshot: {
@@ -109,6 +127,7 @@ export function buildPrimaryPrePressSnapshot(params: {
       reviewFilled: [...reviewFilledEntries],
       observedFieldKeys,
       attachments: [...primaryAttachments],
+      attachmentReceipt,
     },
   };
 }
@@ -209,11 +228,23 @@ export function resolveOutOfBandAuxiliarySnapshot(params: {
                 review: {
                   ...live.prePressSnapshot.review,
                   reviewAttachments: [...preAction.sendSnapshot.attachments],
+                  ...(preAction.sendSnapshot.attachmentReceipt
+                    ? {
+                        attachmentReceipt:
+                          preAction.sendSnapshot.attachmentReceipt,
+                      }
+                    : {}),
                 },
               },
               sendSnapshot: {
                 ...live.sendSnapshot,
                 attachments: [...preAction.sendSnapshot.attachments],
+                ...(preAction.sendSnapshot.attachmentReceipt
+                  ? {
+                      attachmentReceipt:
+                        preAction.sendSnapshot.attachmentReceipt,
+                    }
+                  : {}),
               },
             }
           : live;
@@ -326,11 +357,21 @@ export function resolveOutOfBandPrimarySnapshot(params: {
         review: {
           ...live.prePressSnapshot.review,
           reviewAttachments: [...preAction.sendSnapshot.attachments],
+          ...(preAction.sendSnapshot.attachmentReceipt
+            ? {
+                attachmentReceipt: preAction.sendSnapshot.attachmentReceipt,
+              }
+            : {}),
         },
       },
       sendSnapshot: {
         ...live.sendSnapshot,
         attachments: [...preAction.sendSnapshot.attachments],
+        ...(preAction.sendSnapshot.attachmentReceipt
+          ? {
+              attachmentReceipt: preAction.sendSnapshot.attachmentReceipt,
+            }
+          : {}),
       },
     };
   }

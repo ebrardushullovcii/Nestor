@@ -1,0 +1,289 @@
+import type { ApplicationAttachmentReceipt } from "@nestor/contracts";
+import type {
+  AuxiliaryTabFormState,
+  OwnBrowserAuxiliaryHandoffSnapshot,
+} from "./auxiliary-tab-handoff";
+import type { EmployerAuxiliarySendSnapshot } from "./employer-auxiliary-send";
+import type { PrimarySendSnapshot } from "./pre-action-snapshots";
+import type {
+  ApplyAgentResult,
+  ApplyFormControl,
+  ApplyFormObservation,
+} from "./types";
+
+const STORED_RESUME_FIELD_RE = /\b(?:resume|cv|curriculum\s+vitae)\b/iu;
+const STORED_RESUME_VALUE_RE = /\.(?:pdf|docx?|rtf|odt)\b/iu;
+const OPAQUE_OR_URL_LABEL_RE =
+  /(?:https?:\/\/|data:|blob:|javascript:|[?#=]|\/[a-z0-9_-]+\/|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|^[a-z0-9_-]{32,}$)/iu;
+
+function sanitizeStoredResumeLabel(
+  raw: string,
+  fieldLabel: string,
+  isPrivateValue?: (value: string, fieldLabel?: string) => boolean,
+  redactText?: (text: string) => string,
+): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 200) return undefined;
+  if (OPAQUE_OR_URL_LABEL_RE.test(trimmed)) return undefined;
+  if (isPrivateValue?.(trimmed, fieldLabel)) return undefined;
+  const cleaned = (redactText ? redactText(trimmed) : trimmed).trim();
+  if (!cleaned || cleaned !== trimmed) return undefined;
+  return cleaned;
+}
+
+/**
+ * Derive truthful attachment receipt metadata for a submission snapshot so
+ * stored-profile / quick-apply submits with no file upload input are cleanly
+ * distinguished from verified file uploads and from unconfirmed uploads.
+ * Never synthesizes an upload attachment.
+ */
+export function buildAttachmentReceipt(input: {
+  attachments: readonly ApplyAgentResult["attachments"][number][];
+  filled?: readonly ApplyAgentResult["filled"][number][] | undefined;
+  observation?: ApplyFormObservation | null | undefined;
+  includeControl?: ((control: ApplyFormControl) => boolean) | undefined;
+  isPrivateValue?:
+    | ((value: string, fieldLabel?: string) => boolean)
+    | undefined;
+  redactText?: ((text: string) => string) | undefined;
+  fileInputObserved: boolean;
+  uploadsAttempted: number;
+}): ApplicationAttachmentReceipt {
+  const {
+    attachments,
+    filled,
+    observation,
+    includeControl,
+    isPrivateValue,
+    redactText,
+    fileInputObserved,
+  } = input;
+  const uploadsAttempted = Math.max(0, input.uploadsAttempted);
+  if (attachments.length > 0) {
+    return {
+      mode: "file_uploaded",
+      fileInputObserved: true,
+      uploadsAttempted: Math.max(uploadsAttempted, attachments.length),
+    };
+  }
+  if (uploadsAttempted > 0) {
+    return {
+      mode: "upload_unconfirmed",
+      fileInputObserved: true,
+      uploadsAttempted,
+    };
+  }
+  let selectedResumeLabel: string | undefined;
+  for (const control of observation?.controls ?? []) {
+    if (control.kind === "file" || control.disabled) continue;
+    if (includeControl && !includeControl(control)) continue;
+    const isChoice =
+      control.kind === "radio" ||
+      control.kind === "select" ||
+      control.kind === "combobox";
+    if (!isChoice) continue;
+    const displayLabel =
+      control.kind === "radio"
+        ? control.checked
+          ? control.label.trim()
+          : ""
+        : control.selectedOptionLabel.trim();
+    const fallbackValue =
+      !displayLabel && control.kind === "radio" && control.checked
+        ? control.value.trim()
+        : "";
+    const choiceText = displayLabel || fallbackValue;
+    if (!choiceText) continue;
+    const prompt = `${control.groupLabel} ${control.label}`.trim();
+    const isResumeChoice =
+      (STORED_RESUME_FIELD_RE.test(prompt) &&
+        !/^(?:none|no|upload|new|other|choose|select)\b/iu.test(choiceText)) ||
+      (!prompt &&
+        STORED_RESUME_VALUE_RE.test(choiceText) &&
+        STORED_RESUME_FIELD_RE.test(choiceText));
+    if (!isResumeChoice) continue;
+    const safeLabel = sanitizeStoredResumeLabel(
+      choiceText,
+      prompt,
+      isPrivateValue,
+      redactText,
+    );
+    if (safeLabel) {
+      selectedResumeLabel = safeLabel;
+      break;
+    }
+  }
+  if (!selectedResumeLabel) {
+    for (const entry of filled ?? []) {
+      const value = entry.answer.value.trim();
+      if (!value) continue;
+      const isChoice =
+        entry.control === "radio" ||
+        entry.control === "select" ||
+        entry.control === "combobox";
+      if (!isChoice) continue;
+      const isResumeChoice =
+        (STORED_RESUME_FIELD_RE.test(entry.label) &&
+          !/^(?:none|no|upload|new|other|choose|select)\b/iu.test(value)) ||
+        (!entry.label.trim() &&
+          STORED_RESUME_VALUE_RE.test(value) &&
+          STORED_RESUME_FIELD_RE.test(value));
+      if (!isResumeChoice) continue;
+      const safeLabel = sanitizeStoredResumeLabel(
+        value,
+        entry.label,
+        isPrivateValue,
+        redactText,
+      );
+      if (safeLabel) {
+        selectedResumeLabel = safeLabel;
+        break;
+      }
+    }
+  }
+  if (selectedResumeLabel) {
+    return {
+      mode: "stored_profile",
+      selectedResumeLabel,
+      fileInputObserved,
+      uploadsAttempted: 0,
+    };
+  }
+  if (!fileInputObserved) {
+    return {
+      mode: "no_file_input",
+      fileInputObserved: false,
+      uploadsAttempted: 0,
+    };
+  }
+  return {
+    mode: "upload_unconfirmed",
+    fileInputObserved: true,
+    uploadsAttempted: 0,
+  };
+}
+
+export interface PrimaryUploadObservationTracker {
+  observe(observation: ApplyFormObservation): void;
+  recordUpload(origin: string | null | undefined): void;
+  hasFileInput(origin: string | null | undefined): boolean;
+  uploadsAttempted(origin: string | null | undefined): number;
+  buildReceipt(input: {
+    observation: ApplyFormObservation;
+    attachments: readonly ApplyAgentResult["attachments"][number][];
+    filled?: readonly ApplyAgentResult["filled"][number][] | undefined;
+    includeControl?: ((control: ApplyFormControl) => boolean) | undefined;
+    isPrivateValue?:
+      | ((value: string, fieldLabel?: string) => boolean)
+      | undefined;
+    redactText?: ((text: string) => string) | undefined;
+  }): ApplicationAttachmentReceipt;
+}
+
+export function createPrimaryUploadObservationTracker(): PrimaryUploadObservationTracker {
+  const fileInputOrigins = new Set<string>();
+  const uploadsByOrigin = new Map<string, number>();
+  const keyOf = (origin: string | null | undefined) => origin ?? "";
+  return {
+    observe(observation) {
+      if (observation.controls.some((control) => control.kind === "file")) {
+        fileInputOrigins.add(keyOf(observation.origin));
+      }
+    },
+    recordUpload(origin) {
+      const key = keyOf(origin);
+      fileInputOrigins.add(key);
+      uploadsByOrigin.set(key, (uploadsByOrigin.get(key) ?? 0) + 1);
+    },
+    hasFileInput(origin) {
+      return fileInputOrigins.has(keyOf(origin));
+    },
+    uploadsAttempted(origin) {
+      return uploadsByOrigin.get(keyOf(origin)) ?? 0;
+    },
+    buildReceipt({
+      observation,
+      attachments,
+      filled,
+      includeControl,
+      isPrivateValue,
+      redactText,
+    }) {
+      const key = keyOf(observation.origin);
+      return buildAttachmentReceipt({
+        attachments,
+        filled,
+        observation,
+        includeControl,
+        isPrivateValue,
+        redactText,
+        fileInputObserved:
+          fileInputOrigins.has(key) ||
+          observation.controls.some((control) => control.kind === "file"),
+        uploadsAttempted: uploadsByOrigin.get(key) ?? 0,
+      });
+    },
+  };
+}
+
+export function resolveFinalAttachmentReceipt(input: {
+  submittedAuxiliarySnapshot: EmployerAuxiliarySendSnapshot | null;
+  submittedPrimarySnapshot: PrimarySendSnapshot | null;
+  useAuxiliaryHandoff: boolean;
+  handoffAuxiliaryTabSnapshot: OwnBrowserAuxiliaryHandoffSnapshot | null;
+  auxiliaryTabForms: ReadonlyMap<string, AuxiliaryTabFormState>;
+  latestPrimaryObservation: ApplyFormObservation | null;
+  primaryUploadTracker: PrimaryUploadObservationTracker;
+  resolvedReviewAttachments: ApplyAgentResult["attachments"];
+  resolvedReviewFilled: ApplyAgentResult["filled"];
+  isPrivateValue?:
+    | ((value: string, fieldLabel?: string) => boolean)
+    | undefined;
+  redactText?: ((text: string) => string) | undefined;
+}): ApplicationAttachmentReceipt | undefined {
+  const {
+    submittedAuxiliarySnapshot,
+    submittedPrimarySnapshot,
+    useAuxiliaryHandoff,
+    handoffAuxiliaryTabSnapshot,
+    auxiliaryTabForms,
+    latestPrimaryObservation,
+    primaryUploadTracker,
+    resolvedReviewAttachments,
+    resolvedReviewFilled,
+    isPrivateValue,
+    redactText,
+  } = input;
+  if (submittedAuxiliarySnapshot?.attachmentReceipt) {
+    return submittedAuxiliarySnapshot.attachmentReceipt;
+  }
+  if (submittedPrimarySnapshot?.attachmentReceipt) {
+    return submittedPrimarySnapshot.attachmentReceipt;
+  }
+  if (useAuxiliaryHandoff && handoffAuxiliaryTabSnapshot) {
+    const auxState = auxiliaryTabForms.get(handoffAuxiliaryTabSnapshot.tabId);
+    return buildAttachmentReceipt({
+      attachments: resolvedReviewAttachments,
+      filled: resolvedReviewFilled,
+      observation: handoffAuxiliaryTabSnapshot.observation,
+      isPrivateValue,
+      redactText,
+      fileInputObserved:
+        Boolean(auxState?.fileInputObserved) ||
+        handoffAuxiliaryTabSnapshot.observation.controls.some(
+          (control) => control.kind === "file",
+        ),
+      uploadsAttempted: auxState?.uploadsAttempted ?? 0,
+    });
+  }
+  if (latestPrimaryObservation) {
+    return primaryUploadTracker.buildReceipt({
+      observation: latestPrimaryObservation,
+      attachments: resolvedReviewAttachments,
+      filled: resolvedReviewFilled,
+      isPrivateValue,
+      redactText,
+    });
+  }
+  return undefined;
+}

@@ -2,6 +2,9 @@ import { z } from "zod";
 
 import { ApplicationApplyModeSchema } from "./application-authority";
 import { IsoDateTimeSchema } from "./base";
+import type { JobSearchSettings } from "./jobs";
+import { JOB_FIT_BANDS } from "./plain-values";
+import type { JobSearchSelectivity } from "./workspace";
 
 export {
   DAILY_RUN_ACTION_CHANNEL,
@@ -10,6 +13,52 @@ export {
   DAILY_RUN_SUBSCRIBE_CHANNEL,
   DAILY_RUN_UPDATE_CHANNEL,
 } from "./ipc-channels";
+
+/** Explicit fit-score thresholds offered in the Daily run popover. */
+export const DAILY_RUN_MIN_FIT_OPTIONS = [
+  60,
+  JOB_FIT_BANDS.good,
+  75,
+  JOB_FIT_BANDS.strong,
+] as const;
+
+/**
+ * Resolves the effective minimum fit score for a Daily run cycle.
+ * Uses the explicit `daily_run_schedule.min_fit` setting when chosen, otherwise
+ * falls back to `profile_settings.ai_behavior_job_search_selectivity`
+ * (defaulting to Good / 65+ when unset). Never inherits an ad-hoc manual search.
+ */
+export function resolveDailyRunMinFit(
+  scheduleMinFit: number | null | undefined,
+  selectivity: JobSearchSelectivity | null | undefined,
+): number {
+  if (
+    typeof scheduleMinFit === "number" &&
+    Number.isInteger(scheduleMinFit) &&
+    scheduleMinFit >= 0 &&
+    scheduleMinFit <= 100
+  ) {
+    return scheduleMinFit;
+  }
+  switch (selectivity) {
+    case "best_matches":
+      return JOB_FIT_BANDS.strong;
+    case "wide_net":
+      return 60;
+    case "balanced":
+    default:
+      return JOB_FIT_BANDS.good;
+  }
+}
+
+/** Maps a Daily run minimum fit threshold to the search runner's pickiness. */
+export function dailyRunPickyForMinFit(
+  minFit: number,
+): JobSearchSettings["picky"] {
+  if (minFit >= JOB_FIT_BANDS.strong) return "strict";
+  if (minFit >= JOB_FIT_BANDS.good) return "balanced";
+  return "open";
+}
 
 /** Cadence for unattended scheduled cycles. */
 export const DailyRunCadenceSchema = z.enum(["daily"]);
@@ -43,7 +92,11 @@ export const dailyRunCycleStatusValues = [
 export const DailyRunCycleStatusSchema = z.enum(dailyRunCycleStatusValues);
 export type DailyRunCycleStatus = z.infer<typeof DailyRunCycleStatusSchema>;
 
-export const DailyRunTriggerSchema = z.enum(["scheduled", "catch_up", "manual"]);
+export const DailyRunTriggerSchema = z.enum([
+  "scheduled",
+  "catch_up",
+  "manual",
+]);
 export type DailyRunTrigger = z.infer<typeof DailyRunTriggerSchema>;
 
 export const DEFAULT_DAILY_RUN_TIME_LOCAL: DailyRunTimeLocal = "09:00";
@@ -54,6 +107,8 @@ export const DailyRunScheduleSchema = z.object({
   timeLocal: DailyRunTimeLocalSchema.default(DEFAULT_DAILY_RUN_TIME_LOCAL),
   /** Optional numeric daily send cap counted by code (ADR 0079 #6); null means uncapped. */
   dailySendCap: z.number().int().min(1).max(1000).nullable().default(null),
+  /** Optional explicit minimum fit score (0-100); null falls back to profile selectivity. */
+  minFit: z.number().int().min(0).max(100).nullable().default(null),
   nextRunAt: IsoDateTimeSchema.nullable().default(null),
   lastRunAt: IsoDateTimeSchema.nullable().default(null),
   activeCycleId: z.string().min(1).nullable().default(null),
@@ -87,6 +142,8 @@ export const DailyRunStateSchema = z.object({
   sentToday: z.number().int().nonnegative(),
   /** Read-only mirror of Settings > Applying authority. */
   applyMode: ApplicationApplyModeSchema,
+  /** Effective minimum fit threshold used by Daily run cycles (explicit minFit or profile selectivity default). */
+  effectiveMinFit: z.number().int().min(0).max(100).default(JOB_FIT_BANDS.good),
   paused: z.boolean(),
   pauseReason: z.string().nullable(),
 });
@@ -98,6 +155,7 @@ export const UpdateDailyRunInputSchema = z
     cadence: DailyRunCadenceSchema.optional(),
     timeLocal: DailyRunTimeLocalSchema.optional(),
     dailySendCap: z.number().int().min(1).max(1000).nullable().optional(),
+    minFit: z.number().int().min(0).max(100).nullable().optional(),
   })
   .strict();
 export type UpdateDailyRunInput = z.input<typeof UpdateDailyRunInputSchema>;

@@ -289,6 +289,7 @@ export const jobSearchSelectivityValues = [
   "wide_net",
 ] as const;
 export const JobSearchSelectivitySchema = z.enum(jobSearchSelectivityValues);
+export type JobSearchSelectivity = z.infer<typeof JobSearchSelectivitySchema>;
 
 export const coverLetterPolicyValues = [
   "when_required",

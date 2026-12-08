@@ -1,5 +1,7 @@
+import type { ApplicationAttachmentReceipt } from "@nestor/contracts";
 import { sanitizeRecordedUrl } from "@nestor/core/run-trace";
 import { sanitizeUploadPageUrl } from "./auxiliary-tab-attachments";
+import { buildAttachmentReceipt } from "./attachment-receipt";
 import type { TrackedAttemptedAttachment } from "./attachment-retention";
 import {
   promoteAuxiliaryAttachmentForEmployer,
@@ -24,6 +26,7 @@ export interface EmployerAuxiliarySendSnapshot {
   reviewFilled: ApplyAgentResult["filled"];
   observedFieldKeys: string[];
   attachments: ApplyAgentResult["attachments"];
+  attachmentReceipt?: ApplicationAttachmentReceipt;
 }
 
 export interface EmployerAuxiliaryPrePressResult {
@@ -40,6 +43,7 @@ export interface EmployerAuxiliaryPrePressResult {
       reviewFilled: ApplyAgentResult["filled"];
       reviewAttachments: ApplyAgentResult["attachments"];
       reviewObservedFieldKeys: string[];
+      attachmentReceipt?: ApplicationAttachmentReceipt;
     };
   };
   sendSnapshot: EmployerAuxiliarySendSnapshot;
@@ -172,6 +176,17 @@ export function buildEmployerAuxiliaryPrePressSnapshot(input: {
         .map((control) => redactText(questionPrompt(control))),
     ),
   ];
+  const attachmentReceipt = buildAttachmentReceipt({
+    attachments,
+    filled: reviewFilled,
+    observation: prePress,
+    includeControl,
+    redactText,
+    fileInputObserved:
+      tabState.fileInputObserved ||
+      prePress.controls.some((control) => control.kind === "file"),
+    uploadsAttempted: tabState.uploadsAttempted,
+  });
   return {
     prePressSnapshot: {
       observation: {
@@ -188,6 +203,7 @@ export function buildEmployerAuxiliaryPrePressSnapshot(input: {
         reviewFilled,
         reviewAttachments: attachments,
         reviewObservedFieldKeys,
+        attachmentReceipt,
       },
     },
     sendSnapshot: {
@@ -198,6 +214,7 @@ export function buildEmployerAuxiliaryPrePressSnapshot(input: {
       reviewFilled,
       observedFieldKeys: reviewObservedFieldKeys,
       attachments,
+      attachmentReceipt,
     },
   };
 }

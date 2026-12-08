@@ -5270,6 +5270,51 @@ it.each([
   },
 );
 
+it("suppresses unattended BrowserPeek focus stealing for quietNeedsYou runs while preserving manual open()", async () => {
+  const f = await setup(1);
+  preparation.blocker = {
+    code: "security_challenge",
+    requiresPerson: true,
+    summary: "Complete the security check.",
+    detail: "Complete the CAPTCHA.",
+    nextActionLabel: "Open browser",
+  };
+  f.browser.focusRetainedApplicationPage.mockResolvedValue(true);
+  await f.service.start();
+  f.applications.applyJobs({
+    selection: { ids: f.ids },
+    quietNeedsYou: true,
+  });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  f.releases.shift()!();
+  await vi.waitFor(() =>
+    expect(f.applications.listApplications().rows[0]?.state).toBe("needs_you"),
+  );
+  // Parked in Needs you with badge/task, WITHOUT raising BrowserPeek or stealing focus.
+  expect(f.applications.needsYou.list().rows).toMatchObject([
+    { kind: "captcha" },
+  ]);
+  expect(f.browser.focusRetainedApplicationPage).not.toHaveBeenCalled();
+  expect(f.browser.handApplicationPageToPerson).not.toHaveBeenCalled();
+
+  // Manual open() by the person still raises the retained browser page cleanly.
+  const row = f.applications.listApplications().rows[0]!;
+  expect(await f.service.open(row.id)).toEqual({
+    opened: true,
+    retained: true,
+  });
+  expect(
+    f.browser.focusRetainedApplicationPage,
+  ).toHaveBeenCalledExactlyOnceWith(
+    "target_site",
+    `application_${row.id}_attempt_${row.attempt}`,
+  );
+  expect(f.browser.handApplicationPageToPerson).toHaveBeenCalledExactlyOnceWith(
+    "target_site",
+    `application_${row.id}_attempt_${row.attempt}`,
+  );
+});
+
 it("reopens a site step at the recorded checkout when its retained tab is gone", async () => {
   const f = await setup(1, undefined, { onDisk: true });
   const checkout = "https://replica.test/plans/checkout";

@@ -302,7 +302,7 @@ export function buildAttemptUploadReceiptsFromReview(input: {
   const receipts: ApplicationUploadReceipt[] = [];
   for (const attachment of input.attachments) {
     const pageUrl = pageUrlFromFieldKey(attachment.fieldKey) ?? fallbackPageUrl;
-    const origin = originOfUrl(pageUrl);
+    const origin = originOfUrl(attachment.origin) ?? originOfUrl(pageUrl);
     const identity = resolveAttachmentIdentity({
       fileName: attachment.fileName,
       field: attachment.field,
@@ -330,6 +330,7 @@ export function buildAttemptUploadReceiptsFromReview(input: {
         ...(identity.savedSha256 ? { savedSha256: identity.savedSha256 } : {}),
         ...(attachment.retained ? { retained: true as const } : {}),
         ...(origin ? { origin } : {}),
+        ...(attachment.uploadedAt ? { uploadedAt: attachment.uploadedAt } : {}),
         ...(pageUrl ? { pageUrl } : {}),
       }),
     );
@@ -382,7 +383,7 @@ export function filterInvalidatedReviewAttachments(
   const attachments = card.attachments.filter((attachment) => {
     const pageUrl =
       pageUrlFromFieldKey(attachment.fieldKey) ?? fallbackSanitized;
-    const origin = originOfUrl(pageUrl);
+    const origin = originOfUrl(attachment.origin) ?? originOfUrl(pageUrl);
     const invalidated = invalidations.some((inv) =>
       matchesUploadInvalidation(
         { origin, pageUrl, fileName: attachment.fileName },
@@ -393,6 +394,13 @@ export function filterInvalidatedReviewAttachments(
     return !invalidated;
   });
   if (!removedAttachments.length) return card;
+  const attachmentReceipt =
+    attachments.length === 0 && card.attachmentReceipt?.mode === "file_uploaded"
+      ? {
+          ...card.attachmentReceipt,
+          mode: "upload_unconfirmed" as const,
+        }
+      : card.attachmentReceipt;
   let letter = card.letter;
   const letterFields = letter?.fields ?? [];
   if (letter && letterFields.length) {
@@ -419,7 +427,12 @@ export function filterInvalidatedReviewAttachments(
         : null;
     }
   }
-  return { ...card, attachments, letter };
+  return {
+    ...card,
+    attachments,
+    ...(attachmentReceipt ? { attachmentReceipt } : {}),
+    letter,
+  };
 }
 
 /**
@@ -579,6 +592,7 @@ export function collectVerifiedUploadReceipts(input: {
         ...(identity.documentId ? { documentId: identity.documentId } : {}),
         ...(identity.savedSha256 ? { savedSha256: identity.savedSha256 } : {}),
         origin,
+        ...(receipt.uploadedAt ? { uploadedAt: receipt.uploadedAt } : {}),
         ...(pageUrl ? { pageUrl } : {}),
       });
       if (
@@ -656,5 +670,8 @@ export function selectReviewWithSendSnapshot(
   return {
     ...currentReview,
     attachments: snapshotReview.attachments,
+    ...(snapshotReview.attachmentReceipt
+      ? { attachmentReceipt: snapshotReview.attachmentReceipt }
+      : {}),
   };
 }

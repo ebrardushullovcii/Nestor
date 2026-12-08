@@ -11,6 +11,7 @@ import type {
 } from "@nestor/contracts";
 import type {
   AiApplyingBehavior,
+  ApplicationAttachmentReceipt,
   ApplicationAttemptCheckpoint,
   ApplicationAttemptProgress,
   ApplicationPrePressObservation,
@@ -585,6 +586,8 @@ export interface EarlierAttachment {
   fieldKey?: string | undefined;
   documentId?: string | undefined;
   savedSha256?: string | undefined;
+  origin?: string | undefined;
+  uploadedAt?: string | undefined;
   label: string;
   fileName: string;
   /** The field's question, as the review card names it. */
@@ -601,6 +604,8 @@ export interface PriorUploadReceipt extends EarlierAttachment {
 export interface ApplyAttachedDocument {
   fieldKey?: string;
   savedSha256?: string;
+  /** Page origin where the upload was captured (privacy-isolated for private tabs). */
+  origin?: string;
   /** Older review cards can identify the retained file without its catalog ID. */
   documentId?: string;
   retained?: true;
@@ -666,6 +671,7 @@ export interface ApplyAgentResult {
   reviewFilled?: ApplyFilledControl[];
   reviewObservedFieldKeys?: string[];
   reviewAttachments?: ApplyAttachedDocument[];
+  attachmentReceipt?: ApplicationAttachmentReceipt;
   postSendClearedFieldKeys?: string[];
   postSendClearedLabels?: string[];
   pauses: ApplyPause[];
@@ -752,7 +758,10 @@ export interface ApplyPrePressSnapshot {
   observation: ApplicationPrePressObservation;
   review: Pick<
     ApplyAgentResult,
-    "reviewFilled" | "reviewAttachments" | "reviewObservedFieldKeys"
+    | "reviewFilled"
+    | "reviewAttachments"
+    | "reviewObservedFieldKeys"
+    | "attachmentReceipt"
   >;
 }
 

@@ -1,5 +1,7 @@
 import {
+  DAILY_RUN_MIN_FIT_OPTIONS,
   DailyRunTimeLocalSchema,
+  JOB_FIT_BANDS,
   type DailyRunCycle,
   type DailyRunState,
   type UpdateDailyRunInput,
@@ -14,12 +16,29 @@ import {
   Popover,
   type PopoverPlacement,
 } from "@renderer/components/ui/popover";
+import { SegmentedControl } from "@renderer/components/ui/segmented-control";
 import { Switch } from "@renderer/components/ui/switch";
 import { useToast } from "@renderer/components/ui/toast";
 import { useEffectWhileKeptRouteShown } from "@renderer/features/job-finder/lib/kept-route-visibility";
 import { cn } from "@renderer/lib/cn";
 
-const POPOVER_WIDTH = 328;
+const POPOVER_WIDTH = 352;
+
+const DAILY_RUN_FIT_OPTIONS = DAILY_RUN_MIN_FIT_OPTIONS.map((score) => ({
+  value: String(score),
+  label:
+    score === JOB_FIT_BANDS.good
+      ? `Good ${score}+`
+      : score === JOB_FIT_BANDS.strong
+        ? `Strong ${score}+`
+        : `${score}+`,
+  title:
+    score === JOB_FIT_BANDS.good
+      ? `Shortlist and apply to Good fit (${score}+) jobs`
+      : score === JOB_FIT_BANDS.strong
+        ? `Shortlist and apply to Strong fit (${score}+) jobs`
+        : `Shortlist and apply to jobs scoring ${score}+`,
+}));
 
 function describeError(error: unknown): string {
   return error instanceof Error
@@ -149,17 +168,25 @@ export function DailyRunControl() {
   const [timeDraft, setTimeDraft] = useState("09:00");
   const [capDraft, setCapDraft] = useState("");
   const [busy, setBusy] = useState(false);
+  const lastPersistedTimeRef = useRef<string | null>(null);
+  const lastPersistedCapRef = useRef<number | null | undefined>(undefined);
 
   const open = placement !== null;
   useEffectWhileKeptRouteShown(() => () => setPlacement(null), []);
 
-  const syncDrafts = useCallback((next: DailyRunState) => {
-    setTimeDraft(next.schedule.timeLocal);
-    setCapDraft(
-      next.schedule.dailySendCap === null
-        ? ""
-        : String(next.schedule.dailySendCap),
-    );
+  const syncDrafts = useCallback((next: DailyRunState, force = false) => {
+    if (force || next.schedule.timeLocal !== lastPersistedTimeRef.current) {
+      lastPersistedTimeRef.current = next.schedule.timeLocal;
+      setTimeDraft(next.schedule.timeLocal);
+    }
+    if (force || next.schedule.dailySendCap !== lastPersistedCapRef.current) {
+      lastPersistedCapRef.current = next.schedule.dailySendCap;
+      setCapDraft(
+        next.schedule.dailySendCap === null
+          ? ""
+          : String(next.schedule.dailySendCap),
+      );
+    }
   }, []);
 
   useEffect(() => {
@@ -170,7 +197,7 @@ export function DailyRunControl() {
       .then((initial) => {
         if (cancelled) return;
         setState(initial);
-        syncDrafts(initial);
+        syncDrafts(initial, true);
       })
       .catch(() => undefined);
     const unsub = bridge.onChange((next) => {
@@ -254,9 +281,8 @@ export function DailyRunControl() {
   const isPaused = Boolean(state?.paused || activeCycle?.status === "paused");
   const isStopping = activeCycle?.phase === "stopping";
   const applyModeLabel =
-    state?.applyMode === "autonomous_submit"
-      ? "Send for me"
-      : "Fill in for me";
+    state?.applyMode === "autonomous_submit" ? "Send for me" : "Fill in for me";
+  const effectiveMinFit = state?.effectiveMinFit ?? JOB_FIT_BANDS.good;
 
   const commitTime = (raw: string) => {
     setTimeDraft(raw);
@@ -299,7 +325,10 @@ export function DailyRunControl() {
     }
     const rect = triggerRef.current?.getBoundingClientRect();
     if (!rect) return;
-    const width = Math.min(POPOVER_WIDTH, Math.max(260, window.innerWidth - 16));
+    const width = Math.min(
+      POPOVER_WIDTH,
+      Math.max(260, window.innerWidth - 16),
+    );
     const left = Math.max(
       8,
       Math.min(rect.right - width, window.innerWidth - width - 8),
@@ -312,17 +341,15 @@ export function DailyRunControl() {
     });
   };
 
-  const inlineSummary = isActive && activeCycle
-    ? formatDailyRunInlinePhase(activeCycle, isPaused)
-    : schedule?.enabled && schedule.nextRunAt
-      ? `Next ${formatDailyRunNextTime(schedule.nextRunAt)}`
-      : null;
+  const inlineSummary =
+    isActive && activeCycle
+      ? formatDailyRunInlinePhase(activeCycle, isPaused)
+      : schedule?.enabled && schedule.nextRunAt
+        ? `Next ${formatDailyRunNextTime(schedule.nextRunAt)}`
+        : null;
 
   return (
-    <div
-      className="flex shrink-0 items-center gap-1.5"
-      data-daily-run-control
-    >
+    <div className="flex shrink-0 items-center gap-1.5" data-daily-run-control>
       <Button
         aria-expanded={open}
         aria-haspopup="dialog"
@@ -425,7 +452,9 @@ export function DailyRunControl() {
             aria-label="Run daily"
             checked={Boolean(schedule?.enabled)}
             disabled={busy}
-            onCheckedChange={(checked) => void applyUpdate({ enabled: checked })}
+            onCheckedChange={(checked) =>
+              void applyUpdate({ enabled: checked })
+            }
             size="sm"
           />
         </div>
@@ -471,6 +500,35 @@ export function DailyRunControl() {
           </label>
         </div>
 
+        <div className="grid gap-1.5">
+          <div className="flex items-center justify-between gap-2 text-(length:--text-small)">
+            <span className="text-foreground-soft">Minimum fit</span>
+            <span className="tabular-nums text-foreground-soft">
+              {schedule?.minFit === null || schedule?.minFit === undefined
+                ? `Default (${effectiveMinFit}+)`
+                : `${effectiveMinFit}+`}
+            </span>
+          </div>
+          <SegmentedControl
+            className="w-full"
+            data-daily-run-min-fit
+            label="Daily run minimum fit"
+            onValueChange={(next) => {
+              const parsed = Number.parseInt(next, 10);
+              if (Number.isInteger(parsed)) {
+                void applyUpdate({ minFit: parsed });
+              }
+            }}
+            options={DAILY_RUN_FIT_OPTIONS.map((option) => ({
+              ...option,
+              disabled: busy,
+            }))}
+            segmentClassName="flex-1 justify-center px-2"
+            size="toolbar"
+            value={String(effectiveMinFit)}
+          />
+        </div>
+
         <p className="text-(length:--text-small) tabular-nums text-foreground-soft">
           {schedule?.dailySendCap !== null &&
           schedule?.dailySendCap !== undefined
@@ -491,7 +549,9 @@ export function DailyRunControl() {
             className="inline-flex shrink-0 items-center gap-1 rounded-(--radius-small) px-1.5 py-1 text-(length:--text-small) font-medium text-(--link) hover:text-(--link-hover) focus-ring"
             onClick={() => {
               setPlacement(null);
-              void navigate("/job-finder/settings#settings-application-authority");
+              void navigate(
+                "/job-finder/settings#settings-application-authority",
+              );
             }}
             type="button"
           >

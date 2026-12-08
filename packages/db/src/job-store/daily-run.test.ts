@@ -60,6 +60,7 @@ describe("daily run SQLite store", () => {
       enabled: false,
       cadence: "daily",
       timeLocal: DEFAULT_DAILY_RUN_TIME_LOCAL,
+      minFit: null,
       dailySendCap: null,
       nextRunAt: null,
       lastRunAt: null,
@@ -71,6 +72,7 @@ describe("daily run SQLite store", () => {
       {
         enabled: true,
         timeLocal: "08:30",
+        minFit: 75,
         dailySendCap: 25,
         nextRunAtMs,
       },
@@ -85,6 +87,7 @@ describe("daily run SQLite store", () => {
       enabled: true,
       cadence: "daily",
       timeLocal: "08:30",
+      minFit: 75,
       dailySendCap: 25,
       nextRunAt: new Date(nextRunAtMs).toISOString(),
       lastRunAt: null,

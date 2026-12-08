@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useState, type ReactNode } from "react";
 import {
   isNonApplicationFormNoiseAnswer,
+  type ApplicationAttachmentReceipt,
   type ApplicationDetails,
   type ApplicationReviewAnswer,
   type ApplicationReviewCard,
@@ -98,12 +99,13 @@ const RESUME_PROVENANCE_LABEL = {
 
 function ResumeFile(props: {
   resume: SentResume | null | undefined;
+  attachmentReceipt?: ApplicationAttachmentReceipt | undefined;
   earlierPdfUpload: ApplicationDetails["earlierPdfUpload"];
   id: number;
   /** The form's names for the upload, e.g. "CV" and "Resume". */
   fields: string[];
 }) {
-  const { resume, id } = props;
+  const { resume, attachmentReceipt, id } = props;
   const [previewOpen, setPreviewOpen] = useState(false);
   const [unavailable, setUnavailable] = useState(false);
   const [busy, setBusy] = useState<"open" | "reveal" | null>(null);
@@ -176,6 +178,27 @@ function ResumeFile(props: {
             {provenance === "verified_sent_pdf" && props.fields.length > 0 ? (
               <p className="text-xs text-foreground-soft">
                 Attached as {props.fields.join(", ")}
+              </p>
+            ) : null}
+            {provenance === "archived_no_pdf_upload_recorded" &&
+            attachmentReceipt?.mode === "stored_profile" ? (
+              <p
+                className="text-xs text-foreground-soft"
+                data-attachment-receipt-mode="stored_profile"
+              >
+                {attachmentReceipt.selectedResumeLabel
+                  ? `Submitted with stored profile resume (${attachmentReceipt.selectedResumeLabel}) — no file upload was requested.`
+                  : "Submitted with your stored profile resume — no file upload was requested."}
+              </p>
+            ) : null}
+            {provenance === "archived_no_pdf_upload_recorded" &&
+            attachmentReceipt?.mode === "no_file_input" ? (
+              <p
+                className="text-xs text-foreground-soft"
+                data-attachment-receipt-mode="no_file_input"
+              >
+                Submitted on a form with no file upload input (stored profile or
+                quick apply).
               </p>
             ) : null}
             {available &&
@@ -709,6 +732,7 @@ export function SentReview(props: { details: ApplicationDetails }) {
       </div>
       <ResumeFile
         key={props.details.application.id}
+        attachmentReceipt={card?.attachmentReceipt}
         fields={resumeFields}
         id={props.details.application.id}
         resume={resume}

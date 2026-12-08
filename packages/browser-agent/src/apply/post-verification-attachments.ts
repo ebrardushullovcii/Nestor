@@ -25,9 +25,39 @@ export function scopeConflictsWithPress(
   );
 }
 
+function resolveTrackedAttachment(
+  entry: ApplyAttachedDocument,
+  attemptedAttachments: ReadonlyMap<string, TrackedAttemptedAttachment>,
+  activeTabId: string | undefined,
+): { key: string; tracked: TrackedAttemptedAttachment } | undefined {
+  if (entry.fieldKey) {
+    const direct = attemptedAttachments.get(entry.fieldKey);
+    if (direct) return { key: entry.fieldKey, tracked: direct };
+  }
+  if (activeTabId) {
+    const matches = [...attemptedAttachments.entries()].filter(
+      ([, candidate]) =>
+        candidate.auxiliaryTabId === activeTabId &&
+        !candidate.privateMailbox &&
+        candidate.entry.fileName.toLowerCase() ===
+          entry.fileName.toLowerCase() &&
+        (!entry.documentId ||
+          candidate.entry.documentId === entry.documentId) &&
+        (!entry.savedSha256 ||
+          candidate.entry.savedSha256 === entry.savedSha256),
+    );
+    if (matches.length === 1) {
+      const single = matches[0];
+      if (single) return { key: single[0], tracked: single[1] };
+    }
+  }
+  return undefined;
+}
+
 export function collectPreservedVerificationFieldKeys(input: {
   observation: ApplyFormObservation;
   observedCode: ApplyFormControl | undefined;
+  activeTabId?: string | undefined;
   forNewSend: boolean;
   matchingWaitingSendId: string | undefined;
   sendingFormControl: ScopedControlLike | undefined;
@@ -43,7 +73,13 @@ export function collectPreservedVerificationFieldKeys(input: {
     for (const entry of input.sendAttachmentSnapshots.get(
       input.matchingWaitingSendId,
     ) ?? []) {
-      if (entry.fieldKey) preserved.add(entry.fieldKey);
+      const resolved = resolveTrackedAttachment(
+        entry,
+        input.attemptedAttachments,
+        input.activeTabId,
+      );
+      if (resolved) preserved.add(resolved.key);
+      else if (entry.fieldKey) preserved.add(entry.fieldKey);
     }
   }
   const preserveActiveSendingVerification =
@@ -58,8 +94,12 @@ export function collectPreservedVerificationFieldKeys(input: {
   if (preserveActiveSendingVerification) {
     for (const [key] of input.reviewAttachments) {
       const tracked = input.attemptedAttachments.get(key);
+      const matchesTab = input.activeTabId
+        ? tracked?.auxiliaryTabId === input.activeTabId &&
+          !tracked?.privateMailbox
+        : !tracked?.auxiliaryTabId;
       if (
-        !tracked?.auxiliaryTabId &&
+        matchesTab &&
         (!input.observation.origin ||
           !tracked?.origin ||
           tracked.origin === input.observation.origin)
@@ -74,6 +114,7 @@ export function collectPreservedVerificationFieldKeys(input: {
 export function carryForwardPostVerificationAttachments(input: {
   prePressUrl: string | null | undefined;
   sendOrigin: string | null | undefined;
+  activeTabId?: string | undefined;
   verifyCode: ApplyFormControl;
   pressedSends: ReadonlyMap<
     string,
@@ -119,7 +160,7 @@ export function carryForwardPostVerificationAttachments(input: {
   const samePagePriorPresses = [...input.pressedSends.entries()]
     .reverse()
     .filter(([, press]) => {
-      if (press.tabId) return false;
+      if ((press.tabId ?? undefined) !== input.activeTabId) return false;
       const expected = press.verificationForm ?? press;
       return (
         input.safePageUrl(expected.url) === currentUrl &&
@@ -135,7 +176,8 @@ export function carryForwardPostVerificationAttachments(input: {
   )?.[0];
   const samePagePreSendAttachments =
     input.preSendReviewSnapshot?.attachments.length &&
-    input.safePageUrl(input.preSendReviewSnapshot.url) === currentUrl
+    (!input.preSendReviewSnapshot.url ||
+      input.safePageUrl(input.preSendReviewSnapshot.url) === currentUrl)
       ? input.preSendReviewSnapshot.attachments
       : undefined;
   const samePagePreActionAttachments =
@@ -156,21 +198,28 @@ export function carryForwardPostVerificationAttachments(input: {
 
   const invalidatedList = [...input.invalidatedUploads.values()];
 
-  return carried.filter((entry) => {
+  const results: ApplyAttachedDocument[] = [];
+  for (const entry of carried) {
     if (entry.fieldKey && input.invalidatedUploads.has(entry.fieldKey)) {
-      return false;
+      continue;
     }
-    const tracked = entry.fieldKey
-      ? input.attemptedAttachments.get(entry.fieldKey)
-      : undefined;
-    if (entry.fieldKey && !tracked) return false;
+    const resolved = resolveTrackedAttachment(
+      entry,
+      input.attemptedAttachments,
+      input.activeTabId,
+    );
+    const tracked = resolved?.tracked;
+    if (entry.fieldKey && !tracked) continue;
+    if (resolved && input.invalidatedUploads.has(resolved.key)) {
+      continue;
+    }
     const entryOrigin =
       tracked?.origin ??
       (entry.fieldKey
         ? (URL.parse(entry.fieldKey.split("|")[0] ?? "")?.origin ?? null)
         : null);
     if (input.sendOrigin && entryOrigin && entryOrigin !== input.sendOrigin) {
-      return false;
+      continue;
     }
     const entryFileLower = entry.fileName.toLowerCase();
     const entryLabelLower = entry.controlLabel.trim().toLowerCase();
@@ -182,9 +231,10 @@ export function carryForwardPostVerificationAttachments(input: {
           !entryLabelLower ||
           inv.field.trim().toLowerCase() === entryLabelLower),
     );
-    if (matchesInvalidation) return false;
-    return true;
-  });
+    if (matchesInvalidation) continue;
+    results.push(resolved ? { ...entry, fieldKey: resolved.key } : entry);
+  }
+  return results;
 }
 
 export function sanitizeSiteQuotaReached(input: {

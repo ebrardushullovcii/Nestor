@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS daily_run_schedule (
   cadence TEXT NOT NULL DEFAULT 'daily' CHECK (cadence IN ('daily')),
   time_local TEXT NOT NULL DEFAULT '09:00',
   daily_send_cap INTEGER,
+  min_fit INTEGER,
   next_run_at INTEGER,
   last_run_at INTEGER,
   active_cycle_id TEXT,
@@ -61,6 +62,7 @@ type ScheduleRow = {
   cadence: DailyRunCadence;
   time_local: DailyRunTimeLocal;
   daily_send_cap: number | null;
+  min_fit: number | null;
   next_run_at: number | null;
   last_run_at: number | null;
   active_cycle_id: string | null;
@@ -95,6 +97,7 @@ function toSchedule(row: ScheduleRow | undefined): DailyRunSchedule {
       row.time_local || DEFAULT_DAILY_RUN_TIME_LOCAL,
     ),
     dailySendCap: row.daily_send_cap ?? null,
+    minFit: row.min_fit ?? null,
     nextRunAt: row.next_run_at === null ? null : toIso(row.next_run_at),
     lastRunAt: row.last_run_at === null ? null : toIso(row.last_run_at),
     activeCycleId: row.active_cycle_id ?? null,
@@ -126,6 +129,7 @@ export interface SaveDailyRunSchedulePatch {
   cadence?: DailyRunCadence;
   timeLocal?: DailyRunTimeLocal;
   dailySendCap?: number | null;
+  minFit?: number | null;
   nextRunAtMs?: number | null;
   lastRunAtMs?: number | null;
   activeCycleId?: string | null;
@@ -162,7 +166,7 @@ export function createDailyRunStore(store: JobStore) {
   const readScheduleRow = (): ScheduleRow | undefined => {
     ensureSingletonRow();
     return sql(
-      `SELECT enabled, cadence, time_local, daily_send_cap, next_run_at, last_run_at, active_cycle_id
+      `SELECT enabled, cadence, time_local, daily_send_cap, min_fit, next_run_at, last_run_at, active_cycle_id
        FROM daily_run_schedule WHERE id = 1`,
     ).get() as ScheduleRow | undefined;
   };
@@ -208,12 +212,18 @@ export function createDailyRunStore(store: JobStore) {
           patch.cadence ?? current?.cadence ?? "daily",
         );
         const timeLocal = DailyRunTimeLocalSchema.parse(
-          patch.timeLocal ?? current?.time_local ?? DEFAULT_DAILY_RUN_TIME_LOCAL,
+          patch.timeLocal ??
+            current?.time_local ??
+            DEFAULT_DAILY_RUN_TIME_LOCAL,
         );
         const dailySendCap =
           patch.dailySendCap !== undefined
             ? patch.dailySendCap
             : (current?.daily_send_cap ?? null);
+        const minFit =
+          patch.minFit !== undefined
+            ? patch.minFit
+            : (current?.min_fit ?? null);
         const nextRunAt =
           patch.nextRunAtMs !== undefined
             ? patch.nextRunAtMs
@@ -229,7 +239,7 @@ export function createDailyRunStore(store: JobStore) {
 
         sql(
           `UPDATE daily_run_schedule
-           SET enabled = ?, cadence = ?, time_local = ?, daily_send_cap = ?,
+           SET enabled = ?, cadence = ?, time_local = ?, daily_send_cap = ?, min_fit = ?,
                next_run_at = ?, last_run_at = ?, active_cycle_id = ?, updated_at = ?
            WHERE id = 1`,
         ).run(
@@ -237,6 +247,7 @@ export function createDailyRunStore(store: JobStore) {
           cadence,
           timeLocal,
           dailySendCap,
+          minFit,
           nextRunAt,
           lastRunAt,
           activeCycleId,

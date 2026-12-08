@@ -249,6 +249,18 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "queued_in_bulk",
     definition: "INTEGER NOT NULL DEFAULT 0",
   },
+  // Optional explicit Daily run minimum fit threshold (0-100); NULL falls back to profile selectivity.
+  {
+    table: "daily_run_schedule",
+    column: "min_fit",
+    definition: "INTEGER",
+  },
+  // 1 when queued by an unattended wave (Daily run) that surfaces Needs you without raising BrowserPeek.
+  {
+    table: "applications",
+    column: "quiet_needs_you",
+    definition: "INTEGER NOT NULL DEFAULT 0",
+  },
 ];
 
 const JOBS = `

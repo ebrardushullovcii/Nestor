@@ -1467,6 +1467,7 @@ export function buildApplyReviewCard(input: {
         | "filled"
         | "reviewAttachments"
         | "attachments"
+        | "attachmentReceipt"
         | "pauses"
         | "finalUrl"
         | "reviewObservedFieldKeys"
@@ -1542,7 +1543,12 @@ export function buildApplyReviewCard(input: {
       ...(attachment.savedSha256
         ? { savedSha256: attachment.savedSha256 }
         : {}),
+      ...(attachment.origin ? { origin: attachment.origin } : {}),
+      ...(attachment.at ? { uploadedAt: attachment.at } : {}),
     })),
+    ...(input.result.attachmentReceipt
+      ? { attachmentReceipt: input.result.attachmentReceipt }
+      : {}),
     letter: reviewDraft
       ? {
           text: fullText(reviewDraft.text),
@@ -1866,6 +1872,19 @@ export function mergeApplyReviewCards(
         answers: mergedAnswers,
         attachments: mergedAttachments,
       }));
+  const mergedAttachmentReceipt =
+    mergedAttachments.length > 0
+      ? {
+          mode: "file_uploaded" as const,
+          fileInputObserved: true,
+          uploadsAttempted: Math.max(
+            current.attachmentReceipt?.uploadsAttempted ?? 0,
+            previous.attachmentReceipt?.uploadsAttempted ?? 0,
+            mergedAttachments.length,
+          ),
+        }
+      : (current.attachmentReceipt ??
+        (retainEarlier ? previous.attachmentReceipt : undefined));
   return ApplicationReviewCardSchema.parse({
     ...current,
     ...(previous.intermediateSaved || current.intermediateSaved
@@ -1878,6 +1897,9 @@ export function mergeApplyReviewCards(
       : {}),
     answers: mergedAnswers,
     attachments: mergedAttachments,
+    ...(mergedAttachmentReceipt
+      ? { attachmentReceipt: mergedAttachmentReceipt }
+      : {}),
     letter: current.letter ?? (retainPreviousLetter ? previous.letter : null),
   });
 }

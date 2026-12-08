@@ -779,4 +779,104 @@ describe("verified-upload-receipts", () => {
     expect(selected?.answers).toEqual([]);
     expect(selected?.attachments).toEqual(snapshotReview.attachments);
   });
+
+  it("preserves attachmentReceipt in selectReviewWithSendSnapshot and origin/uploadedAt in buildAttemptUploadReceiptsFromReview", () => {
+    const uploadedAt = "2026-12-08T10:15:00.000Z";
+    const art = makeArtifact("art1", "resume.pdf", SHA_A);
+    const receipts = buildAttemptUploadReceiptsFromReview({
+      attachments: [
+        {
+          field: "Resume",
+          label: "Your CV",
+          fileName: "resume.pdf",
+          documentId: `document_resume_${art.id}`,
+          savedSha256: SHA_A,
+          origin: "https://ats.employer.test",
+          uploadedAt,
+        },
+      ],
+      pageUrl: "https://ats.employer.test/apply/review",
+      attempt: 1,
+      currentArtifact: art,
+      attachmentArtifacts: [],
+      findResumeArtifact: () => art,
+    });
+    expect(receipts).toEqual([
+      expect.objectContaining({
+        origin: "https://ats.employer.test",
+        uploadedAt,
+        savedSha256: SHA_A,
+      }),
+    ]);
+
+    const snapshotReview = ApplicationReviewCardSchema.parse({
+      siteLabel: "Platform",
+      pageUrl: "https://jobs.platform.test/apply",
+      answers: [],
+      attachments: [],
+      attachmentReceipt: {
+        mode: "stored_profile",
+        selectedResumeLabel: "Stored_Profile_CV.pdf",
+        fileInputObserved: false,
+        uploadsAttempted: 0,
+      },
+      letter: null,
+      waitingOnYou: [],
+      preparedAt: "2026-12-08T10:20:00.000Z",
+    });
+    const currentReview = ApplicationReviewCardSchema.parse({
+      siteLabel: "Platform",
+      pageUrl: "https://jobs.platform.test/apply",
+      answers: [
+        {
+          question: "Note",
+          answer: "Happy to chat.",
+          source: "Written for this job",
+          written: true,
+          groundedIn: [],
+        },
+      ],
+      attachments: [],
+      letter: null,
+      waitingOnYou: [],
+      preparedAt: "2026-12-08T10:19:00.000Z",
+    });
+    const merged = selectReviewWithSendSnapshot(snapshotReview, currentReview);
+    expect(merged?.attachmentReceipt).toEqual(snapshotReview.attachmentReceipt);
+    expect(merged?.answers).toEqual(currentReview.answers);
+
+    // Invalidating the last attachment honors explicit attachment.origin and
+    // downgrades file_uploaded receipt mode to upload_unconfirmed.
+    const uploadedCard = ApplicationReviewCardSchema.parse({
+      siteLabel: "Employer",
+      pageUrl: "https://board.example.test/listing/99",
+      answers: [],
+      attachments: [
+        {
+          field: "Resume",
+          label: "Your CV",
+          fileName: "resume.pdf",
+          savedSha256: SHA_A,
+          origin: "https://ats.employer.test",
+        },
+      ],
+      attachmentReceipt: {
+        mode: "file_uploaded",
+        fileInputObserved: true,
+        uploadsAttempted: 1,
+      },
+      letter: null,
+      waitingOnYou: [],
+      preparedAt: "2026-12-08T10:21:00.000Z",
+    });
+    const filtered = filterInvalidatedReviewAttachments(uploadedCard, [
+      {
+        origin: "https://ats.employer.test",
+        fileName: "resume.pdf",
+        reason: "removed",
+      },
+    ]);
+    expect(filtered?.attachments).toEqual([]);
+    expect(filtered?.attachmentReceipt?.mode).toBe("upload_unconfirmed");
+  });
 });

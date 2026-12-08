@@ -18213,3 +18213,847 @@ test("post-OTP submit preserves uploaded PDF attachment receipt across emailed v
     }),
   ]);
 });
+
+test("multi-step custom form with server-renamed _0.pdf chip after input unmount preserves verified PDF receipt", async () => {
+  const resumeBytes = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 52]);
+  const resumeSha = createHash("sha256").update(resumeBytes).digest("hex");
+  const fileName = "candidate-resume.pdf";
+  const documentId = "document_resume_server_rename";
+  const formUrl = "https://careers.custom-ats.test/en/jobs/101/apply";
+  const source = page({
+    url: formUrl,
+    headings: [{ level: 1, text: "Application" }],
+    controls: [
+      nameControl(),
+      {
+        ...nameControl(),
+        index: 1,
+        inputType: "file",
+        id: "cv-file",
+        name: "cv",
+        label: "Resume",
+        value: "",
+      },
+    ],
+    actions: [
+      { index: 0, label: "Submit application", visible: true, disabled: false },
+    ],
+  });
+  type CapturedSnapshot = Parameters<
+    NonNullable<ApplyAgentConfig["submitApplication"]>
+  >[1];
+  const capturedSnapshots: CapturedSnapshot[] = [];
+  const submitApplication = vi.fn<
+    NonNullable<ApplyAgentConfig["submitApplication"]>
+  >((_decision, prePressSnapshot) => {
+    capturedSnapshots.push(prePressSnapshot);
+    source.bodyText = "Thank you for your application.";
+    source.controls = [];
+    source.actions = [];
+    return Promise.resolve({
+      outcome: "submitted" as const,
+      sendCallId: "send-drupal-1",
+      content: "Send ledger: sendCallId=send-drupal-1, submitted.",
+    });
+  });
+  const input = config(source, { submitApplication });
+  input.authority.mode = "autonomous_submit";
+  input.application.startingUrl = formUrl;
+  input.sources.documents = [
+    {
+      id: documentId,
+      fileName,
+      label: "Your CV",
+      kind: "resume",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(resumeBytes),
+    },
+  ];
+  // Site AJAX upload replaces the <input type="file"> with a chip carrying a
+  // server-deduplicated suffix (`candidate-resume_0.pdf`).
+  input.hands.uploadFile = () => {
+    source.controls = [nameControl()];
+    source.bodyText =
+      "Application form\nUploaded CV: candidate-resume_0.pdf (Remove)";
+    source.uploads = [{ fileName, network: "accepted" }];
+    return Promise.resolve({ ok: true, observedValue: fileName });
+  };
+  const result = await runApplyAgent(
+    input,
+    model([
+      { name: "upload", args: { ref: "c1", documentId } },
+      { name: "submit_application", id: "send-drupal-1", args: { ref: "a0" } },
+      done,
+    ]),
+  );
+  expect(result.outcome).toBe("submitted");
+  expect(capturedSnapshots[0]?.review.reviewAttachments).toEqual([
+    expect.objectContaining({
+      fileName,
+      documentId,
+      savedSha256: resumeSha,
+      origin: "https://careers.custom-ats.test",
+    }),
+  ]);
+  expect(capturedSnapshots[0]?.review.attachmentReceipt).toMatchObject({
+    mode: "file_uploaded",
+    fileInputObserved: true,
+    uploadsAttempted: 1,
+  });
+  expect(result.reviewAttachments).toEqual([
+    expect.objectContaining({
+      fileName,
+      documentId,
+      savedSha256: resumeSha,
+      origin: "https://careers.custom-ats.test",
+    }),
+  ]);
+});
+
+test("same-URL SPA multi-step wizard preserves verified upload across remounted file control and control-free Review step", async () => {
+  const resumeBytes = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 53]);
+  const resumeSha = createHash("sha256").update(resumeBytes).digest("hex");
+  const fileName = "candidate-wizard-cv.pdf";
+  const documentId = "document_resume_spa_wizard";
+  const formUrl =
+    "https://tenant.enterprise-ats.test/en-US/careers/job/42/apply";
+  const source = page({
+    url: formUrl,
+    headings: [{ level: 2, text: "Autofill with Resume" }],
+    stepLabel: null,
+    controls: [
+      {
+        ...nameControl(),
+        index: 0,
+        inputType: "file",
+        id: "autofill-resume",
+        name: "autofill_resume",
+        label: "Autofill with Resume",
+        value: "",
+      },
+    ],
+    actions: [
+      { index: 0, label: "Save and Continue", visible: true, disabled: false },
+    ],
+  });
+  let step = 1;
+  type CapturedSnapshot = Parameters<
+    NonNullable<ApplyAgentConfig["submitApplication"]>
+  >[1];
+  const capturedSnapshots: CapturedSnapshot[] = [];
+  const submitApplication = vi.fn<
+    NonNullable<ApplyAgentConfig["submitApplication"]>
+  >((_decision, prePressSnapshot) => {
+    capturedSnapshots.push(prePressSnapshot);
+    source.bodyText = "Application submitted!";
+    source.controls = [];
+    source.actions = [];
+    return Promise.resolve({
+      outcome: "submitted" as const,
+      sendCallId: "send-spa-1",
+      content: "Send ledger: sendCallId=send-spa-1, submitted.",
+    });
+  });
+  const input = config(source, { submitApplication });
+  input.authority.mode = "autonomous_submit";
+  input.application.startingUrl = formUrl;
+  input.sources.documents = [
+    {
+      id: documentId,
+      fileName,
+      label: "Your CV",
+      kind: "resume",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(resumeBytes),
+    },
+  ];
+  // Step 1 upload starts pending (network still settling when advancing to Step 2).
+  input.hands.uploadFile = () => {
+    source.uploads = [{ fileName, network: "pending" }];
+    const step1Control = source.controls[0];
+    if (step1Control) {
+      step1Control.upload = {
+        described: "",
+        nearby: `Uploading ${fileName}...`,
+        shown: true,
+        network: "pending",
+        fileName,
+        inputFiles: [{ name: fileName, size: resumeBytes.byteLength }],
+      };
+    }
+    return Promise.resolve({ ok: true, observedValue: fileName });
+  };
+  input.hands.clickElement = () => {
+    step += 1;
+    if (step === 2) {
+      // Step 2: My Information (no file input, same URL, stepLabel=null).
+      source.headings = [{ level: 2, text: "My Information" }];
+      source.controls = [nameControl()];
+      source.bodyText = "My Information";
+    } else if (step === 3) {
+      // Step 3: My Experience mounts a differently keyed/labeled file control
+      // showing the uploaded file as "Successfully Uploaded!".
+      source.headings = [{ level: 2, text: "My Experience" }];
+      source.uploads = [{ fileName, network: "accepted" }];
+      source.controls = [
+        {
+          ...nameControl(),
+          index: 0,
+          inputType: "file",
+          id: "experience-cv",
+          name: "experience_cv",
+          label: "Resume/CV",
+          value: "",
+          upload: {
+            described: `${fileName} Successfully Uploaded!`,
+            nearby: `${fileName} Successfully Uploaded!`,
+            shown: true,
+            network: "accepted",
+            fileName,
+            inputFiles: [],
+          },
+        },
+      ];
+      source.bodyText = `My Experience\n${fileName} Successfully Uploaded!`;
+    } else if (step === 4) {
+      // Step 4: Review unmounts the file input on the exact same URL with stepLabel=null.
+      source.headings = [{ level: 2, text: "Review" }];
+      source.controls = [];
+      source.bodyText = "Review your application before submitting.";
+      source.actions = [
+        { index: 0, label: "Submit", visible: true, disabled: false },
+      ];
+    }
+    return Promise.resolve({ ok: true, observedValue: "clicked" });
+  };
+  const result = await runApplyAgent(
+    input,
+    model([
+      { name: "upload", args: { ref: "c0", documentId } },
+      { name: "click", args: { ref: "a0" } },
+      { name: "click", args: { ref: "a0" } },
+      { name: "click", args: { ref: "a0" } },
+      { name: "submit_application", id: "send-spa-1", args: { ref: "a0" } },
+      done,
+    ]),
+  );
+  expect(result.outcome).toBe("submitted");
+  expect(capturedSnapshots[0]?.review.reviewAttachments).toEqual([
+    expect.objectContaining({
+      fileName,
+      documentId,
+      savedSha256: resumeSha,
+      origin: "https://tenant.enterprise-ats.test",
+    }),
+  ]);
+  expect(result.reviewAttachments).toEqual([
+    expect.objectContaining({
+      fileName,
+      documentId,
+      savedSha256: resumeSha,
+      origin: "https://tenant.enterprise-ats.test",
+    }),
+  ]);
+});
+
+test("employer auxiliary tab keeps verified PDF receipt when a failed send is recorded while viewing a mailbox tab", async () => {
+  const resumeBytes = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 54]);
+  const resumeSha = createHash("sha256").update(resumeBytes).digest("hex");
+  const fileName = "candidate-aux-cv.pdf";
+  const documentId = "document_resume_aux_retry";
+  const boardUrl = "https://board.jobs-example.test/remote-jobs/42";
+  const atsUrl = "https://job-boards.ats-example.test/employer/jobs/99";
+  const mailUrl = "https://mail.google.com/mail/u/0/#inbox";
+  let activeTab: "primary" | "ats" | "mail" = "ats";
+  const atsControls: RawApplyControl[] = [
+    nameControl(),
+    {
+      ...nameControl(),
+      index: 1,
+      inputType: "file",
+      id: "resume-aux",
+      name: "resume",
+      label: "Resume/CV",
+      value: "",
+    },
+  ];
+  let atsUploaded = false;
+  const makeObs = (): RawApplyPage => {
+    const tabs = [
+      {
+        id: "tab_primary",
+        url: boardUrl,
+        title: "Job Board",
+        primary: true,
+        active: activeTab === "primary",
+      },
+      {
+        id: "tab_ats",
+        url: atsUrl,
+        title: "Apply at Employer",
+        primary: false,
+        active: activeTab === "ats",
+      },
+      {
+        id: "tab_mail",
+        url: mailUrl,
+        title: "Inbox",
+        primary: false,
+        active: activeTab === "mail",
+      },
+    ];
+    if (activeTab === "mail") {
+      return page({
+        url: mailUrl,
+        title: "Inbox",
+        bodyText: "No confirmation email received.",
+        controls: [],
+        actions: [],
+        tabs,
+      });
+    }
+    if (activeTab === "primary") {
+      return page({
+        url: boardUrl,
+        title: "Job Board",
+        bodyText: "Apply on employer site",
+        controls: [],
+        actions: [],
+        tabs,
+      });
+    }
+    return page({
+      url: atsUrl,
+      title: "Apply at Employer",
+      bodyText: atsUploaded
+        ? `Apply at Employer\nAttached: ${fileName}`
+        : "Apply at Employer",
+      controls: atsControls,
+      uploads: atsUploaded ? [{ fileName, network: "accepted" }] : [],
+      actions: [
+        {
+          index: 0,
+          label: "Submit Application",
+          visible: true,
+          disabled: false,
+        },
+      ],
+      tabs,
+    });
+  };
+  type CapturedSnapshot = Parameters<
+    NonNullable<ApplyAgentConfig["submitApplication"]>
+  >[1];
+  const capturedSnapshots: CapturedSnapshot[] = [];
+  let submitCount = 0;
+  const submitApplication = vi.fn<
+    NonNullable<ApplyAgentConfig["submitApplication"]>
+  >((_decision, prePressSnapshot) => {
+    capturedSnapshots.push(prePressSnapshot);
+    submitCount += 1;
+    if (submitCount === 1) {
+      return Promise.resolve({
+        outcome: "outcome_uncertain" as const,
+        sendCallId: "send-aux-1",
+        content: "Send ledger: sendCallId=send-aux-1, outcome_uncertain.",
+      });
+    }
+    return Promise.resolve({
+      outcome: "submitted" as const,
+      sendCallId: "send-aux-2",
+      content: "Send ledger: sendCallId=send-aux-2, submitted.",
+    });
+  });
+  const recordSendOutcome = vi.fn<
+    NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+  >(() =>
+    Promise.resolve({
+      recorded: true,
+      content: "Recorded.",
+    }),
+  );
+  const input = config(makeObs(), { submitApplication, recordSendOutcome });
+  input.authority.mode = "autonomous_submit";
+  input.application.startingUrl = boardUrl;
+  input.sources.documents = [
+    {
+      id: documentId,
+      fileName,
+      label: "Your CV",
+      kind: "resume",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(resumeBytes),
+    },
+  ];
+  input.hands.observe = () =>
+    Promise.resolve(
+      buildApplyFormObservation(makeObs(), "2026-09-14T10:00:00.000Z"),
+    );
+  input.hands.uploadFile = () => {
+    atsUploaded = true;
+    const auxFileControl = atsControls[1];
+    if (auxFileControl) {
+      auxFileControl.upload = {
+        described: fileName,
+        nearby: fileName,
+        shown: true,
+        network: "accepted",
+        fileName,
+        inputFiles: [{ name: fileName, size: resumeBytes.byteLength }],
+      };
+    }
+    return Promise.resolve({ ok: true, observedValue: fileName });
+  };
+  input.hands.switchTab = (tabId) => {
+    if (tabId === "tab_mail") activeTab = "mail";
+    else if (tabId === "tab_ats") activeTab = "ats";
+    else activeTab = "primary";
+    return Promise.resolve({
+      ok: true as const,
+      url:
+        activeTab === "mail"
+          ? mailUrl
+          : activeTab === "ats"
+            ? atsUrl
+            : boardUrl,
+    });
+  };
+
+  const result = await runApplyAgent(
+    input,
+    model([
+      { name: "upload", args: { ref: "c1", documentId } },
+      { name: "submit_application", id: "send-aux-1", args: { ref: "a0" } },
+      { name: "switch_tab", args: { tabId: "tab_mail" } },
+      {
+        name: "record_send_outcome",
+        args: {
+          sendCallId: "send-aux-1",
+          outcome: "failed",
+          evidence: "No confirmation email arrived.",
+        },
+      },
+      { name: "switch_tab", args: { tabId: "tab_ats" } },
+      { name: "submit_application", id: "send-aux-2", args: { ref: "a0" } },
+      done,
+    ]),
+  );
+  expect(result.outcome).toBe("submitted");
+  expect(submitApplication).toHaveBeenCalledTimes(2);
+  expect(capturedSnapshots[1]?.review.reviewAttachments).toEqual([
+    expect.objectContaining({
+      fileName,
+      documentId,
+      savedSha256: resumeSha,
+      origin: "https://job-boards.ats-example.test",
+    }),
+  ]);
+  expect(result.reviewAttachments).toEqual([
+    expect.objectContaining({
+      fileName,
+      documentId,
+      savedSha256: resumeSha,
+      origin: "https://job-boards.ats-example.test",
+    }),
+  ]);
+});
+
+test("records distinct attachmentReceipt modes for stored-profile resume choice vs no-file-input quick apply", async () => {
+  type CapturedSnapshot = Parameters<
+    NonNullable<ApplyAgentConfig["submitApplication"]>
+  >[1];
+
+  // Case A: Stored-profile radio choosing a saved PDF resume with no upload performed.
+  const storedSource = page({
+    url: "https://jobs.platform-a.test/roles/10/apply",
+    controls: [
+      {
+        ...nameControl(),
+        index: 0,
+        inputType: "radio",
+        label: "Candidate_Profile_Resume.pdf",
+        groupLabel: "Select Resume",
+        value: "Candidate_Profile_Resume.pdf",
+        checked: true,
+      },
+    ],
+    actions: [
+      { index: 0, label: "Submit application", visible: true, disabled: false },
+    ],
+  });
+  const storedSnapshots: CapturedSnapshot[] = [];
+  const storedInput = config(storedSource, {
+    submitApplication: (_decision, snapshot) => {
+      storedSnapshots.push(snapshot);
+      return Promise.resolve({
+        outcome: "submitted" as const,
+        sendCallId: "send-stored-1",
+        content: "Submitted.",
+      });
+    },
+  });
+  storedInput.authority.mode = "autonomous_submit";
+  const storedResult = await runApplyAgent(
+    storedInput,
+    model([
+      { name: "submit_application", id: "send-stored-1", args: { ref: "a0" } },
+      done,
+    ]),
+  );
+  expect(storedResult.reviewAttachments).toEqual([]);
+  expect(storedSnapshots[0]?.review.attachmentReceipt).toEqual({
+    mode: "stored_profile",
+    selectedResumeLabel: "Candidate_Profile_Resume.pdf",
+    fileInputObserved: false,
+    uploadsAttempted: 0,
+  });
+  expect(storedResult.attachmentReceipt).toEqual({
+    mode: "stored_profile",
+    selectedResumeLabel: "Candidate_Profile_Resume.pdf",
+    fileInputObserved: false,
+    uploadsAttempted: 0,
+  });
+
+  // Case B: Inline quick-apply modal with zero file upload controls.
+  const quickSource = page({
+    url: "https://jobs.platform-b.test/roles/11/quick-apply",
+    controls: [
+      {
+        ...nameControl(),
+        index: 0,
+        tagName: "textarea",
+        inputType: "textarea",
+        label: "Note to hiring team",
+        value: "Excited to contribute to the platform.",
+      },
+    ],
+    actions: [
+      { index: 0, label: "Send application", visible: true, disabled: false },
+    ],
+  });
+  const quickSnapshots: CapturedSnapshot[] = [];
+  const quickInput = config(quickSource, {
+    submitApplication: (_decision, snapshot) => {
+      quickSnapshots.push(snapshot);
+      return Promise.resolve({
+        outcome: "submitted" as const,
+        sendCallId: "send-quick-1",
+        content: "Submitted.",
+      });
+    },
+  });
+  quickInput.authority.mode = "autonomous_submit";
+  const quickResult = await runApplyAgent(
+    quickInput,
+    model([
+      { name: "submit_application", id: "send-quick-1", args: { ref: "a0" } },
+      done,
+    ]),
+  );
+  expect(quickResult.reviewAttachments).toEqual([]);
+  expect(quickSnapshots[0]?.review.attachmentReceipt).toEqual({
+    mode: "no_file_input",
+    fileInputObserved: false,
+    uploadsAttempted: 0,
+  });
+  expect(quickResult.attachmentReceipt).toEqual({
+    mode: "no_file_input",
+    fileInputObserved: false,
+    uploadsAttempted: 0,
+  });
+
+  // Case C: Unrelated choice mentioning .pdf or opaque signed-URL value never
+  // misclassifies as stored_profile or persists tokens.
+  const opaqueSource = page({
+    url: "https://jobs.platform-c.test/roles/12/apply",
+    controls: [
+      {
+        ...nameControl(),
+        index: 0,
+        tagName: "select",
+        inputType: "select",
+        label: "Preferred onboarding guide",
+        value:
+          "https://cdn.platform-c.test/doc?token=secret-123&name=guide.pdf",
+        selectedOptionLabel: "Onboarding guide.pdf",
+      },
+      {
+        ...nameControl(),
+        index: 1,
+        tagName: "select",
+        inputType: "select",
+        label: "Resume",
+        value: "https://cdn.platform-c.test/resumes/abc?sig=secret-456",
+        selectedOptionLabel: "",
+      },
+    ],
+    actions: [
+      { index: 0, label: "Submit application", visible: true, disabled: false },
+    ],
+  });
+  const opaqueSnapshots: CapturedSnapshot[] = [];
+  const opaqueInput = config(opaqueSource, {
+    submitApplication: (_decision, snapshot) => {
+      opaqueSnapshots.push(snapshot);
+      return Promise.resolve({
+        outcome: "submitted" as const,
+        sendCallId: "send-opaque-1",
+        content: "Submitted.",
+      });
+    },
+  });
+  opaqueInput.authority.mode = "autonomous_submit";
+  const opaqueResult = await runApplyAgent(
+    opaqueInput,
+    model([
+      { name: "submit_application", id: "send-opaque-1", args: { ref: "a0" } },
+      done,
+    ]),
+  );
+  expect(opaqueSnapshots[0]?.review.attachmentReceipt).toEqual({
+    mode: "no_file_input",
+    fileInputObserved: false,
+    uploadsAttempted: 0,
+  });
+  expect(JSON.stringify(opaqueResult.attachmentReceipt)).not.toContain(
+    "secret",
+  );
+});
+
+test("cross-posting navigation on same ATS never promotes posting A's pending upload onto posting B, while cross-origin aux OTP carry-forward preserves promoted employer CV", async () => {
+  const resumeBytes = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55]);
+  const resumeSha = createHash("sha256").update(resumeBytes).digest("hex");
+  const fileName = "candidate-route-check.pdf";
+  const documentId = "document_resume_route_check";
+  type CapturedSnapshot = Parameters<
+    NonNullable<ApplyAgentConfig["submitApplication"]>
+  >[1];
+
+  // Part 1: Pending upload on Posting A navigated to Posting B on same origin must NOT leak to B.
+  const postingA = "https://ats.shared-origin.test/jobs/1111/apply";
+  const postingB = "https://ats.shared-origin.test/jobs/2222/apply";
+  const sourceA = page({
+    url: postingA,
+    headings: [{ level: 2, text: "Upload Resume" }],
+    controls: [
+      {
+        ...nameControl(),
+        index: 0,
+        inputType: "file",
+        id: "cv-a",
+        name: "cv",
+        label: "Resume",
+        value: "",
+      },
+    ],
+    actions: [{ index: 0, label: "Next", visible: true, disabled: false }],
+  });
+  const capturedB: CapturedSnapshot[] = [];
+  const inputA = config(sourceA, {
+    submitApplication: (_decision, snapshot) => {
+      capturedB.push(snapshot);
+      return Promise.resolve({
+        outcome: "submitted" as const,
+        sendCallId: "send-posting-b",
+        content: "Submitted.",
+      });
+    },
+  });
+  inputA.authority.mode = "autonomous_submit";
+  inputA.application.startingUrl = postingA;
+  inputA.sources.documents = [
+    {
+      id: documentId,
+      fileName,
+      label: "Your CV",
+      kind: "resume",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(resumeBytes),
+    },
+  ];
+  inputA.hands.uploadFile = () => {
+    sourceA.uploads = [{ fileName, network: "pending" }];
+    return Promise.resolve({ ok: true, observedValue: fileName });
+  };
+  inputA.hands.clickElement = () => {
+    // Navigate to Posting B on the same ATS origin while Posting A's upload settles.
+    sourceA.url = postingB;
+    sourceA.headings = [{ level: 2, text: "Apply for Role 2222" }];
+    sourceA.controls = [nameControl()];
+    sourceA.uploads = [{ fileName, network: "accepted" }];
+    sourceA.actions = [
+      { index: 0, label: "Submit application", visible: true, disabled: false },
+    ];
+    return Promise.resolve({ ok: true, observedValue: "clicked" });
+  };
+  const resultB = await runApplyAgent(
+    inputA,
+    model([
+      { name: "upload", args: { ref: "c0", documentId } },
+      { name: "click", args: { ref: "a0" } },
+      { name: "submit_application", id: "send-posting-b", args: { ref: "a0" } },
+      done,
+    ]),
+  );
+  expect(capturedB[0]?.review.reviewAttachments).toEqual([]);
+  expect(resultB.reviewAttachments).toEqual([]);
+
+  // Part 2: Employer auxiliary tab OTP carry-forward preserves promoted attachment.
+  const boardUrl = "https://board.jobs-example.test/jobs/555";
+  const atsUrl = "https://job-boards.ats-example.test/employer/jobs/555";
+  const auxControls: RawApplyControl[] = [
+    nameControl(),
+    {
+      ...nameControl(),
+      index: 1,
+      inputType: "file",
+      id: "aux-otp-cv",
+      name: "resume",
+      label: "Resume",
+      value: "",
+    },
+  ];
+  let auxStep: "form" | "otp" | "done" = "form";
+  let auxUploaded = false;
+  const makeAuxObs = (): RawApplyPage => ({
+    ...page({
+      url: atsUrl,
+      title: "Apply",
+      bodyText:
+        auxStep === "done"
+          ? "Thank you for applying!"
+          : auxStep === "otp"
+            ? "Enter the emailed security code"
+            : auxUploaded
+              ? `Apply\nAttached: ${fileName}`
+              : "Apply",
+      controls:
+        auxStep === "done"
+          ? []
+          : auxStep === "otp"
+            ? [
+                {
+                  ...nameControl(),
+                  index: 0,
+                  id: "otp-code",
+                  name: "security_code",
+                  label: "Security code",
+                  autocomplete: "one-time-code",
+                  value: "",
+                  verificationCodeBox: true,
+                  formIndex: 1,
+                },
+              ]
+            : auxControls,
+      uploads: auxUploaded ? [{ fileName, network: "accepted" }] : [],
+      actions:
+        auxStep === "done"
+          ? []
+          : [
+              {
+                index: 0,
+                label: "Submit Application",
+                visible: true,
+                disabled: false,
+                formIndex: auxStep === "otp" ? 1 : 0,
+              },
+            ],
+      tabs: [
+        {
+          id: "tab_primary",
+          url: boardUrl,
+          title: "Board",
+          primary: true,
+          active: false,
+        },
+        {
+          id: "tab_ats",
+          url: atsUrl,
+          title: "Apply",
+          primary: false,
+          active: true,
+        },
+      ],
+    }),
+  });
+  const capturedAuxOtp: CapturedSnapshot[] = [];
+  let auxSubmits = 0;
+  const inputAux = config(makeAuxObs(), {
+    submitApplication: (_decision, snapshot) => {
+      capturedAuxOtp.push(snapshot);
+      auxSubmits += 1;
+      if (auxSubmits === 1) {
+        auxStep = "otp";
+        return Promise.resolve({
+          outcome: "not_submitted" as const,
+          sendCallId: "send-aux-otp-1",
+          content: "Verification code required.",
+        });
+      }
+      auxStep = "done";
+      return Promise.resolve({
+        outcome: "submitted" as const,
+        sendCallId: "send-aux-otp-2",
+        content: "Submitted.",
+      });
+    },
+  });
+  inputAux.authority.mode = "autonomous_submit";
+  inputAux.application.startingUrl = boardUrl;
+  inputAux.sources.documents = [
+    {
+      id: documentId,
+      fileName,
+      label: "Your CV",
+      kind: "resume",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(resumeBytes),
+    },
+  ];
+  inputAux.hands.observe = () =>
+    Promise.resolve(
+      buildApplyFormObservation(makeAuxObs(), "2026-09-14T10:00:00.000Z"),
+    );
+  inputAux.hands.uploadFile = () => {
+    auxUploaded = true;
+    const fileCtrl = auxControls[1];
+    if (fileCtrl) {
+      fileCtrl.upload = {
+        described: fileName,
+        nearby: fileName,
+        shown: true,
+        network: "accepted",
+        fileName,
+        inputFiles: [{ name: fileName, size: resumeBytes.byteLength }],
+      };
+    }
+    return Promise.resolve({ ok: true, observedValue: fileName });
+  };
+  const auxOtpResult = await runApplyAgent(
+    inputAux,
+    model([
+      { name: "upload", args: { ref: "c1", documentId } },
+      { name: "submit_application", id: "send-aux-otp-1", args: { ref: "a0" } },
+      { name: "type", args: { ref: "c0", text: "ABCD1234" } },
+      { name: "submit_application", id: "send-aux-otp-2", args: { ref: "a0" } },
+      done,
+    ]),
+  );
+  expect(auxOtpResult.outcome).toBe("submitted");
+  expect(capturedAuxOtp[1]?.review.reviewAttachments).toEqual([
+    expect.objectContaining({
+      fileName,
+      documentId,
+      savedSha256: resumeSha,
+      origin: "https://job-boards.ats-example.test",
+    }),
+  ]);
+  expect(auxOtpResult.reviewAttachments).toEqual([
+    expect.objectContaining({
+      fileName,
+      documentId,
+      savedSha256: resumeSha,
+      origin: "https://job-boards.ats-example.test",
+    }),
+  ]);
+});
