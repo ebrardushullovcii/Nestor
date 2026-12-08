@@ -383,7 +383,8 @@ describe("done so far and sent", () => {
       ),
     ).toBe(fullUrl);
 
-    // Pre-fix CAPTCHA rows with pageUrl=null fall back to same-origin reviewCard.pageUrl.
+    // Pre-fix CAPTCHA rows with pageUrl=null fall back to same-origin reviewCard.pageUrl,
+    // stripping secret/challenge query params while preserving ordinary job params.
     expect(
       captchaFormUrl(
         {
@@ -391,7 +392,12 @@ describe("done so far and sent", () => {
           scope: { country: "", siteOrigin: "https://careers.example.test" },
           pageUrl: null,
         },
-        record({ reviewCard: { pageUrl: fullUrl } }),
+        record({
+          reviewCard: {
+            pageUrl:
+              "https://careers.example.test/apply/9876/fullstack?source=board&token=secret123&__cf_chl_tk=abc&code=999999#section",
+          },
+        }),
       ),
     ).toBe(fullUrl);
 

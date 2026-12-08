@@ -16259,7 +16259,8 @@ test("surfaces failed visual CAPTCHA attempt history across screenshot and point
     url: formUrl,
     pointerActions: 2,
     verifySubmissions: 1,
-    challengeReloads: 2,
+    puzzlesLoaded: 2,
+    challengeReloads: 1,
     screenshotsAfterAttempt: 2,
     challengeStillPresent: true,
     visibleChallengeFrames: [

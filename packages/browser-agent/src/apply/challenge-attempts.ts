@@ -11,6 +11,7 @@ import {
 import type { ApplyFormObservation } from "./types";
 
 type ScreenshotFrame = BrowserPageImage["frames"][number];
+type ViewportBounds = BrowserPageImage["viewport"];
 
 export interface ClassifiedChallengeRequest {
   provider: string;
@@ -26,12 +27,15 @@ interface RecentEvent {
 interface ScreenChallengeState {
   screen: string;
   url: string | null;
+  viewport: ViewportBounds | null;
   knownFrames: ScreenshotFrame[];
+  framesVerified: boolean;
   visibleChallengeFrames: string[];
   hasSeenChallengeRequest: boolean;
   pointerActions: number;
   clickActions: number;
   verifySubmissions: number;
+  puzzlesLoaded: number;
   challengeReloads: number;
   waitsAfterAttempt: number;
   totalWaitMs: number;
@@ -45,8 +49,17 @@ const MAX_RECENT_EVENTS = 8;
 const MAX_PAGE_SIGNALS = 4;
 const MAX_SIGNAL_CHARS = 180;
 
-const CHALLENGE_SIGNAL_PATTERN =
-  /\b(?:captcha|recaptcha|hcaptcha|turnstile|human check|human verification|i['’]?m not a robot|not a robot|verify (?:that )?you are human|verification expired|please try again|try again|multiple correct solutions|check the checkbox again|select all (?:images|squares)|security check|prove you['’]?re human|bot protection|challenge expired)\b/iu;
+/** Passive privacy/legal footer boilerplate (e.g. invisible reCAPTCHA v3 badges). */
+const PASSIVE_CHALLENGE_FOOTER_PATTERN =
+  /\bprotected by (?:re)?captcha\b|\b(?:re)?captcha\b.*\b(?:privacy policy|terms of service)\b|\bhcaptcha\b.*\b(?:privacy policy|terms of service)\b/iu;
+
+/** Unambiguous CAPTCHA / anti-bot challenge wording. */
+const CHALLENGE_IDENTITY_PATTERN =
+  /\b(?:captcha|recaptcha|hcaptcha|turnstile|human check|human verification|i['’]?m not a robot|not a robot|verify (?:that )?you are human|select all (?:images|squares)|security check|prove you['’]?re human|bot protection)\b/iu;
+
+/** Retry / expiry phrases counted only when challenge context is already active. */
+const CHALLENGE_RETRY_SIGNAL_PATTERN =
+  /\b(?:verification expired|please try again|try again|multiple correct solutions|check the checkbox again|challenge expired)\b/iu;
 
 const RECAPTCHA_FRAME_NAME = /^[ac]-[a-z0-9_-]+$/iu;
 const CHALLENGE_FRAME_NAME = /captcha|turnstile|challenge|arkose|datadome/iu;
@@ -300,31 +313,55 @@ function hasChallengeBlocker(
 
 function extractChallengePageSignals(
   observation: ApplyFormObservation | null,
-): string[] {
-  if (!observation) return [];
-  const signals: string[] = [];
-  const push = (raw: string) => {
+  includeRetrySignals: boolean,
+): { signals: string[]; hasIdentitySignal: boolean } {
+  if (!observation) return { signals: [], hasIdentitySignal: false };
+  const identityLines: string[] = [];
+  const retryLines: string[] = [];
+
+  const classifyLine = (raw: string) => {
     const cleaned = redactVerificationText(raw).replace(/\s+/gu, " ").trim();
     if (!cleaned || cleaned.length > MAX_SIGNAL_CHARS) return;
-    if (!CHALLENGE_SIGNAL_PATTERN.test(cleaned)) return;
-    if (signals.some((entry) => entry.toLowerCase() === cleaned.toLowerCase()))
+    if (PASSIVE_CHALLENGE_FOOTER_PATTERN.test(cleaned)) return;
+    if (CHALLENGE_IDENTITY_PATTERN.test(cleaned)) {
+      if (
+        !identityLines.some((e) => e.toLowerCase() === cleaned.toLowerCase())
+      ) {
+        identityLines.push(cleaned);
+      }
       return;
-    signals.push(cleaned);
+    }
+    if (CHALLENGE_RETRY_SIGNAL_PATTERN.test(cleaned)) {
+      if (!retryLines.some((e) => e.toLowerCase() === cleaned.toLowerCase())) {
+        retryLines.push(cleaned);
+      }
+    }
   };
 
   if (hasChallengeBlocker(observation) && observation.blocker) {
-    push(observation.blocker.summary);
-    push(observation.blocker.detail);
+    classifyLine(observation.blocker.summary);
+    classifyLine(observation.blocker.detail);
   }
   for (const error of observation.validationErrors) {
-    push(error);
-    if (signals.length >= MAX_PAGE_SIGNALS) return signals;
+    classifyLine(error);
   }
   for (const line of observation.bodyTextExcerpt.split(/\r?\n/u)) {
-    push(line);
-    if (signals.length >= MAX_PAGE_SIGNALS) return signals;
+    classifyLine(line);
   }
-  return signals.slice(0, MAX_PAGE_SIGNALS);
+
+  const hasIdentitySignal = identityLines.length > 0;
+  const allowRetry = includeRetrySignals || hasIdentitySignal;
+  const signals: string[] = [];
+  // Surface retry/expiry messages first when challenge context exists, followed
+  // by explicit challenge labels, capped cleanly to MAX_PAGE_SIGNALS.
+  for (const line of [...(allowRetry ? retryLines : []), ...identityLines]) {
+    if (signals.some((entry) => entry.toLowerCase() === line.toLowerCase())) {
+      continue;
+    }
+    signals.push(line);
+    if (signals.length >= MAX_PAGE_SIGNALS) break;
+  }
+  return { signals, hasIdentitySignal };
 }
 
 function isChallengeFrameOrigin(
@@ -351,12 +388,27 @@ function isChallengeFrameOrigin(
   return false;
 }
 
-function isVisibleFrame(frame: ScreenshotFrame): frame is ScreenshotFrame & {
+function isVisibleFrame(
+  frame: ScreenshotFrame,
+  viewport: ViewportBounds | null,
+): frame is ScreenshotFrame & {
   bounds: NonNullable<ScreenshotFrame["bounds"]>;
 } {
-  return Boolean(
-    frame.bounds && frame.bounds.width > 0 && frame.bounds.height > 0,
-  );
+  if (!frame.bounds || frame.bounds.width <= 0 || frame.bounds.height <= 0) {
+    return false;
+  }
+  if (viewport && viewport.width > 0 && viewport.height > 0) {
+    const { x, y, width, height } = frame.bounds;
+    if (
+      x + width <= 0 ||
+      y + height <= 0 ||
+      x >= viewport.width ||
+      y >= viewport.height
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function formatFrameLabel(frame: ScreenshotFrame): string {
@@ -371,13 +423,14 @@ function formatFrameLabel(frame: ScreenshotFrame): string {
 
 function findHitFrame(
   frames: readonly ScreenshotFrame[],
+  viewport: ViewportBounds | null,
   x: number,
   y: number,
 ): ScreenshotFrame | null {
   let best: ScreenshotFrame | null = null;
   let bestArea = Infinity;
   for (const frame of frames) {
-    if (!isVisibleFrame(frame)) continue;
+    if (!isVisibleFrame(frame, viewport)) continue;
     const { x: fx, y: fy, width, height } = frame.bounds;
     if (x < fx || x > fx + width || y < fy || y > fy + height) continue;
     const area = width * height;
@@ -397,7 +450,7 @@ function describeObservedRequests(
     info: ClassifiedChallengeRequest;
   }>;
   hasVerify: boolean;
-  hasReload: boolean;
+  hasPuzzleLoad: boolean;
   summary: string;
 } {
   const classified: Array<{
@@ -409,7 +462,7 @@ function describeObservedRequests(
     if (info) classified.push({ req, info });
   }
   const hasVerify = classified.some((entry) => entry.info.kind === "verify");
-  const hasReload = classified.some(
+  const hasPuzzleLoad = classified.some(
     (entry) => entry.info.kind === "reload" || entry.info.kind === "payload",
   );
   const parts: string[] = [];
@@ -425,7 +478,7 @@ function describeObservedRequests(
   return {
     classified,
     hasVerify,
-    hasReload,
+    hasPuzzleLoad,
     summary: parts.slice(0, 4).join(", "),
   };
 }
@@ -482,12 +535,15 @@ export function createChallengeAttemptLedger() {
       state = {
         screen,
         url: sanitizeRecordedUrl(observation?.url),
+        viewport: null,
         knownFrames: [],
+        framesVerified: false,
         visibleChallengeFrames: [],
         hasSeenChallengeRequest: false,
         pointerActions: 0,
         clickActions: 0,
         verifySubmissions: 0,
+        puzzlesLoaded: 0,
         challengeReloads: 0,
         waitsAfterAttempt: 0,
         totalWaitMs: 0,
@@ -508,26 +564,58 @@ export function createChallengeAttemptLedger() {
     state.clickActions > 0 ||
     state.waitsAfterAttempt > 0;
 
+  const hasChallengeContext = (
+    state: ScreenChallengeState,
+    observation: ApplyFormObservation | null,
+  ): boolean =>
+    state.hasSeenChallengeRequest ||
+    state.visibleChallengeFrames.length > 0 ||
+    hasAnyAttempt(state) ||
+    hasVerificationResponseControl(observation) ||
+    hasChallengeBlocker(observation);
+
   const refreshVisibleChallengeFrames = (
     state: ScreenChallengeState,
     observation: ApplyFormObservation | null,
-  ): string[] => {
-    const signals = extractChallengePageSignals(observation);
-    if (signals.length > 0) state.pageSignals = signals;
+  ): { visible: string[]; signals: string[]; hasIdentitySignal: boolean } => {
+    const extracted = extractChallengePageSignals(
+      observation,
+      hasChallengeContext(state, observation),
+    );
+    state.pageSignals = extracted.signals;
     const context = {
       hasVerificationControl: hasVerificationResponseControl(observation),
       hasSeenChallengeRequest: state.hasSeenChallengeRequest,
       hasChallengePageSignal:
-        hasChallengeBlocker(observation) || signals.length > 0,
+        hasChallengeBlocker(observation) || extracted.hasIdentitySignal,
     };
     const visible = state.knownFrames
-      .filter(isVisibleFrame)
+      .filter((frame) => isVisibleFrame(frame, state.viewport))
       .filter((frame) =>
         isChallengeFrameOrigin(frame.origin, frame.name, context),
       )
       .map(formatFrameLabel);
     state.visibleChallengeFrames = visible;
-    return visible;
+    return {
+      visible,
+      signals: extracted.signals,
+      hasIdentitySignal: extracted.hasIdentitySignal,
+    };
+  };
+
+  const recordPuzzleLoadAndReload = (
+    state: ScreenChallengeState,
+    reqInfo: { hasVerify: boolean; hasPuzzleLoad: boolean },
+  ): void => {
+    if (reqInfo.hasVerify) state.verifySubmissions += 1;
+    if (reqInfo.hasPuzzleLoad) {
+      const hadPriorPuzzle =
+        state.puzzlesLoaded > 0 || state.verifySubmissions > 0;
+      state.puzzlesLoaded += 1;
+      if (hadPriorPuzzle || reqInfo.hasVerify) {
+        state.challengeReloads += 1;
+      }
+    }
   };
 
   return {
@@ -538,10 +626,13 @@ export function createChallengeAttemptLedger() {
       image: BrowserPageImage,
     ): void {
       const state = ensure(screen, observation);
+      state.viewport = image.viewport;
       state.knownFrames = [...image.frames];
-      const signals = extractChallengePageSignals(observation);
-      state.pageSignals = signals;
-      const visible = refreshVisibleChallengeFrames(state, observation);
+      state.framesVerified = true;
+      const { visible, signals } = refreshVisibleChallengeFrames(
+        state,
+        observation,
+      );
       const challengePresent =
         visible.length > 0 ||
         hasChallengeBlocker(observation) ||
@@ -566,58 +657,71 @@ export function createChallengeAttemptLedger() {
       afterScreen: string,
       input: BrowserPointerInput,
       result: ApplyWriteResult,
-      after: ApplyFormObservation,
+      after: ApplyFormObservation | null,
     ): void {
-      const state = ensure(beforeScreen, after);
+      const urlChanged =
+        result.clickFacts?.urlChanged === true ||
+        beforeScreen !== afterScreen ||
+        after === null;
+      const sameScreenAfter = urlChanged ? null : after;
+      const state = ensure(beforeScreen, sameScreenAfter);
       const requests = result.clickFacts?.requestsAfterClick ?? [];
       const reqInfo = describeObservedRequests(requests);
       if (reqInfo.classified.length > 0) state.hasSeenChallengeRequest = true;
 
-      const signals = extractChallengePageSignals(after);
+      const { visible, signals, hasIdentitySignal } = sameScreenAfter
+        ? refreshVisibleChallengeFrames(state, sameScreenAfter)
+        : {
+            visible: state.visibleChallengeFrames,
+            signals: state.pageSignals,
+            hasIdentitySignal: false,
+          };
       const context = {
-        hasVerificationControl: hasVerificationResponseControl(after),
+        hasVerificationControl: hasVerificationResponseControl(sameScreenAfter),
         hasSeenChallengeRequest: state.hasSeenChallengeRequest,
         hasChallengePageSignal:
-          hasChallengeBlocker(after) || signals.length > 0,
+          hasChallengeBlocker(sameScreenAfter) || hasIdentitySignal,
       };
-      const hitFrame = findHitFrame(state.knownFrames, input.x, input.y);
+      const hitFrame = state.framesVerified
+        ? findHitFrame(state.knownFrames, state.viewport, input.x, input.y)
+        : null;
       const hitIsChallengeFrame = Boolean(
         hitFrame &&
         isChallengeFrameOrigin(hitFrame.origin, hitFrame.name, context),
       );
-      const visibleChallengeFrames = refreshVisibleChallengeFrames(
-        state,
-        after,
+      const hasInlineChallenge = Boolean(
+        sameScreenAfter &&
+        visible.length === 0 &&
+        (hasChallengeBlocker(sameScreenAfter) ||
+          hasObservationChallengeControl(sameScreenAfter, context)),
       );
-      const challengeActiveOnScreen =
-        visibleChallengeFrames.length > 0 ||
-        hasChallengeBlocker(after) ||
-        signals.length > 0 ||
-        hasObservationChallengeControl(after, context) ||
-        hasAnyAttempt(state);
-      const urlChanged =
-        result.clickFacts?.urlChanged === true || beforeScreen !== afterScreen;
       const hitUnrelatedFrame = Boolean(hitFrame && !hitIsChallengeFrame);
 
       const shouldRecord =
         reqInfo.classified.length > 0 ||
         hitIsChallengeFrame ||
-        (challengeActiveOnScreen && !hitUnrelatedFrame && !urlChanged);
+        (hasInlineChallenge && !hitUnrelatedFrame && !urlChanged);
 
       if (!shouldRecord) return;
 
       state.pointerActions += 1;
-      if (reqInfo.hasVerify) state.verifySubmissions += 1;
-      if (reqInfo.hasReload) state.challengeReloads += 1;
-      state.pageSignals = signals;
-      state.challengeStillPresent =
-        !urlChanged &&
-        (visibleChallengeFrames.length > 0 ||
-          hasChallengeBlocker(after) ||
+      recordPuzzleLoadAndReload(state, reqInfo);
+      if (urlChanged) {
+        state.framesVerified = false;
+        state.challengeStillPresent = false;
+      } else {
+        if (reqInfo.hasVerify && !reqInfo.hasPuzzleLoad) {
+          // Submitting verification without a reload may have dismissed the challenge widget.
+          state.framesVerified = false;
+        }
+        state.challengeStillPresent =
+          (state.framesVerified && visible.length > 0) ||
+          hasChallengeBlocker(sameScreenAfter) ||
           signals.length > 0 ||
-          reqInfo.hasReload ||
-          reqInfo.classified.length > 0 ||
-          hitIsChallengeFrame);
+          reqInfo.hasPuzzleLoad ||
+          (reqInfo.classified.length > 0 && !reqInfo.hasVerify) ||
+          (state.framesVerified && hitIsChallengeFrame);
+      }
 
       const where = hitFrame
         ? `in ${hitFrame.id} (${hitFrame.origin || "opaque-origin"})`
@@ -642,30 +746,56 @@ export function createChallengeAttemptLedger() {
         frameOrigin?: string | undefined;
       },
       clickFacts: ApplyWriteResult["clickFacts"] | undefined,
-      after: ApplyFormObservation,
+      after: ApplyFormObservation | null,
+      options?: { refused?: boolean },
     ): void {
-      const state = ensure(beforeScreen, after);
+      const urlChanged =
+        clickFacts?.urlChanged === true ||
+        beforeScreen !== afterScreen ||
+        after === null;
+      const sameScreenAfter = urlChanged ? null : after;
+      const state = ensure(beforeScreen, sameScreenAfter ?? before);
       const requests = clickFacts?.requestsAfterClick ?? [];
       const reqInfo = describeObservedRequests(requests);
       if (reqInfo.classified.length > 0) state.hasSeenChallengeRequest = true;
 
-      const signals = extractChallengePageSignals(after);
+      if (options?.refused && reqInfo.classified.length === 0) return;
+
+      const beforeExtracted = extractChallengePageSignals(
+        before,
+        hasChallengeContext(state, before),
+      );
+      const afterInfo = sameScreenAfter
+        ? refreshVisibleChallengeFrames(state, sameScreenAfter)
+        : {
+            visible: state.visibleChallengeFrames,
+            signals: state.pageSignals,
+            hasIdentitySignal: false,
+          };
       const context = {
         hasVerificationControl:
           hasVerificationResponseControl(before) ||
-          hasVerificationResponseControl(after),
+          hasVerificationResponseControl(sameScreenAfter),
         hasSeenChallengeRequest: state.hasSeenChallengeRequest,
         hasChallengePageSignal:
           hasChallengeBlocker(before) ||
-          hasChallengeBlocker(after) ||
-          signals.length > 0,
+          hasChallengeBlocker(sameScreenAfter) ||
+          beforeExtracted.hasIdentitySignal ||
+          afterInfo.hasIdentitySignal,
       };
       const targetIsChallengeFrame = Boolean(
         target.frameOrigin &&
         isChallengeFrameOrigin(target.frameOrigin, undefined, context),
       );
       const targetLabelMatchesChallenge = Boolean(
-        target.label && CHALLENGE_SIGNAL_PATTERN.test(target.label),
+        target.label &&
+        (CHALLENGE_IDENTITY_PATTERN.test(target.label) ||
+          (CHALLENGE_RETRY_SIGNAL_PATTERN.test(target.label) &&
+            (state.visibleChallengeFrames.length > 0 ||
+              state.hasSeenChallengeRequest ||
+              hasAnyAttempt(state) ||
+              hasChallengeBlocker(before) ||
+              beforeExtracted.hasIdentitySignal))),
       );
 
       if (
@@ -676,21 +806,19 @@ export function createChallengeAttemptLedger() {
         return;
       }
 
-      const urlChanged =
-        clickFacts?.urlChanged === true || beforeScreen !== afterScreen;
       state.clickActions += 1;
-      if (reqInfo.hasVerify) state.verifySubmissions += 1;
-      if (reqInfo.hasReload) state.challengeReloads += 1;
-      state.pageSignals = signals;
-      const visible = refreshVisibleChallengeFrames(state, after);
+      recordPuzzleLoadAndReload(state, reqInfo);
+      if (urlChanged || (reqInfo.hasVerify && !reqInfo.hasPuzzleLoad)) {
+        state.framesVerified = false;
+      }
       state.challengeStillPresent =
         !urlChanged &&
-        (visible.length > 0 ||
-          hasChallengeBlocker(after) ||
-          signals.length > 0 ||
-          reqInfo.hasReload ||
-          targetIsChallengeFrame ||
-          targetLabelMatchesChallenge);
+        ((state.framesVerified && afterInfo.visible.length > 0) ||
+          hasChallengeBlocker(sameScreenAfter) ||
+          afterInfo.signals.length > 0 ||
+          reqInfo.hasPuzzleLoad ||
+          (targetIsChallengeFrame && !reqInfo.hasVerify) ||
+          (targetLabelMatchesChallenge && !reqInfo.hasVerify));
 
       const label = target.label?.trim() || target.ref;
       const framePart = target.frameOrigin ? ` (${target.frameOrigin})` : "";
@@ -706,35 +834,72 @@ export function createChallengeAttemptLedger() {
       beforeScreen: string,
       afterScreen: string,
       milliseconds: number,
-      after: ApplyFormObservation,
+      after: ApplyFormObservation | null,
     ): void {
+      const urlChanged = beforeScreen !== afterScreen || after === null;
+      const sameScreenAfter = urlChanged ? null : after;
       const existing = byScreen.get(beforeScreen);
-      const signals = extractChallengePageSignals(after);
-      const challengePresentNow =
-        hasChallengeBlocker(after) ||
-        signals.length > 0 ||
-        Boolean(existing && existing.visibleChallengeFrames.length > 0);
+      const extracted = extractChallengePageSignals(
+        sameScreenAfter,
+        Boolean(existing && hasChallengeContext(existing, sameScreenAfter)),
+      );
+      const hasVisibleFrameFromScreenshot = Boolean(
+        existing &&
+        existing.framesVerified &&
+        existing.visibleChallengeFrames.length > 0,
+      );
+      const challengePresentBeforeWait =
+        hasChallengeBlocker(sameScreenAfter) ||
+        hasVisibleFrameFromScreenshot ||
+        (Boolean(existing && hasAnyAttempt(existing)) &&
+          extracted.signals.length > 0);
       if (!existing || !hasAnyAttempt(existing)) {
-        if (!challengePresentNow) return;
+        if (!challengePresentBeforeWait) return;
       }
-      const state = ensure(beforeScreen, after);
-      const urlChanged = beforeScreen !== afterScreen;
+      const state = ensure(beforeScreen, sameScreenAfter);
       state.waitsAfterAttempt += 1;
       state.totalWaitMs += Math.max(0, Math.round(milliseconds));
-      state.pageSignals = signals;
-      const visible = refreshVisibleChallengeFrames(state, after);
-      state.challengeStillPresent =
-        !urlChanged &&
-        (visible.length > 0 ||
-          hasChallengeBlocker(after) ||
-          signals.length > 0);
+      state.framesVerified = false;
+      let observedStillPresent = false;
+      let hadPriorVisibleFrames = false;
+      if (urlChanged) {
+        state.challengeStillPresent = false;
+      } else {
+        const { visible, signals, hasIdentitySignal } =
+          refreshVisibleChallengeFrames(state, sameScreenAfter);
+        hadPriorVisibleFrames = visible.length > 0;
+        const context = {
+          hasVerificationControl:
+            hasVerificationResponseControl(sameScreenAfter),
+          hasSeenChallengeRequest: state.hasSeenChallengeRequest,
+          hasChallengePageSignal:
+            hasChallengeBlocker(sameScreenAfter) || hasIdentitySignal,
+        };
+        observedStillPresent =
+          hasChallengeBlocker(sameScreenAfter) ||
+          signals.length > 0 ||
+          (sameScreenAfter
+            ? hasObservationChallengeControl(sameScreenAfter, context)
+            : false);
+        state.challengeStillPresent = observedStillPresent;
+      }
       const secs = Math.round(milliseconds / 1000);
       const status = urlChanged
         ? "navigated"
-        : state.challengeStillPresent
+        : observedStillPresent
           ? "challenge still present"
-          : "challenge not visible";
+          : hadPriorVisibleFrames
+            ? "recheck screenshot"
+            : "challenge not visible";
       pushEvent(state, `wait ${secs}s -> ${status}`);
+    },
+
+    invalidateViewport(screen: string): void {
+      const state = byScreen.get(screen);
+      if (!state) return;
+      state.knownFrames = [];
+      state.visibleChallengeFrames = [];
+      state.framesVerified = false;
     },
 
     recordObservation(screen: string, observation: ApplyFormObservation): void {
@@ -743,12 +908,19 @@ export function createChallengeAttemptLedger() {
       if (observation.url) {
         state.url = sanitizeRecordedUrl(observation.url) ?? state.url;
       }
-      const signals = extractChallengePageSignals(observation);
-      state.pageSignals = signals;
+      const { visible, signals, hasIdentitySignal } =
+        refreshVisibleChallengeFrames(state, observation);
+      const context = {
+        hasVerificationControl: hasVerificationResponseControl(observation),
+        hasSeenChallengeRequest: state.hasSeenChallengeRequest,
+        hasChallengePageSignal:
+          hasChallengeBlocker(observation) || hasIdentitySignal,
+      };
       state.challengeStillPresent =
         signals.length > 0 ||
         hasChallengeBlocker(observation) ||
-        state.visibleChallengeFrames.length > 0;
+        hasObservationChallengeControl(observation, context) ||
+        (state.framesVerified && visible.length > 0);
     },
 
     clear(screen?: string): void {
@@ -768,6 +940,9 @@ export function createChallengeAttemptLedger() {
         ...(state.verifySubmissions > 0
           ? { verifySubmissions: state.verifySubmissions }
           : {}),
+        ...(state.puzzlesLoaded > 0
+          ? { puzzlesLoaded: state.puzzlesLoaded }
+          : {}),
         ...(state.challengeReloads > 0
           ? { challengeReloads: state.challengeReloads }
           : {}),
@@ -781,7 +956,7 @@ export function createChallengeAttemptLedger() {
           ? { screenshotsAfterAttempt: state.screenshotsAfterAttempt }
           : {}),
         challengeStillPresent: state.challengeStillPresent,
-        ...(state.visibleChallengeFrames.length > 0
+        ...(state.framesVerified && state.visibleChallengeFrames.length > 0
           ? { visibleChallengeFrames: state.visibleChallengeFrames }
           : {}),
         ...(state.pageSignals.length > 0

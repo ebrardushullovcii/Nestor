@@ -160,7 +160,7 @@ describe("createChallengeAttemptLedger", () => {
     );
     expect(ledger.fact(screen)).toBe("");
 
-    // Click checkbox -> opens image grid (reload + payload counted once for this action).
+    // Click checkbox -> opens image grid (first puzzle load, not yet a reload).
     const checkboxResult: ApplyWriteResult = {
       ok: true,
       observedValue: "click",
@@ -187,6 +187,11 @@ describe("createChallengeAttemptLedger", () => {
       checkboxResult,
       obs,
     );
+    const afterOpen = JSON.parse(
+      ledger.fact(screen).slice(ledger.fact(screen).indexOf("{")),
+    ) as Record<string, unknown>;
+    expect(afterOpen.puzzlesLoaded).toBe(1);
+    expect(afterOpen.challengeReloads).toBeUndefined();
 
     // Screenshot shows image-grid challenge frame open.
     ledger.recordScreenshot(
@@ -288,7 +293,8 @@ describe("createChallengeAttemptLedger", () => {
       url: "https://careers.example.test/apply/role-123?source=board",
       pointerActions: 5,
       verifySubmissions: 1,
-      challengeReloads: 2,
+      puzzlesLoaded: 2,
+      challengeReloads: 1,
       waits: 1,
       totalWaitMs: 20_000,
       screenshotsAfterAttempt: 2,
@@ -350,8 +356,26 @@ describe("createChallengeAttemptLedger", () => {
     );
     expect(ledger.fact(screen)).toBe("");
 
-    // Even with hidden Site verification response, clicking outside any challenge frame
-    // with no challenge requests or page signals does not emit false history.
+    // Even with hidden Site verification response and passive reCAPTCHA footer,
+    // clicking outside any challenge frame does not emit false history.
+    const passiveFooterObs = makeObservation({
+      bodyTextExcerpt:
+        "Apply for Staff Engineer\nThis site is protected by reCAPTCHA and the Google Privacy Policy and Terms of Service apply.",
+    });
+    ledger.recordScreenshot(
+      screen,
+      passiveFooterObs,
+      undefined,
+      makeScreenshot([]),
+    );
+    ledger.recordPointer(
+      screen,
+      screen,
+      { action: "click", x: 300, y: 300 },
+      { ok: true, observedValue: "click" },
+      passiveFooterObs,
+    );
+    expect(ledger.fact(screen)).toBe("");
     ledger.recordScreenshot(screen, ordinaryObs, undefined, makeScreenshot([]));
     ledger.recordPointer(
       screen,
@@ -361,5 +385,185 @@ describe("createChallengeAttemptLedger", () => {
       ordinaryObs,
     );
     expect(ledger.fact(screen)).toBe("");
+  });
+
+  it("ignores offscreen frames, post-scroll stale coordinates, dismissed widgets, and ordinary Try again buttons", () => {
+    const ledger = createChallengeAttemptLedger();
+    const screen = "https://careers.example.test/apply/role-789|";
+    const plainObs = makeObservation({
+      bodyTextExcerpt: "Apply for Product Engineer\nSubmit",
+      controls: [],
+    });
+
+    // An ordinary "Try again" button (and refused click) with no challenge evidence is ignored.
+    ledger.recordClick(
+      screen,
+      screen,
+      plainObs,
+      { ref: "a0", label: "Try again" },
+      undefined,
+      plainObs,
+      { refused: true },
+    );
+    ledger.recordClick(
+      screen,
+      screen,
+      plainObs,
+      { ref: "a0", label: "Try again" },
+      undefined,
+      plainObs,
+    );
+    expect(ledger.fact(screen)).toBe("");
+
+    // An offscreen challenge frame (below viewport) is not counted as visible or hit.
+    const offscreenFrame = {
+      id: "frame1",
+      name: "c-challenge",
+      origin: "https://www.google.com",
+      bounds: { x: 100, y: 950, width: 400, height: 580 },
+    };
+    ledger.recordScreenshot(
+      screen,
+      plainObs,
+      undefined,
+      makeScreenshot([offscreenFrame]),
+    );
+    ledger.recordPointer(
+      screen,
+      screen,
+      { action: "click", x: 200, y: 1000 },
+      { ok: true, observedValue: "click" },
+      plainObs,
+    );
+    expect(ledger.fact(screen)).toBe("");
+
+    // Clicking outside a visible challenge frame does not falsely count as a CAPTCHA attempt,
+    // and scrolling invalidates prior screenshot frame coordinates.
+    const visibleFrame = {
+      id: "frame1",
+      name: "c-challenge",
+      origin: "https://www.google.com",
+      bounds: { x: 100, y: 100, width: 300, height: 300 },
+    };
+    ledger.recordScreenshot(
+      screen,
+      plainObs,
+      undefined,
+      makeScreenshot([visibleFrame]),
+    );
+    ledger.recordPointer(
+      screen,
+      screen,
+      { action: "click", x: 900, y: 50 },
+      { ok: true, observedValue: "click" },
+      plainObs,
+    );
+    expect(ledger.fact(screen)).toBe("");
+
+    // Clicking Verify without a reload clears framesVerified so a later wait on a
+    // clean page does not falsely claim the dismissed challenge is still present.
+    ledger.recordPointer(
+      screen,
+      screen,
+      { action: "click", x: 250, y: 350 },
+      {
+        ok: true,
+        observedValue: "click",
+        clickFacts: {
+          pageBefore: {
+            origin: "https://careers.example.test",
+            safePath: "/apply/role-789",
+          },
+          pageAfter: {
+            origin: "https://careers.example.test",
+            safePath: "/apply/role-789",
+          },
+          urlChanged: false,
+          requestsAfterClick: [req({ path: "/recaptcha/api2/userverify" })],
+        },
+      },
+      plainObs,
+    );
+    ledger.recordWait(screen, screen, 5_000, plainObs);
+    const afterDismiss = JSON.parse(
+      ledger.fact(screen).slice(ledger.fact(screen).indexOf("{")),
+    ) as Record<string, unknown>;
+    expect(afterDismiss.challengeStillPresent).toBe(false);
+    expect(afterDismiss.visibleChallengeFrames).toBeUndefined();
+    expect(afterDismiss.pointerActions).toBe(1);
+
+    // After scroll, clicking at the old challenge coordinates with no challenge requests
+    // does not increment pointerActions.
+    ledger.invalidateViewport(screen);
+    ledger.recordPointer(
+      screen,
+      screen,
+      { action: "click", x: 250, y: 350 },
+      { ok: true, observedValue: "click" },
+      plainObs,
+    );
+    const afterScrollClick = JSON.parse(
+      ledger.fact(screen).slice(ledger.fact(screen).indexOf("{")),
+    ) as Record<string, unknown>;
+    expect(afterScrollClick.pointerActions).toBe(1);
+  });
+
+  it("never copies another tab or destination page's URL or text onto the starting screen", () => {
+    const ledger = createChallengeAttemptLedger();
+    const employerScreen = "https://careers.example.test/apply/role-999|";
+    const privateScreen = "tab:aux1|https://mail.example.test/inbox|";
+    const employerObs = makeObservation({
+      url: "https://careers.example.test/apply/role-999",
+    });
+    const privateObs = makeObservation({
+      url: "https://mail.example.test/inbox?token=secret-value",
+      bodyTextExcerpt: "Security check private inbox secret",
+    });
+    const frame = {
+      id: "frame1",
+      name: "c-challenge",
+      origin: "https://www.google.com",
+      bounds: { x: 100, y: 100, width: 300, height: 300 },
+    };
+    ledger.recordScreenshot(
+      employerScreen,
+      employerObs,
+      undefined,
+      makeScreenshot([frame]),
+    );
+    // Pointer navigates away to another screen (or untracked tab passed as null).
+    ledger.recordPointer(
+      employerScreen,
+      privateScreen,
+      { action: "click", x: 200, y: 200 },
+      {
+        ok: true,
+        observedValue: "click",
+        clickFacts: {
+          pageBefore: {
+            origin: "https://careers.example.test",
+            safePath: "/apply/role-999",
+          },
+          pageAfter: {
+            origin: "https://mail.example.test",
+            safePath: "/inbox",
+          },
+          urlChanged: true,
+          requestsAfterClick: [req({ path: "/recaptcha/api2/userverify" })],
+        },
+      },
+      null,
+    );
+    // Wait transitioning to a different screen also keeps destination data isolated.
+    ledger.recordWait(employerScreen, privateScreen, 5_000, privateObs);
+    const fact = ledger.fact(employerScreen);
+    expect(fact).not.toContain("mail.example.test");
+    expect(fact).not.toContain("private inbox");
+    const json = JSON.parse(fact.slice(fact.indexOf("{"))) as Record<
+      string,
+      unknown
+    >;
+    expect(json.url).toBe("https://careers.example.test/apply/role-999");
+    expect(json.challengeStillPresent).toBe(false);
   });
 });

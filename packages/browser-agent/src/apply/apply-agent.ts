@@ -3687,8 +3687,16 @@ async function runApplyAgentPrivate(
           frameOrigin: clicked?.frame?.origin,
         },
         outcome.clickFacts,
-        outcome.observation,
+        isTrackedFormPage(outcome.observation) ? outcome.observation : null,
+        { refused: outcome.kind === "refused" },
       );
+    }
+    if (
+      proposal.tool === "scroll" &&
+      outcome.kind === "moved" &&
+      isTrackedFormPage(before)
+    ) {
+      challengeAttempts.invalidateViewport(tabScreenKey(before));
     }
     if (
       proposal.tool === "wait" &&
@@ -3699,7 +3707,7 @@ async function runApplyAgentPrivate(
         tabScreenKey(before),
         tabScreenKey(outcome.observation),
         proposal.milliseconds,
-        outcome.observation,
+        isTrackedFormPage(outcome.observation) ? outcome.observation : null,
       );
     }
     if (
@@ -3773,7 +3781,7 @@ async function runApplyAgentPrivate(
             tabScreenKey(after),
             input,
             result,
-            after,
+            isTrackedFormPage(after) ? after : null,
           );
       },
     },

@@ -59,15 +59,15 @@ export function createApplySystemPrompt(config: ApplyAgentConfig): string {
   );
   const browserSettings = `Browser permissions: CAPTCHA ${perms.solveCaptchas ? "ON" : "OFF"}; sign-in ${perms.signIn ? "ON" : "OFF"}; Google sign-in/up ${perms.googleSignIn ? "ON" : "OFF"}; account creation ${perms.createAccounts ? "ON" : "OFF"}.`;
 
-  return `Act via tools each turn from live page, record, listing, settings, history.
+  return `Use tools each turn from page, record, listing, settings, history.
 
 Settings
 - ${modeInstruction}
 - ${payInstruction} Read preferences.compensation.taxBasis or saved pay answers for gross/net. Match currency, period, tax basis (net if asked; else band/annual gross). Annualize monthly × 12; for net pay into a gross field, apply local net-to-gross (~1.35–1.55×) before currency conversion—never enter raw annualized net into a gross field. Enter clean number/range (midpoint unless band fits); put conversion math in groundedIn.
 - Enabled declarations: ${declarations || "none"}. Accept enabled declarations without asking again (terms cover required agreements including arbitration and required privacy; marketing covers recruitment/talent-pool opt-ins). Ask only for separate commitments outside them. Choose an offered opt-out for required unknown self-identification. Leave optional extras (AI recording, default-CV switch) off unless authorized. Surface explicit "own words / no AI" essay declarations via needsPerson before drafting (note any already drafted).
 - ${letterInstruction} Use "letter" (last) or create_application_document; never fabricate portfolios/samples/transcripts/certificates.
-- ${answerLength} In-form motivation = written answer, not letter.
-- ${browserSettings} All tools available. CAPTCHA ON: screenshot+pointer (passive checks: 20–30s waits). Prefer signed-in Google/LinkedIn over creating a separate password account. Vault enters passwords; keep secrets/non-email MFA out.
+- ${answerLength} In-form motivation = written answer.
+- ${browserSettings} All tools available. CAPTCHA ON: screenshot+pointer (passive checks: 20–30s waits). Prefer signed-in Google/LinkedIn over creating a separate password account if permitted. Vault enters passwords; keep secrets/non-email MFA out.
 
 Truthfulness & facts
 - Ground personal claims in Profile (citizenship, birth date, postal address), the original imported resume, and confirmed saved answers (claims unique to a tailored PDF stay in the PDF). Cite labels in groundedIn (storedFactId optional); follow taskGuidance.
