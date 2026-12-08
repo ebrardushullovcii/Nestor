@@ -2254,6 +2254,59 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     >();
     const usageRecorder = createModelUsageRecorder();
     let lastPersistedUsageCalls = 0;
+    let confirmedReviewCard: ApplicationReviewCard | null = null;
+    let persistedConfirmedReceipt: SubmissionOutcomeRecord | null = null;
+    let persistedConfirmedUsageCalls = 0;
+    type ConfirmedWorkCommit = {
+      receipt: SubmissionOutcomeRecord;
+      reviewCard: ApplicationReviewCard | null;
+      calls: number;
+    };
+    const commitInMemoryProgressState = (outcome: {
+      writtenUsageCalls: number | null;
+      confirmedWork: ConfirmedWorkCommit | null;
+    }) => {
+      if (
+        outcome.writtenUsageCalls !== null &&
+        outcome.writtenUsageCalls > lastPersistedUsageCalls
+      ) {
+        lastPersistedUsageCalls = outcome.writtenUsageCalls;
+      }
+      if (outcome.confirmedWork) {
+        if (outcome.confirmedWork.reviewCard) {
+          confirmedReviewCard = outcome.confirmedWork.reviewCard;
+        }
+        persistedConfirmedReceipt = outcome.confirmedWork.receipt;
+        persistedConfirmedUsageCalls = outcome.confirmedWork.calls;
+      }
+    };
+    const writeUsageProgressInTx = (
+      allowSubmittedOrStopped: boolean,
+    ): number | null => {
+      const usage = usageRecorder.snapshot();
+      if (usage.calls <= 0 || usage.calls <= lastPersistedUsageCalls)
+        return null;
+      const base: ApplicationAttemptProgress = attemptProgress ?? {
+        pageUrl: startingUrl ?? target,
+        step: { label: null, index: null, total: null },
+        filledFields: [],
+        uploadedFiles: [],
+      };
+      const wrote = applications.saveAttemptProgress(
+        row.id,
+        row.attempt,
+        {
+          ...base,
+          ...(attemptUploadReceipts.length
+            ? { uploadReceipts: attemptUploadReceipts }
+            : {}),
+          ...(sendSnapshots.size ? { sends: [...sendSnapshots.values()] } : {}),
+          usage,
+        },
+        { allowSubmittedOrStopped },
+      );
+      return wrote ? usage.calls : null;
+    };
     const saveProgress = (progress: ApplicationAttemptProgress) => {
       attemptProgress = progress;
       const usage = usageRecorder.snapshot();
@@ -2266,23 +2319,34 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         findResumeArtifact: findResumeArtifactForUpload,
         priorReceipts: verifiedUploadReceipts,
       });
-      jobs.transaction(() => {
-        applications.saveAttemptProgress(row.id, row.attempt, {
-          ...progress,
-          ...(attemptUploadReceipts.length
-            ? { uploadReceipts: attemptUploadReceipts }
-            : {}),
-          ...(sendSnapshots.size ? { sends: [...sendSnapshots.values()] } : {}),
-          ...(usage.calls > 0 ? { usage } : {}),
-        });
-        if (usage.calls > 0) lastPersistedUsageCalls = usage.calls;
-        if (
+      const committed = jobs.transaction(() => {
+        const allowAfterConfirm = persistedConfirmedReceipt !== null;
+        const wrote = applications.saveAttemptProgress(
+          row.id,
+          row.attempt,
+          {
+            ...progress,
+            ...(attemptUploadReceipts.length
+              ? { uploadReceipts: attemptUploadReceipts }
+              : {}),
+            ...(sendSnapshots.size
+              ? { sends: [...sendSnapshots.values()] }
+              : {}),
+            ...(usage.calls > 0 ? { usage } : {}),
+          },
+          { allowSubmittedOrStopped: allowAfterConfirm },
+        );
+        const confirmedWork =
           persistedConfirmedReceipt &&
           usage.calls > persistedConfirmedUsageCalls
-        ) {
-          persistConfirmedSubmissionDetails(persistedConfirmedReceipt);
-        }
+            ? writeConfirmedSubmissionWorkInTx(persistedConfirmedReceipt)
+            : null;
+        return {
+          writtenUsageCalls: wrote && usage.calls > 0 ? usage.calls : null,
+          confirmedWork,
+        };
       });
+      commitInMemoryProgressState(committed);
     };
     const persistReviewUploadReceipts = (
       card: ApplicationReviewCard | null,
@@ -2316,40 +2380,32 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           }),
         ),
       };
-      jobs.transaction(() => {
-        applications.saveAttemptProgress(row.id, row.attempt, {
-          ...base,
-          uploadReceipts: attemptUploadReceipts,
-          ...(sendSnapshots.size ? { sends: [...sendSnapshots.values()] } : {}),
-          ...(usage.calls > 0 ? { usage } : {}),
-        });
-        if (usage.calls > 0) lastPersistedUsageCalls = usage.calls;
-        if (
+      const committed = jobs.transaction(() => {
+        const allowAfterConfirm = persistedConfirmedReceipt !== null;
+        const wrote = applications.saveAttemptProgress(
+          row.id,
+          row.attempt,
+          {
+            ...base,
+            uploadReceipts: attemptUploadReceipts,
+            ...(sendSnapshots.size
+              ? { sends: [...sendSnapshots.values()] }
+              : {}),
+            ...(usage.calls > 0 ? { usage } : {}),
+          },
+          { allowSubmittedOrStopped: allowAfterConfirm },
+        );
+        const confirmedWork =
           persistedConfirmedReceipt &&
           usage.calls > persistedConfirmedUsageCalls
-        ) {
-          persistConfirmedSubmissionDetails(persistedConfirmedReceipt);
-        }
+            ? writeConfirmedSubmissionWorkInTx(persistedConfirmedReceipt)
+            : null;
+        return {
+          writtenUsageCalls: wrote && usage.calls > 0 ? usage.calls : null,
+          confirmedWork,
+        };
       });
-    };
-    const writeUsageProgressOnly = () => {
-      const usage = usageRecorder.snapshot();
-      if (usage.calls <= 0 || usage.calls <= lastPersistedUsageCalls) return;
-      const base: ApplicationAttemptProgress = attemptProgress ?? {
-        pageUrl: startingUrl ?? target,
-        step: { label: null, index: null, total: null },
-        filledFields: [],
-        uploadedFiles: [],
-      };
-      applications.saveAttemptProgress(row.id, row.attempt, {
-        ...base,
-        ...(attemptUploadReceipts.length
-          ? { uploadReceipts: attemptUploadReceipts }
-          : {}),
-        ...(sendSnapshots.size ? { sends: [...sendSnapshots.values()] } : {}),
-        usage,
-      });
-      lastPersistedUsageCalls = usage.calls;
+      commitInMemoryProgressState(committed);
     };
     const shouldRetainFailedApplicationPage = (
       execution: ApplyExecutionResult,
@@ -2430,9 +2486,6 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       observedMailboxTexts.size > 0
         ? { observedMailboxTexts: [...observedMailboxTexts] }
         : undefined;
-    let confirmedReviewCard: ApplicationReviewCard | null = null;
-    let persistedConfirmedReceipt: SubmissionOutcomeRecord | null = null;
-    let persistedConfirmedUsageCalls = 0;
     const recordPrePressSnapshot = (
       sendCallId: string,
       prePress: ApplyPrePressSnapshot | undefined,
@@ -2530,85 +2583,100 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       );
       persistReviewUploadReceipts(filteredRecorded);
     };
+    const writeConfirmedSubmissionWorkInTx = (
+      receipt: SubmissionOutcomeRecord,
+    ): ConfirmedWorkCommit | null => {
+      if (receipt.outcome !== "submitted") return null;
+      const parsedReceiptAttempt = parseReceiptAttemptNumber(
+        row.id,
+        receipt.resultId,
+      );
+      const isPriorAttempt =
+        parsedReceiptAttempt !== null && parsedReceiptAttempt < row.attempt;
+      const receiptAttempt = isPriorAttempt
+        ? parsedReceiptAttempt
+        : row.attempt;
+      const priorProgress = isPriorAttempt
+        ? earlierAttemptProgress.find(
+            (entry) => entry.attempt === receiptAttempt,
+          )
+        : undefined;
+      const receiptResume = isPriorAttempt
+        ? applications.getResumeArtifact(row.id, receiptAttempt)
+        : artifact;
+      // Never substitute a newer attempt's draft PDF onto a prior attempt.
+      if (!receiptResume) return null;
+      const receiptUsage = usageRecorder.snapshot();
+      const { execution, reviewCard } = buildConfirmedSubmissionDetails({
+        jobId: row.jobId,
+        company: job.company,
+        targetUrl: target,
+        receipt,
+        sendSnapshot: isPriorAttempt
+          ? snapshotFor(receipt)
+          : (sendSnapshots.get(receipt.idempotencyKey) ?? snapshotFor(receipt)),
+        review: isPriorAttempt
+          ? previous?.attempt === receiptAttempt
+            ? previous.reviewCard
+            : null
+          : review,
+        currentReview: isPriorAttempt ? null : currentReview,
+        attemptProgress: isPriorAttempt ? priorProgress : attemptProgress,
+        attemptUploadReceipts: isPriorAttempt
+          ? (priorProgress?.uploadReceipts ?? [])
+          : attemptUploadReceipts,
+        previousPickerAttempts: previous?.execution.pickerAttempts,
+        applyUsageTotals: accumulateApplyUsage(
+          previous?.execution,
+          receiptUsage,
+          earlierAttemptProgress
+            .filter(
+              (entry) =>
+                entry.attempt > (previous?.attempt ?? 0) &&
+                entry.usage &&
+                entry.usage.calls > 0,
+            )
+            .map((entry) => entry.usage!),
+        ),
+        answerDependencies: answerDependencies.snapshot(),
+        durableEvidenceOptions: durableEvidenceOptions(),
+      });
+      const saved = applications.saveConfirmedSubmissionWork(row.id, {
+        currentAttempt: row.attempt,
+        attempt: receiptAttempt,
+        resumeArtifact: receiptResume,
+        execution,
+        reviewCard,
+        authorityEnvelopeId: isPriorAttempt
+          ? (receipt.authorityEnvelopeId ?? null)
+          : (envelope?.id ?? null),
+        profileDigest,
+      });
+      if (!saved) return null;
+      return { receipt, reviewCard, calls: receiptUsage.calls };
+    };
     const persistConfirmedSubmissionDetails = (
       receipt: SubmissionOutcomeRecord,
     ) => {
       if (receipt.outcome !== "submitted") return;
-      jobs.transaction(() => {
-        writeUsageProgressOnly();
-        const parsedReceiptAttempt = parseReceiptAttemptNumber(
-          row.id,
-          receipt.resultId,
-        );
-        const isPriorAttempt =
-          parsedReceiptAttempt !== null && parsedReceiptAttempt < row.attempt;
-        const receiptAttempt = isPriorAttempt
-          ? parsedReceiptAttempt
-          : row.attempt;
-        const priorProgress = isPriorAttempt
-          ? earlierAttemptProgress.find(
-              (entry) => entry.attempt === receiptAttempt,
-            )
-          : undefined;
-        const receiptResume = isPriorAttempt
-          ? applications.getResumeArtifact(row.id, receiptAttempt)
-          : artifact;
-        // Never substitute a newer attempt's draft PDF onto a prior attempt.
-        if (!receiptResume) return;
-        const receiptUsage = usageRecorder.snapshot();
-        const { execution, reviewCard } = buildConfirmedSubmissionDetails({
-          jobId: row.jobId,
-          company: job.company,
-          targetUrl: target,
-          receipt,
-          sendSnapshot: isPriorAttempt
-            ? snapshotFor(receipt)
-            : (sendSnapshots.get(receipt.idempotencyKey) ??
-              snapshotFor(receipt)),
-          review: isPriorAttempt
-            ? previous?.attempt === receiptAttempt
-              ? previous.reviewCard
-              : null
-            : review,
-          currentReview: isPriorAttempt ? null : currentReview,
-          attemptProgress: isPriorAttempt ? priorProgress : attemptProgress,
-          attemptUploadReceipts: isPriorAttempt
-            ? (priorProgress?.uploadReceipts ?? [])
-            : attemptUploadReceipts,
-          previousPickerAttempts: previous?.execution.pickerAttempts,
-          applyUsageTotals: accumulateApplyUsage(
-            previous?.execution,
-            receiptUsage,
-            earlierAttemptProgress
-              .filter(
-                (entry) =>
-                  entry.attempt > (previous?.attempt ?? 0) &&
-                  entry.usage &&
-                  entry.usage.calls > 0,
-              )
-              .map((entry) => entry.usage!),
-          ),
-          answerDependencies: answerDependencies.snapshot(),
-          durableEvidenceOptions: durableEvidenceOptions(),
-        });
-        const saved = applications.saveConfirmedSubmissionWork(row.id, {
-          currentAttempt: row.attempt,
-          attempt: receiptAttempt,
-          resumeArtifact: receiptResume,
-          execution,
-          reviewCard,
-          authorityEnvelopeId: isPriorAttempt
-            ? (receipt.authorityEnvelopeId ?? null)
-            : (envelope?.id ?? null),
-          profileDigest,
-        });
-        if (!saved) return;
-        if (reviewCard) {
-          confirmedReviewCard = reviewCard;
-        }
-        persistedConfirmedReceipt = receipt;
-        persistedConfirmedUsageCalls = receiptUsage.calls;
+      const committed = jobs.transaction(() => ({
+        writtenUsageCalls: writeUsageProgressInTx(true),
+        confirmedWork: writeConfirmedSubmissionWorkInTx(receipt),
+      }));
+      commitInMemoryProgressState(committed);
+    };
+    const persistProgressAndConfirmedUsage = () => {
+      const committed = jobs.transaction(() => {
+        const allowAfterConfirm = persistedConfirmedReceipt !== null;
+        const writtenUsageCalls = writeUsageProgressInTx(allowAfterConfirm);
+        const confirmedWork =
+          persistedConfirmedReceipt &&
+          usageRecorder.snapshot().calls > persistedConfirmedUsageCalls
+            ? writeConfirmedSubmissionWorkInTx(persistedConfirmedReceipt)
+            : null;
+        return { writtenUsageCalls, confirmedWork };
       });
+      commitInMemoryProgressState(committed);
     };
     let result: ApplyExecutionResult;
     try {
@@ -2621,15 +2689,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             history: applications.history(),
             onProgress: () => {
               captureMailboxProvenance();
-              jobs.transaction(() => {
-                writeUsageProgressOnly();
-                if (
-                  persistedConfirmedReceipt &&
-                  usageRecorder.snapshot().calls > persistedConfirmedUsageCalls
-                ) {
-                  persistConfirmedSubmissionDetails(persistedConfirmedReceipt);
-                }
-              });
+              persistProgressAndConfirmedUsage();
             },
             reusableAnswers: [...savedAnswers, ...localAnswers()],
             openNeedsYouQuestions: applications.needsYou.openQuestions(),
@@ -3244,15 +3304,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         { signal },
       );
     } finally {
-      jobs.transaction(() => {
-        writeUsageProgressOnly();
-        if (
-          persistedConfirmedReceipt &&
-          usageRecorder.snapshot().calls > persistedConfirmedUsageCalls
-        ) {
-          persistConfirmedSubmissionDetails(persistedConfirmedReceipt);
-        }
-      });
+      persistProgressAndConfirmedUsage();
       // A Stop reaches the press through its signal, and the press records
       // its own outcome; only a run that ended by itself leaves one open.
       if (!signal.aborted) await settleOpenPresses();
@@ -5247,16 +5299,21 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                       decision.evidence,
                     );
                     const at = new Date().toISOString();
-                    const priorEvidenceUrls = (previous?.evidence ?? [])
+                    const baseReceipt =
+                      previousReceipt?.outcome === "outcome_uncertain"
+                        ? previousReceipt
+                        : null;
+                    const priorReceipt = previous ?? baseReceipt;
+                    const priorEvidenceUrls = (priorReceipt?.evidence ?? [])
                       .map((entry) =>
                         entry.destination
                           ? `${entry.destination.origin}${entry.destination.safePath}`
                           : null,
                       )
                       .filter((url): url is string => Boolean(url));
-                    const destination = previous
+                    const destination = priorReceipt
                       ? resolveSafeSendDestinationUrl(
-                          snapshotFor(previous)?.observation.pageUrl,
+                          snapshotFor(priorReceipt)?.observation.pageUrl,
                           priorEvidenceUrls[0] ?? target,
                           [...priorEvidenceUrls.slice(1), target, job.url],
                         )
@@ -5378,10 +5435,6 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                         content: `Recorded ${decision.outcome} for sendCallId=${receipt.idempotencyKey}: ${sanitizedEvidence}. No send was replayed.`,
                       };
                     }
-                    const baseReceipt =
-                      previousReceipt?.outcome === "outcome_uncertain"
-                        ? previousReceipt
-                        : null;
                     const fallbackKey =
                       baseReceipt?.idempotencyKey ??
                       `model_check_${identity.resultId}`;

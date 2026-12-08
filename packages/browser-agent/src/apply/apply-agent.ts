@@ -2915,11 +2915,13 @@ async function runApplyAgentPrivate(
         };
         attachments.push(entry);
         const screen = screenKey(before);
-        const actionTarget =
+        const dropzoneTarget =
           !control && "ref" in proposal
-            ? before.actions.find((a) => a.ref === proposal.ref)
+            ? (before.actions.find((a) => a.ref === proposal.ref) ??
+              before.clickables.find((c) => c.ref === proposal.ref) ??
+              before.links.find((l) => l.ref === proposal.ref))
             : undefined;
-        const frame = JSON.stringify(control?.frame ?? actionTarget?.frame);
+        const frame = JSON.stringify(control?.frame ?? dropzoneTarget?.frame);
         const sameNameReplacementBaseline = buildSameNameReplacementBaseline({
           before,
           control,

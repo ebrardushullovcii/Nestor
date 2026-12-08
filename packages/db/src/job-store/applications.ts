@@ -744,14 +744,20 @@ export function createApplicationStore(store: JobStore) {
       id: number,
       attempt: number,
       progress: ApplicationAttemptProgress,
-    ): void {
-      sql(`INSERT INTO application_attempt_progress (application_id, attempt, progress_json)
-        SELECT id, attempt, ? FROM applications WHERE id = ? AND attempt = ? AND state = 'running'
+      options?: { allowSubmittedOrStopped?: boolean },
+    ): boolean {
+      const allowedStateClause = options?.allowSubmittedOrStopped
+        ? "state IN ('running', 'submitted', 'stopped')"
+        : "state = 'running'";
+      const result =
+        sql(`INSERT INTO application_attempt_progress (application_id, attempt, progress_json)
+        SELECT id, attempt, ? FROM applications WHERE id = ? AND attempt = ? AND ${allowedStateClause}
         ON CONFLICT (application_id, attempt) DO UPDATE SET progress_json = excluded.progress_json`).run(
-        JSON.stringify(ApplicationAttemptProgressSchema.parse(progress)),
-        id,
-        attempt,
-      );
+          JSON.stringify(ApplicationAttemptProgressSchema.parse(progress)),
+          id,
+          attempt,
+        );
+      return Number(result.changes) > 0;
     },
 
     getAttemptProgress(

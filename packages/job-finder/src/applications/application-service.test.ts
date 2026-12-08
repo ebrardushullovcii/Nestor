@@ -12071,12 +12071,16 @@ it("persists aux prePressSnapshot before ledger commit, protects prior-attempt d
       f.applications.getWork(row1.id)?.execution.applyUsageTotals?.calls,
     ).toBe(14);
 
-    // Post-confirm non-abort provider error: finally must STILL update BOTH
-    // application_attempt_progress and application_details atomically!
-    f.releases.shift()!();
-    await vi.waitFor(() =>
-      expect(f.applications.getApplication(row1.id)?.state).toBe("submitted"),
-    );
+    // Stopping after the failed transaction transitions row state to 'stopped'
+    // BEFORE finally runs: lastPersistedUsageCalls was NOT bumped on rollback,
+    // and saveAttemptProgress accepts 'stopped' after confirmation, so finally
+    // retries and commits BOTH progress (5) and details (15) atomically!
+    await f.service.stopApplication(row1.id);
+    expect(f.applications.getApplication(row1.id)?.state).toBe("submitted");
+    expect(f.applications.getAttemptProgress(row1.id, 2)?.usage?.calls).toBe(5);
+    expect(
+      f.applications.getWork(row1.id)?.execution.applyUsageTotals?.calls,
+    ).toBe(15);
 
     // Sub-check 4b: post-confirm rejection from executeApplicationFlow (provider error, !signal.aborted).
     {
@@ -12314,6 +12318,92 @@ it("persists aux prePressSnapshot before ledger commit, protects prior-attempt d
         safePath: "/roles/55",
       });
       expect(fCheck.jobs.getJob(rowC.jobId)?.applyUrl).toBe(originalAtsUrl);
+    }
+
+    // 5b) Check uncertain send when uncertain receipt exists ONLY on the
+    // application row (baseReceipt, no send_keys row): still preserves its
+    // original destination instead of adopting the verification portal URL.
+    {
+      const fRowOnly = await setup(1);
+      const guardsRowOnly = createSendGuards(fRowOnly.jobs);
+      fRowOnly.deps.authorityRepository = guardsRowOnly;
+      const rowOnlyAtsUrl = "https://ats.row-only-check.test/roles/77";
+      const verifyPortalUrl = "https://portal.verify-row-only.test/status";
+
+      fRowOnly.applications.applyJobs(
+        { selection: { ids: fRowOnly.ids } },
+        "autonomous_submit",
+      );
+      const rowR = fRowOnly.applications.claimNext()!;
+      fRowOnly.applications.setResumeArtifact(
+        rowR.id,
+        1,
+        {
+          id: "r_row_only_1",
+          jobId: String(rowR.jobId),
+          source: "tailored_export",
+          fileName: "row-only-1.pdf",
+          sourceDocumentId: null,
+          exportArtifactId: null,
+          filePath: path.resolve("row-only-1.pdf"),
+          sha256: "77".repeat(32),
+          approvedAt: at,
+        },
+        "digest-row-only-1",
+      );
+      const rowOnlyUncertain = SubmissionOutcomeRecordSchema.parse({
+        id: "out_row_only_1",
+        preflightId: "pre_row_only_1",
+        idempotencyKey: "send_row_only_1",
+        authorityEnvelopeId: "env_row_only_1",
+        authorityRevision: 1,
+        jobId: String(rowR.jobId),
+        applicationRecordId: `application_${rowR.id}`,
+        runId: `application_run_${rowR.id}`,
+        resultId: `application_${rowR.id}_attempt_1`,
+        outcome: "outcome_uncertain",
+        attemptedAt: at,
+        verifiedAt: null,
+        evidence: [
+          {
+            id: "ev_row_only_1",
+            kind: "employer_site_state",
+            observedAt: at,
+            destination: {
+              origin: "https://ats.row-only-check.test",
+              safePath: "/roles/77",
+            },
+            artifactRefId: null,
+            summary: "Uncertain row-only submit.",
+          },
+        ],
+        retry: { eligible: false, blockReason: "outcome_uncertain" },
+      });
+      expect(
+        fRowOnly.applications.followSendLedger(rowR.id, 1, rowOnlyUncertain),
+      ).toBe(true);
+
+      await fRowOnly.service.start();
+      const checkPromise = fRowOnly.service.checkUncertainSend(rowR.id);
+      await vi.waitFor(() => expect(fRowOnly.execute).toHaveBeenCalledTimes(1));
+      const confirmedRowOnly = await preparation.recordSendOutcome!({
+        sendCallId: "send_row_only_1",
+        outcome: "confirmed",
+        evidence: "Verified on portal.",
+        pageUrl: verifyPortalUrl,
+      });
+      expect(confirmedRowOnly.recorded).toBe(true);
+      fRowOnly.releases.shift()!();
+      await checkPromise;
+
+      const rowOnlyReceipt = fRowOnly.applications.getSubmissionReceipt(
+        rowR.id,
+      )!;
+      expect(rowOnlyReceipt.evidence[0]?.destination).toEqual({
+        origin: "https://ats.row-only-check.test",
+        safePath: "/roles/77",
+      });
+      expect(fRowOnly.jobs.getJob(rowR.jobId)?.applyUrl).toBe(rowOnlyAtsUrl);
     }
   }
 });

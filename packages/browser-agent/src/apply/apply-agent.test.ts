@@ -15908,10 +15908,32 @@ test("finish.sendOutcome confirmation runs before closeAuxiliaryTabs (surviving 
         mimeType: "application/pdf",
         loadBytes: () => Promise.resolve(iframeBytes),
       },
+      {
+        id: "doc_iframe_dropzone",
+        fileName: "iframe-dropzone.pdf",
+        label: "Iframe Dropzone File",
+        kind: "resume",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(iframeBytes),
+      },
     ];
     input.hands.openTab = () => {
       Object.assign(source, {
         url: atsUrl,
+        clickables: [
+          {
+            index: 0,
+            label: "Dropzone Upload",
+            role: "button",
+            tagName: "div",
+            visible: true,
+            disabled: false,
+            frame: {
+              origin: iframeOrigin,
+              pathname: "/dropzone",
+            },
+          },
+        ],
         controls: [
           {
             ...nameControl(),
@@ -15973,6 +15995,9 @@ test("finish.sendOutcome confirmation runs before closeAuxiliaryTabs (surviving 
       return Promise.resolve({ ok: true as const, url: atsUrl });
     };
     input.hands.uploadFile = (ref, uploaded) => {
+      if (ref === "e0") {
+        return Promise.resolve({ ok: true, observedValue: uploaded.name });
+      }
       const idx = ref === "c1" ? 1 : 2;
       const c = source.controls[idx];
       c.value = uploaded.name;
@@ -15988,7 +16013,12 @@ test("finish.sendOutcome confirmation runs before closeAuxiliaryTabs (surviving 
       return Promise.resolve({ ok: true, observedValue: uploaded.name });
     };
     input.hands.closeAuxiliaryTabs = () => {
-      Object.assign(source, { url: boardUrl, controls: [], tabs: [formTab] });
+      Object.assign(source, {
+        url: boardUrl,
+        controls: [],
+        clickables: [],
+        tabs: [formTab],
+      });
       return Promise.resolve();
     };
     const result = await runApplyAgent(
@@ -16000,6 +16030,10 @@ test("finish.sendOutcome confirmation runs before closeAuxiliaryTabs (surviving 
         {
           name: "upload",
           args: { ref: "c2", documentId: "doc_iframe_widget" },
+        },
+        {
+          name: "upload",
+          args: { ref: "e0", documentId: "doc_iframe_dropzone" },
         },
         {
           name: "record_send_outcome",
