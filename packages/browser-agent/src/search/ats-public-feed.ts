@@ -2,27 +2,69 @@ import type {
   ListingCard,
   ListingSearchReader,
   SourceInventory,
+  WorkMode,
 } from "@nestor/contracts";
 import { fingerprint } from "./listing-html";
 import { htmlToPlainText } from "./listing-detail-extraction";
 import {
   createPaginationWindowTracker,
   parseRelativePostingDate,
+  type PaginationProgressFact,
 } from "./pagination-exhaustion";
+import {
+  invokeUndatedPaginationCheck,
+  UNDATED_PAGINATION_CHECK_CADENCE,
+  type UndatedPaginationDecision,
+  type UndatedPaginationPageSample,
+} from "./undated-pagination-decision";
 type Data = Record<string, unknown>;
 type Address = { board: string; endpoint: string; detail: string | null };
 type Detail = {
   title: string;
   company: string;
   location: string;
+  locationDetails: string[];
   description: string;
   employmentType: string | null;
+  department: string | null;
+  team: string | null;
+  salaryText: string | null;
   postedAt: string | null;
   closed: boolean;
   remote?: boolean;
   hybrid?: boolean;
+  onsite?: boolean;
   sourceJobId?: string;
+  canonicalUrl?: string;
+  applicationUrl?: string;
+  metadata?: Record<string, unknown>;
 };
+
+export interface StructuredAtsPosting {
+  provider: string;
+  requestedUrl: string;
+  canonicalUrl: string;
+  applicationUrl: string | null;
+  sourceJobId: string | null;
+  title: string;
+  company: string | null;
+  /** Primary + all secondary/office/country locations surfaced verbatim. */
+  location: string;
+  /** Structured location/office/country breakdown verbatim from the ATS JSON. */
+  locationDetails: string[];
+  /** Additional structured ATS metadata fields (offices, workplaceType, state, custom metadata). */
+  metadata: Record<string, unknown>;
+  workModes: WorkMode[];
+  employmentType: string | null;
+  department: string | null;
+  team: string | null;
+  salaryText: string | null;
+  postedAt: string | null;
+  /** Complete plain-text description (body + sections/requirements/benefits/additional). */
+  description: string;
+  /** Provider-confirmed closed flag when the JSON explicitly marks the role unavailable. */
+  providerClosed: boolean;
+}
 interface Adapter {
   provider: string;
   match(url: URL): Address | null;
@@ -44,30 +86,45 @@ interface Adapter {
     postedAt?: string | null;
   };
   detailUrl(address: Address): string;
-  detail(data: Data, card: ListingCard): Detail;
+  detail(
+    data: Data,
+    card?: Pick<ListingCard, "companyHint" | "url">,
+    detailId?: string | null,
+  ): Detail;
 }
 const object = (value: unknown): Data =>
   value && typeof value === "object" ? (value as Data) : {};
 const string = (value: unknown): string =>
   typeof value === "string" ? value : "";
-const locations = (values: unknown): string =>
-  [
-    ...new Set(
-      (Array.isArray(values) ? values : [values])
-        .map((value) => {
-          const row = object(value);
-          return [string(row.city), string(row.region), string(row.country)]
-            .filter(Boolean)
-            .join(", ");
-        })
-        .filter(Boolean),
-    ),
-  ].join("; ");
+const uniqueNonEmpty = (values: readonly string[]): string[] => [
+  ...new Set(values.map((value) => value.trim()).filter(Boolean)),
+];
+const locationList = (values: unknown): string[] =>
+  uniqueNonEmpty(
+    (Array.isArray(values) ? values : [values]).map((value) => {
+      if (typeof value === "string") return value;
+      const row = object(value);
+      return [
+        string(row.city),
+        string(row.region),
+        string(row.country) || string(row.countryCode),
+      ]
+        .filter(Boolean)
+        .join(", ");
+    }),
+  );
+const locations = (values: unknown): string => locationList(values).join("; ");
 const bodyText = (...sections: unknown[]): string =>
   sections
     .map((section) => htmlToPlainText(string(section)))
     .filter(Boolean)
     .join("\n\n");
+const httpUrlOrUndefined = (value: string): string | undefined => {
+  const parsed = URL.parse(value.trim());
+  return parsed && (parsed.protocol === "http:" || parsed.protocol === "https:")
+    ? parsed.href
+    : undefined;
+};
 
 /** Provider protocols, never employer-specific policy. */
 const SOURCE_CAPABILITY_RULES: readonly Adapter[] = [
@@ -81,13 +138,17 @@ const SOURCE_CAPABILITY_RULES: readonly Adapter[] = [
           : null,
         site = parts.shift();
       if (!site || (parts.length && parts[0] !== "job")) return null;
+      const detailParts =
+        parts.length > 2 && parts.at(-1)?.toLowerCase() === "apply"
+          ? parts.slice(0, -1)
+          : parts;
       return {
         board: new URL(`${locale ? `/${locale}` : ""}/${site}`, url).href,
         endpoint: new URL(
           `/wday/cxs/${encodeURIComponent(url.hostname.split(".")[0] ?? "")}/${encodeURIComponent(site)}`,
           url,
         ).href,
-        detail: parts.length ? "/" + parts.join("/") : null,
+        detail: detailParts.length ? "/" + detailParts.join("/") : null,
       };
     },
     rows: "jobPostings",
@@ -118,15 +179,49 @@ const SOURCE_CAPABILITY_RULES: readonly Adapter[] = [
     detailUrl: (address) => address.endpoint + address.detail,
     detail(data) {
       const job = object(data.jobPostingInfo);
+      const primaryLocation = string(job.location);
+      const additionalLocations = Array.isArray(job.additionalLocations)
+        ? job.additionalLocations.map(string)
+        : [];
+      const countryDescriptor = string(object(job.country).descriptor);
+      const remoteType = string(job.remoteType);
+      const locationDetails = uniqueNonEmpty([
+        primaryLocation,
+        ...additionalLocations,
+        countryDescriptor,
+      ]);
+      const canonicalUrl = httpUrlOrUndefined(string(job.externalUrl));
+      const applicationUrl =
+        httpUrlOrUndefined(string(job.applyUrl)) ?? canonicalUrl;
       return {
         title: string(job.title),
         company: string(object(data.hiringOrganization).name),
-        location: string(job.location),
+        location: locationDetails.join("; "),
+        locationDetails,
         description: bodyText(job.jobDescription),
         employmentType: string(job.timeType) || null,
+        department: null,
+        team: null,
+        salaryText: null,
         postedAt: string(job.startDate) || null,
         closed: job.canApply === false || job.posted === false,
+        remote: /\bremote\b/iu.test(remoteType),
+        hybrid: /\bhybrid\b/iu.test(remoteType),
+        onsite: /\bon[- ]?site\b/iu.test(remoteType),
         sourceJobId: string(job.jobReqId),
+        ...(canonicalUrl ? { canonicalUrl } : {}),
+        ...(applicationUrl ? { applicationUrl } : {}),
+        metadata: {
+          ...(remoteType ? { remoteType } : {}),
+          ...(countryDescriptor ? { country: countryDescriptor } : {}),
+          ...(additionalLocations.length > 0
+            ? { additionalLocations: uniqueNonEmpty(additionalLocations) }
+            : {}),
+          ...(typeof job.canApply === "boolean"
+            ? { canApply: job.canApply }
+            : {}),
+          ...(typeof job.posted === "boolean" ? { posted: job.posted } : {}),
+        },
       };
     },
   },
@@ -135,11 +230,12 @@ const SOURCE_CAPABILITY_RULES: readonly Adapter[] = [
     match(url) {
       if (url.hostname !== "apply.workable.com") return null;
       const parts = url.pathname.split("/").filter(Boolean);
-      if (
-        !parts[0] ||
-        parts[0] === "api" ||
-        (parts.length !== 1 && !(parts.length === 3 && parts[1] === "j"))
-      )
+      const isDetail =
+        (parts.length === 3 && parts[1] === "j") ||
+        (parts.length === 4 &&
+          parts[1] === "j" &&
+          parts[3]?.toLowerCase() === "apply");
+      if (!parts[0] || parts[0] === "api" || (parts.length !== 1 && !isDetail))
         return null;
       return {
         board: new URL("/" + parts[0], url).href,
@@ -147,7 +243,7 @@ const SOURCE_CAPABILITY_RULES: readonly Adapter[] = [
           "/api/v1/widget/accounts/" + encodeURIComponent(parts[0]),
           url,
         ).href,
-        detail: parts[2] ?? null,
+        detail: isDetail ? (parts[2] ?? null) : null,
       };
     },
     rows: "jobs",
@@ -178,14 +274,29 @@ const SOURCE_CAPABILITY_RULES: readonly Adapter[] = [
         `/api/v2/accounts/${encodeURIComponent(new URL(address.board).pathname.slice(1))}/jobs/${encodeURIComponent(address.detail!)}`,
         address.board,
       ).href,
-    detail(job, card) {
+    detail(job, card, detailId) {
+      const locationDetails = uniqueNonEmpty([
+        ...locationList(job.locations),
+        ...locationList(job.location),
+      ]);
+      const department = Array.isArray(job.department)
+        ? uniqueNonEmpty(job.department.map(string)).join(", ") || null
+        : string(job.department) || null;
+      const workplace = string(job.workplace);
+      const state = string(job.state);
+      const primaryBody = bodyText(job.description, job.requirements);
+      const description = primaryBody
+        ? bodyText(job.description, job.requirements, job.benefits)
+        : "";
       return {
         title: string(job.title),
-        company: card.companyHint ?? "",
-        location: locations(job.locations) || locations(job.location),
-        description: bodyText(job.description, job.requirements, job.benefits),
-        remote: job.remote === true || job.workplace === "remote",
-        hybrid: job.workplace === "hybrid",
+        company: string(object(job.company).name) || card?.companyHint || "",
+        location: locationDetails.join("; "),
+        locationDetails,
+        description,
+        remote: job.remote === true || workplace === "remote",
+        hybrid: workplace === "hybrid",
+        onsite: workplace === "on_site" || workplace === "onsite",
         employmentType:
           (
             {
@@ -197,19 +308,35 @@ const SOURCE_CAPABILITY_RULES: readonly Adapter[] = [
             } as Record<string, string>
           )[string(job.type)] ??
           (string(job.type) || null),
+        department,
+        team: null,
+        salaryText: null,
         postedAt: string(job.published) || null,
-        closed: Boolean(job.state && job.state !== "published"),
+        closed: Boolean(state && state !== "published"),
+        sourceJobId: string(job.shortcode) || detailId || "",
+        metadata: {
+          ...(state ? { state } : {}),
+          ...(workplace ? { workplace } : {}),
+          ...(typeof job.remote === "boolean" ? { remote: job.remote } : {}),
+          ...(job.locations !== undefined ? { locations: job.locations } : {}),
+        },
       };
     },
   },
 ];
 const boardOf = (url: string) => {
+  const parsed = URL.parse(url);
+  if (!parsed) return null;
   for (const adapter of SOURCE_CAPABILITY_RULES) {
-    const address = adapter.match(new URL(url));
+    const address = adapter.match(parsed);
     if (address) return { ...address, adapter };
   }
   return null;
 };
+
+export function hasAtsPostingDetailAdapter(url: string): boolean {
+  return Boolean(boardOf(url)?.detail);
+}
 
 export async function collectAtsFeed(
   input: ListingSearchReader & {
@@ -224,6 +351,12 @@ export async function collectAtsFeed(
     seenUrls?: (
       cards: readonly ListingCard[],
     ) => readonly string[] | Promise<readonly string[]>;
+    decideUndatedPagination?: (checkpoint: {
+      progress: PaginationProgressFact;
+      latestPageCards: readonly UndatedPaginationPageSample[];
+      currentUrl: string;
+      nextUrls: readonly string[];
+    }) => Promise<UndatedPaginationDecision | null>;
   },
 ): Promise<SourceInventory | null> {
   const board = boardOf(input.source.url);
@@ -335,6 +468,39 @@ export async function collectAtsFeed(
       stopNote = evaluation.stopNote;
       break;
     }
+    const morePagesRemain =
+      total !== null &&
+      offset < total &&
+      rows.length > 0 &&
+      freshRaw.length > 0;
+    if (
+      morePagesRemain &&
+      evaluation.isUndatedPage &&
+      input.decideUndatedPagination &&
+      evaluation.progress.consecutiveUndatedPages >=
+        UNDATED_PAGINATION_CHECK_CADENCE &&
+      evaluation.progress.consecutiveUndatedPages %
+        UNDATED_PAGINATION_CHECK_CADENCE ===
+        0
+    ) {
+      const decision = await invokeUndatedPaginationCheck(
+        input.decideUndatedPagination,
+        {
+          progress: evaluation.progress,
+          latestPageCards: pageCards.slice(0, 30).map((card) => ({
+            title: card.title,
+            ...(card.locationHint ? { location: card.locationHint } : {}),
+          })),
+          currentUrl: board.adapter.listUrl(board),
+          nextUrls: [`${board.adapter.listUrl(board)}#offset=${offset}`],
+        },
+      );
+      if (decision && !decision.continue) {
+        stoppedAtBoundary = true;
+        stopNote = decision.reason;
+        break;
+      }
+    }
     if (total === null || offset >= total || !rows.length || !freshRaw.length)
       break;
   }
@@ -364,53 +530,107 @@ export async function collectAtsFeed(
   };
 }
 
-/** Only plausible cards need a full-body request. Provider facts avoid another model assessment. */
-export async function readAtsListing(
+/**
+ * Fetches one structured ATS posting over HTTP for Workday/Workable.
+ * Returns null cleanly on unsupported URLs, HTTP 404/errors, non-JSON HTML,
+ * or incomplete payloads so callers can fall back to the browser.
+ */
+export async function readAtsPostingDetail(
   input: ListingSearchReader,
-  card: ListingCard,
-): Promise<ListingCard | null> {
-  const board = boardOf(card.url);
+  url: string,
+  hints?: { companyHint?: string },
+): Promise<StructuredAtsPosting | null> {
+  const board = boardOf(url);
   if (!board?.detail) return null;
   try {
     const page = await input.readPage(board.adapter.detailUrl(board), {
-        signal: input.signal,
-      }),
-      data = object(JSON.parse(page.html)),
-      facts = board.adapter.detail(data, card);
-    if (
-      !facts.title ||
-      !facts.company ||
-      !facts.description ||
-      !compatibleTitles(facts.title, card.title)
-    )
+      signal: input.signal,
+    });
+    const parsed: unknown = JSON.parse(page.html);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       return null;
-    return {
-      ...card,
-      title: facts.title,
-      listingText: [
-        facts.title,
-        facts.company,
-        facts.location,
-        facts.description,
-      ]
-        .filter(Boolean)
-        .join("\n\n"),
-      closed: facts.closed,
-      ...(facts.sourceJobId ? { sourceJobId: facts.sourceJobId } : {}),
-      providerFacts: {
-        company: facts.company,
-        location: facts.location,
-        workModes: facts.remote ? ["remote"] : facts.hybrid ? ["hybrid"] : [],
-        employmentType: facts.employmentType,
-        salaryText: null,
-        applyUrl: card.url,
-        postedAt: facts.postedAt,
+    }
+    const facts = board.adapter.detail(
+      parsed as Data,
+      {
+        url,
+        ...(hints?.companyHint ? { companyHint: hints.companyHint } : {}),
       },
+      board.detail,
+    );
+    if (!facts.title.trim() || (!facts.description.trim() && !facts.closed)) {
+      return null;
+    }
+    const workModes: WorkMode[] = [
+      ...(facts.remote ? (["remote"] as const) : []),
+      ...(facts.hybrid ? (["hybrid"] as const) : []),
+      ...(facts.onsite ? (["onsite"] as const) : []),
+    ];
+    return {
+      provider: board.adapter.provider,
+      requestedUrl: url,
+      canonicalUrl: facts.canonicalUrl ?? url,
+      applicationUrl: facts.applicationUrl ?? url,
+      sourceJobId: facts.sourceJobId?.trim() || null,
+      title: facts.title.trim(),
+      company: facts.company.trim() || null,
+      location: facts.location.trim(),
+      locationDetails: facts.locationDetails,
+      metadata: facts.metadata ?? {},
+      workModes,
+      employmentType: facts.employmentType,
+      department: facts.department,
+      team: facts.team,
+      salaryText: facts.salaryText,
+      postedAt: facts.postedAt,
+      description: facts.description.trim(),
+      providerClosed: facts.closed,
     };
   } catch {
     input.signal?.throwIfAborted();
     return null;
   }
+}
+
+/** Only plausible cards need a full-body request. Provider facts avoid another model assessment. */
+export async function readAtsListing(
+  input: ListingSearchReader,
+  card: ListingCard,
+): Promise<ListingCard | null> {
+  const detail = await readAtsPostingDetail(input, card.url, {
+    ...(card.companyHint ? { companyHint: card.companyHint } : {}),
+  });
+  if (
+    !detail ||
+    !detail.title ||
+    !detail.company ||
+    !detail.description ||
+    !compatibleTitles(detail.title, card.title)
+  )
+    return null;
+  return {
+    ...card,
+    title: detail.title,
+    listingText: [
+      detail.title,
+      detail.company,
+      detail.location,
+      detail.description,
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
+    closed: detail.providerClosed,
+    ...(detail.sourceJobId ? { sourceJobId: detail.sourceJobId } : {}),
+    providerFacts: {
+      company: detail.company,
+      location: detail.location,
+      workModes: detail.workModes,
+      employmentType: detail.employmentType,
+      salaryText: detail.salaryText,
+      applyUrl: detail.applicationUrl ?? card.url,
+      postedAt: detail.postedAt,
+    },
+  };
 }
 
 function compatibleTitles(a: string, b: string): boolean {

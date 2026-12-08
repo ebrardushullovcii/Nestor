@@ -508,3 +508,106 @@ test("collectRenderedInventory re-evaluates a card when a later page shows a fre
   ]);
   expect(result?.outsideWindowCount).toBeUndefined();
 });
+
+test("collectRenderedInventory stops duplicate pagination loops and honors model-led undated pagination decisions without a hardcoded cap", async () => {
+  const buildHands = (getUrl: () => string, setUrl: (u: string) => void) =>
+    ({
+      observe: () =>
+        Promise.resolve(
+          buildApplyFormObservation(
+            {
+              url: getUrl(),
+              title: "Jobs",
+              bodyText: "Open jobs",
+              headings: [],
+              links: [],
+              controls: [],
+              clickables: [],
+              openedTabs: [],
+              loading: false,
+              validationErrors: [],
+              stepLabel: null,
+              actions: [],
+            },
+            "2026-12-08T00:00:00Z",
+          ),
+        ),
+      navigate: vi.fn((url: string) => {
+        setUrl(url);
+        return Promise.resolve({ ok: true, url });
+      }),
+    }) as unknown as ApplyPageHands;
+
+  // 1. Duplicate loop across distinct page URLs stops on page 3.
+  let loopCurrent = "https://loop-rendered.test/jobs";
+  const loopHtml = (nextPage?: number) =>
+    `<main>` +
+    `<article class="job"><p class="company">Co</p><h2><a href="/jobs/1">Role 1</a></h2><p>Remote</p></article>` +
+    (nextPage ? `<a href="/jobs?page=${nextPage}" rel="next">Next</a>` : "") +
+    `</main>`;
+  const loopMap = new Map<string, string>([
+    ["https://loop-rendered.test/jobs", loopHtml(2)],
+    ["https://loop-rendered.test/jobs?page=2", loopHtml(3)],
+    ["https://loop-rendered.test/jobs?page=3", loopHtml(4)],
+    ["https://loop-rendered.test/jobs?page=4", loopHtml(5)],
+  ]);
+  const loopResult = await collectRenderedInventory({
+    page: {
+      url: () => loopCurrent,
+      content: () =>
+        Promise.resolve(loopMap.get(loopCurrent) ?? "<main></main>"),
+    },
+    hands: buildHands(
+      () => loopCurrent,
+      (u) => {
+        loopCurrent = u;
+      },
+    ),
+    source: { id: "lr", label: "Loop Rendered" },
+    allowUrl: () => true,
+    onPage: () => Promise.resolve(),
+  });
+  expect(loopResult?.stoppedAtBoundary).toBe(true);
+  expect(loopResult?.pagesRead).toBe(3);
+  expect(loopResult?.cards).toHaveLength(1);
+  expect(loopResult?.notes.join(" ")).toContain("zero new unique listing URLs");
+
+  // 2. Undated paginated rendered feed consults decideUndatedPagination on page 5 and stops cleanly.
+  let undatedCurrent = "https://undated-rendered.test/jobs";
+  const undatedMap = new Map<string, string>();
+  for (let p = 1; p <= 8; p++) {
+    const u =
+      p === 1
+        ? "https://undated-rendered.test/jobs"
+        : `https://undated-rendered.test/jobs?page=${p}`;
+    undatedMap.set(
+      u,
+      `<main><article class="job"><p class="company">Co</p><h2><a href="/jobs/${p}">Role ${p}</a></h2><p>Remote</p></article>${p < 8 ? `<a href="/jobs?page=${p + 1}" rel="next">Next</a>` : ""}</main>`,
+    );
+  }
+  const decide = vi.fn(() =>
+    Promise.resolve({ continue: false, reason: "Zero relevant roles found." }),
+  );
+  const undatedResult = await collectRenderedInventory({
+    page: {
+      url: () => undatedCurrent,
+      content: () =>
+        Promise.resolve(undatedMap.get(undatedCurrent) ?? "<main></main>"),
+    },
+    hands: buildHands(
+      () => undatedCurrent,
+      (u) => {
+        undatedCurrent = u;
+      },
+    ),
+    source: { id: "ur", label: "Undated Rendered" },
+    depth: "quick",
+    decideUndatedPagination: decide,
+    allowUrl: () => true,
+    onPage: () => Promise.resolve(),
+  });
+  expect(decide).toHaveBeenCalledTimes(1);
+  expect(undatedResult?.stoppedAtBoundary).toBe(true);
+  expect(undatedResult?.pagesRead).toBe(5);
+  expect(undatedResult?.cards).toHaveLength(5);
+});

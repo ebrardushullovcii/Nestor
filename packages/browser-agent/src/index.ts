@@ -15,7 +15,28 @@ export {
 export {
   createPaginationWindowTracker,
   parseRelativePostingDate,
+  type PaginationPageEvaluation,
+  type PaginationProgressFact,
 } from "./search/pagination-exhaustion";
+export {
+  hasStructuredAtsPostingAdapter,
+  readStructuredAtsPosting,
+} from "./search/public-board-feed";
+export type { StructuredAtsPosting } from "./search/ats-public-feed";
+export {
+  verifyStructuredAtsPosting,
+  type StructuredPostingVerificationInput,
+} from "./search/structured-posting-verification";
+export {
+  createAgentPaginationProgressTracker,
+  decideUndatedPaginationContinuation,
+  UNDATED_PAGINATION_CHECK_CADENCE,
+  type AgentPaginationPageInput,
+  type UndatedPaginationDecision,
+  type UndatedPaginationDecisionInput,
+  type UndatedPaginationPageSample,
+  type UndatedPaginationScreeningYield,
+} from "./search/undated-pagination-decision";
 
 // Re-export commonly used types
 export type {

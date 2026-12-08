@@ -5,7 +5,6 @@ import {
   PostingIneligibleError,
   PostingMismatchError,
   PostingUnreadableError,
-  PostingVerificationTransientError,
 } from "./read-resume-listing";
 import { createResumeCommandReads } from "./resume-commands";
 import { editResumeDraft, dropsResumeContent } from "./edit-resume";
@@ -26,6 +25,7 @@ import {
   speedLevelOf,
   writesResumesOnShortlist,
   type CandidateProfile,
+  type ReadDiscoveryPostingPage,
   type ResumeCommandOutputs,
   type ResumeDraft,
   type ResumeLevel,
@@ -148,6 +148,8 @@ export interface ResumeServiceDeps extends ResumeWriterDeps {
   readInputs(): Promise<ResumeWriterInputs>;
   /** Nestor's browser, where the model reads a posting the job lacks. */
   browserRuntime?: Pick<BrowserSessionRuntime, "runAgentDiscovery">;
+  /** Optional HTTP reader for direct structured ATS JSON verification (defaults to createHttpPageReader). */
+  readHttpPage?: ReadDiscoveryPostingPage;
   /** Optional readiness barrier before live browser posting verification runs. */
   waitForBrowserReady?: () => Promise<void>;
   /** Whether the AI account lets calls through; the app's own by default. */
@@ -195,6 +197,10 @@ export function createResumeService(deps: ResumeServiceDeps) {
             browserRuntime: deps.browserRuntime,
             aiClient: deps.aiClient,
             readInputs: () => deps.readInputs(),
+            ...(deps.readHttpPage ? { readHttpPage: deps.readHttpPage } : {}),
+            ...(deps.waitForBrowserReady
+              ? { waitForBrowserReady: deps.waitForBrowserReady }
+              : {}),
             readCompanyHistory: (company) =>
               readFitCompanyApplicationHistory(store, [company]).get(
                 normalizeEmployerKey(company),
@@ -669,23 +675,6 @@ export function createResumeService(deps: ResumeServiceDeps) {
       try {
         let job = requireJob(jobId);
         if (lease.level !== "original") {
-          if (usesBrowserVerification && deps.waitForBrowserReady) {
-            try {
-              await deps.waitForBrowserReady();
-            } catch (error) {
-              if (stopped || signal.aborted) return;
-              throw new PostingVerificationTransientError(
-                error instanceof Error ? error.message : String(error),
-                { cause: error },
-              );
-            }
-            if (
-              stopped ||
-              signal.aborted ||
-              store.getJob(jobId)?.stage !== "shortlisted"
-            )
-              return;
-          }
           job = await withListing(requireJob(jobId), signal);
           if (usesBrowserVerification) verifiers.recordSuccess();
         }

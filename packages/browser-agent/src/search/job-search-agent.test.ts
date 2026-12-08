@@ -6844,3 +6844,136 @@ test("pre-writer eligibility verifications use distinct per-listing conversation
     "opened directly at employer URL https://ats.example.test/acme/jobs/101",
   );
 });
+
+test("extract_jobs surfaces factual undated pagination progress and zero-net-new counts on undated search_results pages", async () => {
+  const seenToolResults: string[] = [];
+  let turn = 0;
+  const pageState = {
+    current: rawPage({
+      url: "https://undated-board.example.test/jobs?page=1",
+      bodyText: "Role A — Remote\nRole B — Remote",
+    }),
+  };
+
+  await runJobSearchAgent({
+    hands: hands(pageState),
+    now: () => new Date("2026-12-08T12:00:00.000Z"),
+    config: config({
+      inventoryOnly: true,
+      promptContext: {
+        siteLabel: "undated board",
+        searchRequest: {
+          intent: "Find software engineering roles",
+          breadth: "wide",
+          depth: "quick",
+          freshness: "recent",
+          postedWithin: "week",
+          sourceIds: ["target_site"],
+        },
+      },
+      startingUrls: ["https://undated-board.example.test/jobs?page=1"],
+      navigationPolicy: {
+        allowedHostnames: ["undated-board.example.test"],
+      },
+    }),
+    jobExtractor: {
+      extractJobsFromPage: () =>
+        Promise.resolve([
+          {
+            ...posting("Customer Support Rep", "Acme", "role-1"),
+            canonicalUrl: "https://undated-board.example.test/jobs/1",
+            postedAt: null,
+            postedAtText: null,
+          },
+          {
+            ...posting("Account Executive", "Beta", "role-2"),
+            canonicalUrl: "https://undated-board.example.test/jobs/2",
+            postedAt: null,
+            postedAtText: null,
+          },
+        ]),
+    },
+    llmClient: {
+      chatWithTools: (messages) => {
+        for (const message of messages) {
+          if (message.role === "tool" && typeof message.content === "string") {
+            if (!seenToolResults.includes(message.content)) {
+              seenToolResults.push(message.content);
+            }
+          }
+        }
+        turn += 1;
+        if (turn === 1) {
+          return Promise.resolve({
+            toolCalls: [
+              {
+                id: "extract-1",
+                type: "function",
+                function: {
+                  name: "extract_jobs",
+                  arguments: JSON.stringify({ pageType: "search_results" }),
+                },
+              },
+            ],
+          });
+        }
+        if (turn === 2) {
+          pageState.current = rawPage({
+            url: "https://undated-board.example.test/jobs?page=2",
+            bodyText: "Role A — Remote\nRole B — Remote",
+          });
+          return Promise.resolve({
+            toolCalls: [
+              {
+                id: "extract-2",
+                type: "function",
+                function: {
+                  name: "extract_jobs",
+                  arguments: JSON.stringify({ pageType: "search_results" }),
+                },
+              },
+            ],
+          });
+        }
+        return Promise.resolve({
+          toolCalls: [
+            {
+              id: "finish-undated",
+              type: "function",
+              function: {
+                name: "finish",
+                arguments: JSON.stringify({
+                  coverageComplete: true,
+                  remainingWork: [],
+                  reason:
+                    "Stopped cleanly after undated pages returned repeated listings.",
+                  needsPerson: false,
+                }),
+              },
+            },
+          ],
+        });
+      },
+    },
+  });
+
+  expect(
+    seenToolResults.some((text) =>
+      text.includes("Undated pagination progress:"),
+    ),
+  ).toBe(true);
+  expect(
+    seenToolResults.some((text) =>
+      text.includes(
+        "0 of 2 extracted cards on this page carried a posting date",
+      ),
+    ),
+  ).toBe(true);
+  expect(
+    seenToolResults.some((text) =>
+      text.includes(
+        "2 undated pages, 2 undated cards scanned so far; 0 net-new kept",
+      ),
+    ),
+  ).toBe(true);
+});

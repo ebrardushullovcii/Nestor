@@ -3,6 +3,7 @@ import {
   createDeterministicJobFinderAiClient,
   ModelRequestHttpError,
   type AiAccessStatus,
+  type JobFinderAiClient,
 } from "@nestor/ai-providers";
 import type {
   AgentDiscoveryOptions,
@@ -10,10 +11,12 @@ import type {
 } from "@nestor/browser-runtime";
 import {
   ApplyExecutionResultSchema,
+  DiscoveryPageReadError,
   DiscoveryRunResultSchema,
   NESTOR_REQUEST_REJECTED_MESSAGE,
   type FoundJob,
   type JobPosting,
+  type ReadDiscoveryPostingPage,
   type ResumeLevel,
 } from "@nestor/contracts";
 import { createApplicationStore } from "@nestor/db/applications";
@@ -145,6 +148,8 @@ async function setupApplyEnv(options: {
     | (() => (Partial<JobPosting> & { fullPostingText?: boolean }) | Error)
   >;
   waitForBrowserReady?: () => Promise<void>;
+  readHttpPage?: ReadDiscoveryPostingPage;
+  chatWithTools?: NonNullable<JobFinderAiClient["chatWithTools"]>;
   aiAccess?: AiAccessWatch;
   createResumeDraft?: (
     input: Parameters<
@@ -234,7 +239,11 @@ async function setupApplyEnv(options: {
         ? options.createResumeDraft(input, defaultCreateResumeDraft)
         : defaultCreateResumeDraft(input),
   );
-  const aiClient = { ...baseAi, createResumeDraft };
+  const aiClient: JobFinderAiClient = {
+    ...baseAi,
+    createResumeDraft,
+    ...(options.chatWithTools ? { chatWithTools: options.chatWithTools } : {}),
+  };
 
   const renderResumeArtifact = vi.fn(() =>
     Promise.resolve({
@@ -336,6 +345,7 @@ async function setupApplyEnv(options: {
     documentManager,
     readInputs,
     browserRuntime: { runAgentDiscovery },
+    ...(options.readHttpPage ? { readHttpPage: options.readHttpPage } : {}),
     ...(options.waitForBrowserReady
       ? { waitForBrowserReady: options.waitForBrowserReady }
       : {}),
@@ -356,6 +366,7 @@ async function setupApplyEnv(options: {
     authorizeSending: () => Promise.resolve(null),
     concurrency: 1,
     onError,
+    ...(options.readHttpPage ? { readHttpPage: options.readHttpPage } : {}),
     ...(options.aiAccess ? { aiAccess: options.aiAccess } : {}),
   });
 
@@ -3375,5 +3386,360 @@ describe("pre-writer posting verification and on-demand resumes", () => {
     expect(calls231[1]?.siteInstructions.join("\n")).toContain(
       "ERR_CONNECTION_REFUSED",
     );
+  });
+
+  it("vets Greenhouse, Ashby, and Lever postings directly over HTTP JSON with zero browser reads, surfaces location/office/secondaryLocations verbatim, and skips resume_writer on region-ineligible roles", async () => {
+    const httpCalls: string[] = [];
+    const vettingPrompts: string[] = [];
+    const waitForBrowserReady = vi.fn(() => Promise.resolve());
+
+    const readHttpPage: ReadDiscoveryPostingPage = vi.fn((url: string) => {
+      httpCalls.push(url);
+      if (url.includes("boards-api.greenhouse.io/v1/boards/acme/jobs/1001")) {
+        return Promise.resolve({
+          finalUrl: url,
+          html: JSON.stringify({
+            id: 1001,
+            title: "Senior TypeScript Engineer",
+            company_name: "Acme Cloud",
+            absolute_url: "https://job-boards.greenhouse.io/acme/jobs/1001",
+            location: { name: "Remote - Global" },
+            offices: [{ name: "Global Remote", location: "Worldwide" }],
+            metadata: [{ name: "Hiring Scope", value: "Worldwide" }],
+            content:
+              "&lt;p&gt;Build distributed TypeScript services globally with zero country restriction.&lt;/p&gt;",
+            updated_at: "2026-12-07T09:00:00Z",
+          }),
+        });
+      }
+      if (url.includes("api.ashbyhq.com/posting-api/job-board/acme")) {
+        return Promise.resolve({
+          finalUrl: url,
+          html: JSON.stringify({
+            jobs: [
+              {
+                id: "ashby-us-1",
+                title: "Platform Engineer",
+                jobUrl: "https://jobs.ashbyhq.com/acme/ashby-us-1",
+                applyUrl:
+                  "https://jobs.ashbyhq.com/acme/ashby-us-1/application",
+                location: "Remote",
+                address: {
+                  postalAddress: {
+                    addressLocality: "San Francisco",
+                    addressRegion: "CA",
+                    addressCountry: "United States",
+                  },
+                },
+                secondaryLocations: [
+                  {
+                    location: "New York, United States",
+                    address: {
+                      postalAddress: {
+                        addressLocality: "New York",
+                        addressRegion: "NY",
+                        addressCountry: "United States",
+                      },
+                    },
+                  },
+                ],
+                isRemote: true,
+                isListed: true,
+                descriptionPlain:
+                  "Build internal platforms. Candidates must reside and be authorized to work in the United States.",
+              },
+            ],
+          }),
+        });
+      }
+      if (url.includes("api.eu.lever.co/v0/postings/acme/lever-eu-1")) {
+        return Promise.resolve({
+          finalUrl: url,
+          html: JSON.stringify({
+            id: "lever-eu-1",
+            text: "Staff Backend Engineer",
+            hostedUrl: "https://jobs.eu.lever.co/acme/lever-eu-1",
+            applyUrl: "https://jobs.eu.lever.co/acme/lever-eu-1/apply",
+            workplaceType: "remote",
+            categories: {
+              location: "Remote - Anywhere",
+              allLocations: ["Remote - Anywhere"],
+              commitment: "Full-time",
+            },
+            descriptionPlain:
+              "Own distributed Node.js APIs. Open to global remote engineers.",
+            createdAt: Date.parse("2026-12-07T08:00:00.000Z"),
+          }),
+        });
+      }
+      return Promise.reject(new DiscoveryPageReadError(404, url));
+    });
+
+    const chatWithTools = vi.fn<
+      NonNullable<JobFinderAiClient["chatWithTools"]>
+    >((messages) => {
+      const userText = String(messages[1]?.content ?? "");
+      vettingPrompts.push(userText);
+      if (userText.includes("ashby-us-1")) {
+        return Promise.resolve({
+          content: JSON.stringify({
+            same: true,
+            sameReason: "Exact Ashby posting ID match.",
+            needsBrowserVerification: false,
+            location: "Remote - United States",
+            rejection: {
+              category: "place",
+              reason:
+                "Posting restricts hiring to United States residents only.",
+            },
+          }),
+        });
+      }
+      if (userText.includes("lever-eu-1")) {
+        return Promise.resolve({
+          content: JSON.stringify({
+            same: true,
+            sameReason: "Exact Lever posting match via direct applyUrl.",
+            needsBrowserVerification: false,
+            location: "Remote - Anywhere",
+            rejection: null,
+          }),
+        });
+      }
+      return Promise.resolve({
+        content: JSON.stringify({
+          same: true,
+          sameReason: "Exact Greenhouse posting ID match.",
+          needsBrowserVerification: false,
+          location: "Remote - Global",
+          rejection: null,
+        }),
+      });
+    });
+
+    const env = await setupApplyEnv({
+      writeResumesOnShortlist: true,
+      tailoringMode: "balanced",
+      readHttpPage,
+      chatWithTools,
+      waitForBrowserReady,
+    });
+
+    const [ghId, ashbyId, leverId] = env.store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        makeJob(301, {
+          title: "Senior TypeScript Engineer",
+          company: "Acme Cloud",
+          url: "https://job-boards.greenhouse.io/acme/jobs/1001",
+          applyUrl: "https://job-boards.greenhouse.io/acme/jobs/1001",
+        }),
+        makeJob(302, {
+          title: "Platform Engineer",
+          company: "Acme Cloud",
+          url: "https://jobs.ashbyhq.com/acme/ashby-us-1",
+          applyUrl: "https://jobs.ashbyhq.com/acme/ashby-us-1/application",
+        }),
+        makeJob(303, {
+          title: "Staff Backend Engineer",
+          company: "Acme EU",
+          url: "https://aggregator.example.test/jobs/lever-eu-1",
+          applyUrl: "https://jobs.eu.lever.co/acme/lever-eu-1/apply",
+        }),
+      ],
+    }).added as [number, number, number];
+
+    env.store.moveJobs({
+      selection: { ids: [ghId, ashbyId, leverId] },
+      to: "shortlisted",
+    });
+    env.resumeService.start();
+
+    await vi.waitFor(
+      () => {
+        expect(env.resumes.get(ghId)?.state).toBe("ready");
+        expect(env.resumes.get(leverId)?.state).toBe("ready");
+        expect(env.resumes.get(ashbyId)?.state).toBe("failed");
+      },
+      { timeout: 10_000 },
+    );
+
+    // Zero browser reads and zero browser-ready waits for all 3 structured ATS jobs!
+    expect(env.runAgentDiscovery).not.toHaveBeenCalled();
+    expect(waitForBrowserReady).not.toHaveBeenCalled();
+    expect(httpCalls).toHaveLength(3);
+
+    // Ashby's structured postalAddress + secondaryLocations reached the model verbatim.
+    const ashbyPrompt = vettingPrompts.find((text) =>
+      text.includes("ashby-us-1"),
+    );
+    expect(ashbyPrompt).toContain("San Francisco, CA, United States");
+    expect(ashbyPrompt).toContain("New York, United States");
+
+    // Region-ineligible Ashby role was settled without calling resume_writer.
+    expect(env.resumes.get(ashbyId)?.error).toContain(
+      "The posting is region-ineligible:",
+    );
+    expect(env.resumes.get(ashbyId)?.error).toContain(
+      "United States residents only",
+    );
+    expect(env.store.getJob(ashbyId)?.stage).toBe("shortlisted");
+    expect(
+      env.createResumeDraft.mock.calls.some(
+        (call) => call[0].job.title === "Platform Engineer",
+      ),
+    ).toBe(false);
+    expect(env.createResumeDraft).toHaveBeenCalledTimes(2);
+
+    // On-demand Apply vetting (writeResumesOnShortlist: false) also uses direct ATS JSON with zero browser reads.
+    const onDemandEnv = await setupApplyEnv({
+      writeResumesOnShortlist: false,
+      tailoringMode: "balanced",
+      readHttpPage,
+      chatWithTools,
+    });
+    const [onDemandGhId] = onDemandEnv.store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        makeJob(304, {
+          title: "Senior TypeScript Engineer",
+          company: "Acme Cloud",
+          url: "https://job-boards.greenhouse.io/acme/jobs/1001",
+          applyUrl: "https://job-boards.greenhouse.io/acme/jobs/1001",
+        }),
+      ],
+    }).added as [number];
+    onDemandEnv.store.moveJobs({
+      selection: { ids: [onDemandGhId] },
+      to: "shortlisted",
+    });
+    const queued = onDemandEnv.applications.applyJobs(
+      { selection: { ids: [onDemandGhId] } },
+      "confirm_before_submit",
+    );
+    expect(queued).toMatchObject({ queued: 1, notReady: 0, skipped: [] });
+    await onDemandEnv.applicationService.start();
+    await vi.waitFor(
+      () => {
+        expect(onDemandEnv.applications.forJobs([onDemandGhId])[0]?.state).toBe(
+          "ready",
+        );
+      },
+      { timeout: 10_000 },
+    );
+    expect(onDemandEnv.runAgentDiscovery).not.toHaveBeenCalled();
+    expect(onDemandEnv.executeApplicationFlow).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back cleanly to browser verification and awaits waitForBrowserReady on 404, HTML response, unsupported host, and needsBrowserVerification", async () => {
+    const waitForBrowserReady = vi.fn(() => Promise.resolve());
+    const readHttpPage: ReadDiscoveryPostingPage = vi.fn((url: string) => {
+      if (url.includes("boards-api.greenhouse.io/v1/boards/acme/jobs/404")) {
+        return Promise.reject(new DiscoveryPageReadError(404, url));
+      }
+      if (url.includes("api.lever.co/v0/postings/acme/html-role")) {
+        return Promise.resolve({
+          finalUrl: url,
+          html: "<!doctype html><html><body>Cloudflare challenge</body></html>",
+        });
+      }
+      if (url.includes("api.ashbyhq.com/posting-api/job-board/acme")) {
+        return Promise.resolve({
+          finalUrl: url,
+          html: JSON.stringify({
+            jobs: [
+              {
+                id: "needs-browser-1",
+                title: "Security Engineer",
+                jobUrl: "https://jobs.ashbyhq.com/acme/needs-browser-1",
+                location: "Remote",
+                isListed: true,
+                descriptionPlain:
+                  "Apply on form to see regional office options.",
+              },
+            ],
+          }),
+        });
+      }
+      return Promise.reject(new DiscoveryPageReadError(500, url));
+    });
+
+    const chatWithTools = vi.fn<
+      NonNullable<JobFinderAiClient["chatWithTools"]>
+    >(() =>
+      Promise.resolve({
+        content: JSON.stringify({
+          same: true,
+          sameReason: "Needs form dropdown inspection.",
+          needsBrowserVerification: true,
+          rejection: null,
+        }),
+      }),
+    );
+
+    const env = await setupApplyEnv({
+      writeResumesOnShortlist: true,
+      tailoringMode: "balanced",
+      readHttpPage,
+      chatWithTools,
+      waitForBrowserReady,
+      readsByUrl: {
+        "https://job-boards.greenhouse.io/acme/jobs/404": {
+          description: "Verified via browser fallback after 404 JSON.",
+        },
+        "https://jobs.lever.co/acme/html-role": {
+          description: "Verified via browser fallback after HTML response.",
+        },
+        "https://careers.unsupported.test/jobs/42": {
+          description: "Verified directly in browser for unsupported host.",
+        },
+        "https://jobs.ashbyhq.com/acme/needs-browser-1": {
+          description:
+            "Verified via browser fallback after needsBrowserVerification=true.",
+        },
+      },
+    });
+
+    const ids = env.store.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        makeJob(401, {
+          url: "https://job-boards.greenhouse.io/acme/jobs/404",
+          applyUrl: "https://job-boards.greenhouse.io/acme/jobs/404",
+        }),
+        makeJob(402, {
+          url: "https://jobs.lever.co/acme/html-role",
+          applyUrl: "https://jobs.lever.co/acme/html-role",
+        }),
+        makeJob(403, {
+          url: "https://careers.unsupported.test/jobs/42",
+          applyUrl: "https://careers.unsupported.test/jobs/42",
+        }),
+        makeJob(404, {
+          url: "https://jobs.ashbyhq.com/acme/needs-browser-1",
+          applyUrl: "https://jobs.ashbyhq.com/acme/needs-browser-1",
+        }),
+      ],
+    }).added;
+
+    env.store.moveJobs({ selection: { ids }, to: "shortlisted" });
+    env.resumeService.start();
+
+    await vi.waitFor(
+      () => {
+        for (const id of ids) {
+          expect(env.resumes.get(id)?.state).toBe("ready");
+        }
+      },
+      { timeout: 10_000 },
+    );
+
+    expect(waitForBrowserReady).toHaveBeenCalled();
+    expect(env.discoveryCalls.map((call) => call.url).sort()).toEqual([
+      "https://careers.unsupported.test/jobs/42",
+      "https://job-boards.greenhouse.io/acme/jobs/404",
+      "https://jobs.ashbyhq.com/acme/needs-browser-1",
+      "https://jobs.lever.co/acme/html-role",
+    ]);
   });
 });

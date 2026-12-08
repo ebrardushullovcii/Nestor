@@ -251,4 +251,80 @@ describe("createPaginationWindowTracker", () => {
     dedupTracker.evaluatePage([makeCard(50, 1), makeCard(53, 2)]);
     expect(dedupTracker.outsideWindowCount).toBe(0);
   });
+
+  test("stops Quick refresh after 3 consecutive already-seen undated pages while Thorough keeps scanning", () => {
+    const known = new Set(
+      Array.from(
+        { length: 9 },
+        (_, i) => `https://board.example.test/jobs/${i + 1}`,
+      ),
+    );
+    const quick = createPaginationWindowTracker({ depth: "quick" });
+    const p1 = quick.evaluatePage(
+      [makeCard(1), makeCard(2), makeCard(3)],
+      known,
+    );
+    const p2 = quick.evaluatePage(
+      [makeCard(4), makeCard(5), makeCard(6)],
+      known,
+    );
+    const p3 = quick.evaluatePage(
+      [makeCard(7), makeCard(8), makeCard(9)],
+      known,
+    );
+
+    expect(p1.isUndatedPage).toBe(true);
+    expect(p1.stopReason).toBeNull();
+    expect(p2.stopReason).toBeNull();
+    expect(p3.stopReason).toBe("already_seen");
+    expect(p3.stopNote).toContain("3 consecutive undated pages");
+    expect(p3.progress).toMatchObject({
+      pagesEvaluated: 3,
+      undatedPagesEvaluated: 3,
+      consecutiveUndatedPages: 3,
+      totalUniqueCards: 9,
+      undatedUniqueCards: 9,
+      alreadySeenOnPage: 3,
+      consecutiveAllSeenPages: 3,
+    });
+
+    const thorough = createPaginationWindowTracker({ depth: "thorough" });
+    expect(
+      thorough.evaluatePage([makeCard(1), makeCard(2), makeCard(3)], known)
+        .stopReason,
+    ).toBeNull();
+    expect(
+      thorough.evaluatePage([makeCard(4), makeCard(5), makeCard(6)], known)
+        .stopReason,
+    ).toBeNull();
+    expect(
+      thorough.evaluatePage([makeCard(7), makeCard(8), makeCard(9)], known)
+        .stopReason,
+    ).toBeNull();
+  });
+
+  test("stops duplicate pagination loops after 2 consecutive zero-net-new-URL pages on both undated and dated feeds", () => {
+    const undated = createPaginationWindowTracker({ depth: "thorough" });
+    const first = undated.evaluatePage([makeCard(1), makeCard(2)]);
+    const repeat1 = undated.evaluatePage([makeCard(1), makeCard(2)]);
+    const repeat2 = undated.evaluatePage([makeCard(1), makeCard(2)]);
+    expect(first.newUniqueOnPage).toBe(2);
+    expect(first.stopReason).toBeNull();
+    expect(repeat1.newUniqueOnPage).toBe(0);
+    expect(repeat1.stopReason).toBeNull();
+    expect(repeat2.newUniqueOnPage).toBe(0);
+    expect(repeat2.stopReason).toBe("duplicate_loop");
+    expect(repeat2.progress.consecutiveZeroNetNewPages).toBe(2);
+
+    const dated = createPaginationWindowTracker({ depth: "thorough" });
+    expect(
+      dated.evaluatePage([makeCard(10, 1), makeCard(11, 2)]).stopReason,
+    ).toBeNull();
+    expect(
+      dated.evaluatePage([makeCard(10, 1), makeCard(11, 2)]).stopReason,
+    ).toBeNull();
+    expect(
+      dated.evaluatePage([makeCard(10, 1), makeCard(11, 2)]).stopReason,
+    ).toBe("duplicate_loop");
+  });
 });

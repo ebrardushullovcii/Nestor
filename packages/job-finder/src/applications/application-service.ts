@@ -43,6 +43,7 @@ import {
 } from "@nestor/browser-agent";
 import {
   applicationPreparationConcurrency,
+  createHttpPageReader,
   type BrowserSessionRuntime,
   type ExecuteApplicationFlowInput,
 } from "@nestor/browser-runtime";
@@ -79,6 +80,7 @@ import {
   type JobSearchPreferences,
   type NeedsYouKind,
   type OpenApplicationResult,
+  type ReadDiscoveryPostingPage,
   type SourceInstructionArtifact,
   type SubmissionOutcomeRecord,
 } from "@nestor/contracts";
@@ -218,6 +220,8 @@ export interface ApplicationServiceDeps {
    * claimable work exists, so idle startup never opens the browser.
    */
   waitForBrowserReady?(): Promise<void>;
+  /** Optional HTTP reader for direct structured ATS JSON verification (defaults to createHttpPageReader). */
+  readHttpPage?: ReadDiscoveryPostingPage;
   authorizeSending(input: {
     application: ApplicationRow;
     artifact: ApplicationResumeArtifact;
@@ -949,6 +953,12 @@ export function jobFitFactsInstruction(
 
 export function createApplicationService(deps: ApplicationServiceDeps) {
   const { jobs, applications, browser } = deps;
+  let sharedHttpPageReader: ReadDiscoveryPostingPage | null =
+    deps.readHttpPage ?? null;
+  const getHttpPageReader = (): ReadDiscoveryPostingPage => {
+    sharedHttpPageReader ??= createHttpPageReader();
+    return sharedHttpPageReader;
+  };
   const listingDiscovery = (job: JobDetail) => {
     const first = [...job.sightings].sort((a, b) =>
       a.seenAt.localeCompare(b.seenAt),
@@ -1400,6 +1410,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                   browserRuntime: browser,
                   aiClient: deps.aiClient,
                   readInputs: () => deps.readInputs(),
+                  readHttpPage: getHttpPageReader(),
                   readCompanyHistory: (company) =>
                     readFitCompanyApplicationHistory(jobs, [company]).get(
                       normalizeEmployerKey(company),

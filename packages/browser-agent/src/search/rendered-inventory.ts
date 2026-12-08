@@ -3,7 +3,11 @@ import type { Page } from "playwright";
 import type { ApplyPageHands } from "../apply/types";
 import { postingUrlKey } from "./known-listings";
 import { readInventoryHtml } from "./listing-html";
-import { createPaginationWindowTracker } from "./pagination-exhaustion";
+import {
+  createPaginationWindowTracker,
+  type PaginationProgressFact,
+} from "./pagination-exhaustion";
+import { UNDATED_PAGINATION_CHECK_CADENCE } from "./undated-pagination-decision";
 
 const LISTING_UPDATE_IDLE_MS = 10_000;
 
@@ -28,6 +32,12 @@ export async function collectRenderedInventory(input: {
   selectDirectories?: (
     directories: readonly { url: string; label: string }[],
   ) => Promise<readonly string[] | null>;
+  decideUndatedPagination?: (input: {
+    progress: PaginationProgressFact;
+    latestPageCards: readonly { title: string; location?: string }[];
+    currentUrl: string;
+    nextUrls: readonly string[];
+  }) => Promise<{ continue: boolean; reason: string } | null>;
   allowUrl(url: string): boolean;
   onPage(
     cards: ListingCard[],
@@ -76,6 +86,7 @@ export async function collectRenderedInventory(input: {
     return total;
   };
   let currentStream = input.page.url();
+  let appendedBatch = false;
   let pagesRead = 0;
   let stoppedAtBoundary = false;
   const stopNotes: string[] = [];
@@ -148,22 +159,62 @@ export async function collectRenderedInventory(input: {
 
     let keepFresh = freshRaw;
     let streamStopped = false;
-    if (freshRaw.length > 0) {
+    if (pageCards.length > 0) {
+      // On Load more (DOM-appended batch), evaluate only the newly appended slice
+      // so earlier DOM rows are not double-counted; on linked/navigated pages,
+      // evaluate all observed cards on the page so mixed repeated-dated + fresh-undated
+      // pages retain their true date composition.
+      const evalCards =
+        appendedBatch && freshRaw.length > 0 ? freshRaw : pageCards;
+      const freshKeySet = new Set(
+        freshRaw.map((card) => postingUrlKey(card.url)),
+      );
       let knownSet: Set<string> | undefined;
       if (input.depth === "quick" && input.lookupKnownUrls) {
         knownSet = new Set(
-          await input.lookupKnownUrls(freshRaw.map((card) => card.url)),
+          await input.lookupKnownUrls(evalCards.map((card) => card.url)),
         );
       }
       const evaluation = trackerFor(currentStream).evaluatePage(
-        freshRaw,
+        evalCards,
         knownSet,
       );
-      keepFresh = evaluation.keepCards;
+      keepFresh =
+        freshRaw.length > 0
+          ? evaluation.keepCards.filter((card) =>
+              freshKeySet.has(postingUrlKey(card.url)),
+            )
+          : [];
+      let stopNote = evaluation.stopReason ? evaluation.stopNote : null;
       if (evaluation.stopReason) {
         streamStopped = true;
+      } else if (
+        evaluation.isUndatedPage &&
+        (inventory.next.length > 0 || inventory.needsInteraction) &&
+        input.decideUndatedPagination &&
+        evaluation.progress.consecutiveUndatedPages >=
+          UNDATED_PAGINATION_CHECK_CADENCE &&
+        evaluation.progress.consecutiveUndatedPages %
+          UNDATED_PAGINATION_CHECK_CADENCE ===
+          0
+      ) {
+        const decision = await input.decideUndatedPagination({
+          progress: evaluation.progress,
+          latestPageCards: evalCards.slice(0, 30).map((card) => ({
+            title: card.title,
+            ...(card.locationHint ? { location: card.locationHint } : {}),
+          })),
+          currentUrl: url,
+          nextUrls: inventory.next,
+        });
+        if (decision && !decision.continue) {
+          streamStopped = true;
+          stopNote = `Stopped undated pagination after ${evaluation.progress.undatedPagesEvaluated} undated pages (${evaluation.progress.undatedUniqueCards} undated cards scanned): ${decision.reason}`;
+        }
+      }
+      if (streamStopped) {
         stoppedAtBoundary = true;
-        if (evaluation.stopNote) stopNotes.push(evaluation.stopNote);
+        if (stopNote) stopNotes.push(stopNote);
         for (const [pendingUrl, streamKey] of [...pending.entries()]) {
           if (streamKey === currentStream) pending.delete(pendingUrl);
         }
@@ -269,6 +320,7 @@ export async function collectRenderedInventory(input: {
           "The site showed no new cards after the remaining-results control was clicked.",
         );
       }
+      appendedBatch = true;
       continue;
     }
     const nextEntry = pending.entries().next().value;
@@ -282,6 +334,7 @@ export async function collectRenderedInventory(input: {
       pending.delete(nextUrl);
       visited.add(nextUrl);
       currentStream = nextStream;
+      appendedBatch = false;
       continue;
     }
     const outsideWindowCount = totalOutsideWindow();
