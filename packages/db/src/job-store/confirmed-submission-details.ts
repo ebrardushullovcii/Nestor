@@ -568,29 +568,37 @@ export function ensureConfirmedSubmissionDetails(input: {
     const sendSnapshot = parsedProgress?.sends?.find(
       (entry) => entry.sendCallId === receipt.idempotencyKey,
     );
-    if (invalidations?.length || (wasNotSubmitted && sendSnapshot?.review)) {
+    if (
+      (invalidations?.length && !sendSnapshot?.review) ||
+      (wasNotSubmitted && sendSnapshot?.review)
+    ) {
       try {
         const parsedReview = ApplicationReviewCardSchema.parse(
           JSON.parse(existing.review_json),
         );
         let reconciledReview = parsedReview;
         if (wasNotSubmitted && sendSnapshot?.review) {
-          const filteredSnapshot = ApplicationReviewCardSchema.parse(
-            filterInvalidatedCardAttachments(
-              sendSnapshot.review,
-              invalidations,
-              parsedProgress?.pageUrl,
-            ),
+          // Preserve the pre-press send snapshot's verified attachments verbatim
+          // without retroactively applying post-submit form-clear invalidations.
+          const snapshotReview = ApplicationReviewCardSchema.parse(
+            sendSnapshot.review,
           );
+          const snapshotOrigin = originOfUrl(snapshotReview.pageUrl);
+          const existingOrigin = originOfUrl(parsedReview.pageUrl);
+          const sameOrigin =
+            !snapshotOrigin ||
+            !existingOrigin ||
+            snapshotOrigin === existingOrigin;
           reconciledReview =
-            filteredSnapshot.answers.length > 0 ||
-            parsedReview.answers.length === 0
-              ? filteredSnapshot
+            snapshotReview.answers.length > 0 ||
+            parsedReview.answers.length === 0 ||
+            !sameOrigin
+              ? snapshotReview
               : {
                   ...parsedReview,
-                  attachments: filteredSnapshot.attachments,
+                  attachments: snapshotReview.attachments,
                 };
-        } else if (invalidations?.length) {
+        } else if (invalidations?.length && !sendSnapshot?.review) {
           reconciledReview = ApplicationReviewCardSchema.parse(
             filterInvalidatedCardAttachments(
               parsedReview,
@@ -751,15 +759,9 @@ export function ensureConfirmedSubmissionDetails(input: {
       (entry) => entry.kind === "operator_confirmation",
     );
     if (sendSnapshot?.review) {
-      // Preserve the send snapshot's exact attachment list (including empty [])
-      // while still enforcing posting-scoped invalidations.
-      builtReviewCard = ApplicationReviewCardSchema.parse(
-        filterInvalidatedCardAttachments(
-          sendSnapshot.review,
-          invalidations,
-          parsedProgress?.pageUrl,
-        ),
-      );
+      // Preserve the pre-press send snapshot's exact attachment list (including
+      // explicit []) without letting post-submit form clears or redirects strip it.
+      builtReviewCard = ApplicationReviewCardSchema.parse(sendSnapshot.review);
     } else if (!isOperatorConfirmation) {
       const dedupedAnswers = new Map<string, string>();
       for (const entry of parsedProgress?.filledValues ?? []) {

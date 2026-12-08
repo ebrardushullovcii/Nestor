@@ -14,7 +14,10 @@ import {
   sanitizeDurableMailboxEvidence,
   sanitizeRecordedUrl,
 } from "@nestor/core/run-trace";
-import { filterInvalidatedReviewAttachments } from "./verified-upload-receipts";
+import {
+  filterInvalidatedReviewAttachments,
+  selectReviewWithSendSnapshot,
+} from "./verified-upload-receipts";
 
 function safeHttpUrl(raw: string | null | undefined): string | null {
   if (!raw || isVerificationMailboxUrl(raw)) return null;
@@ -121,54 +124,67 @@ export function buildConfirmedSubmissionDetails(input: {
     receiptDestinationUrl ??
     safeHttpUrl(targetUrl);
 
-  const reviewCard = filterInvalidatedReviewAttachments(
-    sendSnapshot?.review ??
-      review ??
-      currentReview ??
-      (() => {
-        const dedupedAnswers = new Map<string, string>();
-        for (const entry of attemptProgress?.filledValues ?? []) {
-          const field = entry.field.trim();
-          const value = entry.value.trim();
-          if (field && value) dedupedAnswers.set(field, value);
-        }
-        const attachments =
-          attemptUploadReceipts.length > 0
-            ? attemptUploadReceipts.map((entry) => ({
-                ...(entry.fieldKey ? { fieldKey: entry.fieldKey } : {}),
-                ...(entry.documentId ? { documentId: entry.documentId } : {}),
-                label: entry.label.trim() || "Attachment",
-                fileName: entry.fileName.trim() || "attachment",
-                field: entry.field.trim() || "Attachment",
-                ...(entry.savedSha256
-                  ? { savedSha256: entry.savedSha256 }
-                  : {}),
-              }))
-            : (attemptProgress?.uploadedFiles ?? []).map((entry) => ({
-                ...(entry.documentId ? { documentId: entry.documentId } : {}),
-                label: entry.field.trim() || "Attachment",
-                fileName: entry.fileName.trim() || "attachment",
-                field: entry.field.trim() || "Attachment",
-              }));
-        return ApplicationReviewCardSchema.parse({
-          siteLabel: company.trim() || "Employer",
-          pageUrl: fallbackPageUrl,
-          answers: [...dedupedAnswers.entries()].map(([question, answer]) => ({
-            question,
-            answer,
-            source: "recorded before submission",
-            written: false,
-            groundedIn: [],
-          })),
-          attachments,
-          letter: null,
-          waitingOnYou: [],
-          preparedAt: submittedAt,
-        });
-      })(),
-    attemptProgress?.invalidatedUploadReceipts,
-    attemptProgress?.pageUrl,
-  );
+  // A pre-press sendSnapshot was already filtered against pre-press upload
+  // invalidations when captured; never let post-submit form clears/redirects
+  // strip verified attachments from the confirmed send snapshot.
+  const reviewCard = sendSnapshot?.review
+    ? selectReviewWithSendSnapshot(
+        sendSnapshot.review,
+        review ?? currentReview ?? null,
+      )
+    : filterInvalidatedReviewAttachments(
+        review ??
+          currentReview ??
+          (() => {
+            const dedupedAnswers = new Map<string, string>();
+            for (const entry of attemptProgress?.filledValues ?? []) {
+              const field = entry.field.trim();
+              const value = entry.value.trim();
+              if (field && value) dedupedAnswers.set(field, value);
+            }
+            const attachments =
+              attemptUploadReceipts.length > 0
+                ? attemptUploadReceipts.map((entry) => ({
+                    ...(entry.fieldKey ? { fieldKey: entry.fieldKey } : {}),
+                    ...(entry.documentId
+                      ? { documentId: entry.documentId }
+                      : {}),
+                    label: entry.label.trim() || "Attachment",
+                    fileName: entry.fileName.trim() || "attachment",
+                    field: entry.field.trim() || "Attachment",
+                    ...(entry.savedSha256
+                      ? { savedSha256: entry.savedSha256 }
+                      : {}),
+                  }))
+                : (attemptProgress?.uploadedFiles ?? []).map((entry) => ({
+                    ...(entry.documentId
+                      ? { documentId: entry.documentId }
+                      : {}),
+                    label: entry.field.trim() || "Attachment",
+                    fileName: entry.fileName.trim() || "attachment",
+                    field: entry.field.trim() || "Attachment",
+                  }));
+            return ApplicationReviewCardSchema.parse({
+              siteLabel: company.trim() || "Employer",
+              pageUrl: fallbackPageUrl,
+              answers: [...dedupedAnswers.entries()].map(
+                ([question, answer]) => ({
+                  question,
+                  answer,
+                  source: "recorded before submission",
+                  written: false,
+                  groundedIn: [],
+                }),
+              ),
+              attachments,
+              letter: null,
+              waitingOnYou: [],
+              preparedAt: submittedAt,
+            });
+          })(),
+        attemptProgress?.invalidatedUploadReceipts,
+        attemptProgress?.pageUrl,
+      );
 
   const replayLastUrl = safeHttpUrl(reviewCard?.pageUrl) ?? fallbackPageUrl;
   const execution = ApplyExecutionResultSchema.parse({

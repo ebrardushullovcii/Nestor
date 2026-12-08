@@ -2003,4 +2003,40 @@ describe("reading the choices of lists the page draws itself", () => {
       await page.close();
     }
   });
+
+  test("marks standalone search inputs as pageChrome while keeping searchable comboboxes and required fields as applicant controls", async () => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent(`
+        <main>
+          <input id="site-search" type="search" placeholder="Search jobs" value="Kotlin" />
+          <input id="role-search" type="text" role="searchbox" aria-label="Filter roles" value="Android" />
+          <form>
+            <label for="city">City *</label>
+            <input id="city" type="search" role="combobox" aria-autocomplete="list" aria-controls="city-list" value="Pristina" />
+            <div id="city-list" role="listbox"><div role="option">Pristina</div></div>
+            <label for="req-search">Preferred topic *</label>
+            <input id="req-search" type="search" required value="Distributed systems" />
+          </form>
+        </main>
+      `);
+      const raw = await readRawApplyPage(page);
+      expect(
+        raw.controls.find((control) => control.id === "site-search")
+          ?.pageChrome,
+      ).toBe(true);
+      expect(
+        raw.controls.find((control) => control.id === "role-search")
+          ?.pageChrome,
+      ).toBe(true);
+      expect(
+        raw.controls.find((control) => control.id === "city")?.pageChrome,
+      ).toBeUndefined();
+      expect(
+        raw.controls.find((control) => control.id === "req-search")?.pageChrome,
+      ).toBeUndefined();
+    } finally {
+      await page.close();
+    }
+  });
 });

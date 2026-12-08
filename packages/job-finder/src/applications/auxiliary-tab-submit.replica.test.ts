@@ -586,3 +586,887 @@ test("manual Stop after auxiliary-tab confirmation preserves submitted state, fu
     manualStopFirstAfterConfirm: true,
   });
 }, 45_000);
+
+test.each(["submit_application", "oob_click"] as const)(
+  "main-tab post-submit cleared form preserves review_json.attachments with verified SHA-256 in Chromium (%s)",
+  async (submitMode) => {
+    const directory = await mkdtemp(
+      join(tmpdir(), "nestor-main-clear-replica-"),
+    );
+    const dbPath = join(directory, "job-finder.sqlite");
+    const resumeBytes = Buffer.from("%PDF-1.4\nmain-clear-synthetic-resume\n");
+    const resumeSha256 = createHash("sha256").update(resumeBytes).digest("hex");
+    const fileName = "alex-main-clear.pdf";
+    const resumePath = join(directory, fileName);
+    await writeFile(resumePath, resumeBytes);
+
+    const server = await startServer((req, res) => {
+      const url = new URL(req.url ?? "/", "http://127.0.0.1");
+      if (req.method === "GET" && url.pathname === "/careers/") {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.end(`<!doctype html>
+<html>
+<head><title>Careers - ClearForm Co</title></head>
+<body>
+  <main>
+    <h1>Apply for Fullstack Engineer</h1>
+    <form id="apply-form">
+      <label for="first-name">First name</label>
+      <input id="first-name" name="firstName" type="text" required />
+      <label for="email">Email</label>
+      <input id="email" name="email" type="email" required />
+      <label for="cv">CV</label>
+      <input id="cv" name="cv" type="file" accept=".pdf" />
+      <button type="button" id="submit-btn">Send application</button>
+    </form>
+    <p id="status" role="status"></p>
+  </main>
+  <script>
+    document.getElementById("submit-btn").addEventListener("click", async () => {
+      const form = document.getElementById("apply-form");
+      const data = new FormData(form);
+      await fetch("/api/apply", { method: "POST", body: data });
+      // Clear inputs in-place (keeping <input type="file"> empty in DOM!).
+      form.reset();
+      document.getElementById("status").textContent = "Application received. Thank you!";
+    });
+  </script>
+</body>
+</html>`);
+        return;
+      }
+      if (req.method === "POST" && url.pathname === "/api/apply") {
+        req.resume();
+        req.on("end", () => {
+          res.writeHead(201, { "content-type": "application/json" });
+          res.end(JSON.stringify({ ok: true }));
+        });
+        return;
+      }
+      res.writeHead(404).end();
+    });
+
+    const jobs = openJobStore(dbPath);
+    let browser: Awaited<ReturnType<typeof chromium.launch>> | null = null;
+    let service: ReturnType<typeof createApplicationService> | null = null;
+
+    try {
+      const seed = createSeed();
+      seed.settings.applicationAutomationMode = "autonomous_submit";
+      seed.profile.baseResume.fileName = fileName;
+      seed.profile.baseResume.storagePath = resumePath;
+      seed.profile.baseResume.sha256 = resumeSha256;
+      const profile = createProfileStore(jobs);
+      profile.replace(seed.profile);
+      const jobUrl = `${server.origin}/careers/`;
+      const saved = jobs.saveFoundJobs({
+        searchId: null,
+        jobs: [
+          {
+            title: "Fullstack Engineer",
+            company: "ClearForm Co",
+            location: "Remote",
+            workModes: ["remote"],
+            url: jobUrl,
+            applyUrl: jobUrl,
+            sourceId: "replica-clear-form",
+            sourceLabel: "ClearForm",
+            sourceJobId: "clear-1",
+            postedAt: null,
+            salaryText: null,
+            salaryMin: null,
+            salaryMax: null,
+            salaryCurrency: null,
+            seniority: null,
+            employmentType: null,
+            summary: null,
+            description: "Fullstack role on employer careers page.",
+          },
+        ],
+      });
+      const [jobId] = saved.added as [number];
+      if (jobId === undefined) throw new Error("Expected saved job id.");
+      jobs.setStage([jobId], "shortlisted");
+      approveOriginalResumesForTests(jobs, [jobId]);
+
+      const applications = createApplicationStore(jobs);
+      const guards = createSendGuards(jobs);
+      const chromiumBrowser = await chromium.launch({ headless: true });
+      browser = chromiumBrowser;
+      const context = await chromiumBrowser.newContext();
+      const runtime = createBrowserAgentRuntime({
+        userDataDir: directory,
+        browserHost: {
+          connect: () => Promise.resolve(chromiumBrowser),
+          getOpenBrowser: () => Promise.resolve(chromiumBrowser),
+          close: () => chromiumBrowser.close(),
+          assertAutomationSafe: () => undefined,
+        },
+      });
+      const onError = vi.fn();
+      let turn = 0;
+
+      service = createApplicationService({
+        jobs,
+        applications,
+        browser: runtime,
+        concurrency: 1,
+        aiClient: {
+          ...createDeterministicJobFinderAiClient(),
+          chatWithTools: async (messages) => {
+            turn += 1;
+            const allText = JSON.stringify(messages);
+            const currentPage = context
+              .pages()
+              .find((candidate) => !candidate.isClosed())!;
+            const observation = await createApplyPageHands(
+              createPlaywrightApplyPageMechanics(currentPage),
+            ).observe();
+            const controlRef = (label: string) =>
+              observation.controls.find((entry) => entry.label.includes(label))!
+                .ref;
+            const actionRef = (label: string) =>
+              observation.actions.find((entry) => entry.label.includes(label))!
+                .ref;
+            const call = (
+              name: string,
+              args: object,
+              id = `main_turn_${turn}`,
+            ) => ({
+              toolCalls: [
+                {
+                  id,
+                  type: "function" as const,
+                  function: { name, arguments: JSON.stringify(args) },
+                },
+              ],
+            });
+
+            switch (turn) {
+              case 1:
+                return call("type", {
+                  ref: controlRef("First name"),
+                  text: "Alex",
+                });
+              case 2:
+                return call("type", {
+                  ref: controlRef("Email"),
+                  text: "alex@synthetic.example",
+                });
+              case 3:
+                return call("upload", {
+                  ref: controlRef("CV"),
+                  documentId: `document_resume_resume_${jobId}_${resumeSha256}`,
+                });
+              case 4:
+                return submitMode === "submit_application"
+                  ? call(
+                      "submit_application",
+                      { ref: actionRef("Send application") },
+                      "send_main_clear",
+                    )
+                  : call("click", { ref: actionRef("Send application") });
+              case 5: {
+                const sendIdMatch = /sendCallId=([^\s,."\\]+)/u.exec(allText);
+                return call("record_send_outcome", {
+                  sendCallId: sendIdMatch?.[1] ?? "send_main_clear",
+                  outcome: "confirmed",
+                  evidence: "Application received. Thank you!",
+                });
+              }
+              default:
+                return call("finish", {
+                  reason: "Application submitted and confirmed.",
+                });
+            }
+          },
+        },
+        documentManager: {
+          listResumeTemplates: () => [],
+          renderResumePreview: () => Promise.reject(Error("unused")),
+          renderResumeArtifact: () => Promise.reject(Error("unused")),
+        },
+        authorityRepository: guards,
+        readInputs: () =>
+          Promise.resolve({
+            profile: profile.read(),
+            settings: seed.settings,
+            searchPreferences: seed.searchPreferences,
+          }),
+        isPaused: () => Promise.resolve(false),
+        isHoldingCurrent: () => Promise.resolve(false),
+        authorizeSending: async ({ application, artifact }) => {
+          const envelope = createAutonomousEnvelope(
+            application.jobId,
+            artifact.sha256!,
+            [server.origin],
+          );
+          await guards.commitApplicationAuthorityEnvelope({
+            envelope,
+            expectedRevision: null,
+          });
+          return envelope;
+        },
+        onError,
+      });
+
+      await service.start();
+      applications.applyJobs(
+        { selection: { ids: [jobId] } },
+        "autonomous_submit",
+      );
+      const [app] = applications.forJobs([jobId]);
+      if (!app) throw new Error("Expected queued application.");
+
+      await vi.waitFor(
+        () => {
+          const current = applications.getApplication(app.id);
+          if (current?.state === "failed") {
+            throw new Error(`app failed: ${current.error ?? "unknown"}`);
+          }
+          expect(current?.state).toBe("submitted");
+        },
+        { timeout: 30_000 },
+      );
+
+      expect(onError).not.toHaveBeenCalled();
+      const work = applications.getWork(app.id);
+      expect(work?.reviewCard?.pageUrl).toBe(jobUrl);
+      expect(work?.reviewCard?.attachments).toEqual([
+        expect.objectContaining({
+          field: "CV",
+          fileName,
+          savedSha256: resumeSha256,
+        }),
+      ]);
+      expect(
+        work?.reviewCard?.answers.map(({ question, answer }) => [
+          question,
+          answer,
+        ]),
+      ).toEqual([
+        ["First name", "Alex"],
+        ["Email", "alex@synthetic.example"],
+      ]);
+    } finally {
+      service?.stop();
+      await browser?.close();
+      await new Promise<void>((resolve) =>
+        server.server.close(() => resolve()),
+      );
+      jobs.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+  45_000,
+);
+
+test("unlinked auxiliary employer ATS opened after a paywalled origin persists ATS pageUrl, answers, and native CV (not paywall state) in Chromium", async () => {
+  const directory = await mkdtemp(
+    join(tmpdir(), "nestor-paywall-aux-replica-"),
+  );
+  const dbPath = join(directory, "job-finder.sqlite");
+  const resumeBytes = Buffer.from("%PDF-1.4\npaywall-aux-synthetic-resume\n");
+  const resumeSha256 = createHash("sha256").update(resumeBytes).digest("hex");
+  const fileName = "alex-ats-resume.pdf";
+  const resumePath = join(directory, fileName);
+  await writeFile(resumePath, resumeBytes);
+
+  const paywallServer = await startServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (req.method === "GET" && url.pathname === "/onboarding/step_3") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+<html>
+<head><title>Subscribe to Board Pro</title></head>
+<body>
+  <main>
+    <h1>Subscribe to apply</h1>
+    <form>
+      <fieldset>
+        <legend>Plan</legend>
+        <label><input type="radio" name="plan" value="Pro - $29.95/month" checked /> Pro - $29.95/month</label>
+      </fieldset>
+      <fieldset>
+        <legend>Payment method</legend>
+        <label><input type="radio" name="pay" value="Apple Pay" checked /> Apple Pay</label>
+      </fieldset>
+    </form>
+  </main>
+</body>
+</html>`);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  const atsServer = await startServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (req.method === "GET" && url.pathname === "/acme/jobs/4092") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+<html>
+<head><title>Growth Engineer - Acme</title></head>
+<body>
+  <main>
+    <h1>Growth Engineer</h1>
+    <form id="ats-form">
+      <label for="first-name">First Name</label>
+      <input id="first-name" name="firstName" type="text" required />
+      <label for="email">Email</label>
+      <input id="email" name="email" type="email" required />
+      <label for="attach-cv">Attach</label>
+      <input id="attach-cv" name="resume" type="file" accept=".pdf" />
+      <button type="button" id="submit-btn">Submit Application</button>
+    </form>
+  </main>
+  <script>
+    document.getElementById("submit-btn").addEventListener("click", async () => {
+      await fetch("/submit/4092", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ok: true }),
+      });
+      window.location.href = "/acme/jobs/4092/confirmation";
+    });
+  </script>
+</body>
+</html>`);
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/submit/4092") {
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+      });
+      return;
+    }
+    if (
+      req.method === "GET" &&
+      url.pathname === "/acme/jobs/4092/confirmation"
+    ) {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(
+        "<!doctype html><html><body><main><h1>Thank you for applying.</h1></main></body></html>",
+      );
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  const jobs = openJobStore(dbPath);
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | null = null;
+  let service: ReturnType<typeof createApplicationService> | null = null;
+
+  try {
+    const seed = createSeed();
+    seed.settings.applicationAutomationMode = "autonomous_submit";
+    seed.profile.baseResume.fileName = fileName;
+    seed.profile.baseResume.storagePath = resumePath;
+    seed.profile.baseResume.sha256 = resumeSha256;
+    const profile = createProfileStore(jobs);
+    profile.replace(seed.profile);
+    const paywallUrl = `${paywallServer.origin}/onboarding/step_3?context=paywall`;
+    const employerAtsUrl = `${atsServer.origin}/acme/jobs/4092`;
+    const saved = jobs.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        {
+          title: "Growth Engineer",
+          company: "Acme Labs",
+          location: "Remote",
+          workModes: ["remote"],
+          url: paywallUrl,
+          applyUrl: paywallUrl,
+          sourceId: "replica-paywall",
+          sourceLabel: "Paywall Board",
+          sourceJobId: "paywall-1",
+          postedAt: null,
+          salaryText: null,
+          salaryMin: null,
+          salaryMax: null,
+          salaryCurrency: null,
+          seniority: null,
+          employmentType: null,
+          summary: null,
+          description: "Growth Engineer role (no employer ATS link in copy).",
+        },
+      ],
+    });
+    const [jobId] = saved.added as [number];
+    if (jobId === undefined) throw new Error("Expected saved job id.");
+    jobs.setStage([jobId], "shortlisted");
+    approveOriginalResumesForTests(jobs, [jobId]);
+
+    const applications = createApplicationStore(jobs);
+    const guards = createSendGuards(jobs);
+    const chromiumBrowser = await chromium.launch({ headless: true });
+    browser = chromiumBrowser;
+    const context = await chromiumBrowser.newContext();
+    const runtime = createBrowserAgentRuntime({
+      userDataDir: directory,
+      browserHost: {
+        connect: () => Promise.resolve(chromiumBrowser),
+        getOpenBrowser: () => Promise.resolve(chromiumBrowser),
+        close: () => chromiumBrowser.close(),
+        assertAutomationSafe: () => undefined,
+      },
+    });
+    const onError = vi.fn();
+    let turn = 0;
+
+    service = createApplicationService({
+      jobs,
+      applications,
+      browser: runtime,
+      concurrency: 1,
+      aiClient: {
+        ...createDeterministicJobFinderAiClient(),
+        chatWithTools: async (messages) => {
+          turn += 1;
+          const allText = JSON.stringify(messages);
+          const call = (
+            name: string,
+            args: object,
+            id = `pw_turn_${turn}`,
+          ) => ({
+            toolCalls: [
+              {
+                id,
+                type: "function" as const,
+                function: { name, arguments: JSON.stringify(args) },
+              },
+            ],
+          });
+          if (turn === 1) {
+            return call("open_tab", { url: employerAtsUrl });
+          }
+          const atsPage = context
+            .pages()
+            .find(
+              (candidate) =>
+                !candidate.isClosed() &&
+                candidate.url().includes("/acme/jobs/"),
+            )!;
+          const observation = await createApplyPageHands(
+            createPlaywrightApplyPageMechanics(atsPage),
+          ).observe();
+          const controlRef = (label: string) =>
+            observation.controls.find((entry) => entry.label.includes(label))!
+              .ref;
+          const actionRef = (label: string) =>
+            observation.actions.find((entry) => entry.label.includes(label))!
+              .ref;
+          switch (turn) {
+            case 2:
+              return call("type", {
+                ref: controlRef("First Name"),
+                text: "Alex",
+                storedFactId: "profile.firstName",
+              });
+            case 3:
+              return call("type", {
+                ref: controlRef("Email"),
+                text: "alex@synthetic.example",
+                storedFactId: "profile.email",
+              });
+            case 4:
+              return call("upload", {
+                ref: controlRef("Attach"),
+                documentId: `document_resume_resume_${jobId}_${resumeSha256}`,
+              });
+            case 5:
+              return call(
+                "submit_application",
+                { ref: actionRef("Submit Application") },
+                "send_paywall_aux",
+              );
+            case 6: {
+              const sendIdMatch = /sendCallId=([^\s,."\\]+)/u.exec(allText);
+              return call("record_send_outcome", {
+                sendCallId: sendIdMatch?.[1] ?? "send_paywall_aux",
+                outcome: "confirmed",
+                evidence: "Thank you for applying.",
+              });
+            }
+            default:
+              return call("finish", {
+                reason: "Submitted directly on employer ATS.",
+              });
+          }
+        },
+      },
+      documentManager: {
+        listResumeTemplates: () => [],
+        renderResumePreview: () => Promise.reject(Error("unused")),
+        renderResumeArtifact: () => Promise.reject(Error("unused")),
+      },
+      authorityRepository: guards,
+      readInputs: () =>
+        Promise.resolve({
+          profile: profile.read(),
+          settings: seed.settings,
+          searchPreferences: seed.searchPreferences,
+        }),
+      isPaused: () => Promise.resolve(false),
+      isHoldingCurrent: () => Promise.resolve(false),
+      authorizeSending: async ({ application, artifact }) => {
+        const envelope = createAutonomousEnvelope(
+          application.jobId,
+          artifact.sha256!,
+          [paywallServer.origin, atsServer.origin],
+        );
+        await guards.commitApplicationAuthorityEnvelope({
+          envelope,
+          expectedRevision: null,
+        });
+        return envelope;
+      },
+      onError,
+    });
+
+    await service.start();
+    applications.applyJobs(
+      { selection: { ids: [jobId] } },
+      "autonomous_submit",
+    );
+    const [app] = applications.forJobs([jobId]);
+    if (!app) throw new Error("Expected queued application.");
+
+    await vi.waitFor(
+      () => {
+        const current = applications.getApplication(app.id);
+        if (current?.state === "failed") {
+          throw new Error(`app failed: ${current.error ?? "unknown"}`);
+        }
+        expect(current?.state).toBe("submitted");
+      },
+      { timeout: 30_000 },
+    );
+
+    expect(onError).not.toHaveBeenCalled();
+    const work = applications.getWork(app.id);
+    expect(work?.reviewCard?.pageUrl).toBe(employerAtsUrl);
+    expect(
+      work?.reviewCard?.answers.map(({ question, answer }) => [
+        question,
+        answer,
+      ]),
+    ).toEqual([
+      ["First Name", "Alex"],
+      ["Email", "alex@synthetic.example"],
+    ]);
+    expect(work?.reviewCard?.attachments).toEqual([
+      expect.objectContaining({
+        field: "Attach",
+        fileName,
+        savedSha256: resumeSha256,
+      }),
+    ]);
+    expect(JSON.stringify(work?.reviewCard)).not.toContain("paywall");
+    expect(JSON.stringify(work?.reviewCard)).not.toContain("Apple Pay");
+  } finally {
+    service?.stop();
+    await browser?.close();
+    await new Promise<void>((resolve) =>
+      paywallServer.server.close(() => resolve()),
+    );
+    await new Promise<void>((resolve) =>
+      atsServer.server.close(() => resolve()),
+    );
+    jobs.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 45_000);
+
+test("own_browser handoff after searching a careers listing excludes search-box noise and raw answerLibrary keys in Chromium", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "nestor-own-browser-clean-"));
+  const dbPath = join(directory, "job-finder.sqlite");
+  const resumeBytes = Buffer.from("%PDF-1.4\nown-browser-clean-resume\n");
+  const resumeSha256 = createHash("sha256").update(resumeBytes).digest("hex");
+  const fileName = "alex-clean-handoff.pdf";
+  const resumePath = join(directory, fileName);
+  await writeFile(resumePath, resumeBytes);
+
+  const server = await startServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (req.method === "GET" && url.pathname === "/jobs") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+<html>
+<head><title>Open Roles</title></head>
+<body>
+  <main>
+    <section>
+      <h2>Join our team</h2>
+      <input id="q" type="text" aria-label="search" placeholder="search" />
+      <a href="/job/role-99">Senior Kotlin Developer</a>
+    </section>
+  </main>
+</body>
+</html>`);
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/job/role-99") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end(`<!doctype html>
+<html>
+<head><title>Senior Kotlin Developer</title></head>
+<body>
+  <main>
+    <h1>Senior Kotlin Developer</h1>
+    <form>
+      <label for="full-name">Full name</label>
+      <input id="full-name" name="fullName" type="text" required />
+      <label for="email">Email</label>
+      <input id="email" name="email" type="email" required />
+      <label for="pay">Expected pay (B2B - PLN/h netto)</label>
+      <input id="pay" name="pay" type="text" />
+      <label for="cv">CV</label>
+      <input id="cv" name="cv" type="file" accept=".pdf" />
+      <button type="button" id="apply-btn">Apply</button>
+    </form>
+  </main>
+</body>
+</html>`);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  const jobs = openJobStore(dbPath);
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | null = null;
+  let service: ReturnType<typeof createApplicationService> | null = null;
+
+  try {
+    const seed = createSeed();
+    seed.settings.applicationAutomationMode = "autonomous_submit";
+    seed.profile.baseResume.fileName = fileName;
+    seed.profile.baseResume.storagePath = resumePath;
+    seed.profile.baseResume.sha256 = resumeSha256;
+    const profile = createProfileStore(jobs);
+    profile.replace(seed.profile);
+    const jobsListUrl = `${server.origin}/jobs`;
+    const saved = jobs.saveFoundJobs({
+      searchId: null,
+      jobs: [
+        {
+          title: "Senior Kotlin Developer",
+          company: "CleanSheet Co",
+          location: "Remote",
+          workModes: ["remote"],
+          url: jobsListUrl,
+          applyUrl: jobsListUrl,
+          sourceId: "replica-clean-sheet",
+          sourceLabel: "CleanSheet",
+          sourceJobId: "clean-1",
+          postedAt: null,
+          salaryText: null,
+          salaryMin: null,
+          salaryMax: null,
+          salaryCurrency: null,
+          seniority: null,
+          employmentType: null,
+          summary: null,
+          description: "Kotlin role.",
+        },
+      ],
+    });
+    const [jobId] = saved.added as [number];
+    if (jobId === undefined) throw new Error("Expected saved job id.");
+    jobs.setStage([jobId], "shortlisted");
+    approveOriginalResumesForTests(jobs, [jobId]);
+
+    const applications = createApplicationStore(jobs);
+    const guards = createSendGuards(jobs);
+    const chromiumBrowser = await chromium.launch({ headless: true });
+    browser = chromiumBrowser;
+    const context = await chromiumBrowser.newContext();
+    const runtime = createBrowserAgentRuntime({
+      userDataDir: directory,
+      browserHost: {
+        connect: () => Promise.resolve(chromiumBrowser),
+        getOpenBrowser: () => Promise.resolve(chromiumBrowser),
+        close: () => chromiumBrowser.close(),
+        assertAutomationSafe: () => undefined,
+      },
+    });
+    const onError = vi.fn();
+    let turn = 0;
+
+    service = createApplicationService({
+      jobs,
+      applications,
+      browser: runtime,
+      concurrency: 1,
+      aiClient: {
+        ...createDeterministicJobFinderAiClient(),
+        chatWithTools: async () => {
+          turn += 1;
+          const currentPage = context
+            .pages()
+            .find((candidate) => !candidate.isClosed())!;
+          const observation = await createApplyPageHands(
+            createPlaywrightApplyPageMechanics(currentPage),
+          ).observe();
+          const controlRef = (label: string) =>
+            observation.controls.find((entry) =>
+              entry.label.toLowerCase().includes(label.toLowerCase()),
+            )!.ref;
+          const linkRef = (label: string) =>
+            observation.links.find((entry) => entry.label.includes(label))!.ref;
+          const call = (
+            name: string,
+            args: object,
+            id = `ob_turn_${turn}`,
+          ) => ({
+            toolCalls: [
+              {
+                id,
+                type: "function" as const,
+                function: { name, arguments: JSON.stringify(args) },
+              },
+            ],
+          });
+
+          switch (turn) {
+            case 1:
+              return call("type", {
+                ref: controlRef("search"),
+                text: "Kotlin",
+              });
+            case 2:
+              return call("follow_link", {
+                ref: linkRef("Senior Kotlin Developer"),
+              });
+            case 3:
+              return call("type", {
+                ref: controlRef("Full name"),
+                text: "Alex Synthetic",
+                storedFactId: "profile.fullName",
+                groundedIn: ["Profile full name"],
+              });
+            case 4:
+              return call("type", {
+                ref: controlRef("Email"),
+                text: "alex@synthetic.example",
+                storedFactId: "profile.email",
+                groundedIn: ["Profile email"],
+              });
+            case 5:
+              return call("type", {
+                ref: controlRef("Expected pay"),
+                text: "76",
+                storedFactId: "answerLibrary.form_answer_31",
+                groundedIn: [
+                  "Expected pay: 76 PLN/h net",
+                  "answerLibrary.form_answer_31",
+                ],
+              });
+            case 6:
+              return call("upload", {
+                ref: controlRef("CV"),
+                documentId: `document_resume_resume_${jobId}_${resumeSha256}`,
+              });
+            default:
+              return call("finish", {
+                reason: "Apply button blocked in this browser.",
+                needsPerson: true,
+                forPerson: [
+                  {
+                    onPage: "own_browser",
+                    instructions: "Open the employer page and press Apply.",
+                  },
+                ],
+              });
+          }
+        },
+      },
+      documentManager: {
+        listResumeTemplates: () => [],
+        renderResumePreview: () => Promise.reject(Error("unused")),
+        renderResumeArtifact: () => Promise.reject(Error("unused")),
+      },
+      authorityRepository: guards,
+      readInputs: () =>
+        Promise.resolve({
+          profile: profile.read(),
+          settings: seed.settings,
+          searchPreferences: seed.searchPreferences,
+        }),
+      isPaused: () => Promise.resolve(false),
+      isHoldingCurrent: () => Promise.resolve(false),
+      authorizeSending: async ({ application, artifact }) => {
+        const envelope = createAutonomousEnvelope(
+          application.jobId,
+          artifact.sha256!,
+          [server.origin],
+        );
+        await guards.commitApplicationAuthorityEnvelope({
+          envelope,
+          expectedRevision: null,
+        });
+        return envelope;
+      },
+      onError,
+    });
+
+    await service.start();
+    applications.applyJobs(
+      { selection: { ids: [jobId] } },
+      "autonomous_submit",
+    );
+    const [app] = applications.forJobs([jobId]);
+    if (!app) throw new Error("Expected queued application.");
+
+    await vi.waitFor(
+      () => {
+        const current = applications.getApplication(app.id);
+        if (current?.state === "failed") {
+          throw new Error(`app failed: ${current.error ?? "unknown"}`);
+        }
+        expect(current?.state).toBe("blocked");
+      },
+      { timeout: 30_000 },
+    );
+
+    expect(onError).not.toHaveBeenCalled();
+    const work = applications.getWork(app.id);
+    expect(work?.reviewCard?.pageUrl).toBe(`${server.origin}/job/role-99`);
+    expect(
+      work?.reviewCard?.answers.map(({ question, answer }) => [
+        question,
+        answer,
+      ]),
+    ).toEqual([
+      ["Full name", "Alex Synthetic"],
+      ["Email", "alex@synthetic.example"],
+      ["Expected pay (B2B - PLN/h netto)", "76"],
+    ]);
+    expect(work?.reviewCard?.attachments).toEqual([
+      expect.objectContaining({
+        field: "CV",
+        fileName,
+        savedSha256: resumeSha256,
+      }),
+    ]);
+    const serialized = JSON.stringify(work?.reviewCard?.answers);
+    expect(serialized).not.toContain("Kotlin");
+    const payAnswer = work?.reviewCard?.answers.find((entry) =>
+      entry.question.includes("Expected pay"),
+    );
+    expect(JSON.stringify(payAnswer?.groundedIn)).not.toContain(
+      "answerLibrary.form_answer_31",
+    );
+    expect(JSON.stringify(payAnswer?.groundedIn)).not.toContain(
+      "form_answer_31",
+    );
+  } finally {
+    service?.stop();
+    await browser?.close();
+    await new Promise<void>((resolve) => server.server.close(() => resolve()));
+    jobs.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+}, 45_000);

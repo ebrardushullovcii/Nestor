@@ -20,8 +20,11 @@ import {
 } from "@nestor/browser-runtime";
 import {
   browserAgentPermissionsOf,
+  isNonApplicationSearchAnswer,
   NESTOR_REQUEST_REJECTED_MESSAGE,
   normalizeFormQuestionPrompt,
+  sanitizeReviewGroundingEntries,
+  sanitizeReviewUserLabel,
 } from "@nestor/contracts";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -1455,11 +1458,40 @@ export function buildApplyReviewCard(input: {
     (pause) => pause.reviewDraft,
   )?.reviewDraft;
   const fullText = (text: string): string => (text.trim() ? text : "-");
-  const clampGrounding = (notes: readonly string[]): string[] =>
-    notes
-      .map((note) => note.trim())
-      .filter((note) => note.length > 0)
-      .map((note) => fullText(note));
+  const clampGrounding = (
+    notes: readonly string[],
+    answerSource?: string,
+  ): string[] =>
+    sanitizeReviewGroundingEntries(notes, { answerSource }).map((note) =>
+      fullText(note),
+    );
+
+  const answers = [
+    ...new Map(
+      filled.map((entry) => [entry.fieldKey ?? entry.label, entry]),
+    ).values(),
+  ]
+    .map((entry) => {
+      const source = fullText(
+        sanitizeReviewUserLabel(entry.answer.provenanceLabel),
+      );
+      return {
+        ...(entry.fieldKey ? { fieldKey: entry.fieldKey } : {}),
+        ...(entry.control ? { control: entry.control } : {}),
+        question: fullText(sanitizeReviewUserLabel(entry.label)),
+        answer: fullText(entry.answer.value),
+        source,
+        sourceId: entry.answer.sourceId,
+        written:
+          entry.answer.sourceKind === "generated" &&
+          !entry.answer.sourceId.startsWith("observed."),
+        groundedIn: clampGrounding(entry.answer.groundedIn, source),
+      };
+    })
+    .filter(
+      (answer) =>
+        !isNonApplicationSearchAnswer(answer, input.result.finalUrl ?? null),
+    );
 
   return ApplicationReviewCardSchema.parse({
     siteLabel: fullText(input.siteLabel),
@@ -1468,22 +1500,7 @@ export function buildApplyReviewCard(input: {
     ...(input.result.reviewObservedFieldKeys
       ? { observedFieldKeys: input.result.reviewObservedFieldKeys }
       : {}),
-    answers: [
-      ...new Map(
-        filled.map((entry) => [entry.fieldKey ?? entry.label, entry]),
-      ).values(),
-    ].map((entry) => ({
-      ...(entry.fieldKey ? { fieldKey: entry.fieldKey } : {}),
-      ...(entry.control ? { control: entry.control } : {}),
-      question: fullText(entry.label),
-      answer: fullText(entry.answer.value),
-      source: fullText(entry.answer.provenanceLabel),
-      sourceId: entry.answer.sourceId,
-      written:
-        entry.answer.sourceKind === "generated" &&
-        !entry.answer.sourceId.startsWith("observed."),
-      groundedIn: clampGrounding(entry.answer.groundedIn),
-    })),
+    answers,
     attachments: [
       ...new Map(
         attached.map((entry) => [entry.fieldKey ?? entry.controlLabel, entry]),

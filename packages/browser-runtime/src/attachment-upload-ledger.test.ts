@@ -801,3 +801,89 @@ test("an unconfirmed 200 carrier followed by a non-carrier 200 sync mentioning t
   );
   await expect.poll(outcome).toBe("rejected");
 });
+
+test("after storage accepted an upload, a navigation-aborted (ERR_ABORTED) non-carrier follow-up leaves it accepted", async () => {
+  const storage = await startServer();
+  storage.answers.set("/storage", { status: 204 });
+  const site = await startServer(`<form>
+    <label for="resume">Resume</label><input id="resume" name="resume" type="file">
+    <button id="submit-btn" type="button">Submit</button>
+  </form><script>
+    let savedKey = "";
+    const resume = document.getElementById("resume");
+    const submitBtn = document.getElementById("submit-btn");
+    resume.addEventListener("change", async () => {
+      const file = resume.files[0];
+      const headers = { "content-type": "application/json" };
+      const presign = await fetch("/presign", {
+        method: "POST", headers, body: JSON.stringify({ fileName: file.name }),
+      }).then((response) => response.json());
+      savedKey = presign.key;
+      const body = new FormData();
+      body.append("key", presign.key);
+      body.append("file", file);
+      await fetch(presign.url, { method: "POST", body });
+    });
+    submitBtn.addEventListener("click", () => {
+      // Simulate an enterprise ATS cancelling an in-flight background AJAX call
+      // carrying the upload key (net::ERR_ABORTED) as submit navigates away.
+      const controller = new AbortController();
+      fetch("/background-sync", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ uploadKey: savedKey }),
+        signal: controller.signal,
+      }).catch(() => {});
+      setTimeout(() => {
+        controller.abort();
+      }, 30);
+    });
+  </script>`);
+  site.answers.set("/presign", {
+    status: 200,
+    body: JSON.stringify({
+      url: storage.url + "/storage",
+      key: "uploads/nav-abort-123",
+    }),
+  });
+  site.answers.set("/background-sync", "hold");
+  site.answers.set("/confirmation", {
+    status: 200,
+    type: "text/html",
+    body: "<!doctype html><main><h1>Your application has been submitted.</h1></main>",
+  });
+  const page = await browser.newPage();
+  pages.push(page);
+  const session = createPlaywrightApplyPageSession({ page });
+  await page.goto(`${site.url}/form`);
+  const control = (await session.readPage()).controls.find(
+    (entry) => entry.id === "resume",
+  )!;
+  const file = resumeFile("nav-abort-resume.pdf");
+  await session.uploadFile(control.ref ?? `c${control.index}`, file);
+  await expect
+    .poll(
+      async () =>
+        (await session.readPage()).controls.find(
+          (entry) => entry.id === "resume",
+        )?.upload?.network,
+    )
+    .toBe("accepted");
+
+  try {
+    const failedPromise = page.waitForEvent("requestfailed", {
+      predicate: (request) => request.url().includes("/background-sync"),
+      timeout: 3000,
+    });
+    await page.locator("#submit-btn").click();
+    const failedRequest = await failedPromise;
+    expect(failedRequest.failure()?.errorText ?? "").toMatch(/ERR_ABORTED/i);
+    await page.goto(`${site.url}/confirmation`);
+    const afterRedirect = await session.readPage();
+    expect(afterRedirect.uploads).toEqual([
+      { fileName: file.name, network: "accepted" },
+    ]);
+  } finally {
+    site.release();
+  }
+});

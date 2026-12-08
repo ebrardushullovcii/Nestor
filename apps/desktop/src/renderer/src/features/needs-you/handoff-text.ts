@@ -1,4 +1,8 @@
-import type { ApplicationDetails } from "@nestor/contracts";
+import {
+  sanitizeReviewGroundingEntries,
+  sanitizeReviewUserLabel,
+  type ApplicationDetails,
+} from "@nestor/contracts";
 
 /**
  * Apply's own handle for a file it prepared or attached
@@ -26,11 +30,41 @@ function documentName(
 
 /**
  * What Apply handed over, in words for the person: each internal file handle
- * becomes the file's name (or what it is, when the name is not known).
+ * becomes the file's name (or what it is, when the name is not known), and
+ * internal saved-answer keys never leak raw.
  */
 export function handoffText(
   text: string,
   record: ApplicationDetails | null | undefined,
 ): string {
-  return text.replace(DOCUMENT_ID, (id) => documentName(id, record));
+  return sanitizeReviewUserLabel(
+    text.replace(DOCUMENT_ID, (id) => documentName(id, record)),
+    { resolveDocumentName: (id) => documentName(id, record) },
+  );
+}
+
+/** Format answer/letter `groundedIn` notes for the person without raw internal keys. */
+export function formatReviewGrounding(
+  entries: readonly string[] | undefined,
+  answerSource: string | null | undefined,
+  record: ApplicationDetails | null | undefined,
+): string[] {
+  return sanitizeReviewGroundingEntries(entries, {
+    answerSource,
+    resolveDocumentName: (id) => documentName(id, record),
+    humanizeFactKeys: true,
+    dedupe: true,
+  });
+}
+
+/** Format a review question or label without raw internal keys. */
+export function formatReviewLabel(
+  text: string,
+  answerSource: string | null | undefined,
+  record: ApplicationDetails | null | undefined,
+): string {
+  return sanitizeReviewUserLabel(text, {
+    answerSource,
+    resolveDocumentName: (id) => documentName(id, record),
+  });
 }

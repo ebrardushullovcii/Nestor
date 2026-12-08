@@ -733,4 +733,50 @@ describe("verified-upload-receipts", () => {
       "resume.pdf",
     ]);
   });
+
+  it("selectReviewWithSendSnapshot never merges cross-origin paywall answers onto a zero-answer submitted auxiliary snapshot", () => {
+    const snapshotReview = ApplicationReviewCardSchema.parse({
+      siteLabel: "Employer",
+      pageUrl: "https://ats.employer.test/acme/jobs/4092",
+      answers: [],
+      attachments: [
+        {
+          fieldKey: "https://ats.employer.test/acme/jobs/4092||field:file:0|CV",
+          field: "CV",
+          label: "Your CV",
+          fileName: "resume.pdf",
+          savedSha256: SHA_A,
+        },
+      ],
+      letter: null,
+      waitingOnYou: [],
+      preparedAt: "2026-12-08T06:45:36.000Z",
+    });
+    const paywallPrimaryReview = ApplicationReviewCardSchema.parse({
+      siteLabel: "Employer",
+      pageUrl:
+        "https://board.example.test/onboarding/step_3?context=paywall&plan=pro",
+      answers: [
+        {
+          question: "Pro Plan - $29.95/month",
+          answer: "Pro Plan - $29.95/month",
+          source: "shown on the form",
+          written: false,
+          groundedIn: [],
+        },
+      ],
+      attachments: [],
+      letter: null,
+      waitingOnYou: [],
+      preparedAt: "2026-12-08T06:44:00.000Z",
+    });
+
+    const selected = selectReviewWithSendSnapshot(
+      snapshotReview,
+      paywallPrimaryReview,
+    );
+    expect(selected?.pageUrl).toBe("https://ats.employer.test/acme/jobs/4092");
+    expect(selected?.answers).toEqual([]);
+    expect(selected?.attachments).toEqual(snapshotReview.attachments);
+  });
 });

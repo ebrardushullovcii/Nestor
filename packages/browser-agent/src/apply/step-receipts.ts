@@ -1,5 +1,6 @@
 import {
   isOpaqueControlValue,
+  isStandaloneSearchBoxLabel,
   isVerificationCodeControl,
   normalizeFormQuestionPrompt,
   type ApplyStepReceipt,
@@ -10,18 +11,37 @@ import { reviewFieldKey } from "./form-replay";
 import { questionPrompt } from "./policy-executor";
 import type { ApplyFormControl, ApplyFormObservation } from "./types";
 
-/** Navigation and credential controls stay out of retained applicant answers. */
+/** Navigation, search-box, and credential controls stay out of retained applicant answers. */
 export function isApplicantAnswerControl(control: ApplyFormControl): boolean {
-  return (
-    !control.pageChrome &&
-    !control.credentialRole &&
-    !isVerificationCodeControl({
+  if (
+    control.pageChrome ||
+    control.credentialRole ||
+    isVerificationCodeControl({
       ...control,
       autocomplete: "",
       name: "",
       id: "",
     })
-  );
+  ) {
+    return false;
+  }
+  if (
+    control.kind === "text" &&
+    !control.required &&
+    control.questionKind === "other" &&
+    control.selectedItems === undefined &&
+    control.options.length === 0
+  ) {
+    const directLabel = control.label.trim();
+    const placeholder = control.placeholder.trim();
+    if (
+      (directLabel && isStandaloneSearchBoxLabel(directLabel)) ||
+      (!directLabel && placeholder && isStandaloneSearchBoxLabel(placeholder))
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /** A composite choice can expose its machine ID in a second input. */

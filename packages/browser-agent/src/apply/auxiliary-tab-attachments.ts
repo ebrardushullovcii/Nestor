@@ -34,7 +34,7 @@ const POSTING_ID_QUERY_KEY_RE =
   /^(?:id|gh_jid|jid|job[_-]?id|req(?:uisition)?(?:[_-]?id)?|posting(?:[_-]?id)?|position(?:[_-]?id)?|role(?:[_-]?id)?|opening(?:[_-]?id)?|vacancy(?:[_-]?id)?)$/iu;
 
 const WIZARD_STEP_SEGMENT_RE =
-  /^(?:apply|application|cv|resume|upload|documents?|questions?|profile|personal|experience|education|review|summary|confirm|verify|submit|step[-_]?\d*|new|form|start|details|additional|eeo|consent|attachments?)$/iu;
+  /^(?:apply|application|cv|resume|upload|documents?|questions?|profile|personal|experience|education|review|summary|confirm(?:ation|ed)?|verify|submit(?:ted)?|complete(?:d)?|success|thank[-_]?you|thanks|step[-_]?\d*|new|form|start|details|additional|eeo|consent|attachments?)$/iu;
 
 /**
  * Determine whether two URLs on an auxiliary tab belong to the same
@@ -134,8 +134,8 @@ export function resolveAuxiliaryTabPrivacy(input: {
   const privateMailbox =
     isVerificationMailboxUrl(input.observation.url) ||
     input.privateAuxiliaryTabs.has(input.tabId);
-  const primaryUrl = input.primaryCandidateUrls.find(
-    (url): url is string => Boolean(url && !isVerificationMailboxUrl(url)),
+  const primaryUrl = input.primaryCandidateUrls.find((url): url is string =>
+    Boolean(url && !isVerificationMailboxUrl(url)),
   );
   const primaryOrigin = primaryUrl
     ? (URL.parse(primaryUrl)?.origin ?? null)
@@ -295,14 +295,14 @@ export function observedAuxiliaryAttachmentLifecycle(
   const upload = effectiveControl?.upload;
   const ambiguousSameNameInOtherControl = Boolean(
     !effectiveControl &&
-      observation.controls.some(
-        (candidate) =>
-          controlMatchesFile(candidate) &&
-          ((attempt.controlKey !== undefined &&
-            candidate.fileControlKey !== attempt.controlKey) ||
-            (candidate.fileControlKey !== undefined &&
-              otherOwnedControlKeys?.has(candidate.fileControlKey))),
-      ),
+    observation.controls.some(
+      (candidate) =>
+        controlMatchesFile(candidate) &&
+        ((attempt.controlKey !== undefined &&
+          candidate.fileControlKey !== attempt.controlKey) ||
+          (candidate.fileControlKey !== undefined &&
+            otherOwnedControlKeys?.has(candidate.fileControlKey))),
+    ),
   );
   const networkForFile =
     (sameName(upload?.selectedFileName ?? upload?.fileName)
@@ -314,7 +314,7 @@ export function observedAuxiliaryAttachmentLifecycle(
           ?.network);
   const errorTargetsOtherFile = Boolean(
     (upload?.selectedFileName && !sameName(upload.selectedFileName)) ||
-      (upload?.fileName && !sameName(upload.fileName)),
+    (upload?.fileName && !sameName(upload.fileName)),
   );
   const controlErrorForFile =
     Boolean(upload?.ariaInvalid || upload?.error) && !errorTargetsOtherFile;
@@ -342,15 +342,15 @@ export function observedAuxiliaryAttachmentLifecycle(
   }
   const inInput = Boolean(
     sameName(upload?.fileName) ||
-      upload?.inputFiles?.some((file) => sameName(file.name)),
+    upload?.inputFiles?.some((file) => sameName(file.name)),
   );
   const inNearby = Boolean(
     upload &&
-      textShowsFileNamePositively(
-        `${upload.described}\n${upload.nearby}`,
-        fileName,
-        { excludeInProgress: true, allowTruncated: true },
-      ),
+    textShowsFileNamePositively(
+      `${upload.described}\n${upload.nearby}`,
+      fileName,
+      { excludeInProgress: true, allowTruncated: true },
+    ),
   );
   const chipCounts = countPositiveNonEditableFileMentionsBySurface(
     observation,
@@ -369,7 +369,7 @@ export function observedAuxiliaryAttachmentLifecycle(
     Boolean(upload?.fileName && !sameName(upload.fileName)) ||
     Boolean(
       upload?.inputFiles?.length &&
-        !upload.inputFiles.some((file) => sameName(file.name)),
+      !upload.inputFiles.some((file) => sameName(file.name)),
     );
   if (chipVisible || inNearby || inInput) {
     attempt.sawVisibleEvidence = true;
@@ -487,19 +487,14 @@ export function resolveFinalReviewAttachments<
     string,
     "submitted" | "failed" | "uncertain" | "waiting"
   >;
-  sendAttachmentSnapshots: ReadonlyMap<
-    string,
-    ApplyAgentResult["attachments"]
-  >;
+  sendAttachmentSnapshots: ReadonlyMap<string, ApplyAgentResult["attachments"]>;
   auxiliarySendCallIds: ReadonlySet<string>;
   preSendReviewSnapshot?:
     | { attachments: ApplyAgentResult["attachments"] }
     | null
     | undefined;
   /** Verified attachments captured from a non-private auxiliary ATS tab for own_browser handoff. */
-  ownBrowserAuxiliaryAttachments?:
-    | ApplyAgentResult["attachments"]
-    | undefined;
+  ownBrowserAuxiliaryAttachments?: ApplyAgentResult["attachments"] | undefined;
 }): ApplyAgentResult["attachments"] {
   const {
     sendOutcome,

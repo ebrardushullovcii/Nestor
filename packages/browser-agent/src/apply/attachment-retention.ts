@@ -38,6 +38,14 @@ export interface PendingReplacedUpload {
   previousControlWasRetained?: boolean | undefined;
 }
 
+export interface DeferredUploadInvalidation {
+  origin: string | null | undefined;
+  pageUrl?: string | undefined;
+  field?: string | undefined;
+  fileName: string;
+  reason: ApplicationUploadInvalidation["reason"];
+}
+
 export interface TrackedAttemptedAttachment {
   entry: ApplyAgentResult["attachments"][number];
   screen: string;
@@ -73,6 +81,63 @@ export interface TrackedAttemptedAttachment {
   ref: string;
   observedWithoutControl?: true;
   pendingReplaced?: PendingReplacedUpload | undefined;
+  /**
+   * Real removal/rejection observed while a send was active; held off
+   * `invalidatedUploads` unless the send is explicitly recorded as failed.
+   */
+  deferredPostSendInvalidation?: DeferredUploadInvalidation | undefined;
+}
+
+export function flushDeferredPostSendInvalidations(params: {
+  auxiliaryTabId?: string | undefined;
+  attemptedAttachments: Map<string, TrackedAttemptedAttachment>;
+  reviewAttachments: Map<string, ApplyAgentResult["attachments"][number]>;
+  retainedAttachmentsSeen: Map<string, RetainedAttachmentSeen>;
+  uploadResets: RetainedAttachmentSeen[];
+  invalidatedUploads: Map<string, ApplicationUploadInvalidation>;
+}): void {
+  const {
+    auxiliaryTabId,
+    attemptedAttachments,
+    reviewAttachments,
+    retainedAttachmentsSeen,
+    uploadResets,
+    invalidatedUploads,
+  } = params;
+  for (const [key, attempt] of attemptedAttachments) {
+    const matchesTab = auxiliaryTabId
+      ? attempt.auxiliaryTabId === auxiliaryTabId
+      : !attempt.auxiliaryTabId;
+    if (!matchesTab || !attempt.deferredPostSendInvalidation) continue;
+    const deferred = attempt.deferredPostSendInvalidation;
+    attempt.deferredPostSendInvalidation = undefined;
+    if (retainedAttachmentsSeen.has(key)) {
+      const removed = retainedAttachmentsSeen.get(key)!;
+      uploadResets.push({
+        screen: removed.screen,
+        field: removed.field || deferred.field || attempt.entry.controlLabel,
+        fileName: removed.fileName,
+      });
+      retainedAttachmentsSeen.delete(key);
+    }
+    reviewAttachments.delete(key);
+    recordInvalidation(invalidatedUploads, deferred);
+  }
+}
+
+export function clearDeferredPostSendInvalidations(params: {
+  auxiliaryTabId?: string | undefined;
+  attemptedAttachments: Map<string, TrackedAttemptedAttachment>;
+}): void {
+  const { auxiliaryTabId, attemptedAttachments } = params;
+  for (const attempt of attemptedAttachments.values()) {
+    const matchesTab = auxiliaryTabId
+      ? attempt.auxiliaryTabId === auxiliaryTabId
+      : !attempt.auxiliaryTabId;
+    if (matchesTab) {
+      attempt.deferredPostSendInvalidation = undefined;
+    }
+  }
 }
 
 export function buildSameNameReplacementBaseline(input: {
@@ -826,6 +891,9 @@ export function reconcileTrackedAttachments(input: {
         attempt.pageUrl ??
         pageUrlFromFieldKey(attempt.entry.fieldKey));
 
+    const preservedByBoundVerification = Boolean(
+      preservedVerificationFieldKeys?.has(key),
+    );
     if (attempt.observedWithoutControl && !field) {
       if (isRejectedInObservationUploads(observation, attempt.entry.fileName)) {
         if (currentScreen) {
@@ -834,6 +902,16 @@ export function reconcileTrackedAttachments(input: {
             fileName: attempt.entry.fileName,
             status: "rejected",
           });
+        }
+        if (sendingFormActive || preservedByBoundVerification) {
+          attempt.deferredPostSendInvalidation = {
+            origin: durableOrigin,
+            pageUrl: attemptPageUrl,
+            field: attempt.entry.controlLabel,
+            fileName: attempt.entry.fileName,
+            reason: "rejected",
+          };
+          continue;
         }
         retainedAttachmentsSeen.delete(key);
         reviewAttachments.delete(key);
@@ -848,6 +926,7 @@ export function reconcileTrackedAttachments(input: {
       }
       if (!currentScreen) continue;
       if (isFileNameVisiblyPresentOnForm(observation, attempt.entry.fileName)) {
+        attempt.deferredPostSendInvalidation = undefined;
         reviewAttachments.set(key, attempt.entry);
         retainedAttachmentsSeen.set(key, {
           screen: current,
@@ -860,6 +939,19 @@ export function reconcileTrackedAttachments(input: {
           attempt.entry.fileName,
         );
       } else {
+        if (sendingFormActive || preservedByBoundVerification) {
+          if (retainedAttachmentsSeen.has(key)) {
+            const removed = retainedAttachmentsSeen.get(key)!;
+            attempt.deferredPostSendInvalidation = {
+              origin: durableOrigin,
+              pageUrl: attemptPageUrl,
+              field: removed.field || attempt.entry.controlLabel,
+              fileName: removed.fileName,
+              reason: "removed",
+            };
+          }
+          continue;
+        }
         if (retainedAttachmentsSeen.has(key)) {
           const removed = retainedAttachmentsSeen.get(key)!;
           uploadResets.push({
@@ -915,10 +1007,17 @@ export function reconcileTrackedAttachments(input: {
         : undefined,
     );
     const chipVisible = currentScreen && pageWideChipAllowed.has(key);
-    const preservedByBoundVerification = Boolean(
-      preservedVerificationFieldKeys?.has(key),
-    );
     if (!field && lifecycle.state === "rejected") {
+      if (sendingFormActive || preservedByBoundVerification) {
+        attempt.deferredPostSendInvalidation = {
+          origin: durableOrigin,
+          pageUrl: attemptPageUrl,
+          field: attempt.entry.controlLabel,
+          fileName: attempt.entry.fileName,
+          reason: "rejected",
+        };
+        continue;
+      }
       if (currentScreen) {
         liveStatuses.push({
           field: attempt.entry.controlLabel,
@@ -962,11 +1061,20 @@ export function reconcileTrackedAttachments(input: {
       }
       if (chipVisible) {
         attempt.sawVisibleEvidence = true;
-      } else if (
-        attempt.sawVisibleEvidence &&
-        !sendingFormActive &&
-        !preservedByBoundVerification
-      ) {
+      } else if (attempt.sawVisibleEvidence) {
+        if (sendingFormActive || preservedByBoundVerification) {
+          if (retainedAttachmentsSeen.has(key)) {
+            const removed = retainedAttachmentsSeen.get(key)!;
+            attempt.deferredPostSendInvalidation = {
+              origin: durableOrigin,
+              pageUrl: attemptPageUrl,
+              field: removed.field || attempt.entry.controlLabel,
+              fileName: removed.fileName,
+              reason: "removed",
+            };
+          }
+          continue;
+        }
         if (retainedAttachmentsSeen.has(key)) {
           const removed = retainedAttachmentsSeen.get(key)!;
           uploadResets.push({
@@ -1031,6 +1139,21 @@ export function reconcileTrackedAttachments(input: {
           status: lifecycle.uploadStatus,
           ...(lifecycle.error ? { error: lifecycle.error } : {}),
         });
+      }
+      // While a main-tab send is active or waiting on verification, a form
+      // that clears its file inputs on submit must not erase pre-send receipts
+      // or record bogus post-submit invalidations. If the send later fails,
+      // clearing `sendingForm` flushes any deferred invalidation immediately
+      // before re-reconciling the current screen.
+      if (sendingFormActive || preservedByBoundVerification) {
+        attempt.deferredPostSendInvalidation = {
+          origin: durableOrigin,
+          pageUrl: attemptPageUrl,
+          field: fieldLabel,
+          fileName: attempt.entry.fileName,
+          reason: lifecycle.state === "rejected" ? "rejected" : "removed",
+        };
+        continue;
       }
       const confirmedBefore =
         reviewAttachments.get(key)?.fileName.toLowerCase() ===
@@ -1116,6 +1239,7 @@ export function reconcileTrackedAttachments(input: {
       }
       attempt.pendingReplaced = undefined;
     }
+    attempt.deferredPostSendInvalidation = undefined;
     clearInvalidation(
       invalidatedUploads,
       durableOrigin,

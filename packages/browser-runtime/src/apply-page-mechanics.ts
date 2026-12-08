@@ -889,7 +889,27 @@ export function collectApplyDocumentSnapshot(
       !element.closest(
         "article, aside, main, nav, section, form, [role='main'], [role='form']",
       ));
+  const isStandaloneSearchControl = (element: Element): boolean => {
+    const input = element instanceof HTMLInputElement ? element : null;
+    const type = input?.type.toLowerCase() ?? "";
+    const role = (element.getAttribute("role") ?? "").toLowerCase();
+    if (type !== "search" && role !== "searchbox") return false;
+    if (
+      role === "combobox" ||
+      element.getAttribute("aria-autocomplete") ||
+      element.getAttribute("aria-controls") ||
+      element.getAttribute("aria-owns") ||
+      element.hasAttribute("list") ||
+      input?.required ||
+      element.getAttribute("aria-required") === "true" ||
+      element.closest("[role='combobox']")
+    ) {
+      return false;
+    }
+    return true;
+  };
   const inPageChrome = (element: Element) => {
+    if (isStandaloneSearchControl(element)) return true;
     for (let node: Element | null = element; node; node = parentOf(node))
       if (chromeLandmark(node)) return true;
     return false;

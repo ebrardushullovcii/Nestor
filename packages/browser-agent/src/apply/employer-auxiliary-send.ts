@@ -229,7 +229,12 @@ export function buildLiveEmployerAuxiliaryPrePressSnapshot(input: {
     redactText,
   } = input;
   const tabState = auxiliaryTabForms.get(activeAuxTabId);
-  if (!tabState?.hasFormWork) return null;
+  if (
+    !tabState ||
+    (!tabState.hasFormWork && tabState.reviewFilled.size === 0)
+  ) {
+    return null;
+  }
   const backingRefs = new Set(
     observation.controls
       .filter((control) =>
