@@ -5,6 +5,10 @@ import type {
 } from "@nestor/contracts";
 import { fingerprint } from "./listing-html";
 import { htmlToPlainText } from "./listing-detail-extraction";
+import {
+  createPaginationWindowTracker,
+  parseRelativePostingDate,
+} from "./pagination-exhaustion";
 type Data = Record<string, unknown>;
 type Address = { board: string; endpoint: string; detail: string | null };
 type Detail = {
@@ -30,12 +34,14 @@ interface Adapter {
     data: Data,
     row: Data,
     address: Address,
+    referenceMs: number,
   ): {
     url: string;
     location: string;
     company?: string;
     id?: string;
     extra?: string;
+    postedAt?: string | null;
   };
   detailUrl(address: Address): string;
   detail(data: Data, card: ListingCard): Detail;
@@ -103,10 +109,11 @@ const SOURCE_CAPABILITY_RULES: readonly Adapter[] = [
       searchText: "",
     }),
     listUrl: (address) => address.endpoint + "/jobs",
-    card: (_data, row, address) => ({
+    card: (_data, row, address, referenceMs) => ({
       url: address.board + string(row.externalPath),
       location: string(row.locationsText),
       id: Array.isArray(row.bulletFields) ? string(row.bulletFields[0]) : "",
+      postedAt: parseRelativePostingDate(string(row.postedOn), referenceMs),
     }),
     detailUrl: (address) => address.endpoint + address.detail,
     detail(data) {
@@ -146,7 +153,7 @@ const SOURCE_CAPABILITY_RULES: readonly Adapter[] = [
     rows: "jobs",
     total: () => null,
     listUrl: (address) => address.endpoint,
-    card: (data, row, address) => ({
+    card: (data, row, address, referenceMs) => ({
       url: string(row.shortcode)
         ? address.board + "/j/" + encodeURIComponent(string(row.shortcode))
         : string(row.url),
@@ -161,6 +168,10 @@ const SOURCE_CAPABILITY_RULES: readonly Adapter[] = [
       ]
         .filter(Boolean)
         .join("\n"),
+      postedAt: parseRelativePostingDate(
+        string(row.published_on) || string(row.created_at),
+        referenceMs,
+      ),
     }),
     detailUrl: (address) =>
       new URL(
@@ -204,13 +215,41 @@ export async function collectAtsFeed(
   input: ListingSearchReader & {
     source: { id: string; label: string; url: string };
     onPage?: (cards: ListingCard[]) => Promise<void> | void;
+    postedWithinCutoffMs?: number | null;
+    postedWithinDays?: number | null;
+    depth?: "quick" | "thorough";
+    knownUrls?: (
+      urls: readonly string[],
+    ) => readonly string[] | Promise<readonly string[]>;
+    seenUrls?: (
+      cards: readonly ListingCard[],
+    ) => readonly string[] | Promise<readonly string[]>;
   },
 ): Promise<SourceInventory | null> {
   const board = boardOf(input.source.url);
   if (!board || board.detail) return null;
   const cards = new Map<string, ListingCard>();
+  const seenInRun = new Set<string>();
+  const referenceMs =
+    typeof input.postedWithinCutoffMs === "number" &&
+    Number.isFinite(input.postedWithinCutoffMs) &&
+    typeof input.postedWithinDays === "number" &&
+    Number.isFinite(input.postedWithinDays)
+      ? input.postedWithinCutoffMs + input.postedWithinDays * 86_400_000
+      : Date.now();
+  const tracker = createPaginationWindowTracker({
+    ...(input.postedWithinCutoffMs !== undefined
+      ? { postedWithinCutoffMs: input.postedWithinCutoffMs }
+      : {}),
+    ...(input.postedWithinDays !== undefined
+      ? { postedWithinDays: input.postedWithinDays }
+      : {}),
+    ...(input.depth ? { depth: input.depth } : {}),
+  });
   let pagesRead = 0,
     total: number | null = null;
+  let stoppedAtBoundary = false;
+  let stopNote: string | null = null;
   const issues = new Set<string>();
   for (let offset = 0; ; ) {
     input.signal?.throwIfAborted();
@@ -228,13 +267,14 @@ export async function collectAtsFeed(
     if (reported !== null && total !== null && reported < total)
       issues.add("The reported total shrank during pagination.");
     total = reported === null ? null : Math.max(total ?? 0, reported);
-    const fresh: ListingCard[] = [];
+    const pageCardMap = new Map<string, ListingCard>();
+    const freshUrls = new Set<string>();
     for (const value of rows as unknown[]) {
       const row = object(value),
         title = string(row.title);
       let facts: ReturnType<Adapter["card"]>;
       try {
-        facts = board.adapter.card(data, row, board);
+        facts = board.adapter.card(data, row, board, referenceMs);
         const url = new URL(facts.url);
         if (
           !title.trim() ||
@@ -246,7 +286,7 @@ export async function collectAtsFeed(
         issues.add("A malformed listing was skipped.");
         continue;
       }
-      const previous = cards.get(facts.url),
+      const previous = pageCardMap.get(facts.url) ?? cards.get(facts.url),
         location =
           previous?.locationHint && previous.locationHint !== facts.location
             ? [...new Set([previous.locationHint, facts.location])].join("; ")
@@ -261,24 +301,52 @@ export async function collectAtsFeed(
         locationHint: location,
         ...(facts.company ? { companyHint: facts.company } : {}),
         ...(facts.id ? { sourceJobId: facts.id } : {}),
+        ...(facts.postedAt ? { postedAt: facts.postedAt } : {}),
       };
-      cards.set(card.url, card);
-      if (!previous) fresh.push(card);
+      pageCardMap.set(card.url, card);
+      if (!seenInRun.has(card.url)) {
+        seenInRun.add(card.url);
+        freshUrls.add(card.url);
+      }
     }
-    await input.onPage?.(fresh);
+    const pageCards = [...pageCardMap.values()];
+    const freshRaw = pageCards.filter((card) => freshUrls.has(card.url));
+    let knownSet: Set<string> | undefined;
+    if (
+      input.depth === "quick" &&
+      (input.knownUrls || input.seenUrls) &&
+      pageCards.length > 0
+    ) {
+      const urls = pageCards.map((card) => card.url);
+      const [knownList, seenList] = await Promise.all([
+        input.knownUrls ? input.knownUrls(urls) : [],
+        input.seenUrls ? input.seenUrls(pageCards) : [],
+      ]);
+      knownSet = new Set([...knownList, ...seenList]);
+    }
+    const evaluation = tracker.evaluatePage(pageCards, knownSet);
+    const keepUrls = new Set(evaluation.keepCards.map((card) => card.url));
+    const freshInWindow = freshRaw.filter((card) => keepUrls.has(card.url));
+    for (const card of evaluation.keepCards) cards.set(card.url, card);
+    if (freshInWindow.length) await input.onPage?.(freshInWindow);
     offset += rows.length;
-    if (total === null || offset >= total || !rows.length || !fresh.length)
+    if (evaluation.stopReason) {
+      stoppedAtBoundary = true;
+      stopNote = evaluation.stopNote;
+      break;
+    }
+    if (total === null || offset >= total || !rows.length || !freshRaw.length)
       break;
   }
   if (total === null)
     issues.add(
       "The provider did not report a total; this page cannot prove complete coverage.",
     );
+  const outsideWindowCount = tracker.outsideWindowCount;
   const complete =
-    cards.size > 0 &&
+    issues.size === 0 &&
     total !== null &&
-    cards.size >= total &&
-    issues.size === 0;
+    (stoppedAtBoundary || (seenInRun.size > 0 && seenInRun.size >= total));
   return {
     cards: [...cards.values()],
     lane: "http",
@@ -286,8 +354,11 @@ export async function collectAtsFeed(
     pagesRead,
     complete,
     requiresBrowser: !complete,
+    ...(outsideWindowCount > 0 ? { outsideWindowCount } : {}),
+    ...(stoppedAtBoundary ? { stoppedAtBoundary: true } : {}),
     notes: [
-      `${cards.size} distinct listings collected from ${pagesRead} public provider pages${total !== null ? `; ${total} reported by the site` : ""}; ${complete ? "all reported listings covered" : "coverage incomplete"}.`,
+      `${cards.size} distinct listings collected from ${pagesRead} public provider pages${total !== null ? `; ${total} reported by the site` : ""}; ${complete ? (stoppedAtBoundary ? "all in-window listings covered" : "all reported listings covered") : "coverage incomplete"}.`,
+      ...(stopNote ? [stopNote] : []),
       ...issues,
     ],
   };

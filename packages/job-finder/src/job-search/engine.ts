@@ -11,8 +11,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { withTraceScope } from "@nestor/core/run-trace";
 import { fitWireContext } from "./fit-input";
 import {
+  buildRoleScreenWorkPlaces,
+  cardScreeningFingerprint,
   collectSource,
   screenCards,
+  selectRelevantDirectories,
   readListings,
   fitJobs,
   roleGoalsKey,
@@ -59,6 +62,10 @@ export interface JobSearchEngine {
       onCards?: (cards: ListingCard[]) => Promise<void>;
       message(text: string): void;
       knownUrls(urls: readonly string[]): readonly string[];
+      seenUrls?(
+        cards: readonly Pick<SeenListingCard, "url" | "cardFingerprint">[],
+        roleGoalsKey: string,
+      ): readonly string[];
       collectedUrls?(urls: readonly string[]): readonly string[];
       /** Index page addresses this search has read on the site; pages read here are added. */
       indexPages?: Set<string>;
@@ -228,6 +235,35 @@ export function createListingSearchEngine(deps: {
       }
     });
   };
+
+  const MS_PER_DAY = 86_400_000;
+  const postedWithinDaysOf = (
+    postedWithin: JobSearchSettings["postedWithin"],
+  ): number | null =>
+    postedWithin === "week" ? 7 : postedWithin === "month" ? 30 : null;
+  const roleScreenGoalsFor = (
+    context: JobSearchContext,
+    settings: JobSearchSettings,
+  ) => ({
+    targetRoles: context.searchPreferences.targetRoles,
+    relatedRoles: context.searchPreferences.jobFamilies,
+    strategy:
+      settings.depth === "thorough"
+        ? ("wide_net" as const)
+        : ("related_roles" as const),
+    request: settings.note,
+    workPlaces: buildRoleScreenWorkPlaces({
+      profile: context.profile,
+      searchPreferences: context.searchPreferences,
+      remoteCountsAsAnyLocation: context.remoteCountsAsAnyLocation ?? true,
+      ...(context.countryOptionFallbacks?.length
+        ? { countryOptionFallbacks: context.countryOptionFallbacks }
+        : {}),
+      ...(context.savedAnswers?.length
+        ? { savedAnswers: context.savedAnswers }
+        : {}),
+    }),
+  });
 
   return {
     async collectSource(input) {
@@ -489,6 +525,12 @@ export function createListingSearchEngine(deps: {
             ...(result.warning ? [result.warning] : []),
           ],
           ...(earlier ? { resumed: true } : {}),
+          ...(result.agentMetadata?.outsideWindowCount !== undefined
+            ? { outsideWindowCount: result.agentMetadata.outsideWindowCount }
+            : {}),
+          ...(result.agentMetadata?.stoppedAtBoundary
+            ? { stoppedAtBoundary: true }
+            : {}),
           ...(!complete && !needsYou ? { cutShort: true } : {}),
         };
         if (input.navigation) {
@@ -509,6 +551,13 @@ export function createListingSearchEngine(deps: {
         }
         return inventory;
       };
+      const screenGoals = roleScreenGoalsFor(context, settings);
+      const screenGoalsKey = roleGoalsKey(screenGoals);
+      const postedWithinDays = postedWithinDaysOf(settings.postedWithin);
+      const postedWithinCutoffMs =
+        postedWithinDays !== null
+          ? Date.now() - postedWithinDays * MS_PER_DAY
+          : null;
       const collectInput: Parameters<typeof collectSource>[0] = {
         browserAccessAuthorized,
         source: { id: target.id, label: target.label, url: target.startingUrl },
@@ -516,6 +565,39 @@ export function createListingSearchEngine(deps: {
         ...(input.indexPages ? { indexPages: input.indexPages } : {}),
         ...(input.skipReadIndexPages ? { skipReadIndexPages: true } : {}),
         ...(input.pageLog ? { pageLog: input.pageLog } : {}),
+        ...(postedWithinCutoffMs !== null
+          ? { postedWithinCutoffMs, postedWithinDays }
+          : {}),
+        depth: settings.depth,
+        knownUrls: (urls) => input.knownUrls(urls),
+        ...(input.seenUrls
+          ? {
+              seenUrls: (cards: readonly ListingCard[]) =>
+                input.seenUrls?.(
+                  cards.map((card) => ({
+                    url: card.url,
+                    cardFingerprint: cardScreeningFingerprint(card),
+                  })),
+                  screenGoalsKey,
+                ) ?? [],
+            }
+          : {}),
+        selectDirectories: (directories) =>
+          withTraceScope(
+            { sourceId: target.id, sourceUrl: target.startingUrl },
+            () =>
+              selectRelevantDirectories({
+                ...modelContext(),
+                client,
+                conversationKey: modelConversationKeys.listingScreening(
+                  context.profile,
+                ),
+                onUsage,
+                signal,
+                goals: screenGoals,
+                directories,
+              }),
+          ),
         readPage:
           input.lane === "http"
             ? readPage
@@ -551,15 +633,7 @@ export function createListingSearchEngine(deps: {
         : { ...inventory, blockedBy };
     },
     screenCards: (input) => {
-      const goals = {
-        targetRoles: input.context.searchPreferences.targetRoles,
-        relatedRoles: input.context.searchPreferences.jobFamilies,
-        strategy:
-          input.settings.depth === "thorough"
-            ? ("wide_net" as const)
-            : ("related_roles" as const),
-        request: input.settings.note,
-      };
+      const goals = roleScreenGoalsFor(input.context, input.settings);
       const key = roleGoalsKey(goals);
       let cache = decisions.get(key);
       if (!cache) {

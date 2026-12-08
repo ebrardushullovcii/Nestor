@@ -98,6 +98,8 @@ export interface AgentConfig extends BrowserPermissionPolicy {
 export interface AgentResult {
   listingIndexUrl?: string;
   pagesCovered?: number;
+  outsideWindowCount?: number;
+  stoppedAtBoundary?: boolean;
   coveredPageUrls?: string[];
   deferredListingPageUrls?: string[];
   duplicateListingPageUrls?: string[];

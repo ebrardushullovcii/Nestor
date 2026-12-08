@@ -23,7 +23,8 @@ test("listing text skips site navigation landmarks and keeps the job's requireme
 test("strips non-semantic div sidebar navigation chrome on body fallback while keeping the full job description", () => {
   const sidebarLinks = Array.from(
     { length: 25 },
-    (_, index) => `<li><a href="/category/${index}">Category ${index} Jobs</a></li>`,
+    (_, index) =>
+      `<li><a href="/category/${index}">Category ${index} Jobs</a></li>`,
   ).join("");
   const html = `<!doctype html><html><body>
     <div class="left-sidebar">
@@ -57,7 +58,9 @@ test("strips non-semantic div sidebar navigation chrome on body fallback while k
   expect(result.text).toContain("Staff Distributed Systems Engineer");
   expect(result.text).toContain("Northwind Labs");
   expect(result.text).toContain("low-latency distributed storage services");
-  expect(result.text).toContain("6+ years building backend systems in Go or Rust.");
+  expect(result.text).toContain(
+    "6+ years building backend systems in Go or Rust.",
+  );
   expect(result.text).not.toContain("Join Board");
   expect(result.text).not.toContain("Board Frontpage");
   expect(result.text).not.toContain("Category 0 Jobs");
@@ -81,7 +84,9 @@ test("strips unclassed high-link-density div navigation blocks even when sharing
   const result = readListingHtml(html, "Frontend Platform Engineer");
   expect(result.detailHeading).toBe(true);
   expect(result.text).toContain("Frontend Platform Engineer");
-  expect(result.text).toContain("Own our design system, component architecture");
+  expect(result.text).toContain(
+    "Own our design system, component architecture",
+  );
   expect(result.text).not.toContain("Browse Topic 0");
   expect(result.text).not.toContain("Browse Topic 11");
 });
@@ -297,4 +302,187 @@ test("preserves job text after self-closing <svg/>, commented <!-- <svg> -->, an
   );
   expect(pageText).not.toContain("Closed modal content should stay hidden.");
   expect(pageText).not.toContain("svg-title-noise");
+});
+
+test("readInventoryHtml excludes non-contiguous jump-to-last-page pagination links and prefers sequential next", () => {
+  const numberedWithTrailingGap = `<!doctype html><html><body><main>
+    <article class="job"><a href="/jobs/1">Backend Engineer</a><p>Acme</p><time datetime="2026-12-07T09:00:00Z">1d</time></article>
+    <nav aria-label="Pagination">
+      <a href="/jobs?page=1">1</a>
+      <a href="/jobs?page=2">2</a>
+      <a href="/jobs?page=3">3</a>
+      <span>...</span>
+      <a href="/jobs?page=201">201</a>
+      <a href="/jobs?page=202">202</a>
+    </nav>
+  </main></body></html>`;
+  const parsedGap = readInventoryHtml(
+    numberedWithTrailingGap,
+    "https://board.example.test/jobs",
+    { id: "s", label: "Board" },
+  );
+  expect(parsedGap.next).toEqual([
+    "https://board.example.test/jobs?page=1",
+    "https://board.example.test/jobs?page=2",
+    "https://board.example.test/jobs?page=3",
+  ]);
+  expect(parsedGap.next).not.toContain(
+    "https://board.example.test/jobs?page=201",
+  );
+  expect(parsedGap.next).not.toContain(
+    "https://board.example.test/jobs?page=202",
+  );
+
+  const withExplicitNext = `<!doctype html><html><body><main>
+    <article class="job"><a href="/jobs/1">Backend Engineer</a><p>Acme</p></article>
+    <nav aria-label="Pagination">
+      <a href="/jobs?page=2" rel="next">Next</a>
+      <a href="/jobs?page=2">2</a>
+      <a href="/jobs?page=3">3</a>
+      <a href="/jobs?page=202">202</a>
+    </nav>
+  </main></body></html>`;
+  const parsedExplicit = readInventoryHtml(
+    withExplicitNext,
+    "https://board.example.test/jobs",
+    { id: "s", label: "Board" },
+  );
+  expect(parsedExplicit.next).toEqual([
+    "https://board.example.test/jobs?page=2",
+  ]);
+});
+
+test("readInventoryHtml parses relative BEM date classes, JSON-LD datePosted, and directoryEntries/cardDirectories", () => {
+  const html = `<!doctype html><html><head>
+    <script type="application/ld+json">${JSON.stringify({
+      "@type": "JobPosting",
+      title: "Staff Platform Engineer",
+      url: "https://board.example.test/jobs/ld-1",
+      hiringOrganization: { name: "Northwind" },
+      datePosted: "2026-12-06",
+      jobLocationType: "TELECOMMUTE",
+    })}</script>
+  </head><body><main>
+    <section class="jobs">
+      <h2>Programming</h2>
+      <ul>
+        <li class="feature"><a href="/jobs/eng-1"><h2>Full-Stack Engineer</h2><span class="listing-card__date">4d</span><span class="region">Anywhere in the World</span></a></li>
+      </ul>
+      <a href="/categories/remote-programming-jobs">View all 120 Programming jobs</a>
+    </section>
+    <section class="jobs">
+      <h2>Customer Support</h2>
+      <ul>
+        <li class="feature"><a href="/jobs/sup-1"><h2>Support Specialist</h2><span class="listing-card__date">29d</span><span class="region">USA Only</span></a></li>
+      </ul>
+      <a href="/categories/remote-customer-support-jobs">View all 80 Support jobs</a>
+    </section>
+  </main></body></html>`;
+
+  const parsed = readInventoryHtml(
+    html,
+    "https://board.example.test/remote-jobs",
+    {
+      id: "s",
+      label: "Board",
+    },
+  );
+  const eng = parsed.cards.find((c) => c.url.endsWith("/jobs/eng-1"));
+  const sup = parsed.cards.find((c) => c.url.endsWith("/jobs/sup-1"));
+  const ld = parsed.cards.find((c) => c.url.endsWith("/jobs/ld-1"));
+  expect(eng?.postedAt).toBeTruthy();
+  expect(sup?.postedAt).toBeTruthy();
+  expect(Date.parse(eng!.postedAt!)).toBeGreaterThan(
+    Date.parse(sup!.postedAt!),
+  );
+  expect(ld?.postedAt).toBe("2026-12-06T00:00:00.000Z");
+  expect(parsed.directoryEntries).toEqual([
+    {
+      url: "https://board.example.test/categories/remote-programming-jobs",
+      label: "View all 120 Programming jobs",
+    },
+    {
+      url: "https://board.example.test/categories/remote-customer-support-jobs",
+      label: "View all 80 Support jobs",
+    },
+  ]);
+  expect(
+    parsed.cardDirectories.get("https://board.example.test/jobs/eng-1"),
+  ).toEqual(["https://board.example.test/categories/remote-programming-jobs"]);
+  expect(
+    parsed.cardDirectories.get("https://board.example.test/jobs/sup-1"),
+  ).toEqual([
+    "https://board.example.test/categories/remote-customer-support-jobs",
+  ]);
+});
+
+test("readInventoryHtml gives explicit current page precedence, ignores self-link Next, preserves JSON-LD datePosted over generic dates, and keeps standalone duplicate cards unowned", () => {
+  const paginationHtml = `<!doctype html><html><body><main>
+    <article class="job"><p class="company">Acme</p><h2><a href="/jobs/1">Backend Engineer</a></h2><p>Remote</p></article>
+    <nav aria-label="Pagination">
+      <a href="/jobs?page=1" rel="next">Next</a>
+      <a href="/jobs?page=1" aria-current="page">1</a>
+      <a href="/jobs?page=2">2</a>
+      <span>...</span>
+      <a href="/jobs?page=97">97</a>
+      <a href="/jobs?page=99">99</a>
+    </nav>
+  </main></body></html>`;
+  const parsedNav = readInventoryHtml(
+    paginationHtml,
+    "https://board.example.test/jobs?page=1",
+    { id: "s", label: "Board" },
+  );
+  expect(parsedNav.next).toEqual(["https://board.example.test/jobs?page=2"]);
+
+  const dateAndStandaloneHtml = `<!doctype html><html><head>
+    <script type="application/ld+json">${JSON.stringify([
+      {
+        "@type": "JobPosting",
+        title: "Fresh LD Engineer",
+        url: "https://board.example.test/jobs/fresh-ld",
+        hiringOrganization: { name: "Northwind" },
+        datePosted: "2026-12-07",
+      },
+      {
+        "@type": "JobPosting",
+        title: "Undated HTML Engineer",
+        url: "https://board.example.test/jobs/undated-html",
+        hiringOrganization: { name: "Northwind" },
+        datePosted: "2026-12-06",
+      },
+    ])}</script>
+  </head><body><main>
+    <article class="job">
+      <p class="company">Northwind</p>
+      <h2><a href="/jobs/fresh-ld">Fresh LD Engineer</a></h2>
+      <p>Remote</p>
+      <span class="contract-start-date">2024-01-01</span>
+    </article>
+    <article class="job">
+      <p class="company">Northwind</p>
+      <h2><a href="/jobs/undated-html">Undated HTML Engineer</a></h2>
+      <p>Remote</p>
+    </article>
+    <section class="jobs">
+      <article class="job"><p class="company">Acme</p><h2><a href="/jobs/shared">Platform Engineer</a></h2><p>Remote</p></article>
+      <a href="/categories/sales">View all Sales jobs</a>
+    </section>
+    <article class="job"><p class="company">Acme</p><h2><a href="/jobs/shared">Platform Engineer</a></h2><p>Remote</p></article>
+  </main></body></html>`;
+  const parsedCards = readInventoryHtml(
+    dateAndStandaloneHtml,
+    "https://board.example.test/jobs",
+    { id: "s", label: "Board" },
+  );
+  expect(
+    parsedCards.cards.find((c) => c.url.endsWith("/jobs/fresh-ld"))?.postedAt,
+  ).toBe("2026-12-07T00:00:00.000Z");
+  expect(
+    parsedCards.cards.find((c) => c.url.endsWith("/jobs/undated-html"))
+      ?.postedAt,
+  ).toBe("2026-12-06T00:00:00.000Z");
+  expect(
+    parsedCards.cardDirectories.has("https://board.example.test/jobs/shared"),
+  ).toBe(false);
 });

@@ -506,7 +506,9 @@ export function createSearchPipeline(input: {
             retryAt: Date.now() + retryAfterMs,
           });
         } else {
-          noteMissingSource("rate_limit_continuation", card.sourceId, 1, [card]);
+          noteMissingSource("rate_limit_continuation", card.sourceId, 1, [
+            card,
+          ]);
         }
       }
     }
@@ -573,79 +575,84 @@ export function createSearchPipeline(input: {
     input.browser(
       source,
       async (browserSignal) => {
-      // Each listing is kept as soon as its browser read ends, so a
-      // restart does not lose the reads a long group had finished.
-      const handled = new Set<ListingCard>();
-      const keep = (
-        cards: readonly ListingCard[],
-        result: ReadListingResult,
-      ) => {
-        signal.throwIfAborted();
-        browserSignal.throwIfAborted();
-        const own = group.filter(
-          (card) =>
-            !handled.has(card) &&
-            cards.some(
-              (read) =>
-                read.url === card.url && read.sourceId === card.sourceId,
+        // Each listing is kept as soon as its browser read ends, so a
+        // restart does not lose the reads a long group had finished.
+        const handled = new Set<ListingCard>();
+        const keep = (
+          cards: readonly ListingCard[],
+          result: ReadListingResult,
+        ) => {
+          signal.throwIfAborted();
+          browserSignal.throwIfAborted();
+          const own = group.filter(
+            (card) =>
+              !handled.has(card) &&
+              cards.some(
+                (read) =>
+                  read.url === card.url && read.sourceId === card.sourceId,
+              ),
+          );
+          for (const card of own) handled.add(card);
+          const { requeuedUrls, settledFailures } = splitRateLimited(
+            own,
+            result,
+            "browser",
+          );
+          const indexes = new Map(
+            result.indexes?.map(({ requestedUrl, indexUrl }) => [
+              requestedUrl,
+              indexUrl,
+            ]),
+          );
+          finishRead(
+            own.filter(
+              (card) => !indexes.has(card.url) && !requeuedUrls.has(card.url),
             ),
-        );
-        for (const card of own) handled.add(card);
-        const { requeuedUrls, settledFailures } = splitRateLimited(
-          own,
-          result,
-          "browser",
-        );
-        const indexes = new Map(
-          result.indexes?.map(({ requestedUrl, indexUrl }) => [
-            requestedUrl,
-            indexUrl,
-          ]),
-        );
-        finishRead(
-          own.filter(
-            (card) => !indexes.has(card.url) && !requeuedUrls.has(card.url),
-          ),
-          {
-            ...result,
-            failures: settledFailures,
-          },
-        );
-        for (const card of own) {
-          const indexUrl = indexes.get(card.url);
-          if (indexUrl && !requeuedUrls.has(card.url))
-            queueIndex(card, indexUrl);
-        }
-      };
-      let result: ReadListingResult;
-      try {
-        result = await deps.engine.readListings({
-          cards: group,
-          context,
-          signal: browserSignal,
-          lane: "browser",
-          onRead: (cards, read) => {
-            keep(cards, read);
-            return Promise.resolve();
-          },
-        });
-      } catch (error) {
-        signal.throwIfAborted();
-        if (getRejectedModelRequest(error) || getAiProviderAccessFailure(error))
-          throw error;
-        const rest = group.filter((card) => !handled.has(card));
-        result = {
-          jobs: [],
-          failures: rest.map((card) => ({
-            url: card.url,
-            reason: error instanceof Error ? error.message : String(error),
-          })),
+            {
+              ...result,
+              failures: settledFailures,
+            },
+          );
+          for (const card of own) {
+            const indexUrl = indexes.get(card.url);
+            if (indexUrl && !requeuedUrls.has(card.url))
+              queueIndex(card, indexUrl);
+          }
         };
-        keep(rest, result);
-      }
-      // A reader that does not hand listings over returns them all.
-      if (handled.size === 0) keep(group, result);
-    }, "read");
+        let result: ReadListingResult;
+        try {
+          result = await deps.engine.readListings({
+            cards: group,
+            context,
+            signal: browserSignal,
+            lane: "browser",
+            onRead: (cards, read) => {
+              keep(cards, read);
+              return Promise.resolve();
+            },
+          });
+        } catch (error) {
+          signal.throwIfAborted();
+          if (
+            getRejectedModelRequest(error) ||
+            getAiProviderAccessFailure(error)
+          )
+            throw error;
+          const rest = group.filter((card) => !handled.has(card));
+          result = {
+            jobs: [],
+            failures: rest.map((card) => ({
+              url: card.url,
+              reason: error instanceof Error ? error.message : String(error),
+            })),
+          };
+          keep(rest, result);
+        }
+        // A reader that does not hand listings over returns them all.
+        if (handled.size === 0) keep(group, result);
+      },
+      "read",
+    );
   };
   const readDone = (
     relatedCards: readonly ListingCard[],
@@ -836,7 +843,8 @@ export function createSearchPipeline(input: {
         for (const [id, group] of deferredBySource) {
           const source = sources.get(id);
           if (source) readInBrowser(source, group);
-          else noteMissingSource("wave_deferred_browser", id, group.length, group);
+          else
+            noteMissingSource("wave_deferred_browser", id, group.length, group);
         }
       }
       if (!cards.length) return;
@@ -906,8 +914,7 @@ export function createSearchPipeline(input: {
         seenCards: (cards, key) => {
           const matched = deps.store.lookupSeenCards(cards, key);
           for (const card of matched) {
-            if (card.verdict === "unrelated")
-              rememberedUnrelated.add(card.url);
+            if (card.verdict === "unrelated") rememberedUnrelated.add(card.url);
           }
           return matched;
         },
@@ -1106,12 +1113,18 @@ export function createSearchPipeline(input: {
         // Checkpoints are keyed by the target's starting URL, including for sub-indexes.
         ...(source.navigation ? { navigation: source.navigation } : {}),
         knownUrls: (urls) => deps.store.findKnownUrls(urls),
+        seenUrls: (cards, key) =>
+          deps.store.lookupSeenCards(cards, key).map((card) => card.url),
         collectedUrls: (urls) =>
           urls.filter((address) => source.urls.has(address)),
         onCards: (cards) => accept(source, cards),
         message: () => {},
       });
       await accept(source, inventory.cards);
+      if (inventory.outsideWindowCount) {
+        source.row.outsideWindow =
+          (source.row.outsideWindow ?? 0) + inventory.outsideWindowCount;
+      }
     } catch (error) {
       signal.throwIfAborted();
       laneSignal.throwIfAborted();
@@ -1194,7 +1207,12 @@ export function createSearchPipeline(input: {
           prevSnap !== undefined && nextSnap.factsSig !== prevSnap.factsSig;
         const rejectionChanged =
           prevSnap !== undefined && nextSnap.rejected !== prevSnap.rejected;
-        if (!becameClosed && !becameEnriched && !factsChanged && !rejectionChanged)
+        if (
+          !becameClosed &&
+          !becameEnriched &&
+          !factsChanged &&
+          !rejectionChanged
+        )
           continue;
         acceptedCardEvidence.set(key, nextSnap);
         if (becameClosed) newlyClosedUrls.push(card.url);
@@ -1235,7 +1253,11 @@ export function createSearchPipeline(input: {
           } else {
             lateRejectedKeys.delete(key);
           }
-          if ((becameEnriched || factsChanged) && !nextSnap.closed && !nextSnap.rejected) {
+          if (
+            (becameEnriched || factsChanged) &&
+            !nextSnap.closed &&
+            !nextSnap.rejected
+          ) {
             lateCardUpdates.set(key, card);
             // Only update rows that already passed screening and were saved in
             // this run; never save a listing the screening model rejected.
@@ -1256,8 +1278,7 @@ export function createSearchPipeline(input: {
                       location: pf?.location ?? existingJob!.location,
                       workModes: pf?.workModes ?? existingJob!.workModes,
                       url: card.url,
-                      applyUrl:
-                        pf?.applyUrl ?? existingJob?.applyUrl ?? null,
+                      applyUrl: pf?.applyUrl ?? existingJob?.applyUrl ?? null,
                       sourceId: card.sourceId,
                       sourceLabel: card.sourceLabel,
                       sourceJobId: card.sourceJobId ?? null,
@@ -1268,7 +1289,8 @@ export function createSearchPipeline(input: {
                         null,
                       description:
                         card.listingText ??
-                        (card.text.length > (existingJob?.description.length ?? 0)
+                        (card.text.length >
+                        (existingJob?.description.length ?? 0)
                           ? card.text
                           : (existingJob?.description ?? card.text)),
                       ...(pf?.facts || fullListingRead
@@ -1284,7 +1306,9 @@ export function createSearchPipeline(input: {
                       summary: existingJob?.summary ?? null,
                       seniority: existingJob?.seniority ?? null,
                       employmentType:
-                        pf?.employmentType ?? existingJob?.employmentType ?? null,
+                        pf?.employmentType ??
+                        existingJob?.employmentType ??
+                        null,
                       salaryText:
                         pf?.salaryText ?? existingJob?.salaryText ?? null,
                       salaryMin: existingJob?.salary?.min ?? null,

@@ -324,3 +324,164 @@ test("a provider detail tolerates a title suffix, and an uncorroborated detail f
   expect(result.jobs[0]?.description).toContain("Build React applications");
   expect(readPage.mock.calls.map(([url]) => url)).toContain(card.url);
 });
+
+test("Workday feed parses postedOn and stops cleanly when chronological pages pass postedWithin without browser fallback", async () => {
+  const MS_PER_DAY = 86_400_000;
+  const cutoffMs = Date.now() - 7 * MS_PER_DAY;
+  const pages = [
+    [
+      {
+        title: "Senior Platform Engineer",
+        externalPath: "/job/Senior-Platform_1",
+        locationsText: "Remote - Europe",
+        postedOn: "Posted Today",
+      },
+      {
+        title: "Staff Backend Engineer",
+        externalPath: "/job/Staff-Backend_2",
+        locationsText: "Remote - EMEA",
+        postedOn: "Posted 3 Days Ago",
+      },
+    ],
+    [
+      {
+        title: "Legacy Engineer 1",
+        externalPath: "/job/Legacy_3",
+        locationsText: "Austin, TX",
+        postedOn: "Posted 14 Days Ago",
+      },
+      {
+        title: "Legacy Engineer 2",
+        externalPath: "/job/Legacy_4",
+        locationsText: "San Francisco, CA",
+        postedOn: "Posted 20 Days Ago",
+      },
+    ],
+    [
+      {
+        title: "Archive Engineer 1",
+        externalPath: "/job/Archive_5",
+        locationsText: "India",
+        postedOn: "Posted 30+ Days Ago",
+      },
+      {
+        title: "Archive Engineer 2",
+        externalPath: "/job/Archive_6",
+        locationsText: "Colombia",
+        postedOn: "Posted 30+ Days Ago",
+      },
+    ],
+    [
+      {
+        title: "Never Reached Engineer",
+        externalPath: "/job/Never_7",
+        locationsText: "USA",
+        postedOn: "Posted 30+ Days Ago",
+      },
+    ],
+  ];
+  const readPage = vi.fn(
+    (url: string, options: { jsonQuery?: Record<string, unknown> }) => {
+      const offset = Number(options.jsonQuery?.offset ?? 0);
+      const pageIndex = Math.floor(offset / 2);
+      return Promise.resolve({
+        finalUrl: url,
+        html: JSON.stringify({
+          total: 80,
+          jobPostings: pages[pageIndex] ?? [],
+        }),
+      });
+    },
+  );
+
+  const result = await collectAtsFeed({
+    source: workday,
+    readPage,
+    postedWithinCutoffMs: cutoffMs,
+    postedWithinDays: 7,
+    depth: "quick",
+  });
+
+  expect(readPage).toHaveBeenCalledTimes(3);
+  expect(result).toMatchObject({
+    complete: true,
+    requiresBrowser: false,
+    stoppedAtBoundary: true,
+    outsideWindowCount: 4,
+    pagesRead: 3,
+  });
+  expect(result?.cards.map((c) => c.title)).toEqual([
+    "Senior Platform Engineer",
+    "Staff Backend Engineer",
+  ]);
+  expect(result?.cards.every((c) => Boolean(c.postedAt))).toBe(true);
+});
+
+test("Workday Quick refresh stops cleanly after 2 consecutive chronological pages of already-seen listings", async () => {
+  const known = new Set([
+    `${workday.url}/job/Known_1`,
+    `${workday.url}/job/Known_2`,
+    `${workday.url}/job/Known_3`,
+    `${workday.url}/job/Known_4`,
+  ]);
+  const pages = [
+    [
+      {
+        title: "Role 1",
+        externalPath: "/job/Known_1",
+        postedOn: "Posted Today",
+      },
+      {
+        title: "Role 2",
+        externalPath: "/job/Known_2",
+        postedOn: "Posted Yesterday",
+      },
+    ],
+    [
+      {
+        title: "Role 3",
+        externalPath: "/job/Known_3",
+        postedOn: "Posted 2 Days Ago",
+      },
+      {
+        title: "Role 4",
+        externalPath: "/job/Known_4",
+        postedOn: "Posted 3 Days Ago",
+      },
+    ],
+    [
+      {
+        title: "Role 5",
+        externalPath: "/job/Unfetched_5",
+        postedOn: "Posted 5 Days Ago",
+      },
+    ],
+  ];
+  const readPage = vi.fn(
+    (url: string, options: { jsonQuery?: Record<string, unknown> }) => {
+      const pageIndex = Math.floor(Number(options.jsonQuery?.offset ?? 0) / 2);
+      return Promise.resolve({
+        finalUrl: url,
+        html: JSON.stringify({
+          total: 50,
+          jobPostings: pages[pageIndex] ?? [],
+        }),
+      });
+    },
+  );
+
+  const result = await collectAtsFeed({
+    source: workday,
+    readPage,
+    depth: "quick",
+    knownUrls: (urls) => urls.filter((u) => known.has(u)),
+  });
+
+  expect(readPage).toHaveBeenCalledTimes(2);
+  expect(result).toMatchObject({
+    complete: true,
+    requiresBrowser: false,
+    stoppedAtBoundary: true,
+    pagesRead: 2,
+  });
+});

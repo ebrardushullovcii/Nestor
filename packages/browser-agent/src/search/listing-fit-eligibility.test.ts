@@ -368,7 +368,10 @@ test("fit gets saved eligibility facts and is told to weigh location evidence by
     "When every offered country excludes both where the person can work now and where they would move, set e.status blocked and use the explicit-blocker band.",
   );
   expect(messages[0].content).toContain(
-    "Global customers, collaboration or generic remote language do not expand it.",
+    "Global customers, collaboration, company-wide office or distributed-team descriptions, or generic remote language do not expand a requisition's own stated hiring location.",
+  );
+  expect(messages[0].content).toContain(
+    "A third-party board's 'Visa Sponsorship' or 'Relocation' tag alone does not confirm employer sponsorship or override an employer's country or EU/EEA restriction",
   );
   expect(messages[0].content).toContain(
     "Distinguish learnable skills and preferred or bonus qualifications from requirements. Any listed alternative meets an either-or requirement. Never report a missing preference or one unmet alternative as a required gap.",
@@ -386,7 +389,13 @@ test("fit gets saved eligibility facts and is told to weigh location evidence by
     "Explain neutral unknowns on otherwise reachable jobs and weigh their significance without an automatic score penalty.",
   );
   expect(messages[0].content).toContain(
-    "If every offered country excludes home and there is no existing authorization in any offered country, but the person would relocate to an offered country and sponsorship is genuinely unstated with no separate hard conflict, set e.status review (eligibility_unconfirmed). Score this relocation-and-permit uncertainty 45–58 (Stretch / Tradeoff), always below Good. Prefer otherwise viable roles that allow work from home, including confirmed worldwide remote.",
+    "For a country-limited remote role (kind country_remote or remote offered_list) whose offered countries all exclude home, if the person's profile or saved answers show they lack authorization or require sponsorship in every offered country",
+  );
+  expect(messages[0].content).toContain(
+    "keep genuinely unlisted authorization in a preferred relocation country as review",
+  );
+  expect(messages[0].content).toContain(
+    "For an onsite or hybrid role whose offered countries exclude home with no existing authorization in any offered country, if the person would relocate to an offered country and sponsorship is genuinely unstated with no separate hard conflict, set e.status review (eligibility_unconfirmed) and score this relocation-and-permit uncertainty 40–48 (lower Stretch / Tradeoff)",
   );
   expect(messages[0].content).toContain(
     "Score a stale listing or multi-month/prior-year repost without recent refresh 50–60, below Good and fresh open roles.",
@@ -822,4 +831,40 @@ test("pre-writer listing reader embeds shared-eligibility.ts verbatim", () => {
   for (const rule of SHARED_WORK_ELIGIBILITY_RULES) {
     expect(prompts.system).toContain(rule);
   }
+});
+
+test("inventoryOnly and standard search prompts both embed shared-eligibility.ts verbatim", () => {
+  const shared = buildSharedEligibilityGuidance();
+  const base = {
+    startingUrls: ["https://jobs.example.test/roles"],
+    userProfile: profile,
+    searchPreferences: {
+      targetRoles: ["Software Engineer"],
+      locations: ["Remote"],
+    },
+    promptContext: {
+      siteLabel: "Example",
+      searchRequest: {
+        intent: "",
+        depth: "quick" as const,
+        postedWithin: "week" as const,
+      },
+    },
+    maxSteps: 10,
+    targetJobCount: 25,
+  };
+  const inventoryPrompts = createJobSearchPrompts({
+    ...base,
+    inventoryOnly: true,
+  } as Parameters<typeof createJobSearchPrompts>[0]);
+  expect(inventoryPrompts.system).toContain(shared);
+  expect(inventoryPrompts.system).toContain("Quick");
+  expect(inventoryPrompts.system).toContain(
+    "organic (non-pinned/non-featured)",
+  );
+
+  const standardPrompts = createJobSearchPrompts(
+    base as Parameters<typeof createJobSearchPrompts>[0],
+  );
+  expect(standardPrompts.system).toContain(shared);
 });

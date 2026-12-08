@@ -1119,6 +1119,8 @@ export function createJobSearchRunner(
           ...(source.pageLog ? { pageLog: source.pageLog } : {}),
           ...(source.navigation ? { navigation: source.navigation } : {}),
           knownUrls: (urls) => deps.store.findKnownUrls(urls),
+          seenUrls: (cards, key) =>
+            deps.store.lookupSeenCards(cards, key).map((card) => card.url),
           collectedUrls: (urls) => urls.filter((url) => source.urls.has(url)),
           onCards: async (cards) => {
             await pipeline.accept(source, cards);
@@ -1140,14 +1142,26 @@ export function createJobSearchRunner(
       );
       readSignal.throwIfAborted();
       await pipeline.accept(source, inventory.cards);
-      // A resumed inventory omits the cards collected before the restart;
-      // it cannot show which queued cards the site no longer lists.
-      if (inventory.complete && !inventory.resumed)
+      if (inventory.outsideWindowCount) {
+        source.row.outsideWindow =
+          (source.row.outsideWindow ?? 0) + inventory.outsideWindowCount;
+        write(source);
+      }
+      // A resumed inventory, a boundary-stopped inventory, or an inventory
+      // that omitted out-of-window cards cannot prove queued cards were removed.
+      if (
+        inventory.complete &&
+        !inventory.resumed &&
+        !inventory.stoppedAtBoundary &&
+        !inventory.outsideWindowCount
+      )
         pipeline.refresh(
           source,
           new Set(inventory.cards.map((card) => card.url)),
         );
-      recordAccess(inventory.cards.length);
+      recordAccess(
+        inventory.cards.length + (inventory.outsideWindowCount ?? 0),
+      );
       readSignal.throwIfAborted();
       source.accessBlocked = inventory.complete
         ? false

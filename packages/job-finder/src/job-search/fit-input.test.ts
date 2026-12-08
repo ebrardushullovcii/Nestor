@@ -53,8 +53,8 @@ const context: JobSearchContext = {
   sourceInstructionArtifacts: [],
 };
 
-test("eligibility and company history judgments use scorer version 20", () => {
-  expect(fitContextInput(context).scorerVersion).toBe(20);
+test("eligibility and company history judgments use scorer version 21", () => {
+  expect(fitContextInput(context).scorerVersion).toBe(21);
 });
 
 test("limited permission fingerprints change with permission facts, not the calendar date", () => {

@@ -1,14 +1,21 @@
 export * from "./types";
 export {
+  buildRoleScreenWorkPlaces,
+  cardScreeningFingerprint,
   collectSource,
   listingInventoryReady,
   screenCards,
+  selectRelevantDirectories,
   readListings,
   fitJobs,
   listingFitPrefixFingerprint,
   roleGoalsKey,
   type ListingEngineModel,
 } from "./search/listing-engine";
+export {
+  createPaginationWindowTracker,
+  parseRelativePostingDate,
+} from "./search/pagination-exhaustion";
 
 // Re-export commonly used types
 export type {

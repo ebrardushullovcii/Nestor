@@ -2515,6 +2515,8 @@ export const DiscoveryAgentMetadataSchema = z.object({
   duplicateListings: z.number().int().nonnegative().optional(),
   unreadableListings: z.array(RejectedListingSchema).optional(),
   pagesCovered: z.number().int().nonnegative().optional(),
+  outsideWindowCount: z.number().int().nonnegative().optional(),
+  stoppedAtBoundary: z.boolean().optional(),
   steps: z.number().int().nonnegative().default(0),
   incomplete: z.boolean().default(false),
   transcriptMessageCount: z.number().int().nonnegative().default(0),

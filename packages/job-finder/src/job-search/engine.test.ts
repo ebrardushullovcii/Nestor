@@ -1498,3 +1498,74 @@ test("screenCards and HTTP readListings route to distinct conversation keys", as
     "listing-page-reading",
   ]);
 });
+
+test("engine.screenCards forwards workPlaces eligibility facts and savedAnswers into listing_screen", async () => {
+  const seed = createSeed();
+  const capturedPayloads: string[] = [];
+  const chatWithTools = vi
+    .fn<NonNullable<JobFinderAiClient["chatWithTools"]>>()
+    .mockImplementation((messages) => {
+      capturedPayloads.push(String(messages[1]?.content ?? ""));
+      return Promise.resolve({
+        content: JSON.stringify({ keep: [{ index: 0, verdict: 1 }] }),
+      });
+    });
+  const engine = createListingSearchEngine({
+    aiClient: {
+      ...createDeterministicJobFinderAiClient(),
+      chatWithTools,
+    },
+    browserRuntime: {},
+  });
+
+  await engine.screenCards({
+    cards: [
+      {
+        url: "https://board.example/jobs/remote-1",
+        title: "Full-Stack Engineer",
+        text: "Northwind — Full-Stack Engineer",
+        locationHint: "Remote - EMEA",
+        cardFingerprint: "fp-remote-1",
+        sourceId: "board",
+        sourceLabel: "Board",
+      },
+    ],
+    knownUrls: () => [],
+    seenCards: () => [],
+    settings: JobSearchSettingsSchema.parse({}),
+    context: {
+      profile: {
+        ...seed.profile,
+        currentCountry: "Albania",
+        workEligibility: {
+          ...seed.profile.workEligibility,
+          authorizedWorkCountries: ["Albania"],
+          preferredRelocationRegions: ["United Kingdom"],
+          willingToRelocate: true,
+          requiresVisaSponsorship: true,
+          remoteEligible: true,
+        },
+      },
+      searchPreferences: seed.searchPreferences,
+      sources: [],
+      sourceInstructionArtifacts: [],
+      savedAnswers: [
+        {
+          question: "Are you authorized to work in the EU?",
+          answer: "No",
+          country: "EU",
+        },
+      ],
+    },
+    signal: new AbortController().signal,
+  });
+
+  expect(capturedPayloads).toHaveLength(1);
+  expect(capturedPayloads[0]).toContain('"workPlaces"');
+  expect(capturedPayloads[0]).toContain('"Albania"');
+  expect(capturedPayloads[0]).toContain('"United Kingdom"');
+  expect(capturedPayloads[0]).toContain(
+    "Are you authorized to work in the EU?",
+  );
+  expect(capturedPayloads[0]).toContain("Location: Remote - EMEA");
+});

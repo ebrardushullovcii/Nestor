@@ -2,6 +2,7 @@ import { parse, type DefaultTreeAdapterTypes as Tree } from "parse5";
 import type { ListingCard } from "@nestor/contracts";
 import { createHash } from "node:crypto";
 import { htmlToPlainText } from "./listing-detail-extraction";
+import { parseRelativePostingDate } from "./pagination-exhaustion";
 
 type Node = Tree.Node;
 type Element = Tree.Element;
@@ -221,12 +222,17 @@ export function readInventoryHtml(
   html: string,
   url: string,
   source: { id: string; label: string },
+  referenceMs = Date.now(),
 ): {
   cards: ListingCard[];
   next: string[];
   portals: string[];
   /** Index pages of this site that hold more vacancy cards, such as categories. */
   directories: string[];
+  /** Observed directory labels paired with their URLs for goal-aware selection. */
+  directoryEntries: Array<{ url: string; label: string }>;
+  /** For each card wrapped inside one or more directory sections, the containing directory URLs. */
+  cardDirectories: Map<string, string[]>;
   needsInteraction: boolean;
   /** Published vacancy records on this index that carry no address of their own. */
   unlinked: number;
@@ -294,6 +300,7 @@ export function readInventoryHtml(
     }
   }
   let unlinked = 0;
+  const explicitPostedUrls = new Set<string>();
   for (const job of published) {
     if (typeof job.title !== "string") continue;
     // Only a page's one record is the page itself. Several records without
@@ -314,6 +321,11 @@ export function readInventoryHtml(
       job.identifier && typeof job.identifier === "object"
         ? (job.identifier as Record<string, unknown>).value
         : job.identifier;
+    const datePosted =
+      typeof job.datePosted === "string"
+        ? parseRelativePostingDate(job.datePosted, referenceMs)
+        : null;
+    if (datePosted) explicitPostedUrls.add(href);
     cards.set(href, {
       url: href,
       title: job.title,
@@ -321,6 +333,7 @@ export function readInventoryHtml(
       cardFingerprint: fingerprint(job.title.trim().toLowerCase()),
       sourceId: source.id,
       sourceLabel: source.label,
+      ...(datePosted ? { postedAt: datePosted } : {}),
       ...(typeof identifier === "string" || typeof identifier === "number"
         ? { sourceJobId: String(identifier) }
         : {}),
@@ -330,7 +343,12 @@ export function readInventoryHtml(
         : {}),
     });
   }
-  const candidates: { node: Element; href: string; inside: Set<Node> }[] = [];
+  const candidates: {
+    node: Element;
+    href: string;
+    title: string;
+    inside: Set<Node>;
+  }[] = [];
   for (const node of nodes) {
     if (excluded(node)) continue;
     if (
@@ -396,39 +414,56 @@ export function readInventoryHtml(
               text(child) !== companyHint,
           )
         : undefined);
-    const publishedTime = children.find(
-      (child) => child.tagName === "time" && attr(child, "datetime"),
-    );
-    let postedAt = publishedTime ? attr(publishedTime, "datetime") : "";
+    const existing = cards.get(href);
+    let postedAt = explicitPostedUrls.has(href)
+      ? (existing?.postedAt ?? "")
+      : "";
+    const nonPostingDateMeta =
+      /(?:start|end|close|closing|expir|deadline|contract|valid.?through|duration)/iu;
     if (!postedAt) {
-      const ageNode = children.find((child) =>
-        /(?:^|[-_\s])(?:age|posted|date-posted)(?:$|[-_\s])/iu.test(
-          attr(child, "class"),
-        ),
+      const publishedTime = children.find(
+        (child) =>
+          child.tagName === "time" &&
+          attr(child, "datetime") &&
+          !nonPostingDateMeta.test(
+            `${attr(child, "class")} ${attr(child, "itemprop")}`,
+          ),
       );
-      const age = ageNode ? text(ageNode).trim().toLowerCase() : "";
-      const relative = age.match(
-        /^(\d+)\s*(days?|d|weeks?|w|hours?|h|minutes?)\s*(?:ago)?$/iu,
+      postedAt = publishedTime ? attr(publishedTime, "datetime") : "";
+    }
+    if (!postedAt) {
+      const timeNode = children.find(
+        (child) =>
+          child.tagName === "time" &&
+          !nonPostingDateMeta.test(
+            `${attr(child, "class")} ${attr(child, "itemprop")}`,
+          ),
       );
-      if (relative) {
-        const unit = relative[2] ?? "";
-        const duration = /^w/iu.test(unit)
-          ? 7 * 86400000
-          : /^d/iu.test(unit)
-            ? 86400000
-            : /^h/iu.test(unit)
-              ? 3600000
-              : 60000;
-        const timestamp = Date.now() - Number(relative[1]) * duration;
+      if (timeNode) {
+        postedAt = parseRelativePostingDate(text(timeNode), referenceMs) ?? "";
+      }
+    }
+    if (!postedAt) {
+      for (const child of children) {
+        const cls = attr(child, "class");
         if (
-          Number.isFinite(timestamp) &&
-          Math.abs(timestamp) <= 8640000000000000
-        )
-          postedAt = new Date(timestamp).toISOString();
-      } else if (age === "today" || age === "yesterday")
-        postedAt = new Date(
-          Date.now() - (age === "yesterday" ? 86400000 : 0),
-        ).toISOString();
+          !cls ||
+          nonPostingDateMeta.test(cls) ||
+          !/(?:(?:^|[-_\s]|__)(?:age|posted|posted-at|date-posted|posted-date|post-date|publish-date|published-date|publish(?:ed)?|time-ago)(?:$|[-_\s])|__(?:date|age|time)(?:$|\s))/iu.test(
+            cls,
+          )
+        ) {
+          continue;
+        }
+        const parsedAge = parseRelativePostingDate(text(child), referenceMs);
+        if (parsedAge) {
+          postedAt = parsedAge;
+          break;
+        }
+      }
+    }
+    if (!postedAt && existing?.postedAt) {
+      postedAt = existing.postedAt;
     }
     cards.set(href, {
       url: href,
@@ -447,26 +482,89 @@ export function readInventoryHtml(
       // Profession screening reads the title, so an age or sponsored badge is not a new decision.
       cardFingerprint: fingerprint(title.trim().toLowerCase()),
     });
-    candidates.push({ node, href, inside: new Set(children) });
+    candidates.push({ node, href, title, inside: new Set(children) });
   }
   // A "card" holding other vacancy cards is a directory section, such as a
   // category heading over its latest postings. Its link is an index to read
   // for postings, never a vacancy.
-  const directories: string[] = [];
+  const directoryMap = new Map<string, string>();
+  const cardDirectories = new Map<string, string[]>();
+  const wrappedCandidateNodes = new Set<Element>();
   for (const outer of candidates) {
-    if (
-      !candidates.some(
-        (inner) => inner.href !== outer.href && outer.inside.has(inner.node),
-      )
-    )
-      continue;
+    const wrapped = candidates.filter(
+      (inner) => inner.href !== outer.href && outer.inside.has(inner.node),
+    );
+    if (!wrapped.length) continue;
     cards.delete(outer.href);
     if (
       outer.href !== url &&
       new URL(outer.href).origin === new URL(url).origin
-    )
-      directories.push(outer.href);
+    ) {
+      if (!directoryMap.has(outer.href)) {
+        directoryMap.set(outer.href, outer.title);
+      }
+      for (const inner of wrapped) {
+        wrappedCandidateNodes.add(inner.node);
+        const owners = cardDirectories.get(inner.href) ?? [];
+        if (!owners.includes(outer.href)) owners.push(outer.href);
+        cardDirectories.set(inner.href, owners);
+      }
+    }
   }
+  const viewAllDirectoryLabel =
+    /^(?:view|see|browse|show)\s+all\s+.{0,80}\b(?:jobs|roles|positions|vacancies|openings)\b/iu;
+  for (const node of nodes) {
+    if (excluded(node) || node.tagName !== "section") continue;
+    const sectionChildren = descendants(node);
+    const inside = new Set(sectionChildren);
+    const wrapped = candidates.filter(
+      (inner) => cards.has(inner.href) && inside.has(inner.node),
+    );
+    if (!wrapped.length) continue;
+    const hasNestedCardSection = sectionChildren.some((child) => {
+      if (child.tagName !== "section") return false;
+      const nested = new Set(descendants(child));
+      return wrapped.some((inner) => nested.has(inner.node));
+    });
+    if (hasNestedCardSection) continue;
+    for (const child of sectionChildren) {
+      if (child.tagName !== "a" || excluded(child)) continue;
+      const label = text(child);
+      if (!viewAllDirectoryLabel.test(label)) continue;
+      const href = link(child, url);
+      if (
+        !href ||
+        href === url ||
+        cards.has(href) ||
+        new URL(href).origin !== new URL(url).origin
+      )
+        continue;
+      if (!directoryMap.has(href)) directoryMap.set(href, label);
+      for (const inner of wrapped) {
+        wrappedCandidateNodes.add(inner.node);
+        const owners = cardDirectories.get(inner.href) ?? [];
+        if (!owners.includes(href)) owners.push(href);
+        cardDirectories.set(inner.href, owners);
+      }
+    }
+  }
+  // If a card also appears independently outside every directory section, keep
+  // it unowned so skipping a directory never erases standalone listings.
+  for (const candidate of candidates) {
+    if (
+      cards.has(candidate.href) &&
+      !wrappedCandidateNodes.has(candidate.node)
+    ) {
+      cardDirectories.delete(candidate.href);
+    }
+  }
+  const directories = [...directoryMap.keys()];
+  const directoryEntries = [...directoryMap.entries()].map(
+    ([dirUrl, label]) => ({
+      url: dirUrl,
+      label,
+    }),
+  );
   // A source can point at a vacancy itself, with no linked title/card around it.
   if (!cards.size) {
     const root =
@@ -552,7 +650,12 @@ export function readInventoryHtml(
         });
     }
   }
-  const next = new Set<string>();
+  const sequentialNext = new Set<string>();
+  const numberedNext: Array<{
+    page: number;
+    href: string;
+    isCurrent: boolean;
+  }> = [];
   // Read the observed control's accessible label, including counts and icons.
   // These are navigation semantics, never a site-specific URL builder.
   const moreLabel = (node: Element) =>
@@ -590,14 +693,89 @@ export function readInventoryHtml(
       }
       parent = parent.parentNode;
     }
-    if (
-      !attr(node, "rel").split(/\s/u).includes("next") &&
-      !moreLabel(node) &&
-      !(inNavigation && /^\d+$/u.test(label))
-    )
-      continue;
+    const isSequential =
+      attr(node, "rel").split(/\s/u).includes("next") || moreLabel(node);
+    const isNumbered = inNavigation && /^\d+$/u.test(label);
+    if (!isSequential && !isNumbered) continue;
     const href = link(node, url);
-    if (href && new URL(href).origin === new URL(url).origin) next.add(href);
+    if (!href || new URL(href).origin !== new URL(url).origin) continue;
+    if (isSequential) {
+      // Discard self-links (e.g. a disabled/current "Next" placeholder) so they
+      // cannot mask valid numbered forward links.
+      if (href !== url) sequentialNext.add(href);
+    } else if (isNumbered) {
+      const pageNum = Number(label);
+      if (Number.isSafeInteger(pageNum) && pageNum > 0) {
+        numberedNext.push({
+          page: pageNum,
+          href,
+          isCurrent:
+            href === url || attr(node, "aria-current").toLowerCase() === "page",
+        });
+      }
+    }
+  }
+  const next = new Set<string>();
+  if (sequentialNext.size > 0) {
+    // Prefer explicit forward controls (rel="next" / "Next" / "More") so
+    // pagination walks pages strictly in site order rather than jumping ahead
+    // to last-page archive links (e.g. "1, 2, ..., 201, 202").
+    for (const href of sequentialNext) next.add(href);
+  } else if (numberedNext.length > 0) {
+    // Keep numbered pagination in ascending page order and drop trailing
+    // ellipsis-jump clusters (gap > 2) so chronological pagination never jumps
+    // straight into the archive tail.
+    const byPage = new Map<
+      number,
+      { page: number; href: string; isCurrent: boolean }
+    >();
+    for (const entry of numberedNext) {
+      if (!byPage.has(entry.page) || entry.isCurrent) {
+        byPage.set(entry.page, entry);
+      }
+    }
+    const sorted = [...byPage.values()].sort((a, b) => a.page - b.page);
+    const clusters: Array<typeof sorted> = [];
+    for (const entry of sorted) {
+      const current = clusters.at(-1);
+      if (!current || entry.page - current.at(-1)!.page > 2) {
+        clusters.push([entry]);
+      } else {
+        current.push(entry);
+      }
+    }
+    // Give explicit current-page markers precedence over URL query hints and
+    // unlinked-current gaps (so "1 [current] 2 ... 97 99" stays on cluster 0).
+    let activeClusterIndex = clusters.findIndex((cluster) =>
+      cluster.some((entry) => entry.isCurrent),
+    );
+    if (activeClusterIndex === -1 && clusters.length > 1) {
+      const pageMatch = /(?:[?&](?:page|p)=|\/page\/)(\d+)\b/iu.exec(url);
+      const currentPage = pageMatch ? Number(pageMatch[1]) : null;
+      if (currentPage !== null && Number.isSafeInteger(currentPage)) {
+        const idx = clusters.findIndex((cluster) =>
+          cluster.some(
+            (entry) =>
+              entry.page === currentPage ||
+              entry.page === currentPage + 1 ||
+              entry.page === currentPage - 1,
+          ),
+        );
+        if (idx !== -1) activeClusterIndex = idx;
+      }
+    }
+    if (activeClusterIndex === -1) {
+      activeClusterIndex = clusters.findIndex((cluster) =>
+        cluster.some((entry, idx) => {
+          const prev = idx > 0 ? cluster[idx - 1] : undefined;
+          return prev !== undefined && entry.page - prev.page === 2;
+        }),
+      );
+    }
+    if (activeClusterIndex === -1) activeClusterIndex = 0;
+    for (const entry of clusters[activeClusterIndex] ?? []) {
+      if (entry.href !== url) next.add(entry.href);
+    }
   }
   const needsInteraction = nodes.some(
     (node) =>
@@ -658,7 +836,9 @@ export function readInventoryHtml(
     cards: [...cards.values()],
     next: [...next],
     portals: [...new Set(portals)],
-    directories: [...new Set(directories)],
+    directories,
+    directoryEntries,
+    cardDirectories,
     needsInteraction,
     unlinked,
   };
@@ -695,10 +875,7 @@ function cleanListingText(rawText: string): string {
   return value;
 }
 
-function textOfSkipping(
-  node: Node,
-  skipped: ReadonlySet<Element>,
-): string {
+function textOfSkipping(node: Node, skipped: ReadonlySet<Element>): string {
   if (node.nodeName === "#text") return (node as Tree.TextNode).value;
   if (!element(node) && !("childNodes" in node)) return "";
   if (
@@ -785,9 +962,7 @@ function isNonSemanticChromeContainer(
     }
   }
   return (
-    anchorCount >= 6 &&
-    linkRatio >= 0.6 &&
-    nonLinkTextLen / anchorCount < 25
+    anchorCount >= 6 && linkRatio >= 0.6 && nonLinkTextLen / anchorCount < 25
   );
 }
 
@@ -932,12 +1107,12 @@ export function readListingHtml(
     );
     const anchorHeading =
       (normalizedExpectedTitle
-        ? h1s.find(
+        ? (h1s.find(
             (node) => text(node).toLowerCase() === normalizedExpectedTitle,
           ) ??
           h1s.find((node) =>
             text(node).toLowerCase().includes(normalizedExpectedTitle),
-          )
+          ))
         : undefined) ?? (h1s.length === 1 ? h1s[0] : undefined);
     const protectedAncestors = new Set<Node>();
     for (
