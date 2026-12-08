@@ -354,6 +354,17 @@ export const AiApplyingBehaviorSchema = z
     preApprovedDeclarations: z
       .array(ApplicationAttestationKindSchema)
       .default([...defaultPreApprovedDeclarations]),
+    /**
+     * Optional user-owned limit on applications sent to the same employer in a
+     * rolling 7-day window (ADR 0079 #6). `null` means unlimited.
+     */
+    maxApplicationsPerEmployerPerWeek: z
+      .number()
+      .int()
+      .min(1)
+      .max(100)
+      .nullable()
+      .default(3),
   })
   .strict();
 export type AiApplyingBehavior = z.infer<typeof AiApplyingBehaviorSchema>;

@@ -89,7 +89,9 @@ CREATE TABLE IF NOT EXISTS applications (
   send_request TEXT,
   facts_revision INTEGER NOT NULL DEFAULT 0,
   answer_recheck_at INTEGER,
-  prior_verdict_json TEXT
+  prior_verdict_json TEXT,
+  -- 1 when queued as part of a bulk/filter wave (vs an explicit single-job Apply/Retry).
+  queued_in_bulk INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS applications_by_updated ON applications(updated_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS applications_by_state ON applications(state, updated_at DESC, id DESC);
@@ -142,6 +144,18 @@ CREATE TABLE IF NOT EXISTS application_origins (
   PRIMARY KEY (application_id, origin)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS application_origins_by_site ON application_origins(origin, application_id);
+
+-- Durable site-level application quota cooldowns (e.g. account weekly caps).
+CREATE TABLE IF NOT EXISTS site_quota_cooldowns (
+  origin TEXT PRIMARY KEY,
+  quote TEXT NOT NULL,
+  scope TEXT NOT NULL CHECK (scope IN ('account', 'site')),
+  reset_hint TEXT,
+  recorded_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  source_application_id INTEGER REFERENCES applications(id) ON DELETE SET NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS site_quota_cooldowns_by_expiry ON site_quota_cooldowns(expires_at);
 
 ${NEEDS_YOU_TABLE}
 CREATE UNIQUE INDEX IF NOT EXISTS needs_you_open_key

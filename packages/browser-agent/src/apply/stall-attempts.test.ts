@@ -259,7 +259,8 @@ describe("createInteractionLoopLedger", () => {
     // Genuine progression (navigation or confirmation) resets submit stall state.
     ledger.recordSubmitAttempt({
       beforeScreen: screen,
-      afterScreen: "primary|https://job-boards.example.test/acme/jobs/123/thanks",
+      afterScreen:
+        "primary|https://job-boards.example.test/acme/jobs/123/thanks",
       before: obs,
       after: makeObservation({
         url: "https://job-boards.example.test/acme/jobs/123/thanks",
@@ -431,5 +432,137 @@ describe("createInteractionLoopLedger", () => {
       browserPressIssued: true,
     });
     expect(ledger.fact(submitScreen)).toBe("");
+  });
+
+  it("tracks repeated unresponsive CTA clicks, failed pointer/checkbox actions, application restriction notices, and URL bounce / onboarding detour loops", () => {
+    const ledger = createInteractionLoopLedger();
+    const jobUrl = "https://board.example.test/jobs/70713";
+    const profileUrl = "https://board.example.test/application/personal";
+    const screenA = `primary|${jobUrl}`;
+    const obsA = makeObservation({
+      url: jobUrl,
+      origin: "https://board.example.test",
+      signature: "sig-cta",
+      actions: [
+        {
+          ref: "a0",
+          label: "Apply",
+          kind: "advance",
+          visible: true,
+          disabled: false,
+        },
+      ],
+    });
+    ledger.recordObservation(screenA, obsA);
+    // Repeated unresponsive CTA clicks with zero DOM/URL progression.
+    ledger.recordClick({
+      beforeScreen: screenA,
+      afterScreen: screenA,
+      before: obsA,
+      after: obsA,
+      ref: "a0",
+      label: "Apply",
+    });
+    expect(ledger.fact(screenA)).toBe("");
+    ledger.recordClick({
+      beforeScreen: screenA,
+      afterScreen: screenA,
+      before: obsA,
+      after: obsA,
+      ref: "a0",
+      label: "Apply",
+    });
+    // Failed pointer + failed set_checkbox outside cross-origin iframes.
+    ledger.recordPointer(
+      screenA,
+      screenA,
+      obsA,
+      { action: "click", x: 400, y: 200 },
+      { ok: false, error: "The browser pointer action failed." },
+      obsA,
+    );
+    ledger.recordControlAttempt({
+      beforeScreen: screenA,
+      afterScreen: screenA,
+      tool: "set_checkbox",
+      before: obsA,
+      after: obsA,
+      ref: "c31",
+      label: "Confirm profile",
+      refused: true,
+      reason: "The box would not change.",
+    });
+    const controlFact = ledger.fact(screenA);
+    expect(controlFact).toContain(
+      "Unresponsive control / interaction history on this screen (data):",
+    );
+    expect(controlFact).toContain('"unresponsiveClicks":2');
+    expect(controlFact).toContain('"failedPointerActions":1');
+    expect(controlFact).toContain('"failedControlActions":1');
+
+    // Explicit location-block notice with disabled Send/Apply button.
+    const modalScreen = "primary|https://talent.example.test/jobs/554";
+    const restrictedObs = makeObservation({
+      url: "https://talent.example.test/jobs/554",
+      origin: "https://talent.example.test",
+      bodyTextExcerpt:
+        "ExampleCo is not accepting applications from your current location due to timezone or relocation constraints.",
+      actions: [
+        {
+          ref: "a1",
+          label: "Send application",
+          kind: "final",
+          visible: true,
+          disabled: true,
+        },
+      ],
+    });
+    ledger.recordObservation(modalScreen, restrictedObs);
+    const restrictionFact = ledger.fact(modalScreen);
+    expect(restrictionFact).toContain(
+      "Observed application restriction on this screen (data):",
+    );
+    expect(restrictionFact).toContain(
+      "not accepting applications from your current location",
+    );
+    expect(restrictionFact).toContain(
+      '"disabledApplyControls":["Send application"]',
+    );
+
+    // Run-wide URL bounce cycle (A <-> B) and onboarding/profile detours.
+    const bounceLedger = createInteractionLoopLedger();
+    const obsProfile = makeObservation({
+      url: profileUrl,
+      origin: "https://board.example.test",
+    });
+    bounceLedger.recordObservation(screenA, obsA);
+    bounceLedger.recordObservation(`primary|${profileUrl}`, obsProfile);
+    bounceLedger.recordObservation(screenA, obsA);
+    bounceLedger.recordObservation(`primary|${profileUrl}`, obsProfile);
+    bounceLedger.recordObservation(screenA, obsA);
+    const navFact = bounceLedger.fact(screenA);
+    expect(navFact).toContain(
+      "Navigation revisit / detour history in this run (data):",
+    );
+    expect(navFact).toContain('"currentUrlVisits":3');
+    expect(navFact).toContain("bounceCycles");
+
+    // Multi-step onboarding / builder detour pages.
+    const detourLedger = createInteractionLoopLedger();
+    for (const path of [
+      "/onboarding/step-1",
+      "/builder/projects",
+      "/profile/settings",
+    ]) {
+      const url = `https://platform.example.test${path}`;
+      detourLedger.recordObservation(
+        `primary|${url}`,
+        makeObservation({ url, origin: "https://platform.example.test" }),
+      );
+    }
+    const detourFact = detourLedger.fact(
+      "primary|https://platform.example.test/profile/settings",
+    );
+    expect(detourFact).toContain('"onboardingOrProfileDetourPages":3');
   });
 });

@@ -1,5 +1,34 @@
 import { z } from "zod";
 
+/**
+ * An explicit account-wide or site-wide application quota refusal observed on
+ * an employer/platform site (e.g. a weekly application cap across roles).
+ */
+export const ApplySiteQuotaReachedSchema = z
+  .object({
+    origin: z.string().trim().min(1),
+    quote: z.string().trim().min(1),
+    scope: z.enum(["account", "site"]).default("account"),
+    resetHint: z.string().trim().min(1).nullable().optional(),
+    cooldownHours: z.number().int().min(1).max(336).nullable().optional(),
+  })
+  .strict();
+export type ApplySiteQuotaReached = z.infer<typeof ApplySiteQuotaReachedSchema>;
+
+/** Persisted site-level application quota cooldown for an origin. */
+export const SiteQuotaCooldownSchema = z
+  .object({
+    origin: z.string().trim().min(1),
+    quote: z.string().trim().min(1),
+    scope: z.enum(["account", "site"]),
+    resetHint: z.string().trim().min(1).nullable().default(null),
+    recordedAt: z.string().datetime(),
+    expiresAt: z.string().datetime(),
+    sourceApplicationId: z.number().int().positive().nullable().default(null),
+  })
+  .strict();
+export type SiteQuotaCooldown = z.infer<typeof SiteQuotaCooldownSchema>;
+
 /** A prior application to this posting observed on the employer's site. */
 export const ApplyAlreadyAppliedSchema = z
   .object({

@@ -2,6 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 import { createSeed } from "../test-fixtures";
 import { seedResumeDraft } from "../internal/resume-workspace-structure";
 import {
+  applicationResumeSkills,
   applicationResumeText,
   renderApplicationResume,
   renderReadyJobResume,
@@ -283,5 +284,34 @@ describe("applicationResumeText entry headings", () => {
       "Senior Engineer — Northwind Tools · Remote · 2022–2026",
     );
     expect(lines).toContain("Independent Consultant · Berlin · 2019–2021");
+  });
+
+  test("applicationResumeSkills extracts and deduplicates skills across skills sections for every mode", () => {
+    expect(
+      applicationResumeSkills({
+        fullName: "Jamie Synthetic",
+        headline: "Staff Engineer",
+        location: "Berlin",
+        contactItems: [],
+        sections: [
+          {
+            id: "skills",
+            kind: "skills",
+            label: "Core Skills",
+            text: "Languages: TypeScript, Rust, Go",
+            bullets: [{ id: "s1", text: "APIs: GraphQL · PostgreSQL | Rust" }],
+            entries: [],
+          },
+          {
+            id: "experience",
+            kind: "experience",
+            label: "Experience",
+            text: "Not a skill section",
+            bullets: [],
+            entries: [],
+          },
+        ],
+      }),
+    ).toEqual(["TypeScript", "Rust", "Go", "GraphQL", "PostgreSQL"]);
   });
 });

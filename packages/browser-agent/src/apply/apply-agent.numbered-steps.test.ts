@@ -301,3 +301,20 @@ test("a structured summary does not duplicate a control retained with its sectio
   const result = await runApplyAgent(w.config, finishing());
   expect(result.reviewFilled).toHaveLength(1);
 });
+
+test("non-review listing page <dl> summaryRows are not captured as |summary:* answers", async () => {
+  const w = wizard("saves", { startStep: 1 });
+  w.source.title = "Senior Systems Engineer — StartupCo";
+  w.source.bodyText =
+    "Senior Systems Engineer at StartupCo\nRemote · Full-time";
+  w.source.headings = [{ level: 1, text: "Senior Systems Engineer" }];
+  w.source.controls = [];
+  w.source.summaryRows = [
+    { label: "Company", value: "StartupCo" },
+    { label: "Salary", value: "$160k - $200k" },
+    { label: "Visa sponsorship", value: "Not available" },
+    { label: "Location", value: "Remote (US)" },
+  ];
+  const result = await runApplyAgent(w.config, finishing());
+  expect(result.reviewFilled ?? []).toEqual([]);
+});

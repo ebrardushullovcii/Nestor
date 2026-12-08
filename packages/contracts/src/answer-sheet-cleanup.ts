@@ -223,20 +223,75 @@ export function isCookieConsentControlAnswer(
   return false;
 }
 
+const EMPLOYER_ONLY_SUMMARY_METADATA_LABEL_RE =
+  /^(?:company|company\s+size|team\s+size|size|founded|funding|stage|department|team|division|organization|job\s+type|employment\s+type|contract\s+type|role\s+type|type|workplace|workplace\s+type|work\s+mode|work\s+arrangement|remote|remote\s+policy|posted|date\s+posted|updated|equity|experience\s+level|seniority|level|tech\s+stack|technologies|stack|office|offices|headquarters|hq|careers\s+nav|about|benefits|perks|investors|industry|sector|batch|hiring\s+manager|recruiter|job\s+id|requisition\s+id)$/iu;
+
+const LISTING_AMBIGUOUS_SUMMARY_LABEL_RE =
+  /^(?:salary|salary\s+range|compensation|pay|experience|visa\s+sponsorship|sponsorship|skills|location|locations|website)$/iu;
+
+const REVIEW_SUMMARY_PATH_RE =
+  /(?:^|\/)(?:review|summary|confirm(?:ation)?)(?:\/|$)/iu;
+
+/**
+ * Conservatively identifies read-only `<dl>` job-posting metadata rows
+ * captured from listing pages (`observed.summary_*` / `|summary:*` /
+ * `"shown in the form summary"`) while preserving genuine multi-step
+ * application Review summary rows (e.g. Workday Step 3 of 3).
+ */
+export function isJobPostingSummaryMetadataAnswer(
+  answer: Pick<
+    ApplicationReviewAnswer,
+    "fieldKey" | "question" | "sourceId" | "written"
+  > & {
+    source?: string | null | undefined;
+    groundedIn?: readonly string[] | undefined;
+  },
+  cardPageUrl?: string | null,
+): boolean {
+  if (answer.written === true) return false;
+  if (answer.groundedIn && answer.groundedIn.length > 0) return false;
+  const isObservedSummary =
+    Boolean(answer.sourceId?.startsWith("observed.summary_")) ||
+    Boolean(answer.fieldKey?.includes("|summary:")) ||
+    answer.source === "shown in the form summary";
+  if (!isObservedSummary) return false;
+
+  const fieldPath = fieldKeyPathname(answer.fieldKey);
+  const cardPath = pageUrlPathname(cardPageUrl);
+  if (fieldPath && cardPath && fieldPath !== cardPath) {
+    return true;
+  }
+
+  const label = stripLabelPunctuation(answer.question);
+  if (!label) return true;
+  if (EMPLOYER_ONLY_SUMMARY_METADATA_LABEL_RE.test(label)) return true;
+  const onReviewPath = Boolean(
+    (fieldPath && REVIEW_SUMMARY_PATH_RE.test(fieldPath)) ||
+    (cardPath && REVIEW_SUMMARY_PATH_RE.test(cardPath)),
+  );
+  if (onReviewPath) return false;
+  return LISTING_AMBIGUOUS_SUMMARY_LABEL_RE.test(label);
+}
+
 /**
  * Combined conservative filter for obvious non-application page chrome noise
- * (job-board search boxes and website cookie-consent banner toggles).
+ * (job-board search boxes, website cookie-consent banner toggles, and
+ * read-only job-posting metadata summary rows).
  */
 export function isNonApplicationFormNoiseAnswer(
   answer: Pick<
     ApplicationReviewAnswer,
     "fieldKey" | "control" | "question" | "sourceId" | "written"
-  >,
+  > & {
+    source?: string | null | undefined;
+    groundedIn?: readonly string[] | undefined;
+  },
   cardPageUrl?: string | null,
 ): boolean {
   return (
     isNonApplicationSearchAnswer(answer, cardPageUrl) ||
-    isCookieConsentControlAnswer(answer)
+    isCookieConsentControlAnswer(answer) ||
+    isJobPostingSummaryMetadataAnswer(answer, cardPageUrl)
   );
 }
 

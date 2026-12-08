@@ -208,6 +208,13 @@ export const updateAiBehaviorTool = defineTool({
         preApprovedDeclarations: json.array(
           json.enumOf(ApplicationAttestationKindSchema.options),
         ),
+        maxApplicationsPerEmployerPerWeek: {
+          type: ["integer", "null"],
+          minimum: 1,
+          maximum: 100,
+          description:
+            "Optional max applications per employer in a rolling 7-day window (1-100), or null for unlimited.",
+        },
       }),
     }),
     coverLetter: json.looseObject(),

@@ -80,7 +80,7 @@ function add(count: number) {
       { length: count },
       (_, offset): FoundJob => ({
         title: `Engineer ${start + offset}`,
-        company: "Replica",
+        company: `Replica ${start + offset}`,
         location: "Remote",
         workModes: ["remote"],
         url: `http://127.0.0.1/job/${start + offset}`,

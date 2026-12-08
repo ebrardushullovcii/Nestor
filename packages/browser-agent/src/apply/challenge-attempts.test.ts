@@ -566,4 +566,153 @@ describe("createChallengeAttemptLedger", () => {
     expect(json.url).toBe("https://careers.example.test/apply/role-999");
     expect(json.challengeStillPresent).toBe(false);
   });
+
+  it("tracks repeated Cloudflare Turnstile resets, browser-verification refusal notices, and HTTP 412 submit rejections", () => {
+    const ledger = createChallengeAttemptLedger();
+    const screen = "https://apply.example.test/j/ROLE123|";
+    const turnstileFrame = {
+      id: "cf1",
+      name: "cf-chl-widget-abc",
+      origin: "https://challenges.cloudflare.com",
+      bounds: { x: 80, y: 400, width: 300, height: 65 },
+    };
+    const obs = makeObservation({
+      url: "https://apply.example.test/j/ROLE123",
+      origin: "https://apply.example.test",
+      bodyTextExcerpt: "Apply for Systems Engineer\nVerify you are human",
+    });
+    ledger.recordScreenshot(
+      screen,
+      obs,
+      undefined,
+      makeScreenshot([turnstileFrame]),
+    );
+    ledger.recordPointer(
+      screen,
+      screen,
+      { action: "click", x: 120, y: 430 },
+      {
+        ok: true,
+        observedValue: "click",
+        clickFacts: {
+          pageBefore: {
+            origin: "https://apply.example.test",
+            safePath: "/j/ROLE123",
+          },
+          pageAfter: {
+            origin: "https://apply.example.test",
+            safePath: "/j/ROLE123",
+          },
+          urlChanged: false,
+          requestsAfterClick: [
+            req({
+              host: "challenges.cloudflare.com",
+              path: "/cdn-cgi/challenge-platform/h/b/flow/ov1",
+              status: 200,
+            }),
+          ],
+        },
+      },
+      obs,
+    );
+    ledger.recordWait(screen, screen, 25_000, obs);
+    // Second Turnstile attempt/check cycle after wait increments challengeResets.
+    ledger.recordPointer(
+      screen,
+      screen,
+      { action: "click", x: 120, y: 430 },
+      {
+        ok: true,
+        observedValue: "click",
+        clickFacts: {
+          pageBefore: {
+            origin: "https://apply.example.test",
+            safePath: "/j/ROLE123",
+          },
+          pageAfter: {
+            origin: "https://apply.example.test",
+            safePath: "/j/ROLE123",
+          },
+          urlChanged: false,
+          requestsAfterClick: [
+            req({
+              host: "challenges.cloudflare.com",
+              path: "/turnstile/v0/f/check",
+              status: 200,
+            }),
+          ],
+        },
+      },
+      obs,
+    );
+    const refusedObs = makeObservation({
+      url: "https://apply.example.test/j/ROLE123",
+      origin: "https://apply.example.test",
+      validationErrors: [
+        "We couldn't verify your browser. Please open this page in Chrome or turn off ad blockers and try again.",
+      ],
+    });
+    ledger.recordSubmitRejection({
+      screen,
+      before: obs,
+      after: refusedObs,
+      label: "Submit application",
+      outcome: "not_submitted",
+      detail: "HTTP 412 Precondition Failed",
+      requests: [
+        req({
+          host: "apply.example.test",
+          path: "/api/v1/jobs/ROLE123/apply",
+          status: 412,
+          finalSubmit: true,
+        }),
+      ],
+    });
+
+    const fact = ledger.fact(screen);
+    expect(fact).toContain(
+      "Challenge / CAPTCHA attempt history on this screen (data):",
+    );
+    const json = JSON.parse(fact.slice(fact.indexOf("{"))) as Record<
+      string,
+      unknown
+    >;
+    expect(json.challengeResets).toBe(1);
+    expect(json.submitRefusals).toBe(1);
+    expect(json.browserVerificationRefusals).toEqual([
+      "We couldn't verify your browser. Please open this page in Chrome or turn off ad blockers and try again.",
+    ]);
+    expect(json.challengeStillPresent).toBe(true);
+  });
+
+  it("does not misclassify email verification failures or background GET 403s as browser-verification refusals", () => {
+    const ledger = createChallengeAttemptLedger();
+    const screen = "https://apply.example.test/j/EMAIL_OTP";
+    const obs = makeObservation({
+      url: screen,
+      origin: "https://apply.example.test",
+      validationErrors: [
+        "Email verification failed. Please request a new code.",
+      ],
+    });
+    ledger.recordObservation(screen, obs);
+    ledger.recordSubmitRejection({
+      screen,
+      before: obs,
+      after: obs,
+      label: "Verify email",
+      outcome: "not_submitted",
+      detail: "Email verification failed",
+      requests: [
+        req({
+          method: "GET",
+          host: "apply.example.test",
+          path: "/telemetry/ping",
+          status: 403,
+          finalSubmit: false,
+        }),
+      ],
+    });
+    expect(ledger.fact(screen)).toBe("");
+  });
 });

@@ -106,6 +106,16 @@ function skippedApplyReason(job: ApplyJobSkip): string {
         job.detail ||
         "This employer already has unresolved Needs you items on sibling applications."
       );
+    case "employer_pacing_limit":
+      return (
+        job.detail ||
+        "Reached your per-employer weekly pacing limit. Change this in Settings > Applying."
+      );
+    case "site_quota_cooldown":
+      return (
+        job.detail ||
+        "This site reported an application quota limit and is paused briefly."
+      );
   }
 }
 
@@ -743,7 +753,9 @@ export function ShortlistedScreen() {
     selectedCount === 0 &&
     bulkReadyTotal === 0 &&
     activeApplicationRows.length > 0 &&
-    (readyTotal === 0 || readyRows.length === readyTotal || list.nextCursor !== null);
+    (readyTotal === 0 ||
+      readyRows.length === readyTotal ||
+      list.nextCursor !== null);
   // The pending label follows where each one really is: an application
   // waiting on an answer or a Send, or sent but unconfirmed, is no longer
   // "applying".

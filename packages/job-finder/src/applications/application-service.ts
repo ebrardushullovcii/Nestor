@@ -256,6 +256,13 @@ export interface ApplicationServiceDeps {
  * just opened or checked is read every two seconds for two minutes.
  */
 const WATCH_IDLE_MS = 30_000;
+import {
+  formatEmployerPacingPauseReason,
+  formatSiteQuotaPauseReason,
+  readEmployerPacingLimitFromSettings,
+  resolvePacingAndCooldownExclusions,
+} from "./pacing-and-quota";
+
 const WATCH_CLOSE_MS = 2_000;
 const WATCH_CLOSE_FOR_MS = 120_000;
 const APPLICATION_FACTS_QUIET_MS = 10_000;
@@ -1094,7 +1101,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     for (const row of applications.listWorkInState("failed", -1)) {
       if (!isAiProviderAccessMessage(row.error)) continue;
       if (!isResumeApplyReady(row.jobId)) continue;
-      if (applications.retryPreparation(row.id, row.attempt)) queued = true;
+      if (
+        applications.retryPreparation(row.id, row.attempt, { automatic: true })
+      )
+        queued = true;
       if (queued && only) break;
     }
     if (queued) wake();
@@ -1137,7 +1147,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       return;
     // Legacy cards can have only the site's prose. The Apply model revisits
     // them with current permissions and settles only the cards it can answer.
-    applications.retryPreparation(row.id, row.attempt);
+    applications.retryPreparation(row.id, row.attempt, { automatic: true });
   }
 
   async function refreshDeclarationQuestions(): Promise<void> {
@@ -1370,6 +1380,50 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const behavior = AiBehaviorPreferenceSchema.parse(
       settings.aiBehavior ?? {},
     ).applying;
+    const personSendEarly = applications.isPersonSend(row.id);
+    const queuedInBulk = applications.isQueuedInBulk(row.id);
+    const earlyTargetOrigin =
+      URL.parse(applicationPageUrl(job))?.origin ?? null;
+    const earlySiteCooldown = earlyTargetOrigin
+      ? applications.getActiveSiteQuotaCooldown(earlyTargetOrigin)
+      : null;
+    if (
+      !personSendEarly &&
+      earlySiteCooldown &&
+      (queuedInBulk ||
+        Date.parse(row.queuedAt) <= Date.parse(earlySiteCooldown.recordedAt))
+    ) {
+      applications.finishPreparation({
+        id: row.id,
+        attempt: row.attempt,
+        state: "stopped",
+        error: formatSiteQuotaPauseReason(earlySiteCooldown),
+      });
+      return;
+    }
+    const employerWeeklyLimit = behavior.maxApplicationsPerEmployerPerWeek;
+    const earlyPacing = applications.countEmployerApplicationsInWindow(
+      job.company,
+      undefined,
+      { excludeApplicationId: row.id },
+    );
+    if (
+      !personSendEarly &&
+      employerWeeklyLimit !== null &&
+      (earlyPacing.submittedCount >= employerWeeklyLimit ||
+        (queuedInBulk && earlyPacing.totalCount >= employerWeeklyLimit))
+    ) {
+      applications.finishPreparation({
+        id: row.id,
+        attempt: row.attempt,
+        state: "stopped",
+        error: formatEmployerPacingPauseReason(
+          job.company,
+          employerWeeklyLimit,
+        ),
+      });
+      return;
+    }
     const targetLevel =
       resume?.level ??
       resolveProfileResumeLevel({ searchPreferences, settings });
@@ -2802,6 +2856,21 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             aiClient: deps.aiClient,
             envelope,
             siteLabel: job.company,
+            employerPacing: {
+              company: job.company,
+              maxApplicationsPerEmployerPerWeek: employerWeeklyLimit,
+              submittedLast7Days: earlyPacing.totalCount,
+              recentSubmissions: earlyPacing.recentSubmissions.map(
+                ({ applicationId, title, submittedAt, state }) => ({
+                  applicationId,
+                  title,
+                  submittedAt,
+                  state,
+                }),
+              ),
+              sameWaveActiveCount: earlyPacing.activeWaveCount,
+            },
+            siteQuotaCooldown: earlySiteCooldown,
             letters: buildApplyLetterDependencies({
               aiClient: deps.aiClient,
               documentManager: deps.documentManager,
@@ -3744,6 +3813,33 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             row.jobId,
             prepared.employerPageLocation,
           );
+        const reportedSiteQuota =
+          prepared?.siteQuotaReached ?? sanitizedResult.siteQuotaReached;
+        if (reportedSiteQuota) {
+          const normalizedQuotaOrigin =
+            URL.parse(reportedSiteQuota.origin)?.origin ?? origin;
+          const recordedCooldown = applications.recordSiteQuotaCooldown({
+            origin: normalizedQuotaOrigin,
+            quote: sanitizeDurableMailboxEvidence(
+              reportedSiteQuota.quote,
+              evidenceOptions,
+            ),
+            scope: reportedSiteQuota.scope,
+            resetHint: reportedSiteQuota.resetHint
+              ? sanitizeDurableMailboxEvidence(
+                  reportedSiteQuota.resetHint,
+                  evidenceOptions,
+                )
+              : null,
+            cooldownHours: reportedSiteQuota.cooldownHours ?? null,
+            sourceApplicationId: row.id,
+          });
+          applications.pauseQueuedForSiteQuota(
+            recordedCooldown.origin,
+            formatSiteQuotaPauseReason(recordedCooldown),
+            row.id,
+          );
+        }
         return true;
       })
     )
@@ -3766,6 +3862,21 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         effectiveSubmitted,
         sendFailureReason,
       );
+      if (employerWeeklyLimit !== null) {
+        const afterSubmitPacing =
+          applications.countEmployerApplicationsInWindow(
+            job.company,
+            undefined,
+            { excludeApplicationId: row.id },
+          );
+        if (afterSubmitPacing.submittedCount >= employerWeeklyLimit) {
+          applications.pauseQueuedForEmployerPacing(
+            job.company,
+            formatEmployerPacingPauseReason(job.company, employerWeeklyLimit),
+            { excludeApplicationId: row.id },
+          );
+        }
+      }
       await closePage(row.id, row.attempt);
       return;
     }
@@ -4588,9 +4699,24 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           // While the AI account refuses calls, queued applications wait in
           // the queue instead of each failing; the periodic check claims one.
           if (access().status() === "blocked" && checksAllowed === 0) break;
+          const deferredByPacing = await resolvePacingAndCooldownExclusions({
+            applications,
+            jobs,
+            activeIds: active.keys(),
+            readEmployerLimit: async () =>
+              readEmployerPacingLimitFromSettings(
+                (await deps.readInputs()).settings,
+              ),
+          });
+          if (stopped || active.size >= capacity() || (await readPaused()))
+            break;
           if (!browserReady && deps.waitForBrowserReady) {
             if (
-              !applications.hasClaimableWork(rejectedRequests, factsRecheck())
+              !applications.hasClaimableWork(
+                rejectedRequests,
+                factsRecheck(),
+                deferredByPacing,
+              )
             )
               break;
             await deps.waitForBrowserReady();
@@ -4600,7 +4726,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             browserReady = true;
           }
           if (access().status() === "blocked") checksAllowed--;
-          const row = applications.claimNext(rejectedRequests, factsRecheck());
+          const row = applications.claimNext(
+            rejectedRequests,
+            factsRecheck(),
+            deferredByPacing,
+          );
           if (!row) break;
           void runClaimed(row, new AbortController());
         }

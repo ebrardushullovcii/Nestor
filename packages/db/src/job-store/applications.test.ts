@@ -8249,7 +8249,8 @@ it("surfaces employer-wide unresolved Needs you summaries, employer filter/searc
     }),
     { reuseAnswers: false },
   );
-  if (canAsk1.status !== "needs_you") throw new Error("Expected Canonical card 1");
+  if (canAsk1.status !== "needs_you")
+    throw new Error("Expected Canonical card 1");
   const canAsk2 = memory.request(
     question(can1App.id, can1App.attempt, {
       fieldKey: "companies_count",
@@ -8262,7 +8263,8 @@ it("surfaces employer-wide unresolved Needs you summaries, employer filter/searc
     }),
     { reuseAnswers: false },
   );
-  if (canAsk2.status !== "needs_you") throw new Error("Expected Canonical card 2");
+  if (canAsk2.status !== "needs_you")
+    throw new Error("Expected Canonical card 2");
 
   // OpenAI prompt deliberately omits "OpenAI" from its text (just like ny=238).
   const oaiAsk = memory.request(
@@ -8362,7 +8364,8 @@ it("surfaces employer-wide unresolved Needs you summaries, employer filter/searc
     }),
     { reuseAnswers: false },
   );
-  if (can3Dup.status !== "needs_you") throw new Error("Expected Canonical dup card");
+  if (can3Dup.status !== "needs_you")
+    throw new Error("Expected Canonical dup card");
   expect(can3Dup.task.id).not.toBe(canAsk2.task.id);
 
   // Different employer asking the exact same prompt must NOT be resolved or woken.
@@ -8550,7 +8553,9 @@ it("keeps distinct employers isolated on shared ATS hosts (same key, identical p
     { reuseAnswers: false },
   );
   if (solAsk.status !== "needs_you" || softAsk.status !== "needs_you") {
-    throw new Error("Expected separate open tasks for Acme Solutions and Acme Software");
+    throw new Error(
+      "Expected separate open tasks for Acme Solutions and Acme Software",
+    );
   }
   expect(solAsk.task.id).not.toBe(softAsk.task.id);
 
@@ -8562,4 +8567,146 @@ it("keeps distinct employers isolated on shared ATS hosts (same key, identical p
   expect(ansSol).toEqual({ resolved: true, queued: 1 });
   expect(applications.getApplication(appSol.id)?.state).toBe("queued");
   expect(applications.getApplication(appSoft.id)?.state).toBe("needs_you");
+});
+
+it("enforces user-editable per-employer 7-day pacing in bulk waves and durable site-level quota cooldowns with manual retry override", () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const applications = createApplicationStore(store);
+
+  const makeJob = (n: number, company: string, url: string): FoundJob => ({
+    title: `Systems Engineer ${n}`,
+    company,
+    location: "Remote",
+    workModes: ["remote"],
+    url,
+    applyUrl: url,
+    sourceId: "board",
+    sourceLabel: "Board",
+    sourceJobId: `pacing_${n}`,
+    postedAt: null,
+    salaryText: null,
+    salaryMin: null,
+    salaryMax: null,
+    salaryCurrency: null,
+    seniority: null,
+    employmentType: null,
+    summary: null,
+    description: `Role ${n}`,
+  });
+
+  const ids = store.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      makeJob(1, "Cloudflare", "https://job-boards.example.test/cloudflare/1"),
+      makeJob(
+        2,
+        "Cloudflare, Inc.",
+        "https://job-boards.example.test/cloudflare/2",
+      ),
+      makeJob(3, "Cloudflare", "https://job-boards.example.test/cloudflare/3"),
+      makeJob(4, "Cloudflare", "https://job-boards.example.test/cloudflare/4"),
+      makeJob(5, "Northwind", "https://quota-board.example.test/jobs/5"),
+      makeJob(6, "Contoso", "https://quota-board.example.test/jobs/6"),
+      makeJob(7, "Fabrikam", "https://quota-board.example.test/jobs/7"),
+    ],
+  }).added;
+  store.setStage(ids, "shortlisted");
+  approveOriginalResumesForTests(store, ids);
+  const [cf1, cf2, cf3, cf4, qb1, qb2, qb3] = ids as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+
+  // Bulk wave with limit = 2 queues only 2 Cloudflare roles (normalizing ", Inc.") + both other employers.
+  const paced = applications.applyJobs(
+    { selection: { ids: [cf1, cf2, cf3, cf4, qb1, qb2] }, bulk: true },
+    "autonomous_submit",
+    undefined,
+    { maxApplicationsPerEmployerPerWeek: 2 },
+  );
+  expect(paced.queuedJobIds).toEqual([cf1, cf2, qb1, qb2]);
+  expect(paced.skipped).toMatchObject([
+    { jobId: cf3, reason: "employer_pacing_limit" },
+    { jobId: cf4, reason: "employer_pacing_limit" },
+  ]);
+  expect(applications.isQueuedInBulk(applications.forJobs([cf1])[0]!.id)).toBe(
+    true,
+  );
+
+  // Unlimited (null) queues the remaining Cloudflare roles without pacing skips.
+  const unlimited = applications.applyJobs(
+    { selection: { ids: [cf3, cf4] }, bulk: true },
+    "autonomous_submit",
+    undefined,
+    { maxApplicationsPerEmployerPerWeek: null },
+  );
+  expect(unlimited.queuedJobIds).toEqual([cf3, cf4]);
+
+  // Recording a site-level quota cooldown pauses sibling queued rows on that origin.
+  const qb1App = applications.forJobs([qb1])[0]!;
+  const qb2App = applications.forJobs([qb2])[0]!;
+  const cooldown = applications.recordSiteQuotaCooldown({
+    origin: "https://quota-board.example.test/jobs/5",
+    quote: "You have reached your weekly limit of 10 applications.",
+    scope: "account",
+    resetHint: "Resets Monday",
+    cooldownHours: 48,
+    sourceApplicationId: qb1App.id,
+  });
+  expect(cooldown.origin).toBe("https://quota-board.example.test");
+  expect(
+    applications.getActiveSiteQuotaCooldown("https://quota-board.example.test"),
+  ).toMatchObject({
+    origin: "https://quota-board.example.test",
+    quote: "You have reached your weekly limit of 10 applications.",
+  });
+  const paused = applications.pauseQueuedForSiteQuota(
+    cooldown.origin,
+    "Paused by site quota.",
+    qb1App.id,
+  );
+  expect(paused).toBe(1);
+  expect(applications.getApplication(qb2App.id)?.state).toBe("stopped");
+  expect(applications.getApplication(qb1App.id)?.state).toBe("queued");
+
+  // Subsequent bulk apply on that cooled-down origin skips fresh candidates with site_quota_cooldown.
+  const blockedBulk = applications.applyJobs(
+    { selection: { ids: [qb3] }, bulk: true },
+    "autonomous_submit",
+  );
+  expect(blockedBulk.queued).toBe(0);
+  expect(blockedBulk.skipped).toMatchObject([
+    { jobId: qb3, reason: "site_quota_cooldown" },
+  ]);
+
+  // Automatic retry (e.g. provider recovery / declaration recheck) preserves bulk flag and active cooldown.
+  expect(
+    applications.retryPreparation(qb2App.id, qb2App.attempt, {
+      automatic: true,
+    }),
+  ).toBe(true);
+  expect(
+    applications.getActiveSiteQuotaCooldown("https://quota-board.example.test"),
+  ).not.toBeNull();
+  expect(applications.isQueuedInBulk(qb2App.id)).toBe(true);
+  expect(
+    applications.pauseQueuedForSiteQuota(
+      cooldown.origin,
+      "Paused by site quota.",
+      qb1App.id,
+    ),
+  ).toBe(1);
+
+  // Explicit manual retry clears the site quota cooldown and marks queued_in_bulk = 0.
+  expect(applications.retryPreparation(qb2App.id, qb2App.attempt)).toBe(true);
+  expect(
+    applications.getActiveSiteQuotaCooldown("https://quota-board.example.test"),
+  ).toBeNull();
+  expect(applications.isQueuedInBulk(qb2App.id)).toBe(false);
 });

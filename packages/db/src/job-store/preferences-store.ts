@@ -69,7 +69,10 @@ const SETTINGS_TABLE: ScalarTable = {
     "aiBehavior.browserPermissions.createAccounts",
     "applicationCrm.noResponseAutomation.enabled",
   ],
-  numbers: ["applicationCrm.noResponseAutomation.afterDays"],
+  numbers: [
+    "aiBehavior.applying.maxApplicationsPerEmployerPerWeek",
+    "applicationCrm.noResponseAutomation.afterDays",
+  ],
   optional: settingFields.filter((key) => {
     const s =
       SettingsFieldsSchema.shape[
