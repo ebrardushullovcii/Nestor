@@ -450,7 +450,7 @@ function loadCumulativeProgressUsage(
   return { totals, attemptCount, targetProgress };
 }
 
-function isExecutionSubmitted(rawJson: string | null): boolean {
+export function isExecutionSubmitted(rawJson: string | null): boolean {
   if (!rawJson) return false;
   try {
     return (

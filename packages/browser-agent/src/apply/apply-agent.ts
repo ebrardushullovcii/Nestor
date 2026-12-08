@@ -132,6 +132,7 @@ import {
 import {
   buildEmployerAuxiliaryPrePressSnapshot,
   buildLiveEmployerAuxiliaryPrePressSnapshot,
+  trackedFrameOrigin,
   type EmployerAuxiliaryPrePressResult,
   type EmployerAuxiliarySendSnapshot,
 } from "./employer-auxiliary-send";
@@ -2914,7 +2915,11 @@ async function runApplyAgentPrivate(
         };
         attachments.push(entry);
         const screen = screenKey(before);
-        const frame = JSON.stringify(control?.frame);
+        const actionTarget =
+          !control && "ref" in proposal
+            ? before.actions.find((a) => a.ref === proposal.ref)
+            : undefined;
+        const frame = JSON.stringify(control?.frame ?? actionTarget?.frame);
         const sameNameReplacementBaseline = buildSameNameReplacementBaseline({
           before,
           control,
@@ -3231,7 +3236,9 @@ async function runApplyAgentPrivate(
         ): boolean => {
           const nativeKey = tracked.nativeFieldKey ?? key;
           const attachmentOrigin =
-            activeFieldOwners.get(nativeKey)?.frameOrigin ?? tracked.origin;
+            activeFieldOwners.get(nativeKey)?.frameOrigin ??
+            trackedFrameOrigin(tracked.frame) ??
+            tracked.origin;
           if (
             sendEffectiveOrigin &&
             attachmentOrigin &&
@@ -3254,7 +3261,10 @@ async function runApplyAgentPrivate(
               continue;
             }
             if (!trackedAuxTabState) {
-              if (tracked.origin !== prePress.origin) {
+              if (
+                (trackedFrameOrigin(tracked.frame) ?? tracked.origin) !==
+                prePress.origin
+              ) {
                 reviewAttachments.delete(key);
               }
               continue;
@@ -3269,7 +3279,9 @@ async function runApplyAgentPrivate(
             continue;
           }
           const attachmentOrigin =
-            fieldOwners.get(key)?.frameOrigin ?? tracked?.origin;
+            fieldOwners.get(key)?.frameOrigin ??
+            trackedFrameOrigin(tracked?.frame) ??
+            tracked?.origin;
           if (
             sendEffectiveOrigin &&
             attachmentOrigin &&

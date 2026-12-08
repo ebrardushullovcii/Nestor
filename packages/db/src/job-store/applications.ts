@@ -55,6 +55,7 @@ import {
   finalizeConfirmedSubmissionProjection,
   getResumeArtifactFromStore,
   invalidateEmployerFits,
+  isExecutionSubmitted,
   parseRebasedResumeArtifact as parseRebasedResumeArtifactWithDir,
 } from "./confirmed-submission-details";
 export { invalidateEmployerFits } from "./confirmed-submission-details";
@@ -939,6 +940,20 @@ export function createApplicationStore(store: JobStore) {
         if (resumeArtifact.jobId !== String(current.jobId))
           throw new Error("The application resume belongs to another job.");
         if (work.attempt < work.currentAttempt) {
+          const existingDetails = sql(
+            "SELECT attempt, execution_json FROM application_details WHERE application_id = ?",
+          ).get(id) as
+            | { attempt: number; execution_json: string | null }
+            | undefined;
+          // Never let a late confirmation for an earlier attempt overwrite a
+          // newer attempt that already persisted submitted details.
+          if (
+            existingDetails &&
+            existingDetails.attempt > work.attempt &&
+            isExecutionSubmitted(existingDetails.execution_json)
+          ) {
+            return false;
+          }
           // Archive the newer attempt's draft PDF before restoring the
           // confirmed earlier attempt's resume and details.
           sql(`INSERT OR IGNORE INTO application_resume_archive (application_id, attempt, resume_artifact_json)

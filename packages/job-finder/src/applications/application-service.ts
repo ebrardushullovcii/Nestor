@@ -3248,7 +3248,6 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         writeUsageProgressOnly();
         if (
           persistedConfirmedReceipt &&
-          signal.aborted &&
           usageRecorder.snapshot().calls > persistedConfirmedUsageCalls
         ) {
           persistConfirmedSubmissionDetails(persistedConfirmedReceipt);
@@ -5248,11 +5247,24 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                       decision.evidence,
                     );
                     const at = new Date().toISOString();
-                    const destination = resolveSafeSendDestinationUrl(
-                      decision.pageUrl,
-                      job.url,
-                      [job.applyUrl],
-                    );
+                    const priorEvidenceUrls = (previous?.evidence ?? [])
+                      .map((entry) =>
+                        entry.destination
+                          ? `${entry.destination.origin}${entry.destination.safePath}`
+                          : null,
+                      )
+                      .filter((url): url is string => Boolean(url));
+                    const destination = previous
+                      ? resolveSafeSendDestinationUrl(
+                          snapshotFor(previous)?.observation.pageUrl,
+                          priorEvidenceUrls[0] ?? target,
+                          [...priorEvidenceUrls.slice(1), target, job.url],
+                        )
+                      : resolveSafeSendDestinationUrl(
+                          decision.pageUrl,
+                          target,
+                          [job.applyUrl, job.url],
+                        );
                     const destinationRecord = {
                       origin: destination.origin,
                       safePath: destination.pathname,

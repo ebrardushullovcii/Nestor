@@ -53,6 +53,23 @@ function fieldKeyOrigin(fieldKey: string | undefined): string | null {
 }
 
 /**
+ * Extracts the serialized frame's origin from a tracked upload attempt so
+ * cross-origin iframe controls (including aria-hidden inputs skipped by
+ * review `fieldOwners`) never fall back to the host tab's origin.
+ */
+export function trackedFrameOrigin(frame: string | undefined): string | null {
+  if (!frame) return null;
+  try {
+    const parsed = JSON.parse(frame) as { origin?: unknown } | null;
+    return typeof parsed?.origin === "string" && parsed.origin
+      ? parsed.origin
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Builds the pre-press snapshot and durable send snapshot for a non-private,
  * employer-bound auxiliary tab (e.g. an external ATS opened from a job board),
  * applying send-control form/frame/origin scoping so sibling forms or other
@@ -127,6 +144,7 @@ export function buildEmployerAuxiliaryPrePressSnapshot(input: {
         return false;
       const attachmentOrigin =
         (scopedKey ? tabState.fieldOwners.get(scopedKey)?.frameOrigin : null) ??
+        trackedFrameOrigin(tracked.frame) ??
         tracked.origin;
       if (targetOrigin && attachmentOrigin && attachmentOrigin !== targetOrigin)
         return false;
@@ -225,7 +243,9 @@ export function buildLiveEmployerAuxiliaryPrePressSnapshot(input: {
       if (tracked?.auxiliaryTabId !== activeAuxTabId) return false;
       const nativeKey = tracked.nativeFieldKey ?? key;
       const attachmentOrigin =
-        tabState.fieldOwners.get(nativeKey)?.frameOrigin ?? tracked.origin;
+        tabState.fieldOwners.get(nativeKey)?.frameOrigin ??
+        trackedFrameOrigin(tracked.frame) ??
+        tracked.origin;
       return (
         Boolean(observation.origin) && attachmentOrigin === observation.origin
       );

@@ -12071,9 +12071,249 @@ it("persists aux prePressSnapshot before ledger commit, protects prior-attempt d
       f.applications.getWork(row1.id)?.execution.applyUsageTotals?.calls,
     ).toBe(14);
 
+    // Post-confirm non-abort provider error: finally must STILL update BOTH
+    // application_attempt_progress and application_details atomically!
     f.releases.shift()!();
     await vi.waitFor(() =>
       expect(f.applications.getApplication(row1.id)?.state).toBe("submitted"),
     );
+
+    // Sub-check 4b: post-confirm rejection from executeApplicationFlow (provider error, !signal.aborted).
+    {
+      const fErr = await setup(1);
+      const guardsErr = createSendGuards(fErr.jobs);
+      fErr.deps.authorityRepository = guardsErr;
+      fErr.seed.settings.applicationAutomationMode = "autonomous_submit";
+      let rejectFlow!: (error: Error) => void;
+      fErr.execute.mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectFlow = reject;
+          }),
+      );
+      fErr.applications.applyJobs(
+        { selection: { ids: fErr.ids } },
+        "autonomous_submit",
+      );
+      const rowE1 = fErr.applications.claimNext()!;
+      fErr.applications.saveWork(rowE1.id, {
+        attempt: 1,
+        resumeArtifact: {
+          id: "r_legacy_err_1",
+          jobId: String(rowE1.jobId),
+          source: "tailored_export",
+          fileName: "legacy-err-1.pdf",
+          sourceDocumentId: null,
+          exportArtifactId: null,
+          filePath: path.resolve("legacy-err-1.pdf"),
+          sha256: "55".repeat(32),
+          approvedAt: at,
+        },
+        execution: ApplyExecutionResultSchema.parse({
+          ...ready(),
+          applyUsageTotals: {
+            calls: 10,
+            unreportedCalls: 0,
+            inputTokens: 1_000,
+            outputTokens: 100,
+            cachedInputTokens: 0,
+            reasoningTokens: 0,
+            preparationAttempts: 1,
+          },
+        }),
+        reviewCard: ApplicationReviewCardSchema.parse({
+          siteLabel: "Acme",
+          pageUrl: "https://replica.test/jobs/0",
+          answers: [],
+          attachments: [],
+          letter: null,
+          waitingOnYou: [],
+          preparedAt: at,
+        }),
+        authorityEnvelopeId: "env_legacy_err_1",
+        profileDigest: "digest-legacy-err-1",
+      });
+      fErr.applications.finishPreparation({
+        id: rowE1.id,
+        attempt: 1,
+        state: "failed",
+        error: "Legacy attempt failed.",
+      });
+      await fErr.service.start();
+      preparation.usageCalls = { calls: 3, inputTokens: 300, outputTokens: 30 };
+      fErr.applications.applyJobs(
+        { selection: { ids: fErr.ids } },
+        "autonomous_submit",
+      );
+      await vi.waitFor(() => expect(fErr.execute).toHaveBeenCalledTimes(1));
+
+      const sent = await preparation.recordSendOutcome!({
+        sendCallId: "provider_err_after_confirm",
+        outcome: "confirmed",
+        evidence: "Confirmed.",
+        pageUrl: "https://replica.test/jobs/0",
+      });
+      expect(sent.recorded).toBe(true);
+      expect(
+        fErr.applications.getWork(rowE1.id)?.execution.applyUsageTotals?.calls,
+      ).toBe(13);
+
+      // Post-confirm turn fails with a provider error before onProgress runs.
+      preparation.usageCalls = { calls: 5, inputTokens: 600, outputTokens: 60 };
+      rejectFlow(new Error("Provider 503 after confirmation"));
+      await vi.waitFor(() =>
+        expect(fErr.applications.getApplication(rowE1.id)?.state).toBe(
+          "submitted",
+        ),
+      );
+      expect(
+        fErr.applications.getAttemptProgress(rowE1.id, 2)?.usage?.calls,
+      ).toBe(5);
+      expect(
+        fErr.applications.getWork(rowE1.id)?.execution.applyUsageTotals?.calls,
+      ).toBe(15);
+    }
+
+    // 5) Check uncertain send preserves the earlier receipt's original
+    // snapshot/evidence destination instead of adopting the verification tab URL.
+    {
+      const fCheck = await setup(1);
+      const guardsCheck = createSendGuards(fCheck.jobs);
+      fCheck.deps.authorityRepository = guardsCheck;
+      const originalAtsUrl = "https://ats.original-check.test/roles/55";
+      const verificationOtherUrl = "https://portal.other-verify.test/status";
+
+      fCheck.applications.applyJobs(
+        { selection: { ids: fCheck.ids } },
+        "autonomous_submit",
+      );
+      const rowC = fCheck.applications.claimNext()!;
+      fCheck.applications.setResumeArtifact(
+        rowC.id,
+        1,
+        {
+          id: "r_check_dest_1",
+          jobId: String(rowC.jobId),
+          source: "tailored_export",
+          fileName: "check-dest-1.pdf",
+          sourceDocumentId: null,
+          exportArtifactId: null,
+          filePath: path.resolve("check-dest-1.pdf"),
+          sha256: "66".repeat(32),
+          approvedAt: at,
+        },
+        "digest-check-1",
+      );
+      fCheck.applications.saveAttemptProgress(rowC.id, 1, {
+        pageUrl: originalAtsUrl,
+        step: { label: null, index: null, total: null },
+        filledFields: ["Full Name"],
+        uploadedFiles: [],
+        sends: [
+          {
+            sendCallId: "send_check_dest_1",
+            observation: {
+              pageUrl: originalAtsUrl,
+              headings: ["Apply"],
+              step: { label: null, index: null, total: null },
+              answeredFields: ["Full Name"],
+              missingRequiredFields: [],
+              invalidFields: [],
+            },
+            review: ApplicationReviewCardSchema.parse({
+              siteLabel: "Acme",
+              pageUrl: originalAtsUrl,
+              answers: [],
+              attachments: [],
+              letter: null,
+              waitingOnYou: [],
+              preparedAt: at,
+            }),
+          },
+        ],
+      });
+      const uncertainRec = SubmissionOutcomeRecordSchema.parse({
+        id: "out_check_dest_1",
+        preflightId: "pre_check_dest_1",
+        idempotencyKey: "send_check_dest_1",
+        authorityEnvelopeId: "env_check_dest_1",
+        authorityRevision: 1,
+        jobId: String(rowC.jobId),
+        applicationRecordId: `application_${rowC.id}`,
+        runId: `application_run_${rowC.id}`,
+        resultId: `application_${rowC.id}_attempt_1`,
+        outcome: "outcome_uncertain",
+        attemptedAt: at,
+        verifiedAt: null,
+        evidence: [
+          {
+            id: "ev_check_dest_1",
+            kind: "employer_site_state",
+            observedAt: at,
+            destination: {
+              origin: "https://ats.original-check.test",
+              safePath: "/roles/55",
+            },
+            artifactRefId: null,
+            summary: "Uncertain submit.",
+          },
+        ],
+        retry: { eligible: false, blockReason: "outcome_uncertain" },
+      });
+      fCheck.jobs
+        .sql(
+          "INSERT INTO send_keys (id, idempotency_key, preflight_id, value) VALUES (?, ?, ?, ?)",
+        )
+        .run(
+          "sk_check_dest_1",
+          uncertainRec.idempotencyKey,
+          uncertainRec.preflightId,
+          JSON.stringify({
+            id: "sk_check_dest_1",
+            idempotencyKey: uncertainRec.idempotencyKey,
+            preflightId: uncertainRec.preflightId,
+            authorityEnvelopeId: "env_check_dest_1",
+            authorityRevision: 1,
+            jobId: String(rowC.jobId),
+            applicationRecordId: uncertainRec.applicationRecordId,
+            runId: uncertainRec.runId,
+            resultId: uncertainRec.resultId,
+            status: "outcome_uncertain",
+            outcome: "outcome_uncertain",
+            outcomeId: uncertainRec.id,
+            revision: 1,
+            createdAt: at,
+            updatedAt: at,
+            armedAt: at,
+            revokedAt: null,
+          }),
+        );
+      fCheck.jobs
+        .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+        .run(uncertainRec.id, String(rowC.jobId), JSON.stringify(uncertainRec));
+      expect(
+        fCheck.applications.followSendLedger(rowC.id, 1, uncertainRec),
+      ).toBe(true);
+
+      await fCheck.service.start();
+      const checkPromise = fCheck.service.checkUncertainSend(rowC.id);
+      await vi.waitFor(() => expect(fCheck.execute).toHaveBeenCalledTimes(1));
+      const confirmedCheck = await preparation.recordSendOutcome!({
+        sendCallId: "send_check_dest_1",
+        outcome: "confirmed",
+        evidence: "Verified application on status portal.",
+        pageUrl: verificationOtherUrl,
+      });
+      expect(confirmedCheck.recorded).toBe(true);
+      fCheck.releases.shift()!();
+      await checkPromise;
+
+      const checkedReceipt = fCheck.applications.getSubmissionReceipt(rowC.id)!;
+      expect(checkedReceipt.evidence[0]?.destination).toEqual({
+        origin: "https://ats.original-check.test",
+        safePath: "/roles/55",
+      });
+      expect(fCheck.jobs.getJob(rowC.jobId)?.applyUrl).toBe(originalAtsUrl);
+    }
   }
 });

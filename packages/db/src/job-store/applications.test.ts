@@ -7404,4 +7404,101 @@ it("confirming a prior attempt receipt without its archived resume never pairs i
   expect(detailsRow.attempt).toBe(2);
   expect(detailsRow.execution_json).toBeNull();
   expect(detailsRow.review_json).toBeNull();
+
+  // Also verify saveConfirmedSubmissionWork refuses to overwrite a newer
+  // attempt that already persisted submitted details when Attempt 1 confirms later.
+  const submittedExecAttempt2 = ApplyExecutionResultSchema.parse({
+    state: "submitted",
+    summary: "Submitted on Attempt 2.",
+    detail: "Confirmed on Attempt 2.",
+    submittedAt: at,
+    outcome: "submitted",
+    checkpoints: [],
+    questions: [],
+    blocker: null,
+    listingSignalEvidence: null,
+    consentDecisions: [],
+    replay: {
+      sourceInstructionArtifactId: null,
+      sourceDebugEvidenceRefIds: [],
+      lastUrl: "https://ats.missing-archive.test/jobs/1",
+      checkpointUrls: [],
+    },
+    visualEvidence: [],
+    visualObservationSets: [],
+    visualCheckpoints: [],
+    nextActionLabel: null,
+    modelUse: [],
+    questionContexts: [],
+    applyUsageTotals: null,
+    skipReason: null,
+  });
+  expect(
+    applications.saveConfirmedSubmissionWork(row2.id, {
+      currentAttempt: 2,
+      attempt: 2,
+      resumeArtifact: draftAttempt2Resume,
+      execution: submittedExecAttempt2,
+      reviewCard: {
+        siteLabel: "ArchiveGuard Corp",
+        pageUrl: "https://ats.missing-archive.test/jobs/1",
+        answers: [
+          {
+            question: "Full Name",
+            answer: "Attempt 2 Submitted",
+            source: "your profile",
+            written: false,
+            groundedIn: [],
+          },
+        ],
+        attachments: [],
+        letter: null,
+        waitingOnYou: [],
+        preparedAt: at,
+      },
+      authorityEnvelopeId: "env_attempt_2",
+      profileDigest: "digest-attempt-2",
+    }),
+  ).toBe(true);
+  // Late Attempt 1 confirmation must NOT overwrite Attempt 2's submitted details!
+  expect(
+    applications.saveConfirmedSubmissionWork(row2.id, {
+      currentAttempt: 2,
+      attempt: 1,
+      resumeArtifact: {
+        ...draftAttempt2Resume,
+        id: "resume_attempt_1_late",
+        sha256: "11".repeat(32),
+      },
+      execution: {
+        ...submittedExecAttempt2,
+        summary: "Late Attempt 1 confirmation.",
+      },
+      reviewCard: {
+        siteLabel: "ArchiveGuard Corp",
+        pageUrl: "https://ats.missing-archive.test/jobs/1",
+        answers: [
+          {
+            question: "Full Name",
+            answer: "Attempt 1 Overwrite",
+            source: "your profile",
+            written: false,
+            groundedIn: [],
+          },
+        ],
+        attachments: [],
+        letter: null,
+        waitingOnYou: [],
+        preparedAt: at,
+      },
+      authorityEnvelopeId: "env_missing_arch_1",
+      profileDigest: "digest-attempt-1",
+    }),
+  ).toBe(false);
+  const preservedWork = applications.getWork(row2.id);
+  expect(preservedWork?.attempt).toBe(2);
+  expect(preservedWork?.resumeArtifact.sha256).toBe("22".repeat(32));
+  expect(preservedWork?.reviewCard?.answers[0]?.answer).toBe(
+    "Attempt 2 Submitted",
+  );
 });
