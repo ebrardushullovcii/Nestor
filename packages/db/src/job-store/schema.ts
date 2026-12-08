@@ -224,6 +224,12 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "role_title",
     definition: "TEXT",
   },
+  // Backfill matcher version; 0 in v1 files that latched migrated = 1 before paraphrased/reordered matching.
+  {
+    table: "profile_proof_bank_provenance_meta",
+    column: "version",
+    definition: "INTEGER NOT NULL DEFAULT 0",
+  },
 ];
 
 const JOBS = `
