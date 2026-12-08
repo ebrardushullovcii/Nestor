@@ -91,7 +91,9 @@ CREATE TABLE IF NOT EXISTS applications (
   answer_recheck_at INTEGER,
   prior_verdict_json TEXT,
   -- 1 when queued as part of a bulk/filter wave (vs an explicit single-job Apply/Retry).
-  queued_in_bulk INTEGER NOT NULL DEFAULT 0
+  queued_in_bulk INTEGER NOT NULL DEFAULT 0,
+  -- 1 when queued by an unattended wave (Daily run) that must not steal focus on Needs you.
+  quiet_needs_you INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS applications_by_updated ON applications(updated_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS applications_by_state ON applications(state, updated_at DESC, id DESC);

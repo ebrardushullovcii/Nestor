@@ -241,6 +241,8 @@ export interface AuxiliaryTabFormState extends ReviewFormBucket {
   postSendSupersededAttachmentKeys: Set<string>;
   postSendSupersededControlLabels: Set<string>;
   postSendSupersededDocumentIds: Set<string>;
+  fileInputObserved: boolean;
+  uploadsAttempted: number;
   hasFormWork: boolean;
   lastWorkOrder: number;
 }
@@ -285,6 +287,8 @@ export function createAuxiliaryTabFormState(
     postSendSupersededAttachmentKeys: new Set(),
     postSendSupersededControlLabels: new Set(),
     postSendSupersededDocumentIds: new Set(),
+    fileInputObserved: false,
+    uploadsAttempted: 0,
     hasFormWork: false,
     lastWorkOrder: 0,
   };
@@ -319,6 +323,8 @@ export function resetAuxiliaryTabFormForRouteChange(
     tabState.postSendSupersededAttachmentKeys.clear();
     tabState.postSendSupersededControlLabels.clear();
     tabState.postSendSupersededDocumentIds.clear();
+    tabState.fileInputObserved = false;
+    tabState.uploadsAttempted = 0;
     tabState.entryUrl = null;
     tabState.hasFormWork = false;
   }
@@ -842,13 +848,15 @@ export function promoteAuxiliaryAttachmentForEmployer(
     return entry;
   }
   const tabPageUrl = tracked?.tabPageUrl ?? fallbackTabPageUrl;
+  const tabOrigin =
+    tracked?.origin ??
+    (tabPageUrl ? (URL.parse(tabPageUrl)?.origin ?? null) : null);
   let fieldKey = entry.fieldKey;
   if (tabPageUrl && fieldKey) {
     const separatorIndex = fieldKey.indexOf("|");
     if (separatorIndex > 0) {
       const keyUrl = fieldKey.slice(0, separatorIndex);
       const keyOrigin = URL.parse(keyUrl)?.origin ?? null;
-      const tabOrigin = URL.parse(tabPageUrl)?.origin ?? null;
       if (tabOrigin && keyOrigin !== tabOrigin) {
         fieldKey = `${tabPageUrl}${fieldKey.slice(separatorIndex)}`;
       }
@@ -859,6 +867,7 @@ export function promoteAuxiliaryAttachmentForEmployer(
     ...entry,
     ...(fieldKey ? { fieldKey } : {}),
     ...(nativeControlLabel ? { controlLabel: nativeControlLabel } : {}),
+    ...(tabOrigin ? { origin: tabOrigin } : {}),
   };
 }
 

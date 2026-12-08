@@ -960,10 +960,47 @@ export const ApplicationReviewAttachmentSchema = z
       .string()
       .regex(/^[a-f0-9]{64}$/u)
       .optional(),
+    /** Page origin where the upload was captured (privacy-isolated for private tabs). */
+    origin: NonEmptyStringSchema.optional(),
+    /** ISO timestamp when the upload was captured. */
+    uploadedAt: IsoDateTimeSchema.optional(),
   })
   .strict();
 export type ApplicationReviewAttachment = z.infer<
   typeof ApplicationReviewAttachmentSchema
+>;
+
+export const applicationAttachmentReceiptModeValues = [
+  "file_uploaded",
+  "stored_profile",
+  "no_file_input",
+  "upload_unconfirmed",
+] as const;
+export const ApplicationAttachmentReceiptModeSchema = z.enum(
+  applicationAttachmentReceiptModeValues,
+);
+export type ApplicationAttachmentReceiptMode = z.infer<
+  typeof ApplicationAttachmentReceiptModeSchema
+>;
+
+/**
+ * Truthful receipt metadata distinguishing verified file uploads from
+ * stored-profile / quick-apply submits with no file input and from unconfirmed
+ * uploads. Never synthesizes an upload attachment.
+ */
+export const ApplicationAttachmentReceiptSchema = z
+  .object({
+    mode: ApplicationAttachmentReceiptModeSchema,
+    /** Selected stored resume label when submitting via a stored-profile choice control. */
+    selectedResumeLabel: NonEmptyStringSchema.optional(),
+    /** Whether any file input (`<input type="file">`) was observed on the application route. */
+    fileInputObserved: z.boolean().optional(),
+    /** Number of upload actions attempted on the application route. */
+    uploadsAttempted: z.number().int().nonnegative().optional(),
+  })
+  .strict();
+export type ApplicationAttachmentReceipt = z.infer<
+  typeof ApplicationAttachmentReceiptSchema
 >;
 
 /**
@@ -986,6 +1023,8 @@ export const ApplicationReviewCardSchema = z
     /** The browser observed a successful non-final field or attachment save. */
     intermediateSaved: optionalStoredField(z.boolean(), false),
     attachments: z.array(ApplicationReviewAttachmentSchema).default([]),
+    /** Truthful distinction between file uploads, stored-profile submits, and missing uploads. */
+    attachmentReceipt: ApplicationAttachmentReceiptSchema.optional(),
     letter: z
       .object({
         text: z

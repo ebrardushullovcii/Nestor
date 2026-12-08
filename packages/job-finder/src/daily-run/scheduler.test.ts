@@ -207,9 +207,9 @@ describe("Daily run scheduler", () => {
   it("computes local wall-clock slots and local day starts accurately", () => {
     const beforeNine = new Date(2026, 11, 8, 8, 15, 0, 0).getTime();
     const expectedTodayNine = new Date(2026, 11, 8, 9, 0, 0, 0).getTime();
-    expect(computeNextDailySlotMs(beforeNine, DEFAULT_DAILY_RUN_TIME_LOCAL)).toBe(
-      expectedTodayNine,
-    );
+    expect(
+      computeNextDailySlotMs(beforeNine, DEFAULT_DAILY_RUN_TIME_LOCAL),
+    ).toBe(expectedTodayNine);
 
     const atNine = expectedTodayNine;
     const expectedTomorrowNine = new Date(2026, 11, 9, 9, 0, 0, 0).getTime();
@@ -511,7 +511,10 @@ describe("Daily run scheduler", () => {
     const applications = createApplicationStore(store);
     const { added: existing } = store.saveFoundJobs({
       searchId: "old_search",
-      jobs: [makeFoundJob(10, "UncertainCo"), makeFoundJob(11, "FailedUncertainCo")],
+      jobs: [
+        makeFoundJob(10, "UncertainCo"),
+        makeFoundJob(11, "FailedUncertainCo"),
+      ],
     });
     approveOriginalResumesForTests(store, existing);
     applications.applyJobs({ selection: { ids: existing } });
@@ -684,7 +687,9 @@ describe("Daily run scheduler", () => {
             if (id === foundIds[0]) {
               // First job hits Needs you — must NOT stop unrelated jobs!
               store
-                .sql("UPDATE applications SET state = 'needs_you' WHERE job_id = ?")
+                .sql(
+                  "UPDATE applications SET state = 'needs_you' WHERE job_id = ?",
+                )
                 .run(id);
             } else {
               store
@@ -747,7 +752,12 @@ describe("Daily run scheduler", () => {
       if (searchCount === 2) {
         void secondGate.then(() => {
           const done = store.searches.finish(searchId, "done", null);
-          emit({ search: done, sources: [], progress: null, sourceRevision: 1 });
+          emit({
+            search: done,
+            sources: [],
+            progress: null,
+            sourceRevision: 1,
+          });
         });
       }
       // First search stays running until suspend pauses it.
@@ -850,7 +860,10 @@ describe("Daily run scheduler", () => {
       jobs: [makeFoundJob(50, "InFlightCo")],
     });
     approveOriginalResumesForTests(store, existing);
-    applications.applyJobs({ selection: { ids: existing } }, "autonomous_submit");
+    applications.applyJobs(
+      { selection: { ids: existing } },
+      "autonomous_submit",
+    );
 
     let freshId = 0;
     const search = createFakeSearch(store, (searchId, _settings, emit) => {
@@ -958,9 +971,9 @@ describe("Daily run scheduler", () => {
     expect(search.startedCalls).toHaveLength(0);
     expect(scheduler.getState().activeCycle).toBeNull();
     // Slot was advanced into the future so it won't spin.
-    expect(Date.parse(scheduler.getState().schedule.nextRunAt!)).toBeGreaterThan(
-      Date.now(),
-    );
+    expect(
+      Date.parse(scheduler.getState().schedule.nextRunAt!),
+    ).toBeGreaterThan(Date.now());
   });
 
   it("waits for an active manual search to finish instead of adopting it for Daily run", async () => {
@@ -990,7 +1003,13 @@ describe("Daily run scheduler", () => {
       jobs: [makeFoundJob(70, "ManualOnlyCo")],
     });
     store.setFit([
-      { id: manualAdded[0]!, score: 95, summary: "Manual fit", reasons: [], gaps: [] },
+      {
+        id: manualAdded[0]!,
+        score: 95,
+        summary: "Manual fit",
+        reasons: [],
+        gaps: [],
+      },
     ]);
 
     const listeners = new Set<() => void>();
@@ -1006,7 +1025,13 @@ describe("Daily run scheduler", () => {
           jobs: [makeFoundJob(71, "DailyRunCo")],
         });
         store.setFit([
-          { id: added[0]!, score: 91, summary: "Daily fit", reasons: [], gaps: [] },
+          {
+            id: added[0]!,
+            score: 91,
+            summary: "Daily fit",
+            reasons: [],
+            gaps: [],
+          },
         ]);
         store.searches.count(record.id, { found: 1, added: 1, scored: 1 });
         currentSearch = store.searches.finish(record.id, "done", null)!;
@@ -1083,5 +1108,145 @@ describe("Daily run scheduler", () => {
     expect(appliedIds).toHaveLength(1);
     expect(appliedIds).not.toContain(manualAdded[0]!);
     expect(scheduler.getState().lastCycle?.searchId).toBe(startedIds[0]);
+  });
+
+  it("never inherits latest manual search picky='open', resolves persisted selectivity/minFit, emits live search foundCount, and passes quietNeedsYou", async () => {
+    const store = openJobStore(":memory:");
+    stores.push(store);
+    addEnabledSite(store);
+    createPreferencesStore(store).settings.patch({
+      fields: {
+        applicationAutomationMode: "autonomous_submit",
+        writeResumesOnShortlist: false,
+      },
+    });
+
+    // Record a prior manual search with picky="open". Daily run must NEVER inherit it.
+    const priorOpenSearch = store.searches.start(
+      {
+        depth: "quick",
+        postedWithin: "week",
+        sites: { all: true, except: [] },
+        picky: "open",
+        note: "",
+      },
+      1,
+    );
+    store.searches.finish(priorOpenSearch.id, "done", null);
+
+    const applications = createApplicationStore(store);
+    let releaseSearch!: () => void;
+    const searchGate = new Promise<void>((resolve) => {
+      releaseSearch = resolve;
+    });
+    let savedIds: number[] = [];
+    const search = createFakeSearch(store, (searchId, _settings, emit) => {
+      const { added } = store.saveFoundJobs({
+        searchId,
+        jobs: [
+          makeFoundJob(80, "LowFitCo"),
+          makeFoundJob(81, "MidFitCo"),
+          makeFoundJob(82, "StrongFitCo"),
+        ],
+      });
+      savedIds = added;
+      store.setFit([
+        { id: added[0]!, score: 22, summary: "Low", reasons: [], gaps: [] },
+        { id: added[1]!, score: 68, summary: "Good", reasons: [], gaps: [] },
+        { id: added[2]!, score: 86, summary: "Strong", reasons: [], gaps: [] },
+      ]);
+      // Emit intermediate progress while search is STILL running.
+      store.searches.count(searchId, { found: 3, added: 3, scored: 3 });
+      const runningRecord = store.searches.get(searchId)!;
+      emit({
+        search: runningRecord,
+        sources: [],
+        progress: null,
+        sourceRevision: 1,
+      });
+      void searchGate.then(() => {
+        const done = store.searches.finish(searchId, "done", null);
+        emit({ search: done, sources: [], progress: null, sourceRevision: 2 });
+      });
+    });
+
+    const receivedApplyInputs: Array<{
+      ids: number[];
+      quietNeedsYou?: boolean | undefined;
+    }> = [];
+    const scheduler = createDailyRunScheduler({
+      store,
+      applications,
+      search: search.port,
+      applyJobs: (input, mode) => {
+        receivedApplyInputs.push({
+          ids: "ids" in input.selection ? [...input.selection.ids] : [],
+          quietNeedsYou: input.quietNeedsYou,
+        });
+        const result = applications.applyJobs(input, mode);
+        queueMicrotask(() => {
+          for (const id of result.queuedJobIds ?? []) {
+            store
+              .sql(
+                "UPDATE applications SET state = 'submitted', submitted_at = ? WHERE job_id = ?",
+              )
+              .run(Date.now(), id);
+          }
+          store.notify({
+            cause: "application",
+            stages: ["applied"],
+            ids: result.queuedJobIds ?? null,
+            searchId: null,
+          });
+        });
+        return result;
+      },
+    });
+    schedulers.push(scheduler);
+    scheduler.start();
+
+    // Default when unset: Good (65+), completely ignoring prior manual picky="open".
+    expect(scheduler.getState().effectiveMinFit).toBe(65);
+    expect(scheduler.getState().schedule.minFit).toBeNull();
+
+    const observedSearchFoundCounts: number[] = [];
+    scheduler.onStateChange((state) => {
+      if (state.activeCycle?.phase === "searching") {
+        observedSearchFoundCounts.push(state.activeCycle.foundCount);
+      }
+    });
+
+    await scheduler.action({ action: "run_now" });
+    await vi.waitFor(() => expect(observedSearchFoundCounts).toContain(3));
+    expect(scheduler.getState().activeCycle?.phase).toBe("searching");
+    expect(scheduler.getState().activeCycle?.foundCount).toBe(3);
+
+    releaseSearch();
+    await scheduler.whenIdle();
+
+    expect(search.startedCalls[0]?.picky).toBe("balanced");
+    // Only fit >= 65 (MidFitCo=68, StrongFitCo=86) were shortlisted/applied; LowFitCo=22 was excluded.
+    expect(receivedApplyInputs).toHaveLength(1);
+    expect(receivedApplyInputs[0]?.quietNeedsYou).toBe(true);
+    expect(
+      [...(receivedApplyInputs[0]?.ids ?? [])].sort((a, b) => a - b),
+    ).toEqual([savedIds[1]!, savedIds[2]!].sort((a, b) => a - b));
+    expect(receivedApplyInputs[0]?.ids).not.toContain(savedIds[0]!);
+    expect(store.getJob(savedIds[0]!)?.stage).toBe("found");
+
+    // Explicit Daily run fit-band override (75+) persists and overrides selectivity.
+    const updated = scheduler.update({ minFit: 75 });
+    expect(updated.schedule.minFit).toBe(75);
+    expect(updated.effectiveMinFit).toBe(75);
+
+    // Clearing schedule.minFit falls back to profile_settings selectivity ("best_matches" -> 85).
+    createPreferencesStore(store).settings.patch({
+      fields: {
+        "aiBehavior.jobSearch.selectivity": "best_matches",
+      },
+    });
+    const cleared = scheduler.update({ minFit: null });
+    expect(cleared.schedule.minFit).toBeNull();
+    expect(cleared.effectiveMinFit).toBe(85);
   });
 });

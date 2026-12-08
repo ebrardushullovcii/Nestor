@@ -8,11 +8,46 @@ export const UPLOAD_REPAIR_QUESTION_ID = "upload_repair";
 export const STEP_HANDOVER_QUESTION_ID = "step_handover";
 type FileControl = ApplyFormObservation["controls"][number];
 
+export interface FileNameMatchOptions {
+  allowTruncated?: boolean;
+  /**
+   * Allow server-deduplicated filename suffixes such as `resume_0.pdf`,
+   * `resume-1.pdf`, or `resume (1).pdf` (common in CMS/ATS AJAX upload widgets)
+   * when reconciling a file Nestor explicitly uploaded.
+   */
+  allowServerRenamed?: boolean;
+}
+
 export function fileNameBoundaryPattern(fileName: string): RegExp {
   const exactName = fileName.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
   return new RegExp(
     `(?:^|[^\\p{L}\\p{N}_.-])${exactName}(?=$|[^\\p{L}\\p{N}_.-]|\\.(?=$|[^\\p{L}\\p{N}_-]))`,
     "iu",
+  );
+}
+
+/**
+ * Matches exact stem + a server-deduplicated numeric suffix (`_0`, `-1`,
+ * ` (1)`) + exact extension, e.g. `candidate-resume_0.pdf` for
+ * `candidate-resume.pdf`.
+ */
+function serverRenamedFileNamePattern(
+  fileName: string,
+  global = false,
+): RegExp | null {
+  const trimmed = fileName.trim();
+  const lastDot = trimmed.lastIndexOf(".");
+  if (lastDot < 2 || lastDot === trimmed.length - 1) return null;
+  const stem = trimmed
+    .slice(0, lastDot)
+    .replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const ext = trimmed
+    .slice(lastDot + 1)
+    .replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  if (!stem || !ext) return null;
+  return new RegExp(
+    `(?:^|[^\\p{L}\\p{N}_.-])(${stem}(?:[_-]\\d{1,4}|\\s*\\(\\d{1,4}\\))\\.${ext})(?=$|[^\\p{L}\\p{N}_.-]|\\.(?=$|[^\\p{L}\\p{N}_-]))`,
+    global ? "giu" : "iu",
   );
 }
 
@@ -54,11 +89,15 @@ function countTruncatedFileNameMatches(text: string, fileName: string): number {
 export function fileNameMatchesInText(
   text: string,
   fileName: string,
-  options?: { allowTruncated?: boolean },
+  options?: FileNameMatchOptions,
 ): boolean {
   const trimmed = fileName.trim();
   if (!text || !trimmed) return false;
   if (fileNameBoundaryPattern(trimmed).test(text)) return true;
+  if (options?.allowServerRenamed) {
+    const renamed = serverRenamedFileNamePattern(trimmed);
+    if (renamed?.test(text)) return true;
+  }
   if (
     options?.allowTruncated &&
     countTruncatedFileNameMatches(text, trimmed) > 0
@@ -162,14 +201,18 @@ export function textShowsFilePositively(
 export function textShowsFileNamePositively(
   text: string,
   fileName: string,
-  options?: { excludeInProgress?: boolean; allowTruncated?: boolean },
+  options?: FileNameMatchOptions & { excludeInProgress?: boolean },
 ): boolean {
   const trimmed = fileName.trim();
   if (!text || !trimmed) return false;
   const pattern = fileNameBoundaryPattern(trimmed);
+  const renamedPattern = options?.allowServerRenamed
+    ? serverRenamedFileNamePattern(trimmed)
+    : null;
   const segments = splitTextSegments(text);
   const matchesTarget = (candidate: string) =>
     pattern.test(candidate) ||
+    Boolean(renamedPattern?.test(candidate)) ||
     Boolean(
       options?.allowTruncated &&
       countTruncatedFileNameMatches(candidate, trimmed) > 0,
@@ -178,11 +221,13 @@ export function textShowsFileNamePositively(
     const segment = segments[index];
     if (!segment) continue;
     const exactMatch = pattern.test(segment);
+    const renamedMatch = !exactMatch && Boolean(renamedPattern?.test(segment));
     const truncatedMatch =
       !exactMatch &&
+      !renamedMatch &&
       Boolean(options?.allowTruncated) &&
       countTruncatedFileNameMatches(segment, trimmed) > 0;
-    if (!exactMatch && !truncatedMatch) continue;
+    if (!exactMatch && !renamedMatch && !truncatedMatch) continue;
     if (
       !segmentHasNegativeContext(segments, index, {
         ...(options?.excludeInProgress ? { excludeInProgress: true } : {}),
@@ -237,7 +282,7 @@ function stripEditableControlValues(
 function countPositiveMatchesInText(
   text: string,
   fileName: string,
-  options?: { allowTruncated?: boolean },
+  options?: FileNameMatchOptions,
 ): number {
   const exactName = fileName.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
   const singlePattern = fileNameBoundaryPattern(fileName);
@@ -245,10 +290,17 @@ function countPositiveMatchesInText(
     `(?:^|[^\\p{L}\\p{N}_.-])(${exactName})(?=$|[^\\p{L}\\p{N}_.-]|\\.(?=$|[^\\p{L}\\p{N}_-]))`,
     "giu",
   );
+  const renamedSinglePattern = options?.allowServerRenamed
+    ? serverRenamedFileNamePattern(fileName, false)
+    : null;
+  const renamedGlobalPattern = options?.allowServerRenamed
+    ? serverRenamedFileNamePattern(fileName, true)
+    : null;
   if (!text) return 0;
   const segments = splitTextSegments(text);
   const matchesTarget = (candidate: string) =>
     singlePattern.test(candidate) ||
+    Boolean(renamedSinglePattern?.test(candidate)) ||
     Boolean(
       options?.allowTruncated &&
       countTruncatedFileNameMatches(candidate, fileName) > 0,
@@ -260,11 +312,18 @@ function countPositiveMatchesInText(
     const exactMatches = singlePattern.test(segment)
       ? [...segment.matchAll(globalPattern)].length
       : 0;
+    const renamedMatches =
+      renamedSinglePattern &&
+      renamedGlobalPattern &&
+      renamedSinglePattern.test(segment)
+        ? [...segment.matchAll(renamedGlobalPattern)].length
+        : 0;
     const truncatedMatches =
-      exactMatches === 0 && options?.allowTruncated
+      exactMatches === 0 && renamedMatches === 0 && options?.allowTruncated
         ? countTruncatedFileNameMatches(segment, fileName)
         : 0;
-    if (exactMatches === 0 && truncatedMatches === 0) continue;
+    if (exactMatches === 0 && renamedMatches === 0 && truncatedMatches === 0)
+      continue;
     if (
       segmentHasNegativeContext(segments, index, {
         excludeInProgress: true,
@@ -273,7 +332,7 @@ function countPositiveMatchesInText(
     ) {
       continue;
     }
-    total += exactMatches + truncatedMatches;
+    total += exactMatches + renamedMatches + truncatedMatches;
   }
   return total;
 }
@@ -290,7 +349,7 @@ export interface PositiveFileMentionCounts {
 export function countPositiveNonEditableFileMentionsBySurface(
   observation: ApplyFormObservation,
   fileName: string,
-  options?: { allowTruncated?: boolean },
+  options?: FileNameMatchOptions,
 ): PositiveFileMentionCounts {
   const zero: PositiveFileMentionCounts = {
     body: 0,
@@ -360,7 +419,7 @@ export function countPositiveNonEditableFileMentionsBySurface(
 export function countPositiveNonEditableFileMentions(
   observation: ApplyFormObservation,
   fileName: string,
-  options?: { allowTruncated?: boolean },
+  options?: FileNameMatchOptions,
 ): number {
   return countPositiveNonEditableFileMentionsBySurface(
     observation,
@@ -378,7 +437,7 @@ export function countPositiveNonEditableFileMentions(
 export function isFileNameVisiblyPresentOnForm(
   observation: ApplyFormObservation,
   fileName: string,
-  options?: { allowTruncated?: boolean },
+  options?: FileNameMatchOptions,
 ): boolean {
   const trimmed = fileName.trim();
   if (!trimmed) return false;
@@ -509,7 +568,10 @@ export function observedAttachmentState(
     upload?.ariaInvalid ||
     upload?.error ||
     observation.validationErrors.some((error) =>
-      fileNameMatchesInText(error, fileName, { allowTruncated: true }),
+      fileNameMatchesInText(error, fileName, {
+        allowTruncated: true,
+        allowServerRenamed: true,
+      }),
     )
   )
     return "rejected";
@@ -525,6 +587,7 @@ export function observedAttachmentState(
     upload &&
     textShowsFileNamePositively(uiText, fileName, {
       allowTruncated: true,
+      allowServerRenamed: true,
       excludeInProgress: true,
     }),
   );
@@ -533,6 +596,7 @@ export function observedAttachmentState(
     !uiShowsPositive &&
     textShowsFileNamePositively(uiText, fileName, {
       allowTruncated: true,
+      allowServerRenamed: true,
       excludeInProgress: false,
     }),
   );
@@ -540,7 +604,10 @@ export function observedAttachmentState(
     upload &&
     !uiShowsPositive &&
     !uiShowsInProgress &&
-    fileNameMatchesInText(uiText, fileName, { allowTruncated: true }),
+    fileNameMatchesInText(uiText, fileName, {
+      allowTruncated: true,
+      allowServerRenamed: true,
+    }),
   );
   if ((uiShowsInProgress || uiShowsNegative) && network !== "accepted") {
     return "unconfirmed";

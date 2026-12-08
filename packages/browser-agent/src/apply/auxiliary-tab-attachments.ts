@@ -1,3 +1,4 @@
+import type { ApplicationAttachmentReceipt } from "@nestor/contracts";
 import { isVerificationMailboxUrl } from "@nestor/core/run-trace";
 import {
   countPositiveNonEditableFileMentionsBySurface,
@@ -213,6 +214,7 @@ export function buildAuxiliarySendPrePressSnapshot(input: {
   prePressUrl: string | null | undefined;
   primaryCandidateUrls: readonly (string | null | undefined)[];
   attachments: ApplyAgentResult["attachments"];
+  attachmentReceipt?: ApplicationAttachmentReceipt | undefined;
 }):
   | {
       observation: {
@@ -227,6 +229,7 @@ export function buildAuxiliarySendPrePressSnapshot(input: {
         reviewFilled: ApplyAgentResult["filled"];
         reviewAttachments: ApplyAgentResult["attachments"];
         reviewObservedFieldKeys: string[];
+        attachmentReceipt?: ApplicationAttachmentReceipt;
       };
     }
   | undefined {
@@ -253,6 +256,9 @@ export function buildAuxiliarySendPrePressSnapshot(input: {
       reviewFilled: [],
       reviewAttachments: input.attachments,
       reviewObservedFieldKeys: [],
+      ...(input.attachmentReceipt
+        ? { attachmentReceipt: input.attachmentReceipt }
+        : {}),
     },
   };
 }
@@ -319,7 +325,10 @@ export function observedAuxiliaryAttachmentLifecycle(
   const controlErrorForFile =
     Boolean(upload?.ariaInvalid || upload?.error) && !errorTargetsOtherFile;
   const validationErrorForFile = observation.validationErrors.some((error) =>
-    fileNameMatchesInText(error, fileName, { allowTruncated: true }),
+    fileNameMatchesInText(error, fileName, {
+      allowTruncated: true,
+      allowServerRenamed: true,
+    }),
   );
   if (
     networkForFile === "rejected" ||
@@ -349,13 +358,17 @@ export function observedAuxiliaryAttachmentLifecycle(
     textShowsFileNamePositively(
       `${upload.described}\n${upload.nearby}`,
       fileName,
-      { excludeInProgress: true, allowTruncated: true },
+      {
+        excludeInProgress: true,
+        allowTruncated: true,
+        allowServerRenamed: true,
+      },
     ),
   );
   const chipCounts = countPositiveNonEditableFileMentionsBySurface(
     observation,
     fileName,
-    { allowTruncated: true },
+    { allowTruncated: true, allowServerRenamed: true },
   );
   const baseline = attempt.baselineChipCounts;
   const chipVisible = baseline

@@ -5,8 +5,9 @@ import {
   DailyRunStateSchema,
   DailyRunTimeLocalSchema,
   JobSearchSettingsSchema,
-  PICKY_MIN_FIT,
   UpdateDailyRunInputSchema,
+  dailyRunPickyForMinFit,
+  resolveDailyRunMinFit,
   writesResumesOnShortlist,
   type ApplicationApplyMode,
   type ApplyJobsInput,
@@ -276,6 +277,19 @@ export function createDailyRunScheduler(
     }
   };
 
+  const readEffectiveMinFitSync = (
+    scheduleMinFit: number | null | undefined,
+  ): number => {
+    try {
+      return resolveDailyRunMinFit(
+        scheduleMinFit,
+        readSettingsSync().aiBehavior?.jobSearch?.selectivity,
+      );
+    } catch {
+      return resolveDailyRunMinFit(scheduleMinFit, undefined);
+    }
+  };
+
   const buildState = (): DailyRunState => {
     const schedule = dailyRunStore.readSchedule();
     const activeCycle = dailyRunStore.getActiveCycle();
@@ -284,9 +298,7 @@ export function createDailyRunScheduler(
       startOfLocalDayMs(now()),
     );
     const paused =
-      activeRun !== null
-        ? activeRun.paused
-        : activeCycle?.status === "paused";
+      activeRun !== null ? activeRun.paused : activeCycle?.status === "paused";
     const pauseReason = activeRun?.pauseReason ?? null;
     return DailyRunStateSchema.parse({
       schedule,
@@ -294,6 +306,7 @@ export function createDailyRunScheduler(
       lastCycle,
       sentToday,
       applyMode: readApplyMode(),
+      effectiveMinFit: readEffectiveMinFitSync(schedule.minFit),
       paused,
       pauseReason,
     });
@@ -451,19 +464,24 @@ export function createDailyRunScheduler(
     run: ActiveRun,
   ): Promise<{
     searchId: string | null;
-    picky: JobSearchSettings["picky"];
+    minFit: number;
     searchError: string | null;
   }> => {
     const enabledSites = sitesStore.list({ filter: "enabled", limit: 1 });
-    const latestSearch = store.searches.latest();
-    const picky = latestSearch?.settings.picky ?? "balanced";
+    const schedule = dailyRunStore.readSchedule();
+    const settings = await readSettings();
+    const minFit = resolveDailyRunMinFit(
+      schedule.minFit,
+      settings.aiBehavior?.jobSearch?.selectivity,
+    );
+    const picky = dailyRunPickyForMinFit(minFit);
     if (enabledSites.enabledTotal === 0) {
       dailyRunStore.updateCycle(run.cycleId, {
         foundCount: 0,
         error: "No job sites are enabled in Find jobs.",
       });
       emitState();
-      return { searchId: null, picky, searchError: null };
+      return { searchId: null, minFit, searchError: null };
     }
 
     const searchSettings = JobSearchSettingsSchema.parse({
@@ -477,7 +495,7 @@ export function createDailyRunScheduler(
     for (;;) {
       await waitWhilePaused(run);
       if (run.stopRequested || disposed)
-        return { searchId: null, picky, searchError: null };
+        return { searchId: null, minFit, searchError: null };
 
       // Never adopt an already-running manual search (different sites/date range);
       // wait cleanly for it to finish before launching Daily run's own Quick/Week search.
@@ -502,7 +520,7 @@ export function createDailyRunScheduler(
           },
         );
         if (run.stopRequested || disposed)
-          return { searchId: null, picky, searchError: null };
+          return { searchId: null, minFit, searchError: null };
         if (pausedWhileWaiting || run.paused) continue;
       }
 
@@ -514,19 +532,40 @@ export function createDailyRunScheduler(
         ))
       ) {
         run.stopRequested = true;
-        return { searchId: null, picky, searchError: null };
+        return { searchId: null, minFit, searchError: null };
       }
 
       setPhase(run, "searching");
       const startedStatus = await deps.search.start(searchSettings);
       const searchId = startedStatus.search?.id ?? null;
+      let lastReportedSearchId: string | null = searchId;
+      let lastReportedFoundCount = startedStatus.search?.found ?? 0;
       if (searchId) {
         dailyRunStore.updateCycle(run.cycleId, {
           searchId,
-          foundCount: startedStatus.search?.found ?? 0,
+          foundCount: lastReportedFoundCount,
         });
         emitState();
       }
+
+      const reportSearchProgress = (
+        nextSearchId: string,
+        nextFoundCount: number,
+      ): void => {
+        if (
+          nextSearchId === lastReportedSearchId &&
+          nextFoundCount === lastReportedFoundCount
+        ) {
+          return;
+        }
+        lastReportedSearchId = nextSearchId;
+        lastReportedFoundCount = nextFoundCount;
+        dailyRunStore.updateCycle(run.cycleId, {
+          searchId: nextSearchId,
+          foundCount: nextFoundCount,
+        });
+        emitState();
+      };
 
       let pausedDuringSearch = false;
       await waitForCondition(
@@ -538,20 +577,14 @@ export function createDailyRunScheduler(
           }
           const current = deps.search.getStatus();
           if (current.search && (!searchId || current.search.id === searchId)) {
-            dailyRunStore.updateCycle(run.cycleId, {
-              searchId: current.search.id,
-              foundCount: current.search.found,
-            });
+            reportSearchProgress(current.search.id, current.search.found);
             return current.search.state !== "running";
           }
           const persisted = searchId
             ? store.searches.get(searchId)
             : store.searches.latest();
           if (!persisted) return true;
-          dailyRunStore.updateCycle(run.cycleId, {
-            searchId: persisted.id,
-            foundCount: persisted.found,
-          });
+          reportSearchProgress(persisted.id, persisted.found);
           return persisted.state !== "running";
         },
         (notify) => {
@@ -569,7 +602,7 @@ export function createDailyRunScheduler(
       );
 
       if (run.stopRequested || disposed)
-        return { searchId, picky, searchError: null };
+        return { searchId, minFit, searchError: null };
       if (pausedDuringSearch || run.paused) {
         // Suspended or paused while searching: wait for resume and finish a clean pass.
         continue;
@@ -590,7 +623,7 @@ export function createDailyRunScheduler(
       emitState();
       return {
         searchId: finalSearch?.id ?? searchId,
-        picky,
+        minFit,
         searchError,
       };
     }
@@ -666,6 +699,7 @@ export function createDailyRunScheduler(
         selection: { ids: safeWaveIds },
         bulk: true,
         skipEmployersWithOpenNeedsYou: true,
+        quietNeedsYou: true,
       };
       const queueResult = deps.applyJobs
         ? await deps.applyJobs(applyInput, applyMode)
@@ -745,7 +779,7 @@ export function createDailyRunScheduler(
       }
 
       // 1. Search (Quick / Week across enabled sites)
-      const { searchId, picky, searchError } = await runSearchPhase(run);
+      const { searchId, minFit, searchError } = await runSearchPhase(run);
       if (run.stopRequested || disposed) return;
       if (searchError) {
         throw new Error(searchError);
@@ -756,7 +790,6 @@ export function createDailyRunScheduler(
 
       // 2. Auto-shortlist matching eligible `found` jobs (respecting fit model & uncertain-send guard)
       setPhase(run, "shortlisting");
-      const minFit = PICKY_MIN_FIT[picky];
       const eligibleIds = dailyRunStore.findEligibleFoundJobsForCycle({
         searchId,
         sinceMs: cycleStartedAtMs,
@@ -940,7 +973,12 @@ export function createDailyRunScheduler(
       raw.nextRunAtMs <= currentNow
     ) {
       dailyRunStore.saveSchedule(
-        { nextRunAtMs: computeNextDailySlotMs(currentNow, raw.schedule.timeLocal) },
+        {
+          nextRunAtMs: computeNextDailySlotMs(
+            currentNow,
+            raw.schedule.timeLocal,
+          ),
+        },
         currentNow,
       );
     }
@@ -1047,7 +1085,10 @@ export function createDailyRunScheduler(
 
       if (activeRun !== null) {
         // Already running at the next slot: advance nextRunAt and let current cycle continue.
-        dailyRunStore.saveSchedule({ nextRunAtMs: nextFutureSlotMs }, currentNow);
+        dailyRunStore.saveSchedule(
+          { nextRunAtMs: nextFutureSlotMs },
+          currentNow,
+        );
         armTimer();
         emitState();
         return;
@@ -1063,7 +1104,10 @@ export function createDailyRunScheduler(
       if (control?.paused || browserClosed) {
         // Respect the person's global pause or deliberate browser close;
         // advance slot without starting unattended work or reopening the browser.
-        dailyRunStore.saveSchedule({ nextRunAtMs: nextFutureSlotMs }, currentNow);
+        dailyRunStore.saveSchedule(
+          { nextRunAtMs: nextFutureSlotMs },
+          currentNow,
+        );
         armTimer();
         emitState();
         return;
@@ -1159,6 +1203,8 @@ export function createDailyRunScheduler(
         parsed.dailySendCap !== undefined
           ? parsed.dailySendCap
           : raw.schedule.dailySendCap;
+      const nextMinFit =
+        parsed.minFit !== undefined ? parsed.minFit : raw.schedule.minFit;
 
       let nextRunAtMs = raw.nextRunAtMs;
       if (!nextEnabled) {
@@ -1178,6 +1224,7 @@ export function createDailyRunScheduler(
           cadence: nextCadence,
           timeLocal: nextTimeLocal,
           dailySendCap: nextDailySendCap,
+          minFit: nextMinFit,
           nextRunAtMs,
         },
         currentNow,

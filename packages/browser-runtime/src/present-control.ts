@@ -69,6 +69,90 @@ function readClickTarget(target: Node, offset?: Point): ClickTarget {
       };
   if (!point) return noPoint;
 
+  // Helpers must stay nested inside readClickTarget because Playwright
+  // serializes this function standalone into the browser page context.
+  const flatParent = (el: Element): Element | null => {
+    if (el.assignedSlot) return el.assignedSlot;
+    if (el.parentElement) return el.parentElement;
+    const root = el.getRootNode();
+    return root instanceof ShadowRoot ? root.host : null;
+  };
+  const composedContains = (
+    container: Element,
+    candidate: Element,
+  ): boolean => {
+    for (let cur: Element | null = candidate; cur; cur = flatParent(cur)) {
+      if (cur === container) return true;
+    }
+    return false;
+  };
+  const findSlotInShadowRoot = (
+    candidate: Element,
+    shadowRoot: ShadowRoot,
+  ): HTMLSlotElement | null => {
+    for (let cur: Element | null = candidate; cur; cur = flatParent(cur)) {
+      if (cur instanceof HTMLSlotElement && cur.getRootNode() === shadowRoot) {
+        return cur;
+      }
+    }
+    return null;
+  };
+  const checkSlottedHostHit = (
+    expected: Element,
+    hostHit: Element,
+  ): { allowed: true } | { allowed: false; blocker?: Element } => {
+    let currentHit: Element | null = hostHit;
+    for (let depth = 0; depth < 16 && currentHit; depth += 1) {
+      if (currentHit === expected || composedContains(expected, currentHit)) {
+        return { allowed: true };
+      }
+      const shadowRoot: ShadowRoot | null = currentHit.shadowRoot;
+      if (!shadowRoot || !composedContains(currentHit, expected)) {
+        return { allowed: false };
+      }
+      const slot = findSlotInShadowRoot(expected, shadowRoot);
+      if (!slot) return { allowed: false };
+      const innerHit: Element | null = shadowRoot.elementFromPoint(
+        point.x,
+        point.y,
+      );
+      if (!innerHit) return { allowed: false };
+      if (
+        innerHit !== currentHit &&
+        innerHit.shadowRoot &&
+        composedContains(innerHit, expected)
+      ) {
+        currentHit = innerHit;
+        continue;
+      }
+      if (
+        innerHit === currentHit ||
+        innerHit === expected ||
+        composedContains(expected, innerHit) ||
+        innerHit === slot ||
+        innerHit.contains(slot)
+      ) {
+        return { allowed: true };
+      }
+      const slotInteractive = slot.closest(
+        "button, a[href], label, [role='button'], [role='link']",
+      );
+      const nestedInteractiveSelector =
+        "a[href], button, input, select, textarea, summary, [role='button'], [role='link'], [role='checkbox'], [role='radio'], [role='switch'], [role='tab'], [role='menuitem'], [role='option'], [onclick], [tabindex]:not([tabindex='-1'])";
+      const innerInteractive = innerHit.closest(nestedInteractiveSelector);
+      if (
+        slotInteractive &&
+        (innerHit === slotInteractive ||
+          (composedContains(slotInteractive, innerHit) &&
+            (!innerInteractive || innerInteractive === slotInteractive)))
+      ) {
+        return { allowed: true };
+      }
+      return { allowed: false, blocker: innerHit };
+    }
+    return { allowed: false };
+  };
+
   // A shadow-root hit alone cannot tell us whether something covers its host.
   const scopes = [node];
   for (
@@ -83,11 +167,20 @@ function readClickTarget(target: Node, offset?: Point): ClickTarget {
       expected.getRootNode() as Document | ShadowRoot
     ).elementFromPoint(point.x, point.y);
     if (!hit) return noPoint;
-    // Light-DOM text slotted into the control is drawn inside it but
-    // hit-tests as its shadow host, which the outer pass already checked.
-    if (hit !== expected && !expected.contains(hit) && !scopes.includes(hit)) {
+    // Light-DOM text slotted into the control is drawn inside it and can
+    // hit-test either as the slotted light-DOM node or as its shadow host.
+    if (
+      hit !== expected &&
+      !expected.contains(hit) &&
+      !composedContains(expected, hit) &&
+      !scopes.includes(hit)
+    ) {
+      const slottedCheck = checkSlottedHostHit(expected, hit);
+      if (slottedCheck.allowed) continue;
+      const effectiveHit = slottedCheck.blocker ?? hit;
       const covering =
-        hit.closest("dialog, [role='dialog'], [aria-label], [id]") ?? hit;
+        effectiveHit.closest("dialog, [role='dialog'], [aria-label], [id]") ??
+        effectiveHit;
       const label = covering.getAttribute("aria-label")?.trim();
       const name = label
         ? `"${label}"`

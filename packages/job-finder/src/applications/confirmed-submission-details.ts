@@ -155,6 +155,10 @@ export function buildConfirmedSubmissionDetails(input: {
                     ...(entry.savedSha256
                       ? { savedSha256: entry.savedSha256 }
                       : {}),
+                    ...(entry.origin ? { origin: entry.origin } : {}),
+                    ...(entry.uploadedAt
+                      ? { uploadedAt: entry.uploadedAt }
+                      : {}),
                   }))
                 : (attemptProgress?.uploadedFiles ?? []).map((entry) => ({
                     ...(entry.documentId

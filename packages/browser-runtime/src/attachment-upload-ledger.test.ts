@@ -967,6 +967,113 @@ test("after storage accepts a PDF upload, a non-carrier HTTP 422 requesting an e
   ).toBe("accepted");
 });
 
+test("after storage accepts a PDF upload, a later wizard step HTTP 400 non-attachment field validation error keeps it accepted, while an attachment error still rejects it", async () => {
+  const storage = await startServer();
+  storage.answers.set("/storage", { status: 204 });
+  const site = await startServer(`<form>
+    <label for="resume">Resume</label><input id="resume" name="resume" type="file">
+    <span id="chip"></span>
+    <button id="next-step" type="button">Save and Continue</button>
+    <button id="bad-attach" type="button">Validate file</button>
+  </form><script>
+    let savedKey = null;
+    resume.onchange = async () => {
+      const file = resume.files[0];
+      chip.textContent = file.name;
+      const headers = { "content-type": "application/json" };
+      const presign = await fetch("/presign", {
+        method: "POST", headers, body: JSON.stringify({ fileName: file.name }),
+      }).then((response) => response.json());
+      savedKey = presign.key;
+      const body = new FormData();
+      body.append("key", presign.key);
+      body.append("file", file);
+      await fetch(presign.url, { method: "POST", body });
+    };
+    document.getElementById("next-step").addEventListener("click", () => {
+      fetch("/wizard/step-2", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          phoneNumber: "invalid",
+          resumeFileName: "wizard-resume.pdf",
+          uploadKey: savedKey,
+        }),
+      }).catch(() => {});
+    });
+    document.getElementById("bad-attach").addEventListener("click", () => {
+      fetch("/wizard/validate-file", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          resumeFileName: "wizard-resume.pdf",
+          uploadKey: savedKey,
+        }),
+      }).catch(() => {});
+    });
+  </script>`);
+  site.answers.set("/presign", {
+    status: 200,
+    body: JSON.stringify({
+      url: storage.url + "/storage",
+      key: "uploads/wizard-test-123",
+    }),
+  });
+  site.answers.set("/wizard/step-2", {
+    status: 400,
+    body: JSON.stringify({
+      profile: { phoneNumber: "Phone number is required" },
+    }),
+  });
+  site.answers.set("/wizard/validate-file", {
+    status: 400,
+    body: JSON.stringify({
+      errorMessage: "Document rejected",
+    }),
+  });
+  const page = await browser.newPage();
+  pages.push(page);
+  const session = createPlaywrightApplyPageSession({ page });
+  await page.goto(`${site.url}/form`);
+  const control = (await session.readPage()).controls.find(
+    (entry) => entry.id === "resume",
+  )!;
+  const file = resumeFile("wizard-resume.pdf");
+  await session.uploadFile(control.ref ?? `c${control.index}`, file);
+  await expect
+    .poll(
+      async () =>
+        (await session.readPage()).controls.find(
+          (entry) => entry.id === "resume",
+        )?.upload?.network,
+    )
+    .toBe("accepted");
+
+  const step2Resp = page.waitForResponse((resp) =>
+    resp.url().includes("/wizard/step-2"),
+  );
+  await page.locator("#next-step").click();
+  await step2Resp;
+  const afterStep2 = await session.readPage();
+  expect(afterStep2.uploads).toEqual([
+    { fileName: file.name, network: "accepted" },
+  ]);
+
+  const badFileResp = page.waitForResponse((resp) =>
+    resp.url().includes("/wizard/validate-file"),
+  );
+  await page.locator("#bad-attach").click();
+  await badFileResp;
+  await expect
+    .poll(
+      async () =>
+        (await session.readPage()).controls.find(
+          (entry) => entry.id === "resume",
+        )?.upload?.network,
+    )
+    .toBe("rejected");
+});
+
 test("isSameFormSiteOrigin matches sibling subdomains on registrable hosts while isolating localhost ports and different domains", () => {
   expect(
     isSameFormSiteOrigin(

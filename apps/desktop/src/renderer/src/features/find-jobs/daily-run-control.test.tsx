@@ -26,11 +26,13 @@ function makeState(overrides: Partial<DailyRunState> = {}): DailyRunState {
       enabled: false,
       cadence: "daily",
       timeLocal: "09:00",
+      minFit: null,
       dailySendCap: null,
       nextRunAt: null,
       lastRunAt: null,
       activeCycleId: null,
     },
+    effectiveMinFit: 65,
     activeCycle: null,
     lastCycle: null,
     sentToday: 0,
@@ -49,12 +51,18 @@ function setupBridge(initial: DailyRunState) {
       typeof patch.enabled === "boolean"
         ? patch.enabled
         : state.schedule.enabled;
+    const minFit =
+      "minFit" in patch
+        ? (patch.minFit as number | null)
+        : state.schedule.minFit;
     state = {
       ...state,
+      effectiveMinFit: minFit ?? state.effectiveMinFit,
       schedule: {
         ...state.schedule,
         ...patch,
         enabled,
+        minFit,
         nextRunAt: enabled
           ? new Date(Date.now() + 3_600_000).toISOString()
           : null,
@@ -170,14 +178,34 @@ describe("DailyRunControl", () => {
     );
     await screen.findByText("3 of 20 sent today");
 
+    // Minimum fit-band selector defaults to Good (65+) and updates persisted minFit cleanly.
+    const goodButton = screen.getByRole("button", { name: "Good 65+" });
+    expect(goodButton.getAttribute("aria-pressed")).toBe("true");
+
+    fireEvent.click(screen.getByRole("button", { name: "75+" }));
+    await waitFor(() => expect(update).toHaveBeenCalledWith({ minFit: 75 }));
+    expect(
+      screen.getByRole("button", { name: "75+" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+
+    fireEvent.click(screen.getByRole("button", { name: "Strong 85+" }));
+    await waitFor(() => expect(update).toHaveBeenCalledWith({ minFit: 85 }));
+
+    fireEvent.click(screen.getByRole("button", { name: "60+" }));
+    await waitFor(() => expect(update).toHaveBeenCalledWith({ minFit: 60 }));
+
     // Link navigates directly to Settings > Applying authority anchor and closes popover.
-    fireEvent.click(screen.getByRole("button", { name: /Settings > Applying/i }));
+    fireEvent.click(
+      screen.getByRole("button", { name: /Settings > Applying/i }),
+    );
     await waitFor(() =>
       expect(screen.getByTestId("location").textContent).toBe(
         "/job-finder/settings#settings-application-authority",
       ),
     );
-    expect(screen.queryByRole("dialog", { name: "Daily run settings" })).toBeNull();
+    expect(
+      screen.queryByRole("dialog", { name: "Daily run settings" }),
+    ).toBeNull();
   });
 
   it("shows live inline progress plus Pause, Resume, and Stop controls in the header while a cycle runs", async () => {
@@ -187,6 +215,7 @@ describe("DailyRunControl", () => {
           enabled: true,
           cadence: "daily",
           timeLocal: "09:00",
+          minFit: 65,
           dailySendCap: 15,
           nextRunAt: new Date(Date.now() + 86_400_000).toISOString(),
           lastRunAt: null,
@@ -233,7 +262,59 @@ describe("DailyRunControl", () => {
       expect(action).toHaveBeenCalledWith({ action: "stop" }),
     );
     await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Stop daily run" })).toBeNull(),
+      expect(
+        screen.queryByRole("button", { name: "Stop daily run" }),
+      ).toBeNull(),
     );
+  });
+
+  it("preserves unsaved dailySendCap draft edits across live search foundCount updates", async () => {
+    const initial = makeState({
+      schedule: {
+        enabled: true,
+        cadence: "daily",
+        timeLocal: "09:00",
+        minFit: 65,
+        dailySendCap: 15,
+        nextRunAt: new Date(Date.now() + 86_400_000).toISOString(),
+        lastRunAt: null,
+        activeCycleId: "cycle_live",
+      },
+      activeCycle: {
+        id: "cycle_live",
+        trigger: "manual",
+        status: "running",
+        phase: "searching",
+        startedAt: new Date().toISOString(),
+        finishedAt: null,
+        searchId: "search_live",
+        foundCount: 2,
+        shortlistedCount: 0,
+        appliedCount: 0,
+        sentCount: 0,
+        needsYouCount: 0,
+        skippedBlockedEmployersCount: 0,
+        skippedCapCount: 0,
+        error: null,
+      },
+    });
+    const { push } = setupBridge(initial);
+
+    renderControl();
+    fireEvent.click(await screen.findByRole("button", { name: /Daily run/i }));
+    const capInput =
+      await screen.findByLabelText<HTMLInputElement>("Daily send cap");
+    fireEvent.change(capInput, { target: { value: "40" } });
+    expect(capInput.value).toBe("40");
+
+    // Live search progress emits updated foundCount without changing schedule.dailySendCap.
+    if (initial.activeCycle) {
+      push({
+        ...initial,
+        activeCycle: { ...initial.activeCycle, foundCount: 14 },
+      });
+    }
+    await screen.findAllByText(/Searching \(14 found\)/);
+    expect(capInput.value).toBe("40");
   });
 });

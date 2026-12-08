@@ -39,6 +39,12 @@ export const ApplyJobsInputSchema = z
      * unresolved Needs you items waiting on sibling applications.
      */
     skipEmployersWithOpenNeedsYou: z.boolean().optional(),
+    /**
+     * Unattended background waves (such as Daily run) park Needs you access
+     * items quietly via badges/lists without stealing window focus with the
+     * embedded browser sheet.
+     */
+    quietNeedsYou: z.boolean().optional(),
   })
   .strict();
 export type ApplyJobsInput = z.input<typeof ApplyJobsInputSchema>;

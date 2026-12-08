@@ -89,6 +89,10 @@ import {
 import { buildCoverLetterRequest, isCoverLetterControl } from "./cover-letter";
 import { reviewFieldKey, screenKey } from "./form-replay";
 import {
+  createPrimaryUploadObservationTracker,
+  resolveFinalAttachmentReceipt,
+} from "./attachment-receipt";
+import {
   buildAttachmentStateFact,
   buildSameNameReplacementBaseline,
   buildTrackedAttemptedAttachment,
@@ -96,6 +100,7 @@ import {
   clearSupersededAttachmentsOnUpload,
   describeUnconfirmedUploadResult,
   flushDeferredPostSendInvalidations,
+  headingSignatureOf,
   reconcileTrackedAttachments,
   sanitizeUploadPageUrl,
   seedPriorUploadReceipts,
@@ -388,6 +393,7 @@ async function runApplyAgentPrivate(
       string,
       ApplyAgentResult["attachments"][number]
     >();
+  const primaryUploadTracker = createPrimaryUploadObservationTracker();
   let preSendReviewSnapshot: {
     url?: string | null | undefined;
     filled: ApplyAgentResult["filled"];
@@ -677,6 +683,7 @@ async function runApplyAgentPrivate(
       earlierAttachments.delete(earlier);
       const fieldKey = fieldKeyFor(observation, control);
       if (attemptedAttachments.has(fieldKey)) continue;
+      const stepHeadingSignature = headingSignatureOf(observation.headings);
       attemptedAttachments.set(fieldKey, {
         entry: {
           fieldKey,
@@ -687,8 +694,10 @@ async function runApplyAgentPrivate(
           retained: true,
           ...(earlier.documentId ? { documentId: earlier.documentId } : {}),
           ...(earlier.savedSha256 ? { savedSha256: earlier.savedSha256 } : {}),
+          ...(observation.origin ? { origin: observation.origin } : {}),
         },
         screen,
+        ...(stepHeadingSignature ? { stepHeadingSignature } : {}),
         origin: observation.origin,
         ...(sanitizeUploadPageUrl(observation.url)
           ? { pageUrl: sanitizeUploadPageUrl(observation.url) }
@@ -715,17 +724,21 @@ async function runApplyAgentPrivate(
     },
   ) => {
     const activeTabId = auxiliaryTab(observation)?.id;
-    const observedCode = !activeTabId
-      ? verificationControl(observation)
-      : undefined;
+    const isNonPrivateActiveAux = Boolean(
+      activeTabId && !isPrivateAuxTab(observation, activeTabId),
+    );
+    const observedCode =
+      !activeTabId || isNonPrivateActiveAux
+        ? verificationControl(observation)
+        : undefined;
     const matchingWaitingSendId =
-      !activeTabId && !options?.forNewSend
+      (!activeTabId || isNonPrivateActiveAux) && !options?.forNewSend
         ? [...pressedSends.entries()]
             .reverse()
             .find(
               ([id, press]) =>
                 sendDecisions.get(id) === "waiting" &&
-                !press.tabId &&
+                (press.tabId ?? undefined) === activeTabId &&
                 (observedVerificationForm(observation, press) !== undefined ||
                   (Boolean(observedCode) &&
                     !press.verificationForm &&
@@ -733,13 +746,32 @@ async function runApplyAgentPrivate(
                     !scopeConflictsWithPress(observedCode!, press.control))),
             )?.[0]
         : undefined;
+    const auxVerificationPressControl =
+      activeTabId &&
+      isNonPrivateActiveAux &&
+      observedCode &&
+      !options?.forNewSend
+        ? [...pressedSends.values()]
+            .reverse()
+            .find(
+              (press) =>
+                press.tabId === activeTabId &&
+                safePageUrl(press.url) === safePageUrl(observation.url) &&
+                !scopeConflictsWithPress(observedCode, press.control),
+            )?.control
+        : undefined;
     const preservedVerificationFieldKeys =
       collectPreservedVerificationFieldKeys({
         observation,
         observedCode,
+        ...(activeTabId ? { activeTabId } : {}),
         forNewSend: Boolean(options?.forNewSend),
         matchingWaitingSendId,
-        sendingFormControl: sendingForm ?? undefined,
+        sendingFormControl: activeTabId
+          ? ((sendingAuxiliaryTab?.tabId === activeTabId
+              ? pressedSends.get(sendingAuxiliaryTab.sendCallId)?.control
+              : undefined) ?? auxVerificationPressControl)
+          : (sendingForm ?? undefined),
         sendAttachmentSnapshots,
         reviewAttachments,
         attemptedAttachments,
@@ -1503,9 +1535,14 @@ async function runApplyAgentPrivate(
           : pressedSends.get(id)?.tabId;
       if (sendingAuxiliaryTab?.sendCallId === id) sendingAuxiliaryTab = null;
       if (failedAuxTabId && sendingAuxiliaryTab?.tabId !== failedAuxTabId) {
+        const failedAuxIsOpenEmployerTab = Boolean(
+          !privateAuxiliaryTabs.has(failedAuxTabId) &&
+          auxiliaryTabForms.has(failedAuxTabId) &&
+          page?.tabs?.some((tab) => tab.id === failedAuxTabId),
+        );
         if (page && auxiliaryTab(page)?.id === failedAuxTabId) {
           reconcileAttachments(page, { suppressAuxPostSendInvalidation: true });
-        } else {
+        } else if (!failedAuxIsOpenEmployerTab) {
           evictAuxiliaryTabAttachments(
             failedAuxTabId,
             attemptedAttachments,
@@ -1634,6 +1671,9 @@ async function runApplyAgentPrivate(
           next,
           sendingAuxiliaryTab?.tabId === activeAuxiliary.id,
         );
+        if (next.controls.some((control) => control.kind === "file")) {
+          tabState.fileInputObserved = true;
+        }
         reconcileReviewFormBucket({
           bucket: tabState,
           next,
@@ -1650,6 +1690,7 @@ async function runApplyAgentPrivate(
     formObservationSeq += 1;
     seedRetainedAttachments(next);
     primaryObservation = next;
+    primaryUploadTracker.observe(next);
     collectObservedEmployerUrls(observedEmployerUrls, { observation: next });
     const sanitizedPrimaryUrl = sanitizeRecordedUrl(next.url);
     if (
@@ -2480,6 +2521,12 @@ async function runApplyAgentPrivate(
       reviewAttachments,
       attemptedAttachments,
       observedFields,
+      fileInputObserved: observation
+        ? primaryUploadTracker.hasFileInput(observation.origin)
+        : false,
+      uploadsAttempted: observation
+        ? primaryUploadTracker.uploadsAttempted(observation.origin)
+        : 0,
       redactText: redactVerificationText,
     });
   const capturePreActionSnapshot = (
@@ -3165,10 +3212,17 @@ async function runApplyAgentPrivate(
               })
             : undefined;
         const fieldKey = auxMeta?.fieldKey ?? defaultFieldKey;
+        const entryOrigin = auxMeta?.preserveControlLabel
+          ? auxMeta.receiptOrigin
+          : (auxMeta?.receiptOrigin ??
+            control?.frame?.origin ??
+            before.origin ??
+            undefined);
         const entry = {
           ...outcome.attachment,
           fieldKey,
           ...(auxMeta ? { controlLabel: auxMeta.controlLabel } : {}),
+          ...(entryOrigin ? { origin: entryOrigin } : {}),
         };
         attachments.push(entry);
         const screen = screenKey(before);
@@ -3219,13 +3273,14 @@ async function runApplyAgentPrivate(
           : countPositiveNonEditableFileMentionsBySurface(
               before,
               outcome.attachment.fileName,
-              { allowTruncated: true },
+              { allowTruncated: true, allowServerRenamed: true },
             );
         attemptedAttachments.set(
           fieldKey,
           buildTrackedAttemptedAttachment({
             entry,
             screen,
+            headings: before.headings,
             origin: before.origin,
             url: before.url,
             frame,
@@ -3247,8 +3302,12 @@ async function runApplyAgentPrivate(
         );
         if (isNonPrivateAuxUpload && activeAux) {
           const tabState = getOrCreateAuxTabForm(activeAux.id);
+          tabState.fileInputObserved = true;
+          tabState.uploadsAttempted += 1;
           tabState.hasFormWork = true;
           tabState.lastWorkOrder = ++auxWorkOrder;
+        } else if (!activeAux) {
+          primaryUploadTracker.recordUpload(before.origin);
         }
         observe(outcome.observation);
         const retained = reviewAttachments.get(fieldKey);
@@ -3349,9 +3408,10 @@ async function runApplyAgentPrivate(
           isTrackedEmployerAux && activeAuxiliaryTab
             ? getOrCreateAuxTabForm(activeAuxiliaryTab.id)
             : null;
-        const prePressVerifyCode = !activeAuxiliaryTab
-          ? verificationControl(prePress)
-          : undefined;
+        const prePressVerifyCode =
+          !activeAuxiliaryTab || Boolean(trackedAuxTabState)
+            ? verificationControl(prePress)
+            : undefined;
         const prePressSendControl = pressControls(prePress).find(
           (entry) => entry.ref === outcome.finalActionRef,
         );
@@ -3530,8 +3590,9 @@ async function runApplyAgentPrivate(
           const retainedOffScreen =
             Boolean(sendEffectiveOrigin) &&
             attachmentOrigin === sendEffectiveOrigin &&
-            !currentFileFields.has(nativeKey) &&
-            !matchesExcludedSiblingControl(nativeKey);
+            (isPostVerificationSubmit ||
+              (!currentFileFields.has(nativeKey) &&
+                !matchesExcludedSiblingControl(nativeKey)));
           return retainedOffScreen || inSendingForm(nativeKey);
         };
         for (const key of reviewAttachments.keys()) {
@@ -3571,9 +3632,19 @@ async function runApplyAgentPrivate(
             reviewAttachments.delete(key);
             continue;
           }
+          const samePrimaryRoute =
+            !tracked?.routeUrl && !tracked?.pageUrl
+              ? true
+              : !prePress.url
+                ? true
+                : isSameAuxiliaryApplicationRoute(
+                    tracked.routeUrl ?? tracked.pageUrl,
+                    prePress.url,
+                  );
           const retainedOffScreen =
             Boolean(sendEffectiveOrigin) &&
             attachmentOrigin === sendEffectiveOrigin &&
+            samePrimaryRoute &&
             (isPostVerificationSubmit ||
               (!currentFileFields.has(key) &&
                 !matchesExcludedSiblingControl(key)));
@@ -3628,20 +3699,42 @@ async function runApplyAgentPrivate(
         const submitReviewFilled = safeReviewFilled();
         let submitReviewAttachments = [...reviewAttachments.values()];
         if (
-          !activeAuxiliaryTab &&
+          (!activeAuxiliaryTab || Boolean(trackedAuxTabState)) &&
           isPostVerificationSubmit &&
           prePressVerifyCode &&
           submitReviewAttachments.length === 0
         ) {
+          const auxPreAction = activeAuxiliaryTab
+            ? lastAuxPreActionSnapshots.get(activeAuxiliaryTab.id)
+            : undefined;
           const safeCarried = carryForwardPostVerificationAttachments({
             prePressUrl: prePress.url,
             sendOrigin,
+            ...(activeAuxiliaryTab
+              ? { activeTabId: activeAuxiliaryTab.id }
+              : {}),
             verifyCode: prePressVerifyCode,
             pressedSends,
             sendDecisions,
             sendAttachmentSnapshots,
-            preSendReviewSnapshot,
-            lastPrimaryPreActionSnapshot,
+            preSendReviewSnapshot: trackedAuxTabState
+              ? trackedAuxTabState.preSendReviewSnapshot
+                ? {
+                    url: trackedAuxTabState.lastRouteUrl,
+                    attachments:
+                      trackedAuxTabState.preSendReviewSnapshot.attachments,
+                  }
+                : null
+              : preSendReviewSnapshot,
+            lastPrimaryPreActionSnapshot: activeAuxiliaryTab
+              ? auxPreAction
+                ? {
+                    origin:
+                      auxPreAction.sendSnapshot.observation.origin ?? null,
+                    sendSnapshot: auxPreAction.sendSnapshot,
+                  }
+                : null
+              : lastPrimaryPreActionSnapshot,
             attemptedAttachments,
             invalidatedUploads,
             safePageUrl,
@@ -3670,6 +3763,17 @@ async function runApplyAgentPrivate(
                 inSendingForm(fieldKeyFor(prePress, control)),
             })
           : null;
+        const primaryAttachmentReceipt = !activeAuxiliaryTab
+          ? primaryUploadTracker.buildReceipt({
+              observation: prePress,
+              attachments: submitReviewAttachments,
+              filled: submitReviewFilled,
+              includeControl: (control) =>
+                inSendingForm(fieldKeyFor(prePress, control)),
+              isPrivateValue: isPrivateReviewValue,
+              redactText: redactVerificationText,
+            })
+          : undefined;
         const prePressSnapshot =
           url &&
           ["http:", "https:"].includes(url.protocol) &&
@@ -3691,6 +3795,9 @@ async function runApplyAgentPrivate(
                   reviewFilled: submitReviewFilled,
                   reviewAttachments: submitReviewAttachments,
                   reviewObservedFieldKeys: [...observedFields],
+                  ...(primaryAttachmentReceipt
+                    ? { attachmentReceipt: primaryAttachmentReceipt }
+                    : {}),
                 },
               }
             : activeAuxiliaryTab
@@ -3703,6 +3810,14 @@ async function runApplyAgentPrivate(
                   prePressUrl: prePress.url,
                   primaryCandidateUrls: primaryCandidateUrls(prePress),
                   attachments: submitReviewAttachments,
+                  attachmentReceipt: {
+                    mode:
+                      submitReviewAttachments.length > 0
+                        ? "file_uploaded"
+                        : "upload_unconfirmed",
+                    fileInputObserved: true,
+                    uploadsAttempted: submitReviewAttachments.length,
+                  },
                 }))
               : undefined;
         let receipt: Awaited<ReturnType<typeof submitApplication>>;
@@ -3785,6 +3900,9 @@ async function runApplyAgentPrivate(
                 reviewFilled: [...submitReviewFilled],
                 observedFieldKeys: [...observedFields],
                 attachments: [...submitReviewAttachments],
+                ...(primaryAttachmentReceipt
+                  ? { attachmentReceipt: primaryAttachmentReceipt }
+                  : {}),
               });
             }
           }
@@ -5394,6 +5512,21 @@ async function runApplyAgentPrivate(
       ...entry,
       text: sanitizeDurableMailboxEvidence(entry.text),
     }));
+    const resolvedReviewFilled = finalReviewFilled();
+    const resolvedReviewAttachments = finalReviewAttachments();
+    const resolvedAttachmentReceipt = resolveFinalAttachmentReceipt({
+      submittedAuxiliarySnapshot,
+      submittedPrimarySnapshot,
+      useAuxiliaryHandoff,
+      handoffAuxiliaryTabSnapshot,
+      auxiliaryTabForms,
+      latestPrimaryObservation,
+      primaryUploadTracker,
+      resolvedReviewAttachments,
+      resolvedReviewFilled,
+      isPrivateValue: isPrivateReviewValue,
+      redactText: redactVerificationText,
+    });
     return {
       outcome,
       ...(employerPageLocation ? { employerPageLocation } : {}),
@@ -5431,7 +5564,7 @@ async function runApplyAgentPrivate(
           ? submittedAuxiliarySnapshot.filled
           : filled,
       attachments,
-      reviewFilled: finalReviewFilled(),
+      reviewFilled: resolvedReviewFilled,
       reviewObservedFieldKeys: useAuxiliaryHandoff
         ? handoffAuxiliaryTabSnapshot!.observedFieldKeys
         : submittedAuxiliarySnapshot
@@ -5439,7 +5572,10 @@ async function runApplyAgentPrivate(
           : submittedPrimarySnapshot
             ? submittedPrimarySnapshot.observedFieldKeys
             : [...observedFields],
-      reviewAttachments: finalReviewAttachments(),
+      reviewAttachments: resolvedReviewAttachments,
+      ...(resolvedAttachmentReceipt
+        ? { attachmentReceipt: resolvedAttachmentReceipt }
+        : {}),
       ...((
         useAuxiliaryHandoff
           ? handoffAuxiliaryTabSnapshot!.postSendClearedFieldKeys.length

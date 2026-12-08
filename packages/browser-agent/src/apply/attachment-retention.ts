@@ -51,6 +51,8 @@ export interface TrackedAttemptedAttachment {
   screen: string;
   origin: string | null;
   pageUrl?: string | undefined;
+  /** Sanitized live URL preserving posting query IDs for same-posting comparison. */
+  routeUrl?: string | undefined;
   /** Durable receipt origin/pageUrl when distinct from the live tab (e.g. private mailbox). */
   receiptOrigin?: string | undefined;
   receiptPageUrl?: string | undefined;
@@ -74,6 +76,8 @@ export interface TrackedAttemptedAttachment {
   baselineChipCounts?: PositiveFileMentionCounts | undefined;
   /** True once live DOM or control evidence showed this file on this screen. */
   sawVisibleEvidence?: boolean | undefined;
+  /** Normalized visible headings on the step where the file was uploaded or confirmed. */
+  stepHeadingSignature?: string | undefined;
   /** Baseline captured when replacing an already-retained file of the same name. */
   sameNameReplacementBaseline?: SameNameReplacementBaseline | undefined;
   frame: string;
@@ -195,9 +199,20 @@ export function buildSameNameReplacementBaseline(input: {
   };
 }
 
+export function headingSignatureOf(
+  headings: readonly { text: string }[] | undefined,
+): string {
+  if (!headings?.length) return "";
+  return headings
+    .map((heading) => heading.text.replace(/\s+/gu, " ").trim().toLowerCase())
+    .filter(Boolean)
+    .join(" | ");
+}
+
 export function buildTrackedAttemptedAttachment(input: {
   entry: ApplyAgentResult["attachments"][number];
   screen: string;
+  headings?: readonly { text: string }[] | undefined;
   origin: string | null;
   url: string | null | undefined;
   frame: string;
@@ -215,9 +230,12 @@ export function buildTrackedAttemptedAttachment(input: {
 }): TrackedAttemptedAttachment {
   const { auxMeta, auxiliaryTabId } = input;
   const pageUrl = sanitizeUploadPageUrl(input.url);
+  const routeUrl = sanitizeRecordedUrl(input.url) ?? undefined;
+  const stepHeadingSignature = headingSignatureOf(input.headings);
   return {
     entry: input.entry,
     screen: input.screen,
+    ...(stepHeadingSignature ? { stepHeadingSignature } : {}),
     origin: input.origin,
     ...(auxMeta && auxiliaryTabId
       ? {
@@ -238,14 +256,15 @@ export function buildTrackedAttemptedAttachment(input: {
             ? { nativeFieldKey: input.nativeFieldKey }
             : {}),
           ...(pageUrl ? { tabPageUrl: pageUrl } : {}),
-          ...(!input.privateMailbox && sanitizeRecordedUrl(input.url)
-            ? { tabRouteUrl: sanitizeRecordedUrl(input.url)! }
+          ...(!input.privateMailbox && routeUrl
+            ? { tabRouteUrl: routeUrl }
             : {}),
           auxiliaryTabId,
         }
-      : pageUrl
-        ? { pageUrl }
-        : {}),
+      : {
+          ...(pageUrl ? { pageUrl } : {}),
+          ...(routeUrl ? { routeUrl } : {}),
+        }),
     ...(input.baselineChipCount !== undefined
       ? { baselineChipCount: input.baselineChipCount }
       : {}),
@@ -437,7 +456,9 @@ function isPriorFileStillKeptAfterReplacementRejection(
       return true;
     }
   }
-  return isFileNameVisiblyPresentOnForm(observation, prevFileName);
+  return isFileNameVisiblyPresentOnForm(observation, prevFileName, {
+    allowServerRenamed: true,
+  });
 }
 
 /**
@@ -490,18 +511,25 @@ export function seedPriorUploadReceipts(input: {
       priorUploadReceipts.delete(receipt);
       const fieldKey = fieldKeyFor(observation, control);
       if (attemptedAttachments.has(fieldKey)) continue;
+      const stepHeadingSignature = headingSignatureOf(observation.headings);
       attemptedAttachments.set(fieldKey, {
         entry: {
           fieldKey,
           fileName: receipt.fileName,
           label: receipt.label,
           controlLabel: receipt.field,
-          at: nowIso(),
+          at: receipt.uploadedAt ?? nowIso(),
           retained: true,
           ...(receipt.documentId ? { documentId: receipt.documentId } : {}),
           ...(receipt.savedSha256 ? { savedSha256: receipt.savedSha256 } : {}),
+          ...(receipt.origin
+            ? { origin: receipt.origin }
+            : observation.origin
+              ? { origin: observation.origin }
+              : {}),
         },
         screen,
+        ...(stepHeadingSignature ? { stepHeadingSignature } : {}),
         origin: observation.origin,
         ...(receiptPageUrl ? { pageUrl: receiptPageUrl } : {}),
         frame: JSON.stringify(control.frame),
@@ -510,7 +538,11 @@ export function seedPriorUploadReceipts(input: {
       });
       continue;
     }
-    if (!isFileNameVisiblyPresentOnForm(observation, receipt.fileName)) {
+    if (
+      !isFileNameVisiblyPresentOnForm(observation, receipt.fileName, {
+        allowServerRenamed: true,
+      })
+    ) {
       continue;
     }
     if (isRejectedInObservationUploads(observation, receipt.fileName)) {
@@ -533,18 +565,25 @@ export function seedPriorUploadReceipts(input: {
         ? receipt.fieldKey
         : `${screen}|prior-upload:${slug}|${receipt.field}`;
     if (attemptedAttachments.has(fieldKey)) continue;
+    const stepHeadingSignature = headingSignatureOf(observation.headings);
     attemptedAttachments.set(fieldKey, {
       entry: {
         fieldKey,
         fileName: receipt.fileName,
         label: receipt.label,
         controlLabel: receipt.field,
-        at: nowIso(),
+        at: receipt.uploadedAt ?? nowIso(),
         retained: true,
         ...(receipt.documentId ? { documentId: receipt.documentId } : {}),
         ...(receipt.savedSha256 ? { savedSha256: receipt.savedSha256 } : {}),
+        ...(receipt.origin
+          ? { origin: receipt.origin }
+          : observation.origin
+            ? { origin: observation.origin }
+            : {}),
       },
       screen,
+      ...(stepHeadingSignature ? { stepHeadingSignature } : {}),
       origin: observation.origin,
       ...(receiptPageUrl ? { pageUrl: receiptPageUrl } : {}),
       frame: "undefined",
@@ -608,6 +647,7 @@ export function reconcileTrackedAttachments(input: {
     onAuxiliaryAttachmentInvalidated,
   } = input;
   const current = screenKey(observation);
+  const currentHeadingSignature = headingSignatureOf(observation.headings);
   const fileControls = observation.controls.filter(
     (control) => control.kind === "file",
   );
@@ -643,12 +683,52 @@ export function reconcileTrackedAttachments(input: {
             ) && !attemptedAttachments.has(fieldKeyFor(observation, control)),
         )
       : [];
-    return (
+    const direct =
       sameRef ??
       fields.get(key) ??
       (sameSlot.length === 1 ? sameSlot[0] : undefined) ??
-      (sameNamed.length === 1 ? sameNamed[0] : undefined)
-    );
+      (sameNamed.length === 1 ? sameNamed[0] : undefined);
+    if (direct) return direct;
+    // A multi-step wizard on the same URL (e.g. Step 1 "Autofill with Resume"
+    // followed by Step 3 "Resume/CV") can mount a distinct file control that
+    // visibly displays the uploaded file. Bind only when uniquely matched and
+    // not owned by another tracked attachment.
+    const lowerName = attempt.entry.fileName.toLowerCase();
+    const otherOwnedKeys = new Set<string>();
+    const otherOwnedControlKeys = new Set<string>();
+    for (const [otherKey, other] of attemptedAttachments) {
+      if (otherKey === key || other.auxiliaryTabId !== undefined) continue;
+      otherOwnedKeys.add(otherKey);
+      if (other.controlKey) otherOwnedControlKeys.add(other.controlKey);
+    }
+    const showingSameFile = fileControls.filter((control) => {
+      const controlFieldKey = fieldKeyFor(observation, control);
+      if (
+        otherOwnedKeys.has(controlFieldKey) ||
+        (control.fileControlKey &&
+          otherOwnedControlKeys.has(control.fileControlKey))
+      ) {
+        return false;
+      }
+      const upload = control.upload;
+      if (!upload || upload.error || upload.ariaInvalid) return false;
+      return Boolean(
+        upload.fileName?.toLowerCase() === lowerName ||
+        upload.inputFiles?.some(
+          (file) => file.name.toLowerCase() === lowerName,
+        ) ||
+        textShowsFileNamePositively(
+          `${upload.described}\n${upload.nearby}`,
+          attempt.entry.fileName,
+          {
+            allowTruncated: true,
+            allowServerRenamed: true,
+            excludeInProgress: true,
+          },
+        ),
+      );
+    });
+    return showingSameFile.length === 1 ? showingSameFile[0] : undefined;
   };
 
   // Allocate page-wide visible attachment chips 1-to-1 per filename on the
@@ -661,11 +741,20 @@ export function reconcileTrackedAttachments(input: {
       Array<{ key: string; attempt: TrackedAttemptedAttachment }>
     >();
     for (const [key, attempt] of attemptedAttachments) {
+      const samePostingForChip =
+        attempt.screen === current ||
+        Boolean(
+          (attempt.routeUrl || attempt.pageUrl) &&
+          isSameAuxiliaryApplicationRoute(
+            attempt.routeUrl ?? attempt.pageUrl,
+            observation.url,
+          ),
+        );
       if (
         attempt.auxiliaryTabId !== undefined ||
         attempt.observedWithoutControl ||
         attempt.origin !== observation.origin ||
-        attempt.screen !== current
+        !samePostingForChip
       ) {
         continue;
       }
@@ -688,7 +777,7 @@ export function reconcileTrackedAttachments(input: {
       const totalChips = countPositiveNonEditableFileMentions(
         observation,
         sampleName,
-        { allowTruncated: true },
+        { allowTruncated: true, allowServerRenamed: true },
       );
       let directVisibleChips = 0;
       const alreadyVisible: string[] = [];
@@ -725,7 +814,11 @@ export function reconcileTrackedAttachments(input: {
             textShowsFileNamePositively(
               `${upload.described}\n${upload.nearby}`,
               attempt.entry.fileName,
-              { allowTruncated: true, excludeInProgress: true },
+              {
+                allowTruncated: true,
+                allowServerRenamed: true,
+                excludeInProgress: true,
+              },
             )
           ) {
             directVisibleChips += 1;
@@ -832,16 +925,29 @@ export function reconcileTrackedAttachments(input: {
           lifecycle.state !== "rejected" &&
           lifecycle.presentInControl;
         // A multi-step employer ATS in a non-private auxiliary tab unmounts its
-        // file input on later wizard steps (either SPA step-label change on the
-        // same URL or a step route under the same posting); retain confirmed
-        // uploads across steps under the same posting unless rejected.
+        // file input on later wizard steps (either SPA step-label/heading change
+        // on the same URL or a step route under the same posting); retain
+        // confirmed uploads across steps under the same posting unless rejected.
+        const auxSameUrlStepChanged = Boolean(
+          currentScreen &&
+          !field &&
+          attempt.stepHeadingSignature &&
+          currentHeadingSignature &&
+          attempt.stepHeadingSignature !== currentHeadingSignature,
+        );
+        const preservedByAuxVerification = Boolean(
+          preservedVerificationFieldKeys?.has(key),
+        );
         const keepConfirmedAcrossStep =
           confirmedBefore &&
           !attempt.privateMailbox &&
           !field &&
           lifecycle.state !== "rejected" &&
           sameApplicationRoute &&
-          (!currentScreen || !sameUrl);
+          (!currentScreen ||
+            !sameUrl ||
+            auxSameUrlStepChanged ||
+            preservedByAuxVerification);
         if (!keepConfirmedInControl && !keepConfirmedAcrossStep) {
           reviewAttachments.delete(key);
           retainedAttachmentsSeen.delete(key);
@@ -864,6 +970,9 @@ export function reconcileTrackedAttachments(input: {
         label && label.toLowerCase() !== attempt.entry.fileName.toLowerCase()
           ? label
           : undefined;
+      if (currentHeadingSignature) {
+        attempt.stepHeadingSignature = currentHeadingSignature;
+      }
       reviewAttachments.set(key, {
         ...attempt.entry,
         ...(controlLabel ? { controlLabel } : {}),
@@ -882,6 +991,14 @@ export function reconcileTrackedAttachments(input: {
     }
     const currentScreen = attempt.screen === current;
     const field = resolvePrimaryField(key, attempt, currentScreen);
+    const sameUrlStepChanged = Boolean(
+      currentScreen &&
+      !field &&
+      attempt.stepHeadingSignature &&
+      currentHeadingSignature &&
+      attempt.stepHeadingSignature !== currentHeadingSignature,
+    );
+    const onUploadStep = currentScreen && !sameUrlStepChanged;
     const durableOrigin = attempt.preserveControlLabel
       ? attempt.receiptOrigin
       : (attempt.receiptOrigin ?? attempt.origin);
@@ -890,6 +1007,12 @@ export function reconcileTrackedAttachments(input: {
       : (attempt.receiptPageUrl ??
         attempt.pageUrl ??
         pageUrlFromFieldKey(attempt.entry.fieldKey));
+    const attemptRouteUrl = attempt.routeUrl ?? attemptPageUrl;
+    const sameApplicationRoute = Boolean(
+      !attemptRouteUrl ||
+      !observation.url ||
+      isSameAuxiliaryApplicationRoute(attemptRouteUrl, observation.url),
+    );
 
     const preservedByBoundVerification = Boolean(
       preservedVerificationFieldKeys?.has(key),
@@ -924,8 +1047,13 @@ export function reconcileTrackedAttachments(input: {
         });
         continue;
       }
-      if (!currentScreen) continue;
-      if (isFileNameVisiblyPresentOnForm(observation, attempt.entry.fileName)) {
+      if (!onUploadStep) continue;
+      if (
+        isFileNameVisiblyPresentOnForm(observation, attempt.entry.fileName, {
+          allowTruncated: true,
+          allowServerRenamed: true,
+        })
+      ) {
         attempt.deferredPostSendInvalidation = undefined;
         reviewAttachments.set(key, attempt.entry);
         retainedAttachmentsSeen.set(key, {
@@ -1006,7 +1134,8 @@ export function reconcileTrackedAttachments(input: {
         ? { sameNameReplacementBaseline: attempt.sameNameReplacementBaseline }
         : undefined,
     );
-    const chipVisible = currentScreen && pageWideChipAllowed.has(key);
+    const chipVisible =
+      (onUploadStep || sameApplicationRoute) && pageWideChipAllowed.has(key);
     if (!field && lifecycle.state === "rejected") {
       if (sendingFormActive || preservedByBoundVerification) {
         attempt.deferredPostSendInvalidation = {
@@ -1018,7 +1147,7 @@ export function reconcileTrackedAttachments(input: {
         };
         continue;
       }
-      if (currentScreen) {
+      if (onUploadStep) {
         liveStatuses.push({
           field: attempt.entry.controlLabel,
           fileName: attempt.entry.fileName,
@@ -1040,7 +1169,7 @@ export function reconcileTrackedAttachments(input: {
       restorePreviousIfKept(pending, undefined);
       continue;
     }
-    if (!field && currentScreen) {
+    if (!field && onUploadStep) {
       const networkForFile = observation.uploads
         ?.filter(
           (file) =>
@@ -1198,11 +1327,27 @@ export function reconcileTrackedAttachments(input: {
       }
       continue;
     }
+    // A multi-step wizard upload that was still in-flight when leaving Step 1
+    // (or confirmed via a newly mounted file control, accepted network receipt,
+    // or uniquely matched filename chip on a later step of the same posting)
+    // promotes once verified — never synthesizing unverified uploads or
+    // crossing into a different posting on the same ATS origin.
+    const confirmedAcrossStep = Boolean(
+      !onUploadStep &&
+      sameApplicationRoute &&
+      !attempt.observedWithoutControl &&
+      !sendingFormActive &&
+      (lifecycle.state === "retained" || retainedByVisibleChip) &&
+      (Boolean(field) || retainedByVisibleChip || !reviewAttachments.has(key)),
+    );
     if (
-      !currentScreen ||
+      (!onUploadStep && !confirmedAcrossStep) ||
       (lifecycle.state !== "retained" && !retainedByVisibleChip)
     )
       continue;
+    if ((field || retainedByVisibleChip) && currentHeadingSignature) {
+      attempt.stepHeadingSignature = currentHeadingSignature;
+    }
     const label =
       !attempt.preserveControlLabel && field && questionPrompt(field);
     const controlLabel =

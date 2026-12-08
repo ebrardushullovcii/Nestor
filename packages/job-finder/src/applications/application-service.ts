@@ -4225,8 +4225,12 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       applications.needsYou.retainOpenFactQuestions(row.id, row.attempt);
     if (applications.getApplication(row.id)?.state === "needs_you") {
       waiting.set(row.id, row.attempt);
-      if (applications.needsYou.accessForApplication(row.id).length)
+      if (
+        applications.needsYou.accessForApplication(row.id).length &&
+        !applications.isQuietNeedsYou(row.id)
+      ) {
         await showAccessPage(row);
+      }
       return;
     }
     if (result.state !== "ready") {

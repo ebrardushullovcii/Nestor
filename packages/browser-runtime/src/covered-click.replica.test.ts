@@ -266,3 +266,105 @@ test.each([
   },
   15_000,
 );
+
+test("clicks slotted light-DOM and shadow-DOM buttons inside custom web components while still blocking genuine shadow overlays", async () => {
+  const page = await browser.newPage({
+    viewport: { width: 800, height: 600 },
+  });
+  try {
+    await page.setContent(`<!doctype html>
+      <main>
+        <custom-action-button id="btn-slotted" aria-label="Next step">
+          <span id="slotted-label" role="button" tabindex="0">Next step</span>
+        </custom-action-button>
+        <custom-blocked-button id="btn-blocked" aria-label="Blocked action">
+          <span id="blocked-label" role="button" tabindex="0">Blocked action</span>
+        </custom-blocked-button>
+        <custom-sibling-interactive id="btn-sibling" aria-label="Primary action">
+          <span id="sibling-slotted-label" role="button" tabindex="0">Primary action</span>
+        </custom-sibling-interactive>
+      </main>
+      <script>
+        class CustomActionButton extends HTMLElement {
+          constructor() {
+            super();
+            const shadow = this.attachShadow({ mode: "open" });
+            shadow.innerHTML = \`
+              <style>
+                button { position: relative; padding: 12px 24px; font-size: 16px; }
+                .ripple { position: absolute; inset: 0; }
+              </style>
+              <button id="inner-btn" type="button">
+                <span class="ripple"></span>
+                <slot></slot>
+              </button>
+            \`;
+            shadow.getElementById("inner-btn").addEventListener("click", () => {
+              document.body.dataset.clicks = String(Number(document.body.dataset.clicks || "0") + 1);
+            });
+          }
+        }
+        class CustomBlockedButton extends HTMLElement {
+          constructor() {
+            super();
+            const shadow = this.attachShadow({ mode: "open" });
+            shadow.innerHTML = \`
+              <style>
+                :host { display: inline-block; position: relative; }
+                button { padding: 12px 24px; font-size: 16px; }
+                .blocker { position: absolute; inset: 0; z-index: 10; background: rgba(0,0,0,0.5); }
+              </style>
+              <button id="blocked-inner" type="button"><slot></slot></button>
+              <div class="blocker" aria-label="Shadow blocker"></div>
+            \`;
+          }
+        }
+        class CustomSiblingInteractive extends HTMLElement {
+          constructor() {
+            super();
+            const shadow = this.attachShadow({ mode: "open" });
+            shadow.innerHTML = \`
+              <style>
+                button { position: relative; padding: 12px 24px; font-size: 16px; }
+                .nested-action { position: absolute; inset: 0; }
+              </style>
+              <button type="button">
+                <slot></slot>
+                <span class="nested-action" role="button" aria-label="Nested help"></span>
+              </button>
+            \`;
+          }
+        }
+        customElements.define("custom-action-button", CustomActionButton);
+        customElements.define("custom-blocked-button", CustomBlockedButton);
+        customElements.define("custom-sibling-interactive", CustomSiblingInteractive);
+      </script>`);
+
+    // 1. Clicking the inner shadow <button> whose click point lands on the
+    // slotted light-DOM label / decorative ripple succeeds.
+    await clickPresent(page.locator("#btn-slotted >> #inner-btn"));
+    expect(await page.locator("body").getAttribute("data-clicks")).toBe("1");
+
+    // 2. Clicking the slotted light-DOM control whose point hits the shadow
+    // host's <button><span class="ripple"></span><slot></slot></button> also succeeds.
+    await clickPresent(page.locator("#slotted-label"));
+    expect(await page.locator("body").getAttribute("data-clicks")).toBe("2");
+
+    // 3. A genuine sibling overlay inside Shadow DOM still rejects both the
+    // inner button and the slotted label as covered.
+    await expect(
+      clickPresent(page.locator("#btn-blocked >> #blocked-inner")),
+    ).rejects.toThrow("Shadow blocker");
+    await expect(clickPresent(page.locator("#blocked-label"))).rejects.toThrow(
+      "Shadow blocker",
+    );
+
+    // 4. An interactive sibling nested inside the same shadow <button> wrapper
+    // is still rejected as covered so the click cannot hit a different action.
+    await expect(
+      clickPresent(page.locator("#sibling-slotted-label")),
+    ).rejects.toThrow("Nested help");
+  } finally {
+    await page.close();
+  }
+});

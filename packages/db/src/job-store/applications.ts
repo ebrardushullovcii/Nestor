@@ -457,7 +457,7 @@ export function createApplicationStore(store: JobStore) {
       options?: { maxApplicationsPerEmployerPerWeek?: number | null },
     ): ApplyJobsQueueResult {
       const mode = ApplicationApplyModeSchema.parse(requestedMode);
-      const { selection, bulk, skipEmployersWithOpenNeedsYou } =
+      const { selection, bulk, skipEmployersWithOpenNeedsYou, quietNeedsYou } =
         ApplyJobsInputSchema.parse(input);
       if (
         !("ids" in selection) &&
@@ -645,9 +645,10 @@ export function createApplicationStore(store: JobStore) {
             ? [...params, JSON.stringify(excludedBlockedIds)]
             : params;
         const queuedInBulkFlag = isBulkWave ? 1 : 0;
+        const quietNeedsYouFlag = quietNeedsYou ? 1 : 0;
         const result = sql(
-          `INSERT INTO applications (job_id, mode, state, queued_at, updated_at, queued_in_bulk)
-           SELECT j.id, ?, 'queued', ?, ?, ? FROM jobs j
+          `INSERT INTO applications (job_id, mode, state, queued_at, updated_at, queued_in_bulk, quiet_needs_you)
+           SELECT j.id, ?, 'queued', ?, ?, ?, ? FROM jobs j
            WHERE ${insertWhere}
            ON CONFLICT(job_id) DO UPDATE SET
              prior_verdict_json = CASE
@@ -668,11 +669,19 @@ export function createApplicationStore(store: JobStore) {
              END,
              mode = excluded.mode, state = 'queued', queued_at = excluded.queued_at,
              updated_at = excluded.updated_at, error = NULL, disposition = NULL, posting_closed = 0,
-             queued_in_bulk = excluded.queued_in_bulk
+             queued_in_bulk = excluded.queued_in_bulk,
+             quiet_needs_you = excluded.quiet_needs_you
            WHERE applications.state IN ('stopped', 'failed')
              AND applications.submitted_at IS NULL
              AND COALESCE(json_extract(applications.submission_outcome_json, '$.outcome'), 'not_submitted') <> 'outcome_uncertain' RETURNING id, job_id`,
-        ).all(mode, now, now, queuedInBulkFlag, ...insertParams) as {
+        ).all(
+          mode,
+          now,
+          now,
+          queuedInBulkFlag,
+          quietNeedsYouFlag,
+          ...insertParams,
+        ) as {
           id: number;
           job_id: number;
         }[];
@@ -1119,7 +1128,12 @@ export function createApplicationStore(store: JobStore) {
             id,
             attempt,
           );
-        if (result.changes) changed([getApplication(id)!.jobId]);
+        if (result.changes) {
+          sql(
+            "UPDATE applications SET quiet_needs_you = 0 WHERE id = ? AND attempt = ?",
+          ).run(id, attempt);
+          changed([getApplication(id)!.jobId]);
+        }
         return !!result.changes;
       });
     },
@@ -1413,6 +1427,13 @@ export function createApplicationStore(store: JobStore) {
       ).get(id);
     },
 
+    /** True when queued by an unattended wave (Daily run) that must not steal focus on Needs you. */
+    isQuietNeedsYou(id: number): boolean {
+      return !!sql(
+        "SELECT 1 FROM applications WHERE id = ? AND quiet_needs_you = 1",
+      ).get(id);
+    },
+
     /** Only an explicit Try again / Apply again queues another preparation. */
     retryPreparation(
       id: number,
@@ -1441,14 +1462,20 @@ export function createApplicationStore(store: JobStore) {
           END,
           state='queued', review_refill=0,
           queued_in_bulk=CASE WHEN ? = 1 THEN queued_in_bulk ELSE 0 END,
+          quiet_needs_you=CASE WHEN ? = 1 THEN quiet_needs_you ELSE 0 END,
           queued_at=?, updated_at=?, error=NULL, disposition=NULL, posting_closed=0,
           answer_recheck_at=NULL
           WHERE id=? AND attempt=? AND state IN ('ready','needs_you','stopped','failed')
           AND submitted_at IS NULL
           AND COALESCE(json_extract(submission_outcome_json,'$.outcome'),'not_submitted')='not_submitted'
-          RETURNING job_id`).get(automatic ? 1 : 0, now, now, id, attempt) as
-          | { job_id: number }
-          | undefined;
+          RETURNING job_id`).get(
+          automatic ? 1 : 0,
+          automatic ? 1 : 0,
+          now,
+          now,
+          id,
+          attempt,
+        ) as { job_id: number } | undefined;
         if (row) {
           if (!automatic) {
             const job = sql("SELECT url, apply_url FROM jobs WHERE id = ?").get(

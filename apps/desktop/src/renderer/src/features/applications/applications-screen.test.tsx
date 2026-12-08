@@ -53,6 +53,9 @@ let receipt: ApplicationDetails["receipt"];
 let preparationDetail: ApplicationDetails["detail"];
 let alreadyApplied: ApplicationDetails["alreadyApplied"];
 let attachments: NonNullable<ApplicationDetails["reviewCard"]>["attachments"];
+let attachmentReceipt: NonNullable<
+  ApplicationDetails["reviewCard"]
+>["attachmentReceipt"];
 let sentResume: ApplicationDetails["sentResume"];
 let earlierPdfUpload: ApplicationDetails["earlierPdfUpload"];
 let emptyAnswers: boolean;
@@ -136,6 +139,7 @@ beforeEach(() => {
   sentResume = null;
   earlierPdfUpload = undefined;
   attachments = [];
+  attachmentReceipt = undefined;
   emptyAnswers = false;
   missingReviewCard = false;
   letter = null;
@@ -205,6 +209,7 @@ beforeEach(() => {
                               },
                             ],
                         attachments,
+                        ...(attachmentReceipt ? { attachmentReceipt } : {}),
                         letter,
                         waitingOnYou,
                         preparedAt: new Date().toISOString(),
@@ -2256,7 +2261,9 @@ describe("the ACTION NEEDED line on an application", () => {
     });
 
     // Clicking Needs you shows only the 2 waiting items (never the queued Applying row).
-    fireEvent.click(within(group).getByRole("button", { name: /^Needs you 2$/ }));
+    fireEvent.click(
+      within(group).getByRole("button", { name: /^Needs you 2$/ }),
+    );
     const list = screen.getByRole("list", { name: "Applications" });
     await waitFor(() => {
       expect(within(list).getByText("Northfield 11")).toBeTruthy();
@@ -2289,14 +2296,16 @@ describe("the ACTION NEEDED line on an application", () => {
 
     // Enter Select mode on Could not apply: Archive is offered, Move to… is NOT shown.
     fireEvent.click(screen.getByRole("button", { name: "Select" }));
-    fireEvent.click(
-      screen.getByRole("checkbox", { name: /Select all 2/i }),
-    );
-    const bulkBar = document.querySelector("[data-selection-bar]") as HTMLElement;
+    fireEvent.click(screen.getByRole("checkbox", { name: /Select all 2/i }));
+    const bulkBar = document.querySelector(
+      "[data-selection-bar]",
+    ) as HTMLElement;
     const bulkArchive = await within(bulkBar).findByRole("button", {
       name: "Archive",
     });
-    expect(within(bulkBar).queryByRole("combobox", { name: /Move .* to/i })).toBeNull();
+    expect(
+      within(bulkBar).queryByRole("combobox", { name: /Move .* to/i }),
+    ).toBeNull();
 
     fireEvent.click(bulkArchive);
     await screen.findByText(/Archived 2 applications/i);
@@ -2339,7 +2348,9 @@ describe("the ACTION NEEDED line on an application", () => {
         )
         .run(twentyDaysAgo, twentyDaysAgo, id);
       store
-        .sql("UPDATE tracker SET status = 'applied', status_at = ? WHERE job_id = ?")
+        .sql(
+          "UPDATE tracker SET status = 'applied', status_at = ? WHERE job_id = ?",
+        )
         .run(twentyDaysAgo, id);
     }
 
@@ -2363,14 +2374,15 @@ describe("the ACTION NEEDED line on an application", () => {
     // Select remaining quiet row -> bulk Mark no reply button is available right in the bulk bar,
     // AND detail header also exposes one-click Mark no reply.
     expect(
-      screen.getByRole("region", { name: /Application to Northfield 31/i })
+      screen
+        .getByRole("region", { name: /Application to Northfield 31/i })
         .querySelector("[data-mark-no-reply]"),
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Select" }));
-    fireEvent.click(
-      screen.getByRole("checkbox", { name: /Select all 1/i }),
-    );
-    const bulkBar = document.querySelector("[data-selection-bar]") as HTMLElement;
+    fireEvent.click(screen.getByRole("checkbox", { name: /Select all 1/i }));
+    const bulkBar = document.querySelector(
+      "[data-selection-bar]",
+    ) as HTMLElement;
     const bulkNoReply = await within(bulkBar).findByRole("button", {
       name: "Mark no reply",
     });
@@ -2382,14 +2394,17 @@ describe("the ACTION NEEDED line on an application", () => {
 
   it("folds empty hiring stages into More stages, keeps Save view unclipped, opens Columns in a portalled Popover before Sort, and renders aligned column headers", async () => {
     renderScreen();
-    const filterBar = (await screen.findByRole("button", { name: "Save view" }))
-      .closest("[data-application-filters]") as HTMLElement;
+    const filterBar = (
+      await screen.findByRole("button", { name: "Save view" })
+    ).closest("[data-application-filters]") as HTMLElement;
     expect(filterBar.className).toContain("flex-wrap");
     expect(filterBar.className).not.toContain("overflow-x-auto");
 
     // Zero-count hiring stages fold cleanly into More stages…
     const moreStages = screen.getByRole("combobox", { name: "More stages" });
-    expect(within(moreStages).getByRole("option", { name: /Interview/ })).toBeTruthy();
+    expect(
+      within(moreStages).getByRole("option", { name: /Interview/ }),
+    ).toBeTruthy();
 
     // Columns appears BEFORE Sort in the toolbar, renders pinned aligned headers, and opens as a portalled dialog.
     const columnsBtn = screen.getByRole("button", { name: "Columns" });
@@ -2452,5 +2467,41 @@ describe("the ACTION NEEDED line on an application", () => {
     );
     const list = await screen.findByRole("list", { name: "Applications" });
     expect(await within(list).findByText("Northfield 40")).toBeTruthy();
+  });
+
+  it("shows truthful stored-profile and no-file-input receipt captions when no PDF upload was requested", async () => {
+    sentResume = {
+      fileName: "Resume - Northfield.pdf",
+      available: true,
+      level: "tailored",
+      provenance: "archived_no_pdf_upload_recorded",
+      matchesPreflightHash: false,
+      textContent: null,
+    };
+    attachmentReceipt = {
+      mode: "stored_profile",
+      selectedResumeLabel: "Saved_Profile_CV.pdf",
+      fileInputObserved: false,
+      uploadsAttempted: 0,
+    };
+    const list1 = renderScreen();
+    fireEvent.click(await within(list1).findByText("Product Designer 1"));
+    expect(
+      await screen.findByText(
+        /Submitted with stored profile resume \(Saved_Profile_CV\.pdf\)/i,
+      ),
+    ).toBeTruthy();
+
+    cleanup();
+    attachmentReceipt = {
+      mode: "no_file_input",
+      fileInputObserved: false,
+      uploadsAttempted: 0,
+    };
+    const list2 = renderScreen();
+    fireEvent.click(await within(list2).findByText("Product Designer 1"));
+    expect(
+      await screen.findByText(/Submitted on a form with no file upload input/i),
+    ).toBeTruthy();
   });
 });
