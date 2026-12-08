@@ -107,4 +107,86 @@ describe("useProfileExperienceChoices", () => {
       },
     ]);
   });
+
+  it("disambiguates repeat stints with the same employer and role by date range or record ID", async () => {
+    const run = vi.fn().mockResolvedValue({
+      rows: [
+        {
+          collection: "experiences",
+          record: CandidateExperienceSchema.parse({
+            id: "exp_stint_1",
+            companyName: "Harbor Data L.L.C",
+            title: "Database Consultant",
+            startDate: "2020-01",
+            endDate: "2021-12",
+            isDraft: false,
+          }),
+        },
+        {
+          collection: "experiences",
+          record: CandidateExperienceSchema.parse({
+            id: "exp_stint_2",
+            companyName: "Harbor Data L.L.C",
+            title: "Database Consultant",
+            startDate: "2023-06",
+            isCurrent: true,
+            isDraft: false,
+          }),
+        },
+        {
+          collection: "experiences",
+          record: CandidateExperienceSchema.parse({
+            id: "exp_nodate_a",
+            companyName: "Orchid",
+            title: "Advisor",
+            isDraft: false,
+          }),
+        },
+        {
+          collection: "experiences",
+          record: CandidateExperienceSchema.parse({
+            id: "exp_nodate_b",
+            companyName: "Orchid",
+            title: "Advisor",
+            isDraft: false,
+          }),
+        },
+      ],
+      total: 4,
+      nextCursor: null,
+    });
+
+    (window as unknown as { nestor: unknown }).nestor = {
+      jobs: {
+        run,
+        onChange: () => () => {},
+      },
+    };
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(<Harness enabled />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const rendered = JSON.parse(
+      container.querySelector("[data-choices]")?.textContent ?? "[]",
+    ) as Array<{ value: string; label: string }>;
+    expect(rendered).toEqual([
+      {
+        value: "exp_stint_1",
+        label: "Harbor Data L.L.C — Database Consultant (2020-01 – 2021-12)",
+      },
+      {
+        value: "exp_stint_2",
+        label: "Harbor Data L.L.C — Database Consultant (2023-06 – Present)",
+      },
+      { value: "exp_nodate_a", label: "Orchid — Advisor (exp_nodate_a)" },
+      { value: "exp_nodate_b", label: "Orchid — Advisor (exp_nodate_b)" },
+    ]);
+  });
 });

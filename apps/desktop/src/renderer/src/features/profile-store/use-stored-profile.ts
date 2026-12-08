@@ -7,6 +7,10 @@ import type {
   JobSearchPreferences,
   CommitProfileEditsInput,
 } from "@nestor/contracts";
+import {
+  formatProofBankExperienceOptions,
+  type ProofBankExperienceOption,
+} from "@renderer/features/job-finder/lib/profile-editor";
 import { getJobFinderErrorDetail } from "@renderer/features/job-finder/lib/describe-failure";
 
 /** Personal fields have a small read. History is fetched only in requested pages. */
@@ -214,10 +218,7 @@ export function useAllProfileRecords(revision: unknown) {
   return { records, error };
 }
 
-export interface ProfileExperienceChoice {
-  value: string;
-  label: string;
-}
+export type ProfileExperienceChoice = ProofBankExperienceOption;
 
 export interface ProfileProjectChoice {
   value: string;
@@ -273,25 +274,30 @@ function useAllCollectionRows(
 }
 
 /**
+ * Loads every saved non-draft work experience record across all pages
+ * independently of the Experience tab's pagination so proof-bank provenance
+ * pickers can disambiguate repeat stints by date range or ID.
+ */
+export function useProfileExperienceRecords(
+  enabled: boolean,
+): readonly Extract<ProfileRecord, { collection: "experiences" }>["record"][] {
+  const rows = useAllCollectionRows("experiences", enabled);
+  return rows.flatMap((row) => {
+    if (row.collection !== "experiences" || row.record.isDraft) return [];
+    return [row.record];
+  });
+}
+
+/**
  * Loads every saved non-draft work experience across all pages independently of
  * the Experience tab's pagination so proof-bank provenance pickers always have
- * the full employer/role list.
+ * the full employer/role list with repeat stints disambiguated.
  */
 export function useProfileExperienceChoices(
   enabled: boolean,
 ): readonly ProfileExperienceChoice[] {
-  const rows = useAllCollectionRows("experiences", enabled);
-  return rows.flatMap((row) => {
-    if (row.collection !== "experiences" || row.record.isDraft) return [];
-    const label = [
-      row.record.companyName?.trim() ?? "",
-      row.record.title?.trim() ?? "",
-    ]
-      .filter(Boolean)
-      .join(" — ");
-    if (!label) return [];
-    return [{ value: row.record.id, label }];
-  });
+  const records = useProfileExperienceRecords(enabled);
+  return formatProofBankExperienceOptions(records);
 }
 
 /**

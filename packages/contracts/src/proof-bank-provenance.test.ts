@@ -354,6 +354,7 @@ describe("proof-bank provenance resolution", () => {
   it("rejects metric disagreement (30% vs 10%) and preserves percent/CJK metrics", () => {
     expect([...extractMetricTokens("Cut latency by 30% in 2024")]).toEqual([
       "30%",
+      "2024",
     ]);
     expect([...extractMetricTokens("検索クエリを60%高速化")]).toEqual(["60%"]);
 
@@ -864,9 +865,10 @@ describe("proof-bank provenance resolution", () => {
     expect([...extractMetricTokens("Served 2000 read/write requests")]).toEqual(
       ["2000"],
     );
-    expect([...extractMetricTokens("2021-present")]).toEqual([]);
-    expect([...extractMetricTokens("Jan 2024 launch")]).toEqual([]);
-    expect([...extractMetricTokens("Q4 2023")]).toEqual([]);
+    expect([...extractMetricTokens("in 2,024 of our sites")]).toEqual(["2024"]);
+    expect([...extractMetricTokens("from 2,024 to current levels")]).toEqual([
+      "2024",
+    ]);
     expect([
       ...extractMetricTokens(
         "Increased monthly active users from 2000 to 2024.",
@@ -923,6 +925,8 @@ describe("proof-bank provenance resolution", () => {
             "Scaled multi-tenant message queue to 1500 users.",
             "Led scaling of multi-tenant platform.",
             "Increased monthly active users.",
+            "Deployed telemetry collectors across our sites.",
+            "Increased checkout service latency by 30%.",
           ],
         },
       ],
@@ -981,6 +985,33 @@ describe("proof-bank provenance resolution", () => {
           title: "MAU growth",
           claim: "Increased monthly active users from 2000 to 2024.",
         },
+        // 8. `in 2,024 of our sites` must never lose 2,024 and match a metric-free bullet.
+        {
+          id: "proof_2024_sites",
+          title: "Telemetry rollout",
+          claim: "Deployed telemetry collectors in 2,024 of our sites.",
+        },
+        // 9. `from 2,024 to current levels` must never lose 2,024 and match a metric-free bullet.
+        {
+          id: "proof_2024_to_current",
+          title: "Platform scale",
+          claim:
+            "Led scaling of multi-tenant platform from 2,024 to current levels.",
+        },
+        // 10. Opposite outcome direction (`Reduced` vs `Increased`) must never match.
+        {
+          id: "proof_opposite_polarity",
+          title: "Checkout latency win",
+          claim: "Reduced checkout service latency by 30%.",
+          heroMetric: "30%",
+        },
+        // 11. Negated claim (`Did not increase...`) must never match positive bullet.
+        {
+          id: "proof_negation_conflict",
+          title: "Checkout latency note",
+          claim: "Did not increase checkout service latency by 30%.",
+          heroMetric: "30%",
+        },
       ],
     });
 
@@ -999,30 +1030,12 @@ describe("proof-bank provenance resolution", () => {
       employerName: null,
       roleTitle: "Principal Engineer",
     });
-    expect(resolved[2]?.provenance).toMatchObject({
-      attribution: "unattributed",
-      source: "none",
-      experienceId: null,
-    });
-    expect(resolved[3]?.provenance).toMatchObject({
-      attribution: "unattributed",
-      source: "none",
-      experienceId: null,
-    });
-    expect(resolved[4]?.provenance).toMatchObject({
-      attribution: "unattributed",
-      source: "none",
-      experienceId: null,
-    });
-    expect(resolved[5]?.provenance).toMatchObject({
-      attribution: "unattributed",
-      source: "none",
-      experienceId: null,
-    });
-    expect(resolved[6]?.provenance).toMatchObject({
-      attribution: "unattributed",
-      source: "none",
-      experienceId: null,
-    });
+    for (const index of [2, 3, 4, 5, 6, 7, 8, 9, 10]) {
+      expect(resolved[index]?.provenance).toMatchObject({
+        attribution: "unattributed",
+        source: "none",
+        experienceId: null,
+      });
+    }
   });
 });

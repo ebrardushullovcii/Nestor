@@ -291,4 +291,67 @@ describe("proof-bank experience link picker in Profile Background and Setup", ()
       "models will not assign this metric to an employer",
     );
   });
+
+  it("disambiguates repeat stints with the same employer and role in Guided Setup proof pickers", () => {
+    const repeatProfile = createTestProfile({
+      experiences: [
+        {
+          id: "exp_harbor_early",
+          companyName: "Harbor Data L.L.C",
+          companyUrl: null,
+          title: "Database Consultant",
+          employmentType: "Full-time",
+          location: "Remote",
+          workMode: ["remote"],
+          startDate: "2020-01",
+          endDate: "2021-06",
+          isCurrent: false,
+          isDraft: false,
+          summary: null,
+          achievements: [],
+          skills: [],
+          domainTags: [],
+          peopleManagementScope: null,
+          ownershipScope: null,
+        },
+        {
+          id: "exp_harbor_return",
+          companyName: "Harbor Data L.L.C",
+          companyUrl: null,
+          title: "Database Consultant",
+          employmentType: "Full-time",
+          location: "Remote",
+          workMode: ["remote"],
+          startDate: "2023-03",
+          endDate: null,
+          isCurrent: true,
+          isDraft: false,
+          summary: null,
+          achievements: [],
+          skills: [],
+          domainTags: [],
+          peopleManagementScope: null,
+          ownershipScope: null,
+        },
+      ],
+      proofBank: [
+        CandidateProofBankEntrySchema.parse({
+          id: "proof_repeat",
+          title: "Return stint win",
+          claim: "Cut query latency by 55%.",
+          experienceId: "exp_harbor_return",
+        }),
+      ],
+    });
+
+    const host = render(<SetupHarness profile={repeatProfile} />);
+    const card = host.querySelector("#proof-record-proof_repeat");
+    const summary = card?.querySelector("summary");
+    act(() => {
+      summary!.click();
+    });
+    expect(host.textContent).toContain(
+      "Harbor Data L.L.C — Database Consultant (2023-03 – Present)",
+    );
+  });
 });

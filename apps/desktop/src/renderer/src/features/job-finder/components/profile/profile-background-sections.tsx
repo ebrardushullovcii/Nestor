@@ -1,7 +1,11 @@
 import type { UseFormReturn } from "react-hook-form";
 import { Button } from "@renderer/components/ui/button";
 import { Field, FieldLabel } from "@renderer/components/ui/field";
-import type { ProfileEditorValues } from "../../lib/profile-editor";
+import {
+  formatProofBankExperienceOptions,
+  type ProfileEditorValues,
+  type ProofBankExperienceOption,
+} from "../../lib/profile-editor";
 import type { ProfileBackgroundArrays } from "./profile-field-array-types";
 import { EmptyState } from "../empty-state";
 import {
@@ -457,10 +461,7 @@ export function ProfileBackgroundSupportingDetailSection(props: {
   );
 }
 
-export type ProofBankExperienceOption = {
-  value: string;
-  label: string;
-};
+export type { ProofBankExperienceOption };
 
 export type ProofBankProjectOption = {
   value: string;
@@ -470,18 +471,9 @@ export type ProofBankProjectOption = {
 export function deriveExperienceOptionsFromForm(
   experiences: ProfileEditorValues["records"]["experiences"] | undefined,
 ): ProofBankExperienceOption[] {
-  return (experiences ?? [])
-    .filter(
-      (exp) =>
-        !exp.sourceCandidateId && (exp.companyName.trim() || exp.title.trim()),
-    )
-    .map((exp) => ({
-      value: exp.id,
-      label:
-        [exp.companyName.trim(), exp.title.trim()]
-          .filter(Boolean)
-          .join(" — ") || exp.id,
-    }));
+  return formatProofBankExperienceOptions(
+    (experiences ?? []).filter((exp) => !exp.sourceCandidateId),
+  );
 }
 
 export function deriveProjectOptionsFromForm(

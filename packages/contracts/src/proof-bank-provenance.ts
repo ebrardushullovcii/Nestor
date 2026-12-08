@@ -85,10 +85,84 @@ export const MISSING_PROJECT_PROVENANCE_NOTE =
   "The linked project record on this proof point is missing. Do not attribute this metric or claim to an employer.";
 
 const PROOF_STOP_WORDS = new Set(
-  "the and for with from that this into over across through using used built developed improved reduced increased cut about more than within per to of in on by at as an a or up was were are is be been has have had its their our all new via also while after before".split(
+  "the and for with from that this into over across through using used about more than within per to of in on by at as an a or up was were are is be been has have had its their our all new via also while after before".split(
     " ",
   ),
 );
+
+const NEGATION_PATTERN =
+  /\b(?:no|not|never|neither|nor|without|cannot|can['’]t|didn['’]t|doesn['’]t|don['’]t|won['’]t|wouldn['’]t|couldn['’]t|shouldn['’]t|hasn['’]t|haven['’]t|hadn['’]t|isn['’]t|aren['’]t|wasn['’]t|weren['’]t|failed|failing|unable)\b/u;
+
+const UP_DIRECTION_TOKENS = new Set(
+  "increase increased increases increasing grow grew grows growing grown raise raised raises raising boost boosted boosts boosting expand expanded expands expanding rise rose rises rising climb climbed climbs climbing higher more double doubled doubling triple tripled tripling surge surged surging spike spiked spiking inflate inflated inflating".split(
+    " ",
+  ),
+);
+
+const DOWN_DIRECTION_TOKENS = new Set(
+  "reduce reduced reduces reducing decrease decreased decreases decreasing cut cuts cutting lower lowered lowers lowering drop dropped drops dropping shrink shrank shrinks shrinking minimize minimized minimizes minimizing slash slashed slashes slashing halve halved halving fewer less eliminate eliminated eliminates eliminating trim trimmed trimming".split(
+    " ",
+  ),
+);
+
+const BETTER_QUALITY_TOKENS = new Set(
+  "improve improved improves improving faster accelerate accelerated accelerates accelerating speedup".split(
+    " ",
+  ),
+);
+
+const WORSE_QUALITY_TOKENS = new Set(
+  "worsen worsened worsens worsening degrade degraded degrades degrading slower slow slowed slows slowing".split(
+    " ",
+  ),
+);
+
+function extractOutcomePolarity(text: string): {
+  hasNegation: boolean;
+  hasUp: boolean;
+  hasDown: boolean;
+  hasBetter: boolean;
+  hasWorse: boolean;
+} {
+  const folded = foldLatinDiacritics(text).toLowerCase();
+  const words = folded.match(/[a-z]+/gu) ?? [];
+  let hasUp = false;
+  let hasDown = false;
+  let hasBetter = false;
+  let hasWorse = false;
+  for (const word of words) {
+    if (UP_DIRECTION_TOKENS.has(word)) hasUp = true;
+    if (DOWN_DIRECTION_TOKENS.has(word)) hasDown = true;
+    if (BETTER_QUALITY_TOKENS.has(word)) hasBetter = true;
+    if (WORSE_QUALITY_TOKENS.has(word)) hasWorse = true;
+  }
+  return {
+    hasNegation: NEGATION_PATTERN.test(folded),
+    hasUp,
+    hasDown,
+    hasBetter,
+    hasWorse,
+  };
+}
+
+function hasPolarityOrNegationConflict(left: string, right: string): boolean {
+  const a = extractOutcomePolarity(left);
+  const b = extractOutcomePolarity(right);
+  if (a.hasNegation !== b.hasNegation) return true;
+  if (
+    (a.hasUp && b.hasDown && !a.hasDown && !b.hasUp) ||
+    (a.hasDown && b.hasUp && !a.hasUp && !b.hasDown)
+  ) {
+    return true;
+  }
+  if (
+    (a.hasBetter && b.hasWorse && !a.hasWorse && !b.hasBetter) ||
+    (a.hasWorse && b.hasBetter && !a.hasBetter && !b.hasWorse)
+  ) {
+    return true;
+  }
+  return false;
+}
 
 const HAS_CJK_PATTERN =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
@@ -320,18 +394,6 @@ const METRIC_UNIT_ALIASES: Readonly<Record<string, string>> = {
   lbs: "lb",
 };
 
-const UNAMBIGUOUS_CALENDAR_PREFIX_PATTERN =
-  /(?:^|[\s(,])(?:year|fy|q[1-4]|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+$/iu;
-
-const TEMPORAL_PREPOSITION_PREFIX_PATTERN =
-  /(?:^|[\s(,])(?:in|since|during|circa)\s+$/iu;
-
-const DATE_YEAR_AFTER_BOUNDARY_PATTERN =
-  /^(?:\s*$|\s*[,.;:!?)\]]|\s+(?:and|or|but|as|at|by|for|in|on|of|with|without|while|where|when|which|that|who|across|before|after|during|since|until|through|into|from|over|under|via|we|i|the|a|an|our|my|their|its|this|these|those|is|are|was|were|be|been|has|have|had|will|would|could|should|may|might|can)\b)/iu;
-
-const PRESENT_DATE_RANGE_SUFFIX_PATTERN =
-  /^\s*(?:[-–—/]|\bto\b|\buntil\b|\bthrough\b)\s*(?:present|current|now)\b/iu;
-
 const KNOWN_RATE_NUMERATOR_SOURCE =
   "picoseconds?|nanoseconds?|microseconds?|milliseconds?|seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?|thousand|million|billion|mm|bn|kbps|mbps|gbps|tbps|bps|iops|khz|mhz|ghz|hz|rps|qps|tps|fps|rpm|bpm|ppm|ppb|ops|kib|mib|gib|tib|pib|kb|mb|gb|tb|pb|eb|ps|ns|µs|μs|us|ms|db|kw|mw|gw|px|pt|cm|km|kg|mg|ml|oz|lbs?|x|[kmb]|s";
 
@@ -360,14 +422,13 @@ function normalizeMetricUnit(rawUnit: string): string {
 }
 
 /**
- * Extracts quantitative metric tokens while preserving currency prefixes/codes/symbols
- * (`$2 million`, `USD 2000`, `2000€`, `2000 EUR`), compound rates and SI/Greek units
- * (`30 MB/s` and `30 MB / s` vs `30 MB`, `30 ns` vs `30 µs` vs `30 ms` vs `30 s`),
- * thousand-separated numbers (`1,200` -> `1200`), and numbers adjacent to CJK characters
- * (`検索クエリを60%高速化` -> `60%`). Four-digit years are skipped ONLY in unambiguous
- * calendar contexts (`in 2024`, `Jan 2024`, `Q4 2023`, `FY 2024`, `2021-present`) so
- * numeric count ranges like `Increased monthly active users from 2000 to 2024.` are
- * never dropped.
+ * Extracts quantitative metric tokens while preserving every numeric figure
+ * (never discarding 4-digit counts such as `2,024` or `2000`), currency
+ * prefixes/codes/symbols (`$2 million`, `USD 2000`, `2000€`, `2000 EUR`),
+ * compound rates and SI/Greek units (`30 MB/s` and `30 MB / s` vs `30 MB`,
+ * `30 ns` vs `30 µs` vs `30 ms` vs `30 s`), thousand-separated numbers
+ * (`1,200` -> `1200`), and numbers adjacent to CJK characters
+ * (`検索クエリを60%高速化` -> `60%`).
  */
 export function extractMetricTokens(
   value: string | null | undefined,
@@ -398,20 +459,6 @@ export function extractMetricTokens(
       ? (CURRENCY_PREFIX_ALIASES[rawCurrency] ?? rawCurrency)
       : "";
     const unit = normalizeMetricUnit(rawUnit);
-    if (!currency && !unit && /^(?:19|20)\d{2}$/u.test(num)) {
-      const matchStart = match.index ?? 0;
-      const matchEnd = matchStart + match[0].length;
-      const before = prepared.slice(Math.max(0, matchStart - 20), matchStart);
-      const after = prepared.slice(matchEnd, matchEnd + 24);
-      const isUnambiguousCalendarYear =
-        UNAMBIGUOUS_CALENDAR_PREFIX_PATTERN.test(before) ||
-        PRESENT_DATE_RANGE_SUFFIX_PATTERN.test(after) ||
-        (TEMPORAL_PREPOSITION_PREFIX_PATTERN.test(before) &&
-          DATE_YEAR_AFTER_BOUNDARY_PATTERN.test(after));
-      if (isUnambiguousCalendarYear) {
-        continue;
-      }
-    }
     metrics.add(`${currency}${num}${unit}`);
   }
   return metrics;
@@ -620,7 +667,9 @@ function scoreCandidatesAgainstProof(
     ),
   ];
   const proofUnits = [entry.claim, entry.supportingContext]
+    .filter((unit): unit is string => Boolean(unit?.trim()))
     .map((unit) => ({
+      raw: unit,
       normalized: normalizeMatchText(unit),
       tokens: contentTokens(unit),
     }))
@@ -641,6 +690,7 @@ function scoreCandidatesAgainstProof(
     for (const unit of units) {
       const normalizedUnit = normalizeMatchText(unit);
       if (!normalizedUnit) continue;
+      if (hasPolarityOrNegationConflict(proofCombined, unit)) continue;
       const unitTokens = contentTokens(unit);
       const unitMetrics = extractMetricTokens(unit);
       const minExactLen = HAS_CJK_PATTERN.test(normalizedUnit) ? 8 : 20;
@@ -660,6 +710,7 @@ function scoreCandidatesAgainstProof(
       let unitShared = 0;
 
       for (const proofUnit of proofUnits) {
+        if (hasPolarityOrNegationConflict(proofUnit.raw, unit)) continue;
         const minProofLen = HAS_CJK_PATTERN.test(proofUnit.normalized) ? 8 : 20;
         if (
           (proofUnit.normalized.length >= minProofLen &&

@@ -27,9 +27,10 @@ import { useStoredSettings } from "./use-stored-settings";
 import {
   useStoredProfile,
   useProfileRecordPage,
-  useProfileExperienceChoices,
+  useProfileExperienceRecords,
   useProfileProjectChoices,
 } from "./use-stored-profile";
+import { formatProofBankExperienceOptions } from "@renderer/features/job-finder/lib/profile-editor";
 import { editorProfile, profileEdits } from "./profile-edits";
 import { RecoveredProfileDraft } from "./recovered-profile-draft";
 import { getDefaultProfileRoute } from "@renderer/features/job-finder/lib/job-finder-utils";
@@ -169,7 +170,7 @@ export function StoredProfileScreen() {
       section === "background",
     ),
     proof = useProfileRecordPage("proofBank", section === "background");
-  const loadedExperienceChoices = useProfileExperienceChoices(
+  const loadedExperienceRecords = useProfileExperienceRecords(
     section === "background",
   );
   const loadedProjectChoices = useProfileProjectChoices(
@@ -177,7 +178,7 @@ export function StoredProfileScreen() {
   );
   const experienceOptions = useMemo(() => {
     const byId = new Map(
-      loadedExperienceChoices.map((choice) => [choice.value, choice]),
+      loadedExperienceRecords.map((record) => [record.id, record]),
     );
     for (const row of saved.upsert) {
       if (row.collection !== "experiences") continue;
@@ -185,19 +186,13 @@ export function StoredProfileScreen() {
         byId.delete(row.record.id);
         continue;
       }
-      const label = [
-        row.record.companyName?.trim() ?? "",
-        row.record.title?.trim() ?? "",
-      ]
-        .filter(Boolean)
-        .join(" — ");
-      if (label) byId.set(row.record.id, { value: row.record.id, label });
+      byId.set(row.record.id, row.record);
     }
     for (const row of saved.remove) {
       if (row.collection === "experiences") byId.delete(row.id);
     }
-    return [...byId.values()];
-  }, [loadedExperienceChoices, saved]);
+    return formatProofBankExperienceOptions([...byId.values()]);
+  }, [loadedExperienceRecords, saved]);
   const projectOptions = useMemo(() => {
     const byId = new Map(
       loadedProjectChoices.map((choice) => [choice.value, choice]),
