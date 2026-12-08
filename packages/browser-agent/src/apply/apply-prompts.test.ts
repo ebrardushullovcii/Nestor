@@ -249,6 +249,9 @@ describe("createApplySystemPrompt", () => {
       expect(prompt).not.toContain("The filled page remains in Nestor");
       expect(prompt).toContain("onPage: captcha");
       expect(prompt).toContain(
+        "If a visual image-grid/interactive CAPTCHA persists, reloads, or expires after a real attempt (see challenge attempt history), stop looping and hand off right away",
+      );
+      expect(prompt).toContain(
         "no answer sheet; only Open in browser/Nestor + Check again",
       );
       expect(prompt).toContain(

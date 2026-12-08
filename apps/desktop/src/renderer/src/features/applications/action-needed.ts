@@ -24,7 +24,7 @@ export type ActionNeededTask = Pick<
   NeedsYouTask,
   "kind" | "prompt" | "input" | "scope"
 > &
-  Partial<Pick<NeedsYouTask, "askReason" | "blockedUrl">>;
+  Partial<Pick<NeedsYouTask, "askReason" | "blockedUrl" | "pageUrl">>;
 
 const STEP_PROMPT = /^Press (.+) on the site, then continue$/u;
 const UPLOAD_PROMPT = /^(.+) — upload (failed|not confirmed)$/u;
@@ -135,17 +135,76 @@ export function taskAction(
 
 /** Where the person acts: the item's site when it names one, else the employer. */
 export function actionSite(
-  task: Pick<ActionNeededTask, "scope"> | null,
+  task:
+    | (Pick<ActionNeededTask, "scope"> &
+        Partial<Pick<ActionNeededTask, "pageUrl" | "blockedUrl">>)
+    | null,
   applications: readonly { company: string }[],
 ): string {
   // Read defensively: a partial record must not take the pane down.
-  const origin = task?.scope?.siteOrigin;
+  const origin = task?.scope?.siteOrigin || task?.pageUrl || task?.blockedUrl;
   const host = origin ? hostOf(origin) : null;
   if (host) return host;
   const [first] = applications;
   if (!first) return "this application";
   const more = applications.length - 1;
   return more > 0 ? `${first.company} and ${more} more` : first.company;
+}
+
+function parseWebUrl(url: string | null | undefined): URL | null {
+  const trimmed = url?.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:"
+      ? parsed
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeWebUrl(url: string | null | undefined): string | null {
+  const parsed = parseWebUrl(url);
+  if (!parsed) return null;
+  parsed.username = "";
+  parsed.password = "";
+  parsed.hash = "";
+  return parsed.toString();
+}
+
+function hasSpecificPathOrQuery(url: string): boolean {
+  const parsed = parseWebUrl(url);
+  return Boolean(parsed && (parsed.pathname !== "/" || parsed.search));
+}
+
+/**
+ * Full employer form URL for an in-Nestor CAPTCHA card: prefers the task's
+ * recorded `pageUrl`, falls back to the waiting application's same-origin
+ * `reviewCard.pageUrl` (covering cards saved before `pageUrl` was persisted on
+ * CAPTCHA tasks), and finally `scope.siteOrigin`.
+ */
+export function captchaFormUrl(
+  task: Pick<ActionNeededTask, "kind" | "scope" | "pageUrl">,
+  record?: ApplicationDetails | null,
+): string | null {
+  if (task.kind !== "captcha") return null;
+  const recorded = safeWebUrl(task.pageUrl);
+  const rawOrigin = task.scope.siteOrigin.trim();
+  const parsedOrigin = parseWebUrl(rawOrigin);
+  const expectedOrigin = parsedOrigin?.origin ?? null;
+  const reviewUrl = safeWebUrl(record?.reviewCard?.pageUrl);
+  const sameOriginReview =
+    reviewUrl &&
+    (!expectedOrigin || parseWebUrl(reviewUrl)?.origin === expectedOrigin)
+      ? reviewUrl
+      : null;
+  if (recorded && (hasSpecificPathOrQuery(recorded) || !sameOriginReview)) {
+    return recorded;
+  }
+  if (sameOriginReview) return sameOriginReview;
+  if (recorded) return recorded;
+  return parsedOrigin ? rawOrigin : null;
 }
 
 const plural = (count: number, one: string, many: string) =>

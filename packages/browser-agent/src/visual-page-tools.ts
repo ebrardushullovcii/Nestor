@@ -5,9 +5,24 @@ import type {
 import {
   BrowserPointerInputSchema,
   BrowserScreenshotInputSchema,
+  type ApplyWriteResult,
+  type BrowserPageImage,
+  type BrowserPointerInput,
 } from "@nestor/contracts";
 import type { ApplyFormObservation, ApplyPageHands } from "./apply/types";
 import { describeObservation } from "./apply/apply-prompts";
+
+export interface VisualPageToolHooks {
+  onScreenshot?: (
+    input: { frame?: string | undefined },
+    image: BrowserPageImage,
+  ) => void;
+  onPointer?: (
+    input: BrowserPointerInput,
+    result: ApplyWriteResult,
+    after: ApplyFormObservation,
+  ) => void;
+}
 
 export const VISUAL_PAGE_TOOL_DEFINITIONS: AgentLoopToolDefinition[] = [
   {
@@ -50,6 +65,7 @@ export function createVisualPageTools(
   hands: ApplyPageHands,
   observe: () => Promise<ApplyFormObservation>,
   describe: (observation: ApplyFormObservation) => string = describeObservation,
+  hooks?: VisualPageToolHooks,
 ): AgentLoopTool[] {
   return VISUAL_PAGE_TOOL_DEFINITIONS.map((definition) => ({
     definition,
@@ -78,6 +94,7 @@ export function createVisualPageTools(
         if (!hands.screenshot)
           throw new Error("This browser has no screenshot mechanic.");
         const image = await hands.screenshot(input.frame);
+        hooks?.onScreenshot?.(input, image);
         const label = `${image.label}. Image bounds in top-level viewport CSS pixels: ${JSON.stringify(image.bounds)}. Viewport: ${JSON.stringify(image.viewport)}. For pointer, add bounds.x/bounds.y to a position within this image. Frames: ${JSON.stringify(image.frames)}`;
         return {
           kind: "ok",
@@ -92,11 +109,13 @@ export function createVisualPageTools(
       if (!hands.pointer)
         throw new Error("This browser has no pointer mechanic.");
       const result = await hands.pointer(input);
+      const after = await observe();
+      hooks?.onPointer?.(input, result, after);
       return {
         kind: "ok",
         status: result.ok ? "done" : "failed",
         progress: result.ok,
-        content: `${result.ok ? `Pointer ${input.action} at (${input.x}, ${input.y}).` : result.error}${result.clickFacts ? `\nBrowser press facts (requestsAfterClick lists only requests the harness observed): ${JSON.stringify(result.clickFacts)}` : ""}\n\n${describe(await observe())}`,
+        content: `${result.ok ? `Pointer ${input.action} at (${input.x}, ${input.y}).` : result.error}${result.clickFacts ? `\nBrowser press facts (requestsAfterClick lists only requests the harness observed): ${JSON.stringify(result.clickFacts)}` : ""}\n\n${describe(after)}`,
       };
     },
   }));

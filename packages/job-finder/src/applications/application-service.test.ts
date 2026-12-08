@@ -5337,6 +5337,60 @@ it.each(["missing", "failed"] as const)(
   },
 );
 
+it("persists the sanitized full employer form URL on in-Nestor CAPTCHA Needs you cards and reopens it if the retained tab is gone", async () => {
+  const f = await setup(1, undefined, { onDisk: true });
+  const rawFormUrl =
+    "https://careers.replica.test/apply/role-9876/fullstack-engineer?source=board&__cf_chl_tk=secret_chl&token=secret_tok#challenge";
+  const expectedSanitizedUrl =
+    "https://careers.replica.test/apply/role-9876/fullstack-engineer?source=board";
+  const instructions =
+    "Form fields and CV are ready; complete the reCAPTCHA on the open tab and press Check again.";
+  preparation.finalUrl = rawFormUrl;
+  preparation.blocker = {
+    code: "security_challenge",
+    requiresPerson: true,
+    summary: instructions,
+    detail: instructions,
+    nextActionLabel: "Open browser",
+  };
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } });
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledOnce());
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({
+      ...ready(),
+      state: "paused",
+      replay: { lastUrl: rawFormUrl },
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(f.applications.needsYou.list().rows).toMatchObject([
+      {
+        kind: "captcha",
+        pageUrl: expectedSanitizedUrl,
+        scope: { siteOrigin: "https://careers.replica.test" },
+        prompt: instructions,
+      },
+    ]),
+  );
+  const [task] = f.applications.needsYou.list().rows;
+  expect(task?.blockedUrl).toBeFalsy();
+
+  const row = f.applications.listApplications().rows[0]!;
+  await expect(f.service.open(row.id)).resolves.toEqual({
+    opened: true,
+    retained: false,
+  });
+  expect(f.browser.openSession).toHaveBeenCalledWith("target_site", {
+    targetUrl: expectedSanitizedUrl,
+  });
+
+  f.browser.transferApplicationPageBinding.mockResolvedValue(false);
+  await f.service.checkAccess(task!.id);
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  expect(f.execute.mock.calls[1]?.[1].startingUrl).toBe(expectedSanitizedUrl);
+});
+
 it.each(["signIn", "createAccounts", "solveCaptchas"] as const)(
   "resumes %s after new permission/input, without repeating an unchanged unsuccessful step",
   async (permission) => {

@@ -1849,7 +1849,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     const siteStep = previous?.accessRecheck
       ? applications.needsYou
           .accessForApplication(row.id)
-          .find((task) => task.kind === "other")
+          .find(
+            (task) =>
+              (task.kind === "other" || task.kind === "captcha") &&
+              Boolean(task.pageUrl),
+          )
       : undefined;
     let startingUrl = siteStep?.pageUrl ?? undefined;
     // A continue keeps the page, and with it the files already attached.
@@ -3955,6 +3959,17 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       };
       const observedUrl = prepared?.finalUrl ?? result.replay.lastUrl ?? target;
       const pageUrl = safePageUrl(observedUrl);
+      const captchaObservedUrl =
+        prepared?.finalUrl && prepared.finalUrl !== target
+          ? prepared.finalUrl
+          : (result.replay.lastUrl ?? prepared?.finalUrl ?? target);
+      const captchaPageUrl =
+        step.kind === "captcha" && !ownBrowser
+          ? (sanitizeOwnBrowserUrl(captchaObservedUrl) ??
+            sanitizeOwnBrowserUrl(review?.pageUrl) ??
+            sanitizeOwnBrowserUrl(target) ??
+            pageUrl)
+          : null;
       const isPublicEntryApplyUrl = (url: string): boolean => {
         if (traceSafe(url) !== url) return false;
         const candidate = URL.parse(url);
@@ -4025,7 +4040,9 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           key: "site_access",
           scope: {
             siteOrigin: new URL(
-              (ownBrowser ? publicApplyUrl : null) ?? pageUrl ?? target,
+              (ownBrowser ? publicApplyUrl : captchaPageUrl) ??
+                pageUrl ??
+                target,
             ).origin,
           },
           prompt:
@@ -4039,7 +4056,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
                   publicApplyUrl ?? sanitizeOwnBrowserUrl(target) ?? target,
               }
             : {}),
-          ...(step.kind === "other" ? { pageUrl } : {}),
+          ...(step.kind === "other"
+            ? { pageUrl }
+            : captchaPageUrl
+              ? { pageUrl: captchaPageUrl }
+              : {}),
         });
         if (ownBrowser)
           applications.block(row.id, row.attempt, ownBrowser.instructions);
@@ -4992,7 +5013,11 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         ? applications.needsYou.accessForApplication(id)
         : [];
     const accessPage = access.length
-      ? (access.find((task) => task.kind === "other")?.pageUrl ??
+      ? (access.find(
+          (task) =>
+            (task.kind === "other" || task.kind === "captcha") &&
+            Boolean(task.pageUrl),
+        )?.pageUrl ??
         work?.execution.replay.lastUrl ??
         work?.execution.blocker?.url)
       : null;
