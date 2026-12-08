@@ -14,6 +14,7 @@ import {
   buildRoleScreenWorkPlaces,
   cardScreeningFingerprint,
   collectSource,
+  decideUndatedPaginationContinuation,
   screenCards,
   selectRelevantDirectories,
   readListings,
@@ -67,6 +68,13 @@ export interface JobSearchEngine {
         roleGoalsKey: string,
       ): readonly string[];
       collectedUrls?(urls: readonly string[]): readonly string[];
+      /** Live per-source screening counters for undated pagination progress facts. */
+      screeningProgress?(): {
+        screened: number;
+        related: number;
+        unrelated: number;
+        seen: number;
+      };
       /** Index page addresses this search has read on the site; pages read here are added. */
       indexPages?: Set<string>;
       /** Pages in indexPages are not read again: their cards are already collected. */
@@ -558,6 +566,82 @@ export function createListingSearchEngine(deps: {
         postedWithinDays !== null
           ? Date.now() - postedWithinDays * MS_PER_DAY
           : null;
+      let lastUndatedScreened = 0;
+      let lastUndatedRelated = 0;
+      let consecutiveZeroNewRelatedChecks = 0;
+      const decideUndatedPagination =
+        settings.depth === "quick" || postedWithinDays !== null
+          ? async (
+              step: Parameters<
+                NonNullable<
+                  Parameters<typeof collectSource>[0]["decideUndatedPagination"]
+                >
+              >[0],
+            ) => {
+              let screeningYield:
+                | Parameters<
+                    typeof decideUndatedPaginationContinuation
+                  >[0]["screeningYield"]
+                | undefined;
+              const liveProgress = input.screeningProgress?.();
+              if (liveProgress && liveProgress.screened > 0) {
+                const newlyScreened = Math.max(
+                  0,
+                  liveProgress.screened - lastUndatedScreened,
+                );
+                const netNewRelated = Math.max(
+                  0,
+                  liveProgress.related - lastUndatedRelated,
+                );
+                if (newlyScreened > 0) {
+                  consecutiveZeroNewRelatedChecks =
+                    netNewRelated === 0
+                      ? consecutiveZeroNewRelatedChecks + 1
+                      : 0;
+                }
+                lastUndatedScreened = liveProgress.screened;
+                lastUndatedRelated = liveProgress.related;
+                screeningYield = {
+                  screened: liveProgress.screened,
+                  newlyScreenedSinceLastCheck: newlyScreened,
+                  related: liveProgress.related,
+                  unrelated: liveProgress.unrelated,
+                  seen: liveProgress.seen,
+                  netNewRelatedSinceLastCheck: netNewRelated,
+                  consecutiveZeroNewRelatedChecks,
+                };
+              }
+              try {
+                return await withTraceScope(
+                  { sourceId: target.id, sourceUrl: target.startingUrl },
+                  () =>
+                    decideUndatedPaginationContinuation({
+                      client,
+                      conversationKey: modelConversationKeys.listingScreening(
+                        context.profile,
+                      ),
+                      onUsage,
+                      signal,
+                      source: { label: target.label, url: target.startingUrl },
+                      depth: settings.depth,
+                      postedWithinDays,
+                      goals: screenGoals,
+                      ...(screeningYield ? { screeningYield } : {}),
+                      ...step,
+                    }),
+                );
+              } catch (error) {
+                signal.throwIfAborted();
+                if (
+                  getRejectedModelRequest(error) ||
+                  getAiProviderAccessFailure(error)
+                ) {
+                  throw error;
+                }
+                return null;
+              }
+            }
+          : undefined;
       const collectInput: Parameters<typeof collectSource>[0] = {
         browserAccessAuthorized,
         source: { id: target.id, label: target.label, url: target.startingUrl },
@@ -598,6 +682,7 @@ export function createListingSearchEngine(deps: {
                 directories,
               }),
           ),
+        ...(decideUndatedPagination ? { decideUndatedPagination } : {}),
         readPage:
           input.lane === "http"
             ? readPage

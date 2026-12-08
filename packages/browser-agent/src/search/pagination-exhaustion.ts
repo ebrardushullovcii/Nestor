@@ -154,15 +154,35 @@ interface PaginationWindowTrackerOptions {
   depth?: "quick" | "thorough";
 }
 
-interface PaginationPageEvaluation {
+export interface PaginationProgressFact {
+  pagesEvaluated: number;
+  undatedPagesEvaluated: number;
+  consecutiveUndatedPages: number;
+  totalUniqueCards: number;
+  undatedUniqueCards: number;
+  newUniqueOnPage: number;
+  alreadySeenOnPage: number;
+  consecutiveZeroNetNewPages: number;
+  consecutiveAllSeenPages: number;
+}
+
+export interface PaginationPageEvaluation {
   /** Cards retained for downstream acceptance (in-window + undated). */
   keepCards: ListingCard[];
   /** Number of dated cards skipped on this page for being strictly older than cutoff. */
   outsideWindowOnPage: number;
-  /** Non-null when chronological window or Quick-refresh exhaustion justifies stopping pagination. */
-  stopReason: "posted_within" | "already_seen" | null;
+  /** Number of distinct listing URLs on this page not observed earlier in this stream. */
+  newUniqueOnPage: number;
+  /** Number of distinct retained listing URLs on this page already known or seen. */
+  alreadySeenOnPage: number;
+  /** True when the page lacked enough dated listings to infer chronological order. */
+  isUndatedPage: boolean;
+  /** Non-null when chronological window, Quick-refresh exhaustion, or a duplicate loop justifies stopping pagination. */
+  stopReason: "posted_within" | "already_seen" | "duplicate_loop" | null;
   /** Human-readable collector note explaining why pagination stopped early. */
   stopNote: string | null;
+  /** Snapshot of cumulative factual pagination progress in this stream. */
+  progress: PaginationProgressFact;
 }
 
 function median(values: readonly number[]): number {
@@ -182,18 +202,22 @@ function cardPostedMs(card: ListingCard): number | null {
 }
 
 /**
- * Pure source-generic tracker for chronological feed/pagination exhaustion.
+ * Pure source-generic tracker for feed/pagination exhaustion and factual
+ * pagination progress (ADR 0079: zero hardcoded page or card caps).
  *
- * Uses only observed posting dates and already-known/seen URL dedup facts:
+ * Uses only observed posting dates, in-run unique URL dedup, and already-known
+ * / seen-cursor facts:
  * - Filters strictly dated out-of-window cards so stale archives do not flood
  *   durable queues, while always keeping undated cards.
  * - Stops chronological newest-first pagination after consecutive pages fall
  *   past `postedWithinCutoffMs` (2 consecutive 100%-expired pages, or 3
  *   consecutive >=90%-expired pages once earlier pages proved newest-first
  *   order and medians stay below cutoff — tolerating rare pinned/bumped cards).
- * - In Quick mode (`depth === "quick"`), stops chronological newest-first
- *   pagination after 2 consecutive dated pages whose listings are 100% already
- *   known/seen for the current search goals.
+ * - Stops repeated-card / duplicate pagination loops after 2 consecutive
+ *   non-empty pages produce zero net-new unique listing URLs in the stream.
+ * - In Quick mode (`depth === "quick"`), stops after 2 consecutive dated
+ *   chronological pages OR 3 consecutive undated/sparsely-dated pages whose
+ *   retained listings are 100% already known/seen for the current search goals.
  */
 export function createPaginationWindowTracker(
   options: PaginationWindowTrackerOptions,
@@ -212,17 +236,44 @@ export function createPaginationWindowTracker(
         : "date";
 
   const countedOutsideUrls = new Set<string>();
+  const seenUrlsInStream = new Set<string>();
+  const undatedUrlsInStream = new Set<string>();
+  let pagesEvaluated = 0;
+  let undatedPagesEvaluated = 0;
+  let consecutiveUndatedPages = 0;
+  let consecutiveZeroNetNewPages = 0;
+  let lastNewUniqueOnPage = 0;
+  let lastAlreadySeenOnPage = 0;
   let sawInWindowPage = false;
   let sawStrictlyOlderPage = false;
   let previousMedianMs: number | null = null;
   let consecutiveAllExpiredPages = 0;
   let consecutiveMostlyExpiredPages = 0;
   let consecutiveAllSeenChronologicalPages = 0;
+  let consecutiveAllSeenUndatedPages = 0;
   let chronologicalDatedPages = 0;
+
+  const progressSnapshot = (): PaginationProgressFact => ({
+    pagesEvaluated,
+    undatedPagesEvaluated,
+    consecutiveUndatedPages,
+    totalUniqueCards: seenUrlsInStream.size,
+    undatedUniqueCards: undatedUrlsInStream.size,
+    newUniqueOnPage: lastNewUniqueOnPage,
+    alreadySeenOnPage: lastAlreadySeenOnPage,
+    consecutiveZeroNetNewPages,
+    consecutiveAllSeenPages: Math.max(
+      consecutiveAllSeenChronologicalPages,
+      consecutiveAllSeenUndatedPages,
+    ),
+  });
 
   return {
     get outsideWindowCount(): number {
       return countedOutsideUrls.size;
+    },
+    snapshot(): PaginationProgressFact {
+      return progressSnapshot();
     },
     evaluatePage(
       pageCards: readonly ListingCard[],
@@ -232,12 +283,18 @@ export function createPaginationWindowTracker(
       const datedTimes: number[] = [];
       let outsideWindowOnPage = 0;
       let inWindowDated = 0;
+      let newUniqueOnPage = 0;
       const seenOnPage = new Set<string>();
 
       for (const card of pageCards) {
         const key = postingUrlKey(card.url);
+        if (!seenOnPage.has(key) && !seenUrlsInStream.has(key)) {
+          seenUrlsInStream.add(key);
+          newUniqueOnPage++;
+        }
         const postedMs = cardPostedMs(card);
         if (postedMs !== null) {
+          undatedUrlsInStream.delete(key);
           if (!seenOnPage.has(key)) datedTimes.push(postedMs);
           if (cutoffMs !== null && postedMs < cutoffMs) {
             if (!seenOnPage.has(key)) {
@@ -250,6 +307,7 @@ export function createPaginationWindowTracker(
           if (!seenOnPage.has(key)) inWindowDated++;
           countedOutsideUrls.delete(key);
         } else {
+          undatedUrlsInStream.add(key);
           countedOutsideUrls.delete(key);
         }
         seenOnPage.add(key);
@@ -257,25 +315,107 @@ export function createPaginationWindowTracker(
       }
 
       const distinctCardsOnPage = seenOnPage.size;
-      const minDatedForChronology = Math.min(2, distinctCardsOnPage);
-      if (
-        distinctCardsOnPage === 0 ||
-        datedTimes.length < minDatedForChronology ||
-        datedTimes.length * 2 < distinctCardsOnPage
-      ) {
-        // Undated or sparsely dated page (e.g. a single dated pin among undated rows):
-        // do not infer chronological order or exhaustion.
+      lastNewUniqueOnPage = newUniqueOnPage;
+
+      let alreadySeenOnPage = 0;
+      let allKeepCardsKnown = false;
+      if (knownUrls && keepCards.length > 0) {
+        const normalizedKnown = new Set([...knownUrls].map(postingUrlKey));
+        const distinctKeepKeys = new Set(
+          keepCards.map((card) => postingUrlKey(card.url)),
+        );
+        for (const key of distinctKeepKeys) {
+          if (normalizedKnown.has(key)) alreadySeenOnPage++;
+        }
+        allKeepCardsKnown =
+          distinctKeepKeys.size > 0 &&
+          alreadySeenOnPage === distinctKeepKeys.size;
+      }
+      lastAlreadySeenOnPage = alreadySeenOnPage;
+
+      if (distinctCardsOnPage === 0) {
         consecutiveAllExpiredPages = 0;
         consecutiveMostlyExpiredPages = 0;
         consecutiveAllSeenChronologicalPages = 0;
+        consecutiveAllSeenUndatedPages = 0;
         return {
           keepCards,
           outsideWindowOnPage,
+          newUniqueOnPage,
+          alreadySeenOnPage,
+          isUndatedPage: false,
           stopReason: null,
           stopNote: null,
+          progress: progressSnapshot(),
         };
       }
 
+      pagesEvaluated++;
+      if (newUniqueOnPage === 0) {
+        consecutiveZeroNetNewPages++;
+      } else {
+        consecutiveZeroNetNewPages = 0;
+      }
+
+      const minDatedForChronology = Math.min(2, distinctCardsOnPage);
+      const isUndatedPage =
+        datedTimes.length < minDatedForChronology ||
+        datedTimes.length * 2 < distinctCardsOnPage;
+      if (isUndatedPage) {
+        // Undated or sparsely dated page (e.g. a single dated pin among undated rows):
+        // do not infer chronological order, but still track duplicate loops and
+        // Quick-mode consecutive already-seen exhaustion across undated pages.
+        undatedPagesEvaluated++;
+        consecutiveUndatedPages++;
+        consecutiveAllExpiredPages = 0;
+        consecutiveMostlyExpiredPages = 0;
+        consecutiveAllSeenChronologicalPages = 0;
+
+        if (consecutiveZeroNetNewPages >= 2) {
+          return {
+            keepCards,
+            outsideWindowOnPage,
+            newUniqueOnPage,
+            alreadySeenOnPage,
+            isUndatedPage: true,
+            stopReason: "duplicate_loop",
+            stopNote: `Stopped pagination after ${consecutiveZeroNetNewPages} consecutive pages returned zero new unique listing URLs (${seenUrlsInStream.size} unique listings collected).`,
+            progress: progressSnapshot(),
+          };
+        }
+
+        if (quick && knownUrls && keepCards.length > 0 && allKeepCardsKnown) {
+          consecutiveAllSeenUndatedPages++;
+          if (consecutiveAllSeenUndatedPages >= 3) {
+            return {
+              keepCards,
+              outsideWindowOnPage,
+              newUniqueOnPage,
+              alreadySeenOnPage,
+              isUndatedPage: true,
+              stopReason: "already_seen",
+              stopNote: `Stopped Quick refresh after ${consecutiveAllSeenUndatedPages} consecutive undated pages of already-seen listings; run a Thorough search to scan deeper pages.`,
+              progress: progressSnapshot(),
+            };
+          }
+        } else {
+          consecutiveAllSeenUndatedPages = 0;
+        }
+
+        return {
+          keepCards,
+          outsideWindowOnPage,
+          newUniqueOnPage,
+          alreadySeenOnPage,
+          isUndatedPage: true,
+          stopReason: null,
+          stopNote: null,
+          progress: progressSnapshot(),
+        };
+      }
+
+      consecutiveUndatedPages = 0;
+      consecutiveAllSeenUndatedPages = 0;
       const pageMedianMs = median(datedTimes);
       // Allow 1-day slack for timezone/relative-rounding jitter once we have
       // observed in-window pages; before seeing any in-window page, require
@@ -332,18 +472,18 @@ export function createPaginationWindowTracker(
           return {
             keepCards,
             outsideWindowOnPage,
+            newUniqueOnPage,
+            alreadySeenOnPage,
+            isUndatedPage: false,
             stopReason: "posted_within",
             stopNote: `Stopped pagination after ${runLength} consecutive chronological pages fell past the ${windowLabel} filter (${countedOutsideUrls.size} older listings skipped).`,
+            progress: progressSnapshot(),
           };
         }
       }
 
       if (quick && knownUrls && keepCards.length > 0 && nonIncreasing) {
-        const normalizedKnown = new Set([...knownUrls].map(postingUrlKey));
-        const hasUnseen = keepCards.some(
-          (card) => !normalizedKnown.has(postingUrlKey(card.url)),
-        );
-        if (!hasUnseen) {
+        if (allKeepCardsKnown) {
           consecutiveAllSeenChronologicalPages++;
           if (
             provenNewestFirst &&
@@ -353,9 +493,13 @@ export function createPaginationWindowTracker(
             return {
               keepCards,
               outsideWindowOnPage,
+              newUniqueOnPage,
+              alreadySeenOnPage,
+              isUndatedPage: false,
               stopReason: "already_seen",
               stopNote:
                 "Stopped Quick refresh after 2 consecutive chronological pages of already-seen listings; run a Thorough search to scan older pages.",
+              progress: progressSnapshot(),
             };
           }
         } else {
@@ -365,11 +509,28 @@ export function createPaginationWindowTracker(
         consecutiveAllSeenChronologicalPages = 0;
       }
 
+      if (consecutiveZeroNetNewPages >= 2) {
+        return {
+          keepCards,
+          outsideWindowOnPage,
+          newUniqueOnPage,
+          alreadySeenOnPage,
+          isUndatedPage: false,
+          stopReason: "duplicate_loop",
+          stopNote: `Stopped pagination after ${consecutiveZeroNetNewPages} consecutive pages returned zero new unique listing URLs (${seenUrlsInStream.size} unique listings collected).`,
+          progress: progressSnapshot(),
+        };
+      }
+
       return {
         keepCards,
         outsideWindowOnPage,
+        newUniqueOnPage,
+        alreadySeenOnPage,
+        isUndatedPage: false,
         stopReason: null,
         stopNote: null,
+        progress: progressSnapshot(),
       };
     },
   };

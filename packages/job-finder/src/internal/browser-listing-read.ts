@@ -5,7 +5,15 @@ import {
   isAiServiceBusy,
   type JobFinderAiClient,
 } from "@nestor/ai-providers";
-import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
+import {
+  hasStructuredAtsPostingAdapter,
+  readStructuredAtsPosting,
+  verifyStructuredAtsPosting,
+} from "@nestor/browser-agent";
+import {
+  createHttpPageReader,
+  type BrowserSessionRuntime,
+} from "@nestor/browser-runtime";
 import type { PriorPostingSendMatch } from "@nestor/db/applications";
 import { isSpecificApplyUrl } from "@nestor/db/job-store";
 import {
@@ -21,6 +29,7 @@ import {
   type JobPosting,
   type JobFinderSettings,
   type JobSearchPreferences,
+  type ReadDiscoveryPostingPage,
   type SavedFitAnswer,
   type SavedOptionFallback,
 } from "@nestor/contracts";
@@ -189,7 +198,7 @@ function findLast<T>(
   return undefined;
 }
 
-/** A saved job's posting, read by the model in Nestor's browser. */
+/** A saved job's posting, verified via direct structured ATS JSON when available and otherwise read in Nestor's browser. */
 export function createBrowserPostingReader(
   deps: BrowserListingReadDeps & {
     /** The person's profile and settings, read fresh for each read. */
@@ -198,6 +207,10 @@ export function createBrowserPostingReader(
       searchPreferences: JobSearchPreferences;
       settings: JobFinderSettings;
     }>;
+    /** Optional HTTP reader for direct structured ATS JSON vetting (defaults to createHttpPageReader). */
+    readHttpPage?: ReadDiscoveryPostingPage;
+    /** Optional readiness barrier awaited only when verification falls back to the browser. */
+    waitForBrowserReady?: () => Promise<void>;
     /** Recorded sends, stops, and outcomes for the employer, to verify active cooldowns or caps. */
     readCompanyHistory?: (
       company: string,
@@ -218,6 +231,12 @@ export function createBrowserPostingReader(
     ) => readonly SavedOptionFallback[];
   },
 ): PostingReader {
+  let sharedHttpPageReader: ReadDiscoveryPostingPage | null =
+    deps.readHttpPage ?? null;
+  const getHttpPageReader = (): ReadDiscoveryPostingPage => {
+    sharedHttpPageReader ??= createHttpPageReader();
+    return sharedHttpPageReader;
+  };
   const normalizedHostOf = (url: string | null | undefined): string | null => {
     if (!url?.trim()) return null;
     const parsed = URL.parse(url.trim());
@@ -228,6 +247,35 @@ export function createBrowserPostingReader(
       return null;
     }
     return parsed.hostname.toLowerCase().replace(/^www\./u, "");
+  };
+  const candidateAtsUrlsFor = (
+    job: JobDetail,
+    directExternalApplyUrl: string | undefined,
+  ): string[] => {
+    const raw = [
+      directExternalApplyUrl,
+      job.url,
+      job.applyUrl && isSpecificApplyUrl(job.applyUrl) ? job.applyUrl : null,
+      ...job.sightings.flatMap((entry) => [
+        entry.applyUrl && isSpecificApplyUrl(entry.applyUrl)
+          ? entry.applyUrl
+          : null,
+        entry.url,
+      ]),
+    ];
+    const seen = new Set<string>();
+    const urls: string[] = [];
+    for (const candidate of raw) {
+      const trimmed = candidate?.trim();
+      if (!trimmed) continue;
+      const key = normalizeListingUrlKey(trimmed);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      if (hasStructuredAtsPostingAdapter(trimmed)) {
+        urls.push(trimmed);
+      }
+    }
+    return urls;
   };
   return async (job, signal) => {
     const { profile, searchPreferences } = await deps.readInputs();
@@ -348,6 +396,104 @@ export function createBrowserPostingReader(
           ? `Stored prior fit assessment flagged an eligibility restriction for this posting (prior assessment only — verify directly on the live employer posting's header, location metadata, full body, and apply page; if the live employer posting confirms an explicit restriction excluding this candidate, report rejection category 'place' — never 'closed'; if live evidence shows the candidate is eligible, retain the posting): ${fitParts.join("; ")}.`
           : `Stored prior fit assessment for this posting (prior assessment only — verify eligibility directly on the live employer page before deciding whether to reject): ${fitParts.join("; ")}.`,
       );
+    }
+
+    // Fast path: fetch structured live ATS JSON directly over HTTP and verify
+    // eligibility in one prompt-cached model turn (zero browser tabs, zero
+    // multi-turn search:* browser reads). Falls back cleanly to the browser
+    // on 404/HTML/unsupported hosts, incomplete payloads, or when the model
+    // requests live browser verification.
+    const chatWithTools = deps.aiClient.chatWithTools;
+    const candidateAtsUrls = chatWithTools
+      ? candidateAtsUrlsFor(job, directExternalApplyUrl)
+      : [];
+    if (chatWithTools && candidateAtsUrls.length > 0) {
+      const readHttpPage = getHttpPageReader();
+      const contextWindowTokens =
+        deps.aiClient.getStatus().modelContextWindowTokens ?? undefined;
+      const storedFit: Record<string, unknown> | undefined =
+        fitParts.length > 0
+          ? {
+              ...(job.fitScore !== null ? { fitScore: job.fitScore } : {}),
+              ...(job.fitStale ? { fitStale: true } : {}),
+              ...(job.fit?.limit ? { fitLimit: job.fit.limit } : {}),
+              ...(job.fitShort?.trim()
+                ? { fitShort: job.fitShort.trim() }
+                : {}),
+              ...(fitSummary ? { fitSummary } : {}),
+            }
+          : undefined;
+      for (const atsUrl of candidateAtsUrls) {
+        signal.throwIfAborted();
+        const livePosting = await readStructuredAtsPosting(
+          { readPage: readHttpPage, signal },
+          atsUrl,
+          { companyHint: job.company },
+        );
+        if (!livePosting) continue;
+        try {
+          const verified = await verifyStructuredAtsPosting({
+            client: { chatWithTools },
+            conversationKey: `posting_verify:${profile.id}`,
+            ...(contextWindowTokens ? { contextWindowTokens } : {}),
+            signal,
+            profile,
+            ...(savedAnswers?.length ? { savedAnswers } : {}),
+            ...(countryOptionFallbacks?.length
+              ? { countryOptionFallbacks }
+              : {}),
+            requestedListing: {
+              url: job.url,
+              applyUrl: job.applyUrl ?? null,
+              title: job.title,
+              company: job.company,
+              location: job.location,
+              storedLocationFacts: locationFacts,
+              ...(job.stageNote?.trim()
+                ? { stageNote: job.stageNote.trim() }
+                : {}),
+              ...(sameUrlLedgerMatches.length > 0
+                ? { sameUrlLedgerMatches }
+                : {}),
+              ...(companyHistory &&
+              (companyHistory.priorSends.length > 0 ||
+                companyHistory.priorStops.length > 0 ||
+                (companyHistory.recordedOutcomes?.length ?? 0) > 0)
+                ? { companyHistory }
+                : {}),
+              ...(priorApplication
+                ? {
+                    priorApplication: priorApplication as unknown as Record<
+                      string,
+                      unknown
+                    >,
+                  }
+                : {}),
+              ...(storedFit ? { storedFit } : {}),
+            },
+            livePosting,
+          });
+          if (verified) return verified;
+        } catch (error) {
+          if (
+            signal.aborted ||
+            (error instanceof Error && error.name === "AbortError") ||
+            getRejectedModelRequest(error) ||
+            getAiProviderAccessFailure(error) ||
+            isAiProviderRateLimited(error) ||
+            isAiServiceBusy(error)
+          ) {
+            throw error;
+          }
+          // Non-fatal verification error falls back cleanly to browser reading.
+        }
+        break;
+      }
+    }
+
+    if (deps.waitForBrowserReady) {
+      await deps.waitForBrowserReady();
+      signal.throwIfAborted();
     }
     const runRead = (options: {
       startingUrl?: string;

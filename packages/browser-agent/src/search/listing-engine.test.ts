@@ -3986,3 +3986,217 @@ test("selectRelevantDirectories fails open on out-of-range indices and Quick alr
     "Engineer 6",
   ]);
 });
+
+test("undated paginated feeds stop cleanly on seen-cursor exhaustion, duplicate loops, and model-led zero-supply decisions with zero hardcoded page caps", async () => {
+  const undatedPageHtml = (ids: number[], nextPage?: number) =>
+    `<main>` +
+    ids
+      .map(
+        (id) =>
+          `<article class="job"><p class="company">Co ${id}</p><h2><a href="/jobs/${id}">Role ${id}</a></h2><p>Remote</p></article>`,
+      )
+      .join("") +
+    (nextPage ? `<a href="/jobs?page=${nextPage}" rel="next">Next</a>` : "") +
+    `</main>`;
+
+  // 1. Repeat Quick refresh over an undated 10-page board stops after 3 consecutive already-seen pages
+  // and keeps pageLog forward links for a subsequent Thorough run.
+  const tenPages = new Map<string, string>();
+  for (let p = 1; p <= 10; p++) {
+    const url =
+      p === 1
+        ? "https://undated.example/jobs"
+        : `https://undated.example/jobs?page=${p}`;
+    tenPages.set(
+      url,
+      undatedPageHtml([p * 2 - 1, p * 2], p < 10 ? p + 1 : undefined),
+    );
+  }
+  const seenSix = new Set(
+    Array.from(
+      { length: 6 },
+      (_, i) => `https://undated.example/jobs/${i + 1}`,
+    ),
+  );
+  const loggedLinks = new Map<string, string[]>();
+  const pageLog = {
+    links: (url: string) => loggedLinks.get(url) ?? null,
+    record: (url: string, finalUrl: string, links: readonly string[]) => {
+      loggedLinks.set(url, [...links]);
+      loggedLinks.set(finalUrl, [...links]);
+    },
+    urls: () => [...loggedLinks.keys()],
+  };
+  const quickSeen = await collectSource({
+    source: { id: "u1", label: "Undated", url: "https://undated.example/jobs" },
+    depth: "quick",
+    knownUrls: (urls) => urls.filter((u) => seenSix.has(u)),
+    pageLog,
+    readPage: (url) =>
+      Promise.resolve({
+        finalUrl: url,
+        html: tenPages.get(url) ?? "<main></main>",
+      }),
+  });
+  expect(quickSeen.stoppedAtBoundary).toBe(true);
+  expect(quickSeen.pagesRead).toBe(3);
+  expect(quickSeen.notes.join(" ")).toContain("3 consecutive undated pages");
+
+  // 2. Duplicate loop: pages 2 and 3 keep returning page 1's cards -> stops cleanly on page 3, emits no duplicates.
+  const emittedUrls: string[] = [];
+  const loopPages = new Map<string, string>([
+    ["https://loop.example/jobs", undatedPageHtml([1, 2], 2)],
+    ["https://loop.example/jobs?page=2", undatedPageHtml([1, 2], 3)],
+    ["https://loop.example/jobs?page=3", undatedPageHtml([1, 2], 4)],
+    ["https://loop.example/jobs?page=4", undatedPageHtml([1, 2], 5)],
+  ]);
+  const loopResult = await collectSource({
+    source: { id: "u2", label: "Loop", url: "https://loop.example/jobs" },
+    depth: "thorough",
+    onPage: (batch) => {
+      emittedUrls.push(...batch.map((c) => c.url));
+    },
+    readPage: (url) =>
+      Promise.resolve({
+        finalUrl: url,
+        html: loopPages.get(url) ?? "<main></main>",
+      }),
+  });
+  expect(loopResult.stoppedAtBoundary).toBe(true);
+  expect(loopResult.pagesRead).toBe(3);
+  expect(loopResult.cards).toHaveLength(2);
+  expect(emittedUrls).toEqual([
+    "https://loop.example/jobs/1",
+    "https://loop.example/jobs/2",
+  ]);
+  expect(loopResult.notes.join(" ")).toContain("zero new unique listing URLs");
+
+  // 3. Model-led undated decision: stops cleanly at page 5 when model says continue=false,
+  // and continues across all 12 pages with NO hardcoded cap when model says continue=true.
+  const twelvePages = new Map<string, string>();
+  for (let p = 1; p <= 12; p++) {
+    const url =
+      p === 1
+        ? "https://deep-undated.example/jobs"
+        : `https://deep-undated.example/jobs?page=${p}`;
+    twelvePages.set(
+      url,
+      undatedPageHtml([p * 2 - 1, p * 2], p < 12 ? p + 1 : undefined),
+    );
+  }
+  const stopCheck = vi.fn(() =>
+    Promise.resolve({
+      continue: false,
+      reason: "Zero relevant roles across the first 5 undated pages.",
+    }),
+  );
+  const modelStopped = await collectSource({
+    source: {
+      id: "u3",
+      label: "Deep Undated",
+      url: "https://deep-undated.example/jobs",
+    },
+    depth: "quick",
+    decideUndatedPagination: stopCheck,
+    readPage: (url) =>
+      Promise.resolve({
+        finalUrl: url,
+        html: twelvePages.get(url) ?? "<main></main>",
+      }),
+  });
+  expect(stopCheck).toHaveBeenCalledTimes(1);
+  expect(stopCheck.mock.calls[0]?.[0]?.progress).toMatchObject({
+    undatedPagesEvaluated: 5,
+    undatedUniqueCards: 10,
+  });
+  expect(modelStopped.stoppedAtBoundary).toBe(true);
+  expect(modelStopped.pagesRead).toBe(5);
+  expect(modelStopped.cards).toHaveLength(10);
+
+  const continueCheck = vi.fn(() =>
+    Promise.resolve({
+      continue: true,
+      reason: "Relevant roles keep appearing.",
+    }),
+  );
+  const uncapped = await collectSource({
+    source: {
+      id: "u4",
+      label: "Deep Undated",
+      url: "https://deep-undated.example/jobs",
+    },
+    depth: "quick",
+    decideUndatedPagination: continueCheck,
+    readPage: (url) =>
+      Promise.resolve({
+        finalUrl: url,
+        html: twelvePages.get(url) ?? "<main></main>",
+      }),
+  });
+  expect(continueCheck).toHaveBeenCalledTimes(2); // pages 5 and 10
+  expect(uncapped.pagesRead).toBe(12);
+  expect(uncapped.cards).toHaveLength(24);
+  expect(uncapped.stoppedAtBoundary).toBeUndefined();
+
+  // 4. Undated Lever paginated public feed stops cleanly on Quick already_seen and model decision.
+  const leverPage = (skip: number) =>
+    Array.from({ length: 250 }, (_, i) => ({
+      id: `lever-${skip + i}`,
+      text: `Operations Specialist ${skip + i}`,
+      hostedUrl: `https://jobs.lever.co/synthetic/lever-${skip + i}`,
+      applyUrl: `https://jobs.lever.co/synthetic/lever-${skip + i}/apply`,
+      categories: { location: "Remote - US" },
+      descriptionPlain: "US operations role.",
+    }));
+  const leverDecide = vi.fn(() =>
+    Promise.resolve({
+      continue: false,
+      reason: "All sampled roles are US-only operations.",
+    }),
+  );
+  const leverStop = await collectSource({
+    source: {
+      id: "lever-undated",
+      label: "Synthetic Lever",
+      url: "https://jobs.lever.co/synthetic",
+    },
+    depth: "quick",
+    decideUndatedPagination: leverDecide,
+    readPage: (url) => {
+      if (url === "https://jobs.lever.co/synthetic") {
+        return Promise.resolve({
+          finalUrl: url,
+          html: "<html><head><title>Synthetic Jobs</title></head></html>",
+        });
+      }
+      const skip = Number(new URL(url).searchParams.get("skip") ?? "0");
+      return Promise.resolve({
+        finalUrl: url,
+        html: JSON.stringify(skip < 1750 ? leverPage(skip) : []),
+      });
+    },
+  });
+  expect(leverDecide).toHaveBeenCalledTimes(1);
+  expect(leverStop.stoppedAtBoundary).toBe(true);
+  expect(leverStop.pagesRead).toBe(6); // 5 JSON pages + 1 board title fetch
+  expect(leverStop.cards).toHaveLength(1250);
+
+  // 5. Provider/model errors thrown by decideUndatedPagination propagate directly instead of triggering browser fallback.
+  const providerRefusal = new Error("AI provider account refused request");
+  await expect(
+    collectSource({
+      source: {
+        id: "u5",
+        label: "Deep Undated",
+        url: "https://deep-undated.example/jobs",
+      },
+      depth: "quick",
+      decideUndatedPagination: () => Promise.reject(providerRefusal),
+      readPage: (url) =>
+        Promise.resolve({
+          finalUrl: url,
+          html: twelvePages.get(url) ?? "<main></main>",
+        }),
+    }),
+  ).rejects.toBe(providerRefusal);
+});

@@ -1,3 +1,5 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import type { BrowserSessionRuntime } from "@nestor/browser-runtime";
 import { readRenderedPageHtml } from "@nestor/browser-runtime";
 import { chromium } from "playwright";
@@ -1568,4 +1570,110 @@ test("engine.screenCards forwards workPlaces eligibility facts and savedAnswers 
     "Are you authorized to work in the EU?",
   );
   expect(capturedPayloads[0]).toContain("Location: Remote - EMEA");
+});
+
+test("engine.collectSource hands undated pagination progress and screeningYield to the model in Quick mode and never imposes a hardcoded cap in Thorough mode", async () => {
+  const server = createServer((req, res) => {
+    const parsed = new URL(req.url ?? "/jobs", "http://127.0.0.1");
+    const page = Number(parsed.searchParams.get("page") ?? "1");
+    const cards = [page * 2 - 1, page * 2]
+      .map(
+        (id) =>
+          `<article class="job"><p class="company">Co ${id}</p><h2><a href="/jobs/${id}">Support Specialist ${id}</a></h2><p>Remote - US</p></article>`,
+      )
+      .join("");
+    const nextLink =
+      page < 10 ? `<a href="/jobs?page=${page + 1}" rel="next">Next</a>` : "";
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    res.end(
+      `<!doctype html><html><body><main>${cards}${nextLink}</main></body></html>`,
+    );
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  const baseUrl = `http://127.0.0.1:${port}/jobs`;
+
+  try {
+    const seed = createSeed();
+    const target = JobDiscoveryTargetSchema.parse({
+      id: "undated-http",
+      label: "Undated Board",
+      startingUrl: baseUrl,
+    });
+    const context = {
+      profile: seed.profile,
+      searchPreferences: seed.searchPreferences,
+      sources: [target],
+      sourceInstructionArtifacts: [],
+    };
+    const capturedPrompts: string[] = [];
+    const chatWithTools = vi
+      .fn<NonNullable<JobFinderAiClient["chatWithTools"]>>()
+      .mockImplementation((messages, _tools, options) => {
+        expect(options?.reasoningTask).toBe("search");
+        capturedPrompts.push(String(messages[1]?.content ?? ""));
+        return Promise.resolve({
+          content: JSON.stringify({
+            continue: false,
+            reason:
+              "Zero relevant engineering roles across the first 5 undated pages.",
+          }),
+        });
+      });
+
+    const engine = createListingSearchEngine({
+      aiClient: {
+        ...createDeterministicJobFinderAiClient(),
+        chatWithTools,
+      },
+      browserRuntime: {},
+    });
+
+    const quick = await engine.collectSource({
+      target,
+      lane: "http",
+      context,
+      settings: JobSearchSettingsSchema.parse({
+        depth: "quick",
+        postedWithin: "week",
+      }),
+      signal: new AbortController().signal,
+      message: () => {},
+      knownUrls: () => [],
+      screeningProgress: () => ({
+        screened: 10,
+        related: 0,
+        unrelated: 10,
+        seen: 0,
+      }),
+    });
+
+    expect(chatWithTools).toHaveBeenCalledTimes(1);
+    expect(capturedPrompts[0]).toContain('"undatedCardsScanned":10');
+    expect(capturedPrompts[0]).toContain('"netNewRelatedSinceLastCheck":0');
+    expect(capturedPrompts[0]).toContain('"consecutiveZeroNewRelatedChecks":1');
+    expect(quick.stoppedAtBoundary).toBe(true);
+    expect(quick.pagesRead).toBe(5);
+    expect(quick.cards).toHaveLength(10);
+
+    // Thorough + postedWithin=any reads all 10 pages with zero model checks and zero cap.
+    chatWithTools.mockClear();
+    const thorough = await engine.collectSource({
+      target,
+      lane: "http",
+      context,
+      settings: JobSearchSettingsSchema.parse({
+        depth: "thorough",
+        postedWithin: "any",
+      }),
+      signal: new AbortController().signal,
+      message: () => {},
+      knownUrls: () => [],
+    });
+    expect(chatWithTools).not.toHaveBeenCalled();
+    expect(thorough.pagesRead).toBe(10);
+    expect(thorough.cards).toHaveLength(20);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

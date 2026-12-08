@@ -1123,6 +1123,12 @@ export function createJobSearchRunner(
           seenUrls: (cards, key) =>
             deps.store.lookupSeenCards(cards, key).map((card) => card.url),
           collectedUrls: (urls) => urls.filter((url) => source.urls.has(url)),
+          screeningProgress: () => ({
+            screened: source.screened,
+            related: source.row.related,
+            unrelated: source.row.unrelated,
+            seen: source.row.seen,
+          }),
           onCards: async (cards) => {
             await pipeline.accept(source, cards);
             recordAccess(cards.length);

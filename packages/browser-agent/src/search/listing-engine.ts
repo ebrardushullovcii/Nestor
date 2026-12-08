@@ -14,7 +14,15 @@ import {
   screeningInstructions,
   encodeScreeningEvidence,
 } from "./listing-screening";
-import { createPaginationWindowTracker } from "./pagination-exhaustion";
+import {
+  createPaginationWindowTracker,
+  type PaginationProgressFact,
+} from "./pagination-exhaustion";
+import {
+  invokeUndatedPaginationCheck,
+  UNDATED_PAGINATION_CHECK_CADENCE,
+  UndatedPaginationCheckpointError,
+} from "./undated-pagination-decision";
 import { z } from "zod";
 import {
   DiscoveryPageReadError,
@@ -515,6 +523,13 @@ async function collectSourceObserved(
     selectDirectories?: (
       directories: readonly { url: string; label: string }[],
     ) => Promise<readonly string[] | null>;
+    /** Model-led continuation checkpoint for undated paginated feeds (ADR 0079: no hardcoded cap). */
+    decideUndatedPagination?: (input: {
+      progress: PaginationProgressFact;
+      latestPageCards: readonly { title: string; location?: string }[];
+      currentUrl: string;
+      nextUrls: readonly string[];
+    }) => Promise<{ continue: boolean; reason: string } | null>;
   },
 ): Promise<SourceInventory> {
   try {
@@ -527,8 +542,10 @@ async function collectSourceObserved(
         input.pageLog?.record(input.source.url, input.source.url, []);
       return feed;
     }
-  } catch {
-    input.signal?.throwIfAborted(); /* The public board page is the fallback when its feed is unavailable. */
+  } catch (error) {
+    input.signal?.throwIfAborted();
+    if (error instanceof UndatedPaginationCheckpointError) throw error;
+    /* The public board page is the fallback when its feed is unavailable. */
   }
   const queue: Array<{ url: string; streamKey: string }> = [
       { url: input.source.url, streamKey: input.source.url },
@@ -566,7 +583,8 @@ async function collectSourceObserved(
   const useSequentialTracking =
     (typeof input.postedWithinCutoffMs === "number" &&
       Number.isFinite(input.postedWithinCutoffMs)) ||
-    input.depth === "quick";
+    input.depth === "quick" ||
+    Boolean(input.decideUndatedPagination);
   let complete = true,
     recognized = false,
     emptyConfirmed = false,
@@ -601,15 +619,13 @@ async function collectSourceObserved(
     return true;
   };
   const takeBatch = () => {
-    if (!useSequentialTracking) {
-      return queue.splice(0, 4).filter((entry) => !visited.has(entry.url));
-    }
-    // Walk each pagination stream one page at a time so chronological date
-    // cutoff and Quick already-seen exhaustion stop immediately without
-    // fetching lookahead archive pages. Independent directories can still advance.
+    // Always advance each pagination stream one page at a time so duplicate-loop,
+    // date-cutoff, and Quick already-seen exhaustion evaluate in true site order,
+    // while independent directory streams still run concurrently.
+    const maxBatch = useSequentialTracking ? 2 : 4;
     const batch: Array<{ url: string; streamKey: string }> = [];
     const seenStreams = new Set<string>();
-    for (let i = 0; i < queue.length && batch.length < 2; ) {
+    for (let i = 0; i < queue.length && batch.length < maxBatch; ) {
       const entry = queue[i];
       if (!entry) break;
       if (visited.has(entry.url)) {
@@ -631,7 +647,8 @@ async function collectSourceObserved(
     const entries = takeBatch();
     if (!entries.length) break;
     entries.forEach((entry) => visited.add(entry.url));
-    await mapConcurrent(entries, 2, async ({ url, streamKey }) => {
+    const limit = useSequentialTracking ? 2 : 4;
+    await mapConcurrent(entries, limit, async ({ url, streamKey }) => {
       // Recorded only when this page left nothing for another lane to read.
       let finished = true;
       const unfinished = () => {
@@ -825,18 +842,49 @@ async function collectSourceObserved(
           pageCards,
           knownSet,
         );
-        for (const card of evaluation.keepCards)
-          cards.set(postingUrlKey(card.url), card);
+        const freshKeepCards: ListingCard[] = [];
+        for (const card of evaluation.keepCards) {
+          const key = postingUrlKey(card.url);
+          if (!cards.has(key)) freshKeepCards.push(card);
+          cards.set(key, card);
+        }
         // Let the navigation model finish deciding cards on an incomplete
         // page before those same cards can enter detail-read work.
+        if ((finished || !input.navigateFallback) && freshKeepCards.length > 0)
+          await input.onPage?.(freshKeepCards);
+        let stopNote = evaluation.stopReason ? evaluation.stopNote : null;
+        let shouldStopStream = evaluation.stopReason !== null;
         if (
-          (finished || !input.navigateFallback) &&
-          evaluation.keepCards.length > 0
-        )
-          await input.onPage?.(evaluation.keepCards);
-        if (evaluation.stopReason) {
+          !shouldStopStream &&
+          evaluation.isUndatedPage &&
+          parsed.next.length > 0 &&
+          input.decideUndatedPagination &&
+          evaluation.progress.consecutiveUndatedPages >=
+            UNDATED_PAGINATION_CHECK_CADENCE &&
+          evaluation.progress.consecutiveUndatedPages %
+            UNDATED_PAGINATION_CHECK_CADENCE ===
+            0
+        ) {
+          const decision = await invokeUndatedPaginationCheck(
+            input.decideUndatedPagination,
+            {
+              progress: evaluation.progress,
+              latestPageCards: pageCards.slice(0, 30).map((card) => ({
+                title: card.title,
+                ...(card.locationHint ? { location: card.locationHint } : {}),
+              })),
+              currentUrl: page.finalUrl,
+              nextUrls: parsed.next,
+            },
+          );
+          if (decision && !decision.continue) {
+            shouldStopStream = true;
+            stopNote = `Stopped undated pagination after ${evaluation.progress.undatedPagesEvaluated} undated pages (${evaluation.progress.undatedUniqueCards} undated cards scanned): ${decision.reason}`;
+          }
+        }
+        if (shouldStopStream) {
           stoppedAtBoundary = true;
-          if (evaluation.stopNote) notes.push(evaluation.stopNote);
+          if (stopNote) notes.push(stopNote);
           // Drop any remaining queued pages belonging to this same pagination stream
           // in this run, while recording the real forward links in pageLog so a
           // later Thorough run reusing pageLog can still continue past this page.
@@ -850,6 +898,7 @@ async function collectSourceObserved(
         done(parsed.next, selectedDirectories);
       } catch (error) {
         input.signal?.throwIfAborted();
+        if (error instanceof UndatedPaginationCheckpointError) throw error;
         complete = false;
         if (
           error instanceof DiscoveryPageReadError &&
@@ -894,6 +943,9 @@ async function collectSourceObserved(
         ...(input.seenUrls ? { seenUrls: input.seenUrls } : {}),
         ...(input.selectDirectories
           ? { selectDirectories: input.selectDirectories }
+          : {}),
+        ...(input.decideUndatedPagination
+          ? { decideUndatedPagination: input.decideUndatedPagination }
           : {}),
         browserAccessAuthorized: true,
       });
@@ -2505,12 +2557,16 @@ export async function collectSource(
         });
         return result;
       } catch (error) {
+        const unwrapped =
+          error instanceof UndatedPaginationCheckpointError
+            ? error.cause
+            : error;
         traceEvent("search_source_error", {
           sourceId: input.source.id,
           sourceUrl: input.source.url,
-          error,
+          error: unwrapped,
         });
-        throw error;
+        throw unwrapped;
       }
     },
   );

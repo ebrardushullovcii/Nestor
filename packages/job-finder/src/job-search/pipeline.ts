@@ -1117,6 +1117,12 @@ export function createSearchPipeline(input: {
           deps.store.lookupSeenCards(cards, key).map((card) => card.url),
         collectedUrls: (urls) =>
           urls.filter((address) => source.urls.has(address)),
+        screeningProgress: () => ({
+          screened: source.screened,
+          related: source.row.related,
+          unrelated: source.row.unrelated,
+          seen: source.row.seen,
+        }),
         onCards: (cards) => accept(source, cards),
         message: () => {},
       });

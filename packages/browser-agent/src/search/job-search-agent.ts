@@ -70,6 +70,11 @@ import type { AgentConfig, AgentProgress, AgentResult } from "../types";
 import type { SearchResultCache } from "./search-result-cache";
 import { readCachedSearchResult } from "./search-result-cache";
 import { collectRenderedInventory } from "./rendered-inventory";
+import { buildRoleScreenWorkPlaces } from "./listing-screening";
+import {
+  createAgentPaginationProgressTracker,
+  decideUndatedPaginationContinuation,
+} from "./undated-pagination-decision";
 import {
   findPostingCollections,
   summarizeApiBody,
@@ -930,6 +935,54 @@ async function runJobSearchAgentPrivate(
     const windowDays = configuredRecencyWindowDays(config);
     const postedWithinCutoffMs =
       windowDays !== null ? now().getTime() - windowDays * MS_PER_DAY : null;
+    const searchDepth = config.promptContext.searchRequest?.depth;
+    const decideUndatedPagination =
+      searchDepth === "quick" || windowDays !== null
+        ? (
+            step: Parameters<
+              NonNullable<
+                Parameters<
+                  typeof collectRenderedInventory
+                >[0]["decideUndatedPagination"]
+              >
+            >[0],
+          ) =>
+            decideUndatedPaginationContinuation({
+              client: llmClient,
+              ...(input.signal ? { signal: input.signal } : {}),
+              source: {
+                label: siteLabel,
+                url: config.startingUrls[0] ?? input.page!.url(),
+              },
+              depth: searchDepth ?? "quick",
+              postedWithinDays: windowDays,
+              goals: {
+                targetRoles: config.searchPreferences.targetRoles,
+                relatedRoles: config.searchPreferences.jobFamilies ?? [],
+                strategy:
+                  searchDepth === "thorough" ? "wide_net" : "related_roles",
+                request: config.promptContext.searchRequest?.intent ?? "",
+                workPlaces: buildRoleScreenWorkPlaces({
+                  profile: config.userProfile,
+                  searchPreferences: {
+                    locations: config.searchPreferences.locations,
+                    workModes: config.searchPreferences.workModes ?? [],
+                    excludedLocations:
+                      config.searchPreferences.excludedLocations ?? [],
+                  },
+                  remoteCountsAsAnyLocation:
+                    config.searchPreferences.remoteCountsAsAnyLocation ?? true,
+                  ...(config.countryOptionFallbacks?.length
+                    ? { countryOptionFallbacks: config.countryOptionFallbacks }
+                    : {}),
+                  ...(config.savedAnswers?.length
+                    ? { savedAnswers: config.savedAnswers }
+                    : {}),
+                }),
+              },
+              ...step,
+            })
+        : undefined;
     const inventory = await collectRenderedInventory({
       page: input.page,
       hands,
@@ -938,12 +991,11 @@ async function runJobSearchAgentPrivate(
       ...(postedWithinCutoffMs !== null
         ? { postedWithinCutoffMs, postedWithinDays: windowDays }
         : {}),
-      ...(config.promptContext.searchRequest?.depth
-        ? { depth: config.promptContext.searchRequest.depth }
-        : {}),
+      ...(searchDepth ? { depth: searchDepth } : {}),
       ...(config.lookupKnownUrls
         ? { lookupKnownUrls: config.lookupKnownUrls }
         : {}),
+      ...(decideUndatedPagination ? { decideUndatedPagination } : {}),
       allowUrl: (url) => isAllowedUrl(url, config.navigationPolicy).valid,
       onPage: async (cards, { visitedUrls, pendingUrls, finished }) => {
         for (const card of cards) {
@@ -1022,6 +1074,7 @@ async function runJobSearchAgentPrivate(
     if (inventory) collectionNotes.push(...inventory.notes);
   }
   const collected: JobPosting[] = [];
+  const paginationProgress = createAgentPaginationProgressTracker();
   const known = new Set<string>();
   const explicitRejectionKeys = new Set<string>();
   const catalogKeys =
@@ -1848,8 +1901,23 @@ async function runJobSearchAgentPrivate(
               now(),
             )
           : null;
+      const paginationProgressNote =
+        !isSourceCheck &&
+        !config.requestedListing &&
+        pageType === "search_results" &&
+        !pageRead.rereadOnly &&
+        pageRead.unreadParts === 0
+          ? paginationProgress.recordPage({
+              pageKey: observation.url,
+              observedListings: found,
+              addedCount: added.filter((job) => !job.searchRejection).length,
+              skippedAlreadySavedCount: savedListingsSkipped,
+              referenceDate: now(),
+            })
+          : null;
       const notes = [
         observedDateSummary,
+        paginationProgressNote,
         savedListingsSkipped > 0
           ? config.promptContext.searchRequest?.depth === "quick" &&
             found.length === 0
@@ -2364,11 +2432,20 @@ async function runJobSearchAgentPrivate(
             now(),
           )
         : null;
+      const paginationProgressNote =
+        !isSourceCheck && !config.requestedListing
+          ? paginationProgress.recordPage({
+              observedListings: parsed.data.jobs,
+              addedCount: added.filter((job) => !job.searchRejection).length,
+              referenceDate: now(),
+            })
+          : null;
       return {
         kind: "ok",
         content: [
           describeSave(added, parsed.data.jobs.length),
           observedDateSummary,
+          paginationProgressNote,
         ]
           .filter((line): line is string => line !== null)
           .join("\n"),
