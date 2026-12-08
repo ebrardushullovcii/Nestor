@@ -17,9 +17,19 @@ export function useNeedsSelection(options: {
   tab: "tasks" | "saved";
   text: string;
   kind: NeedsYouKind | null;
+  employer?: string;
 }) {
-  const { selection, setSelection, rows, loading, tab, text, kind } = options;
-  const key = JSON.stringify([tab, text, kind]);
+  const {
+    selection,
+    setSelection,
+    rows,
+    loading,
+    tab,
+    text,
+    kind,
+    employer = "",
+  } = options;
+  const key = JSON.stringify([tab, text, kind, employer]);
   const [checked, setChecked] = useState<{
     key: string;
     source: ListSelection | null;
@@ -43,7 +53,13 @@ export function useNeedsSelection(options: {
     setPending(true);
     setError(null);
     void window.nestor.needsYou
-      .run("validate_needs_you_selection", { tab, text, kind, ids })
+      .run("validate_needs_you_selection", {
+        tab,
+        text,
+        kind,
+        ...(employer ? { employer } : {}),
+        ids,
+      })
       .then((value) => {
         if (!live) return;
         const existing = new Set(value.existingIds);
@@ -76,7 +92,7 @@ export function useNeedsSelection(options: {
     return () => {
       live = false;
     };
-  }, [selection, setSelection, rows, loading, tab, text, kind, key, attempt]);
+  }, [selection, setSelection, rows, loading, tab, text, kind, employer, key, attempt]);
   const shown = new Set(rows.map((row) => row.id));
   const current = checked.key === key && checked.source === selection;
   return {

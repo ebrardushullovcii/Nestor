@@ -81,6 +81,11 @@ import type {
 } from "@nestor/contracts";
 import { describeBrowserError, isPageReplacedError } from "@nestor/contracts";
 import type { Frame, Locator, Page, Request } from "playwright";
+import {
+  readVisibleFrameMetadata,
+  safeFrameOriginOf,
+  summarizeEmbeddedFrames,
+} from "./apply-embedded-frames";
 import { readPageLinkedText } from "./page-linked-text";
 import { isVisibleFrame, readVisibleText } from "./visible-page-text";
 import { readPageMessages } from "./page-messages";
@@ -310,7 +315,9 @@ async function readRawApplyPageContent(page: Page): Promise<RawApplyPage> {
  * Reads same-origin and cross-origin child frames through Playwright's frame
  * handles. Frame elements get explicit refs (`f0c1`, `f0a2`, …), so a later
  * tool call reaches the same frame instead of accidentally addressing a
- * similarly positioned element in the top document.
+ * similarly positioned element in the top document. Also records factual
+ * geometry and DOM readability metadata for visible embedded frames so
+ * cross-origin / zero-control iframes are never invisible in observations.
  */
 async function includeChildFrameContent(
   page: Page,
@@ -319,16 +326,27 @@ async function includeChildFrameContent(
   const frames = page.frames().filter((frame) => frame !== page.mainFrame());
   if (frames.length === 0) return root;
 
-  const snapshots = await Promise.all(
-    frames.map((frame, index) => readApplyFrame(frame, index)),
+  const rootOrigin = safeFrameOriginOf(root.url);
+  const results = await Promise.all(
+    frames.map(async (frame, index) => {
+      const [meta, snapshot] = await Promise.all([
+        readVisibleFrameMetadata(frame, rootOrigin),
+        readApplyFrame(frame, index),
+      ]);
+      return { meta, snapshot };
+    }),
   );
-  const readable = snapshots.filter(
-    (snapshot): snapshot is NonNullable<typeof snapshot> => snapshot !== null,
-  );
-  if (readable.length === 0) return root;
+  const readable = results
+    .map((item) => item.snapshot)
+    .filter(
+      (snapshot): snapshot is NonNullable<typeof snapshot> => snapshot !== null,
+    );
+  const embeddedFrames = summarizeEmbeddedFrames(results);
+  if (readable.length === 0 && embeddedFrames.length === 0) return root;
 
   return {
     ...root,
+    ...(embeddedFrames.length > 0 ? { embeddedFrames } : {}),
     bodyText: [root.bodyText, ...readable.map((item) => item.bodyText)]
       .filter(Boolean)
       .join("\n\n"),
@@ -638,12 +656,51 @@ export function readApplySummaryRows(
     ((element as HTMLElement).innerText ?? element.textContent ?? "")
       .replace(/\s+/gu, " ")
       .trim();
+  const doc = elements[0]?.ownerDocument;
+  const activeModalDialogs = doc
+    ? Array.from(
+        doc.querySelectorAll("dialog[open], [role='dialog'][aria-modal='true']"),
+      ).filter(
+        (dialog) =>
+          shown(dialog) &&
+          Boolean(
+            dialog.querySelector("input, select, textarea") &&
+              dialog.querySelector("button, [role='button']"),
+          ),
+      )
+    : [];
   const rows: { label: string; value: string }[] = [];
   for (const list of elements) {
     if (!shown(list)) continue;
+    // Skip page navigation/header/footer chrome and page-level sidebars
+    // outside a form (preserving review summaries inside a form layout).
+    if (
+      list.closest(
+        "nav, header, footer, [role='navigation'], [role='banner'], [role='contentinfo']",
+      )
+    ) {
+      continue;
+    }
+    const sidebar = list.closest("aside, [role='complementary']");
+    if (sidebar && !sidebar.closest("form") && !list.closest("form")) {
+      continue;
+    }
+    // When an interactive modal dialog is open, ignore background page lists.
+    if (
+      activeModalDialogs.length > 0 &&
+      !activeModalDialogs.some((dialog) => dialog.contains(list))
+    ) {
+      continue;
+    }
     const children = Array.from(list.children).flatMap((child) =>
       child.tagName === "DIV" ? Array.from(child.children) : [child],
     );
+    const firstTermOrValue = children.find(
+      (child) => child.tagName === "DT" || child.tagName === "DD",
+    );
+    // Reject inverted/malformed `<dl>` structures that lead with `<dd>` before
+    // `<dt>`, which otherwise shift every term/value pair off by one.
+    if (!firstTermOrValue || firstTermOrValue.tagName !== "DT") continue;
     for (let index = 0; index < children.length; index++) {
       const term = children[index]!;
       if (term.tagName !== "DT") continue;

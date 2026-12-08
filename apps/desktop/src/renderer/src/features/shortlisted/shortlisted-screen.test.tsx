@@ -993,3 +993,125 @@ it("shows a sent-but-unconfirmed application as Sent? Check the site, not as app
   });
   expect(within(firstRow).getByText("Applying…")).toBeTruthy();
 });
+
+it("surfaces unresolved employer Needs you blockers before bulk apply and lets the user apply without blocked employers", async () => {
+  const applications = createApplicationStore(store);
+  const resumes = createResumeStore(store);
+  const { added } = store.saveFoundJobs({
+    searchId: "employer-blocker",
+    jobs: [
+      {
+        title: "Staff Backend Engineer",
+        company: "Canonical",
+        location: "Remote",
+        workModes: ["remote"],
+        url: "https://jobs.example.test/can-a",
+        applyUrl: "https://boards.greenhouse.io/canonical/jobs/a",
+        sourceId: "replica",
+        sourceLabel: "Replica",
+        sourceJobId: "can-a",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "Canonical A",
+      },
+      {
+        title: "Platform Systems Engineer",
+        company: "Canonical",
+        location: "Remote",
+        workModes: ["remote"],
+        url: "https://jobs.example.test/can-b",
+        applyUrl: "https://boards.greenhouse.io/canonical/jobs/b",
+        sourceId: "replica",
+        sourceLabel: "Replica",
+        sourceJobId: "can-b",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "Canonical B",
+      },
+    ],
+  });
+  store.setStage(ids.slice(1), "found");
+  store.setStage(added, "shortlisted");
+  const [canA, canB] = added as [number, number];
+  const unblockedJob = ids[0]!;
+  for (const id of [canA, canB, unblockedJob]) {
+    resumes.startWriting(id, "original");
+    expect(resumes.finishWriting(id, null)).toBe(true);
+  }
+  // Canonical A has an open unresolved Needs you question.
+  applications.applyJobs({ selection: { ids: [canA] } });
+  const canAApp = applications.claimNext()!;
+  applications.needsYou.request(
+    {
+      applicationId: canAApp.id,
+      attempt: canAApp.attempt,
+      fieldKey: "math_grade",
+      kind: "question",
+      key: "canonical_math_grade",
+      scope: { siteOrigin: "https://boards.greenhouse.io" },
+      prompt: "What was your high school mathematics grade?",
+      input: "text",
+      options: [],
+      reusePrompt: true,
+    },
+    { reuseAnswers: false },
+  );
+
+  const applySpy = vi.fn(
+    (input: Parameters<typeof applications.applyJobs>[0]) =>
+      Promise.resolve(applications.applyJobs(input)),
+  );
+  Object.assign(window.nestor, {
+    jobFinder: {
+      applyJobs: applySpy,
+      applicationsForJobs: () => Promise.resolve([]),
+      onApplicationsChange: () => () => undefined,
+    },
+  });
+
+  render(
+    <MemoryRouter>
+      <ToastProvider>
+        <ShortlistedScreen />
+      </ToastProvider>
+    </MemoryRouter>,
+  );
+
+  const callout = await screen.findByText(/Canonical \(1 open · 1 app\)/u);
+  expect(callout).toBeTruthy();
+  const skipBlockedButton = await screen.findByRole("button", {
+    name: "Apply without blocked employers (1)",
+  });
+  fireEvent.click(skipBlockedButton);
+
+  await waitFor(() =>
+    expect(applySpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        bulk: true,
+        skipEmployersWithOpenNeedsYou: true,
+      }),
+    ),
+  );
+  // Canonical B stayed skipped under employer_needs_you while the unblocked role queued.
+  expect(
+    await screen.findByText(/1 job wasn’t queued/u),
+  ).toBeTruthy();
+  expect(
+    await screen.findByText(/Platform Systems Engineer at Canonical/u),
+  ).toBeTruthy();
+  expect(
+    screen.getByText(/Canonical already has 1 unresolved Needs you item/u),
+  ).toBeTruthy();
+});

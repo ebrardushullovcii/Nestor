@@ -39,6 +39,7 @@ export const NeedsYouSelectionQuerySchema = z
     ids: z.array(z.number().int().positive()).max(2000),
     text: z.string().trim().max(200).default(""),
     kind: NeedsYouListQuerySchema.shape.kind,
+    employer: z.string().trim().max(200).default(""),
   })
   .strict();
 export type NeedsYouSelectionQuery = z.input<

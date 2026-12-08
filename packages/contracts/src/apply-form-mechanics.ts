@@ -48,6 +48,21 @@ export interface ApplyFrameOwner {
   pathname: string;
 }
 
+/**
+ * Visible child iframe geometry and DOM readability facts observed alongside
+ * the top document. Factual metadata only; never vetoes or caps actions.
+ */
+export interface RawApplyEmbeddedFrame {
+  origin: string;
+  name?: string;
+  width: number;
+  height: number;
+  crossOrigin: boolean;
+  readable: boolean;
+  controlCount: number;
+  actionCount: number;
+}
+
 export interface RawApplyControl {
   /** Browser geometry and styling facts, without deciding whether to fill it. */
   visibility?: {
@@ -326,6 +341,8 @@ export interface RawApplyPage {
   networkMutationCount?: number;
   /** Visible `dt`/`dd` rows, outermost document first; absent when none. */
   summaryRows?: RawApplySummaryRow[];
+  /** Visible child iframe geometry and DOM readability facts; absent when none. */
+  embeddedFrames?: RawApplyEmbeddedFrame[];
   /** Transient account surface; never includes query, fragment or userinfo. */
   accountWindow?: {
     surface?: "same_tab";

@@ -35,6 +35,8 @@ import {
   type ApplyJobsInput,
   type ApplyJobsQueueResult,
   type ApplyJobSkip,
+  type ApplyEmployerNeedsYouNotice,
+  type EmployerNeedsYouSummary,
   type ApplicationResumeArtifact,
   type ApplicationReviewCard,
   type ApplyExecutionResult,
@@ -76,6 +78,12 @@ export type { PriorPostingSendMatch } from "./posting-send-ledger";
 import { createProfileStore } from "./profile-store";
 import { toFilterSql, toIso } from "./job-list";
 import { createNeedsYouStore } from "./needs-you";
+import {
+  buildEmployerNeedsYouSummaryForJob,
+  formatEmployerNeedsYouSkipDetail,
+  normalizeEmployerKey as normalizeNeedsYouEmployerKey,
+  readOpenEmployerNeedsYouRows,
+} from "./employer-needs-you";
 import { CAN_QUEUE_BULK_APPLICATION, HAS_APPLY_READY_RESUME } from "./resumes";
 import {
   profileDataDirectory,
@@ -434,7 +442,8 @@ export function createApplicationStore(store: JobStore) {
       instruction?: { conversationId: string; mode: ApplicationAutomationMode },
     ): ApplyJobsQueueResult {
       const mode = ApplicationApplyModeSchema.parse(requestedMode);
-      const { selection, bulk } = ApplyJobsInputSchema.parse(input);
+      const { selection, bulk, skipEmployersWithOpenNeedsYou } =
+        ApplyJobsInputSchema.parse(input);
       if (
         !("ids" in selection) &&
         !APPLY_FILTER_STAGES.has(selection.filter.stage)
@@ -471,11 +480,36 @@ export function createApplicationStore(store: JobStore) {
         const total =
           selected && !bulk ? selected.length : count(matchingWhere);
         const ready = count(`${matchingWhere} AND ${HAS_APPLY_READY_RESUME}`);
+        const openEmployerRows = readOpenEmployerNeedsYouRows(store);
+        const employerBlockedByJob = new Map<number, EmployerNeedsYouSummary>();
+        if (skipEmployersWithOpenNeedsYou && openEmployerRows.length > 0) {
+          const candidates = sql(
+            `SELECT j.id, j.company FROM jobs j
+             WHERE ${queueWhere} AND ${HAS_APPLY_READY_RESUME}`,
+          ).all(...params) as Array<{ id: number; company: string }>;
+          for (const candidate of candidates) {
+            const summary = buildEmployerNeedsYouSummaryForJob(
+              openEmployerRows,
+              candidate.id,
+              candidate.company,
+            );
+            if (summary) employerBlockedByJob.set(candidate.id, summary);
+          }
+        }
+        const excludedBlockedIds = [...employerBlockedByJob.keys()];
+        const insertWhere =
+          excludedBlockedIds.length > 0
+            ? `${queueWhere} AND ${HAS_APPLY_READY_RESUME} AND j.id NOT IN (SELECT value FROM json_each(?))`
+            : `${queueWhere} AND ${HAS_APPLY_READY_RESUME}`;
+        const insertParams: SQLInputValue[] =
+          excludedBlockedIds.length > 0
+            ? [...params, JSON.stringify(excludedBlockedIds)]
+            : params;
         const now = Date.now();
         const result = sql(
           `INSERT INTO applications (job_id, mode, state, queued_at, updated_at)
            SELECT j.id, ?, 'queued', ?, ? FROM jobs j
-           WHERE ${queueWhere} AND ${HAS_APPLY_READY_RESUME}
+           WHERE ${insertWhere}
            ON CONFLICT(job_id) DO UPDATE SET
              prior_verdict_json = CASE
                WHEN applications.posting_closed = 1
@@ -497,7 +531,7 @@ export function createApplicationStore(store: JobStore) {
              updated_at = excluded.updated_at, error = NULL, disposition = NULL, posting_closed = 0
            WHERE applications.state IN ('stopped', 'failed')
              AND applications.submitted_at IS NULL RETURNING id, job_id`,
-        ).all(mode, now, now, ...params) as {
+        ).all(mode, now, now, ...insertParams) as {
           id: number;
           job_id: number;
         }[];
@@ -520,6 +554,45 @@ export function createApplicationStore(store: JobStore) {
         }
         const queued = result.length;
         const queuedJobIds = result.map((row) => row.job_id);
+        const employerNeedsYouNotices: ApplyEmployerNeedsYouNotice[] = [];
+        if (queuedJobIds.length > 0 && openEmployerRows.length > 0) {
+          const queuedJobs = sql(
+            `SELECT id, company FROM jobs WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id`,
+          ).all(JSON.stringify(queuedJobIds)) as Array<{
+            id: number;
+            company: string;
+          }>;
+          const noticeByEmployer = new Map<
+            string,
+            ApplyEmployerNeedsYouNotice
+          >();
+          for (const queuedJob of queuedJobs) {
+            const employerKey = normalizeNeedsYouEmployerKey(queuedJob.company);
+            if (!employerKey) continue;
+            const summary = buildEmployerNeedsYouSummaryForJob(
+              openEmployerRows,
+              queuedJob.id,
+              queuedJob.company,
+            );
+            if (!summary) continue;
+            const existing = noticeByEmployer.get(employerKey);
+            if (existing) {
+              existing.queuedJobIds.push(queuedJob.id);
+            } else {
+              noticeByEmployer.set(employerKey, {
+                ...summary,
+                queuedJobIds: [queuedJob.id],
+              });
+            }
+          }
+          employerNeedsYouNotices.push(
+            ...[...noticeByEmployer.values()].sort((a, b) => {
+              if (b.openTaskCount !== a.openTaskCount)
+                return b.openTaskCount - a.openTaskCount;
+              return a.company.localeCompare(b.company);
+            }),
+          );
+        }
         let skipped: ApplyJobSkip[] = [];
         if (queued < total) {
           skipped = sql(`SELECT j.id AS jobId, j.title, j.company,
@@ -540,6 +613,25 @@ export function createApplicationStore(store: JobStore) {
             ...params,
             JSON.stringify(queuedJobIds),
           ) as ApplyJobSkip[];
+          if (employerBlockedByJob.size > 0) {
+            skipped = skipped.map((entry) => {
+              const blocker = employerBlockedByJob.get(entry.jobId);
+              if (
+                !blocker ||
+                entry.reason !== "application_exists" ||
+                (entry.applicationState !== null &&
+                  entry.applicationState !== "failed" &&
+                  entry.applicationState !== "stopped")
+              ) {
+                return entry;
+              }
+              return {
+                ...entry,
+                reason: "employer_needs_you" as const,
+                detail: formatEmployerNeedsYouSkipDetail(blocker),
+              };
+            });
+          }
           if (selected && !bulk) {
             const handled = new Set([
               ...queuedJobIds,
@@ -565,6 +657,9 @@ export function createApplicationStore(store: JobStore) {
           notReady: total - ready,
           queuedJobIds,
           skipped,
+          ...(employerNeedsYouNotices.length > 0
+            ? { employerNeedsYouNotices }
+            : {}),
         };
       });
     },

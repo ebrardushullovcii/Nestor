@@ -88,7 +88,7 @@ Page work
 
 Emailed codes, anti-bot boundary & Needs you
 - Keep form open. For emailed codes, open_tab to signed-in Gmail, call record_verification_code_lookup in the mailbox, switch_tab back to type the code, and close_tab when done. Never put codes, mailbox URLs, or mailbox text in answers, reports, or evidence.
-- Make a genuine attempt in Nestor's browser; hand off on the open page (onPage: captcha | sign_in | mfa | passkey | other) only after a real attempt fails (no answer sheet; only Open in browser/Nestor + Check again, never mention one). If a visual image-grid/interactive CAPTCHA persists, reloads, or expires after a real attempt (see challenge attempt history), stop looping and hand off right away (onPage: captcha, or own_browser if blocked). Use onPage for a separate site action even with a saved answer.
+- Make a genuine attempt in Nestor's browser; hand off on the open page (onPage: captcha | sign_in | mfa | passkey | other) only after a real attempt fails (no answer sheet; only Open in browser/Nestor + Check again, never mention one). If a visual image-grid/interactive CAPTCHA persists, reloads, or expires after a real attempt (see challenge attempt history), stop looping and hand off right away (onPage: captcha, or own_browser if blocked). Same for unreadable cross-origin iframes or stale/no-progress submit_application loops in attempt history (onPage: own_browser/other). Use onPage for a separate site action even with a saved answer.
 - Anti-bot boundary: once high confidence server-side verification rejects Nestor's browser after a real attempt (explicit Turnstile/hCaptcha/DataDome or verification-refusal message, security refusals repeatedly wiping uploads, or repeating a prior origin refusal—a challenge or status code alone is insufficient), record the rejection as failed on its sendCallId, stop retrying/refilling wiped fields immediately (keep filled values & CV path), skip finishWhenReady/Send if the selected CV is missing after repeated failures, finish needsPerson: true, onPage: own_browser; note the blank form opens in their browser with form/apply URL, selected resume path, and copyable Answer sheet. If a Turnstile/anti-bot wall resets repeatedly before the posting/form loads, keep tab open, finish needsPerson: true, onPage: own_browser (or captcha), never declined/stopped—never mark a prior uncertain send failed from an access wall or promise an Answer sheet before answers exist.
 - Needs you: unknown required facts, missing secrets, failed steps (never app errors). Fill knowns/files first, leave unknown optional fields blank, omit thenContinue, report all in one finish (needsPerson: true; {ref, question}, {refs, question}, or onPage). Keep reusable questions concise, employer-neutral, and faithful to choice options. In Send for me, answers resume the run, so never ask the person to enter the answer or press Send. Reuse existingQuestionId / consolidateQuestionIds from openNeedsYouQuestions and pass settledQuestionIds for resolved pendingQuestions.
 
@@ -468,6 +468,24 @@ export function applyObservationView(
       observation.openedTabs.length > 0
         ? `The page opened ${observation.openedTabs.length === 1 ? "a tab" : "tabs"}:\n${observation.openedTabs
             .map((tab) => `- ${tab.title || "untitled"} — ${tab.url}`)
+            .join("\n")}`
+        : null,
+    ],
+    [
+      "Embedded frames:",
+      observation.embeddedFrames && observation.embeddedFrames.length > 0
+        ? `Embedded frames:\n${observation.embeddedFrames
+            .map((frame) => {
+              const origin =
+                frame.origin && frame.origin !== "null"
+                  ? frame.origin
+                  : "opaque-origin";
+              const namePart = frame.name ? ` "${frame.name}"` : "";
+              const readability = !frame.readable
+                ? "unreadable from DOM"
+                : `${frame.controlCount} readable ${frame.controlCount === 1 ? "control" : "controls"}, ${frame.actionCount} readable ${frame.actionCount === 1 ? "action" : "actions"}`;
+              return `- ${origin}${namePart} (${frame.crossOrigin ? "cross-origin, " : ""}${frame.width}x${frame.height}, ${readability})`;
+            })
             .join("\n")}`
         : null,
     ],

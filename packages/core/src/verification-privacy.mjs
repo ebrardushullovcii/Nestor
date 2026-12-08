@@ -310,13 +310,162 @@ function isNonTrivialMailboxExcerpt(text) {
   return false;
 }
 
+const GENERIC_JOB_TITLE_MODIFIERS = new Set([
+  "ai",
+  "android",
+  "api",
+  "application",
+  "applications",
+  "associate",
+  "automation",
+  "back",
+  "backend",
+  "back-end",
+  "cloud",
+  "compiler",
+  "core",
+  "customer",
+  "cybersecurity",
+  "data",
+  "database",
+  "design",
+  "developer",
+  "devops",
+  "distributed",
+  "embedded",
+  "engineering",
+  "enterprise",
+  "executive",
+  "field",
+  "finance",
+  "firmware",
+  "foundations",
+  "founding",
+  "front",
+  "frontend",
+  "front-end",
+  "full",
+  "fullstack",
+  "full-stack",
+  "graphics",
+  "growth",
+  "hardware",
+  "head",
+  "infrastructure",
+  "integrations",
+  "internal",
+  "ios",
+  "it",
+  "junior",
+  "kernel",
+  "lead",
+  "learning",
+  "machine",
+  "marketing",
+  "mid",
+  "mid-level",
+  "ml",
+  "mobile",
+  "network",
+  "networking",
+  "operations",
+  "people",
+  "platform",
+  "principal",
+  "product",
+  "production",
+  "qa",
+  "quality",
+  "recruiting",
+  "reliability",
+  "remote",
+  "research",
+  "robotics",
+  "runtime",
+  "sales",
+  "sdk",
+  "security",
+  "senior",
+  "site",
+  "software",
+  "solutions",
+  "sre",
+  "sr",
+  "stack",
+  "staff",
+  "support",
+  "system",
+  "systems",
+  "talent",
+  "technical",
+  "test",
+  "ui",
+  "ux",
+  "vp",
+  "web",
+]);
+
+const GENERIC_JOB_TITLE_NOUNS = new Set([
+  "administrator",
+  "analyst",
+  "architect",
+  "consultant",
+  "coordinator",
+  "designer",
+  "developer",
+  "director",
+  "engineer",
+  "intern",
+  "lead",
+  "manager",
+  "researcher",
+  "scientist",
+  "specialist",
+  "technician",
+]);
+
+function isGenericJobTitleCore(normalized) {
+  if (!normalized || /[\d@:/"'<>?!=]/u.test(normalized)) return false;
+  const words = normalized
+    .replace(/[,&/()]+/gu, " ")
+    .split(/\s+/u)
+    .map((word) => word.toLowerCase())
+    .filter(Boolean);
+  if (words.length < 2 || words.length > 5) return false;
+  let hasRoleNoun = false;
+  for (const word of words) {
+    if (GENERIC_JOB_TITLE_NOUNS.has(word)) {
+      hasRoleNoun = true;
+      continue;
+    }
+    if (!GENERIC_JOB_TITLE_MODIFIERS.has(word)) return false;
+  }
+  return hasRoleNoun;
+}
+
+/**
+ * True ONLY when a phrase is purely a generic job title built from standard
+ * seniority/domain/role words (e.g. "Senior Software Engineer"), with zero
+ * arbitrary words that could contain personal names or private mailbox content.
+ * Full email lines, headers, and subjects with qualifiers/names stay redacted.
+ */
+function isGenericJobTitlePhrase(normalized) {
+  return isGenericJobTitleCore(normalized);
+}
+
 function addMailboxExcerpt(target, raw) {
   const normalized = normalizeWhitespace(raw);
-  if (isNonTrivialMailboxExcerpt(normalized)) target.add(normalized);
+  if (
+    isNonTrivialMailboxExcerpt(normalized) &&
+    !isGenericJobTitlePhrase(normalized)
+  ) {
+    target.add(normalized);
+  }
   const withoutTrailingPunct = normalized.replace(/[.!?;:]+$/u, "").trim();
   if (
     withoutTrailingPunct !== normalized &&
-    isNonTrivialMailboxExcerpt(withoutTrailingPunct)
+    isNonTrivialMailboxExcerpt(withoutTrailingPunct) &&
+    !isGenericJobTitlePhrase(withoutTrailingPunct)
   ) {
     target.add(withoutTrailingPunct);
   }

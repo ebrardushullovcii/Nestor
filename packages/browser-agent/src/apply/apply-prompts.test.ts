@@ -970,4 +970,53 @@ describe("createApplySystemPrompt", () => {
     expect(lineFor(provRendered, "c4")).not.toContain("agent-set");
     expect(lineFor(provRendered, "c5")).not.toContain("page-prefilled");
   });
+
+  it("renders Embedded frames metadata in observations so cross-origin zero-control iframes are immediately visible", () => {
+    const obs = buildApplyFormObservation(
+      {
+        url: "https://careers.example.test/openings/1",
+        title: "Apply — Example",
+        bodyText: "Apply below",
+        controls: [],
+        actions: [],
+        links: [],
+        headings: [],
+        clickables: [],
+        openedTabs: [],
+        loading: false,
+        validationErrors: [],
+        stepLabel: null,
+        embeddedFrames: [
+          {
+            origin: "https://jobs.embed.example.test",
+            name: "application-frame",
+            width: 960,
+            height: 720,
+            crossOrigin: true,
+            readable: false,
+            controlCount: 0,
+            actionCount: 0,
+          },
+          {
+            origin: "https://widgets.embed.example.test",
+            width: 500,
+            height: 400,
+            crossOrigin: true,
+            readable: true,
+            controlCount: 0,
+            actionCount: 0,
+          },
+        ],
+      },
+      "2026-12-08T12:00:00.000Z",
+    );
+    const rendered = describeObservation(obs);
+    expect(rendered).toContain("Embedded frames:");
+    expect(rendered).toContain(
+      '- https://jobs.embed.example.test "application-frame" (cross-origin, 960x720, unreadable from DOM)',
+    );
+    expect(rendered).toContain(
+      "- https://widgets.embed.example.test (cross-origin, 500x400, 0 readable controls, 0 readable actions)",
+    );
+  });
 });

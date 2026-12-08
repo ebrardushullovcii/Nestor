@@ -33,3 +33,14 @@ export function attachEmbeddedBrowserWhenLoaded(window: BrowserWindow): void {
       console.error("[Desktop] The embedded browser could not load.", error);
     });
 }
+
+/**
+ * Closes the embedded browser if it was already loaded, without importing or
+ * initializing it during shutdown.
+ */
+export async function closeEmbeddedBrowserIfLoaded(): Promise<void> {
+  appWindow = null;
+  if (!loading) return;
+  const browser = await loading.catch(() => null);
+  if (browser) await browser.close("window_closed");
+}

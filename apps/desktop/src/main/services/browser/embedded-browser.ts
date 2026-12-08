@@ -2927,6 +2927,12 @@ export class EmbeddedBrowser {
     if (reason === "window_closed")
       this.abortOperations("Stopped because the Nestor window closed.");
     else if (reason === "idle") this.disconnectAutomation();
+    for (const timer of this.automationIdleTimers.values()) clearTimeout(timer);
+    this.automationIdleTimers.clear();
+    if (this.backstage && !this.backstage.isDestroyed())
+      this.backstage.destroy();
+    this.backstage = null;
+    this.backstageUntilFocus = false;
     this.setPresentation("minimized");
     this.layout();
     this.emit();

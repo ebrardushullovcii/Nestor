@@ -1,5 +1,5 @@
 import {
-  isNonApplicationSearchAnswer,
+  isNonApplicationFormNoiseAnswer,
   normalizeFormQuestionPrompt,
   type ApplicationAttemptProgress,
   type ApplicationUploadInvalidation,
@@ -708,7 +708,7 @@ export function mergeOwnBrowserFilled(input: {
   const isNotSearchNoise = (
     entry: ApplyAgentResult["filled"][number],
   ): boolean =>
-    !isNonApplicationSearchAnswer({
+    !isNonApplicationFormNoiseAnswer({
       fieldKey: entry.fieldKey,
       control: entry.control,
       question: entry.label,

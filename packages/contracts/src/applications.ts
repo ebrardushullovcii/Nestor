@@ -8,6 +8,10 @@ import { z } from "zod";
 import { ApplicationQuestionAskReasonSchema } from "./application-question-reason";
 import { CandidateAnswerKindSchema } from "./profile";
 
+import {
+  ApplyEmployerNeedsYouNoticeSchema,
+  EmployerNeedsYouSummarySchema,
+} from "./employer-needs-you";
 import { ResumeLevelSchema } from "./resumes";
 import { IsoDateTimeSchema } from "./base";
 import { JobIdSchema, JobSelectionSchema } from "./jobs";
@@ -30,6 +34,11 @@ export const ApplyJobsInputSchema = z
      * out of the requested batch.
      */
     bulk: z.boolean().optional(),
+    /**
+     * Opt-in bulk choice to leave out jobs whose employer already has
+     * unresolved Needs you items waiting on sibling applications.
+     */
+    skipEmployersWithOpenNeedsYou: z.boolean().optional(),
   })
   .strict();
 export type ApplyJobsInput = z.input<typeof ApplyJobsInputSchema>;
@@ -70,6 +79,7 @@ const ApplyJobSkipSchema = z.object({
     "resume_waiting",
     "resume_failed",
     "application_exists",
+    "employer_needs_you",
   ]),
   applicationState: ApplicationWorkStateSchema.nullable(),
   detail: z.string().nullable(),
@@ -80,6 +90,9 @@ export type ApplyJobSkip = z.infer<typeof ApplyJobSkipSchema>;
 export const ApplyJobsQueueResultSchema = ApplyJobsResultSchema.extend({
   queuedJobIds: z.array(JobIdSchema),
   skipped: z.array(ApplyJobSkipSchema),
+  employerNeedsYouNotices: z
+    .array(ApplyEmployerNeedsYouNoticeSchema)
+    .optional(),
 });
 export type ApplyJobsQueueResult = z.infer<typeof ApplyJobsQueueResultSchema>;
 
@@ -372,6 +385,7 @@ export const NeedsYouPageSchema = z.object({
   total: z.number().int().nonnegative(),
   totalCapped: z.boolean(),
   counts: NeedsYouCountsSchema,
+  employerSummaries: z.array(EmployerNeedsYouSummarySchema).optional(),
 });
 export type NeedsYouPage = z.infer<typeof NeedsYouPageSchema>;
 
@@ -417,6 +431,7 @@ export const NeedsYouListQuerySchema = z
      */
     group: z.enum(["applications", "sites"]).nullable().default(null),
     text: z.string().trim().max(200).default(""),
+    employer: z.string().trim().max(200).default(""),
     after: z.number().int().nonnegative().default(0),
     limit: z.number().int().min(1).max(200).default(50),
   })

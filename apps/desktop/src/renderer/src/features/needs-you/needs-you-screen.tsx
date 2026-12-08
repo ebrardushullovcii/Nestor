@@ -8,12 +8,14 @@ import {
   useState,
 } from "react";
 import { ChevronRight, Sparkles } from "lucide-react";
-import type {
-  ApplicationRow,
-  NeedsYouCounts,
-  NeedsYouKind,
-  NeedsYouTask,
-  SavedFormAnswerSummary,
+import {
+  normalizeEmployerKey,
+  type ApplicationRow,
+  type EmployerNeedsYouSummary,
+  type NeedsYouCounts,
+  type NeedsYouKind,
+  type NeedsYouTask,
+  type SavedFormAnswerSummary,
 } from "@nestor/contracts";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useAssistantNeedsView } from "@renderer/features/job-lists/use-assistant-list-view";
@@ -154,7 +156,9 @@ function mergeSites(tasks: readonly NeedsYouTask[]): SiteRow[] {
 export async function readEveryMatchingTask(filter: {
   text: string;
   kind: NeedsYouKind | null;
+  employer?: string;
 }): Promise<(NeedsYouTask | SiteRow)[]> {
+  const employer = filter.employer?.trim() ?? "";
   const read = async (group: "applications" | "sites") => {
     const rows: NeedsYouTask[] = [];
     let after = 0;
@@ -164,6 +168,7 @@ export async function readEveryMatchingTask(filter: {
         limit: 200,
         text: filter.text,
         kind: filter.kind,
+        ...(employer ? { employer } : {}),
         group,
       });
       rows.push(...page.rows);
@@ -171,6 +176,7 @@ export async function readEveryMatchingTask(filter: {
       after = page.nextCursor;
     }
   };
+  if (employer) return read("applications");
   const [applications, sites] = await Promise.all([
     read("applications"),
     read("sites"),
@@ -707,6 +713,22 @@ export function NeedsYouScreen() {
     requestedKind && requestedKind in KIND_FILTER_LABEL
       ? (requestedKind as NeedsYouKind)
       : null;
+  const employer = searchParams.get("employer")?.trim() ?? "";
+  const setEmployerFilter = useCallback(
+    (nextEmployer: string) => {
+      setSearchParams(
+        (previous) => {
+          const next = new URLSearchParams(previous);
+          const trimmed = nextEmployer.trim();
+          if (trimmed) next.set("employer", trimmed);
+          else next.delete("employer");
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
   const [text, setText] = useState("");
   const [activeId, setActiveId] = useState<number | null>(null);
   // A filled form picked from "Ready to send" (its application id). While
@@ -763,8 +785,12 @@ export function NeedsYouScreen() {
       unsubscribe();
     };
   }, []);
-  const list = useStoreList<Item, NeedsYouCounts>({
-    key: JSON.stringify([tab, text, kind]),
+  const list = useStoreList<
+    Item,
+    NeedsYouCounts,
+    { employerSummaries?: EmployerNeedsYouSummary[] | undefined }
+  >({
+    key: JSON.stringify([tab, text, kind, employer]),
     emptyCounts: EMPTY_COUNTS,
     pauseUpdates: editing,
     refreshOn: (change) => change.cause === "application",
@@ -776,6 +802,7 @@ export function NeedsYouScreen() {
           limit,
           text,
           kind,
+          ...(employer ? { employer } : {}),
           group: "applications",
         });
         return {
@@ -791,10 +818,12 @@ export function NeedsYouScreen() {
       return {
         ...page,
         counts: EMPTY_COUNTS,
+        employerSummaries: [],
         nextCursor: page.nextCursor === null ? null : String(page.nextCursor),
       };
     },
   });
+  const employerSummaries = list.employerSummaries ?? [];
   // A list read that lands while the counts are still unknown reads them
   // again too, so a recovered list never sits under "–" tabs.
   useEffect(() => {
@@ -803,12 +832,12 @@ export function NeedsYouScreen() {
   // Sign-ins for job sites search could not read, after the items holding
   // up applications; sites on one host merge into one row.
   const sites = useStoreList<NeedsYouTask, NeedsYouCounts>({
-    key: JSON.stringify([tab, text, kind, "sites"]),
+    key: JSON.stringify([tab, text, kind, employer, "sites"]),
     emptyCounts: EMPTY_COUNTS,
     pauseUpdates: editing,
     refreshOn: (change) => change.cause === "application",
     load: async ({ cursor, limit }) => {
-      if (tab !== "tasks")
+      if (tab !== "tasks" || employer)
         return {
           rows: [],
           nextCursor: null,
@@ -873,7 +902,7 @@ export function NeedsYouScreen() {
     setCreating(false);
     setSitesExpanded(null);
     pinned.current = null;
-  }, [tab, text, kind]);
+  }, [tab, text, kind, employer]);
   useEffect(() => {
     if (
       pinned.current !== null &&
@@ -950,6 +979,7 @@ export function NeedsYouScreen() {
     tab,
     text,
     kind,
+    employer,
   });
   const visibleSelection = resolvedSelection.selection;
   // Counted the way the list shows them (and Work through takes them): the
@@ -1059,7 +1089,7 @@ export function NeedsYouScreen() {
     if (!complete) {
       setResolvingWork(true);
       try {
-        rows = await readEveryMatchingTask({ text, kind });
+        rows = await readEveryMatchingTask({ text, kind, employer });
       } catch (error) {
         setWorkError(describeError(error));
         return;
@@ -1086,10 +1116,27 @@ export function NeedsYouScreen() {
       .catch((error: unknown) =>
         showToast({ title: describeError(error), tone: "warning" }),
       );
+  const employerFilterKey = employer ? normalizeEmployerKey(employer) : "";
+  const matchesEmployerFilter = (company: string | null | undefined) => {
+    if (!employer) return true;
+    const trimmed = company?.trim() ?? "";
+    if (!trimmed) return false;
+    if (trimmed.toLowerCase() === employer.toLowerCase()) return true;
+    const companyKey = normalizeEmployerKey(trimmed);
+    return Boolean(
+      employerFilterKey && companyKey && companyKey === employerFilterKey,
+    );
+  };
+  const visibleReadyRows = employer
+    ? ready.rows.filter((row) => matchesEmployerFilter(row.company))
+    : ready.rows;
+  const visibleUncertainRows = employer
+    ? uncertain.rows.filter((row) => matchesEmployerFilter(row.company))
+    : uncertain.rows;
   // A form that was sent or stopped leaves the list, and its details with it.
   const readyRow =
     tab === "tasks" && readyId !== null
-      ? ready.rows.find((row) => row.id === readyId)
+      ? visibleReadyRows.find((row) => row.id === readyId)
       : undefined;
   const selectReady = (id: number) => {
     setEditing(false);
@@ -1097,10 +1144,10 @@ export function NeedsYouScreen() {
     setReadyId(id);
     sheet.openIfStacked();
   };
-  const readyCount = ready.rows.length;
-  const readyLabel = `${readyCount}${ready.more ? "+" : ""}`;
-  const uncertainCount = uncertain.rows.length;
-  const uncertainLabel = `${uncertainCount}${uncertain.more ? "+" : ""}`;
+  const readyCount = visibleReadyRows.length;
+  const readyLabel = `${readyCount}${!employer && ready.more ? "+" : ""}`;
+  const uncertainCount = visibleUncertainRows.length;
+  const uncertainLabel = `${uncertainCount}${!employer && uncertain.more ? "+" : ""}`;
   const walkSites = () =>
     workThrough.start(siteRows.map((row) => toWorkItem(row)));
   const sitesHeader = (inList: boolean) => (
@@ -1120,13 +1167,14 @@ export function NeedsYouScreen() {
       open={sitesOpen}
     />
   );
-  const showGroups = tab === "tasks" && !text;
+  const showGroups = tab === "tasks" && !text && !employer;
   // The list's count in the tab's own terms: the items holding things up
   // (the same number as the tab and the header badge), and the filled-in
   // forms as their own collection beside it.
   // Until the counts are read, the rows read so far are the only count
   // there is: never an all-clear beside items that wait.
-  const blocked = text || kind || !countsKnown ? total : totalTasks;
+  const blocked =
+    text || kind || employer || !countsKnown ? total : totalTasks;
   const summary =
     tab === "tasks" ? (
       <span className="tabular-nums">
@@ -1134,15 +1182,16 @@ export function NeedsYouScreen() {
           ? list.loading
             ? "Reading what needs you…"
             : "Not read yet"
-          : blocked + accountNeeds.length === 0
+          : blocked + (employer ? 0 : accountNeeds.length) === 0
             ? "Nothing needs you"
-            : `${plural(blocked + accountNeeds.length, "item needs", "items need")} you`}
+            : `${plural(blocked + (employer ? 0 : accountNeeds.length), "item needs", "items need")} you`}
         {/* The badge counts every waiting item; sign-ins on one host are
             one row and one step: say how many Work through takes when the
             two differ. */}
         {tab === "tasks" &&
         !text &&
         !kind &&
+        !employer &&
         countsKnown &&
         !sitesUnresolved &&
         list.nextCursor === null &&
@@ -1170,7 +1219,7 @@ export function NeedsYouScreen() {
               label={`Ready to send · ${readyLabel}`}
             />
             <ul className="m-0 grid list-none p-0">
-              {ready.rows.map((row) => (
+              {visibleReadyRows.map((row) => (
                 <li key={row.id}>
                   {/* Picked like any other item: its details (Send, Open
                       application, what went on the form) show beside the
@@ -1223,6 +1272,7 @@ export function NeedsYouScreen() {
         <div
           className="grid gap-3 pb-4"
           data-needs-editing={editing ? "true" : "false"}
+          data-needs-employer={employer || undefined}
           data-needs-list-state={JSON.stringify({
             tab,
             text,
@@ -1295,20 +1345,79 @@ export function NeedsYouScreen() {
             : null}
           {tab === "tasks" && uncertainCount > 0 ? (
             <UncertainSendsCard
-              more={uncertain.more}
+              more={!employer && uncertain.more}
               onOpen={(jobId) =>
                 void navigateTo(`/job-finder/applications?jobId=${jobId}`)
               }
               onRefresh={uncertain.refresh}
               onSettled={uncertain.remove}
-              rows={uncertain.rows}
+              rows={visibleUncertainRows}
             />
+          ) : null}
+          {tab === "tasks" && (employerSummaries.length > 0 || employer) ? (
+            <div
+              aria-label="Filter by employer"
+              className="flex flex-wrap items-center gap-1.5"
+              data-needs-employer-strip
+            >
+              <Button
+                aria-pressed={!employer}
+                onClick={() => setEmployerFilter("")}
+                size="toolbar"
+                variant={!employer ? "primary" : "outline"}
+              >
+                All employers
+              </Button>
+              {employerSummaries.slice(0, 8).map((entry) => {
+                const selected =
+                  employer.toLowerCase() === entry.company.toLowerCase() ||
+                  employer.toLowerCase() === entry.employerKey;
+                return (
+                  <Button
+                    key={entry.employerKey}
+                    aria-pressed={selected}
+                    onClick={() =>
+                      setEmployerFilter(selected ? "" : entry.company)
+                    }
+                    size="toolbar"
+                    title={`${entry.company}: ${entry.openTaskCount} unresolved across ${entry.waitingApplicationCount} waiting ${entry.waitingApplicationCount === 1 ? "application" : "applications"}`}
+                    variant={selected ? "primary" : "outline"}
+                  >
+                    {`${entry.company} · ${entry.openTaskCount} (${entry.waitingApplicationCount})`}
+                  </Button>
+                );
+              })}
+              {employer &&
+              !employerSummaries.some(
+                (entry) =>
+                  entry.company.toLowerCase() === employer.toLowerCase() ||
+                  entry.employerKey === employer.toLowerCase(),
+              ) ? (
+                <Button
+                  aria-pressed
+                  onClick={() => setEmployerFilter("")}
+                  size="toolbar"
+                  variant="primary"
+                >
+                  {`${employer} ×`}
+                </Button>
+              ) : null}
+            </div>
           ) : null}
           {tab === "tasks" && kind ? (
             <p className="flex items-center gap-2 text-sm text-foreground-soft">
               Showing {KIND_FILTER_LABEL[kind].toLowerCase()} only.
               <Button
-                onClick={() => setSearchParams({}, { replace: true })}
+                onClick={() =>
+                  setSearchParams(
+                    (previous) => {
+                      const next = new URLSearchParams(previous);
+                      next.delete("kind");
+                      return next;
+                    },
+                    { replace: true },
+                  )
+                }
                 size="toolbar"
                 variant="ghost"
               >
@@ -1527,6 +1636,15 @@ export function NeedsYouScreen() {
                 <ListEmpty
                   action={{ label: "Clear filter", onClick: () => setText("") }}
                   title={`Nothing matches “${text.trim()}”`}
+                />
+              ) : employer && tab === "tasks" ? (
+                <ListEmpty
+                  action={{
+                    label: "Show all employers",
+                    onClick: () => setEmployerFilter(""),
+                  }}
+                  detail={`No unresolved Needs you items remain for ${employer}.`}
+                  title={`All caught up for ${employer}`}
                 />
               ) : tab === "tasks" && readyCount > 0 ? (
                 <div

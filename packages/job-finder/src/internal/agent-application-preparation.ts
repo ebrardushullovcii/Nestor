@@ -20,7 +20,7 @@ import {
 } from "@nestor/browser-runtime";
 import {
   browserAgentPermissionsOf,
-  isNonApplicationSearchAnswer,
+  isNonApplicationFormNoiseAnswer,
   NESTOR_REQUEST_REJECTED_MESSAGE,
   normalizeFormQuestionPrompt,
   sanitizeReviewGroundingEntries,
@@ -1490,7 +1490,7 @@ export function buildApplyReviewCard(input: {
     })
     .filter(
       (answer) =>
-        !isNonApplicationSearchAnswer(answer, input.result.finalUrl ?? null),
+        !isNonApplicationFormNoiseAnswer(answer, input.result.finalUrl ?? null),
     );
 
   return ApplicationReviewCardSchema.parse({

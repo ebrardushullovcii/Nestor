@@ -802,3 +802,8 @@ export {
 export { createPreparedFormsStore } from "./prepared-forms";
 export { readProfileWithRevision } from "./profile-workspace";
 export { createJobFinderRepository } from "./repository";
+export {
+  buildEmployerNeedsYouSummaryForJob,
+  readOpenEmployerNeedsYouRows,
+  summarizeEmployerNeedsYouRows,
+} from "./employer-needs-you";

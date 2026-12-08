@@ -160,6 +160,10 @@ export interface ResumeStore {
   statuses(ids: readonly number[]): Map<number, ResumeStatus>;
   /** Ready resumes matching the whole filter, including beyond the loaded page. */
   countReady(filter: JobFilter, bulk?: boolean): number;
+  /** Jobs eligible for bulk Apply across the whole filter, with company names. */
+  listBulkApplyReadyCompanies(
+    filter: JobFilter,
+  ): Array<{ id: number; company: string }>;
   applyReadyIds(ids: readonly number[]): Set<number>;
   bulkApplyReadyIds(ids: readonly number[]): Set<number>;
   /** Each job's newest application Apply has not finished, for the ids on screen. */
@@ -471,6 +475,15 @@ export function createResumeStore(store: JobStore): ResumeStore {
           `SELECT count(*) AS n FROM jobs j WHERE ${where} AND ${readiness} ${eligible}`,
         ).get(...params) as { n: number }
       ).n;
+    },
+
+    listBulkApplyReadyCompanies(filter) {
+      const { where, params } = toFilterSql(filter);
+      return sql(
+        `SELECT j.id, j.company FROM jobs j
+         WHERE ${where} AND ${HAS_APPLY_READY_RESUME} AND ${CAN_QUEUE_BULK_APPLICATION}
+         ORDER BY j.id`,
+      ).all(...params) as Array<{ id: number; company: string }>;
     },
 
     applyReadyIds(ids) {

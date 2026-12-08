@@ -103,3 +103,35 @@ it("discards a runner being created for an application fit refresh before scorin
   expect(service.onStatus).not.toHaveBeenCalled();
   expect(service.scoreUnscored).not.toHaveBeenCalled();
 });
+
+it("never resurrects a fit_batch runner from store changes or startup scoring after suspendJobSearch / beginJobSearchShutdown", async () => {
+  const service = searchService();
+  const factory = vi.fn(() => Promise.resolve(service));
+  commands.setJobSearchServiceFactory(factory);
+  commands.scoreUnscoredJobs();
+  await setImmediate();
+  expect(factory).toHaveBeenCalledTimes(1);
+  expect(service.scoreUnscored).toHaveBeenCalledTimes(1);
+
+  await commands.suspendJobSearch();
+  expect(service.suspend).toHaveBeenCalledTimes(1);
+
+  // Late runtime initialization attempting to install a search factory after shutdown
+  // must stay latched shut and never reopen fit_batch.
+  const lateFactory = vi.fn(() => Promise.resolve(searchService()));
+  commands.setJobSearchServiceFactory(lateFactory);
+
+  // Store notifications fired during/after shutdown (e.g. from applicationService.stop()
+  // or profileService.stop()) and direct scoreUnscoredJobs calls must never recreate
+  // the search service or kick off another fit_batch.
+  invalidateApplicationFits();
+  store.notify({ cause: "profile", stages: [], ids: null, searchId: null });
+  store.notify({ cause: "settings", stages: [], ids: null, searchId: null });
+  commands.scoreUnscoredJobs();
+  await setImmediate();
+
+  expect(factory).toHaveBeenCalledTimes(1);
+  expect(lateFactory).not.toHaveBeenCalled();
+  expect(service.scoreUnscored).toHaveBeenCalledTimes(1);
+  expect(service.scheduleProfileFit).not.toHaveBeenCalled();
+});

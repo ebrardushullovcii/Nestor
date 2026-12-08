@@ -1589,3 +1589,37 @@ test("redacts short mailbox Subject headers, Title-Case/common-word explicit sec
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("mailbox excerpt redaction keeps pure generic job titles intact while still redacting subjects, personal names, and qualifiers", async () => {
+  await withVerificationPrivacy(() => {
+    rememberPrivateMailboxText(
+      [
+        "From: recruiting@cloudscale.example.test",
+        "Subject: Application update - Senior Software Engineer, Alex Rivera",
+        "Hi Alex, thanks for submitting your application for Senior Software Engineer.",
+      ].join("\n"),
+    );
+
+    // Full subject, sender, and any qualifier carrying personal text are redacted.
+    expect(
+      sanitizeDurableMailboxEvidence(
+        "Saw email from recruiting@cloudscale.example.test with subject Application update - Senior Software Engineer, Alex Rivera",
+      ),
+    ).toBe(
+      "Saw email from @cloudscale.example.test with subject [mailbox text omitted]",
+    );
+    expect(
+      sanitizeDurableMailboxEvidence(
+        "Copied line: Senior Software Engineer, Alex Rivera",
+      ),
+    ).toBe("Copied line: [mailbox text omitted]");
+
+    // Pure generic job titles in Nestor's own blocker/review prose are NOT over-redacted.
+    const blockerSummary =
+      "On Cloudscale's application form for Senior Software Engineer, the Submit button stopped responding.";
+    expect(sanitizeDurableMailboxEvidence(blockerSummary)).toBe(blockerSummary);
+    expect(traceSafe(blockerSummary)).toBe(blockerSummary);
+
+    return Promise.resolve();
+  });
+});

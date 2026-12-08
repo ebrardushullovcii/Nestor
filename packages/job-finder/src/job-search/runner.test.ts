@@ -5981,3 +5981,62 @@ test("runner records collector outsideWindowCount, passes seenUrls, and preserve
   });
   expect(row?.message).toContain("14 older than your 7-day filter");
 });
+
+test("suspend unsubscribes store and aiAccess listeners so subsequent events never restart fit_batch", async () => {
+  const { store, engine, context } = setup();
+  let onChangeListener: (() => void) | null = null;
+  let onRecheckListener: (() => void) | null = null;
+  const aiAccess = {
+    onRefused: vi.fn(() => () => undefined),
+    onChange: vi.fn((listener: () => void) => {
+      onChangeListener = listener;
+      return () => {
+        onChangeListener = null;
+      };
+    }),
+    onRecheck: vi.fn((listener: () => void) => {
+      onRecheckListener = listener;
+      return () => {
+        onRecheckListener = null;
+      };
+    }),
+    status: vi.fn(() => ({ state: "ready" as const })),
+    reportRefusal: vi.fn(),
+  };
+
+  const runner = createJobSearchRunner({
+    store,
+    engine,
+    aiAccess: aiAccess as unknown as NonNullable<
+      Parameters<typeof createJobSearchRunner>[0]["aiAccess"]
+    >,
+    readContext: () => Promise.resolve(context),
+  });
+  runners.push(runner);
+
+  store.saveFoundJobs({
+    searchId: null,
+    jobs: [found(card("greenhouse"))],
+  });
+  runner.suspend();
+
+  expect(onChangeListener).toBeNull();
+  expect(onRecheckListener).toBeNull();
+
+  // Subsequent store notifications must never kick off fitJobs on the suspended runner.
+  store.notify({
+    cause: "application_fit",
+    stages: ["found"],
+    ids: [1],
+    searchId: null,
+  });
+  store.notify({
+    cause: "profile",
+    stages: [],
+    ids: null,
+    searchId: null,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 25));
+
+  expect(engine.fitJobs).not.toHaveBeenCalled();
+});

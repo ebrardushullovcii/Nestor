@@ -364,7 +364,23 @@ function extractChallengePageSignals(
   return { signals, hasIdentitySignal };
 }
 
-function isChallengeFrameOrigin(
+export function observationChallengeContext(
+  observation: ApplyFormObservation | null,
+): {
+  hasVerificationControl: boolean;
+  hasSeenChallengeRequest: boolean;
+  hasChallengePageSignal: boolean;
+} {
+  return {
+    hasVerificationControl: hasVerificationResponseControl(observation),
+    hasSeenChallengeRequest: false,
+    hasChallengePageSignal:
+      hasChallengeBlocker(observation) ||
+      extractChallengePageSignals(observation, false).hasIdentitySignal,
+  };
+}
+
+export function isChallengeFrameOrigin(
   origin: string | null | undefined,
   frameName: string | undefined,
   context: {

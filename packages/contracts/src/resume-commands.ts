@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { AppCommandDefinition } from "./app-commands";
 
+import type { EmployerNeedsYouSummary } from "./employer-needs-you";
 import { JobIdSchema, JobListQuerySchema, type JobDetail } from "./jobs";
 import type { ResumeTemplateId } from "./base";
 import {
@@ -185,6 +186,8 @@ export interface ShortlistedPage {
   rows: ShortlistedRow[];
   readyResumeCount: number;
   bulkApplyReadyCount: number;
+  bulkApplyReadyWithoutEmployerBlockersCount?: number;
+  employerNeedsYouBlockers?: EmployerNeedsYouSummary[];
   nextCursor: string | null;
   total: number;
   totalCapped: boolean;

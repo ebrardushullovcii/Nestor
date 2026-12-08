@@ -275,3 +275,65 @@ test("a list read uses the observed node when another field is inserted during o
     await page.close();
   }
 });
+
+test("readPage drops sidebar, modal-background, and inverted dd-before-dt description lists while preserving valid summary rows and reporting zero-control embedded frames", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(origin);
+    await page.setContent(`
+      <aside>
+        <dl>
+          <dt>Website</dt><dd>www.example-company.test</dd>
+          <dt>Company size</dt><dd>11-50 people</dd>
+        </dl>
+      </aside>
+      <main>
+        <dl id="inverted">
+          <dd>Website</dd><dt>www.example-company.test</dt>
+          <dd>Locations</dd><dt>London, UK</dt>
+          <dd>Company size</dd><dt>11-50 people</dt>
+        </dl>
+        <dl id="background-review">
+          <dt>Background item</dt><dd>Should hide while modal open</dd>
+        </dl>
+        <div role="dialog" aria-modal="true" style="width: 500px; height: 340px;">
+          <label>Name <input name="name" value="Robin"></label>
+          <dl id="modal-review">
+            <dt>Role</dt><dd>Senior Engineer</dd>
+          </dl>
+          <button type="button">Submit</button>
+        </div>
+        <iframe
+          name="embedded-ats"
+          style="width: 600px; height: 400px; border: 0;"
+          srcdoc="<div>Visual-only canvas form</div>"
+        ></iframe>
+      </main>
+    `);
+    const observation =
+      await createPlaywrightApplyPageMechanics(page).readPage();
+    expect(observation.summaryRows).toEqual([
+      { label: "Role", value: "Senior Engineer" },
+    ]);
+    expect(observation.embeddedFrames).toEqual([
+      expect.objectContaining({
+        name: "embedded-ats",
+        width: 600,
+        height: 400,
+        controlCount: 0,
+        actionCount: 0,
+      }),
+    ]);
+
+    // When no modal is open, valid main-document review <dl> rows still read,
+    // while <aside> and inverted <dd>-before-<dt> lists stay excluded.
+    await page.locator('[role="dialog"]').evaluate((node) => node.remove());
+    const withoutModal =
+      await createPlaywrightApplyPageMechanics(page).readPage();
+    expect(withoutModal.summaryRows).toEqual([
+      { label: "Background item", value: "Should hide while modal open" },
+    ]);
+  } finally {
+    await page.close();
+  }
+});

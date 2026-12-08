@@ -2,6 +2,7 @@ import {
   applicationPageUrl,
   ResumeViewModeSchema,
   RESUME_VIEW_MODE_OPTIONS,
+  type EmployerNeedsYouSummary,
   type ResumeViewMode,
   type ResumeLevel,
   type ShortlistedApplication,
@@ -57,6 +58,8 @@ export function ResumePane(props: {
   view: ReturnType<typeof useResume>;
   /** Apply's open work on this job, which replaces Apply while it runs. */
   application?: ShortlistedApplication | null;
+  /** Unresolved Needs you items currently holding up sibling applications at this employer. */
+  employerNeedsYou?: EmployerNeedsYouSummary | null;
   onApprove: () => void;
   approving: boolean;
   onApply: () => void;
@@ -539,6 +542,39 @@ export function ResumePane(props: {
           )}
         </div>
       </div>
+
+      {props.employerNeedsYou ? (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 rounded-(--radius-panel) border border-(--warning-border) bg-(--warning-surface) px-3 py-2 text-xs text-(--warning-text)"
+          data-employer-needs-you-callout={props.employerNeedsYou.employerKey}
+          role="status"
+        >
+          <span className="min-w-0 flex-1">
+            <strong>{props.employerNeedsYou.company}</strong> already has{" "}
+            {props.employerNeedsYou.openTaskCount.toLocaleString()} unresolved
+            Needs you{" "}
+            {props.employerNeedsYou.openTaskCount === 1 ? "item" : "items"}{" "}
+            blocking{" "}
+            {props.employerNeedsYou.waitingApplicationCount.toLocaleString()}{" "}
+            sibling{" "}
+            {props.employerNeedsYou.waitingApplicationCount === 1
+              ? "application"
+              : "applications"}
+            . Answering once in Needs you reuses across sibling postings.
+          </span>
+          <Button
+            onClick={() =>
+              void navigate(
+                `/job-finder/actions?employer=${encodeURIComponent(props.employerNeedsYou!.company)}`,
+              )
+            }
+            size="toolbar"
+            variant="outline"
+          >
+            Open in Needs you
+          </Button>
+        </div>
+      ) : null}
 
       {view.loadError ? (
         <ListReadError

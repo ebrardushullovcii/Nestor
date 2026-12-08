@@ -335,7 +335,7 @@ export function createJobSearchRunner(
   };
   /** Continues a parked search from its saved queue, as a restart does. */
   const resumeParked = (): Promise<JobSearchRecord> | null => {
-    if (!parked) return null;
+    if (fitLifetime.signal.aborted || !parked) return null;
     parked = null;
     notify(true);
     const record = search;
@@ -345,15 +345,16 @@ export function createJobSearchRunner(
     return begin(record.settings, undefined, record);
   };
   const retryRefused = (): boolean => {
-    if (fitRequestRejected) return false;
+    if (fitLifetime.signal.aborted || fitRequestRejected) return false;
     if (parked) {
       void resumeParked()?.catch(() => undefined);
       return true;
     }
     return retryRefusedFit();
   };
-  aiAccess.onRefused(park);
-  aiAccess.onChange((status) => {
+  const offAiRefused = aiAccess.onRefused(park);
+  const offAiChange = aiAccess.onChange((status) => {
+    if (fitLifetime.signal.aborted) return;
     if (status === "available") {
       retryRefused();
       if (
@@ -364,7 +365,7 @@ export function createJobSearchRunner(
         scheduleRateLimitContinuation();
     }
   });
-  aiAccess.onRecheck(retryRefused);
+  const offAiRecheck = aiAccess.onRecheck(retryRefused);
   // A refusal saved before this start is tried again now, unless the
   // account is known to refuse still.
   if (fitRefused && aiAccess.status() !== "blocked") retryRefusedFit();
@@ -375,7 +376,7 @@ export function createJobSearchRunner(
     fitRequestRejected = false;
     return resumeParked();
   };
-  deps.store.onChange((change) => {
+  const offStoreChange = deps.store.onChange((change) => {
     if (fitLifetime.signal.aborted) return;
     if (change.cause === "application") {
       if (applyCoordinator.deferred && !applyCoordinator.isApplyActive())
@@ -1773,11 +1774,20 @@ export function createJobSearchRunner(
       finish(run, "stopped");
     },
     suspend() {
+      fitLifetime.abort();
+      offAiRefused();
+      offAiChange();
+      offAiRecheck();
+      offStoreChange();
+      if (notification) {
+        clearTimeout(notification);
+        notification = null;
+      }
+      listeners.clear();
       clearFitContinuation();
       applyCoordinator.dispose();
       clearRateLimitContinuationTimer();
       recovery?.controller.abort();
-      fitLifetime.abort();
       clearProfileFitRefresh();
       const run = active;
       if (!run) return;

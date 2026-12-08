@@ -2181,3 +2181,113 @@ it("renders 5 uncertain sends without max-h-40 clipping and supports Check with 
   expect(within(card).getByText("Check uncertain sends (1)")).toBeTruthy();
   expect(sendApplication).not.toHaveBeenCalled();
 });
+
+it("shows employer grouping pills and filters unresolved tasks by ?employer=", async () => {
+  const { added } = jobs.saveFoundJobs({
+    searchId: "employer-group-ui",
+    jobs: [
+      {
+        title: "Staff Engineer",
+        company: "OpenAI",
+        location: "London",
+        workModes: ["hybrid"],
+        url: "https://jobs.example.test/oai-1",
+        applyUrl: "https://jobs.ashbyhq.com/openai/1",
+        sourceId: "replica",
+        sourceLabel: "Replica",
+        sourceJobId: "oai-1",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "OpenAI role",
+      },
+      {
+        title: "Kernel Engineer",
+        company: "Canonical",
+        location: "Remote",
+        workModes: ["remote"],
+        url: "https://jobs.example.test/can-1",
+        applyUrl: "https://boards.greenhouse.io/canonical/1",
+        sourceId: "replica",
+        sourceLabel: "Replica",
+        sourceJobId: "can-1",
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: "Canonical role",
+      },
+    ],
+  });
+  approveOriginalResumesForTests(jobs, added);
+  applications.applyJobs({ selection: { ids: added } });
+  const appA = applications.claimNext()!;
+  const appB = applications.claimNext()!;
+  const openAiApp = appA.jobId === added[0] ? appA : appB;
+  const canonicalApp = appA.jobId === added[1] ? appA : appB;
+
+  applications.needsYou.request(
+    {
+      applicationId: openAiApp.id,
+      attempt: openAiApp.attempt,
+      fieldKey: "london_days",
+      kind: "question",
+      key: "oai_london_days",
+      scope: { siteOrigin: "https://jobs.ashbyhq.com" },
+      prompt: "Can you commit to three days per week in London?",
+      input: "boolean",
+      options: [],
+      reusePrompt: true,
+    },
+    { reuseAnswers: false },
+  );
+  applications.needsYou.request(
+    {
+      applicationId: canonicalApp.id,
+      attempt: canonicalApp.attempt,
+      fieldKey: "math_grade",
+      kind: "question",
+      key: "can_math_grade",
+      scope: { siteOrigin: "https://boards.greenhouse.io" },
+      prompt: "What was your high school mathematics grade?",
+      input: "text",
+      options: [],
+      reusePrompt: true,
+    },
+    { reuseAnswers: false },
+  );
+
+  show("/job-finder/actions?employer=OpenAI");
+
+  const openAiPill = await screen.findByRole("button", {
+    name: "OpenAI · 1 (1)",
+  });
+  expect(openAiPill.getAttribute("aria-pressed")).toBe("true");
+  expect(
+    await screen.findByRole("button", {
+      name: /Can you commit to three days per week in London\?/u,
+    }),
+  ).toBeTruthy();
+  expect(
+    screen.queryByRole("button", {
+      name: /What was your high school mathematics grade\?/u,
+    }),
+  ).toBeNull();
+
+  // Clicking All employers reveals Canonical's card too.
+  fireEvent.click(screen.getByRole("button", { name: "All employers" }));
+  expect(
+    await screen.findByRole("button", {
+      name: /What was your high school mathematics grade\?/u,
+    }),
+  ).toBeTruthy();
+});
