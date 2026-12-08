@@ -356,7 +356,7 @@ test("fit gets saved eligibility facts and is told to weigh location evidence by
     "An explicit employer hiring or residence rule for this role takes precedence over a conflicting board label.",
   );
   expect(messages[0].content).toContain(
-    "Treat unverified scope as review and explain it in the score.",
+    "Treat unverified scope as review and note it in why/w.",
   );
   expect(messages[0].content).toContain(
     "A board label alone cannot confirm or exclude any country",
@@ -392,14 +392,51 @@ test("fit gets saved eligibility facts and is told to weigh location evidence by
     "For a country-limited remote role (kind country_remote or remote offered_list) whose offered countries all exclude home, if the person's profile or saved answers show they lack authorization or require sponsorship in every offered country",
   );
   expect(messages[0].content).toContain(
-    "keep genuinely unlisted authorization in a preferred relocation country as review",
+    "even when authorization in a preferred relocation country is genuinely unlisted, keep e.status review and score 40–48 (lower Stretch / Tradeoff), NEVER Good (65+)",
   );
   expect(messages[0].content).toContain(
     "For an onsite or hybrid role whose offered countries exclude home with no existing authorization in any offered country, if the person would relocate to an offered country and sponsorship is genuinely unstated with no separate hard conflict, set e.status review (eligibility_unconfirmed) and score this relocation-and-permit uncertainty 40–48 (lower Stretch / Tradeoff)",
   );
   expect(messages[0].content).toContain(
-    "Score a stale listing or multi-month/prior-year repost without recent refresh 50–60, below Good and fresh open roles.",
+    "Treat age on an active open listing as a modest tie-breaker (a few points, never a cap below Good)",
   );
+  expect(messages[0].content).toContain(
+    "This leniency NEVER applies to single-country-limited remote (kind country_remote) or narrow country-list remote (offered_list) postings excluding currentCountry.",
+  );
+  expect(messages[0].content).toContain(
+    "Evaluate named geographic regions and stated time-zone bands independently",
+  );
+  expect(messages[0].content).toContain(
+    "non-EU/EEA European countries are included in Europe or EMEA remote scopes",
+  );
+  expect(messages[0].content).toContain(
+    "do not speculate about unstated EOR/payroll coverage or penalize global/regional remote or contractor roles",
+  );
+  expect(messages[0].content).toContain(
+    "treat that unmet language requirement as a hard conflict (h.status conflict) and score 0–39 (Poor / Blocker), naming the language conflict in why and w.",
+  );
+  expect(messages[0].content).toContain(
+    "If the profile and resume record no language proficiency at all, keep language fit unknown rather than assigning a conflict.",
+  );
+  expect(messages[0].content).toContain("undisclosed pay carries no deduction");
+  expect(messages[0].content).toContain(
+    "do not set p.status conflict or deduct score points just because pay is unpublished.",
+  );
+  expect(messages[0].content).toContain(
+    "a prior application to a different role without an exhausted cap or cooldown",
+  );
+  expect(messages[0].content).toContain(
+    "an explicit employer country list (even under a region header such as 'Remote EMEA') is an offered_list, never broader_remote",
+  );
+  expect(messages[0].content).toContain("85–100 Strong:");
+  expect(messages[0].content).toContain(
+    "65–84 Good (65–74 solid Good, 75–84 high Good):",
+  );
+  expect(messages[0].content).toContain("50–64 Upper Stretch:");
+  expect(messages[0].content).toContain(
+    "40–49 Lower Stretch / Major Tradeoff:",
+  );
+  expect(messages[0].content).toContain("0–39 Poor / Explicit Blocker:");
   expect(messages[0].content).not.toContain(
     "Do not assume an old or undated role is closed.",
   );
@@ -773,7 +810,7 @@ test.each(["advertised window", "provider rejection"])(
       profile,
       jobs,
       // Leave room for the prompt and either listing, but not both together.
-      contextWindowTokens: limit === "advertised window" ? 6_800 : 64_000,
+      contextWindowTokens: limit === "advertised window" ? 8_400 : 64_000,
       goals: { targetRoles: [], locations: [] },
       client: {
         chatWithTools: (messages) => {

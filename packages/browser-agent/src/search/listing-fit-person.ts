@@ -31,6 +31,8 @@ export function buildListingFitPerson(profile: CandidateProfile) {
     currentRegion: profile.currentRegion,
     currentCountry: profile.currentCountry,
     // Left out when empty, so a profile without it keeps its fit key.
+    ...(profile.timeZone ? { timeZone: profile.timeZone } : {}),
+    // Left out when empty, so a profile without it keeps its fit key.
     ...(profile.citizenshipCountries.length
       ? { citizenshipCountries: profile.citizenshipCountries }
       : {}),

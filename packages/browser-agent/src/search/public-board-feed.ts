@@ -33,6 +33,7 @@ interface PublicBoardRule {
   metadata: string | null;
   items: string | null;
   pageSize: number;
+  matchBoard?(url: URL): string | null;
   matchPosting(url: URL): {
     board: string;
     postingId: string;
@@ -56,6 +57,26 @@ const SOURCE_CAPABILITY_RULES: readonly PublicBoardRule[] = [
     metadata: "https://boards-api.greenhouse.io/v1/boards/{board}",
     items: "jobs",
     pageSize: 0,
+    matchBoard(url) {
+      if (url.searchParams.has("gh_jid")) return null;
+      const parts = url.pathname.split("/").filter(Boolean);
+      if (
+        parts.length === 2 &&
+        parts[0]?.toLowerCase() === "embed" &&
+        parts[1]?.toLowerCase() === "job_board"
+      ) {
+        return url.searchParams.get("for")?.trim() || null;
+      }
+      const board = parts[0] ? decodePathSegment(parts[0]) : null;
+      if (!board || board === "embed" || board === "v1") return null;
+      if (
+        parts.length === 1 ||
+        (parts.length === 2 && parts[1]?.toLowerCase() === "jobs")
+      ) {
+        return board;
+      }
+      return null;
+    },
     matchPosting(url) {
       const parts = url.pathname.split("/").filter(Boolean);
       const ghJid = url.searchParams.get("gh_jid")?.trim() ?? "";
@@ -177,16 +198,37 @@ const SOURCE_CAPABILITY_RULES: readonly PublicBoardRule[] = [
   },
 ];
 
+function decodePathSegment(segment: string): string | null {
+  try {
+    return decodeURIComponent(segment).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 export function publicBoardFeed(url: string) {
   const parsed = URL.parse(url);
-  if (!parsed) return null;
-  const parts = parsed.pathname.split("/").filter(Boolean),
-    token = parts[0];
-  if (parts.length !== 1 || parsed.searchParams.has("gh_jid")) return null;
+  if (
+    !parsed ||
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:")
+  ) {
+    return null;
+  }
   const adapter = SOURCE_CAPABILITY_RULES.find((rule) =>
     rule.hosts.includes(parsed.hostname.toLowerCase()),
   );
-  if (!token || !adapter) return null;
+  if (!adapter) return null;
+  let token: string | null;
+  if (adapter.matchBoard) {
+    token = adapter.matchBoard(parsed);
+  } else {
+    const parts = parsed.pathname.split("/").filter(Boolean);
+    token =
+      parts.length === 1 && !parsed.searchParams.has("gh_jid") && parts[0]
+        ? decodePathSegment(parts[0])
+        : null;
+  }
+  if (!token) return null;
   return {
     ...adapter,
     url: adapter.endpoint.replace("{board}", encodeURIComponent(token)),
@@ -376,6 +418,8 @@ function extractCustomMetadata(
     string(job.valid_through).trim() ||
     string(job.validThrough).trim();
   if (applicationDeadline) result.applicationDeadline = applicationDeadline;
+  const updatedAt = string(job.updated_at).trim();
+  if (updatedAt) result.updatedAt = updatedAt;
   return result;
 }
 
@@ -719,6 +763,13 @@ export async function readStructuredAtsPosting(
   }
 }
 
+function extractEmployerFromTitle(rawTitle: string): string {
+  const firstLine = htmlToPlainText(rawTitle).split("\n")[0]?.trim() ?? "";
+  const prefixMatch = /^(?:Jobs|Careers)\s+(?:at|@)\s+(.+)$/iu.exec(firstLine);
+  if (prefixMatch?.[1]) return prefixMatch[1].trim();
+  return firstLine.replace(/\s*(?:[|–-]\s*)?(?:Jobs|Careers)\s*$/iu, "").trim();
+}
+
 async function readFeedEmployer(
   input: ListingSearchReader,
   boardUrl: string,
@@ -731,10 +782,7 @@ async function readFeedEmployer(
       )?.[1] ?? "");
   const company = metadata
     ? string(object(JSON.parse(companyEvidence)).name)
-    : htmlToPlainText(companyEvidence)
-        .split("\n")[0]
-        ?.replace(/\s*(?:[|–-]\s*)?(?:Jobs|Careers)\s*$/iu, "")
-        .trim();
+    : extractEmployerFromTitle(companyEvidence);
   return { company, companyEvidence };
 }
 

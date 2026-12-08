@@ -82,9 +82,11 @@ test("scorer-version bump queues only shortlisted/resume (fit_stale=1) and leave
   expect(store.syncFitContext("ctx-v20", "inputs:20")).toBe(true);
 
   const staleOf = (id: number) =>
-    (store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(id) as {
-      fit_stale: number;
-    }).fit_stale;
+    (
+      store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(id) as {
+        fit_stale: number;
+      }
+    ).fit_stale;
   expect(staleOf(shortlisted)).toBe(1);
   expect(staleOf(resumeStage)).toBe(1);
   expect(staleOf(listingEdited)).toBe(1);
@@ -121,10 +123,70 @@ test("scorer-version bump queues only shortlisted/resume (fit_stale=1) and leave
   expect(store.fitCounts()).toEqual({ checking: 2, rechecking: 1 });
   // List rows for cached found jobs show no "Earlier score" badge noise.
   expect(
-    store
-      .listJobs({ stage: "found" })
-      .rows.find((row) => row.id === foundHigh)?.fitStale,
+    store.listJobs({ stage: "found" }).rows.find((row) => row.id === foundHigh)
+      ?.fitStale,
   ).toBe(false);
+});
+
+test("syncFitContext accepts an array of legacyContext entries so scorer-version upgrades with added profile fields keep found/hidden cached while same-version edits still defer", () => {
+  const saved = store.saveFoundJobs({
+    searchId: null,
+    jobs: [job(1), job(2), job(3)],
+  });
+  const [foundJob, shortlistedJob, hiddenJob] = saved.added as [
+    number,
+    number,
+    number,
+  ];
+  store.syncFitContext("ctx-v21-no-tz", "inputsNoTz:21");
+  store.setFit([
+    { id: foundJob, score: 78, summary: "Found", reasons: [], gaps: [] },
+    { id: shortlistedJob, score: 82, summary: "Short", reasons: [], gaps: [] },
+    { id: hiddenJob, score: 55, summary: "Hidden", reasons: [], gaps: [] },
+  ]);
+  store.setStage([shortlistedJob], "shortlisted");
+  store.moveJobs({ selection: { ids: [hiddenJob] }, to: "hidden" });
+
+  // Upgrading from v21 (without timeZone) to v22 (with timeZone) matches the
+  // v21 legacyContext entry -> scorer bump (found/hidden stay fit_stale=0).
+  expect(
+    store.syncFitContext("ctx-v22-with-tz", "inputsWithTz:22", [
+      {
+        fingerprint: "ctx-v14-with-tz",
+        scoringFingerprint: "legacy14-with-tz",
+      },
+      { fingerprint: "ctx-v21-no-tz", scoringFingerprint: "inputsNoTz:21" },
+    ]),
+  ).toBe(true);
+
+  const staleOf = (id: number) =>
+    (
+      store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(id) as {
+        fit_stale: number;
+      }
+    ).fit_stale;
+  expect(staleOf(foundJob)).toBe(0);
+  expect(staleOf(hiddenJob)).toBe(0);
+  expect(staleOf(shortlistedJob)).toBe(1);
+
+  // Editing timeZone from omitted -> set on v22 itself does NOT match :21
+  // legacyContext, so found/hidden are properly view-deferred (fit_stale=4).
+  store.syncFitContext("ctx-v22-no-tz", "inputsNoTz:22");
+  store
+    .sql("UPDATE jobs SET fit_stale=0 WHERE id IN (?, ?)")
+    .run(foundJob, hiddenJob);
+  expect(
+    store.syncFitContext("ctx-v22-with-tz", "inputsWithTz:22", [
+      {
+        fingerprint: "ctx-v14-with-tz",
+        scoringFingerprint: "legacy14-with-tz",
+      },
+      { fingerprint: "ctx-v21-no-tz", scoringFingerprint: "inputsNoTz:21" },
+    ]),
+  ).toBe(true);
+  expect(staleOf(foundJob)).toBe(4);
+  expect(staleOf(hiddenJob)).toBe(4);
+  expect(staleOf(shortlistedJob)).toBe(1);
 });
 
 test("profile/goals edits auto-rescore shortlisted/resume (fit_stale=1), view-defer found/hidden (fit_stale=4), and preserve queued listing edits & unscored rows", () => {
@@ -164,9 +226,11 @@ test("profile/goals edits auto-rescore shortlisted/resume (fit_stale=1), view-de
   expect(store.syncFitContext("ctx-profile-2", "profileB:20")).toBe(true);
 
   const staleOf = (id: number) =>
-    (store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(id) as {
-      fit_stale: number;
-    }).fit_stale;
+    (
+      store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(id) as {
+        fit_stale: number;
+      }
+    ).fit_stale;
   expect(staleOf(shortlisted)).toBe(1);
   expect(staleOf(resumeStage)).toBe(1);
   expect(staleOf(foundOne)).toBe(4);
@@ -248,9 +312,9 @@ test("saved-answer-only context changes stay view-deferred (fit_stale=4) without
   expect(store.getJobForFit(first)).toBeNull();
   expect(store.getJob(first)?.fitStale).toBe(true);
   // Found list rows stay on their real fit label instead of showing "Earlier score".
-  expect(store.listJobs({ stage: "found" }).rows.map((r) => r.fitStale)).toEqual(
-    [false, false],
-  );
+  expect(
+    store.listJobs({ stage: "found" }).rows.map((r) => r.fitStale),
+  ).toEqual([false, false]);
   expect(store.fitCounts()).toEqual({ checking: 0, rechecking: 0 });
 
   expect(store.requestDeferredFits([first])).toEqual([first]);
@@ -258,14 +322,12 @@ test("saved-answer-only context changes stay view-deferred (fit_stale=4) without
   expect(store.getJobForFit(first)?.id).toBe(first);
   // Once promoted to fit_stale=1, list rows show fitStale=true.
   expect(
-    store
-      .listJobs({ stage: "found" })
-      .rows.find((row) => row.id === first)?.fitStale,
+    store.listJobs({ stage: "found" }).rows.find((row) => row.id === first)
+      ?.fitStale,
   ).toBe(true);
   expect(
-    store
-      .listJobs({ stage: "found" })
-      .rows.find((row) => row.id === second)?.fitStale,
+    store.listJobs({ stage: "found" }).rows.find((row) => row.id === second)
+      ?.fitStale,
   ).toBe(false);
 });
 
@@ -387,10 +449,9 @@ test("previewSavedJobsRescore and queueSavedJobsRescore respect scope, preserve 
   store.closeFoundUrls([store.getJob(hiddenClosed)!.url]);
   store.setStage([shortlistedJob], "shortlisted");
   store.setStage([appliedJob], "applied");
-  store.sql("UPDATE jobs SET fit_stale=4 WHERE id IN (?, ?)").run(
-    foundDeferred,
-    hiddenDeferred,
-  );
+  store
+    .sql("UPDATE jobs SET fit_stale=4 WHERE id IN (?, ?)")
+    .run(foundDeferred, hiddenDeferred);
   store.sql("UPDATE jobs SET fit_stale=1 WHERE id=?").run(foundAlreadyQueued);
 
   const foundPreview = store.previewSavedJobsRescore("found");
@@ -438,9 +499,11 @@ test("previewSavedJobsRescore and queueSavedJobsRescore respect scope, preserve 
     expect(changes).toEqual([{ cause: "fit", stages: ["found"] }]);
 
     const staleOf = (id: number) =>
-      (store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(id) as {
-        fit_stale: number;
-      }).fit_stale;
+      (
+        store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(id) as {
+          fit_stale: number;
+        }
+      ).fit_stale;
     expect(staleOf(foundCached)).toBe(5);
     expect(staleOf(foundDeferred)).toBe(5);
     expect(staleOf(foundAlreadyQueued)).toBe(5);

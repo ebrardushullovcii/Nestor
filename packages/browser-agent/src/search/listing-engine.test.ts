@@ -1059,9 +1059,32 @@ test("provider endpoints are reusable across boards and never claimed from looka
   expect(publicBoardFeed("https://job-boards.greenhouse.io/acme")?.url).toBe(
     "https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true",
   );
+  expect(
+    publicBoardFeed("https://job-boards.greenhouse.io/acme/jobs")?.url,
+  ).toBe("https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true");
+  expect(
+    publicBoardFeed("https://job-boards.greenhouse.io/ex%61mple/jobs")?.url,
+  ).toBe(
+    "https://boards-api.greenhouse.io/v1/boards/example/jobs?content=true",
+  );
+  expect(
+    publicBoardFeed("https://boards.greenhouse.io/embed/job_board?for=example")
+      ?.url,
+  ).toBe(
+    "https://boards-api.greenhouse.io/v1/boards/example/jobs?content=true",
+  );
+  expect(
+    publicBoardFeed("https://job-boards.greenhouse.io/%ZZ/jobs"),
+  ).toBeNull();
+  expect(publicBoardFeed("https://boards.greenhouse.io/embed")).toBeNull();
+  expect(publicBoardFeed("https://boards.greenhouse.io/v1")).toBeNull();
   expect(publicBoardFeed("https://jobs.ashbyhq.com/acme")?.provider).toBe(
     "ashby",
   );
+  expect(
+    publicBoardFeed("https://jobs.ashbyhq.com/embed/job_board?for=example"),
+  ).toBeNull();
+  expect(publicBoardFeed("https://jobs.ashbyhq.com/example/jobs")).toBeNull();
   expect(publicBoardFeed("https://jobs.lever.co.evil.test/acme")).toBeNull();
   expect(
     publicBoardFeed("https://jobs.lever.co/acme/exact-vacancy"),
@@ -1305,7 +1328,7 @@ test("judges merged unscored jobs once, retaining low scores and all three expla
     "no existing authorization in any offered country",
   );
   expect(fitSystem.content).toContain(
-    "Score a stale listing or multi-month/prior-year repost without recent refresh 50–60, below Good and fresh open roles.",
+    "Treat age on an active open listing as a modest tie-breaker (a few points, never a cap below Good)",
   );
   const fit = {
     id: 1,
@@ -2002,6 +2025,8 @@ test.each([
     locations: "Paris, France / Lisbon, Portugal",
     workMode: "onsite",
     pay: "EUR 65000–80000 per year",
+    titleHtml: "<title>Careers @ ExampleJobs</title>",
+    expectedCompany: "ExampleJobs",
   },
   {
     address: "https://jobs.ashbyhq.com/synthetic",
@@ -2024,16 +2049,26 @@ test.each([
     locations: "Paris, France / Lisbon, Portugal",
     workMode: "hybrid",
     pay: "€65K – €80K",
+    titleHtml: "<title>Jobs at Synthetic Employer</title>",
+    expectedCompany: "Synthetic Employer",
   },
 ])(
   "preserves the published locations, work mode and pay from $address",
-  async ({ address, payload, locations, workMode, pay }) => {
+  async ({
+    address,
+    payload,
+    locations,
+    workMode,
+    pay,
+    titleHtml,
+    expectedCompany,
+  }) => {
     const readPage = vi.fn((url: string) =>
       Promise.resolve({
         finalUrl: url,
         html:
           url === address
-            ? "<title>Synthetic Employer Careers</title>"
+            ? (titleHtml ?? "<title>Synthetic Employer Careers</title>")
             : JSON.stringify(payload),
       }),
     );
@@ -2044,6 +2079,7 @@ test.each([
     });
     const result = await readListings({ cards, readPage, client });
     expect(result.jobs[0]).toMatchObject({
+      company: expectedCompany,
       location: locations,
       workModes: [workMode],
       salaryText: pay,

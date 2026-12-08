@@ -4,7 +4,7 @@ import { toJobSearchGoals, type JobDetail } from "@nestor/contracts";
 import type { JobSearchContext } from "./types";
 
 // Retires previous judgments when the listing-fit instructions change.
-export const LISTING_FIT_SCORER_VERSION = 21;
+export const LISTING_FIT_SCORER_VERSION = 22;
 const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -39,16 +39,47 @@ export function fitContextFingerprints(context: JobSearchContext) {
   const input = fitContextInput(context);
   // Country-list fallbacks also come from the saved answer bank.
   const { scorerVersion, person, goals } = input;
+  const legacyV14 = {
+    fingerprint: hash({ ...input, scorerVersion: 14 }),
+    scoringFingerprint: hash({ scorerVersion: 14, person, goals }),
+  };
+  // Version 21 omitted profile.timeZone from buildListingFitPerson. Recognize
+  // stored v21 (and v14) contexts without timeZone so upgrading a profile with
+  // a saved timeZone takes the scorer-bump path instead of marking cached
+  // Found/Hidden rows view-deferred.
+  const legacyContexts = [legacyV14];
+  if ("timeZone" in person) {
+    const { timeZone: _timeZone, ...personWithoutTimeZone } = person;
+    void _timeZone;
+    legacyContexts.push(
+      {
+        fingerprint: hash({
+          ...input,
+          scorerVersion: 21,
+          person: personWithoutTimeZone,
+        }),
+        scoringFingerprint: `${hash({ person: personWithoutTimeZone, goals })}:21`,
+      },
+      {
+        fingerprint: hash({
+          ...input,
+          scorerVersion: 14,
+          person: personWithoutTimeZone,
+        }),
+        scoringFingerprint: hash({
+          scorerVersion: 14,
+          person: personWithoutTimeZone,
+          goals,
+        }),
+      },
+    );
+  }
   return {
     // Keep the combined hash layout stable for stored fits.
     fingerprint: hash(input),
     scoringFingerprint: `${hash({ person, goals })}:${scorerVersion}`,
-    // Version 14 included the scorer version inside both hashes. Recognize
-    // that stored context when the person's scoring inputs still match.
-    legacyContext: {
-      fingerprint: hash({ ...input, scorerVersion: 14 }),
-      scoringFingerprint: hash({ scorerVersion: 14, person, goals }),
-    },
+    // Recognize legacy scorer formats when the person's scoring inputs still match.
+    legacyContext: legacyContexts,
   };
 }
 

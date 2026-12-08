@@ -33,11 +33,15 @@ export interface LegacyFitContext {
   scoringFingerprint: string;
 }
 
+export type LegacyFitContextInput =
+  | LegacyFitContext
+  | readonly LegacyFitContext[];
+
 export function syncFitContext(
   sql: Statements,
   fingerprint: string,
   scoringFingerprint: string | null = null,
-  legacyContext?: LegacyFitContext,
+  legacyContext?: LegacyFitContextInput,
 ): boolean {
   const before = sql(
     "SELECT fingerprint,scoring_fingerprint FROM fit_context WHERE id=1",
@@ -59,12 +63,19 @@ export function syncFitContext(
     scoringFingerprint !== null &&
     before?.scoring_fingerprint === scoringFingerprint;
   const inputsKey = scoringFingerprint?.split(":")[0];
+  const legacyContexts: readonly LegacyFitContext[] = legacyContext
+    ? Array.isArray(legacyContext)
+      ? legacyContext
+      : [legacyContext as LegacyFitContext]
+    : [];
   const sameScoringInputs =
     (scoringFingerprint?.includes(":") &&
       before?.scoring_fingerprint?.startsWith(`${inputsKey}:`)) ||
-    (legacyContext &&
-      (before?.fingerprint === legacyContext.fingerprint ||
-        before?.scoring_fingerprint === legacyContext.scoringFingerprint));
+    legacyContexts.some(
+      (legacy) =>
+        before?.fingerprint === legacy.fingerprint ||
+        before?.scoring_fingerprint === legacy.scoringFingerprint,
+    );
   const scorerChanged = !onlySavedAnswers && sameScoringInputs;
   sql(`INSERT INTO fit_context(id,fingerprint,scoring_fingerprint) VALUES (1,?,?)
     ON CONFLICT(id) DO UPDATE SET fingerprint=excluded.fingerprint,
