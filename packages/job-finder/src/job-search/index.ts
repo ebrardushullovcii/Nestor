@@ -1,8 +1,6 @@
 export { createJobSearchRunner } from "./runner";
-export {
-  createListingSearchEngine,
-  type JobSearchEngine,
-} from "./engine";
+export { hasActiveApplyWork } from "./fit-queue";
+export { createListingSearchEngine, type JobSearchEngine } from "./engine";
 export type {
   JobSearchContext,
   JobSearchRunner,

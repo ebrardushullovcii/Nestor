@@ -83,6 +83,7 @@ import {
   type ApplicationStore,
 } from "@nestor/db/applications";
 import {
+  createActivityControlStore,
   createJobSitesStore,
   createResumeStore,
   selectEffectiveSendOutcomes,
@@ -951,6 +952,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
   const activeWriteLeases = new Map<number, ResumeWriteLease>();
   const personSends = new Map<number, Set<AbortController>>();
   const waiting = new Map<number, number>();
+  const activityControl = createActivityControlStore(jobs);
+  const activityListeners = new Set<(active: boolean) => void>();
+  let lastKnownPaused = false;
+  let lastReportedActive = false;
   /** When each waiting page is read next, and until when it is read closely. */
   const watchPlan = new Map<number, { next: number; closeUntil: number }>();
   const watchClosely = (id: number) =>
@@ -998,6 +1003,48 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     settledBy: Date.now() - APPLICATION_FACTS_QUIET_MS,
     activeIds: active.keys(),
   });
+  const isActive = (): boolean => {
+    if (active.size > 0 || personSends.size > 0 || checkingUncertain.size > 0) {
+      return true;
+    }
+    if (stopped) return false;
+    try {
+      if (
+        applications.listWorkInState("running", 1).length > 0 ||
+        applications.listWorkInState("submitting", 1).length > 0
+      ) {
+        return true;
+      }
+      if (
+        !lastKnownPaused &&
+        !activityControl.read().paused &&
+        access().status() !== "blocked" &&
+        applications.hasClaimableWork(rejectedRequests, factsRecheck())
+      ) {
+        return true;
+      }
+    } catch {
+      // The underlying SQLite store may already be closed during teardown.
+    }
+    return false;
+  };
+  const notifyActivityChange = (): void => {
+    const busy = isActive();
+    if (busy === lastReportedActive) return;
+    lastReportedActive = busy;
+    for (const listener of [...activityListeners]) {
+      try {
+        listener(busy);
+      } catch {
+        /* An observer cannot interrupt Apply work. */
+      }
+    }
+  };
+  const readPaused = async (): Promise<boolean> => {
+    const paused = await deps.isPaused();
+    lastKnownPaused = paused;
+    return paused;
+  };
   /**
    * Applications the AI account refused go back in the queue, through the
    * same path as Try again: all of them once calls go through again, or the
@@ -3492,7 +3539,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       const preferEmployerCandidates = Boolean(
         ((finalOrigin && targetOrigin && finalOrigin !== targetOrigin) ||
           (entryOrigin && targetOrigin && entryOrigin !== targetOrigin)) &&
-          (!snapshotOrigin || snapshotOrigin === targetOrigin),
+        (!snapshotOrigin || snapshotOrigin === targetOrigin),
       );
       const ownBrowserUrlCandidates = preferEmployerCandidates
         ? [rawFinalUrl, rawEntryUrl, snapshot?.observation.pageUrl]
@@ -3503,8 +3550,8 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
             .find((url): url is string =>
               Boolean(
                 url &&
-                  !(targetHasQuery && url === safeTargetPath) &&
-                  isPublicEntryApplyUrl(url),
+                !(targetHasQuery && url === safeTargetPath) &&
+                isPublicEntryApplyUrl(url),
               ),
             )
         : null;
@@ -4011,7 +4058,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       return;
     }
     pumping = (async () => {
-      while (!stopped && active.size < capacity() && !(await deps.isPaused())) {
+      while (!stopped && active.size < capacity() && !(await readPaused())) {
         // While the AI account refuses calls, queued applications wait in
         // the queue instead of each failing; the periodic check claims one.
         if (access().status() === "blocked" && checksAllowed === 0) break;
@@ -4019,7 +4066,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           if (!applications.hasClaimableWork(rejectedRequests, factsRecheck()))
             break;
           await deps.waitForBrowserReady();
-          if (stopped || active.size >= capacity() || (await deps.isPaused()))
+          if (stopped || active.size >= capacity() || (await readPaused()))
             break;
           if (access().status() === "blocked" && checksAllowed === 0) break;
           browserReady = true;
@@ -4035,6 +4082,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       })
       .finally(() => {
         pumping = null;
+        notifyActivityChange();
         if (pumpAgain) {
           pumpAgain = false;
           wake();
@@ -4048,6 +4096,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
     controller: AbortController,
   ): Promise<void> {
     active.set(row.id, controller);
+    notifyActivityChange();
     return run(row, controller.signal)
       .then(() => {
         // A run that returned while its row still says it is working leaves
@@ -4099,6 +4148,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           onError(error);
         }
         wake();
+        notifyActivityChange();
       });
   }
 
@@ -4226,6 +4276,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         if (change.cause === "settings") {
           void refreshDeclarationQuestions().catch(onError);
           wake();
+          notifyActivityChange();
           return;
         }
         if (
@@ -4239,6 +4290,7 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
           if (!row || row.state === "stopped") controller.abort();
         }
         wake();
+        notifyActivityChange();
       });
       timer = setInterval(() => {
         void watch().catch(onError);
@@ -4283,6 +4335,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
         controller.abort();
       for (const controllers of personSends.values())
         for (const controller of controllers) controller.abort();
+      notifyActivityChange();
+    },
+    isActive,
+    onActivityChange(listener: (active: boolean) => void) {
+      activityListeners.add(listener);
+      return () => {
+        activityListeners.delete(listener);
+      };
     },
     wake,
     /**
@@ -4324,12 +4384,14 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       const controllers = personSends.get(id) ?? new Set<AbortController>();
       controllers.add(controller);
       personSends.set(id, controllers);
+      notifyActivityChange();
       try {
         await runClaimed(claimed, controller);
         return applications.getApplication(id)?.state === "submitted";
       } finally {
         controllers.delete(controller);
         if (!controllers.size) personSends.delete(id);
+        notifyActivityChange();
       }
     },
     checkAccess(taskId: number): Promise<boolean> {
@@ -4383,8 +4445,10 @@ export function createApplicationService(deps: ApplicationServiceDeps) {
       if (pending) return pending;
       const operation = runCheckUncertainSend(id).finally(() => {
         checkingUncertain.delete(id);
+        notifyActivityChange();
       });
       checkingUncertain.set(id, operation);
+      notifyActivityChange();
       return operation;
     },
     async stopApplication(id: number): Promise<boolean> {

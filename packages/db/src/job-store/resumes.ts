@@ -570,7 +570,11 @@ export function createResumeStore(store: JobStore): ResumeStore {
         ).run(jobId, writing, now);
         activeLeases.set(jobId, token);
         changed(jobId);
-        return { level: writing, updatedAt: new Date(now).toISOString(), token };
+        return {
+          level: writing,
+          updatedAt: new Date(now).toISOString(),
+          token,
+        };
       });
     },
 
@@ -919,14 +923,30 @@ export function createResumeStore(store: JobStore): ResumeStore {
     },
 
     saveListing(jobId, description, facts) {
-      sql(
-        `UPDATE job_details SET description = ?, facts_json = json_patch(
-           ?, json_object(
-             'employerPageLocation', json_extract(facts_json, '$.employerPageLocation'),
-             'listingLocation', json_extract(facts_json, '$.listingLocation')
-           )
-         ) WHERE job_id = ?`,
-      ).run(description, JSON.stringify(facts), jobId);
+      // Pre-writer live posting reads refresh description/facts for resume
+      // writing on already-shortlisted jobs; preserve the job's existing
+      // fit_stale so normal bulk shortlisting/resume writes never spuriously
+      // queue background fit_batch re-scores (while keeping prior fit_stale=1/5
+      // from employer-page location updates or explicit re-scores intact).
+      store.transaction(() => {
+        const prior = sql("SELECT fit_stale FROM jobs WHERE id = ?").get(
+          jobId,
+        ) as { fit_stale: number } | undefined;
+        sql(
+          `UPDATE job_details SET description = ?, facts_json = json_patch(
+             ?, json_object(
+               'employerPageLocation', json_extract(facts_json, '$.employerPageLocation'),
+               'listingLocation', json_extract(facts_json, '$.listingLocation')
+             )
+           ) WHERE job_id = ?`,
+        ).run(description, JSON.stringify(facts), jobId);
+        if (prior !== undefined) {
+          sql("UPDATE jobs SET fit_stale = ? WHERE id = ?").run(
+            prior.fit_stale,
+            jobId,
+          );
+        }
+      });
     },
 
     approve(jobId, pdfPath, sha256, expectedUpdatedAt) {

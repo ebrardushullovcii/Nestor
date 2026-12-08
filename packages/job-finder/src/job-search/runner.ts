@@ -4,8 +4,6 @@ import {
   getAiProviderAccessFailure,
   getRejectedModelRequest,
   isAiProviderAccessMessage,
-  isAiProviderRateLimited,
-  ModelRequestHttpError,
   withModelProviderProgress,
 } from "@nestor/ai-providers";
 import { traceEvent } from "@nestor/core/run-trace";
@@ -36,6 +34,11 @@ import {
   createFitRequests,
   createRecoveryFitLimit,
 } from "./fit-queue";
+import {
+  computeBackgroundFitBackoffMs,
+  createFitApplyCoordinator,
+  getAiProviderRateLimit,
+} from "./fit-apply-coordinator";
 import { fitContextFingerprints } from "./fit-input";
 import { createSearchPipeline } from "./pipeline";
 import {
@@ -77,74 +80,6 @@ const PROFILE_FIT_QUIET_MS = 10_000;
 const FIT_RETRY_INITIAL_MS = 5_000;
 const FIT_RETRY_MAX_MS = 5 * 60_000;
 const MAX_TIMEOUT_MS = 2_147_483_647;
-const BACKGROUND_FIT_INITIAL_BACKOFF_MS = 2_000;
-const BACKGROUND_FIT_MAX_BACKOFF_MS = 60_000;
-
-function getAiProviderRateLimit(
-  error: unknown,
-): { retryAfterMs: number | null; message: string } | null {
-  const queue: unknown[] = [error];
-  const visited = new Set<unknown>();
-  while (queue.length) {
-    const current = queue.shift();
-    if (!current || visited.has(current)) continue;
-    visited.add(current);
-    if (isAiProviderRateLimited(current)) {
-      let retryAfterMs: number | null = null;
-      let message = errorMessage(current);
-      const causeQueue: unknown[] = [current];
-      const seenCauses = new Set<unknown>();
-      while (causeQueue.length) {
-        const node = causeQueue.shift();
-        if (!node || seenCauses.has(node)) continue;
-        seenCauses.add(node);
-        if (node instanceof ModelRequestHttpError && node.status === 429) {
-          retryAfterMs = node.retryAfterMs;
-          message = node.message;
-          break;
-        }
-        if (node instanceof Error && node.cause) causeQueue.push(node.cause);
-      }
-      return { retryAfterMs, message };
-    }
-    if (current instanceof AggregateError) {
-      queue.push(...(current.errors as readonly unknown[]));
-    }
-    if (current instanceof Error && current.cause) {
-      queue.push(current.cause);
-    }
-  }
-  return null;
-}
-
-function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) {
-    return Promise.reject(
-      signal.reason instanceof Error
-        ? signal.reason
-        : new DOMException("Aborted", "AbortError"),
-    );
-  }
-  return new Promise<void>((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(
-        signal.reason instanceof Error
-          ? signal.reason
-          : new DOMException("Aborted", "AbortError"),
-      );
-    };
-    const timer = setTimeout(
-      () => {
-        signal.removeEventListener("abort", onAbort);
-        resolve();
-      },
-      Math.min(Math.max(0, ms), MAX_TIMEOUT_MS),
-    );
-    timer.unref();
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-}
 
 export function createJobSearchRunner(
   deps: JobSearchRunnerDeps,
@@ -240,9 +175,25 @@ export function createJobSearchRunner(
     if (aiAccess.status() === "blocked") fitRefused = true;
     return fitRefused;
   };
+  const applyCoordinator = createFitApplyCoordinator({
+    store: deps.store,
+    lifetimeSignal: fitLifetime.signal,
+    ...(deps.isApplyActive ? { isApplyActive: deps.isApplyActive } : {}),
+    ...(deps.onApplyActivityChange
+      ? { onApplyActivityChange: deps.onApplyActivityChange }
+      : {}),
+    canResume: () =>
+      !recovery && !active && !fitRequestRejected && !fitAccessBlocked(),
+    onDeferred: clearFitContinuation,
+    onResume: () => scheduleFit(300),
+  });
   const scheduleFit = (delay = 300, failedWithoutProgress = false) => {
     if (fitLifetime.signal.aborted || fitRequestRejected || fitAccessBlocked())
       return;
+    if (!active && applyCoordinator.isApplyActive()) {
+      applyCoordinator.defer();
+      return;
+    }
     // Overlapping drains can finish the same live queue. Count its wait once.
     if (failedWithoutProgress && continuation) return;
     const wait = failedWithoutProgress ? fitRetryDelay : delay;
@@ -424,9 +375,19 @@ export function createJobSearchRunner(
   };
   deps.store.onChange((change) => {
     if (fitLifetime.signal.aborted) return;
+    if (change.cause === "application") {
+      if (applyCoordinator.deferred && !applyCoordinator.isApplyActive())
+        applyCoordinator.tryResume();
+      else if (applyCoordinator.isApplyActive())
+        applyCoordinator.noteApplyBusy();
+      return;
+    }
     if (change.cause === "profile" || change.cause === "settings") {
       scheduleProfileFit();
       return;
+    }
+    if (change.cause === "application_fit" && visibleIds.length) {
+      deps.store.requestDeferredFits(visibleIds);
     }
     // Employer-page evidence marks one row stale and emits a fit change.
     // Completed scores also emit fit changes, but are no longer due for fit.
@@ -439,6 +400,18 @@ export function createJobSearchRunner(
       change.cause === "application_fit" ||
       locationChanged
     ) {
+      if (
+        change.cause === "application_fit" &&
+        !deps.store.unscoredJobIds(1).length
+      ) {
+        return;
+      }
+      if (!active && applyCoordinator.isApplyActive()) {
+        applyCoordinator.defer({
+          needsContextSync: change.cause === "saved_answers",
+        });
+        return;
+      }
       if (recovery) {
         const pending = recovery;
         const continueFit = () => {
@@ -663,7 +636,8 @@ export function createJobSearchRunner(
       const countQueued = () => {
         let total = 0;
         for (const lane of [lanes.read, lanes.collect])
-          for (const bucket of lane.hosts.values()) total += bucket.entries.length;
+          for (const bucket of lane.hosts.values())
+            total += bucket.entries.length;
         return total;
       };
       const pumpLane = (lane: {
@@ -1449,6 +1423,7 @@ export function createJobSearchRunner(
         ? Promise.resolve(structuredClone(active.record))
         : active.starting!;
     const settings = JobSearchSettingsSchema.parse(input);
+    applyCoordinator.clearDefer();
     recovery?.controller.abort();
     let setReady!: (fits: FitQueue | null) => void;
     const ready = new Promise<FitQueue | null>((resolve) => {
@@ -1737,6 +1712,8 @@ export function createJobSearchRunner(
     },
     stop() {
       clearFitContinuation();
+      applyCoordinator.clearDefer();
+      applyCoordinator.noteApplyBusy();
       clearRateLimitContinuationTimer();
       recovery?.controller.abort();
       clearProfileFitRefresh();
@@ -1781,6 +1758,7 @@ export function createJobSearchRunner(
     },
     suspend() {
       clearFitContinuation();
+      applyCoordinator.dispose();
       clearRateLimitContinuationTimer();
       recovery?.controller.abort();
       fitLifetime.abort();
@@ -1845,7 +1823,8 @@ export function createJobSearchRunner(
               ))
                 recoveryBackgroundIds.add(id);
             }
-            if (refreshedIds.length) live.refresh(refreshedIds, visibleIds, true);
+            if (refreshedIds.length)
+              live.refresh(refreshedIds, visibleIds, true);
           } else if (active?.fits && !active.controller.signal.aborted) {
             enqueueSavedFits(active.fits, true, true);
           }
@@ -1878,6 +1857,7 @@ export function createJobSearchRunner(
                 context = await readFitContext(controller.signal);
               } while (sentFits.paused);
               const contextChanged = syncFitContextForView(context);
+              applyCoordinator.clearContextSync();
               // Use the live queue, so recovery and discovery cannot score a job twice.
               if (run && !run.controller.signal.aborted && liveFits) {
                 const before = liveFits.scored;
@@ -1905,7 +1885,7 @@ export function createJobSearchRunner(
 
               // Search takes over dispatch at begin(). Startup and viewport-triggered
               // passes only drain READY_FOR_FIT rows, never waking a full-DB
-              // background sweep.
+              // background sweep, and yield completely while Apply workers are active.
               while (
                 !controller.signal.aborted &&
                 !fitRequestRejected &&
@@ -1913,6 +1893,10 @@ export function createJobSearchRunner(
               ) {
                 const ids = deps.store.unscoredJobIds(Number.MAX_SAFE_INTEGER);
                 if (!ids.length) break;
+                if (applyCoordinator.isApplyActive()) {
+                  applyCoordinator.defer({ remainingCount: ids.length });
+                  break;
+                }
                 recoveryRefreshRequested = false;
                 const backgroundIds = new Set<number>(
                   deps.store.backgroundFitJobIds(Number.MAX_SAFE_INTEGER),
@@ -1946,8 +1930,16 @@ export function createJobSearchRunner(
                       parkRejectedRequest();
                       return;
                     }
+                    const accessFailure = getAiProviderAccessFailure(error);
+                    if (accessFailure) {
+                      hardFailed = true;
+                      recoveryError =
+                        noteFitFailure(error) ?? accessFailure.message;
+                      notify();
+                      return;
+                    }
                     const limitHit = getAiProviderRateLimit(error);
-                    if (limitHit && backgroundIds.size > 0) {
+                    if (limitHit) {
                       rateLimited = limitHit;
                       passController.abort();
                       return;
@@ -1966,7 +1958,9 @@ export function createJobSearchRunner(
                     laneLimit: createRecoveryFitLimit(
                       deps.store,
                       () =>
-                        backgroundRateLimitAttempts > 0 || providerWaits.size > 0,
+                        backgroundRateLimitAttempts > 0 ||
+                        providerWaits.size > 0,
+                      applyCoordinator.isApplyActive,
                     ),
                   },
                 );
@@ -1997,18 +1991,19 @@ export function createJobSearchRunner(
                     retryAfterMs: number | null;
                     message: string;
                   };
-                  backgroundRateLimitAttempts += 1;
-                  const delayMs =
-                    hit.retryAfterMs !== null
-                      ? Math.max(0, hit.retryAfterMs)
-                      : Math.min(
-                          BACKGROUND_FIT_MAX_BACKOFF_MS,
-                          BACKGROUND_FIT_INITIAL_BACKOFF_MS *
-                            2 ** (backgroundRateLimitAttempts - 1),
-                        );
                   const remainingCount = deps.store.unscoredJobIds(
                     Number.MAX_SAFE_INTEGER,
                   ).length;
+                  if (remainingCount === 0) break;
+                  if (applyCoordinator.isApplyActive()) {
+                    applyCoordinator.defer({ remainingCount });
+                    break;
+                  }
+                  backgroundRateLimitAttempts += 1;
+                  const delayMs = computeBackgroundFitBackoffMs(
+                    hit,
+                    backgroundRateLimitAttempts,
+                  );
                   traceEvent("fit_background_rate_limit_backoff", {
                     kind: "provider_http_429",
                     attempt: backgroundRateLimitAttempts,
@@ -2017,8 +2012,30 @@ export function createJobSearchRunner(
                     remainingCount,
                     reason: hit.message,
                   });
-                  await sleepAbortable(delayMs, controller.signal);
+                  await applyCoordinator.waitRateLimitBackoff(
+                    delayMs,
+                    controller.signal,
+                  );
+                  if (controller.signal.aborted) break;
+                  if (applyCoordinator.isApplyActive()) {
+                    const remainingAfterWait = deps.store.unscoredJobIds(
+                      Number.MAX_SAFE_INTEGER,
+                    ).length;
+                    if (remainingAfterWait > 0)
+                      applyCoordinator.defer({
+                        remainingCount: remainingAfterWait,
+                      });
+                    break;
+                  }
                   continue;
+                }
+                if (fits.yielded) {
+                  const remaining = deps.store.unscoredJobIds(
+                    Number.MAX_SAFE_INTEGER,
+                  ).length;
+                  if (remaining > 0)
+                    applyCoordinator.defer({ remainingCount: remaining });
+                  break;
                 }
                 if (recoveryRefreshRequested) {
                   recoveryRefreshRequested = false;
@@ -2026,7 +2043,11 @@ export function createJobSearchRunner(
                 }
                 break;
               }
-              if (needsAnotherPass && !controller.signal.aborted)
+              if (
+                needsAnotherPass &&
+                !controller.signal.aborted &&
+                !applyCoordinator.deferred
+              )
                 scheduleFit(
                   FIT_RETRY_INITIAL_MS,
                   hadUnansweredJobs && totalScored === 0,
@@ -2058,6 +2079,8 @@ export function createJobSearchRunner(
           recoveryBackgroundIds = null;
           if (recovery?.controller === controller) recovery = null;
           notify();
+          if (applyCoordinator.deferred && !applyCoordinator.isApplyActive())
+            applyCoordinator.tryResume();
         });
       recovery = { controller, result };
       notify();

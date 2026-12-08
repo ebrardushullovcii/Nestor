@@ -3473,14 +3473,23 @@ it.each(["submit", "ledger", "person", "skip", "stop preparation"] as const)(
         expect(applications.reportSendByPerson(row.id, receipt)).toBe(true);
       }
     }
-    const invalidated = [
-      found,
+    const readyInvalidated = [
       shortlisted,
       approved,
       ...(stopped ? [original] : []),
     ];
-    expect(new Set(jobs.unscoredJobIds(10))).toEqual(new Set(invalidated));
-    for (const id of invalidated)
+    const allInvalidated = [found, ...readyInvalidated];
+    // Active pipeline rows (shortlisted/resume) auto-queue (fit_stale=1);
+    // unviewed found siblings stay view-deferred (fit_stale=4) until viewed.
+    expect(new Set(jobs.unscoredJobIds(10))).toEqual(new Set(readyInvalidated));
+    expect(
+      jobs.sql("SELECT fit_stale FROM jobs WHERE id=?").get(found),
+    ).toEqual({ fit_stale: 4 });
+    expect(
+      jobs.listJobs({ stage: "found" }).rows.find((item) => item.id === found)
+        ?.fitStale,
+    ).toBe(false);
+    for (const id of allInvalidated)
       expect(jobs.getJob(id)).toMatchObject({
         fitScore: 52,
         fitSummary: "Earlier fit",
@@ -3494,7 +3503,10 @@ it.each(["submit", "ledger", "person", "skip", "stop preparation"] as const)(
       "resume",
       "shortlisted",
     ]);
-    expect(new Set(changes[0]?.ids)).toEqual(new Set(invalidated));
+    expect(new Set(changes[0]?.ids)).toEqual(new Set(allInvalidated));
+    // Viewing the deferred found sibling promotes ONLY it into unscoredJobIds.
+    expect(jobs.requestDeferredFits([found])).toEqual([found]);
+    expect(new Set(jobs.unscoredJobIds(10))).toEqual(new Set(allInvalidated));
     const facts = readFitCompanyApplicationHistory(jobs, ["Camunda"]).get(
       "camunda",
     );
@@ -5812,4 +5824,195 @@ it("followSendLedger accepts a prior-attempt receipt on the same application and
     attempt: 2,
   });
   expect(jobs.getJob(rowB.jobId)?.stage).toBe("applied");
+});
+
+it("shortlisting, pre-writer listing refresh, and submission never spuriously mark applied jobs, unrelated jobs, or unviewed found siblings fit_stale=1", () => {
+  const { jobs, applications } = open();
+  const resumes = createResumeStore(jobs);
+
+  const saved = jobs.saveFoundJobs({
+    searchId: null,
+    jobs: [
+      // Target job + 2 active pipeline siblings + 60 unviewed found siblings at Acme Corp
+      ...Array.from({ length: 63 }, (_, index) => ({
+        title: `Systems Engineer ${index}`,
+        company: index % 2 === 0 ? "Acme Corp" : "Acme, Inc.",
+        location: "Remote",
+        workModes: ["remote" as const],
+        url: `https://board.example.test/acme/${index}`,
+        applyUrl: "https://board.example.test/apply/generic",
+        sourceId: "board",
+        sourceLabel: "Board",
+        sourceJobId: `acme-${index}`,
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: `Original discovery description ${index}.`,
+      })),
+      // 10 unrelated employer jobs
+      ...Array.from({ length: 10 }, (_, index) => ({
+        title: `Platform Engineer ${index}`,
+        company: `Other Studio ${index}`,
+        location: "Remote",
+        workModes: ["remote" as const],
+        url: `https://board.example.test/other/${index}`,
+        applyUrl: null,
+        sourceId: "board",
+        sourceLabel: "Board",
+        sourceJobId: `other-${index}`,
+        postedAt: null,
+        salaryText: null,
+        salaryMin: null,
+        salaryMax: null,
+        salaryCurrency: null,
+        seniority: null,
+        employmentType: null,
+        summary: null,
+        description: `Unrelated description ${index}.`,
+      })),
+    ],
+  }).added;
+
+  const targetId = saved[0]!;
+  const shortlistedSibling = saved[1]!;
+  const resumeSibling = saved[2]!;
+  const foundSiblings = saved.slice(3, 63);
+  const unrelatedIds = saved.slice(63);
+
+  jobs.setFit(
+    saved.map((id) => ({
+      id,
+      score: 80,
+      summary: "Cached fit",
+      reasons: [],
+      gaps: [],
+    })),
+  );
+  const staleOf = (id: number) =>
+    (
+      jobs.sql("SELECT fit_stale FROM jobs WHERE id = ?").get(id) as {
+        fit_stale: number;
+      }
+    ).fit_stale;
+
+  // 1. Shortlisting and approving resumes must leave fit_stale = 0 everywhere.
+  jobs.setStage([targetId, shortlistedSibling], "shortlisted");
+  approveOriginalResumesForTests(jobs, [targetId, resumeSibling]);
+  expect(jobs.unscoredJobIds(100)).toEqual([]);
+  expect(staleOf(targetId)).toBe(0);
+
+  // 2. Pre-writer live posting read (resumes.saveListing) refreshes description &
+  // fullListingRead without spuriously flipping fit_stale to 1.
+  const targetDetail = jobs.getJob(targetId)!;
+  resumes.saveListing(
+    targetId,
+    "Richer live posting text fetched during vetting.",
+    {
+      ...targetDetail.facts,
+      fullListingRead: true,
+      keySkills: ["TypeScript", "SQLite"],
+    },
+  );
+  expect(staleOf(targetId)).toBe(0);
+  expect(jobs.getJob(targetId)?.description).toBe(
+    "Richer live posting text fetched during vetting.",
+  );
+  expect(jobs.unscoredJobIds(100)).toEqual([]);
+
+  // Pre-writer saveListing must still preserve an explicit fit_stale=1 (e.g. employerPageLocation).
+  jobs.recordEmployerPageLocation(shortlistedSibling, {
+    pageUrl: "https://acme.example.test/jobs/1",
+    quote: "Remote within EU",
+  });
+  expect(staleOf(shortlistedSibling)).toBe(1);
+  const siblingDetail = jobs.getJob(shortlistedSibling)!;
+  resumes.saveListing(shortlistedSibling, "Refreshed sibling text.", {
+    ...siblingDetail.facts,
+    fullListingRead: true,
+  });
+  expect(staleOf(shortlistedSibling)).toBe(1);
+  // Reset sibling back to cached 0 before testing submission invalidation.
+  jobs.setFit([
+    {
+      id: shortlistedSibling,
+      score: 79,
+      summary: "Refreshed",
+      reasons: [],
+      gaps: [],
+    },
+  ]);
+
+  // 3. Submitting targetId updates apply_url (authoritative requisition URL) and
+  // runs invalidateEmployerFits:
+  // - submitted targetId stays fit_stale=0 (never stuck at 1 after stage='applied')
+  // - 60 unviewed found siblings become fit_stale=4 (view-deferred, 0 in unscoredJobIds / fitCounts)
+  // - ONLY the 2 active pipeline siblings (shortlisted + resume) become fit_stale=1
+  // - all 10 unrelated-employer jobs stay fit_stale=0
+  applications.applyJobs({ selection: { ids: [targetId] } });
+  const row = applications.claimNext()!;
+  applications.beginSubmission(row.id, row.attempt);
+  const at = "2026-12-08T01:00:00.000Z";
+  expect(
+    applications.recordSubmission(
+      row.id,
+      row.attempt,
+      SubmissionOutcomeRecordSchema.parse({
+        id: "receipt-hygiene-1",
+        preflightId: "pf_hygiene_1",
+        idempotencyKey: "idem_hygiene_1",
+        authorityEnvelopeId: "env_hygiene_1",
+        authorityRevision: 1,
+        jobId: String(row.jobId),
+        applicationRecordId: `application_${row.id}`,
+        runId: `application_run_${row.id}`,
+        resultId: `application_${row.id}_attempt_${row.attempt}`,
+        outcome: "submitted",
+        attemptedAt: at,
+        verifiedAt: at,
+        evidence: [
+          {
+            id: "ev_1",
+            kind: "employer_site_state",
+            observedAt: at,
+            destination: {
+              origin: "https://ats.acme.example.test",
+              safePath: "/jobs/req-98765/confirmation",
+            },
+            artifactRefId: null,
+            summary: "Application received.",
+          },
+        ],
+        retry: { eligible: false, blockReason: "submission_confirmed" },
+      }),
+    ),
+  ).toBe(true);
+
+  expect(jobs.getJob(targetId)?.stage).toBe("applied");
+  expect(jobs.getJob(targetId)?.applyUrl).toBe(
+    "https://ats.acme.example.test/jobs/req-98765/confirmation",
+  );
+  expect(staleOf(targetId)).toBe(0);
+  expect(staleOf(shortlistedSibling)).toBe(1);
+  expect(staleOf(resumeSibling)).toBe(1);
+  for (const siblingId of foundSiblings) {
+    expect(staleOf(siblingId)).toBe(4);
+  }
+  for (const unrelatedId of unrelatedIds) {
+    expect(staleOf(unrelatedId)).toBe(0);
+  }
+  expect(jobs.unscoredJobIds(100).toSorted((a, b) => a - b)).toEqual(
+    [shortlistedSibling, resumeSibling].toSorted((a, b) => a - b),
+  );
+  expect(jobs.fitCounts()).toEqual({ checking: 0, rechecking: 0 });
+
+  // Viewing 2 of the 60 found siblings promotes ONLY those 2 to fit_stale=1.
+  const viewed = foundSiblings.slice(0, 2);
+  expect(jobs.requestDeferredFits(viewed)).toEqual(viewed);
+  for (const id of viewed) expect(staleOf(id)).toBe(1);
+  for (const id of foundSiblings.slice(2)) expect(staleOf(id)).toBe(4);
 });

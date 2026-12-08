@@ -607,10 +607,23 @@ export function openJobStore(
         const syncedLocation = normalizeSyncedEmployerLocation(evidence);
         const { stage } = syncedLocation
           ? (sql(
-              "UPDATE jobs SET location=?, fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=? RETURNING stage",
+              `UPDATE jobs
+               SET location=?,
+                   fit_stale=CASE
+                     WHEN stage='applied' OR hide_owner='closed_listing' THEN fit_stale
+                     WHEN fit_stale=5 THEN 5
+                     ELSE 1
+                   END
+               WHERE id=? RETURNING stage`,
             ).get(syncedLocation, jobId) as { stage: JobStage })
           : (sql(
-              "UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=? RETURNING stage",
+              `UPDATE jobs
+               SET fit_stale=CASE
+                 WHEN stage='applied' OR hide_owner='closed_listing' THEN fit_stale
+                 WHEN fit_stale=5 THEN 5
+                 ELSE 1
+               END
+               WHERE id=? RETURNING stage`,
             ).get(jobId) as { stage: JobStage });
         notify({ cause: "fit", stages: [stage], ids: [jobId], searchId: null });
       });

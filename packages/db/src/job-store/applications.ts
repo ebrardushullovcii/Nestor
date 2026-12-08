@@ -1878,6 +1878,11 @@ export type SavedAnswersStore = ReturnType<typeof createSavedAnswersStore>;
 
 /**
  * Queue the employer's listings in the same transaction as the new history.
+ * Active pipeline rows (`shortlisted`, `resume`) refresh automatically once
+ * Apply is idle (`fit_stale = 1`); already-scored `found` rows stay
+ * view-deferred (`fit_stale = 4`) until viewed in Find Jobs, avoiding
+ * hundreds-of-jobs mid-wave `fit_stale=1` churn while keeping explicit
+ * user-requested re-scores (`fit_stale = 5`) and already-queued rows intact.
  * Keep the model's previous score visible until it can judge the new facts.
  */
 export function invalidateEmployerFits(
@@ -1890,7 +1895,9 @@ export function invalidateEmployerFits(
 
   const { sql } = store;
   const companies = sql(
-    "SELECT DISTINCT company FROM jobs WHERE stage IN ('found', 'shortlisted', 'resume')",
+    `SELECT DISTINCT company FROM jobs
+     WHERE stage IN ('found', 'shortlisted', 'resume')
+       AND hide_owner IS NOT 'closed_listing'`,
   ).all() as { company: string }[];
   const matching = companies
     .filter((row) => normalizeEmployerKey(row.company) === key)
@@ -1898,17 +1905,39 @@ export function invalidateEmployerFits(
   if (!matching.length) return;
 
   const rows = sql(
-    `UPDATE jobs SET fit_stale = CASE WHEN fit_stale = 5 THEN 5 ELSE 1 END
+    `UPDATE jobs SET fit_stale = CASE
+       WHEN fit_stale = 5 THEN 5
+       WHEN stage IN ('shortlisted', 'resume') THEN 1
+       WHEN fit_stale IN (1, 2) THEN fit_stale
+       WHEN fit_score >= 0 THEN 4
+       ELSE fit_stale
+     END
      WHERE stage IN ('found', 'shortlisted', 'resume')
+       AND hide_owner IS NOT 'closed_listing'
        AND company IN (SELECT value FROM json_each(?))
-     RETURNING id, stage`,
-  ).all(JSON.stringify(matching)) as { id: number; stage: JobStage }[];
+     RETURNING id, stage, fit_stale, fit_score`,
+  ).all(JSON.stringify(matching)) as {
+    id: number;
+    stage: JobStage;
+    fit_stale: number;
+    fit_score: number;
+  }[];
   if (!rows.length) return;
   const jobIds = rows.map(({ id }) => id);
+  const readyCount = rows.filter(
+    (row) =>
+      row.fit_score === -1 ||
+      row.fit_stale === 1 ||
+      row.fit_stale === 2 ||
+      row.fit_stale === 5,
+  ).length;
+  const deferredCount = rows.filter((row) => row.fit_stale === 4).length;
   traceEvent("fit_employer_invalidated", {
     company,
     jobIds,
     count: jobIds.length,
+    readyCount,
+    deferredCount,
     ...(triggerApplicationId != null ? { triggerApplicationId } : {}),
   });
   store.notify({

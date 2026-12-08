@@ -2118,7 +2118,7 @@ test("Fit reads confirmed sends and Apply skips across employer suffixes", async
   insert.get(uncertain, "uncertain", timestamp, timestamp, null);
   const skippedRow = insert.get(
     skipped,
-    "running",
+    "needs_you",
     timestamp,
     timestamp,
     null,
@@ -2193,8 +2193,13 @@ test("Fit reads confirmed sends and Apply skips across employer suffixes", async
   });
   expect(await runner.scoreUnscored()).toBe(affected.length + 1);
   const rechecks = engine.fitJobs.mock.calls.slice(1).map(([input]) => input);
-  expect(rechecks[0]).toMatchObject({ prefixWarm: false, jobs: [expect.anything()] });
-  expect(rechecks.flatMap(({ jobs }) => jobs.map(({ id }) => id)).toSorted()).toEqual(affected.toSorted());
+  expect(rechecks[0]).toMatchObject({
+    prefixWarm: false,
+    jobs: [expect.anything()],
+  });
+  expect(
+    rechecks.flatMap(({ jobs }) => jobs.map(({ id }) => id)).toSorted(),
+  ).toEqual(affected.toSorted());
   expect(store.getJob(fresh)?.fitScore).toBe(82);
   expect(store.getJob(sent)?.fitStale).toBe(false);
   for (const id of affected)
@@ -2216,11 +2221,12 @@ test.each(["finish", "stop", "suspend"] as const)(
       number,
     ];
     await runner.scoreUnscored();
-    store.setStage([approved], "shortlisted");
+    store.setStage([approved, related], "shortlisted");
     approveOriginalResumesForTests(store, [approved]);
     const applications = createApplicationStore(store);
     applications.applyJobs({ selection: { ids: [approved] } });
     const attempt = applications.claimNext()!;
+    applications.block(attempt.id, attempt.attempt, "");
     const [unrelated] = store.saveFoundJobs({
       searchId: null,
       jobs: [{ ...found(card("unrelated")), company: "Other Employer" }],
@@ -2331,11 +2337,12 @@ test("Apply promotes a stale employer sibling ahead of an in-progress unscored b
       gaps: [],
     })),
   );
-  store.setStage([attempted], "shortlisted");
+  store.setStage([attempted, sibling], "shortlisted");
   approveOriginalResumesForTests(store, [attempted]);
   const applications = createApplicationStore(store);
   applications.applyJobs({ selection: { ids: [attempted] } });
   const attempt = applications.claimNext()!;
+  applications.block(attempt.id, attempt.attempt, "");
   const model = scriptedFit(engine);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
@@ -2472,9 +2479,9 @@ test("a burst of saved profile edits scores the latest inputs, visible and short
       ready,
     ]);
     expect(store.unscoredJobIds(10)).toHaveLength(0);
-    expect(store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(high)).toEqual(
-      { fit_stale: 4 },
-    );
+    expect(
+      store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(high),
+    ).toEqual({ fit_stale: 4 });
     expect(store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(low)).toEqual(
       { fit_stale: 4 },
     );
@@ -4556,9 +4563,9 @@ test("prioritizeFit promotes and scores only requested viewport IDs without waki
   expect(scoredIds).toEqual(viewport);
   // All other 57 found rows remain view-deferred (fit_stale=4) and untouched.
   for (const id of ids) {
-    const row = store
-      .sql("SELECT fit_stale FROM jobs WHERE id=?")
-      .get(id) as { fit_stale: number };
+    const row = store.sql("SELECT fit_stale FROM jobs WHERE id=?").get(id) as {
+      fit_stale: number;
+    };
     expect(row.fit_stale).toBe(viewport.includes(id) ? 0 : 4);
   }
   expect(store.unscoredJobIds(100)).toEqual([]);
@@ -4777,7 +4784,11 @@ test("fit-queue keeps prompt prefix warm and fans out subsequent batches when a 
   await pass;
   // The single omitted job stays unscored for retry while all other 119 jobs succeeded.
   expect(store.unscoredJobIds(200)).toEqual([omittedId]);
-  expect(ids.filter((id) => id !== omittedId).every((id) => store.getJob(id)?.fitScore === 76)).toBe(true);
+  expect(
+    ids
+      .filter((id) => id !== omittedId)
+      .every((id) => store.getJob(id)?.fitScore === 76),
+  ).toBe(true);
 });
 
 test("restarting while a running search already settled one source as partial with a persisted HTTP 429 continuation resumes cleanly and settles after retryAt", async () => {
@@ -5208,7 +5219,8 @@ test("first fresh search wave dispatches a fast 2-job lead batch immediately to 
 test("a newly started search wires current visibleIds into its fit queue immediately", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const { engine, runner, store } = setup();
-  const holdSource = deferred<Awaited<ReturnType<JobSearchEngine["collectSource"]>>>();
+  const holdSource =
+    deferred<Awaited<ReturnType<JobSearchEngine["collectSource"]>>>();
   const seeded = seedBacklog(store, 4, "Complete listing: requires SQL.");
   const visibleId = seeded[2]!;
   engine.collectSource.mockImplementation(() => holdSource.promise);
@@ -5590,7 +5602,10 @@ test("enforces a shared searchPages cap across browser collection and streamed b
     readStarted.resolve();
     try {
       return Promise.resolve({
-        jobs: cards.map((c) => ({ ...found(c), sourceJobId: c.cardFingerprint })),
+        jobs: cards.map((c) => ({
+          ...found(c),
+          sourceJobId: c.cardFingerprint,
+        })),
         failures: [],
       });
     } finally {
@@ -5825,7 +5840,9 @@ test("viewport deferred fit enqueue does not consume the fresh discovery lead ba
         gaps: [],
       },
     ]);
-    store.sql("UPDATE jobs SET fit_stale = 4 WHERE id = ?").run(deferredSavedId);
+    store
+      .sql("UPDATE jobs SET fit_stale = 4 WHERE id = ?")
+      .run(deferredSavedId);
 
     const holdCollection = deferred<void>();
     const freshA: ListingCard = {
