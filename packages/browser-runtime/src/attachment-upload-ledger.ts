@@ -5,6 +5,7 @@ import type { RawApplyPage, RawApplyUpload } from "@nestor/contracts";
 import {
   installMutationResponseBodyObserver,
   inspectPageMutationResponse,
+  readPageMutationResponseText,
 } from "./mutation-response-body";
 import { mutationResponseSaysError } from "./mutation-response";
 
@@ -382,8 +383,24 @@ async function settle(page: Page, record: UploadRecord, response: Response) {
   const { judgment, body } = await inspectPageMutationResponse(page, response);
   if (judgment === "refused") {
     record.status = "rejected";
-    if (!record.carriesFile && record.httpStatus < 400)
-      record.refusalBody = body;
+    if (!record.carriesFile) {
+      if (body !== null && body !== undefined) {
+        record.refusalBody = body;
+      } else if (record.httpStatus >= 400) {
+        const rawText = await readPageMutationResponseText(
+          page,
+          response,
+        ).catch(() => null);
+        const trimmed = rawText?.trim();
+        if (trimmed) {
+          try {
+            record.refusalBody = JSON.parse(trimmed);
+          } catch {
+            record.refusalBody = trimmed;
+          }
+        }
+      }
+    }
     return;
   }
   if (record.carriesFile && judgment !== "accepted") {
@@ -498,6 +515,32 @@ function refusesAttachment(body: unknown, name: string, depth = 0): boolean {
   );
 }
 
+/**
+ * True when a non-carrier HTTP error body reflects an emailed security-code,
+ * verification, or anti-bot form-submit refusal rather than an attachment error.
+ * Never matches empty/unreadable bodies or bodies that refuse the attachment.
+ */
+function isNonAttachmentVerificationFormRefusal(
+  body: unknown,
+  name: string,
+  depth = 0,
+): boolean {
+  if (depth > 8 || body === null || body === undefined) return false;
+  if (refusesAttachment(body, name)) return false;
+  if (typeof body === "string") {
+    return /\b(?:security code|verification code|emailed code|email verification|enter the code|check your email|one[- ]time (?:code|passcode)|verify your email|confirm your email|verification required|invalid (?:security |verification )?code|captcha|turnstile)\b/iu.test(
+      body,
+    );
+  }
+  if (typeof body !== "object") return false;
+  return Object.entries(body as Record<string, unknown>).some(
+    ([key, value]) =>
+      /(?:security|verification|email|otp|captcha|turnstile).*code|security_code|verification_code|email_verification/iu.test(
+        key,
+      ) || isNonAttachmentVerificationFormRefusal(value, name, depth + 1),
+  );
+}
+
 /** The server's word on one chosen file; the module comment has the rules. */
 function attachmentUploadEvidence(
   page: Page,
@@ -583,9 +626,16 @@ function attachmentUploadEvidence(
         (record.carriesFile ||
           (!record.aborted &&
             (record.httpStatus === undefined ||
-              record.httpStatus >= 400 ||
               record.blocked ||
-              refusesAttachment(record.refusalBody, name)))),
+              refusesAttachment(record.refusalBody, name) ||
+              (record.httpStatus >= 400 &&
+                !(
+                  lastCarrier?.status === "accepted" &&
+                  isNonAttachmentVerificationFormRefusal(
+                    record.refusalBody,
+                    name,
+                  )
+                ))))),
     )
   )
     return evidence("rejected");

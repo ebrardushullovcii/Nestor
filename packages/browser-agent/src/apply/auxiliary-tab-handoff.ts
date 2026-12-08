@@ -577,7 +577,14 @@ export function reconcileReviewFormBucket(input: {
       },
     });
   }
-  for (const [index, row] of (sendingForm
+  const REVIEW_SUMMARY_STEP_RE =
+    /\b(?:review(?:\s+(?:and|&)\s+submit|\s+your\s+application|\s+application)?|summary|confirm(?:ation)?)\b/iu;
+  const allowNewSummaryEntries =
+    (next.step.index ?? 0) >= 2 ||
+    Boolean(next.step.label && REVIEW_SUMMARY_STEP_RE.test(next.step.label)) ||
+    Boolean(next.title && REVIEW_SUMMARY_STEP_RE.test(next.title)) ||
+    next.headings.some((heading) => REVIEW_SUMMARY_STEP_RE.test(heading.text));
+  for (const [index, row] of (sendingForm || !allowNewSummaryEntries
     ? []
     : (next.summaryRows ?? [])
   ).entries()) {

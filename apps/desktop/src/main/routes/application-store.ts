@@ -1,5 +1,6 @@
 import { traceEvent } from "@nestor/core/run-trace";
 import {
+  AiBehaviorPreferenceSchema,
   ApplicationListPageSchema,
   ApplicationListQuerySchema,
   ApplyJobsInputSchema,
@@ -72,6 +73,9 @@ export async function executeApplicationStoreCommand(
           "The person paused background work. Resume it before applying.",
         );
       noteExplicitUserStart();
+      const employerWeeklyLimit = AiBehaviorPreferenceSchema.parse(
+        settings.aiBehavior ?? {},
+      ).applying.maxApplicationsPerEmployerPerWeek;
       return ApplyJobsQueueResultSchema.parse(
         store.applyJobs(
           value,
@@ -82,6 +86,7 @@ export async function executeApplicationStoreCommand(
             : (settings.applicationAutomationMode ??
                 DEFAULT_APPLICATION_APPLY_MODE),
           instruction,
+          { maxApplicationsPerEmployerPerWeek: employerWeeklyLimit },
         ),
       );
     }

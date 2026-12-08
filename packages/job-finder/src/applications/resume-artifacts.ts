@@ -93,6 +93,38 @@ export function applicationResumeText(document: ResumeRenderDocument): string {
     .join("\n");
 }
 
+/** Skill tokens listed in the rendered resume's skills sections, deduplicated in order. */
+export function applicationResumeSkills(
+  document: ResumeRenderDocument,
+): string[] {
+  const seen = new Set<string>();
+  const skills: string[] = [];
+  const addLine = (raw: string | null | undefined) => {
+    const trimmed = raw?.trim();
+    if (!trimmed) return;
+    // Strip leading category labels like "Languages:" or "Core Skills:"
+    const withoutPrefix = trimmed.replace(/^[A-Za-z0-9 &/+()-]{2,40}:\s*/u, "");
+    for (const part of withoutPrefix.split(/[,;•·|\n]+/u)) {
+      const cleaned = part.replace(/^[-*–—\s]+|[-*–—\s]+$/gu, "").trim();
+      if (!cleaned || cleaned.length > 80) continue;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      skills.push(cleaned);
+    }
+  };
+  for (const section of document.sections) {
+    if (section.kind !== "skills") continue;
+    addLine(section.text);
+    for (const bullet of section.bullets) addLine(bullet.text);
+    for (const entry of section.entries) {
+      addLine(entry.summary);
+      for (const bullet of entry.bullets) addLine(bullet.text);
+    }
+  }
+  return skills;
+}
+
 /**
  * A ready resume the person has not approved, rendered for this application
  * the way approval renders it: the same words, template and PDF renderer. A
@@ -114,12 +146,14 @@ export async function renderReadyJobResume(input: {
   const templateId = resume.draft.templateId;
   const id = `resume_${resume.jobId}_draft_${sha256Of(JSON.stringify({ renderDocument, templateId }))}`;
   const existing = input.existingArtifact;
+  const skills = applicationResumeSkills(renderDocument);
   if (existing?.id === id && existing.sha256) {
     const bytes = await readFile(existing.filePath).catch(() => null);
     if (bytes && sha256Of(bytes) === existing.sha256)
       return {
         ...existing,
         textContent: applicationResumeText(renderDocument),
+        ...(skills.length > 0 ? { skills } : {}),
       };
   }
   const rendered = await input.documentManager.renderResumeArtifact({
@@ -150,6 +184,7 @@ export async function renderReadyJobResume(input: {
     approvedAt: null,
     level: resume.level,
     textContent: applicationResumeText(renderDocument),
+    ...(skills.length > 0 ? { skills } : {}),
   });
 }
 
@@ -246,15 +281,22 @@ export async function renderApplicationResume(input: {
           profile: input.profile,
         })
       : null;
+  const existingText = artifact.textContent?.trim() || null;
+  const extractedSkills =
+    artifact.skills && artifact.skills.length > 0
+      ? artifact.skills
+      : renderDocument && artifact.source !== "original_upload"
+        ? applicationResumeSkills(renderDocument)
+        : [];
   return {
     artifact: {
       ...artifact,
       textContent:
         artifact.source === "original_upload"
-          ? (originalText ?? null)
-          : renderDocument
-            ? applicationResumeText(renderDocument)
-            : (artifact.textContent ?? null),
+          ? (originalText ?? existingText)
+          : (existingText ??
+            (renderDocument ? applicationResumeText(renderDocument) : null)),
+      ...(extractedSkills.length > 0 ? { skills: extractedSkills } : {}),
     },
     docx,
   };

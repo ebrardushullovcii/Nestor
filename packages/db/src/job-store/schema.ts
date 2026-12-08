@@ -237,6 +237,18 @@ export const JOB_STORE_ADDED_COLUMNS: readonly AddedColumn[] = [
     column: "archived_at",
     definition: "INTEGER",
   },
+  // Optional user-owned per-employer 7-day pacing limit (ADR 0079 #6); NULL means unlimited.
+  {
+    table: "profile_settings",
+    column: "ai_behavior_applying_max_applications_per_employer_per_week",
+    definition: "INTEGER DEFAULT 3",
+  },
+  // 1 when queued as part of a bulk/filter wave (vs explicit single-job Apply/Retry).
+  {
+    table: "applications",
+    column: "queued_in_bulk",
+    definition: "INTEGER NOT NULL DEFAULT 0",
+  },
 ];
 
 const JOBS = `

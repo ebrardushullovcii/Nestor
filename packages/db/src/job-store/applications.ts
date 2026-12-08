@@ -13,10 +13,12 @@ import {
   ApplicationResumeArtifactSchema,
   ApplicationReviewCardSchema,
   ApplyExecutionResultSchema,
+  SiteQuotaCooldownSchema,
   SubmissionOutcomeRecordSchema,
   ApplyJobsInputSchema,
   JobSelectionSchema,
   normalizeEmployerKey,
+  type SiteQuotaCooldown,
   type JobSelectionInput,
   type CandidateAnswerKind,
   type CandidateApplicationHistory,
@@ -91,6 +93,13 @@ import {
   rebaseResumePdfPath,
 } from "./document-paths";
 import { effectiveLedgerOutcomes, parseCanonicalJobId } from "./sent-postings";
+import {
+  createPacingAndQuotaMethods,
+  EMPLOYER_PACING_WINDOW_MS,
+  formatEmployerPacingSkipDetail,
+  formatSiteQuotaSkipDetail,
+  normalizeHttpOrigin,
+} from "./pacing-and-quota";
 
 const FAILED_APPLICATION_FALLBACK_ERROR =
   "Application stopped with an unrecorded error before completion.";
@@ -191,12 +200,17 @@ AND (a.error IS NOT ? OR a.id NOT IN (SELECT value FROM json_each(?)))`;
 function claimParameters(
   rejectedIds: ReadonlySet<number>,
   factsRecheck?: FactsRecheck,
+  deferredIds?: ReadonlySet<number>,
 ) {
   const settledBy = factsRecheck?.settledBy ?? null;
+  const skipIds = new Set<number>(factsRecheck ? factsRecheck.activeIds : []);
+  if (deferredIds) {
+    for (const id of deferredIds) skipIds.add(id);
+  }
   return [
     settledBy,
     settledBy,
-    JSON.stringify(factsRecheck ? [...factsRecheck.activeIds] : []),
+    JSON.stringify([...skipIds]),
     NESTOR_REQUEST_REJECTED_MESSAGE,
     JSON.stringify([...rejectedIds]),
   ] as const;
@@ -440,6 +454,7 @@ export function createApplicationStore(store: JobStore) {
       input: ApplyJobsInput,
       requestedMode: ApplicationApplyMode = DEFAULT_APPLICATION_APPLY_MODE,
       instruction?: { conversationId: string; mode: ApplicationAutomationMode },
+      options?: { maxApplicationsPerEmployerPerWeek?: number | null },
     ): ApplyJobsQueueResult {
       const mode = ApplicationApplyModeSchema.parse(requestedMode);
       const { selection, bulk, skipEmployersWithOpenNeedsYou } =
@@ -451,6 +466,7 @@ export function createApplicationStore(store: JobStore) {
         throw new Error("Apply takes the To review or Approved filter.");
       }
       const selected = "ids" in selection ? [...new Set(selection.ids)] : null;
+      const isBulkWave = Boolean(bulk) || !("ids" in selection);
       const filter =
         "ids" in selection
           ? {
@@ -471,6 +487,7 @@ export function createApplicationStore(store: JobStore) {
       // An explicit retry can include a job with a recorded stop.
       const queueWhere = selected && !bulk ? where : bulkWhere;
       return store.transaction(() => {
+        const now = Date.now();
         const count = (condition: string) =>
           (
             sql(`SELECT count(*) AS n FROM jobs j WHERE ${condition}`).get(
@@ -482,21 +499,143 @@ export function createApplicationStore(store: JobStore) {
         const ready = count(`${matchingWhere} AND ${HAS_APPLY_READY_RESUME}`);
         const openEmployerRows = readOpenEmployerNeedsYouRows(store);
         const employerBlockedByJob = new Map<number, EmployerNeedsYouSummary>();
-        if (skipEmployersWithOpenNeedsYou && openEmployerRows.length > 0) {
+        const siteQuotaBlockedByJob = new Map<number, SiteQuotaCooldown>();
+        const pacingBlockedByJob = new Map<
+          number,
+          { company: string; limit: number }
+        >();
+        const rawEmployerLimit = options?.maxApplicationsPerEmployerPerWeek;
+        const employerLimit =
+          isBulkWave &&
+          typeof rawEmployerLimit === "number" &&
+          Number.isInteger(rawEmployerLimit) &&
+          rawEmployerLimit >= 1
+            ? rawEmployerLimit
+            : null;
+        const activeCooldowns = isBulkWave
+          ? new Map(
+              (
+                sql(
+                  `SELECT origin, quote, scope, reset_hint, recorded_at, expires_at, source_application_id
+                   FROM site_quota_cooldowns WHERE expires_at > ?`,
+                ).all(now) as Array<{
+                  origin: string;
+                  quote: string;
+                  scope: "account" | "site";
+                  reset_hint: string | null;
+                  recorded_at: number;
+                  expires_at: number;
+                  source_application_id: number | null;
+                }>
+              ).map((entry) => [
+                entry.origin,
+                SiteQuotaCooldownSchema.parse({
+                  origin: entry.origin,
+                  quote: entry.quote,
+                  scope: entry.scope,
+                  resetHint: entry.reset_hint,
+                  recordedAt: toIso(entry.recorded_at),
+                  expiresAt: toIso(entry.expires_at),
+                  sourceApplicationId: entry.source_application_id,
+                }),
+              ]),
+            )
+          : new Map<string, SiteQuotaCooldown>();
+
+        if (
+          (skipEmployersWithOpenNeedsYou && openEmployerRows.length > 0) ||
+          activeCooldowns.size > 0 ||
+          employerLimit !== null
+        ) {
           const candidates = sql(
-            `SELECT j.id, j.company FROM jobs j
-             WHERE ${queueWhere} AND ${HAS_APPLY_READY_RESUME}`,
-          ).all(...params) as Array<{ id: number; company: string }>;
+            `SELECT j.id, j.company, j.url, j.apply_url, a.state AS app_state, a.submitted_at AS app_submitted_at
+             FROM jobs j
+             LEFT JOIN applications a ON a.job_id = j.id
+             WHERE ${queueWhere} AND ${HAS_APPLY_READY_RESUME}
+             ORDER BY j.id`,
+          ).all(...params) as Array<{
+            id: number;
+            company: string;
+            url: string;
+            apply_url: string | null;
+            app_state: string | null;
+            app_submitted_at: number | null;
+          }>;
+          const usedByEmployer = new Map<string, number>();
+          if (employerLimit !== null) {
+            const cutoff = now - EMPLOYER_PACING_WINDOW_MS;
+            const existingRows = sql(
+              `SELECT j.company, a.state, a.submitted_at, a.updated_at
+               FROM applications a JOIN jobs j ON j.id = a.job_id
+               WHERE (a.state = 'submitted' AND COALESCE(a.submitted_at, a.updated_at) >= ?)
+                  OR (a.state = 'uncertain' AND a.updated_at >= ?)
+                  OR a.state IN ('queued', 'running', 'submitting')`,
+            ).all(cutoff, cutoff) as Array<{
+              company: string;
+              state: string;
+              submitted_at: number | null;
+              updated_at: number;
+            }>;
+            for (const existing of existingRows) {
+              const key = normalizeEmployerKey(existing.company);
+              if (!key) continue;
+              usedByEmployer.set(key, (usedByEmployer.get(key) ?? 0) + 1);
+            }
+          }
           for (const candidate of candidates) {
-            const summary = buildEmployerNeedsYouSummaryForJob(
-              openEmployerRows,
-              candidate.id,
-              candidate.company,
-            );
-            if (summary) employerBlockedByJob.set(candidate.id, summary);
+            // Only apply bulk gating to candidates that would actually be inserted or re-queued.
+            const canInsertOrRequeue =
+              candidate.app_state === null ||
+              ((candidate.app_state === "stopped" ||
+                candidate.app_state === "failed") &&
+                candidate.app_submitted_at === null);
+            if (!canInsertOrRequeue) continue;
+            if (skipEmployersWithOpenNeedsYou && openEmployerRows.length > 0) {
+              const summary = buildEmployerNeedsYouSummaryForJob(
+                openEmployerRows,
+                candidate.id,
+                candidate.company,
+              );
+              if (summary) {
+                employerBlockedByJob.set(candidate.id, summary);
+                continue;
+              }
+            }
+            if (activeCooldowns.size > 0) {
+              const targetOrigin =
+                normalizeHttpOrigin(candidate.apply_url) ??
+                normalizeHttpOrigin(candidate.url);
+              const cooldown = targetOrigin
+                ? activeCooldowns.get(targetOrigin)
+                : undefined;
+              if (cooldown) {
+                siteQuotaBlockedByJob.set(candidate.id, cooldown);
+                continue;
+              }
+            }
+            if (employerLimit !== null) {
+              const key = normalizeEmployerKey(candidate.company);
+              if (key) {
+                const used = usedByEmployer.get(key) ?? 0;
+                if (used >= employerLimit) {
+                  pacingBlockedByJob.set(candidate.id, {
+                    company: candidate.company,
+                    limit: employerLimit,
+                  });
+                  continue;
+                }
+                usedByEmployer.set(key, used + 1);
+              }
+            }
           }
         }
-        const excludedBlockedIds = [...employerBlockedByJob.keys()];
+        const excludedBlockedIds = [
+          ...new Set([
+            ...employerBlockedByJob.keys(),
+            ...siteQuotaBlockedByJob.keys(),
+            ...pacingBlockedByJob.keys(),
+          ]),
+        ];
         const insertWhere =
           excludedBlockedIds.length > 0
             ? `${queueWhere} AND ${HAS_APPLY_READY_RESUME} AND j.id NOT IN (SELECT value FROM json_each(?))`
@@ -505,10 +644,10 @@ export function createApplicationStore(store: JobStore) {
           excludedBlockedIds.length > 0
             ? [...params, JSON.stringify(excludedBlockedIds)]
             : params;
-        const now = Date.now();
+        const queuedInBulkFlag = isBulkWave ? 1 : 0;
         const result = sql(
-          `INSERT INTO applications (job_id, mode, state, queued_at, updated_at)
-           SELECT j.id, ?, 'queued', ?, ? FROM jobs j
+          `INSERT INTO applications (job_id, mode, state, queued_at, updated_at, queued_in_bulk)
+           SELECT j.id, ?, 'queued', ?, ?, ? FROM jobs j
            WHERE ${insertWhere}
            ON CONFLICT(job_id) DO UPDATE SET
              prior_verdict_json = CASE
@@ -528,11 +667,12 @@ export function createApplicationStore(store: JobStore) {
                ELSE applications.prior_verdict_json
              END,
              mode = excluded.mode, state = 'queued', queued_at = excluded.queued_at,
-             updated_at = excluded.updated_at, error = NULL, disposition = NULL, posting_closed = 0
+             updated_at = excluded.updated_at, error = NULL, disposition = NULL, posting_closed = 0,
+             queued_in_bulk = excluded.queued_in_bulk
            WHERE applications.state IN ('stopped', 'failed')
              AND applications.submitted_at IS NULL
              AND COALESCE(json_extract(applications.submission_outcome_json, '$.outcome'), 'not_submitted') <> 'outcome_uncertain' RETURNING id, job_id`,
-        ).all(mode, now, now, ...insertParams) as {
+        ).all(mode, now, now, queuedInBulkFlag, ...insertParams) as {
           id: number;
           job_id: number;
         }[];
@@ -614,11 +754,13 @@ export function createApplicationStore(store: JobStore) {
             ...params,
             JSON.stringify(queuedJobIds),
           ) as ApplyJobSkip[];
-          if (employerBlockedByJob.size > 0) {
+          if (
+            employerBlockedByJob.size > 0 ||
+            siteQuotaBlockedByJob.size > 0 ||
+            pacingBlockedByJob.size > 0
+          ) {
             skipped = skipped.map((entry) => {
-              const blocker = employerBlockedByJob.get(entry.jobId);
               if (
-                !blocker ||
                 entry.reason !== "application_exists" ||
                 (entry.applicationState !== null &&
                   entry.applicationState !== "failed" &&
@@ -626,11 +768,34 @@ export function createApplicationStore(store: JobStore) {
               ) {
                 return entry;
               }
-              return {
-                ...entry,
-                reason: "employer_needs_you" as const,
-                detail: formatEmployerNeedsYouSkipDetail(blocker),
-              };
+              const blocker = employerBlockedByJob.get(entry.jobId);
+              if (blocker) {
+                return {
+                  ...entry,
+                  reason: "employer_needs_you" as const,
+                  detail: formatEmployerNeedsYouSkipDetail(blocker),
+                };
+              }
+              const cooldown = siteQuotaBlockedByJob.get(entry.jobId);
+              if (cooldown) {
+                return {
+                  ...entry,
+                  reason: "site_quota_cooldown" as const,
+                  detail: formatSiteQuotaSkipDetail(cooldown),
+                };
+              }
+              const pacing = pacingBlockedByJob.get(entry.jobId);
+              if (pacing) {
+                return {
+                  ...entry,
+                  reason: "employer_pacing_limit" as const,
+                  detail: formatEmployerPacingSkipDetail(
+                    pacing.company,
+                    pacing.limit,
+                  ),
+                };
+              }
+              return entry;
             });
           }
           if (selected && !bulk) {
@@ -1249,9 +1414,14 @@ export function createApplicationStore(store: JobStore) {
     },
 
     /** Only an explicit Try again / Apply again queues another preparation. */
-    retryPreparation(id: number, attempt: number): boolean {
+    retryPreparation(
+      id: number,
+      attempt: number,
+      options?: { automatic?: boolean },
+    ): boolean {
       return store.transaction(() => {
         const now = Date.now();
+        const automatic = options?.automatic === true;
         const row = sql(`UPDATE applications SET
           prior_verdict_json = CASE
             WHEN posting_closed = 1
@@ -1270,15 +1440,30 @@ export function createApplicationStore(store: JobStore) {
             ELSE prior_verdict_json
           END,
           state='queued', review_refill=0,
+          queued_in_bulk=CASE WHEN ? = 1 THEN queued_in_bulk ELSE 0 END,
           queued_at=?, updated_at=?, error=NULL, disposition=NULL, posting_closed=0,
           answer_recheck_at=NULL
           WHERE id=? AND attempt=? AND state IN ('ready','needs_you','stopped','failed')
           AND submitted_at IS NULL
           AND COALESCE(json_extract(submission_outcome_json,'$.outcome'),'not_submitted')='not_submitted'
-          RETURNING job_id`).get(now, now, id, attempt) as
+          RETURNING job_id`).get(automatic ? 1 : 0, now, now, id, attempt) as
           | { job_id: number }
           | undefined;
         if (row) {
+          if (!automatic) {
+            const job = sql("SELECT url, apply_url FROM jobs WHERE id = ?").get(
+              row.job_id,
+            ) as { url: string; apply_url: string | null } | undefined;
+            const targetOrigin = job
+              ? (normalizeHttpOrigin(job.apply_url) ??
+                normalizeHttpOrigin(job.url))
+              : null;
+            if (targetOrigin) {
+              sql("DELETE FROM site_quota_cooldowns WHERE origin = ?").run(
+                targetOrigin,
+              );
+            }
+          }
           sql(
             `UPDATE tracker SET status = 'applying', status_at = ?
              WHERE job_id = ? AND status = 'withdrawn' AND applied_at IS NULL`,
@@ -1769,10 +1954,11 @@ export function createApplicationStore(store: JobStore) {
     hasClaimableWork(
       rejectedIds: ReadonlySet<number>,
       factsRecheck: FactsRecheck,
+      deferredIds?: ReadonlySet<number>,
     ): boolean {
       return !!sql(`SELECT 1 FROM applications a JOIN jobs j ON j.id=a.job_id
         WHERE ${CLAIMABLE_APPLICATION} LIMIT 1`).get(
-        ...claimParameters(rejectedIds, factsRecheck),
+        ...claimParameters(rejectedIds, factsRecheck, deferredIds),
       );
     },
 
@@ -1780,6 +1966,7 @@ export function createApplicationStore(store: JobStore) {
     claimNext(
       excludedIds: ReadonlySet<number> = new Set(),
       factsRecheck?: FactsRecheck,
+      deferredIds?: ReadonlySet<number>,
     ): ApplicationRow | null {
       return store.transaction(() => {
         const row = sql(
@@ -1795,7 +1982,7 @@ export function createApplicationStore(store: JobStore) {
         ).get(
           Date.now(),
           NESTOR_REQUEST_REJECTED_MESSAGE,
-          ...claimParameters(excludedIds, factsRecheck),
+          ...claimParameters(excludedIds, factsRecheck, deferredIds),
         ) as { id: number; job_id: number } | undefined;
         if (!row) return null;
         const application = getApplication(row.id)!;
@@ -1973,6 +2160,8 @@ export function createApplicationStore(store: JobStore) {
         return !!row;
       });
     },
+
+    ...createPacingAndQuotaMethods(store, sql, changed),
 
     needsYou: createNeedsYouStore(store, changed),
   };

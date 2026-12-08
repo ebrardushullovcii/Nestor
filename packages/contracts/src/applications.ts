@@ -80,6 +80,8 @@ const ApplyJobSkipSchema = z.object({
     "resume_failed",
     "application_exists",
     "employer_needs_you",
+    "employer_pacing_limit",
+    "site_quota_cooldown",
   ]),
   applicationState: ApplicationWorkStateSchema.nullable(),
   detail: z.string().nullable(),

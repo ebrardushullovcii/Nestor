@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import {
   isCookieConsentControlAnswer,
+  isJobPostingSummaryMetadataAnswer,
   isNonApplicationFormNoiseAnswer,
   isNonApplicationSearchAnswer,
   isStandaloneSearchBoxLabel,
@@ -208,7 +209,8 @@ describe("answer-sheet-cleanup", () => {
       isNonApplicationFormNoiseAnswer({
         control: "text",
         sourceId: "written.c1",
-        question: "Describe your experience building browser cookie consent tools",
+        question:
+          "Describe your experience building browser cookie consent tools",
         written: true,
       }),
     ).toBe(false);
@@ -240,5 +242,121 @@ describe("answer-sheet-cleanup", () => {
       "Profile full name",
       "Profile custom blog link",
     ]);
+  });
+
+  test("isJobPostingSummaryMetadataAnswer and isNonApplicationFormNoiseAnswer suppress non-review job-posting |summary:* rows across all hosts while preserving multi-step Review summary rows", () => {
+    // Listing-page <dl> metadata rows on arbitrary hosts (e.g. startup boards, careers pages).
+    expect(
+      isJobPostingSummaryMetadataAnswer(
+        {
+          fieldKey:
+            "https://startup-board.example.test/jobs/70713|summary:salary",
+          sourceId: "observed.summary_0",
+          source: "shown in the form summary",
+          question: "Salary",
+          written: false,
+          groundedIn: [],
+        },
+        "https://startup-board.example.test/jobs/70713",
+      ),
+    ).toBe(true);
+    expect(
+      isNonApplicationFormNoiseAnswer(
+        {
+          fieldKey:
+            "https://careers.example.test/careers/ml-eng|summary:visa sponsorship",
+          sourceId: "observed.summary_3",
+          source: "shown in the form summary",
+          question: "Visa sponsorship",
+          written: false,
+          groundedIn: [],
+        },
+        "https://careers.example.test/careers/ml-eng",
+      ),
+    ).toBe(true);
+    // Cross-path summary row captured on listing page when card URL moved to application form.
+    expect(
+      isNonApplicationFormNoiseAnswer(
+        {
+          fieldKey:
+            "https://startup-board.example.test/jobs/70713|summary:custom overview",
+          sourceId: "observed.summary_1",
+          source: "shown in the form summary",
+          question: "Custom overview",
+          written: false,
+          groundedIn: [],
+        },
+        "https://startup-board.example.test/application/personal",
+      ),
+    ).toBe(true);
+
+    // Genuine multi-step application Review summary rows on the Review page stay intact.
+    expect(
+      isNonApplicationFormNoiseAnswer(
+        {
+          fieldKey: "https://ats.example.test/apply/review|summary:full name",
+          sourceId: "observed.summary_0",
+          source: "shown in the form summary",
+          question: "Full name",
+          written: false,
+          groundedIn: [],
+        },
+        "https://ats.example.test/apply/review",
+      ),
+    ).toBe(false);
+    expect(
+      isNonApplicationFormNoiseAnswer(
+        {
+          fieldKey:
+            "https://ats.example.test/apply/review|summary:referral code",
+          sourceId: "observed.summary_4",
+          source: "shown in the form summary",
+          question: "Referral code",
+          written: false,
+          groundedIn: [],
+        },
+        "https://ats.example.test/apply/review",
+      ),
+    ).toBe(false);
+    expect(
+      isNonApplicationFormNoiseAnswer(
+        {
+          fieldKey: "https://ats.example.test/apply/review|summary:location",
+          sourceId: "observed.summary_5",
+          source: "shown in the form summary",
+          question: "Location",
+          written: false,
+          groundedIn: [],
+        },
+        "https://ats.example.test/apply/review",
+      ),
+    ).toBe(false);
+    expect(
+      isNonApplicationFormNoiseAnswer(
+        {
+          fieldKey: "https://ats.example.test/apply/review|summary:salary",
+          sourceId: "observed.summary_6",
+          source: "shown in the form summary",
+          question: "Salary",
+          written: false,
+          groundedIn: [],
+        },
+        "https://ats.example.test/apply/review",
+      ),
+    ).toBe(false);
+    // Agent-written answers are never dropped as summary metadata.
+    expect(
+      isNonApplicationFormNoiseAnswer(
+        {
+          fieldKey: "https://ats.example.test/apply|field:text:0|salary",
+          sourceId: "preferences.compensation",
+          source: "from your preferences",
+          question: "Salary",
+          written: true,
+          groundedIn: ["Profile pay preference"],
+        },
+        "https://ats.example.test/apply",
+      ),
+    ).toBe(false);
   });
 });

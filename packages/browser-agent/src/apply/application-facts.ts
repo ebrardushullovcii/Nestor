@@ -268,23 +268,99 @@ export function applicationOwnerFacts(sources: ApplyAnswerSources) {
   };
 }
 
+const RESUME_SKILLS_HEADING_PATTERN =
+  /^(?:core\s+|technical\s+|key\s+)?skills(?:\s*(?:&|and)\s*(?:technologies|tools|competencies))?(?:\s*[:—-]\s*(.*))?$/iu;
+
+const RESUME_OTHER_SECTION_PATTERN =
+  /^(?:work\s+)?(?:experience|employment|education|projects?|selected\s+projects?|summary|professional\s+summary|profile|certifications?|licenses?|awards?|publications?|spoken\s+languages|languages|references|interests|activities|volunteer(?:ing)?)\s*:?$/iu;
+
+export function extractResumeSkillsFromText(
+  resumeText: string | null | undefined,
+): string[] {
+  if (!resumeText?.trim()) return [];
+  const lines = resumeText.split(/\r?\n/u);
+  const seen = new Set<string>();
+  const skills: string[] = [];
+  const addLine = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const withoutPrefix = trimmed.replace(/^[A-Za-z0-9 &/+()-]{2,40}:\s*/u, "");
+    for (const part of withoutPrefix.split(/[,;•·|]+/u)) {
+      const cleaned = part.replace(/^[-*–—\s]+|[-*–—\s]+$/gu, "").trim();
+      if (!cleaned || cleaned.length > 80) continue;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      skills.push(cleaned);
+    }
+  };
+  let inSkills = false;
+  let capturedLines = 0;
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      if (inSkills && capturedLines > 0) inSkills = false;
+      continue;
+    }
+    const headingMatch = RESUME_SKILLS_HEADING_PATTERN.exec(line);
+    if (headingMatch) {
+      inSkills = true;
+      const inline = headingMatch[1]?.trim();
+      if (inline) {
+        addLine(inline);
+        capturedLines += 1;
+      }
+      continue;
+    }
+    if (!inSkills) continue;
+    if (RESUME_OTHER_SECTION_PATTERN.test(line)) {
+      inSkills = false;
+      continue;
+    }
+    // Stop if we hit a dated experience header or long prose paragraph.
+    if (
+      line.length > 260 ||
+      /\b(?:19|20)\d{2}\s*[-–—]\s*(?:(?:19|20)\d{2}|present|current)\b/iu.test(
+        line,
+      )
+    ) {
+      inSkills = false;
+      continue;
+    }
+    addLine(line);
+    capturedLines += 1;
+    if (capturedLines >= 12) inSkills = false;
+  }
+  return skills;
+}
+
 export function applicationJobFacts(
   sources: ApplyAnswerSources,
   options: { payDisclosed: boolean },
 ) {
+  const attachedSkills = sources.selectedResume?.skills?.length
+    ? sources.selectedResume.skills
+    : extractResumeSkillsFromText(sources.resumeText);
   return {
     attachedResume: {
       label:
         sources.selectedResume?.source === "tailored_export"
-          ? "Selected tailored resume attachment for this job. Tailoring may emphasize or rephrase details for the PDF. Ground form answers in the applicant record."
-          : "Selected resume attachment for this job",
+          ? "Selected tailored resume attachment submitted with this application. Keep skill, technology, and experience form answers consistent with this submitted resume alongside Profile while keeping core identity, employer names, dates, education, work authorization, and contact facts exact from Profile and saved answers."
+          : "Selected resume attachment submitted with this application",
       ...sources.selectedResume,
+      ...(attachedSkills.length > 0 ? { skills: attachedSkills } : {}),
       text: sources.resumeText,
     },
     payDisclosure: options.payDisclosed,
     listingDiscovery: sources.listingDiscovery,
     taskGuidance: sources.taskInstructions,
     applicationAutomationMode: sources.applicationAutomationMode,
+    ...(sources.employerPacing
+      ? { employerPacing: sources.employerPacing }
+      : {}),
+    ...(sources.siteQuotaCooldown
+      ? { siteQuotaCooldown: sources.siteQuotaCooldown }
+      : {}),
   };
 }
 

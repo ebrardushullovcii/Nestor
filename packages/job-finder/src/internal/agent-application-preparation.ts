@@ -111,6 +111,14 @@ export interface AgentApplicationPreparationInput {
   /** Who the model is, for the privacy receipt: "OpenCode Go", "muse-spark-1.3". */
   providerLabel?: string | null;
   modelLabel?: string | null;
+  /** Optional user-owned per-employer pacing facts for this application. */
+  employerPacing?: Parameters<
+    typeof runApplyAgent
+  >[0]["sources"]["employerPacing"];
+  /** Active site-level application quota cooldown for this origin, if any. */
+  siteQuotaCooldown?: Parameters<
+    typeof runApplyAgent
+  >[0]["sources"]["siteQuotaCooldown"];
   onProgress?: Parameters<typeof runApplyAgent>[0]["onProgress"];
   submitApplication?: Parameters<typeof runApplyAgent>[0]["submitApplication"];
   recordSendOutcome?: Parameters<typeof runApplyAgent>[0]["recordSendOutcome"];
@@ -752,6 +760,9 @@ export async function runAgentApplicationPreparation(
       selectedResume: {
         source: executionInput.resumeArtifact.source,
         level: executionInput.resumeArtifact.level,
+        ...(executionInput.resumeArtifact.skills?.length
+          ? { skills: executionInput.resumeArtifact.skills }
+          : {}),
       },
       posting: {
         title: executionInput.job.title,
@@ -761,6 +772,10 @@ export async function runAgentApplicationPreparation(
         description: executionInput.job.description,
       },
       ...(approvedLetterText != null ? { approvedLetterText } : {}),
+      ...(input.employerPacing ? { employerPacing: input.employerPacing } : {}),
+      ...(input.siteQuotaCooldown !== undefined
+        ? { siteQuotaCooldown: input.siteQuotaCooldown }
+        : {}),
       reusableAnswers: input.reusableAnswers ?? [],
       documents: toApplyDocuments(executionInput),
     },
@@ -925,7 +940,8 @@ export async function runAgentApplicationPreparation(
     ) &&
     (result.outcome === "skipped" ||
       authorityMode === "autonomous_submit" ||
-      Boolean(result.employerPageLocation));
+      Boolean(result.employerPageLocation) ||
+      Boolean(result.siteQuotaReached));
   const declined =
     (result.outcome === "declined" &&
       result.readyToSend === null &&
@@ -994,6 +1010,9 @@ export async function runAgentApplicationPreparation(
             skipReason: `Not sent: this posting was already sent as application ${result.duplicateOfApplication}. ${result.reason}`,
           }
         : {}),
+    ...(result.siteQuotaReached
+      ? { siteQuotaReached: result.siteQuotaReached }
+      : {}),
   };
 }
 
@@ -1079,6 +1098,8 @@ export function createApplyFormPreparer(input: {
   searchPreferences?: JobSearchPreferences | undefined;
   aiClient: Parameters<typeof toApplyLlmClient>[0];
   siteLabel: string;
+  employerPacing?: AgentApplicationPreparationInput["employerPacing"];
+  siteQuotaCooldown?: AgentApplicationPreparationInput["siteQuotaCooldown"];
   letters?:
     | Omit<ApplicationLetterDependencies, "application" | "signal">
     | undefined;
@@ -1205,6 +1226,12 @@ export function createApplyFormPreparer(input: {
             ? { priorUploadReceipts: input.priorUploadReceipts }
             : {}),
           ...(input.replay ? { replay: input.replay } : {}),
+          ...(input.employerPacing
+            ? { employerPacing: input.employerPacing }
+            : {}),
+          ...(input.siteQuotaCooldown !== undefined
+            ? { siteQuotaCooldown: input.siteQuotaCooldown }
+            : {}),
           ...(input.earlierActivity?.length
             ? { earlierActivity: input.earlierActivity }
             : {}),

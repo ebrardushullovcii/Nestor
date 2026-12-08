@@ -8,6 +8,7 @@ import { z } from "zod";
 import { ApplicationQuestionAskReasonSchema } from "./application-question-reason";
 import {
   ApplyAlreadyAppliedSchema,
+  ApplySiteQuotaReachedSchema,
   ConsolidateQuestionIdsSchema,
 } from "./apply-send-outcome";
 
@@ -2457,6 +2458,7 @@ export const ApplyExecutionResultSchema = z.object({
   stepReceipts: optionalStoredField(z.array(ApplyStepReceiptSchema), []),
   skipReason: optionalStoredField(z.string().min(1).nullable(), null),
   alreadyApplied: ApplyAlreadyAppliedSchema.optional(),
+  siteQuotaReached: ApplySiteQuotaReachedSchema.optional(),
   applyUsageTotals: optionalStoredField(
     ApplicationApplyUsageTotalsSchema.nullable(),
     null,

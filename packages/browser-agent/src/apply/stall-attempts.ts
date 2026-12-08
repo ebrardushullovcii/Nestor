@@ -52,9 +52,37 @@ interface SubmitStallState {
   recentEvents: RecentEvent[];
 }
 
+interface UnresponsiveControlState {
+  url: string | null;
+  unresponsiveClicks: number;
+  failedPointerActions: number;
+  noProgressPointerActions: number;
+  failedControlActions: number;
+  noProgressControlActions: number;
+  byTarget: Map<string, number>;
+  recentEvents: RecentEvent[];
+}
+
+interface ApplicationRestrictionState {
+  url: string | null;
+  notices: string[];
+  disabledApplyControls: string[];
+  observationsSeen: number;
+}
+
 interface ScreenInteractionState {
   frame: EmbeddedFrameStallState;
   submit: SubmitStallState;
+  controls: UnresponsiveControlState;
+  restriction: ApplicationRestrictionState;
+}
+
+interface NavigationRunState {
+  lastUrl: string | null;
+  visitCounts: Map<string, number>;
+  recentUrls: string[];
+  bouncePairs: Map<string, number>;
+  detourUrls: Set<string>;
 }
 
 const MAX_RECENT_EVENTS = 8;
@@ -65,6 +93,15 @@ const STALE_OR_MISSING_CONTROL_PATTERN =
 
 const SUBMIT_CONTROL_LABEL_PATTERN =
   /\b(?:submit|send|apply(?:\s+now)?|finish(?:\s+application)?|complete(?:\s+application)?)\b/iu;
+
+const APPLICATION_RESTRICTION_NOTICE_PATTERN =
+  /\b(?:not accepting applications from your (?:current )?location|cannot apply from your (?:current )?location|unable to apply from your (?:current )?location|does not accept applications from your (?:current )?location|due to (?:timezone|time zone|location|relocation|geographic) constraints|not eligible to apply|applications from your (?:country|region|location) are not accepted|must be located in .{1,60} to apply)\b/iu;
+
+const DETOUR_PATH_PATTERN =
+  /\/(?:onboarding|builder|profile|settings|account|wizard|preferences)(?:\/|$)/iu;
+
+const MAX_RESTRICTION_NOTICES = 3;
+const MAX_RECENT_URLS = 10;
 
 function pushEvent(events: RecentEvent[], text: string): void {
   const last = events.at(-1);
@@ -295,18 +332,85 @@ function validationErrorsChanged(
   );
 }
 
+function extractRestrictionNotices(observation: ApplyFormObservation | null): {
+  notices: string[];
+  disabledApplyControls: string[];
+} {
+  if (!observation) return { notices: [], disabledApplyControls: [] };
+  const notices: string[] = [];
+  const collect = (raw: string) => {
+    const clean = compactText(raw, 180);
+    if (!clean) return;
+    if (!APPLICATION_RESTRICTION_NOTICE_PATTERN.test(clean)) return;
+    if (!notices.some((entry) => entry.toLowerCase() === clean.toLowerCase())) {
+      notices.push(clean);
+    }
+  };
+  for (const error of observation.validationErrors) collect(error);
+  for (const line of observation.bodyTextExcerpt.split(/\r?\n/u)) collect(line);
+
+  const disabledApplyControls = [
+    ...observation.actions,
+    ...observation.clickables,
+  ]
+    .filter(
+      (entry) =>
+        entry.visible &&
+        entry.disabled &&
+        SUBMIT_CONTROL_LABEL_PATTERN.test(entry.label),
+    )
+    .map((entry) => entry.label.trim())
+    .filter(Boolean);
+
+  return {
+    notices: notices.slice(0, MAX_RESTRICTION_NOTICES),
+    disabledApplyControls: [...new Set(disabledApplyControls)].slice(0, 4),
+  };
+}
+
+function normalizeTrackableUrl(raw: string | null | undefined): string | null {
+  const safe = sanitizeRecordedUrl(raw);
+  if (!safe) return null;
+  const parsed = URL.parse(safe);
+  if (!parsed) return safe;
+  return `${parsed.origin}${parsed.pathname}`;
+}
+
+function sameObservationState(
+  before: ApplyFormObservation | null,
+  after: ApplyFormObservation | null,
+): boolean {
+  if (!before || !after) return false;
+  return (
+    before.signature === after.signature &&
+    sameStep(before, after) &&
+    !validationErrorsChanged(before, after)
+  );
+}
+
 /**
- * Tracks factual interaction loop history per screen for two high-waste failure
- * shapes without ever capping, blocking, or vetoing model tool calls (ADR 0079):
+ * Tracks factual interaction loop history per screen and across the run without
+ * ever capping, blocking, or vetoing model tool calls (ADR 0079):
  * 1. Repeated pointer/keyboard/screenshot/observe attempts targeting a visible
- *    non-challenge cross-origin or unreadable iframe with 0 readable controls
- *    and 0 DOM/URL progression.
- * 2. Repeated `submit_application` / send-control attempts that fail with stale
- *    or missing control errors or press without URL, step, DOM, or employer
- *    POST progression while the send control remains visible.
+ *    non-challenge cross-origin or unreadable iframe with 0 readable controls.
+ * 2. Repeated `submit_application` / send-control attempts with stale/missing
+ *    errors or zero DOM/URL/employer POST progression.
+ * 3. Repeated unresponsive CTA/control clicks, failed/no-progress pointer
+ *    actions, and failing/unchanged checkbox/keyboard control attempts.
+ * 4. Explicit on-page application restriction notices paired with disabled
+ *    apply/send controls.
+ * 5. Run-wide URL revisit loops, two-page bounce cycles, and multi-step
+ *    onboarding/profile setup detours.
  */
 export function createInteractionLoopLedger() {
   const byScreen = new Map<string, ScreenInteractionState>();
+  const navigation: NavigationRunState = {
+    lastUrl: null,
+    visitCounts: new Map(),
+    recentUrls: [],
+    bouncePairs: new Map(),
+    detourUrls: new Set(),
+  };
 
   const createEmptyState = (url: string | null): ScreenInteractionState => ({
     frame: {
@@ -336,6 +440,22 @@ export function createInteractionLoopLedger() {
       sendControlStillVisible: false,
       recentEvents: [],
     },
+    controls: {
+      url,
+      unresponsiveClicks: 0,
+      failedPointerActions: 0,
+      noProgressPointerActions: 0,
+      failedControlActions: 0,
+      noProgressControlActions: 0,
+      byTarget: new Map(),
+      recentEvents: [],
+    },
+    restriction: {
+      url,
+      notices: [],
+      disabledApplyControls: [],
+      observationsSeen: 0,
+    },
   });
 
   const ensure = (
@@ -350,8 +470,50 @@ export function createInteractionLoopLedger() {
     } else if (safeUrl) {
       state.frame.url = safeUrl;
       state.submit.url = safeUrl;
+      state.controls.url = safeUrl;
+      state.restriction.url = safeUrl;
     }
     return state;
+  };
+
+  const recordNavigationVisit = (url: string | null | undefined): void => {
+    const normalized = normalizeTrackableUrl(url);
+    if (!normalized) return;
+    if (navigation.lastUrl === normalized) return;
+    const prev = navigation.lastUrl;
+    const prevPrev = navigation.recentUrls.at(-2) ?? null;
+    navigation.lastUrl = normalized;
+    navigation.visitCounts.set(
+      normalized,
+      (navigation.visitCounts.get(normalized) ?? 0) + 1,
+    );
+    navigation.recentUrls.push(normalized);
+    if (navigation.recentUrls.length > MAX_RECENT_URLS) {
+      navigation.recentUrls.splice(
+        0,
+        navigation.recentUrls.length - MAX_RECENT_URLS,
+      );
+    }
+    if (prev && prevPrev && prevPrev === normalized && prev !== normalized) {
+      const pairKey = [prev, normalized].sort().join(" <-> ");
+      navigation.bouncePairs.set(
+        pairKey,
+        (navigation.bouncePairs.get(pairKey) ?? 0) + 1,
+      );
+    }
+    const pathname = URL.parse(normalized)?.pathname ?? "";
+    if (DETOUR_PATH_PATTERN.test(pathname)) {
+      navigation.detourUrls.add(normalized);
+    }
+  };
+
+  const bumpTarget = (
+    controls: UnresponsiveControlState,
+    targetKey: string,
+  ): number => {
+    const next = (controls.byTarget.get(targetKey) ?? 0) + 1;
+    controls.byTarget.set(targetKey, next);
+    return next;
   };
 
   const refreshInaccessibleFrames = (
@@ -383,13 +545,16 @@ export function createInteractionLoopLedger() {
 
   return {
     recordObservation(screen: string, observation: ApplyFormObservation): void {
+      recordNavigationVisit(observation.url);
       const existing = byScreen.get(screen);
       const hasEmbedded = Boolean(
         observation.embeddedFrames?.some((frame) =>
           isNonChallengeInaccessibleEmbeddedFrame(frame, observation),
         ),
       );
-      if (!existing && !hasEmbedded) return;
+      const restriction = extractRestrictionNotices(observation);
+      const hasRestriction = restriction.notices.length > 0;
+      if (!existing && !hasEmbedded && !hasRestriction) return;
       const state = ensure(screen, observation);
       refreshInaccessibleFrames(state.frame, observation);
       if (state.submit.totalAttempts > 0) {
@@ -398,6 +563,15 @@ export function createInteractionLoopLedger() {
           state.submit.lastControlRef,
           state.submit.lastControlLabel,
         );
+      }
+      if (hasRestriction) {
+        state.restriction.notices = restriction.notices;
+        state.restriction.disabledApplyControls =
+          restriction.disabledApplyControls;
+        state.restriction.observationsSeen += 1;
+      } else {
+        state.restriction.notices = [];
+        state.restriction.disabledApplyControls = [];
       }
     },
 
@@ -451,6 +625,40 @@ export function createInteractionLoopLedger() {
       const relevant = state.frame.screenshotFramesVerified
         ? hitIsInaccessibleCrossOrigin
         : framesBefore.length > 0 && pageHasZeroFillable;
+      const hitChallengeFrame = Boolean(
+        hitFrame &&
+        isChallengeFrameOrigin(
+          hitFrame.origin,
+          hitFrame.name,
+          observationChallengeContext(before),
+        ),
+      );
+
+      // Even outside cross-origin iframes, record failed or zero-progress
+      // pointer actions on the page (skipping challenge frames tracked by
+      // challenge-attempts).
+      if (!relevant && !hitChallengeFrame && !urlChanged) {
+        const unchanged = sameObservationState(before, sameScreenAfter);
+        if (!result.ok || unchanged) {
+          const coords = `${Math.round(input.x)},${Math.round(input.y)}`;
+          if (!result.ok) {
+            state.controls.failedPointerActions += 1;
+            bumpTarget(state.controls, `pointer:${input.action}`);
+            pushEvent(
+              state.controls.recentEvents,
+              `pointer ${input.action} (${coords}) -> failed: ${compactText(result.error)}`,
+            );
+          } else {
+            state.controls.noProgressPointerActions += 1;
+            bumpTarget(state.controls, `pointer:${input.action}:${coords}`);
+            pushEvent(
+              state.controls.recentEvents,
+              `pointer ${input.action} (${coords}) -> no URL/step/DOM change`,
+            );
+          }
+        }
+        return;
+      }
       if (!relevant) return;
 
       if (urlChanged) {
@@ -507,7 +715,22 @@ export function createInteractionLoopLedger() {
           isNonChallengeInaccessibleEmbeddedFrame(frame, before),
         ) || existing?.frame.inaccessibleFrames.length,
       );
-      if (!hasEmbedded) return;
+      if (!hasEmbedded) {
+        if (!urlChanged && (!ok || sameObservationState(before, after))) {
+          const state = ensure(beforeScreen, after ?? before);
+          if (!ok) {
+            state.controls.failedControlActions += 1;
+          } else {
+            state.controls.noProgressControlActions += 1;
+          }
+          bumpTarget(state.controls, tool);
+          pushEvent(
+            state.controls.recentEvents,
+            `${tool} -> ${ok ? "no URL/step/DOM change" : "failed with no DOM change"}`,
+          );
+        }
+        return;
+      }
       const state = ensure(beforeScreen, urlChanged ? null : (after ?? before));
       if (urlChanged) {
         state.frame.screenshotFramesVerified = false;
@@ -639,7 +862,8 @@ export function createInteractionLoopLedger() {
         input.after,
       );
       const signatureUnchanged =
-        input.after !== null && input.before.signature === input.after.signature;
+        input.after !== null &&
+        input.before.signature === input.after.signature;
       if (hasNewValidationError) {
         pushEvent(
           submit.recentEvents,
@@ -719,78 +943,248 @@ export function createInteractionLoopLedger() {
       );
     },
 
+    recordClick(input: {
+      beforeScreen: string;
+      afterScreen: string;
+      before: ApplyFormObservation;
+      after: ApplyFormObservation | null;
+      ref: string;
+      label?: string | undefined;
+      refused?: boolean | undefined;
+      reason?: string | undefined;
+      clickFacts?: ApplyWriteResult["clickFacts"] | undefined;
+    }): void {
+      const urlChanged =
+        input.clickFacts?.urlChanged === true ||
+        input.beforeScreen !== input.afterScreen ||
+        input.after === null ||
+        normalizeTrackableUrl(input.before.url) !==
+          normalizeTrackableUrl(input.after.url);
+      if (urlChanged) return;
+      const unchanged = sameObservationState(input.before, input.after);
+      if (!input.refused && !unchanged) return;
+      const state = ensure(input.beforeScreen, input.after ?? input.before);
+      const label = input.label?.trim() || input.ref;
+      state.controls.unresponsiveClicks += 1;
+      bumpTarget(state.controls, `click:${label.toLowerCase()}`);
+      const outcome = input.refused
+        ? `failed: ${compactText(input.reason || "click refused")}`
+        : `no URL/step/DOM change${input.clickFacts?.requestsAfterClick?.length ? ` (${input.clickFacts.requestsAfterClick.length} requests)` : " (0 requests)"}`;
+      pushEvent(
+        state.controls.recentEvents,
+        `click ${input.ref} ("${label}") -> ${outcome}`,
+      );
+    },
+
+    recordControlAttempt(input: {
+      beforeScreen: string;
+      afterScreen: string;
+      tool: "type" | "select" | "set_checkbox";
+      before: ApplyFormObservation;
+      after: ApplyFormObservation | null;
+      ref: string;
+      label?: string | undefined;
+      refused: boolean;
+      reason?: string | undefined;
+    }): void {
+      const urlChanged =
+        input.beforeScreen !== input.afterScreen || input.after === null;
+      if (urlChanged) return;
+      const unchanged = sameObservationState(input.before, input.after);
+      if (!input.refused && !unchanged) return;
+      const state = ensure(input.beforeScreen, input.after ?? input.before);
+      const label = input.label?.trim() || input.ref;
+      if (input.refused) {
+        state.controls.failedControlActions += 1;
+      } else {
+        state.controls.noProgressControlActions += 1;
+      }
+      bumpTarget(state.controls, `${input.tool}:${label.toLowerCase()}`);
+      pushEvent(
+        state.controls.recentEvents,
+        `${input.tool} ${input.ref} ("${label}") -> ${input.refused ? compactText(input.reason || "refused") : "value/DOM unchanged"}`,
+      );
+    },
+
     clear(screen?: string): void {
-      if (screen) byScreen.delete(screen);
-      else byScreen.clear();
+      if (screen) {
+        byScreen.delete(screen);
+      } else {
+        byScreen.clear();
+        navigation.lastUrl = null;
+        navigation.visitCounts.clear();
+        navigation.recentUrls = [];
+        navigation.bouncePairs.clear();
+        navigation.detourUrls.clear();
+      }
     },
 
     fact(screen: string): string {
       const state = byScreen.get(screen);
-      if (!state) return "";
       const lines: string[] = [];
 
-      const frame = state.frame;
-      if (
-        frame.frameStillInaccessible &&
-        frame.inaccessibleFrames.length > 0 &&
-        (frame.noProgressActions >= 2 ||
-          (hasFrameAttempt(frame) &&
-            (frame.screenshotsAfterAttempt >= 1 ||
-              frame.waitsOrObservesAfterAttempt >= 1)))
-      ) {
-        const data = {
-          ...(frame.url ? { url: frame.url } : {}),
-          inaccessibleFrames: frame.inaccessibleFrames,
-          ...(frame.pointerActions > 0
-            ? { pointerActions: frame.pointerActions }
-            : {}),
-          ...(frame.keyboardActions > 0
-            ? { keyboardActions: frame.keyboardActions }
-            : {}),
-          noProgressActions: frame.noProgressActions,
-          ...(frame.screenshotsAfterAttempt > 0
-            ? { screenshotsAfterAttempt: frame.screenshotsAfterAttempt }
-            : {}),
-          ...(frame.waitsOrObservesAfterAttempt > 0
-            ? { waitsOrObservesAfterAttempt: frame.waitsOrObservesAfterAttempt }
-            : {}),
-          recentEvents: frame.recentEvents.map((event) =>
-            event.count > 1 ? `${event.text} (x${event.count})` : event.text,
-          ),
-        };
-        lines.push(
-          `Cross-origin embedded frame interaction history on this screen (data): ${JSON.stringify(data)}`,
-        );
+      if (state) {
+        const frame = state.frame;
+        if (
+          frame.frameStillInaccessible &&
+          frame.inaccessibleFrames.length > 0 &&
+          (frame.noProgressActions >= 2 ||
+            (hasFrameAttempt(frame) &&
+              (frame.screenshotsAfterAttempt >= 1 ||
+                frame.waitsOrObservesAfterAttempt >= 1)))
+        ) {
+          const data = {
+            ...(frame.url ? { url: frame.url } : {}),
+            inaccessibleFrames: frame.inaccessibleFrames,
+            ...(frame.pointerActions > 0
+              ? { pointerActions: frame.pointerActions }
+              : {}),
+            ...(frame.keyboardActions > 0
+              ? { keyboardActions: frame.keyboardActions }
+              : {}),
+            noProgressActions: frame.noProgressActions,
+            ...(frame.screenshotsAfterAttempt > 0
+              ? { screenshotsAfterAttempt: frame.screenshotsAfterAttempt }
+              : {}),
+            ...(frame.waitsOrObservesAfterAttempt > 0
+              ? {
+                  waitsOrObservesAfterAttempt:
+                    frame.waitsOrObservesAfterAttempt,
+                }
+              : {}),
+            recentEvents: frame.recentEvents.map((event) =>
+              event.count > 1 ? `${event.text} (x${event.count})` : event.text,
+            ),
+          };
+          lines.push(
+            `Cross-origin embedded frame interaction history on this screen (data): ${JSON.stringify(data)}`,
+          );
+        }
+
+        const submit = state.submit;
+        if (
+          submit.staleOrMissingErrors + submit.noProgressPresses >= 2 &&
+          submit.totalAttempts >= 2
+        ) {
+          const data = {
+            ...(submit.url ? { url: submit.url } : {}),
+            ...(submit.lastControlLabel
+              ? { controlLabel: submit.lastControlLabel }
+              : {}),
+            totalAttempts: submit.totalAttempts,
+            ...(submit.noProgressPresses > 0
+              ? { noProgressPresses: submit.noProgressPresses }
+              : {}),
+            ...(submit.staleOrMissingErrors > 0
+              ? { staleOrMissingErrors: submit.staleOrMissingErrors }
+              : {}),
+            employerPostRequestsObserved: submit.employerPostRequestsObserved,
+            ...(submit.otherRequestsObserved > 0
+              ? { otherRequestsObserved: submit.otherRequestsObserved }
+              : {}),
+            sendControlStillVisible: submit.sendControlStillVisible,
+            recentEvents: submit.recentEvents.map((event) =>
+              event.count > 1 ? `${event.text} (x${event.count})` : event.text,
+            ),
+          };
+          lines.push(
+            `Submit / send-control attempt history on this screen (data): ${JSON.stringify(data)}`,
+          );
+        }
+
+        const controls = state.controls;
+        const maxSameTarget = Math.max(0, ...controls.byTarget.values());
+        const totalNoProgress =
+          controls.unresponsiveClicks +
+          controls.failedPointerActions +
+          controls.noProgressPointerActions +
+          controls.failedControlActions +
+          controls.noProgressControlActions;
+        if (
+          controls.unresponsiveClicks >= 2 ||
+          controls.failedPointerActions >= 2 ||
+          controls.failedControlActions >= 2 ||
+          maxSameTarget >= 2 ||
+          totalNoProgress >= 3
+        ) {
+          const data = {
+            ...(controls.url ? { url: controls.url } : {}),
+            ...(controls.unresponsiveClicks > 0
+              ? { unresponsiveClicks: controls.unresponsiveClicks }
+              : {}),
+            ...(controls.failedPointerActions > 0
+              ? { failedPointerActions: controls.failedPointerActions }
+              : {}),
+            ...(controls.noProgressPointerActions > 0
+              ? { noProgressPointerActions: controls.noProgressPointerActions }
+              : {}),
+            ...(controls.failedControlActions > 0
+              ? { failedControlActions: controls.failedControlActions }
+              : {}),
+            ...(controls.noProgressControlActions > 0
+              ? { noProgressControlActions: controls.noProgressControlActions }
+              : {}),
+            recentEvents: controls.recentEvents.map((event) =>
+              event.count > 1 ? `${event.text} (x${event.count})` : event.text,
+            ),
+          };
+          lines.push(
+            `Unresponsive control / interaction history on this screen (data): ${JSON.stringify(data)}`,
+          );
+        }
+
+        const restriction = state.restriction;
+        if (
+          restriction.notices.length > 0 &&
+          (restriction.disabledApplyControls.length > 0 ||
+            restriction.observationsSeen >= 2)
+        ) {
+          const data = {
+            ...(restriction.url ? { url: restriction.url } : {}),
+            notices: restriction.notices,
+            ...(restriction.disabledApplyControls.length > 0
+              ? { disabledApplyControls: restriction.disabledApplyControls }
+              : {}),
+            observationsSeen: restriction.observationsSeen,
+          };
+          lines.push(
+            `Observed application restriction on this screen (data): ${JSON.stringify(data)}`,
+          );
+        }
       }
 
-      const submit = state.submit;
+      const currentUrl =
+        normalizeTrackableUrl(state?.controls.url ?? navigation.lastUrl) ??
+        null;
+      const currentVisits = currentUrl
+        ? (navigation.visitCounts.get(currentUrl) ?? 0)
+        : 0;
+      const repeatedBounces = [...navigation.bouncePairs.entries()]
+        .filter(([, count]) => count >= 2)
+        .map(([pair, count]) => `${pair} (x${count})`);
+      const detourCount = navigation.detourUrls.size;
       if (
-        submit.staleOrMissingErrors + submit.noProgressPresses >= 2 &&
-        submit.totalAttempts >= 2
+        currentVisits >= 3 ||
+        repeatedBounces.length > 0 ||
+        detourCount >= 3
       ) {
         const data = {
-          ...(submit.url ? { url: submit.url } : {}),
-          ...(submit.lastControlLabel
-            ? { controlLabel: submit.lastControlLabel }
+          ...(currentUrl
+            ? { currentUrl, currentUrlVisits: currentVisits }
             : {}),
-          totalAttempts: submit.totalAttempts,
-          ...(submit.noProgressPresses > 0
-            ? { noProgressPresses: submit.noProgressPresses }
+          ...(repeatedBounces.length > 0
+            ? { bounceCycles: repeatedBounces }
             : {}),
-          ...(submit.staleOrMissingErrors > 0
-            ? { staleOrMissingErrors: submit.staleOrMissingErrors }
+          ...(detourCount >= 3
+            ? {
+                onboardingOrProfileDetourPages: detourCount,
+                detourUrls: [...navigation.detourUrls].slice(-5),
+              }
             : {}),
-          employerPostRequestsObserved: submit.employerPostRequestsObserved,
-          ...(submit.otherRequestsObserved > 0
-            ? { otherRequestsObserved: submit.otherRequestsObserved }
-            : {}),
-          sendControlStillVisible: submit.sendControlStillVisible,
-          recentEvents: submit.recentEvents.map((event) =>
-            event.count > 1 ? `${event.text} (x${event.count})` : event.text,
-          ),
+          recentPath: navigation.recentUrls.slice(-6),
         };
         lines.push(
-          `Submit / send-control attempt history on this screen (data): ${JSON.stringify(data)}`,
+          `Navigation revisit / detour history in this run (data): ${JSON.stringify(data)}`,
         );
       }
 

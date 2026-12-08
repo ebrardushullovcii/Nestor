@@ -811,7 +811,10 @@ test.each([
       "Answer application-source from listingDiscovery and route taken",
     );
     expect(prompt).toContain("Job Board/Online Job Board/Other");
-    expect(prompt).toContain("claims unique to a tailored PDF stay in the PDF");
+    expect(prompt).toContain(
+      "Answer skill, technology, and experience questions consistently with attachedResume",
+    );
+    expect(prompt).toContain("never contradict the submitted resume");
     expect(prompt).toContain(
       "clear unsupported earlier automated values via action history",
     );
@@ -825,7 +828,7 @@ test.each([
     );
     expect(prompt).toContain("leave unknown optional fields blank");
     expect(prompt).toContain(
-      "Ground personal claims in Profile (citizenship, birth date, postal address), the original imported resume, and confirmed saved answers",
+      "Profile (citizenship, birth date, postal address), the original imported resume, and confirmed saved answers",
     );
     expect(prompt).toContain(
       "Missing records do not prove No for specific factual questions",
@@ -939,7 +942,7 @@ test.each([
       humanReviewRequired: true,
     } as unknown as NonNullable<ApplyAgentConfig["sources"]["preferences"]>;
     input.sources.resumeText =
-      "Selected tailored resume: Optimizely and A/B testing.";
+      "Core Skills\nTypeScript, Rust, GraphQL, Optimizely and A/B testing.";
     input.sources.selectedResume = { source: "tailored_export", level };
     const client = model([done]);
     await runApplyAgent(input, client);
@@ -954,15 +957,18 @@ test.each([
     expect(prompt).toContain("Original imported resume");
     expect(prompt).toContain("8 years of platform engineering");
     expect(prompt).toContain(
-      "Selected tailored resume attachment for this job",
+      "Selected tailored resume attachment submitted with this application",
     );
     expect(prompt).toContain("Optimizely and A/B testing");
+    expect(prompt).toContain('"skills":["TypeScript","Rust","GraphQL"');
     expect(prompt).toContain('"source":"tailored_export"');
     expect(prompt).toContain(`"level":"${level}"`);
     expect(prompt).toContain(
-      "Ground personal claims in Profile (citizenship, birth date, postal address), the original imported resume, and confirmed saved answers",
+      "Profile (citizenship, birth date, postal address), the original imported resume, and confirmed saved answers",
     );
-    expect(prompt).toContain("claims unique to a tailored PDF stay in the PDF");
+    expect(prompt).toContain(
+      "Answer skill, technology, and experience questions consistently with attachedResume",
+    );
     expect(prompt).toContain(
       "Compute tech/remote tenure only from dated roles",
     );
@@ -17844,4 +17850,366 @@ test("review-hardening edge cases: unrecognized OWA webmail stays isolated, aban
       savedProgress.flatMap((entry) => entry.invalidatedUploadReceipts ?? []),
     ).toEqual([]);
   }
+});
+
+test("post-OTP submit preserves uploaded PDF attachment receipt across emailed verification code modals and formIndex changes", async () => {
+  const formUrl = "https://job-boards.example.test/company/jobs/8080780";
+  const resumeBytes = new TextEncoder().encode("%PDF-1.4\npost-otp-cv");
+  const resumeSha = createHash("sha256").update(resumeBytes).digest("hex");
+  const fileName = "alex-post-otp-resume.pdf";
+  const documentId = "document_resume_post_otp_576";
+
+  // Case A: Initial submit triggers OTP in a separate modal form (formIndex 1) while
+  // unmounting the resume file input; post-OTP submit_application preserves the receipt.
+  const source = page({
+    url: formUrl,
+    controls: [
+      { ...nameControl(), formIndex: 0 },
+      {
+        index: 1,
+        tagName: "input",
+        inputType: "file",
+        role: "",
+        id: "resume",
+        name: "resume",
+        label: "Resume/CV",
+        groupLabel: "",
+        placeholder: "",
+        autocomplete: "",
+        required: true,
+        disabled: false,
+        readOnly: false,
+        visible: true,
+        value: "",
+        checked: false,
+        multiple: false,
+        options: [],
+        selectedOptionLabel: "",
+        invalid: false,
+        validationMessage: "",
+        formIndex: 0,
+      },
+    ],
+    actions: [
+      {
+        index: 0,
+        label: "Submit Application",
+        visible: true,
+        disabled: false,
+        formIndex: 0,
+      },
+    ],
+  });
+  const savedProgress: ApplicationAttemptProgress[] = [];
+  type CapturedSnapshot = Parameters<
+    NonNullable<ApplyAgentConfig["submitApplication"]>
+  >[1];
+  const capturedSnapshots: Array<CapturedSnapshot> = [];
+  let submitCalls = 0;
+  const submitApplication = vi.fn<
+    NonNullable<ApplyAgentConfig["submitApplication"]>
+  >((_decision, prePressSnapshot) => {
+    capturedSnapshots.push(prePressSnapshot);
+    submitCalls += 1;
+    if (submitCalls === 1) {
+      // Unmount the resume file input and render an emailed verification code modal
+      // with a different formIndex (formIndex: 1).
+      source.controls = [
+        {
+          index: 0,
+          tagName: "input",
+          inputType: "text",
+          role: "",
+          id: "security-code",
+          name: "security_code",
+          label: "Security code",
+          groupLabel: "Email verification",
+          placeholder: "Enter 8-character code",
+          autocomplete: "one-time-code",
+          required: true,
+          disabled: false,
+          readOnly: false,
+          visible: true,
+          value: "",
+          checked: false,
+          multiple: false,
+          options: [],
+          selectedOptionLabel: "",
+          invalid: false,
+          validationMessage: "",
+          verificationCodeBox: true,
+          formIndex: 1,
+        },
+      ];
+      source.actions = [
+        {
+          index: 0,
+          label: "Submit Application",
+          visible: true,
+          disabled: false,
+          formIndex: 1,
+        },
+      ];
+      return Promise.resolve({
+        outcome: "outcome_uncertain" as const,
+        sendCallId: "send-otp-1",
+        content: "Send ledger: sendCallId=send-otp-1, outcome_uncertain.",
+      });
+    }
+    source.bodyText = "Thank you for applying!";
+    source.controls = [];
+    source.actions = [];
+    return Promise.resolve({
+      outcome: "outcome_uncertain" as const,
+      sendCallId: "send-otp-2",
+      content: "Send ledger: sendCallId=send-otp-2, outcome_uncertain.",
+    });
+  });
+  const recordSendOutcome = vi.fn<
+    NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+  >((args) =>
+    Promise.resolve({
+      recorded: true,
+      sendCallId: args.sendCallId,
+      content: "Outcome recorded.",
+    }),
+  );
+
+  const input = config(source, {
+    submitApplication,
+    recordSendOutcome,
+    saveAttemptProgress: (entry) => savedProgress.push(entry),
+  });
+  input.authority.mode = "autonomous_submit";
+  input.application.startingUrl = formUrl;
+  input.sources.documents = [
+    {
+      id: documentId,
+      fileName,
+      label: "Your CV",
+      kind: "resume",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(resumeBytes),
+    },
+  ];
+  const baseUpload = input.hands.uploadFile.bind(input.hands);
+  input.hands.uploadFile = async (...args) => {
+    const res = await baseUpload(...args);
+    const [, file] = args;
+    source.uploads = [{ fileName: file.name, network: "accepted" }];
+    // Simulate a widget that immediately shows chip text after storage accepts.
+    source.bodyText = `Application form\nAttached: ${file.name}`;
+    return res;
+  };
+  const baseClick = input.hands.clickElement.bind(input.hands);
+  input.hands.clickElement = async (ref, options) => {
+    if (options?.applicationSend) {
+      source.bodyText = "Thank you for applying!";
+      source.controls = [];
+      source.actions = [];
+      return { ok: true, observedValue: "Submit Application" };
+    }
+    return baseClick(ref, options);
+  };
+
+  const result = await runApplyAgent(
+    input,
+    model([
+      { name: "type", args: { ref: "c0", text: "Robin Ashford" } },
+      { name: "upload", args: { ref: "c1", documentId } },
+      { name: "submit_application", id: "send-otp-1", args: { ref: "a0" } },
+      {
+        name: "record_send_outcome",
+        args: {
+          sendCallId: "send-otp-1",
+          outcome: "waiting",
+          evidence: "Site requested an 8-character emailed security code.",
+        },
+      },
+      { name: "type", args: { ref: "c0", text: "ABCD1234" } },
+      { name: "submit_application", id: "send-otp-2", args: { ref: "a0" } },
+      {
+        name: "record_send_outcome",
+        args: {
+          sendCallId: "send-otp-1",
+          outcome: "confirmed",
+          evidence: "Thank you for applying!",
+        },
+      },
+      done,
+    ]),
+  );
+
+  expect(result.outcome).toBe("submitted");
+  expect(result.reviewAttachments).toEqual([
+    expect.objectContaining({
+      fileName,
+      documentId,
+      savedSha256: resumeSha,
+    }),
+  ]);
+  expect(capturedSnapshots[0]?.review.reviewAttachments).toEqual([
+    expect.objectContaining({
+      fileName,
+      documentId,
+      savedSha256: resumeSha,
+    }),
+  ]);
+  expect(
+    savedProgress.flatMap((entry) => entry.invalidatedUploadReceipts ?? []),
+  ).toEqual([]);
+
+  // Case B: Initial submit returned not_submitted (e.g. HTTP 422 requesting security code),
+  // unmounting the resume input and rendering an OTP form with formIndex: 1; the second
+  // submit_application starts a fresh send call and must still carry forward the PDF receipt.
+  const sourceB = page({
+    url: formUrl,
+    controls: [
+      { ...nameControl(), formIndex: 0 },
+      {
+        index: 1,
+        tagName: "input",
+        inputType: "file",
+        role: "",
+        id: "resume",
+        name: "resume",
+        label: "Resume/CV",
+        groupLabel: "",
+        placeholder: "",
+        autocomplete: "",
+        required: true,
+        disabled: false,
+        readOnly: false,
+        visible: true,
+        value: "",
+        checked: false,
+        multiple: false,
+        options: [],
+        selectedOptionLabel: "",
+        invalid: false,
+        validationMessage: "",
+        formIndex: 0,
+      },
+    ],
+    actions: [
+      {
+        index: 0,
+        label: "Submit Application",
+        visible: true,
+        disabled: false,
+        formIndex: 0,
+      },
+    ],
+  });
+  const capturedSnapshotsB: Array<CapturedSnapshot> = [];
+  let submitCallsB = 0;
+  const submitApplicationB = vi.fn<
+    NonNullable<ApplyAgentConfig["submitApplication"]>
+  >((_decision, prePressSnapshot) => {
+    capturedSnapshotsB.push(prePressSnapshot);
+    submitCallsB += 1;
+    if (submitCallsB === 1) {
+      sourceB.controls = [
+        {
+          index: 0,
+          tagName: "input",
+          inputType: "text",
+          role: "",
+          id: "security-code-b",
+          name: "security_code",
+          label: "Security code",
+          groupLabel: "Email verification",
+          placeholder: "Enter 8-character code",
+          autocomplete: "one-time-code",
+          required: true,
+          disabled: false,
+          readOnly: false,
+          visible: true,
+          value: "",
+          checked: false,
+          multiple: false,
+          options: [],
+          selectedOptionLabel: "",
+          invalid: false,
+          validationMessage: "",
+          verificationCodeBox: true,
+          formIndex: 1,
+        },
+      ];
+      sourceB.actions = [
+        {
+          index: 0,
+          label: "Submit Application",
+          visible: true,
+          disabled: false,
+          formIndex: 1,
+        },
+      ];
+      return Promise.resolve({
+        outcome: "not_submitted" as const,
+        sendCallId: "send-otp-b-1",
+        content:
+          "Send ledger: sendCallId=send-otp-b-1, not_submitted (HTTP 422 verification code required).",
+      });
+    }
+    sourceB.bodyText = "Thank you for applying!";
+    sourceB.controls = [];
+    sourceB.actions = [];
+    return Promise.resolve({
+      outcome: "submitted" as const,
+      sendCallId: "send-otp-b-2",
+      content: "Send ledger: sendCallId=send-otp-b-2, submitted.",
+    });
+  });
+  const inputB = config(sourceB, {
+    submitApplication: submitApplicationB,
+    recordSendOutcome,
+  });
+  inputB.authority.mode = "autonomous_submit";
+  inputB.application.startingUrl = formUrl;
+  inputB.sources.documents = [
+    {
+      id: documentId,
+      fileName,
+      label: "Your CV",
+      kind: "resume",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(resumeBytes),
+    },
+  ];
+  const baseUploadB = inputB.hands.uploadFile.bind(inputB.hands);
+  inputB.hands.uploadFile = async (...args) => {
+    const res = await baseUploadB(...args);
+    const [, file] = args;
+    sourceB.uploads = [{ fileName: file.name, network: "accepted" }];
+    sourceB.bodyText = `Application form\nAttached: ${file.name}`;
+    return res;
+  };
+  const resultB = await runApplyAgent(
+    inputB,
+    model([
+      { name: "type", args: { ref: "c0", text: "Robin Ashford" } },
+      { name: "upload", args: { ref: "c1", documentId } },
+      { name: "submit_application", id: "send-otp-b-1", args: { ref: "a0" } },
+      { name: "type", args: { ref: "c0", text: "WXYZ5678" } },
+      { name: "submit_application", id: "send-otp-b-2", args: { ref: "a0" } },
+      done,
+    ]),
+  );
+  expect(resultB.outcome).toBe("submitted");
+  expect(submitApplicationB).toHaveBeenCalledTimes(2);
+  expect(capturedSnapshotsB[1]?.review.reviewAttachments).toEqual([
+    expect.objectContaining({
+      fileName,
+      documentId,
+      savedSha256: resumeSha,
+    }),
+  ]);
+  expect(resultB.reviewAttachments).toEqual([
+    expect.objectContaining({
+      fileName,
+      documentId,
+      savedSha256: resumeSha,
+    }),
+  ]);
 });

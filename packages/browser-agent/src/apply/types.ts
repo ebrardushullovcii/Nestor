@@ -1,10 +1,12 @@
 import type {
   ApplyPersonRequest,
   ApplyAlreadyApplied,
+  ApplySiteQuotaReached,
   ApplySendOutcomeDecision,
   ApplyFinishSendOutcome,
   ApplicationAfterPressObservation,
   EmployerPageLocationEvidence,
+  SiteQuotaCooldown,
   SubmissionActionRequest,
 } from "@nestor/contracts";
 import type {
@@ -434,7 +436,10 @@ export interface ApplyAnswerSources {
   preferences?: JobSearchPreferences | undefined;
   /** Plain text of the resume that goes with this application, when there is one. */
   resumeText: string | null;
-  selectedResume?: Pick<ApplicationResumeArtifact, "source" | "level">;
+  selectedResume?: Pick<
+    ApplicationResumeArtifact,
+    "source" | "level" | "skills"
+  >;
   posting: {
     title: string;
     company: string;
@@ -445,6 +450,21 @@ export interface ApplyAnswerSources {
   };
   /** Latest letter approved in this application's document library. */
   approvedLetterText?: string;
+  /** User-owned per-employer pacing preference and recent/same-wave counts (ADR 0079 #6). */
+  employerPacing?: {
+    company: string;
+    maxApplicationsPerEmployerPerWeek: number | null;
+    submittedLast7Days: number;
+    recentSubmissions: ReadonlyArray<{
+      applicationId: number;
+      title: string;
+      submittedAt: string;
+      state: "submitted" | "uncertain";
+    }>;
+    sameWaveActiveCount: number;
+  };
+  /** Active site-level quota cooldown observed on this origin, if any. */
+  siteQuotaCooldown?: SiteQuotaCooldown | null;
   reusableAnswers: readonly CandidateReusableAnswer[];
   documents: readonly ApplyDocument[];
 }
@@ -608,6 +628,8 @@ export type ApplyAgentOutcome =
 
 export interface ApplyAgentResult {
   employerPageLocation?: EmployerPageLocationEvidence;
+  /** Account-wide or site-wide application quota refusal observed on the site. */
+  siteQuotaReached?: ApplySiteQuotaReached;
   /** The original send is consumed; its open email-verification step is unfinished. */
   verificationPending?: boolean;
   /** The model reported that this posting no longer accepts applications. */
@@ -714,6 +736,7 @@ export type ApplyProposal =
       outcome?: "declined";
       sendOutcome?: ApplyFinishSendOutcome;
       employerPageLocation?: EmployerPageLocationEvidence;
+      siteQuotaReached?: ApplySiteQuotaReached;
       reason: string;
       stuck?: boolean;
       applicationClosed?: boolean;
@@ -945,7 +968,7 @@ export interface ApplyAgentConfig extends BrowserPermissionPolicy {
    * The saved AI applying behavior (Settings): when to write a letter and how
    * long written answers run. Shapes the writing, never the permissions.
    */
-  writing?: AiApplyingBehavior;
+  writing?: Partial<AiApplyingBehavior>;
   /** Safety ceilings only. The agent decides when it is done. */
   runControl?: {
     maxSteps?: number;

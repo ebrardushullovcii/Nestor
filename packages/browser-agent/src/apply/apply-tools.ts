@@ -2,6 +2,7 @@ import {
   ApplyAlreadyAppliedSchema,
   ApplyPersonRequestSchema,
   ApplyFinishSendOutcomeSchema,
+  ApplySiteQuotaReachedSchema,
 } from "@nestor/contracts";
 import { z } from "zod";
 import type { ApplyProposal } from "./types";
@@ -428,6 +429,24 @@ export function getApplyToolDefinitions(): ApplyToolDefinition[] {
               required: ["evidence"],
               additionalProperties: false,
             },
+            siteQuotaReached: {
+              type: "object",
+              description:
+                "The site explicitly refused this application due to an account-wide or site-wide application quota (for example a weekly or daily limit across roles on that platform). Pass the site's origin (scheme + host), exact quoted refusal text, scope ('account' or 'site'), and optional resetHint / cooldownHours so sibling queued applications on this origin pause cleanly.",
+              properties: {
+                origin: { type: "string", minLength: 1 },
+                quote: { type: "string", minLength: 1, pattern: "\\S" },
+                scope: { type: "string", enum: ["account", "site"] },
+                resetHint: { type: ["string", "null"] },
+                cooldownHours: {
+                  type: ["integer", "null"],
+                  minimum: 1,
+                  maximum: 336,
+                },
+              },
+              required: ["origin", "quote"],
+              additionalProperties: false,
+            },
             needsPerson: {
               type: "boolean",
               description:
@@ -778,6 +797,11 @@ export function parseApplyProposal(
       );
       if (!alreadyApplied.success)
         return { ok: false, error: alreadyApplied.error.message };
+      const siteQuotaReached = ApplySiteQuotaReachedSchema.optional().safeParse(
+        args.siteQuotaReached,
+      );
+      if (!siteQuotaReached.success)
+        return { ok: false, error: siteQuotaReached.error.message };
       if (
         duplicate !== undefined &&
         (typeof duplicate !== "number" ||
@@ -831,6 +855,9 @@ export function parseApplyProposal(
             : {}),
           ...(alreadyApplied.data
             ? { alreadyApplied: alreadyApplied.data }
+            : {}),
+          ...(siteQuotaReached.data
+            ? { siteQuotaReached: siteQuotaReached.data }
             : {}),
           // A named item is something waiting on the person.
           needsPerson: args.needsPerson === true || forPerson.length > 0,

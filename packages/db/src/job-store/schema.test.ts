@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { addMissingColumns, openJobStore } from "./job-store";
 import { invalidateEmployerFits } from "./applications";
+import { createPreferencesStore } from "./preferences-store";
 import { JOB_STORE_ADDED_COLUMNS, JOB_STORE_SCHEMA } from "./schema";
 
 /**
@@ -117,6 +118,8 @@ const RELEASED_COLUMNS: Record<string, string> = {
   send_outcomes: "id job_id value",
   send_preflights: "id idempotency_key value",
   site_instructions: "id target_id updated_at value",
+  site_quota_cooldowns:
+    "origin quote scope reset_hint recorded_at expires_at source_application_id",
   source_needs_you: "source_id task_id requested_url",
   tracker:
     "job_id status status_at status_change_id applied_at next_at next_title",
@@ -2281,6 +2284,55 @@ describe("legacy state startup reconciliation", () => {
         expect(staleOf(closedId)).toBe(0);
       } finally {
         store.close();
+      }
+    });
+  });
+
+  it("persists maxApplicationsPerEmployerPerWeek default (3) and explicit null (Unlimited) without overwriting null back to 3", () => {
+    withFile((file) => {
+      const first = openJobStore(file);
+      try {
+        const prefs = createPreferencesStore(first);
+        expect(
+          prefs.settings.read().aiBehavior?.applying
+            .maxApplicationsPerEmployerPerWeek,
+        ).toBe(3);
+
+        prefs.settings.patch({
+          fields: {
+            "aiBehavior.applying.maxApplicationsPerEmployerPerWeek": 5,
+          },
+          lists: {},
+        });
+        expect(
+          prefs.settings.read().aiBehavior?.applying
+            .maxApplicationsPerEmployerPerWeek,
+        ).toBe(5);
+
+        prefs.settings.patch({
+          fields: {
+            "aiBehavior.applying.maxApplicationsPerEmployerPerWeek": null,
+          },
+          lists: {},
+        });
+        expect(
+          prefs.settings.read().aiBehavior?.applying
+            .maxApplicationsPerEmployerPerWeek,
+        ).toBeNull();
+      } finally {
+        first.close();
+      }
+
+      // Reopening from disk keeps explicit null (Unlimited) intact.
+      const reopened = openJobStore(file);
+      try {
+        const prefs = createPreferencesStore(reopened);
+        expect(
+          prefs.settings.read().aiBehavior?.applying
+            .maxApplicationsPerEmployerPerWeek,
+        ).toBeNull();
+      } finally {
+        reopened.close();
       }
     });
   });

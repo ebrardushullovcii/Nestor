@@ -56,6 +56,8 @@ export const ApplicationResumeArtifactSchema = z.object({
   filePath: NonEmptyStringSchema,
   /** Text of the selected document, kept with the artifact's byte identity. */
   textContent: z.string().nullable().optional(),
+  /** Skills listed on the selected resume document, when extracted from structured sections. */
+  skills: z.array(NonEmptyStringSchema).optional(),
   sha256: z
     .string()
     .regex(

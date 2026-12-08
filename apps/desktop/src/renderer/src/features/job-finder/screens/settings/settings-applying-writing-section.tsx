@@ -15,6 +15,7 @@ import {
   type UpdateAiBehaviorInput,
   type WrittenAnswerLength,
 } from "@nestor/contracts";
+import { Button } from "@renderer/components/ui/button";
 import { Field, FieldLabel } from "@renderer/components/ui/field";
 import { Input } from "@renderer/components/ui/input";
 import { Textarea } from "@renderer/components/ui/textarea";
@@ -192,6 +193,7 @@ export function SettingsApplyingWritingSection(props: {
   const lengthId = useId();
   const languageId = useId();
   const sampleId = useId();
+  const pacingId = useId();
   const { draft, edit, hasUnsavedChanges, saveState, sendTypedText } =
     useAiBehaviorSliceSave({
       settings: props.settings,
@@ -210,11 +212,15 @@ export function SettingsApplyingWritingSection(props: {
 
   const editApplying = (
     next: (current: AiApplyingBehavior) => Partial<AiApplyingBehavior>,
+    when: "now" | "after_typing" = "now",
   ) =>
-    edit((current) => ({
-      ...current,
-      applying: { ...current.applying, ...next(current.applying) },
-    }));
+    edit(
+      (current) => ({
+        ...current,
+        applying: { ...current.applying, ...next(current.applying) },
+      }),
+      when,
+    );
   const editCoverLetter = (
     next: Partial<CoverLetterPreference>,
     when: "now" | "after_typing" = "now",
@@ -282,6 +288,79 @@ export function SettingsApplyingWritingSection(props: {
           />
         </Field>
       </div>
+
+      <Field
+        className={SETTINGS_MEASURE_CLASS}
+        data-testid="settings-employer-pacing"
+      >
+        <FieldLabel htmlFor={pacingId}>
+          Max applications per employer (7 days)
+        </FieldLabel>
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            className="w-36"
+            id={pacingId}
+            inputMode="numeric"
+            max={100}
+            min={1}
+            onBlur={sendTypedText}
+            onChange={(event) => {
+              const raw = event.target.value.trim();
+              if (!raw) {
+                editApplying(
+                  () => ({ maxApplicationsPerEmployerPerWeek: null }),
+                  "after_typing",
+                );
+                return;
+              }
+              const parsed = Number.parseInt(raw, 10);
+              if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 100) {
+                editApplying(
+                  () => ({ maxApplicationsPerEmployerPerWeek: parsed }),
+                  "after_typing",
+                );
+              }
+            }}
+            placeholder="Unlimited"
+            type="number"
+            value={
+              draft.applying.maxApplicationsPerEmployerPerWeek === null
+                ? ""
+                : String(draft.applying.maxApplicationsPerEmployerPerWeek)
+            }
+          />
+          {draft.applying.maxApplicationsPerEmployerPerWeek !== null ? (
+            <Button
+              onClick={() =>
+                editApplying(() => ({
+                  maxApplicationsPerEmployerPerWeek: null,
+                }))
+              }
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Unlimited
+            </Button>
+          ) : (
+            <Button
+              onClick={() =>
+                editApplying(() => ({ maxApplicationsPerEmployerPerWeek: 3 }))
+              }
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Use default (3)
+            </Button>
+          )}
+        </div>
+        <p className="text-(length:--text-small) leading-5 text-muted-foreground">
+          Limits how many applications Apply queues or sends to the same
+          employer in a rolling 7-day window. Leave blank or choose Unlimited
+          for no limit.
+        </p>
+      </Field>
 
       <MoreChoices
         summary={`Declarations it may tick for you: ${draft.applying.preApprovedDeclarations.filter((kind) => declarationChoices.some((choice) => choice.kind === kind)).length} of ${declarationChoices.length} allowed`}

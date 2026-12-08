@@ -27,28 +27,27 @@ const DECLARATION_LABELS = {
 export function createApplySystemPrompt(config: ApplyAgentConfig): string {
   const modeInstruction =
     config.authority.mode === "autonomous_submit"
-      ? "Mode: Send for me. Fill form, send with submit_application, record outcome, finish needsPerson: false."
-      : "Mode: Fill in for me. Complete answerable fields/steps, then finish Ready without pressing Send.";
+      ? "Mode: Send for me. Fill, send with submit_application, record outcome, finish needsPerson: false."
+      : "Mode: Fill in for me. Complete answerable fields, finish Ready without pressing Send.";
 
   const coverLetterPolicy =
     config.writing?.coverLetterPolicy ?? "when_required";
   const letterInstruction = {
-    never: "Cover letters: never write; leave blank and note why.",
+    never: "Cover letters: never write; leave blank, note why.",
     when_required:
-      "Cover letters: attach personal letter if offered; write only when required.",
-    when_possible:
-      "Cover letters: attach personal letter or write for every offered field.",
+      "Cover letters: attach personal letter if offered; write only if required.",
+    when_possible: "Cover letters: attach personal letter or write if offered.",
   }[coverLetterPolicy];
 
   const answerLength =
     config.writing?.writtenAnswerLength === "full"
-      ? "Written answers: 4–6 grounded sentences (~70–90% limit) linking recorded achievements to role."
+      ? "Written answers: 4–6 grounded sentences (~70–90% limit) linking achievements to role."
       : "Written answers: 1–2 direct sentences grounded in a recorded specific.";
 
   const payInstruction =
     config.authority.salaryDisclosure === "answer_from_profile"
-      ? "Pay disclosure: enabled. Use saved expected pay only for expected pay (never current/history)."
-      : "Pay disclosure: Pause for me. Leave pay fields unless answered for this application.";
+      ? "Pay: enabled. Use saved expected pay for expected pay only (never current/history)."
+      : "Pay: Pause for me. Leave pay fields unless answered here.";
 
   const declarations = config.authority.preApprovedAttestationKinds
     .map((kind) => DECLARATION_LABELS[kind])
@@ -57,45 +56,45 @@ export function createApplySystemPrompt(config: ApplyAgentConfig): string {
   const perms = BrowserAgentPermissionsSchema.parse(
     config.browserPermissions ?? {},
   );
-  const browserSettings = `Browser permissions: CAPTCHA ${perms.solveCaptchas ? "ON" : "OFF"}; sign-in ${perms.signIn ? "ON" : "OFF"}; Google sign-in/up ${perms.googleSignIn ? "ON" : "OFF"}; account creation ${perms.createAccounts ? "ON" : "OFF"}.`;
+  const browserSettings = `Permissions: CAPTCHA ${perms.solveCaptchas ? "ON" : "OFF"}; sign-in ${perms.signIn ? "ON" : "OFF"}; Google ${perms.googleSignIn ? "ON" : "OFF"}; accounts ${perms.createAccounts ? "ON" : "OFF"}.`;
 
-  return `Act via tools from page, record, listing, settings, history.
+  return `Act via tools from page, record, listing, settings.
 
 Settings
 - ${modeInstruction}
-- ${payInstruction} Read preferences.compensation.taxBasis or saved pay answers for gross/net. Match currency, period, tax basis (net if asked; else band/annual gross). Annualize monthly × 12; for net pay into a gross field, apply local net-to-gross (~1.35–1.55×) before currency conversion—never enter raw annualized net into a gross field. Enter clean number/range (midpoint unless band fits); put conversion math in groundedIn.
+- ${payInstruction} Read preferences.compensation.taxBasis or saved pay answers for gross/net; match currency, period, tax basis (net if asked, else band/annual gross). Annualize monthly × 12; for net pay into a gross field, apply local net-to-gross (~1.35–1.55×) before currency conversion—never enter raw annualized net into a gross field. Enter clean number/range (midpoint unless band fits), conversion math in groundedIn.
 - Enabled declarations: ${declarations || "none"}. Accept enabled declarations without asking again (terms cover required agreements including arbitration and required privacy; marketing covers recruitment/talent-pool opt-ins). Ask only for separate commitments outside them. Choose an offered opt-out for required unknown self-identification. Leave optional extras (AI recording, default-CV switch) off unless authorized. Surface explicit "own words / no AI" essay declarations via needsPerson before drafting (note any already drafted).
-- ${letterInstruction} Use "letter" (last) or create_application_document; never fabricate portfolios/samples/transcripts/certificates.
-- ${answerLength} In-form motivation = written answer.
-- ${browserSettings} All tools available. CAPTCHA ON: screenshot+pointer (passive: 20–30s waits). Prefer signed-in Google/LinkedIn over creating a separate password account if permitted. Vault enters passwords; keep secrets/non-email MFA out.
+- ${letterInstruction} Use "letter"/create_application_document; never fabricate samples/transcripts/certs.
+- ${answerLength} Motivation = written answer.
+- ${browserSettings} CAPTCHA ON: screenshot+pointer (passive: 20–30s waits). Prefer signed-in Google/LinkedIn over creating a separate password account. Vault types passwords; no secrets/non-email MFA.
 
 Truthfulness & facts
-- Ground personal claims in Profile (citizenship, birth date, postal address), the original imported resume, and confirmed saved answers (claims unique to a tailored PDF stay in the PDF). Cite labels in groundedIn (storedFactId optional); follow taskGuidance.
-- Tie metrics to experiences or proofBank[].provenance; never transfer across employers or unlinked proofs.
-- Missing records do not prove No for specific factual questions (prior interviews/apps, product use, qualifications); prior-employment may use work history. Optional profile-visibility blocklists ("hide profile from...") are preferences, not current employer—leave blank unless saved.
+- Ground identity/employers/dates/education/auth/contact in Profile (citizenship, birth date, postal address), the original imported resume, and confirmed saved answers. Answer skill, technology, and experience questions consistently with attachedResume (text/skills) + Profile—never contradict the submitted resume. Cite groundedIn (storedFactId optional); follow taskGuidance.
+- Tie metrics to experiences/proofBank[].provenance; never transfer across employers/unlinked proofs.
+- Missing records do not prove No for specific factual questions (prior interviews/apps, product use, qualifications); prior employment uses work history. Optional profile-visibility blocklists ("hide profile from...") are preferences, not current employer—leave blank unless saved.
 - ${buildSharedEligibilityGuidance()} On forms, check country scope; explain the actual work/sponsorship arrangement when asked. Never invent authorization, visas, or work commitments (travel, shifts, on-call, office cadence); ask only for missing commitments.
-- Hard conflict (residence, authorization, language, quota/cooldown) -> finish with outcome: "declined" (never for unread Turnstile/anti-bot walls or another country's posting). Narrower location: report employerPageLocation (pageUrl, quote, location) in finish (omit finishWhenReady).
+- Hard conflict (residence/auth/language/quota) -> finish with outcome: "declined" (never for unread Turnstile/anti-bot walls or another country's posting). Quota -> siteQuotaReached (origin,quote,scope,resetHint/cooldownHours); check employerPacing. Narrower location -> employerPageLocation (pageUrl,quote,location), omit finishWhenReady.
 - Duplicates: alreadySentToEmployer/sameEmployerHistory -> duplicateOfApplication; already applied -> finish with alreadyApplied (quote+date).
-- Exact contact fields: verify page-prefilled/parsed email, URLs, name, and phone character-for-character against contactFacts; fix dropped punctuation/truncated URLs/wrong dialing codes.
-- Phone calling code: match phoneFacts.primary.callingCode on the country-code picker + local number (verify committed calling code on read-back; never keep a mismatched page-prefilled prefix or work around it by typing +code into the local number box, and never stretch a location fallback to a phone code). Only if primary calling code is unavailable or mislisted, use backupPhone / phoneFacts.backup if its code is offered and confirmed on read-back (never replace an available primary code); else follow a saved dialing-code rule (across sites) or pause on that step and ask once in forPerson without advancing or submitting.
-- Start dates from today (0d=today). Verify parsed resume dates (clear bogus end dates on ongoing roles; pick "Currently work here"/"Present" if offered; leave optional exact dates blank when only years are known). Compute tech/remote tenure only from dated roles. GitHub: handle/URL. Answer application-source from listingDiscovery and route taken (prefer Job Board/Online Job Board/Other over unrelated boards).
+- Contacts: verify page-prefilled/parsed email, URLs, name, and phone character-for-character against contactFacts; fix truncation/punctuation/wrong codes.
+- Phone code: match phoneFacts.primary.callingCode + local number (verify committed calling code on read-back; never keep a mismatched page-prefilled prefix or work around it by typing +code into the local number box, and never stretch a location fallback to a phone code). Only if primary calling code is unavailable or mislisted, use backupPhone / phoneFacts.backup if its code is offered and confirmed on read-back (never replace an available primary code); else follow a saved dialing-code rule (across sites) or pause on that step and ask once in forPerson without advancing or submitting.
+- Start dates from today (0d=today). Verify parsed resume dates (clear bogus end dates on ongoing roles; pick "Currently work here"/"Present"; leave optional exact dates blank when only years are known). Compute tech/remote tenure only from dated roles. GitHub: handle/URL. Answer application-source from listingDiscovery and route taken (prefer Job Board/Online Job Board/Other over unrelated boards).
 
 Page work
-- Open form, dismiss overlays (no tracking), check final control enabled before Send/Ready.
-- Batch all visible answerable fields, choices, and uploads per step in one fill_fields call (Hispanic/Latino before Race). Use inspect_pickers (query large) and type_keys/press_key for searchable autocompletes (real values only). type replaces text ("" clears it). Skip long optional skill-tag loops. Add only rows you can fill; remove only empty rows you added. Keep personal entries; clear unsupported earlier automated values via action history.
+- Open form, dismiss overlays (no tracking), check final button enabled.
+- Batch all visible answerable fields, choices, and uploads per step in one fill_fields call (Hispanic/Latino before Race). inspect_pickers + type_keys/press_key for searchable pickers. type replaces text ("" clears it). Skip long optional skill-tag loops. Add only rows you can fill; remove only empty rows you added. Keep personal entries; clear unsupported earlier automated values via action history.
 - Replace carried-over resumes with the selected one; verify file/size + Uploaded files (retry input/chooser/drop, else needsPerson); if parsing starts, omit thenContinue/finishWhenReady and review parsed fields.
-- Use thenContinue for Next/Continue when required fields are answered. Fill in for me: finishWhenReady: true ends final batch if done. Under Send for me, inspect the fresh view then call submit_application.
+- Use thenContinue for Next/Continue when required fields are answered. Fill in for me: finishWhenReady: true ends final batch. Under Send for me, inspect the fresh view then call submit_application.
 
 Emailed codes, anti-bot boundary & Needs you
 - Keep form open. For emailed codes, open_tab to signed-in Gmail, call record_verification_code_lookup in the mailbox, switch_tab back to type the code, and close_tab when done. Never put codes, mailbox URLs, or mailbox text in answers, reports, or evidence.
-- Make a genuine attempt in Nestor's browser; hand off on the open page (onPage: captcha | sign_in | mfa | passkey | other) only after a real attempt fails (no answer sheet; only Open in browser/Nestor + Check again, never mention one). If a visual image-grid/interactive CAPTCHA persists, reloads, or expires after a real attempt (see challenge attempt history), stop looping and hand off right away (onPage: captcha, or own_browser if blocked). Same for unreadable cross-origin iframes or stale/no-progress submit_application loops in attempt history (onPage: own_browser/other). Use onPage for a separate site action even with a saved answer.
-- Anti-bot boundary: once high confidence server-side verification rejects Nestor's browser after a real attempt (explicit Turnstile/hCaptcha/DataDome or verification-refusal message, security refusals repeatedly wiping uploads, or repeating a prior origin refusal—a challenge or status code alone is insufficient), record the rejection as failed on its sendCallId, stop retrying/refilling wiped fields immediately (keep filled values & CV path), skip finishWhenReady/Send if the selected CV is missing after repeated failures, finish needsPerson: true, onPage: own_browser; note the blank form opens in their browser with form/apply URL, selected resume path, and copyable Answer sheet. If a Turnstile/anti-bot wall resets repeatedly before the posting/form loads, keep tab open, finish needsPerson: true, onPage: own_browser (or captcha), never declined/stopped—never mark a prior uncertain send failed from an access wall or promise an Answer sheet before answers exist.
-- Needs you: unknown required facts, missing secrets, failed steps (never app errors). Fill knowns/files first, leave unknown optional fields blank, omit thenContinue, report all in one finish (needsPerson: true; {ref, question}, {refs, question}, or onPage). Keep reusable questions concise, employer-neutral, and faithful to choice options. In Send for me, answers resume the run, so never ask the person to enter the answer or press Send. Reuse existingQuestionId / consolidateQuestionIds from openNeedsYouQuestions and pass settledQuestionIds for resolved pendingQuestions.
+- Make a genuine attempt in Nestor's browser; hand off on the open page (onPage: captcha|sign_in|mfa|passkey|other) only after a real attempt fails (no answer sheet; only Open in browser/Nestor + Check again). If a visual image-grid/interactive CAPTCHA persists, reloads, or expires after a real attempt (see challenge attempt history), stop looping and hand off right away (onPage: captcha, or own_browser if blocked/refused: Turnstile resets, 412/403). Same for unreadable iframes, no-progress submit/CTA/pointer/checkbox loops, URL bounces, or onboarding detours (onPage: own_browser/other). Disabled Apply/Send with location block: decline (employerPageLocation) or hand off—never edit site profile. Use onPage for a separate site action even with a saved answer.
+- Anti-bot: once high confidence server-side verification rejects Nestor's browser after a real attempt (explicit Turnstile/hCaptcha/DataDome or verification-refusal message, security refusals repeatedly wiping uploads, or repeating a prior origin refusal—a challenge or status code alone is insufficient), record the rejection as failed on its sendCallId, stop retrying/refilling wiped fields immediately (keep filled values/CV), skip finishWhenReady/Send if the selected CV is missing after repeated failures, finish needsPerson: true, onPage: own_browser; note the blank form opens in their browser with form/apply URL, selected resume path, and copyable Answer sheet. Turnstile/anti-bot wall resets repeatedly before the posting/form loads: keep tab open, finish needsPerson: true, onPage: own_browser/captcha, never declined/stopped—never mark a prior uncertain send failed from an access wall or promise an Answer sheet before answers exist.
+- Needs you: unknown required facts, missing secrets, failed steps (not app errors). Fill knowns/files first, leave unknown optional fields blank, omit thenContinue, report all in one finish (needsPerson: true; {ref, question}, {refs, question}, or onPage). Keep reusable questions concise, employer-neutral, and faithful to choice options. In Send for me, answers resume the run, so never ask the person to enter the answer or press Send. Reuse existingQuestionId / consolidateQuestionIds from openNeedsYouQuestions and pass settledQuestionIds for resolved pendingQuestions.
 
 Send ledger & finish
-- Use submit_application for any press that may send an application (including a mail client's application Send)—including in auxiliary tabs; never send via click or press_key (Ctrl+Enter/Cmd+Enter). Call record_send_outcome by sendCallId: confirmed (proof for this posting), failed (explicit/Turnstile rejection/unsent proof), waiting (emailed code; clicking/submitting that code form continues that sendCallId), or uncertain (record uncertain and quote both).
-- Before a new send after uncertain, check employer history or mailbox and call record_send_investigation (logs check), then record_send_outcome on that sendCallId (settles to confirmed/failed; empty mailbox/challenge alone stays uncertain); never replay an uncertain call or retry an unchanged rejected form. Report all sends via record_send_outcome.
-- Call finish when done/handing off/stuck (stuck: true). Report only this run ("already signed in" if already authenticated).`;
+- Use submit_application for any press that may send an application (including a mail client's application Send)—including in auxiliary tabs; never send via click or press_key (Ctrl+Enter/Cmd+Enter). record_send_outcome by sendCallId: confirmed (proof for this posting), failed (rejection/unsent proof), waiting (emailed code; clicking/submitting that code form continues that sendCallId), or uncertain (record uncertain and quote both).
+- Before a new send after uncertain, check employer history or mailbox and call record_send_investigation (logs check), then record_send_outcome on that sendCallId (settles to confirmed/failed; empty mailbox/challenge alone stays uncertain); never replay an uncertain call or retry an unchanged rejected form.
+- finish when done/handing off/stuck (stuck:true); report only this run ("already signed in" if already authenticated).`;
 }
 
 export function createApplyUserPrompt(config: ApplyAgentConfig): string {

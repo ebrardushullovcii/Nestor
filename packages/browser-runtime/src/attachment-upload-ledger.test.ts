@@ -17,7 +17,7 @@ import {
 
 import { createPlaywrightApplyPageSession } from "./apply-page-mechanics";
 import { isApplicationSubmitRequest } from "./attachment-upload-ledger";
-import { watchPagePress } from "./page-press-facts";
+import { isSameFormSiteOrigin, watchPagePress } from "./page-press-facts";
 import resumeReceipt from "../../../apps/desktop/test-fixtures/job-finder/apply-replays/resume-storage-receipt.json";
 
 /**
@@ -886,4 +886,122 @@ test("after storage accepted an upload, a navigation-aborted (ERR_ABORTED) non-c
   } finally {
     site.release();
   }
+});
+
+test("after storage accepts a PDF upload, a non-carrier HTTP 422 requesting an emailed verification code keeps it accepted", async () => {
+  const storage = await startServer();
+  storage.answers.set("/storage", { status: 204 });
+  const site = await startServer(`<form>
+    <label for="resume">Resume</label><input id="resume" name="resume" type="file">
+    <span id="chip"></span>
+    <button id="submit-btn" type="button">Submit</button>
+  </form><script>
+    let savedKey = null;
+    resume.onchange = async () => {
+      const file = resume.files[0];
+      chip.textContent = file.name;
+      const headers = { "content-type": "application/json" };
+      const presign = await fetch("/presign", {
+        method: "POST", headers, body: JSON.stringify({ fileName: file.name }),
+      }).then((response) => response.json());
+      savedKey = presign.key;
+      const body = new FormData();
+      body.append("key", presign.key);
+      body.append("file", file);
+      await fetch(presign.url, { method: "POST", body });
+    };
+    document.getElementById("submit-btn").addEventListener("click", () => {
+      fetch("/submit-step", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          resumeFileName: "otp-resume.pdf",
+          uploadKey: savedKey,
+        }),
+      }).catch(() => {});
+    });
+  </script>`);
+  site.answers.set("/presign", {
+    status: 200,
+    body: JSON.stringify({
+      url: storage.url + "/storage",
+      key: "uploads/otp-test-123",
+    }),
+  });
+  site.answers.set("/submit-step", {
+    status: 422,
+    body: JSON.stringify({
+      error: "Please enter the security code sent to your email to submit.",
+    }),
+  });
+  const page = await browser.newPage();
+  pages.push(page);
+  const session = createPlaywrightApplyPageSession({ page });
+  await page.goto(`${site.url}/form`);
+  const control = (await session.readPage()).controls.find(
+    (entry) => entry.id === "resume",
+  )!;
+  const file = resumeFile("otp-resume.pdf");
+  await session.uploadFile(control.ref ?? `c${control.index}`, file);
+  await expect
+    .poll(
+      async () =>
+        (await session.readPage()).controls.find(
+          (entry) => entry.id === "resume",
+        )?.upload?.network,
+    )
+    .toBe("accepted");
+
+  const respPromise = page.waitForResponse((resp) =>
+    resp.url().includes("/submit-step"),
+  );
+  await page.locator("#submit-btn").click();
+  await respPromise;
+  const afterOtpPrompt = await session.readPage();
+  expect(afterOtpPrompt.uploads).toEqual([
+    { fileName: file.name, network: "accepted" },
+  ]);
+  expect(
+    afterOtpPrompt.controls.find((entry) => entry.id === "resume")?.upload
+      ?.network,
+  ).toBe("accepted");
+});
+
+test("isSameFormSiteOrigin matches sibling subdomains on registrable hosts while isolating localhost ports and different domains", () => {
+  expect(
+    isSameFormSiteOrigin(
+      new URL("https://boards.ats-example.io/company/jobs/123"),
+      "https://job-boards.ats-example.io",
+    ),
+  ).toBe(true);
+  expect(
+    isSameFormSiteOrigin(
+      new URL("https://other-host.example.org/apply"),
+      "https://job-boards.ats-example.io",
+    ),
+  ).toBe(false);
+  expect(
+    isSameFormSiteOrigin(
+      new URL("http://127.0.0.1:4102/submit"),
+      "http://127.0.0.1:4101",
+    ),
+  ).toBe(false);
+  expect(
+    isSameFormSiteOrigin(
+      new URL("http://localhost:4101/submit"),
+      "http://localhost:4101",
+    ),
+  ).toBe(true);
+  expect(
+    isSameFormSiteOrigin(
+      new URL("https://two.github.io/apply"),
+      "https://one.github.io",
+    ),
+  ).toBe(false);
+  expect(
+    isSameFormSiteOrigin(
+      new URL("https://app-b.vercel.app/api/apply"),
+      "https://app-a.vercel.app",
+    ),
+  ).toBe(false);
 });

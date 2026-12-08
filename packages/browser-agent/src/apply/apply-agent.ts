@@ -114,6 +114,12 @@ import {
   resolveFinalReviewAttachments,
 } from "./auxiliary-tab-attachments";
 import {
+  carryForwardPostVerificationAttachments,
+  collectPreservedVerificationFieldKeys,
+  sanitizeSiteQuotaReached,
+  scopeConflictsWithPress,
+} from "./post-verification-attachments";
+import {
   buildAuxiliaryHandoffProgress,
   captureOwnBrowserAuxiliaryHandoff,
   collectObservedEmployerUrls,
@@ -383,6 +389,7 @@ async function runApplyAgentPrivate(
       ApplyAgentResult["attachments"][number]
     >();
   let preSendReviewSnapshot: {
+    url?: string | null | undefined;
     filled: ApplyAgentResult["filled"];
     attachments: ApplyAgentResult["attachments"];
   } | null = null;
@@ -708,6 +715,9 @@ async function runApplyAgentPrivate(
     },
   ) => {
     const activeTabId = auxiliaryTab(observation)?.id;
+    const observedCode = !activeTabId
+      ? verificationControl(observation)
+      : undefined;
     const matchingWaitingSendId =
       !activeTabId && !options?.forNewSend
         ? [...pressedSends.entries()]
@@ -716,22 +726,30 @@ async function runApplyAgentPrivate(
               ([id, press]) =>
                 sendDecisions.get(id) === "waiting" &&
                 !press.tabId &&
-                observedVerificationForm(observation, press) !== undefined,
+                (observedVerificationForm(observation, press) !== undefined ||
+                  (Boolean(observedCode) &&
+                    !press.verificationForm &&
+                    safePageUrl(observation.url) === safePageUrl(press.url) &&
+                    !scopeConflictsWithPress(observedCode!, press.control))),
             )?.[0]
         : undefined;
-    const preservedVerificationFieldKeys = matchingWaitingSendId
-      ? new Set(
-          (sendAttachmentSnapshots.get(matchingWaitingSendId) ?? [])
-            .map((entry) => entry.fieldKey)
-            .filter((fieldKey): fieldKey is string => Boolean(fieldKey)),
-        )
-      : undefined;
+    const preservedVerificationFieldKeys =
+      collectPreservedVerificationFieldKeys({
+        observation,
+        observedCode,
+        forNewSend: Boolean(options?.forNewSend),
+        matchingWaitingSendId,
+        sendingFormControl: sendingForm ?? undefined,
+        sendAttachmentSnapshots,
+        reviewAttachments,
+        attemptedAttachments,
+      });
     reconcileTrackedAttachments({
       observation,
       sendingFormActive: activeTabId
         ? sendingAuxiliaryTab?.tabId === activeTabId
         : Boolean(sendingForm),
-      ...(preservedVerificationFieldKeys?.size
+      ...(preservedVerificationFieldKeys.size
         ? { preservedVerificationFieldKeys }
         : {}),
       ...(activeTabId ? { activeTabId } : {}),
@@ -1012,8 +1030,20 @@ async function runApplyAgentPrivate(
         safePageUrl(observation.url) === safePageUrl(form.url) &&
         isSameForm(control, form.control);
       if (purpose === "continuation") {
-        if (outcome === "waiting")
-          return matchesForm(press.verificationForm ?? press);
+        if (outcome === "waiting") {
+          if (matchesForm(press.verificationForm ?? press)) return true;
+          const code = verificationControl(observation);
+          const expectedForm = press.verificationForm ?? press;
+          if (
+            code &&
+            safePageUrl(observation.url) === safePageUrl(expectedForm.url) &&
+            isSameForm(control, code) &&
+            !scopeConflictsWithPress(code, expectedForm.control)
+          ) {
+            return true;
+          }
+          return false;
+        }
         const verification =
           outcome === "uncertain"
             ? observedVerificationForm(observation, press)
@@ -1493,6 +1523,7 @@ async function runApplyAgentPrivate(
   let declined = false;
   let settledQuestionIds: number[] | undefined;
   let employerPageLocation: ApplyAgentResult["employerPageLocation"];
+  let siteQuotaReached: ApplyAgentResult["siteQuotaReached"];
   let readyToSend: ApplyAgentResult["readyToSend"] = null;
   const modelCallIds = new Map<string, string[]>();
   const payDisclosed =
@@ -2850,6 +2881,7 @@ async function runApplyAgentPrivate(
           declined = proposal.outcome === "declined";
           settledQuestionIds = proposal.settledQuestionIds;
           employerPageLocation = proposal.employerPageLocation;
+          siteQuotaReached = proposal.siteQuotaReached;
         } else if (pendingAuxiliaryHandoff) {
           handoffAuxiliaryTabSnapshot = null;
           if (before) saveProgress(before);
@@ -3317,16 +3349,29 @@ async function runApplyAgentPrivate(
           isTrackedEmployerAux && activeAuxiliaryTab
             ? getOrCreateAuxTabForm(activeAuxiliaryTab.id)
             : null;
+        const prePressVerifyCode = !activeAuxiliaryTab
+          ? verificationControl(prePress)
+          : undefined;
+        const prePressSendControl = pressControls(prePress).find(
+          (entry) => entry.ref === outcome.finalActionRef,
+        );
+        const isPostVerificationSubmit = Boolean(
+          prePressVerifyCode &&
+          prePressSendControl &&
+          isSameForm(prePressSendControl, prePressVerifyCode),
+        );
         if (sendingForm && !activeAuxiliaryTab) {
           sendingForm = null;
-          flushDeferredPostSendInvalidations({
-            attemptedAttachments,
-            reviewAttachments,
-            retainedAttachmentsSeen,
-            uploadResets,
-            invalidatedUploads,
-          });
-          reconcileReview(prePress, { forNewSend: true });
+          if (!isPostVerificationSubmit) {
+            flushDeferredPostSendInvalidations({
+              attemptedAttachments,
+              reviewAttachments,
+              retainedAttachmentsSeen,
+              uploadResets,
+              invalidatedUploads,
+            });
+            reconcileReview(prePress, { forNewSend: true });
+          }
         }
         if (activeAuxiliaryTab) {
           if (sendingAuxiliaryTab?.tabId === activeAuxiliaryTab.id)
@@ -3449,7 +3494,9 @@ async function runApplyAgentPrivate(
           !currentScreenFields.has(key) &&
           !matchesExcludedSiblingControl(key);
         const includeInSendForm = (key: string) =>
-          retainedOffScreenField(key) || inSendingForm(key);
+          (isPostVerificationSubmit && matchesSendOrigin(key)) ||
+          retainedOffScreenField(key) ||
+          inSendingForm(key);
         if (!activeAuxiliaryTab) {
           for (const key of reviewFilled.keys())
             if (!includeInSendForm(key)) reviewFilled.delete(key);
@@ -3527,8 +3574,9 @@ async function runApplyAgentPrivate(
           const retainedOffScreen =
             Boolean(sendEffectiveOrigin) &&
             attachmentOrigin === sendEffectiveOrigin &&
-            !currentFileFields.has(key) &&
-            !matchesExcludedSiblingControl(key);
+            (isPostVerificationSubmit ||
+              (!currentFileFields.has(key) &&
+                !matchesExcludedSiblingControl(key)));
           if (!retainedOffScreen && !inSendingForm(key))
             reviewAttachments.delete(key);
         }
@@ -3578,7 +3626,33 @@ async function runApplyAgentPrivate(
         let browserActionStarted = false;
         const submitApplication = config.submitApplication;
         const submitReviewFilled = safeReviewFilled();
-        const submitReviewAttachments = [...reviewAttachments.values()];
+        let submitReviewAttachments = [...reviewAttachments.values()];
+        if (
+          !activeAuxiliaryTab &&
+          isPostVerificationSubmit &&
+          prePressVerifyCode &&
+          submitReviewAttachments.length === 0
+        ) {
+          const safeCarried = carryForwardPostVerificationAttachments({
+            prePressUrl: prePress.url,
+            sendOrigin,
+            verifyCode: prePressVerifyCode,
+            pressedSends,
+            sendDecisions,
+            sendAttachmentSnapshots,
+            preSendReviewSnapshot,
+            lastPrimaryPreActionSnapshot,
+            attemptedAttachments,
+            invalidatedUploads,
+            safePageUrl,
+          });
+          if (safeCarried.length) {
+            submitReviewAttachments = [...safeCarried];
+            for (const entry of safeCarried) {
+              if (entry.fieldKey) reviewAttachments.set(entry.fieldKey, entry);
+            }
+          }
+        }
         const employerAuxPrePress = trackedAuxTabState
           ? buildEmployerAuxiliaryPrePressSnapshot({
               tabState: trackedAuxTabState,
@@ -3641,10 +3715,7 @@ async function runApplyAgentPrivate(
           await settleSendWatch(callId);
           if (browserActionStarted) throw error;
           const prepError = traceSafe(
-            describeBrowserError(
-              error,
-              "Application send preparation failed.",
-            ),
+            describeBrowserError(error, "Application send preparation failed."),
           );
           return {
             kind: "ok",
@@ -3671,6 +3742,7 @@ async function runApplyAgentPrivate(
           fieldWrites.clear();
           if (!activeAuxiliaryTab) {
             preSendReviewSnapshot = {
+              url: prePress.url ?? null,
               filled: submitReviewFilled,
               attachments: submitReviewAttachments,
             };
@@ -3815,13 +3887,25 @@ async function runApplyAgentPrivate(
             sendControlPresent: pressFacts?.sendControlPresent ?? undefined,
             browserPressIssued: true,
           });
+          challengeAttempts.recordSubmitRejection({
+            screen: tabScreenKey(prePress),
+            before: prePress,
+            after: isTrackedFormPage(afterPress) ? afterPress : null,
+            label: decision.actionLabel,
+            outcome: receipt.outcome,
+            detail: receipt.content,
+            requests: receipt.requestsAfterClick ?? [],
+          });
         }
         content = receipt.content;
         break;
       }
       case "refused":
         content = outcome.reason;
-        if (proposal.tool === "submit_application" && isTrackedFormPage(before)) {
+        if (
+          proposal.tool === "submit_application" &&
+          isTrackedFormPage(before)
+        ) {
           const target = [
             ...before.actions,
             ...before.clickables,
@@ -3944,6 +4028,19 @@ async function runApplyAgentPrivate(
         isTrackedFormPage(outcome.observation) ? outcome.observation : null,
         { refused: outcome.kind === "refused" },
       );
+      interactionLoops.recordClick({
+        beforeScreen: tabScreenKey(before),
+        afterScreen: tabScreenKey(outcome.observation),
+        before,
+        after: isTrackedFormPage(outcome.observation)
+          ? outcome.observation
+          : null,
+        ref: proposal.ref,
+        label: clicked?.label,
+        refused: outcome.kind === "refused",
+        reason: outcome.kind === "refused" ? outcome.reason : undefined,
+        clickFacts: outcome.clickFacts,
+      });
       if (outcome.kind === "refused") {
         interactionLoops.recordSubmitRefusal({
           screen: tabScreenKey(before),
@@ -3957,7 +4054,43 @@ async function runApplyAgentPrivate(
           kind: clicked && "kind" in clicked ? clicked.kind : undefined,
           reason: outcome.reason,
         });
+      } else if (outcome.clickFacts?.requestsAfterClick?.length) {
+        challengeAttempts.recordSubmitRejection({
+          screen: tabScreenKey(before),
+          before,
+          after: isTrackedFormPage(outcome.observation)
+            ? outcome.observation
+            : null,
+          label: clicked?.label ?? proposal.ref,
+          outcome: null,
+          detail: content,
+          requests: outcome.clickFacts.requestsAfterClick,
+        });
       }
+    }
+    if (
+      (proposal.tool === "type" ||
+        proposal.tool === "select" ||
+        proposal.tool === "set_checkbox") &&
+      (outcome.kind === "filled" || outcome.kind === "refused") &&
+      isTrackedFormPage(before)
+    ) {
+      const targetControl = before.controls.find(
+        (control) => control.ref === proposal.ref,
+      );
+      interactionLoops.recordControlAttempt({
+        beforeScreen: tabScreenKey(before),
+        afterScreen: tabScreenKey(outcome.observation),
+        tool: proposal.tool,
+        before,
+        after: isTrackedFormPage(outcome.observation)
+          ? outcome.observation
+          : null,
+        ref: proposal.ref,
+        label: targetControl?.label,
+        refused: outcome.kind === "refused",
+        reason: outcome.kind === "refused" ? outcome.reason : undefined,
+      });
     }
     if (
       proposal.tool === "scroll" &&
@@ -5231,6 +5364,14 @@ async function runApplyAgentPrivate(
           evidence: sanitizeDurableMailboxEvidence(alreadyApplied.evidence),
         }
       : undefined;
+    const latestPrimaryObservation =
+      primaryObservation as ApplyFormObservation | null;
+    const sanitizedSiteQuotaReached = sanitizeSiteQuotaReached({
+      quota: siteQuotaReached,
+      primaryOrigin: latestPrimaryObservation?.origin,
+      startingUrl: config.application.startingUrl,
+      sanitizeText: sanitizeDurableMailboxEvidence,
+    });
     const sanitizedPauses = pauses.map((pause) => ({
       ...pause,
       summary: sanitizeDurableMailboxEvidence(pause.summary),
@@ -5256,6 +5397,9 @@ async function runApplyAgentPrivate(
     return {
       outcome,
       ...(employerPageLocation ? { employerPageLocation } : {}),
+      ...(sanitizedSiteQuotaReached
+        ? { siteQuotaReached: sanitizedSiteQuotaReached }
+        : {}),
       ...(waitingForVerification ? { verificationPending: true } : {}),
       ...(applicationClosed ? { applicationClosed: true } : {}),
       ...(duplicateOfApplication ? { duplicateOfApplication } : {}),

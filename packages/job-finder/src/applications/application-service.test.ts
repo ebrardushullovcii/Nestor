@@ -100,6 +100,21 @@ const preparation = vi.hoisted(() => ({
   employerPageLocation: undefined as
     | { pageUrl: string; quote: string; location?: string }
     | undefined,
+  siteQuotaReached: undefined as
+    | {
+        origin: string;
+        quote: string;
+        scope: "account" | "site";
+        resetHint?: string | null;
+        cooldownHours?: number | null;
+      }
+    | undefined,
+  employerPacings: [] as Array<
+    ApplicationPreparation.AgentApplicationPreparationInput["employerPacing"]
+  >,
+  siteQuotaCooldowns: [] as Array<
+    ApplicationPreparation.AgentApplicationPreparationInput["siteQuotaCooldown"]
+  >,
   histories: [] as (CandidateApplicationHistory | undefined)[],
   givenAnswers: [] as NonNullable<
     ApplicationPreparation.AgentApplicationPreparationInput["reusableAnswers"]
@@ -187,6 +202,8 @@ vi.mock("../internal/agent-application-preparation", async (importOriginal) => {
       preparation.saveProgress = input.saveAttemptProgress;
       preparation.saveSendObservation = input.saveSendObservation;
       preparation.histories.push(input.history);
+      preparation.employerPacings.push(input.employerPacing);
+      preparation.siteQuotaCooldowns.push(input.siteQuotaCooldown);
       preparation.pickerTries.push(
         (input.initialPickerAttempts ?? []).flatMap((attempt) => attempt.tried),
       );
@@ -214,6 +231,9 @@ vi.mock("../internal/agent-application-preparation", async (importOriginal) => {
           reason: "Ready",
           ...(preparation.employerPageLocation
             ? { employerPageLocation: preparation.employerPageLocation }
+            : {}),
+          ...(preparation.siteQuotaReached
+            ? { siteQuotaReached: preparation.siteQuotaReached }
             : {}),
           settledQuestionIds: preparation.settledQuestionIds,
           ...(preparation.postSendClearedFieldKeys.length
@@ -1604,6 +1624,9 @@ afterEach(async () => {
   preparation.finalUrl = null;
   preparation.handoffEntryUrl = undefined;
   preparation.employerPageLocation = undefined;
+  preparation.siteQuotaReached = undefined;
+  preparation.employerPacings = [];
+  preparation.siteQuotaCooldowns = [];
   preparation.blockersByListing.clear();
   preparation.notReadyToSend = false;
   preparation.technicalFailure = false;
@@ -12715,4 +12738,187 @@ it("persists aux prePressSnapshot before ledger commit, protects prior-attempt d
       expect(fRowOnly.jobs.getJob(rowR.jobId)?.applyUrl).toBe(rowOnlyAtsUrl);
     }
   }
+});
+
+it("enforces user-editable per-employer 7-day pacing in live autonomous bulk waves, defers concurrent slots, and surfaces employerPacing facts", async () => {
+  const f = await setup(4, 4);
+  const guards = createSendGuards(f.jobs);
+  f.deps.authorityRepository = guards;
+  // Set user's per-employer pacing limit to 2 per 7 days.
+  const baseReadInputs = f.deps.readInputs.bind(f.deps);
+  f.deps.readInputs = async () => {
+    const inputs = await baseReadInputs();
+    return {
+      ...inputs,
+      settings: {
+        ...inputs.settings,
+        aiBehavior: {
+          ...AiBehaviorPreferenceSchema.parse(inputs.settings.aiBehavior ?? {}),
+          applying: {
+            ...AiBehaviorPreferenceSchema.parse(
+              inputs.settings.aiBehavior ?? {},
+            ).applying,
+            maxApplicationsPerEmployerPerWeek: 2,
+          },
+        },
+      },
+    };
+  };
+  await f.service.start();
+
+  // Queue all 4 same-employer jobs as a bulk wave directly into the applications table
+  // (simulating already-queued siblings before limit enforcement at run time).
+  f.applications.applyJobs(
+    { selection: { ids: f.ids }, bulk: true },
+    "autonomous_submit",
+  );
+  // Concurrency is 4, but per-employer limit is 2: at most 2 concurrent autonomous runs start!
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(f.execute).toHaveBeenCalledTimes(2);
+  expect(preparation.employerPacings[0]).toMatchObject({
+    company: "Replica",
+    maxApplicationsPerEmployerPerWeek: 2,
+    submittedLast7Days: 0,
+  });
+
+  // Confirm both running sends.
+  const running = f.applications
+    .forJobs(f.ids)
+    .filter((r) => r.state === "running");
+  expect(running).toHaveLength(2);
+  for (const row of running) {
+    const at = new Date().toISOString();
+    const submitted = SubmissionOutcomeRecordSchema.parse({
+      id: `out_pacing_${row.id}`,
+      preflightId: `pre_pacing_${row.id}`,
+      idempotencyKey: `key_pacing_${row.id}`,
+      authorityEnvelopeId: `env_pacing_${row.id}`,
+      authorityRevision: 1,
+      jobId: String(row.jobId),
+      applicationRecordId: `application_${row.id}`,
+      runId: `application_run_${row.id}`,
+      resultId: `application_${row.id}_attempt_${row.attempt}`,
+      outcome: "submitted",
+      attemptedAt: at,
+      verifiedAt: at,
+      evidence: [
+        {
+          id: `ev_pacing_${row.id}`,
+          kind: "employer_site_state",
+          observedAt: at,
+          destination: {
+            origin: "https://replica.test",
+            safePath: `/jobs/${row.jobId}`,
+          },
+          artifactRefId: null,
+          summary: "Confirmed submission.",
+        },
+      ],
+      retry: { eligible: false, blockReason: "submission_confirmed" },
+    });
+    f.applications.beginSubmission(row.id, row.attempt);
+    f.applications.recordSubmission(row.id, row.attempt, submitted, null);
+  }
+  while (f.releases.length) f.releases.shift()!(ready());
+
+  // Remaining 2 sibling queued jobs pause cleanly without opening a browser tab or calling execute!
+  await vi.waitFor(() => {
+    const states = f.applications.forJobs(f.ids).map((r) => r.state);
+    expect(states.filter((s) => s === "submitted")).toHaveLength(2);
+    expect(states.filter((s) => s === "stopped")).toHaveLength(2);
+  });
+  expect(f.execute).toHaveBeenCalledTimes(2);
+  const stoppedRows = f.applications
+    .forJobs(f.ids)
+    .filter((r) => r.state === "stopped");
+  expect(
+    stoppedRows.every((r) => /per-employer pacing limit/i.test(r.error ?? "")),
+  ).toBe(true);
+});
+
+it("records a durable site-level quota cooldown from siteQuotaReached and immediately pauses sibling queued jobs on that origin without opening tabs", async () => {
+  const f = await setup(3, 1);
+  const [quotaJob1, quotaJob2, otherSiteJob] = f.ids as [
+    number,
+    number,
+    number,
+  ];
+  f.jobs
+    .sql("UPDATE jobs SET company=?, url=?, apply_url=? WHERE id=?")
+    .run(
+      "StartupOne",
+      "https://quota-board.example.test/jobs/1",
+      "https://quota-board.example.test/jobs/1",
+      quotaJob1,
+    );
+  f.jobs
+    .sql("UPDATE jobs SET company=?, url=?, apply_url=? WHERE id=?")
+    .run(
+      "StartupTwo",
+      "https://quota-board.example.test/jobs/2",
+      "https://quota-board.example.test/jobs/2",
+      quotaJob2,
+    );
+  f.jobs
+    .sql("UPDATE jobs SET company=?, url=?, apply_url=? WHERE id=?")
+    .run(
+      "OtherCo",
+      "https://other-board.example.test/jobs/3",
+      "https://other-board.example.test/jobs/3",
+      otherSiteJob,
+    );
+
+  preparation.notReadyToSend = true;
+  preparation.siteQuotaReached = {
+    origin: "https://quota-board.example.test",
+    quote: "You have reached your weekly limit of 10 applications.",
+    scope: "account",
+    resetHint: "Resets Monday",
+    cooldownHours: 48,
+  };
+  await f.service.start();
+  f.applications.applyJobs(
+    { selection: { ids: [quotaJob1, quotaJob2, otherSiteJob] }, bulk: true },
+    "autonomous_submit",
+  );
+
+  // Job 1 runs and reports siteQuotaReached.
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  expect(f.execute.mock.calls[0]?.[1].job.id).toBe(String(quotaJob1));
+  preparation.siteQuotaReached = undefined;
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({
+      ...ready(),
+      state: "cancelled",
+      summary: "Application not sent",
+      detail: "You have reached your weekly limit of 10 applications.",
+      siteQuotaReached: {
+        origin: "https://quota-board.example.test",
+        quote: "You have reached your weekly limit of 10 applications.",
+        scope: "account",
+        resetHint: "Resets Monday",
+        cooldownHours: 48,
+      },
+    }),
+  );
+
+  // Job 2 on the same origin is paused immediately without calling execute; Job 3 on other origin runs!
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(2));
+  expect(f.execute.mock.calls[1]?.[1].job.id).toBe(String(otherSiteJob));
+  const siblingRow = f.applications.forJobs([quotaJob2])[0]!;
+  expect(siblingRow.state).toBe("stopped");
+  expect(siblingRow.error).toContain("Paused by site application quota");
+  expect(
+    f.applications.getActiveSiteQuotaCooldown(
+      "https://quota-board.example.test",
+    ),
+  ).toMatchObject({
+    origin: "https://quota-board.example.test",
+    quote: "You have reached your weekly limit of 10 applications.",
+  });
+  f.releases.shift()!(ready());
+  await vi.waitFor(() =>
+    expect(f.applications.forJobs([otherSiteJob])[0]?.state).toBe("ready"),
+  );
 });

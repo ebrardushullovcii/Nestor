@@ -2,7 +2,9 @@ import { CandidateProfileSchema } from "@nestor/contracts";
 import { expect, test } from "vitest";
 import meanings from "../../../../apps/desktop/test-fixtures/job-finder/apply-replays/saved-question-meanings.json";
 import {
+  applicationJobFacts,
   applicationOwnerFacts,
+  extractResumeSkillsFromText,
   relevantSavedAnswers,
   savedAnswerForQuestion,
   serializeApplicationData,
@@ -269,7 +271,8 @@ test("backup phone and its calling code reach the model as stored facts when sav
   });
   expect(byId.get("profile.phone#callingCode")).toMatchObject({
     value: "+1",
-    provenanceLabel: "the calling code in your saved international phone number",
+    provenanceLabel:
+      "the calling code in your saved international phone number",
   });
   expect(byId.get("profile.backupPhone")).toMatchObject({
     value: "+44 7700 900123",
@@ -298,9 +301,9 @@ test("backup phone and its calling code reach the model as stored facts when sav
 
   // Omitted backup phone stays out of storedFacts, and phoneFacts.backup serializes as null.
   const withoutBackup = storedFacts(sources, { payDisclosed: false });
-  expect(
-    withoutBackup.some((fact) => /backupPhone/u.test(fact.sourceId)),
-  ).toBe(false);
+  expect(withoutBackup.some((fact) => /backupPhone/u.test(fact.sourceId))).toBe(
+    false,
+  );
   const ownerWithoutBackup = applicationOwnerFacts(sources);
   expect(ownerWithoutBackup.phoneFacts).toEqual({
     primary: {
@@ -411,4 +414,72 @@ test("contactFacts exposes exact punctuated contact fields and parsed dialing co
   expect(byId.get("profile.phone#localNumber")?.value).toBe("49123456");
   expect(byId.get("profile.backupPhone#callingCode")?.value).toBe("+377");
   expect(byId.get("profile.backupPhone#localNumber")?.value).toBe("49123456");
+});
+
+test("attachedResume exposes structured skills, all-modes consistency guidance, employer pacing, and site quota cooldown", () => {
+  const resumeText = [
+    "Alex Rivera",
+    "Core Skills",
+    "Languages: TypeScript, Rust, Go",
+    "APIs & Data: GraphQL, PostgreSQL, Redis",
+    "Experience",
+    "Senior Engineer — ExampleCo (2022–Present)",
+  ].join("\n");
+  expect(extractResumeSkillsFromText(resumeText)).toEqual([
+    "TypeScript",
+    "Rust",
+    "Go",
+    "GraphQL",
+    "PostgreSQL",
+    "Redis",
+  ]);
+
+  const jobFacts = applicationJobFacts(
+    {
+      ...sources,
+      resumeText,
+      selectedResume: { source: "tailored_export", level: "tailored" },
+      employerPacing: {
+        company: "ExampleCo",
+        maxApplicationsPerEmployerPerWeek: 3,
+        submittedLast7Days: 2,
+        recentSubmissions: [
+          {
+            applicationId: 11,
+            title: "Backend Engineer",
+            submittedAt: "2026-12-07T10:00:00.000Z",
+            state: "submitted",
+          },
+        ],
+        sameWaveActiveCount: 1,
+      },
+      siteQuotaCooldown: {
+        origin: "https://jobs.example.test",
+        quote: "Weekly limit of 10 applications reached",
+        scope: "account",
+        resetHint: "Resets Monday",
+        recordedAt: "2026-12-08T10:00:00.000Z",
+        expiresAt: "2026-12-09T10:00:00.000Z",
+        sourceApplicationId: 12,
+      },
+    },
+    { payDisclosed: true },
+  );
+  expect(jobFacts.attachedResume.skills).toEqual([
+    "TypeScript",
+    "Rust",
+    "Go",
+    "GraphQL",
+    "PostgreSQL",
+    "Redis",
+  ]);
+  expect(jobFacts.attachedResume.label).toContain(
+    "Keep skill, technology, and experience form answers consistent with this submitted resume",
+  );
+  expect(jobFacts.employerPacing).toMatchObject({
+    maxApplicationsPerEmployerPerWeek: 3,
+    submittedLast7Days: 2,
+    sameWaveActiveCount: 1,
+  });
+  expect(jobFacts.siteQuotaCooldown?.origin).toBe("https://jobs.example.test");
 });

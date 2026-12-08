@@ -191,4 +191,45 @@ describe("SettingsApplyingWritingSection", () => {
       screen.queryByText(/never approves or sends an application on its own/),
     ).toBeNull();
   });
+
+  it("shows default per-employer pacing limit (3), edits on blur, and toggles Unlimited (null)", async () => {
+    const onUpdateAiBehavior = vi
+      .fn<(input: UpdateAiBehaviorInput) => Promise<boolean>>()
+      .mockResolvedValue(true);
+    renderSection(onUpdateAiBehavior);
+
+    const input = screen.getByLabelText<HTMLInputElement>(
+      /Max applications per employer \(7 days\)/i,
+    );
+    expect(input.value).toBe("3");
+
+    fireEvent.change(input, { target: { value: "5" } });
+    expect(onUpdateAiBehavior).not.toHaveBeenCalled();
+    fireEvent.blur(input);
+
+    await waitFor(() => expect(onUpdateAiBehavior).toHaveBeenCalledTimes(1));
+    expect(
+      onUpdateAiBehavior.mock.calls[0]?.[0].aiBehavior?.applying,
+    ).toMatchObject({
+      maxApplicationsPerEmployerPerWeek: 5,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Unlimited" }));
+    await waitFor(() => expect(onUpdateAiBehavior).toHaveBeenCalledTimes(2));
+    expect(
+      onUpdateAiBehavior.mock.calls[1]?.[0].aiBehavior?.applying,
+    ).toMatchObject({
+      maxApplicationsPerEmployerPerWeek: null,
+    });
+    expect(input.value).toBe("");
+
+    fireEvent.click(screen.getByRole("button", { name: "Use default (3)" }));
+    await waitFor(() => expect(onUpdateAiBehavior).toHaveBeenCalledTimes(3));
+    expect(
+      onUpdateAiBehavior.mock.calls[2]?.[0].aiBehavior?.applying,
+    ).toMatchObject({
+      maxApplicationsPerEmployerPerWeek: 3,
+    });
+    expect(input.value).toBe("3");
+  });
 });

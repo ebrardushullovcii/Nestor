@@ -37,11 +37,15 @@ interface ScreenChallengeState {
   verifySubmissions: number;
   puzzlesLoaded: number;
   challengeReloads: number;
+  challengeCheckCycles: number;
+  challengeResets: number;
+  submitRefusals: number;
   waitsAfterAttempt: number;
   totalWaitMs: number;
   screenshotsAfterAttempt: number;
   challengeStillPresent: boolean;
   pageSignals: string[];
+  browserVerificationRefusals: string[];
   recentEvents: RecentEvent[];
 }
 
@@ -59,7 +63,11 @@ const CHALLENGE_IDENTITY_PATTERN =
 
 /** Retry / expiry phrases counted only when challenge context is already active. */
 const CHALLENGE_RETRY_SIGNAL_PATTERN =
-  /\b(?:verification expired|please try again|try again|multiple correct solutions|check the checkbox again|challenge expired)\b/iu;
+  /\b(?:verification expired|please try again|try again|multiple correct solutions|check the checkbox again|challenge expired|failed to verify|please complete the (?:security )?(?:check|verification|captcha))\b/iu;
+
+/** Explicit server/browser verification refusal wording (source-generic). */
+const BROWSER_VERIFICATION_REFUSAL_PATTERN =
+  /\b(?:couldn['’]?t verify your browser|could not verify your browser|unable to verify your browser|(?:browser|security|human|captcha|recaptcha|hcaptcha|turnstile|bot) verification failed|open this page in (?:chrome|a different browser|another browser)|try (?:using |opening (?:this page )?in )?(?:a )?different browser|turn off (?:any )?ad ?blockers?|disable (?:your )?ad ?blockers?|automated (?:traffic|requests?) (?:detected|blocked)|suspicious activity detected)\b/iu;
 
 const RECAPTCHA_FRAME_NAME = /^[ac]-[a-z0-9_-]+$/iu;
 const CHALLENGE_FRAME_NAME = /captcha|turnstile|challenge|arkose|datadome/iu;
@@ -314,15 +322,35 @@ function hasChallengeBlocker(
 function extractChallengePageSignals(
   observation: ApplyFormObservation | null,
   includeRetrySignals: boolean,
-): { signals: string[]; hasIdentitySignal: boolean } {
-  if (!observation) return { signals: [], hasIdentitySignal: false };
+): {
+  signals: string[];
+  hasIdentitySignal: boolean;
+  refusals: string[];
+} {
+  if (!observation) {
+    return { signals: [], hasIdentitySignal: false, refusals: [] };
+  }
   const identityLines: string[] = [];
   const retryLines: string[] = [];
+  const refusalLines: string[] = [];
 
   const classifyLine = (raw: string) => {
     const cleaned = redactVerificationText(raw).replace(/\s+/gu, " ").trim();
     if (!cleaned || cleaned.length > MAX_SIGNAL_CHARS) return;
     if (PASSIVE_CHALLENGE_FOOTER_PATTERN.test(cleaned)) return;
+    if (BROWSER_VERIFICATION_REFUSAL_PATTERN.test(cleaned)) {
+      if (
+        !refusalLines.some((e) => e.toLowerCase() === cleaned.toLowerCase())
+      ) {
+        refusalLines.push(cleaned);
+      }
+      if (
+        !identityLines.some((e) => e.toLowerCase() === cleaned.toLowerCase())
+      ) {
+        identityLines.push(cleaned);
+      }
+      return;
+    }
     if (CHALLENGE_IDENTITY_PATTERN.test(cleaned)) {
       if (
         !identityLines.some((e) => e.toLowerCase() === cleaned.toLowerCase())
@@ -352,16 +380,24 @@ function extractChallengePageSignals(
   const hasIdentitySignal = identityLines.length > 0;
   const allowRetry = includeRetrySignals || hasIdentitySignal;
   const signals: string[] = [];
-  // Surface retry/expiry messages first when challenge context exists, followed
-  // by explicit challenge labels, capped cleanly to MAX_PAGE_SIGNALS.
-  for (const line of [...(allowRetry ? retryLines : []), ...identityLines]) {
+  // Surface browser-verification refusals and retry/expiry messages first when
+  // challenge context exists, followed by explicit challenge labels.
+  for (const line of [
+    ...refusalLines,
+    ...(allowRetry ? retryLines : []),
+    ...identityLines,
+  ]) {
     if (signals.some((entry) => entry.toLowerCase() === line.toLowerCase())) {
       continue;
     }
     signals.push(line);
     if (signals.length >= MAX_PAGE_SIGNALS) break;
   }
-  return { signals, hasIdentitySignal };
+  return {
+    signals,
+    hasIdentitySignal,
+    refusals: refusalLines.slice(0, MAX_PAGE_SIGNALS),
+  };
 }
 
 export function observationChallengeContext(
@@ -561,11 +597,15 @@ export function createChallengeAttemptLedger() {
         verifySubmissions: 0,
         puzzlesLoaded: 0,
         challengeReloads: 0,
+        challengeCheckCycles: 0,
+        challengeResets: 0,
+        submitRefusals: 0,
         waitsAfterAttempt: 0,
         totalWaitMs: 0,
         screenshotsAfterAttempt: 0,
         challengeStillPresent: false,
         pageSignals: [],
+        browserVerificationRefusals: [],
         recentEvents: [],
       };
       byScreen.set(screen, state);
@@ -578,7 +618,9 @@ export function createChallengeAttemptLedger() {
   const hasAnyAttempt = (state: ScreenChallengeState): boolean =>
     state.pointerActions > 0 ||
     state.clickActions > 0 ||
-    state.waitsAfterAttempt > 0;
+    state.waitsAfterAttempt > 0 ||
+    state.submitRefusals > 0 ||
+    state.browserVerificationRefusals.length > 0;
 
   const hasChallengeContext = (
     state: ScreenChallengeState,
@@ -590,15 +632,42 @@ export function createChallengeAttemptLedger() {
     hasVerificationResponseControl(observation) ||
     hasChallengeBlocker(observation);
 
+  const mergeRefusals = (
+    state: ScreenChallengeState,
+    refusals: readonly string[],
+  ): void => {
+    for (const refusal of refusals) {
+      if (
+        !state.browserVerificationRefusals.some(
+          (entry) => entry.toLowerCase() === refusal.toLowerCase(),
+        )
+      ) {
+        state.browserVerificationRefusals.push(refusal);
+        if (state.browserVerificationRefusals.length > MAX_PAGE_SIGNALS) {
+          state.browserVerificationRefusals.splice(
+            0,
+            state.browserVerificationRefusals.length - MAX_PAGE_SIGNALS,
+          );
+        }
+      }
+    }
+  };
+
   const refreshVisibleChallengeFrames = (
     state: ScreenChallengeState,
     observation: ApplyFormObservation | null,
-  ): { visible: string[]; signals: string[]; hasIdentitySignal: boolean } => {
+  ): {
+    visible: string[];
+    signals: string[];
+    hasIdentitySignal: boolean;
+    refusals: string[];
+  } => {
     const extracted = extractChallengePageSignals(
       observation,
       hasChallengeContext(state, observation),
     );
     state.pageSignals = extracted.signals;
+    mergeRefusals(state, extracted.refusals);
     const context = {
       hasVerificationControl: hasVerificationResponseControl(observation),
       hasSeenChallengeRequest: state.hasSeenChallengeRequest,
@@ -616,12 +685,21 @@ export function createChallengeAttemptLedger() {
       visible,
       signals: extracted.signals,
       hasIdentitySignal: extracted.hasIdentitySignal,
+      refusals: extracted.refusals,
     };
   };
 
   const recordPuzzleLoadAndReload = (
     state: ScreenChallengeState,
-    reqInfo: { hasVerify: boolean; hasPuzzleLoad: boolean },
+    reqInfo: {
+      classified: Array<{
+        req: SubmissionActionRequest;
+        info: ClassifiedChallengeRequest;
+      }>;
+      hasVerify: boolean;
+      hasPuzzleLoad: boolean;
+    },
+    hadPriorAttempt: boolean,
   ): void => {
     if (reqInfo.hasVerify) state.verifySubmissions += 1;
     if (reqInfo.hasPuzzleLoad) {
@@ -630,6 +708,16 @@ export function createChallengeAttemptLedger() {
       state.puzzlesLoaded += 1;
       if (hadPriorPuzzle || reqInfo.hasVerify) {
         state.challengeReloads += 1;
+      }
+    }
+    const hasCheckCycle = reqInfo.classified.some(
+      (entry) =>
+        entry.info.kind === "check" && entry.info.provider !== "reCAPTCHA",
+    );
+    if (hasCheckCycle) {
+      state.challengeCheckCycles += 1;
+      if (state.challengeCheckCycles > 1 || hadPriorAttempt) {
+        state.challengeResets += 1;
       }
     }
   };
@@ -720,8 +808,19 @@ export function createChallengeAttemptLedger() {
 
       if (!shouldRecord) return;
 
+      const hadPriorAttempt = hasAnyAttempt(state);
+      const hadPriorWaitOnChallenge =
+        state.waitsAfterAttempt > 0 && state.challengeStillPresent;
       state.pointerActions += 1;
-      recordPuzzleLoadAndReload(state, reqInfo);
+      recordPuzzleLoadAndReload(state, reqInfo, hadPriorAttempt);
+      if (
+        !urlChanged &&
+        hadPriorWaitOnChallenge &&
+        reqInfo.classified.length === 0 &&
+        (hitIsChallengeFrame || hasInlineChallenge)
+      ) {
+        state.challengeResets += 1;
+      }
       if (urlChanged) {
         state.framesVerified = false;
         state.challengeStillPresent = false;
@@ -822,8 +921,9 @@ export function createChallengeAttemptLedger() {
         return;
       }
 
+      const hadPriorAttempt = hasAnyAttempt(state);
       state.clickActions += 1;
-      recordPuzzleLoadAndReload(state, reqInfo);
+      recordPuzzleLoadAndReload(state, reqInfo, hadPriorAttempt);
       if (urlChanged || (reqInfo.hasVerify && !reqInfo.hasPuzzleLoad)) {
         state.framesVerified = false;
       }
@@ -919,8 +1019,12 @@ export function createChallengeAttemptLedger() {
     },
 
     recordObservation(screen: string, observation: ApplyFormObservation): void {
-      const state = byScreen.get(screen);
-      if (!state) return;
+      const existing = byScreen.get(screen);
+      const preview = existing
+        ? null
+        : extractChallengePageSignals(observation, false);
+      if (!existing && (!preview || preview.refusals.length === 0)) return;
+      const state = ensure(screen, observation);
       if (observation.url) {
         state.url = sanitizeRecordedUrl(observation.url) ?? state.url;
       }
@@ -934,9 +1038,94 @@ export function createChallengeAttemptLedger() {
       };
       state.challengeStillPresent =
         signals.length > 0 ||
+        state.browserVerificationRefusals.length > 0 ||
         hasChallengeBlocker(observation) ||
         hasObservationChallengeControl(observation, context) ||
         (state.framesVerified && visible.length > 0);
+    },
+
+    recordSubmitRejection(input: {
+      screen: string;
+      before: ApplyFormObservation;
+      after: ApplyFormObservation | null;
+      label: string;
+      outcome: "submitted" | "outcome_uncertain" | "not_submitted" | null;
+      detail: string;
+      requests: readonly SubmissionActionRequest[];
+    }): void {
+      if (input.outcome === "submitted") return;
+      const existing = byScreen.get(input.screen);
+      const reqInfo = describeObservedRequests(input.requests);
+      const refusedStatuses = [
+        ...new Set(
+          input.requests
+            .filter(
+              (req) =>
+                !req.sourceAction &&
+                (req.finalSubmit ||
+                  ["POST", "PUT", "PATCH", "DELETE"].includes(
+                    req.method.toUpperCase(),
+                  )) &&
+                req.status !== null &&
+                (req.status === 412 ||
+                  req.status === 403 ||
+                  req.status === 429),
+            )
+            .map((req) => req.status as number),
+        ),
+      ];
+      const afterExtracted = extractChallengePageSignals(
+        input.after,
+        Boolean(existing) ||
+          hasVerificationResponseControl(input.before) ||
+          hasVerificationResponseControl(input.after) ||
+          reqInfo.classified.length > 0,
+      );
+      const detailRefusal = BROWSER_VERIFICATION_REFUSAL_PATTERN.test(
+        input.detail,
+      )
+        ? redactVerificationText(input.detail).replace(/\s+/gu, " ").trim()
+        : null;
+      const hasChallengeEvidence =
+        Boolean(existing && hasChallengeContext(existing, input.after)) ||
+        hasVerificationResponseControl(input.before) ||
+        hasVerificationResponseControl(input.after) ||
+        hasChallengeBlocker(input.after) ||
+        reqInfo.classified.length > 0 ||
+        afterExtracted.refusals.length > 0 ||
+        Boolean(detailRefusal);
+      if (
+        afterExtracted.refusals.length === 0 &&
+        !detailRefusal &&
+        !(refusedStatuses.length > 0 && hasChallengeEvidence)
+      ) {
+        return;
+      }
+      const state = ensure(input.screen, input.after ?? input.before);
+      if (reqInfo.classified.length > 0) state.hasSeenChallengeRequest = true;
+      const hadPriorAttempt = hasAnyAttempt(state);
+      recordPuzzleLoadAndReload(state, reqInfo, hadPriorAttempt);
+      if (input.after) {
+        refreshVisibleChallengeFrames(state, input.after);
+      }
+      if (detailRefusal) {
+        mergeRefusals(state, [detailRefusal.slice(0, MAX_SIGNAL_CHARS)]);
+      }
+      state.submitRefusals += 1;
+      state.challengeStillPresent = true;
+      const label = input.label.trim() || "submit";
+      const statusPart =
+        refusedStatuses.length > 0 ? `HTTP ${refusedStatuses.join("/")}` : null;
+      const refusalPart =
+        afterExtracted.refusals[0] ??
+        (detailRefusal ? detailRefusal.slice(0, 120) : null);
+      const parts = [statusPart, reqInfo.summary || null, refusalPart].filter(
+        Boolean,
+      );
+      pushEvent(
+        state,
+        `submit "${label}" rejected -> ${parts.join("; ") || "verification refused"}`,
+      );
     },
 
     clear(screen?: string): void {
@@ -962,6 +1151,12 @@ export function createChallengeAttemptLedger() {
         ...(state.challengeReloads > 0
           ? { challengeReloads: state.challengeReloads }
           : {}),
+        ...(state.challengeResets > 0
+          ? { challengeResets: state.challengeResets }
+          : {}),
+        ...(state.submitRefusals > 0
+          ? { submitRefusals: state.submitRefusals }
+          : {}),
         ...(state.waitsAfterAttempt > 0
           ? {
               waits: state.waitsAfterAttempt,
@@ -974,6 +1169,9 @@ export function createChallengeAttemptLedger() {
         challengeStillPresent: state.challengeStillPresent,
         ...(state.framesVerified && state.visibleChallengeFrames.length > 0
           ? { visibleChallengeFrames: state.visibleChallengeFrames }
+          : {}),
+        ...(state.browserVerificationRefusals.length > 0
+          ? { browserVerificationRefusals: state.browserVerificationRefusals }
           : {}),
         ...(state.pageSignals.length > 0
           ? { pageSignals: state.pageSignals }
