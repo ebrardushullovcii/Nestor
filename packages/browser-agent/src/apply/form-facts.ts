@@ -11,7 +11,7 @@ type FileControl = ApplyFormObservation["controls"][number];
 export function fileNameBoundaryPattern(fileName: string): RegExp {
   const exactName = fileName.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
   return new RegExp(
-    `(?:^|[^\\p{L}\\p{N}_.-])${exactName}(?:$|[^\\p{L}\\p{N}_.-])`,
+    `(?:^|[^\\p{L}\\p{N}_.-])${exactName}(?=$|[^\\p{L}\\p{N}_.-]|\\.(?=$|[^\\p{L}\\p{N}_-]))`,
     "iu",
   );
 }
@@ -71,10 +71,12 @@ export function fileNameMatchesInText(
 const UPLOAD_FAILURE_OR_REMOVAL_CONTEXT_RE =
   /\b(?:failed\s+to\s+upload|upload\s+failed|could\s+not\s+(?:be\s+)?upload(?:ed)?|unable\s+to\s+upload|failed\s+to\s+attach|could\s+not\s+(?:be\s+)?attach(?:ed)?|upload\s+error|was\s+rejected|rejected|invalid\s+file|unsupported\s+file|too\s+large|exceeds\s+(?:the\s+)?(?:max|maximum|file\s+size)|was\s+removed|has\s+been\s+removed|removed\s+successfully|attachment\s+removed|removed\s+attachment|file\s+removed|file\s+deleted)\b/i;
 
-const UPLOAD_IN_PROGRESS_CONTEXT_RE = /\buploading\b/i;
+const UPLOAD_IN_PROGRESS_CONTEXT_RE =
+  /\b(?:uploading|cancel(?:ling|ing)?\s+upload)\b/i;
 const ANY_FILENAME_TOKEN_RE =
   /\b[\p{L}\p{N}_.-]+\.(?:pdf|docx?|txt|rtf|odt|png|jpe?g)\b/giu;
-const FILE_SIZE_ONLY_SEGMENT_RE = /^\s*\d+(?:\.\d+)?\s*(?:b|kb|mb|gb)\s*$/iu;
+const FILE_SIZE_ONLY_SEGMENT_RE =
+  /^\s*\(?\s*\d+(?:\.\d+)?\s*(?:b|kb?|mb?|gb?)\s*\)?\s*$/iu;
 
 function splitTextSegments(text: string): string[] {
   return text
@@ -240,7 +242,7 @@ function countPositiveMatchesInText(
   const exactName = fileName.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
   const singlePattern = fileNameBoundaryPattern(fileName);
   const globalPattern = new RegExp(
-    `(?:^|[^\\p{L}\\p{N}_.-])(${exactName})(?=$|[^\\p{L}\\p{N}_.-])`,
+    `(?:^|[^\\p{L}\\p{N}_.-])(${exactName})(?=$|[^\\p{L}\\p{N}_.-]|\\.(?=$|[^\\p{L}\\p{N}_-]))`,
     "giu",
   );
   if (!text) return 0;
@@ -276,6 +278,79 @@ function countPositiveMatchesInText(
   return total;
 }
 
+export interface PositiveFileMentionCounts {
+  body: number;
+  actions: number;
+  links: number;
+  clickables: number;
+  summaryRows: number;
+  max: number;
+}
+
+export function countPositiveNonEditableFileMentionsBySurface(
+  observation: ApplyFormObservation,
+  fileName: string,
+  options?: { allowTruncated?: boolean },
+): PositiveFileMentionCounts {
+  const zero: PositiveFileMentionCounts = {
+    body: 0,
+    actions: 0,
+    links: 0,
+    clickables: 0,
+    summaryRows: 0,
+    max: 0,
+  };
+  const trimmed = fileName.trim();
+  if (!trimmed) return zero;
+  if (
+    observation.validationErrors.some((error) =>
+      fileNameMatchesInText(error, trimmed, options),
+    )
+  ) {
+    return zero;
+  }
+  const strippedBody = stripEditableControlValues(
+    observation.bodyTextForQuestions ?? observation.bodyTextExcerpt,
+    observation.controls,
+  );
+  const body = countPositiveMatchesInText(strippedBody, trimmed, options);
+  let actions = 0;
+  for (const action of observation.actions) {
+    if (action.visible) {
+      actions += countPositiveMatchesInText(action.label, trimmed, options);
+    }
+  }
+  let links = 0;
+  for (const link of observation.links) {
+    if (link.visible) {
+      links += countPositiveMatchesInText(link.label, trimmed, options);
+    }
+  }
+  let clickables = 0;
+  for (const clickable of observation.clickables) {
+    if (clickable.visible) {
+      clickables += countPositiveMatchesInText(
+        clickable.label,
+        trimmed,
+        options,
+      );
+    }
+  }
+  let summaryRows = 0;
+  for (const row of observation.summaryRows ?? []) {
+    summaryRows += countPositiveMatchesInText(row.label, trimmed, options);
+    summaryRows += countPositiveMatchesInText(row.value, trimmed, options);
+  }
+  return {
+    body,
+    actions,
+    links,
+    clickables,
+    summaryRows,
+    max: Math.max(body, actions, links, clickables, summaryRows),
+  };
+}
+
 /**
  * Count positive non-editable visible mentions of an uploaded filename (such
  * as attachment chips or custom dropzone file cards), excluding editable field
@@ -287,36 +362,11 @@ export function countPositiveNonEditableFileMentions(
   fileName: string,
   options?: { allowTruncated?: boolean },
 ): number {
-  const trimmed = fileName.trim();
-  if (!trimmed) return 0;
-  if (
-    observation.validationErrors.some((error) =>
-      fileNameMatchesInText(error, trimmed, options),
-    )
-  ) {
-    return 0;
-  }
-  const strippedBody = stripEditableControlValues(
-    observation.bodyTextForQuestions ?? observation.bodyTextExcerpt,
-    observation.controls,
-  );
-  const bodyCount = countPositiveMatchesInText(strippedBody, trimmed, options);
-  let uiCount = 0;
-  for (const link of observation.links) {
-    if (link.visible) {
-      uiCount += countPositiveMatchesInText(link.label, trimmed, options);
-    }
-  }
-  for (const clickable of observation.clickables) {
-    if (clickable.visible) {
-      uiCount += countPositiveMatchesInText(clickable.label, trimmed, options);
-    }
-  }
-  for (const row of observation.summaryRows ?? []) {
-    uiCount += countPositiveMatchesInText(row.label, trimmed, options);
-    uiCount += countPositiveMatchesInText(row.value, trimmed, options);
-  }
-  return Math.max(bodyCount, uiCount);
+  return countPositiveNonEditableFileMentionsBySurface(
+    observation,
+    fileName,
+    options,
+  ).max;
 }
 
 /**
@@ -366,6 +416,15 @@ export function isFileNameVisiblyPresentOnForm(
       (row) =>
         textShowsFileNamePositively(row.label, trimmed, positiveOptions) ||
         textShowsFileNamePositively(row.value, trimmed, positiveOptions),
+    )
+  ) {
+    return true;
+  }
+  if (
+    observation.actions.some(
+      (action) =>
+        action.visible &&
+        textShowsFileNamePositively(action.label, trimmed, positiveOptions),
     )
   ) {
     return true;

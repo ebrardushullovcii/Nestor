@@ -13082,3 +13082,1225 @@ test("rejects ambiguous single chips across slots, cross-line failure or uploadi
   expect(otpSubmit.mock.calls[1]?.[1]?.review.reviewAttachments).toEqual([]);
   expect(otpResult.reviewAttachments).toEqual([]);
 });
+
+test("auxiliary webmail PDF upload confirms retained across progressbar flicker, pre-existing inbox mention, action button chip with trailing period, and same-file re-upload", async () => {
+  const employerUrl = "https://employer.example.test/jobs/backend";
+  const mailUrl = "https://mail.google.com/mail/u/0/#inbox?compose=new";
+  const resumeBytes = new TextEncoder().encode("%PDF-1.4\nsynthetic-gmail-cv");
+  const resumeSha256 = createHash("sha256").update(resumeBytes).digest("hex");
+  const fileName = "alex-synthetic-resume.pdf";
+  const documentId = "document_resume_synth_gmail_chip";
+  const formTab = {
+    id: "form",
+    url: employerUrl,
+    title: "Backend Role",
+    active: true,
+    primary: true,
+  };
+  const mailTab = {
+    id: "tab1",
+    url: mailUrl,
+    title: "Compose",
+    active: true,
+    primary: false,
+  };
+  const employer = page({ url: employerUrl, controls: [], actions: [] });
+  const source = { ...employer, tabs: [formTab] };
+  const mailInput: RawApplyControl = {
+    ...nameControl(),
+    id: "mail-file",
+    name: "Filedata",
+    inputType: "file",
+    label: "Attach files",
+    value: "",
+    visible: false,
+    upload: {
+      described: "",
+      nearby: "",
+      shown: false,
+      inputFiles: [],
+    },
+  };
+  const savedProgress: ApplicationAttemptProgress[] = [];
+  const submitApplication = vi.fn<
+    NonNullable<ApplyAgentConfig["submitApplication"]>
+  >(() => {
+    source.bodyText = "Message sent";
+    return Promise.resolve({
+      outcome: "outcome_uncertain" as const,
+      sendCallId: "send-gmail-chip",
+      content: "Send ledger: sendCallId=send-gmail-chip, outcome_uncertain.",
+    });
+  });
+  const recordSendOutcome = vi.fn<
+    NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+  >(() => Promise.resolve({ recorded: true, content: "Recorded." }));
+  const input = config(source, {
+    submitApplication,
+    recordSendOutcome,
+    saveAttemptProgress: (progress) => savedProgress.push(progress),
+  });
+  input.authority.mode = "autonomous_submit";
+  input.application.startingUrl = employerUrl;
+  input.sources.documents = [
+    {
+      id: documentId,
+      fileName,
+      label: "Your CV",
+      kind: "resume",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(resumeBytes),
+    },
+  ];
+  let uploadCount = 0;
+  input.hands.openTab = () => {
+    Object.assign(source, {
+      url: mailUrl,
+      title: "Compose - Mail",
+      // Background inbox row already contains the same resume filename once.
+      bodyText: `Inbox\nSent yesterday: ${fileName}\nNew Message`,
+      controls: [mailInput],
+      actions: [{ index: 0, label: "Send", visible: true, disabled: false }],
+      tabs: [{ ...formTab, active: false }, mailTab],
+    });
+    return Promise.resolve({ ok: true as const, url: mailUrl });
+  };
+  input.hands.uploadFile = (_ref, uploaded) => {
+    uploadCount += 1;
+    if (uploadCount === 1) {
+      // First read immediately after upload: async upload pending + progressbar
+      // flickers step.label while no attachment chip is rendered yet.
+      source.stepLabel = "Uploading";
+      source.controls = [
+        {
+          ...mailInput,
+          upload: {
+            described: "",
+            nearby: "",
+            shown: false,
+            inputFiles: [],
+            selectedFileName: uploaded.name,
+            network: "pending",
+          },
+        },
+      ];
+    } else {
+      // Second upload of the exact same document while the chip is already visible.
+      source.stepLabel = null;
+      source.controls = [
+        {
+          ...mailInput,
+          upload: {
+            described: "",
+            nearby: "",
+            shown: false,
+            inputFiles: [],
+            selectedFileName: uploaded.name,
+            network: "unconfirmed",
+          },
+        },
+      ];
+    }
+    return Promise.resolve({ ok: true, observedValue: uploaded.name });
+  };
+  input.hands.closeAuxiliaryTabs = () => {
+    Object.assign(source, employer, { tabs: [formTab] });
+    return Promise.resolve();
+  };
+
+  let observeCount = 0;
+  const baseObserve = input.hands.observe;
+  input.hands.observe = async () => {
+    observeCount += 1;
+    // After the first upload settles (on the explicit observe turn), progressbar
+    // clears, upload network settles to "unconfirmed" (Scotty), and Gmail renders
+    // the chip as an action button with a sentence-final period after the filename.
+    if (uploadCount === 1 && observeCount >= 4) {
+      source.stepLabel = null;
+      source.controls = [
+        {
+          ...mailInput,
+          upload: {
+            described: "",
+            nearby: "",
+            shown: false,
+            inputFiles: [],
+            selectedFileName: fileName,
+            network: "unconfirmed",
+          },
+        },
+      ];
+      source.actions = [
+        { index: 0, label: "Send", visible: true, disabled: false },
+        {
+          index: 1,
+          label: `Attachment: ${fileName}. Press enter to view the attachment and delete to remove it`,
+          visible: true,
+          disabled: false,
+        },
+      ];
+    }
+    return baseObserve();
+  };
+
+  const client = model([
+    { name: "open_tab", args: { url: mailUrl } },
+    { name: "upload", args: { ref: "c0", documentId } },
+    { name: "observe", args: {} },
+    { name: "upload", args: { ref: "c0", documentId } },
+    { name: "submit_application", id: "send-gmail-chip", args: { ref: "a0" } },
+    {
+      name: "record_send_outcome",
+      args: {
+        sendCallId: "send-gmail-chip",
+        outcome: "confirmed",
+        evidence: "Message sent.",
+      },
+    },
+    done,
+  ]);
+
+  const result = await runApplyAgent(input, client);
+
+  // Model received truthful recorded-upload fact on the auxiliary mailbox tab.
+  const allPrompts = JSON.stringify(
+    vi.mocked(client.chatWithTools).mock.calls,
+  );
+  expect(allPrompts).toContain(
+    `Uploaded files recorded: ${fileName} (Email attachment).`,
+  );
+
+  const prePressArg = submitApplication.mock.calls[0]?.[1];
+  expect(prePressArg).toMatchObject({
+    observation: { pageUrl: employerUrl, headings: [] },
+    review: {
+      reviewAttachments: [
+        {
+          fileName,
+          documentId,
+          savedSha256: resumeSha256,
+          controlLabel: "Email attachment",
+        },
+      ],
+    },
+  });
+  expect(result.reviewAttachments).toMatchObject([
+    {
+      fileName,
+      documentId,
+      savedSha256: resumeSha256,
+      controlLabel: "Email attachment",
+    },
+  ]);
+  expect(
+    savedProgress.some((entry) =>
+      entry.uploadedFiles.some(
+        (file) =>
+          file.field === "Email attachment" &&
+          file.fileName === fileName &&
+          file.documentId === documentId,
+      ),
+    ),
+  ).toBe(true);
+  const durable = JSON.stringify({
+    reviewAttachments: result.reviewAttachments,
+    prePressArg,
+    savedProgress,
+  });
+  expect(durable).not.toContain("mail.google.com");
+  expect(durable).not.toContain("#inbox?compose=");
+});
+
+test("own_browser handoff from an auxiliary employer ATS tab preserves employer URL, answers, and CV without aggregator rows", async () => {
+  const aggregatorUrl = "https://board.example.test/jobs/999";
+  const interimEmployerUrl = "https://employer.test/careers";
+  const atsUrlWithChallenge =
+    "https://careers.employer.test/job?gh_jid=4965522101&__cf_chl_tk=secret-cf-token";
+  const expectedAtsUrl = "https://careers.employer.test/job?gh_jid=4965522101";
+  const resumeBytes = new TextEncoder().encode("%PDF-1.4\nsynthetic-ats-cv");
+  const resumeSha256 = createHash("sha256").update(resumeBytes).digest("hex");
+  const fileName = "alex-synthetic-resume.pdf";
+  const documentId = "document_resume_synth_aux_ats";
+
+  const makeAggregator = (applyHref: string = interimEmployerUrl) =>
+    page({
+      url: aggregatorUrl,
+      summaryRows: [
+        { label: "Company size", value: "51-200" },
+        { label: "Location", value: "Amsterdam" },
+      ],
+      controls: [
+        {
+          ...nameControl(),
+          id: "salary-filter",
+          name: "salaryFilter",
+          label: "Salary filter",
+          value: "100k",
+        },
+      ],
+      links: [
+        {
+          index: 0,
+          label: "Apply on employer site",
+          href: applyHref,
+          target: "",
+          topOffset: 0,
+          visible: true,
+        },
+      ],
+      actions: [],
+    });
+
+  // Case 1: Active on auxiliary ATS tab after filling answers & uploading CV.
+  {
+    const formTab = {
+      id: "form",
+      url: aggregatorUrl,
+      title: "Board Listing",
+      active: true,
+      primary: true,
+    };
+    const aggregator = makeAggregator();
+    const source = { ...aggregator, tabs: [formTab] };
+    const savedProgress: ApplicationAttemptProgress[] = [];
+    const input = config(source, {
+      saveAttemptProgress: (progress) => savedProgress.push(progress),
+    });
+    input.application.startingUrl = aggregatorUrl;
+    input.sources.documents = [
+      {
+        id: documentId,
+        fileName,
+        label: "Your CV",
+        kind: "resume",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(resumeBytes),
+      },
+    ];
+    input.hands.openTab = () => {
+      Object.assign(source, {
+        url: interimEmployerUrl,
+        title: "Employer Careers",
+        summaryRows: [{ label: "Careers nav", value: "All roles" }],
+        controls: [],
+        actions: [{ index: 0, label: "Apply now", visible: true, disabled: false }],
+        tabs: [
+          { ...formTab, active: false },
+          {
+            id: "tab1",
+            url: interimEmployerUrl,
+            title: "Employer Careers",
+            active: true,
+            primary: false,
+          },
+        ],
+      });
+      return Promise.resolve({ ok: true as const, url: interimEmployerUrl });
+    };
+    input.hands.clickElement = () => {
+      Object.assign(source, {
+        url: atsUrlWithChallenge,
+        title: "Senior Engineer — Employer",
+        summaryRows: [],
+        controls: [
+          {
+            ...nameControl(),
+            index: 0,
+            id: "full-name",
+            name: "name",
+            label: "Full name",
+            value: "",
+          },
+          {
+            ...nameControl(),
+            index: 1,
+            id: "linkedin",
+            name: "linkedin",
+            label: "LinkedIn",
+            value: "",
+          },
+          {
+            ...nameControl(),
+            index: 2,
+            id: "resume",
+            name: "resume",
+            inputType: "file",
+            label: "Resume/CV",
+            value: "",
+            upload: { described: "", nearby: "", shown: false, inputFiles: [] },
+          },
+        ],
+        actions: [{ index: 0, label: "Submit application", visible: true, disabled: false }],
+        tabs: [
+          { ...formTab, active: false },
+          {
+            id: "tab1",
+            url: atsUrlWithChallenge,
+            title: "Senior Engineer — Employer",
+            active: true,
+            primary: false,
+          },
+        ],
+      });
+      return Promise.resolve({ ok: true, observedValue: "clicked" });
+    };
+    input.hands.uploadFile = (_ref, uploaded) => {
+      const fileControl = source.controls.find((c) => c.inputType === "file");
+      if (fileControl) {
+        fileControl.value = uploaded.name;
+        fileControl.upload = {
+          described: uploaded.name,
+          nearby: uploaded.name,
+          shown: true,
+          fileName: uploaded.name,
+          inputFiles: [{ name: uploaded.name, size: uploaded.bytes.length }],
+          network: "accepted",
+        };
+      }
+      return Promise.resolve({ ok: true, observedValue: uploaded.name });
+    };
+    input.hands.closeAuxiliaryTabs = () => {
+      Object.assign(source, aggregator, { tabs: [formTab] });
+      return Promise.resolve();
+    };
+
+    const result = await runApplyAgent(
+      input,
+      model([
+        { name: "open_tab", args: { url: interimEmployerUrl } },
+        { name: "click", args: { ref: "a0" } },
+        { name: "type", args: { ref: "c0", text: "Alex Synthetic" } },
+        {
+          name: "type",
+          args: { ref: "c1", text: "https://linkedin.example/in/alex" },
+        },
+        { name: "upload", args: { ref: "c2", documentId } },
+        {
+          name: "finish",
+          args: {
+            reason: "Turnstile verification requires your own browser.",
+            needsPerson: true,
+            forPerson: [
+              {
+                onPage: "own_browser",
+                instructions:
+                  "Complete verification and submit on the employer form in your browser.",
+              },
+            ],
+          },
+        },
+      ]),
+    );
+
+    expect(result.finalUrl).toBe(expectedAtsUrl);
+    expect(
+      result.reviewFilled?.map(({ label, answer }) => [label, answer.value]),
+    ).toEqual([
+      ["Full name", "Alex Synthetic"],
+      ["LinkedIn", "https://linkedin.example/in/alex"],
+    ]);
+    expect(result.reviewAttachments).toMatchObject([
+      {
+        fileName,
+        documentId,
+        savedSha256: resumeSha256,
+        controlLabel: "Resume/CV",
+      },
+    ]);
+    expect(result.reviewAttachments?.[0]?.fieldKey).toContain(
+      "https://careers.employer.test/job",
+    );
+    expect(savedProgress.at(-1)).toMatchObject({
+      pageUrl: "https://careers.employer.test/job",
+      uploadedFiles: [
+        { field: "Resume/CV", fileName, documentId },
+      ],
+    });
+    expect(
+      savedProgress
+        .at(-1)
+        ?.filledValues?.map(({ field, value }) => [field, value]),
+    ).toEqual([
+      ["Full name", "Alex Synthetic"],
+      ["LinkedIn", "https://linkedin.example/in/alex"],
+    ]);
+  }
+
+  // Case 2: Blocked on auxiliary ATS tab before any fill/upload succeeds.
+  {
+    const atsNewUrl = "https://ats.employer.test/o/senior-engineer/c/new";
+    const formTab = {
+      id: "form",
+      url: aggregatorUrl,
+      title: "Board Listing",
+      active: true,
+      primary: true,
+    };
+    const aggregator = makeAggregator(atsNewUrl);
+    const source = { ...aggregator, tabs: [formTab] };
+    const input = config(source);
+    input.application.startingUrl = aggregatorUrl;
+    input.hands.openTab = () => {
+      Object.assign(source, {
+        url: atsNewUrl,
+        title: "Apply — Employer",
+        summaryRows: [],
+        controls: [
+          {
+            ...nameControl(),
+            index: 0,
+            id: "full-name",
+            name: "name",
+            label: "Full name",
+            value: "",
+          },
+        ],
+        actions: [],
+        tabs: [
+          { ...formTab, active: false },
+          {
+            id: "tab1",
+            url: atsNewUrl,
+            title: "Apply — Employer",
+            active: true,
+            primary: false,
+          },
+        ],
+      });
+      return Promise.resolve({ ok: true as const, url: atsNewUrl });
+    };
+    input.hands.closeAuxiliaryTabs = () => {
+      Object.assign(source, aggregator, { tabs: [formTab] });
+      return Promise.resolve();
+    };
+
+    const result = await runApplyAgent(
+      input,
+      model([
+        { name: "open_tab", args: { url: atsNewUrl } },
+        {
+          name: "finish",
+          args: {
+            reason: "Captcha blocked the employer ATS form.",
+            needsPerson: true,
+            forPerson: [
+              {
+                onPage: "own_browser",
+                instructions: "Finish this employer form in your browser.",
+              },
+            ],
+          },
+        },
+      ]),
+    );
+
+    expect(result.finalUrl).toBe(atsNewUrl);
+    expect(result.reviewFilled).toEqual([]);
+    expect(result.reviewAttachments).toEqual([]);
+  }
+
+  // Case 3: Failed auxiliary submit wipes the ATS form, agent switches back to
+  // aggregator tab, then hands off via own_browser — ATS URL, answers, and CV survive.
+  {
+    const formTab = {
+      id: "form",
+      url: aggregatorUrl,
+      title: "Board Listing",
+      active: true,
+      primary: true,
+    };
+    const atsTab = {
+      id: "tab1",
+      url: expectedAtsUrl,
+      title: "Senior Engineer — Employer",
+      active: true,
+      primary: false,
+    };
+    const aggregator = makeAggregator(expectedAtsUrl);
+    const source = { ...aggregator, tabs: [formTab] };
+    const submitApplication = vi.fn<
+      NonNullable<ApplyAgentConfig["submitApplication"]>
+    >(() => {
+      // Simulate site wiping controls and file after failed submit.
+      for (const c of source.controls) {
+        c.value = "";
+        if (c.upload) {
+          c.upload = { described: "", nearby: "", shown: false, inputFiles: [] };
+        }
+      }
+      return Promise.resolve({
+        outcome: "not_submitted" as const,
+        sendCallId: "send-aux-failed",
+        content: "Send ledger: sendCallId=send-aux-failed, not_submitted.",
+      });
+    });
+    const input = config(source, { submitApplication });
+    input.authority.mode = "autonomous_submit";
+    input.application.startingUrl = aggregatorUrl;
+    input.sources.documents = [
+      {
+        id: documentId,
+        fileName,
+        label: "Your CV",
+        kind: "resume",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(resumeBytes),
+      },
+    ];
+    input.hands.openTab = () => {
+      Object.assign(source, {
+        url: expectedAtsUrl,
+        title: "Senior Engineer — Employer",
+        summaryRows: [],
+        controls: [
+          {
+            ...nameControl(),
+            index: 0,
+            id: "full-name",
+            name: "name",
+            label: "Full name",
+            value: "",
+          },
+          {
+            ...nameControl(),
+            index: 1,
+            id: "resume",
+            name: "resume",
+            inputType: "file",
+            label: "Resume/CV",
+            value: "",
+            upload: { described: "", nearby: "", shown: false, inputFiles: [] },
+          },
+        ],
+        actions: [{ index: 0, label: "Submit application", visible: true, disabled: false }],
+        tabs: [{ ...formTab, active: false }, atsTab],
+      });
+      return Promise.resolve({ ok: true as const, url: expectedAtsUrl });
+    };
+    input.hands.uploadFile = (_ref, uploaded) => {
+      const fileControl = source.controls.find((c) => c.inputType === "file");
+      if (fileControl) {
+        fileControl.value = uploaded.name;
+        fileControl.upload = {
+          described: uploaded.name,
+          nearby: uploaded.name,
+          shown: true,
+          fileName: uploaded.name,
+          inputFiles: [{ name: uploaded.name, size: uploaded.bytes.length }],
+          network: "accepted",
+        };
+      }
+      return Promise.resolve({ ok: true, observedValue: uploaded.name });
+    };
+    input.hands.switchTab = () => {
+      Object.assign(source, aggregator, {
+        tabs: [formTab, { ...atsTab, active: false }],
+      });
+      return Promise.resolve({ ok: true as const, url: aggregatorUrl });
+    };
+    input.hands.closeAuxiliaryTabs = () => {
+      Object.assign(source, aggregator, { tabs: [formTab] });
+      return Promise.resolve();
+    };
+
+    const result = await runApplyAgent(
+      input,
+      model([
+        { name: "open_tab", args: { url: expectedAtsUrl } },
+        { name: "type", args: { ref: "c0", text: "Alex Synthetic" } },
+        { name: "upload", args: { ref: "c1", documentId } },
+        { name: "submit_application", id: "send-aux-failed", args: { ref: "a0" } },
+        { name: "switch_tab", args: { tabId: "form" } },
+        {
+          name: "finish",
+          args: {
+            reason: "Bot protection rejected submit on the employer form.",
+            needsPerson: true,
+            forPerson: [
+              {
+                onPage: "own_browser",
+                instructions: "Open the employer form in your own browser.",
+              },
+            ],
+          },
+        },
+      ]),
+    );
+
+    expect(result.finalUrl).toBe(expectedAtsUrl);
+    expect(
+      result.reviewFilled?.map(({ label, answer }) => [label, answer.value]),
+    ).toEqual([["Full name", "Alex Synthetic"]]);
+    expect(result.reviewAttachments).toMatchObject([
+      {
+        fileName,
+        documentId,
+        savedSha256: resumeSha256,
+        controlLabel: "Resume/CV",
+      },
+    ]);
+  }
+});
+
+test("unbound custom-domain webmail does not leak URL, draft fields, or native dropzone label on own_browser handoff", async () => {
+  const employerUrl = "https://employer.example.test/jobs/security";
+  const webmailUrl = "https://correspondence.custom-corp.test/compose";
+  const secretLabel = "Private Webmail Dropzone Custom";
+  const secretBody = "Confidential email draft body";
+  const resumeBytes = new TextEncoder().encode("%PDF-1.4\nsynthetic-cv");
+  const fileName = "alex-synthetic-resume.pdf";
+  const documentId = "document_resume_synth_custom_webmail";
+  const formTab = {
+    id: "form",
+    url: employerUrl,
+    title: "Security Role",
+    active: true,
+    primary: true,
+  };
+  const employer = page({ url: employerUrl, controls: [], actions: [] });
+  const source = { ...employer, tabs: [formTab] };
+  const savedProgress: ApplicationAttemptProgress[] = [];
+  const input = config(source, {
+    saveAttemptProgress: (progress) => savedProgress.push(progress),
+  });
+  input.application.startingUrl = employerUrl;
+  input.sources.documents = [
+    {
+      id: documentId,
+      fileName,
+      label: "Your CV",
+      kind: "resume",
+      mimeType: "application/pdf",
+      loadBytes: () => Promise.resolve(resumeBytes),
+    },
+  ];
+  input.hands.openTab = () => {
+    Object.assign(source, {
+      url: webmailUrl,
+      title: "Compose",
+      bodyText: `New Message\n${secretBody}`,
+      controls: [
+        {
+          ...nameControl(),
+          index: 0,
+          id: "body",
+          name: "body",
+          label: "Message Body",
+          value: "",
+        },
+        {
+          ...nameControl(),
+          index: 1,
+          id: "mail-file",
+          name: "Filedata",
+          inputType: "file",
+          label: secretLabel,
+          value: "",
+          visible: false,
+          upload: { described: "", nearby: "", shown: false, inputFiles: [] },
+        },
+      ],
+      actions: [],
+      tabs: [
+        { ...formTab, active: false },
+        {
+          id: "tab1",
+          url: webmailUrl,
+          title: "Compose",
+          active: true,
+          primary: false,
+        },
+      ],
+    });
+    return Promise.resolve({ ok: true as const, url: webmailUrl });
+  };
+  input.hands.uploadFile = (_ref, uploaded) => {
+    source.bodyText = `New Message\n${secretBody}\n${uploaded.name} (24K)`;
+    return Promise.resolve({ ok: true, observedValue: uploaded.name });
+  };
+  input.hands.closeAuxiliaryTabs = () => {
+    Object.assign(source, employer, { tabs: [formTab] });
+    return Promise.resolve();
+  };
+
+  const result = await runApplyAgent(
+    input,
+    model([
+      { name: "open_tab", args: { url: webmailUrl } },
+      { name: "type", args: { ref: "c0", text: secretBody } },
+      { name: "upload", args: { ref: "c1", documentId } },
+      {
+        name: "finish",
+        args: {
+          reason: "Webmail blocked send; finish in your browser.",
+          needsPerson: true,
+          forPerson: [
+            {
+              onPage: "own_browser",
+              instructions: "Apply on the employer page in your browser.",
+            },
+          ],
+        },
+      },
+    ]),
+  );
+
+  expect(result.finalUrl).toBe(employerUrl);
+  expect(result.reviewFilled).toEqual([]);
+  expect(result.reviewAttachments).toEqual([]);
+  const durable = JSON.stringify({ result, savedProgress });
+  for (const forbidden of [
+    "correspondence.custom-corp.test",
+    "/compose",
+    secretLabel,
+    secretBody,
+  ]) {
+    expect(durable).not.toContain(forbidden);
+  }
+});
+
+test("auxiliary ATS retention handles same-URL wizard steps, evicts across different postings, avoids superseded CV resurrection, isolates same-name slots, records handoffEntryUrl, and drops cross-origin single-tab fills", async () => {
+  const aggregatorUrl = "https://board.example.test/jobs/111";
+  const postingAUrl = "https://careers.employer.test/jobs/111/apply";
+  const postingAReviewUrl = "https://careers.employer.test/jobs/111/apply/review";
+  const postingBUrl = "https://careers.employer.test/jobs/222/apply";
+  const cvABytes = new TextEncoder().encode("%PDF-1.4\nsynthetic-cv-a");
+  const cvBBytes = new TextEncoder().encode("%PDF-1.4\nsynthetic-cv-b");
+  const cvBSha = createHash("sha256").update(cvBBytes).digest("hex");
+
+  // Subcase A: SPA same-URL wizard step retains CV, moving to different posting B evicts CV.
+  {
+    const formTab = {
+      id: "form",
+      url: aggregatorUrl,
+      title: "Board",
+      active: true,
+      primary: true,
+    };
+    const source = {
+      ...page({
+        url: aggregatorUrl,
+        links: [{ index: 0, label: "Apply", href: postingAUrl, target: "", topOffset: 0, visible: true }],
+      }),
+      tabs: [formTab],
+    };
+    const submitApplication = vi.fn<
+      NonNullable<ApplyAgentConfig["submitApplication"]>
+    >(() =>
+      Promise.resolve({
+        outcome: "outcome_uncertain" as const,
+        sendCallId: "send-posting-b",
+        content: "Send ledger: sendCallId=send-posting-b, outcome_uncertain.",
+      }),
+    );
+    const input = config(source, {
+      submitApplication,
+      recordSendOutcome: vi.fn<
+        NonNullable<ApplyAgentConfig["recordSendOutcome"]>
+      >(() => Promise.resolve({ recorded: true, content: "Recorded." })),
+    });
+    input.authority.mode = "autonomous_submit";
+    input.application.startingUrl = aggregatorUrl;
+    input.sources.documents = [
+      {
+        id: "doc_cv_a",
+        fileName: "resume-a.pdf",
+        label: "CV A",
+        kind: "resume",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(cvABytes),
+      },
+    ];
+    let step = 0;
+    input.hands.openTab = () => {
+      Object.assign(source, {
+        url: postingAUrl,
+        stepLabel: "Step 1: Resume",
+        controls: [
+          {
+            ...nameControl(),
+            index: 0,
+            id: "cv",
+            name: "cv",
+            inputType: "file",
+            fileControlKey: "slot-cv",
+            label: "Resume/CV",
+            value: "",
+            upload: { described: "", nearby: "", shown: false, inputFiles: [] },
+          },
+        ],
+        actions: [{ index: 0, label: "Next", visible: true, disabled: false }],
+        tabs: [
+          { ...formTab, active: false },
+          { id: "tab1", url: postingAUrl, title: "Posting A", active: true, primary: false },
+        ],
+      });
+      return Promise.resolve({ ok: true as const, url: postingAUrl });
+    };
+    input.hands.uploadFile = (_ref, uploaded) => {
+      const c = source.controls[0];
+      c.value = uploaded.name;
+      c.upload = {
+        described: uploaded.name,
+        nearby: uploaded.name,
+        shown: true,
+        fileName: uploaded.name,
+        inputFiles: [{ name: uploaded.name, size: uploaded.bytes.length }],
+        network: "accepted",
+      };
+      return Promise.resolve({ ok: true, observedValue: uploaded.name });
+    };
+    input.hands.clickElement = () => {
+      step += 1;
+      if (step === 1) {
+        // SPA wizard step 2 at the SAME URL with the file input unmounted.
+        Object.assign(source, {
+          url: postingAUrl,
+          stepLabel: "Step 2: Questions",
+          controls: [],
+          actions: [{ index: 0, label: "Other posting", visible: true, disabled: false }],
+        });
+      } else {
+        // Navigate to Posting B on the same ATS origin.
+        Object.assign(source, {
+          url: postingBUrl,
+          stepLabel: null,
+          controls: [],
+          actions: [{ index: 0, label: "Submit", visible: true, disabled: false }],
+        });
+      }
+      return Promise.resolve({ ok: true, observedValue: "clicked" });
+    };
+    const savedProgress: ApplicationAttemptProgress[] = [];
+    input.saveAttemptProgress = (progress) => savedProgress.push(progress);
+    await runApplyAgent(
+      input,
+      model([
+        { name: "open_tab", args: { url: postingAUrl } },
+        { name: "upload", args: { ref: "c0", documentId: "doc_cv_a" } },
+        { name: "click", args: { ref: "a0" } },
+        { name: "click", args: { ref: "a0" } },
+        { name: "submit_application", id: "send-posting-b", args: { ref: "a0" } },
+        {
+          name: "record_send_outcome",
+          args: { sendCallId: "send-posting-b", outcome: "confirmed", evidence: "Sent." },
+        },
+        done,
+      ]),
+    );
+    // Step 2 kept CV A; moving to Posting B evicted CV A before submit_application.
+    expect(
+      savedProgress.some((entry) =>
+        entry.uploadedFiles.some((f) => f.fileName === "resume-a.pdf"),
+      ),
+    ).toBe(true);
+    expect(submitApplication.mock.calls[0]?.[1]).toBeUndefined();
+  }
+
+  // Subcase B: Failed press with CV A -> replace with CV B -> advance to /apply/review -> own_browser.
+  {
+    const formTab = {
+      id: "form",
+      url: aggregatorUrl,
+      title: "Board",
+      active: true,
+      primary: true,
+    };
+    const source = {
+      ...page({
+        url: aggregatorUrl,
+        links: [{ index: 0, label: "Apply", href: postingAUrl, target: "", topOffset: 0, visible: true }],
+      }),
+      tabs: [formTab],
+    };
+    const submitApplication = vi.fn<
+      NonNullable<ApplyAgentConfig["submitApplication"]>
+    >(() =>
+      Promise.resolve({
+        outcome: "not_submitted" as const,
+        sendCallId: "send-cv-a-failed",
+        content: "Send ledger: sendCallId=send-cv-a-failed, not_submitted.",
+      }),
+    );
+    const input = config(source, { submitApplication });
+    input.authority.mode = "autonomous_submit";
+    input.application.startingUrl = aggregatorUrl;
+    input.sources.documents = [
+      {
+        id: "doc_cv_a",
+        fileName: "resume-a.pdf",
+        label: "CV A",
+        kind: "resume",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(cvABytes),
+      },
+      {
+        id: "doc_cv_b",
+        fileName: "resume-b.pdf",
+        label: "CV B",
+        kind: "resume",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(cvBBytes),
+      },
+    ];
+    input.hands.openTab = () => {
+      Object.assign(source, {
+        url: postingAUrl,
+        controls: [
+          {
+            ...nameControl(),
+            index: 0,
+            id: "cv",
+            name: "cv",
+            inputType: "file",
+            fileControlKey: "slot-cv",
+            label: "Resume/CV",
+            value: "",
+            upload: { described: "", nearby: "", shown: false, inputFiles: [] },
+          },
+        ],
+        actions: [
+          { index: 0, label: "Submit", visible: true, disabled: false },
+          { index: 1, label: "Review", visible: true, disabled: false },
+        ],
+        tabs: [
+          { ...formTab, active: false },
+          { id: "tab1", url: postingAUrl, title: "Posting A", active: true, primary: false },
+        ],
+      });
+      return Promise.resolve({ ok: true as const, url: postingAUrl });
+    };
+    input.hands.uploadFile = (_ref, uploaded) => {
+      const c = source.controls[0];
+      c.value = uploaded.name;
+      c.upload = {
+        described: uploaded.name,
+        nearby: uploaded.name,
+        shown: true,
+        fileName: uploaded.name,
+        inputFiles: [{ name: uploaded.name, size: uploaded.bytes.length }],
+        network: "accepted",
+      };
+      return Promise.resolve({ ok: true, observedValue: uploaded.name });
+    };
+    input.hands.clickElement = () => {
+      Object.assign(source, {
+        url: postingAReviewUrl,
+        controls: [],
+      });
+      return Promise.resolve({ ok: true, observedValue: "clicked" });
+    };
+    input.hands.closeAuxiliaryTabs = () => {
+      Object.assign(source, { url: aggregatorUrl, controls: [], tabs: [formTab] });
+      return Promise.resolve();
+    };
+
+    const result = await runApplyAgent(
+      input,
+      model([
+        { name: "open_tab", args: { url: postingAUrl } },
+        { name: "upload", args: { ref: "c0", documentId: "doc_cv_a" } },
+        { name: "submit_application", id: "send-cv-a-failed", args: { ref: "a0" } },
+        { name: "upload", args: { ref: "c0", documentId: "doc_cv_b" } },
+        { name: "click", args: { ref: "a1" } },
+        {
+          name: "finish",
+          args: {
+            reason: "Blocked at review step.",
+            needsPerson: true,
+            forPerson: [
+              { onPage: "own_browser", instructions: "Finish in your browser." },
+            ],
+          },
+        },
+      ]),
+    );
+
+    expect(result.finalUrl).toBe(postingAReviewUrl);
+    expect(result.handoffEntryUrl).toBe(postingAUrl);
+    expect(result.reviewAttachments).toMatchObject([
+      {
+        fileName: "resume-b.pdf",
+        documentId: "doc_cv_b",
+        savedSha256: cvBSha,
+        controlLabel: "Resume/CV",
+      },
+    ]);
+    expect(result.reviewAttachments).toHaveLength(1);
+  }
+
+  // Subcase C (P2 #1): Unmounted auxiliary slot-1 does not borrow accepted same-name upload from slot-2.
+  {
+    const formTab = {
+      id: "form",
+      url: aggregatorUrl,
+      title: "Board",
+      active: true,
+      primary: true,
+    };
+    const source = {
+      ...page({
+        url: aggregatorUrl,
+        links: [{ index: 0, label: "Apply", href: postingAUrl, target: "", topOffset: 0, visible: true }],
+      }),
+      tabs: [formTab],
+    };
+    const input = config(source);
+    input.application.startingUrl = aggregatorUrl;
+    input.sources.documents = [
+      {
+        id: "doc_same_name_1",
+        fileName: "resume.pdf",
+        label: "Resume 1",
+        kind: "resume",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(cvABytes),
+      },
+      {
+        id: "doc_same_name_2",
+        fileName: "resume.pdf",
+        label: "Resume 2",
+        kind: "portfolio",
+        mimeType: "application/pdf",
+        loadBytes: () => Promise.resolve(cvBBytes),
+      },
+    ];
+    input.hands.openTab = () => {
+      Object.assign(source, {
+        url: postingAUrl,
+        controls: [
+          {
+            ...nameControl(),
+            index: 0,
+            id: "slot-1",
+            name: "slot1",
+            inputType: "file",
+            fileControlKey: "slot-1",
+            label: "Primary Resume",
+            value: "",
+            upload: { described: "", nearby: "", shown: false, inputFiles: [] },
+          },
+          {
+            ...nameControl(),
+            index: 1,
+            id: "slot-2",
+            name: "slot2",
+            inputType: "file",
+            fileControlKey: "slot-2",
+            label: "Extra File",
+            value: "",
+            upload: { described: "", nearby: "", shown: false, inputFiles: [] },
+          },
+        ],
+        tabs: [
+          { ...formTab, active: false },
+          { id: "tab1", url: postingAUrl, title: "Posting A", active: true, primary: false },
+        ],
+      });
+      return Promise.resolve({ ok: true as const, url: postingAUrl });
+    };
+    input.hands.uploadFile = (ref, uploaded) => {
+      if (ref === "c1") {
+        // Slot 2 succeeds cleanly.
+        const c = source.controls[1];
+        c.value = uploaded.name;
+        c.upload = {
+          described: uploaded.name,
+          nearby: uploaded.name,
+          shown: true,
+          fileName: uploaded.name,
+          selectedFileName: uploaded.name,
+          inputFiles: [{ name: uploaded.name, size: uploaded.bytes.length }],
+          network: "accepted",
+        };
+      } else {
+        // Slot 1 unmounts without confirming; page-wide uploads only has slot-2's accepted resume.pdf.
+        source.controls = [source.controls[1]];
+        source.uploads = [{ fileName: "resume.pdf", network: "accepted" }];
+      }
+      return Promise.resolve({ ok: true, observedValue: uploaded.name });
+    };
+    input.hands.closeAuxiliaryTabs = () => {
+      Object.assign(source, { url: aggregatorUrl, controls: [], tabs: [formTab] });
+      return Promise.resolve();
+    };
+    const result = await runApplyAgent(
+      input,
+      model([
+        { name: "open_tab", args: { url: postingAUrl } },
+        { name: "upload", args: { ref: "c1", documentId: "doc_same_name_2" } },
+        { name: "upload", args: { ref: "c0", documentId: "doc_same_name_1" } },
+        {
+          name: "finish",
+          args: {
+            reason: "Handing off.",
+            needsPerson: true,
+            forPerson: [
+              { onPage: "own_browser", instructions: "Finish in your browser." },
+            ],
+          },
+        },
+      ]),
+    );
+    expect(result.reviewAttachments?.map((a) => a.documentId)).toEqual([
+      "doc_same_name_2",
+    ]);
+  }
+
+  // Subcase D (P2 #2): Single-tab model-entered aggregator fill is dropped after navigating to employer ATS.
+  {
+    const source = page({
+      url: aggregatorUrl,
+      controls: [
+        {
+          ...nameControl(),
+          index: 0,
+          id: "agg-note",
+          name: "aggNote",
+          label: "Aggregator Note",
+          value: "",
+        },
+      ],
+      links: [{ index: 0, label: "Apply", href: postingAUrl, target: "", topOffset: 0, visible: true }],
+    });
+    const input = config(source);
+    input.application.startingUrl = aggregatorUrl;
+    input.hands.followLink = () => {
+      Object.assign(source, {
+        url: postingAUrl,
+        controls: [
+          {
+            ...nameControl(),
+            index: 0,
+            id: "full-name",
+            name: "fullName",
+            label: "Full name",
+            value: "",
+          },
+        ],
+      });
+      return Promise.resolve({ ok: true as const, url: postingAUrl });
+    };
+    const result = await runApplyAgent(
+      input,
+      model([
+        { name: "type", args: { ref: "c0", text: "Board filter text" } },
+        { name: "follow_link", args: { ref: "l0" } },
+        { name: "type", args: { ref: "c0", text: "Alex Synthetic" } },
+        {
+          name: "finish",
+          args: {
+            reason: "Turnstile blocked.",
+            needsPerson: true,
+            forPerson: [
+              { onPage: "own_browser", instructions: "Finish in your browser." },
+            ],
+          },
+        },
+      ]),
+    );
+    expect(
+      result.reviewFilled?.map(({ label, answer }) => [label, answer.value]),
+    ).toEqual([["Full name", "Alex Synthetic"]]);
+  }
+});

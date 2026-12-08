@@ -115,6 +115,7 @@ const preparation = vi.hoisted(() => ({
   attachmentFieldKey: undefined as string | undefined,
   observedFieldKeys: undefined as string[] | undefined,
   finalUrl: null as string | null,
+  handoffEntryUrl: undefined as string | null | undefined,
   readAnswers:
     undefined as ApplicationPreparation.AgentApplicationPreparationInput["readReusableAnswers"],
   recordSendOutcome:
@@ -200,6 +201,9 @@ vi.mock("../internal/agent-application-preparation", async (importOriginal) => {
           steps: 1,
           finalUrl:
             preparation.finalUrl ?? input.executionInput.job.canonicalUrl,
+          ...(preparation.handoffEntryUrl !== undefined
+            ? { handoffEntryUrl: preparation.handoffEntryUrl }
+            : {}),
           filled: [],
           attachments: [],
           pauses: blocker
@@ -1568,6 +1572,7 @@ it("retains employer evidence of a prior submission and keeps Fill in for me out
 afterEach(async () => {
   preparation.blocker = null;
   preparation.finalUrl = null;
+  preparation.handoffEntryUrl = undefined;
   preparation.employerPageLocation = undefined;
   preparation.blockersByListing.clear();
   preparation.notReadyToSend = false;
@@ -10565,5 +10570,232 @@ it("preserves query parameters on query-identified posting URLs during pre-form 
       kind: "captcha",
       blockedUrl: queryPostingUrl,
     }),
+  );
+});
+
+it("prefers the employer ATS auxiliary URL, origin, answers, and CV over the aggregator target on own_browser handoffs", async () => {
+  const f = await setup(1);
+  f.seed.settings.applicationAutomationMode = "autonomous_submit";
+  f.deps.authorityRepository = createSendGuards(f.jobs);
+  const aggregatorUrl = "https://board.replica.test/jobs/438-role";
+  const atsUrlWithChallenge =
+    "https://careers.employer.test/job?gh_jid=4965522101&__cf_chl_tk=opaque-cf";
+  const expectedAtsUrl = "https://careers.employer.test/job?gh_jid=4965522101";
+  f.jobs
+    .sql("UPDATE jobs SET url = ? WHERE id = ?")
+    .run(aggregatorUrl, f.ids[0]!);
+  preparation.notReadyToSend = true;
+  preparation.finalUrl = atsUrlWithChallenge;
+  preparation.answers = [
+    {
+      fieldKey: "https://careers.employer.test/job||text|linkedin",
+      question: "LinkedIn",
+      answer: "https://linkedin.example/in/alex",
+      source: "your profile",
+      written: false,
+      groundedIn: ["profile.linkedinUrl"],
+    },
+  ];
+  preparation.attachedField = "Resume/CV";
+  const instructions =
+    "Cloudflare Turnstile blocked submission on the employer form. Open it in your own browser.";
+  preparation.blocker = {
+    code: "browser_blocked",
+    requiresPerson: true,
+    summary: instructions,
+    detail: instructions,
+    nextActionLabel: "Open in my browser",
+  };
+  const control = {
+    identity: { ref: "submit", signature: "d".repeat(64) },
+    ordinal: 0,
+    kind: "button" as const,
+    label: "Submit application",
+    formIndex: -1,
+    action: {
+      origin: "https://careers.employer.test",
+      safePath: "/job",
+    },
+  };
+  const observation = {
+    identity: { id: "form", revision: 1, digest: "b".repeat(64) },
+    page: control.action,
+    complete: true,
+    controls: [control],
+  };
+  Object.assign(f.browser, {
+    observeApplicationForm: () => Promise.resolve(observation),
+    executeExactlyOneFinalAction: () =>
+      Promise.resolve({
+        outcome: "outcome_uncertain" as const,
+        reason: "action_issued" as const,
+        observation,
+        control,
+        facts: {
+          actionAttempted: true,
+          actionIssued: true,
+          actionCompleted: true,
+          pageBefore: observation.page,
+          pageAfter: observation.page,
+          urlChanged: false,
+          requestsObservedDuringAction: 0,
+          requestsAfterClick: [],
+        },
+      }),
+  });
+
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } }, "autonomous_submit");
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  const row = f.applications.listApplications().rows[0]!;
+  // Simulate an isolated auxiliary-tab send snapshot anchored to the aggregator URL.
+  const sent = await preparation.submitApplication!(
+    {
+      callId: "aux-ats-failed-send",
+      actionRef: "submit",
+      actionLabel: "Submit application",
+    },
+    {
+      observation: {
+        pageUrl: aggregatorUrl,
+        headings: [],
+        step: { label: null, index: null, total: null },
+        answeredFields: [],
+        missingRequiredFields: [],
+        invalidFields: [],
+      },
+      review: {
+        reviewFilled: [],
+        reviewAttachments: [
+          {
+            fieldKey: `${aggregatorUrl}|aux:resume`,
+            controlLabel: "Auxiliary tab attachment",
+            label: "Your CV",
+            fileName: "resume.pdf",
+            at: "2026-12-08T00:00:00.000Z",
+          },
+        ],
+      },
+    },
+  );
+  expect(sent.sendCallId).toBeDefined();
+  await expect(
+    preparation.recordSendOutcome!({
+      sendCallId: sent.sendCallId!,
+      outcome: "failed",
+      evidence: instructions,
+      pageUrl: atsUrlWithChallenge,
+    }),
+  ).resolves.toMatchObject({ recorded: true });
+
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({
+      ...ready(),
+      state: "paused",
+      replay: { lastUrl: aggregatorUrl },
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(row.id)?.state).toBe("blocked"),
+  );
+
+  const task = f.applications.needsYou.list().rows[0]!;
+  expect(task).toMatchObject({
+    kind: "captcha",
+    blockedUrl: expectedAtsUrl,
+    scope: { siteOrigin: "https://careers.employer.test" },
+  });
+  const work = f.applications.getWork(row.id);
+  expect(work?.reviewCard?.pageUrl).toBe(atsUrlWithChallenge);
+  expect(work?.reviewCard?.answers.map((entry) => entry.question)).toEqual([
+    "Full name",
+    "Email",
+    "LinkedIn",
+  ]);
+  expect(work?.reviewCard?.attachments).toEqual([
+    expect.objectContaining({
+      field: "Resume/CV",
+      fileName: "resume.pdf",
+    }),
+  ]);
+  expect(f.applications.getResumeArtifact(row.id, row.attempt)?.filePath).toBeTruthy();
+});
+
+it("falls back to handoffEntryUrl when an auxiliary ATS wizard is blocked at /apply/review and sanitizes nested credentials in fallback targets", async () => {
+  const f = await setup(1);
+  f.seed.settings.applicationAutomationMode = "autonomous_submit";
+  const aggregatorUrl =
+    "https://board.replica.test/jobs/438?returnTo=https%3A%2F%2Fauth.replica.test%2Fsignin%3Ftoken%3Dsecret-xyz";
+  const atsEntryUrl = "https://careers.employer.test/job?gh_jid=4965522101";
+  const atsReviewStepUrl = "https://careers.employer.test/job/apply/review";
+  f.jobs
+    .sql("UPDATE jobs SET url = ? WHERE id = ?")
+    .run(aggregatorUrl, f.ids[0]!);
+  preparation.notReadyToSend = true;
+  preparation.finalUrl = atsReviewStepUrl;
+  preparation.handoffEntryUrl = atsEntryUrl;
+  preparation.answers = [];
+  preparation.attachedField = null;
+  const instructions = "Verification blocked the review step. Finish in your browser.";
+  preparation.blocker = {
+    code: "browser_blocked",
+    requiresPerson: true,
+    summary: instructions,
+    detail: instructions,
+    nextActionLabel: "Open in my browser",
+  };
+
+  await f.service.start();
+  f.applications.applyJobs({ selection: { ids: f.ids } }, "autonomous_submit");
+  await vi.waitFor(() => expect(f.execute).toHaveBeenCalledTimes(1));
+  const row = f.applications.listApplications().rows[0]!;
+  f.releases.shift()!(
+    ApplyExecutionResultSchema.parse({
+      ...ready(),
+      state: "paused",
+      replay: { lastUrl: aggregatorUrl },
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(f.applications.getApplication(row.id)?.state).toBe("blocked"),
+  );
+  expect(f.applications.needsYou.list().rows[0]).toMatchObject({
+    kind: "captcha",
+    blockedUrl: atsEntryUrl,
+    scope: { siteOrigin: "https://careers.employer.test" },
+  });
+
+  // When no public employer URL exists and fallback hits target, nested credentials are stripped.
+  const f2 = await setup(1);
+  f2.seed.settings.applicationAutomationMode = "autonomous_submit";
+  f2.jobs
+    .sql("UPDATE jobs SET url = ? WHERE id = ?")
+    .run(aggregatorUrl, f2.ids[0]!);
+  preparation.notReadyToSend = true;
+  preparation.finalUrl = "https://board.replica.test/jobs/438/verify";
+  preparation.handoffEntryUrl = null;
+  preparation.blocker = {
+    code: "browser_blocked",
+    requiresPerson: true,
+    summary: instructions,
+    detail: instructions,
+    nextActionLabel: "Open in my browser",
+  };
+  await f2.service.start();
+  f2.applications.applyJobs({ selection: { ids: f2.ids } }, "autonomous_submit");
+  await vi.waitFor(() => expect(f2.execute).toHaveBeenCalledTimes(1));
+  const row2 = f2.applications.listApplications().rows[0]!;
+  f2.releases.shift()!(
+    ApplyExecutionResultSchema.parse({
+      ...ready(),
+      state: "paused",
+      replay: { lastUrl: "https://board.replica.test/jobs/438/verify" },
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(f2.applications.getApplication(row2.id)?.state).toBe("blocked"),
+  );
+  expect(f2.applications.needsYou.list().rows[0]?.blockedUrl).toBe(
+    "https://board.replica.test/jobs/438?returnTo=https%3A%2F%2Fauth.replica.test%2Fsignin",
   );
 });

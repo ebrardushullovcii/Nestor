@@ -634,6 +634,8 @@ export interface ApplyAgentResult {
   reason: string;
   steps: number;
   finalUrl: string | null;
+  /** Earliest observed public entry URL on the active employer route for own_browser handoffs when finalUrl lands on a session sub-step. */
+  handoffEntryUrl?: string | null;
   filled: ApplyFilledControl[];
   attachments: ApplyAttachedDocument[];
   reviewFilled?: ApplyFilledControl[];

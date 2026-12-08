@@ -156,6 +156,90 @@ function uploadStillPending(value: unknown, depth = 0): boolean {
   });
 }
 
+function parseLengthFramedJson(
+  stripped: string,
+): { ok: true; body: unknown } | { ok: false } {
+  if (!/^\d+\r?\n/u.test(stripped)) return { ok: false };
+  const frames: unknown[] = [];
+  let pos = 0;
+  while (pos < stripped.length) {
+    while (pos < stripped.length && /\s/u.test(stripped[pos] ?? "")) pos += 1;
+    if (pos >= stripped.length) break;
+    const header = /^(\d+)\r?\n/u.exec(stripped.slice(pos));
+    if (!header?.[1]) return { ok: false };
+    const declaredLen = Number(header[1]);
+    pos += header[0].length;
+    let parsedFrame: { value: unknown; nextPos: number } | null = null;
+    if (
+      Number.isSafeInteger(declaredLen) &&
+      declaredLen > 0 &&
+      pos + declaredLen <= stripped.length
+    ) {
+      const candidate = stripped.slice(pos, pos + declaredLen).trim();
+      const after = stripped.slice(pos + declaredLen);
+      if (
+        (candidate.startsWith("{") || candidate.startsWith("[")) &&
+        (!after || /^(?:\r?\n|\s*$)/u.test(after))
+      ) {
+        try {
+          parsedFrame = {
+            value: JSON.parse(candidate),
+            nextPos: pos + declaredLen,
+          };
+        } catch {
+          // Byte-length vs UTF-16 length mismatch or approximate count: try line boundaries.
+        }
+      }
+    }
+    if (!parsedFrame) {
+      let scan = pos;
+      while (scan <= stripped.length) {
+        const nl = stripped.indexOf("\n", scan);
+        const end = nl === -1 ? stripped.length : nl;
+        const candidate = stripped.slice(pos, end).trim();
+        const nextPos = nl === -1 ? stripped.length : nl + 1;
+        const after = stripped.slice(nextPos).trimStart();
+        if (
+          (candidate.startsWith("{") || candidate.startsWith("[")) &&
+          (!after || /^\d+\r?\n/u.test(after))
+        ) {
+          try {
+            parsedFrame = { value: JSON.parse(candidate), nextPos };
+            break;
+          } catch {
+            // Frame spans multiple lines; continue to next newline.
+          }
+        }
+        if (nl === -1) break;
+        scan = nl + 1;
+      }
+    }
+    if (!parsedFrame) return { ok: false };
+    frames.push(parsedFrame.value);
+    pos = parsedFrame.nextPos;
+  }
+  if (frames.length === 0) return { ok: false };
+  return { ok: true, body: frames.length === 1 ? frames[0] : frames };
+}
+
+function parseMutationJsonBody(
+  text: string,
+): { ok: true; body: unknown } | { ok: false } {
+  const stripped = text
+    .trimStart()
+    .replace(
+      /^(?:\)\]\}'\r?\n|while\s*\(\s*1\s*\)\s*;\s*|for\s*\(\s*;\s*;\s*\)\s*;\s*)/u,
+      "",
+    )
+    .trimStart();
+  if (!stripped) return { ok: false };
+  try {
+    return { ok: true, body: JSON.parse(stripped) };
+  } catch {
+    return parseLengthFramedJson(stripped);
+  }
+}
+
 /** Describe a server response. This does not authorize, alter, or block a request. */
 export async function inspectMutationResponse(
   response: InspectableMutationResponse,
@@ -179,9 +263,9 @@ export async function inspectMutationResponse(
   if (text !== null && !text.trim() && status === 200 && headers.etag?.trim())
     return result(upload ? "accepted" : "unconfirmed");
   if (text === null || !text.trim()) return result("unconfirmed");
-  let body: unknown;
-  try {
-    body = JSON.parse(text);
+  const parsed = parseMutationJsonBody(text);
+  if (parsed.ok) {
+    const body = parsed.body;
     if (mutationResponseSaysError(body)) return result("refused", body);
     if (!withinInspectionDepth(body)) return result("unconfirmed", body);
     // A handle for an upload that is still pending, queued or allocated is
@@ -191,8 +275,6 @@ export async function inspectMutationResponse(
       upload && uploadReceipt(body) ? "accepted" : "unconfirmed",
       body,
     );
-  } catch {
-    /* Only a recognized storage response can confirm an upload. */
   }
   if (/<(?:[\w.-]+:)?Error(?:\s|>|\/)/iu.test(text) || refuses(text))
     return result("refused", text);
