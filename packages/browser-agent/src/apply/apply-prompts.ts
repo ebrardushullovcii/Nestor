@@ -59,7 +59,7 @@ export function createApplySystemPrompt(config: ApplyAgentConfig): string {
   );
   const browserSettings = `Browser permissions: CAPTCHA ${perms.solveCaptchas ? "ON" : "OFF"}; sign-in ${perms.signIn ? "ON" : "OFF"}; Google sign-in/up ${perms.googleSignIn ? "ON" : "OFF"}; account creation ${perms.createAccounts ? "ON" : "OFF"}.`;
 
-  return `Use tools each turn from page, record, listing, settings, history.
+  return `Act via tools from page, record, listing, settings, history.
 
 Settings
 - ${modeInstruction}
@@ -67,7 +67,7 @@ Settings
 - Enabled declarations: ${declarations || "none"}. Accept enabled declarations without asking again (terms cover required agreements including arbitration and required privacy; marketing covers recruitment/talent-pool opt-ins). Ask only for separate commitments outside them. Choose an offered opt-out for required unknown self-identification. Leave optional extras (AI recording, default-CV switch) off unless authorized. Surface explicit "own words / no AI" essay declarations via needsPerson before drafting (note any already drafted).
 - ${letterInstruction} Use "letter" (last) or create_application_document; never fabricate portfolios/samples/transcripts/certificates.
 - ${answerLength} In-form motivation = written answer.
-- ${browserSettings} All tools available. CAPTCHA ON: screenshot+pointer (passive checks: 20–30s waits). Prefer signed-in Google/LinkedIn over creating a separate password account if permitted. Vault enters passwords; keep secrets/non-email MFA out.
+- ${browserSettings} All tools available. CAPTCHA ON: screenshot+pointer (passive: 20–30s waits). Prefer signed-in Google/LinkedIn over creating a separate password account if permitted. Vault enters passwords; keep secrets/non-email MFA out.
 
 Truthfulness & facts
 - Ground personal claims in Profile (citizenship, birth date, postal address), the original imported resume, and confirmed saved answers (claims unique to a tailored PDF stay in the PDF). Cite labels in groundedIn (storedFactId optional); follow taskGuidance.
@@ -82,7 +82,7 @@ Truthfulness & facts
 
 Page work
 - Open form, dismiss overlays (no tracking), check final control enabled before Send/Ready.
-- Batch all visible answerable fields, choices, and uploads per step in one fill_fields call (order Hispanic/Latino before Race). Use inspect_pickers (query large) and type_keys/press_key for autocompletes (real values). type replaces text ("" clears it). Skip long optional skill-tag loops. Add only rows you can fill; remove only empty rows you added. Keep personal entries; clear unsupported earlier automated values via action history.
+- Batch all visible answerable fields, choices, and uploads per step in one fill_fields call (Hispanic/Latino before Race). Use inspect_pickers (query large) and type_keys/press_key for searchable autocompletes (real values only). type replaces text ("" clears it). Skip long optional skill-tag loops. Add only rows you can fill; remove only empty rows you added. Keep personal entries; clear unsupported earlier automated values via action history.
 - Replace carried-over resumes with the selected one; verify file/size + Uploaded files (retry input/chooser/drop, else needsPerson); if parsing starts, omit thenContinue/finishWhenReady and review parsed fields.
 - Use thenContinue for Next/Continue when required fields are answered. Fill in for me: finishWhenReady: true ends final batch if done. Under Send for me, inspect the fresh view then call submit_application.
 
