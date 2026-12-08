@@ -85,7 +85,7 @@ describe("proof-bank provenance resolution", () => {
           id: "proof_sql_latency",
           title: "Cut critical billing query latency by up to 55%",
           claim:
-            "Optimized SQL Server stored procedures and composite indexes, reducing critical billing query response times by up to 55%.",
+            "Optimized SQL Server stored procedures and composite indexes, cutting critical billing query response times by up to 55%.",
           heroMetric: "up to 55% faster queries",
           supportingContext:
             "Tuned relational reporting pipelines and execution plans for enterprise billing workloads.",
@@ -900,6 +900,24 @@ describe("proof-bank provenance resolution", () => {
       "eur2000",
     ]);
     expect([...extractMetricTokens("Saved 2000 monthly")]).toEqual(["2000"]);
+    expect([...extractMetricTokens("Net revenue change +30%")]).toEqual([
+      "+30%",
+    ]);
+    expect([...extractMetricTokens("Net revenue change -30%")]).toEqual([
+      "-30%",
+    ]);
+    expect([...extractMetricTokens("Net revenue change −30%")]).toEqual([
+      "-30%",
+    ]);
+    expect([...extractMetricTokens("Operating margin shifted -$2M")]).toEqual([
+      "-usd2m",
+    ]);
+    expect([...extractMetricTokens("Operating margin shifted +$2M")]).toEqual([
+      "+usd2m",
+    ]);
+    expect([...extractMetricTokens("Sub-30ms response time")]).toEqual([
+      "30ms",
+    ]);
 
     const profile = CandidateProfileSchema.parse({
       ...createMultiEmployerProfile(),
@@ -926,7 +944,10 @@ describe("proof-bank provenance resolution", () => {
             "Led scaling of multi-tenant platform.",
             "Increased monthly active users.",
             "Deployed telemetry collectors across our sites.",
-            "Increased checkout service latency by 30%.",
+            "Increased checkout service latency by 30% and reduced duplicate payment errors.",
+            "Did not cut checkout service latency by 30% without changing billing.",
+            "Net revenue change of −30% across checkout flows.",
+            "Net revenue change of -25% across partner invoicing.",
           ],
         },
       ],
@@ -998,19 +1019,34 @@ describe("proof-bank provenance resolution", () => {
           claim:
             "Led scaling of multi-tenant platform from 2,024 to current levels.",
         },
-        // 10. Opposite outcome direction (`Reduced` vs `Increased`) must never match.
+        // 10. Opposite outcome direction even with unrelated `reduced` clause must stay unattributed.
         {
           id: "proof_opposite_polarity",
           title: "Checkout latency win",
           claim: "Reduced checkout service latency by 30%.",
           heroMetric: "30%",
         },
-        // 11. Negated claim (`Did not increase...`) must never match positive bullet.
+        // 11. Negation mismatch even when both sentences share `without changing billing` must stay unattributed.
         {
           id: "proof_negation_conflict",
           title: "Checkout latency note",
-          claim: "Did not increase checkout service latency by 30%.",
+          claim:
+            "Cut checkout service latency by 30% without changing billing.",
           heroMetric: "30%",
+        },
+        // 12. Positive `+30%` must NEVER match Unicode negative `−30%`.
+        {
+          id: "proof_sign_unicode_minus",
+          title: "Revenue growth",
+          claim: "Net revenue change of +30% across checkout flows.",
+          heroMetric: "+30%",
+        },
+        // 13. Positive `+25%` must NEVER match ASCII negative `-25%`.
+        {
+          id: "proof_sign_ascii_minus",
+          title: "Invoicing growth",
+          claim: "Net revenue change of +25% across partner invoicing.",
+          heroMetric: "+25%",
         },
       ],
     });
@@ -1030,7 +1066,7 @@ describe("proof-bank provenance resolution", () => {
       employerName: null,
       roleTitle: "Principal Engineer",
     });
-    for (const index of [2, 3, 4, 5, 6, 7, 8, 9, 10]) {
+    for (const index of [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]) {
       expect(resolved[index]?.provenance).toMatchObject({
         attribution: "unattributed",
         source: "none",

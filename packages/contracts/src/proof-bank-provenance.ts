@@ -90,78 +90,48 @@ const PROOF_STOP_WORDS = new Set(
   ),
 );
 
-const NEGATION_PATTERN =
-  /\b(?:no|not|never|neither|nor|without|cannot|can['’]t|didn['’]t|doesn['’]t|don['’]t|won['’]t|wouldn['’]t|couldn['’]t|shouldn['’]t|hasn['’]t|haven['’]t|hadn['’]t|isn['’]t|aren['’]t|wasn['’]t|weren['’]t|failed|failing|unable)\b/u;
+const RESIDUE_CONFLICT_PATTERN =
+  /\b(?:no|not|never|neither|nor|without|cannot|can['’]t|can\s+t|didn['’]t|didn\s+t|doesn['’]t|doesn\s+t|don['’]t|don\s+t|won['’]t|won\s+t|wouldn['’]t|wouldn\s+t|couldn['’]t|couldn\s+t|shouldn['’]t|shouldn\s+t|hasn['’]t|hasn\s+t|haven['’]t|haven\s+t|hadn['’]t|hadn\s+t|isn['’]t|isn\s+t|aren['’]t|aren\s+t|wasn['’]t|wasn\s+t|weren['’]t|weren\s+t|failed|failing|unable|avoided|prevented|instead|rather|except|unlike|opposite|reversed)\b/gu;
 
-const UP_DIRECTION_TOKENS = new Set(
-  "increase increased increases increasing grow grew grows growing grown raise raised raises raising boost boosted boosts boosting expand expanded expands expanding rise rose rises rising climb climbed climbs climbing higher more double doubled doubling triple tripled tripling surge surged surging spike spiked spiking inflate inflated inflating".split(
-    " ",
-  ),
-);
-
-const DOWN_DIRECTION_TOKENS = new Set(
-  "reduce reduced reduces reducing decrease decreased decreases decreasing cut cuts cutting lower lowered lowers lowering drop dropped drops dropping shrink shrank shrinks shrinking minimize minimized minimizes minimizing slash slashed slashes slashing halve halved halving fewer less eliminate eliminated eliminates eliminating trim trimmed trimming".split(
-    " ",
-  ),
-);
-
-const BETTER_QUALITY_TOKENS = new Set(
-  "improve improved improves improving faster accelerate accelerated accelerates accelerating speedup".split(
-    " ",
-  ),
-);
-
-const WORSE_QUALITY_TOKENS = new Set(
-  "worsen worsened worsens worsening degrade degraded degrades degrading slower slow slowed slows slowing".split(
-    " ",
-  ),
-);
-
-function extractOutcomePolarity(text: string): {
-  hasNegation: boolean;
-  hasUp: boolean;
-  hasDown: boolean;
-  hasBetter: boolean;
-  hasWorse: boolean;
-} {
-  const folded = foldLatinDiacritics(text).toLowerCase();
-  const words = folded.match(/[a-z]+/gu) ?? [];
-  let hasUp = false;
-  let hasDown = false;
-  let hasBetter = false;
-  let hasWorse = false;
-  for (const word of words) {
-    if (UP_DIRECTION_TOKENS.has(word)) hasUp = true;
-    if (DOWN_DIRECTION_TOKENS.has(word)) hasDown = true;
-    if (BETTER_QUALITY_TOKENS.has(word)) hasBetter = true;
-    if (WORSE_QUALITY_TOKENS.has(word)) hasWorse = true;
-  }
-  return {
-    hasNegation: NEGATION_PATTERN.test(folded),
-    hasUp,
-    hasDown,
-    hasBetter,
-    hasWorse,
-  };
+function extractConflictWords(normalizedText: string): Set<string> {
+  return new Set(
+    [...normalizedText.matchAll(RESIDUE_CONFLICT_PATTERN)].map((m) =>
+      m[0].replace(/\s+/gu, " "),
+    ),
+  );
 }
 
-function hasPolarityOrNegationConflict(left: string, right: string): boolean {
-  const a = extractOutcomePolarity(left);
-  const b = extractOutcomePolarity(right);
-  if (a.hasNegation !== b.hasNegation) return true;
-  if (
-    (a.hasUp && b.hasDown && !a.hasDown && !b.hasUp) ||
-    (a.hasDown && b.hasUp && !a.hasUp && !b.hasDown)
-  ) {
-    return true;
+function findWordBoundedSubstringMatch(
+  haystack: string,
+  needle: string,
+): { start: number; end: number } | null {
+  if (!needle || needle.length > haystack.length) return null;
+  const isCjk = HAS_CJK_PATTERN.test(needle);
+  let fromIndex = 0;
+  while (fromIndex <= haystack.length - needle.length) {
+    const start = haystack.indexOf(needle, fromIndex);
+    if (start === -1) return null;
+    const end = start + needle.length;
+    const leftOk = isCjk || start === 0 || haystack[start - 1] === " ";
+    const rightOk = isCjk || end === haystack.length || haystack[end] === " ";
+    if (leftOk && rightOk) {
+      return { start, end };
+    }
+    fromIndex = start + 1;
   }
-  if (
-    (a.hasBetter && b.hasWorse && !a.hasWorse && !b.hasBetter) ||
-    (a.hasWorse && b.hasBetter && !a.hasBetter && !b.hasWorse)
-  ) {
-    return true;
-  }
-  return false;
+  return null;
+}
+
+function hasResidueConflict(
+  haystack: string,
+  match: { start: number; end: number },
+): boolean {
+  const before = haystack.slice(0, match.start);
+  const after = haystack.slice(match.end);
+  return (
+    extractConflictWords(before).size > 0 ||
+    extractConflictWords(after).size > 0
+  );
 }
 
 const HAS_CJK_PATTERN =
@@ -218,14 +188,20 @@ export function normalizeProofEntityName(
  * Unicode-aware normalization for achievement text comparison. Preserves all
  * Unicode letters/numbers (including Japanese/CJK/Cyrillic/accented Latin),
  * collapses thousand-separator commas inside numbers (`1,200` -> `1200`), and
- * preserves metric/tech symbols (%, +, #, .).
+ * preserves metric/tech symbols (%, +, #, .) as well as leading numeric minus
+ * signs (`-30%` / `−30%`).
  */
 function normalizeMatchText(value: string | null | undefined): string {
   if (!value) return "";
   return foldLatinDiacritics(value)
+    .replace(/\u2212/gu, "-")
     .replace(/(?<=\d),(?=\d{3}(?!\d))/gu, "")
     .toLowerCase()
-    .replace(/[^\p{L}\p{N}%+#.]+/gu, " ")
+    .replace(/[^\p{L}\p{N}%+#.-]+/gu, " ")
+    .replace(
+      /(?<=[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}])-|-+(?![$€£¥₹₩]?\d)/gu,
+      " ",
+    )
     .replace(/(?:^|\s)[.#+]+(?=\s|$)/gu, " ")
     .replace(/\s+/gu, " ")
     .trim();
@@ -403,7 +379,7 @@ const RATE_DENOMINATOR_SOURCE =
   "picoseconds?|nanoseconds?|microseconds?|milliseconds?|seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?|ps|ns|µs|μs|us|ms|sec|min|hr|wk|mo|yr|s|h|d";
 
 const METRIC_TOKEN_PATTERN = new RegExp(
-  String.raw`(?:(?<![\p{Script=Latin}\p{N}])(usd|eur|gbp|chf|cad|aud|jpy|inr|sgd|sek|nok|dkk|pln|brl|mxn|hkd|nzd|krw|cny|rmb)\s*|([$€£¥₹₩])\s*)?(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}.])(\d+(?:\.\d+)?)(?:(?:\s*((?:${KNOWN_RATE_NUMERATOR_SOURCE})\s*\/\s*[a-z]+|[a-zµμ]+\s*\/\s*(?:${RATE_DENOMINATOR_SOURCE})|\/\s*(?:${RATE_DENOMINATOR_SOURCE})|${KNOWN_SPACE_UNIT_SOURCE})|([a-zµμ]+(?:\s*\/\s*[a-z]+)?))(?!\s*\/\s*[a-zµμ]|[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?(?:\s*([$€£¥₹₩])|\s+(usd|eur|gbp|chf|cad|aud|jpy|inr|sgd|sek|nok|dkk|pln|brl|mxn|hkd|nzd|krw|cny|rmb|dollars?|euros?|pounds?)(?!\s*\/\s*[a-zµμ]|[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?`,
+  String.raw`(?:(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}])([+\-\u2212])?(?:(?<![\p{Script=Latin}\p{N}])(usd|eur|gbp|chf|cad|aud|jpy|inr|sgd|sek|nok|dkk|pln|brl|mxn|hkd|nzd|krw|cny|rmb)\s*|([$€£¥₹₩])\s*))?(?:(?<![+\-\u2212\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}])([+\-\u2212]))?(?<![\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}.])(\d+(?:\.\d+)?)(?:(?:\s*((?:${KNOWN_RATE_NUMERATOR_SOURCE})\s*\/\s*[a-z]+|[a-zµμ]+\s*\/\s*(?:${RATE_DENOMINATOR_SOURCE})|\/\s*(?:${RATE_DENOMINATOR_SOURCE})|${KNOWN_SPACE_UNIT_SOURCE})|([a-zµμ]+(?:\s*\/\s*[a-z]+)?))(?!\s*\/\s*[a-zµμ]|[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?(?:\s*([$€£¥₹₩])|\s+(usd|eur|gbp|chf|cad|aud|jpy|inr|sgd|sek|nok|dkk|pln|brl|mxn|hkd|nzd|krw|cny|rmb|dollars?|euros?|pounds?)(?!\s*\/\s*[a-zµμ]|[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]))?`,
   "giu",
 );
 
@@ -423,8 +399,8 @@ function normalizeMetricUnit(rawUnit: string): string {
 
 /**
  * Extracts quantitative metric tokens while preserving every numeric figure
- * (never discarding 4-digit counts such as `2,024` or `2000`), currency
- * prefixes/codes/symbols (`$2 million`, `USD 2000`, `2000€`, `2000 EUR`),
+ * and explicit sign (`+30%`, `-30%`, `−30%`, `-$2M`, `+$2M`, `2,024`, `2000`),
+ * currency prefixes/codes/symbols (`$2 million`, `USD 2000`, `2000€`, `2000 EUR`),
  * compound rates and SI/Greek units (`30 MB/s` and `30 MB / s` vs `30 MB`,
  * `30 ns` vs `30 µs` vs `30 ms` vs `30 s`), thousand-separated numbers
  * (`1,200` -> `1200`), and numbers adjacent to CJK characters
@@ -440,10 +416,11 @@ export function extractMetricTokens(
     .toLowerCase();
   const metrics = new Set<string>();
   for (const match of prepared.matchAll(METRIC_TOKEN_PATTERN)) {
-    const rawPrefixCurrency = match[1] ?? match[2] ?? "";
-    const num = match[3] ?? "";
-    let rawUnit = match[4] ?? match[5] ?? "";
-    let rawSuffixCurrency = match[6] ?? match[7] ?? "";
+    const rawSign = match[1] ?? match[4] ?? "";
+    const rawPrefixCurrency = match[2] ?? match[3] ?? "";
+    const num = match[5] ?? "";
+    let rawUnit = match[6] ?? match[7] ?? "";
+    let rawSuffixCurrency = match[8] ?? match[9] ?? "";
     if (!num) continue;
     if (
       !rawPrefixCurrency &&
@@ -454,12 +431,13 @@ export function extractMetricTokens(
       rawSuffixCurrency = rawUnit;
       rawUnit = "";
     }
+    const sign = rawSign === "\u2212" ? "-" : rawSign;
     const rawCurrency = rawPrefixCurrency || rawSuffixCurrency;
     const currency = rawCurrency
       ? (CURRENCY_PREFIX_ALIASES[rawCurrency] ?? rawCurrency)
       : "";
     const unit = normalizeMetricUnit(rawUnit);
-    metrics.add(`${currency}${num}${unit}`);
+    metrics.add(`${sign}${currency}${num}${unit}`);
   }
   return metrics;
 }
@@ -658,18 +636,17 @@ function scoreCandidatesAgainstProof(
   ]
     .filter((part): part is string => Boolean(part?.trim()))
     .join(" ");
-  const normalizedCombined = normalizeMatchText(proofCombined);
-  const allProofMetrics = [
-    ...extractMetricTokens(
-      [entry.title, entry.claim, entry.heroMetric, entry.supportingContext]
+  const allProofMetrics = [...extractMetricTokens(proofCombined)];
+  const proofAuxiliaryConflicts = extractConflictWords(
+    normalizeMatchText(
+      [entry.title, entry.heroMetric]
         .filter((part): part is string => Boolean(part?.trim()))
         .join(" "),
     ),
-  ];
+  );
   const proofUnits = [entry.claim, entry.supportingContext]
     .filter((unit): unit is string => Boolean(unit?.trim()))
     .map((unit) => ({
-      raw: unit,
       normalized: normalizeMatchText(unit),
       tokens: contentTokens(unit),
     }))
@@ -690,36 +667,67 @@ function scoreCandidatesAgainstProof(
     for (const unit of units) {
       const normalizedUnit = normalizeMatchText(unit);
       if (!normalizedUnit) continue;
-      if (hasPolarityOrNegationConflict(proofCombined, unit)) continue;
       const unitTokens = contentTokens(unit);
       const unitMetrics = extractMetricTokens(unit);
+      const unitConflicts = extractConflictWords(normalizedUnit);
       const minExactLen = HAS_CJK_PATTERN.test(normalizedUnit) ? 8 : 20;
 
-      // Every quantitative metric across title, claim, heroMetric, and
-      // supportingContext must exist in THIS specific achievement/project unit
-      // so no unverified heroMetric/context figure or unrelated achievement's
-      // number can ever attribute a proof point to an employer.
+      // Every quantitative metric (including sign) across title, claim,
+      // heroMetric, and supportingContext must exist in THIS specific
+      // achievement/project unit so no unverified figure or opposite sign can
+      // ever attribute a proof point to an employer.
       const unitMetricsAgree = allProofMetrics.every((metric) =>
         unitMetrics.has(metric),
       );
       if (!unitMetricsAgree) continue;
 
       anyUnitMetricsAgree = true;
+      const auxiliaryAddsConflict = [...proofAuxiliaryConflicts].some(
+        (word) => !unitConflicts.has(word),
+      );
       let unitExactMatch = false;
       let unitContainment = 0;
       let unitShared = 0;
 
       for (const proofUnit of proofUnits) {
-        if (hasPolarityOrNegationConflict(proofUnit.raw, unit)) continue;
-        const minProofLen = HAS_CJK_PATTERN.test(proofUnit.normalized) ? 8 : 20;
-        if (
-          (proofUnit.normalized.length >= minProofLen &&
-            normalizedUnit.includes(proofUnit.normalized)) ||
-          (normalizedUnit.length >= minExactLen &&
-            normalizedCombined.includes(normalizedUnit))
-        ) {
-          unitExactMatch = true;
+        if (!auxiliaryAddsConflict) {
+          const minProofLen = HAS_CJK_PATTERN.test(proofUnit.normalized)
+            ? 8
+            : 20;
+          if (proofUnit.normalized === normalizedUnit) {
+            unitExactMatch = true;
+          } else {
+            const proofInUnit =
+              proofUnit.normalized.length >= minProofLen
+                ? findWordBoundedSubstringMatch(
+                    normalizedUnit,
+                    proofUnit.normalized,
+                  )
+                : null;
+            if (
+              proofInUnit &&
+              !hasResidueConflict(normalizedUnit, proofInUnit)
+            ) {
+              unitExactMatch = true;
+            } else {
+              const unitInProof =
+                normalizedUnit.length >= minExactLen
+                  ? findWordBoundedSubstringMatch(
+                      proofUnit.normalized,
+                      normalizedUnit,
+                    )
+                  : null;
+              if (
+                unitInProof &&
+                !hasResidueConflict(proofUnit.normalized, unitInProof)
+              ) {
+                unitExactMatch = true;
+              }
+            }
+          }
         }
+        // Token overlap is computed solely to detect cross-employer ambiguity
+        // (fail-closed); it never grants inferred attribution on its own.
         if (proofUnit.tokens.size >= 3) {
           let shared = 0;
           for (const token of proofUnit.tokens) {
@@ -744,7 +752,7 @@ function scoreCandidatesAgainstProof(
         bestUnitContainment = unitContainment;
         bestUnitShared = unitShared;
       }
-      if (unitExactMatch || (unitContainment >= 0.7 && unitShared >= 4)) {
+      if (unitExactMatch) {
         anyUnitStrong = true;
       }
     }
