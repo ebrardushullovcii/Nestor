@@ -9,8 +9,8 @@ import type { Statements } from "./statements";
 
 // fit_stale: 0 = current/cached, 1 = ready to recheck (high priority),
 // 2 = legacy deferred backlog, 3 = retired legacy scorer-stale (migrated to 0),
-// 4 = view-deferred (profile/goals edit on found/hidden, or saved-answer edit)
-// waiting strictly for a viewport request,
+// 4 = view-deferred (profile/goals edit on found/hidden, employer-history
+// change on found, or saved-answer edit) waiting strictly for a viewport request,
 // 5 = explicit user-requested fresh re-score (bypasses fingerprint reuse once).
 export const READY_FOR_FIT = "(j.fit_score=-1 OR j.fit_stale IN (1,2,5))";
 
@@ -123,9 +123,9 @@ export function unscoredJobIds(sql: Statements, limit: number): number[] {
         AND j.hide_owner IS NOT 'closed_listing' AND ${READY_FOR_FIT}
       ORDER BY j.stage IN ('shortlisted','resume') DESC,
         CASE WHEN j.fit_stale = 5 THEN 1 ELSE 0 END ASC,
-        j.fit_score DESC, j.found_at DESC LIMIT ?`).all(
-      limit,
-    ) as { id: number }[]
+        j.fit_score DESC, j.found_at DESC LIMIT ?`).all(limit) as {
+      id: number;
+    }[]
   ).map((row) => row.id);
 }
 

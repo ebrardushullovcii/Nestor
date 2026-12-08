@@ -51,6 +51,7 @@ import {
   streamMessagesAttempt,
 } from "./anthropic-messages";
 import {
+  currentModelRequestYield,
   recordModelRequestEvent,
   recordModelRequestRejection,
   finishModelRequestProgress,
@@ -212,6 +213,46 @@ export class ModelRequestTimeoutError extends Error {
     this.name = "AbortError";
     this.kind = kind;
   }
+}
+
+export class ModelRequestYieldedError extends Error {
+  readonly retryAt: number;
+  readonly rateLimited: boolean;
+  readonly nextAttempt: number;
+
+  constructor(retryAt = 0, rateLimited = false, nextAttempt = 0) {
+    super("Background model request yielded to higher-priority work.");
+    this.name = "ModelRequestYieldedError";
+    this.retryAt = retryAt;
+    this.rateLimited = rateLimited;
+    this.nextAttempt = nextAttempt;
+  }
+}
+
+export function getModelRequestYield(
+  error: unknown,
+): { retryAt: number; rateLimited: boolean; nextAttempt: number } | null {
+  const queue: unknown[] = [error];
+  const visited = new Set<unknown>();
+  while (queue.length) {
+    const current = queue.shift();
+    if (!current || visited.has(current)) continue;
+    visited.add(current);
+    if (current instanceof ModelRequestYieldedError) {
+      return {
+        retryAt: current.retryAt,
+        rateLimited: current.rateLimited,
+        nextAttempt: current.nextAttempt,
+      };
+    }
+    if (current instanceof AggregateError) {
+      queue.push(...(current.errors as readonly unknown[]));
+    }
+    if (current instanceof Error && current.cause) {
+      queue.push(current.cause);
+    }
+  }
+  return null;
 }
 
 class ModelStreamIncompleteError extends Error {
@@ -402,26 +443,40 @@ async function sleepWithAbort(
   delayMs: number,
   signal: AbortSignal | undefined,
   slotWaiters?: Set<() => void>,
+  onWake?: (wake: () => void) => () => void,
 ): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     if (signal?.aborted) {
       reject(createAbortError());
       return;
     }
-    const onAbort = () => {
+    let settled = false;
+    let unsubWake: (() => void) | undefined;
+    const cleanup = () => {
       clearTimeout(timer);
       slotWaiters?.delete(wake);
+      unsubWake?.();
+      unsubWake = undefined;
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       reject(createAbortError());
     };
     const wake = () => {
-      clearTimeout(timer);
-      slotWaiters?.delete(wake);
+      if (settled) return;
+      settled = true;
+      cleanup();
       signal?.removeEventListener("abort", onAbort);
       resolve();
     };
     const timer = setTimeout(wake, delayMs);
     slotWaiters?.add(wake);
     signal?.addEventListener("abort", onAbort, { once: true });
+    const unsubscribe = onWake?.(wake);
+    if (settled) unsubscribe?.();
+    else unsubWake = unsubscribe;
   });
 }
 
@@ -1129,13 +1184,23 @@ async function performModelRequestAttempts(
     recordModelRequestEvent(event, input);
   };
 
+  const yieldControl = currentModelRequestYield();
+  const initialBackoffAttempt = Math.max(0, yieldControl?.initialAttempt ?? 0);
   let retryAt = 0;
+  let rateLimitedOnThisCall = false;
   input.connection?.onTransportManaged();
 
   for (let attempt = 0; ; attempt += 1) {
     // A Retry-After deadline is a shared earliest start, not a release of
     // every caller. Slots stay occupied until their response has been read.
     for (;;) {
+      if (yieldControl?.shouldYield()) {
+        throw new ModelRequestYieldedError(
+          Math.max(retryAt, route.retryAt),
+          rateLimitedOnThisCall,
+          initialBackoffAttempt + attempt,
+        );
+      }
       const delay = Math.max(retryAt, route.retryAt) - Date.now();
       const waitForSlot = delay <= 0 && route.active >= route.capacity;
       if (delay <= 0 && !waitForSlot) break;
@@ -1146,6 +1211,7 @@ async function performModelRequestAttempts(
         Math.min(delayMs, 1_000),
         input.signal,
         waitForSlot ? route.slotWaiters : undefined,
+        yieldControl?.onYield,
       );
     }
     if (input.signal?.aborted) {
@@ -1535,7 +1601,7 @@ async function performModelRequestAttempts(
         throw toError(normalized);
       }
       const delayMs = computeRetryDelayMs({
-        attempt,
+        attempt: initialBackoffAttempt + attempt,
         baseDelayMs,
         maxDelayMs,
         retryAfterMs: retry.retryAfterMs,
@@ -1549,8 +1615,17 @@ async function performModelRequestAttempts(
         if (
           normalized instanceof ModelRequestHttpError &&
           normalized.status === 429
-        )
+        ) {
+          rateLimitedOnThisCall = true;
           noteRateLimit(route, normalized, generation);
+        }
+      }
+      if (yieldControl?.shouldYield()) {
+        throw new ModelRequestYieldedError(
+          Math.max(retryAt, route.retryAt),
+          rateLimitedOnThisCall,
+          initialBackoffAttempt + attempt + 1,
+        );
       }
       emit({
         type: "retry_scheduled",

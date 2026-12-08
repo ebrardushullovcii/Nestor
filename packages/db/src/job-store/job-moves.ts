@@ -86,9 +86,11 @@ export function writeMove(
   }
   const stages = [...new Set<JobStage>([...readFromStages(sql, moveId), to])];
   sql(
-    `UPDATE jobs SET stage = ?, stage_at = ?, stage_note = NULL, hide_owner = CASE WHEN ? = 'hidden' THEN 'person' ELSE NULL END
+    `UPDATE jobs SET stage = ?, stage_at = ?, stage_note = NULL,
+       hide_owner = CASE WHEN ? = 'hidden' THEN 'person' ELSE NULL END,
+       fit_stale = CASE WHEN ? = 'applied' THEN 0 ELSE fit_stale END
      WHERE id IN (SELECT job_id FROM job_move_items WHERE move_id = ?)`,
-  ).run(to, now, to, moveId);
+  ).run(to, now, to, to, moveId);
   // Shortlisted again, a resume approved before it went back starts over at
   // review instead of reading as approved in To review.
   if (to === "shortlisted")
@@ -166,9 +168,11 @@ export function writeStage(
     ).all(json, to) as { stage: JobStage }[]
   ).map((row) => row.stage);
   const result = sql(
-    `UPDATE jobs SET stage = ?, stage_at = ?, stage_note = NULL, hide_owner = CASE WHEN ? = 'hidden' THEN 'person' ELSE NULL END
+    `UPDATE jobs SET stage = ?, stage_at = ?, stage_note = NULL,
+       hide_owner = CASE WHEN ? = 'hidden' THEN 'person' ELSE NULL END,
+       fit_stale = CASE WHEN ? = 'applied' THEN 0 ELSE fit_stale END
      WHERE id IN (SELECT value FROM json_each(?)) AND stage <> ?`,
-  ).run(to, now, to, json, to);
+  ).run(to, now, to, to, json, to);
   const moved = Number(result.changes);
   return {
     moveId: null,

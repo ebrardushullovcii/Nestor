@@ -1,13 +1,17 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import {
   ModelRequestHttpError,
+  ModelRequestYieldedError,
   computeRetryDelayMs,
   isRejectedModelRequest,
   parseRetryAfterMs,
   performModelRequest,
   resetModelCredentialRejections,
 } from "./model-request-transport";
-import { withModelProviderProgress } from "./model-request-events";
+import {
+  withModelProviderProgress,
+  withModelRequestYield,
+} from "./model-request-events";
 import { getAiProviderAccessFailure } from "./ai-provider-access-failure";
 
 beforeEach(() => {
@@ -1306,6 +1310,207 @@ describe("performModelRequest", () => {
       }),
     ).rejects.toMatchObject({ name: "AbortError", message: "Aborted" });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  test("yieldable background request exits immediately during 429 retry wait without stealing a shared route slot from higher-priority work", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      let applyActive = false;
+      const yieldListeners = new Set<() => void>();
+      const setApplyActive = (busy: boolean) => {
+        applyActive = busy;
+        if (busy) for (const wake of [...yieldListeners]) wake();
+      };
+
+      let callCount = 0;
+      const startedPurposes: string[] = [];
+      const fetchImpl = vi.fn((_url: string, init?: RequestInit) => {
+        callCount += 1;
+        const body = JSON.parse(
+          typeof init?.body === "string" ? init.body : "{}",
+        ) as {
+          messages?: { content?: string }[];
+        };
+        const tag = body.messages?.[0]?.content ?? "unknown";
+        startedPurposes.push(tag);
+        if (callCount === 1) {
+          return Promise.resolve(
+            jsonResponse(
+              {
+                error: {
+                  message:
+                    "You have reached the concurrency limit for this model (current limit: 1).",
+                },
+              },
+              { status: 429, headers: { "retry-after": "10" } },
+            ),
+          );
+        }
+        return Promise.resolve(
+          jsonResponse({
+            choices: [{ message: { content: `ok:${tag}` } }],
+          }),
+        );
+      });
+
+      const sharedRoute = {
+        ...baseInput,
+        url: "https://provider.example.test/v1/chat/completions",
+        headers: { Authorization: "Bearer yield-test-key" },
+        streaming: false,
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      };
+
+      const backgroundFit = withModelRequestYield(
+        {
+          shouldYield: () => applyActive,
+          onYield: (wake) => {
+            yieldListeners.add(wake);
+            return () => {
+              yieldListeners.delete(wake);
+            };
+          },
+        },
+        () =>
+          performModelRequest({
+            ...sharedRoute,
+            purpose: "fit_batch",
+            body: {
+              model: "shared-model",
+              messages: [{ role: "user", content: "fit" }],
+            },
+          }),
+      );
+
+      // Attempt 0 of Fit hits HTTP 429 (Retry-After: 10s) and sleeps in transport retry wait.
+      await vi.advanceTimersByTimeAsync(100);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+      // Apply starts 100ms into Fit's 10s retry wait -> Fit must yield immediately
+      // with ModelRequestYieldedError carrying the Retry-After deadline and rateLimited=true.
+      const yielded = backgroundFit.catch((error: unknown) => error);
+      setApplyActive(true);
+      const err = await yielded;
+      expect(err).toBeInstanceOf(ModelRequestYieldedError);
+      expect((err as ModelRequestYieldedError).rateLimited).toBe(true);
+      expect((err as ModelRequestYieldedError).retryAt).toBeGreaterThanOrEqual(
+        Date.now() + 9_000,
+      );
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+      // Apply runs on the exact same route after the cooldown expires with zero Fit retries.
+      const applyPromise = performModelRequest({
+        ...sharedRoute,
+        purpose: "apply",
+        body: {
+          model: "shared-model",
+          messages: [{ role: "user", content: "apply" }],
+        },
+      });
+      await vi.advanceTimersByTimeAsync(10_500);
+      const applyPayload = await applyPromise;
+      expect(applyPayload.choices?.[0]?.message?.content).toBe("ok:apply");
+      expect(startedPurposes).toEqual(["fit", "apply"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("preserves exponential backoff attempt offset across yields via nextAttempt and initialAttempt", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      let shouldYield = false;
+      const yieldListeners = new Set<() => void>();
+      const triggerYield = () => {
+        shouldYield = true;
+        for (const wake of [...yieldListeners]) wake();
+      };
+
+      let calls = 0;
+      const fetchImpl = vi.fn(() => {
+        calls += 1;
+        if (calls <= 3) {
+          return Promise.resolve(
+            jsonResponse(
+              { error: { message: "rate limited without Retry-After" } },
+              { status: 429 },
+            ),
+          );
+        }
+        return Promise.resolve(
+          jsonResponse({ choices: [{ message: { content: "recovered" } }] }),
+        );
+      });
+
+      const sharedRoute = {
+        ...baseInput,
+        url: "https://backoff-offset.example.test/v1/chat/completions",
+        headers: { Authorization: "Bearer backoff-offset-key" },
+        streaming: false,
+        retryBaseDelayMs: 1_000,
+        retryMaxDelayMs: 20_000,
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      };
+
+      // Pass 1: attempt 0 fails -> attempt 1 fails -> yield before attempt 2 -> nextAttempt === 2.
+      const pass1Delays: number[] = [];
+      const pass1 = withModelRequestYield(
+        {
+          shouldYield: () => shouldYield,
+          onYield: (wake) => {
+            yieldListeners.add(wake);
+            return () => {
+              yieldListeners.delete(wake);
+            };
+          },
+          initialAttempt: 0,
+        },
+        () =>
+          performModelRequest({
+            ...sharedRoute,
+            onEvent: (event) => {
+              if (event.type === "retry_scheduled")
+                pass1Delays.push(event.delayMs);
+            },
+          }),
+      ).catch((error: unknown) => error);
+
+      // Advance past attempt 0's backoff (<=2s) so attempt 1 runs and schedules attempt 2.
+      await vi.advanceTimersByTimeAsync(2_100);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect(pass1Delays).toHaveLength(2);
+      triggerYield();
+      const yielded = await pass1;
+      expect(yielded).toBeInstanceOf(ModelRequestYieldedError);
+      const nextAttempt = (yielded as ModelRequestYieldedError).nextAttempt;
+      expect(nextAttempt).toBe(2);
+
+      // Pass 2 resumes with initialAttempt = 2: its first 429 schedules delay for attempt 2 (>= 4_000ms), not attempt 0 (<= 2_000ms).
+      shouldYield = false;
+      await vi.advanceTimersByTimeAsync(5_000);
+      const pass2Delays: number[] = [];
+      const pass2 = withModelRequestYield(
+        {
+          shouldYield: () => shouldYield,
+          initialAttempt: nextAttempt,
+        },
+        () =>
+          performModelRequest({
+            ...sharedRoute,
+            onEvent: (event) => {
+              if (event.type === "retry_scheduled")
+                pass2Delays.push(event.delayMs);
+            },
+          }),
+      );
+      await vi.advanceTimersByTimeAsync(10_000);
+      const payload = await pass2;
+      expect(payload.choices?.[0]?.message?.content).toBe("recovered");
+      expect(pass2Delays).toHaveLength(1);
+      expect(pass2Delays[0]!).toBeGreaterThanOrEqual(4_000);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

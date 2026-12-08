@@ -4,10 +4,21 @@ import {
   JobSearchPreferencesSchema,
   JobSearchSettingsSchema,
 } from "@nestor/contracts";
-import { openJobStore, type JobStore } from "@nestor/db/job-store";
+import {
+  approveOriginalResumesForTests,
+  createPreferencesStore,
+  openJobStore,
+  type JobStore,
+} from "@nestor/db/job-store";
+import { createApplicationStore } from "@nestor/db/applications";
 import { afterEach, expect, test, vi } from "vitest";
 import type { JobSearchEngine } from "./engine";
-import { createFitQueue, createFitRequests } from "./fit-queue";
+import {
+  createFitQueue,
+  createFitRequests,
+  createRecoveryFitLimit,
+  hasActiveApplyWork,
+} from "./fit-queue";
 import type { JobSearchContext } from "./types";
 
 const stores: JobStore[] = [];
@@ -260,4 +271,236 @@ test("warmWithSingleJob split restores freshIds on deferred sibling jobs", async
   ]);
   expect(store.getJob(secondId)?.fitScore).toBe(85);
   controller.abort();
+});
+
+test("createRecoveryFitLimit yields all lanes (0) while Apply work is active, throttles to 1 on rate limit, and scales when idle", () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const { settings } = createPreferencesStore(store);
+  settings.patch({
+    fields: { speedLevel: "maximum" },
+  });
+  const applications = createApplicationStore(store);
+  const jobId = seedJob(store, 20);
+  store.setStage([jobId], "shortlisted");
+  approveOriginalResumesForTests(store, [jobId]);
+
+  let throttled = false;
+  const limit = createRecoveryFitLimit(store, () => throttled);
+
+  // Idle: background scales with speedLevel='maximum' (12); priority/visible unthrottled.
+  expect(hasActiveApplyWork(store)).toBe(false);
+  expect(limit("background")).toBe(12);
+  expect(limit("priority")).toBeUndefined();
+  expect(limit("visible")).toBeUndefined();
+
+  // Active running application yields ALL lanes to 0.
+  applications.applyJobs({ selection: { ids: [jobId] } });
+  const row = applications.claimNext()!;
+  expect(hasActiveApplyWork(store)).toBe(true);
+  expect(limit("background")).toBe(0);
+  expect(limit("priority")).toBe(0);
+  expect(limit("visible")).toBe(0);
+
+  // Submitting state also yields ALL lanes to 0.
+  applications.beginSubmission(row.id, row.attempt);
+  expect(hasActiveApplyWork(store)).toBe(true);
+  expect(limit("background")).toBe(0);
+  expect(limit("priority")).toBe(0);
+
+  // Settled application releases yield; throttled caps all lanes to 1.
+  applications.submissionRefused(row.id, row.attempt, "Paused for review.");
+  expect(hasActiveApplyWork(store)).toBe(false);
+  throttled = true;
+  expect(limit("background")).toBe(1);
+  expect(limit("priority")).toBe(1);
+  expect(limit("visible")).toBe(1);
+
+  // Explicit isApplyActive override takes precedence over DB state.
+  let externalActive = true;
+  const externalLimit = createRecoveryFitLimit(
+    store,
+    () => false,
+    () => externalActive,
+  );
+  expect(externalLimit("priority")).toBe(0);
+  externalActive = false;
+  expect(externalLimit("background")).toBe(12);
+});
+
+test("fit queue yields cleanly mid-drain and before sending when Apply becomes active", async () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const context = createTestContext();
+  const ids = [seedJob(store, 30), seedJob(store, 31), seedJob(store, 32)];
+
+  let releaseFirst!: () => void;
+  const firstHold = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  let applyActive = false;
+
+  const fitJobs = vi.fn<JobSearchEngine["fitJobs"]>(async ({ jobs }) => {
+    if (jobs.some((job) => job.id === ids[0])) {
+      await firstHold;
+    }
+    return jobs.map((job) => ({
+      id: job.id,
+      score: 86,
+      summary: "Good fit",
+      reasons: [],
+      gaps: [],
+    }));
+  });
+  const engine = { fitJobs } as unknown as JobSearchEngine;
+  const controller = new AbortController();
+
+  // Force cold-prefix single-job warmup so ids[0] runs alone while ids[1..2] wait in pending.
+  const requests = createFitRequests(controller.signal, () => 1_000);
+  requests.lastDispatchedPrefix = "earlier-prefix";
+  const queue = createFitQueue(
+    { store, engine, readContext: () => Promise.resolve(context) },
+    context,
+    controller.signal,
+    4,
+    () => {},
+    () => {},
+    JobSearchSettingsSchema.parse({ postedWithin: "any" }),
+    () => {},
+    requests,
+    {
+      laneLimit: () => (applyActive ? 0 : undefined),
+    },
+  );
+
+  queue.refresh(ids, [], false);
+  const draining = queue.drain();
+  await vi.waitFor(() => expect(fitJobs).toHaveBeenCalledTimes(1));
+
+  // Apply becomes active while batch 1 is already in flight.
+  applyActive = true;
+  releaseFirst();
+  await draining;
+
+  // Already-sent batch 1 finished and persisted; zero new batches dispatched; remaining stayed durable.
+  expect(fitJobs).toHaveBeenCalledTimes(1);
+  expect(queue.yielded).toBe(true);
+  expect(store.getJob(ids[0]!)?.fitScore).toBe(86);
+  expect(store.unscoredJobIds(10).toSorted((a, b) => a - b)).toEqual(
+    ids.slice(1).toSorted((a, b) => a - b),
+  );
+  controller.abort();
+});
+
+test("prioritizeEmployerFits skips view-deferred fit_stale=4 rows and excludes backgroundIds on large invalidations", async () => {
+  const store = openJobStore(":memory:");
+  stores.push(store);
+  const context = createTestContext();
+  const [deferredFound, backgroundRescore, activeShortlisted] = [
+    seedJob(store, 40),
+    seedJob(store, 41),
+    seedJob(store, 42),
+  ] as [number, number, number];
+  store.setFit([
+    { id: deferredFound, score: 70, summary: "Old", reasons: [], gaps: [] },
+    { id: backgroundRescore, score: 70, summary: "Old", reasons: [], gaps: [] },
+    { id: activeShortlisted, score: 70, summary: "Old", reasons: [], gaps: [] },
+  ]);
+  store.sql("UPDATE jobs SET fit_stale = 4 WHERE id = ?").run(deferredFound);
+  store
+    .sql("UPDATE jobs SET fit_stale = 5 WHERE id = ?")
+    .run(backgroundRescore);
+  store.setStage([activeShortlisted], "shortlisted");
+  store
+    .sql("UPDATE jobs SET fit_stale = 1 WHERE id = ?")
+    .run(activeShortlisted);
+
+  const holdFirst = new Promise<void>(() => {});
+  const fitJobs = vi.fn<JobSearchEngine["fitJobs"]>(() =>
+    holdFirst.then(() => []),
+  );
+  const engine = { fitJobs } as unknown as JobSearchEngine;
+  const controller = new AbortController();
+
+  const queue = createFitQueue(
+    { store, engine, readContext: () => Promise.resolve(context) },
+    context,
+    controller.signal,
+    4,
+    () => {},
+    () => {},
+    JobSearchSettingsSchema.parse({ postedWithin: "any" }),
+    () => {},
+    createFitRequests(controller.signal),
+    {
+      backgroundIds: new Set([backgroundRescore]),
+      laneLimit: () => 0,
+    },
+  );
+  // Seed queue busy with activeShortlisted so prioritizeEmployerFits listener is attached.
+  queue.enqueue([activeShortlisted], { fresh: false });
+  expect(queue.pendingCount).toBe(1);
+
+  // Explicit application_fit listing only a view-deferred (fit_stale=4) row must NOT enqueue it.
+  store.notify({
+    cause: "application_fit",
+    stages: ["found"],
+    ids: [deferredFound],
+    searchId: null,
+  });
+  expect(queue.pendingCount).toBe(1);
+
+  // Large application_fit (ids: null) must NOT pull backgroundIds (fit_stale=5) into priority pending.
+  store.notify({
+    cause: "application_fit",
+    stages: ["found", "shortlisted"],
+    ids: null,
+    searchId: null,
+  });
+  expect(queue.pendingCount).toBe(1);
+  expect(fitJobs).not.toHaveBeenCalled();
+  controller.abort();
+
+  // Even a live search queue WITHOUT options.backgroundIds must exclude durable
+  // fit_stale=5 rows when an application_fit notification omits ids (ids: null).
+  const liveController = new AbortController();
+  const liveFitJobs = vi.fn<JobSearchEngine["fitJobs"]>(() =>
+    holdFirst.then(() => []),
+  );
+  const liveEngine = { fitJobs: liveFitJobs } as unknown as JobSearchEngine;
+  const freshSearchJob1 = seedJob(store, 43);
+  const freshSearchJob2 = seedJob(store, 44);
+  const liveQueue = createFitQueue(
+    { store, engine: liveEngine, readContext: () => Promise.resolve(context) },
+    context,
+    liveController.signal,
+    1,
+    () => {},
+    () => {},
+    JobSearchSettingsSchema.parse({ postedWithin: "any" }),
+    () => {},
+    createFitRequests(liveController.signal),
+  );
+  liveQueue.enqueue([freshSearchJob1, freshSearchJob2], { fresh: true });
+  await vi.waitFor(() => expect(liveFitJobs).toHaveBeenCalledTimes(1));
+  expect(liveQueue.pendingCount).toBe(0);
+  // Reset activeShortlisted to cached so only backgroundRescore (fit_stale=5) and deferredFound (fit_stale=4) remain.
+  store.setFit([
+    {
+      id: activeShortlisted,
+      score: 80,
+      summary: "Scored",
+      reasons: [],
+      gaps: [],
+    },
+  ]);
+  store.notify({
+    cause: "application_fit",
+    stages: ["found"],
+    ids: null,
+    searchId: null,
+  });
+  expect(liveQueue.pendingCount).toBe(0);
+  expect(liveFitJobs).toHaveBeenCalledTimes(1);
+  liveController.abort();
 });

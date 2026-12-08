@@ -55,6 +55,17 @@ export interface JobSearchRunnerDeps {
   onExplicitStart?: () => void;
   /** Whether the AI account lets calls through; the app's own by default. */
   aiAccess?: AiAccessWatch;
+  /**
+   * True while Apply workers are actively running or claiming work.
+   * Background fit scoring yields while true and resumes automatically once false.
+   * Defaults to checking SQLite for running/submitting applications.
+   */
+  isApplyActive?: () => boolean;
+  /**
+   * Optional live subscription fired when Apply transitions between active and
+   * idle, so background fit resumes immediately once the Apply wave drains.
+   */
+  onApplyActivityChange?: (listener: (active: boolean) => void) => () => void;
 }
 
 export interface JobSearchRunner {

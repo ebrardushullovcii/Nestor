@@ -20,6 +20,7 @@ import {
   createJobSearchRunner,
   createListingSearchEngine,
   createProfileService,
+  hasActiveApplyWork,
   type ProfileService,
 } from "@nestor/job-finder";
 import {
@@ -436,6 +437,11 @@ async function createJobFinderRuntime(
   const jobSites = createJobSitesStore(store);
   const searchPreferencesStore = createPreferencesStore(store);
   let searchRunner: ReturnType<typeof createJobSearchRunner> | null = null;
+  let activeApplicationService: ApplicationService | null = null;
+  const applyActivityListeners = new Set<(active: boolean) => void>();
+  const dispatchApplyActivity = (busy: boolean) => {
+    for (const listener of [...applyActivityListeners]) listener(busy);
+  };
   setJobSearchServiceFactory(() => {
     searchRunner = createJobSearchRunner({
       store,
@@ -444,6 +450,16 @@ async function createJobFinderRuntime(
           .remoteCountsAsAnyLocation ?? true,
       browserPages: () => currentSpeedLimits().searchPages,
       fitRequests: () => currentSpeedLimits().fitRequests,
+      isApplyActive: () =>
+        activeApplicationService
+          ? activeApplicationService.isActive()
+          : hasActiveApplyWork(store),
+      onApplyActivityChange: (listener) => {
+        applyActivityListeners.add(listener);
+        return () => {
+          applyActivityListeners.delete(listener);
+        };
+      },
       onExplicitStart: noteExplicitUserStart,
       engine: createListingSearchEngine({
         browserRuntime,
@@ -546,6 +562,11 @@ async function createJobFinderRuntime(
     },
     ...(waitForBrowserReady ? { waitForBrowserReady } : {}),
   });
+  activeApplicationService = applicationService;
+  stopWatchingApplyActivity?.();
+  stopWatchingApplyActivity = applicationService.onActivityChange(
+    dispatchApplyActivity,
+  );
   let profileService: ProfileService;
   try {
     profileService = createProfileService({
@@ -607,6 +628,10 @@ async function createJobFinderRuntime(
     }
     markRuntimeReady();
   } catch (error) {
+    stopWatchingApplyActivity?.();
+    stopWatchingApplyActivity = null;
+    activeApplicationService = null;
+    applyActivityListeners.clear();
     applicationService.stop();
     stopResumeService();
     markRuntimeReady();
@@ -626,6 +651,7 @@ async function createJobFinderRuntime(
 let runtimePromise: Promise<JobFinderRuntime> | undefined;
 let overrideEnv: Partial<NodeJS.ProcessEnv> | null = null;
 let closing = false;
+let stopWatchingApplyActivity: (() => void) | null = null;
 
 function usesEmbeddedBrowserHost(env: NodeJS.ProcessEnv): boolean {
   return (
@@ -662,6 +688,8 @@ export async function getProfileService(): Promise<ProfileService> {
 
 export function beginJobFinderShutdown(): void {
   closing = true;
+  stopWatchingApplyActivity?.();
+  stopWatchingApplyActivity = null;
   // Stop claiming new application attempts immediately before any async
   // teardown or browser target disposal runs.
   stopApplicationService();
@@ -677,6 +705,8 @@ export async function setJobFinderRuntimeTestEnv(
 
 /** Stops a running site check, the resume writer and Apply. */
 export async function shutdownJobFinderRuntime() {
+  stopWatchingApplyActivity?.();
+  stopWatchingApplyActivity = null;
   stopApplicationService();
   await suspendJobSearch();
   const starting = runtimePromise;

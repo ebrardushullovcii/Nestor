@@ -305,23 +305,23 @@ CREATE TABLE IF NOT EXISTS job_details (
 );
 CREATE TRIGGER IF NOT EXISTS listing_fit_stale AFTER UPDATE OF description, seniority, employment_type, salary_min, salary_max, salary_currency ON job_details
 WHEN OLD.description IS NOT NEW.description OR OLD.seniority IS NOT NEW.seniority OR OLD.employment_type IS NOT NEW.employment_type OR OLD.salary_min IS NOT NEW.salary_min OR OLD.salary_max IS NOT NEW.salary_max OR OLD.salary_currency IS NOT NEW.salary_currency
-BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id; END;
+BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id AND stage<>'applied' AND hide_owner IS NOT 'closed_listing'; END;
 CREATE TRIGGER IF NOT EXISTS listing_row_fit_stale AFTER UPDATE OF title, company, location, work_modes, salary_text ON jobs
 WHEN OLD.title IS NOT NEW.title OR OLD.company IS NOT NEW.company OR OLD.location IS NOT NEW.location OR OLD.work_modes IS NOT NEW.work_modes OR OLD.salary_text IS NOT NEW.salary_text
-BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.id; END;
+BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.id AND stage<>'applied' AND hide_owner IS NOT 'closed_listing'; END;
 CREATE TRIGGER IF NOT EXISTS listing_read_fit_stale AFTER UPDATE OF facts_json ON job_details
 WHEN json_extract(OLD.facts_json, '$.fullListingRead') IS NOT json_extract(NEW.facts_json, '$.fullListingRead')
-BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id; END;
+BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id AND stage<>'applied' AND hide_owner IS NOT 'closed_listing'; END;
 CREATE TRIGGER IF NOT EXISTS listing_card_fit_stale AFTER UPDATE OF facts_json ON job_details
 WHEN json_extract(OLD.facts_json, '$.listingCardText') IS NOT json_extract(NEW.facts_json, '$.listingCardText')
  OR json_extract(OLD.facts_json, '$.listingLocation') IS NOT json_extract(NEW.facts_json, '$.listingLocation')
-BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id; END;
+BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id AND stage<>'applied' AND hide_owner IS NOT 'closed_listing'; END;
 CREATE TRIGGER IF NOT EXISTS listing_apply_url_fit_stale AFTER UPDATE OF apply_url ON jobs
 WHEN OLD.apply_url IS NOT NEW.apply_url
-BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.id; END;
+BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.id AND stage<>'applied' AND hide_owner IS NOT 'closed_listing'; END;
 CREATE TRIGGER IF NOT EXISTS listing_date_fit_stale AFTER UPDATE OF posted_at ON jobs
 WHEN OLD.posted_at IS NOT NEW.posted_at
-BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.id; END;
+BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.id AND stage<>'applied' AND hide_owner IS NOT 'closed_listing'; END;
 
 -- Each site that lists the job. A job seen on two sites is one job.
 CREATE TABLE IF NOT EXISTS job_sightings (
@@ -1446,6 +1446,12 @@ const RECONCILE_LEGACY_SCORER_STALE_FIT_SQL = `
 UPDATE jobs
 SET fit_stale = 0
 WHERE fit_stale = 3;
+
+-- 13. Clear stuck fit_stale flags on already-applied rows (e.g. from historical
+-- post-submit apply_url updates before listing_*_fit_stale guarded stage<>'applied').
+UPDATE jobs
+SET fit_stale = 0
+WHERE stage = 'applied' AND fit_stale <> 0;
 `;
 
 function tableHasRows(db: DatabaseSync, table: string): boolean {
@@ -1461,23 +1467,23 @@ DROP TRIGGER IF EXISTS listing_apply_url_fit_stale;
 DROP TRIGGER IF EXISTS listing_date_fit_stale;
 CREATE TRIGGER listing_fit_stale AFTER UPDATE OF description, seniority, employment_type, salary_min, salary_max, salary_currency ON job_details
 WHEN OLD.description IS NOT NEW.description OR OLD.seniority IS NOT NEW.seniority OR OLD.employment_type IS NOT NEW.employment_type OR OLD.salary_min IS NOT NEW.salary_min OR OLD.salary_max IS NOT NEW.salary_max OR OLD.salary_currency IS NOT NEW.salary_currency
-BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id; END;
+BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id AND stage<>'applied' AND hide_owner IS NOT 'closed_listing'; END;
 CREATE TRIGGER listing_row_fit_stale AFTER UPDATE OF title, company, location, work_modes, salary_text ON jobs
 WHEN OLD.title IS NOT NEW.title OR OLD.company IS NOT NEW.company OR OLD.location IS NOT NEW.location OR OLD.work_modes IS NOT NEW.work_modes OR OLD.salary_text IS NOT NEW.salary_text
-BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.id; END;
+BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.id AND stage<>'applied' AND hide_owner IS NOT 'closed_listing'; END;
 CREATE TRIGGER listing_read_fit_stale AFTER UPDATE OF facts_json ON job_details
 WHEN json_extract(OLD.facts_json, '$.fullListingRead') IS NOT json_extract(NEW.facts_json, '$.fullListingRead')
-BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id; END;
+BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id AND stage<>'applied' AND hide_owner IS NOT 'closed_listing'; END;
 CREATE TRIGGER listing_card_fit_stale AFTER UPDATE OF facts_json ON job_details
 WHEN json_extract(OLD.facts_json, '$.listingCardText') IS NOT json_extract(NEW.facts_json, '$.listingCardText')
  OR json_extract(OLD.facts_json, '$.listingLocation') IS NOT json_extract(NEW.facts_json, '$.listingLocation')
-BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id; END;
+BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.job_id AND stage<>'applied' AND hide_owner IS NOT 'closed_listing'; END;
 CREATE TRIGGER listing_apply_url_fit_stale AFTER UPDATE OF apply_url ON jobs
 WHEN OLD.apply_url IS NOT NEW.apply_url
-BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.id; END;
+BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.id AND stage<>'applied' AND hide_owner IS NOT 'closed_listing'; END;
 CREATE TRIGGER listing_date_fit_stale AFTER UPDATE OF posted_at ON jobs
 WHEN OLD.posted_at IS NOT NEW.posted_at
-BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.id; END;
+BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.id AND stage<>'applied' AND hide_owner IS NOT 'closed_listing'; END;
 `;
 
 function upgradeListingFitStaleTriggers(db: DatabaseSync): void {
@@ -1493,7 +1499,11 @@ function upgradeListingFitStaleTriggers(db: DatabaseSync): void {
            'listing_apply_url_fit_stale',
            'listing_date_fit_stale'
          )
-         AND sql NOT LIKE '%fit_stale=5%'
+         AND (
+           sql NOT LIKE '%fit_stale=5%'
+           OR sql NOT LIKE '%stage<>''applied''%'
+           OR sql NOT LIKE '%hide_owner IS NOT ''closed_listing''%'
+         )
        LIMIT 1`,
     )
     .get();

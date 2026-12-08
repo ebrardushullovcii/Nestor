@@ -1,4 +1,10 @@
 import { abortable } from "./async";
+import {
+  getModelRequestYield,
+  withModelRequestYield,
+  withoutModelRequestYield,
+  type ModelRequestYieldControl,
+} from "@nestor/ai-providers";
 import { listingFitPrefixFingerprint } from "@nestor/browser-agent";
 import { normalizeEmployerKey, speedLevelOf } from "@nestor/contracts";
 import { reportSelfLimitHit } from "@nestor/core";
@@ -7,10 +13,7 @@ import {
   traceEvent,
   withTraceScope,
 } from "@nestor/core/run-trace";
-import {
-  createApplicationStore,
-  readFitCompanyApplicationHistory,
-} from "@nestor/db/applications";
+import { readFitCompanyApplicationHistory } from "@nestor/db/applications";
 import { createPreferencesStore, type JobStore } from "@nestor/db/job-store";
 import {
   fitContextFingerprint,
@@ -41,23 +44,32 @@ const FIT_BACKGROUND_PARTIAL_WAIT_MS = 25_000;
 const FIT_PREFIX_TTL_MS = 4 * 60_000;
 const BACKGROUND_FIT_IDLE_LIMIT = { standard: 4, faster: 8, maximum: 12 };
 
+/**
+ * True when SQLite has any application actively running or submitting.
+ * Used as the default Apply-activity check when no live ApplicationService
+ * hook is wired.
+ */
+export function hasActiveApplyWork(store: JobStore): boolean {
+  return Boolean(
+    store
+      .sql(
+        "SELECT 1 FROM applications WHERE state IN ('running', 'submitting') LIMIT 1",
+      )
+      .get(),
+  );
+}
+
 export function createRecoveryFitLimit(
   store: JobStore,
   throttled: () => boolean,
+  isApplyActive: () => boolean = () => hasActiveApplyWork(store),
 ): (lane: FitLane) => number | undefined {
   const { settings } = createPreferencesStore(store);
-  const applications = createApplicationStore(store);
   return (lane) => {
+    if (isApplyActive()) return 0;
     if (throttled()) return 1;
     if (lane !== "background") return undefined;
-    const idleLimit = BACKGROUND_FIT_IDLE_LIMIT[speedLevelOf(settings.read())];
-    const standard = BACKGROUND_FIT_IDLE_LIMIT.standard;
-    if (
-      idleLimit > standard &&
-      applications.listWorkInState("running", 1).length > 0
-    )
-      return standard;
-    return idleLimit;
+    return BACKGROUND_FIT_IDLE_LIMIT[speedLevelOf(settings.read())];
   };
 }
 
@@ -157,6 +169,8 @@ export function createFitQueue(
     backgroundIds?: ReadonlySet<number>;
     /** Throttle all lanes while recovering from a provider rate limit. */
     laneLimit?: (lane: FitLane) => number | undefined;
+    /** Background yield control scoped strictly to provider fitJobs calls. */
+    yieldControl?: ModelRequestYieldControl;
   },
 ) {
   const pending = new Map<number, number>();
@@ -220,12 +234,42 @@ export function createFitQueue(
     requests.now() - prefix.warmedAt < FIT_PREFIX_TTL_MS;
   let deferred = false;
   let unanswered = false;
+  let laneYielded = false;
+  let transportYielded = false;
+  let yieldRetryAt = 0;
+  let yieldRateLimited = false;
+  let yieldNextAttempt = 0;
+  const effectiveYieldControl: ModelRequestYieldControl = {
+    shouldYield: () =>
+      signal.aborted || Boolean(options?.yieldControl?.shouldYield()),
+    onYield: (wake) => {
+      const unsubOuter = options?.yieldControl?.onYield?.(wake);
+      if (signal.aborted) {
+        wake();
+        return () => {
+          unsubOuter?.();
+        };
+      }
+      signal.addEventListener("abort", wake, { once: true });
+      return () => {
+        signal.removeEventListener("abort", wake);
+        unsubOuter?.();
+      };
+    },
+    ...(options?.yieldControl?.initialAttempt !== undefined
+      ? { initialAttempt: options.yieldControl.initialAttempt }
+      : {}),
+  };
   let unsubscribeApplicationFits: (() => void) | undefined;
   const stopWatchingApplicationFits = () => {
     unsubscribeApplicationFits?.();
     unsubscribeApplicationFits = undefined;
   };
   const watchApplicationFitsWhileBusy = () => {
+    if (signal.aborted) {
+      stopWatchingApplicationFits();
+      return;
+    }
     if (pending.size || active.size || waiting.size)
       unsubscribeApplicationFits ??= deps.store.onChange(
         prioritizeEmployerFits,
@@ -317,9 +361,15 @@ export function createFitQueue(
         readingContext--;
       });
       if (signal.aborted) return;
-      // An edit can arrive while this batch is reading its inputs, before
-      // the request is sent. Return its IDs to the queue to be ordered anew.
-      if (requests.paused) {
+      // An edit or active Apply wave can arrive while this batch is reading its
+      // inputs, before the request is sent. Return its IDs to the queue without
+      // hitting the provider.
+      const currentLimit = Math.min(
+        limit,
+        options?.laneLimit?.(batch.lane) ?? limit,
+      );
+      if (requests.paused || currentLimit <= 0) {
+        if (currentLimit <= 0) laneYielded = true;
         for (const { job, queuedAt } of batch.entries) {
           addPending(job.id, queuedAt);
           if (batch.freshIds?.has(job.id)) freshIds.add(job.id);
@@ -478,37 +528,40 @@ export function createFitQueue(
       let updates: Awaited<ReturnType<typeof deps.engine.fitJobs>>;
       try {
         const request = abortable(
-          deps.engine.fitJobs({
-            jobs: asked.map((job) => {
-              const facts = companyHistory.get(
-                normalizeEmployerKey(job.company),
-              );
-              return {
-                ...job,
-                fit: null,
-                ...(facts ? { companyApplicationHistory: facts } : {}),
-              };
+          withModelRequestYield(effectiveYieldControl, () =>
+            deps.engine.fitJobs({
+              jobs: asked.map((job) => {
+                const facts = companyHistory.get(
+                  normalizeEmployerKey(job.company),
+                );
+                return {
+                  ...job,
+                  fit: null,
+                  ...(facts ? { companyApplicationHistory: facts } : {}),
+                };
+              }),
+              context: current,
+              signal: requests.signal,
+              prefixWarm,
+              onBatch: (fits) =>
+                withoutModelRequestYield(() => persist([...fits])),
+              ...(tracing
+                ? {
+                    onUsage: (usage) => {
+                      inputTokens = (inputTokens ?? 0) + usage.inputTokens;
+                      cachedInputTokens =
+                        (cachedInputTokens ?? 0) + usage.cachedInputTokens;
+                      reasoningTokens =
+                        (reasoningTokens ?? 0) + usage.reasoningTokens;
+                    },
+                  }
+                : {}),
+              ...(settings?.note ? { request: settings.note } : {}),
+              ...(settings?.postedWithin
+                ? { postedWithin: settings.postedWithin }
+                : {}),
             }),
-            context: current,
-            signal: requests.signal,
-            prefixWarm,
-            onBatch: (fits) => persist([...fits]),
-            ...(tracing
-              ? {
-                  onUsage: (usage) => {
-                    inputTokens = (inputTokens ?? 0) + usage.inputTokens;
-                    cachedInputTokens =
-                      (cachedInputTokens ?? 0) + usage.cachedInputTokens;
-                    reasoningTokens =
-                      (reasoningTokens ?? 0) + usage.reasoningTokens;
-                  },
-                }
-              : {}),
-            ...(settings?.note ? { request: settings.note } : {}),
-            ...(settings?.postedWithin
-              ? { postedWithin: settings.postedWithin }
-              : {}),
-          }),
+          ),
           requests.signal,
         );
         // A new queue can reuse a prefix warmed by an earlier queue.
@@ -516,6 +569,21 @@ export function createFitQueue(
         updates = await request;
       } catch (error) {
         requests.signal.throwIfAborted();
+        const yieldHit = getModelRequestYield(error);
+        if (yieldHit) {
+          if (!signal.aborted) {
+            transportYielded = true;
+            yieldRetryAt = Math.max(yieldRetryAt, yieldHit.retryAt);
+            yieldNextAttempt = Math.max(yieldNextAttempt, yieldHit.nextAttempt);
+            if (yieldHit.rateLimited) yieldRateLimited = true;
+          }
+          for (const job of asked) {
+            if (!answered.has(job.id)) {
+              seen.delete(job.id);
+            }
+          }
+          return;
+        }
         // Keep streamed answers. The runner retries the rest in its delayed pass.
         deferUnanswered(
           asked.filter((job) => !answered.has(job.id)),
@@ -628,7 +696,7 @@ export function createFitQueue(
   const takeBatch = (
     draining: boolean,
     flushPartial: boolean,
-  ): FitBatch | { blockedAt: number } | null => {
+  ): FitBatch | { blockedAt: number } | { yielded: true } | null => {
     const entries: FitBatch["entries"] = [];
     let lane: FitLane | undefined;
     let concurrencyLimit = limit;
@@ -659,6 +727,7 @@ export function createFitQueue(
       if (!lane) {
         lane = jobLane;
         concurrencyLimit = Math.min(limit, options?.laneLimit?.(lane) ?? limit);
+        if (concurrencyLimit <= 0) return { yielded: true };
         if (requests.sent.size >= concurrencyLimit)
           return { blockedAt: concurrencyLimit };
         lead = allowLeadBatch && lane === "priority" && freshIds.has(id);
@@ -726,6 +795,13 @@ export function createFitQueue(
       freshIds.clear();
       waitingMeta.clear();
       requests.wake.delete(pump);
+      stopWatchingApplicationFits();
+      return;
+    }
+    if (transportYielded) {
+      clearTimer();
+      requests.wake.delete(pump);
+      watchApplicationFitsWhileBusy();
       return;
     }
     if (requests.paused || !pending.size) {
@@ -741,9 +817,16 @@ export function createFitQueue(
     const canUsePrefix = () =>
       isWarm(prefix) || (!readingContext && !prefix?.active);
     let blocked = false;
+    let yieldedNow = false;
     while (pending.size && canUsePrefix()) {
       const batch = takeBatch(drainers > 0, partialReady);
       if (batch === null) break;
+      if ("yielded" in batch) {
+        laneYielded = true;
+        yieldedNow = true;
+        clearTimer();
+        break;
+      }
       if ("blockedAt" in batch) {
         blocked = true;
         reportFitLimit(
@@ -775,9 +858,10 @@ export function createFitQueue(
       active.add(task);
     }
     watchApplicationFitsWhileBusy();
-    if (pending.size && (blocked || !canUsePrefix())) requests.wake.add(pump);
+    if (pending.size && !yieldedNow && (blocked || !canUsePrefix()))
+      requests.wake.add(pump);
     else requests.wake.delete(pump);
-    if (!pending.size || drainers) clearTimer();
+    if (!pending.size || drainers || yieldedNow) clearTimer();
     else if (!partialReady) {
       const waitMs =
         !freshLeadDispatched && hasPendingFresh()
@@ -802,16 +886,44 @@ export function createFitQueue(
     }
   };
 
+  signal.addEventListener(
+    "abort",
+    () => {
+      pending.clear();
+      freshIds.clear();
+      waitingMeta.clear();
+      requests.wake.delete(pump);
+    },
+    { once: true },
+  );
+
   function prioritizeEmployerFits(change: JobChange) {
-    if (change.cause !== "application_fit") return;
+    if (signal.aborted || change.cause !== "application_fit") return;
     // A large invalidation omits IDs from its notification. The durable
-    // ready lane is the source of truth in that case.
+    // ready lane is the source of truth in that case, excluding unrelated
+    // bulk background rows (fit_stale IN (2, 5)) even for live search queues
+    // that do not pass backgroundIds, and skipping view-deferred (fit_stale=4)
+    // rows via getJobForFit.
+    const backgroundExcluded =
+      change.ids === null
+        ? new Set([
+            ...(options?.backgroundIds ?? []),
+            ...deps.store.backgroundFitJobIds(Number.MAX_SAFE_INTEGER),
+          ])
+        : null;
     const ids =
-      change.ids ?? deps.store.unscoredJobIds(Number.MAX_SAFE_INTEGER);
+      change.ids ??
+      deps.store
+        .unscoredJobIds(Number.MAX_SAFE_INTEGER)
+        .filter((id) => !backgroundExcluded?.has(id));
+    let added = false;
     for (const id of ids) {
+      if (!deps.store.getJobForFit(id)) continue;
       employerPriority.add(id);
       addPending(id);
+      added = true;
     }
+    if (!added) return;
     pump();
     onProgress();
   }
@@ -831,6 +943,18 @@ export function createFitQueue(
     },
     get hadUnansweredJobs() {
       return unanswered;
+    },
+    get yielded() {
+      return transportYielded || laneYielded;
+    },
+    get yieldRetryAt() {
+      return yieldRetryAt;
+    },
+    get yieldRateLimited() {
+      return yieldRateLimited;
+    },
+    get yieldNextAttempt() {
+      return yieldNextAttempt;
     },
     enqueue(ids: readonly number[], enqueueOptions?: { fresh?: boolean }) {
       if (signal.aborted) return;
@@ -887,10 +1011,13 @@ export function createFitQueue(
             await Promise.race([requests.paused, stopped]);
             continue;
           }
+          laneYielded = false;
           pump();
           const work = [...active, ...waiting.values()];
-          // Work held back by the request limit waits for any request to answer.
-          if (pending.size) work.push(...requests.sent);
+          // Work held back by the request limit waits for any request to answer,
+          // unless the queue intentionally yielded (e.g. active Apply wave).
+          if (pending.size && !transportYielded && !laneYielded)
+            work.push(...requests.sent);
           if (signal.aborted || !work.length) break;
           await Promise.race([...work, stopped]);
         }

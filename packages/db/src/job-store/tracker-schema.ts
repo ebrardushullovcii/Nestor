@@ -146,8 +146,11 @@ WHEN NEW.state = 'submitted' AND OLD.state <> 'submitted' BEGIN
   UPDATE tracker SET status = 'applied', status_at = COALESCE(NEW.submitted_at, NEW.updated_at),
     applied_at = COALESCE(NEW.submitted_at, NEW.updated_at)
   WHERE job_id = NEW.job_id AND status IN ('applying', 'not_sent');
-  UPDATE jobs SET stage = 'applied', stage_at = COALESCE(NEW.submitted_at, NEW.updated_at)
-  WHERE id = NEW.job_id AND stage <> 'applied';
+  UPDATE jobs
+  SET stage = 'applied',
+      stage_at = COALESCE(NEW.submitted_at, NEW.updated_at),
+      fit_stale = 0
+  WHERE id = NEW.job_id AND (stage <> 'applied' OR fit_stale <> 0);
 END;
 
 DROP TRIGGER IF EXISTS tracker_on_revised_submission;

@@ -570,7 +570,11 @@ export function createResumeStore(store: JobStore): ResumeStore {
         ).run(jobId, writing, now);
         activeLeases.set(jobId, token);
         changed(jobId);
-        return { level: writing, updatedAt: new Date(now).toISOString(), token };
+        return {
+          level: writing,
+          updatedAt: new Date(now).toISOString(),
+          token,
+        };
       });
     },
 
@@ -919,14 +923,97 @@ export function createResumeStore(store: JobStore): ResumeStore {
     },
 
     saveListing(jobId, description, facts) {
-      sql(
-        `UPDATE job_details SET description = ?, facts_json = json_patch(
-           ?, json_object(
-             'employerPageLocation', json_extract(facts_json, '$.employerPageLocation'),
-             'listingLocation', json_extract(facts_json, '$.listingLocation')
-           )
-         ) WHERE job_id = ?`,
-      ).run(description, JSON.stringify(facts), jobId);
+      // Pre-writer live posting reads refresh description/facts for resume
+      // writing on already-shortlisted jobs:
+      // - Keep existing fit_stale untouched when fit-relevant listing text did
+      //   not change, or when the row is already applied, closed, unscored, or
+      //   already queued in a ready/explicit lane (fit_stale IN (1, 2, 5)).
+      // - When the live posting read brings materially different description or
+      //   card text on a scored fit_stale=0 row, mark it view-deferred
+      //   (fit_stale=4) so bulk resume writes never trigger unsolicited
+      //   mid-wave fit_batch calls while viewport requests (prioritizeFit /
+      //   requestDeferredFits) and explicit rescores still pick up the change.
+      const readFitListingFacts = (
+        factsJson: string | null,
+      ): {
+        listingCardText: string | null;
+        fullListingRead: boolean | null;
+      } => {
+        if (!factsJson) return { listingCardText: null, fullListingRead: null };
+        try {
+          const parsed: unknown = JSON.parse(factsJson);
+          if (parsed && typeof parsed === "object") {
+            const record = parsed as {
+              listingCardText?: unknown;
+              fullListingRead?: unknown;
+            };
+            return {
+              listingCardText:
+                typeof record.listingCardText === "string"
+                  ? record.listingCardText
+                  : null,
+              fullListingRead:
+                typeof record.fullListingRead === "boolean"
+                  ? record.fullListingRead
+                  : null,
+            };
+          }
+        } catch {
+          return { listingCardText: null, fullListingRead: null };
+        }
+        return { listingCardText: null, fullListingRead: null };
+      };
+      store.transaction(() => {
+        const prior = sql(
+          `SELECT j.stage, j.hide_owner, j.fit_score, j.fit_stale,
+                  d.description, d.facts_json
+           FROM jobs j
+           LEFT JOIN job_details d ON d.job_id = j.id
+           WHERE j.id = ?`,
+        ).get(jobId) as
+          | {
+              stage: JobStage;
+              hide_owner: string | null;
+              fit_score: number;
+              fit_stale: number;
+              description: string | null;
+              facts_json: string | null;
+            }
+          | undefined;
+        sql(
+          `UPDATE job_details SET description = ?, facts_json = json_patch(
+             ?, json_object(
+               'employerPageLocation', json_extract(facts_json, '$.employerPageLocation'),
+               'listingLocation', json_extract(facts_json, '$.listingLocation')
+             )
+           ) WHERE job_id = ?`,
+        ).run(description, JSON.stringify(facts), jobId);
+        if (prior === undefined) return;
+        const updated = sql(
+          "SELECT description, facts_json FROM job_details WHERE job_id = ?",
+        ).get(jobId) as
+          | { description: string | null; facts_json: string | null }
+          | undefined;
+        const priorFacts = readFitListingFacts(prior.facts_json);
+        const updatedFacts = readFitListingFacts(updated?.facts_json ?? null);
+        const listingContentChanged =
+          (updated?.description ?? null) !== prior.description ||
+          updatedFacts.listingCardText !== priorFacts.listingCardText ||
+          updatedFacts.fullListingRead !== priorFacts.fullListingRead;
+        const nextFitStale =
+          prior.stage === "applied" ||
+          prior.hide_owner === "closed_listing" ||
+          prior.fit_score < 0 ||
+          prior.fit_stale !== 0
+            ? prior.fit_stale
+            : listingContentChanged
+              ? 4
+              : 0;
+        sql("UPDATE jobs SET fit_stale = ? WHERE id = ?").run(
+          nextFitStale,
+          jobId,
+        );
+      });
     },
 
     approve(jobId, pdfPath, sha256, expectedUpdatedAt) {

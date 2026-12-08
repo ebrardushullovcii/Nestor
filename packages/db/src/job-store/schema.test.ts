@@ -550,7 +550,9 @@ describe("legacy state startup reconciliation", () => {
       const reopened = openJobStore(file);
       try {
         const keys = reopened
-          .sql("SELECT key, job_id FROM job_keys WHERE key LIKE 'url:%' OR key LIKE 'alias:%'")
+          .sql(
+            "SELECT key, job_id FROM job_keys WHERE key LIKE 'url:%' OR key LIKE 'alias:%'",
+          )
           .all();
         expect(keys).toHaveLength(routes.length * 2 + 1);
         expect(keys).toEqual(
@@ -1184,7 +1186,9 @@ describe("legacy state startup reconciliation", () => {
               "SELECT attempt, field_key, task_id FROM application_needs_you WHERE application_id = ?",
             )
             .all(activeAppId),
-        ).toEqual([{ attempt: 3, field_key: "redrawn_field", task_id: taskId }]);
+        ).toEqual([
+          { attempt: 3, field_key: "redrawn_field", task_id: taskId },
+        ]);
         expect(
           reopened
             .sql("SELECT resolved_at FROM needs_you WHERE id = ?")
@@ -1402,13 +1406,16 @@ describe("legacy state startup reconciliation", () => {
               .get(stoppedDuplicateId),
           ).toEqual({ level: "tailored", state: "ready" });
           for (const id of [...pendingDuplicates, differentPostingId]) {
-            expect(reopened.sql("SELECT stage FROM jobs WHERE id = ?").get(id))
-              .toEqual({ stage: "resume" });
+            expect(
+              reopened.sql("SELECT stage FROM jobs WHERE id = ?").get(id),
+            ).toEqual({ stage: "resume" });
           }
 
           // Existing applied/needs_you jobs and distinct query-id job stay intact.
           expect(
-            reopened.sql("SELECT stage FROM jobs WHERE id = ?").get(appliedAshbyId),
+            reopened
+              .sql("SELECT stage FROM jobs WHERE id = ?")
+              .get(appliedAshbyId),
           ).toEqual({ stage: "applied" });
           expect(
             reopened.sql("SELECT stage FROM jobs WHERE id = ?").get(needsYouId),
@@ -1426,7 +1433,9 @@ describe("legacy state startup reconciliation", () => {
             )
             .all() as { stage: string; n: number }[];
           const storedCounts = reopened
-            .sql("SELECT stage, n FROM job_stage_counts WHERE n > 0 ORDER BY stage")
+            .sql(
+              "SELECT stage, n FROM job_stage_counts WHERE n > 0 ORDER BY stage",
+            )
             .all() as { stage: string; n: number }[];
           expect(storedCounts).toEqual(actualCounts);
 
@@ -1499,7 +1508,8 @@ describe("legacy state startup reconciliation", () => {
         title: "Product Engineer",
         company: "Northwind",
         url: "https://board.example.test/jobs/product-1",
-        applyUrl: "https://account.board.example.test/v3/signin?continue=/apply",
+        applyUrl:
+          "https://account.board.example.test/v3/signin?continue=/apply",
       });
       const oopsJobId = insertJob({
         stage: "found",
@@ -1582,9 +1592,13 @@ describe("legacy state startup reconciliation", () => {
         verifiedAt: confirmedLaterAt,
       };
       // Drop dedupe trigger temporarily to simulate pre-fix duplicate submitted rows in send_outcomes.
-      store.sql("DROP TRIGGER IF EXISTS send_outcomes_dedupe_submitted_insert").run();
       store
-        .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?), (?, ?, ?)")
+        .sql("DROP TRIGGER IF EXISTS send_outcomes_dedupe_submitted_insert")
+        .run();
+      store
+        .sql(
+          "INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?), (?, ?, ?)",
+        )
         .run(
           outcomeEarly.id,
           String(uncertainWithConfirmJobId),
@@ -1827,17 +1841,24 @@ describe("legacy state startup reconciliation", () => {
           if (pass === 1) {
             expect(
               reopened
-                .sql("SELECT json_extract(value, '$.outcomeId') AS oid FROM send_keys WHERE id = 'sk_1919'")
+                .sql(
+                  "SELECT json_extract(value, '$.outcomeId') AS oid FROM send_keys WHERE id = 'sk_1919'",
+                )
                 .get(),
             ).toEqual({ oid: outcomeEarly.id });
 
             // Trigger keeps future same-preflight submitted inserts idempotent (1 row)
             reopened
-              .sql("INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)")
+              .sql(
+                "INSERT INTO send_outcomes (id, job_id, value) VALUES (?, ?, ?)",
+              )
               .run(
                 "outcome_1919_retry_write",
                 String(uncertainWithConfirmJobId),
-                JSON.stringify({ ...outcomeEarly, id: "outcome_1919_retry_write" }),
+                JSON.stringify({
+                  ...outcomeEarly,
+                  id: "outcome_1919_retry_write",
+                }),
               );
             expect(
               reopened
@@ -1908,7 +1929,9 @@ describe("legacy state startup reconciliation", () => {
           // 7. Stale failed resumes on already-applied jobs cleaned without losing draft data
           expect(
             reopened
-              .sql("SELECT state, error, draft_json FROM resumes WHERE job_id = ?")
+              .sql(
+                "SELECT state, error, draft_json FROM resumes WHERE job_id = ?",
+              )
               .get(validJobId),
           ).toEqual({
             state: "ready",
@@ -1924,7 +1947,9 @@ describe("legacy state startup reconciliation", () => {
           // 8. Backfilled resume_pdf_assets row for submitted application
           expect(
             reopened
-              .sql("SELECT path, sha256 FROM resume_pdf_assets WHERE job_id = ?")
+              .sql(
+                "SELECT path, sha256 FROM resume_pdf_assets WHERE job_id = ?",
+              )
               .get(validJobId),
           ).toEqual({
             path: "/data/documents/resumes/generated/resume-valid.pdf",
@@ -1934,20 +1959,28 @@ describe("legacy state startup reconciliation", () => {
           // Parity check for job_stage_counts and tracker_counts
           expect(
             reopened
-              .sql("SELECT stage, n FROM job_stage_counts WHERE n > 0 ORDER BY stage")
+              .sql(
+                "SELECT stage, n FROM job_stage_counts WHERE n > 0 ORDER BY stage",
+              )
               .all(),
           ).toEqual(
             reopened
-              .sql("SELECT stage, COUNT(*) AS n FROM jobs GROUP BY stage ORDER BY stage")
+              .sql(
+                "SELECT stage, COUNT(*) AS n FROM jobs GROUP BY stage ORDER BY stage",
+              )
               .all(),
           );
           expect(
             reopened
-              .sql("SELECT status, n FROM tracker_counts WHERE n > 0 ORDER BY status")
+              .sql(
+                "SELECT status, n FROM tracker_counts WHERE n > 0 ORDER BY status",
+              )
               .all(),
           ).toEqual(
             reopened
-              .sql("SELECT status, COUNT(*) AS n FROM tracker GROUP BY status ORDER BY status")
+              .sql(
+                "SELECT status, COUNT(*) AS n FROM tracker GROUP BY status ORDER BY status",
+              )
               .all(),
           );
           expect(pass).toBeGreaterThan(0);
@@ -2018,10 +2051,9 @@ describe("legacy state startup reconciliation", () => {
         },
       ]);
       store.moveJobs({ selection: { ids: [legacyHidden] }, to: "hidden" });
-      store.sql("UPDATE jobs SET fit_stale = 3 WHERE id IN (?, ?)").run(
-        legacyFound,
-        legacyHidden,
-      );
+      store
+        .sql("UPDATE jobs SET fit_stale = 3 WHERE id IN (?, ?)")
+        .run(legacyFound, legacyHidden);
       store.sql("UPDATE jobs SET fit_stale = 1 WHERE id = ?").run(urgentStale1);
       store
         .sql("UPDATE jobs SET fit_stale = 2 WHERE id = ?")
@@ -2036,7 +2068,9 @@ describe("legacy state startup reconciliation", () => {
         try {
           const rowOf = (id: number) =>
             reopened
-              .sql("SELECT fit_score, fit_summary, fit_stale FROM jobs WHERE id = ?")
+              .sql(
+                "SELECT fit_score, fit_summary, fit_stale FROM jobs WHERE id = ?",
+              )
               .get(id) as {
               fit_score: number;
               fit_summary: string | null;
@@ -2122,9 +2156,9 @@ describe("legacy state startup reconciliation", () => {
         store.queueSavedJobsRescore("found");
         const staleOf = () =>
           (
-            store
-              .sql("SELECT fit_stale FROM jobs WHERE id = ?")
-              .get(id) as { fit_stale: number }
+            store.sql("SELECT fit_stale FROM jobs WHERE id = ?").get(id) as {
+              fit_stale: number;
+            }
           ).fit_stale;
         expect(staleOf()).toBe(5);
 
@@ -2151,6 +2185,95 @@ describe("legacy state startup reconciliation", () => {
           quote: "Location: Berlin, Germany (Hybrid)",
         });
         expect(staleOf()).toBe(5);
+      } finally {
+        store.close();
+      }
+    });
+  });
+
+  it("upgrades listing triggers to ignore applied/closed_listing rows and clears historical fit_stale on applied rows", () => {
+    withFile((file) => {
+      const initial = openJobStore(file);
+      const [appliedId, closedId, openId] = initial.saveFoundJobs({
+        searchId: null,
+        jobs: [foundJob(101), foundJob(102), foundJob(103)],
+      }).added as [number, number, number];
+      initial.setFit([
+        {
+          id: appliedId,
+          score: 88,
+          summary: "Applied",
+          short: "Applied",
+          reasons: [],
+          gaps: [],
+        },
+        {
+          id: closedId,
+          score: 70,
+          summary: "Closed",
+          short: "Closed",
+          reasons: [],
+          gaps: [],
+        },
+        {
+          id: openId,
+          score: 75,
+          summary: "Open",
+          short: "Open",
+          reasons: [],
+          gaps: [],
+        },
+      ]);
+      initial.setStage([appliedId], "applied");
+      initial.closeFoundUrls([initial.getJob(closedId)!.url]);
+      // Simulate a pre-fix DB with stuck fit_stale=1 on an applied row and old
+      // triggers that lack the stage<>'applied' / hide_owner guard.
+      initial.sql("UPDATE jobs SET fit_stale = 1 WHERE id = ?").run(appliedId);
+      initial.sql("UPDATE jobs SET fit_stale = 1 WHERE id = ?").run(openId);
+      initial.db.exec(`
+        DROP TRIGGER IF EXISTS listing_apply_url_fit_stale;
+        CREATE TRIGGER listing_apply_url_fit_stale AFTER UPDATE OF apply_url ON jobs
+        WHEN OLD.apply_url IS NOT NEW.apply_url
+        BEGIN UPDATE jobs SET fit_stale=CASE WHEN fit_stale=5 THEN 5 ELSE 1 END WHERE id=NEW.id; END;
+      `);
+      initial.close();
+
+      const store = openJobStore(file);
+      try {
+        const staleOf = (id: number) =>
+          (
+            store.sql("SELECT fit_stale FROM jobs WHERE id = ?").get(id) as {
+              fit_stale: number;
+            }
+          ).fit_stale;
+        // Historical stuck fit_stale=1 on applied row is reconciled to 0, while
+        // open row's fit_stale=1 stays intact.
+        expect(staleOf(appliedId)).toBe(0);
+        expect(staleOf(openId)).toBe(1);
+        expect(staleOf(closedId)).toBe(0);
+
+        // Post-upgrade updates to apply_url, description, title, and employerPageLocation
+        // on applied and closed_listing rows must keep fit_stale = 0.
+        store
+          .sql("UPDATE jobs SET apply_url = ? WHERE id = ?")
+          .run("https://ats.example.test/req/applied-101", appliedId);
+        store
+          .sql("UPDATE job_details SET description = ? WHERE job_id = ?")
+          .run("Post-submit description edit", appliedId);
+        store.recordEmployerPageLocation(appliedId, {
+          location: "Remote EU",
+          pageUrl: "https://ats.example.test/req/applied-101",
+          quote: "Remote EU",
+        });
+        store
+          .sql("UPDATE jobs SET apply_url = ? WHERE id = ?")
+          .run("https://ats.example.test/req/closed-102", closedId);
+        store
+          .sql("UPDATE job_details SET description = ? WHERE job_id = ?")
+          .run("Closed listing edit", closedId);
+
+        expect(staleOf(appliedId)).toBe(0);
+        expect(staleOf(closedId)).toBe(0);
       } finally {
         store.close();
       }
